@@ -885,7 +885,7 @@ if let active_parent ?= weak_parent.upgrade() {
 }
 ```
 
-### Dynamic (planned — native AOT roadmap)
+### Dynamic
 
 > [!NOTE]
 > `Dynamic<Trait>` is part of the planned native AOT roadmap and is **not yet
