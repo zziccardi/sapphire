@@ -27,7 +27,9 @@ from sapphire.semantics.symbol_table import (
   VariableSymbol,
 )
 
-_STRUCTURAL_MAP_MUTATIONS = frozenset({"remove", "clear", "insert", "set"})
+_STRUCTURAL_MAP_MUTATIONS = frozenset(
+  {"remove", "clear", "insert", "get_or_insert", "set"}
+)
 _BUILTIN_MUTATING_METHODS = frozenset(
   {"push", "pop", "insert", "remove", "clear", "set", "sort"}
 )

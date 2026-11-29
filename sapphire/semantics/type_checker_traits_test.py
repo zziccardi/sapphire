@@ -1,4 +1,4 @@
-"""Trait conformance, inheritance, and Dynamic<Trait> semantic tests."""
+"""Trait conformance, inheritance, and polymorphism semantic tests."""
 
 import unittest
 
@@ -7,7 +7,7 @@ from testing.test_utils import TypeCheckerTestBase
 
 
 class TestTypeCheckerTraits(TypeCheckerTestBase, unittest.TestCase):
-  """Trait conformance, inheritance, and Dynamic<Trait> semantic tests."""
+  """Trait conformance, inheritance, and polymorphism semantic tests."""
 
   def test_trait_missing_method(self):
     """Enforces that impl of a trait must implement all methods of the trait."""

@@ -393,6 +393,38 @@ class TestLuaStmtEmitter(unittest.TestCase):
     self.assertNotIn("NYI: bytecode UCLO", proc.stderr)
     self.assertNotIn("inner loop in root trace", proc.stderr)
 
+  def test_block_lambda_upvalue_mutation_and_loop_capture(self):
+    """Verifies block-lambda mutable capture and per-iteration loop capture in Lua 5.1."""
+    code = """
+    func apply_twice(fn: (int) -> int, v: int): int {
+      return fn(v) + fn(v);
+    }
+
+    func run(): int {
+      var total = 0;
+      let bump: (int) -> int = (x: int) -> {
+        total += x;
+        return total;
+      };
+      let first = apply_twice(bump, 5);
+      // first = 5 + 10 = 15, total = 10
+
+      var funcs: [(int) -> int] = [];
+      for i in range(1, 4) {
+        let k = i;
+        funcs.push((x: int) -> x + k);
+      }
+      var sum = 0;
+      for f in funcs {
+        sum += f(10);
+      }
+      // sum = 11 + 12 + 13 = 36
+      return first * 1000 + total * 100 + sum;
+    }
+    """
+    out = self._transpile_and_run_lua(code, "print(run())")
+    self.assertEqual(out, "16036")
+
 
 if __name__ == "__main__":
   unittest.main()

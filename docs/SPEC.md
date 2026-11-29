@@ -1186,10 +1186,11 @@ Sapphire provides a tiered model for trait polymorphism:
    In the planned native backend, heterogeneous trait collections (`[Trait]`)
    lower to closed tagged unions over contiguous memory with direct jump tables.
    For open dynamic library (`.so`/`.dylib`) boundaries, explicit dynamic trait
-   objects (`Dynamic<Trait>`) provide 2-word fat pointers with immutable static
-   vtables:
+   objects (`Dynamic<Trait>`, planned for the native AOT roadmap and not yet
+   implemented in the transpiler) will provide 2-word fat pointers with
+   immutable static vtables:
    ```sapphire
-   // Native AOT roadmap syntax
+   // Planned native AOT roadmap syntax (not yet implemented)
    let plugin = Dynamic<PluginHook>(my_hook);
    ```
 

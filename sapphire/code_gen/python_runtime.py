@@ -645,6 +645,12 @@ def _sapphire_array_reverse(arr, in_place=False):
     return arr
   return list(reversed(arr))
 
+def _sapphire_array_slice(arr, start, end=None):
+  arr = _sapphire_unwrap_read(arr)
+  if end is None:
+    return list(arr[start:])
+  return list(arr[start:end])
+
 def _sapphire_array_sort(arr, by=None, reverse=False, in_place=False):
   arr = _sapphire_unwrap_write(arr) if in_place else _sapphire_unwrap_read(arr)
   if by is None:
@@ -730,6 +736,13 @@ def _sapphire_map_insert(m, k, v):
   m = _sapphire_unwrap_write(m)
   m[k] = v
   return v
+
+def _sapphire_map_get_or_insert(m, k, default):
+  m = _sapphire_unwrap_write(m)
+  if k in m:
+    return m[k]
+  m[k] = default
+  return default
 
 def _sapphire_map_remove(m, k):
   m = _sapphire_unwrap_write(m)

@@ -3091,6 +3091,132 @@ class TestLuaTranspiler(unittest.TestCase):
     proc = self._run_lua_code(driver)
     self.assertEqual(proc.stdout.strip().splitlines()[-1], "1")
 
+  def test_diamond_imports_and_cross_module_trait_collections_lua(self):
+    """Verifies diamond imports, cross-module trait collections, and var trait mutation in Lua."""
+    files = {
+        "shared.sp": """
+        export {
+          Kind,
+          Worker,
+        }
+
+        enum Kind {
+          Alpha,
+          Beta,
+        }
+
+        trait Worker {
+          func score(): int;
+          var func boost(delta: int);
+        }
+        """,
+        "left.sp": """
+        import shared;
+
+        export {
+          LeftWorker,
+        }
+
+        struct LeftWorker {
+          var val: int;
+        }
+
+        impl shared.Worker for LeftWorker {
+          func score(): int {
+            return self.val;
+          }
+
+          var func boost(delta: int) {
+            self.val += delta;
+          }
+        }
+        """,
+        "right.sp": """
+        import shared;
+
+        export {
+          RightWorker,
+        }
+
+        struct RightWorker {
+          var val: int;
+        }
+
+        impl shared.Worker for RightWorker {
+          func score(): int {
+            return self.val * 2;
+          }
+
+          var func boost(delta: int) {
+            self.val += delta;
+          }
+        }
+        """,
+        "main.sp": """
+        import left;
+        import right;
+        import shared;
+
+        func boost_worker(var w: shared.Worker, d: int) {
+          w.boost(d);
+        }
+
+        func main() {
+          var workers: [shared.Worker] = [
+            left.LeftWorker { val = 10 },
+            right.RightWorker { val = 5 },
+          ];
+          var by_kind: [shared.Kind: shared.Worker] = {
+            shared.Kind.Alpha: left.LeftWorker { val = 3 },
+            shared.Kind.Beta: right.RightWorker { val = 4 },
+          };
+          if var w ?= by_kind.get(shared.Kind.Alpha) {
+            boost_worker(w, 7);
+          }
+          var total = 0;
+          for w in workers {
+            total += w.score();
+          }
+          total += by_kind[shared.Kind.Alpha].score();
+          total += by_kind[shared.Kind.Beta].score();
+          // 10 + 10 + 10 + 8 = 38
+          print(f"{total}");
+        }
+        """,
+    }
+    out = self._run_lua_project(files)
+    self.assertEqual(out, "38")
+
+  def test_reexport_symbol_execution_lua(self):
+    """Verifies module re-exports (`export { sub.Sym }`) execute cleanly on Lua 5.1."""
+    files = {
+        "leaf.sp": """
+        export {
+          compute,
+        }
+
+        func compute(x: int): int {
+          return x * 3 + 1;
+        }
+        """,
+        "mid.sp": """
+        import leaf;
+
+        export {
+          leaf.compute,
+        }
+        """,
+        "main.sp": """
+        import mid;
+
+        func main() {
+          print(f"{mid.compute(14)}");
+        }
+        """,
+    }
+    out = self._run_lua_project(files)
+    self.assertEqual(out, "43")
+
 
 # ---------------------------------------------------------------------------
 # End-to-end integration tests
@@ -3260,6 +3386,74 @@ class TestSharedFixtures(unittest.TestCase):
       self.assertEqual(int(float(proc.stdout.strip())), 1202)
     finally:
       os.unlink(tmp_path)
+
+  def test_love2d_mock_host_bindings_runtime_lua(self):
+    """Verifies lib.love2d bindings, @export('love.load'), and multi-return host calls in Lua."""
+    from sapphire.code_gen.transpiler import transpile_file
+
+    lua_bin = shutil.which("lua") or shutil.which("lua5.1") or shutil.which("lua5.4")
+    if not lua_bin:
+      self.skipTest("Lua interpreter not found on PATH")
+    code = """
+    import lib.love2d.love2d;
+
+    @extern
+    var love: love2d.LoveEngine;
+
+    var loaded_sum: int = 0;
+
+    @export("love.load")
+    func on_load() {
+      let r, g, b, a = love.graphics.getColor();
+      let w, h = love.graphics.getDimensions();
+      loaded_sum = (r * 10.0) as int + (g * 10.0) as int +
+          (b * 10.0) as int + (a * 10.0) as int + (w as int) + (h as int);
+    }
+
+    func get_loaded_sum(): int {
+      return loaded_sum;
+    }
+
+    export {
+      get_loaded_sum,
+    }
+    """
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      src_path = os.path.join(tmp_dir, "main.sp")
+      out_path = os.path.join(tmp_dir, "main.lua")
+      with open(src_path, "w", encoding="utf-8") as fh:
+        fh.write(code)
+      transpile_file(
+          src_path,
+          output_file=out_path,
+          target="lua",
+          quiet=True,
+          raise_on_error=True,
+      )
+      sapphire_root = str(_E2E_DIR.parent.parent / "sapphire")
+      driver_path = os.path.join(tmp_dir, "driver.lua")
+      driver = (
+          f"package.path = \"{tmp_dir}/?.lua;{sapphire_root}/?.lua;{tmp_dir}/?/init.lua;\" .. package.path\n"
+          "love = {\n"
+          "  graphics = {\n"
+          "    getColor = function() return 0.5, 0.2, 0.1, 1.0 end,\n"
+          "    getDimensions = function() return 800, 600 end,\n"
+          "  }\n"
+          "}\n"
+          "local __mod = require('main')\n"
+          "love.load()\n"
+          "print(tostring(__mod.get_loaded_sum()))\n"
+      )
+      with open(driver_path, "w", encoding="utf-8") as fh:
+        fh.write(driver)
+      proc = subprocess.run(
+          [lua_bin, driver_path],
+          capture_output=True, text=True, timeout=10,
+      )
+      if proc.returncode != 0:
+        self.fail(f"Lua execution failed: {proc.stderr.strip()}")
+      # (5 + 2 + 1 + 10) + 800 + 600 = 1418
+      self.assertEqual(int(float(proc.stdout.strip())), 1418)
 
   def test_std_utf8_pure_lua_fallback_sub(self):
     """Verifies std.utf8 pure-Lua fallback matches 0-based exclusive slicing."""

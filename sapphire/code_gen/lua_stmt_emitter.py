@@ -150,14 +150,16 @@ class LuaStmtMixin(_LuaTranspilerBase):
 
   def _is_string_expr(self, expr: Any) -> bool:
     """Returns True if *expr* has String type."""
-    from sapphire.semantics.types import PrimitiveType
+    from sapphire.semantics.types import PrimitiveType, StringType
 
     if isinstance(expr, LiteralNode) and expr.lit_type == "string":
       return True
     if isinstance(expr, InterpolatedStringNode):
       return True
     t = self.get_inferred_type(expr)
-    return isinstance(t, PrimitiveType) and t.name == "String"
+    return isinstance(t, StringType) or (
+      isinstance(t, PrimitiveType) and t.name == "String"
+    )
 
   def _contains_liftable_expr(
     self, node: Any, include_moves: bool = False

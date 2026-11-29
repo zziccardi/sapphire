@@ -891,6 +891,7 @@ class TypeResolverMixin(_TypeCheckerBase):
       "push",
       "pop",
       "insert",
+      "get_or_insert",
       "remove",
       "clear",
       "swap",

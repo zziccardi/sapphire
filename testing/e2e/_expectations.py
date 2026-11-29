@@ -60,6 +60,7 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_break": 5,
         "test_continue": 12,
         "test_range": 10,
+        "test_diverging_assert_false": 42,
     },
     "enums_test.sp": {
         "test_int_enum_value": 2,
@@ -80,6 +81,7 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_map_get": 1,
         "test_enum_map_keys": 40,
         "test_nested_map_copy_out_write_back": 70,
+        "test_map_get_or_insert": 60,
     },
     "match_expressions_test.sp": {
         "test_match_statement": 20,
@@ -118,6 +120,7 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_to_int_invalid": -2,
         "test_split_basic_and_newline": "3:second",
         "test_slice_positive_and_negative": "bcd:ef",
+        "test_string_compound_concat_assign": "a-b:c!",
     },
     "arrays_test.sp": {
         "test_array_indexing": 20,
@@ -127,6 +130,7 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_array_contains": 1,
         "test_array_get": 1,
         "test_array_swap": 1,
+        "test_array_slice": 180,
     },
     "expressions_and_casting_test.sp": {
         "test_float_to_int_cast": 9,
@@ -189,6 +193,8 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_generic_struct_int": 42,
         "test_generic_struct_string_len": 8,
         "test_generic_function_specialization": 42,
+        "test_generic_function_type_param_and_inference": 42,
+        "test_generic_struct_with_optional_and_array": 30,
     },
     "traits_polymorphism_test.sp": {
         "test_polymorphic_trait_call": 303,
@@ -259,5 +265,12 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
     },
     "cross_module_test.sp": {
         "test_cross_module_inheritance_trait_and_ancestor_dispatch": 127,
+    },
+    "real_world_patterns_test.sp": {
+        "test_arena_proto_trait_in_map_on_moved_struct": 5030,
+        "test_nested_closures_capturing_self_and_local": 4427,
+        "test_var_param_with_defaults": 13216,
+        "test_ternary_match_and_multi_return": 2311,
+        "test_optional_coroutine_on_struct_guard_step": 59,
     },
 }

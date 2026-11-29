@@ -445,6 +445,62 @@ func consume(t: Token): int {
     code = "\n\n".join(funcs) + "\n"
     self._assert_parity(code, cases, _DEFAULT_SEED + 4)
 
+  def test_differential_structs_enums_and_closures(self):
+    """Generates 20 random struct + enum + closure programs and checks Python vs Lua parity."""
+    rng = random.Random(_DEFAULT_SEED + 5)
+    header = """
+enum Mode {
+  Add,
+  Sub,
+  Mul,
+}
+
+struct Acc {
+  var val: int;
+  var mode: Mode;
+}
+
+impl Acc {
+  var func apply(x: int, fn: (int) -> int): int {
+    let v = fn(x);
+    match self.mode {
+      Mode.Add -> { self.val += v; },
+      Mode.Sub -> { self.val -= v; },
+      Mode.Mul -> { self.val *= v; },
+    }
+    return self.val;
+  }
+}
+"""
+    modes = ["Mode.Add", "Mode.Sub", "Mode.Mul"]
+    cases: list[tuple[str, str]] = []
+    funcs: list[str] = [header]
+
+    for i in range(20):
+      init_val = rng.randint(-5, 10)
+      m1 = rng.choice(modes)
+      m2 = rng.choice(modes)
+      k1 = rng.randint(1, 5)
+      k2 = rng.randint(1, 5)
+      x1 = rng.randint(-4, 6)
+      x2 = rng.randint(-4, 6)
+      fn_name = f"case_struct_closure_{i}"
+      fn_src = (
+          f"func {fn_name}(): int {{\n"
+          f"  var a = Acc {{ val = {init_val}, mode = {m1} }};\n"
+          f"  let offset = {k1};\n"
+          f"  let r1 = a.apply({x1}, (n: int) -> n + offset);\n"
+          f"  a.mode = {m2};\n"
+          f"  let r2 = a.apply({x2}, (n: int) -> n * {k2});\n"
+          "  return r1 + r2;\n"
+          "}"
+      )
+      cases.append((fn_name, fn_src))
+      funcs.append(fn_src)
+
+    code = "\n\n".join(funcs) + "\n"
+    self._assert_parity(code, cases, _DEFAULT_SEED + 5)
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -118,6 +118,18 @@ class CollectionChecker:
           has_self=True,
           num_defaults=1,
         )
+      elif node.member == "slice":
+        return FunctionType(
+          [
+            receiver_type,
+            PrimitiveType("int"),
+            OptionalType(PrimitiveType("int")),
+          ],
+          ArrayType(elem_t),
+          param_names=["self", "start", "end"],
+          has_self=True,
+          num_defaults=1,
+        )
       elif node.member == "sort":
         return FunctionType(
           [
@@ -243,6 +255,13 @@ class CollectionChecker:
           [receiver_type, k_type, v_type],
           v_type,
           param_names=["self", "key", "value"],
+          has_self=True,
+        )
+      elif node.member == "get_or_insert":
+        return FunctionType(
+          [receiver_type, k_type, v_type],
+          v_type,
+          param_names=["self", "key", "default"],
           has_self=True,
         )
       elif node.member == "remove":
@@ -856,6 +875,27 @@ class CollectionChecker:
       return CollectionChecker._check_array_reverse(
         checker, node, receiver_type
       )
+    if method == "slice":
+      args = CollectionChecker._bind_args(
+        node.arguments, ["start", "end"], checker=checker, method_name="slice"
+      )
+      start_arg = args.get("start")
+      end_arg = args.get("end")
+      if not start_arg:
+        checker.error(".slice() requires mandatory 'start' argument.")
+        return ArrayType(elem_type)
+      start_t = checker.visit(start_arg.expr)
+      if not start_t.is_compatible(PrimitiveType("int")):
+        checker.error(
+          f"Argument 'start' in .slice() must be 'int', got '{start_t}'."
+        )
+      if end_arg is not None:
+        end_t = checker.visit(end_arg.expr)
+        if not end_t.is_compatible(OptionalType(PrimitiveType("int"))):
+          checker.error(
+            f"Argument 'end' in .slice() must be 'int?', got '{end_t}'."
+          )
+      return ArrayType(elem_type)
     if method == "sort":
       return CollectionChecker._check_array_sort(checker, node, receiver_type)
     if method == "join":
@@ -873,41 +913,58 @@ class CollectionChecker:
 
   @staticmethod
   def _check_map_insert(
-    checker: Any, node: CallNode, receiver_type: MapType
+    checker: Any,
+    node: CallNode,
+    receiver_type: MapType,
+    method_name: str = "insert",
+    value_param: str = "value",
   ) -> Type:
     k_type = receiver_type.key_type
     v_type = receiver_type.value_type
     args = CollectionChecker._bind_args(
-      node.arguments, ["key", "value"], checker=checker, method_name="insert"
+      node.arguments,
+      ["key", value_param],
+      checker=checker,
+      method_name=method_name,
     )
     key_arg = args.get("key")
-    val_arg = args.get("value")
+    val_arg = args.get(value_param)
 
     if not key_arg or not val_arg:
-      checker.error(".insert() requires mandatory 'key' and 'value' arguments.")
+      checker.error(
+        f".{method_name}() requires mandatory 'key' and "
+        f"'{value_param}' arguments."
+      )
       return v_type
 
     k_arg_type = checker.visit(key_arg.expr)
     checker.check_value_ownership_transfer(key_arg.expr, k_arg_type, node=node)
     if not k_arg_type.is_compatible(k_type):
       checker.error(
-        f"Argument 'key' in .insert() must be '{k_type}', got '{k_arg_type}'."
+        f"Argument 'key' in .{method_name}() must be '{k_type}', "
+        f"got '{k_arg_type}'."
       )
 
     v_arg_type = checker.visit(val_arg.expr)
     checker.check_value_ownership_transfer(val_arg.expr, v_arg_type, node=node)
     if not v_arg_type.is_compatible(v_type):
       checker.error(
-        f"Argument 'value' in .insert() must be '{v_type}', got '{v_arg_type}'."
+        f"Argument '{value_param}' in .{method_name}() must be '{v_type}', "
+        f"got '{v_arg_type}'."
       )
 
     if ArenaChecker.is_reference_type(k_type):
       CollectionChecker._check_container_self_aliasing(
-        checker, node.callee.receiver, key_arg.expr, "key", "insert", node
+        checker, node.callee.receiver, key_arg.expr, "key", method_name, node
       )
     if ArenaChecker.is_reference_type(v_type):
       CollectionChecker._check_container_self_aliasing(
-        checker, node.callee.receiver, val_arg.expr, "value", "insert", node
+        checker,
+        node.callee.receiver,
+        val_arg.expr,
+        value_param,
+        method_name,
+        node,
       )
     ArenaChecker.validate_container_mutation(
       checker,
@@ -925,7 +982,7 @@ class CollectionChecker:
     k_type = receiver_type.key_type
     v_type = receiver_type.value_type
 
-    if method in ("insert", "remove", "clear"):
+    if method in ("insert", "get_or_insert", "remove", "clear"):
       CollectionChecker._check_mutating_receiver(
         checker, node.callee.receiver, method, "mutating method"
       )
@@ -959,6 +1016,14 @@ class CollectionChecker:
       return ArrayType(v_type)
     if method == "insert":
       return CollectionChecker._check_map_insert(checker, node, receiver_type)
+    if method == "get_or_insert":
+      return CollectionChecker._check_map_insert(
+        checker,
+        node,
+        receiver_type,
+        method_name="get_or_insert",
+        value_param="default",
+      )
     if method == "remove":
       if len(node.arguments) != 1:
         checker.error(".remove() requires exactly 1 argument (key).")

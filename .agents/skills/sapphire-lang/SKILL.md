@@ -124,16 +124,25 @@ call.
     `.to_float()`, `.to_bool()` returning optionals).
   - Struct up-casting (`enemy as Character` is strictly prohibited; use traits).
 
-### Collections
+### Collections & Standard Math
 - **Arrays (`[T]` or `Array<T>`)**: 0-indexed.
   - `arr[i]` panics on out-of-bounds; `arr.get(i)` returns `T?`.
   - Methods: `.size()`, `.empty()`, `.push(v)`, `.pop()`, `.insert(i, v)`,
     `.remove(i)`, `.clear()`, `.contains(v)`, `.map(fn)`, `.filter(fn)`,
-    `.reduce(initial, fn)`, `.sort()`.
+    `.reduce(initial, fn)`, `.reverse(in_place = false)`,
+    `.slice(start, end = none)`, and
+    `.sort(by = none, reverse = false, in_place = false)` (where `by` is an
+    optional `(T, T) -> int` comparator returning `< 0`, `0`, or `> 0`). Prefer
+    built-in `.sort(by = ..., in_place = true)`, `.reverse(in_place = true)`,
+    and `.slice(...)` over hand-rolled loops.
 - **Maps (`[K: V]`)**: Keys must be `String`, `int`, or `enum`.
   - `map[k]` panics on missing key; `map.get(k)` returns `V?`.
   - Methods: `.size()`, `.empty()`, `.contains(k)`, `.keys()`, `.values()`,
-    `.insert(k, v)`, `.remove(k)`, `.clear()`.
+    `.insert(k, v)`, `.get_or_insert(k, default)`, `.remove(k)`, `.clear()`.
+- **Generic `std.math`**: `math.abs<T>`, `math.min<T>`, `math.max<T>`,
+  `math.safe_div<T>`, `math.floor<T>`, `math.ceil<T>`, `math.sqrt<T>`, and
+  `math.pow<T>` are generic over both `int` and `float`—use `math.abs(x)`
+  directly for floats rather than defining custom `abs_float` helpers.
 
 ### Null Safety & Optionals
 - Nullable type: `T?`. Empty literal is `none` (never `nil`).
@@ -294,9 +303,11 @@ func run_enemy_turn(path: [PathNode],
 ### Construction-Contract Encapsulation (`__init__` vs. Plain Structs)
 1. **Plain Data Structs (no `__init__`)**:
    - Instantiated with curly braces: `Stats { hp = 20, atk = 8 }`.
+   - Empty marker/factory structs (`struct MyFactory {}`) are valid—never add
+     placeholder fields like `var dummy: int = 0;`.
    - Fields can be freely read and mutated on `var` instances across modules.
    - Ideal for data components or host-interop structs using factory functions
-     (`func create_enemy(...): Enemy`).
+     (`static func create(...): Enemy`).
 2. **Constructed Structs (`func __init__`)**:
    - Instantiated with parentheses: `Weapon(dmg = 10)`. Curly braces are
      disallowed.

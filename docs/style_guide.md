@@ -201,9 +201,10 @@ modules, samples, and Sapphire source files should adhere to these guidelines.
       }
     }
     ```
-* **Parameter ordering**: Constant params should generally precede mutable
-  (`var`) params in function definitions. The exception is params with default
-  values, which must come last.
+* **Parameter ordering**: Constant params should precede mutable (`var`) params
+  in function definitions, and params with default values must come last. When
+  combining both, order parameters as: required constant → required `var` →
+  defaulted constant → defaulted `var`.
 
 ## 2. Naming conventions
 
@@ -231,9 +232,12 @@ modules, samples, and Sapphire source files should adhere to these guidelines.
   * **Generic type parameters**: Single uppercase letters (`T`, `K`, `V`).
 * **Constants**: Global or compile-time constant expressions should use
   `SCREAMING_SNAKE_CASE` (e.g., `MAX_SPEED`).
-* **Enum values**: Prefer `PascalCase` for enum variants (`Direction.North`,
-  `HttpStatus.NotFound`). `SCREAMING_SNAKE_CASE` may be used when matching
-  external domain constants, provided casing is kept consistent.
+* **Enum values & backing types**: Prefer `PascalCase` for enum variants
+  (`Direction.North`, `HttpStatus.NotFound`). `SCREAMING_SNAKE_CASE` may be
+  used when matching external domain constants, provided casing is kept
+  consistent. Prefer implicit `int`-backed `enum`s by default, reserving
+  explicit `String`-backed `enum`s for external, host-interop, or serialization
+  boundaries (e.g. Love2D, Tiled, JSON).
 * **Modules & test suites**: Module filenames use `snake_case.sp`. Unit test
   files use `*_test.sp`, `testing.TestCase` structs end in `Test`
   (e.g. `MathTest`), and all test methods or standalone test functions
@@ -259,7 +263,9 @@ modules, samples, and Sapphire source files should adhere to these guidelines.
     literals (`let empty_ids: [int] = [];`), `none`-initialized or widened
     optionals (`var target: Sprite?;`), heterogeneous trait collections
     (`let scene: [Renderable] = [sprite];`), intentional numeric widening
-    (`var coord_x: float = 10;`), and `@extern` declarations:
+    (`var coord_x: float = 10;`), and `@extern` declarations. Omit redundant
+    `= none` initializers on both local optional bindings and optional `struct`
+    fields (`var target: Sprite?;`, not `var target: Sprite? = none;`):
     ```sapphire
     trait Renderable {
       func render();
@@ -301,16 +307,21 @@ modules, samples, and Sapphire source files should adhere to these guidelines.
     `"FF".to_int(radix = 16)`), multi-field constructors and factories, and
     calls with adjacent same-typed parameters
     (`execute_attack(attacker = hero, defender = slime, is_critical = true)`).
-* **Plain data structs vs. `__init__` vs. fallible factories**:
+* **Plain data structs vs. `__init__` vs. factories & constant namespaces**:
   * **Plain data structs**: Omit `func __init__` (and specify inline field
     defaults) on transparent data records, configs, and components. Defining
     `__init__` disables `Struct { ... }` literal syntax and locks fields
-    against direct mutation outside the defining module.
+    against direct mutation outside the defining module. When a plain data
+    struct needs computed defaults without locking fields, expose a
+    `static func create(...)` factory method on its `impl` block.
   * **Constructors (`func __init__`)**: Define `__init__` when computing
     derived state, initializing an owned `Arena`, or enforcing invariants.
   * **Fallible factory functions**: Because Sapphire omits throwable exceptions
     and `__init__` cannot return `none`, expose fallible initialization via a
     `static func` or module factory returning `T?`.
+  * **Constant namespaces (`static let`)**: Prefer `static let` declarations on
+    an empty namespace `struct` (e.g. `CombatConstants`, `HudSpec`) to group
+    related tuning values rather than creating dummy singleton instances.
 * **`impl` organization & `Arena` LIFO ordering**:
   * Place a type's inherent `impl Type` block directly below its `struct` or
     `proto` declaration (`__init__` first, `__del__` second, then methods),
@@ -374,16 +385,21 @@ modules, samples, and Sapphire source files should adhere to these guidelines.
 
 * **Top-of-file ordering**: Organize `.sp` files in the following sequence:
   1. File-level overview comment (`/* ... */` or `// ...`).
-  2. `import` statements, sorted alphabetically. All standard-library imports
-     should be listed before all project-specific imports, with an empty line
-     between them.
+  2. `import` statements, split into up to three alphabetical groups separated
+     by blank lines: standard-library imports (`std.*`), external or engine
+     binding libraries (`lib.*`), and project-specific imports. Use
+     `import path.to.mod as alias;` when the default module name would collide
+     with descriptive local variable, parameter, or field names (e.g.
+     `import sp.engine.camera as camera_lib;`), and avoid redundant
+     self-aliases (`import std.math as math;`).
   3. Module `export { ... }` manifest (for library modules), listing one symbol
      per line with a trailing comma.
-  4. Module-level constants (`let DEFAULT_PORT = 8080;`) and file-private
-     variables initialized with compile-time constant expressions.
+  4. Module-level constants (`let DEFAULT_PORT = 8080;`), file-private
+     variables initialized with compile-time constant expressions, and `@extern`
+     bindings for imported host handles (e.g. `@extern var love: ...;`).
   5. Type definitions (`enum`, `trait`, and `struct`/`proto` declarations with
      their `impl` blocks).
-  6. Any `@extern` host bindings depending on preceding trait declarations.
+  6. Any `@extern` host bindings depending on locally declared traits in step 5.
   7. Module functions and program entry point (`func main()`).
 * **Annotations & host interop (`@extern`, `@export`, `@test`, `@on_reload`)**:
   * Place annotations on their own line directly above the declaration they
