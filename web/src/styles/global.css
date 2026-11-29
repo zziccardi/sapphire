@@ -147,11 +147,17 @@ samp {
   padding: 0.15rem 0.4rem;
   font-size: 0.85em;
   color: var(--text-primary);
+  overflow-wrap: anywhere;
 }
 
 .sapphire-prose pre {
   margin-top: 1.25rem;
   margin-bottom: 1.5rem;
+}
+
+.sapphire-prose .mermaid {
+  overflow-x: auto;
+  max-width: 100%;
 }
 
 .sapphire-prose blockquote {
@@ -162,11 +168,22 @@ samp {
   margin: 1.25rem 0;
 }
 
+.sapphire-prose .sapphire-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 1.5rem 0;
+}
+
 .sapphire-prose table {
   width: 100%;
   border-collapse: collapse;
   margin: 1.5rem 0;
   font-size: 0.9rem;
+}
+
+.sapphire-prose .sapphire-table-wrap > table {
+  margin: 0;
 }
 
 .sapphire-prose th,

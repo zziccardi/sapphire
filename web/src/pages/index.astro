@@ -400,7 +400,7 @@ sapphire test`,
       </div>
 
       <div class="mt-6 grid gap-5 lg:grid-cols-2">
-        <div class="flex flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+        <div class="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
           <div class="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-2.5 text-xs font-semibold text-[var(--text-secondary)]">
             <span>game.sp</span>
             <span class="rounded bg-[var(--accent-glow)] px-2 py-0.5 text-[var(--accent-primary)]">
@@ -410,7 +410,7 @@ sapphire test`,
           <div class="flex-1 overflow-x-auto [&>pre]:!my-0 [&>pre]:!rounded-none [&>pre]:!border-0" set:html={hostSapphireHtml} />
         </div>
 
-        <div class="flex flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+        <div class="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
           <div class="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-2.5 text-xs font-semibold text-[var(--text-secondary)]">
             <span>main.lua</span>
             <span class="rounded bg-[var(--bg-secondary)] px-2 py-0.5 text-[var(--text-secondary)]">
@@ -461,7 +461,7 @@ sapphire test`,
   <!-- Quickstart & Comparisons CTA -->
   <section class="mx-auto max-w-6xl px-4 py-16 sm:px-6 lg:px-8">
     <div class="grid gap-10 lg:grid-cols-2 lg:items-center">
-      <div>
+      <div class="min-w-0">
         <h2 class="text-2xl font-bold tracking-tight sm:text-3xl">
           Built for rapid iteration today
         </h2>
@@ -499,7 +499,7 @@ sapphire test`,
         </div>
       </div>
 
-      <div set:html={cliHtml} />
+      <div class="min-w-0" set:html={cliHtml} />
     </div>
   </section>
 </BaseLayout>

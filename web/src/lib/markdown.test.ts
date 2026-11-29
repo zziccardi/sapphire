@@ -98,4 +98,16 @@ describe('markdown helpers', () => {
     expect(result.html).toContain('$`');
     expect(result.html).toContain('plain text');
   });
+
+  it('wraps Markdown tables in a scrollable container', async () => {
+    const md = [
+      '| Feature | Lua | Sapphire |',
+      '| --- | --- | --- |',
+      '| Types | Dynamic | Static |',
+    ].join('\n');
+    const result = await renderMarkdownString(md);
+    expect(result.html).toContain('<div class="sapphire-table-wrap">');
+    expect(result.html).toContain('<table>');
+    expect(result.html).toContain('</table>\n</div>');
+  });
 });
