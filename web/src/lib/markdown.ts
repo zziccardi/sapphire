@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { Marked } from 'marked';
+import { Marked, Renderer } from 'marked';
 import { highlightCode } from './highlight';
 import { withBase } from './url';
 
@@ -226,6 +226,9 @@ export async function renderMarkdownString(source: string): Promise<RenderedMark
         const external = rewritten.startsWith('http://') || rewritten.startsWith('https://');
         const relAttr = external ? ' target="_blank" rel="noopener noreferrer"' : '';
         return `<a href="${safeHref}"${titleAttr}${relAttr}>${text}</a>`;
+      },
+      table(token) {
+        return `<div class="sapphire-table-wrap">\n${Renderer.prototype.table.call(this, token)}</div>\n`;
       },
     },
   });
