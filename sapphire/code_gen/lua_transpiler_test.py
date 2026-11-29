@@ -3389,6 +3389,11 @@ class TestSharedFixtures(unittest.TestCase):
 
   def test_love2d_mock_host_bindings_runtime_lua(self):
     """Verifies lib.love2d bindings, @export('love.load'), and multi-return host calls in Lua."""
+    from sapphire.code_gen.transpiler import transpile_file
+
+    lua_bin = shutil.which("lua") or shutil.which("lua5.1") or shutil.which("lua5.4")
+    if not lua_bin:
+      self.skipTest("Lua interpreter not found on PATH")
     code = """
     import lib.love2d.love2d;
 
@@ -3413,42 +3418,42 @@ class TestSharedFixtures(unittest.TestCase):
       get_loaded_sum,
     }
     """
-    lua_code = self._transpile_fixture(code)
-    lua_bin = shutil.which("lua") or shutil.which("lua5.1") or shutil.which("lua5.4")
-    if not lua_bin:
-      self.skipTest("Lua interpreter not found on PATH")
-    sapphire_root = str(_E2E_DIR.parent.parent / "sapphire")
-    lib_path = str(_E2E_DIR.parent.parent / "sapphire" / "lib")
-    driver = (
-        f"package.path = \"{sapphire_root}/?.lua;{lib_path}/?.lua;{lib_path}/?/init.lua;\" .. package.path\n"
-        "love = {\n"
-        "  graphics = {\n"
-        "    getColor = function() return 0.5, 0.2, 0.1, 1.0 end,\n"
-        "    getDimensions = function() return 800, 600 end,\n"
-        "  }\n"
-        "}\n"
-        "local __mod = (function()\n"
-        f"{lua_code}\n"
-        "end)()\n"
-        "love.load()\n"
-        "print(tostring(__mod.get_loaded_sum()))\n"
-    )
-    with tempfile.NamedTemporaryFile(
-        suffix=".lua", mode="w", delete=False, encoding="utf-8"
-    ) as tmp:
-      tmp.write(driver)
-      tmp_path = tmp.name
-    try:
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      src_path = os.path.join(tmp_dir, "main.sp")
+      out_path = os.path.join(tmp_dir, "main.lua")
+      with open(src_path, "w", encoding="utf-8") as fh:
+        fh.write(code)
+      transpile_file(
+          src_path,
+          output_file=out_path,
+          target="lua",
+          quiet=True,
+          raise_on_error=True,
+      )
+      sapphire_root = str(_E2E_DIR.parent.parent / "sapphire")
+      driver_path = os.path.join(tmp_dir, "driver.lua")
+      driver = (
+          f"package.path = \"{tmp_dir}/?.lua;{sapphire_root}/?.lua;{tmp_dir}/?/init.lua;\" .. package.path\n"
+          "love = {\n"
+          "  graphics = {\n"
+          "    getColor = function() return 0.5, 0.2, 0.1, 1.0 end,\n"
+          "    getDimensions = function() return 800, 600 end,\n"
+          "  }\n"
+          "}\n"
+          "local __mod = require('main')\n"
+          "love.load()\n"
+          "print(tostring(__mod.get_loaded_sum()))\n"
+      )
+      with open(driver_path, "w", encoding="utf-8") as fh:
+        fh.write(driver)
       proc = subprocess.run(
-          [lua_bin, tmp_path],
+          [lua_bin, driver_path],
           capture_output=True, text=True, timeout=10,
       )
       if proc.returncode != 0:
         self.fail(f"Lua execution failed: {proc.stderr.strip()}")
       # (5 + 2 + 1 + 10) + 800 + 600 = 1418
       self.assertEqual(int(float(proc.stdout.strip())), 1418)
-    finally:
-      os.unlink(tmp_path)
 
   def test_std_utf8_pure_lua_fallback_sub(self):
     """Verifies std.utf8 pure-Lua fallback matches 0-based exclusive slicing."""
