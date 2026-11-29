@@ -881,8 +881,26 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
             node=node,
           )
 
+  def _is_diverging_assert(self, stmt: ASTNode) -> bool:
+    """Returns True for `assert(false, ...)` calls that always panic."""
+    if not isinstance(stmt, ExprStmtNode):
+      return False
+    expr = stmt.expr
+    if not isinstance(expr, CallNode):
+      return False
+    if not (
+      isinstance(expr.callee, IdentifierNode) and expr.callee.name == "assert"
+    ):
+      return False
+    if not expr.arguments:
+      return False
+    first_arg = expr.arguments[0].expr
+    return isinstance(first_arg, LiteralNode) and first_arg.value is False
+
   def _statement_terminates(self, stmt: ASTNode) -> bool:
     if isinstance(stmt, (ReturnNode, BreakNode, ContinueNode)):
+      return True
+    if self._is_diverging_assert(stmt):
       return True
     if isinstance(stmt, IfNode):
       if stmt.then_block and stmt.else_block:
@@ -907,9 +925,9 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
 
   def _stmt_always_returns(self, stmt: ASTNode) -> bool:
     """Returns True if *stmt* unconditionally exits the enclosing function via
-    `return`.
+    `return` or a diverging `assert(false, ...)`.
     """
-    if isinstance(stmt, ReturnNode):
+    if isinstance(stmt, ReturnNode) or self._is_diverging_assert(stmt):
       return True
     if isinstance(stmt, IfNode):
       if stmt.then_block and stmt.else_block:

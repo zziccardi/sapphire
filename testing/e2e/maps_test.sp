@@ -61,3 +61,13 @@ func test_nested_map_copy_out_write_back(): int {
   let mp = grid.get(1)?.get("mp") ?? 0;
   return hp + mp;
 }
+
+@test
+func test_map_get_or_insert(): int {
+  var counts: [String: int] = {"a": 10};
+  let existing = counts.get_or_insert("a", 99);
+  let inserted = counts.get_or_insert("b", 25);
+  let after = counts["b"];
+  // 10 + 25 + 25 = 60
+  return existing + inserted + after;
+}

@@ -939,6 +939,7 @@ ARRAY_METHODS: dict[str, bool] = {
   "filter": True,
   "reduce": True,
   "reverse": True,
+  "slice": True,
   "sort": True,
   "join": True,
   "push": True,
@@ -958,6 +959,7 @@ MAP_METHODS: dict[str, bool] = {
   "keys": True,
   "values": True,
   "insert": True,
+  "get_or_insert": True,
   "remove": True,
   "clear": True,
 }

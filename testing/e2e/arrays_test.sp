@@ -60,3 +60,21 @@ func test_array_swap(): int {
   }
   return 0;
 }
+
+
+@test
+func test_array_slice(): int {
+  let nums = [10, 20, 30, 40, 50];
+  let mid = nums.slice(1, 4);
+  let tail = nums.slice(-2);
+  let empty = nums.slice(4, 2);
+  // mid = [20, 30, 40] (sum 90), tail = [40, 50] (sum 90), empty.size() = 0
+  var total = empty.size();
+  for v in mid {
+    total += v;
+  }
+  for v in tail {
+    total += v;
+  }
+  return total;
+}

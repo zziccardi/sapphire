@@ -1138,6 +1138,31 @@ do
     return res
   end
 
+  _SP_RT._sapphire_array_slice = function(arr, start_idx, end_idx)
+    arr = _unwrap_read(arr)
+    local len = #arr
+    local s = start_idx
+    if s < 0 then s = len + s end
+    if s < 0 then s = 0 end
+    local e = end_idx
+    if e == nil then
+      e = len
+    else
+      if e < 0 then e = len + e end
+    end
+    if e > len then e = len end
+    local res = {}
+    if s >= e or s >= len then
+      return res
+    end
+    local out_i = 1
+    for i = s + 1, e do
+      res[out_i] = arr[i]
+      out_i = out_i + 1
+    end
+    return res
+  end
+
   local function _sort_desc(a, b)
     return _unwrap_opt(a) > _unwrap_opt(b)
   end
@@ -1312,6 +1337,16 @@ do
     m = _unwrap_write(m)
     m[k] = _wrap_opt(v)
     return v
+  end
+
+  _SP_RT._sapphire_map_get_or_insert = function(m, k, default_val)
+    m = _unwrap_write(m)
+    local existing = m[k]
+    if existing ~= nil then
+      return _unwrap_opt(existing)
+    end
+    m[k] = _wrap_opt(default_val)
+    return default_val
   end
 
   _SP_RT._sapphire_map_remove = function(m, k)

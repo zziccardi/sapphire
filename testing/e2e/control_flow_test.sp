@@ -68,3 +68,16 @@ func test_range(): int {
   }
   return sum;
 }
+
+
+func require_positive(x: int): int {
+  if x > 0 {
+    return x * 2;
+  }
+  assert(false, "x must be positive");
+}
+
+@test
+func test_diverging_assert_false(): int {
+  return require_positive(21);
+}

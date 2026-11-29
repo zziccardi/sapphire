@@ -129,15 +129,16 @@ call.
   - `arr[i]` panics on out-of-bounds; `arr.get(i)` returns `T?`.
   - Methods: `.size()`, `.empty()`, `.push(v)`, `.pop()`, `.insert(i, v)`,
     `.remove(i)`, `.clear()`, `.contains(v)`, `.map(fn)`, `.filter(fn)`,
-    `.reduce(initial, fn)`, `.reverse(in_place = false)`, and
+    `.reduce(initial, fn)`, `.reverse(in_place = false)`,
+    `.slice(start, end = none)`, and
     `.sort(by = none, reverse = false, in_place = false)` (where `by` is an
     optional `(T, T) -> int` comparator returning `< 0`, `0`, or `> 0`). Prefer
-    built-in `.sort(by = ..., in_place = true)` and `.reverse(in_place = true)`
-    over hand-rolled sorting or reversal loops.
+    built-in `.sort(by = ..., in_place = true)`, `.reverse(in_place = true)`,
+    and `.slice(...)` over hand-rolled loops.
 - **Maps (`[K: V]`)**: Keys must be `String`, `int`, or `enum`.
   - `map[k]` panics on missing key; `map.get(k)` returns `V?`.
   - Methods: `.size()`, `.empty()`, `.contains(k)`, `.keys()`, `.values()`,
-    `.insert(k, v)`, `.remove(k)`, `.clear()`.
+    `.insert(k, v)`, `.get_or_insert(k, default)`, `.remove(k)`, `.clear()`.
 - **Generic `std.math`**: `math.abs<T>`, `math.min<T>`, `math.max<T>`,
   `math.safe_div<T>`, `math.floor<T>`, `math.ceil<T>`, `math.sqrt<T>`, and
   `math.pow<T>` are generic over both `int` and `float`—use `math.abs(x)`

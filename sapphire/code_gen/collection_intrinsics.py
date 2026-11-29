@@ -264,6 +264,51 @@ def _emit_arr_reverse_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit(")")
 
 
+def _resolve_array_slice_args(node: CallNode) -> tuple[Any, Any]:
+  start_expr = None
+  end_expr = None
+  for idx, arg in enumerate(node.arguments):
+    if arg.name == "start" or (idx == 0 and not arg.name):
+      start_expr = arg.expr
+    elif arg.name == "end" or (idx == 1 and not arg.name):
+      end_expr = arg.expr
+  return start_expr, end_expr
+
+
+@IntrinsicRegistry.register("Array", "slice", "python")
+def _emit_arr_slice_py(transpiler: Any, node: CallNode) -> None:
+  start_expr, end_expr = _resolve_array_slice_args(node)
+
+  def _emit(exprs: list[Any]) -> None:
+    transpiler.emit("_sapphire_array_slice(")
+    transpiler.visit(node.callee.receiver)
+    transpiler.emit(", ")
+    transpiler.visit(exprs[0])
+    if exprs[1] is not None:
+      transpiler.emit(", ")
+      transpiler.visit(exprs[1])
+    transpiler.emit(")")
+
+  emit_in_call_order("python", transpiler, node, [start_expr, end_expr], _emit)
+
+
+@IntrinsicRegistry.register("Array", "slice", "lua")
+def _emit_arr_slice_lua(transpiler: Any, node: CallNode) -> None:
+  start_expr, end_expr = _resolve_array_slice_args(node)
+
+  def _emit(exprs: list[Any]) -> None:
+    transpiler.emit("_SP_RT._sapphire_array_slice(")
+    transpiler.visit(node.callee.receiver)
+    transpiler.emit(", ")
+    transpiler.visit(exprs[0])
+    if exprs[1] is not None:
+      transpiler.emit(", ")
+      transpiler.visit(exprs[1])
+    transpiler.emit(")")
+
+  emit_in_call_order("lua", transpiler, node, [start_expr, end_expr], _emit)
+
+
 @IntrinsicRegistry.register("Array", "sort", "python")
 def _emit_arr_sort_py(transpiler: Any, node: CallNode) -> None:
   by_expr = None
@@ -665,6 +710,52 @@ def _emit_map_insert_lua(transpiler: Any, node: CallNode) -> None:
     transpiler.emit(")")
 
   emit_in_call_order("lua", transpiler, node, [key_expr, val_expr], _emit)
+
+
+@IntrinsicRegistry.register("Map", "get_or_insert", "python")
+def _emit_map_get_or_insert_py(transpiler: Any, node: CallNode) -> None:
+  key_expr = None
+  default_expr = None
+  for idx, arg in enumerate(node.arguments):
+    if arg.name == "key" or (idx == 0 and not arg.name):
+      key_expr = arg.expr
+    elif arg.name == "default" or (idx == 1 and not arg.name):
+      default_expr = arg.expr
+
+  def _emit(exprs: list[Any]) -> None:
+    transpiler.emit("_sapphire_map_get_or_insert(")
+    transpiler.visit(node.callee.receiver)
+    transpiler.emit(", ")
+    transpiler.visit(exprs[0])
+    transpiler.emit(", ")
+    transpiler.visit(exprs[1])
+    transpiler.emit(")")
+
+  emit_in_call_order(
+    "python", transpiler, node, [key_expr, default_expr], _emit
+  )
+
+
+@IntrinsicRegistry.register("Map", "get_or_insert", "lua")
+def _emit_map_get_or_insert_lua(transpiler: Any, node: CallNode) -> None:
+  key_expr = None
+  default_expr = None
+  for idx, arg in enumerate(node.arguments):
+    if arg.name == "key" or (idx == 0 and not arg.name):
+      key_expr = arg.expr
+    elif arg.name == "default" or (idx == 1 and not arg.name):
+      default_expr = arg.expr
+
+  def _emit(exprs: list[Any]) -> None:
+    transpiler.emit("_SP_RT._sapphire_map_get_or_insert(")
+    transpiler.visit(node.callee.receiver)
+    transpiler.emit(", ")
+    transpiler.visit(exprs[0])
+    transpiler.emit(", ")
+    transpiler.visit(exprs[1])
+    transpiler.emit(")")
+
+  emit_in_call_order("lua", transpiler, node, [key_expr, default_expr], _emit)
 
 
 @IntrinsicRegistry.register("Map", "remove", "python")

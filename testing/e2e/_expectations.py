@@ -60,6 +60,7 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_break": 5,
         "test_continue": 12,
         "test_range": 10,
+        "test_diverging_assert_false": 42,
     },
     "enums_test.sp": {
         "test_int_enum_value": 2,
@@ -80,6 +81,7 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_map_get": 1,
         "test_enum_map_keys": 40,
         "test_nested_map_copy_out_write_back": 70,
+        "test_map_get_or_insert": 60,
     },
     "match_expressions_test.sp": {
         "test_match_statement": 20,
@@ -127,6 +129,7 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_array_contains": 1,
         "test_array_get": 1,
         "test_array_swap": 1,
+        "test_array_slice": 180,
     },
     "expressions_and_casting_test.sp": {
         "test_float_to_int_cast": 9,
