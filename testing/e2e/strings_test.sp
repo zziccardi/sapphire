@@ -85,3 +85,20 @@ func test_slice_positive_and_negative(): String {
   let tail = "abcdef".slice(-2);
   return f"{mid}:{tail}";
 }
+
+
+struct TextBuf {
+  var text: String;
+}
+
+@test
+func test_string_compound_concat_assign(): String {
+  var s = "a";
+  let part = "b";
+  s += "-" + part;
+  var buf = TextBuf { text = s };
+  buf.text += ":" + "c";
+  var arr = [buf.text];
+  arr[0] += "!";
+  return arr[0];
+}

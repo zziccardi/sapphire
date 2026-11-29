@@ -31,6 +31,7 @@ from sapphire.semantics.symbol_table import (
   OptionalType,
   PrimitiveType,
   RefType,
+  StringType,
   StructType,
   Type,
   VariableSymbol,
@@ -422,6 +423,8 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
           f"'{target_type}'.",
           node=node,
         )
+      if node.op == "+=" and isinstance(target_type, StringType):
+        node.is_string_concat = True
       self._check_value_ownership_transfer(expr_node, expr_type, node=node)
       self._update_assignment_target(target, target_type, expr_node, node)
 

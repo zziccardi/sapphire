@@ -120,6 +120,7 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_to_int_invalid": -2,
         "test_split_basic_and_newline": "3:second",
         "test_slice_positive_and_negative": "bcd:ef",
+        "test_string_compound_concat_assign": "a-b:c!",
     },
     "arrays_test.sp": {
         "test_array_indexing": 20,
