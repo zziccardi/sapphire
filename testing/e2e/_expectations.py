@@ -189,6 +189,8 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_generic_struct_int": 42,
         "test_generic_struct_string_len": 8,
         "test_generic_function_specialization": 42,
+        "test_generic_function_type_param_and_inference": 42,
+        "test_generic_struct_with_optional_and_array": 30,
     },
     "traits_polymorphism_test.sp": {
         "test_polymorphic_trait_call": 303,
@@ -259,5 +261,12 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
     },
     "cross_module_test.sp": {
         "test_cross_module_inheritance_trait_and_ancestor_dispatch": 127,
+    },
+    "real_world_patterns_test.sp": {
+        "test_arena_proto_trait_in_map_on_moved_struct": 5030,
+        "test_nested_closures_capturing_self_and_local": 4427,
+        "test_var_param_with_defaults": 13216,
+        "test_ternary_match_and_multi_return": 2311,
+        "test_optional_coroutine_on_struct_guard_step": 59,
     },
 }

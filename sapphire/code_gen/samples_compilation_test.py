@@ -73,8 +73,9 @@ class TestSamplesCompilation(unittest.TestCase):
         self._assert_compiles(bad_sp, "python")
 
   def test_standalone_sample_execution(self):
-    """Verifies standalone sample programs execute cleanly via CLI runner."""
+    """Verifies standalone sample programs execute cleanly via CLI runner on Python and Lua."""
     import argparse
+    import shutil
     import subprocess
     from unittest.mock import patch
 
@@ -85,6 +86,10 @@ class TestSamplesCompilation(unittest.TestCase):
         s for s in sorted(_SAMPLES_DIR.glob("**/*.sp"))
         if s.name != "love2d_demo.sp"
     ]
+    targets = ["python"]
+    if shutil.which("lua") or shutil.which("lua5.1") or shutil.which("luajit"):
+      targets.append("lua")
+
     orig_run = subprocess.run
     def silent_sub_run(*args, **kwargs):
       kwargs["stdout"] = subprocess.DEVNULL
@@ -92,24 +97,28 @@ class TestSamplesCompilation(unittest.TestCase):
       return orig_run(*args, **kwargs)
 
     with patch("subprocess.run", silent_sub_run):
-      for sample_file in runnable_samples:
-        with tempfile.TemporaryDirectory() as tmp_dir:
-          out_file = os.path.join(tmp_dir, f"{sample_file.stem}.py")
-          args = argparse.Namespace(
-              source=str(sample_file),
-              target="python",
-              dev=False,
-              output=out_file,
-              no_sourcemap=True,
-          )
-          with self.subTest(sample=sample_file.name):
-            with suppress_output():
-              with self.assertRaises(SystemExit) as cm:
-                run_command(args)
-            self.assertEqual(
-                cm.exception.code, 0,
-                f"Sample {sample_file.name} exited with non-zero code {cm.exception.code}",
+      for target in targets:
+        ext = TranspilerRegistry.get(target).default_extension
+        for sample_file in runnable_samples:
+          if target == "lua" and sample_file.name == "python_interop.sp":
+            continue
+          with tempfile.TemporaryDirectory() as tmp_dir:
+            out_file = os.path.join(tmp_dir, f"{sample_file.stem}{ext}")
+            args = argparse.Namespace(
+                source=str(sample_file),
+                target=target,
+                dev=False,
+                output=out_file,
+                no_sourcemap=True,
             )
+            with self.subTest(sample=sample_file.name, target=target):
+              with suppress_output():
+                with self.assertRaises(SystemExit) as cm:
+                  run_command(args)
+              self.assertEqual(
+                  cm.exception.code, 0,
+                  f"Sample {sample_file.name} ({target}) exited with code {cm.exception.code}",
+              )
 
 
 def _register_sample_tests():
