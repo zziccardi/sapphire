@@ -77,13 +77,18 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         binding.expr, (IdentifierNode, MemberAccessNode, IndexExprNode)
       ) and not isinstance(binding.expr, MoveNode):
         is_borrowed_unwrap = True
-    else:
+    let_names = getattr(binding, "let_names", [binding.let_name])
+    if not binding.is_unwrap:
       unwrapped_type = expr_type
+      transfer_type = (
+        expr_type.element_type
+        if len(let_names) > 1 and isinstance(expr_type, ArrayType)
+        else expr_type
+      )
       self._check_value_ownership_transfer(
-        binding.expr, expr_type, node=binding.expr
+        binding.expr, transfer_type, node=binding.expr
       )
 
-    let_names = getattr(binding, "let_names", [binding.let_name])
     self.node_types[binding] = unwrapped_type
     if len(let_names) > 1:
       if isinstance(unwrapped_type, MultiReturnType):

@@ -676,10 +676,7 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
     """
     if expr_node is None:
       return
-    if not (
-      expr_type.is_move_only_type(self.symbol_table)
-      or expr_type.is_shared_ref_lvalue_type()
-    ):
+    if expr_type.is_implicitly_copyable_type(self.symbol_table):
       return
     if isinstance(expr_node, TernaryExprNode):
       self._mark_rvo_return_moved(expr_node.true_expr, expr_type)

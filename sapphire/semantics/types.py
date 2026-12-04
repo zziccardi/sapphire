@@ -92,6 +92,146 @@ class Type:
       return self.base_type.is_shared_ref_lvalue_type()
     return False
 
+  def is_implicitly_copyable_type(
+    self,
+    symbol_table: Any | None = None,
+    _seen: set[str] | None = None,
+  ) -> bool:
+    """Returns True if values of this type may be implicitly copied on
+    assignment (trivial/flat value types).
+    """
+    if isinstance(
+      self,
+      (RefType, SharedRefType, ArenaType, CoroutineType, MapType),
+    ):
+      return False
+    if isinstance(self, OptionalType):
+      return self.base_type.is_implicitly_copyable_type(symbol_table, _seen)
+    if isinstance(self, ArrayType):
+      if not self.is_fixed_size:
+        return False
+      return self.element_type.is_implicitly_copyable_type(symbol_table, _seen)
+    if isinstance(self, StructType):
+      if self.is_prototype:
+        return True
+      seen = set() if _seen is None else set(_seen)
+      if self.name in seen:
+        return True
+      seen.add(self.name)
+      if (
+        self.has_any_destructor(symbol_table)
+        or self.has_custom_copy
+        or self.ancestor_has_custom_copy(symbol_table)
+      ):
+        return False
+      for field in self.fields.values():
+        if not field.field_type.is_implicitly_copyable_type(symbol_table, seen):
+          return False
+      return True
+    return True
+
+  def is_explicitly_copyable_type(
+    self,
+    symbol_table: Any | None = None,
+    _seen: set[str] | None = None,
+    _is_top_level: bool = True,
+  ) -> tuple[bool, str | None]:
+    """Returns `(ok, error_message)` for explicit `copy expr` expressions."""
+    if isinstance(self, SharedRefType):
+      return (
+        False,
+        f"Cannot use 'copy' on '{self}'; call '.share()' to share ownership.",
+      )
+    if isinstance(self, (ArenaType, CoroutineType)):
+      return False, f"Type '{self}' is not copyable."
+    if isinstance(self, RefType):
+      ok, err = self.inner_type.is_explicitly_copyable_type(
+        symbol_table, _seen, _is_top_level=False
+      )
+      if not ok:
+        return (
+          False,
+          f"Cannot copy '{self}' because inner type '{self.inner_type}' is not "
+          f"copyable: {err}",
+        )
+      return True, None
+    if isinstance(self, OptionalType):
+      return self.base_type.is_explicitly_copyable_type(
+        symbol_table, _seen, _is_top_level=_is_top_level
+      )
+    if isinstance(self, ArrayType):
+      ok, err = self.element_type.is_explicitly_copyable_type(
+        symbol_table, _seen, _is_top_level=False
+      )
+      if not ok:
+        return (
+          False,
+          f"Cannot copy array '{self}' because element type "
+          f"'{self.element_type}' is not copyable: {err}",
+        )
+      return True, None
+    if isinstance(self, MapType):
+      ok_k, err_k = self.key_type.is_explicitly_copyable_type(
+        symbol_table, _seen, _is_top_level=False
+      )
+      if not ok_k:
+        return (
+          False,
+          f"Cannot copy map '{self}' because key type '{self.key_type}' is not "
+          f"copyable: {err_k}",
+        )
+      ok_v, err_v = self.value_type.is_explicitly_copyable_type(
+        symbol_table, _seen, _is_top_level=False
+      )
+      if not ok_v:
+        return (
+          False,
+          f"Cannot copy map '{self}' because value type '{self.value_type}' is "
+          f"not copyable: {err_v}",
+        )
+      return True, None
+    if isinstance(self, StructType):
+      if self.is_prototype:
+        if _is_top_level:
+          return (
+            False,
+            f"Cannot use 'copy' on proto type '{self.name}'; use 'clone' for "
+            "prototypal delegation.",
+          )
+        return True, None
+      if self.has_custom_copy:
+        return True, None
+      seen = set() if _seen is None else set(_seen)
+      if self.name in seen:
+        return True, None
+      seen.add(self.name)
+      if self.has_any_destructor(symbol_table):
+        return (
+          False,
+          f"Struct '{self.name}' cannot be auto-copied because it (or a "
+          f"parent) defines '__del__'; define 'func __copy__(): {self.name}' "
+          "explicitly.",
+        )
+      if self.ancestor_has_custom_copy(symbol_table):
+        return (
+          False,
+          f"Struct '{self.name}' cannot be auto-copied because a parent struct "
+          f"defines custom '__copy__'; define 'func __copy__(): {self.name}' "
+          "explicitly.",
+        )
+      for f_name, field in self.fields.items():
+        ok, err = field.field_type.is_explicitly_copyable_type(
+          symbol_table, seen, _is_top_level=False
+        )
+        if not ok:
+          return (
+            False,
+            f"Struct '{self.name}' cannot be auto-copied because field "
+            f"'{f_name}' of type '{field.field_type}' is not copyable: {err}",
+          )
+      return True, None
+    return True, None
+
 
 class StringType(Type):
   """Represents the built-in String reference type."""
@@ -423,6 +563,36 @@ class StructType(Type):
           symbol_table, seen
         ):
           return True
+    return False
+
+  @property
+  def has_custom_copy(self) -> bool:
+    return "__copy__" in self.methods
+
+  def ancestor_has_custom_copy(
+    self,
+    symbol_table: Any | None = None,
+    _seen: set[str] | None = None,
+  ) -> bool:
+    """Returns True if any ancestor struct defines '__copy__'."""
+    seen = set() if _seen is None else set(_seen)
+    if self.name in seen:
+      return False
+    seen.add(self.name)
+    for parent in self.parent_types:
+      if isinstance(parent, StructType):
+        if parent.has_custom_copy or parent.ancestor_has_custom_copy(
+          symbol_table, seen
+        ):
+          return True
+    if self.parent_names and symbol_table:
+      for p_name in self.parent_names:
+        parent = symbol_table.lookup_type(p_name)
+        if isinstance(parent, StructType):
+          if parent.has_custom_copy or parent.ancestor_has_custom_copy(
+            symbol_table, seen
+          ):
+            return True
     return False
 
   @parent_name.setter

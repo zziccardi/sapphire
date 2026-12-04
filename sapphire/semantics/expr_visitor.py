@@ -10,6 +10,7 @@ from sapphire.parser.ast import (
   CallNode,
   CastExprNode,
   CloneNode,
+  CopyNode,
   ExprStmtNode,
   IdentifierNode,
   IndexExprNode,
@@ -485,6 +486,22 @@ class ExprVisitorMixin(_TypeCheckerBase):
       sym.arena_generation += 1
     self.moved_symbols.add(sym)
     return sym.symbol_type
+
+  def visit_CopyNode(self, node: CopyNode) -> Type:
+    expr_type = self.visit(node.expr)
+    if (
+      isinstance(node.expr, IdentifierNode)
+      and node.expr.name == "self"
+      and self.in_destructor
+    ):
+      self.error(
+        "Cannot copy 'self' inside destructor '__del__'.", node=node
+      )
+      return expr_type
+    ok, err = expr_type.is_explicitly_copyable_type(self.symbol_table)
+    if not ok and err:
+      self.error(err, node=node)
+    return expr_type
 
   def _infer_lambda_param_type(
     self, param_name: str, body: "ASTNode"
