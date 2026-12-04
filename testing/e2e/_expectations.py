@@ -106,6 +106,7 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_multi_binding_if_let_with_condition": 10,
         "test_chained_optional_map_get": 40,
         "test_if_var_nested_map_remove_and_outer_prune": 170,
+        "test_assert_not_none_unwraps_value": 50,
     },
     "strings_test.sp": {
         "test_interpolation": "Hello, World!",

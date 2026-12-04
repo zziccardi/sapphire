@@ -311,6 +311,7 @@ class SymbolTable:
       "assert_almost_eq",
       "assert_none",
       "assert_not_none",
+      "fail",
       "expect_true",
       "expect_false",
       "expect_eq",

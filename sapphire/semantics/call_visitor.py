@@ -609,6 +609,7 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
     signature: FunctionType | None = None
     is_constructor = False
 
+    testing_ret_type: Type | None = None
     if isinstance(callee_type, StructType):
       is_constructor = True
       callee_type, signature = self._check_constructor_call(node, callee_type)
@@ -646,12 +647,19 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           if len(rets) > 1:
             return MultiReturnType(rets)
           return rets[0] if rets else PrimitiveType("none")
-      self._check_arguments(
-        node.arguments,
-        signature,
-        callee_node=node.callee,
-        call_node=node,
-      )
+      if getattr(signature, "is_testing_assertion", False):
+        testing_ret_type = self._check_testing_assertion_call(
+          node.arguments,
+          callee_node=node.callee,
+          call_node=node,
+        )
+      else:
+        self._check_arguments(
+          node.arguments,
+          signature,
+          callee_node=node.callee,
+          call_node=node,
+        )
 
     if signature:
       self._check_aliasing(node, signature, is_constructor)
@@ -664,7 +672,11 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
     if is_constructor:
       return callee_type
 
-    ret_type = signature.return_type
+    ret_type = (
+      testing_ret_type
+      if testing_ret_type is not None
+      else signature.return_type
+    )
     if isinstance(node.callee, MemberAccessNode) and node.callee.is_optional:
       if not isinstance(ret_type, OptionalType):
         ret_type = OptionalType(ret_type)
@@ -964,6 +976,102 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       is_reordered and has_side_effects
     )
     call_node._eval_order_slots = valid_slots
+
+  def _check_testing_assertion_call(
+    self,
+    arguments: list[ArgumentNode],
+    callee_node: ASTNode | None = None,
+    call_node: CallNode | None = None,
+  ) -> Type:
+    """Validates std.testing assertion calls and resolves their return type."""
+    seen_named = False
+    visited: list[tuple[ArgumentNode, Type]] = []
+    for arg in arguments:
+      if arg.name:
+        seen_named = True
+      elif seen_named:
+        self.error(
+          "Positional argument cannot follow a named argument.",
+          node=arg,
+        )
+      arg_type = self._visit_call_arg_expr(arg.expr, None)
+      visited.append((arg, arg_type))
+
+    if not isinstance(callee_node, MemberAccessNode):
+      return PrimitiveType("none")
+
+    member = callee_node.member
+
+    if member in (
+      "assert_not_none",
+      "assert_none",
+      "expect_not_none",
+      "expect_none",
+    ):
+      opt_entry = next(
+        ((a, t) for a, t in visited if a.name == "opt"),
+        visited[0] if visited and visited[0][0].name is None else None,
+      )
+      if opt_entry is None:
+        self.error(
+          f"'{member}' requires an optional argument.",
+          node=call_node,
+        )
+        return PrimitiveType("none")
+      opt_arg, opt_type = opt_entry
+      is_none_type = isinstance(opt_type, NoneType) or (
+        isinstance(opt_type, PrimitiveType) and opt_type.name == "none"
+      )
+      if not isinstance(opt_type, OptionalType) and not is_none_type:
+        self.error(
+          f"'{member}' expects an optional argument (T?), got '{opt_type}'.",
+          node=opt_arg.expr,
+        )
+        return PrimitiveType("none")
+      if member == "assert_not_none" and isinstance(opt_type, OptionalType):
+        return opt_type.base_type
+      return PrimitiveType("none")
+
+    if member in ("assert_true", "assert_false", "expect_true", "expect_false"):
+      cond_entry = next(
+        ((a, t) for a, t in visited if a.name == "cond"),
+        visited[0] if visited and visited[0][0].name is None else None,
+      )
+      if (
+        cond_entry is not None
+        and isinstance(cond_entry[0].expr, BinaryOpNode)
+        and cond_entry[0].expr.op in ("==", "!=")
+      ):
+        bin_expr = cond_entry[0].expr
+        prefix = "assert" if member.startswith("assert_") else "expect"
+        is_positive = (member.endswith("_true") and bin_expr.op == "==") or (
+          member.endswith("_false") and bin_expr.op == "!="
+        )
+        is_none_cmp = (
+          isinstance(bin_expr.left, LiteralNode) and bin_expr.left.value is None
+        ) or (
+          isinstance(bin_expr.right, LiteralNode)
+          and bin_expr.right.value is None
+        )
+        if is_none_cmp:
+          suggested = f"{prefix}_none" if is_positive else f"{prefix}_not_none"
+        else:
+          suggested = f"{prefix}_eq" if is_positive else f"{prefix}_ne"
+        recv_prefix = (
+          f"{callee_node.receiver.name}."
+          if isinstance(callee_node.receiver, IdentifierNode)
+          else ""
+        )
+        self.warning(
+          f"Unidiomatic assertion '{member}' with '{bin_expr.op}' comparison.",
+          node=call_node,
+          hint=(
+            f"Use '{recv_prefix}{suggested}(...)' for clearer failure "
+            "diagnostics."
+          ),
+        )
+
+    return PrimitiveType("none")
 
   def _check_arguments(
     self,
