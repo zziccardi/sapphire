@@ -45,6 +45,8 @@ _KEYWORDS = [
   "none",
   "static",
   "clone",
+  "copy",
+  "move",
   "arena",
   "import",
   "export",

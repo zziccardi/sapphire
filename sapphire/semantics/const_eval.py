@@ -12,6 +12,7 @@ from sapphire.parser.ast import (
   CallNode,
   CastExprNode,
   CloneNode,
+  CopyNode,
   IdentifierNode,
   InterpolatedStringNode,
   LambdaNode,
@@ -43,6 +44,9 @@ _DISALLOWED_CONST_NODES = {
   ),
   MoveNode: (
     "Move expressions cannot be used in a compile-time constant expression."
+  ),
+  CopyNode: (
+    "Copy expressions cannot be used in a compile-time constant expression."
   ),
   LambdaNode: (
     "Lambda expressions cannot be used in a compile-time constant expression."

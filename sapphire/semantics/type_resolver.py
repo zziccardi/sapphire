@@ -317,6 +317,32 @@ class TypeResolverMixin(_TypeCheckerBase):
             self.error(
               "Constructor '__init__' must return void.", node=func_decl
             )
+        elif func_decl.name == "__copy__":
+          if struct_type.is_prototype:
+            self.error(
+              "Copy hook '__copy__' cannot be defined on a 'proto' struct; "
+              "use 'clone' for prototypal delegation.",
+              node=func_decl,
+            )
+          if member.modifier == "static":
+            self.error("Copy hook '__copy__' cannot be static.", node=func_decl)
+          if member.modifier == "var":
+            self.error(
+              "Copy hook '__copy__' cannot be declared 'var func'; 'self' must "
+              "be immutable.",
+              node=func_decl,
+            )
+          if len(func_decl.parameters) > 0:
+            self.error(
+              "Copy hook '__copy__' must take 0 parameters; 'self' is "
+              "implicitly available.",
+              node=func_decl,
+            )
+          if len(ret_type) != 1 or ret_type[0] != struct_type:
+            self.error(
+              f"Copy hook '__copy__' must return '{decl.struct_name}'.",
+              node=func_decl,
+            )
 
         if func_decl.name in struct_type.methods:
           self.error(

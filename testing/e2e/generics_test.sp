@@ -10,7 +10,7 @@ struct Box<T> {
 
 impl Box<T> {
   func get_item(): T {
-    return self.item;
+    return copy self.item;
   }
 }
 

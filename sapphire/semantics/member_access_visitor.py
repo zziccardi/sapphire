@@ -420,6 +420,12 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
       self.error("Destructor '__del__' cannot be manually invoked.")
       return PrimitiveType("none")
 
+    if node.member == "__copy__":
+      self.error(
+        "Copy hook '__copy__' cannot be manually invoked; use 'copy <expr>'."
+      )
+      return PrimitiveType("none")
+
     if self._is_struct_type_receiver(node.receiver):
       return self._resolve_struct_type_member_access(node, receiver_type)
 

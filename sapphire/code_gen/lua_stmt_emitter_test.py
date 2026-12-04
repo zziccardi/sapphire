@@ -278,7 +278,7 @@ class TestLuaStmtEmitter(unittest.TestCase):
         for x in range(0, 40) {
           row[x] = (x + y) % 3;
         }
-        grid[y] = row;
+        grid[y] = move row;
       }
       var total = 0;
       for rep in range(0, 20) {
@@ -357,7 +357,7 @@ class TestLuaStmtEmitter(unittest.TestCase):
         for x in range(0, 20) {
           row.push(x + y);
         }
-        rows.push(row);
+        rows.push(move row);
       }
       var m: [int: int] = {};
       for i in range(0, 20) {

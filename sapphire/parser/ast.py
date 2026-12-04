@@ -889,6 +889,13 @@ class MoveNode(ExprNode):
 
 
 @dataclass(eq=False)
+class CopyNode(ExprNode):
+  """Represents an explicit deep value copy expression (e.g. 'copy value')."""
+
+  expr: ASTNode
+
+
+@dataclass(eq=False)
 class LambdaParamNode(ASTNode):
   """Represents a parameter in a lambda expression."""
 

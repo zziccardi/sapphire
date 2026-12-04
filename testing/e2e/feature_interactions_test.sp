@@ -64,7 +64,7 @@ func test_deep_optional_chaining_on_structs(): int {
 
   let item = Item { kind = ItemKind.Potion, value = 42 };
   let bag = Bag { items = [item], capacity = 50 };
-  let p2 = Player { bag = bag };
+  let p2 = Player { bag = move bag };
   let c2 = p2.bag?.capacity ?? -1;
 
   return c1 + c2;

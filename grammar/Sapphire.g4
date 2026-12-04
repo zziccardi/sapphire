@@ -259,6 +259,7 @@ nonLambdaExpression
     | (SUB | ADD | NOT) nonLambdaExpression                                                     # UnaryExpr
     | CLONE postfixExpression (LBRACE statement* RBRACE)? (IN postfixExpression)?               # CloneExpr
     | MOVE IDENTIFIER                                                                           # MoveExpr
+    | COPY postfixExpression                                                                    # CopyExpr
     | nonLambdaExpression AS type                                                               # CastExpr
     | nonLambdaExpression (MUL | DIV | MOD) nonLambdaExpression                                 # MultiplicativeExpr
     | nonLambdaExpression (ADD | SUB) nonLambdaExpression                                       # AdditiveExpr
@@ -371,6 +372,7 @@ IN : 'in';
 STATIC : 'static';
 CLONE : 'clone';
 MOVE : 'move';
+COPY : 'copy';
 IF : 'if';
 ELSE : 'else';
 GUARD : 'guard';

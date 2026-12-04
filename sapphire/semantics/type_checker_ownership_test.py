@@ -469,7 +469,11 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         let b = a; // Error: cannot copy move-only type Ref<Point>
       }
       """)
-    self.assertIn("Cannot copy move-only type 'Ref<Point>'; use explicit 'move a' to transfer ownership.", str(ctx.exception))
+    self.assertIn(
+      "Cannot implicitly copy move-only type 'Ref<Point>'; use explicit "
+      "'move a' to transfer ownership or 'copy a' to duplicate.",
+      str(ctx.exception),
+    )
 
   def test_ref_explicit_move_succeeds_and_invalidates_source(self):
     """Verifies that 'let b = move a;' succeeds and invalidates 'a'."""
@@ -647,7 +651,10 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         let s = SharedRef(r);
       }
       """)
-    self.assertIn("Cannot copy move-only type 'Ref<Box>'; use explicit 'move r'", str(ctx.exception))
+    self.assertIn(
+      "Cannot implicitly copy move-only type 'Ref<Box>'; use explicit 'move r'",
+      str(ctx.exception),
+    )
 
     # 7. SharedRef<T> type mismatch via explicit type_args on CallNode
     checker2 = TypeChecker()
@@ -679,7 +686,11 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         r2 = r1;
       }
       """)
-    self.assertIn("Cannot copy move-only type 'Ref<Box>'; use explicit 'move r1'", str(ctx.exception))
+    self.assertIn(
+      "Cannot implicitly copy move-only type 'Ref<Box>'; use explicit "
+      "'move r1'",
+      str(ctx.exception),
+    )
 
   def test_substitute_type_params_and_bare_smart_ref_type_nodes(self):
     """Verifies _substitute_type_params for composite types and bare Ref/SharedRef/WeakRef type resolution."""
@@ -1708,6 +1719,240 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         self._check(main_code, source_file_path=main_path)
       self.assertIn("encapsulated struct 'Secret'", str(ctx_enc.exception))
 
+  def test_implicit_copy_boundary_flat_vs_nontrivial(self):
+    """Verifies flat structs/fixed arrays copy implicitly while dynamic collections require move/copy."""
+    # Allowed: flat structs, nested flat structs, String, fixed [int; 2], proto handle
+    self._check("""
+    struct Point { var x: float; var y: float; }
+    struct Rect { var origin: Point; var label: String; var bounds: [int; 2]; }
+    proto Enemy { var hp: int; }
+    func ok() {
+      var a = Arena();
+      let p1 = Point { x = 1.0, y = 2.0 };
+      let p2 = p1;
+      let r1 = Rect { origin = p1, label = "box", bounds = [1, 2] };
+      let r2 = r1;
+      let e1 = Enemy { hp = 10 } in a;
+      let e2 = e1;
+    }
+    """)
+
+    # Rejected: dynamic array implicit copy
+    with self.assertRaises(SemanticError) as ctx1:
+      self._check("""
+      func bad() {
+        let a: [int] = [1, 2, 3];
+        let b = a;
+      }
+      """)
+    self.assertIn("Cannot implicitly copy non-trivial type '[int]'", str(ctx1.exception))
+
+    # Rejected: map implicit copy
+    with self.assertRaises(SemanticError) as ctx2:
+      self._check("""
+      func bad() {
+        let m: [String: int] = {"a": 1};
+        let m2 = m;
+      }
+      """)
+    self.assertIn("Cannot implicitly copy non-trivial type '[String: int]'", str(ctx2.exception))
+
+    # Rejected: struct containing dynamic array implicit copy
+    with self.assertRaises(SemanticError) as ctx3:
+      self._check("""
+      struct Bag { var items: [String]; }
+      func bad() {
+        let b1 = Bag { items = ["sword"] };
+        let b2 = b1;
+      }
+      """)
+    self.assertIn("Cannot implicitly copy non-trivial type 'Bag'", str(ctx3.exception))
+
+    # Rejected: returning borrowed dynamic array without explicit copy
+    with self.assertRaises(SemanticError) as ctx4:
+      self._check("""
+      func bad(items: [int]): [int] {
+        return items;
+      }
+      """)
+    self.assertIn("use 'copy items' explicitly", str(ctx4.exception))
+
+    # Allowed: explicit move and explicit copy on collections, structs, fields, params, Ref<T>
+    self._check("""
+    struct Bag { var items: [String]; }
+    func dup_param(items: [int]): [int] {
+      return copy items;
+    }
+    func ok() {
+      let a: [int] = [1, 2];
+      let b = copy a;
+      let c = move a;
+      let bag = Bag { items = ["a"] };
+      let bag2 = copy bag;
+      let items_copy = copy bag.items;
+      let r = Ref(42);
+      let r2 = copy r;
+    }
+    """)
+
+  def test_copy_dunder_validation_and_semantics(self):
+    """Verifies __copy__() signature checks, opt-out of implicit copy, RAII copy, and inheritance."""
+    # Valid custom __copy__ on flat struct opts it out of implicit copy
+    with self.assertRaises(SemanticError) as ctx_flat:
+      self._check("""
+      struct Token { var id: int; }
+      impl Token {
+        func __copy__(): Token {
+          return Token { id = self.id + 1 };
+        }
+      }
+      func bad() {
+        let t1 = Token { id = 1 };
+        let t2 = t1;
+      }
+      """)
+    self.assertIn("Cannot implicitly copy non-trivial type 'Token'", str(ctx_flat.exception))
+
+    # Explicit copy works on custom __copy__ and RAII (__del__ + __copy__) structs
+    self._check("""
+    struct Resource { var id: int; }
+    impl Resource {
+      func __del__() {}
+      func __copy__(): Resource {
+        return Resource { id = self.id };
+      }
+    }
+    func ok() {
+      let r1 = Resource { id = 1 };
+      let r2 = copy r1;
+    }
+    """)
+
+    # Manual invocation x.__copy__() rejected
+    with self.assertRaises(SemanticError) as ctx_manual:
+      self._check("""
+      struct Token { var id: int; }
+      impl Token {
+        func __copy__(): Token { return Token { id = self.id }; }
+      }
+      func bad() {
+        let t = Token { id = 1 };
+        let t2 = t.__copy__();
+      }
+      """)
+    self.assertIn("cannot be manually invoked", str(ctx_manual.exception))
+
+    # Invalid signatures: static, var func, parameters, wrong return type, proto
+    for bad_code, expected in [
+      (
+        "struct S { var x: int; }\nimpl S { static func __copy__(): S { return S { x = 0 }; } }",
+        "cannot be static",
+      ),
+      (
+        "struct S { var x: int; }\nimpl S { var func __copy__(): S { return S { x = self.x }; } }",
+        "cannot be declared 'var func'",
+      ),
+      (
+        "struct S { var x: int; }\nimpl S { func __copy__(n: int): S { return S { x = n }; } }",
+        "must take 0 parameters",
+      ),
+      (
+        "struct S { var x: int; }\nimpl S { func __copy__(): int { return self.x; } }",
+        "must return 'S'",
+      ),
+      (
+        "proto P { var x: int; }\nimpl P { func __copy__(): P { return self; } }",
+        "cannot be defined on a 'proto' struct",
+      ),
+    ]:
+      with self.assertRaises(SemanticError) as ctx_sig:
+        self._check(bad_code)
+      self.assertIn(expected, str(ctx_sig.exception))
+
+    # Inheritance: Child : Parent does NOT auto-synthesize copy when Parent defines __copy__
+    with self.assertRaises(SemanticError) as ctx_inh:
+      self._check("""
+      struct Parent { var x: int; }
+      impl Parent {
+        func __copy__(): Parent { return Parent { x = self.x }; }
+      }
+      struct Child : Parent { var y: int; }
+      func bad() {
+        let c = Child { x = 1, y = 2 };
+        let c2 = copy c;
+      }
+      """)
+    self.assertIn("parent struct defines custom '__copy__'", str(ctx_inh.exception))
+
+  def test_copy_rejected_on_uncopyable_types_and_allowed_across_yield(self):
+    """Verifies copy rejection on proto/SharedRef/Arena/RAII and yield safety for [int]."""
+    # proto rejected at top level, but allowed inside struct/array fields
+    with self.assertRaises(SemanticError) as ctx_proto:
+      self._check("""
+      proto Enemy { var hp: int; }
+      func bad() {
+        var a = Arena();
+        let e = Enemy { hp = 10 } in a;
+        let e2 = copy e;
+      }
+      """)
+    self.assertIn("use 'clone'", str(ctx_proto.exception))
+
+    self._check("""
+    proto Enemy { var hp: int; }
+    struct Squad { var members: [Enemy]; }
+    func ok() {
+      var a = Arena();
+      let e = Enemy { hp = 10 } in a;
+      let s1 = Squad { members = [e] };
+      let s2 = copy s1;
+    }
+    """)
+
+    # SharedRef rejected
+    with self.assertRaises(SemanticError) as ctx_sr:
+      self._check("""
+      func bad() {
+        let s = SharedRef(10);
+        let s2 = copy s;
+      }
+      """)
+    self.assertIn("call '.share()'", str(ctx_sr.exception))
+
+    # Arena rejected
+    with self.assertRaises(SemanticError) as ctx_arena:
+      self._check("""
+      func bad() {
+        var a = Arena();
+        let a2 = copy a;
+      }
+      """)
+    self.assertIn("is not copyable", str(ctx_arena.exception))
+
+    # RAII struct without __copy__ rejected
+    with self.assertRaises(SemanticError) as ctx_raii:
+      self._check("""
+      struct Handle { var fd: int; }
+      impl Handle { func __del__() {} }
+      func bad() {
+        let h = Handle { fd = 1 };
+        let h2 = copy h;
+      }
+      """)
+    self.assertIn("defines '__del__'", str(ctx_raii.exception))
+
+    # Coroutine yield still permits local [int] and plain structs containing [int]
+    self._check("""
+    struct Bag { var items: [int]; }
+    func gen(): Coroutine<int> {
+      var xs: [int] = [1, 2];
+      let b = Bag { items = [3] };
+      yield xs[0];
+      yield b.items[0];
+    }
+    """)
+
 
 if __name__ == "__main__":
   unittest.main()
+

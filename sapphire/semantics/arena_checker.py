@@ -17,6 +17,7 @@ from sapphire.parser.ast import (
   CallNode,
   CastExprNode,
   CloneNode,
+  CopyNode,
   ExprStmtNode,
   ForNode,
   IdentifierNode,
@@ -716,6 +717,9 @@ class ArenaChecker:
         )
       return _dedup_deps(deps)
 
+    if isinstance(node, CopyNode):
+      return ArenaChecker.collect_arena_deps(symbol_table, node.expr, checker)
+
     if isinstance(node, (IdentifierNode, MoveNode)):
       return ArenaChecker._collect_symbol_arena_deps(symbol_table, node.name)
 
@@ -884,7 +888,7 @@ class ArenaChecker:
         for arg in node.arguments
       )
 
-    if isinstance(node, CloneNode):
+    if isinstance(node, (CloneNode, CopyNode)):
       return ArenaChecker._expr_may_carry_param_arena_ref(
         symbol_table, node.expr, checker
       )

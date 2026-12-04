@@ -851,6 +851,46 @@ class TestASTBuilder(unittest.TestCase):
     with self.assertRaises(SyntaxError):
       self._get_ast("let x = move;")
 
+  def test_copy_expression_variants(self):
+    """Verifies parsing of explicit copy expressions across postfix operands."""
+    from sapphire.parser.ast import (
+      BinaryOpNode,
+      CopyNode,
+      IndexExprNode,
+      MemberAccessNode,
+    )
+
+    ast = self._get_ast("""
+    func run() {
+      let a = copy x;
+      let b = copy obj.items;
+      let c = copy arr[0];
+      let d = copy get_items();
+      let eq = copy x == copy y;
+    }
+    """)
+    stmts = ast.declarations[0].body.statements
+    self.assertIsInstance(stmts[0].expr, CopyNode)
+    self.assertIsInstance(stmts[0].expr.expr, IdentifierNode)
+    self.assertEqual(stmts[0].expr.expr.name, "x")
+
+    self.assertIsInstance(stmts[1].expr, CopyNode)
+    self.assertIsInstance(stmts[1].expr.expr, MemberAccessNode)
+
+    self.assertIsInstance(stmts[2].expr, CopyNode)
+    self.assertIsInstance(stmts[2].expr.expr, IndexExprNode)
+
+    self.assertIsInstance(stmts[3].expr, CopyNode)
+    self.assertIsInstance(stmts[3].expr.expr, CallNode)
+
+    self.assertIsInstance(stmts[4].expr, BinaryOpNode)
+    self.assertEqual(stmts[4].expr.op, "==")
+    self.assertIsInstance(stmts[4].expr.left, CopyNode)
+    self.assertIsInstance(stmts[4].expr.right, CopyNode)
+
+    with self.assertRaises(SyntaxError):
+      self._get_ast("let x = copy;")
+
   def test_match_identifier_patterns_not_hijacked_by_lambda(self):
     """Verifies match arms with bare identifiers and lambda bodies parse cleanly."""
     from sapphire.parser.ast import (

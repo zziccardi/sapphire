@@ -284,6 +284,11 @@ class SapphireVisitor(ParseTreeVisitor):
         return self.visitChildren(ctx)
 
 
+    # Visit a parse tree produced by SapphireParser#CopyExpr.
+    def visitCopyExpr(self, ctx:SapphireParser.CopyExprContext):
+        return self.visitChildren(ctx)
+
+
     # Visit a parse tree produced by SapphireParser#CoalesceExpr.
     def visitCoalesceExpr(self, ctx:SapphireParser.CoalesceExprContext):
         return self.visitChildren(ctx)

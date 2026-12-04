@@ -350,17 +350,34 @@ class TypeChecker(
       if isinstance(expr_node, IdentifierNode) and not isinstance(
         expr_node, MoveNode
       ):
-        self.error(
-          f"Cannot copy move-only type '{expr_type}'; use explicit 'move "
-          f"{expr_node.name}' to transfer ownership.",
-          node=diag_node,
-        )
+        ok_copy, _ = expr_type.is_explicitly_copyable_type(self.symbol_table)
+        if ok_copy:
+          self.error(
+            f"Cannot implicitly copy move-only type '{expr_type}'; use "
+            f"explicit 'move {expr_node.name}' to transfer ownership or "
+            f"'copy {expr_node.name}' to duplicate.",
+            node=diag_node,
+          )
+        else:
+          self.error(
+            f"Cannot copy move-only type '{expr_type}'; use explicit 'move "
+            f"{expr_node.name}' to transfer ownership.",
+            node=diag_node,
+          )
       elif isinstance(expr_node, (MemberAccessNode, IndexExprNode)):
-        self.error(
-          f"Cannot copy or partially move move-only type '{expr_type}' out of "
-          "a field or collection index.",
-          node=diag_node,
-        )
+        ok_copy, _ = expr_type.is_explicitly_copyable_type(self.symbol_table)
+        if ok_copy:
+          self.error(
+            f"Cannot implicitly copy or partially move type '{expr_type}' out "
+            "of a field or collection index; use 'copy <expr>' explicitly.",
+            node=diag_node,
+          )
+        else:
+          self.error(
+            f"Cannot copy or partially move move-only type '{expr_type}' out "
+            "of a field or collection index.",
+            node=diag_node,
+          )
     elif expr_type.is_shared_ref_lvalue_type():
       if isinstance(expr_node, IdentifierNode) and not isinstance(
         expr_node, MoveNode
@@ -374,6 +391,22 @@ class TypeChecker(
         self.error(
           "Cannot implicitly copy 'SharedRef' from a field or collection "
           "index; call '.share()' explicitly.",
+          node=diag_node,
+        )
+    elif not expr_type.is_implicitly_copyable_type(self.symbol_table):
+      if isinstance(expr_node, IdentifierNode) and not isinstance(
+        expr_node, MoveNode
+      ):
+        self.error(
+          f"Cannot implicitly copy non-trivial type '{expr_type}'; use "
+          f"explicit 'move {expr_node.name}' to transfer ownership or "
+          f"'copy {expr_node.name}' to duplicate.",
+          node=diag_node,
+        )
+      elif isinstance(expr_node, (MemberAccessNode, IndexExprNode)):
+        self.error(
+          f"Cannot implicitly copy non-trivial type '{expr_type}' from a "
+          "field or collection index; use 'copy <expr>' explicitly.",
           node=diag_node,
         )
 
@@ -431,6 +464,13 @@ class TypeChecker(
           f"Cannot implicitly copy 'SharedRef' variable '{ret_expr.name}' on "
           "return; "
           f"call '{ret_expr.name}.share()'.",
+          node=diag_node,
+        )
+      elif not ret_type.is_implicitly_copyable_type(self.symbol_table):
+        self.error(
+          f"Cannot implicitly copy borrowed or global value "
+          f"'{ret_expr.name}' of non-trivial type '{ret_type}' on return; "
+          f"use 'copy {ret_expr.name}' explicitly.",
           node=diag_node,
         )
       return

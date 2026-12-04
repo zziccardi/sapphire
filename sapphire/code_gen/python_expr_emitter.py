@@ -13,6 +13,7 @@ from sapphire.parser.ast import (
   CallNode,
   CastExprNode,
   CloneNode,
+  CopyNode,
   IdentifierNode,
   IndexExprNode,
   InterpolatedStringNode,
@@ -421,6 +422,55 @@ class PythonExprMixin(_PythonTranspilerBase):
     py_name = self._resolve_var_name(node.name)
     self._record_move(py_name)
     self.emit(py_name)
+
+  def visit_CopyNode(self, node: CopyNode) -> None:
+    from sapphire.semantics.types import OptionalType, RefType, StructType
+
+    inferred = self.get_inferred_type(node.expr)
+    is_opt = isinstance(inferred, OptionalType)
+    unwrapped = inferred.base_type if is_opt else inferred
+    if not is_opt and isinstance(unwrapped, StructType):
+      if unwrapped.has_custom_copy or (
+        unwrapped.name in self.structs_with_custom_copy
+      ):
+        if self._is_plain_local_var(node.expr):
+          self.visit(node.expr)
+          self.emit(".__copy__()")
+        else:
+          self.emit("_sapphire_unwrap_read(")
+          self.visit(node.expr)
+          self.emit(").__copy__()")
+        return
+    if not is_opt and isinstance(unwrapped, RefType):
+      self.emit("_sapphire_copy(")
+      self.visit(node.expr)
+      self.emit(", _copy_refs=True)")
+      return
+    kind, kind_t = self._classify_value_copy(node.expr)
+    if kind in ("SHALLOW_ARRAY", "SHALLOW_MAP"):
+      if self._is_plain_local_var(node.expr):
+        self.visit(node.expr)
+        self.emit(".copy()")
+      else:
+        self.emit("_sapphire_unwrap_read(")
+        self.visit(node.expr)
+        self.emit(").copy()")
+    elif kind == "FLAT_STRUCT" and kind_t is not None:
+      cls_name = self._mangle_dotted(kind_t.name)
+      if self._is_plain_local_var(node.expr):
+        self.emit(f"{cls_name}._sp_copy(")
+        self.visit(node.expr)
+        self.emit(")")
+      else:
+        self.emit(f"{cls_name}._sp_copy(_sapphire_unwrap_read(")
+        self.visit(node.expr)
+        self.emit("))")
+    elif inferred is not None and self._is_immutable_value_type(inferred):
+      self.visit(node.expr)
+    else:
+      self.emit("_sapphire_copy(")
+      self.visit(node.expr)
+      self.emit(", _copy_refs=True)")
 
   def visit_LambdaNode(self, node: LambdaNode) -> None:
     if id(node) in self._lifted_lambdas:

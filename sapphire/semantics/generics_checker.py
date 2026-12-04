@@ -308,6 +308,29 @@ class GenericsChecker:
                   checker.error("Constructor '__init__' cannot be static.")
                 if not GenericsChecker._is_void_return(ret_t):
                   checker.error("Constructor '__init__' must return void.")
+              elif func_decl.name == "__copy__":
+                if mono_struct_type.is_prototype:
+                  checker.error(
+                    "Copy hook '__copy__' cannot be defined on a 'proto' "
+                    "struct; use 'clone' for prototypal delegation."
+                  )
+                if member.modifier == "static":
+                  checker.error("Copy hook '__copy__' cannot be static.")
+                if member.modifier == "var":
+                  checker.error(
+                    "Copy hook '__copy__' cannot be declared 'var func'; "
+                    "'self' must be immutable."
+                  )
+                if len(func_decl.parameters) > 0:
+                  checker.error(
+                    "Copy hook '__copy__' must take 0 parameters; 'self' is "
+                    "implicitly available."
+                  )
+                if len(ret_t) != 1 or ret_t[0] != mono_struct_type:
+                  checker.error(
+                    f"Copy hook '__copy__' must return "
+                    f"'{mono_struct_type.name}'."
+                  )
 
               if func_decl.name in mono_struct_type.methods:
                 checker.error(

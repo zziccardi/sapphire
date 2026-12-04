@@ -70,11 +70,11 @@ let TEMPLATE_UNIT = OuterUnit {};
 
 @test
 func test_nested_value_struct_deep_copy_isolation(): int {
-  var copy_a = TEMPLATE_UNIT;
+  var copy_a = copy TEMPLATE_UNIT;
   copy_a.mid.inner.hp = 3;
   copy_a.mid.tags.push(99);
 
-  let copy_b = TEMPLATE_UNIT;
+  let copy_b = copy TEMPLATE_UNIT;
   // copy_a.mid.inner.hp (3) + copy_b.mid.inner.hp (20) +
   // TEMPLATE_UNIT.mid.inner.hp (20) + copy_b.mid.tags.size() (2) = 45
   return copy_a.mid.inner.hp + copy_b.mid.inner.hp +

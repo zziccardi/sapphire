@@ -218,6 +218,13 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_move_reinitialization": 15,
         "test_shared_ref_explicit_share_and_move": 20,
     },
+    "explicit_copy_test.sp": {
+        "test_explicit_copy_collections_and_struct": 249,
+        "test_custom_copy_dunder_and_nested_dispatch": 11,
+        "test_raii_struct_with_custom_copy_lifo_cleanup": 2002,
+        "test_explicit_copy_ref_deep_independence": 65,
+        "test_explicit_copy_preserves_proto_identity": 104,
+    },
     "heap_smart_refs_test.sp": {
         "test_unique_ref": 42,
         "test_shared_ref_cycle_breaking": 42,
