@@ -316,7 +316,7 @@ includes. In the initial release, Sapphire makes several explicit trade-offs:
   (with an experimental LLVM IR generator). This enables immediate host
   interoperability and fast iteration on semantics, while deferring bare-metal
   native lowering (unboxed stack layouts, RVO, closed tagged unions, and
-  isolate concurrency) to a dedicated native compiler phase.
+  isolate concurrency) to the [native backend roadmap](roadmap.md).
 * **No algebraic payload enums yet**: `enum` types are currently integer- or
   string-backed rather than tagged unions with per-variant payloads. Fallible
   functions that need richer failure detail than `T?` return multiple values
@@ -335,6 +335,8 @@ includes. In the initial release, Sapphire makes several explicit trade-offs:
 ## Further reading
 
 * [Quickstart](quickstart.md) — Install Sapphire and run your first program.
+* [Roadmap and native backend](roadmap.md) — What ships in `0.1.0` today vs.
+  the planned native AOT compiler and post-0.1 exploration.
 * [Language specification](SPEC.md) — Complete formal rules for syntax, types,
   ownership, arenas, traits, and coroutines.
 * [Host interop & Love2D](host_interop.md) — Binding Lua and Python host APIs,

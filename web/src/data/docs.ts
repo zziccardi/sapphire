@@ -74,6 +74,13 @@ export const DOC_PAGES: DocPageMeta[] = [
     summary: 'ANTLR4 parser, AST, semantic passes, arena escape checker, and code generators.',
   },
   {
+    slug: 'roadmap',
+    file: 'roadmap.md',
+    title: 'Roadmap & Native Backend',
+    group: 'Compiler & Contributing',
+    summary: 'What ships in 0.1.0 today, the planned native AOT/LLVM compiler, and post-0.1 exploration.',
+  },
+  {
     slug: 'testing',
     file: 'testing.md',
     title: 'Testing Framework',

@@ -42,5 +42,7 @@ rendered docs and try code in the browser at
 
 * [compiler.md](compiler.md) — Compiler pipeline architecture (ANTLR4, AST,
   semantic passes, transpilers, and LSP).
+* [roadmap.md](roadmap.md) — What is available in `0.1.0` today, the native
+  AOT backend roadmap, and post-0.1 language exploration.
 * [development.md](development.md) — Local development setup, test commands,
   and tooling workflow.

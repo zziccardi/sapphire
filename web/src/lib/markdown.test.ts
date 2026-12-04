@@ -13,6 +13,9 @@ describe('markdown helpers', () => {
     expect(rewriteMarkdownHref('design.md#deliberate-omissions-and-trade-offs')).toBe(
       '/docs/design#deliberate-omissions-and-trade-offs',
     );
+    expect(rewriteMarkdownHref('roadmap.md#native-aot-backend-roadmap')).toBe(
+      '/docs/roadmap#native-aot-backend-roadmap',
+    );
     expect(rewriteMarkdownHref('ai_agents.md#common-agent-pitfalls')).toBe('/docs/ai-agents#common-agent-pitfalls');
     expect(rewriteMarkdownHref('host_interop.md#love2d-interop')).toBe('/docs/host-interop#love2d-interop');
     expect(rewriteMarkdownHref('lua_comparison.md')).toBe('/compare/lua');
