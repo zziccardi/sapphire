@@ -18,6 +18,13 @@ export const DOC_PAGES: DocPageMeta[] = [
     summary: 'Install the CLI and VS Code extension, run your first program, and launch a Love2D project.',
   },
   {
+    slug: 'design',
+    file: 'design.md',
+    title: 'Core Design Ideas',
+    group: 'Getting Started',
+    summary: 'The six distinctive ideas behind Sapphire—prototypes in arenas, lifetime-free safety, delegation, encapsulation, and trade-offs.',
+  },
+  {
     slug: 'host-interop',
     file: 'host_interop.md',
     title: 'Host Interop & Love2D',
