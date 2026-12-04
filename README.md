@@ -22,39 +22,37 @@
 <p align="center">
   <a href="https://zziccardi.github.io/sapphire/">Website</a> ·
   <a href="https://zziccardi.github.io/sapphire/playground/">Playground</a> ·
+  <a href="https://zziccardi.github.io/sapphire/docs/design">Design ideas</a> ·
   <a href="https://zziccardi.github.io/sapphire/docs/quickstart">Quickstart</a> ·
   <a href="https://zziccardi.github.io/sapphire/docs/spec">Language spec</a> ·
+  <a href="https://zziccardi.github.io/sapphire/docs/roadmap">Roadmap</a> ·
   <a href="https://github.com/zziccardi/sapphire/blob/main/samples/README.md">Examples</a> ·
   <a href="https://github.com/zziccardi/sapphire/blob/main/CONTRIBUTING.md">Contributing</a>
 </p>
 
-Sapphire is a statically typed general-purpose programming language that
-combines the **safety and performance** of modern systems languages with the
-**rapid-prototyping ergonomics** of dynamic languages. While general-purpose in
-design, its deterministic memory model, lexical arenas, and live-reload
-capabilities make it especially well-suited for simulations, interactive
-applications, and game engines.
+Sapphire is a statically typed general-purpose programming language that pairs
+**systems-style memory safety** (ownership, call-site borrowing exclusivity,
+RAII, and lexical arenas without lifetime annotations) with the
+**rapid-prototyping ergonomics** of dynamic languages (opt-in prototypal state
+delegation, named arguments, and live hot-reloading).
 
 Try Sapphire in your browser right now in the
-[interactive playground](https://zziccardi.github.io/sapphire/playground/), or
-browse the [documentation site](https://zziccardi.github.io/sapphire/docs/).
+[interactive playground](https://zziccardi.github.io/sapphire/playground/),
+read the [core design ideas](docs/design.md), or browse the
+[documentation site](https://zziccardi.github.io/sapphire/docs/).
 
-By resolving polymorphism at compile time and restricting prototypal inheritance
-to be data-only, Sapphire enables runtime object modification without
-virtual-method tables, reference-cycle overhead, or lifetime annotations.
+Today's `0.1.x` toolchain compiles `.sp` files to readable **Python** and
+**Lua** (including LuaJIT and host environments such as Love2D), shipping with
+a strict static analyzer, V3 source maps, stack-trace demangling, `--dev` live
+hot-reloading, a native `@test` runner, an LSP server, and a VS Code extension.
 
-This repository contains the ANTLR4 grammar, abstract syntax tree (AST) builder,
-semantic analyzer, type checker, transpilation backends that compile Sapphire
-source code (`.sp`) into executable Python or Lua, a built-in testing
-runner, a Language Server Protocol (LSP) server, a VS Code extension, and the
-documentation website.
-
-The project is a **work in progress**. The [language spec](docs/SPEC.md) may
-change significantly over time. For now the transpiler toolchain targets Python
-and Lua to facilitate rapid iteration and scripting-engine integration; once the
-language design is finalized, I'd like to introduce a proper native compiler
-(likely built in Rust) to enable the memory-safety and performance features
-described in the spec.
+Sapphire is an **early alpha**—the [language spec](docs/SPEC.md) may evolve
+before `1.0`. Transpiling to Python and Lua lets the language design, static
+safety model, and host-interop workflow mature rapidly; once semantics
+stabilize, a dedicated native AOT compiler (planned in Rust targeting LLVM)
+will realize the unboxed stack layout, closed-world tagged unions, RVO, and
+isolate concurrency described in the
+[roadmap & native backend guide](docs/roadmap.md).
 
 ## Sapphire at a glance
 
@@ -134,8 +132,11 @@ func main() {
 * **Zero-vtable traits**: Traits define statically checked contracts
   (`trait Damageable`) with **default method bodies**, **transitive
   inheritance** across `struct Child: Parent`, and **partial overrides** in
-  `impl Trait for Child`. Heterogeneous collections (`[Damageable]`) eliminate
-  vtables and fat pointers via compiler-synthesized closed tagged unions.
+  `impl Trait for Child`. In the current transpilers, trait contracts are
+  checked statically and erased at runtime; the
+  [native backend roadmap](docs/roadmap.md) lowers heterogeneous collections
+  (`[Damageable]`) to closed-world tagged unions without vtables or fat
+  pointers.
 * **Structural delegation**: Structs compose and forward fields/methods
   statically (`struct Position: Vector2`) without runtime overhead or OOP
   boilerplate. Struct up-casting (`Child as Parent`) is prohibited to prevent
@@ -152,7 +153,8 @@ func main() {
   prevent overlapping mutable borrows without lifetime syntax.
 * **Deterministic RAII & `move` semantics**: Structs support LIFO destructors
   (`__del__`), explicit ownership transfer (`move x`) with compile-time
-  use-after-move checks, and return-value optimization (RVO).
+  use-after-move checks, conditional-move drop flags, and value-return elision
+  (RVO in the planned native backend).
 * **Smart references & arenas**: Exclusive heap ownership (`Ref<T>`),
   read-only reference-counted sharing (`SharedRef<T>`), cycle-safe weak handles
   (`WeakRef<T>`), and lexically scoped `Arena` teardown.
@@ -265,6 +267,7 @@ sapphire lsp
 
 * `docs/`: Core documentation (see [docs/README.md](docs/README.md)) including
   the [quickstart guide](docs/quickstart.md),
+  [core design ideas](docs/design.md),
   [host interop & Love2D guide](docs/host_interop.md),
   [language spec](docs/SPEC.md), [style guide](docs/style_guide.md),
   [C++ comparison](docs/cpp_comparison.md),
@@ -272,6 +275,7 @@ sapphire lsp
   [Rust comparison](docs/rust_comparison.md),
   [Swift comparison](docs/swift_comparison.md),
   [compiler architecture](docs/compiler.md),
+  [roadmap & native backend](docs/roadmap.md),
   [development guide](docs/development.md), [builtins](docs/builtins.md),
   [standard library](docs/stdlib.md), and [testing guide](docs/testing.md).
 * `grammar/`: ANTLR4 grammar specification (`Sapphire.g4`).
