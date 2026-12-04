@@ -503,6 +503,15 @@ class SapphireListener(ParseTreeListener):
         pass
 
 
+    # Enter a parse tree produced by SapphireParser#CopyExpr.
+    def enterCopyExpr(self, ctx:SapphireParser.CopyExprContext):
+        pass
+
+    # Exit a parse tree produced by SapphireParser#CopyExpr.
+    def exitCopyExpr(self, ctx:SapphireParser.CopyExprContext):
+        pass
+
+
     # Enter a parse tree produced by SapphireParser#CoalesceExpr.
     def enterCoalesceExpr(self, ctx:SapphireParser.CoalesceExprContext):
         pass

@@ -22,6 +22,7 @@ from sapphire.parser.ast import (
   CastExprNode,
   CloneNode,
   ContinueNode,
+  CopyNode,
   DeclNode,
   EllipsisPatternNode,
   EnumDeclNode,
@@ -913,6 +914,10 @@ class ASTBuilder(SapphireVisitor):
       node.name_column = token.column
       node.name_length = len(name)
     return node
+
+  def visitCopyExpr(self, ctx: SapphireParser.CopyExprContext) -> CopyNode:
+    expr = self.visit(ctx.postfixExpression())
+    return CopyNode(expr)
 
   def visitIndexExpr(
     self, ctx: SapphireParser.IndexExprContext

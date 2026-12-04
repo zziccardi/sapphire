@@ -13,6 +13,7 @@ from sapphire.parser.ast import (
   CallNode,
   CastExprNode,
   CloneNode,
+  CopyNode,
   IdentifierNode,
   IndexExprNode,
   InterpolatedStringNode,
@@ -421,6 +422,11 @@ class PythonExprMixin(_PythonTranspilerBase):
     py_name = self._resolve_var_name(node.name)
     self._record_move(py_name)
     self.emit(py_name)
+
+  def visit_CopyNode(self, node: CopyNode) -> None:
+    self.emit("_sapphire_copy(")
+    self.visit(node.expr)
+    self.emit(")")
 
   def visit_LambdaNode(self, node: LambdaNode) -> None:
     if id(node) in self._lifted_lambdas:

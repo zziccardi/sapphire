@@ -24,6 +24,7 @@ from sapphire.parser.ast import (
   CastExprNode,
   CloneNode,
   ContinueNode,
+  CopyNode,
   EllipsisPatternNode,
   EnumDeclNode,
   ExportStmtNode,
@@ -1298,6 +1299,9 @@ class BaseTranspiler(ABC):
 
   @abstractmethod
   def visit_MoveNode(self, node: MoveNode) -> None: ...
+
+  @abstractmethod
+  def visit_CopyNode(self, node: CopyNode) -> None: ...
 
   @abstractmethod
   def visit_LambdaNode(self, node: LambdaNode) -> None: ...

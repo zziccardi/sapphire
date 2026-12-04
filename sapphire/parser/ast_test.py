@@ -100,6 +100,18 @@ class TestASTNodes(unittest.TestCase):
     self.assertEqual(node_dict["node_type"], "MoveNode")
     self.assertEqual(node_dict["name"], "resource")
 
+  def test_copy_node(self):
+    """Verifies CopyNode structure and serialization."""
+    from sapphire.parser.ast import CopyNode
+
+    inner = IdentifierNode("items")
+    node = CopyNode(inner)
+    self.assertIs(node.expr, inner)
+
+    node_dict = node.to_dict()
+    self.assertEqual(node_dict["node_type"], "CopyNode")
+    self.assertEqual(node_dict["expr"]["name"], "items")
+
   def test_list_serialization_and_repr(self):
     """Verifies that lists containing AST nodes and non-AST elements serialize, and repr works."""
     from sapphire.parser.ast import ProgramNode

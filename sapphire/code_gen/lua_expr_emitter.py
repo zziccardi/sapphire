@@ -12,6 +12,7 @@ from sapphire.parser.ast import (
   CallNode,
   CastExprNode,
   CloneNode,
+  CopyNode,
   IdentifierNode,
   IndexExprNode,
   InterpolatedStringNode,
@@ -777,6 +778,11 @@ class LuaExprMixin(_LuaTranspilerBase):
     m_name = self._identifier_map.get(node.name, self._mangle_name(node.name))
     self._record_move(m_name)
     self.emit(m_name)
+
+  def visit_CopyNode(self, node: CopyNode) -> None:
+    self.emit("_SP_RT._sapphire_copy(")
+    self.visit(node.expr)
+    self.emit(")")
 
   def visit_LambdaNode(self, node: LambdaNode) -> None:
     params = [self._mangle_name(p.name) for p in node.parameters]
