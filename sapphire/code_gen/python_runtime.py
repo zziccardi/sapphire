@@ -503,10 +503,14 @@ def _sapphire_unwrap_write(obj):
     else:
       return obj
 
-def _sapphire_copy(val, _seen=None):
+def _sapphire_copy(val, _seen=None, _copy_refs=False):
   if isinstance(val, _LazyCoWProxy):
     val = val._get_active()
-  if isinstance(val, (int, float, bool, str, type(None), Enum, SapphireObject, Arena, _SapphireRef, _SapphireSharedRef, _SapphireWeakRef, _SapphireCoroutine)):
+  if isinstance(val, _SapphireRef):
+    if _copy_refs:
+      return _SapphireRef(_sapphire_copy(val._value, _seen, _copy_refs=True))
+    return val
+  if isinstance(val, (int, float, bool, str, type(None), Enum, SapphireObject, Arena, _SapphireSharedRef, _SapphireWeakRef, _SapphireCoroutine)):
     return val
   if callable(val) or isinstance(val, (type, types.ModuleType)):
     return val
@@ -519,28 +523,33 @@ def _sapphire_copy(val, _seen=None):
     res = []
     _seen[obj_id] = res
     for item in val:
-      res.append(_sapphire_copy(item, _seen))
+      res.append(_sapphire_copy(item, _seen, _copy_refs=_copy_refs))
     return res
   if isinstance(val, dict):
     res = {}
     _seen[obj_id] = res
     for k, v in val.items():
-      res[k] = _sapphire_copy(v, _seen)
+      res[k] = _sapphire_copy(v, _seen, _copy_refs=_copy_refs)
     return res
   cls = type(val)
+  custom_copy = getattr(cls, '__copy__', None)
+  if callable(custom_copy):
+    res = custom_copy(val)
+    _seen[obj_id] = res
+    return res
   if not hasattr(cls, '__del__') and not hasattr(cls, '_sapphire_destroy'):
     if hasattr(val, '__dict__'):
       res = copy.copy(val)
       _seen[obj_id] = res
       for k, v in val.__dict__.items():
-        res.__dict__[k] = _sapphire_copy(v, _seen)
+        res.__dict__[k] = _sapphire_copy(v, _seen, _copy_refs=_copy_refs)
       return res
     if hasattr(cls, '__slots__'):
       res = cls.__new__(cls)
       _seen[obj_id] = res
       for k in _iter_slots(cls):
         if hasattr(val, k):
-          object.__setattr__(res, k, _sapphire_copy(getattr(val, k), _seen))
+          object.__setattr__(res, k, _sapphire_copy(getattr(val, k), _seen, _copy_refs=_copy_refs))
       return res
   return val
 

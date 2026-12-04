@@ -547,7 +547,7 @@ do
   end
   _SP_RT._clone_helper = _clone_helper
 
-  _SP_RT._sapphire_copy = function(val, seen)
+  _SP_RT._sapphire_copy = function(val, seen, copy_refs)
     if _type(val) ~= "table" then return val end
     if val == _SP_NONE or val == _SP_UNSET then return val end
     local mt = _getmetatable(val)
@@ -556,8 +556,19 @@ do
       if _type(val) ~= "table" then return val end
       mt = _getmetatable(val)
     end
-    if mt and (mt.__is_proto or mt.__is_arena or mt.__is_ref or mt.__is_shared_ref or mt.__is_weak_ref or mt.__is_coroutine) then
+    if mt and mt.__is_ref then
+      if copy_refs then
+        return _SP_RT.Ref(
+          _SP_RT._sapphire_copy(_rawget(val, "_val"), seen, true)
+        )
+      end
       return val
+    end
+    if mt and (mt.__is_proto or mt.__is_arena or mt.__is_shared_ref or mt.__is_weak_ref or mt.__is_coroutine) then
+      return val
+    end
+    if _type(val.__copy__) == "function" then
+      return val:__copy__()
     end
     if _type(val.__del__) == "function" then
       return val
@@ -569,7 +580,7 @@ do
     local copy = {}
     seen[val] = copy
     for k, v in _pairs(val) do
-      copy[k] = _SP_RT._sapphire_copy(v, seen)
+      copy[k] = _SP_RT._sapphire_copy(v, seen, copy_refs)
     end
     if mt then
       _setmetatable(copy, mt)

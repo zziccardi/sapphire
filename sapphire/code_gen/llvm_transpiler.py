@@ -635,6 +635,9 @@ class LLVMTranspiler(BaseTranspiler):
   def visit_MoveNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  def visit_CopyNode(self, node: Any) -> Any:
+    return self.generic_visit(node)
+
   def visit_LambdaNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 

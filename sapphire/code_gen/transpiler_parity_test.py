@@ -595,13 +595,13 @@ class SemanticParityTest(unittest.TestCase):
     @test
     func test_val_semantics(): int {
       var a1 = [1, 2, 3];
-      var a2 = a1;
+      var a2 = copy a1;
       let eq1 = (a1 == a2);
       a2[0] = 99;
       let neq1 = (a1 != a2);
 
       var m1 = {"k": 10};
-      var m2 = m1;
+      var m2 = copy m1;
       let eq2 = (m1 == m2);
       m2["k"] = 20;
       let neq2 = (m1 != m2);

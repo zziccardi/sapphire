@@ -184,6 +184,7 @@ class BaseTranspiler(ABC):
     self._has_export_stmt: bool = False
     self._known_enums: set[str] = set()
     self._flat_value_structs: set[str] = set()
+    self.structs_with_custom_copy: set[str] = set()
     self._diamond_destructible_structs: set[str] = set()
     self._plain_local_containers: set[str] = set()
 
@@ -654,6 +655,10 @@ class BaseTranspiler(ABC):
           and rets[return_index] in self.structs_with_destructor
         ):
           return rets[return_index]
+    elif isinstance(expr, CopyNode):
+      return self._expr_destructible_struct(
+        expr.expr, return_index=return_index
+      )
     elif isinstance(expr, (IdentifierNode, MoveNode)):
       m_name = (
         self._mangle_name(expr.name)
@@ -958,13 +963,16 @@ class BaseTranspiler(ABC):
           for p in p_names:
             _mark_multi_ancestors(p)
 
+    self.structs_with_custom_copy = set()
     for s_name, members in self.struct_methods.items():
       if s_name in self.proto_structs:
         continue
       for m in members:
-        if getattr(m, "func_decl", None) and m.func_decl.name == "__del__":
+        f_decl = getattr(m, "func_decl", None)
+        if f_decl and f_decl.name == "__del__":
           self.structs_with_destructor.add(s_name)
-          break
+        elif f_decl and f_decl.name == "__copy__":
+          self.structs_with_custom_copy.add(s_name)
 
     changed = True
     while changed:
@@ -1032,6 +1040,7 @@ class BaseTranspiler(ABC):
         and not getattr(decl, "type_params", None)
         and not decl.is_prototype
         and decl.name not in self.structs_with_destructor
+        and decl.name not in self.structs_with_custom_copy
       ):
         flat_fields, all_local = self._get_flattened_struct_fields(decl)
         if all_local and all(
@@ -1108,6 +1117,7 @@ class BaseTranspiler(ABC):
         MapLiteralNode,
         StructInitializerNode,
         MoveNode,
+        CopyNode,
         CloneNode,
         LambdaNode,
         BinaryOpNode,

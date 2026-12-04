@@ -780,9 +780,44 @@ class LuaExprMixin(_LuaTranspilerBase):
     self.emit(m_name)
 
   def visit_CopyNode(self, node: CopyNode) -> None:
-    self.emit("_SP_RT._sapphire_copy(")
-    self.visit(node.expr)
-    self.emit(")")
+    from sapphire.semantics.types import OptionalType, RefType, StructType
+
+    inferred = self.get_inferred_type(node.expr)
+    is_opt = isinstance(inferred, OptionalType)
+    unwrapped = inferred.base_type if is_opt else inferred
+    if not is_opt and isinstance(unwrapped, StructType):
+      if unwrapped.has_custom_copy or (
+        unwrapped.name in self.structs_with_custom_copy
+      ):
+        self.emit("_SP_RT._unwrap_read(")
+        self.visit(node.expr)
+        self.emit("):__copy__()")
+        return
+    if not is_opt and isinstance(unwrapped, RefType):
+      self.emit("_SP_RT._sapphire_copy(")
+      self.visit(node.expr)
+      self.emit(", nil, true)")
+      return
+    kind, kind_t = self._classify_value_copy(node.expr)
+    if kind == "SHALLOW_ARRAY":
+      self.emit("_SP_RT._sapphire_copy_array_flat(")
+      self.visit(node.expr)
+      self.emit(")")
+    elif kind == "SHALLOW_MAP":
+      self.emit("_SP_RT._sapphire_copy_map_flat(")
+      self.visit(node.expr)
+      self.emit(")")
+    elif kind == "FLAT_STRUCT" and kind_t is not None:
+      cls_name = self._mangle_dotted(kind_t.name)
+      self.emit(f"{cls_name}._copy(")
+      self.visit(node.expr)
+      self.emit(")")
+    elif inferred is not None and self._is_immutable_value_type(inferred):
+      self.visit(node.expr)
+    else:
+      self.emit("_SP_RT._sapphire_copy(")
+      self.visit(node.expr)
+      self.emit(", nil, true)")
 
   def visit_LambdaNode(self, node: LambdaNode) -> None:
     params = [self._mangle_name(p.name) for p in node.parameters]

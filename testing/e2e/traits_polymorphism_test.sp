@@ -98,8 +98,8 @@ func test_trait_in_nested_map(): int {
   r1[2] = FriendlyBot { code = 30 };
   var r2: [int: Greeter] = {};
   r2[4] = FormalBot { code = 40 };
-  grid[1] = r1;
-  grid[3] = r2;
+  grid[1] = move r1;
+  grid[3] = move r2;
   let g1 = grid.get(1)?.get(2);
   let g2 = grid.get(3)?.get(4);
   let a = g1?.greet() ?? 0;

@@ -1861,15 +1861,15 @@ class TestPythonTranspiler(unittest.TestCase):
     }
     """
     # Case 1: Both succeed and condition holds -> inside -> LIFO dispose resB then resA
-    res1 = self._transpile_and_run(code + "\nfunc main(): [String] { run_test(ok_a = true, ok_b = true, cond = true); return events; }", "main()")
+    res1 = self._transpile_and_run(code + "\nfunc main(): [String] { run_test(ok_a = true, ok_b = true, cond = true); return copy events; }", "main()")
     self.assertEqual(res1, ["inside", "dispose:resB", "dispose:resA"])
 
     # Case 2: First succeeds, second fails -> dispose resA before fallback
-    res2 = self._transpile_and_run(code + "\nfunc main(): [String] { run_test(ok_a = true, ok_b = false, cond = true); return events; }", "main()")
+    res2 = self._transpile_and_run(code + "\nfunc main(): [String] { run_test(ok_a = true, ok_b = false, cond = true); return copy events; }", "main()")
     self.assertEqual(res2, ["dispose:resA", "fallback"])
 
     # Case 3: Both succeed, but condition fails -> dispose resB, resA before fallback
-    res3 = self._transpile_and_run(code + "\nfunc main(): [String] { run_test(ok_a = true, ok_b = true, cond = false); return events; }", "main()")
+    res3 = self._transpile_and_run(code + "\nfunc main(): [String] { run_test(ok_a = true, ok_b = true, cond = false); return copy events; }", "main()")
     self.assertEqual(res3, ["dispose:resB", "dispose:resA", "fallback"])
 
   def test_guard_destructuring_and_clause_node(self):
@@ -2871,11 +2871,11 @@ class TestPhase5PythonFixes(unittest.TestCase):
       p2.x = 99;
 
       let a1 = [1, 2];
-      var a2 = a1;
+      var a2 = copy a1;
       a2.push(3);
 
       let m1 = {"k": 10};
-      var m2 = m1;
+      var m2 = copy m1;
       m2["k"] = 77;
 
       var arena = Arena();
@@ -3025,7 +3025,7 @@ class TestPhase5PythonFixes(unittest.TestCase):
       if true {
         let b = Bottom {};
       }
-      return log;
+      return copy log;
     }
     """
     self.assertEqual(self._run(src), ["Bottom", "Right", "Base", "Left"])
