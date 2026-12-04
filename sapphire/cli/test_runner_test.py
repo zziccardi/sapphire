@@ -918,6 +918,33 @@ impl t.TestCase for TdSuite {
     self.assertEqual(_mangle_lua_name("end"), "end_")
     self.assertEqual(_mangle_lua_name("normal"), "normal")
 
+  def test_lua_test_harness_prioritizes_lib_and_lib_parent(self):
+    """Verifies Lua test harness resolves sapphire/lib/* before workspace root."""
+    from sapphire.cli.test_runner import _build_lua_test_harness
+    from sapphire.semantics.module_resolver import find_sapphire_lib_dir
+
+    harness = _build_lua_test_harness(
+      self.sample_sp,
+      os.path.join(self.temp_dir, "test_sample.lua"),
+      [],
+      {},
+      None,
+    )
+    pkg_line = harness.splitlines()[0]
+    lib_dir = os.path.abspath(find_sapphire_lib_dir())
+    lib_parent = os.path.dirname(lib_dir)
+    workspace_root = os.path.dirname(lib_parent)
+
+    lib_idx = pkg_line.find(f"{lib_dir}/?.lua;")
+    parent_idx = pkg_line.find(f"{lib_parent}/?.lua;")
+    root_idx = pkg_line.find(f"{workspace_root}/?.lua;")
+
+    self.assertGreaterEqual(lib_idx, 0)
+    self.assertGreaterEqual(parent_idx, 0)
+    self.assertGreaterEqual(root_idx, 0)
+    self.assertLess(lib_idx, parent_idx)
+    self.assertLess(parent_idx, root_idx)
+
 
 if __name__ == "__main__":
   unittest.main()
