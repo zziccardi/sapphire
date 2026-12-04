@@ -144,8 +144,23 @@ Fatal assertions halt execution of the current test method immediately when a fa
 | `assert_eq` | `assert_eq<T>(actual: T, expected: T, msg: String = "")` | Asserts `actual == expected`. |
 | `assert_ne` | `assert_ne<T>(actual: T, expected: T, msg: String = "")` | Asserts `actual != expected`. |
 | `assert_almost_eq` | `assert_almost_eq(a: float, b: float, eps: float = 1e-5, msg: String = "")` | Asserts float equality within tolerance. |
-| `assert_none` | `assert_none<T>(opt: T?, msg: String = "")` | Asserts optional is `None` (`nil`). |
-| `assert_not_none` | `assert_not_none<T>(opt: T?, msg: String = "")` | Asserts optional is not `None`. |
+| `assert_none` | `assert_none<T>(opt: T?, msg: String = "")` | Asserts optional `T?` is `none`. |
+| `assert_not_none` | `assert_not_none<T>(opt: T?, msg: String = ""): T` | Asserts optional `T?` is not `none` and returns the unwrapped `T`. |
+| `fail` | `fail(msg: String = "")` | Immediately fails the test with an optional diagnostic message. |
+
+`assert_not_none` unwraps and returns the inner `T`, avoiding `if let`
+boilerplate in tests:
+
+```sapphire
+let parsed = self.assert_not_none(maybe_val, "Expected parsed value");
+self.expect_eq(parsed, 123);
+```
+
+All four optional assertions (`assert_none`, `assert_not_none`, `expect_none`,
+`expect_not_none`) require an optional `T?` argument at compile time. Using
+`assert_true`/`assert_false`/`expect_true`/`expect_false` with a top-level
+`==` or `!=` comparison emits a compiler warning recommending `*_eq`, `*_ne`,
+`*_none`, or `*_not_none` for clearer failure diagnostics.
 
 ### 5.2 Soft assertions (`expect_*`)
 Soft assertions log the failure and allow test execution to continue so multiple failures can be reported in a single test run.

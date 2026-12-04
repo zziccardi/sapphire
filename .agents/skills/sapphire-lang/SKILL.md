@@ -454,11 +454,21 @@ impl testing.TestCase for MathTestSuite {
 ```
 
 ### Unit Testing Best Practices
-- **Non-fatal `expect_*` vs. fatal `assert_*`**: Use `testing.expect_eq`,
-  `testing.expect_true`, `testing.expect_false`, and `testing.expect_none` for
-  normal test assertions. Reserve `testing.assert_*` for preconditions needed
-  to safely continue the test (e.g. checking collection `.size()` before
-  accessing an element or verifying a value is not `none`).
+- **Non-fatal `expect_*` vs. fatal `assert_*` / `fail`**: Use
+  `testing.expect_eq`, `testing.expect_ne`, `testing.expect_true`,
+  `testing.expect_false`, and `testing.expect_none` for normal test assertions.
+  Reserve `testing.assert_*` for preconditions needed to safely continue the
+  test (e.g. checking collection `.size()` before indexing an element).
+- **Unwrapping optionals in tests**: Use `let x = self.assert_not_none(opt);`
+  (or `testing.assert_not_none(opt)`) to fatally assert non-`none` and bind the
+  unwrapped `T` directly instead of `if let ... else { self.expect_true(false);
+  }` boilerplate. Keep `if var ?=` when mutating an optional field in place.
+  Use `self.fail("reason")` / `testing.fail("reason")` for unreachable branches
+  or unexpected `match` arms.
+- **Idiomatic equality assertions**: Prefer `expect_eq(a, b)` / `expect_ne(a,
+  b)` (and `expect_none(x)` / `expect_not_none(x)`) over `expect_true(a == b)`
+  for clearer failure diagnostics; the compiler warns on top-level `==`/`!=`
+  inside `*_true`/`*_false`.
 - **Self-documenting fixtures**: Pass plain structs with defaulted fields
   (e.g. `Stats { hp = 20, atk = 10 }`) and named arguments to test factory
   helpers instead of long positional number lists.
