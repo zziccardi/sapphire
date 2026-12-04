@@ -102,7 +102,8 @@ runtime execution or dynamic allocations:
   * Function and method calls (`compute()`).
   * Memory arena allocations (`in my_arena`).
   * Dynamic prototype cloning (`clone base`).
-  * Move expressions (`move x`) and lambda expressions.
+  * Move expressions (`move x`), copy expressions (`copy x`), and lambda
+    expressions.
 
 Module-level `let` constants are deeply immutable. Module-level `var` variables
 are supported for file-private state (such as game-loop coordinates), but
@@ -214,29 +215,31 @@ field assignments, and collection insertions always store **owned values**
 rather than implicit stack-aliasing pointers. Scoped borrows exist strictly on
 function parameters, loop-iteration bindings, and conditional-unwrap headers:
 
-* **Copy & copy-on-write (CoW) value types**: Primitive scalars (`int`,
-  `float`, `bool`, `none`), `enum` variants, immutable `String` and `Range`,
-  `WeakRef<T>`, arena-backed `proto` handles (1-word pointer into an `Arena`),
-  plain data `struct`s (without `__del__()` or move-only fields), and
-  collections (`[T]`, `[T; N]`, `[K: V]`) of copy types duplicate cleanly on
-  assignment (using CoW buffer sharing for collections in native lowering).
-  Copying a plain value `struct` or collection recursively copies nested plain
-  value `struct`s and collections so mutating a nested field on one copy never
-  mutates the source, while reference handles (`proto` handles, `WeakRef<T>`)
-  retain their identity.
-* **Move-only types**: `Ref<T>`, `Arena`, `Coroutine<T>`, any `struct` defining
-  a `__del__()` destructor (or inheriting/composing a move-only field), and any
-  optional (`T?`) or collection (`[T]`, `[T; N]`, `[K: V]`) wrapping a
-  move-only type cannot be implicitly copied. Transferring ownership from an
-  existing identifier requires an explicit `move <identifier>` expression
-  (`let dst = move src;`), statically invalidating `src` in the current scope.
+* **Implicitly copyable (trivial/flat) value types**: Primitive scalars
+  (`int`, `float`, `bool`, `none`), `enum` variants, immutable `String` and
+  `Range`, `WeakRef<T>`, arena-backed `proto` handles (1-word pointer into an
+  `Arena`), fixed arrays (`[T; N]`) and optionals (`T?`) of implicitly copyable
+  types, and plain `struct`s (without `__del__()` or custom `__copy__()`) whose
+  own and inherited fields are all implicitly copyable duplicate implicitly on
+  assignment at $O(1)$ / fixed cost.
+* **Non-trivial move-by-default types**: Dynamic collections (`[T]`, `[K: V]`),
+  any `struct` containing dynamic collections or defining `__copy__()`, RAII
+  types (`Ref<T>`, `Arena`, `Coroutine<T>`, any `struct` defining `__del__()`),
+  and any optional (`T?`), fixed array (`[T; N]`), or `struct` composing them
+  cannot be implicitly copied on assignment. Transferring ownership from an
+  existing identifier requires `move <identifier>` (`let dst = move src;`),
+  statically invalidating `src` in the current scope; creating an independent
+  duplicate requires an explicit `copy <expr>` expression (`let dst = copy
+  src;`).
 * **Explicit shared-handle duplication**: `SharedRef<T>` identifiers are never
   implicitly refcount-cloned on assignment; callers must either transfer the
   handle via `move s` or explicitly increment the strong count via `s.share()`.
 * **Whole-binding moves only**: Ownership transfers (`move x`) operate strictly
   on whole local-variable bindings (`let` or `var`). Partial moves out of
   struct fields (`move obj.field`), collection elements (`move arr[i]`), or
-  borrowed function parameters are rejected at compile time.
+  borrowed function parameters are rejected at compile time. In contrast,
+  `copy <expr>` only borrows its operand immutably and accepts locals, borrowed
+  parameters, fields (`copy obj.items`), and collection indices (`copy arr[i]`).
 
 ### Operator precedence & associativity
 
@@ -964,6 +967,47 @@ impl FileHandle {
   all early return paths and loop control jumps (`break`, `continue`).
 * **Copy elision**: When an instance is returned from a function by value, its
   destructor in the local frame is elided via Return-Value Optimization (RVO).
+
+### Explicit deep copies (`copy` & `__copy__`)
+
+Explicit detached value duplication uses the unary `copy <expr>` expression and
+optional `func __copy__()` dunder hook:
+
+```sapphire
+struct Token {
+  var id: int;
+  var gen: int;
+}
+
+impl Token {
+  func __copy__(): Token {
+    return Token { id = self.id, gen = self.gen + 1 };
+  }
+}
+
+func make_next(t: Token): Token {
+  return copy t;
+}
+```
+
+* **Auto-synthesis**: Plain `struct`s (without `__del__()` and with no ancestor
+  defining `__del__()` or custom `__copy__()`) automatically support `copy` when
+  all own and inherited fields are copyable. Dynamic collections (`[T]`,
+  `[K: V]`), optionals (`T?`), and `Ref<T>` also support `copy` when their
+  inner/element/value types are copyable (allocating a fresh `Ref<T>`).
+* **Custom `__copy__()` hook**: Must take 0 parameters (`self` is implicitly
+  immutable; `static` and `var func` are rejected) and return the enclosing
+  struct type. Direct calls (`x.__copy__()`) are rejected. Defining `__copy__()`
+  opts the struct out of implicit assignment copying so assignment never runs
+  arbitrary user code, and allows RAII structs with `__del__()` to opt into
+  explicit copying.
+* **Inheritance**: If a parent struct defines `__copy__()` or `__del__()`, a
+  child struct does not auto-synthesize `copy` and must define its own
+  `func __copy__(): Child` if copying is desired.
+* **Rejected types**: `copy` is rejected on `proto` instances (use `clone`),
+  `SharedRef<T>` (use `.share()`), `Arena`, and `Coroutine<T>`. Reference
+  handles (`proto` handles, `WeakRef<T>`) nested inside copied structs or
+  collections preserve their identity.
 
 ## Enums
 

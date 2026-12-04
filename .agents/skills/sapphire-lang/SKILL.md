@@ -56,15 +56,17 @@ var x, y = 10.0, 20.0;
   are passed by **constant reference (borrow)** by default.
 - Prefix a parameter with `var` for exclusive mutable borrow (`var target: Unit`).
   Callers cannot pass `let` bindings to `var` parameters.
-- **Copy/CoW vs. Move-only ownership**:
-  - Plain data `struct`s, primitives, `enum`s, `String`, `Range`, `proto`
-    handles, and collections of Copy types copy (or CoW-share) on assignment.
-    Copying a plain value `struct` or collection recursively copies nested
-    plain value `struct`s and collections (isolating nested mutations) while
-    preserving reference handle identity (`proto` handles, `WeakRef<T>`).
-  - `Ref<T>`, `Arena`, `Coroutine<T>`, and any `struct` defining
-    `func __del__()` (or holding move-only fields) are **move-only** and
-    require explicit `move <ident>`.
+- **Trivial Copy vs. Move-by-default & Explicit `copy`**:
+  - Primitives, `enum`s, immutable `String`, `Range`, `WeakRef<T>`, `proto`
+    handles, fixed `[T; N]` of copy types, and plain flat `struct`s (without
+    `__del__()` or `__copy__()`) copy implicitly on assignment.
+  - Dynamic collections (`[T]`, `[K: V]`), structs containing them, structs
+    defining `__copy__()` or `__del__()`, `Ref<T>`, `Arena`, and `Coroutine<T>`
+    require explicit `move <ident>` (zero-cost transfer) or `copy <expr>`
+    (explicit deep value copy, invoking `func __copy__(): StructName` when
+    defined).
+  - `copy` is strictly unary (`copy expr`) and rejected on `proto` (use
+    `clone`), `SharedRef<T>` (use `.share()`), `Arena`, and `Coroutine<T>`.
   - `SharedRef<T>` lvalues are deeply immutable and require `.share()` or
     `move`.
 

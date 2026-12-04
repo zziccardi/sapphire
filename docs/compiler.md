@@ -78,6 +78,11 @@ orchestrates semantic analysis across modular passes and specialized checkers:
 - **Bidirectional Lambda Inference**: Resolves types of lambda parameters
   without annotations (e.g. `x -> x * 2`) by matching them against expected
   function types (like `(int) -> int`) in assignments or call sites.
+- **Explicit Copy & Ownership Separation**: Splits RAII resource ownership
+  (`is_move_only_type`, enforced across coroutine `yield` points) from trivial
+  implicit copyability (`is_implicitly_copyable_type`) and explicit `copy expr`
+  duplication (`is_explicitly_copyable_type`, `CopyNode`, and the `func
+  __copy__(): StructName` dunder hook).
 
 ## Stage 3: Code Generation & Target Registry
 
