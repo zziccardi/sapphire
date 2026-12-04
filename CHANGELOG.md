@@ -10,21 +10,72 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.1.0] - 2026-11-23
 
+See [docs/releases/v0.1.0.md](docs/releases/v0.1.0.md) for the full initial
+release announcement.
+
 ### Added
-* Core Sapphire compiler pipeline (ANTLR4 grammar, AST builder, semantic
-  analyzer, borrow/escape/arena checker, and type checker).
-* Multi-target transpilers targeting Python and Lua 5.1 (with Love2D support,
-  source map v3 generation, and runtime stack-trace demangling), plus an
-  experimental LLVM IR backend (`sapphire-lang[llvm]`).
-* Static structural inheritance (`struct Child: Parent`), zero-vtable traits
-  with default method bodies and partial child overrides, opt-in arena-managed
-  prototypes (`proto` / `clone` with CoW), generics via monomorphization,
-  optionals (`T?`), `guard` clauses, `match` expressions, explicit `move` /
-  RAII (`__del__`), and stackless `Coroutine<T>`.
-* Standard library (`lib/std/`) and Love2D host bindings (`lib/love2d/`).
+
+#### Language core & type safety
+* Static type system with scalar primitives (`int`, `float`, `bool`, `none`,
+  `void`), UTF-8 `String` with f-string interpolation, `Range`, homogeneous
+  arrays (`[T]`, `[T; N]`), and typed maps (`[K: V]`).
+* Explicit optionals (`T?`), optional chaining (`?.`), nil-coalescing (`??`),
+  conditional unwrapping (`if let ?=`, `if var ?=`), multi-binding `if`
+  headers, and Swift-style `guard ... else` statements with scope promotion.
+* Exhaustive value-producing and statement-mode `match` expressions with
+  multi-pattern arms and explicit `yield` blocks.
+* Integer- and string-backed nominal `enum` types with static `as` casts and
+  fallible `.from(...)` parsing.
+* Named arguments, default parameter values, multiple return destructuring,
+  ternary expressions, first-class functions, and lambdas with bidirectional
+  parameter type inference.
+
+#### Code reuse, modules, & generics
+* Multi-parent static structural delegation (`struct Child: Parent1, Parent2`)
+  with constructor chaining, qualified ancestor dispatch, and prohibited
+  up-casting (`Child as Parent`).
+* Zero-vtable `trait` contracts with default method bodies, transitive
+  inheritance across delegated structs, partial child overrides, and
+  multi-parent conflict checks.
+* Opt-in, arena-managed, data-only prototypal state delegation (`proto` /
+  `clone`) with live delegation, local shadowing, and lazy Copy-on-Write (CoW)
+  isolation on nested reference writes.
+* Compile-time monomorphized generics (`<T, U>`) for structs, traits, `impl`
+  blocks, and functions with call-site type inference.
+* Private-by-default modules with explicit `export { ... }` manifests,
+  compile-time constant evaluation (`let`, `static let`), and
+  construction-contract field encapsulation via `__init__`.
+
+#### Memory safety, ownership, & coroutines
+* Scope-bound borrowing without lifetime annotations: const-ref by default,
+  explicit `var` parameters and `var func` methods, call-site reference
+  exclusivity (including subscript projections, prototype lineages, `for-in`
+  collection freezes, and global reentrancy checks).
+* Deterministic LIFO RAII destructors (`__del__`), move-only ownership
+  (`move x`), compile-time use-after-move checks, and conditional-move drop
+  flags.
+* Lexical `Arena()` scopes (`in <arena>`) with LIFO teardown, scope/LIFO escape
+  analysis, cross-arena clone checks, and generation invalidation.
+* Smart heap references (`Ref<T>`, deeply immutable `SharedRef<T>`, and
+  `WeakRef<T>`) with static heap self-containment checks.
+* First-class stackless `Coroutine<T>` generators and sequencers (`.step()`,
+  `.is_done()`, `.reset()`) with borrow-escape and suspension-point RAII checks.
+
+#### Backends, host interop, & tooling
+* Multi-target compiler pipeline (ANTLR4 grammar, AST builder, semantic
+  analyzer, borrow/arena/escape checkers, static lints, and target registry).
+* Production Python and Lua 5.1/LuaJIT transpilers with cross-backend parity
+  tests, `@extern`/`@export` host interop, Source Map v3 (`.lua.map`), runtime
+  stack-trace demangling (including Love2D crash overlay), and `--dev` live
+  hot-reloading with `@on_reload` hooks.
+* Experimental LLVM IR backend (`sapphire-lang[llvm]`) for primitives,
+  functions, stack locals, arithmetic, and basic structs.
+* Cross-backend standard library (`sapphire/lib/std/`) and Love2D host bindings
+  (`sapphire/lib/love2d/`).
 * Unified `sapphire` CLI (`run`, `build`, `check`, `test`, `lsp`, `parse`,
-  `dump-ast`, `--version`) with live hot-reloading (`--dev`) and JSON
-  diagnostics (`--json`).
-* Language Server Protocol (LSP) server (`src/lsp/`) and VS Code extension
+  `dump-ast`, `--version`) with `--json` diagnostics and built-in `@test`
+  runner.
+* Language Server Protocol (LSP) server (`sapphire/lsp/`) and VS Code extension
   (`tools/vscode-extension/`).
-* Documentation site and interactive browser playground (`web/`).
+* Documentation site (`docs/`, `web/`), core design guide, native backend
+  roadmap, language comparisons, and interactive browser playground.

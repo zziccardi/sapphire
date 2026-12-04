@@ -8,12 +8,14 @@ rendered docs and try code in the browser at
 
 1. [quickstart.md](quickstart.md) — Install the CLI and write your first
    Sapphire program.
-2. [SPEC.md](SPEC.md) — Complete language specification (types, traits, arenas,
+2. [design.md](design.md) — Core design ideas, distinctive language features,
+   and deliberate trade-offs.
+3. [SPEC.md](SPEC.md) — Complete language specification (types, traits, arenas,
    ownership, coroutines, and memory model).
-3. [style_guide.md](style_guide.md) — Formatting, naming, and idiomatic style.
-4. [testing.md](testing.md) — Writing and running native `@test` suites with
+4. [style_guide.md](style_guide.md) — Formatting, naming, and idiomatic style.
+5. [testing.md](testing.md) — Writing and running native `@test` suites with
    `std.testing`.
-5. [ai_agents.md](ai_agents.md) — Human readability, compiler-verified agent
+6. [ai_agents.md](ai_agents.md) — Human readability, compiler-verified agent
    workflows, and trade-offs when writing Sapphire with AI coding agents.
 
 ## Standard library & interop
@@ -40,5 +42,7 @@ rendered docs and try code in the browser at
 
 * [compiler.md](compiler.md) — Compiler pipeline architecture (ANTLR4, AST,
   semantic passes, transpilers, and LSP).
+* [roadmap.md](roadmap.md) — What is available in `0.1.0` today, the native
+  AOT backend roadmap, and post-0.1 language exploration.
 * [development.md](development.md) — Local development setup, test commands,
   and tooling workflow.

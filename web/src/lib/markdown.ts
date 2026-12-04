@@ -18,11 +18,13 @@ export interface RenderedMarkdown {
 
 const DOC_LINK_MAP: Record<string, string> = {
   'quickstart.md': '/docs/quickstart',
+  'design.md': '/docs/design',
   'host_interop.md': '/docs/host-interop',
   'SPEC.md': '/docs/spec',
   'builtins.md': '/docs/builtins',
   'stdlib.md': '/docs/stdlib',
   'compiler.md': '/docs/compiler',
+  'roadmap.md': '/docs/roadmap',
   'development.md': '/docs/development',
   'style_guide.md': '/docs/style-guide',
   'testing.md': '/docs/testing',
