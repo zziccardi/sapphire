@@ -105,7 +105,18 @@ class ExprVisitorMixin(_TypeCheckerBase):
       if sym in self.uninitialized_symbols:
         self.error(f"Use of uninitialized variable '{node.name}'.", node=node)
       if sym in self.moved_symbols:
-        self.error(f"Use of moved variable '{node.name}'.", node=node)
+        imp_line = getattr(sym, "implicit_move_line", None)
+        hint = (
+          f"Value '{node.name}' was implicitly moved at line {imp_line}. "
+          f"Use it before the move, borrow it from its new owner, or use "
+          f"'copy {node.name}' at line {imp_line} if you need an independent "
+          "duplicate."
+          if imp_line is not None
+          else None
+        )
+        self.error(
+          f"Use of moved variable '{node.name}'.", node=node, hint=hint
+        )
       ArenaChecker.check_use_validity(
         self.symbol_table, sym, lambda msg: self.error(msg, node=node)
       )
@@ -478,7 +489,16 @@ class ExprVisitorMixin(_TypeCheckerBase):
       self.error(f"Use of uninitialized variable '{node.name}'.", node=node)
       return sym.symbol_type
     if sym in self.moved_symbols:
-      self.error(f"Use of moved variable '{node.name}'.", node=node)
+      imp_line = getattr(sym, "implicit_move_line", None)
+      hint = (
+        f"Value '{node.name}' was implicitly moved at line {imp_line}. "
+        f"Use it before the move, borrow it from its new owner, or use "
+        f"'copy {node.name}' at line {imp_line} if you need an independent "
+        "duplicate."
+        if imp_line is not None
+        else None
+      )
+      self.error(f"Use of moved variable '{node.name}'.", node=node, hint=hint)
       return sym.symbol_type
 
     sym.is_moved = True
@@ -492,7 +512,7 @@ class ExprVisitorMixin(_TypeCheckerBase):
     if (
       isinstance(node.expr, IdentifierNode)
       and node.expr.name == "self"
-      and self.in_destructor
+      and self.is_in_del
     ):
       self.error(
         "Cannot copy 'self' inside destructor '__del__'.", node=node

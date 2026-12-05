@@ -799,7 +799,10 @@ class PythonStmtMixin(_PythonTranspilerBase):
       for idx, expr in enumerate(node.exprs):
         if idx > 0:
           self.emit(", ")
-        self._emit_value_expr(expr)
+        if getattr(node, "is_borrow", False):
+          self.visit(expr)
+        else:
+          self._emit_value_expr(expr)
     else:
       defaults = []
       for idx, _name in enumerate(node.names):
@@ -842,7 +845,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
       elif node.expr:
         st_name = self._expr_destructible_struct(node.expr, return_index=idx)
 
-      if st_name:
+      if st_name and not getattr(node, "is_borrow", False):
         self.variable_types[py_name] = st_name
         if self.destructor_stack:
           self.destructor_stack[-1].append(py_name)
@@ -950,7 +953,10 @@ class PythonStmtMixin(_PythonTranspilerBase):
       for idx, expr in enumerate(node.exprs):
         if idx > 0:
           self.emit(", ")
-        self._emit_value_expr(expr)
+        if getattr(node, "is_borrow", False):
+          self.visit(expr)
+        else:
+          self._emit_value_expr(expr)
       self._emit_writebacks(node.targets)
       return
 
@@ -1457,7 +1463,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
         py_n = self._declare_local_var(let_name)
         self.emit(f"{py_n} = ")
         self._emit_value_expr(binding.expr)
-        if st_name:
+        if st_name and not getattr(node, "is_borrow", False):
           self.variable_types[py_n] = st_name
           extra_destructibles.append(py_n)
         if node.condition:

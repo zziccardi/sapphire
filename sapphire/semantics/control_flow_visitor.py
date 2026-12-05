@@ -492,8 +492,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       )
       if arm_unyielded:
         has_unyielded_block = True
-      union_moved |= self.moved_symbols
       if not arm_diverges:
+        union_moved |= self.moved_symbols
         fallthrough_uninit.append(set(self.uninitialized_symbols))
         fallthrough_init_fields.append(set(self.initialized_fields))
 
@@ -566,20 +566,25 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         if isinstance(node.else_block, ASTNode)
         else self._block_terminates(node.else_block)
       )
-      self._restore_moved_symbols(then_moved | else_moved)
       self.symbol_table.current_scope.frozen_lvalues = saved_frozen
 
       if then_term and not else_term:
+        self._restore_moved_symbols(else_moved)
         self.uninitialized_symbols = else_uninit
         self.initialized_fields = else_init_fields
       elif else_term and not then_term:
+        self._restore_moved_symbols(then_moved)
         self.uninitialized_symbols = then_uninit
         self.initialized_fields = then_init_fields
       else:
+        self._restore_moved_symbols(then_moved | else_moved)
         self.uninitialized_symbols = then_uninit | else_uninit
         self.initialized_fields = then_init_fields & else_init_fields
     else:
-      self._restore_moved_symbols(then_moved)
+      if then_term:
+        self._restore_moved_symbols(pre_branch_moved)
+      else:
+        self._restore_moved_symbols(then_moved)
       self.uninitialized_symbols = set(pre_uninit)
       self.initialized_fields = set(pre_init_fields)
 

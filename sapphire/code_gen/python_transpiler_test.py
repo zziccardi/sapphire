@@ -2867,7 +2867,7 @@ class TestPhase5PythonFixes(unittest.TestCase):
 
     func run(): [int] {
       let p1 = Point { x = 1, y = 2 };
-      var p2 = p1;
+      var p2 = copy p1;
       p2.x = 99;
 
       let a1 = [1, 2];
@@ -3473,7 +3473,7 @@ class TestPhase5PythonFixes(unittest.TestCase):
       var arena = Arena();
       let n = Node {} in arena;
       var h1 = Holder { handle = n };
-      var h2 = h1;
+      var h2 = copy h1;
       h2.inner.hp = 5;
       h2.handle.tag = 99;
       return h1.inner.hp + h2.inner.hp + h1.handle.tag;

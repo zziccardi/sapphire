@@ -7,6 +7,7 @@ from sapphire.parser.ast import (
   ASTNode,
   BinaryOpNode,
   CloneNode,
+  CopyNode,
   ExprStmtNode,
   IdentifierNode,
   IndexExprNode,
@@ -195,6 +196,7 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
 
       prev_sym = self.symbol_table.lookup_current_scope(name)
       sym = VariableSymbol(name, var_type, node.is_mutable)
+      sym.loop_depth = self.loop_depth
       if self.current_function is None and not node.is_mutable:
         sym.is_constant_expr = True
       if not node.is_mutable and (
@@ -205,7 +207,32 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
       self.symbol_table.define(name, sym)
 
       self._propagate_binding_metadata(sym, expr_node, replace=False)
-      self._check_value_ownership_transfer(expr_node, expr_type, node=node)
+
+      is_local_borrow = False
+      if (
+        self.current_function is not None
+        and not getattr(sym, "is_type_alias", False)
+        and not isinstance(expr_node, (MoveNode, CopyNode))
+        and not expr_type.is_implicitly_copyable_type(self.symbol_table)
+        and not expr_type.is_move_only_type(self.symbol_table)
+        and not expr_type.is_shared_ref_lvalue_type()
+      ):
+        lval_path = ArenaChecker.get_lvalue_path(self.symbol_table, expr_node)
+        if lval_path is not None:
+          is_local_borrow = True
+          if node.is_mutable:
+            self._check_borrow_source_mutable(expr_node, node)
+          sym.is_borrowed_unwrap = True
+          sym.is_borrowed_local = True
+          node.is_borrow = True
+          freeze_entry = (lval_path[0], lval_path[1], "active local borrow")
+          self.symbol_table.current_scope.frozen_lvalues.append(freeze_entry)
+          pending = getattr(self, "_pending_guard_unwrap_freezes", None)
+          if pending is not None:
+            pending.append((name, freeze_entry))
+
+      if not is_local_borrow:
+        self._check_value_ownership_transfer(expr_node, expr_type, node=node)
       ArenaChecker.validate_arena_escape(
         self.symbol_table,
         sym,
@@ -220,6 +247,40 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
         lambda msg: self.error(msg, node=node),
         checker=self,
       )
+
+  def _check_borrow_source_mutable(
+    self, expr_node: ASTNode, diag_node: ASTNode
+  ) -> None:
+    """Verifies that the lvalue root of a `var` local borrow is mutable."""
+    if self.has_shared_ref_base(expr_node):
+      self.error(
+        "Cannot mutably borrow through deeply immutable 'SharedRef'.",
+        node=diag_node,
+      )
+      return
+    cur = expr_node
+    while isinstance(cur, (MemberAccessNode, IndexExprNode)):
+      if isinstance(cur, MemberAccessNode):
+        recv_type = self.node_types.get(cur.receiver)
+        if isinstance(recv_type, StructType):
+          field_info = recv_type.fields.get(cur.member)
+          if field_info is not None and not field_info.is_mutable:
+            self.error(
+              f"Cannot mutably borrow immutable field '{cur.member}'.",
+              node=diag_node,
+            )
+            return
+        cur = cur.receiver
+      else:
+        cur = cur.array
+    if isinstance(cur, IdentifierNode):
+      root_sym = self.symbol_table.lookup(cur.name)
+      if isinstance(root_sym, VariableSymbol) and not root_sym.is_mutable:
+        self.error(
+          f"Cannot mutably borrow immutable variable '{cur.name}' into a "
+          "'var' binding; use 'let' or 'copy' instead.",
+          node=diag_node,
+        )
 
   def _collect_expr_proto_ancestors(self, expr_node: ASTNode | None) -> set:
     """Collects prototype ancestor names propagated through an expression."""
@@ -648,6 +709,13 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
       if not isinstance(sym, VariableSymbol):
         self.error(
           f"Identifier '{node.name}' is not a mutable variable.", node=node
+        )
+        return sym.symbol_type
+      if getattr(sym, "is_borrowed_local", False):
+        self.error(
+          f"Cannot reassign borrowed local variable '{node.name}'; mutate "
+          f"fields on '{node.name}' or assign to the source directly.",
+          node=node,
         )
         return sym.symbol_type
       if not sym.is_mutable:

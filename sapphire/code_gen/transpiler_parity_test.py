@@ -342,7 +342,7 @@ class SemanticParityTest(unittest.TestCase):
         self.turn_cleared = true;
       }
       var func set_enemy(target: Enemy?) {
-        self.active_enemy = target;
+        self.active_enemy = copy target;
       }
       var func advance_and_read(): int {
         guard var e ?= self.active_enemy else {
@@ -607,7 +607,7 @@ class SemanticParityTest(unittest.TestCase):
       let neq2 = (m1 != m2);
 
       var p1 = Point { x = 5, y = 6 };
-      var p2 = p1;
+      var p2 = copy p1;
       p2.x = 50;
 
       if eq1 && neq1 && eq2 && neq2 {

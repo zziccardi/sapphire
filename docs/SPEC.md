@@ -208,38 +208,44 @@ must be explicitly declared:
   x, y = 30.0, 40.0;
   ```
 
-### Value semantics vs. move-only ownership
+### Value semantics, scoped local borrows & explicit copy
 
-Local variable declarations (`let b = a;`), reassignments (`b = a;`), struct
-field assignments, and collection insertions always store **owned values**
-rather than implicit stack-aliasing pointers. Scoped borrows exist strictly on
-function parameters, loop-iteration bindings, and conditional-unwrap headers:
+Sapphire unifies local variable bindings with function parameters so expensive
+copies are always explicit while zero-copy borrows and moves stay ergonomic:
 
-* **Implicitly copyable (trivial/flat) value types**: Primitive scalars
-  (`int`, `float`, `bool`, `none`), `enum` variants, immutable `String` and
-  `Range`, `WeakRef<T>`, arena-backed `proto` handles (1-word pointer into an
-  `Arena`), fixed arrays (`[T; N]`) and optionals (`T?`) of implicitly copyable
-  types, and plain `struct`s (without `__del__()` or custom `__copy__()`) whose
-  own and inherited fields are all implicitly copyable duplicate implicitly on
-  assignment at $O(1)$ / fixed cost.
-* **Non-trivial move-by-default types**: Dynamic collections (`[T]`, `[K: V]`),
-  any `struct` containing dynamic collections or defining `__copy__()`, RAII
-  types (`Ref<T>`, `Arena`, `Coroutine<T>`, any `struct` defining `__del__()`),
-  and any optional (`T?`), fixed array (`[T; N]`), or `struct` composing them
-  cannot be implicitly copied on assignment. Transferring ownership from an
-  existing identifier requires `move <identifier>` (`let dst = move src;`),
-  statically invalidating `src` in the current scope; creating an independent
-  duplicate requires an explicit `copy <expr>` expression (`let dst = copy
-  src;`).
-* **Explicit shared-handle duplication**: `SharedRef<T>` identifiers are never
-  implicitly refcount-cloned on assignment; callers must either transfer the
-  handle via `move s` or explicitly increment the strong count via `s.share()`.
+* **Implicitly copyable (primitive) types**: Primitive scalars (`int`, `float`,
+  `bool`, `none`), `enum` variants, immutable `String` and `Range`,
+  `WeakRef<T>`, arena-backed `proto` handles (1-word pointer into an `Arena`),
+  and fixed arrays (`[T; N]`) or optionals (`T?`) of implicitly copyable types
+  duplicate implicitly on assignment at $O(1)$ / fixed cost.
+* **All `struct`s and dynamic collections (`[T]`, `[K: V]`)**: Never implicitly
+  copied (regardless of whether a `struct` contains only primitive fields):
+  * **Scoped local borrows (`let x = lvalue;` / `var x = lvalue;`)**: Binding a
+    non-primitive, non-move-only lvalue (variable, field chain, or array/map
+    index) into a local `let` or `var` creates an **NLL-checked scoped borrow**
+    (zero-copy; read-only for `let`, in-place mutable for `var`). The parent
+    lvalue is frozen against conflicting mutations/moves until the binding's
+    last use in the block. Borrowing an immutable root as `var`, reassigning
+    the borrowed binding itself (`p = other;`), moving out of it, or returning
+    it without `copy` are compile-time errors.
+  * **Implicit move at owning sinks**: Storing an owned, non-RAII,
+    non-`SharedRef` local (declared at the same loop depth) into an owning sink
+    (struct literal, array/map literal, `push`/`insert`, field/index write, or
+    `return`) implicitly transfers ownership with zero copy and marks the local
+    as moved. Explicit `move <ident>` remains valid as optional documentation.
+  * **Explicit `copy <expr>`**: Creating an independent duplicate (or escaping
+    a borrowed parameter, borrowed local, global, outer-loop variable, field, or
+    collection element) requires `copy <expr>` (`let dst = copy src;`).
+* **Move-only RAII types & `SharedRef<T>`**: RAII types (`Ref<T>`, `Arena`,
+  `Coroutine<T>`, any `struct` defining `__del__()`) and `SharedRef<T>` are
+  never implicitly moved or copied; callers must use explicit `move <ident>`,
+  `copy <expr>` (when copyable), or `s.share()`.
 * **Whole-binding moves only**: Ownership transfers (`move x`) operate strictly
   on whole local-variable bindings (`let` or `var`). Partial moves out of
   struct fields (`move obj.field`), collection elements (`move arr[i]`), or
-  borrowed function parameters are rejected at compile time. In contrast,
-  `copy <expr>` only borrows its operand immutably and accepts locals, borrowed
-  parameters, fields (`copy obj.items`), and collection indices (`copy arr[i]`).
+  borrowed bindings are rejected at compile time. In contrast, `copy <expr>`
+  only borrows its operand immutably and accepts locals, borrowed parameters,
+  fields (`copy obj.items`), and collection indices (`copy arr[i]`).
 
 ### Operator precedence & associativity
 

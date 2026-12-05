@@ -525,7 +525,7 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
         self.in_progress = false;
       }
       var func set_enemy(e: Enemy?) {
-        self.active_enemy = e;
+        self.active_enemy = copy e;
         self.clear_turn();
       }
       var func advance_path() {
@@ -572,7 +572,7 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
     }
     impl Controller {
       var func set_enemy(e: Enemy?) {
-        self.active_enemy = e;
+        self.active_enemy = copy e;
       }
       var func advance_path() {
         guard var e ?= self.active_enemy else { return; }

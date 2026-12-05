@@ -701,7 +701,10 @@ class LuaStmtMixin(_LuaTranspilerBase):
         for idx, expr in enumerate(node.exprs):
           if idx > 0:
             self.emit(", ")
-          self._emit_value_expr(expr)
+          if getattr(node, "is_borrow", False):
+            self.visit(expr)
+          else:
+            self._emit_value_expr(expr)
       else:
         defaults = []
         for idx, _name in enumerate(node.names):
@@ -719,7 +722,10 @@ class LuaStmtMixin(_LuaTranspilerBase):
         for idx, expr in enumerate(node.exprs):
           if idx > 0:
             self.emit(", ")
-          self._emit_value_expr(expr)
+          if getattr(node, "is_borrow", False):
+            self.visit(expr)
+          else:
+            self._emit_value_expr(expr)
       else:
         defaults = []
         has_non_nil = False
@@ -757,7 +763,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
       elif node.expr:
         st_name = self._expr_destructible_struct(node.expr, return_index=idx)
 
-      if st_name:
+      if st_name and not getattr(node, "is_borrow", False):
         m_name = self._mangle_name(name)
         self.variable_types[m_name] = st_name
         if self.destructor_stack:
@@ -844,7 +850,10 @@ class LuaStmtMixin(_LuaTranspilerBase):
         for idx, expr in enumerate(node.exprs):
           if idx > 0:
             self.emit(", ")
-          self._emit_value_expr(expr)
+          if getattr(node, "is_borrow", False):
+            self.visit(expr)
+          else:
+            self._emit_value_expr(expr)
         for m_t in live_destructible_targets:
           if (
             m_t not in self.moved_vars
@@ -1377,7 +1386,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
       self._emit_value_expr(binding.expr)
       self.newline()
       extra_destructibles = []
-      if st_name:
+      if st_name and not getattr(node, "is_borrow", False):
         self.variable_types[m_n] = st_name
         extra_destructibles.append(m_n)
       self.emit("if ")

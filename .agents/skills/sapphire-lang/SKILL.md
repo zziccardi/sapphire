@@ -56,19 +56,25 @@ var x, y = 10.0, 20.0;
   are passed by **constant reference (borrow)** by default.
 - Prefix a parameter with `var` for exclusive mutable borrow (`var target: Unit`).
   Callers cannot pass `let` bindings to `var` parameters.
-- **Trivial Copy vs. Move-by-default & Explicit `copy`**:
+- **Primitive Copy vs. Scoped Local Borrows, Implicit Moves & Explicit `copy`**:
   - Primitives, `enum`s, immutable `String`, `Range`, `WeakRef<T>`, `proto`
-    handles, fixed `[T; N]` of copy types, and plain flat `struct`s (without
-    `__del__()` or `__copy__()`) copy implicitly on assignment.
-  - Dynamic collections (`[T]`, `[K: V]`), structs containing them, structs
-    defining `__copy__()` or `__del__()`, `Ref<T>`, `Arena`, and `Coroutine<T>`
-    require explicit `move <ident>` (zero-cost transfer) or `copy <expr>`
-    (explicit deep value copy, invoking `func __copy__(): StructName` when
-    defined).
+    handles, and fixed `[T; N]` of copy types copy implicitly on assignment.
+  - All regular `struct`s (even with only primitive fields) and dynamic
+    collections (`[T]`, `[K: V]`) are never implicitly copied:
+    - Local `let x = lvalue;` / `var x = lvalue;` creates an **NLL-checked
+      scoped local borrow** (zero-copy; read-only for `let`, in-place mutable
+      for `var`, parent frozen until last use; no whole-variable rebinding).
+    - Owned non-RAII locals declared at the same loop depth **implicitly move**
+      into owning sinks (`push`, struct/array/map literals, field/index writes,
+      `return`). Explicit `move <ident>` remains optional documentation.
+    - Independent duplicates or escaping borrows/fields/indices require
+      explicit `copy <expr>` (invoking `func __copy__(): StructName` when
+      defined).
+  - RAII types (`__del__()`, `Ref<T>`, `Arena`, `Coroutine<T>`) and
+    `SharedRef<T>` still require explicit `move <ident>`, `copy <expr>`, or
+    `.share()`.
   - `copy` is strictly unary (`copy expr`) and rejected on `proto` (use
     `clone`), `SharedRef<T>` (use `.share()`), `Arena`, and `Coroutine<T>`.
-  - `SharedRef<T>` lvalues are deeply immutable and require `.share()` or
-    `move`.
 
 ```sapphire
 func do_damage(attacker: Unit, var defender: Unit, bonus: int = 0): int, bool {

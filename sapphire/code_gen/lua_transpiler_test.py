@@ -2962,7 +2962,7 @@ class TestLuaTranspiler(unittest.TestCase):
         f.write(
           "import combat_consts;\n"
           "func main() {\n"
-          "  var copy_a = combat_consts.TEMPLATE;\n"
+          "  var copy_a = copy combat_consts.TEMPLATE;\n"
           "  copy_a.inner.hp = 7;\n"
           "  let res = combat_consts.CombatConstants.SPEED_THRESHOLD +\n"
           "            copy_a.inner.hp + combat_consts.TEMPLATE.inner.hp;\n"
@@ -3007,7 +3007,7 @@ class TestLuaTranspiler(unittest.TestCase):
       var arena = Arena();
       let n = Node {} in arena;
       var h1 = Holder { handle = n };
-      var h2 = h1;
+      var h2 = copy h1;
       h2.inner.hp = 5;
       h2.handle.tag = 99;
       // h1.inner.hp (20) + h2.inner.hp (5) + h1.handle.tag (99) = 124
