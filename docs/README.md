@@ -29,14 +29,18 @@ rendered docs and try code in the browser at
 
 ## Language comparisons
 
+* [cpp_comparison.md](cpp_comparison.md) — Sapphire vs. C++ (RAII, move
+  semantics, and zero-vtable polymorphism).
+* [go_comparison.md](go_comparison.md) — Sapphire vs. Go (optionals,
+  Scope-Bound Exclusivity, RAII, and coroutines).
+* [lua_comparison.md](lua_comparison.md) — Sapphire vs. Lua (static types,
+  Love2D workflows, and Lua 5.1 transpilation).
+* [python_comparison.md](python_comparison.md) — Sapphire vs. Python (static
+  typing, explicit mutability, and deterministic cleanup).
 * [rust_comparison.md](rust_comparison.md) — Sapphire vs. Rust (borrowing,
   arenas, and traits without lifetime annotations).
 * [swift_comparison.md](swift_comparison.md) — Sapphire vs. Swift (optionals,
   `guard`, value semantics, and protocols/traits).
-* [cpp_comparison.md](cpp_comparison.md) — Sapphire vs. C++ (RAII, move
-  semantics, and zero-vtable polymorphism).
-* [lua_comparison.md](lua_comparison.md) — Sapphire vs. Lua (static types,
-  Love2D workflows, and Lua 5.1 transpilation).
 
 ## Compiler internals & contributing
 
