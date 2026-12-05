@@ -1060,11 +1060,19 @@ struct Position {
   var y: float;
 }
 
+impl Position {
+  var func move_by(dx: float, dy: float) {
+    self.x += dx;
+    self.y += dy;
+  }
+}
+
 struct Health {
   var hp: int = 100;
   var max_hp: int = 100;
 }
 
+// Player inlines fields from Position & Health and forwards Position.move_by
 struct Player: Position, Health {
   var name: String;
 }
@@ -1074,6 +1082,13 @@ struct Player: Position, Health {
 
 * **Field layout inlining**: Fields from all parent structures are inlined into
   the child structure in order of declaration.
+* **Method forwarding**: Inherent methods and trait implementations from parent
+  structures are forwarded statically at compile time. Child `impl` blocks may
+  override parent methods (and call `Parent.method(self, ...)` via qualified
+  ancestor dispatch). Conflicting inherited trait methods across multiple
+  parents produce a compile-time ambiguity error requiring an explicit child
+  override; inherent method lookup resolves in parent declaration order unless
+  overridden.
 * **Conflict prevention**: Duplicate field names across parents or between
   parent and child produce a compile-time `SemanticError`.
 * **Circular inheritance**: Circular struct delegation is strictly forbidden.
@@ -1162,6 +1177,19 @@ runtime performance penalty**:
   inlining, vanishing into zero instruction overhead.
 * **Compile-time offset calculation**: Pointer adjustments to sub-objects are
   calculated at compile time.
+
+#### Static struct delegation vs. prototypal delegation
+
+Static struct inheritance should not be confused with runtime
+[prototypal state delegation (`proto` & `clone`)](#prototypal-state-delegation-proto--clone):
+
+| Aspect | `struct Child: Parent1, Parent2` | `proto` + `clone` |
+| :--- | :--- | :--- |
+| **When it happens** | Compile time (type-level) | Runtime (instance-level) |
+| **What is shared** | Fields **and** inherent/trait methods (static dispatch) | **Data-only** live field values (`__proto__`); methods stay static on the type |
+| **Parents** | Multiple parent structs | Single live prototype instance (`__proto__`) |
+| **Live updates** | No—each instance owns its own inlined fields | Yes—edits to `base` flow live to unshadowed fields on clones (CoW on nested edits) |
+| **Allocation** | Standard owned value (no `Arena` needed) | Must live inside a scoped `Arena` (`in arena`) |
 
 ### Traits (compile-time contracts & implicit subtyping)
 

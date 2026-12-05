@@ -6,10 +6,100 @@ import { withBase } from '../lib/url';
 
 const showcaseTabs = [
   {
+    id: 'traits',
+    label: 'Structs & Traits',
+    summary:
+      'Combine fields and methods from multiple structs, pass trait values without &mut/dyn boilerplate, and use named and default arguments—all checked at compile time with no runtime lookup overhead.',
+    code: `struct Position {
+  var x = 0.0;
+  var y = 0.0;
+}
+
+impl Position {
+  var func move_by(dx: float, dy: float) {
+    self.x += dx;
+    self.y += dy;
+  }
+}
+
+struct Health {
+  var hp = 100;
+}
+
+// Multi-parent delegation: Player gets fields & methods from both
+struct Player: Position, Health {
+  let name: String;
+}
+
+trait Damageable {
+  var func take_damage(amount: int);
+}
+
+impl Damageable for Player {
+  var func take_damage(amount: int) {
+    self.hp = self.hp > amount ? self.hp - amount : 0;
+  }
+}
+
+// Trait parameter with default & named args—no &mut or dyn needed
+func strike(var target: Damageable, bonus: int = 0) {
+  target.take_damage(amount = 15 + bonus);
+}
+
+func main() {
+  var hero = Player { name = "Aria", x = 10.0, y = 20.0 };
+  hero.move_by(dx = 4.0, dy = -2.0);  // Forwarded from Position
+  strike(hero, bonus = 5);
+  print(f"{hero.name} at ({hero.x}, {hero.y}): {hero.hp} HP");
+}`,
+  },
+  {
+    id: 'optionals',
+    label: 'Optionals & Guard',
+    summary:
+      'No throwable exceptions or surprise nil crashes. guard unwraps optional values safely and keeps them available in the outer scope.',
+    code: `struct Player {
+  var health: int;
+  let name: String;
+}
+
+func heal(var target_opt: Player?, amount: int): bool {
+  guard var target ?= target_opt; target.health > 0 else {
+    print("Target is missing or defeated.");
+    return false;
+  }
+  target.health += amount;
+  return true;
+}`,
+  },
+  {
+    id: 'interop',
+    label: 'Host Interop & Hot-Reload',
+    summary:
+      'Bind Lua and Python host APIs directly with @extern and @export, and update running code in place with @on_reload.',
+    code: `trait StrEncoder {
+  @export("encode")
+  func to_bytes(text: String, encoding: String = "utf-8"): String;
+}
+
+@extern
+var str: StrEncoder;
+
+@export("app.greet")
+func greet(name: String): String {
+  return str.to_bytes(f"Hello, {name}!");
+}
+
+@on_reload
+func handle_reload() {
+  print("[Hot Reload] Logic updated without resetting state.");
+}`,
+  },
+  {
     id: 'proto',
     label: 'Prototypes & Arenas',
     summary:
-      'Data-only prototypal delegation inside lexical Arenas: clones share live base fields and isolate mutations via copy-on-write.',
+      'Opt-in live prototypes inside scoped Arenas: clones inherit live updates from a base template while isolating their own changes.',
     code: `proto Goblin {
   var health: int = 50;
   var speed: float = 4.0;
@@ -27,62 +117,10 @@ func spawn_wave() {
 }  // arena & prototypes cleaned up deterministically`,
   },
   {
-    id: 'traits',
-    label: 'Traits & Delegation',
-    summary:
-      'Multi-parent static structural delegation, zero-vtable traits, explicit var mutability, and named arguments.',
-    code: `struct Position {
-  var x: float = 0.0;
-  var y: float = 0.0;
-}
-
-struct Health {
-  var hp: int = 100;
-}
-
-// Multi-parent syntactic delegation: zero vtables, no slicing
-struct Player: Position, Health {
-  let name: String;
-}
-
-trait Damageable {
-  var func take_damage(amount: int);
-}
-
-impl Damageable for Player {
-  var func take_damage(amount: int) {
-    self.hp = self.hp > amount ? self.hp - amount : 0;
-  }
-}
-
-func strike(var target: Player, bonus: int = 0) {
-  target.take_damage(amount = 15 + bonus);
-}`,
-  },
-  {
-    id: 'optionals',
-    label: 'Optionals & Guard',
-    summary:
-      'No throwable exceptions. Safe guard unwrapping promotes validated bindings into the outer scope.',
-    code: `struct Player {
-  var health: int;
-  let name: String;
-}
-
-func heal(var target_opt: Player?, amount: int): bool {
-  guard var target ?= target_opt; target.health > 0 else {
-    print("Target is missing or defeated.");
-    return false;
-  }
-  target.health += amount;
-  return true;
-}`,
-  },
-  {
     id: 'raii',
-    label: 'RAII & Coroutines',
+    label: 'Cleanup & Coroutines',
     summary:
-      'Deterministic LIFO __del__ destructors paired with statically typed stackless Coroutine<T>.',
+      'Deterministic scope-exit cleanup via __del__, paired with statically typed Coroutine<T> generators for step-by-step logic.',
     code: `struct ScopedTimer {
   let label: String;
 }
@@ -99,29 +137,6 @@ func ticker(): Coroutine<int> {
     step += 1;
     yield step;
   }
-}`,
-  },
-  {
-    id: 'interop',
-    label: 'Host Interop & Hot-Reload',
-    summary:
-      'Zero-overhead @extern and @export bindings for Lua and Python host runtimes, plus @on_reload hooks.',
-    code: `trait StrEncoder {
-  @export("encode")
-  func to_bytes(text: String, encoding: String = "utf-8"): String;
-}
-
-@extern
-var str: StrEncoder;
-
-@export("app.greet")
-func greet(name: String): String {
-  return str.to_bytes(f"Hello, {name}!");
-}
-
-@on_reload
-func handle_reload() {
-  print("[Hot Reload] Logic updated without resetting state.");
 }`,
   },
 ];
@@ -227,11 +242,12 @@ sapphire test`,
         </h1>
 
         <p class="mt-6 max-w-2xl text-lg leading-relaxed text-[var(--text-secondary)]">
-          Sapphire is a statically typed general-purpose language combining
-          zero-vtable polymorphism, scope-bound reference safety without
-          lifetime annotations, and opt-in prototypes in lexical arenas—with
-          zero-overhead Lua and Python host interop, including built-in Love2D
-          bindings and live hot-reloading.
+          Sapphire is a statically typed general-purpose language designed to
+          feel as clean as a modern scripting language while catching null,
+          mutation, and resource bugs at compile time. Write fast, predictable
+          code with scope-bound safety, opt-in live prototypes, seamless Lua and
+          Python host interop (including built-in Love2D bindings), and live
+          hot-reloading.
         </p>
 
         <div class="mt-9 flex flex-wrap items-center justify-center gap-3.5">
@@ -264,12 +280,12 @@ sapphire test`,
     <div class="grid gap-6 md:grid-cols-2 lg:grid-cols-4">
       <div class="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6">
         <div class="text-xs font-semibold uppercase tracking-wider text-[var(--accent-primary)]">
-          01 / Polymorphism
+          01 / Interfaces &amp; Reuse
         </div>
-        <h2 class="mt-2 text-lg font-bold">Zero-Vtable by Default</h2>
+        <h2 class="mt-2 text-lg font-bold">Fast Composition, No Class Hierarchies</h2>
         <p class="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
-          Traits compile via monomorphization and closed tagged unions. Multi-parent
-          structural delegation composes layouts with no up-casting or object slicing.
+          Compose structs directly and share behavior across types with traits—without
+          deep inheritance trees, fragile up-casting, or runtime lookup overhead.
         </p>
       </div>
 
@@ -277,22 +293,24 @@ sapphire test`,
         <div class="text-xs font-semibold uppercase tracking-wider text-[var(--accent-primary)]">
           02 / Memory Safety
         </div>
-        <h2 class="mt-2 text-lg font-bold">Scope-Bound Exclusivity</h2>
+        <h2 class="mt-2 text-lg font-bold">Scope-Bound Exclusivity, No Lifetimes</h2>
         <p class="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
-          Non-primitives pass by constant reference by default. Explicit <code>var</code>{' '}
-          mutability and call-site aliasing checks replace lifetime annotations.
+          Values pass read-only by default, mutations are explicitly marked with{' '}
+          <code>var</code>, and compile-time scope-bound exclusivity catches
+          conflicting mutations without lifetime annotations.
         </p>
       </div>
 
       <div class="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6">
         <div class="text-xs font-semibold uppercase tracking-wider text-[var(--accent-primary)]">
-          03 / Resource Control
+          03 / Resources &amp; Iteration
         </div>
-        <h2 class="mt-2 text-lg font-bold">RAII &amp; Prototypal Arenas</h2>
+        <h2 class="mt-2 text-lg font-bold">Automatic Cleanup &amp; Live Prototypes</h2>
         <p class="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
-          Deterministic LIFO <code>__del__</code> destructors pair with opt-in{' '}
-          <code>proto</code> / <code>clone</code> delegation and copy-on-write safety
-          inside lexical <code>Arena</code> scopes.
+          Resources clean up deterministically the moment they leave scope
+          (<code>__del__</code>). When you want dynamic flexibility, opt into
+          typed <code>proto</code> / <code>clone</code> templates inside scoped{' '}
+          <code>Arena</code>s.
         </p>
       </div>
 
@@ -300,11 +318,12 @@ sapphire test`,
         <div class="text-xs font-semibold uppercase tracking-wider text-[var(--accent-primary)]">
           04 / Host Environments
         </div>
-        <h2 class="mt-2 text-lg font-bold">Host Interop &amp; Hot-Reload</h2>
+        <h2 class="mt-2 text-lg font-bold">Seamless Host Interop &amp; Hot-Reload</h2>
         <p class="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
-          Bind Lua and Python host APIs with <code>@extern</code> / <code>@export</code>{' '}
-          (including built-in Love2D bindings), state-preserving <code>--dev</code>{' '}
-          hot-reloading, and source-mapped error traces.
+          Call Lua and Python host APIs directly with <code>@extern</code> /{' '}
+          <code>@export</code> (including built-in Love2D bindings), iterate
+          live with <code>--dev</code> hot-reloading, and debug with
+          source-mapped error traces.
         </p>
       </div>
     </div>
@@ -438,7 +457,7 @@ sapphire test`,
             In-Place <code>--dev</code> Hot-Reload
           </h3>
           <p class="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
-            Watches <code>.sp</code> files, patches struct and prototype metatables
+            Watches <code>.sp</code> files, updates functions and types in place
             without losing live application state, and runs{' '}
             <code>@on_reload</code> hooks automatically.
           </p>

@@ -22,7 +22,7 @@ export const DOC_PAGES: DocPageMeta[] = [
     file: 'design.md',
     title: 'Core Design Ideas',
     group: 'Getting Started',
-    summary: 'The six distinctive ideas behind Sapphire—prototypes in arenas, lifetime-free safety, delegation, encapsulation, and trade-offs.',
+    summary: 'The six core ideas behind Sapphire—opt-in prototypes, lifetime-annotation-free safety, struct composition, encapsulation, and trade-offs.',
   },
   {
     slug: 'host-interop',
@@ -50,7 +50,7 @@ export const DOC_PAGES: DocPageMeta[] = [
     file: 'SPEC.md',
     title: 'Language Specification',
     group: 'Language Reference',
-    summary: 'Definitive Sapphire syntax, memory model, RAII, traits, arenas, and coroutines.',
+    summary: 'Complete reference for Sapphire syntax, memory safety, automatic cleanup, traits, arenas, and coroutines.',
   },
   {
     slug: 'builtins',

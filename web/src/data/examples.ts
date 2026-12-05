@@ -76,7 +76,7 @@ export const SAMPLE_EXAMPLES: SampleExample[] = [
     title: 'Language Overview',
     category: 'Overview',
     description:
-      'Structs, traits, prototypal delegation, lexical arenas, optionals, and guard clauses in one tour.',
+      'A quick tour of structs, traits, opt-in prototypes, optionals, and guard clauses in one program.',
     runnableInPlayground: true,
   },
   {
@@ -99,19 +99,19 @@ export const SAMPLE_EXAMPLES: SampleExample[] = [
   {
     slug: 'arena_demo',
     file: 'arena_demo.sp',
-    title: 'Lexical Arenas & Prototypes',
+    title: 'Scoped Arenas & Live Prototypes',
     category: 'Memory & Arenas',
     description:
-      'Scoped Arena allocation with proto instances, clone shadowing, and copy-on-write isolation.',
+      'Create live template objects (proto / clone) inside a scoped Arena with automatic isolation on nested edits.',
     runnableInPlayground: true,
   },
   {
     slug: 'multi_parent_delegation_demo',
     file: 'multi_parent_delegation_demo.sp',
-    title: 'Multi-Parent Structural Delegation',
+    title: 'Struct Composition (Multi-Parent Delegation)',
     category: 'Overview',
     description:
-      'Compose multiple structs (struct Player: Position, Health) with compile-time method forwarding and zero vtables.',
+      'Combine fields and methods from multiple structs (struct Player: Position, Health) cleanly at compile time.',
     runnableInPlayground: true,
   },
   {
@@ -120,7 +120,7 @@ export const SAMPLE_EXAMPLES: SampleExample[] = [
     title: 'Python Host Interop (WSGI)',
     category: 'Host Interop & Game Dev',
     description:
-      'Bind Python standard library modules (wsgiref.simple_server) with @extern, @export, and opaque resource traits.',
+      'Call Python standard library modules (wsgiref.simple_server) directly with @extern and @export.',
     runnableInPlayground: false,
     guideHref: '/docs/host-interop#python-host-interop',
     guideLabel: 'Host Interop Guide',
@@ -128,28 +128,28 @@ export const SAMPLE_EXAMPLES: SampleExample[] = [
   {
     slug: 'trait_subtyping_demo',
     file: 'trait_subtyping_demo.sp',
-    title: 'Zero-Vtable Trait Polymorphism',
+    title: 'Shared Interfaces with Traits',
     category: 'Overview',
     description:
-      'Compile-time trait dispatch and heterogeneous collections without vtable overhead.',
+      'Write functions and collections that work across multiple types using traits, with no runtime lookup overhead.',
     runnableInPlayground: true,
   },
   {
     slug: 'raii_resource_demo',
     file: 'raii_resource_demo.sp',
-    title: 'Deterministic RAII & __del__',
+    title: 'Automatic Resource Cleanup (__del__)',
     category: 'Memory & Arenas',
     description:
-      'Automatic LIFO resource cleanup via __del__ destructors, move semantics, and RVO.',
+      'Clean up resources deterministically when values leave scope using __del__ destructors and move semantics.',
     runnableInPlayground: true,
   },
   {
     slug: 'coroutine_demo',
     file: 'coroutine_demo.sp',
-    title: 'Stackless Coroutines',
+    title: 'Pausable Coroutines',
     category: 'Concurrency & Control Flow',
     description:
-      'Cooperative yielding with Coroutine<T>, .step(), .is_done(), and .reset().',
+      'Pause and resume step-by-step logic with Coroutine<T>, .step(), .is_done(), and .reset().',
     runnableInPlayground: true,
   },
   {
