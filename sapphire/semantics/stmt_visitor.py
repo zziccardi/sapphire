@@ -261,9 +261,9 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
     cur = expr_node
     while isinstance(cur, (MemberAccessNode, IndexExprNode)):
       if isinstance(cur, MemberAccessNode):
-        recv_type = self.get_inferred_type(cur.receiver)
+        recv_type = self.node_types.get(cur.receiver)
         if isinstance(recv_type, StructType):
-          field_info = recv_type.get_field(cur.member, self.symbol_table)
+          field_info = recv_type.fields.get(cur.member)
           if field_info is not None and not field_info.is_mutable:
             self.error(
               f"Cannot mutably borrow immutable field '{cur.member}'.",

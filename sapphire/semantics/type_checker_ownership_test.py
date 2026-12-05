@@ -2008,8 +2008,22 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
   def test_local_borrows_nll_and_mutability_rules(self):
     """Verifies NLL local borrows on structs/collections and mutability/rebinding checks."""
     # Valid: immutable & mutable borrows with NLL unfreezing after last use
+    # (including mutable borrow over nested member-access chains and copy self)
     self._check("""
     struct Player { var hp: int = 10; }
+    impl Player {
+      func clone_self(): Player {
+        return copy self;
+      }
+    }
+    struct Store { var players: [Player] = []; }
+    struct State { var store: Store = Store {}; }
+    impl State {
+      var func heal_first() {
+        var p = self.store.players[0];
+        p.hp += 5;
+      }
+    }
     func ok() {
       var players: [Player] = [Player { hp = 20 }];
       let view = players[0];

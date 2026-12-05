@@ -512,7 +512,7 @@ class ExprVisitorMixin(_TypeCheckerBase):
     if (
       isinstance(node.expr, IdentifierNode)
       and node.expr.name == "self"
-      and self.in_destructor
+      and self.is_in_del
     ):
       self.error(
         "Cannot copy 'self' inside destructor '__del__'.", node=node
