@@ -40,7 +40,7 @@ struct Particle {
 
 impl Particle {
   func __init__(pos: Point, lifetime: float = 1.0) {
-    self.pos = pos;
+    self.pos = copy pos;
     self.lifetime = lifetime;
   }
 }
@@ -60,7 +60,7 @@ impl Enemy {
   func __init__(name: String, hp: int, pos: Point, damage: int = 10) {
     self.name = name;
     self.hp = hp;
-    self.pos = pos;
+    self.pos = copy pos;
     self.damage = damage;
   }
 
@@ -81,7 +81,7 @@ impl Boss {
   func __init__(name: String, hp: int, pos: Point, phase: int = 1) {
     self.name = name;
     self.hp = hp;
-    self.pos = pos;
+    self.pos = copy pos;
     self.phase = phase;
   }
 }

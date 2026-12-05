@@ -28,7 +28,7 @@ func wrap_double<T>(val: int): int {
 }
 
 func identity<T>(x: T): T {
-  return x;
+  return copy x;
 }
 
 @test

@@ -114,20 +114,7 @@ class Type:
     if isinstance(self, StructType):
       if self.is_prototype:
         return True
-      seen = set() if _seen is None else set(_seen)
-      if self.name in seen:
-        return True
-      seen.add(self.name)
-      if (
-        self.has_any_destructor(symbol_table)
-        or self.has_custom_copy
-        or self.ancestor_has_custom_copy(symbol_table)
-      ):
-        return False
-      for field in self.fields.values():
-        if not field.field_type.is_implicitly_copyable_type(symbol_table, seen):
-          return False
-      return True
+      return False
     return True
 
   def is_explicitly_copyable_type(

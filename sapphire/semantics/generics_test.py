@@ -153,7 +153,7 @@ class TestGenerics(unittest.TestCase):
     }
     impl Container<Payload> for Box {
       func get(): Payload {
-        return self.p;
+        return copy self.p;
       }
     }
     func main(): int {

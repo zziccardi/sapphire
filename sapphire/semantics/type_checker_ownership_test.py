@@ -1737,33 +1737,32 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
     }
     """)
 
-    # Rejected: dynamic array implicit copy
+    # Rejected: escaping dynamic array without explicit copy (param/field)
     with self.assertRaises(SemanticError) as ctx1:
       self._check("""
-      func bad() {
-        let a: [int] = [1, 2, 3];
-        let b = a;
+      struct Holder { var xs: [int] = []; }
+      func bad(a: [int]): Holder {
+        return Holder { xs = a };
       }
       """)
     self.assertIn("Cannot implicitly copy non-trivial type '[int]'", str(ctx1.exception))
 
-    # Rejected: map implicit copy
+    # Rejected: escaping map without explicit copy (param)
     with self.assertRaises(SemanticError) as ctx2:
       self._check("""
-      func bad() {
-        let m: [String: int] = {"a": 1};
-        let m2 = m;
+      struct Holder { var m: [String: int] = {}; }
+      func bad(m: [String: int]): Holder {
+        return Holder { m = m };
       }
       """)
     self.assertIn("Cannot implicitly copy non-trivial type '[String: int]'", str(ctx2.exception))
 
-    # Rejected: struct containing dynamic array implicit copy
+    # Rejected: escaping struct containing dynamic array without explicit copy (param)
     with self.assertRaises(SemanticError) as ctx3:
       self._check("""
       struct Bag { var items: [String]; }
-      func bad() {
-        let b1 = Bag { items = ["sword"] };
-        let b2 = b1;
+      func bad(b1: Bag): [Bag] {
+        return [b1];
       }
       """)
     self.assertIn("Cannot implicitly copy non-trivial type 'Bag'", str(ctx3.exception))
@@ -1797,7 +1796,7 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
 
   def test_copy_dunder_validation_and_semantics(self):
     """Verifies __copy__() signature checks, opt-out of implicit copy, RAII copy, and inheritance."""
-    # Valid custom __copy__ on flat struct opts it out of implicit copy
+    # Valid custom __copy__ on flat struct requires explicit copy on escape
     with self.assertRaises(SemanticError) as ctx_flat:
       self._check("""
       struct Token { var id: int; }
@@ -1806,12 +1805,11 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
           return Token { id = self.id + 1 };
         }
       }
-      func bad() {
-        let t1 = Token { id = 1 };
-        let t2 = t1;
+      func bad(t1: Token): Token {
+        return t1;
       }
       """)
-    self.assertIn("Cannot implicitly copy non-trivial type 'Token'", str(ctx_flat.exception))
+    self.assertIn("Cannot implicitly copy", str(ctx_flat.exception))
 
     # Explicit copy works on custom __copy__ and RAII (__del__ + __copy__) structs
     self._check("""
@@ -2006,6 +2004,129 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
       return out;
     }
     """)
+
+  def test_local_borrows_nll_and_mutability_rules(self):
+    """Verifies NLL local borrows on structs/collections and mutability/rebinding checks."""
+    # Valid: immutable & mutable borrows with NLL unfreezing after last use
+    self._check("""
+    struct Player { var hp: int = 10; }
+    func ok() {
+      var players: [Player] = [Player { hp = 20 }];
+      let view = players[0];
+      let _ = view.hp;
+      // NLL unfreezes `players` after `view`'s last use:
+      var p = players[0];
+      p.hp -= 5;
+      // NLL unfreezes `players` after `p`'s last use:
+      players.push(Player { hp = 30 });
+    }
+    """)
+
+    # Rejected: mutating parent while local borrow is still live
+    with self.assertRaises(SemanticError) as ctx_frozen:
+      self._check("""
+      struct Player { var hp: int = 10; }
+      func bad() {
+        var players: [Player] = [Player { hp = 20 }];
+        let p = players[0];
+        players.push(Player { hp = 30 });
+        let _ = p.hp;
+      }
+      """)
+    self.assertIn("active local borrow", str(ctx_frozen.exception))
+
+    # Rejected: mutable `var` borrow of immutable `let` variable
+    with self.assertRaises(SemanticError) as ctx_immut:
+      self._check("""
+      struct Player { var hp: int = 10; }
+      func bad() {
+        let p1 = Player { hp = 20 };
+        var p2 = p1;
+        p2.hp = 5;
+      }
+      """)
+    self.assertIn("Cannot mutably borrow immutable variable", str(ctx_immut.exception))
+
+    # Rejected: whole-variable reassignment on borrowed local
+    with self.assertRaises(SemanticError) as ctx_rebind:
+      self._check("""
+      struct Player { var hp: int = 10; }
+      func bad() {
+        var players: [Player] = [Player { hp = 20 }];
+        var p = players[0];
+        p = Player { hp = 99 };
+      }
+      """)
+    self.assertIn("Cannot reassign borrowed local variable", str(ctx_rebind.exception))
+
+    # Rejected: returning borrowed local without explicit copy
+    with self.assertRaises(SemanticError) as ctx_ret:
+      self._check("""
+      struct Player { var hp: int = 10; }
+      func bad(): Player {
+        var players: [Player] = [Player { hp = 20 }];
+        let p = players[0];
+        return p;
+      }
+      """)
+    self.assertIn("use 'copy p' explicitly", str(ctx_ret.exception))
+
+  def test_implicit_move_at_owning_sinks_and_zero_copy_hint(self):
+    """Verifies implicit move for owned non-RAII locals and zero-copy-first hint."""
+    # Valid: owned locals implicitly move into push, struct literal, array literal
+    self._check("""
+    struct Row { var cells: [int] = []; }
+    struct Grid { var rows: [Row] = []; }
+    func ok(): Grid {
+      var rows: [Row] = [];
+      for _ in range(3) {
+        var cells: [int] = [1, 2];
+        let r = Row { cells = cells };
+        rows.push(r);
+      }
+      return Grid { rows = rows };
+    }
+    """)
+
+    # Rejected: reuse after implicit move includes zero-copy-first hint
+    with self.assertRaises(SemanticError) as ctx_reuse:
+      self._check("""
+      func bad() {
+        var rows: [[int]] = [];
+        var row: [int] = [1, 2];
+        rows.push(row);
+        let _ = row.size();
+      }
+      """)
+    msg = str(ctx_reuse.exception)
+    self.assertIn("Use of moved variable 'row'", msg)
+    self.assertIn("Use it before the move, borrow it from its new owner", msg)
+
+    # Rejected: cannot implicitly move outer-loop variable inside loop
+    with self.assertRaises(SemanticError) as ctx_loop:
+      self._check("""
+      func bad() {
+        var rows: [[int]] = [];
+        var outer: [int] = [1, 2];
+        for _ in range(2) {
+          rows.push(outer);
+        }
+      }
+      """)
+    self.assertIn("Cannot implicitly copy", str(ctx_loop.exception))
+
+    # Rejected: RAII (__del__) and SharedRef still require explicit move/.share()
+    with self.assertRaises(SemanticError) as ctx_raii:
+      self._check("""
+      struct Handle { var fd: int; }
+      impl Handle { func __del__() {} }
+      func bad() {
+        var hs: [Handle] = [];
+        let h = Handle { fd = 1 };
+        hs.push(h);
+      }
+      """)
+    self.assertIn("Cannot copy move-only type 'Handle'", str(ctx_raii.exception))
 
 
 if __name__ == "__main__":

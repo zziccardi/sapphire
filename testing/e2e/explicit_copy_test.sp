@@ -116,3 +116,20 @@ func test_explicit_copy_preserves_proto_identity(): int {
   // s2.scores.size() == 3 -> 99 + 2 + 3 = 104
   return s1.leader.hp + s1.scores.size() + s2.scores.size();
 }
+
+@test
+func test_local_borrow_in_place_mutation_and_implicit_move(): int {
+  var invs: [Inventory] = [];
+  var items: [String] = ["sword"];
+  let inv = Inventory { items = items, gold = 50 };
+  invs.push(inv);
+
+  // Local mutable borrow mutates invs[0] in place without copy/writeback.
+  var first = invs[0];
+  first.gold += 25;
+  first.items.push("potion");
+
+  // NLL unfreezes `invs` after `first`'s last use; immutable borrow reads it.
+  let view = invs[0];
+  return view.gold + view.items.size();
+}
