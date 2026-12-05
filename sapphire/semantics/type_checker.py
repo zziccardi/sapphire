@@ -22,6 +22,7 @@ from sapphire.parser.ast import (
   TernaryExprNode,
   TypeNode,
 )
+from sapphire.semantics.arena_checker import ArenaChecker
 from sapphire.semantics.call_visitor import CallVisitorMixin
 from sapphire.semantics.decl_visitor import DeclVisitorMixin
 from sapphire.semantics.declaration_pass import DeclarationPass
@@ -320,13 +321,18 @@ class TypeChecker(
       return
     diag_node = node or expr_node
 
-    # Type / module constructor references (e.g., `let C = mod.MyStruct;`) are
-    # compile-time type aliases, not runtime value copies.
+    # Type / module constructor references (e.g., `let C = mod.MyStruct;` or
+    # `let Local = C;`) are compile-time type aliases, not runtime value copies.
+    if self._is_struct_type_receiver(expr_node):
+      return
     if isinstance(expr_node, IdentifierNode) and not isinstance(
       expr_node, MoveNode
     ):
       sym = self.symbol_table.lookup(expr_node.name)
-      if sym is not None and not isinstance(sym, VariableSymbol):
+      if sym is not None and (
+        not isinstance(sym, VariableSymbol)
+        or getattr(sym, "is_type_alias", False)
+      ):
         return
     elif isinstance(expr_node, MemberAccessNode) and isinstance(
       expr_node.receiver, IdentifierNode
@@ -417,6 +423,8 @@ class TypeChecker(
       if isinstance(expr_node, IdentifierNode) and not isinstance(
         expr_node, MoveNode
       ):
+        if self._try_implicit_move_local(expr_node, diag_node):
+          return
         self.error(
           f"Cannot implicitly copy non-trivial type '{expr_type}'; use "
           f"explicit 'move {expr_node.name}' to transfer ownership or "
@@ -429,6 +437,43 @@ class TypeChecker(
           "field or collection index; use 'copy <expr>' explicitly.",
           node=diag_node,
         )
+
+  def _try_implicit_move_local(
+    self, expr_node: IdentifierNode, diag_node: ASTNode
+  ) -> bool:
+    """Implicitly moves an owned non-RAII local variable at an owning sink."""
+    if self.current_function is None or expr_node.name == "self":
+      return False
+    sym = self.symbol_table.lookup(expr_node.name)
+    if not isinstance(sym, VariableSymbol):
+      return False
+    if (
+      getattr(sym, "is_parameter", False)
+      or getattr(sym, "is_borrowed_unwrap", False)
+      or getattr(sym, "is_borrowed_local", False)
+    ):
+      return False
+    if sym.scope_defined is None or sym.scope_defined.parent is None:
+      return False
+    if self.get_frozen_lvalue_reason(expr_node.name, []) is not None:
+      return False
+    if (
+      isinstance(self.current_function, FunctionSymbol)
+      and self.current_function.name == "<lambda>"
+      and not ArenaChecker.is_descendant_scope(
+        sym.scope_defined, self.current_function_scope
+      )
+    ):
+      return False
+    if getattr(sym, "loop_depth", 0) != self.loop_depth:
+      return False
+    if sym in self.moved_symbols or sym in self.uninitialized_symbols:
+      return False
+    sym.is_moved = True
+    sym.implicit_move_line = getattr(diag_node, "start_line", None)
+    self.moved_symbols.add(sym)
+    expr_node.is_implicit_move = True
+    return True
 
   def _check_return_ownership_transfer(
     self,

@@ -1106,7 +1106,7 @@ class BaseTranspiler(ABC):
       StructType,
     )
 
-    if expr is None:
+    if expr is None or getattr(expr, "is_implicit_move", False):
       return "NONE", None
     if isinstance(
       expr,
