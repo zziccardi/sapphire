@@ -64,28 +64,30 @@ const comparisons = [
     <div class="mt-10 grid gap-6 md:grid-cols-2">
       {
         comparisons.map((item) => (
-          <a
-            href={withBase(`/compare/${item.slug}`)}
-            class="group flex flex-col justify-between rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 transition-colors hover:border-[var(--accent-primary)]"
-          >
+          <div class="group relative flex flex-col justify-between rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 transition-colors hover:border-[var(--accent-primary)] focus-within:border-[var(--accent-primary)]">
             <div>
               <h2 class="text-xl font-bold group-hover:text-[var(--accent-primary)]">
-                {item.title}
+                <a
+                  href={withBase(`/compare/${item.slug}`)}
+                  class="after:absolute after:inset-0 after:rounded-2xl"
+                >
+                  {item.title}
+                </a>
               </h2>
               <p class="mt-2 text-sm text-[var(--text-secondary)]">{item.tagline}</p>
               <ul class="mt-4 space-y-2 text-sm text-[var(--text-secondary)]">
                 {item.highlights.map((h) => (
                   <li class="flex items-start gap-2">
-                    <span class="shrink-0 text-[var(--accent-primary)]">&bull;</span>
+                    <span class="shrink-0 text-[var(--accent-primary)]" aria-hidden="true">&bull;</span>
                     <span>{h}</span>
                   </li>
                 ))}
               </ul>
             </div>
-            <div class="mt-6 text-sm font-semibold text-[var(--accent-primary)]">
+            <div class="mt-6 text-sm font-semibold text-[var(--accent-primary)]" aria-hidden="true">
               Read comparison &rarr;
             </div>
-          </a>
+          </div>
         ))
       }
     </div>

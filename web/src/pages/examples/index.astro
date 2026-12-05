@@ -38,12 +38,13 @@ const renderedExamples = await Promise.all(
         toggle generated Lua output on host-environment examples.
       </p>
 
-      <div class="mt-6 flex flex-wrap gap-2" role="tablist" aria-label="Filter examples">
+      <div class="mt-6 flex flex-wrap gap-2" role="group" aria-label="Filter examples">
         {
           categories.map((cat, idx) => (
             <button
               type="button"
               data-category-btn={cat}
+              aria-pressed={idx === 0 ? 'true' : 'false'}
               class={`cat-btn rounded-lg border px-3.5 py-1.5 text-sm font-medium transition-colors ${
                 idx === 0
                   ? 'border-[var(--accent-primary)] bg-[var(--accent-glow)] text-[var(--accent-primary)]'
@@ -83,9 +84,9 @@ const renderedExamples = await Promise.all(
                 {ex.runnableInPlayground && (
                   <a
                     href={withBase(`/playground?sample=${ex.slug}`)}
-                    class="rounded-lg bg-[var(--accent-primary)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-hover)]"
+                    class="rounded-lg bg-[var(--accent-solid)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-solid-hover)]"
                   >
-                    Try in Playground &rarr;
+                    Try in Playground <span aria-hidden="true">&rarr;</span>
                   </a>
                 )}
                 {ex.guideHref && (
@@ -109,15 +110,17 @@ const renderedExamples = await Promise.all(
 
             {ex.generatedPreview && ex.previewHtml ? (
               <div class="mt-4" data-example-tabs={ex.slug}>
-                <div
-                  class="mb-3 flex flex-wrap items-center justify-between gap-2"
-                  role="tablist"
-                  aria-label={`${ex.title} code views`}
-                >
-                  <div class="flex items-center gap-1.5">
+                <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div
+                    class="flex items-center gap-1.5"
+                    role="tablist"
+                    aria-label={`${ex.title} code views`}
+                  >
                     <button
                       type="button"
                       role="tab"
+                      id={`ex-tab-${ex.slug}-source`}
+                      aria-controls={`ex-panel-${ex.slug}-source`}
                       aria-selected="true"
                       data-ex-tab-btn="source"
                       class="ex-tab-btn rounded-lg border border-[var(--accent-primary)] bg-[var(--accent-glow)] px-3 py-1 text-xs font-semibold text-[var(--accent-primary)] transition-colors"
@@ -127,6 +130,8 @@ const renderedExamples = await Promise.all(
                     <button
                       type="button"
                       role="tab"
+                      id={`ex-tab-${ex.slug}-generated`}
+                      aria-controls={`ex-panel-${ex.slug}-generated`}
                       aria-selected="false"
                       data-ex-tab-btn="generated"
                       class="ex-tab-btn rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
@@ -143,6 +148,8 @@ const renderedExamples = await Promise.all(
 
                 <div
                   role="tabpanel"
+                  id={`ex-panel-${ex.slug}-source`}
+                  aria-labelledby={`ex-tab-${ex.slug}-source`}
                   data-ex-tab-panel="source"
                   class="max-h-[28rem] overflow-y-auto rounded-xl"
                 >
@@ -151,6 +158,8 @@ const renderedExamples = await Promise.all(
 
                 <div
                   role="tabpanel"
+                  id={`ex-panel-${ex.slug}-generated`}
+                  aria-labelledby={`ex-tab-${ex.slug}-generated`}
                   data-ex-tab-panel="generated"
                   class="hidden max-h-[28rem] overflow-y-auto rounded-xl"
                 >
@@ -178,6 +187,7 @@ const renderedExamples = await Promise.all(
         const selected = btn.getAttribute('data-category-btn');
         btns.forEach((b) => {
           const active = b.getAttribute('data-category-btn') === selected;
+          b.setAttribute('aria-pressed', String(active));
           b.className = active
             ? 'cat-btn rounded-lg border px-3.5 py-1.5 text-sm font-medium transition-colors border-[var(--accent-primary)] bg-[var(--accent-glow)] text-[var(--accent-primary)]'
             : 'cat-btn rounded-lg border px-3.5 py-1.5 text-sm font-medium transition-colors border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]';
@@ -192,24 +202,34 @@ const renderedExamples = await Promise.all(
 
     const tabGroups = document.querySelectorAll('[data-example-tabs]');
     tabGroups.forEach((group) => {
-      const tabBtns = group.querySelectorAll('[data-ex-tab-btn]');
+      const tabBtns = Array.from(group.querySelectorAll('[data-ex-tab-btn]'));
       const tabPanels = group.querySelectorAll('[data-ex-tab-panel]');
-      tabBtns.forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const target = btn.getAttribute('data-ex-tab-btn');
-          tabBtns.forEach((b) => {
-            const active = b.getAttribute('data-ex-tab-btn') === target;
-            b.setAttribute('aria-selected', String(active));
-            b.className = active
-              ? 'ex-tab-btn rounded-lg border border-[var(--accent-primary)] bg-[var(--accent-glow)] px-3 py-1 text-xs font-semibold text-[var(--accent-primary)] transition-colors'
-              : 'ex-tab-btn rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]';
-          });
-          tabPanels.forEach((panel) => {
-            panel.classList.toggle(
-              'hidden',
-              panel.getAttribute('data-ex-tab-panel') !== target,
-            );
-          });
+      const activate = (btn) => {
+        const target = btn.getAttribute('data-ex-tab-btn');
+        tabBtns.forEach((b) => {
+          const active = b.getAttribute('data-ex-tab-btn') === target;
+          b.setAttribute('aria-selected', String(active));
+          b.className = active
+            ? 'ex-tab-btn rounded-lg border border-[var(--accent-primary)] bg-[var(--accent-glow)] px-3 py-1 text-xs font-semibold text-[var(--accent-primary)] transition-colors'
+            : 'ex-tab-btn rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]';
+        });
+        tabPanels.forEach((panel) => {
+          panel.classList.toggle(
+            'hidden',
+            panel.getAttribute('data-ex-tab-panel') !== target,
+          );
+        });
+      };
+
+      tabBtns.forEach((btn, idx) => {
+        btn.addEventListener('click', () => activate(btn));
+        btn.addEventListener('keydown', (e) => {
+          if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+            e.preventDefault();
+            const nextIdx = (idx + (e.key === 'ArrowRight' ? 1 : -1) + tabBtns.length) % tabBtns.length;
+            tabBtns[nextIdx].focus();
+            activate(tabBtns[nextIdx]);
+          }
         });
       });
     });

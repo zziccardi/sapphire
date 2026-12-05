@@ -24,8 +24,8 @@ const bundleUrl = withBase('/sapphire-compiler.json');
     data-worker-url={workerUrl}
     data-bundle-url={bundleUrl}
   >
-    <div class="flex flex-col justify-between gap-4 border-b border-[var(--border-subtle)] pb-5 sm:flex-row sm:items-center">
-      <div>
+    <div class="flex flex-col justify-between gap-4 border-b border-[var(--border-subtle)] pb-5 lg:flex-row lg:items-center">
+      <div class="min-w-0">
         <h1 class="text-2xl font-extrabold tracking-tight sm:text-3xl">
           Sapphire Browser Playground
         </h1>
@@ -34,19 +34,21 @@ const bundleUrl = withBase('/sapphire-compiler.json');
         </p>
       </div>
 
-      <div class="flex flex-wrap items-center gap-3">
+      <div class="flex min-w-0 flex-wrap items-center gap-3 lg:shrink-0 lg:flex-nowrap">
         <span
           id="pg-status"
-          class="inline-flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)]"
+          role="status"
+          aria-live="polite"
+          class="inline-flex shrink-0 items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)]"
         >
-          <span id="pg-status-dot" class="h-2 w-2 rounded-full bg-amber-400"></span>
+          <span id="pg-status-dot" class="h-2 w-2 rounded-full bg-amber-400" aria-hidden="true"></span>
           <span id="pg-status-text">Initializing WebAssembly...</span>
         </span>
 
         <select
           id="pg-preset"
           aria-label="Load sample preset"
-          class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-sm text-[var(--text-primary)]"
+          class="w-full min-w-0 max-w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-sm text-[var(--text-primary)] sm:w-auto sm:max-w-[16rem]"
         >
           {presets.map((p) => <option value={p.slug}>{p.title}</option>)}
         </select>
@@ -55,7 +57,7 @@ const bundleUrl = withBase('/sapphire-compiler.json');
           type="button"
           id="pg-run"
           disabled
-          class="inline-flex items-center gap-2 rounded-lg bg-[var(--accent-primary)] px-4 py-1.5 text-sm font-semibold text-white transition-opacity hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+          class="inline-flex shrink-0 items-center gap-2 rounded-lg bg-[var(--accent-solid)] px-4 py-1.5 text-sm font-semibold text-white transition-opacity hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50"
         >
           <span>Run</span>
           <kbd class="hidden rounded bg-white/20 px-1.5 py-0.5 text-[10px] sm:inline">Ctrl+Enter</kbd>
@@ -65,24 +67,34 @@ const bundleUrl = withBase('/sapphire-compiler.json');
 
     <div class="mt-6 grid gap-6 lg:grid-cols-2">
       <!-- Editor Pane -->
-      <div class="flex flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-code)]">
-        <div class="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs font-semibold text-[var(--text-secondary)]">
+      <div class="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-code)]">
+        <div class="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs font-semibold text-[var(--text-secondary)]">
           <span>playground.sp</span>
-          <span class="text-[var(--text-muted)]">Sapphire Source</span>
+          <span class="text-[var(--text-muted)]">
+            Sapphire Source<span class="hidden sm:inline"> (Esc to leave editor)</span>
+          </span>
         </div>
         <textarea
           id="pg-editor"
           spellcheck="false"
           aria-label="Sapphire source code editor"
-          class="min-h-[30rem] w-full flex-1 resize-y bg-transparent p-4 font-mono text-sm leading-relaxed text-[var(--text-primary)] focus:outline-none"
+          class="min-h-[30rem] w-full flex-1 resize-y bg-transparent p-4 font-mono text-sm leading-relaxed text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-primary)] focus-visible:outline-none"
         >{defaultSource}</textarea>
       </div>
 
       <!-- Output Pane -->
-      <div class="flex flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-code)]">
-        <div class="flex items-center gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
+      <div class="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-code)]">
+        <div
+          class="flex items-center gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2"
+          role="tablist"
+          aria-label="Playground output views"
+        >
           <button
             type="button"
+            role="tab"
+            id="pg-tab-output"
+            aria-controls="pg-panel-output"
+            aria-selected="true"
             data-out-tab="output"
             class="out-tab rounded-md bg-[var(--accent-glow)] px-3 py-1 text-xs font-semibold text-[var(--accent-primary)]"
           >
@@ -90,6 +102,10 @@ const bundleUrl = withBase('/sapphire-compiler.json');
           </button>
           <button
             type="button"
+            role="tab"
+            id="pg-tab-python"
+            aria-controls="pg-panel-python"
+            aria-selected="false"
             data-out-tab="python"
             class="out-tab rounded-md px-3 py-1 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           >
@@ -97,6 +113,10 @@ const bundleUrl = withBase('/sapphire-compiler.json');
           </button>
           <button
             type="button"
+            role="tab"
+            id="pg-tab-lua"
+            aria-controls="pg-panel-lua"
+            aria-selected="false"
             data-out-tab="lua"
             class="out-tab rounded-md px-3 py-1 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           >
@@ -106,18 +126,24 @@ const bundleUrl = withBase('/sapphire-compiler.json');
 
         <pre
           id="pg-panel-output"
+          role="tabpanel"
+          aria-labelledby="pg-tab-output"
           data-out-panel="output"
           class="min-h-[30rem] flex-1 overflow-auto p-4 font-mono text-sm leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap"
         >Loading Pyodide WebAssembly compiler. Once ready, click Run to compile &amp; execute.</pre>
 
         <pre
           id="pg-panel-python"
+          role="tabpanel"
+          aria-labelledby="pg-tab-python"
           data-out-panel="python"
           class="hidden min-h-[30rem] flex-1 overflow-auto p-4 font-mono text-xs leading-relaxed text-[var(--text-secondary)]"
         ></pre>
 
         <pre
           id="pg-panel-lua"
+          role="tabpanel"
+          aria-labelledby="pg-tab-lua"
           data-out-panel="lua"
           class="hidden min-h-[30rem] flex-1 overflow-auto p-4 font-mono text-xs leading-relaxed text-[var(--text-secondary)]"
         ></pre>
@@ -173,7 +199,7 @@ const bundleUrl = withBase('/sapphire-compiler.json');
       }
     });
 
-    // Tab indentation in editor
+    // Tab indentation, Escape to leave editor, and Ctrl/Cmd+Enter to run
     editor?.addEventListener('keydown', (e) => {
       if (e.key === 'Tab') {
         e.preventDefault();
@@ -181,6 +207,8 @@ const bundleUrl = withBase('/sapphire-compiler.json');
         const end = editor.selectionEnd;
         editor.value = `${editor.value.slice(0, start)}  ${editor.value.slice(end)}`;
         editor.selectionStart = editor.selectionEnd = start + 2;
+      } else if (e.key === 'Escape') {
+        editor.blur();
       } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();
         if (!runBtn?.disabled) runCode();
@@ -188,20 +216,35 @@ const bundleUrl = withBase('/sapphire-compiler.json');
     });
 
     // Output tabs
-    const tabBtns = document.querySelectorAll('.out-tab');
+    const tabBtns = Array.from(document.querySelectorAll('.out-tab'));
     const tabPanels = document.querySelectorAll('[data-out-panel]');
-    tabBtns.forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const target = btn.getAttribute('data-out-tab');
-        tabBtns.forEach((b) => {
-          const active = b.getAttribute('data-out-tab') === target;
-          b.className = active
-            ? 'out-tab rounded-md bg-[var(--accent-glow)] px-3 py-1 text-xs font-semibold text-[var(--accent-primary)]'
-            : 'out-tab rounded-md px-3 py-1 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]';
-        });
-        tabPanels.forEach((p) => {
-          p.classList.toggle('hidden', p.getAttribute('data-out-panel') !== target);
-        });
+    const activateTab = (btn) => {
+      const target = btn.getAttribute('data-out-tab');
+      tabBtns.forEach((b) => {
+        const active = b.getAttribute('data-out-tab') === target;
+        b.setAttribute('aria-selected', String(active));
+        b.className = active
+          ? 'out-tab rounded-md bg-[var(--accent-glow)] px-3 py-1 text-xs font-semibold text-[var(--accent-primary)]'
+          : 'out-tab rounded-md px-3 py-1 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]';
+      });
+      tabPanels.forEach((p) => {
+        p.classList.toggle('hidden', p.getAttribute('data-out-panel') !== target);
+      });
+    };
+
+    tabBtns.forEach((btn, idx) => {
+      btn.addEventListener('click', () => activateTab(btn));
+      btn.addEventListener('keydown', (e) => {
+        let nextIdx = -1;
+        if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabBtns.length;
+        else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabBtns.length) % tabBtns.length;
+        else if (e.key === 'Home') nextIdx = 0;
+        else if (e.key === 'End') nextIdx = tabBtns.length - 1;
+        if (nextIdx >= 0) {
+          e.preventDefault();
+          tabBtns[nextIdx].focus();
+          activateTab(tabBtns[nextIdx]);
+        }
       });
     });
 

@@ -27,8 +27,22 @@
   strictly for runnable programs; present non-runnable host-environment samples
   on `/examples` (e.g., with a generated-output toggle).
 - **Theme & Diagrams**: Dark mode is controlled via `[data-theme="dark"]` on
-  `<html>`. Dynamic client-side widgets (such as Mermaid diagrams) must observe
-  `data-theme` changes and re-render accordingly.
+  `<html>` with matching `color-scheme: light` / `dark` declarations so native
+  scrollbars and form controls match the active theme. Dynamic client-side
+  widgets (such as Mermaid diagrams) must observe `data-theme` changes and
+  re-render accordingly.
+- **Accessibility & Contrast**: Keep `--accent-primary` (links, pills, focus
+  rings) separate from `--accent-solid` / `--accent-solid-hover` (white-text
+  buttons) so all text and muted captions meet WCAG AA (≥ 4.5:1) in both
+  themes. Preserve the skip-to-content link (`#main-content`), `:focus-visible`
+  outlines, and `prefers-reduced-motion` rules. Set `aria-current="page"` on
+  active nav/sidebar links, use `role="group"` + `aria-pressed` for filter
+  buttons (reserve `role="tablist"` for `role="tab"` / `role="tabpanel"` pairs
+  with arrow-key navigation), mark decorative SVGs `aria-hidden="true"` with
+  unique `<defs>` IDs per instance, use stretched heading links
+  (`after:absolute after:inset-0`) for clickable cards, constrain `<select>`
+  and flex children (`min-w-0 max-w-full`) to prevent mobile overflow, and
+  provide `Escape` to leave Tab-indenting editors.
 - **Markdown & Security**: Always pass a replacement callback (`() => html`) to
   `String.prototype.replace` when inserting highlighted code blocks so `$`
   patterns (`$$`, `$&`, `$'`) are never interpreted. Escape `<` as `\u003c` in

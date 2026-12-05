@@ -13,6 +13,7 @@ const pagefindPath = withBase('/pagefind/pagefind.js');
       fill="none"
       stroke="currentColor"
       stroke-width="2"
+      aria-hidden="true"
     >
       <circle cx="11" cy="11" r="8" />
       <path d="m21 21-4.3-4.3" />
@@ -22,11 +23,16 @@ const pagefindPath = withBase('/pagefind/pagefind.js');
       type="search"
       placeholder="Search docs (e.g. Arena, Love2D, @export)..."
       autocomplete="off"
-      class="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-2 pl-9 pr-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] focus:outline-none"
+      aria-controls="docs-search-results"
+      aria-expanded="false"
+      class="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-2 pl-9 pr-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
     />
   </div>
+  <div id="docs-search-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
   <div
     id="docs-search-results"
+    role="region"
+    aria-label="Search results"
     class="absolute left-0 right-0 z-30 mt-2 hidden max-h-96 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-2 shadow-xl"
   ></div>
 </div>
@@ -37,8 +43,14 @@ const pagefindPath = withBase('/pagefind/pagefind.js');
     const pagefindPath = root?.getAttribute('data-pagefind-path') || '/pagefind/pagefind.js';
     const input = document.getElementById('docs-search-input');
     const resultsBox = document.getElementById('docs-search-results');
+    const statusRegion = document.getElementById('docs-search-status');
     let pagefindPromise = null;
     let latestSearchId = 0;
+
+    function closeResults() {
+      resultsBox?.classList.add('hidden');
+      input?.setAttribute('aria-expanded', 'false');
+    }
 
     function escapeHtml(value) {
       return String(value ?? '')
@@ -80,11 +92,18 @@ const pagefindPath = withBase('/pagefind/pagefind.js');
       ensurePagefind();
     });
 
+    input?.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        closeResults();
+      }
+    });
+
     input?.addEventListener('input', async () => {
       const searchId = ++latestSearchId;
       const query = input.value.trim();
       if (!query) {
-        resultsBox?.classList.add('hidden');
+        closeResults();
+        if (statusRegion) statusRegion.textContent = '';
         return;
       }
       const pf = await ensurePagefind();
@@ -99,6 +118,7 @@ const pagefindPath = withBase('/pagefind/pagefind.js');
       if (top.length === 0) {
         resultsBox.innerHTML =
           '<p class="p-3 text-xs text-[var(--text-muted)]">No matching documentation found.</p>';
+        if (statusRegion) statusRegion.textContent = 'No matching documentation found.';
       } else {
         resultsBox.innerHTML = top
           .map((item) => {
@@ -111,13 +131,17 @@ const pagefindPath = withBase('/pagefind/pagefind.js');
             </a>`;
           })
           .join('');
+        if (statusRegion) {
+          statusRegion.textContent = `${top.length} documentation ${top.length === 1 ? 'result' : 'results'} found.`;
+        }
       }
       resultsBox.classList.remove('hidden');
+      input.setAttribute('aria-expanded', 'true');
     });
 
     document.addEventListener('click', (e) => {
       if (!input?.contains(e.target) && !resultsBox?.contains(e.target)) {
-        resultsBox?.classList.add('hidden');
+        closeResults();
       }
     });
   })();

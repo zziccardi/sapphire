@@ -32,6 +32,7 @@ const navLinks = [
           return (
             <a
               href={withBase(link.href)}
+              aria-current={active ? 'page' : undefined}
               class={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
                 active
                   ? 'bg-[var(--accent-glow)] text-[var(--accent-primary)]'
@@ -70,11 +71,11 @@ const navLinks = [
         aria-label="Toggle color theme"
         title="Toggle color theme"
       >
-        <svg class="hidden h-4 w-4 dark:block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <svg class="hidden h-4 w-4 dark:block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
           <circle cx="12" cy="12" r="4" />
           <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
         </svg>
-        <svg class="block h-4 w-4 dark:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <svg class="block h-4 w-4 dark:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
           <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
         </svg>
       </button>
@@ -85,8 +86,9 @@ const navLinks = [
         class="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border-subtle)] text-[var(--text-secondary)] md:hidden"
         aria-label="Toggle navigation menu"
         aria-expanded="false"
+        aria-controls="mobile-menu"
       >
-        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
           <path d="M4 6h16M4 12h16M4 18h16" />
         </svg>
       </button>
@@ -97,18 +99,27 @@ const navLinks = [
     id="mobile-menu"
     class="hidden border-t border-[var(--border-subtle)] bg-[var(--bg-primary)] px-4 py-3 md:hidden"
   >
-    <div class="flex flex-col gap-1">
+    <nav aria-label="Mobile" class="flex flex-col gap-1">
       {
-        navLinks.map((link) => (
-          <a
-            href={withBase(link.href)}
-            class="rounded-lg px-3 py-2 text-sm font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)] hover:text-[var(--text-primary)]"
-          >
-            {link.label}
-          </a>
-        ))
+        navLinks.map((link) => {
+          const active =
+            currentPath === link.href || currentPath.startsWith(`${link.href}/`);
+          return (
+            <a
+              href={withBase(link.href)}
+              aria-current={active ? 'page' : undefined}
+              class={`rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+                active
+                  ? 'bg-[var(--accent-glow)] text-[var(--accent-primary)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {link.label}
+            </a>
+          );
+        })
       }
-    </div>
+    </nav>
   </div>
 </header>
 
@@ -130,6 +141,14 @@ const navLinks = [
       const expanded = menuBtn.getAttribute('aria-expanded') === 'true';
       menuBtn.setAttribute('aria-expanded', String(!expanded));
       menu?.classList.toggle('hidden');
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && menuBtn?.getAttribute('aria-expanded') === 'true') {
+        menuBtn.setAttribute('aria-expanded', 'false');
+        menu?.classList.add('hidden');
+        menuBtn.focus();
+      }
     });
   })();
 </script>
