@@ -207,7 +207,6 @@ class StructLayoutPass:
         for f_name, f_obj in struct_type.fields.items()
       ]
       checker.context.canonical_struct_fields[node] = canonical_fields
-      node._canonical_fields = canonical_fields
       visiting.remove(node.name)
       processed.add(node.name)
 

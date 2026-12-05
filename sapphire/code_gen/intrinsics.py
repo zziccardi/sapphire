@@ -70,20 +70,19 @@ def emit_in_call_order(
     emit_fn(canonical_exprs)
     return
 
-  next_tmp = getattr(transpiler, "_next_temp_name", None)
   params: list[str] = []
   source_vals: list[Any] = []
   has_recv = isinstance(node.callee, MemberAccessNode)
   orig_recv = node.callee.receiver if has_recv else None
 
   if has_recv:
-    recv_tmp = next_tmp("_ir") if next_tmp else "_ir_1"
+    recv_tmp = transpiler._next_temp_name("_ir")
     params.append(recv_tmp)
     source_vals.append(orig_recv)
 
   expr_map: dict[int, IdentifierNode] = {}
-  for idx, expr in enumerate(source_exprs):
-    arg_tmp = next_tmp("_ia") if next_tmp else f"_ia_{idx + 1}"
+  for _idx, expr in enumerate(source_exprs):
+    arg_tmp = transpiler._next_temp_name("_ia")
     params.append(arg_tmp)
     source_vals.append(expr)
     expr_map[id(expr)] = IdentifierNode(arg_tmp)
@@ -156,21 +155,23 @@ class IntrinsicRegistry:
       category = "global"
       method = node.callee.name
     elif isinstance(node.callee, MemberAccessNode):
-      if getattr(node.callee, "is_string_from", False):
-        category = "String"
-        method = "from"
-      elif getattr(node.callee, "is_enum_from", False):
-        category = "Enum"
-        method = "from"
-      elif getattr(node.callee, "is_string_method", False):
-        category = "String"
-        method = node.callee.member
-      elif getattr(node.callee, "is_array_method", False):
-        category = "Array"
-        method = node.callee.array_method
-      elif getattr(node.callee, "is_map_method", False):
-        category = "Map"
-        method = node.callee.map_method
+      m_res = transpiler.get_member_resolution(node.callee)
+      if m_res is not None:
+        if m_res.is_string_from:
+          category = "String"
+          method = "from"
+        elif m_res.is_enum_from:
+          category = "Enum"
+          method = "from"
+        elif m_res.is_string_method:
+          category = "String"
+          method = node.callee.member
+        elif m_res.is_array_method:
+          category = "Array"
+          method = m_res.array_method
+        elif m_res.is_map_method:
+          category = "Map"
+          method = m_res.map_method
 
     if category and method:
       handler = cls._handlers.get((category, method, target))
@@ -178,8 +179,7 @@ class IntrinsicRegistry:
         if (
           isinstance(node.callee, MemberAccessNode) and node.callee.is_optional
         ):
-          next_tmp = getattr(transpiler, "_next_temp_name", None)
-          tmp_name = next_tmp("_opt") if next_tmp else "_opt_recv"
+          tmp_name = transpiler._next_temp_name("_opt")
           orig_recv = node.callee.receiver
           try:
             if target == "python":

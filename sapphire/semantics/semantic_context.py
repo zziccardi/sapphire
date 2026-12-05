@@ -26,11 +26,11 @@ from sapphire.parser.ast import (
 from sapphire.semantics.symbol_table import SymbolTable, Type
 
 
-@dataclass(frozen=True)
+@dataclass
 class CallResolution:
   """Resolved semantic dispatch and evaluation-order metadata for a CallNode."""
 
-  kind: str
+  kind: str = ""
   method_name: str | None = None
   receiver_type: Type | None = None
   is_auto_deref: bool = False
@@ -179,6 +179,14 @@ class SemanticContext:
     if node is None:
       return None
     return self.call_resolutions.get(node)
+
+  def get_or_create_call(self, node: CallNode) -> CallResolution:
+    """Returns the CallResolution for *node*, creating one if absent."""
+    res = self.call_resolutions.get(node)
+    if res is None:
+      res = CallResolution()
+      self.call_resolutions[node] = res
+    return res
 
   def record_closure_captures(
     self, node: LambdaNode, captures: ClosureCaptures

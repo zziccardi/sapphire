@@ -8,6 +8,7 @@ from sapphire.code_gen.intrinsics import IntrinsicRegistry
 from sapphire.parser.ast import (
   ArrayLiteralNode,
   AssignmentNode,
+  BasicTypeNode,
   BinaryOpNode,
   BlockNode,
   CallNode,
@@ -165,7 +166,7 @@ class PythonExprMixin(_PythonTranspilerBase):
       self.emit(self._lifted_short_circuits[id(node)])
       return
 
-    if node.op == "+" and getattr(node, "is_string_concat", False):
+    if node.op == "+" and self.is_string_concat(node):
       self.emit("(")
       if self._is_non_opt_string_expr(node.left):
         self.visit(node.left)
@@ -253,7 +254,11 @@ class PythonExprMixin(_PythonTranspilerBase):
     else:
       is_opt = False
       inner_type = node.target_type
-    target = getattr(inner_type, "name", str(inner_type))
+    target = (
+      inner_type.name
+      if isinstance(inner_type, BasicTypeNode)
+      else str(inner_type)
+    )
     src_t = self.get_inferred_type(node.expr)
     if (
       not is_opt
@@ -307,9 +312,12 @@ class PythonExprMixin(_PythonTranspilerBase):
 
     if isinstance(node.callee, MemberAccessNode) and node.callee.is_optional:
       self._record_consumed_call_moves(node.arguments)
-      member_name = getattr(
-        node.callee, "target_name", None
-      ) or self._mangle_name(node.callee.member)
+      m_res = self.get_member_resolution(node.callee)
+      member_name = (
+        m_res.target_name
+        if m_res is not None and m_res.target_name
+        else self._mangle_name(node.callee.member)
+      )
       if isinstance(node.callee.receiver, IdentifierNode):
         r_name = self._resolve_var_name(node.callee.receiver.name)
         self.emit(f"({r_name}.{member_name}(")
@@ -360,8 +368,11 @@ class PythonExprMixin(_PythonTranspilerBase):
       self.emit(")")
 
   def visit_MemberAccessNode(self, node: MemberAccessNode) -> None:
-    member_name = getattr(node, "target_name", None) or self._mangle_name(
-      node.member
+    m_res = self.get_member_resolution(node)
+    member_name = (
+      m_res.target_name
+      if m_res is not None and m_res.target_name
+      else self._mangle_name(node.member)
     )
     if node.is_optional:
       if isinstance(node.receiver, IdentifierNode):
@@ -533,11 +544,14 @@ class PythonExprMixin(_PythonTranspilerBase):
       self.visit(node.arena_expr)
       self.emit(".register(")
     self.emit(f"{self._mangle_dotted(node.struct_name)}(")
-    resolved_exprs = getattr(node, "_resolved_field_exprs", None)
+    plan = self.get_struct_init_plan(node)
+    resolved_exprs = plan.resolved_field_exprs if plan is not None else None
     use_positional = False
     last_provided = -1
-    if resolved_exprs is not None and not getattr(
-      node, "_requires_eval_order_temps", False
+    if (
+      resolved_exprs is not None
+      and plan is not None
+      and not plan.requires_eval_order_temps
     ):
       for idx, expr in enumerate(resolved_exprs):
         if expr is not None:

@@ -205,12 +205,10 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
     if isinstance(receiver_type, StringType):
       if node.member == "from":
         self.context.get_or_create_member(node).is_string_from = True
-        node.is_string_from = True
         return FunctionType([StringType()], StringType())
       method = STRING_METHODS.get(node.member)
       if method:
         self.context.get_or_create_member(node).is_string_method = True
-        node.is_string_method = True
         return method
       self.error(f"String has no method '{node.member}'.")
       return PrimitiveType("none")
@@ -228,9 +226,6 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
         res.is_coroutine_method = True
         res.coroutine_method = node.member
         res.coroutine_receiver_type = receiver_type
-        node.is_coroutine_method = True
-        node.coroutine_method = node.member
-        node.coroutine_receiver_type = receiver_type
         y_type = receiver_type.yield_type
         if node.member == "step":
           ret_t = (
@@ -287,8 +282,6 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
         res = self.context.get_or_create_member(node)
         res.is_enum_from = True
         res.enum_type = receiver_type
-        node.is_enum_from = True
-        node.enum_type = receiver_type
         return FunctionType([StringType()], OptionalType(receiver_type))
       if node.member in receiver_type.variants:
         return receiver_type
@@ -301,22 +294,18 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
         res = self.context.get_or_create_member(node)
         if method.extern_name:
           res.target_name = method.extern_name
-          node.target_name = method.extern_name
         is_static = (
           isinstance(method.ast_decl, TraitMemberNode)
           and method.ast_decl.modifier == "static"
         )
         res.is_static_method = is_static
         res.is_instance_method = not is_static
-        node.is_static_method = is_static
-        node.is_instance_method = not is_static
         return method
       if node.member in _ASSERTION_NAMES and (
         receiver_type is self.symbol_table.testcase_trait
         or receiver_type.name == "TestCase"
       ):
         self.context.get_or_create_member(node).is_instance_method = True
-        node.is_instance_method = True
         fn_t = FunctionType([], PrimitiveType("none"))
         fn_t.is_testing_assertion = True
         return fn_t
@@ -334,7 +323,6 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
       )
     ):
       self.context.get_or_create_member(node).is_instance_method = True
-      node.is_instance_method = True
       fn_t = FunctionType([], PrimitiveType("none"))
       fn_t.is_testing_assertion = True
       return fn_t
@@ -385,8 +373,6 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
         res = self.context.get_or_create_member(node)
         res.is_shared_ref_share = True
         res.is_instance_method = True
-        node.is_shared_ref_share = True
-        node.is_instance_method = True
         return FunctionType(
           [receiver_type], receiver_type, param_names=["self"], has_self=True
         )
@@ -394,8 +380,6 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
         res = self.context.get_or_create_member(node)
         res.is_shared_ref_downgrade = True
         res.is_instance_method = True
-        node.is_shared_ref_downgrade = True
-        node.is_instance_method = True
         return FunctionType(
           [receiver_type],
           WeakRefType(receiver_type.inner_type),
@@ -404,18 +388,14 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
         )
       receiver_type = receiver_type.inner_type
       self.context.get_or_create_member(node).is_auto_deref = True
-      node.is_auto_deref = True
     elif isinstance(receiver_type, RefType):
       receiver_type = receiver_type.inner_type
       self.context.get_or_create_member(node).is_auto_deref = True
-      node.is_auto_deref = True
     elif isinstance(receiver_type, WeakRefType):
       if node.member == "upgrade":
         res = self.context.get_or_create_member(node)
         res.is_weak_ref_upgrade = True
         res.is_instance_method = True
-        node.is_weak_ref_upgrade = True
-        node.is_instance_method = True
         return FunctionType(
           [receiver_type],
           OptionalType(SharedRefType(receiver_type.inner_type)),
@@ -499,8 +479,6 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
       res = self.context.get_or_create_member(node)
       res.is_static_method = False
       res.is_instance_method = True
-      node.is_static_method = False
-      node.is_instance_method = True
       return method.method_type
 
     self.error(f"Struct '{receiver_type.name}' has no member '{node.member}'.")
@@ -568,8 +546,6 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
       res = self.context.get_or_create_member(node)
       res.is_static_method = True
       res.is_instance_method = False
-      node.is_static_method = True
-      node.is_instance_method = False
       return method.method_type
 
     node_res = self.context.get_member(node)
@@ -624,11 +600,6 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
     res.qualified_ancestor_method = method
     res.is_static_method = True
     res.is_instance_method = False
-    node.is_qualified_ancestor_call = True
-    node.qualified_ancestor_type = receiver_type
-    node.qualified_ancestor_method = method
-    node.is_static_method = True
-    node.is_instance_method = False
 
     mt = method.method_type
     self_mut = method.modifier == "var"

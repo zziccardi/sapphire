@@ -61,6 +61,7 @@ from sapphire.code_gen.base_transpiler import BaseTranspiler
 from sapphire.parser.ast import (
   AssignmentNode,
   ASTNode,
+  BasicTypeNode,
   BinaryOpNode,
   BlockNode,
   ExprStmtNode,
@@ -177,7 +178,11 @@ class LLVMTranspiler(BaseTranspiler):
     if type_node is None:
       return self.void_type
 
-    type_name = getattr(type_node, "name", str(type_node))
+    type_name = (
+      type_node.name
+      if isinstance(type_node, BasicTypeNode)
+      else str(type_node)
+    )
 
     if type_name == "int":
       return self.int_type
@@ -299,7 +304,7 @@ class LLVMTranspiler(BaseTranspiler):
     )
 
     field_types = []
-    for parent_name in getattr(node, "parent_names", None) or []:
+    for parent_name in node.parent_names or []:
       if parent_name not in self.struct_field_types:
         raise NotImplementedError(
           f"Parent struct '{parent_name}' must be declared before child "
@@ -308,15 +313,13 @@ class LLVMTranspiler(BaseTranspiler):
       field_types.extend(self.struct_field_types[parent_name])
 
     for field in node.fields:
-      if getattr(field, "is_static", False):
+      if field.is_static:
         continue
-      f_type = getattr(field, "field_type", getattr(field, "type_node", None))
+      f_type = field.field_type
       if f_type is not None:
         field_types.append(self.get_llvm_type(f_type))
       else:
-        inferred_llvm = self._infer_expr_llvm_type(
-          getattr(field, "default_expr", None)
-        )
+        inferred_llvm = self._infer_expr_llvm_type(field.default_expr)
         if inferred_llvm is None:
           raise NotImplementedError(
             "Cannot infer LLVM type for struct field "
@@ -333,7 +336,7 @@ class LLVMTranspiler(BaseTranspiler):
     """Lowers a Sapphire function declaration or `@extern` prototype into LLVM
     IR.
     """
-    return_types = getattr(node, "return_types", None) or []
+    return_types = node.return_types
     if len(return_types) > 1:
       raise NotImplementedError(
         "Multiple return values are not supported by the experimental LLVM "
@@ -341,22 +344,12 @@ class LLVMTranspiler(BaseTranspiler):
       )
     ret_type_node = return_types[0] if return_types else node.return_type
     return_type = self.get_llvm_type(ret_type_node)
-    params = getattr(node, "parameters", getattr(node, "params", []))
-    param_types = [
-      self.get_llvm_type(
-        getattr(p, "param_type", getattr(p, "type_node", None))
-      )
-      for p in params
-    ]
+    params = node.parameters
+    param_types = [self.get_llvm_type(p.param_type) for p in params]
 
-    anns = getattr(node, "annotations", None) or []
-    extern_ann = next(
-      (a for a in anns if getattr(a, "name", "") == "extern"), None
-    )
+    extern_ann = next((a for a in node.annotations if a.name == "extern"), None)
     llvm_name = (
-      extern_ann.arg
-      if extern_ann and getattr(extern_ann, "arg", None)
-      else node.name
+      extern_ann.arg if extern_ann and extern_ann.arg else node.name
     )
 
     func_type = ir.FunctionType(return_type, param_types)
@@ -434,9 +427,7 @@ class LLVMTranspiler(BaseTranspiler):
         "Top-level module variables are not supported by the "
         "experimental LLVM backend yet."
       )
-    names = getattr(node, "names", None) or (
-      [node.name] if getattr(node, "name", None) else []
-    )
+    names = node.names
     if len(names) > 1:
       raise NotImplementedError(
         "Multi-variable declarations are not supported by the experimental "
@@ -444,13 +435,8 @@ class LLVMTranspiler(BaseTranspiler):
       )
     name = names[0] if names else ""
 
-    val_type = getattr(node, "val_type", None)
-    if val_type is None and hasattr(node, "val_types") and node.val_types:
-      val_type = node.val_types[0]
-    if val_type is None:
-      val_type = getattr(node, "type_node", None)
-
-    init_expr = getattr(node, "expr", getattr(node, "initializer", None))
+    val_type = node.val_type
+    init_expr = node.expr
     init_val = self.visit(init_expr) if init_expr is not None else None
 
     if val_type is not None:
@@ -476,23 +462,21 @@ class LLVMTranspiler(BaseTranspiler):
     supporting
     compound ops.
     """
-    targets = getattr(node, "targets", None) or (
-      [node.target] if getattr(node, "target", None) else []
-    )
+    targets = node.targets
     if len(targets) > 1:
       raise NotImplementedError(
         "Multi-target assignments are not supported by the experimental LLVM "
         "backend yet."
       )
     target = targets[0] if targets else None
-    val_expr = getattr(node, "expr", getattr(node, "value", None))
+    val_expr = node.expr
 
     if isinstance(target, IdentifierNode):
       if target.name not in self.named_values:
         raise NameError(f"Undefined variable: {target.name}")
       ptr = self.named_values[target.name]
       rhs = self.visit(val_expr)
-      op = getattr(node, "op", "=")
+      op = node.op
       if op == "=":
         val = self._match_type(rhs, ptr.type.pointee)
       elif op in ("+=", "-=", "*=", "/=", "%="):
@@ -509,15 +493,13 @@ class LLVMTranspiler(BaseTranspiler):
     )
 
   def visit_ReturnNode(self, node: ReturnNode) -> ir.Instruction:
-    exprs = getattr(node, "expressions", None)
-    if exprs and len(exprs) > 1:
+    exprs = node.expressions
+    if len(exprs) > 1:
       raise NotImplementedError(
         "Multiple return values are not supported by the experimental LLVM "
         "backend yet."
       )
-    ret_expr = (
-      exprs[0] if exprs else getattr(node, "expr", getattr(node, "value", None))
-    )
+    ret_expr = exprs[0] if exprs else None
     if ret_expr is None:
       return self.builder.ret_void()
 
@@ -549,7 +531,7 @@ class LLVMTranspiler(BaseTranspiler):
     """Loads and returns the value stored in an identifier's stack location."""
     if node.name in self.named_values:
       val_or_ptr = self.named_values[node.name]
-      if hasattr(val_or_ptr, "type") and isinstance(
+      if isinstance(val_or_ptr, ir.Value) and isinstance(
         val_or_ptr.type, ir.PointerType
       ):
         return self.builder.load(val_or_ptr, name=f"{node.name}_val")

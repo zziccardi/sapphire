@@ -362,13 +362,14 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       lambda msg: self.error(msg, node=node),
       checker=self,
     )
+    call_res = self.context.get_or_create_call(node)
     if is_shared:
-      node.is_shared_ref_constructor = True
+      call_res.is_shared_ref_constructor = True
       inner_t = (
         arg_type.inner_type if isinstance(arg_type, RefType) else arg_type
       )
     else:
-      node.is_ref_constructor = True
+      call_res.is_ref_constructor = True
       inner_t = arg_type
 
     if node.type_args:
@@ -422,7 +423,7 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
         )
         return callee_type, None
 
-    node._is_struct_constructor = True
+    self.context.get_or_create_call(node).is_struct_constructor = True
     init_method = callee_type.methods.get("__init__")
     if not init_method:
       self.error(
@@ -786,7 +787,6 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
         is_auto_borrow = True
     if is_auto_borrow:
       self.context.auto_borrow_args.add(arg)
-      arg.is_auto_borrow = True
 
     if isinstance(unwrapped_param, RefType) and not is_auto_borrow:
 
@@ -950,19 +950,20 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
     arg_param_indices: list[int | None],
   ) -> None:
     """Attaches canonicalized argument order and eval-temp flags for codegen."""
+    call_res = self.context.get_or_create_call(call_node)
     if not bound_slots:
-      call_node._resolved_arguments = []
-      call_node._omitted_arg_slots = set()
-      call_node._requires_eval_order_temps = False
-      call_node._eval_order_slots = []
+      call_res.resolved_arguments = []
+      call_res.omitted_arg_slots = set()
+      call_res.requires_eval_order_temps = False
+      call_res.eval_order_slots = []
       return
 
     max_idx = max(bound_slots.keys())
-    call_node._resolved_arguments = [
+    call_res.resolved_arguments = [
       bound_slots[i].expr if i in bound_slots else LiteralNode(None, "none")
       for i in range(max_idx + 1)
     ]
-    call_node._omitted_arg_slots = {
+    call_res.omitted_arg_slots = {
       i for i in range(max_idx + 1) if i not in bound_slots
     }
     valid_slots = [p for p in arg_param_indices if p is not None]
@@ -979,10 +980,8 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
     has_side_effects = any(not self._is_expr_pure(e) for e in eval_exprs)
     # Only emit evaluation-order temporaries when named args reorder impure
     # exprs.
-    call_node._requires_eval_order_temps = bool(
-      is_reordered and has_side_effects
-    )
-    call_node._eval_order_slots = valid_slots
+    call_res.requires_eval_order_temps = bool(is_reordered and has_side_effects)
+    call_res.eval_order_slots = valid_slots
 
   def _check_testing_assertion_call(
     self,

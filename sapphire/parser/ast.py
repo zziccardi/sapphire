@@ -245,6 +245,7 @@ class ProgramNode(ASTNode):
   declarations: list[ASTNode]
   imports: list[ImportStmtNode] = field(default_factory=list)
   export_block: ExportStmtNode | None = None
+  semantic_context: Any | None = field(default=None, init=False, repr=False)
 
   def __post_init__(self) -> None:
     if self.imports is None:

@@ -89,9 +89,10 @@ class TestEmitterStateAndBuffers(unittest.TestCase):
     self.assertIsNone(pt.get_inferred_type(None))
     self.assertEqual(pt.get_inferred_type(node), int_t)
 
-    # Fallback to AST inferred_type when not in SemanticContext
+    # Unrecorded node returns None when not in SemanticContext
     other = IdentifierNode("w")
-    other.inferred_type = PrimitiveType("bool")
+    self.assertIsNone(pt.get_inferred_type(other))
+    ctx.record_type(other, PrimitiveType("bool"))
     self.assertEqual(pt.get_inferred_type(other), PrimitiveType("bool"))
 
 

@@ -128,7 +128,6 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
 
     bound_names = [name for name, _ in names_and_types]
     self.context.bound_names[binding] = bound_names
-    binding._bound_names = bound_names
     for name, b_type in names_and_types:
       sym = VariableSymbol(name, b_type, is_mutable=binding.is_mutable)
       sym.is_borrowed_unwrap = is_borrowed_unwrap
@@ -1100,7 +1099,6 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     if container_info:
       _, recv, key_expr, is_array = container_info
       self.context.writeback_containers[binding] = (recv, key_expr, is_array)
-      binding._writeback_container = (recv, key_expr, is_array)
     freeze_entry = (b_res[0], b_res[1], freeze_label)
     self.symbol_table.current_scope.frozen_lvalues.append(freeze_entry)
     return (binding.let_name, freeze_entry)

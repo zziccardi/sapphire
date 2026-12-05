@@ -230,7 +230,6 @@ class GenericsChecker:
         for f_name, f_obj in mono_struct_type.fields.items()
       ]
       checker.context.canonical_struct_fields[cloned_decl] = canonical_fields
-      cloned_decl._canonical_fields = canonical_fields
 
       from sapphire.semantics.struct_layout_pass import StructLayoutPass
 

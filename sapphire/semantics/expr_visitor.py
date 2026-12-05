@@ -27,7 +27,10 @@ from sapphire.parser.ast import (
   VarDeclNode,
 )
 from sapphire.semantics.arena_checker import ArenaChecker
-from sapphire.semantics.semantic_context import ClosureCaptures
+from sapphire.semantics.semantic_context import (
+  ClosureCaptures,
+  StructInitializerPlan,
+)
 from sapphire.semantics.symbol_table import (
   ArenaType,
   ArrayType,
@@ -218,7 +221,7 @@ class ExprVisitorMixin(_TypeCheckerBase):
       if node.op == "+" and (
         isinstance(left, StringType) or isinstance(right, StringType)
       ):
-        node.is_string_concat = True
+        self.context.string_concats.add(node)
         return StringType()
       # Supports int and float operations; InferredType is a permitted
       # placeholder during lambda body analysis — treat it as numeric.
@@ -1066,21 +1069,6 @@ class ExprVisitorMixin(_TypeCheckerBase):
         )
 
     if not has_binding_error:
-      node._resolved_field_names = [f_name for f_name, _ in canonical_fields]
-      node._resolved_field_exprs = [
-        initialized.get(f_name) for f_name, _ in canonical_fields
-      ]
-      node._omitted_field_slots = {
-        idx
-        for idx, (f_name, _f_obj) in enumerate(canonical_fields)
-        if f_name not in initialized
-      }
-      node._optional_explicit_default_slots = {
-        idx
-        for idx, (_f_name, f_obj) in enumerate(canonical_fields)
-        if isinstance(f_obj.field_type, OptionalType)
-        and f_obj.has_explicit_default
-      }
       is_reordered = any(
         eval_order_slots[k] > eval_order_slots[k + 1]
         for k in range(len(eval_order_slots) - 1)
@@ -1088,7 +1076,24 @@ class ExprVisitorMixin(_TypeCheckerBase):
       has_side_effects = any(
         not self._is_expr_pure(fa.expr) for fa in node.fields
       )
-      node._requires_eval_order_temps = bool(is_reordered and has_side_effects)
-      node._eval_order_slots = eval_order_slots
+      self.context.struct_init_plans[node] = StructInitializerPlan(
+        resolved_field_names=[f_name for f_name, _ in canonical_fields],
+        resolved_field_exprs=[
+          initialized.get(f_name) for f_name, _ in canonical_fields
+        ],
+        omitted_field_slots={
+          idx
+          for idx, (f_name, _f_obj) in enumerate(canonical_fields)
+          if f_name not in initialized
+        },
+        optional_explicit_default_slots={
+          idx
+          for idx, (_f_name, f_obj) in enumerate(canonical_fields)
+          if isinstance(f_obj.field_type, OptionalType)
+          and f_obj.has_explicit_default
+        },
+        requires_eval_order_temps=bool(is_reordered and has_side_effects),
+        eval_order_slots=eval_order_slots,
+      )
 
     return struct_type

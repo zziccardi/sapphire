@@ -67,20 +67,14 @@ class TestBaseTranspilerHelpers(unittest.TestCase):
     )
     self.assertFalse(is_coroutine_func(normal_func))
 
-    # Mock node with return_type attribute (not in return_types)
-    class MockReturnSingle:
-      def __init__(self):
-        self.return_types = None
-        self.return_type = BasicTypeNode("Coroutine")
+    # LambdaNode with single return_type attribute
+    from sapphire.parser.ast import LambdaNode, LiteralNode
 
-    self.assertTrue(is_coroutine_func(MockReturnSingle()))
+    lam_coro = LambdaNode([], BasicTypeNode("Coroutine"), LiteralNode(0, "int"))
+    self.assertTrue(is_coroutine_func(lam_coro))
 
-    class MockReturnOther:
-      def __init__(self):
-        self.return_types = None
-        self.return_type = BasicTypeNode("int")
-
-    self.assertFalse(is_coroutine_func(MockReturnOther()))
+    lam_int = LambdaNode([], BasicTypeNode("int"), LiteralNode(0, "int"))
+    self.assertFalse(is_coroutine_func(lam_int))
 
   def test_extract_type_name_and_return_type_names(self):
     """Verifies extract_type_name and get_return_type_names helpers."""
@@ -94,19 +88,19 @@ class TestBaseTranspilerHelpers(unittest.TestCase):
 
     self.assertIsNone(extract_type_name(None))
 
-    class SingleReturnFunc:
-      def __init__(self):
-        self.return_types = []
-        self.return_type = BasicTypeNode("Resource")
+    from sapphire.parser.ast import LambdaNode
+    from sapphire.semantics.semantic_context import SemanticContext
 
-    self.assertEqual(get_return_type_names(SingleReturnFunc()), ["Resource"])
+    lam_res = LambdaNode([], BasicTypeNode("Resource"), LiteralNode(0, "int"))
+    self.assertEqual(get_return_type_names(lam_res), ["Resource"])
 
-    transpiler = PythonTranspiler()
+    ctx = SemanticContext()
+    transpiler = PythonTranspiler(semantic_context=ctx)
     transpiler.structs_with_destructor.add("Resource")
     self.assertIsNone(transpiler._expr_destructible_struct(None))
 
     expr = LiteralNode(0, "int")
-    expr.inferred_type = StructType("Resource")
+    ctx.record_type(expr, StructType("Resource"))
     self.assertEqual(transpiler._expr_destructible_struct(expr), "Resource")
 
   def test_next_temp_name_initializes_counters(self):
@@ -212,9 +206,13 @@ class TestBaseTranspilerHelpers(unittest.TestCase):
     transpiler.variable_types[transpiler._mangle_name("from")] = "Res"
 
     # MultiReturnType in-bounds and out-of-bounds
+    from sapphire.semantics.semantic_context import SemanticContext
+
+    ctx = SemanticContext()
+    transpiler.semantic_context = ctx
     multi_expr = LiteralNode(0, "int")
-    multi_expr.inferred_type = MultiReturnType(
-        [PrimitiveType("int"), StructType("Res")]
+    ctx.record_type(
+        multi_expr, MultiReturnType([PrimitiveType("int"), StructType("Res")])
     )
     self.assertIsNone(
         transpiler._expr_destructible_struct(multi_expr, return_index=0)
@@ -258,14 +256,14 @@ class TestBaseTranspilerHelpers(unittest.TestCase):
 
     # CallNode with MemberAccessNode (share / upgrade / method_return_types)
     share_access = MemberAccessNode(IdentifierNode("sr"), "share", False)
-    share_access.is_shared_ref_share = True
+    ctx.get_or_create_member(share_access).is_shared_ref_share = True
     self.assertEqual(
         transpiler._expr_destructible_struct(CallNode(share_access, [])),
         "SharedRef",
     )
 
     upgrade_access = MemberAccessNode(IdentifierNode("wr"), "upgrade", False)
-    upgrade_access.is_weak_ref_upgrade = True
+    ctx.get_or_create_member(upgrade_access).is_weak_ref_upgrade = True
     self.assertEqual(
         transpiler._expr_destructible_struct(CallNode(upgrade_access, [])),
         "SharedRef",
@@ -324,28 +322,29 @@ class TestBaseTranspilerHelpers(unittest.TestCase):
 
   def test_is_owned_unwrap_expr_and_register_binding_destructibles(self):
     """Verifies _is_owned_unwrap_expr and _register_binding_destructibles."""
-    from sapphire.code_gen.base_transpiler import BaseTranspiler
     from sapphire.code_gen.python_transpiler import PythonTranspiler
     from sapphire.parser.ast import (
-        CallNode,
-        IdentifierNode,
-        LiteralNode,
-        MemberAccessNode,
-        MoveNode,
-        StructInitializerNode,
+      CallNode,
+      IdentifierNode,
+      LiteralNode,
+      MemberAccessNode,
+      MoveNode,
+      StructInitializerNode,
     )
+    from sapphire.semantics.semantic_context import SemanticContext
 
-    self.assertTrue(BaseTranspiler._is_owned_unwrap_expr(MoveNode("r")))
-    self.assertFalse(BaseTranspiler._is_owned_unwrap_expr(IdentifierNode("r")))
+    ctx = SemanticContext()
+    transpiler = PythonTranspiler(semantic_context=ctx)
+    self.assertTrue(transpiler._is_owned_unwrap_expr(MoveNode("r")))
+    self.assertFalse(transpiler._is_owned_unwrap_expr(IdentifierNode("r")))
 
     arr_get = MemberAccessNode(IdentifierNode("arr"), "get", False)
-    arr_get.is_array_method = True
-    self.assertFalse(BaseTranspiler._is_owned_unwrap_expr(CallNode(arr_get, [])))
+    ctx.get_or_create_member(arr_get).is_array_method = True
+    self.assertFalse(transpiler._is_owned_unwrap_expr(CallNode(arr_get, [])))
     self.assertTrue(
-        BaseTranspiler._is_owned_unwrap_expr(StructInitializerNode("Res", []))
+        transpiler._is_owned_unwrap_expr(StructInitializerNode("Res", []))
     )
 
-    transpiler = PythonTranspiler()
     transpiler.structs_with_destructor.add("Res")
     transpiler.variable_types["r"] = "Res"
 
@@ -373,7 +372,7 @@ class TestBaseTranspilerHelpers(unittest.TestCase):
         MoveNode("r"), ["a", "b"], block3, is_unwrap=True
     )
     self.assertEqual(registered, ["a", "b"])
-    self.assertEqual(block3._block_destructibles, ["a", "b"])
+    self.assertEqual(transpiler._block_destructibles[block3], ["a", "b"])
     self.assertEqual(transpiler.variable_types["a"], "Res")
     self.assertEqual(transpiler.variable_types["b"], "Res")
 

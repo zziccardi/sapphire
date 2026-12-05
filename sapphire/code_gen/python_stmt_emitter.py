@@ -184,15 +184,10 @@ class PythonStmtMixin(_PythonTranspilerBase):
           inner_locals.add(name)
         return
       if isinstance(n, IfNode):
-        bindings = getattr(
-          n,
-          "bindings",
-          [n.init_binding] if getattr(n, "init_binding", None) else [],
-        )
         br = set(inner_locals)
-        for b in bindings:
+        for b in n.bindings:
           _walk(b.expr, br)
-          for name in getattr(b, "let_names", [b.let_name]):
+          for name in b.let_names or [b.let_name]:
             if name:
               br.add(name)
         if n.condition:
@@ -206,7 +201,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
         lp = set(inner_locals)
         if n.val_var:
           lp.add(n.val_var)
-        if getattr(n, "key_var", None):
+        if n.key_var:
           lp.add(n.key_var)
         _walk(n.block, lp)
         return
@@ -218,7 +213,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
         for cl in n.clauses:
           if cl.binding:
             _walk(cl.binding.expr, inner_locals)
-            for name in getattr(cl.binding, "let_names", [cl.binding.let_name]):
+            for name in cl.binding.let_names or [cl.binding.let_name]:
               if name:
                 inner_locals.add(name)
           elif cl.condition:
@@ -226,9 +221,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
         _walk(n.else_block, set(inner_locals))
         return
       if isinstance(n, AssignmentNode):
-        targets = getattr(n, "targets", [])
-        if not targets and getattr(n, "target", None):
-          targets = [n.target]
+        targets = n.targets
         for t in targets:
           if isinstance(t, IdentifierNode):
             if (
@@ -334,8 +327,9 @@ class PythonStmtMixin(_PythonTranspilerBase):
     for d_var in extra_destructibles or []:
       self.destructor_stack[-1].append(d_var)
       self._var_branch_depth[d_var] = self._branch_depth
-    if getattr(node, "_block_destructibles", None):
-      for d_var in node._block_destructibles:
+    block_destructibles = self._block_destructibles.get(node)
+    if block_destructibles:
+      for d_var in block_destructibles:
         if d_var not in self.destructor_stack[-1]:
           self.destructor_stack[-1].append(d_var)
           self._var_branch_depth[d_var] = self._branch_depth
@@ -689,8 +683,9 @@ class PythonStmtMixin(_PythonTranspilerBase):
     """Emits evaluation of a header/guard binding into `val_var` and returns
     writeback metadata.
     """
-    if hasattr(binding, "_writeback_container"):
-      recv_expr, key_expr, is_arr = binding._writeback_container
+    wb_container = self.get_writeback_container(binding)
+    if wb_container is not None:
+      recv_expr, key_expr, is_arr = wb_container
       wb_recv = self._next_temp_name("_wb_recv")
       wb_key = self._next_temp_name("_wb_key")
       self.emit(f"{wb_recv} = ")
@@ -707,7 +702,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
       self.emit(f"{val_var} = {slot_expr}")
       return ("index", wb_recv, wb_key)
 
-    if binding.is_unwrap and getattr(binding, "is_mutable", False):
+    if binding.is_unwrap and binding.is_mutable:
       expr = binding.expr
       if isinstance(expr, IdentifierNode):
         target_var = self._resolve_var_name(expr.name)
@@ -715,8 +710,11 @@ class PythonStmtMixin(_PythonTranspilerBase):
         return ("var", target_var)
       if isinstance(expr, MemberAccessNode) and not expr.is_optional:
         wb_recv = self._next_temp_name("_wb_recv")
-        member_name = getattr(expr, "target_name", None) or self._mangle_name(
-          expr.member
+        m_res = self.get_member_resolution(expr)
+        member_name = (
+          m_res.target_name
+          if m_res is not None and m_res.target_name
+          else self._mangle_name(expr.member)
         )
         self.emit(f"{wb_recv} = ")
         self.visit(expr.receiver)
@@ -741,7 +739,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
 
   def visit_VarDeclNode(self, node: VarDeclNode) -> None:
     extern_ann = next(
-      (a for a in getattr(node, "annotations", []) if a.name == "extern"), None
+      (a for a in node.annotations if a.name == "extern"), None
     )
     if extern_ann:
       # @extern variables represent ambient host symbols (e.g. Love2D engine
@@ -791,7 +789,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
       planned_decls.append((idx, name, py_name))
 
     self.newline()
-    self.record_line(getattr(node, "start_line", None))
+    self.record_line(node.start_line)
     names_str = ", ".join(py_name for _, _, py_name in planned_decls)
     self.emit(f"{names_str}")
     if node.exprs:
@@ -799,7 +797,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
       for idx, expr in enumerate(node.exprs):
         if idx > 0:
           self.emit(", ")
-        if getattr(node, "is_borrow", False):
+        if self.is_borrowed_decl(node):
           self.visit(expr)
         else:
           self._emit_value_expr(expr)
@@ -845,7 +843,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
       elif node.expr:
         st_name = self._expr_destructible_struct(node.expr, return_index=idx)
 
-      if st_name and not getattr(node, "is_borrow", False):
+      if st_name and not self.is_borrowed_decl(node):
         self.variable_types[py_name] = st_name
         if self.destructor_stack:
           self.destructor_stack[-1].append(py_name)
@@ -891,7 +889,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
         tmp_base = self._next_temp_name("_reassign")
         tmp_names = [f"{tmp_base}_{i + 1}" for i in range(len(node.targets))]
         self.newline()
-        self.record_line(getattr(node, "start_line", None))
+        self.record_line(node.start_line)
         self.emit(", ".join(tmp_names) + " = ")
         for idx, expr in enumerate(node.exprs):
           if idx > 0:
@@ -931,7 +929,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
         return
 
       self.newline()
-      self.record_line(getattr(node, "start_line", None))
+      self.record_line(node.start_line)
       for idx, target in enumerate(node.targets):
         if isinstance(target, IdentifierNode):
           self.moved_vars.discard(self._resolve_var_name(target.name))
@@ -953,17 +951,14 @@ class PythonStmtMixin(_PythonTranspilerBase):
       for idx, expr in enumerate(node.exprs):
         if idx > 0:
           self.emit(", ")
-        if getattr(node, "is_borrow", False):
-          self.visit(expr)
-        else:
-          self._emit_value_expr(expr)
+        self._emit_value_expr(expr)
       self._emit_writebacks(node.targets)
       return
 
     # Compound assignment (+=, -=, *=, /=, %=)
     if self._is_int_div_assign(node):
       self.newline()
-      self.record_line(getattr(node, "start_line", None))
+      self.record_line(node.start_line)
       if isinstance(node.target, IdentifierNode):
         py_t = self._resolve_var_name(node.target.name)
         self.moved_vars.discard(py_t)
@@ -980,9 +975,12 @@ class PythonStmtMixin(_PythonTranspilerBase):
           self.emit(")")
       elif isinstance(node.target, MemberAccessNode):
         obj_tmp = self._next_temp_name("_div_obj")
-        member_name = getattr(
-          node.target, "target_name", None
-        ) or self._mangle_name(node.target.member)
+        m_res = self.get_member_resolution(node.target)
+        member_name = (
+          m_res.target_name
+          if m_res is not None and m_res.target_name
+          else self._mangle_name(node.target.member)
+        )
         self.emit(f"{obj_tmp} = ")
         self.visit(node.target.receiver)
         self.newline()
@@ -1016,7 +1014,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
       return
 
     self.newline()
-    self.record_line(getattr(node, "start_line", None))
+    self.record_line(node.start_line)
     if isinstance(node.target, IdentifierNode):
       self.moved_vars.discard(self._resolve_var_name(node.target.name))
       if node.target.name in self.extern_vars:
@@ -1039,8 +1037,9 @@ class PythonStmtMixin(_PythonTranspilerBase):
       return False
     if not self._is_plain_local_var(callee.receiver):
       return False
-    is_arr = getattr(callee, "is_array_method", False)
-    is_map = getattr(callee, "is_map_method", False)
+    m_res = self.get_member_resolution(callee)
+    is_arr = m_res is not None and m_res.is_array_method
+    is_map = m_res is not None and m_res.is_map_method
     if is_arr and callee.member == "push" and len(expr.arguments) == 1:
       self.visit(callee.receiver)
       self.emit(".append(")
@@ -1051,11 +1050,12 @@ class PythonStmtMixin(_PythonTranspilerBase):
       self.visit(callee.receiver)
       self.emit(".clear()")
       return True
+    c_res = self.get_call_resolution(expr)
     if (
       is_map
       and callee.member == "insert"
       and len(expr.arguments) == 2
-      and not getattr(expr, "_requires_eval_order_temps", False)
+      and not (c_res is not None and c_res.requires_eval_order_temps)
     ):
       key_expr = None
       val_expr = None
@@ -1075,11 +1075,14 @@ class PythonStmtMixin(_PythonTranspilerBase):
 
   def _try_emit_lazy_assert_stmt(self, expr: ASTNode) -> bool:
     """Emits statement-position `assert(cond, msg)` with lazy `msg` eval."""
+    c_res = (
+      self.get_call_resolution(expr) if isinstance(expr, CallNode) else None
+    )
     if not (
       isinstance(expr, CallNode)
       and isinstance(expr.callee, IdentifierNode)
       and expr.callee.name == "assert"
-      and not getattr(expr, "_requires_eval_order_temps", False)
+      and not (c_res is not None and c_res.requires_eval_order_temps)
     ):
       return False
     from sapphire.code_gen.intrinsics import _resolve_assert_args
@@ -1089,7 +1092,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
       return False
     self._lift_match_expressions(cond_expr)
     self.newline()
-    self.record_line(getattr(expr, "start_line", None))
+    self.record_line(expr.start_line)
     self.emit("if not (")
     self.visit(cond_expr)
     self.emit("):")
@@ -1114,7 +1117,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
       return
     self._lift_match_expressions(node.expr)
     self.newline()
-    self.record_line(getattr(node, "start_line", None))
+    self.record_line(node.start_line)
     if not self._try_emit_plain_container_stmt(node.expr):
       self.visit(node.expr)
 
@@ -1307,9 +1310,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
     return target_var or ""
 
   def visit_YieldNode(self, node: YieldNode) -> None:
-    exprs = getattr(node, "expressions", None) or (
-      [node.expr] if node.expr else []
-    )
+    exprs = node.expressions
     self._lift_match_expressions(exprs)
     target = self._current_match_target
     done_flag = self._current_match_done_flag
@@ -1371,7 +1372,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
   def _emit_single_binding_if(self, node: IfNode, binding: Any) -> None:
     """Emits a single `if let`/`if var` (optional unwrap or init) statement."""
     self._lift_match_expressions(binding.expr)
-    let_names = getattr(binding, "let_names", [binding.let_name])
+    let_names = binding.let_names or [binding.let_name]
     let_name = binding.let_name
 
     st_name = self._expr_destructible_struct(binding.expr)
@@ -1463,7 +1464,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
         py_n = self._declare_local_var(let_name)
         self.emit(f"{py_n} = ")
         self._emit_value_expr(binding.expr)
-        if st_name and not getattr(node, "is_borrow", False):
+        if st_name:
           self.variable_types[py_n] = st_name
           extra_destructibles.append(py_n)
         if node.condition:
@@ -1510,7 +1511,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
     ) -> None:
       if idx < len(bindings):
         b = bindings[idx]
-        let_names = getattr(b, "let_names", [b.let_name])
+        let_names = b.let_names or [b.let_name]
         let_name = b.let_name
         self._lift_match_expressions(b.expr)
         st_name = self._expr_destructible_struct(b.expr)
@@ -1644,11 +1645,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
       self.dedent()
 
   def visit_IfNode(self, node: IfNode) -> None:
-    bindings = getattr(
-      node,
-      "bindings",
-      [node.init_binding] if getattr(node, "init_binding", None) else [],
-    )
+    bindings = node.bindings
     if not bindings:
       self._emit_simple_if(node)
     elif len(bindings) == 1:
@@ -1722,7 +1719,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
     self._loop_vars_stack.append([])
     try:
       self._lift_match_expressions(node.iterable)
-      is_mut = getattr(node, "is_mutable", False)
+      is_mut = node.is_mutable
       is_range_call = (
         isinstance(node.iterable, CallNode)
         and isinstance(node.iterable.callee, IdentifierNode)
@@ -1822,7 +1819,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
         if clause.binding:
           binding = clause.binding
           self._lift_match_expressions(binding.expr)
-          let_names = getattr(binding, "let_names", [binding.let_name])
+          let_names = binding.let_names or [binding.let_name]
           tmp_var = self._next_temp_name("_guard_val")
           self.newline()
           wb_entry = self._emit_binding_rhs_and_writeback(binding, tmp_var)
@@ -1885,7 +1882,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
       if clause.binding:
         binding = clause.binding
         self._lift_match_expressions(binding.expr)
-        let_names = getattr(binding, "let_names", [binding.let_name])
+        let_names = binding.let_names or [binding.let_name]
         tmp_var = self._next_temp_name("_guard_val")
 
         self.newline()

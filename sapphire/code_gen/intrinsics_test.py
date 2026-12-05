@@ -27,9 +27,13 @@ class TestIntrinsicRegistry(unittest.TestCase):
     self.assertFalse(IntrinsicRegistry.try_emit("lua", mock_transpiler, custom_call))
 
   def test_string_size_dispatch(self):
+    from sapphire.semantics.semantic_context import MemberResolution
+
     mock_transpiler = MagicMock()
     member = MemberAccessNode(IdentifierNode("str_var"), "size", False)
-    member.is_string_method = True
+    mock_transpiler.get_member_resolution.return_value = MemberResolution(
+        is_string_method=True
+    )
     call = CallNode(callee=member, arguments=[])
 
     handled_py = IntrinsicRegistry.try_emit("python", mock_transpiler, call)
@@ -37,6 +41,9 @@ class TestIntrinsicRegistry(unittest.TestCase):
     mock_transpiler.emit.assert_any_call("len(")
 
     mock_transpiler.reset_mock()
+    mock_transpiler.get_member_resolution.return_value = MemberResolution(
+        is_string_method=True
+    )
     handled_lua = IntrinsicRegistry.try_emit("lua", mock_transpiler, call)
     self.assertTrue(handled_lua)
     mock_transpiler.emit.assert_any_call("_SP_RT._sapphire_string_size(")
@@ -103,12 +110,14 @@ class TestIntrinsicRegistry(unittest.TestCase):
   def test_optional_chaining_on_intrinsics_python_and_lua(self):
     from sapphire.code_gen.lua_transpiler import LuaTranspiler
     from sapphire.code_gen.python_transpiler import PythonTranspiler
+    from sapphire.semantics.semantic_context import SemanticContext
 
+    ctx = SemanticContext()
     member = MemberAccessNode(IdentifierNode("opt_s"), "upper", True)
-    member.is_string_method = True
+    ctx.get_or_create_member(member).is_string_method = True
     call = CallNode(callee=member, arguments=[])
 
-    py_t = PythonTranspiler()
+    py_t = PythonTranspiler(semantic_context=ctx)
     self.assertTrue(IntrinsicRegistry.try_emit("python", py_t, call))
     py_out = py_t.get_output()
     self.assertIn("is not None else None", py_out)
@@ -117,7 +126,7 @@ class TestIntrinsicRegistry(unittest.TestCase):
     self.assertIsInstance(member.receiver, IdentifierNode)
     self.assertEqual(member.receiver.name, "opt_s")
 
-    lua_t = LuaTranspiler()
+    lua_t = LuaTranspiler(semantic_context=ctx)
     self.assertTrue(IntrinsicRegistry.try_emit("lua", lua_t, call))
     lua_out = lua_t.get_output()
     self.assertIn("~= nil then return string.upper(", lua_out)
@@ -127,10 +136,13 @@ class TestIntrinsicRegistry(unittest.TestCase):
     from sapphire.code_gen.lua_transpiler import LuaTranspiler
     from sapphire.code_gen.python_transpiler import PythonTranspiler
     from sapphire.parser.ast import ArgumentNode
+    from sapphire.semantics.semantic_context import SemanticContext
 
+    ctx = SemanticContext()
     member = MemberAccessNode(IdentifierNode("arr"), "insert", False)
-    member.is_array_method = True
-    member.array_method = "insert"
+    m_res = ctx.get_or_create_member(member)
+    m_res.is_array_method = True
+    m_res.array_method = "insert"
     call = CallNode(
         callee=member,
         arguments=[
@@ -139,12 +151,12 @@ class TestIntrinsicRegistry(unittest.TestCase):
         ],
     )
 
-    py_t = PythonTranspiler()
+    py_t = PythonTranspiler(semantic_context=ctx)
     self.assertTrue(IntrinsicRegistry.try_emit("python", py_t, call))
     py_out = py_t.get_output()
     self.assertLess(py_out.index("first()"), py_out.index("second()"))
 
-    lua_t = LuaTranspiler()
+    lua_t = LuaTranspiler(semantic_context=ctx)
     self.assertTrue(IntrinsicRegistry.try_emit("lua", lua_t, call))
     lua_out = lua_t.get_output()
     self.assertLess(lua_out.index("first()"), lua_out.index("second()"))
@@ -152,6 +164,7 @@ class TestIntrinsicRegistry(unittest.TestCase):
   def test_python_assert_and_string_contains_helpers(self):
     from sapphire.code_gen.python_transpiler import PythonTranspiler
     from sapphire.parser.ast import ArgumentNode, LiteralNode
+    from sapphire.semantics.semantic_context import SemanticContext
 
     py_t = PythonTranspiler()
     assert_call = CallNode(
@@ -161,9 +174,10 @@ class TestIntrinsicRegistry(unittest.TestCase):
     self.assertTrue(IntrinsicRegistry.try_emit("python", py_t, assert_call))
     self.assertEqual(py_t.get_output(), '_sapphire_assert(True, "assertion failed")')
 
-    py_t2 = PythonTranspiler()
+    ctx = SemanticContext()
+    py_t2 = PythonTranspiler(semantic_context=ctx)
     member = MemberAccessNode(CallNode(IdentifierNode("get_s"), []), "contains", False)
-    member.is_string_method = True
+    ctx.get_or_create_member(member).is_string_method = True
     contains_call = CallNode(
         callee=member,
         arguments=[ArgumentNode(None, CallNode(IdentifierNode("get_sub"), []))],

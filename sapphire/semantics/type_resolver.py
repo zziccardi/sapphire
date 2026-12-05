@@ -399,7 +399,6 @@ class TypeResolverMixin(_TypeCheckerBase):
         continue
       default_members: list[Any] = []
       self.context.default_trait_members[decl] = default_members
-      decl.default_trait_members = default_members
       trait_type_map: dict[str, Type] = {}
       if trait_type.type_params and decl.trait_type_args:
         resolved_args = [
@@ -436,7 +435,7 @@ class TypeResolverMixin(_TypeCheckerBase):
           is_trait_default=True,
           impl_trait_name=trait_type.name,
         )
-        decl.default_trait_members.append(
+        default_members.append(
           (decl.trait_name, m_name, trait_member.modifier, trait_member)
         )
 

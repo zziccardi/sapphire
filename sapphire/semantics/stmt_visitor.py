@@ -227,7 +227,6 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
           sym.is_borrowed_unwrap = True
           sym.is_borrowed_local = True
           self.context.borrowed_decls.add(node)
-          node.is_borrow = True
           freeze_entry = (lval_path[0], lval_path[1], "active local borrow")
           self.symbol_table.current_scope.frozen_lvalues.append(freeze_entry)
           if self._pending_guard_unwrap_freezes is not None:
@@ -439,7 +438,7 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
     target_types = []
     for t in node.targets:
       t_type = self._check_lvalue(t)
-      t.inferred_type = t_type
+      self.context.record_type(t, t_type)
       target_types.append(t_type)
 
     old_expected = self.expected_type
@@ -489,7 +488,7 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
           node=node,
         )
       if node.op == "+=" and isinstance(target_type, StringType):
-        node.is_string_concat = True
+        self.context.string_concats.add(node)
       self._check_value_ownership_transfer(expr_node, expr_type, node=node)
       self._update_assignment_target(target, target_type, expr_node, node)
 
@@ -885,7 +884,6 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
       return
 
     self.context.coroutine_yields.add(node)
-    node.is_coroutine_yield = True
     # Move-only RAII bindings cannot remain live across a coroutine suspension.
     curr_scope = self.symbol_table.current_scope
     while curr_scope is not None:

@@ -45,9 +45,6 @@ class CollectionChecker:
       res.is_array_method = True
       res.array_method = node.member
       res.array_receiver_type = receiver_type
-      node.is_array_method = True
-      node.array_method = node.member
-      node.array_receiver_type = receiver_type
       elem_t = receiver_type.element_type
       if node.member == "size":
         return FunctionType(
@@ -211,9 +208,6 @@ class CollectionChecker:
       res.is_map_method = True
       res.map_method = node.member
       res.map_receiver_type = receiver_type
-      node.is_map_method = True
-      node.map_method = node.member
-      node.map_receiver_type = receiver_type
       k_type = receiver_type.key_type
       v_type = receiver_type.value_type
       if node.member == "size":
@@ -846,8 +840,11 @@ class CollectionChecker:
   def check_array_method_call(checker: Any, node: CallNode) -> Type | None:
     """Validates a call to a builtin Array method and returns its return Type.
     """
-    method = node.callee.array_method
-    receiver_type = node.callee.array_receiver_type
+    m_res = checker.context.get_member(node.callee)
+    if m_res is None:
+      return None
+    method = m_res.array_method
+    receiver_type = m_res.array_receiver_type
     elem_type = receiver_type.element_type
 
     if method == "size":
@@ -985,8 +982,11 @@ class CollectionChecker:
   @staticmethod
   def check_map_method_call(checker: Any, node: CallNode) -> Type | None:
     """Validates a call to a builtin Map method and returns its return Type."""
-    method = node.callee.map_method
-    receiver_type = node.callee.map_receiver_type
+    m_res = checker.context.get_member(node.callee)
+    if m_res is None:
+      return None
+    method = m_res.map_method
+    receiver_type = m_res.map_receiver_type
     k_type = receiver_type.key_type
     v_type = receiver_type.value_type
 

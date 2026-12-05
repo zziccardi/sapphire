@@ -13,7 +13,6 @@ from sapphire.common.errors import SemanticError
 from sapphire.parser.ast import (
   ASTNode,
   BinaryOpNode,
-  ExprNode,
   IdentifierNode,
   IndexExprNode,
   MemberAccessNode,
@@ -672,6 +671,7 @@ class TypeChecker(
   def check(self, program: ProgramNode) -> None:
     """Executes semantic analysis on the program."""
     self.program = program
+    program.semantic_context = self.context
     # Pass 0: Declare imported modules
     self._declare_imports(program)
 
@@ -763,8 +763,6 @@ class TypeChecker(
       self._current_node = prev_node
     if res is not None and isinstance(res, Type):
       self.context.record_type(node, res)
-    if isinstance(node, ExprNode) and isinstance(res, Type):
-      node.inferred_type = res
     return res
 
   def generic_visit(self, node: ASTNode) -> Any:
