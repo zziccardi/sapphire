@@ -147,14 +147,18 @@ func main() {
   and explicit lexical `Arena` lifetime bounds (`in <arena>`).
 
 ### Memory safety, RAII, & ownership
-* **Const-ref by default without lifetime annotations**: Non-primitive values
+* **Const-ref by default & NLL scoped local borrows**: Non-primitive values
   pass by constant reference by default; mutable parameters require explicit
-  `var` (`func update(var target: Entity)`), and call-site aliasing checks
-  prevent overlapping mutable borrows without lifetime syntax.
-* **Deterministic RAII & `move` semantics**: Structs support LIFO destructors
-  (`__del__`), explicit ownership transfer (`move x`) with compile-time
-  use-after-move checks, conditional-move drop flags, and value-return elision
-  (RVO in the planned native backend).
+  `var` (`func update(var target: Entity)`), local `let`/`var` bindings of
+  structs and dynamic collections create zero-copy NLL-checked scoped borrows,
+  and call-site aliasing checks prevent overlapping mutable borrows without
+  lifetime syntax.
+* **Deterministic RAII, implicit owning-sink moves, `move`, & `copy`**: Structs
+  support LIFO destructors (`__del__`), implicit owning-sink moves for owned
+  non-RAII locals, explicit ownership transfer (`move x`) for move-only RAII
+  resources with compile-time use-after-move checks and conditional-move drop
+  flags, explicit deep duplication (`copy x` / `func __copy__()`), and
+  value-return elision (RVO in the planned native backend).
 * **Smart references & arenas**: Exclusive heap ownership (`Ref<T>`),
   read-only reference-counted sharing (`SharedRef<T>`), cycle-safe weak handles
   (`WeakRef<T>`), and lexically scoped `Arena` teardown.
@@ -279,7 +283,9 @@ sapphire lsp
   [compiler architecture](docs/compiler.md),
   [roadmap & native backend](docs/roadmap.md),
   [development guide](docs/development.md), [builtins](docs/builtins.md),
-  [standard library](docs/stdlib.md), and [testing guide](docs/testing.md).
+  [standard library](docs/stdlib.md), [testing guide](docs/testing.md),
+  [AI agents & readability](docs/ai_agents.md), and
+  [v0.1.0 release notes](docs/releases/v0.1.0.md).
 * `grammar/`: ANTLR4 grammar specification (`Sapphire.g4`).
 * `samples/`: Example scripts demonstrating core language features (see
   [samples/README.md](samples/README.md)).
@@ -303,9 +309,11 @@ sapphire lsp
     Lua 5.1 generator (`lua_transpiler.py`), experimental LLVM IR generator
     (`llvm_transpiler.py`), and source-map generator (`source_map.py`).
   * `lsp/`: Language Server Protocol (LSP) server providing diagnostics,
-    autocompletion, hover info, go-to-definition, and semantic tokens.
-* `testing/`: Test suite runner, cross-backend integration and end-to-end tests
-  (`testing/e2e/`), and test utilities (`test_utils.py`).
+    autocompletion, hover info, go-to-definition, signature help, document
+    symbols, and semantic tokens.
+* `testing/`: Cross-backend integration and end-to-end tests (`testing/e2e/`),
+  diagnostic golden fixtures (`testing/diagnostics/`), benchmarks
+  (`testing/perf/`), and shared test utilities (`test_utils.py`).
 * `tools/`: Development tools including the
   [VS Code extension](tools/vscode-extension/).
 * `web/`: Astro documentation website and browser playground deployed at

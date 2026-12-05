@@ -48,12 +48,18 @@ release announcement.
 
 #### Memory safety, ownership, & coroutines
 * Scope-bound borrowing without lifetime annotations: const-ref by default,
-  explicit `var` parameters and `var func` methods, call-site reference
-  exclusivity (including subscript projections, prototype lineages, `for-in`
-  collection freezes, and global reentrancy checks).
-* Deterministic LIFO RAII destructors (`__del__`), move-only ownership
-  (`move x`), compile-time use-after-move checks, and conditional-move drop
-  flags.
+  explicit `var` parameters and `var func` methods, zero-copy NLL-checked
+  scoped local borrows (`let`/`var b = a;`) for structs and dynamic
+  collections, and call-site reference exclusivity (including subscript
+  projections, prototype lineages, `for-in` collection freezes, and global
+  reentrancy checks).
+* Uniform primitive-copy, implicit owning-sink moves, explicit `copy`, and
+  deterministic LIFO RAII: regular `struct`s are never implicitly copied on
+  assignment; owned non-RAII locals implicitly move into owning sinks;
+  independent duplicates use explicit `copy <expr>` (with optional `func
+  __copy__()` hook); and RAII destructors (`__del__`) enforce move-only
+  ownership (`move x`), compile-time use-after-move checks, and
+  conditional-move drop flags.
 * Lexical `Arena()` scopes (`in <arena>`) with LIFO teardown, scope/LIFO escape
   analysis, cross-arena clone checks, and generation invalidation.
 * Smart heap references (`Ref<T>`, deeply immutable `SharedRef<T>`, and
@@ -74,7 +80,8 @@ release announcement.
   (`sapphire/lib/love2d/`).
 * Unified `sapphire` CLI (`run`, `build`, `check`, `test`, `lsp`, `parse`,
   `dump-ast`, `--version`) with `--json` diagnostics and built-in `@test`
-  runner.
+  runner (`std.testing`, including unwrapping `assert_not_none`, `fail`, and
+  equality-assertion lint warnings).
 * Language Server Protocol (LSP) server (`sapphire/lsp/`) and VS Code extension
   (`tools/vscode-extension/`).
 * Documentation site (`docs/`, `web/`), core design guide, native backend

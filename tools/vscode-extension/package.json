@@ -3,6 +3,7 @@
   "displayName": "Sapphire",
   "description": "Language support and semantic highlighting for the Sapphire programming language",
   "version": "0.1.0",
+  "license": "Apache-2.0",
   "publisher": "zziccardi",
   "repository": {
     "type": "git",

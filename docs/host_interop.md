@@ -72,7 +72,8 @@ as a first-class example of host interoperability.
 * `lib.love2d.graphics`: `Graphics`, `Image`, `Canvas`, `Font`, `Quad`, and
   `Color`.
 * `lib.love2d.enums`: Typed string enums (`DrawMode`, `KeyCode`, `FilterMode`,
-  `WrapMode`, `AlignMode`, `ArcMode`, `GamepadButton`, `GamepadAxis`).
+  `WrapMode`, `AlignMode`, `ArcMode`, `HintingMode`, `GamepadButton`,
+  `GamepadAxis`).
 * `lib.love2d.keyboard`: Keyboard polling and key-repeat controls.
 * `lib.love2d.mouse`: Cursor management and mouse button/position queries.
 * `lib.love2d.joystick`: `Joystick` trait for gamepad and joystick callbacks.
@@ -91,37 +92,36 @@ import lib.love2d.graphics;
 import lib.love2d.love2d;
 
 let SPEED = 240.0;
-let love = love2d.love;
 
 var hero_x = 200.0;
 var hero_y = 200.0;
 
 @export("love.load")
 func load() {
-  love.graphics.setBackgroundColor(r = 0.08, g = 0.1, b = 0.15);
+  love2d.love.graphics.setBackgroundColor(r = 0.08, g = 0.1, b = 0.15);
 }
 
 @export("love.update")
 func update(dt: float) {
-  if love.keyboard.isDown(enums.KeyCode.Left) ||
-     love.keyboard.isDown(enums.KeyCode.A) {
+  if love2d.love.keyboard.isDown(enums.KeyCode.Left) ||
+     love2d.love.keyboard.isDown(enums.KeyCode.A) {
     hero_x -= SPEED * dt;
   }
-  if love.keyboard.isDown(enums.KeyCode.Right) ||
-     love.keyboard.isDown(enums.KeyCode.D) {
+  if love2d.love.keyboard.isDown(enums.KeyCode.Right) ||
+     love2d.love.keyboard.isDown(enums.KeyCode.D) {
     hero_x += SPEED * dt;
   }
 }
 
 @export("love.draw")
 func draw() {
-  love.graphics.clear(r = 0.08, g = 0.1, b = 0.15);
-  love.graphics.setColorRgba(0.9, 0.35, 0.45);
-  love.graphics.circle(mode = enums.DrawMode.Fill, x = hero_x, y = hero_y,
-                       radius = 24.0);
-  love.graphics.setColorRgba(1.0, 1.0, 1.0);
-  love.graphics.print(text = f"FPS: {love.timer.getFPS()}",
-                      x = 12.0, y = 12.0);
+  love2d.love.graphics.clear(r = 0.08, g = 0.1, b = 0.15);
+  love2d.love.graphics.setColorRgba(0.9, 0.35, 0.45);
+  love2d.love.graphics.circle(mode = enums.DrawMode.Fill, x = hero_x,
+                              y = hero_y, radius = 24.0);
+  love2d.love.graphics.setColorRgba(1.0, 1.0, 1.0);
+  love2d.love.graphics.print(text = f"FPS: {love2d.love.timer.getFPS()}",
+                             x = 12.0, y = 12.0);
 }
 ```
 
@@ -149,7 +149,8 @@ project `.sp` files and reload changes live:
 sapphire run samples/love2d_demo.sp -t love2d -o main.lua --dev
 ```
 
-During a hot-reload:
+During a Lua / Love2D hot-reload (on Python and standalone Lua targets,
+`--dev` re-transpiles and restarts the process instead of patching in place):
 
 1. Sapphire detects modified `.sp` files and incrementally re-transpiles the
    project.

@@ -33,9 +33,10 @@ Using a specialized language with AI agents is not free:
 * **Training-data gravity**: Mainstream languages (TypeScript, Python, Rust, Go)
   have broad LLM pretraining coverage and zero-shot fluency. Sapphire requires
   loading a compact language reference into agent context.
-* **Modest iteration tax**: Stricter semantic checks (such as parameter
-  ordering, container unwrap freezes, and escape rules) can add one to three
-  compile-fix cycles compared to a dynamic language.
+* **Modest iteration tax**: Stricter semantic checks (such as default-parameter
+  ordering, scoped borrow / container unwrap freezes, implicit-move checks, and
+  escape rules) can add one to three compile-fix cycles compared to a dynamic
+  language.
 * **Smaller ecosystem**: You rely on Sapphire's standard library and host
   interop (`@extern` / `@export`) rather than a massive native package registry.
 
@@ -105,12 +106,15 @@ most first-pass compile errors fall into a handful of predictable patterns:
   `guard let`, or writing `let var` instead of `var` for mutable unwraps.
 * **Punctuation**: Omitting statement semicolons `;` or trailing commas `,` on
   `match` arms.
-* **Parameter ordering**: Placing `var` parameters before immutable parameters,
-  or required parameters after defaulted parameters.
+* **Default parameter ordering**: Placing required parameters after defaulted
+  parameters (the compiler enforces defaults-last; placing immutable parameters
+  before `var` parameters is a style-guide convention).
 * **Struct up-casting**: Attempting `Child as Parent` (prohibited to prevent
   object slicing) instead of defining a behavioral `trait`.
-* **Container unwrap freezes**: Mutating an outer `Array` or `Map` while an
-  `if var` or `guard var` binding from `.get(k)` is still live.
+* **Scoped borrow & container unwrap freezes**: Mutating a parent binding or
+  outer `Array`/`Map` while a scoped local borrow (`let`/`var b = a;`) or an
+  `if var` / `guard var` unwrap from `.get(k)` is still live, or reusing an
+  owned local after it implicitly moved into an owning sink without `copy`.
 
 All of these are caught statically by `sapphire check` before any code runs.
 For formatting and idiomatic conventions, see the [style guide](style_guide.md).

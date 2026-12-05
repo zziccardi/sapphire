@@ -85,9 +85,14 @@ centered on **scope-bound borrowing** and **owned value storage**:
   `items[i]`) cannot be passed mutably if an overlapping path is also borrowed
   in the same call. Active `for-in` loops and collection callbacks freeze the
   source container against structural mutation (`push`, `remove`, `clear`).
-* **Owned storage, no stored stack borrows**: Local bindings, struct fields, and
-  collections always hold owned values—either Copy/CoW plain values or move-only
-  resources—eliminating lifetime parameters on types altogether.
+* **Owned fields, scoped local borrows, implicit moves & explicit `copy`**:
+  Struct fields and collections always hold owned values, eliminating lifetime
+  parameters on types altogether. Locally, binding a regular `struct` or
+  dynamic collection (`let b = a;` / `var b = a;`) creates a zero-copy
+  NLL-checked scoped borrow (freezing the source until `b`'s last use), owned
+  non-RAII locals implicitly move into owning sinks (`push`, literals, field
+  writes, `return`), and independent duplicates require explicit `copy <expr>`
+  (invoking `func __copy__()` when defined).
 * **Deterministic LIFO RAII**: Structs defining `func __del__()` become
   move-only, require explicit `move x` transfers, and run destructors in reverse
   declaration order across scope exits, reassignments, early returns, and
@@ -146,8 +151,10 @@ Sapphire splits the two concerns cleanly:
 * **Zero-vtable traits**: Behavioral polymorphism belongs exclusively to
   `trait`s. Traits support default method bodies, transitive inheritance across
   delegated structs, and partial child overrides (`impl Trait for Child` need
-  only list overridden methods). Direct trait parameters monomorphize
-  statically.
+  only list overridden methods). Explicit `<T>` generics monomorphize
+  statically today; direct trait parameters are checked statically and erased
+  on the transpiled backends (with full native monomorphization on the AOT
+  roadmap).
 
 ```sapphire
 struct Position {
@@ -321,9 +328,11 @@ Sapphire models external host environments directly inside its type system:
   Source Map v3 files (`.lua.map`) and embed compact line-mapping tables so
   runtime errors—including Love2D's graphical crash screen—report original
   `.sp` filenames, line numbers, and source snippets.
-* **In-place hot-reloading (`--dev`)**: File watching incrementally
-  re-transpiles modules, patches struct and prototype methods in place without
-  discarding live state, and triggers `@on_reload` lifecycle hooks.
+* **Live development & hot-reloading (`--dev`)**: File watching incrementally
+  re-transpiles modules on save; on Lua/Love2D, it patches struct and prototype
+  methods in place without discarding live state and triggers `@on_reload`
+  lifecycle hooks (on Python and standalone Lua, it automatically restarts the
+  process).
 
 See [Host interop & Love2D](host_interop.md) for full examples targeting both
 Lua and Python hosts.

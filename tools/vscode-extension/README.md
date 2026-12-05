@@ -6,17 +6,22 @@ This directory contains the Visual Studio Code extension client for the **Sapphi
 
 - **Semantic highlighting**: High-accuracy semantic coloring provided by the compiler frontend (resolving struct definitions, trait names, function calls, methods, parameters, and variable mutability/scopes).
 - **Hover support**: Hovering over variables, fields, methods, or parameters displays their declared type signature and category in a detailed Markdown format.
-- **Member auto-completion (dot trigger)**: Auto-suggests available fields and methods of a struct when typing a dot `.` on a struct instance.
+- **Auto-completion**: Suggests dot-access members (struct/proto fields and methods, `String` methods, enum variants, imported module exports) as well as scope-level identifiers, keywords, types, and annotations.
+- **Go-to-definition**: Jump directly to variable, function, struct, trait, enum, field, or imported declarations (`F12` / `Cmd+Click`).
+- **Signature help**: Parameter hints, doc comments, and active parameter tracking inside function, constructor, and method calls.
+- **Document symbols & outline**: Hierarchical symbols for VS Code's Outline view, Breadcrumbs, and Go to Symbol (`Cmd+Shift+O`).
 - **Syntax highlighting**: Fast regex-based fallback coloring for structural keywords, types, strings, comments, and numbers.
-- **Diagnostics**: Real-time syntax and type-checking error reporting.
+- **Diagnostics**: Real-time syntax error, type error, and semantic lint warning reporting.
 - **Structural configuration**: Bracket matching and auto-closing pairs for parentheses, braces, brackets, and quotes.
 
 ## Directory structure
 
-- `src/extension.ts`: Client code that launches the background Python LSP process and connects it to VS Code.
+- `src/extension.ts`: Client code that launches `sapphire lsp` and connects it to VS Code.
 - `syntaxes/sapphire.tmLanguage.json`: Static TextMate syntax highlighter (generated from `grammar/Sapphire.g4`).
 - `scripts/generate_grammar.py`: Python tool to rebuild the TextMate grammar file automatically when the compiler's ANTLR-based grammar changes.
+- `test/`: Node.js built-in test suite (`extension.test.mjs`, `mock-state.mjs`, `mocks/`).
 - `language-configuration.json`: Language behavior rules (brackets, comments).
+- `tsconfig.json`: TypeScript compiler configuration.
 - `package.json`: Extension settings, requirements, and configurations.
 
 ## Development & testing
@@ -24,7 +29,7 @@ This directory contains the Visual Studio Code extension client for the **Sapphi
 ### 1. Requirements
 Ensure you have the following installed in your development environment:
 - Node.js (v20+) and `npm`
-- Python 3.14+ (with `pygls` installed in the Sapphire workspace virtualenv)
+- Python 3.12+ with the `sapphire` CLI (and `pygls`) available on `PATH` (or configured via `sapphire.lsp.path`)
 
 ### 2. Compile & test the extension
 From this directory (`tools/vscode-extension`), run:
@@ -37,10 +42,9 @@ npm run coverage  # Runs native test coverage
 ```
 
 ### 3. Launching in debug mode
-1. Open this directory (`tools/vscode-extension`) in VS Code.
-2. Go to **Run and Debug** in the sidebar and select **Launch Extension**.
-3. A new **Extension Development Host** window will open.
-4. Open any Sapphire file (`.sp`) in this host window to test highlighting and compiler diagnostics.
+1. Open this directory (`tools/vscode-extension`) in VS Code and run `npm run compile`.
+2. Press `F5` (or launch an Extension Development Host with `code --extensionDevelopmentPath=.`).
+3. Open any Sapphire file (`.sp`) in the Extension Development Host window to test highlighting and compiler diagnostics.
 
 ## Packaging & installing locally
 
@@ -67,5 +71,4 @@ To install the extension permanently in your local VS Code instance:
 
 You can customize the extension behavior in your user or workspace settings (`settings.json`):
 
-* `sapphire.lsp.pythonPath` (Default: `"pipenv"`): The path or command to run Python (e.g. `"python3"` or `"pipenv"`). If set to `"pipenv"`, it automatically boots using the project virtualenv.
-* `sapphire.lsp.serverPath` (Default: `"sapphire/lsp/server.py"`): The relative path to the Python Language Server file within the workspace.
+* `sapphire.lsp.path` (Default: `"sapphire"`): Path to the `sapphire` CLI executable used to launch the Language Server (`<path> lsp`).

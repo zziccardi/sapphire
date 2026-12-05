@@ -11,16 +11,19 @@ Unlike compiler and parser unit tests (located in [`sapphire/`](../../sapphire))
 3. **Language feature coverage**: Providing concise, readable benchmark cases for every Sapphire language construct that requires backend code generation.
 
 ## Directory structure
-- **`*.sp`**: Sapphire source files containing `@test` annotated functions that return comparable values (scalars, strings, structures).
+- **`*_test.sp`**: Sapphire source files containing `@test` annotated functions that return comparable values (scalars, strings, structures), alongside shared helper modules such as `cross_module_base.sp`.
 - **`_expectations.py`**: Central ground-truth registry mapping `{"<fixture>.sp": {"test_func": expected_value}}`. Both Python and Lua test harnesses validate their execution against this dictionary.
 
 ## Running integration tests
-Integration tests are executed via `unittest`:
+Run the `unittest` harnesses to validate every return value against
+`_expectations.py`:
 ```bash
 pipenv run python -m unittest sapphire/code_gen/python_transpiler_test.py
 pipenv run python -m unittest sapphire/code_gen/lua_transpiler_test.py
 ```
-Or using the Sapphire CLI across both targets:
+You can also run the fixtures through the Sapphire CLI as a compile-and-execute
+smoke check (note: `sapphire test` verifies compilation and non-crashing
+execution only and does not compare return values against `_expectations.py`):
 ```bash
 pipenv run sapphire test testing/e2e/
 pipenv run sapphire test testing/e2e/ -t lua

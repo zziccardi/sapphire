@@ -53,6 +53,8 @@
   `src/lib/markdown.ts`), keep `src/lib/highlight.ts` registered languages
   aligned with `docs/*.md` fences, and guard async UI queries (e.g. Pagefind
   search) with a monotonic request ID to drop stale responses.
-- **Verification**: Run `npm test` and `npm run build` in `web/` after changes,
-  and verify embedded Sapphire snippets (e.g., in `index.astro`) with
+- **Verification**: Run `npm test` and `npm run build` in `web/` after changes
+  (`predev`/`prebuild` runs `scripts/bundle-compiler.mjs` to generate gitignored
+  `public/sapphire-compiler.json` for the Pyodide playground), and verify
+  embedded Sapphire snippets (e.g., in `index.astro`) with
   `pipenv run sapphire check`.

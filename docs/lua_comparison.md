@@ -61,7 +61,7 @@ struct Unit {
   let name: String;
 }
 
-func heal(var target_opt: Unit?, amount: int): bool {
+func heal(amount: int, var target_opt: Unit?): bool {
   guard var target ?= target_opt; target.hp > 0 else {
     return false;
   }

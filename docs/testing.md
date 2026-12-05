@@ -9,9 +9,11 @@ framework built natively into Sapphire's standard library. It supports both:
 
 All test methods and standalone test functions must be annotated with `@test`
 to be discovered and executed by `sapphire test`. Non-annotated functions and
-methods are treated as non-test helpers and are never executed directly.
+methods are treated as non-test helpers and are never executed directly (the
+runner emits a `[ WARNING ]` diagnostic if a `test_`-prefixed function or
+method is missing `@test`).
 
-It features both **fatal (`assert_*`)** assertions (aborts test execution on failure) and **soft (`expect_*`)** assertions (logs failures and continues execution to catch multiple errors in a single run).
+It features both **fatal (`assert_*` / `fail`)** assertions (aborts test execution on failure) and **soft (`expect_*`)** assertions (logs failures and continues execution to catch multiple errors in a single run).
 
 ## 2. Module import & namespace
 The module is part of Sapphire's standard library and is imported via:
@@ -134,7 +136,7 @@ func test_optional_parsing() {
 
 ## 5. Assertion API reference
 
-### 5.1 Fatal assertions (`assert_*`)
+### 5.1 Fatal assertions (`assert_*` / `fail`)
 Fatal assertions halt execution of the current test method immediately when a failure occurs.
 
 | Method | Signature | Description |
@@ -172,12 +174,12 @@ Soft assertions log the failure and allow test execution to continue so multiple
 | `expect_eq` | `expect_eq<T>(actual: T, expected: T, msg: String = "")` | Softly expects `actual == expected`. |
 | `expect_ne` | `expect_ne<T>(actual: T, expected: T, msg: String = "")` | Softly expects `actual != expected`. |
 | `expect_almost_eq` | `expect_almost_eq(a: float, b: float, eps: float = 1e-5, msg: String = "")` | Softly expects float equality within tolerance. |
-| `expect_none` | `expect_none<T>(opt: T?, msg: String = "")` | Softly expects optional to be `None` (`nil`). |
-| `expect_not_none` | `expect_not_none<T>(opt: T?, msg: String = "")` | Softly expects optional to not be `None`. |
+| `expect_none` | `expect_none<T>(opt: T?, msg: String = "")` | Softly expects optional `T?` to be `none`. |
+| `expect_not_none` | `expect_not_none<T>(opt: T?, msg: String = "")` | Softly expects optional `T?` to not be `none`. |
 
 ## 6. Prototypal fixture isolation
 
-For test suites initialized via prototypes, Sapphire's copy-on-write (CoW) prototypal delegation provides isolated state per test case without manual cleanup:
+For tests initialized via prototypes inside a lexical `Arena`, Sapphire's copy-on-write (CoW) prototypal delegation provides isolated state per scenario without manual cleanup:
 
 ```sapphire
 import std.testing;
@@ -187,29 +189,21 @@ proto ServerFixture {
   var status: String;
 }
 
-var test_arena = Arena();
-let base_server_proto = ServerFixture {
+@test
+func test_server_isolation() {
+  var test_arena = Arena();
+  let base_server_proto = ServerFixture {
     port = 8080,
-    status = "IDLE"
-} in test_arena;
+    status = "IDLE",
+  } in test_arena;
 
-struct ServerTest {
-  var fixture: ServerFixture;
-}
+  // Clones inherit test_arena; CoW guarantees mutations stay isolated
+  var first = clone base_server_proto;
+  var second = clone base_server_proto;
 
-impl testing.TestCase for ServerTest {
-  var func set_up() {
-    // Clone baseline prototype (inherits test_arena); CoW guarantees mutations
-    // do not pollute prototype state
-    self.fixture = clone base_server_proto;
-  }
-
-  @test
-  var func test_server_start() {
-    self.fixture.status = "RUNNING";
-
-    self.expect_eq(self.fixture.status, "RUNNING");
-  }
+  first.status = "RUNNING";
+  testing.expect_eq(first.status, "RUNNING");
+  testing.expect_eq(second.status, "IDLE");
 }
 ```
 
@@ -220,14 +214,17 @@ impl testing.TestCase for ServerTest {
 # Run all tests in the workspace
 sapphire test
 
-# Run tests in a specific directory or file
-sapphire test testing/e2e/
+# Run tests in one or more specific directories or files
+sapphire test testing/e2e/ samples/sample_test.sp
 
 # Filter tests by substring matching test name
 sapphire test --filter user_retrieval
 
-# Select target backend (Python or Lua 5.1)
+# Select target backend (`python`, `lua`, `lua5.1`, `love2d`, `love`)
 sapphire test -t lua
+
+# Disable Lua source maps and runtime demangler
+sapphire test -t lua --no_sourcemap
 
 # Emit machine-readable JSON summary (for CI, tooling, and AI agents)
 sapphire test -t lua --json
@@ -243,8 +240,8 @@ When assertions fail in transpiled target code (Python or Lua 5.1), the test run
   Line 24:  self.expect_eq(u.name, "Alice");
             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-[ PASS ] UserDatabaseTest.test_user_deletion (user_test.sp:30)
-[ PASS ] test_math_addition (math_test.sp:6)
+[ PASS ] UserDatabaseTest.test_user_deletion (user_test.sp)
+[ PASS ] test_math_addition (math_test.sp)
 
 Test Result: 2 passed, 1 failed in 0.03s
 ```

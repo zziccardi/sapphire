@@ -109,7 +109,7 @@ The `String` type represents textual data encoded in UTF-8.
 
 * **Reference type**: Unlike primitive numeric types (`int`, `float`) and `bool` which have value semantics, `String` is a reference-passed type subject to Sapphire's scope-bound aliasing rules.
 * **Immutability**: Strings in Sapphire are immutable once instantiated. String operations produce new string instances rather than mutating existing data.
-* **Enum conversions**: Converting an `enum` variant to `String` requires an explicit cast (`variant as String`) or `String.from(variant)`. Converting `String` to an enum variant requires explicit fallible parsing via `EnumName.from(val)`.
+* **Enum conversions**: Standalone conversion of an `enum` variant to `String` uses `variant as String` or `String.from(variant)`, and string concatenation (`"Level: " + variant`) coerces enum variants implicitly. Converting `String` to an enum variant requires explicit fallible parsing via `EnumName.from(val)`.
 
 #### Built-in methods
 
@@ -117,7 +117,7 @@ Sapphire provides standard methods on `String` instances. Methods that do not fi
 
 | Method signature | Description |
 | :--- | :--- |
-| `String.from(val: <primitive>): String` | Static constructor intrinsic that converts any primitive (`int`, `float`, `bool`) or `enum` to a `String`. |
+| `String.from(val: <primitive> \| <enum> \| String): String` | Static constructor intrinsic that converts any primitive (`int`, `float`, `bool`), `enum`, or `String` to a `String`. |
 | `size(): int` | Returns the number of characters in the string. |
 | `empty(): bool` | Returns `true` if `size() == 0`, otherwise `false`. |
 | `lower(): String` | Returns a new string with characters converted to lowercase. |
@@ -162,9 +162,9 @@ let invalid = Direction.from(99);  // none
 
 String-based enums in Sapphire (enums whose variants are assigned string values) support explicit static casting to strings and fallible runtime parsing back into enum variants.
 
-##### 1. Explicit conversion to `String`
+##### 1. Converting to `String`
 
-Converting a variant of a string-based enum to `String` requires explicit casting via `as String` or `String.from(variant)`:
+Converting a variant of a string-based enum to `String` uses explicit casting via `as String` or `String.from(variant)` (or implicit coercion in `+` concatenation):
 
 ```sapphire
 enum LogLevel {
@@ -282,6 +282,38 @@ let unknown = LogLevel.from("DEBUG");  // none
   let missing = text.find("xyz");  // none
   ```
 
+* **`slice(start: int, end: int? = none): String`**
+
+  Returns a 0-indexed half-open byte substring `[start, end)`. Negative indices wrap from the end of the string, and out-of-range bounds clamp safely.
+  ```sapphire
+  let text = "hello world";
+  let hello = text.slice(0, 5);   // "hello"
+  let world = text.slice(-5);     // "world"
+  ```
+
+* **`to_int(radix: int = 10): int?`**
+
+  Parses the string as a base-`radix` integer, returning `none` if parsing fails.
+  ```sapphire
+  let num = "42".to_int();          // 42 (as int?)
+  let hex = "ff".to_int(16);        // 255 (as int?)
+  let bad = "abc".to_int();         // none
+  ```
+
+* **`to_float(): float?`**
+
+  Parses the string as a floating-point number, returning `none` if parsing fails.
+  ```sapphire
+  let pi = "3.14".to_float();       // 3.14 (as float?)
+  ```
+
+* **`to_bool(): bool?`**
+
+  Parses `"true"` or `"false"` (case-insensitive) into a boolean, returning `none` otherwise.
+  ```sapphire
+  let flag = "True".to_bool();      // true (as bool?)
+  ```
+
 #### Operations and capabilities
 
 | Operation | Syntax / example | Description |
@@ -333,18 +365,18 @@ Sapphire provides standard methods on `Array` instances (`[T]` and `[T; N]`).
 | `size(): int` | Returns the total number of elements in the array. |
 | `empty(): bool` | Returns `true` if `size() == 0`, otherwise `false`. |
 | `contains(element: T): bool` | Returns `true` if `element` exists in the array, otherwise `false`. |
-| `get(index: int): T?` | Safely retrieves element at `index`, returning `none` if out of bounds. |
-| `map<U>(fn: (T) -> U, in_place: bool = false): [U]` | Returns an array by applying `fn` to each element. Mutates `self` in place when `in_place = true` (requires `U == T`). |
-| `filter(fn: (T) -> bool, in_place: bool = false): [T]` | Returns dynamic array containing elements for which `fn` returns `true`. Mutates `self` in place when `in_place = true`. |
+| `get(index: int): T?` | Safely retrieves element at `index` (negative indices wrap from the end), returning `none` if `index < -size()` or `index >= size()`. |
+| `map<U>(fn: (T) -> U, in_place: bool = false): [U]` | Returns an array by applying `fn` to each element (preserves `[U; N]` on fixed-size arrays). Mutates `self` in place when `in_place = true` (requires `U == T`). |
+| `filter(fn: (T) -> bool, in_place: bool = false): [T]` | Returns a dynamic array containing elements for which `fn` returns `true`. Mutates `self` in place when `in_place = true` (rejected at compile time on fixed-size `[T; N]`). |
 | `reduce<U>(initial: U, fn: (acc: U, item: T) -> U, reverse: bool = false): U` | Accumulates elements using `fn` starting from `initial`. Iterates right-to-left when `reverse = true`. |
-| `reverse(in_place: bool = false): [T]` | Returns array with elements in reversed order. Mutates `self` in place when `in_place = true`. |
+| `reverse(in_place: bool = false): [T]` | Returns array with elements in reversed order (preserves `[T; N]` on fixed-size arrays). Mutates `self` in place when `in_place = true`. |
 | `slice(start: int, end: int? = none): [T]` | Returns a 0-indexed half-open sub-array `[start, end)` (supports negative indices). |
-| `sort(by: ((T, T) -> int)? = none, reverse: bool = false, in_place: bool = false): [T]` | Returns sorted array using optional comparator `by` and optional `reverse` flag. Mutates `self` in place when `in_place = true`. |
+| `sort(by: ((T, T) -> int)? = none, reverse: bool = false, in_place: bool = false): [T]` | Returns sorted array using optional comparator `by` and optional `reverse` flag (preserves `[T; N]` on fixed-size arrays). Mutates `self` in place when `in_place = true`. |
 | `join(sep: String = ", "): String` | Concatenates array elements into a string joined by `sep`. |
 | `push(element: T): T` | Appends `element` to a mutable dynamic array (`var [T]`) and returns `element`. |
 | `pop(): T?` | Removes and returns the last element of a mutable dynamic array (`var [T]`), or `none` if empty. |
-| `insert(index: int, element: T): T` | Inserts `element` at `index` in a mutable dynamic array (`var [T]`) and returns `element`. |
-| `remove(index: int): T?` | Removes and returns element at `index` in a mutable dynamic array (`var [T]`), or `none` if out of bounds. |
+| `insert(index: int, element: T): T` | Inserts `element` at `index` (supports negative indices) in a mutable dynamic array (`var [T]`) and returns `element`. |
+| `remove(index: int): T?` | Removes and returns element at `index` (supports negative indices) in a mutable dynamic array (`var [T]`), or `none` if out of bounds. |
 | `clear(): void` | Clears all elements from a mutable dynamic array (`var [T]`). |
 | `swap(i: int, j: int): void` | Swaps elements at indices `i` and `j` in place on a mutable array (`var [T]` or `var [T; N]`). Negative indices count from the back (`-1` is the last element). If either index is out of bounds, the operation is a safe no-op. Returns `void` (`none`). |
 
@@ -374,12 +406,13 @@ Sapphire provides standard methods on `Array` instances (`[T]` and `[T; N]`).
 
 * **`get(index: int): T?`**
 
-  Safely accesses the element at `index`. Returns `none` if `index < 0` or `index >= size()`.
+  Safely accesses the element at `index`. Negative indices wrap from the end (`-1` is the last element); returns `none` if `index < -size()` or `index >= size()`.
   ```sapphire
   let items = [10, 20, 30];
   if let val ?= items.get(1) {
     print(f"Found: {val}");  // 20
   }
+  let last = items.get(-1);     // 30 (as int?)
   let missing = items.get(99);  // none
   ```
 
@@ -393,7 +426,7 @@ Sapphire provides standard methods on `Array` instances (`[T]` and `[T; N]`).
 
 * **`filter(fn: (T) -> bool, in_place: bool = false): [T]`**
 
-  Evaluates predicate `fn` on each element and returns a new dynamic array containing only elements that satisfy the condition.
+  Evaluates predicate `fn` on each element and returns a new dynamic array containing only elements that satisfy the condition. Passing `in_place = true` mutates a dynamic array in place and is rejected at compile time on fixed-size arrays `[T; N]`.
   ```sapphire
   let numbers = [1, 2, 3, 4, 5];
   let evens = numbers.filter(x -> x % 2 == 0);  // [2, 4]
@@ -415,14 +448,23 @@ Sapphire provides standard methods on `Array` instances (`[T]` and `[T; N]`).
 
 * **`reverse(in_place: bool = false): [T]`**
 
-  Returns a copy of the array with elements in reversed order.
+  Returns a copy of the array with elements in reversed order (preserving `[T; N]` on fixed-size arrays).
   ```sapphire
   let rev = [1, 2, 3].reverse();  // [3, 2, 1]
   ```
 
+* **`slice(start: int, end: int? = none): [T]`**
+
+  Returns a 0-indexed half-open sub-array `[start, end)`. Negative indices wrap from the end and out-of-range bounds clamp safely.
+  ```sapphire
+  let items = [10, 20, 30, 40];
+  let mid = items.slice(1, 3);    // [20, 30]
+  let tail = items.slice(-2);     // [30, 40]
+  ```
+
 * **`sort(by: ((T, T) -> int)? = none, reverse: bool = false, in_place: bool = false): [T]`**
 
-  Returns a sorted copy of the array.
+  Returns a sorted copy of the array (preserving `[T; N]` on fixed-size arrays).
   ```sapphire
   let sorted = [3, 1, 2].sort();  // [1, 2, 3]
   let desc = [1, 2, 3].sort(reverse = true);  // [3, 2, 1]
@@ -453,7 +495,7 @@ Sapphire provides standard methods on `Array` instances (`[T]` and `[T; N]`).
 
 * **`insert(index: int, element: T): T`**
 
-  Inserts `element` at `index` in a mutable dynamic array (`var [T]`) and returns `element`.
+  Inserts `element` at `index` (negative indices wrap from the end) in a mutable dynamic array (`var [T]`) and returns `element`.
   ```sapphire
   var items = [10, 30];
   let added = items.insert(1, 20);  // items is now [10, 20, 30], added is 20
@@ -461,7 +503,7 @@ Sapphire provides standard methods on `Array` instances (`[T]` and `[T; N]`).
 
 * **`remove(index: int): T?`**
 
-  Removes and returns the element at `index` in a mutable dynamic array (`var [T]`), or `none` if out of bounds.
+  Removes and returns the element at `index` (negative indices wrap from the end) in a mutable dynamic array (`var [T]`), or `none` if out of bounds.
   ```sapphire
   var items = [10, 20, 30];
   let removed = items.remove(1);  // 20
@@ -504,9 +546,9 @@ Sapphire provides standard methods on `Array` instances (`[T]` and `[T; N]`).
 | Operation | Syntax / example | Description |
 | :--- | :--- | :--- |
 | **Literal initialization** | `let numbers = [10, 20, 30];` | Instantiates an array literal. Element types must be strictly homogeneous. |
-| **Index access** | `let first = numbers[0];`<br>`let item: int = numbers[i];` | Reads element at index `i` (0-based) and returns `T`. Panics/halts if `i` is out of bounds at runtime. |
-| **Safe optional access** | `let item: int? = numbers.get(i);` | Reads element at index `i` safely, returning `none` if out of bounds. |
-| **Index mutation** | `numbers[1] = 25;` | Updates the element at index `i` on mutable array instances (declared with `var`). |
+| **Index access** | `let first = numbers[0];`<br>`let last = numbers[-1];` | Reads element at index `i` (0-based; negative indices wrap from the end) and returns `T`. Panics/halts if `i` is out of bounds at runtime. |
+| **Safe optional access** | `let item: int? = numbers.get(i);` | Reads element at index `i` safely (negative indices wrap from the end), returning `none` if out of bounds. |
+| **Index mutation** | `numbers[1] = 25;` | Updates the element at index `i` (negative indices wrap from the end) on mutable array instances (`var`). |
 | **Iteration** | `for item in numbers { ... }` | Iterates sequentially over elements in the array. |
 
 #### Tiered bounds-checking
@@ -622,6 +664,14 @@ Sapphire provides standard built-in instance methods on `Map` instances (`[K: V]
   ```sapphire
   var scores = { "alice": 90 };
   let new_score = scores.insert("bob", 95);  // scores is now {"alice": 90, "bob": 95}, new_score is 95
+  ```
+
+* **`get_or_insert(key: K, default: V): V`**
+
+  Returns the existing value for `key` if present; otherwise inserts `default` into the mutable map (`var`) and returns it.
+  ```sapphire
+  var counts: [String: int] = {};
+  let hits = counts.get_or_insert("sword", 1);  // 1 (inserted into counts)
   ```
 
 * **`remove(key: K): V?`**
@@ -814,7 +864,7 @@ It provides zero-overhead, move-only smart pointer semantics analogous to
 ```sapphire
 struct Node {
   var value: int;
-  var next: Ref<Node>? = none;
+  var next: Ref<Node>?;
 }
 
 // 1. Direct heap allocation
@@ -869,7 +919,7 @@ links, and caches within an isolate.
 struct GraphNode {
   var id: int;
   var neighbors: [SharedRef<GraphNode>] = [];
-  var parent: WeakRef<GraphNode>? = none;
+  var parent: WeakRef<GraphNode>?;
 }
 
 // Instantiate shared root
@@ -952,63 +1002,6 @@ let plugin = AudioPlugin { sample_rate = 44100 };
 register_plugin(Dynamic(plugin));
 ```
 
-## Standard library
-
-### Standard math module (`std.math`)
-
-The `std.math` standard-library module provides a set of generic mathematical functions operating on numeric types (`int` and `float`). To use the math module, import it using `import std.math;`.
-
-#### Available functions
-
-| Function signature | Description |
-| :--- | :--- |
-| `abs<T>(x: T): T` | Returns the absolute value of `x`. |
-| `sqrt<T>(x: T): float?` | Returns the square root of `x`. Returns `none` if `x < 0`. |
-| `min<T>(a: T, b: T): T` | Returns the minimum of `a` and `b`. |
-| `max<T>(a: T, b: T): T` | Returns the maximum of `a` and `b`. |
-| `safe_div<T>(a: T, b: T): T?` | Returns `a / b`. Returns `none` if `b == 0`. |
-| `log<T>(x: T, base: float? = none): float?` | Returns the logarithm of `x` (defaults to natural log `e` if `base` is omitted). Returns `none` if `x <= 0` or `base <= 0` or `base == 1`. |
-| `pow<T>(base: T, exp: T): float` | Raises `base` to the power of `exp`. |
-| `ceil<T>(x: T): int` | Returns the smallest integer greater than or equal to `x`. |
-| `floor<T>(x: T): int` | Returns the largest integer less than or equal to `x`. |
-
-#### Usage example
-
-```sapphire
-import std.math;
-
-func demo_math() {
-  // Absolute value & min/max
-  let abs_val  = math.abs(-42);         // 42
-  let smallest = math.min(10, 20);      // 10
-  let largest  = math.max(3.14, 2.71);  // 3.14
-
-  // Square root
-  if let root ?= math.sqrt(16.0) {
-    print(f"Square root: {root}");  // 4.0
-  }
-
-  // Exponentiation
-  let p = math.pow(2.0, 3.0);  // 8.0
-
-  // Safe division (returns `T?`)
-  if let res ?= math.safe_div(10, 2) {
-    print(f"10 / 2 = {res}");  // 5
-  }
-
-  let div_by_zero = math.safe_div(10, 0);  // none
-
-  // Logarithm
-  if let l10 ?= math.log(100, base = 10.0) {
-    print(f"log10(100) = {l10}");  // 2.0
-  }
-
-  // Ceiling and floor
-  let c = math.ceil(3.14);   // 4
-  let f = math.floor(3.89);  // 3
-}
-```
-
 ### Coroutine
 
 The `Coroutine<T>` type represents a first-class, frame-steppable coroutine or
@@ -1081,6 +1074,63 @@ func main() {
 }
 ```
 
+## Standard library
+
+### Standard math module (`std.math`)
+
+The `std.math` standard-library module provides a set of generic mathematical functions operating on numeric types (`int` and `float`). To use the math module, import it using `import std.math;`.
+
+#### Available functions
+
+| Function signature | Description |
+| :--- | :--- |
+| `abs<T>(x: T): T` | Returns the absolute value of `x`. |
+| `sqrt<T>(x: T): float?` | Returns the square root of `x`. Returns `none` if `x < 0`. |
+| `min<T>(a: T, b: T): T` | Returns the minimum of `a` and `b`. |
+| `max<T>(a: T, b: T): T` | Returns the maximum of `a` and `b`. |
+| `safe_div<T>(a: T, b: T): T?` | Returns `a / b`. Returns `none` if `b == 0`. |
+| `log<T>(x: T, base: float? = none): float?` | Returns the logarithm of `x` (defaults to natural log `e` if `base` is omitted). Returns `none` if `x <= 0` or `base <= 0` or `base == 1`. |
+| `pow<T>(base: T, exp: T): float` | Raises `base` to the power of `exp`. |
+| `ceil<T>(x: T): int` | Returns the smallest integer greater than or equal to `x`. |
+| `floor<T>(x: T): int` | Returns the largest integer less than or equal to `x`. |
+
+#### Usage example
+
+```sapphire
+import std.math;
+
+func demo_math() {
+  // Absolute value & min/max
+  let abs_val  = math.abs(-42);         // 42
+  let smallest = math.min(10, 20);      // 10
+  let largest  = math.max(3.14, 2.71);  // 3.14
+
+  // Square root
+  if let root ?= math.sqrt(16.0) {
+    print(f"Square root: {root}");  // 4.0
+  }
+
+  // Exponentiation
+  let p = math.pow(2.0, 3.0);  // 8.0
+
+  // Safe division (returns `T?`)
+  if let res ?= math.safe_div(10, 2) {
+    print(f"10 / 2 = {res}");  // 5
+  }
+
+  let div_by_zero = math.safe_div(10, 0);  // none
+
+  // Logarithm
+  if let l10 ?= math.log(100, base = 10.0) {
+    print(f"log10(100) = {l10}");  // 2.0
+  }
+
+  // Ceiling and floor
+  let c = math.ceil(3.14);   // 4
+  let f = math.floor(3.89);  // 3
+}
+```
+
 ## Summary of built-in features
 
 | Built-in | Category | Key syntax / signature | Primary use case |
@@ -1091,7 +1141,7 @@ func main() {
 | **`String`** | Reference type | `String` | Immutable UTF-8 text representation |
 | **`Array`** | Collection type | `[T]`, `[T; N]` | Sequential element collections with 0-based indexing |
 | **`Map`** | Collection type | `[K: V]` | Key–value associative lookup (`K`: String, int, or enum) |
-| **`Range`** | Iteration type | `Range()` | Type returned by `range()` for numeric iteration |
+| **`Range`** | Iteration type | `Range` (constructed via `range(...)`) | Type returned by `range()` for numeric iteration |
 | **`Arena`** | Memory manager | `Arena()`, `expr in arena` | Scope-bound RAII memory allocation & safety control |
 | **`Ref`** | Smart pointer | `Ref(T)`, `Ref<T>` | Unique move-only heap ownership |
 | **`SharedRef`** | Smart pointer | `SharedRef(T)`, `SharedRef<T>` | Reference-counted shared heap ownership |
