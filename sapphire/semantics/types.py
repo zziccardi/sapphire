@@ -29,6 +29,11 @@ def _modules_match(m1: str | None, m2: str | None) -> bool:
 class Type:
   """Base class for all types in the Sapphire type system."""
 
+  ast_decl: Any | None = None
+  comments: Any = ""
+  defining_module: str | None = None
+  is_imported: bool = False
+
   def is_compatible(self, other: "Type") -> bool:
     """Returns True if self is compatible with other (e.g. for assignment)."""
     if isinstance(self, NoneType) and isinstance(other, OptionalType):
@@ -697,6 +702,7 @@ class TraitType(Type):
     self.type_params = type_params or []
     self.ast_decl = ast_decl
     self.defining_module = defining_module
+    self.is_imported: bool = False
     self.implementors: list[StructType] = []
 
   def add_implementor(self, struct_type: "StructType") -> None:
@@ -728,11 +734,14 @@ class EnumType(Type):
     variants: dict[str, int | str] | None = None,
     comments: str | None = None,
     defining_module: str | None = None,
+    ast_decl: Any | None = None,
   ):
     self.name = name
     self.variants: dict[str, int | str] = variants or {}
     self.comments = comments or ""
     self.defining_module = defining_module
+    self.ast_decl = ast_decl
+    self.is_imported: bool = False
 
   @property
   def value_type(self) -> str:

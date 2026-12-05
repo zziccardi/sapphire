@@ -82,6 +82,8 @@ class Symbol:
     self.symbol_type = symbol_type
     self.scope_defined: Scope | None = None
     self.decl_order: int = 0
+    self.ast_decl: Any | None = None
+    self.comments: list[str] = []
 
 
 class VariableSymbol(Symbol):
@@ -106,6 +108,14 @@ class VariableSymbol(Symbol):
     self.stack_borrow_symbols: set[str] = set()
     self.closure_mutated_captures: set[str] = set()
     self.closure_read_captures: set[str] = set()
+    self.is_borrowed_local: bool = False
+    self.is_borrowed_unwrap: bool = False
+    self.is_constant_expr: bool = False
+    self.is_type_alias: bool = False
+    self.is_extern: bool = False
+    self.from_declare_globals: bool = False
+    self.implicit_move_line: int | None = None
+    self.loop_depth: int = 0
 
 
 class FunctionSymbol(Symbol):
@@ -162,10 +172,12 @@ class ModuleSymbol(Symbol):
     name: str,
     module_path: str,
     exports: dict[str, Symbol] | None = None,
+    file_path: str | None = None,
   ):
     super().__init__(name, ModuleType(module_path))
     self.module_path = module_path
     self.exports: dict[str, Symbol] = exports or {}
+    self.file_path: str | None = file_path
 
   def lookup_export(self, symbol_name: str) -> Symbol | None:
     return self.exports.get(symbol_name)
@@ -189,7 +201,7 @@ class Scope:
   def define(self, name: str, symbol: Symbol) -> None:
     """Defines a symbol in the current scope."""
     existing = self.symbols.get(name)
-    if existing is not None and getattr(existing, "decl_order", 0) > 0:
+    if existing is not None and existing.decl_order > 0:
       symbol.decl_order = existing.decl_order
     else:
       symbol.decl_order = self._next_decl_order

@@ -6,6 +6,7 @@ in a structured, easy-to-analyze form.
 """
 
 from dataclasses import dataclass, field
+from dataclasses import fields as dataclass_fields
 from typing import Any, Optional, Union
 
 
@@ -18,6 +19,38 @@ class SourceSpan:
   end_line: int | None = None
   end_column: int | None = None
   length: int | None = None
+
+  def offset(self, line_offset: int, col_offset: int) -> "SourceSpan":
+    """Returns a copy shifted by *line_offset* and (for line 1) *col_offset*."""
+    new_start_col = (
+      self.start_column + col_offset
+      if self.start_line == 1 and self.start_column is not None
+      else self.start_column
+    )
+    new_end_col = (
+      self.end_column + col_offset
+      if self.end_line == 1 and self.end_column is not None
+      else self.end_column
+    )
+    return SourceSpan(
+      start_line=(
+        self.start_line + line_offset if self.start_line is not None else None
+      ),
+      start_column=new_start_col,
+      end_line=(
+        self.end_line + line_offset if self.end_line is not None else None
+      ),
+      end_column=new_end_col,
+      length=self.length,
+    )
+
+
+@dataclass(frozen=True)
+class NamedSpan:
+  """An identifier name paired with its source location span."""
+
+  name: str
+  span: SourceSpan
 
 
 @dataclass(eq=False)
@@ -33,6 +66,7 @@ class ASTNode:
   end_column: int | None = field(default=None, init=False, repr=False)
   length: int | None = field(default=None, init=False, repr=False)
   name_span: SourceSpan | None = field(default=None, init=False, repr=False)
+  file_uri: str | None = field(default=None, init=False, repr=False)
 
   @property
   def span(self) -> SourceSpan:
@@ -61,17 +95,13 @@ class ASTNode:
         return {k: _serialize(val) for k, val in v.items()}
       return v
 
+    init_false_names = {
+      f.name for f in dataclass_fields(self) if not f.init
+    }
     result = {"node_type": self.__class__.__name__}
     for key, value in self.__dict__.items():
-      # Skip positioning and span metadata during standard AST serialization
-      if key in (
-        "start_line",
-        "start_column",
-        "end_line",
-        "end_column",
-        "length",
-        "name_span",
-      ):
+      # Skip positioning, span, and non-init metadata during AST serialization
+      if key in init_false_names and key != "is_parenthesized":
         continue
       if key == "is_parenthesized" and not value:
         continue
@@ -163,7 +193,8 @@ class FunctionTypeNode(TypeNode):
 class DeclNode(ASTNode):
   """Base class for all declaration nodes."""
 
-  pass
+  is_monomorphized: bool = field(default=False, init=False, repr=False)
+  comments: list[str] = field(default_factory=list, init=False, repr=False)
 
 
 @dataclass(eq=False)
@@ -174,6 +205,7 @@ class ImportStmtNode(ASTNode):
 
   path: str
   alias: str | None = None
+  path_span: SourceSpan | None = field(default=None, init=False, repr=False)
 
 
 @dataclass(eq=False)
@@ -237,11 +269,25 @@ class AnnotationNode(ASTNode):
 
   name: str
   arg: str | None = None
+  at_span: SourceSpan | None = field(default=None, init=False, repr=False)
 
 
 @dataclass(eq=False, init=False)
 class StructDeclNode(DeclNode):
   """Represents a struct declaration."""
+
+  name: str
+  parent_names: list[str]
+  fields: list[StructFieldNode]
+  is_prototype: bool
+  type_params: list[str]
+  parent_names_info: list[dict[str, Any]]
+  parent_spans: list[NamedSpan] = field(
+    default_factory=list, init=False, repr=False
+  )
+  annotations: list[AnnotationNode] = field(
+    default_factory=list, init=False, repr=False
+  )
 
   def __init__(
     self,
@@ -263,6 +309,9 @@ class StructDeclNode(DeclNode):
     self.is_prototype = is_prototype
     self.type_params = type_params or []
     self.parent_names_info: list[dict[str, Any]] = []
+    self.parent_spans: list[NamedSpan] = []
+    self.annotations: list[AnnotationNode] = []
+    self.comments: list[str] = []
 
   @property
   def parent_name(self) -> str | None:
@@ -308,6 +357,14 @@ class FuncDeclNode(DeclNode):
   types.
   """
 
+  name: str
+  parameters: list[ParameterNode]
+  return_types: list[TypeNode]
+  body: Optional["BlockNode"]
+  annotations: list[AnnotationNode]
+  type_params: list[str]
+  base_initializers: list["CallNode"]
+
   def __init__(
     self,
     name: str,
@@ -334,6 +391,7 @@ class FuncDeclNode(DeclNode):
     self.annotations = annotations or []
     self.type_params = type_params or []
     self.base_initializers = base_initializers or []
+    self.comments: list[str] = []
 
   @property
   def return_type(self) -> TypeNode | None:
@@ -360,6 +418,12 @@ class ImplBlockNode(DeclNode):
   type_params: list[str] = field(default_factory=list)
   trait_type_args: list[TypeNode] = field(default_factory=list)
   struct_type_args: list[TypeNode] = field(default_factory=list)
+  struct_name_span: SourceSpan | None = field(
+    default=None, init=False, repr=False
+  )
+  trait_name_span: SourceSpan | None = field(
+    default=None, init=False, repr=False
+  )
 
   def __post_init__(self) -> None:
     if self.type_params is None:
@@ -446,6 +510,16 @@ class VarDeclNode(StmtNode):
   multi-variable bindings.
   """
 
+  is_mutable: bool
+  names: list[str]
+  val_types: list[TypeNode | None]
+  exprs: list[ASTNode]
+  annotations: list[AnnotationNode]
+  binding_spans: list[NamedSpan] = field(
+    default_factory=list, init=False, repr=False
+  )
+  comments: list[str] = field(default_factory=list, init=False, repr=False)
+
   def __init__(
     self,
     is_mutable: bool,
@@ -489,6 +563,8 @@ class VarDeclNode(StmtNode):
       self.exprs = []
 
     self.annotations = annotations or []
+    self.binding_spans: list[NamedSpan] = []
+    self.comments: list[str] = []
 
   @property
   def name(self) -> str:
@@ -658,6 +734,12 @@ class HeaderBindingNode(ASTNode):
   expr: ASTNode
   is_unwrap: bool
   let_names: list[str] | None = None
+  let_name_span: SourceSpan | None = field(
+    default=None, init=False, repr=False
+  )
+  binding_spans: list[NamedSpan] = field(
+    default_factory=list, init=False, repr=False
+  )
 
   def __post_init__(self) -> None:
     if self.let_names is None:
@@ -755,6 +837,11 @@ class ForNode(StmtNode):
   block: BlockNode
   key_var: str | None = None
   val_var: str | None = None
+  loop_var_span: SourceSpan | None = field(
+    default=None, init=False, repr=False
+  )
+  key_var_span: SourceSpan | None = field(default=None, init=False, repr=False)
+  val_var_span: SourceSpan | None = field(default=None, init=False, repr=False)
 
   def __post_init__(self) -> None:
     if self.val_var is None:
@@ -865,6 +952,7 @@ class MemberAccessNode(ExprNode):
   receiver: ASTNode
   member: str
   is_optional: bool
+  member_span: SourceSpan | None = field(default=None, init=False, repr=False)
 
 
 @dataclass(eq=False)

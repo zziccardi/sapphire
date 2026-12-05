@@ -100,6 +100,10 @@ class TypeChecker(
     self._reported_import_errors: set[str] = set()
     self._resolved_dep_stats: dict[str, tuple[int, int]] = {}
     self._current_node: ASTNode | None = None
+    self._hit_import_cycle: bool = False
+    self._in_monomorphization: bool = False
+    self._reported_lsp_import_sites: set[tuple[str, int, int]] = set()
+    self._reported_recursive_struct_cycles: set[tuple[str, ...]] = set()
 
   @property
   def temporary_frozen_lvalues(self) -> list[tuple[str, list[str], str]]:

@@ -2236,9 +2236,8 @@ func run() {
         self.ls.ast_cache[utils_uri] = sub_ast
 
       self.ls.ast_cache[utils_uri].declarations.append(dummy_func)
-      # Remove file_uri from dummy_func to force c_decl matching fallback
-      if hasattr(dummy_func, "file_uri"):
-        delattr(dummy_func, "file_uri")
+      # Clear file_uri on dummy_func to force c_decl matching fallback
+      dummy_func.file_uri = None
 
       # Member access with target_ast lacking file_uri
       from sapphire.semantics.symbol_table import (
