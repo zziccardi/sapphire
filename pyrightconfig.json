@@ -17,20 +17,7 @@
     "sapphire/lsp/hover_provider.py",
     "sapphire/lsp/semantic_tokens.py",
     "sapphire/lsp/server.py",
-    "sapphire/lsp/signature_provider.py",
-    "sapphire/parser/ast_builder.py",
-    "sapphire/semantics/call_visitor.py",
-    "sapphire/semantics/collection_checker.py",
-    "sapphire/semantics/control_flow_visitor.py",
-    "sapphire/semantics/decl_visitor.py",
-    "sapphire/semantics/declaration_pass.py",
-    "sapphire/semantics/expr_visitor.py",
-    "sapphire/semantics/lints.py",
-    "sapphire/semantics/member_access_visitor.py",
-    "sapphire/semantics/stmt_visitor.py",
-    "sapphire/semantics/struct_layout_pass.py",
-    "sapphire/semantics/type_checker.py",
-    "sapphire/semantics/type_resolver.py"
+    "sapphire/lsp/signature_provider.py"
   ],
   "extraPaths": ["."]
 }

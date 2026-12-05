@@ -40,7 +40,11 @@ class CollectionChecker:
   ) -> Type:
     """Resolves member access on an ArrayType receiver."""
     if node.member in ARRAY_METHODS:
-      # Attach resolved metadata so downstream codegen can emit intrinsic calls.
+      # Record resolved metadata in SemanticContext for downstream codegen.
+      res = checker.context.get_or_create_member(node)
+      res.is_array_method = True
+      res.array_method = node.member
+      res.array_receiver_type = receiver_type
       node.is_array_method = True
       node.array_method = node.member
       node.array_receiver_type = receiver_type
@@ -202,7 +206,11 @@ class CollectionChecker:
   ) -> Type:
     """Resolves member access on a MapType receiver."""
     if node.member in MAP_METHODS:
-      # Attach resolved metadata so downstream codegen can emit intrinsic calls.
+      # Record resolved metadata in SemanticContext for downstream codegen.
+      res = checker.context.get_or_create_member(node)
+      res.is_map_method = True
+      res.map_method = node.member
+      res.map_receiver_type = receiver_type
       node.is_map_method = True
       node.map_method = node.member
       node.map_receiver_type = receiver_type

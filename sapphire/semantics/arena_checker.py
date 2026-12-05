@@ -6,6 +6,7 @@ checks from TypeChecker.
 """
 
 from collections.abc import Callable, Sequence
+from dataclasses import fields as dataclass_fields
 from typing import Any
 
 from sapphire.parser.ast import (
@@ -109,7 +110,7 @@ class ArenaChecker:
     symbol_table: SymbolTable | None = None,
   ) -> bool:
     """Returns True if *struct_type* implements *trait_type* (module-aware)."""
-    impl_types = getattr(struct_type, "implemented_trait_types", None)
+    impl_types = struct_type.implemented_trait_types
     if impl_types and trait_type.name in impl_types:
       return impl_types[trait_type.name] == trait_type
     return struct_type.implements_trait(trait_type, symbol_table)
@@ -134,11 +135,11 @@ class ArenaChecker:
         seen_ids.add(obj_id)
         implementors.append(st)
 
-    for st in getattr(trait_type, "implementors", ()):
+    for st in trait_type.implementors:
       _add(st)
 
     if symbol_table is not None:
-      scope = getattr(symbol_table, "current_scope", None)
+      scope = symbol_table.current_scope
       visited_scopes: set[int] = set()
       while scope is not None and id(scope) not in visited_scopes:
         visited_scopes.add(id(scope))
@@ -154,7 +155,7 @@ class ArenaChecker:
         scope = scope.parent
 
     if checker is not None:
-      checked_imports = getattr(checker, "_checked_import_results", None)
+      checked_imports = checker._checked_import_results
       if isinstance(checked_imports, dict):
         for entry in checked_imports.values():
           if isinstance(entry, tuple) and entry and isinstance(entry[0], dict):
@@ -280,7 +281,7 @@ class ArenaChecker:
           for f in type_obj.fields.values()
         ):
           return True
-        for p_type in getattr(type_obj, "parent_types", ()):
+        for p_type in type_obj.parent_types:
           if ArenaChecker.type_can_hold_arena_ref(
             p_type,
             seen_set,
@@ -289,10 +290,8 @@ class ArenaChecker:
             checker=checker,
           ):
             return True
-        if symbol_table is not None and not getattr(
-          type_obj, "parent_types", ()
-        ):
-          for p_name in getattr(type_obj, "parent_names", ()):
+        if symbol_table is not None and not type_obj.parent_types:
+          for p_name in type_obj.parent_names:
             p_type = symbol_table.lookup_type(p_name)
             if isinstance(
               p_type, StructType
@@ -380,11 +379,7 @@ class ArenaChecker:
     if isinstance(arena_expr, MoveNode):
       error_callback(f"Cannot allocate into moved Arena '{arena_expr.name}'.")
       return
-    if (
-      checker is not None
-      and hasattr(checker, "has_shared_ref_base")
-      and checker.has_shared_ref_base(arena_expr)
-    ):
+    if checker is not None and checker.has_shared_ref_base(arena_expr):
       error_callback(
         "Cannot allocate into Arena through deeply immutable 'SharedRef'."
       )
@@ -472,9 +467,9 @@ class ArenaChecker:
         return
       if isinstance(node, IfNode):
         saved = set(local_names)
-        for b in getattr(node, "bindings", None) or []:
+        for b in node.bindings:
           walk(b.expr)
-          for n in getattr(b, "let_names", None) or [b.let_name]:
+          for n in b.let_names or [b.let_name]:
             local_names.add(n)
         walk(node.condition)
         walk(node.then_block)
@@ -494,10 +489,7 @@ class ArenaChecker:
         local_names.update(saved)
         return
       if isinstance(node, VarDeclNode):
-        expr_list = getattr(node, "exprs", None) or (
-          [node.expr] if getattr(node, "expr", None) else []
-        )
-        for e in expr_list:
+        for e in node.exprs:
           walk(e)
         for name in node.names:
           local_names.add(name)
@@ -530,7 +522,8 @@ class ArenaChecker:
         local_names.update(saved)
         return
       if isinstance(node, ASTNode):
-        for v in node.__dict__.values():
+        for f in dataclass_fields(node):
+          v = getattr(node, f.name)
           if isinstance(v, (ASTNode, list)):
             walk(v)
 
@@ -570,10 +563,7 @@ class ArenaChecker:
         walk_stmt(stmt.then_block)
         walk_stmt(stmt.else_block)
       elif isinstance(stmt, YieldNode):
-        exprs = getattr(stmt, "expressions", None) or (
-          [stmt.expr] if getattr(stmt, "expr", None) else []
-        )
-        for yexpr in exprs:
+        for yexpr in stmt.expressions:
           deps.extend(
             ArenaChecker.collect_arena_deps(symbol_table, yexpr, checker)
           )
@@ -948,14 +938,11 @@ class ArenaChecker:
         if isinstance(case.body, BlockNode):
           for stmt in case.body.statements:
             if isinstance(stmt, YieldNode):
-              exprs = getattr(stmt, "expressions", None) or (
-                [stmt.expr] if getattr(stmt, "expr", None) else []
-              )
               if any(
                 ArenaChecker._expr_may_carry_param_arena_ref(
                   symbol_table, ye, checker
                 )
-                for ye in exprs
+                for ye in stmt.expressions
               ):
                 return True
             elif isinstance(stmt, ReturnNode):
@@ -991,7 +978,7 @@ class ArenaChecker:
     """Checks for arena escape when binding/assigning expr_node into target_sym.
     """
     if not ArenaChecker.type_can_hold_arena_ref(target_sym.symbol_type):
-      in_branch = bool(checker and getattr(checker, "_branch_depth", 0) > 0)
+      in_branch = bool(checker is not None and checker._branch_depth > 0)
       if not is_partial_mutation and not in_branch:
         ArenaChecker._merge_symbol_deps(target_sym, [], replace=True)
         target_sym.has_param_arena_ref = False
@@ -1011,7 +998,7 @@ class ArenaChecker:
     if (
       is_module_global
       and checker is not None
-      and getattr(checker, "current_function", None) is not None
+      and checker.current_function is not None
     ):
       expr_type = checker.node_types.get(expr_node)
       if has_param_ref or (
@@ -1061,7 +1048,7 @@ class ArenaChecker:
             )
       propagated_deps.append((arena_name, dep_gen))
 
-    in_branch = bool(checker and getattr(checker, "_branch_depth", 0) > 0)
+    in_branch = bool(checker is not None and checker._branch_depth > 0)
     replace = not is_partial_mutation and not in_branch
     ArenaChecker._merge_symbol_deps(
       target_sym, _dedup_deps(propagated_deps), replace=replace

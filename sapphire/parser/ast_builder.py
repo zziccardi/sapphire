@@ -6,6 +6,12 @@ ast.py.
 """
 
 
+from dataclasses import fields as dataclass_fields
+
+from antlr4.ParserRuleContext import ParserRuleContext
+from antlr4.Token import Token
+from antlr4.tree.Tree import TerminalNode
+
 from sapphire.common.errors import SapphireSyntaxError
 from sapphire.parser.ast import (
   AnnotationNode,
@@ -56,6 +62,7 @@ from sapphire.parser.ast import (
   ParameterNode,
   ProgramNode,
   ReturnNode,
+  SourceSpan,
   StmtNode,
   StructDeclNode,
   StructFieldNode,
@@ -81,11 +88,11 @@ class ASTBuilder(SapphireVisitor):
     # locations.
     # It does not affect compilation/transpilation.
     node = super().visit(tree)
-    if isinstance(node, ASTNode) and tree is not None:
-      if hasattr(tree, "start") and tree.start is not None:
+    if isinstance(node, ASTNode) and isinstance(tree, ParserRuleContext):
+      if tree.start is not None:
         node.start_line = tree.start.line
         node.start_column = tree.start.column
-        if hasattr(tree, "stop") and tree.stop is not None:
+        if tree.stop is not None:
           node.end_line = tree.stop.line
           node.end_column = tree.stop.column + len(tree.stop.text)
           if node.start_line == node.end_line:
@@ -104,8 +111,8 @@ class ASTBuilder(SapphireVisitor):
         if export_block is not None:
           raise SapphireSyntaxError(
             "Only a single export block is allowed per file.",
-            line=getattr(node, "start_line", None),
-            column=getattr(node, "start_column", None),
+            line=node.start_line,
+            column=node.start_column,
           )
         export_block = node
       elif node is not None:
@@ -296,14 +303,18 @@ class ASTBuilder(SapphireVisitor):
     self, ctx: SapphireParser.ImplBlockContext
   ) -> ImplBlockNode:
     trait_name = None
-    if getattr(ctx, "traitName", None):
+    if ctx.traitName is not None:
       tn = ctx.traitName
       trait_name = (
-        tn.getText() if hasattr(tn, "getText") else getattr(tn, "text", str(tn))
+        tn.getText()
+        if isinstance(tn, (ParserRuleContext, TerminalNode))
+        else (tn.text if isinstance(tn, Token) else str(tn))
       )
     sn = ctx.structName
     struct_name = (
-      sn.getText() if hasattr(sn, "getText") else getattr(sn, "text", str(sn))
+      sn.getText()
+      if isinstance(sn, (ParserRuleContext, TerminalNode))
+      else (sn.text if isinstance(sn, Token) else str(sn))
     )
     tpl = ctx.typeParamList()
     if tpl:
@@ -343,13 +354,27 @@ class ASTBuilder(SapphireVisitor):
     )
     # Positioning for Language Server:
     struct_token = ctx.structName
-    node.struct_name_line = getattr(struct_token, "line", None)
-    node.struct_name_column = getattr(struct_token, "column", None)
+    s_line = struct_token.line if isinstance(struct_token, Token) else None
+    s_col = struct_token.column if isinstance(struct_token, Token) else None
+    node.struct_name_span = SourceSpan(
+      start_line=s_line, start_column=s_col, length=len(struct_name)
+    )
+    node.struct_name_line = s_line
+    node.struct_name_column = s_col
     node.struct_name_length = len(struct_name)
-    if trait_name:
-      trait_token = getattr(ctx.traitName, "start", ctx.traitName)
-      node.trait_name_line = getattr(trait_token, "line", None)
-      node.trait_name_column = getattr(trait_token, "column", None)
+    if trait_name and ctx.traitName is not None:
+      trait_token = (
+        ctx.traitName.start
+        if isinstance(ctx.traitName, ParserRuleContext)
+        else ctx.traitName
+      )
+      t_line = trait_token.line if isinstance(trait_token, Token) else None
+      t_col = trait_token.column if isinstance(trait_token, Token) else None
+      node.trait_name_span = SourceSpan(
+        start_line=t_line, start_column=t_col, length=len(trait_name)
+      )
+      node.trait_name_line = t_line
+      node.trait_name_column = t_col
       node.trait_name_length = len(trait_name)
     return node
 
@@ -357,9 +382,7 @@ class ASTBuilder(SapphireVisitor):
     self, ctx: SapphireParser.ImplMemberContext
   ) -> ImplMemberNode:
     leading_annotations = (
-      [self.visit(a) for a in ctx.annotation()]
-      if hasattr(ctx, "annotation") and ctx.annotation()
-      else []
+      [self.visit(a) for a in ctx.annotation()] if ctx.annotation() else []
     )
     modifier = None
     if ctx.STATIC():
@@ -513,7 +536,7 @@ class ASTBuilder(SapphireVisitor):
       )
       name = (
         name_token.text
-        if hasattr(name_token, "text") and name_token.text
+        if isinstance(name_token, Token) and name_token.text
         else "p"
       )
 
@@ -521,13 +544,19 @@ class ASTBuilder(SapphireVisitor):
     default_expr = self.visit(ctx.expression()) if ctx.expression() else None
     node = ParameterNode(is_mutable, name, param_type, default_expr)
     # Positioning for Language Server:
-    node.name_line = name_token.line
-    node.name_column = name_token.column
-    node.name_length = (
+    name_len = (
       len(name_token.text)
-      if hasattr(name_token, "text") and name_token.text
+      if isinstance(name_token, Token) and name_token.text
       else len(name)
     )
+    node.name_span = SourceSpan(
+      start_line=name_token.line,
+      start_column=name_token.column,
+      length=name_len,
+    )
+    node.name_line = name_token.line
+    node.name_column = name_token.column
+    node.name_length = name_len
     return node
 
   def visitType(self, ctx: SapphireParser.TypeContext) -> TypeNode:
@@ -908,8 +937,11 @@ class ASTBuilder(SapphireVisitor):
     ident = ctx.IDENTIFIER()
     name = ident.getText()
     node = MoveNode(name)
-    token = ident.getSymbol() if hasattr(ident, "getSymbol") else None
+    token = ident.getSymbol() if isinstance(ident, TerminalNode) else None
     if token is not None:
+      node.name_span = SourceSpan(
+        start_line=token.line, start_column=token.column, length=len(name)
+      )
       node.name_line = token.line
       node.name_column = token.column
       node.name_length = len(name)
@@ -1096,19 +1128,34 @@ class ASTBuilder(SapphireVisitor):
     self, node: ASTNode, line_offset: int, col_offset: int
   ) -> None:
     """Shifts 1-based line and 0-based column attributes on an AST subtree."""
-    for attr, val in list(node.__dict__.items()):
-      if (attr == "line" or attr.endswith("_line")) and isinstance(val, int):
-        col_attr = "column" if attr == "line" else f"{attr[:-5]}_column"
-        col_val = getattr(node, col_attr, None)
-        if val == 1 and isinstance(col_val, int):
-          setattr(node, col_attr, col_val + col_offset)
-        setattr(node, attr, val + line_offset)
+    if node.start_line is not None:
+      if node.start_line == 1 and node.start_column is not None:
+        node.start_column += col_offset
+      node.start_line += line_offset
+    if node.end_line is not None:
+      if node.end_line == 1 and node.end_column is not None:
+        node.end_column += col_offset
+      node.end_line += line_offset
+    for f in dataclass_fields(node):
+      val = getattr(node, f.name)
+      if isinstance(val, SourceSpan):
+        setattr(node, f.name, val.offset(line_offset, col_offset))
       elif isinstance(val, ASTNode):
         self._offset_ast_positions(val, line_offset, col_offset)
       elif isinstance(val, list):
         for item in val:
           if isinstance(item, ASTNode):
             self._offset_ast_positions(item, line_offset, col_offset)
+    # Also shift legacy *_line/*_column attributes until Phase 4 removes them.
+    for attr, val in list(node.__dict__.items()):
+      if attr in ("start_line", "end_line"):
+        continue
+      if (attr == "line" or attr.endswith("_line")) and isinstance(val, int):
+        col_attr = "column" if attr == "line" else f"{attr[:-5]}_column"
+        col_val = node.__dict__.get(col_attr)
+        if val == 1 and isinstance(col_val, int):
+          node.__dict__[col_attr] = col_val + col_offset
+        node.__dict__[attr] = val + line_offset
 
   def _parse_interpolated_string(
     self, raw_text: str, base_line: int = 1, base_column: int = 0
@@ -1324,18 +1371,23 @@ class ASTBuilder(SapphireVisitor):
     ident = ctx.IDENTIFIER()
     name = ident.getText()
     expr_ctx = ctx.expression()
-    name_token = ident.getSymbol() if hasattr(ident, "getSymbol") else None
+    name_token = ident.getSymbol() if isinstance(ident, TerminalNode) else None
     if expr_ctx is None:
       raise SapphireSyntaxError(
         f"Field '{name}' in struct initializer must be assigned an expression "
         "using '='.",
-        line=getattr(name_token, "line", None),
-        column=getattr(name_token, "column", None),
+        line=name_token.line if name_token is not None else None,
+        column=name_token.column if name_token is not None else None,
       )
     expr = self.visit(expr_ctx)
     node = ArgumentNode(name, expr)
     # Positioning for Language Server:
     if name_token is not None:
+      node.name_span = SourceSpan(
+        start_line=name_token.line,
+        start_column=name_token.column,
+        length=len(name_token.text),
+      )
       node.name_line = name_token.line
       node.name_column = name_token.column
       node.name_length = len(name_token.text)

@@ -1,6 +1,7 @@
 """Control-flow AST visitor methods for TypeChecker (if, guard, match, loops).
 """
 
+from dataclasses import fields as dataclass_fields
 from typing import TYPE_CHECKING, Any
 
 from sapphire.parser.ast import (
@@ -77,7 +78,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         binding.expr, (IdentifierNode, MemberAccessNode, IndexExprNode)
       ) and not isinstance(binding.expr, MoveNode):
         is_borrowed_unwrap = True
-    let_names = getattr(binding, "let_names", [binding.let_name])
+    let_names = binding.let_names or [binding.let_name]
     if not binding.is_unwrap:
       unwrapped_type = expr_type
       transfer_type = (
@@ -125,7 +126,9 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     else:
       names_and_types = [(binding.let_name, unwrapped_type)]
 
-    binding._bound_names = [name for name, _ in names_and_types]
+    bound_names = [name for name, _ in names_and_types]
+    self.context.bound_names[binding] = bound_names
+    binding._bound_names = bound_names
     for name, b_type in names_and_types:
       sym = VariableSymbol(name, b_type, is_mutable=binding.is_mutable)
       sym.is_borrowed_unwrap = is_borrowed_unwrap
@@ -161,8 +164,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       return self._block_always_yields(stmt)
     if isinstance(stmt, ExprStmtNode) and isinstance(stmt.expr, MatchExprNode):
       stmt = stmt.expr
-    if isinstance(stmt, MatchExprNode) and getattr(
-      stmt, "_is_exhaustive", False
+    if isinstance(stmt, MatchExprNode) and self.context.is_exhaustive_match(
+      stmt
     ):
       return bool(stmt.cases) and all(
         self._stmt_always_yields(c.body) for c in stmt.cases
@@ -170,7 +173,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     return False
 
   def _block_always_yields(self, block: BlockNode) -> bool:
-    for stmt in getattr(block, "statements", []):
+    for stmt in block.statements:
       if self._stmt_always_yields(stmt):
         return True
     return False
@@ -456,7 +459,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       subject_type = self.visit(node.subject)
     finally:
       self.expected_type = old_expected
-    is_stmt = getattr(node, "is_statement", False)
+    is_stmt = node.is_statement
 
     seen_enum_variants: set[str] = set()
     # [seen_true, seen_false] and [seen_none, seen_some, has_ellipsis]
@@ -616,10 +619,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         if cond_type != PrimitiveType("bool"):
           c_node = (
             node.condition
-            if (
-              hasattr(node.condition, "start_line")
-              and isinstance(node.condition.start_line, int)
-            )
+            if isinstance(node.condition.start_line, int)
             else None
           )
           self.error("If condition must resolve to 'bool'.", node=c_node)
@@ -693,10 +693,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     if cond_type != PrimitiveType("bool"):
       c_node = (
         node.condition
-        if (
-          hasattr(node.condition, "start_line")
-          and isinstance(node.condition.start_line, int)
-        )
+        if isinstance(node.condition.start_line, int)
         else None
       )
       self.error("If condition must resolve to 'bool'.", node=c_node)
@@ -925,8 +922,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       return self._block_terminates(stmt)
     if isinstance(stmt, ExprStmtNode) and isinstance(stmt.expr, MatchExprNode):
       stmt = stmt.expr
-    if isinstance(stmt, MatchExprNode) and getattr(
-      stmt, "_is_exhaustive", False
+    if isinstance(stmt, MatchExprNode) and self.context.is_exhaustive_match(
+      stmt
     ):
       return bool(stmt.cases) and all(
         self._statement_terminates(c.body) for c in stmt.cases
@@ -952,8 +949,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       return self._block_always_returns(stmt)
     if isinstance(stmt, ExprStmtNode) and isinstance(stmt.expr, MatchExprNode):
       stmt = stmt.expr
-    if isinstance(stmt, MatchExprNode) and getattr(
-      stmt, "_is_exhaustive", False
+    if isinstance(stmt, MatchExprNode) and self.context.is_exhaustive_match(
+      stmt
     ):
       return bool(stmt.cases) and all(
         self._stmt_always_returns(c.body) for c in stmt.cases
@@ -961,7 +958,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     return False
 
   def _block_always_returns(self, block: BlockNode) -> bool:
-    for stmt in getattr(block, "statements", []):
+    for stmt in block.statements:
       if self._stmt_always_returns(stmt):
         return True
     return False
@@ -976,7 +973,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     Inner-loop `break` / `continue` only exit the loop, not an outer unwrap, so
     unfreezing inside an inner loop requires an unconditional `return`.
     """
-    active = getattr(self, "_active_unwrap_freezes", [])
+    active = self._active_unwrap_freezes
     temporarily_unfrozen = []
     if (
       active and isinstance(block, BlockNode) and self._block_terminates(block)
@@ -1002,7 +999,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
           unwrap_scope.frozen_lvalues.append(freeze_entry)
 
   def _block_terminates(self, block: BlockNode) -> bool:
-    for stmt in getattr(block, "statements", []):
+    for stmt in block.statements:
       if self._statement_terminates(stmt):
         return True
     return False
@@ -1016,14 +1013,15 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         self._ast_captures_ident_in_lambda(item, name) for item in ast_node
       )
     if isinstance(ast_node, LambdaNode):
-      param_names = {p.name for p in getattr(ast_node, "parameters", [])}
+      param_names = {p.name for p in ast_node.parameters}
       if name not in param_names and self._ast_references_ident(
         ast_node.body, name
       ):
         return True
       return False
     if isinstance(ast_node, ASTNode):
-      for val in ast_node.__dict__.values():
+      for f in dataclass_fields(ast_node):
+        val = getattr(ast_node, f.name)
         if isinstance(
           val, (ASTNode, list)
         ) and self._ast_captures_ident_in_lambda(val, name):
@@ -1050,7 +1048,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     if not recv_res:
       return None
     arg = expr.arguments[0]
-    key_expr = arg.expr if hasattr(arg, "expr") else arg
+    key_expr = arg.expr
     return (recv_res, recv, key_expr, isinstance(recv_t, ArrayType))
 
   def _register_unwrap_binding_freeze(
@@ -1101,6 +1099,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       return None
     if container_info:
       _, recv, key_expr, is_array = container_info
+      self.context.writeback_containers[binding] = (recv, key_expr, is_array)
       binding._writeback_container = (recv, key_expr, is_array)
     freeze_entry = (b_res[0], b_res[1], freeze_label)
     self.symbol_table.current_scope.frozen_lvalues.append(freeze_entry)
@@ -1116,8 +1115,6 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     `guard var`.
     """
     active_scope = freeze_scope or self.symbol_table.current_scope
-    if not hasattr(self, "_active_unwrap_freezes"):
-      self._active_unwrap_freezes = []
     pushed_count = 0
     tracked: list[tuple[str, tuple[str, list[str], str], int]] = []
 
@@ -1153,7 +1150,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
 
     try:
       for s_idx, stmt in enumerate(stmts):
-        prev_pending = getattr(self, "_pending_guard_unwrap_freezes", None)
+        prev_pending = self._pending_guard_unwrap_freezes
         self._pending_guard_unwrap_freezes = []
         try:
           self.visit(stmt)
@@ -1233,8 +1230,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     if guard_freezes:
       for _, freeze_entry in guard_freezes:
         outer_scope.frozen_lvalues.append(freeze_entry)
-      pending = getattr(self, "_pending_guard_unwrap_freezes", None)
-      if pending is not None:
-        pending.extend(guard_freezes)
+      if self._pending_guard_unwrap_freezes is not None:
+        self._pending_guard_unwrap_freezes.extend(guard_freezes)
 
     return PrimitiveType("none")

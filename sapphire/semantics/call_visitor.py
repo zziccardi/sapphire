@@ -261,7 +261,12 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
   def _try_check_builtin_call(self, node: CallNode) -> Type | None:
     """Handles special-cased builtin calls (String.from, Enum.from, Ref, etc.).
     """
-    if getattr(node.callee, "is_string_from", False):
+    member_res = (
+      self.context.get_member(node.callee)
+      if isinstance(node.callee, MemberAccessNode)
+      else None
+    )
+    if member_res is not None and member_res.is_string_from:
       if len(node.arguments) != 1:
         self.error("String.from() requires exactly 1 argument.")
         return StringType()
@@ -280,13 +285,11 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
         )
       return StringType()
 
-    if getattr(node.callee, "is_enum_from", False):
-      enum_t = getattr(node.callee, "enum_type", PrimitiveType("none"))
+    if member_res is not None and member_res.is_enum_from:
+      enum_t = member_res.enum_type or PrimitiveType("none")
+      enum_name = enum_t.name if isinstance(enum_t, EnumType) else "Enum"
       if len(node.arguments) != 1:
-        self.error(
-          f"{getattr(enum_t, 'name', 'Enum')}.from() requires exactly 1 "
-          "argument."
-        )
+        self.error(f"{enum_name}.from() requires exactly 1 argument.")
         return OptionalType(enum_t)
       arg_t = self.visit(node.arguments[0].expr)
       is_valid = isinstance(arg_t, StringType) or (
@@ -294,22 +297,17 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       )
       if not is_valid:
         self.error(
-          f"Cannot convert type '{arg_t}' to Enum "
-          f"'{getattr(enum_t, 'name', 'Enum')}' using .from(). "
+          f"Cannot convert type '{arg_t}' to Enum '{enum_name}' using .from(). "
           "Requires int or String."
         )
       return OptionalType(enum_t)
 
-    if isinstance(node.callee, MemberAccessNode) and getattr(
-      node.callee, "is_array_method", False
-    ):
+    if member_res is not None and member_res.is_array_method:
       res = CollectionChecker.check_array_method_call(self, node)
       if res is not None:
         return res
 
-    if isinstance(node.callee, MemberAccessNode) and getattr(
-      node.callee, "is_map_method", False
-    ):
+    if member_res is not None and member_res.is_map_method:
       res = CollectionChecker.check_map_method_call(self, node)
       if res is not None:
         return res
@@ -480,8 +478,8 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
         callee_id = node.callee.member
       is_known_func = True
 
-    callee_transitive = getattr(self, "func_transitive_globals", {})
-    callee_dynamic = getattr(self, "func_transitive_dynamic", set())
+    callee_transitive = self.func_transitive_globals
+    callee_dynamic = self.func_transitive_dynamic
     matching_keys = (
       [
         k
@@ -497,7 +495,7 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       if not arg_path:
         continue
       root, _ = arg_path
-      if root not in getattr(self, "module_var_globals", set()):
+      if root not in self.module_var_globals:
         continue
       root_sym = self.symbol_table.lookup(root)
       if not (
@@ -505,7 +503,7 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
         and ArenaChecker.is_reference_type(root_sym.symbol_type)
       ):
         continue
-      if root in getattr(self, "exported_var_globals", set()):
+      if root in self.exported_var_globals:
         self.error(
           f"Cannot pass exported mutable global '{root}' by reference.",
           node=node,
@@ -530,7 +528,7 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       )
       if recv_path:
         root, _ = recv_path
-        if root in getattr(self, "module_var_globals", set()):
+        if root in self.module_var_globals:
           root_sym = self.symbol_table.lookup(root)
           if isinstance(
             root_sym, VariableSymbol
@@ -588,7 +586,7 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           self.symbol_table, arg.expr, self
         )
       )
-    node.stack_borrow_symbols = coro_borrows
+    self.context.stack_borrow_symbols[node] = coro_borrows
 
   def visit_CallNode(self, node: CallNode) -> Type:
     """Type-checks function, method, constructor, and builtin calls."""
@@ -596,7 +594,7 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
 
     # Mark MemberAccessNode as a call target so qualified ancestor checks pass.
     if isinstance(node.callee, MemberAccessNode):
-      node.callee.is_call = True
+      self.context.get_or_create_member(node.callee).is_call = True
     callee_type = self.visit(node.callee)
 
     builtin_res = self._try_check_builtin_call(node)
@@ -625,8 +623,15 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           "instantiations and clone expressions."
         )
       signature = callee_type
-      if isinstance(node.callee, MemberAccessNode) and getattr(
-        node.callee, "is_qualified_ancestor_call", False
+      callee_res = (
+        self.context.get_member(node.callee)
+        if isinstance(node.callee, MemberAccessNode)
+        else None
+      )
+      if (
+        isinstance(node.callee, MemberAccessNode)
+        and callee_res is not None
+        and callee_res.is_qualified_ancestor_call
       ):
         if (
           not node.arguments
@@ -636,8 +641,8 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
             and node.arguments[0].expr.name == "self"
           )
         ):
-          anc_t = getattr(node.callee, "qualified_ancestor_type", None)
-          anc_name = anc_t.name if anc_t else "Ancestor"
+          anc_t = callee_res.qualified_ancestor_type
+          anc_name = anc_t.name if isinstance(anc_t, StructType) else "Ancestor"
           self.error(
             f"Qualified ancestor call '{anc_name}.{node.callee.member}' "
             "must pass 'self' as the first positional argument.",
@@ -647,7 +652,7 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           if len(rets) > 1:
             return MultiReturnType(rets)
           return rets[0] if rets else PrimitiveType("none")
-      if getattr(signature, "is_testing_assertion", False):
+      if signature.is_testing_assertion:
         testing_ret_type = self._check_testing_assertion_call(
           node.arguments,
           callee_node=node.callee,
@@ -762,11 +767,12 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       else param_type
     )
     # Auto-borrow Ref<T>/SharedRef<T> when passing to an unboxed parameter.
+    is_auto_borrow = False
     if isinstance(arg_type, RefType) and not isinstance(
       unwrapped_param, RefType
     ):
       effective_arg_type = arg_type.inner_type
-      arg.is_auto_borrow = True
+      is_auto_borrow = True
     elif isinstance(arg_type, SharedRefType) and not isinstance(
       unwrapped_param, SharedRefType
     ):
@@ -777,11 +783,12 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
         )
       else:
         effective_arg_type = arg_type.inner_type
-        arg.is_auto_borrow = True
+        is_auto_borrow = True
+    if is_auto_borrow:
+      self.context.auto_borrow_args.add(arg)
+      arg.is_auto_borrow = True
 
-    if isinstance(unwrapped_param, RefType) and not getattr(
-      arg, "is_auto_borrow", False
-    ):
+    if isinstance(unwrapped_param, RefType) and not is_auto_borrow:
 
       def _check_ref_arg_move(expr: ASTNode) -> None:
         if isinstance(expr, TernaryExprNode):
@@ -1084,7 +1091,7 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
     """Matches argument lists against signatures and canonicalizes call
     metadata.
     """
-    if getattr(signature, "is_testing_assertion", False):
+    if signature.is_testing_assertion:
       seen_named = False
       for arg in arguments:
         if arg.name:
@@ -1101,16 +1108,16 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       isinstance(callee_node, IdentifierNode)
       and callee_node.name == "range"
       and isinstance(signature.return_type, RangeType)
-      and getattr(signature, "ast_decl", None) is None
+      and signature.ast_decl is None
     ):
       self._check_range_arguments(arguments, call_node=call_node)
       return
 
     expected_param_types = signature.param_types
     expected_param_names = signature.param_names or []
-    expected_mutabilities = getattr(signature, "param_mutabilities", None) or []
+    expected_mutabilities = signature.param_mutabilities or []
     has_implicit_self = (
-      getattr(signature, "has_self", False)
+      signature.has_self
       and bool(expected_param_names)
       and expected_param_names[0] == "self"
       and len(expected_param_types) == len(expected_param_names)
@@ -1121,9 +1128,9 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       expected_param_names = expected_param_names[1:]
       expected_mutabilities = expected_mutabilities[1:]
 
-    has_named_params = getattr(signature, "has_named_params", True)
+    has_named_params = signature.has_named_params
     num_params = len(expected_param_types)
-    num_defaults = getattr(signature, "num_defaults", 0)
+    num_defaults = signature.num_defaults
     min_required = max(0, num_params - num_defaults)
     if len(arguments) < min_required:
       self.error(

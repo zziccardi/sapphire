@@ -27,6 +27,7 @@ from sapphire.parser.ast import (
   VarDeclNode,
 )
 from sapphire.semantics.arena_checker import ArenaChecker
+from sapphire.semantics.semantic_context import ClosureCaptures
 from sapphire.semantics.symbol_table import (
   ArenaType,
   ArrayType,
@@ -105,7 +106,7 @@ class ExprVisitorMixin(_TypeCheckerBase):
       if sym in self.uninitialized_symbols:
         self.error(f"Use of uninitialized variable '{node.name}'.", node=node)
       if sym in self.moved_symbols:
-        imp_line = getattr(sym, "implicit_move_line", None)
+        imp_line = sym.implicit_move_line
         hint = (
           f"Value '{node.name}' was implicitly moved at line {imp_line}. "
           f"Use it before the move, borrow it from its new owner, or use "
@@ -245,8 +246,8 @@ class ExprVisitorMixin(_TypeCheckerBase):
   def visit_TernaryExprNode(self, node: TernaryExprNode) -> Type:
     # Enforce mandatory parentheses on nested ternary expressions
     for branch_node in (node.condition, node.true_expr, node.false_expr):
-      if isinstance(branch_node, TernaryExprNode) and not getattr(
-        branch_node, "is_parenthesized", False
+      if isinstance(branch_node, TernaryExprNode) and not (
+        branch_node.is_parenthesized
       ):
         self.error(
           "Nested ternary expressions must be explicitly enclosed in "
@@ -452,12 +453,12 @@ class ExprVisitorMixin(_TypeCheckerBase):
         node=node,
       )
       return sym.symbol_type
-    if getattr(sym, "is_parameter", False):
+    if sym.is_parameter:
       self.error(
         f"Cannot move out of borrowed parameter '{node.name}'.", node=node
       )
       return sym.symbol_type
-    if getattr(sym, "is_borrowed_unwrap", False):
+    if sym.is_borrowed_unwrap:
       self.error(
         f"Cannot move out of borrowed unwrap binding '{node.name}'.", node=node
       )
@@ -489,7 +490,7 @@ class ExprVisitorMixin(_TypeCheckerBase):
       self.error(f"Use of uninitialized variable '{node.name}'.", node=node)
       return sym.symbol_type
     if sym in self.moved_symbols:
-      imp_line = getattr(sym, "implicit_move_line", None)
+      imp_line = sym.implicit_move_line
       hint = (
         f"Value '{node.name}' was implicitly moved at line {imp_line}. "
         f"Use it before the move, borrow it from its new owner, or use "
@@ -720,10 +721,13 @@ class ExprVisitorMixin(_TypeCheckerBase):
     self._restore_moved_symbols(pre_lambda_moved)
     self.uninitialized_symbols = pre_lambda_uninit
     self.symbol_table.exit_scope()
-    node.stack_borrow_symbols = self._scan_lambda_stack_borrows(node)
+    self.context.stack_borrow_symbols[node] = self._scan_lambda_stack_borrows(
+      node
+    )
     mut_caps, read_caps = self._scan_lambda_capture_modes(node)
-    node.closure_mutated_captures = mut_caps
-    node.closure_read_captures = read_caps
+    self.context.record_closure_captures(
+      node, ClosureCaptures(read=read_caps, mutated=mut_caps)
+    )
     return FunctionType(
       resolved_param_types,
       ret_type,

@@ -48,6 +48,7 @@ class CallResolution:
 class MemberResolution:
   """Resolved dispatch metadata for a MemberAccessNode."""
 
+  is_call: bool = False
   is_instance_method: bool = False
   is_static_method: bool = False
   is_auto_deref: bool = False
@@ -136,6 +137,7 @@ class SemanticContext:
       StructInitializerNode, StructInitializerPlan
     ] = {}
     self.closure_captures: dict[LambdaNode, ClosureCaptures] = {}
+    self.stack_borrow_symbols: dict[ASTNode, set[str]] = {}
     self.exhaustive_matches: set[MatchExprNode] = set()
     self.canonical_struct_fields: dict[
       StructDeclNode, list[StructFieldNode]
@@ -145,6 +147,7 @@ class SemanticContext:
     self.string_concats: set[ASTNode] = set()
     self.coroutine_yields: set[ASTNode] = set()
     self.borrowed_decls: set[VarDeclNode] = set()
+    self.auto_borrow_args: set[ASTNode] = set()
     self.bound_names: dict[HeaderBindingNode, list[str]] = {}
     self.writeback_containers: dict[HeaderBindingNode, Any] = {}
     self.default_trait_members: dict[ASTNode, list[Any]] = {}

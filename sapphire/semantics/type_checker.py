@@ -5,6 +5,7 @@ checking and type inference, and validates all semantic constraints of the
 Sapphire language.
 """
 
+from dataclasses import fields as dataclass_fields
 from typing import Any
 
 from sapphire.common.diagnostics import Diagnostic, format_diagnostic
@@ -103,7 +104,16 @@ class TypeChecker(
     self._hit_import_cycle: bool = False
     self._in_monomorphization: bool = False
     self._reported_lsp_import_sites: set[tuple[str, int, int]] = set()
-    self._reported_recursive_struct_cycles: set[tuple[str, ...]] = set()
+    self._reported_recursive_struct_cycles: set[frozenset[str]] = set()
+    self.program: ProgramNode | None = None
+    self.func_transitive_globals: dict[str, set[str]] = {}
+    self.func_transitive_dynamic: set[str] = set()
+    self.module_var_globals: set[str] = set()
+    self.exported_var_globals: set[str] = set()
+    self._method_self_field_accesses: dict[Any, Any] = {}
+    self._pending_guard_unwrap_freezes: list[Any] | None = None
+    self._active_unwrap_freezes: list[Any] = []
+    self.lsp_errors: list[Any] | None = None
 
   @property
   def temporary_frozen_lvalues(self) -> list[tuple[str, list[str], str]]:
@@ -252,7 +262,7 @@ class TypeChecker(
     scope = self.symbol_table.current_scope
     all_frozen = list(self._temporary_frozen_lvalues)
     while scope is not None:
-      all_frozen.extend(getattr(scope, "frozen_lvalues", []))
+      all_frozen.extend(scope.frozen_lvalues)
       scope = scope.parent
     for f_root, f_path, reason in all_frozen:
       if f_root == root:
@@ -301,7 +311,8 @@ class TypeChecker(
     if isinstance(ast_node, list):
       return any(self._ast_references_ident(item, name) for item in ast_node)
     if isinstance(ast_node, ASTNode):
-      for val in ast_node.__dict__.values():
+      for f in dataclass_fields(ast_node):
+        val = getattr(ast_node, f.name)
         if isinstance(val, (ASTNode, list)) and self._ast_references_ident(
           val, name
         ):
@@ -334,8 +345,7 @@ class TypeChecker(
     ):
       sym = self.symbol_table.lookup(expr_node.name)
       if sym is not None and (
-        not isinstance(sym, VariableSymbol)
-        or getattr(sym, "is_type_alias", False)
+        not isinstance(sym, VariableSymbol) or sym.is_type_alias
       ):
         return
     elif isinstance(expr_node, MemberAccessNode) and isinstance(
@@ -452,9 +462,9 @@ class TypeChecker(
     if not isinstance(sym, VariableSymbol):
       return False
     if (
-      getattr(sym, "is_parameter", False)
-      or getattr(sym, "is_borrowed_unwrap", False)
-      or getattr(sym, "is_borrowed_local", False)
+      sym.is_parameter
+      or sym.is_borrowed_unwrap
+      or sym.is_borrowed_local
     ):
       return False
     if sym.scope_defined is None or sym.scope_defined.parent is None:
@@ -469,14 +479,14 @@ class TypeChecker(
       )
     ):
       return False
-    if getattr(sym, "loop_depth", 0) != self.loop_depth:
+    if sym.loop_depth != self.loop_depth:
       return False
     if sym in self.moved_symbols or sym in self.uninitialized_symbols:
       return False
     sym.is_moved = True
-    sym.implicit_move_line = getattr(diag_node, "start_line", None)
+    sym.implicit_move_line = diag_node.start_line
     self.moved_symbols.add(sym)
-    expr_node.is_implicit_move = True
+    self.context.implicit_moves.add(expr_node)
     return True
 
   def _check_return_ownership_transfer(
@@ -512,12 +522,16 @@ class TypeChecker(
       sym = self.symbol_table.lookup(ret_expr.name)
       is_non_owned = (
         ret_expr.name == "self"
-        or getattr(sym, "is_parameter", False)
-        or getattr(sym, "is_borrowed_unwrap", False)
         or (
           isinstance(sym, VariableSymbol)
-          and sym.scope_defined is not None
-          and sym.scope_defined.parent is None
+          and (
+            sym.is_parameter
+            or sym.is_borrowed_unwrap
+            or (
+              sym.scope_defined is not None
+              and sym.scope_defined.parent is None
+            )
+          )
         )
       )
       if not is_non_owned:
@@ -572,12 +586,10 @@ class TypeChecker(
     code: str | None = None,
   ) -> Diagnostic:
     """Constructs a structured Diagnostic for an error or warning."""
-    diag_node = (
-      node if node is not None else getattr(self, "_current_node", None)
-    )
-    line = getattr(diag_node, "start_line", None) if diag_node else None
-    column = getattr(diag_node, "start_column", None) if diag_node else None
-    length = getattr(diag_node, "length", None) if diag_node else None
+    diag_node = node if node is not None else self._current_node
+    line = diag_node.start_line if diag_node else None
+    column = diag_node.start_column if diag_node else None
+    length = diag_node.length if diag_node else None
     if hint is None and code is None and severity == "error":
       code, hint = self._infer_diagnostic_metadata(message)
     if code is None and severity == "error":
@@ -603,12 +615,10 @@ class TypeChecker(
     hint: str | None = None,
   ) -> str:
     """Formats a diagnostic string for an error or warning."""
-    diag_node = (
-      node if node is not None else getattr(self, "_current_node", None)
-    )
-    line = getattr(diag_node, "start_line", None) if diag_node else None
-    column = getattr(diag_node, "start_column", None) if diag_node else None
-    length = getattr(diag_node, "length", None) if diag_node else None
+    diag_node = node if node is not None else self._current_node
+    line = diag_node.start_line if diag_node else None
+    column = diag_node.start_column if diag_node else None
+    length = diag_node.length if diag_node else None
 
     if line or self.source_file_path or self.source_content:
       return format_diagnostic(

@@ -6,6 +6,7 @@ import sys
 from typing import Any
 
 from antlr4.error.ErrorListener import ErrorListener
+from antlr4.Token import Token
 
 from sapphire.common.diagnostics import Diagnostic, format_diagnostic
 
@@ -14,7 +15,7 @@ def format_syntax_error_message(
   recognizer: Any, offendingSymbol: Any, msg: str
 ) -> str:
   """Customizes ANTLR syntax error messages for better developer ergonomics."""
-  if recognizer and offendingSymbol and hasattr(offendingSymbol, "tokenIndex"):
+  if recognizer and isinstance(offendingSymbol, Token):
     try:
       stream = recognizer.getTokenStream()
       if stream:
@@ -24,7 +25,7 @@ def format_syntax_error_message(
           prev_idx -= 1  # pragma: no cover
 
         if (
-          getattr(offendingSymbol, "text", None) != ";"
+          offendingSymbol.text != ";"
           and prev_idx >= 0
           and stream.get(prev_idx).text == "}"
         ):
@@ -32,7 +33,7 @@ def format_syntax_error_message(
           curr = prev_idx - 1
           while curr >= 0 and depth > 0:
             tok = stream.get(curr)
-            if getattr(tok, "channel", 0) == 0:
+            if tok.channel == 0:
               tok_text = tok.text
               if tok_text == "}":
                 depth += 1
@@ -44,7 +45,7 @@ def format_syntax_error_message(
             search_limit = max(0, curr - 30)
             while curr >= search_limit:
               tok = stream.get(curr)
-              if getattr(tok, "channel", 0) != 0:
+              if tok.channel != 0:
                 curr -= 1
                 continue
               if tok.text in (";", "{", "}", "->"):
@@ -85,11 +86,7 @@ class CustomErrorListener(ErrorListener):
     custom_msg = format_syntax_error_message(recognizer, offendingSymbol, msg)
     tok_text = (
       offendingSymbol.text
-      if (
-        offendingSymbol
-        and hasattr(offendingSymbol, "text")
-        and offendingSymbol.text
-      )
+      if isinstance(offendingSymbol, Token) and offendingSymbol.text
       else ""
     )
     length = 1 if (not tok_text or tok_text == "<EOF>") else len(tok_text)

@@ -6,6 +6,7 @@ for structs, enums, traits, externs, and functions).
 
 import os
 import re
+from dataclasses import fields as dataclass_fields
 from typing import Any
 
 from antlr4 import CommonTokenStream, InputStream
@@ -51,6 +52,7 @@ from sapphire.semantics.symbol_table import (
   PrimitiveType,
   StructSymbol,
   StructType,
+  Symbol,
   TraitSymbol,
   TraitType,
   Type,
@@ -101,7 +103,7 @@ class DeclarationPass:
     """
     seen_default = False
     for p in parameters:
-      if getattr(p, "default_expr", None) is not None:
+      if p.default_expr is not None:
         seen_default = True
       elif seen_default:
         checker.error(
@@ -140,15 +142,12 @@ class DeclarationPass:
     """Propagates imported module diagnostics to the importing checker."""
     if not mod_errors:
       return
-    if hasattr(checker, "lsp_errors"):
-      reported_sites = getattr(checker, "_reported_lsp_import_sites", None)
-      if reported_sites is None:
-        reported_sites = set()
-        checker._reported_lsp_import_sites = reported_sites
+    if checker.lsp_errors is not None:
+      reported_sites = checker._reported_lsp_import_sites
       site_key = (
         imp.path,
-        getattr(imp, "start_line", None),
-        getattr(imp, "start_column", None),
+        imp.start_line,
+        imp.start_column,
       )
       if site_key not in reported_sites:
         reported_sites.add(site_key)
@@ -169,7 +168,8 @@ class DeclarationPass:
     if not isinstance(node, ASTNode):
       return
     node.file_uri = mod_file_uri
-    for val in node.__dict__.values():
+    for f in dataclass_fields(node):
+      val = getattr(node, f.name)
       if isinstance(val, list):
         for item in val:
           if isinstance(item, ASTNode):
@@ -184,7 +184,7 @@ class DeclarationPass:
     """Collects exported symbols and types from a checked imported module."""
     computed_exports: dict[str, Any] = {}
     defining_mod = mod_sym.file_path or mod_sym.module_path
-    if getattr(sub_ast, "export_block", None):
+    if sub_ast.export_block:
       for spec in sub_ast.export_block.specifiers:
         export_name = spec.alias or spec.symbol
         if spec.module_prefix:
@@ -203,31 +203,22 @@ class DeclarationPass:
               exp.defining_module = defining_mod
             elif isinstance(exp, (TraitType, EnumType)):
               exp.defining_module = defining_mod
-            elif hasattr(exp, "struct_type"):
-              exp.struct_type.is_imported = True
-              exp.struct_type.defining_module = defining_mod
-            elif isinstance(getattr(exp, "symbol_type", None), StructType):
-              exp.symbol_type.is_imported = True
-              exp.symbol_type.defining_module = defining_mod
-            elif isinstance(
-              getattr(exp, "symbol_type", None), (TraitType, EnumType)
-            ):
-              exp.symbol_type.defining_module = defining_mod
+            elif isinstance(exp, Symbol):
+              if isinstance(exp.symbol_type, StructType):
+                exp.symbol_type.is_imported = True
+                exp.symbol_type.defining_module = defining_mod
+              elif isinstance(exp.symbol_type, (TraitType, EnumType)):
+                exp.symbol_type.defining_module = defining_mod
             computed_exports[export_name] = exp
     else:
       sub_root = sub_checker.symbol_table.current_scope
       while sub_root.parent:
         sub_root = sub_root.parent
       for name, sym in sub_root.symbols.items():
-        if hasattr(sym, "struct_type"):
-          sym.struct_type.is_imported = True
-          sym.struct_type.defining_module = defining_mod
-        elif isinstance(getattr(sym, "symbol_type", None), StructType):
+        if isinstance(sym.symbol_type, StructType):
           sym.symbol_type.is_imported = True
           sym.symbol_type.defining_module = defining_mod
-        elif isinstance(
-          getattr(sym, "symbol_type", None), (TraitType, EnumType)
-        ):
+        elif isinstance(sym.symbol_type, (TraitType, EnumType)):
           sym.symbol_type.defining_module = defining_mod
         computed_exports[name] = sym
       for name, t in sub_root.types.items():
@@ -274,13 +265,24 @@ class DeclarationPass:
       try:
         sub_ast = ASTBuilder().visit(sub_tree)
       except (SapphireSyntaxError, SyntaxError) as syn_err:
+        err_msg = (
+          syn_err.message
+          if isinstance(syn_err, SapphireSyntaxError)
+          else str(syn_err)
+        )
+        err_line = (
+          syn_err.line if isinstance(syn_err, SapphireSyntaxError) else None
+        )
+        err_col = (
+          syn_err.column if isinstance(syn_err, SapphireSyntaxError) else None
+        )
         mod_errors.append(
           format_diagnostic(
             error_type="Syntax Error",
-            message=getattr(syn_err, "message", str(syn_err)),
+            message=err_msg,
             file_path=target_file,
-            line=getattr(syn_err, "line", None),
-            column=getattr(syn_err, "column", None),
+            line=err_line,
+            column=err_col,
             source_content=sub_code,
           )
         )
@@ -309,7 +311,7 @@ class DeclarationPass:
           if err not in mod_errors:
             mod_errors.append(err)
         sub_deps = dict(sub_checker._resolved_dep_stats)
-        sub_hit_cycle = bool(getattr(sub_checker, "_hit_import_cycle", False))
+        sub_hit_cycle = bool(sub_checker._hit_import_cycle)
         computed_exports = DeclarationPass._extract_module_exports(
           sub_checker, sub_ast, mod_sym
         )
@@ -431,26 +433,12 @@ class DeclarationPass:
   @staticmethod
   def declare_imports(checker: Any, program: ProgramNode) -> None:
     """Pass 0: Register imported module symbols."""
-    checked_results = getattr(checker, "_checked_import_results", None)
-    if checked_results is None:
-      checked_results = {}
-      checker._checked_import_results = checked_results
-    active_stack = getattr(checker, "_active_import_stack", None)
-    if active_stack is None:
-      active_stack = set()
-      checker._active_import_stack = active_stack
-    reported_errors = getattr(checker, "_reported_import_errors", None)
-    if reported_errors is None:
-      reported_errors = set()
-      checker._reported_import_errors = reported_errors
-    resolved_dep_stats = getattr(checker, "_resolved_dep_stats", None)
-    if resolved_dep_stats is None:
-      resolved_dep_stats = {}
-      checker._resolved_dep_stats = resolved_dep_stats
-    if not hasattr(checker, "_hit_import_cycle"):
-      checker._hit_import_cycle = False
+    checked_results = checker._checked_import_results
+    active_stack = checker._active_import_stack
+    reported_errors = checker._reported_import_errors
+    resolved_dep_stats = checker._resolved_dep_stats
 
-    src_path = getattr(checker, "source_file_path", None)
+    src_path = checker.source_file_path
     abs_src_path = os.path.abspath(src_path) if src_path else None
     added_self = False
     if abs_src_path and abs_src_path not in active_stack:
@@ -459,12 +447,12 @@ class DeclarationPass:
 
     seen_import_names: dict[str, str] = {}
     try:
-      for imp in getattr(program, "imports", []):
+      for imp in program.imports:
         module_name = imp.alias if imp.alias else imp.path.split(".")[-1]
 
         # Resolve imported module file path on disk
         target_file = resolve_module_path(
-          imp.path, source_file_path=getattr(checker, "source_file_path", None)
+          imp.path, source_file_path=checker.source_file_path
         )
         is_builtin = is_builtin_module(imp.path)
 
@@ -525,25 +513,20 @@ class DeclarationPass:
   @staticmethod
   def _validate_decl_annotations(checker: Any, decl: ASTNode) -> None:
     """Validates annotations on a top-level declaration and its members."""
-    if hasattr(decl, "annotations") and decl.annotations:
-      DeclarationPass.validate_annotations(checker, decl.annotations, node=decl)
+    if isinstance(decl, (FuncDeclNode, StructDeclNode, VarDeclNode)):
+      if decl.annotations:
+        DeclarationPass.validate_annotations(
+          checker, decl.annotations, node=decl
+        )
     if isinstance(decl, TraitDeclNode):
       for member in decl.members:
-        if hasattr(member, "annotations") and member.annotations:
+        if member.annotations:
           DeclarationPass.validate_annotations(
             checker, member.annotations, node=member
           )
-    elif hasattr(decl, "members") and isinstance(decl.members, list):
+    elif isinstance(decl, ImplBlockNode):
       for member in decl.members:
-        if hasattr(member, "annotations") and member.annotations:
-          DeclarationPass.validate_annotations(
-            checker, member.annotations, node=member
-          )
-        if (
-          hasattr(member, "func_decl")
-          and hasattr(member.func_decl, "annotations")
-          and member.func_decl.annotations
-        ):
+        if member.func_decl.annotations:
           DeclarationPass.validate_annotations(
             checker, member.func_decl.annotations, node=member.func_decl
           )
@@ -630,18 +613,14 @@ class DeclarationPass:
       param_names = [p.name for p in member.parameters]
       has_self = bool(param_names) and param_names[0] == "self"
       extern_name = None
-      for ann in getattr(member, "annotations", []):
+      for ann in member.annotations:
         if ann.name == "export" and ann.arg:
           extern_name = ann.arg
           break
       num_defaults = sum(
-        1
-        for p in member.parameters
-        if getattr(p, "default_expr", None) is not None
+        1 for p in member.parameters if p.default_expr is not None
       )
-      param_defaults = [
-        getattr(p, "default_expr", None) for p in member.parameters
-      ]
+      param_defaults = [p.default_expr for p in member.parameters]
       trait_type.methods[member.name] = FunctionType(
         p_types,
         ret_t,
@@ -653,7 +632,7 @@ class DeclarationPass:
         param_defaults=param_defaults,
         ast_decl=member,
       )
-      if getattr(member, "body", None) is not None:
+      if member.body is not None:
         trait_type.default_methods[member.name] = member
     if decl.type_params:
       checker.symbol_table.exit_scope()
@@ -686,7 +665,7 @@ class DeclarationPass:
         sym = VariableSymbol(name, v_type, decl.is_mutable)
         # Mark so Pass 2 (`visit_VarDeclNode`) knows this global was
         # pre-declared.
-        sym._from_declare_globals = True
+        sym.from_declare_globals = True
         sym.is_extern = True
         checker.symbol_table.define(name, sym)
       elif decl.exprs and i < len(decl.exprs):
@@ -702,20 +681,18 @@ class DeclarationPass:
             if isinstance(exp, Type):
               val_t = exp
               is_type_alias = True
-            elif isinstance(
-              exp, (StructSymbol, EnumSymbol, TraitSymbol)
-            ) or getattr(exp, "is_type_alias", False):
+            elif isinstance(exp, (StructSymbol, EnumSymbol, TraitSymbol)) or (
+              isinstance(exp, VariableSymbol) and exp.is_type_alias
+            ):
               val_t = exp.symbol_type
               is_type_alias = True
-            elif hasattr(exp, "symbol_type") and isinstance(
-              exp.symbol_type, Type
-            ):
+            elif isinstance(exp, Symbol) and isinstance(exp.symbol_type, Type):
               val_t = exp.symbol_type
         elif isinstance(expr_node, IdentifierNode):
           exp_sym = checker.symbol_table.lookup(expr_node.name)
-          if isinstance(
-            exp_sym, (StructSymbol, EnumSymbol, TraitSymbol)
-          ) or getattr(exp_sym, "is_type_alias", False):
+          if isinstance(exp_sym, (StructSymbol, EnumSymbol, TraitSymbol)) or (
+            isinstance(exp_sym, VariableSymbol) and exp_sym.is_type_alias
+          ):
             val_t = exp_sym.symbol_type
             is_type_alias = True
           else:
@@ -725,7 +702,7 @@ class DeclarationPass:
               is_type_alias = True
         if val_t:
           sym = VariableSymbol(name, val_t, decl.is_mutable)
-          sym._from_declare_globals = True
+          sym.from_declare_globals = True
           if is_type_alias and not decl.is_mutable:
             sym.is_type_alias = True
             checker.symbol_table.define_type(name, val_t)
@@ -749,10 +726,8 @@ class DeclarationPass:
     ret_type = checker._resolve_return_types(decl)
     if decl.type_params:
       checker.symbol_table.exit_scope()
-    num_defaults = sum(
-      1 for p in decl.parameters if getattr(p, "default_expr", None) is not None
-    )
-    param_defaults = [getattr(p, "default_expr", None) for p in decl.parameters]
+    num_defaults = sum(1 for p in decl.parameters if p.default_expr is not None)
+    param_defaults = [p.default_expr for p in decl.parameters]
     signature = FunctionType(
       param_types,
       ret_type,

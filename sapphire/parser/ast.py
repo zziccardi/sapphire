@@ -168,6 +168,9 @@ class FunctionTypeNode(TypeNode):
   (float, float)').
   """
 
+  param_types: list[TypeNode]
+  return_types: list[TypeNode]
+
   def __init__(
     self,
     param_types: list[TypeNode],
@@ -440,6 +443,14 @@ class TraitMemberNode(ASTNode):
   declaration.
   """
 
+  name: str
+  parameters: list[ParameterNode]
+  return_types: list[TypeNode]
+  modifier: str | None
+  annotations: list[AnnotationNode]
+  type_params: list[str]
+  body: Optional["BlockNode"]
+
   def __init__(
     self,
     name: str,
@@ -590,6 +601,10 @@ class VarDeclNode(StmtNode):
 class AssignmentNode(StmtNode):
   """Represents an assignment statement (e.g. 'x = 5;' or 'x, y = 10, 20;')."""
 
+  targets: list[ASTNode]
+  op: str
+  exprs: list[ASTNode]
+
   def __init__(
     self,
     targets: ASTNode | list[ASTNode],
@@ -650,6 +665,8 @@ class ReturnNode(StmtNode):
   expressions.
   """
 
+  expressions: list[ASTNode]
+
   def __init__(
     self,
     exprs: ASTNode | list[ASTNode] | None = None,
@@ -680,6 +697,8 @@ class YieldNode(StmtNode):
   """Represents a yield statement, supporting single or multiple yielded
   expressions.
   """
+
+  expressions: list[ASTNode]
 
   def __init__(
     self,
@@ -762,6 +781,11 @@ class GuardStmtNode(StmtNode):
   'guard let a ?= x; a > 0 else { ... }').
   """
 
+  clauses: list[GuardClauseNode]
+  bindings: list[HeaderBindingNode]
+  condition: ASTNode | None
+  else_block: BlockNode | None
+
   def __init__(
     self,
     clauses: list[GuardClauseNode] | None = None,
@@ -788,6 +812,11 @@ class IfNode(StmtNode):
   """Represents an if/else conditional statement, supporting multi-bindings and
   conditions.
   """
+
+  bindings: list[HeaderBindingNode]
+  condition: ASTNode | None
+  then_block: BlockNode | None
+  else_block: Union[BlockNode, "IfNode"] | None
 
   def __init__(
     self,
@@ -1059,6 +1088,9 @@ class EllipsisPatternNode(ASTNode):
 @dataclass(eq=False, init=False)
 class MatchCaseNode(ASTNode):
   """Represents a single case branch in a match expression."""
+
+  patterns: list[ASTNode]
+  body: BlockNode | ASTNode
 
   def __init__(
     self,

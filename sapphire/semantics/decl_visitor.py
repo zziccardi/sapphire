@@ -20,6 +20,7 @@ from sapphire.parser.ast import (
   StructDeclNode,
   TernaryExprNode,
   TraitDeclNode,
+  TraitMemberNode,
   UnaryOpNode,
   VarDeclNode,
 )
@@ -46,7 +47,7 @@ class DeclVisitorMixin(_TypeCheckerBase):
   """Provides AST visitor methods for top-level declarations and blocks."""
 
   def visit_ProgramNode(self, node: ProgramNode) -> None:
-    for imp in getattr(node, "imports", []):
+    for imp in node.imports:
       self.visit(imp)
     for decl in node.declarations:
       if not isinstance(
@@ -66,17 +67,23 @@ class DeclVisitorMixin(_TypeCheckerBase):
           node=decl,
         )
       else:
-        if isinstance(decl, VarDeclNode) and getattr(
-          decl, "_prechecked_module_const", False
+        if (
+          isinstance(decl, VarDeclNode)
+          and decl in self.context.prechecked_module_consts
         ):
-          for name, sym in getattr(decl, "_prechecked_symbols", {}).items():
+          for name, sym in self.context.prechecked_symbols.get(
+            decl, {}
+          ).items():
             if sym is not None:
               self.symbol_table.define(name, sym)
           continue
-        if getattr(decl, "_already_type_checked", False):
+        if (
+          isinstance(decl, FuncDeclNode)
+          and decl in self.context.already_type_checked_funcs
+        ):
           continue
         self.visit(decl)
-    if getattr(node, "export_block", None):
+    if node.export_block:
       self.visit(node.export_block)
 
   def visit_ImportStmtNode(self, node: ImportStmtNode) -> None:
@@ -107,7 +114,7 @@ class DeclVisitorMixin(_TypeCheckerBase):
         elif (
           isinstance(sym, VariableSymbol)
           and sym.is_mutable
-          and not getattr(sym, "is_extern", False)
+          and not sym.is_extern
         ):
           self.error(
             f"Cannot export mutable module-level variable '{spec.symbol}'. "
@@ -221,7 +228,7 @@ class DeclVisitorMixin(_TypeCheckerBase):
               )
         else:
           trait_type_map: dict[str, Type] = {}
-          if trait_type.type_params and getattr(node, "trait_type_args", None):
+          if trait_type.type_params and node.trait_type_args:
             resolved_args = [
               self._resolve_type_node(t) for t in node.trait_type_args
             ]
@@ -251,7 +258,11 @@ class DeclVisitorMixin(_TypeCheckerBase):
                   f"has signature {impl_sig}, but trait '{node.trait_name}' "
                   f"requires {expected_sig}."
                 )
-              trait_mod = getattr(trait_sig.ast_decl, "modifier", None)
+              trait_mod = (
+                trait_sig.ast_decl.modifier
+                if isinstance(trait_sig.ast_decl, TraitMemberNode)
+                else None
+              )
               impl_mod = impl_method.modifier
               if trait_mod is None and impl_mod == "var":
                 self.error(
@@ -321,7 +332,7 @@ class DeclVisitorMixin(_TypeCheckerBase):
     types.
     """
     for p, ptype in zip(parameters, resolved_types, strict=False):
-      if p.name == "self" or getattr(p, "default_expr", None) is None:
+      if p.name == "self" or p.default_expr is None:
         continue
       old_expected = self.expected_type
       self.expected_type = ptype
@@ -344,9 +355,9 @@ class DeclVisitorMixin(_TypeCheckerBase):
     """Verifies that non-void, non-coroutine, non-extern functions return on all
     paths.
     """
-    if getattr(func_decl, "body", None) is None:
+    if func_decl.body is None:
       return
-    if any(a.name == "extern" for a in getattr(func_decl, "annotations", [])):
+    if any(a.name == "extern" for a in func_decl.annotations):
       return
     ret_types = func_type.return_types
     if not ret_types:
@@ -505,13 +516,9 @@ class DeclVisitorMixin(_TypeCheckerBase):
     param_mutabilities = [p.is_mutable for p in func_decl.parameters]
     ret_types = self._resolve_return_types(func_decl)
     num_defaults = sum(
-      1
-      for p in func_decl.parameters
-      if getattr(p, "default_expr", None) is not None
+      1 for p in func_decl.parameters if p.default_expr is not None
     )
-    param_defaults = [
-      getattr(p, "default_expr", None) for p in func_decl.parameters
-    ]
+    param_defaults = [p.default_expr for p in func_decl.parameters]
     self.current_function = FunctionType(
       resolved_params,
       ret_types,
@@ -566,7 +573,7 @@ class DeclVisitorMixin(_TypeCheckerBase):
       if fn_type is None:
         continue
       self._check_parameter_defaults(member.parameters, fn_type.param_types)
-      if getattr(member, "body", None) is None:
+      if member.body is None:
         continue
       # Type-check default trait method body once at the trait definition
       # with `self` typed as the trait itself.
@@ -620,7 +627,7 @@ class DeclVisitorMixin(_TypeCheckerBase):
   def visit_FuncDeclNode(self, node: FuncDeclNode) -> None:
     self._check_no_explicit_self(node.parameters, node)
     self._check_duplicate_params(node.parameters, node)
-    if hasattr(node, "annotations") and node.annotations:
+    if node.annotations:
       DeclarationPass.validate_annotations(self, node.annotations, node=node)
     if node.base_initializers:
       self.error(
@@ -652,10 +659,8 @@ class DeclVisitorMixin(_TypeCheckerBase):
 
     param_mutabilities = [p.is_mutable for p in node.parameters]
     ret_types = self._resolve_return_types(node)
-    num_defaults = sum(
-      1 for p in node.parameters if getattr(p, "default_expr", None) is not None
-    )
-    param_defaults = [getattr(p, "default_expr", None) for p in node.parameters]
+    num_defaults = sum(1 for p in node.parameters if p.default_expr is not None)
+    param_defaults = [p.default_expr for p in node.parameters]
     self.current_function = FunctionType(
       resolved_params,
       ret_types,
