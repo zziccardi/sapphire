@@ -6,15 +6,25 @@ format required
 by the Language Server Protocol.
 """
 
+from dataclasses import fields as dataclass_fields
 from typing import Any
 
-from sapphire.parser.ast import ASTNode
+from sapphire.parser.ast import ASTNode, DeclNode, SourceSpan
 from sapphire.semantics.symbol_table import (
+  EnumType,
   FunctionSymbol,
+  FunctionType,
+  GenericTypeParameter,
   ModuleSymbol,
   ModuleType,
+  OptionalType,
+  RefType,
+  SharedRefType,
   StructSymbol,
+  StructType,
+  Symbol,
   TraitSymbol,
+  TraitType,
   VariableSymbol,
 )
 from sapphire.semantics.type_checker import TypeChecker
@@ -167,14 +177,15 @@ class SemanticTokensTypeChecker(TypeChecker):
     self.lsp_errors: list[dict] = []
     self.lsp_warnings: list[dict] = []
     self.node_types: dict = self.context.node_types
-    self.current_trait: Any | None = None
+    self.current_trait: TraitType | None = None
+    self.current_enum: EnumType | None = None
     self._in_monomorphization: bool = False
 
   def visit(self, node: ASTNode) -> Any:
     old_node = self.current_node
     old_mono = self._in_monomorphization
     self.current_node = node
-    if getattr(node, "is_monomorphized", False):
+    if isinstance(node, DeclNode) and node.is_monomorphized:
       self._in_monomorphization = True
     try:
       res = super().visit(node)
@@ -188,7 +199,8 @@ class SemanticTokensTypeChecker(TypeChecker):
   def generic_visit(self, node: ASTNode) -> Any:
     # Safely traverse sub-nodes for semantic token generation without raising
     # NotImplementedError
-    for _key, value in node.__dict__.items():
+    for f in dataclass_fields(node):
+      value = getattr(node, f.name)
       if isinstance(value, ASTNode):
         self.visit(value)
       elif isinstance(value, list):  # pragma: no cover
@@ -213,11 +225,11 @@ class SemanticTokensTypeChecker(TypeChecker):
     col = 0
     length = 1
     if target_node is not None:
-      if getattr(target_node, "start_line", None) is not None:
+      if target_node.start_line is not None:
         line = target_node.start_line
-      if getattr(target_node, "start_column", None) is not None:
+      if target_node.start_column is not None:
         col = target_node.start_column
-      if getattr(target_node, "length", None) is not None:
+      if target_node.length is not None:
         length = target_node.length
 
     start_char = col
@@ -266,6 +278,15 @@ class SemanticTokensTypeChecker(TypeChecker):
     ):
       self.raw_tokens.append((line, col, length, token_type, modifiers))
 
+  def _add_span_token(
+    self,
+    span: SourceSpan | None,
+    token_type: str,
+    modifiers: int = 0,
+  ) -> None:
+    if span is not None:
+      self.add_token(span.line, span.column, span.length, token_type, modifiers)
+
   def visit_ProgramNode(self, node) -> None:
     super().visit_ProgramNode(node)
 
@@ -283,31 +304,29 @@ class SemanticTokensTypeChecker(TypeChecker):
         if isinstance(mod_sym, ModuleSymbol):
           exp_sym = mod_sym.lookup_export(spec.symbol)
           if exp_sym is not None:
-            val_type = getattr(exp_sym, "symbol_type", exp_sym)
+            val_type = (
+              exp_sym.symbol_type if isinstance(exp_sym, Symbol) else exp_sym
+            )
             self.node_types[spec] = val_type
       else:
         sym = self.symbol_table.lookup(
           spec.symbol
         ) or self.symbol_table.lookup_type(spec.symbol)
         if sym is not None:
-          val_type = getattr(sym, "symbol_type", sym)
+          val_type = sym.symbol_type if isinstance(sym, Symbol) else sym
           self.node_types[spec] = val_type
 
   def visit_StructDeclNode(self, node) -> None:
     # Struct name declaration
-    self.add_token(
-      getattr(node, "name_line", None),
-      getattr(node, "name_column", None),
-      getattr(node, "name_length", None),
-      "struct",
-      1,
-    )  # declaration
-    for info in getattr(node, "parent_names_info", []):
-      self.add_token(info["line"], info["column"], info["length"], "struct")
+    self._add_span_token(node.name_span, "struct", 1)  # declaration
+    for info in node.parent_spans:
+      self._add_span_token(info.span, "struct")
 
     struct_type = self.symbol_table.lookup_type(node.name)
     old_struct = self.current_struct
-    self.current_struct = struct_type
+    self.current_struct = (
+      struct_type if isinstance(struct_type, StructType) else None
+    )
     try:
       for field in node.fields:
         self.visit(field)
@@ -315,15 +334,13 @@ class SemanticTokensTypeChecker(TypeChecker):
       self.current_struct = old_struct
 
     super().visit_StructDeclNode(node)
-    if struct_type:
+    if isinstance(struct_type, StructType):
       struct_type.ast_decl = node
       sym = self.symbol_table.lookup(node.name)
-      if sym:
+      if sym is not None:
         sym.ast_decl = node
       if self.doc_text:
-        comments = extract_comments_above(
-          self.doc_text, getattr(node, "start_line", None)
-        )
+        comments = extract_comments_above(self.doc_text, node.start_line)
         if comments:
           struct_type.comments = comments
 
@@ -332,42 +349,30 @@ class SemanticTokensTypeChecker(TypeChecker):
     mods = 1  # declaration
     if not node.is_mutable:
       mods |= 4  # readonly
-    self.add_token(
-      getattr(node, "name_line", None),
-      getattr(node, "name_column", None),
-      getattr(node, "name_length", None),
-      "property",
-      mods,
-    )
+    self._add_span_token(node.name_span, "property", mods)
     if self.current_struct:
       field_map = (
         self.current_struct.static_fields
-        if getattr(node, "is_static", False)
+        if node.is_static
         else self.current_struct.fields
       )
       if node.name in field_map:
         field = field_map[node.name]
         if self.doc_text:
-          comments = extract_comments_above(
-            self.doc_text, getattr(node, "start_line", None)
-          )
+          comments = extract_comments_above(self.doc_text, node.start_line)
           if comments:
             field.comments = comments
         self.node_types[node] = field.field_type
 
   def visit_TraitDeclNode(self, node) -> None:
     # Trait name declaration
-    self.add_token(
-      getattr(node, "name_line", None),
-      getattr(node, "name_column", None),
-      getattr(node, "name_length", None),
-      "interface",
-      1,
-    )
+    self._add_span_token(node.name_span, "interface", 1)
 
     trait_type = self.symbol_table.lookup_type(node.name)
     old_trait = self.current_trait
-    self.current_trait = trait_type
+    self.current_trait = (
+      trait_type if isinstance(trait_type, TraitType) else None
+    )
     try:
       for member in node.members:
         self.visit(member)
@@ -375,35 +380,25 @@ class SemanticTokensTypeChecker(TypeChecker):
       self.current_trait = old_trait
 
     super().visit_TraitDeclNode(node)
-    if trait_type:
+    if isinstance(trait_type, TraitType):
       trait_type.ast_decl = node
       sym = self.symbol_table.lookup(node.name)
-      if sym:
+      if sym is not None:
         sym.ast_decl = node
       if self.doc_text:
-        comments = extract_comments_above(
-          self.doc_text, getattr(node, "start_line", None)
-        )
+        comments = extract_comments_above(self.doc_text, node.start_line)
         if comments:
           trait_type.comments = comments
 
   def visit_TraitMemberNode(self, node) -> None:
-    for ann in getattr(node, "annotations", []):
+    for ann in node.annotations:
       self.visit(ann)
     # Trait method declaration
-    self.add_token(
-      getattr(node, "name_line", None),
-      getattr(node, "name_column", None),
-      getattr(node, "name_length", None),
-      "method",
-      1,
-    )
+    self._add_span_token(node.name_span, "method", 1)
     if self.current_trait and node.name in self.current_trait.methods:
       method_type = self.current_trait.methods[node.name]
       if self.doc_text:
-        comments = extract_comments_above(
-          self.doc_text, getattr(node, "start_line", None)
-        )
+        comments = extract_comments_above(self.doc_text, node.start_line)
         if comments:
           method_type.comments = comments
       self.node_types[node] = method_type
@@ -411,16 +406,10 @@ class SemanticTokensTypeChecker(TypeChecker):
 
   def visit_EnumDeclNode(self, node) -> None:
     # Enum name declaration
-    self.add_token(
-      getattr(node, "name_line", None),
-      getattr(node, "name_column", None),
-      getattr(node, "name_length", None),
-      "enum",
-      1,
-    )
+    self._add_span_token(node.name_span, "enum", 1)
     enum_type = self.symbol_table.lookup_type(node.name)
-    old_enum = getattr(self, "current_enum", None)
-    self.current_enum = enum_type
+    old_enum = self.current_enum
+    self.current_enum = enum_type if isinstance(enum_type, EnumType) else None
     try:
       for member in node.members:
         self.visit(member)
@@ -428,40 +417,25 @@ class SemanticTokensTypeChecker(TypeChecker):
       self.current_enum = old_enum
 
     super().visit_EnumDeclNode(node)
-    if enum_type:
+    if isinstance(enum_type, EnumType):
       enum_type.ast_decl = node
       sym = self.symbol_table.lookup(node.name)
-      if sym:
+      if sym is not None:
         sym.ast_decl = node
       if self.doc_text:
-        comments = extract_comments_above(
-          self.doc_text, getattr(node, "start_line", None)
-        )
+        comments = extract_comments_above(self.doc_text, node.start_line)
         if comments:
           enum_type.comments = comments
 
   def visit_EnumMemberNode(self, node) -> None:
     # Enum member declaration (readonly)
-    self.add_token(
-      getattr(node, "name_line", None),
-      getattr(node, "name_column", None),
-      getattr(node, "name_length", None),
-      "enumMember",
-      1 | 4,
-    )
-    if getattr(self, "current_enum", None):
+    self._add_span_token(node.name_span, "enumMember", 1 | 4)
+    if self.current_enum is not None:
       self.node_types[node] = self.current_enum
 
   def visit_AnnotationNode(self, node) -> None:
-    at_line = getattr(node, "at_line", None)
-    at_col = getattr(node, "at_column", None)
-    if at_line is not None and at_col is not None:
-      self.add_token(at_line, at_col, 1, "decorator")
-    line = getattr(node, "line", None)
-    col = getattr(node, "column", None)
-    length = getattr(node, "length", None)
-    if line is not None and col is not None and length is not None:
-      self.add_token(line, col, length, "decorator")
+    self._add_span_token(node.at_span, "decorator")
+    self._add_span_token(node.name_span, "decorator")
 
   def _on_parameters_defined(
     self, parameters: list, resolved_params: list
@@ -473,43 +447,27 @@ class SemanticTokensTypeChecker(TypeChecker):
         self.node_types[p] = ptype
 
   def visit_FuncDeclNode(self, node) -> None:
-    for ann in getattr(node, "annotations", []):
+    for ann in node.annotations:
       self.visit(ann)
     # Function declaration (only highlight if not a method; methods are handled
     # by ImplMemberNode)
     is_method = self.current_struct is not None
     if not is_method:
-      self.add_token(
-        getattr(node, "name_line", None),
-        getattr(node, "name_column", None),
-        getattr(node, "name_length", None),
-        "function",
-        1,
-      )
-    if getattr(node, "type_params", None):
+      self._add_span_token(node.name_span, "function", 1)
+    if node.type_params:
       # Generic function bodies are skipped until monomorphized; emit parameter
       # tokens without mutating outer scopes.
       for p in node.parameters:
         mods = 1 if p.is_mutable else (1 | 4)
-        self.add_token(
-          getattr(p, "name_line", None),
-          getattr(p, "name_column", None),
-          getattr(p, "name_length", None),
-          "parameter",
-          mods,
-        )
-        if getattr(p, "param_type", None) is not None:
+        self._add_span_token(p.name_span, "parameter", mods)
+        if p.param_type is not None:
           self.visit(p.param_type)
     super().visit_FuncDeclNode(node)
     if not is_method:
       sym = self.symbol_table.lookup(node.name)
-      if sym:
-        from sapphire.semantics.symbol_table import FunctionType
-
+      if sym is not None:
         if isinstance(sym.symbol_type, FunctionType) and self.doc_text:
-          comments = extract_comments_above(
-            self.doc_text, getattr(node, "start_line", None)
-          )
+          comments = extract_comments_above(self.doc_text, node.start_line)
           if comments:
             sym.symbol_type.comments = comments
         self.node_types[node] = sym.symbol_type
@@ -520,17 +478,11 @@ class SemanticTokensTypeChecker(TypeChecker):
     mods = 1  # declaration
     if node.modifier == "static":
       mods |= 2  # static
-    func_decl = getattr(node, "func_decl", None)
-    if func_decl:
-      for ann in getattr(func_decl, "annotations", []):
+    func_decl = node.func_decl
+    if func_decl is not None:
+      for ann in func_decl.annotations:
         self.visit(ann)
-      self.add_token(
-        getattr(func_decl, "name_line", None),
-        getattr(func_decl, "name_column", None),
-        getattr(func_decl, "name_length", None),
-        "method",
-        mods,
-      )
+      self._add_span_token(func_decl.name_span, "method", mods)
     super().visit_ImplMemberNode(node)
     if (
       self.current_struct
@@ -539,12 +491,8 @@ class SemanticTokensTypeChecker(TypeChecker):
     ):
       method_obj = self.current_struct.methods[func_decl.name]
       method_type = method_obj.method_type
-      from sapphire.semantics.symbol_table import FunctionType
-
       if isinstance(method_type, FunctionType) and self.doc_text:
-        comment_line = getattr(node, "start_line", None) or getattr(
-          func_decl, "start_line", None
-        )
+        comment_line = node.start_line or func_decl.start_line
         comments = extract_comments_above(self.doc_text, comment_line)
         if comments:
           method_type.comments = comments
@@ -556,119 +504,72 @@ class SemanticTokensTypeChecker(TypeChecker):
     mods = 1
     if not node.is_mutable:
       mods |= 4
-    self.add_token(
-      getattr(node, "name_line", None),
-      getattr(node, "name_column", None),
-      getattr(node, "name_length", None),
-      "parameter",
-      mods,
-    )
+    self._add_span_token(node.name_span, "parameter", mods)
     # Only attach ast_decl to the parameter's own local scope symbol, never an
     # outer global.
-    cur_scope = getattr(self.symbol_table, "current_scope", None)
+    cur_scope = self.symbol_table.current_scope
     sym = cur_scope.symbols.get(node.name) if cur_scope is not None else None
-    if sym:
+    if sym is not None:
       sym.ast_decl = node
       return sym.symbol_type
     return None
 
   def visit_VarDeclNode(self, node) -> None:
-    for ann in getattr(node, "annotations", []):
+    for ann in node.annotations:
       self.visit(ann)
     mods = 1
     if not node.is_mutable:
       mods |= 4
-    bindings_info = getattr(node, "bindings_info", None)
-    if isinstance(bindings_info, list) and bindings_info:
-      for info in bindings_info:
-        self.add_token(
-          info.get("line"),
-          info.get("column"),
-          info.get("length"),
-          "variable",
-          mods,
-        )
+    if node.binding_spans:
+      for info in node.binding_spans:
+        self._add_span_token(info.span, "variable", mods)
     else:
-      self.add_token(
-        getattr(node, "name_line", None),
-        getattr(node, "name_column", None),
-        getattr(node, "name_length", None),
-        "variable",
-        mods,
-      )
+      self._add_span_token(node.name_span, "variable", mods)
     super().visit_VarDeclNode(node)
     binding_types = {}
-    names = getattr(node, "names", None) or (
-      [node.name] if getattr(node, "name", None) else []
-    )
+    names = node.names or ([node.name] if node.name else [])
     for b_name in names:
       sym = self.symbol_table.lookup(b_name)
-      if sym:
+      if sym is not None:
         binding_types[b_name] = sym.symbol_type
         sym.ast_decl = node
     if binding_types:
       node.binding_types = binding_types
-      first_name = getattr(node, "name", None)
-      if first_name in binding_types:
-        self.node_types[node] = binding_types[first_name]
+      if node.name in binding_types:
+        self.node_types[node] = binding_types[node.name]
 
   def visit_MoveNode(self, node) -> Any:
     sym = self.symbol_table.lookup(node.name)
     if isinstance(sym, VariableSymbol):
       mods = 0 if sym.is_mutable else 4
       token_type = "parameter" if sym.is_parameter else "variable"
-      self.add_token(
-        getattr(node, "name_line", None),
-        getattr(node, "name_column", None),
-        getattr(node, "name_length", None),
-        token_type,
-        mods,
-      )
+      self._add_span_token(node.name_span, token_type, mods)
     return super().visit_MoveNode(node)
 
   def visit_AssignmentNode(self, node) -> None:
     super().visit_AssignmentNode(node)
-    targets = getattr(
-      node, "targets", [node.target] if hasattr(node, "target") else []
-    )
-    for target in targets:
+    for target in node.targets:
       self.visit(target)
 
   def _record_header_binding_tokens(self, binding) -> None:
-    is_mut = getattr(binding, "is_mutable", False)
-    mods = 1 if (isinstance(is_mut, bool) and is_mut) else (1 | 4)
-    bindings_info = getattr(binding, "bindings_info", None)
-    if isinstance(bindings_info, list):
-      for info in bindings_info:
-        self.add_token(
-          info.get("line"),
-          info.get("column"),
-          info.get("length"),
-          "variable",
-          mods,
-        )
-        val_type = info.get("val_type")
-        if isinstance(val_type, ASTNode):
-          self.visit(val_type)
+    mods = 1 if binding.is_mutable else (1 | 4)
+    if binding.binding_spans:
+      for info in binding.binding_spans:
+        self._add_span_token(info.span, "variable", mods)
+        if isinstance(info.val_type, ASTNode):
+          self.visit(info.val_type)
     else:
-      self.add_token(
-        getattr(binding, "let_name_line", None),
-        getattr(binding, "let_name_column", None),
-        getattr(binding, "let_name_length", None),
-        "variable",
-        mods,
-      )
-      type_node = getattr(binding, "type_node", None)
-      if isinstance(type_node, ASTNode):
-        self.visit(type_node)
+      self._add_span_token(binding.let_name_span, "variable", mods)
+      if isinstance(binding.type_node, ASTNode):
+        self.visit(binding.type_node)
 
   def visit_IfNode(self, node) -> None:
-    for binding in getattr(node, "bindings", []):
+    for binding in node.bindings:
       self._record_header_binding_tokens(binding)
     super().visit_IfNode(node)
 
   def visit_GuardStmtNode(self, node):
-    for binding in getattr(node, "bindings", []):
+    for binding in node.bindings:
       self._record_header_binding_tokens(binding)
     return super().visit_GuardStmtNode(node)
 
@@ -677,80 +578,31 @@ class SemanticTokensTypeChecker(TypeChecker):
     if not node.is_mutable:
       mods |= 4  # readonly
 
-    key_var = getattr(node, "key_var", None)
-    if isinstance(key_var, str):
-      self.add_token(
-        getattr(node, "key_var_line", None),
-        getattr(node, "key_var_column", None),
-        getattr(node, "key_var_length", None),
-        "variable",
-        mods,
-      )
-    line = getattr(node, "val_var_line", getattr(node, "loop_var_line", None))
-    if line is not None and not isinstance(line, type(node)):
-      col = getattr(
-        node, "val_var_column", getattr(node, "loop_var_column", None)
-      )
-      length = getattr(
-        node, "val_var_length", getattr(node, "loop_var_length", None)
-      )
-      if (
-        isinstance(line, int)
-        and isinstance(col, int)
-        and isinstance(length, int)
-      ):
-        self.add_token(line, col, length, "variable", mods)
+    if node.key_var is not None:
+      self._add_span_token(node.key_var_span, "variable", mods)
+    self._add_span_token(
+      node.val_var_span or node.loop_var_span, "variable", mods
+    )
 
     super().visit_ForNode(node)
 
   def visit_IdentifierNode(self, node) -> None:
     # Variable or symbol reference
     sym = self.symbol_table.lookup(node.name)
-    if sym:
+    if sym is not None:
       if isinstance(sym, StructSymbol):
-        self.add_token(
-          getattr(node, "name_line", None),
-          getattr(node, "name_column", None),
-          getattr(node, "name_length", None),
-          "struct",
-        )
+        self._add_span_token(node.name_span, "struct")
       elif isinstance(sym, TraitSymbol):
-        self.add_token(
-          getattr(node, "name_line", None),
-          getattr(node, "name_column", None),
-          getattr(node, "name_length", None),
-          "interface",
-        )
+        self._add_span_token(node.name_span, "interface")
       elif isinstance(sym, FunctionSymbol):
-        self.add_token(
-          getattr(node, "name_line", None),
-          getattr(node, "name_column", None),
-          getattr(node, "name_length", None),
-          "function",
-        )
+        self._add_span_token(node.name_span, "function")
       elif isinstance(sym, VariableSymbol):
-        mods = 0
-        if not sym.is_mutable:
-          mods |= 4
+        mods = 0 if sym.is_mutable else 4
         token_type = "parameter" if sym.is_parameter else "variable"
-        self.add_token(
-          getattr(node, "name_line", None),
-          getattr(node, "name_column", None),
-          getattr(node, "name_length", None),
-          token_type,
-          mods,
-        )
+        self._add_span_token(node.name_span, token_type, mods)
     return super().visit_IdentifierNode(node)
 
   def visit_MemberAccessNode(self, node):
-    from sapphire.semantics.symbol_table import (
-      FunctionType,
-      OptionalType,
-      RefType,
-      SharedRefType,
-      StructType,
-    )
-
     res = super().visit_MemberAccessNode(node)
     receiver_type = self.node_types.get(node.receiver)
     unwrapped_recv = receiver_type
@@ -759,85 +611,67 @@ class SemanticTokensTypeChecker(TypeChecker):
     if isinstance(unwrapped_recv, (SharedRefType, RefType)):
       unwrapped_recv = unwrapped_recv.inner_type
 
+    m_res = self.context.get_member(node)
     token_type = "property"
     mods = 0
-    if getattr(node, "is_qualified_ancestor_call", False):
+    if m_res is not None and m_res.is_qualified_ancestor_call:
       token_type = "method"
     elif isinstance(unwrapped_recv, ModuleType) and isinstance(res, StructType):
       token_type = "struct"
-    elif unwrapped_recv:
-      if (
-        hasattr(unwrapped_recv, "methods")
-        and node.member in unwrapped_recv.methods
-      ):
+    elif isinstance(unwrapped_recv, StructType):
+      if node.member in unwrapped_recv.methods:
         token_type = "method"
-      elif (
-        hasattr(unwrapped_recv, "fields")
-        and node.member in unwrapped_recv.fields
-      ):
+      elif node.member in unwrapped_recv.fields:
         token_type = "property"
         field = unwrapped_recv.fields[node.member]
-        if not getattr(field, "is_mutable", True):
+        if not field.is_mutable:
           mods |= 4
       elif (
-        hasattr(unwrapped_recv, "get_static_field")
-        and unwrapped_recv.get_static_field(node.member, self.symbol_table)
+        unwrapped_recv.get_static_field(node.member, self.symbol_table)
         is not None
       ):
         token_type = "property"
         mods |= 4
-      elif isinstance(res, FunctionType) and not isinstance(
-        unwrapped_recv, ModuleType
-      ):
+      elif isinstance(res, FunctionType):
         token_type = "method"
-    self.add_token(
-      getattr(node, "member_line", None),
-      getattr(node, "member_column", None),
-      getattr(node, "member_length", None),
-      token_type,
-      mods,
-    )
+    elif isinstance(unwrapped_recv, TraitType):
+      if node.member in unwrapped_recv.methods:
+        token_type = "method"
+      elif isinstance(res, FunctionType):
+        token_type = "method"
+    elif isinstance(res, FunctionType) and not isinstance(
+      unwrapped_recv, ModuleType
+    ):
+      token_type = "method"
+    self._add_span_token(node.member_span, token_type, mods)
     return res
 
   def visit_CallNode(self, node):
-    for arg in getattr(node, "type_args", []):
+    for arg in node.type_args:
       self.visit(arg)
     return super().visit_CallNode(node)
 
   def visit_StructInitializerNode(self, node):
     # Struct initializer constructor name
-    self.add_token(
-      getattr(node, "name_line", None),
-      getattr(node, "name_column", None),
-      getattr(node, "name_length", None),
-      "struct",
-    )
-    for arg in getattr(node, "type_args", []):
+    self._add_span_token(node.name_span, "struct")
+    for arg in node.type_args:
       self.visit(arg)
     return super().visit_StructInitializerNode(node)
 
   def visit_BasicTypeNode(self, node):
     # Type reference
-    name_line = getattr(node, "name_line", None)
-    name_column = getattr(node, "name_column", None)
-    name_length = getattr(node, "name_length", None)
     if node.name not in ("int", "float", "bool", "none", "void"):
-      from sapphire.semantics.symbol_table import (
-        GenericTypeParameter,
-        TraitType,
-      )
-
       resolved = self.symbol_table.lookup_type(node.name)
-      if resolved and isinstance(resolved, TraitType):
-        self.add_token(name_line, name_column, name_length, "interface")
-      elif resolved and isinstance(resolved, GenericTypeParameter):
-        self.add_token(name_line, name_column, name_length, "type")
+      if isinstance(resolved, TraitType):
+        self._add_span_token(node.name_span, "interface")
+      elif isinstance(resolved, GenericTypeParameter):
+        self._add_span_token(node.name_span, "type")
       else:
-        self.add_token(name_line, name_column, name_length, "struct")
+        self._add_span_token(node.name_span, "struct")
     else:
-      self.add_token(name_line, name_column, name_length, "type")
+      self._add_span_token(node.name_span, "type")
 
-    for arg in getattr(node, "type_args", []):  # pragma: no cover
+    for arg in node.type_args:  # pragma: no cover
       self.visit(arg)
     return None
 
@@ -906,31 +740,29 @@ def find_node_at_position(
 
   Line is 1-based, col is 0-based (code-point offset; end_column is exclusive).
   """
-  if (
-    getattr(node, "start_line", None) is None
-    or getattr(node, "end_line", None) is None
-  ):
+  if node.start_line is None or node.end_line is None:
     return None
 
   # Check if line is within the node's line boundaries
   if node.start_line <= line <= node.end_line:
     # Check column boundary on start line
-    if line == node.start_line and col < node.start_column:
+    if (
+      node.start_column is not None
+      and line == node.start_line
+      and col < node.start_column
+    ):
       return None
     # Check exclusive column boundary on end line
-    if line == node.end_line and col >= node.end_column:
+    if (
+      node.end_column is not None
+      and line == node.end_line
+      and col >= node.end_column
+    ):
       return None
 
     # Recursively check children for a tighter match
-    for key, value in node.__dict__.items():
-      if key in (
-        "current_node",
-        "lsp_errors",
-        "lsp_warnings",
-        "raw_tokens",
-        "node_types",
-      ):
-        continue
+    for f in dataclass_fields(node):
+      value = getattr(node, f.name)
       if isinstance(value, ASTNode):
         found = find_node_at_position(value, line, col)
         if found:

@@ -12,6 +12,7 @@ from lsprotocol.types import DocumentSymbol, Position, Range, SymbolKind
 
 from sapphire.parser.ast import (
   ArrayTypeNode,
+  ASTNode,
   BasicTypeNode,
   EnumDeclNode,
   FuncDeclNode,
@@ -19,6 +20,7 @@ from sapphire.parser.ast import (
   ImplBlockNode,
   MapTypeNode,
   OptionalTypeNode,
+  ParameterNode,
   ProgramNode,
   StructDeclNode,
   TraitDeclNode,
@@ -32,7 +34,7 @@ def _format_type_node(node: TypeNode | None) -> str:
   if node is None:
     return ""
   if isinstance(node, BasicTypeNode):
-    if getattr(node, "type_args", None):
+    if node.type_args:
       args = ", ".join(_format_type_node(a) for a in node.type_args)
       return f"{node.name}<{args}>"
     return node.name
@@ -50,7 +52,7 @@ def _format_type_node(node: TypeNode | None) -> str:
     params = ", ".join(_format_type_node(p) for p in node.param_types)
     returns = ", ".join(_format_type_node(r) for r in node.return_types)
     return f"({params}) -> ({returns})"
-  return str(getattr(node, "name", str(node)))
+  return str(node)
 
 
 def _create_range(
@@ -89,28 +91,28 @@ def _ensure_contained(full_range: Range, sel_range: Range) -> None:
     )
 
 
-def _get_name_position(node: Any, fallback_name: str) -> tuple[int, int, int]:
+def _get_name_position(
+  node: ASTNode, fallback_name: str
+) -> tuple[int, int, int]:
   """Returns (line, col, length) for a node's symbol name, with robust
   fallbacks.
   """
-  line = getattr(node, "name_line", None) or getattr(node, "start_line", 1)
-  col = getattr(node, "name_column", None)
-  if col is None:
-    col = getattr(node, "start_column", 0) or 0
-  length = getattr(node, "name_length", None) or len(fallback_name)
-  return line, col, length
+  span = node.name_span
+  if span is not None:
+    return span.line, span.column, span.length
+  line = node.start_line or 1
+  col = node.start_column if node.start_column is not None else 0
+  return line, col, len(fallback_name)
 
 
-def _format_func_signature(parameters: list, return_types: list) -> str:
+def _format_func_signature(
+  parameters: list[ParameterNode], return_types: list[TypeNode]
+) -> str:
   """Formats parameter list and return types into a signature string."""
   params_parts = []
   for p in parameters:
-    mut = "var " if getattr(p, "is_mutable", False) else ""
-    t_str = (
-      f": {_format_type_node(p.param_type)}"
-      if getattr(p, "param_type", None)
-      else ""
-    )
+    mut = "var " if p.is_mutable else ""
+    t_str = f": {_format_type_node(p.param_type)}" if p.param_type else ""
     params_parts.append(f"{mut}{p.name}{t_str}")
   params_str = ", ".join(params_parts)
   ret_str = ""
@@ -120,7 +122,7 @@ def _format_func_signature(parameters: list, return_types: list) -> str:
   return f"({params_str}){ret_str}"
 
 
-def _decl_ranges(decl: Any, name: str) -> tuple[Any, Any]:
+def _decl_ranges(decl: ASTNode, name: str) -> tuple[Range, Range]:
   """Builds full and selection LSP Ranges for a named AST declaration."""
   full_range = _create_range(
     decl.start_line, decl.start_column, decl.end_line, decl.end_column
@@ -134,9 +136,9 @@ def _decl_ranges(decl: Any, name: str) -> tuple[Any, Any]:
 def _build_struct_symbol(decl: StructDeclNode) -> DocumentSymbol:
   kind = SymbolKind.Class if decl.is_prototype else SymbolKind.Struct
   details = []
-  if getattr(decl, "type_params", None):
+  if decl.type_params:
     details.append(f"<{', '.join(decl.type_params)}>")
-  if getattr(decl, "parent_names", None):
+  if decl.parent_names:
     details.append(f": {', '.join(decl.parent_names)}")
   detail_str = "".join(details) or ("proto" if decl.is_prototype else "struct")
   full_range, sel_range = _decl_ranges(decl, decl.name)
@@ -203,9 +205,7 @@ def _build_trait_symbol(decl: TraitDeclNode) -> DocumentSymbol:
       )
     )
   detail_trait = (
-    f"<{', '.join(decl.type_params)}>"
-    if getattr(decl, "type_params", None)
-    else "trait"
+    f"<{', '.join(decl.type_params)}>" if decl.type_params else "trait"
   )
   return DocumentSymbol(
     name=decl.name,
@@ -220,27 +220,21 @@ def _build_trait_symbol(decl: TraitDeclNode) -> DocumentSymbol:
 def _build_impl_symbol(decl: ImplBlockNode) -> DocumentSymbol:
   impl_name = (
     f"impl {decl.trait_name} for {decl.struct_name}"
-    if getattr(decl, "trait_name", None)
+    if decl.trait_name
     else f"impl {decl.struct_name}"
   )
   full_range = _create_range(
     decl.start_line, decl.start_column, decl.end_line, decl.end_column
   )
-  sel_line = (
-    getattr(decl, "struct_name_line", None)
-    or getattr(decl, "trait_name_line", None)
-    or getattr(decl, "start_line", 1)
-  )
-  sel_col = getattr(decl, "struct_name_column", None)
-  if sel_col is None:
-    sel_col = getattr(decl, "trait_name_column", None)
-  if sel_col is None:
-    sel_col = getattr(decl, "start_column", 0) or 0
-  sel_len = (
-    getattr(decl, "struct_name_length", None)
-    or getattr(decl, "trait_name_length", None)
-    or len(decl.struct_name)
-  )
+  sel_span = decl.struct_name_span or decl.trait_name_span
+  if sel_span is not None:
+    sel_line = sel_span.line
+    sel_col = sel_span.column
+    sel_len = sel_span.length
+  else:
+    sel_line = decl.start_line or 1
+    sel_col = decl.start_column if decl.start_column is not None else 0
+    sel_len = len(decl.struct_name)
   sel_range = _create_range(sel_line, sel_col, sel_line, sel_col + sel_len)
   _ensure_contained(full_range, sel_range)
 
@@ -275,22 +269,19 @@ def _build_var_symbols(decl: VarDeclNode) -> list[DocumentSymbol]:
     decl.start_line, decl.start_column, decl.end_line, decl.end_column
   )
   out: list[DocumentSymbol] = []
-  bindings_info = getattr(decl, "bindings_info", None)
-  if bindings_info:
-    for b in bindings_info:
-      b_name = b["name"]
-      b_line = b.get("line", decl.start_line)
-      b_col = b.get("column", decl.start_column)
-      b_len = b.get("length", len(b_name))
-      b_sel = _create_range(b_line, b_col, b_line, (b_col or 0) + b_len)
+  if decl.binding_spans:
+    for b in decl.binding_spans:
+      b_sel = _create_range(
+        b.span.line, b.span.column, b.span.line, b.span.column + b.span.length
+      )
       _ensure_contained(full_range, b_sel)
       out.append(
         DocumentSymbol(
-          name=b_name,
+          name=b.name,
           kind=kind,
           range=full_range,
           selection_range=b_sel,
-          detail=_format_type_node(b.get("val_type")) or None,
+          detail=_format_type_node(b.val_type) or None,
         )
       )
     return out

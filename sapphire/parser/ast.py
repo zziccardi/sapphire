@@ -20,6 +20,23 @@ class SourceSpan:
   end_column: int | None = None
   length: int | None = None
 
+  @property
+  def line(self) -> int | None:
+    return self.start_line
+
+  @property
+  def column(self) -> int | None:
+    return self.start_column
+
+  def contains(self, line: int, col: int) -> bool:
+    return (
+      self.start_line is not None
+      and self.start_column is not None
+      and self.length is not None
+      and self.start_line == line
+      and self.start_column <= col < self.start_column + self.length
+    )
+
   def offset(self, line_offset: int, col_offset: int) -> "SourceSpan":
     """Returns a copy shifted by *line_offset* and (for line 1) *col_offset*."""
     new_start_col = (
@@ -51,6 +68,7 @@ class NamedSpan:
 
   name: str
   span: SourceSpan
+  val_type: Any | None = None
 
 
 @dataclass(eq=False)
@@ -285,7 +303,6 @@ class StructDeclNode(DeclNode):
   fields: list[StructFieldNode]
   is_prototype: bool
   type_params: list[str]
-  parent_names_info: list[dict[str, Any]]
   parent_spans: list[NamedSpan] = field(
     default_factory=list, init=False, repr=False
   )
@@ -312,7 +329,6 @@ class StructDeclNode(DeclNode):
     self.fields = fields or []
     self.is_prototype = is_prototype
     self.type_params = type_params or []
-    self.parent_names_info: list[dict[str, Any]] = []
     self.parent_spans: list[NamedSpan] = []
     self.annotations: list[AnnotationNode] = []
     self.comments: list[str] = []
@@ -530,6 +546,9 @@ class VarDeclNode(StmtNode):
   binding_spans: list[NamedSpan] = field(
     default_factory=list, init=False, repr=False
   )
+  binding_types: dict[str, Any] = field(
+    default_factory=dict, init=False, repr=False
+  )
   comments: list[str] = field(default_factory=list, init=False, repr=False)
 
   def __init__(
@@ -576,6 +595,7 @@ class VarDeclNode(StmtNode):
 
     self.annotations = annotations or []
     self.binding_spans: list[NamedSpan] = []
+    self.binding_types: dict[str, Any] = {}
     self.comments: list[str] = []
 
   @property
@@ -759,6 +779,9 @@ class HeaderBindingNode(ASTNode):
   )
   binding_spans: list[NamedSpan] = field(
     default_factory=list, init=False, repr=False
+  )
+  binding_types: dict[str, Any] = field(
+    default_factory=dict, init=False, repr=False
   )
 
   def __post_init__(self) -> None:

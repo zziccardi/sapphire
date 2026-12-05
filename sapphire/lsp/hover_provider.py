@@ -15,6 +15,7 @@ from sapphire.lsp.semantic_tokens import (
   utf16_to_codepoint,
 )
 from sapphire.parser.ast import (
+  AnnotationNode,
   ASTNode,
   BasicTypeNode,
   BinaryOpNode,
@@ -29,6 +30,7 @@ from sapphire.parser.ast import (
   LiteralNode,
   MemberAccessNode,
   ParameterNode,
+  ProgramNode,
   StructDeclNode,
   StructFieldNode,
   TraitDeclNode,
@@ -42,6 +44,10 @@ from sapphire.semantics.symbol_table import (
   FunctionSymbol,
   FunctionType,
   ModuleType,
+  OptionalType,
+  RefType,
+  SharedRefType,
+  StructMethod,
   StructSymbol,
   StructType,
   TraitSymbol,
@@ -70,7 +76,7 @@ def format_ast_expr(expr: Any) -> str:
     return expr.name
   elif isinstance(expr, MemberAccessNode):
     rec = format_ast_expr(expr.receiver)
-    opt = "?." if getattr(expr, "is_optional", False) else "."
+    opt = "?." if expr.is_optional else "."
     return f"{rec}{opt}{expr.member}"
   elif isinstance(expr, UnaryOpNode):
     return f"{expr.op}{format_ast_expr(expr.expr)}"
@@ -82,29 +88,29 @@ def format_ast_expr(expr: Any) -> str:
     callee_str = format_ast_expr(expr.callee)
     args_str = ", ".join(
       f"{arg.name} = {format_ast_expr(arg.expr)}"
-      if getattr(arg, "name", None)
+      if arg.name
       else format_ast_expr(arg.expr)
-      for arg in getattr(expr, "arguments", [])
+      for arg in expr.arguments
     )
     return f"{callee_str}({args_str})"
   elif isinstance(expr, BasicTypeNode):
     return expr.name
-  return str(getattr(expr, "value", str(expr)))
+  return str(expr)
 
 
 class HoverProvider:
   """Extracts hover documentation and tooltips from Sapphire AST and types."""
 
   @staticmethod
-  def _match_binding_name(node: Any, line: int, col: int) -> str | None:
+  def _match_binding_name(
+    node: VarDeclNode | HeaderBindingNode, line: int, col: int
+  ) -> str | None:
     """Finds the specific binding name under `(line, col)` in a multi-var node.
     """
-    for info in getattr(node, "bindings_info", []) or []:
-      b_line = info.get("line")
-      b_col = info.get("column")
-      b_len = info.get("length", 0)
-      if b_line == line and b_col is not None and b_col <= col < b_col + b_len:
-        return info.get("name")
+    for info in node.binding_spans:
+      sp = info.span
+      if sp.line == line and sp.column <= col < sp.column + sp.length:
+        return info.name
     return None
 
   @classmethod
@@ -120,7 +126,7 @@ class HoverProvider:
       and uri in ls.symbol_table_cache
     ):  # pragma: no cover
       c_sym = ls.symbol_table_cache[uri].lookup(node.callee.name)
-      if c_sym and hasattr(c_sym, "symbol_type"):
+      if c_sym is not None:
         node = node.callee
         node_type = c_sym.symbol_type
     elif (
@@ -128,40 +134,31 @@ class HoverProvider:
       and isinstance(node.callee, MemberAccessNode)
       and uri in ls.symbol_table_cache
     ):  # pragma: no cover
-      from sapphire.semantics.symbol_table import (
-        OptionalType,
-        RefType,
-        SharedRefType,
-      )
-
       rec_type = node_types.get(node.callee.receiver)
       if isinstance(rec_type, OptionalType):
         rec_type = rec_type.base_type
       if isinstance(rec_type, (SharedRefType, RefType)):
         rec_type = rec_type.inner_type
       sym_table = ls.symbol_table_cache[uri]
-      method_obj = None
-      if rec_type and hasattr(rec_type, "get_method"):
+      method_obj: Any = None
+      if isinstance(rec_type, StructType):
         method_obj = rec_type.get_method(node.callee.member, sym_table)
-      elif (
-        rec_type
-        and hasattr(rec_type, "methods")
-        and node.callee.member in rec_type.methods
+      elif isinstance(rec_type, TraitType) and node.callee.member in (
+        rec_type.methods
       ):
         method_obj = rec_type.methods[node.callee.member]
       if method_obj is not None:
         node = node.callee
-        node_type = getattr(method_obj, "method_type", method_obj)
+        node_type = (
+          method_obj.method_type
+          if isinstance(method_obj, StructMethod)
+          else method_obj
+        )
 
     if not node_type and isinstance(node, VarDeclNode):
       matched_name = cls._match_binding_name(node, line, col)
-      binding_types = getattr(node, "binding_types", None)
-      if (
-        matched_name
-        and isinstance(binding_types, dict)
-        and matched_name in binding_types
-      ):
-        node_type = binding_types[matched_name]
+      if matched_name and matched_name in node.binding_types:
+        node_type = node.binding_types[matched_name]
 
     if not node_type:
       node_type = node_types.get(node)
@@ -171,35 +168,27 @@ class HoverProvider:
     sym_table = ls.symbol_table_cache[uri]
     if isinstance(node, IdentifierNode):
       sym = sym_table.lookup(node.name)
-      if sym:
-        node_type = getattr(sym, "symbol_type", None)
+      if sym is not None:
+        node_type = sym.symbol_type
     elif isinstance(node, (StructDeclNode, EnumDeclNode, TraitDeclNode)):
       node_type = sym_table.lookup_type(node.name)
     elif isinstance(node, FuncDeclNode):  # pragma: no cover
       sym = sym_table.lookup(node.name)
-      if sym:
-        node_type = getattr(sym, "symbol_type", None)
+      if sym is not None:
+        node_type = sym.symbol_type
     elif isinstance(node, ImplBlockNode):
-      s_line = getattr(node, "struct_name_line", None)
-      s_col = getattr(node, "struct_name_column", None)
-      s_len = getattr(node, "struct_name_length", None)
-      t_line = getattr(node, "trait_name_line", None)
-      t_col = getattr(node, "trait_name_column", None)
-      t_len = getattr(node, "trait_name_length", None)
+      t_span = node.trait_name_span
+      s_span = node.struct_name_span
       if (
         node.trait_name
-        and t_line is not None
-        and t_col is not None
-        and t_len is not None
-        and t_line == line
-        and t_col <= col < t_col + t_len
+        and t_span is not None
+        and t_span.line == line
+        and t_span.column <= col < t_span.column + t_span.length
       ):
         node_type = sym_table.lookup_type(node.trait_name)
-      elif s_line is None or (
-        s_col is not None
-        and s_len is not None
-        and s_line == line
-        and s_col <= col < s_col + s_len
+      elif s_span is None or (
+        s_span.line == line
+        and s_span.column <= col < s_span.column + s_span.length
       ):
         node_type = sym_table.lookup_type(node.struct_name)
 
@@ -277,31 +266,27 @@ class HoverProvider:
       node_name = node.name
       category = "trait"
     elif isinstance(node, ImplBlockNode):
-      s_line = getattr(node, "struct_name_line", None)
-      s_col = getattr(node, "struct_name_column", None)
-      s_len = getattr(node, "struct_name_length", None)
-      t_line = getattr(node, "trait_name_line", None)
-      t_col = getattr(node, "trait_name_column", None)
-      t_len = getattr(node, "trait_name_length", None)
+      t_span = node.trait_name_span
+      s_span = node.struct_name_span
       if (
         node.trait_name
-        and t_line is not None
-        and t_col is not None
-        and t_len is not None
-        and t_line == line
-        and t_col <= col < t_col + t_len
+        and t_span is not None
+        and t_span.line == line
+        and t_span.column <= col < t_span.column + t_span.length
       ):
         node_name = node.trait_name
         category = "trait"
-      elif s_line is None or (
-        s_col is not None
-        and s_len is not None
-        and s_line == line
-        and s_col <= col < s_col + s_len
+      elif s_span is None or (
+        s_span.line == line
+        and s_span.column <= col < s_span.column + s_span.length
       ):
         node_name = node.struct_name
         st = ls.symbol_table_cache[uri].lookup_type(node.struct_name)
-        category = "proto" if getattr(st, "is_prototype", False) else "struct"
+        category = (
+          "proto"
+          if isinstance(st, StructType) and st.is_prototype
+          else "struct"
+        )
     elif isinstance(node, ParameterNode):
       category, node_name = "parameter", node.name
     elif isinstance(node, StructFieldNode):
@@ -309,15 +294,11 @@ class HoverProvider:
     elif isinstance(node, TraitMemberNode):
       category, node_name = "method", node.name
     elif isinstance(node, VarDeclNode):
-      is_extern = any(
-        a.name == "extern" for a in getattr(node, "annotations", [])
-      )
+      is_extern = any(a.name == "extern" for a in node.annotations)
       category = "extern variable" if is_extern else "variable"
       node_name = cls._match_binding_name(node, line, col) or node.name
     elif isinstance(node, FuncDeclNode):
-      is_export = any(
-        a.name == "export" for a in getattr(node, "annotations", [])
-      )
+      is_export = any(a.name == "export" for a in node.annotations)
       category = "exported function" if is_export else "function"
       node_name = node.name
     elif isinstance(node, HeaderBindingNode):
@@ -352,16 +333,20 @@ class HoverProvider:
   ) -> str:
     """Formats markdown hover text for a function or method signature."""
     params_lines = []
-    ast_decl = getattr(node_type, "ast_decl", None)
+    ast_decl = node_type.ast_decl
     if not ast_decl and isinstance(node, (FuncDeclNode, TraitMemberNode)):
       ast_decl = node
     if not ast_decl and uri in ls.symbol_table_cache:
       target_sym = ls.symbol_table_cache[uri].lookup(node_name)
-      if target_sym:
-        ast_decl = getattr(target_sym, "ast_decl", None)
+      if target_sym is not None:
+        ast_decl = target_sym.ast_decl
 
-    ast_params = getattr(ast_decl, "parameters", None) if ast_decl else None
-    p_defaults = getattr(node_type, "param_defaults", [])
+    ast_params = (
+      ast_decl.parameters
+      if isinstance(ast_decl, (FuncDeclNode, TraitMemberNode))
+      else None
+    )
+    p_defaults = node_type.param_defaults
 
     for idx, p_type in enumerate(node_type.param_types):
       p_name = (
@@ -378,7 +363,7 @@ class HoverProvider:
 
       default_str = ""
       if ast_params and idx < len(ast_params):
-        d_expr = getattr(ast_params[idx], "default_expr", None)
+        d_expr = ast_params[idx].default_expr
         if d_expr is not None:
           default_str = f" = {format_ast_expr(d_expr)}"
       if (
@@ -388,7 +373,7 @@ class HoverProvider:
         and p_defaults[idx] is not None
       ):  # pragma: no cover
         val = p_defaults[idx]
-        if hasattr(val, "node_type") or isinstance(val, ASTNode):
+        if isinstance(val, ASTNode):
           default_str = f" = {format_ast_expr(val)}"
         else:
           default_str = f" = {val}"
@@ -407,7 +392,7 @@ class HoverProvider:
     else:
       markdown_text += "\nParameters: none\n"
     markdown_text += f"\nReturns: `{str(node_type.return_type)}`"
-    if getattr(node_type, "comments", None):
+    if node_type.comments:
       markdown_text += f"\n\n{node_type.comments}"
     return markdown_text
 
@@ -445,12 +430,12 @@ class HoverProvider:
     node, node_type = cls._resolve_hover_node_and_type(
       ls, uri, node, line, col, node_types
     )
-    if not node_type and type(node).__name__ != "AnnotationNode":
+    if not node_type and not isinstance(node, AnnotationNode):
       return None
 
-    if type(node).__name__ == "AnnotationNode":
-      ann_arg = getattr(node, "arg", None)
-      ann_name = getattr(node, "name", "")
+    if isinstance(node, AnnotationNode):
+      ann_arg = node.arg
+      ann_name = node.name
       ann_display = f"@{ann_name}" + (f'("{ann_arg}")' if ann_arg else "")
       if ann_name == "extern":
         markdown_text = (
@@ -485,18 +470,18 @@ class HoverProvider:
       kind = "proto" if node_type.is_prototype else "struct"
       inheritance = (
         f" : {', '.join(node_type.parent_names)}"
-        if getattr(node_type, "parent_names", None)
+        if node_type.parent_names
         else ""
       )
       params_str = (
         f"<{', '.join(node_type.type_params)}>"
-        if getattr(node_type, "type_params", None)
+        if node_type.type_params
         else ""
       )
       markdown_text = (
         f"**({kind})** `{node_type.name}{params_str}{inheritance}`"
       )
-      if getattr(node_type, "comments", None):
+      if node_type.comments:
         markdown_text += f"\n\n{node_type.comments}"
     elif isinstance(node_type, EnumType) and category == "enum":
       markdown_text = f"**(enum)** `{node_type.name}`"
@@ -505,16 +490,16 @@ class HoverProvider:
           f"- `{k} = {v}`" for k, v in node_type.variants.items()
         )
         markdown_text += f"\n\nMembers:\n{members_str}"
-      if getattr(node_type, "comments", None):
+      if node_type.comments:
         markdown_text += f"\n\n{node_type.comments}"
     elif isinstance(node_type, TraitType) and category == "trait":
       params_str = (
         f"<{', '.join(node_type.type_params)}>"
-        if getattr(node_type, "type_params", None)
+        if node_type.type_params
         else ""
       )
       markdown_text = f"**(trait)** `{node_type.name}{params_str}`"
-      if getattr(node_type, "comments", None):
+      if node_type.comments:
         markdown_text += f"\n\n{node_type.comments}"
     else:
       type_desc = str(node_type)
@@ -524,7 +509,7 @@ class HoverProvider:
         else f"`{type_desc}`"
       )
       field_comments = ""
-      declarations = getattr(ast, "declarations", [])
+      declarations = ast.declarations if isinstance(ast, ProgramNode) else []
       if isinstance(node, StructFieldNode) and uri in ls.symbol_table_cache:
         parent_struct = next(
           (
@@ -537,19 +522,12 @@ class HoverProvider:
         )
         if parent_struct:
           st = ls.symbol_table_cache[uri].lookup_type(parent_struct.name)
-          if st and node.name in st.fields:
-            field_comments = getattr(st.fields[node.name], "comments", "")
-          elif st and node.name in getattr(st, "static_fields", {}):
-            field_comments = getattr(
-              st.static_fields[node.name], "comments", ""
-            )
+          if isinstance(st, StructType):
+            if node.name in st.fields:
+              field_comments = st.fields[node.name].comments
+            elif node.name in st.static_fields:
+              field_comments = st.static_fields[node.name].comments
       elif isinstance(node, MemberAccessNode) and uri in ls.symbol_table_cache:
-        from sapphire.semantics.symbol_table import (
-          OptionalType,
-          RefType,
-          SharedRefType,
-        )
-
         receiver_type = node_types.get(node.receiver)
         if isinstance(receiver_type, OptionalType):
           receiver_type = receiver_type.base_type
@@ -557,15 +535,13 @@ class HoverProvider:
           receiver_type = receiver_type.inner_type
         if isinstance(receiver_type, StructType):
           if node.member in receiver_type.fields:
-            field_comments = getattr(
-              receiver_type.fields[node.member], "comments", ""
-            )
+            field_comments = receiver_type.fields[node.member].comments
           else:
             static_field = receiver_type.get_static_field(
               node.member, ls.symbol_table_cache[uri]
             )
             if static_field is not None:
-              field_comments = getattr(static_field, "comments", "")
+              field_comments = static_field.comments
       if field_comments:
         markdown_text += f"\n\n{field_comments}"
 

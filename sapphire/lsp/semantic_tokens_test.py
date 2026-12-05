@@ -249,13 +249,13 @@ class TestSemanticTokens(unittest.TestCase):
     checker = SemanticTokensTypeChecker()
     checker.symbol_table.enter_scope()
 
+    from sapphire.parser.ast import SourceSpan
+
     # 1. TraitSymbol
     trait_type = TraitType("MyTrait")
     checker.symbol_table.define("MyTrait", TraitSymbol("MyTrait", trait_type))
     node_trait = IdentifierNode("MyTrait")
-    node_trait.name_line = 1
-    node_trait.name_column = 0
-    node_trait.name_length = 7
+    node_trait.name_span = SourceSpan(start_line=1, start_column=0, length=7)
     checker.visit(node_trait)
     self.assertTrue(any(t[3] == "interface" for t in checker.raw_tokens))
 
@@ -263,18 +263,14 @@ class TestSemanticTokens(unittest.TestCase):
     sig = FunctionType([], PrimitiveType("none"))
     checker.symbol_table.define("my_func", FunctionSymbol("my_func", sig))
     node_func = IdentifierNode("my_func")
-    node_func.name_line = 2
-    node_func.name_column = 0
-    node_func.name_length = 7
+    node_func.name_span = SourceSpan(start_line=2, start_column=0, length=7)
     checker.visit(node_func)
     self.assertTrue(any(t[3] == "function" for t in checker.raw_tokens))
 
     # 3. VariableSymbol parameter vs variable
     checker.symbol_table.define("param1", VariableSymbol("param1", PrimitiveType("int"), is_mutable=True, is_parameter=True))
     node_param = IdentifierNode("param1")
-    node_param.name_line = 3
-    node_param.name_column = 0
-    node_param.name_length = 6
+    node_param.name_span = SourceSpan(start_line=3, start_column=0, length=6)
     checker.visit(node_param)
     self.assertTrue(any(t[3] == "parameter" and t[4] == 0 for t in checker.raw_tokens))
 

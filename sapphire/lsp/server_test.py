@@ -819,12 +819,16 @@ class TestLSPServer(unittest.TestCase):
         self.assertIsNone(hover(self.ls, params))
 
       # Test visit_IfNode fallback when condition is not OptionalType
+      from sapphire.parser.ast import SourceSpan
+
       mock_if_node = MagicMock()
       mock_if_node.init_binding = MagicMock()
       mock_if_node.init_binding.is_unwrap = True
-      mock_if_node.init_binding.let_name_line = 1
-      mock_if_node.init_binding.let_name_column = 1
-      mock_if_node.init_binding.let_name_length = 5
+      mock_if_node.init_binding.binding_spans = []
+      mock_if_node.init_binding.let_name_span = SourceSpan(
+        start_line=1, start_column=1, length=5
+      )
+      mock_if_node.init_binding.type_node = None
       mock_if_node.init_binding.expr = MagicMock()
       mock_if_node.init_binding.expr.start_line = None
       mock_if_node.bindings = [mock_if_node.init_binding]
@@ -841,9 +845,11 @@ class TestLSPServer(unittest.TestCase):
       # Test visit_ForNode fallback when iterable is not ArrayType
       mock_for_node = MagicMock()
       mock_for_node.is_mutable = False
-      mock_for_node.loop_var_line = 1
-      mock_for_node.loop_var_column = 1
-      mock_for_node.loop_var_length = 5
+      mock_for_node.key_var = None
+      mock_for_node.val_var_span = None
+      mock_for_node.loop_var_span = SourceSpan(
+        start_line=1, start_column=1, length=5
+      )
       mock_for_node.iterable = MagicMock()
       with patch.object(checker, "visit", return_value=PrimitiveType("int")):
         with patch.object(checker, "symbol_table"):
@@ -1317,8 +1323,7 @@ func main() {
     ast = self.ls.ast_cache.get(doc_uri)
     for decl in getattr(ast, "declarations", []):
       if isinstance(decl, ImplBlockNode):
-        if hasattr(decl, "struct_name_line"):
-          delattr(decl, "struct_name_line")
+        decl.struct_name_span = None
 
     mock_doc = MagicMock()
     mock_doc.uri = doc_uri
@@ -1697,11 +1702,10 @@ item_var.do_it();"""
     ))
     self.assertIsNotNone(res_impl_struct)
 
-    # 8. Fallback positioning when target_ast has no name_line
+    # 8. Fallback positioning when target_ast has no name_span
     ast = self.ls.ast_cache.get(doc_uri)
     for decl in getattr(ast, "declarations", []):
-      if hasattr(decl, "name_line"):
-        delattr(decl, "name_line")
+      decl.name_span = None
     res_fallback = definition(self.ls, DefinitionParams(
         text_document=TextDocumentIdentifier(uri=doc_uri),
         position=Position(line=17, character=15)
@@ -1923,15 +1927,13 @@ let field_ref = c_var.p.x;
     self.assertIsNotNone(res_p_param_impl)
 
     # 9. sym.symbol_type.ast_decl when sym has no ast_decl (line 596)
-    from sapphire.parser.ast import StructDeclNode
+    from sapphire.parser.ast import SourceSpan, StructDeclNode
     from sapphire.semantics.symbol_table import StructType, VariableSymbol
     mock_doc.source = "let use_no_ast = var_no_ast;"
     validate_source(self.ls, doc_uri, mock_doc.source)
 
     target_struct = StructDeclNode("Point", [], [])
-    target_struct.name_line = 1
-    target_struct.name_column = 0
-    target_struct.name_length = 5
+    target_struct.name_span = SourceSpan(start_line=1, start_column=0, length=5)
     st_point = StructType("Point", ast_decl=target_struct)
 
     sym_no_ast = VariableSymbol("var_no_ast", st_point, is_mutable=False)
@@ -1990,18 +1992,18 @@ let field_ref = c_var.p.x;
     ))
     self.assertIsNotNone(res_ctor)
 
-    # 9. SignatureHelp method lookup via receiver_type.methods without get_method (lines 813-814)
+    # 9. SignatureHelp method lookup via TraitType.methods without get_method
     from sapphire.semantics.symbol_table import (
       FunctionType,
       PrimitiveType,
+      TraitType,
       VariableSymbol,
     )
-    class SimpleObj:
-      def __init__(self):
-        fn_t = FunctionType([PrimitiveType("int")], PrimitiveType("none"), param_names=["x"])
-        self.methods = {"simple_m": fn_t}
+    fn_t = FunctionType([PrimitiveType("int")], PrimitiveType("none"), param_names=["x"])
+    simple_trait = TraitType("SimpleTrait")
+    simple_trait.methods["simple_m"] = fn_t
 
-    sym_simple = VariableSymbol("obj_simple", SimpleObj(), is_mutable=False)
+    sym_simple = VariableSymbol("obj_simple", simple_trait, is_mutable=False)
     self.ls.symbol_table_cache[doc_uri].define("obj_simple", sym_simple)
 
     mock_doc.source = "obj_simple.simple_m("
@@ -2211,11 +2213,9 @@ func run() {
       self.assertEqual(def_struct.uri, utils_uri)
 
       # Test fallback target_uri matching when target_ast has no file_uri
-      from sapphire.parser.ast import FuncDeclNode
+      from sapphire.parser.ast import FuncDeclNode, SourceSpan
       dummy_func = FuncDeclNode("calculate", [], "int", None)
-      dummy_func.name_line = 1
-      dummy_func.name_column = 5
-      dummy_func.name_length = 9
+      dummy_func.name_span = SourceSpan(start_line=1, start_column=5, length=9)
 
       # Ensure utils_uri is in ast_cache (it should be after validate_source preloads imports)
       if utils_uri not in self.ls.ast_cache:

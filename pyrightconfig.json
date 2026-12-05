@@ -2,12 +2,8 @@
   "include": ["sapphire"],
   "exclude": [
     "sapphire/parser/gen",
-    "sapphire/**/*_test.py",
-    "sapphire/lsp/definition_provider.py",
-    "sapphire/lsp/hover_provider.py",
-    "sapphire/lsp/semantic_tokens.py",
-    "sapphire/lsp/server.py",
-    "sapphire/lsp/signature_provider.py"
+    "sapphire/lib",
+    "sapphire/**/*_test.py"
   ],
   "extraPaths": ["."]
 }

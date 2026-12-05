@@ -58,6 +58,7 @@ from sapphire.parser.ast import (
   MatchExprNode,
   MemberAccessNode,
   MoveNode,
+  NamedSpan,
   OptionalTypeNode,
   ParameterNode,
   ProgramNode,
@@ -134,9 +135,11 @@ class ASTBuilder(SapphireVisitor):
     node = ImportStmtNode(path=path, alias=alias)
     if ctx.identifierPath():
       token = ctx.identifierPath().start
-      node.path_line = token.line
-      node.path_column = token.column
-      node.path_length = len(ctx.identifierPath().getText())
+      node.path_span = SourceSpan(
+        start_line=token.line,
+        start_column=token.column,
+        length=len(ctx.identifierPath().getText()),
+      )
     return node
 
   def visitExportStatement(
@@ -184,10 +187,14 @@ class ASTBuilder(SapphireVisitor):
     node = AnnotationNode(name, arg)
     token = name_token.getSymbol()
     at_token = ctx.AT().getSymbol()
-    node.at_line = at_token.line
-    node.at_column = at_token.column
-    node.line = token.line
-    node.column = token.column
+    node.at_span = SourceSpan(
+      start_line=at_token.line, start_column=at_token.column, length=1
+    )
+    node.name_span = SourceSpan(
+      start_line=token.line,
+      start_column=token.column,
+      length=len(token.text),
+    )
     node.length = len(token.text)
     node.start_line = at_token.line
     node.start_column = at_token.column
@@ -231,25 +238,25 @@ class ASTBuilder(SapphireVisitor):
     )
     # Positioning for Language Server:
     name_token = ctx.IDENTIFIER().getSymbol()
-    node.name_line = name_token.line
-    node.name_column = name_token.column
-    node.name_length = len(name_token.text)
-    node.parent_names_info = []
+    node.name_span = SourceSpan(
+      start_line=name_token.line,
+      start_column=name_token.column,
+      length=len(name_token.text),
+    )
+    node.parent_spans = []
     for p in parent_paths:
       start_sym = p.start
-      node.parent_names_info.append(
-        {
-          "name": p.getText(),
-          "line": start_sym.line,
-          "column": start_sym.column,
-          "length": len(p.getText()),
-        }
+      p_text = p.getText()
+      node.parent_spans.append(
+        NamedSpan(
+          name=p_text,
+          span=SourceSpan(
+            start_line=start_sym.line,
+            start_column=start_sym.column,
+            length=len(p_text),
+          ),
+        )
       )
-    if parent_paths:
-      first_sym = parent_paths[0].start
-      node.parent_name_line = first_sym.line
-      node.parent_name_column = first_sym.column
-      node.parent_name_length = len(parent_paths[0].getText())
     return node
 
   def visitEnumDeclaration(
@@ -259,9 +266,11 @@ class ASTBuilder(SapphireVisitor):
     members = [self.visit(member) for member in ctx.enumMember()]
     node = EnumDeclNode(name, members)
     name_token = ctx.IDENTIFIER().getSymbol()
-    node.name_line = name_token.line
-    node.name_column = name_token.column
-    node.name_length = len(name_token.text)
+    node.name_span = SourceSpan(
+      start_line=name_token.line,
+      start_column=name_token.column,
+      length=len(name_token.text),
+    )
     return node
 
   def visitEnumMember(
@@ -276,9 +285,11 @@ class ASTBuilder(SapphireVisitor):
       val = raw_str[1:-1]
     node = EnumMemberNode(name, val)
     name_token = ctx.IDENTIFIER().getSymbol()
-    node.name_line = name_token.line
-    node.name_column = name_token.column
-    node.name_length = len(name_token.text)
+    node.name_span = SourceSpan(
+      start_line=name_token.line,
+      start_column=name_token.column,
+      length=len(name_token.text),
+    )
     return node
 
   def visitStructField(
@@ -294,9 +305,11 @@ class ASTBuilder(SapphireVisitor):
     )
     # Positioning for Language Server:
     name_token = ctx.IDENTIFIER().getSymbol()
-    node.name_line = name_token.line
-    node.name_column = name_token.column
-    node.name_length = len(name_token.text)
+    node.name_span = SourceSpan(
+      start_line=name_token.line,
+      start_column=name_token.column,
+      length=len(name_token.text),
+    )
     return node
 
   def visitImplBlock(
@@ -359,9 +372,6 @@ class ASTBuilder(SapphireVisitor):
     node.struct_name_span = SourceSpan(
       start_line=s_line, start_column=s_col, length=len(struct_name)
     )
-    node.struct_name_line = s_line
-    node.struct_name_column = s_col
-    node.struct_name_length = len(struct_name)
     if trait_name and ctx.traitName is not None:
       trait_token = (
         ctx.traitName.start
@@ -373,9 +383,6 @@ class ASTBuilder(SapphireVisitor):
       node.trait_name_span = SourceSpan(
         start_line=t_line, start_column=t_col, length=len(trait_name)
       )
-      node.trait_name_line = t_line
-      node.trait_name_column = t_col
-      node.trait_name_length = len(trait_name)
     return node
 
   def visitImplMember(
@@ -407,9 +414,11 @@ class ASTBuilder(SapphireVisitor):
     node = TraitDeclNode(name, members, type_params=type_params)
     # Positioning for Language Server:
     name_token = ctx.IDENTIFIER().getSymbol()
-    node.name_line = name_token.line
-    node.name_column = name_token.column
-    node.name_length = len(name_token.text)
+    node.name_span = SourceSpan(
+      start_line=name_token.line,
+      start_column=name_token.column,
+      length=len(name_token.text),
+    )
     return node
 
   def visitReturnTypeList(
@@ -450,9 +459,11 @@ class ASTBuilder(SapphireVisitor):
     )
     # Positioning for Language Server:
     name_token = ctx.IDENTIFIER().getSymbol()
-    node.name_line = name_token.line
-    node.name_column = name_token.column
-    node.name_length = len(name_token.text)
+    node.name_span = SourceSpan(
+      start_line=name_token.line,
+      start_column=name_token.column,
+      length=len(name_token.text),
+    )
     return node
 
   def visitFunctionDeclaration(
@@ -489,9 +500,11 @@ class ASTBuilder(SapphireVisitor):
       if ctx.functionName().IDENTIFIER()
       else ctx.functionName().INIT().getSymbol()
     )
-    node.name_line = name_token.line
-    node.name_column = name_token.column
-    node.name_length = len(name_token.text)
+    node.name_span = SourceSpan(
+      start_line=name_token.line,
+      start_column=name_token.column,
+      length=len(name_token.text),
+    )
     return node
 
   def visitBaseInitializerList(
@@ -505,8 +518,8 @@ class ASTBuilder(SapphireVisitor):
     callee_name = ctx.identifierPath().getText()
     callee = IdentifierNode(callee_name)
     token = ctx.identifierPath().start
-    callee.line = token.line
-    callee.column = token.column
+    callee.start_line = token.line
+    callee.start_column = token.column
     type_args = (
       self.visitTypeArgumentList(ctx.typeArgumentList())
       if ctx.typeArgumentList()
@@ -514,8 +527,8 @@ class ASTBuilder(SapphireVisitor):
     )
     args = self.visit(ctx.argumentList()) if ctx.argumentList() else []
     call_node = CallNode(callee, args, type_args=type_args)
-    call_node.line = token.line
-    call_node.column = token.column
+    call_node.start_line = token.line
+    call_node.start_column = token.column
     return call_node
 
   def visitParameterList(
@@ -554,9 +567,6 @@ class ASTBuilder(SapphireVisitor):
       start_column=name_token.column,
       length=name_len,
     )
-    node.name_line = name_token.line
-    node.name_column = name_token.column
-    node.name_length = name_len
     return node
 
   def visitType(self, ctx: SapphireParser.TypeContext) -> TypeNode:
@@ -597,9 +607,9 @@ class ASTBuilder(SapphireVisitor):
     node = BasicTypeNode(name, type_args=type_args)
     # Positioning for Language Server:
     token = ctx.start
-    node.name_line = token.line
-    node.name_column = token.column
-    node.name_length = len(name)
+    node.name_span = SourceSpan(
+      start_line=token.line, start_column=token.column, length=len(name)
+    )
     return node
 
   def visitFunctionType(
@@ -658,17 +668,21 @@ class ASTBuilder(SapphireVisitor):
     )
     if bindings:
       name_token = bindings[0]["token"]
-      node.name_line = name_token.line
-      node.name_column = name_token.column
-      node.name_length = len(name_token.text)
-      node.bindings_info = [
-        {
-          "name": b["name"],
-          "val_type": b["val_type"],
-          "line": b["token"].line,
-          "column": b["token"].column,
-          "length": len(b["token"].text),
-        }
+      node.name_span = SourceSpan(
+        start_line=name_token.line,
+        start_column=name_token.column,
+        length=len(name_token.text),
+      )
+      node.binding_spans = [
+        NamedSpan(
+          name=b["name"],
+          span=SourceSpan(
+            start_line=b["token"].line,
+            start_column=b["token"].column,
+            length=len(b["token"].text),
+          ),
+          val_type=b["val_type"],
+        )
         for b in bindings
       ]
     return node
@@ -692,8 +706,8 @@ class ASTBuilder(SapphireVisitor):
     match_expr = self.visit(ctx.matchExpression())
     match_expr.is_statement = True
     node = ExprStmtNode(match_expr)
-    node.line = ctx.start.line
-    node.column = ctx.start.column
+    node.start_line = ctx.start.line
+    node.start_column = ctx.start.column
     return node
 
   def visitReturnStatement(
@@ -780,29 +794,31 @@ class ASTBuilder(SapphireVisitor):
     bindings = ctx.varBindingList().varBinding()
     let_names = [b.IDENTIFIER().getText() for b in bindings]
     let_name = let_names[0]
-    bindings_info = []
+    binding_spans: list[NamedSpan] = []
     for b in bindings:
       tok = b.IDENTIFIER().getSymbol()
       b_type = self.visit(b.type_()) if b.type_() else None
-      bindings_info.append(
-        {
-          "name": tok.text,
-          "line": tok.line,
-          "column": tok.column,
-          "length": len(tok.text),
-          "val_type": b_type,
-        }
+      binding_spans.append(
+        NamedSpan(
+          name=tok.text,
+          span=SourceSpan(
+            start_line=tok.line, start_column=tok.column, length=len(tok.text)
+          ),
+          val_type=b_type,
+        )
       )
-    type_node = bindings_info[0]["val_type"]
+    type_node = binding_spans[0].val_type
     first_token = bindings[0].IDENTIFIER().getSymbol()
 
     node = HeaderBindingNode(
       is_mutable, let_name, type_node, expr, is_unwrap, let_names=let_names
     )
-    node.let_name_line = first_token.line
-    node.let_name_column = first_token.column
-    node.let_name_length = len(first_token.text)
-    node.bindings_info = bindings_info
+    node.let_name_span = SourceSpan(
+      start_line=first_token.line,
+      start_column=first_token.column,
+      length=len(first_token.text),
+    )
+    node.binding_spans = binding_spans
     return node
 
   def visitForStatement(
@@ -829,18 +845,24 @@ class ASTBuilder(SapphireVisitor):
       is_mutable, loop_var, iterable, block, key_var=key_var, val_var=val_var
     )
     if key_token:
-      node.key_var_line = key_token.line
-      node.key_var_column = key_token.column
-      node.key_var_length = len(key_token.text)
+      node.key_var_span = SourceSpan(
+        start_line=key_token.line,
+        start_column=key_token.column,
+        length=len(key_token.text),
+      )
     if val_token:
-      node.val_var_line = val_token.line
-      node.val_var_column = val_token.column
-      node.val_var_length = len(val_token.text)
+      node.val_var_span = SourceSpan(
+        start_line=val_token.line,
+        start_column=val_token.column,
+        length=len(val_token.text),
+      )
 
     var_token = key_token or val_token
-    node.loop_var_line = var_token.line
-    node.loop_var_column = var_token.column
-    node.loop_var_length = len(var_token.text)
+    node.loop_var_span = SourceSpan(
+      start_line=var_token.line,
+      start_column=var_token.column,
+      length=len(var_token.text),
+    )
     return node
 
   # ==========================================
@@ -942,9 +964,6 @@ class ASTBuilder(SapphireVisitor):
       node.name_span = SourceSpan(
         start_line=token.line, start_column=token.column, length=len(name)
       )
-      node.name_line = token.line
-      node.name_column = token.column
-      node.name_length = len(name)
     return node
 
   def visitCopyExpr(self, ctx: SapphireParser.CopyExprContext) -> CopyNode:
@@ -983,9 +1002,11 @@ class ASTBuilder(SapphireVisitor):
       node = ArgumentNode(name, expr)
       # Positioning for Language Server:
       name_token = ctx.IDENTIFIER().getSymbol()
-      node.name_line = name_token.line
-      node.name_column = name_token.column
-      node.name_length = len(name_token.text)
+      node.name_span = SourceSpan(
+        start_line=name_token.line,
+        start_column=name_token.column,
+        length=len(name_token.text),
+      )
       return node
     else:
       expr = self.visit(ctx.expression())
@@ -997,9 +1018,11 @@ class ASTBuilder(SapphireVisitor):
     node = MemberAccessNode(receiver, member, is_optional)
     # Positioning for Language Server:
     member_token = ctx.memberAccess().start
-    node.member_line = member_token.line
-    node.member_column = member_token.column
-    node.member_length = len(member_token.text)
+    node.member_span = SourceSpan(
+      start_line=member_token.line,
+      start_column=member_token.column,
+      length=len(member_token.text),
+    )
     return node
 
   def visitMemberAccessExpr(
@@ -1076,16 +1099,16 @@ class ASTBuilder(SapphireVisitor):
     elif ctx.IDENTIFIER():
       node = IdentifierNode(ctx.IDENTIFIER().getText())
       token = ctx.IDENTIFIER().getSymbol()
-      node.name_line = token.line
-      node.name_column = token.column
-      node.name_length = len(token.text)
+      node.name_span = SourceSpan(
+        start_line=token.line, start_column=token.column, length=len(token.text)
+      )
       return node
     elif ctx.SELF():
       node = IdentifierNode("self")
       token = ctx.SELF().getSymbol()
-      node.name_line = token.line
-      node.name_column = token.column
-      node.name_length = len(token.text)
+      node.name_span = SourceSpan(
+        start_line=token.line, start_column=token.column, length=len(token.text)
+      )
       return node
     elif ctx.arrayLiteral():
       return self.visit(ctx.arrayLiteral())
@@ -1143,19 +1166,15 @@ class ASTBuilder(SapphireVisitor):
       elif isinstance(val, ASTNode):
         self._offset_ast_positions(val, line_offset, col_offset)
       elif isinstance(val, list):
-        for item in val:
+        for idx, item in enumerate(val):
           if isinstance(item, ASTNode):
             self._offset_ast_positions(item, line_offset, col_offset)
-    # Also shift legacy *_line/*_column attributes until Phase 4 removes them.
-    for attr, val in list(node.__dict__.items()):
-      if attr in ("start_line", "end_line"):
-        continue
-      if (attr == "line" or attr.endswith("_line")) and isinstance(val, int):
-        col_attr = "column" if attr == "line" else f"{attr[:-5]}_column"
-        col_val = node.__dict__.get(col_attr)
-        if val == 1 and isinstance(col_val, int):
-          node.__dict__[col_attr] = col_val + col_offset
-        node.__dict__[attr] = val + line_offset
+          elif isinstance(item, NamedSpan):
+            val[idx] = NamedSpan(
+              name=item.name,
+              span=item.span.offset(line_offset, col_offset),
+              val_type=item.val_type,
+            )
 
   def _parse_interpolated_string(
     self, raw_text: str, base_line: int = 1, base_column: int = 0
@@ -1355,9 +1374,11 @@ class ASTBuilder(SapphireVisitor):
     )
     # Positioning for Language Server:
     start_token = ctx.identifierPath().start
-    node.name_line = start_token.line
-    node.name_column = start_token.column
-    node.name_length = len(struct_name)
+    node.name_span = SourceSpan(
+      start_line=start_token.line,
+      start_column=start_token.column,
+      length=len(struct_name),
+    )
     return node
 
   def visitStructInitFieldList(
@@ -1388,9 +1409,6 @@ class ASTBuilder(SapphireVisitor):
         start_column=name_token.column,
         length=len(name_token.text),
       )
-      node.name_line = name_token.line
-      node.name_column = name_token.column
-      node.name_length = len(name_token.text)
     return node
 
   def visitYieldStatement(

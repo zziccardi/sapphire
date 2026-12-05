@@ -22,6 +22,7 @@ from sapphire.lsp.semantic_tokens import (
   utf16_to_codepoint,
 )
 from sapphire.parser.ast import (
+  ASTNode,
   BasicTypeNode,
   BlockNode,
   CallNode,
@@ -29,17 +30,22 @@ from sapphire.parser.ast import (
   EnumMemberNode,
   ForNode,
   FuncDeclNode,
+  GuardStmtNode,
   HeaderBindingNode,
   IdentifierNode,
+  IfNode,
   ImplBlockNode,
+  ImplMemberNode,
   ImportStmtNode,
   MemberAccessNode,
   MoveNode,
   ParameterNode,
+  ProgramNode,
   StructDeclNode,
   StructFieldNode,
   StructInitializerNode,
   TraitDeclNode,
+  TraitMemberNode,
   VarDeclNode,
   WhileNode,
 )
@@ -47,9 +53,16 @@ from sapphire.semantics.module_resolver import (
   resolve_module_path as sem_resolve_module_path,
 )
 from sapphire.semantics.symbol_table import (
+  EnumType,
+  ModuleSymbol,
   OptionalType,
   RefType,
   SharedRefType,
+  StructMethod,
+  StructType,
+  Symbol,
+  TraitType,
+  Type,
 )
 
 
@@ -94,11 +107,11 @@ def resolve_module_path(
   return None
 
 
-def _line_in_node_span(node: Any, line: int) -> bool:
+def _line_in_node_span(node: ASTNode, line: int) -> bool:
   """Returns True if 1-based *line* lies within *node*'s [start_line, end_line].
   """
-  s_start = getattr(node, "start_line", None)
-  s_end = getattr(node, "end_line", None)
+  s_start = node.start_line
+  s_end = node.end_line
   if s_start is not None and line < s_start:
     return False
   if s_end is not None and line > s_end:
@@ -106,101 +119,78 @@ def _line_in_node_span(node: Any, line: int) -> bool:
   return True
 
 
-def _find_decl_in_stmts(stmts: list, name: str, line: int) -> Any | None:
+def _find_decl_in_stmts(
+  stmts: list[ASTNode], name: str, line: int
+) -> ASTNode | None:
   """Searches statements (including containing nested blocks) for local decl."""
-  found_in_block: Any | None = None
+  found_in_block: ASTNode | None = None
   for stmt in stmts:
-    st_start = getattr(stmt, "start_line", None)
+    st_start = stmt.start_line
     if st_start is not None and st_start > line:
       continue
     if isinstance(stmt, VarDeclNode):
-      if getattr(stmt, "name", None) == name or name in getattr(
-        stmt, "names", []
-      ):
+      if stmt.name == name or name in stmt.names:
         found_in_block = stmt
-    elif type(stmt).__name__ == "GuardStmtNode":
-      else_block = getattr(stmt, "else_block", None)
+    elif isinstance(stmt, GuardStmtNode):
+      else_block = stmt.else_block
       if else_block is not None and _line_in_node_span(else_block, line):
-        nested_found = _find_decl_in_stmts(
-          getattr(else_block, "statements", []), name, line
-        )
+        nested_found = _find_decl_in_stmts(else_block.statements, name, line)
         if nested_found is not None:
           return nested_found
         # Only skip guard bindings once strictly past the guard header line,
         # because `guard let x ?= ...; let y ?= x else {` shares start_line.
-        if line > getattr(else_block, "start_line", line):
+        if else_block.start_line is not None and line > else_block.start_line:
           continue
-      bindings = getattr(
-        stmt,
-        "bindings",
-        [stmt.init_binding] if getattr(stmt, "init_binding", None) else [],
-      )
-      for b in bindings:
-        b_names = getattr(
-          b,
-          "let_names",
-          [b.let_name] if getattr(b, "let_name", None) else [],
-        )
+      for b in stmt.bindings:
+        b_names = b.let_names or ([b.let_name] if b.let_name else [])
         if name in b_names:
           found_in_block = b
-    elif type(stmt).__name__ == "IfNode":
+    elif isinstance(stmt, IfNode):
       if not _line_in_node_span(stmt, line):
         continue
-      then_block = getattr(stmt, "then_block", None)
-      else_block = getattr(stmt, "else_block", None)
+      then_block = stmt.then_block
+      else_block = stmt.else_block
       in_else = else_block is not None and _line_in_node_span(else_block, line)
       if in_else:
-        else_stmts = (
+        else_stmts: list[ASTNode] = (
           [else_block]
-          if type(else_block).__name__ == "IfNode"
-          else getattr(else_block, "statements", [])
+          if isinstance(else_block, IfNode)
+          else (
+            else_block.statements if isinstance(else_block, BlockNode) else []
+          )
         )
         nested_found = _find_decl_in_stmts(else_stmts, name, line)
         if nested_found is not None:
           return nested_found
       else:
         if then_block is not None and _line_in_node_span(then_block, line):
-          nested_found = _find_decl_in_stmts(
-            getattr(then_block, "statements", []), name, line
-          )
+          nested_found = _find_decl_in_stmts(then_block.statements, name, line)
           if nested_found is not None:
             return nested_found
-        bindings = getattr(
-          stmt,
-          "bindings",
-          [stmt.init_binding] if getattr(stmt, "init_binding", None) else [],
-        )
-        for b in bindings:
-          b_names = getattr(
-            b,
-            "let_names",
-            [b.let_name] if getattr(b, "let_name", None) else [],
-          )
+        for b in stmt.bindings:
+          b_names = b.let_names or ([b.let_name] if b.let_name else [])
           if name in b_names:
             return b
     elif isinstance(stmt, ForNode):
       if not _line_in_node_span(stmt, line):
         continue
-      block = getattr(stmt, "block", None)
-      if block is not None and _line_in_node_span(block, line):
-        nested_found = _find_decl_in_stmts(
-          getattr(block, "statements", []), name, line
-        )
+      if stmt.block is not None and _line_in_node_span(stmt.block, line):
+        nested_found = _find_decl_in_stmts(stmt.block.statements, name, line)
         if nested_found is not None:
           return nested_found
       if (
-        getattr(stmt, "key_var", None) == name
-        or getattr(stmt, "val_var", None) == name
-        or getattr(stmt, "loop_var", None) == name
+        stmt.key_var == name
+        or stmt.val_var == name
+        or stmt.loop_var == name
       ):
         return stmt
     elif isinstance(stmt, (WhileNode, BlockNode)):
       if not _line_in_node_span(stmt, line):
         continue
       nested = (
-        getattr(stmt, "statements", [])
+        stmt.statements
         if isinstance(stmt, BlockNode)
-        else getattr(getattr(stmt, "block", None), "statements", [])
+        else (stmt.block.statements if stmt.block is not None else [])
       )
       nested_found = _find_decl_in_stmts(nested, name, line)
       if nested_found is not None:
@@ -208,21 +198,19 @@ def _find_decl_in_stmts(stmts: list, name: str, line: int) -> Any | None:
   return found_in_block
 
 
-def find_local_decl(ast: Any, name: str, line: int) -> Any | None:
+def find_local_decl(ast: Any, name: str, line: int) -> ASTNode | None:
   """Finds local variable or parameter declaration in AST containing line."""
-  declarations = getattr(ast, "declarations", [])
+  declarations = ast.declarations if isinstance(ast, ProgramNode) else []
   for decl in declarations:
     if isinstance(decl, FuncDeclNode):
-      s_start = getattr(decl, "start_line", None)
-      s_end = getattr(decl, "end_line", None)
+      s_start = decl.start_line
+      s_end = decl.end_line
       if (
         s_start is not None
         and s_start <= line
         and (s_end is None or line <= s_end)
       ):
-        stmts = (
-          getattr(decl.body, "statements", []) if hasattr(decl, "body") else []
-        )
+        stmts = decl.body.statements if decl.body is not None else []
         found = _find_decl_in_stmts(stmts, name, line)
         if found:
           return found
@@ -231,19 +219,17 @@ def find_local_decl(ast: Any, name: str, line: int) -> Any | None:
             return p
     elif isinstance(decl, ImplBlockNode):
       for member in decl.members:
-        func_decl = getattr(member, "func_decl", None)
-        if func_decl:
-          f_start = getattr(func_decl, "start_line", None)
-          f_end = getattr(func_decl, "end_line", None)
+        func_decl = member.func_decl
+        if func_decl is not None:
+          f_start = func_decl.start_line
+          f_end = func_decl.end_line
           if (
             f_start is not None
             and f_start <= line
             and (f_end is None or line <= f_end)
           ):
             stmts = (
-              getattr(func_decl.body, "statements", [])
-              if hasattr(func_decl, "body")
-              else []
+              func_decl.body.statements if func_decl.body is not None else []
             )
             found = _find_decl_in_stmts(stmts, name, line)
             if found:
@@ -252,10 +238,28 @@ def find_local_decl(ast: Any, name: str, line: int) -> Any | None:
               if p.name == name:
                 return p  # pragma: no cover
     elif isinstance(decl, VarDeclNode):
-      if getattr(decl, "name", None) == name or name in getattr(
-        decl, "names", []
-      ):
+      if decl.name == name or name in decl.names:
         return decl  # pragma: no cover
+  return None
+
+
+def _decl_name(node: ASTNode) -> str | None:
+  """Returns the declared name of a declaration/member AST node, if any."""
+  if isinstance(
+    node,
+    (
+      FuncDeclNode,
+      StructDeclNode,
+      EnumDeclNode,
+      TraitDeclNode,
+      StructFieldNode,
+      EnumMemberNode,
+      TraitMemberNode,
+      VarDeclNode,
+      ParameterNode,
+    ),
+  ):
+    return node.name
   return None
 
 
@@ -263,28 +267,31 @@ class DefinitionProvider:
   """Resolves Go to Definition locations for Sapphire AST nodes."""
 
   @classmethod
-  def _extract_decl_ast(cls, sym: Any) -> Any | None:
+  def _extract_decl_ast(cls, sym: Symbol | Type | None) -> ASTNode | None:
     """Extracts the underlying AST declaration node from a symbol or type."""
-    if not sym:
+    if sym is None:
       return None
-    if hasattr(sym, "ast_decl") and sym.ast_decl:
+    if isinstance(sym, Symbol):
+      if sym.ast_decl is not None:
+        return sym.ast_decl
+      if sym.symbol_type is not None and sym.symbol_type.ast_decl is not None:
+        return sym.symbol_type.ast_decl
+      return None
+    if isinstance(sym, Type):
       return sym.ast_decl
-    sym_t = getattr(sym, "symbol_type", None)
-    if sym_t and hasattr(sym_t, "ast_decl") and sym_t.ast_decl:
-      return sym_t.ast_decl
     return None
 
   @classmethod
   def _resolve_module_export_ast(
-    cls, ls: Any, mod_sym: Any, member_name: str
-  ) -> Any | None:
+    cls, ls: Any, mod_sym: ModuleSymbol, member_name: str
+  ) -> ASTNode | None:
     """Resolves an exported symbol from a ModuleSymbol, falling back to cached
     symbol tables.
     """
     target_sym = mod_sym.lookup_export(member_name)
     target_ast = cls._extract_decl_ast(target_sym)
 
-    mod_file_path = getattr(mod_sym, "file_path", None)
+    mod_file_path = mod_sym.file_path
     if mod_file_path:
       mod_uri = from_fs_path(os.path.abspath(mod_file_path))
       if (
@@ -295,21 +302,21 @@ class DefinitionProvider:
           member_name
         ) or sub_sym_table.lookup_type(member_name)
         target_ast = cls._extract_decl_ast(exp_sym)
-      if target_ast:
+      if target_ast is not None:
         target_ast.file_uri = mod_uri
     return target_ast
 
   @classmethod
   def _resolve_member_definition(
     cls, ls: Any, node: MemberAccessNode, sym_table: Any, node_types: Any
-  ) -> Any | None:
+  ) -> ASTNode | None:
     """Resolves Go to Definition for a MemberAccessNode (module, field, method,
     enum).
     """
-    target_ast = None
+    target_ast: ASTNode | None = None
     if isinstance(node.receiver, IdentifierNode):
       sym = sym_table.lookup(node.receiver.name)
-      if sym and type(sym).__name__ == "ModuleSymbol":
+      if isinstance(sym, ModuleSymbol):
         target_ast = cls._resolve_module_export_ast(ls, sym, node.member)
 
     receiver_type = node_types.get(node.receiver)
@@ -319,8 +326,8 @@ class DefinitionProvider:
       and isinstance(node.receiver, IdentifierNode)
     ):  # pragma: no cover
       sym = sym_table.lookup(node.receiver.name)
-      if sym:  # pragma: no cover
-        receiver_type = getattr(sym, "symbol_type", None)
+      if sym is not None:  # pragma: no cover
+        receiver_type = sym.symbol_type
       if not receiver_type:  # pragma: no cover
         receiver_type = sym_table.lookup_type(node.receiver.name)
 
@@ -332,16 +339,23 @@ class DefinitionProvider:
     if isinstance(receiver_type, (SharedRefType, RefType)):
       receiver_type = receiver_type.inner_type
 
-    if hasattr(receiver_type, "ast_decl") and receiver_type.ast_decl:
-      for field in getattr(receiver_type.ast_decl, "fields", []):
-        if getattr(field, "name", None) == node.member:
+    if (
+      isinstance(receiver_type, StructType)
+      and isinstance(receiver_type.ast_decl, StructDeclNode)
+    ):
+      for field in receiver_type.ast_decl.fields:
+        if field.name == node.member:
           target_ast = field
           break
 
     # Fall back to inherited parent struct fields transitively when not found on
     # child.
-    if not target_ast and getattr(receiver_type, "parent_names", None):
-      visited_parents = set()
+    if (
+      not target_ast
+      and isinstance(receiver_type, StructType)
+      and receiver_type.parent_names
+    ):
+      visited_parents: set[str] = set()
       queue = list(receiver_type.parent_names)
       while queue and not target_ast:
         p_name = queue.pop(0)
@@ -349,36 +363,39 @@ class DefinitionProvider:
           continue
         visited_parents.add(p_name)
         p_type = sym_table.lookup_type(p_name)
-        if p_type and getattr(p_type, "ast_decl", None):
-          for field in getattr(p_type.ast_decl, "fields", []):
-            if getattr(field, "name", None) == node.member:
-              target_ast = field
-              break
-        if not target_ast and p_type and getattr(p_type, "parent_names", None):
-          queue.extend(p_type.parent_names)
+        if isinstance(p_type, StructType):
+          if isinstance(p_type.ast_decl, StructDeclNode):
+            for field in p_type.ast_decl.fields:
+              if field.name == node.member:
+                target_ast = field
+                break
+          if not target_ast and p_type.parent_names:
+            queue.extend(p_type.parent_names)
 
-    if not target_ast and hasattr(receiver_type, "methods"):
+    if not target_ast and isinstance(receiver_type, (StructType, TraitType)):
       method = (
         receiver_type.get_method(node.member, sym_table)
-        if hasattr(receiver_type, "get_method")
+        if isinstance(receiver_type, StructType)
         else receiver_type.methods.get(node.member)
       )
-      if method and getattr(method, "ast_decl", None):
+      if isinstance(method, StructMethod) and method.ast_decl is not None:
         target_ast = method.ast_decl
 
-    if not target_ast and getattr(receiver_type, "ast_decl", None):
-      for member in getattr(receiver_type.ast_decl, "members", []):
-        if getattr(member, "name", None) == node.member:
-          target_ast = member
-          break
+    if not target_ast and isinstance(receiver_type, (EnumType, TraitType)):
+      ast_decl = receiver_type.ast_decl
+      if isinstance(ast_decl, (EnumDeclNode, TraitDeclNode)):
+        for member in ast_decl.members:
+          if member.name == node.member:
+            target_ast = member
+            break
 
     return target_ast
 
   @classmethod
   def _extract_node_range(
     cls,
-    target_ast: Any,
-    node: Any,
+    target_ast: ASTNode,
+    node: ASTNode,
     line: int | None = None,
     col: int | None = None,
   ) -> Range | None:
@@ -386,72 +403,52 @@ class DefinitionProvider:
     or
     binding.
     """
-    target_decl = getattr(target_ast, "func_decl", target_ast)
-    name_line = getattr(target_decl, "name_line", None)
-    name_col = getattr(target_decl, "name_column", None)
-    name_len = getattr(target_decl, "name_length", None)
+    target_decl: ASTNode = (
+      target_ast.func_decl
+      if isinstance(target_ast, ImplMemberNode)
+      else target_ast
+    )
+    span = target_decl.name_span
 
     if isinstance(target_decl, (HeaderBindingNode, VarDeclNode)):
-      bindings_info = getattr(target_decl, "bindings_info", None)
+      binding_spans = target_decl.binding_spans
       matched_info = None
-      if isinstance(bindings_info, list) and bindings_info:
+      if binding_spans:
         if isinstance(node, (IdentifierNode, MoveNode)):
           matched_info = next(
-            (info for info in bindings_info if info.get("name") == node.name),
+            (info for info in binding_spans if info.name == node.name),
             None,
           )
         elif node is target_decl and line is not None and col is not None:
           matched_info = next(
             (
               info
-              for info in bindings_info
-              if info.get("line") == line
-              and info.get("column") is not None
-              and info.get("length") is not None
-              and info["column"] <= col < info["column"] + info["length"]
+              for info in binding_spans
+              if info.span.line == line
+              and info.span.column <= col < info.span.column + info.span.length
             ),
             None,
           )
         if matched_info is None:
-          matched_info = bindings_info[0]
+          matched_info = binding_spans[0]
       if matched_info is not None:
-        name_line = matched_info.get("line")
-        name_col = matched_info.get("column")
-        name_len = matched_info.get("length")
+        span = matched_info.span
       elif isinstance(target_decl, HeaderBindingNode):
-        name_line = getattr(target_decl, "let_name_line", None)
-        name_col = getattr(target_decl, "let_name_column", None)
-        name_len = getattr(target_decl, "let_name_length", None)
+        span = target_decl.let_name_span
     elif isinstance(target_decl, ForNode) and isinstance(
       node, (IdentifierNode, MoveNode)
     ):
-      if node.name == getattr(target_decl, "key_var", None):
-        name_line = getattr(target_decl, "key_var_line", name_line)
-        name_col = getattr(target_decl, "key_var_column", name_col)
-        name_len = getattr(target_decl, "key_var_length", name_len)
+      if node.name == target_decl.key_var:
+        span = target_decl.key_var_span or span
       else:
-        name_line = getattr(
-          target_decl,
-          "val_var_line",
-          getattr(target_decl, "loop_var_line", name_line),
-        )
-        name_col = getattr(
-          target_decl,
-          "val_var_column",
-          getattr(target_decl, "loop_var_column", name_col),
-        )
-        name_len = getattr(
-          target_decl,
-          "val_var_length",
-          getattr(target_decl, "loop_var_length", name_len),
-        )
+        span = target_decl.val_var_span or target_decl.loop_var_span or span
 
-    if name_line is not None and name_col is not None and name_len is not None:
+    if span is not None:
       return Range(
-        start=Position(line=name_line - 1, character=name_col),
-        end=Position(line=name_line - 1, character=name_col + name_len),
+        start=Position(line=span.line - 1, character=span.column),
+        end=Position(line=span.line - 1, character=span.column + span.length),
       )
-    if getattr(target_ast, "start_line", None) is not None:
+    if target_ast.start_line is not None:
       s_line = target_ast.start_line - 1
       s_col = target_ast.start_column or 0
       e_line = (target_ast.end_line - 1) if target_ast.end_line else s_line
@@ -468,48 +465,51 @@ class DefinitionProvider:
 
   @classmethod
   def _locate_in_ast_cache(
-    cls, ls: Any, target_decl: Any
+    cls, ls: Any, target_decl: ASTNode
   ) -> tuple[str, Range] | None:
     """Searches cached ASTs when `target_ast.file_uri` is not directly
     populated.
     """
-    target_name = getattr(target_decl, "name", None)
+    target_name = _decl_name(target_decl)
 
-    def _search_ast(ast_node: Any, match_by_name: bool) -> Any | None:
-      for c_decl in getattr(ast_node, "declarations", []):
+    def _search_ast(ast_node: Any, match_by_name: bool) -> ASTNode | None:
+      declarations = (
+        ast_node.declarations if isinstance(ast_node, ProgramNode) else []
+      )
+      for c_decl in declarations:
         if c_decl is target_decl or (
           match_by_name
           and type(c_decl) is type(target_decl)
           and target_name
-          and getattr(c_decl, "name", None) == target_name
+          and _decl_name(c_decl) == target_name
         ):  # pragma: no cover
           return c_decl
         if isinstance(c_decl, (TraitDeclNode, EnumDeclNode)):
-          for m in getattr(c_decl, "members", []):
+          for m in c_decl.members:
             if m is target_decl or (
               match_by_name
               and type(m) is type(target_decl)
               and target_name
-              and getattr(m, "name", None) == target_name
+              and m.name == target_name
             ):
               return m
         elif isinstance(c_decl, StructDeclNode):
-          for f in getattr(c_decl, "fields", []):
+          for f in c_decl.fields:
             if f is target_decl or (
               match_by_name
               and type(f) is type(target_decl)
               and target_name
-              and getattr(f, "name", None) == target_name
+              and f.name == target_name
             ):
               return f
         elif isinstance(c_decl, ImplBlockNode):
-          for m in getattr(c_decl, "members", []):
-            fn = getattr(m, "func_decl", m)
+          for m in c_decl.members:
+            fn = m.func_decl
             if fn is target_decl or (
               match_by_name
               and type(fn) is type(target_decl)
               and target_name
-              and getattr(fn, "name", None) == target_name
+              and fn.name == target_name
             ):  # pragma: no cover
               return fn
       return None
@@ -518,7 +518,11 @@ class DefinitionProvider:
     for c_uri, c_ast in ls.ast_cache.items():
       matched_node = _search_ast(c_ast, match_by_name=False)
       if matched_node is not None:
-        target_uri = getattr(c_ast, "file_uri", c_uri)
+        target_uri = (
+          c_ast.file_uri
+          if isinstance(c_ast, ASTNode) and c_ast.file_uri
+          else c_uri
+        )
         matched_range = cls._extract_node_range(matched_node, matched_node)
         if matched_range is not None:
           return target_uri, matched_range
@@ -530,7 +534,11 @@ class DefinitionProvider:
       matched_node = _search_ast(c_ast, match_by_name=True)
       if not matched_node:
         continue
-      target_uri = getattr(c_ast, "file_uri", c_uri)
+      target_uri = (
+        c_ast.file_uri
+        if isinstance(c_ast, ASTNode) and c_ast.file_uri
+        else c_uri
+      )
       matched_range = cls._extract_node_range(matched_node, matched_node)
       if matched_range is not None:
         return target_uri, matched_range
@@ -595,13 +603,12 @@ class DefinitionProvider:
     if isinstance(node, CallNode):  # pragma: no cover
       node = node.callee
 
-    target_ast = None
+    target_ast: ASTNode | None = None
     if isinstance(node, ImportStmtNode):
-      path_line = getattr(node, "path_line", getattr(node, "start_line", None))
-      path_col = getattr(
-        node, "path_column", getattr(node, "start_column", None)
-      )
-      path_len = getattr(node, "path_length", getattr(node, "length", None))
+      p_span = node.path_span
+      path_line = p_span.line if p_span is not None else node.start_line
+      path_col = p_span.column if p_span is not None else node.start_column
+      path_len = p_span.length if p_span is not None else node.length
       if (
         path_line is not None
         and path_col is not None
@@ -609,7 +616,11 @@ class DefinitionProvider:
         and path_line == line
         and path_col <= col < path_col + path_len
       ):
-        ws_root = getattr(getattr(ls, "workspace", None), "root_uri", None)
+        ws_root = (
+          getattr(ls.workspace, "root_uri", None)
+          if ls.workspace is not None
+          else None
+        )
         target_fs = resolve_module_path(uri, node.path, ws_root)
         if target_fs:
           target_uri = from_fs_path(os.path.abspath(target_fs))
@@ -626,11 +637,7 @@ class DefinitionProvider:
       target_ast = find_local_decl(ast, node.name, line)
       if not target_ast:
         sym = sym_table.lookup(node.name)
-        if (
-          sym
-          and type(sym).__name__ == "ModuleSymbol"
-          and getattr(sym, "file_path", None)
-        ):
+        if isinstance(sym, ModuleSymbol) and sym.file_path:
           mod_uri = from_fs_path(os.path.abspath(sym.file_path))
           return Location(
             uri=mod_uri,
@@ -642,17 +649,17 @@ class DefinitionProvider:
         target_ast = cls._extract_decl_ast(sym)
       if not target_ast:
         type_obj = sym_table.lookup_type(node.name)
-        if getattr(type_obj, "ast_decl", None):  # pragma: no cover
-          target_ast = type_obj.ast_decl
+        if type_obj is not None and type_obj.ast_decl is not None:
+          target_ast = type_obj.ast_decl  # pragma: no cover
     elif isinstance(node, StructInitializerNode):
       if "." in node.struct_name:
         parts = node.struct_name.split(".", 1)
         sym = sym_table.lookup(parts[0])
-        if sym and type(sym).__name__ == "ModuleSymbol":
+        if isinstance(sym, ModuleSymbol):
           target_ast = cls._resolve_module_export_ast(ls, sym, parts[1])
       if not target_ast:
         type_obj = sym_table.lookup_type(node.struct_name)
-        if getattr(type_obj, "ast_decl", None):
+        if type_obj is not None and type_obj.ast_decl is not None:
           target_ast = type_obj.ast_decl
     elif isinstance(node, MemberAccessNode):
       target_ast = cls._resolve_member_definition(
@@ -662,34 +669,36 @@ class DefinitionProvider:
       if "." in node.name:
         parts = node.name.split(".", 1)
         sym = sym_table.lookup(parts[0])
-        if sym and type(sym).__name__ == "ModuleSymbol":
+        if isinstance(sym, ModuleSymbol):
           target_ast = cls._resolve_module_export_ast(ls, sym, parts[1])
       if not target_ast:
         type_obj = sym_table.lookup_type(node.name)
-        if getattr(type_obj, "ast_decl", None):
+        if type_obj is not None and type_obj.ast_decl is not None:
           target_ast = type_obj.ast_decl
     elif isinstance(node, StructDeclNode):
-      for info in getattr(node, "parent_names_info", []):
-        if info.get("line") == line and info.get("column") <= col < info.get(
-          "column"
-        ) + info.get("length"):
-          parent_type = sym_table.lookup_type(info["name"])
-          if getattr(parent_type, "ast_decl", None):
+      for info in node.parent_spans:
+        sp = info.span
+        if sp.line == line and sp.column <= col < sp.column + sp.length:
+          parent_type = sym_table.lookup_type(info.name)
+          if parent_type is not None and parent_type.ast_decl is not None:
             target_ast = parent_type.ast_decl
             break
       if not target_ast:
         target_ast = node
     elif isinstance(node, ImplBlockNode):
-      t_line = getattr(node, "trait_name_line", None)
-      t_col = getattr(node, "trait_name_column", None)
-      t_len = getattr(node, "trait_name_length", None)
-      if node.trait_name and t_line == line and t_col <= col < t_col + t_len:
+      t_span = node.trait_name_span
+      if (
+        node.trait_name
+        and t_span is not None
+        and t_span.line == line
+        and t_span.column <= col < t_span.column + t_span.length
+      ):
         trait_type = sym_table.lookup_type(node.trait_name)
-        if getattr(trait_type, "ast_decl", None):
+        if trait_type is not None and trait_type.ast_decl is not None:
           target_ast = trait_type.ast_decl
       if not target_ast:
         struct_type = sym_table.lookup_type(node.struct_name)
-        if getattr(struct_type, "ast_decl", None):
+        if struct_type is not None and struct_type.ast_decl is not None:
           target_ast = struct_type.ast_decl
     elif isinstance(
       node,
@@ -713,9 +722,13 @@ class DefinitionProvider:
     if loc_range is None:  # pragma: no cover
       return None
 
-    target_uri = getattr(target_ast, "file_uri", None)
+    target_uri = target_ast.file_uri
     if not target_uri:
-      target_decl = getattr(target_ast, "func_decl", target_ast)
+      target_decl: ASTNode = (
+        target_ast.func_decl
+        if isinstance(target_ast, ImplMemberNode)
+        else target_ast
+      )
       cached = cls._locate_in_ast_cache(ls, target_decl)
       if cached:
         target_uri, loc_range = cached
