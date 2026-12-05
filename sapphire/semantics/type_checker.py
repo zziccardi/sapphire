@@ -32,10 +32,12 @@ from sapphire.semantics.stmt_visitor import StmtVisitorMixin
 from sapphire.semantics.struct_layout_pass import StructLayoutPass
 from sapphire.semantics.symbol_table import (
   ArrayType,
+  EnumType,
   FunctionSymbol,
   FunctionType,
   InferredType,
   MapType,
+  ModuleSymbol,
   NoneType,
   OptionalType,
   PrimitiveType,
@@ -43,6 +45,7 @@ from sapphire.semantics.symbol_table import (
   SharedRefType,
   StructType,
   SymbolTable,
+  TraitType,
   Type,
   VariableSymbol,
 )
@@ -316,6 +319,23 @@ class TypeChecker(
     if expr_node is None:
       return
     diag_node = node or expr_node
+
+    # Type / module constructor references (e.g., `let C = mod.MyStruct;`) are
+    # compile-time type aliases, not runtime value copies.
+    if isinstance(expr_node, IdentifierNode) and not isinstance(
+      expr_node, MoveNode
+    ):
+      sym = self.symbol_table.lookup(expr_node.name)
+      if sym is not None and not isinstance(sym, VariableSymbol):
+        return
+    elif isinstance(expr_node, MemberAccessNode) and isinstance(
+      expr_node.receiver, IdentifierNode
+    ):
+      recv_sym = self.symbol_table.lookup(expr_node.receiver.name)
+      if isinstance(recv_sym, ModuleSymbol):
+        exp = recv_sym.lookup_export(expr_node.member)
+        if isinstance(exp, (StructType, TraitType, EnumType)):
+          return
 
     if (
       self.is_in_del

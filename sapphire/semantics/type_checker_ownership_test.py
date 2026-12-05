@@ -1952,6 +1952,61 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
     }
     """)
 
+  def test_struct_type_alias_not_flagged_as_implicit_copy(self):
+    """Module/local struct type aliases are compile-time types, not values."""
+    self._check("""
+    struct Bag { var items: [int] = []; }
+    let BagAlias = Bag;
+    func ok() {
+      let b = BagAlias { items = [1, 2] };
+      let _ = b.items.size();
+    }
+    """)
+
+  def test_diverging_branch_move_does_not_poison_after_if_or_match(self):
+    """Moves inside unconditionally returning if/match arms do not affect fallthrough."""
+    self._check("""
+    struct Bag { var items: [int] = []; }
+
+    func ok_if_return(cond: bool): [Bag] {
+      var out: [Bag] = [];
+      let b = Bag { items = [1] };
+      if cond {
+        out.push(move b);
+        return out;
+      }
+      out.push(move b);
+      return out;
+    }
+
+    func ok_if_else_return(cond: bool): [Bag] {
+      var out: [Bag] = [];
+      let b = Bag { items = [1] };
+      if cond {
+        out.push(move b);
+        return out;
+      } else {
+        let _ = b.items.size();
+      }
+      out.push(move b);
+      return out;
+    }
+
+    func ok_match_return(code: int): [Bag] {
+      var out: [Bag] = [];
+      let b = Bag { items = [1] };
+      match code {
+        1 -> {
+          out.push(move b);
+          return out;
+        },
+        ... -> {},
+      }
+      out.push(move b);
+      return out;
+    }
+    """)
+
 
 if __name__ == "__main__":
   unittest.main()
