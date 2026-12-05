@@ -85,7 +85,8 @@ function testing.TestCase:assert_eq(actual, expected, msg) testing.assert_eq(act
 function testing.TestCase:assert_ne(actual, expected, msg) testing.assert_ne(actual, expected, msg) end
 function testing.TestCase:assert_almost_eq(a, b, eps, msg) testing.assert_almost_eq(a, b, eps, msg) end
 function testing.TestCase:assert_none(opt, msg) testing.assert_none(opt, msg) end
-function testing.TestCase:assert_not_none(opt, msg) testing.assert_not_none(opt, msg) end
+function testing.TestCase:assert_not_none(opt, msg) return testing.assert_not_none(opt, msg) end
+function testing.TestCase:fail(msg) testing.fail(msg) end
 
 function testing.TestCase:expect_true(cond, msg) testing.expect_true(cond, msg) end
 function testing.TestCase:expect_false(cond, msg) testing.expect_false(cond, msg) end
@@ -240,7 +241,17 @@ function testing.assert_not_none(opt, msg, extra)
     ctx:record_failure(format_msg("Expected non-nil value, got nil", msg), true, "not_none", "<non-nil>", nil)
   else
     ctx.passed_assertions = ctx.passed_assertions + 1
+    return unwrap(opt)
   end
+end
+
+function testing.fail(msg, extra)
+  if extra ~= nil then
+    msg = extra
+  end
+  local ctx = testing.get_active_context()
+  local message = (msg and msg ~= "") and tostring(msg) or "Test failed"
+  ctx:record_failure(message, true, "fail")
 end
 
 function testing.expect_true(cond, msg, extra)

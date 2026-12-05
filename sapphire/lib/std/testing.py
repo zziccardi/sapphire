@@ -117,7 +117,11 @@ class TestCase:
 
   def assert_not_none(self, opt, msg: str = ""):
     _caller = _caller_frame(1)
-    assert_not_none(opt, msg, _caller=_caller)
+    return assert_not_none(opt, msg, _caller=_caller)
+
+  def fail(self, msg: str = ""):
+    _caller = _caller_frame(1)
+    fail(msg, _caller=_caller)
 
   def expect_true(self, cond: bool, msg: str = ""):
     _caller = _caller_frame(1)
@@ -258,6 +262,17 @@ def assert_not_none(opt, msg: str = "", _caller=None):
     )
   else:
     ctx.passed_assertions += 1
+    return opt
+
+
+def fail(msg: str = "", _caller=None):
+  ctx = get_active_context()
+  ctx.record_failure(
+    msg or "Test failed",
+    fatal=True,
+    caller_frame=_caller or _caller_frame(1),
+    kind="fail",
+  )
 
 
 def expect_true(cond: bool, msg: str = "", _caller=None):

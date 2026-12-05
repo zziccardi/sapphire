@@ -3,6 +3,8 @@
  * Tests optional types, ?= unwrapping, and ?? null-coalescing.
  */
 
+import std.testing as testing;
+
 @test
 func test_coalesce_none(): int {
   let x: int? = none;
@@ -149,4 +151,26 @@ func test_if_var_nested_map_remove_and_outer_prune(): int {
   let rem = grid.get(3)?.get(5) ?? 0;
   // grid.size() == 1, has_1 == 0, rem == 70 -> 170
   return grid.size() * 100 + has_1 + rem;
+}
+
+struct AssertOptBox {
+  let val: int;
+}
+
+@test
+func test_assert_not_none_unwraps_value(): int {
+  let maybe_num: int? = 42;
+  let num = testing.assert_not_none(maybe_num);
+
+  let maybe_zero: int? = 0;
+  let zero = testing.assert_not_none(maybe_zero);
+
+  let maybe_flag: bool? = false;
+  let flag = testing.assert_not_none(maybe_flag);
+
+  let maybe_box: AssertOptBox? = AssertOptBox { val = 7 };
+  let box = testing.assert_not_none(maybe_box);
+
+  let flag_bonus = flag ? 100 : 1;
+  return num + zero + box.val + flag_bonus;
 }

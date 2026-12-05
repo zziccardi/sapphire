@@ -28,7 +28,7 @@ impl testing.TestCase for MathTest {
   func test_subtraction() {
     let result = self.initial_val - 3;
     self.assert_eq(result, 7);
-    self.assert_false(result == 10);
+    self.assert_ne(result, 10);
   }
 }
 

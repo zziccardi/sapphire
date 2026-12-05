@@ -300,3 +300,153 @@ class TestStdlibModules(unittest.TestCase):
     self.assertEqual(py_utf8.sub("", 0, 1), "")
     self.assertEqual(py_utf8.sub("café", 1, 4), "afé")
 
+  def _check_with_checker(self, code: str) -> TypeChecker:
+    input_stream = InputStream(code)
+    lexer = SapphireLexer(input_stream)
+    lexer.removeErrorListeners()
+    stream = CommonTokenStream(lexer)
+    parser = SapphireParser(stream)
+    parser.removeErrorListeners()
+    tree = parser.program()
+    if parser.getNumberOfSyntaxErrors() > 0:
+      raise SyntaxError(f"Syntax error while parsing code:\n{code}")
+    ast = ASTBuilder().visit(tree)
+    checker = TypeChecker()
+    checker.check(ast)
+    return checker
+
+  def test_testing_assert_not_none_fail_and_warnings(self):
+    """Verifies assert_not_none unwrapping, optional typing, fail, and warnings."""
+    import sapphire.lib.std.testing as py_testing
+    from sapphire.common.errors import SapphireTypeError
+
+    # 1. Valid unwrapping via both testing.assert_not_none and self.assert_not_none
+    valid_code = """
+    import std.testing as testing;
+
+    struct Box {
+      let value: int;
+    }
+
+    struct Suite {}
+
+    impl testing.TestCase for Suite {
+      var func set_up() {}
+      var func tear_down() {}
+
+      @test
+      func test_unwrap() {
+        let maybe_box: Box? = Box { value = 7 };
+        let b: Box = self.assert_not_none(maybe_box);
+        self.expect_eq(b.value, 7);
+
+        let maybe_num: int? = 10;
+        let n: int = testing.assert_not_none(maybe_num, "expected number");
+        self.expect_eq(n + 5, 15);
+
+        // Ignoring the return value remains valid.
+        self.assert_not_none(maybe_num);
+
+        // Compound boolean expression must NOT trigger equality warning.
+        self.expect_true(n == 10 && b.value == 7);
+
+        if n < 0 {
+          self.fail("unreachable");
+          testing.fail();
+        }
+      }
+    }
+    """
+    checker = self._check_with_checker(valid_code)
+    self.assertEqual(checker.errors, [])
+    self.assertEqual(checker.warnings, [])
+
+    # 2. Non-optional argument rejected for all four *_none / *_not_none assertions
+    for fn_name in (
+      "assert_not_none",
+      "assert_none",
+      "expect_not_none",
+      "expect_none",
+    ):
+      bad_code = f"""
+      import std.testing as testing;
+      func t() {{
+        let x: int = 42;
+        testing.{fn_name}(x);
+      }}
+      """
+      with self.assertRaises(SapphireTypeError):
+        self._parse_and_check(bad_code)
+
+    # 3. Unidiomatic equality assertions emit warnings with suggestions
+    warn_code = """
+    import std.testing as testing;
+    struct WarnSuite {}
+    impl testing.TestCase for WarnSuite {
+      var func set_up() {}
+      var func tear_down() {}
+      @test
+      func test_warns() {
+        let a = 1;
+        let b = 2;
+        let opt: int? = none;
+        self.expect_true(a == b);
+        self.expect_true(a != b);
+        self.expect_false(a == b);
+        self.assert_false(a != b);
+        self.expect_true(opt == none);
+        testing.assert_true(opt != none);
+      }
+    }
+    """
+    warn_checker = self._check_with_checker(warn_code)
+    self.assertEqual(warn_checker.errors, [])
+    self.assertEqual(len(warn_checker.warnings), 6)
+    self.assertIn("self.expect_eq", warn_checker.warnings[0])
+    self.assertIn("self.expect_ne", warn_checker.warnings[1])
+    self.assertIn("self.expect_ne", warn_checker.warnings[2])
+    self.assertIn("self.assert_eq", warn_checker.warnings[3])
+    self.assertIn("self.expect_none", warn_checker.warnings[4])
+    self.assertIn("testing.assert_not_none", warn_checker.warnings[5])
+
+    # 4. Python runtime: assert_not_none returns unwrapped value (including falsy) & fail raises
+    ctx = py_testing.TestContext("unwrap_and_fail")
+    py_testing.set_active_context(ctx)
+    tc = py_testing.TestCase()
+    self.assertEqual(py_testing.assert_not_none(0), 0)
+    self.assertIs(tc.assert_not_none(False), False)
+    self.assertEqual(tc.assert_not_none(""), "")
+    with self.assertRaises(py_testing.TestFailure):
+      py_testing.fail("boom")
+    with self.assertRaises(py_testing.TestFailure):
+      tc.fail()
+    self.assertEqual(len(ctx.failures), 2)
+    self.assertEqual(ctx.failures[0]["message"], "boom")
+    self.assertEqual(ctx.failures[1]["message"], "Test failed")
+
+    # 5. Lua runtime: assert_not_none unboxes __is_opt & returns falsy values; fail aborts
+    out = self._run_lua("""
+      local testing = require("std.testing")
+      local ctx = testing.TestContext.init("lua_unwrap_and_fail")
+      testing.set_active_context(ctx)
+      local tc = testing.TestCase.init()
+
+      assert(testing.assert_not_none(0) == 0)
+      assert(tc:assert_not_none(false) == false)
+      assert(tc:assert_not_none("") == "")
+      local boxed = { __is_opt = true, __opt_val = 99 }
+      assert(testing.assert_not_none(boxed) == 99)
+      assert(tc:assert_not_none(boxed) == 99)
+
+      local ok1 = pcall(testing.fail, "lua boom")
+      assert(not ok1)
+      local ok2 = pcall(function() tc:fail() end)
+      assert(not ok2)
+      assert(#ctx.failures == 2)
+      assert(ctx.failures[1].message == "lua boom")
+      assert(ctx.failures[2].message == "Test failed")
+      print("OK")
+    """)
+    self.assertEqual(out, "OK")
+
+

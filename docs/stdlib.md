@@ -166,9 +166,10 @@ the test runner, refer to [testing.md](testing.md).
 
 * `trait TestCase`: Defines optional `set_up()` and `tear_down()` hooks for
   stateful test suites.
-* Fatal assertions (`assert_*`): Abort test execution on failure (`assert_eq`,
-  `assert_ne`, `assert_true`, `assert_false`, `assert_none`, `assert_not_none`,
-  `assert_almost_eq`).
+* Fatal assertions (`assert_*`, `fail`): Abort test execution on failure
+  (`assert_eq`, `assert_ne`, `assert_true`, `assert_false`, `assert_none`,
+  `assert_not_none` — which returns the unwrapped `T`, `assert_almost_eq`, and
+  `fail`).
 * Soft assertions (`expect_*`): Record failure diagnostics while allowing the
   test case to continue execution.
 
