@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { renderDocFile } from '../lib/markdown';
+import { renderDocFile, stripHtmlTags } from '../lib/markdown';
 import { DOC_PAGES, docFileExists } from './docs';
 
 const ALL_SITE_DOCS: Array<{ route: string; file: string }> = [
@@ -43,7 +43,7 @@ function githubHeadingSlug(rawHeading: string): string {
     .map((segment) =>
       segment.startsWith('`') && segment.endsWith('`')
         ? segment.slice(1, -1)
-        : segment.replace(/<[^>]+>/g, ''),
+        : stripHtmlTags(segment),
     )
     .join('');
   return plain

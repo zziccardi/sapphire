@@ -55,7 +55,7 @@ const SUPPORTED_LANGS = new Set([
   'txt',
 ]);
 
-function stripHtmlTags(input: string): string {
+export function stripHtmlTags(input: string): string {
   let result = '';
   let tagDepth = 0;
   for (let i = 0; i < input.length; i++) {

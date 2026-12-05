@@ -33,9 +33,12 @@
   `String.prototype.replace` when inserting highlighted code blocks so `$`
   patterns (`$$`, `$&`, `$'`) are never interpreted. Escape `<` as `\u003c` in
   inline JSON `<script>` tags, sanitize `javascript:`/`data:` URIs and HTML
-  attributes, keep `src/lib/highlight.ts` registered languages aligned with
-  `docs/*.md` fences, and guard async UI queries (e.g. Pagefind search) with a
-  monotonic request ID to drop stale responses.
+  attributes, never strip HTML tags with a single-pass regex like
+  `.replace(/<[^>]+>/g, '')` (triggers CodeQL
+  `js/incomplete-multi-character-sanitization`—reuse `stripHtmlTags` from
+  `src/lib/markdown.ts`), keep `src/lib/highlight.ts` registered languages
+  aligned with `docs/*.md` fences, and guard async UI queries (e.g. Pagefind
+  search) with a monotonic request ID to drop stale responses.
 - **Verification**: Run `npm test` and `npm run build` in `web/` after changes,
   and verify embedded Sapphire snippets (e.g., in `index.astro`) with
   `pipenv run sapphire check`.
