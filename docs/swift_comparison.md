@@ -47,7 +47,7 @@ delegation, and explicit fallibility**.
   Furthermore, bidirectional relationships (e.g. parent-child nodes, observer patterns, or delegate callbacks) form **retain cycles**, leading to silent memory leaks unless developers meticulously decorate references with `weak` or `unowned`. Destructors (`deinit`) execute only when reference counts drop to zero, leading to non-deterministic deallocation timings when instances are captured in background tasks.
 
 * **Sapphire's Solution**:
-  Sapphire eliminates universal ARC in favor of a predictable, stack-first hierarchy with lexical arenas and caller-driven ownership ([docs/SPEC.md (Memory Architecture)](SPEC.md#memory-architecture-arenas-smart-references)):
+  Sapphire eliminates universal ARC in favor of a predictable, stack-first hierarchy with lexical arenas and caller-driven ownership ([docs/SPEC.md (Memory Architecture)](SPEC.md#memory-architecture-arenas-and-smart-references)):
   1. **Stack Allocation by Default**: User-defined `struct` instances are stack-allocated by default with deterministic LIFO teardown. Destructors (`func __del__()`) execute predictably upon scope exit or loop jumps (`break`/`continue`), and local returns utilize compiler-enforced Return-Value Optimization (RVO) copy elision.
   2. **Lexical Arenas (`Arena`)**: Dynamic objects and prototypes live in explicit, lexically scoped arenas (`var arena = Arena(); let e = Entity { ... } in arena;`). When the arena exits its lexical block, all contained allocations are destroyed in bulk in zero-cost fashion. Compile-time **escape-checking** prevents inner-arena references from escaping into outer scopes or returning across function boundaries.
   3. **No Retain Cycles in Prototypes**: Cloned prototypes (`clone base`) delegate state live to their prototype without reference-counting cycles.
@@ -80,7 +80,7 @@ delegation, and explicit fallibility**.
   1. **No Classes**: All data types in Sapphire are `struct`s or `proto`s.
   2. **Syntactic Delegation (Auto-Forwarding)**: Structural inheritance (`struct Child: Parent1, Parent2`) is compile-time syntactic sugar for composition and generated forwarding methods ([docs/SPEC.md (Syntactic Delegation)](SPEC.md#syntactic-delegation-transparent-forwarding)). The compiler inlines parent layouts and resolves forwarded calls directly to static functions, incurring zero runtime indirection and enabling full inlining.
   3. **Strict Prohibition of Struct Up-Casting**: Up-casting a child struct to a parent struct type (e.g. `cat as Animal`) is statically rejected at compile time ([docs/SPEC.md (Prohibited Conversions)](SPEC.md#prohibited-conversions-with-the-as-operator)). Object slicing is physically impossible.
-  4. **Data-Only Prototypal State Delegation**: Dynamic inheritance is restricted to data fields via `proto` and `clone`. Methods defined in `impl` blocks are always dispatched statically based on concrete types ([docs/SPEC.md (Prototypal State Delegation)](SPEC.md#prototypal-state-delegation-proto-clone)).
+  4. **Data-Only Prototypal State Delegation**: Dynamic inheritance is restricted to data fields via `proto` and `clone`. Methods defined in `impl` blocks are always dispatched statically based on concrete types ([docs/SPEC.md (Prototypal State Delegation)](SPEC.md#prototypal-state-delegation-proto-and-clone)).
 
 ```swift
 // Swift: Class inheritance with vtable dynamic dispatch
@@ -127,7 +127,7 @@ boss.take_damage(amount = 20); // Statically resolved; zero vtable lookup
   Heterogeneous arrays (e.g. `[any Renderable]`) store arrays of existential containers, resulting in fragmented memory, pointer indirection, and unpredictable heap allocations.
 
 * **Sapphire's Solution**:
-  Sapphire achieves zero-vtable heterogeneous trait collections without fat pointers or existential containers ([docs/SPEC.md (Traits)](SPEC.md#traits-compile-time-contracts-implicit-subtyping)):
+  Sapphire achieves zero-vtable heterogeneous trait collections without fat pointers or existential containers ([docs/SPEC.md (Traits)](SPEC.md#traits-compile-time-contracts-and-implicit-subtyping)):
   1. **Compiler-Synthesized Tagged Unions**: An array typed as `[Renderable]` does not use boxed containers or witness tables. Instead, the native compiler inspects all concrete struct types implementing `Renderable` and synthesizes an internal closed tagged union (sum type).
   2. **Contiguous Memory & Direct Jump Tables**: Heterogeneous trait collections are stored contiguously in memory. Iteration and method calls compile into inlinable branch/jump tables that dispatch directly to concrete static functions.
   3. **No Silent Heap Boxing**: Structs stored in trait collections never trigger silent heap promotions.
@@ -206,7 +206,7 @@ guard let cfg ?= load_config("settings.json") else {
   Swift provides six distinct access control levels: `open`, `public`, `package`, `internal` (default), `fileprivate`, and `private`. Developers must annotate individual struct fields, properties, initializers, and methods with these specifiers. This results in visual clutter, boilerplate member-wise initializers, and complex inheritance-visibility interactions (e.g. `open` vs `public` for subclassing).
 
 * **Sapphire's Solution**:
-  Sapphire intentionally omits member-level access control keywords in favor of a **module-manifest and construction-contract encapsulation model** ([docs/SPEC.md (Member Encapsulation)](SPEC.md#member-encapsulation-via-construction-contract) & [Module System](SPEC.md#module-system-encapsulation)):
+  Sapphire intentionally omits member-level access control keywords in favor of a **module-manifest and construction-contract encapsulation model** ([docs/SPEC.md (Member Encapsulation)](SPEC.md#member-encapsulation-via-construction-contract) & [Module System](SPEC.md#module-system-and-encapsulation)):
   1. **Module-Private by Default**: All top-level symbols (`struct`, `enum`, `trait`, `func`) are private to their source file unless explicitly listed in a single `export { ... }` block.
   2. **Encapsulation via Construction Contracts**:
      * **Plain-Old-Data Structs (no `__init__`)**: Structs without a custom constructor (e.g. `Vector2`, `Point`) have transparent, publicly readable and writable fields. No boilerplate getters and setters.
@@ -269,7 +269,7 @@ while !anim.is_done() {
   Swift requires a substantial runtime layer, dynamic metadata tables, and the LLVM compiler toolchain. Embedding Swift as a guest scripting language inside a game engine or simulation runtime is difficult. Furthermore, Swift provides no native mechanism for live code hot-reloading without terminating process state.
 
 * **Sapphire's Solution**:
-  Sapphire is designed specifically for scripting host interoperability and instant developer feedback ([docs/SPEC.md (Host Runtime Interoperability)](SPEC.md#host-runtime-interoperability-annotations)):
+  Sapphire is designed specifically for scripting host interoperability and instant developer feedback ([docs/SPEC.md (Host Runtime Interoperability)](SPEC.md#host-runtime-interoperability-and-annotations)):
   1. **Native Host Annotations**: Host engine symbols are bound effortlessly using `@extern var love: LoveEngine;` and callbacks are exported with `@export("love.update") func update(dt: float)`.
   2. **Live Hot-Reloading (`sapphire run --dev`)**: In dev mode, Sapphire recompiles modified files on the fly, patches prototype metatables in place without losing active application/game state, and invokes `@on_reload` lifecycle hooks.
   3. **Multi-Backend Transpilation**: Compiles directly to clean Python and Lua 5.1 (e.g. for Love2D) with standard V3 source maps (`.lua.map`) and runtime call-stack demangling.

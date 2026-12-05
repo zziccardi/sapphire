@@ -8,7 +8,7 @@ const comparisons = [
     title: 'Sapphire vs C++',
     tagline: 'Deterministic RAII and structural delegation without headers, vtables, or undefined behavior.',
     highlights: [
-      'No virtual-method tables by default; traits use static monomorphization',
+      'No virtual-method tables by default; traits dispatch statically at compile time',
       'No struct up-casting or object slicing',
       'No throwable exceptions or invisible stack unwinding',
     ],
@@ -16,31 +16,31 @@ const comparisons = [
   {
     slug: 'lua',
     title: 'Sapphire vs Lua',
-    tagline: 'Static typing, explicit mutability, and lexical arenas vs dynamic tables and metatables.',
+    tagline: 'Static types, explicit mutability, and scoped arenas vs dynamic tables and metatables.',
     highlights: [
-      'Compile-time null safety (T?, guard ?=) instead of pervasive runtime nil',
-      'Structs, traits, and opt-in proto/clone with CoW instead of manual metatables',
-      'Explicit var mutability, call-site exclusivity, and deterministic RAII cleanup',
+      'Catch missing values at compile time (T?, guard ?=) instead of runtime nil errors',
+      'Typed structs, traits, and opt-in proto/clone templates instead of manual metatables',
+      'Explicit var mutability, scope-bound exclusivity, and automatic scope-exit cleanup',
     ],
   },
   {
     slug: 'rust',
     title: 'Sapphire vs Rust',
-    tagline: 'Scope-bound reference exclusivity vs explicit lifetimes and borrow-checker annotations.',
+    tagline: 'Scope-bound exclusivity vs explicit lifetimes and borrow-checker annotations.',
     highlights: [
-      'Call-site aliasing checks without lifetime parameters',
-      'Lexical Arenas & proto/clone for cyclic or dynamic graphs',
-      'Optionals (T?) and guard clauses instead of Result/Option turbofish',
+      'Call-site scope-bound exclusivity checks without lifetime parameters',
+      'Scoped Arenas and proto/clone for cyclic or dynamic object graphs',
+      'Optionals (T?) and guard clauses for concise, readable error handling',
     ],
   },
   {
     slug: 'swift',
     title: 'Sapphire vs Swift',
-    tagline: 'Familiar guard/optional ergonomics with deterministic RAII instead of ARC.',
+    tagline: 'Familiar guard and optional ergonomics with deterministic scope-exit cleanup instead of ARC.',
     highlights: [
-      'Deterministic __del__ destructors & RVO instead of reference counting cycles',
+      'Deterministic __del__ cleanup without reference-counting cycles',
       'Explicit var mutability in parameters and methods',
-      'Opt-in prototypal delegation for rapid game/simulation iteration',
+      'Opt-in live prototypes for rapid game and simulation iteration',
     ],
   },
 ];

@@ -214,5 +214,5 @@ func wsgi_handler(
 
 See the full runnable example in `samples/python_interop.sp`, and consult
 [Standard library](stdlib.md#love2d-game-engine-bindings-liblove2d) and
-[Language specification](SPEC.md#host-runtime-interoperability-annotations) for
+[Language specification](SPEC.md#host-runtime-interoperability-and-annotations) for
 complete details.

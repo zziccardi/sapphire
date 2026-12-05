@@ -155,6 +155,13 @@ struct Position {
   var y: float = 0.0;
 }
 
+impl Position {
+  var func move_by(dx: float, dy: float) {
+    self.x += dx;
+    self.y += dy;
+  }
+}
+
 struct Health {
   var hp: int = 100;
 }
@@ -188,10 +195,24 @@ func apply_hit(var target: Damageable, dmg: int) {
 
 func main() {
   var hero = Player { name = "Aria", x = 4.0, y = 8.0 };
+  hero.move_by(dx = 2.0, dy = -1.0);  // Forwarded from Position
   apply_hit(target = hero, dmg = 35);
   print(f"{hero.name} at ({hero.x}, {hero.y}) has {hero.hp} HP");
 }
 ```
+
+### Struct delegation vs. prototypes
+
+Both `struct Child: Parent1, Parent2` and `proto` / `clone` use the word
+*delegation*, but they solve different problems at different stages:
+
+| Aspect | `struct Child: Parent1, Parent2` | `proto` + `clone` |
+| :--- | :--- | :--- |
+| **When it happens** | Compile time (type-level) | Runtime (instance-level) |
+| **What is shared** | Fields **and** inherent/trait methods (static dispatch) | **Data-only** live field values (`__proto__`); methods stay static on the type |
+| **Parents** | Multiple parent structs | Single live prototype instance (`__proto__`) |
+| **Live updates** | No—each instance owns its own inlined fields | Yes—edits to `base` flow live to unshadowed fields on clones (CoW on nested edits) |
+| **Allocation** | Standard owned value (no `Arena` needed) | Must live inside a scoped `Arena` (`in arena`) |
 
 ## Construction-contract encapsulation
 

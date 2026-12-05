@@ -90,7 +90,7 @@ Sapphire separates **data composition**, **static polymorphism**, and
 3. **Opt-in prototypes (`proto` & `clone`)**: When you actually want
    Lua-style prototype sharing, `proto` gives you typed dynamic field
    delegation with **Copy-on-Write (CoW)** isolation on nested mutations
-   ([docs/SPEC.md (Prototypal State Delegation)](SPEC.md#prototypal-state-delegation-proto-clone)).
+   ([docs/SPEC.md (Prototypal State Delegation)](SPEC.md#prototypal-state-delegation-proto-and-clone)).
 
 ```lua
 -- Lua: Manual metatable prototype setup

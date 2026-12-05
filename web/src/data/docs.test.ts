@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { renderDocFile } from '../lib/markdown';
+import { renderDocFile, stripHtmlTags } from '../lib/markdown';
 import { DOC_PAGES, docFileExists } from './docs';
 
 const ALL_SITE_DOCS: Array<{ route: string; file: string }> = [
@@ -34,6 +34,50 @@ const REGISTERED_FENCE_LANGS = new Set([
   'mermaid',
 ]);
 
+function githubHeadingSlug(rawHeading: string): string {
+  // Preserve inline code span text verbatim (e.g. `Coroutine<T>`) while
+  // stripping raw HTML tags outside backticks, matching GitHub's slugger
+  // (which converts each space to '-' without collapsing consecutive hyphens).
+  const plain = rawHeading
+    .split(/(`[^`]*`)/)
+    .map((segment) =>
+      segment.startsWith('`') && segment.endsWith('`')
+        ? segment.slice(1, -1)
+        : stripHtmlTags(segment),
+    )
+    .join('');
+  return plain
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9_\s-]/g, '')
+    .replace(/ /g, '-');
+}
+
+function extractGithubHeadingIds(rawMarkdown: string): Set<string> {
+  const ids = new Set<string>();
+  const counts = new Map<string, number>();
+  let inCodeFence = false;
+  for (const line of rawMarkdown.split(/\r?\n/)) {
+    if (line.startsWith('```')) {
+      inCodeFence = !inCodeFence;
+      continue;
+    }
+    if (inCodeFence) {
+      continue;
+    }
+    const match = /^#{1,6}\s+(.+?)\s*$/.exec(line);
+    const headingText = match?.[1];
+    if (!headingText) {
+      continue;
+    }
+    const base = githubHeadingSlug(headingText);
+    const seen = counts.get(base) ?? 0;
+    counts.set(base, seen + 1);
+    ids.add(seen === 0 ? base : `${base}-${seen}`);
+  }
+  return ids;
+}
+
 describe('documentation registry', () => {
   it('all doc files exist in docs/', () => {
     for (const doc of DOC_PAGES) {
@@ -51,7 +95,10 @@ describe('documentation registry', () => {
       ? path.resolve(process.cwd(), '../docs')
       : path.resolve(process.cwd(), 'docs');
 
-    const renderedByRoute = new Map<string, { html: string; ids: Set<string>; file: string }>();
+    const renderedByRoute = new Map<
+      string,
+      { html: string; ids: Set<string>; githubIds: Set<string>; file: string }
+    >();
 
     for (const entry of ALL_SITE_DOCS) {
       const raw = fs.readFileSync(path.resolve(docsDir, entry.file), 'utf-8');
@@ -68,13 +115,20 @@ describe('documentation registry', () => {
       for (const idMatch of rendered.html.matchAll(/<h[1-6]\s+id="([^"]+)"/g)) {
         ids.add(idMatch[1]);
       }
-      renderedByRoute.set(entry.route, { html: rendered.html, ids, file: entry.file });
+      const githubIds = extractGithubHeadingIds(raw);
+      renderedByRoute.set(entry.route, {
+        html: rendered.html,
+        ids,
+        githubIds,
+        file: entry.file,
+      });
     }
 
     const brokenAnchors: string[] = [];
+    const brokenGithubAnchors: string[] = [];
     const unrewrittenLinks: string[] = [];
 
-    for (const [route, { html, ids, file }] of renderedByRoute.entries()) {
+    for (const [route, { html, ids, githubIds, file }] of renderedByRoute.entries()) {
       for (const hrefMatch of html.matchAll(/<a\s+[^>]*href="([^"]+)"/g)) {
         const href = hrefMatch[1];
         if (href.startsWith('http://') || href.startsWith('https://') || href.startsWith('mailto:')) {
@@ -88,6 +142,9 @@ describe('documentation registry', () => {
           if (anchor && !ids.has(anchor)) {
             brokenAnchors.push(`${file} -> ${href}`);
           }
+          if (anchor && !githubIds.has(anchor)) {
+            brokenGithubAnchors.push(`${file} -> ${href}`);
+          }
           continue;
         }
         const hashIdx = href.indexOf('#');
@@ -95,8 +152,13 @@ describe('documentation registry', () => {
           const targetRoute = href.slice(0, hashIdx);
           const anchor = href.slice(hashIdx + 1);
           const target = renderedByRoute.get(targetRoute);
-          if (target && anchor && !target.ids.has(anchor)) {
-            brokenAnchors.push(`${file} (${route}) -> ${href}`);
+          if (target && anchor) {
+            if (!target.ids.has(anchor)) {
+              brokenAnchors.push(`${file} (${route}) -> ${href}`);
+            }
+            if (!target.githubIds.has(anchor)) {
+              brokenGithubAnchors.push(`${file} (${route}) -> ${href}`);
+            }
           }
         }
       }
@@ -104,5 +166,9 @@ describe('documentation registry', () => {
 
     expect(unrewrittenLinks).toEqual([]);
     expect(brokenAnchors).toEqual([]);
+    expect(
+      brokenGithubAnchors,
+      'anchors must match both Astro and GitHub heading slugs (avoid & or extra punctuation in linked headings)',
+    ).toEqual([]);
   }, 30000);
 });
