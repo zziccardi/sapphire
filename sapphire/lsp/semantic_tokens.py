@@ -196,9 +196,10 @@ class SemanticTokensTypeChecker(TypeChecker):
       self.current_node = old_node
       self._in_monomorphization = old_mono
 
-  def generic_visit(self, node: ASTNode) -> Any:
+  def generic_visit(self, node: ASTNode | None) -> Any:
     # Safely traverse sub-nodes for semantic token generation without raising
     # NotImplementedError
+    assert node is not None
     for f in dataclass_fields(node):
       value = getattr(node, f.name)
       if isinstance(value, ASTNode):
