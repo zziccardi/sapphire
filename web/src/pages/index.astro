@@ -253,7 +253,7 @@ sapphire test`,
         <div class="mt-9 flex flex-wrap items-center justify-center gap-3.5">
           <a
             href={withBase('/playground')}
-            class="inline-flex items-center gap-2 rounded-xl bg-[var(--accent-primary)] px-5 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[var(--accent-hover)]"
+            class="inline-flex items-center gap-2 rounded-xl bg-[var(--accent-solid)] px-5 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[var(--accent-solid-hover)]"
           >
             Try in Playground
             <span aria-hidden="true">&rarr;</span>
@@ -525,24 +525,38 @@ sapphire test`,
 
 <script is:inline>
   (() => {
-    const buttons = document.querySelectorAll('.tab-btn');
+    const buttons = Array.from(document.querySelectorAll('.tab-btn'));
     const panels = document.querySelectorAll('[data-tab-panel]');
-    buttons.forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const target = btn.getAttribute('data-tab-target');
-        buttons.forEach((b) => {
-          const active = b.getAttribute('data-tab-target') === target;
-          b.setAttribute('aria-selected', String(active));
-          b.className = active
-            ? 'tab-btn rounded-lg border px-3.5 py-2 text-sm font-medium transition-colors border-[var(--accent-primary)] bg-[var(--accent-glow)] text-[var(--accent-primary)]'
-            : 'tab-btn rounded-lg border px-3.5 py-2 text-sm font-medium transition-colors border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]';
-        });
-        panels.forEach((panel) => {
-          panel.classList.toggle(
-            'hidden',
-            panel.getAttribute('data-tab-panel') !== target,
-          );
-        });
+    const activate = (btn) => {
+      const target = btn.getAttribute('data-tab-target');
+      buttons.forEach((b) => {
+        const active = b.getAttribute('data-tab-target') === target;
+        b.setAttribute('aria-selected', String(active));
+        b.className = active
+          ? 'tab-btn rounded-lg border px-3.5 py-2 text-sm font-medium transition-colors border-[var(--accent-primary)] bg-[var(--accent-glow)] text-[var(--accent-primary)]'
+          : 'tab-btn rounded-lg border px-3.5 py-2 text-sm font-medium transition-colors border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]';
+      });
+      panels.forEach((panel) => {
+        panel.classList.toggle(
+          'hidden',
+          panel.getAttribute('data-tab-panel') !== target,
+        );
+      });
+    };
+
+    buttons.forEach((btn, idx) => {
+      btn.addEventListener('click', () => activate(btn));
+      btn.addEventListener('keydown', (e) => {
+        let nextIdx = -1;
+        if (e.key === 'ArrowRight') nextIdx = (idx + 1) % buttons.length;
+        else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + buttons.length) % buttons.length;
+        else if (e.key === 'Home') nextIdx = 0;
+        else if (e.key === 'End') nextIdx = buttons.length - 1;
+        if (nextIdx >= 0) {
+          e.preventDefault();
+          buttons[nextIdx].focus();
+          activate(buttons[nextIdx]);
+        }
       });
     });
   })();
