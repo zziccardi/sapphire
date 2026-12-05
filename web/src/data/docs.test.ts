@@ -7,7 +7,9 @@ import { DOC_PAGES, docFileExists } from './docs';
 const ALL_SITE_DOCS: Array<{ route: string; file: string }> = [
   ...DOC_PAGES.map((d) => ({ route: `/docs/${d.slug}`, file: d.file })),
   { route: '/compare/cpp', file: 'cpp_comparison.md' },
+  { route: '/compare/go', file: 'go_comparison.md' },
   { route: '/compare/lua', file: 'lua_comparison.md' },
+  { route: '/compare/python', file: 'python_comparison.md' },
   { route: '/compare/rust', file: 'rust_comparison.md' },
   { route: '/compare/swift', file: 'swift_comparison.md' },
 ];
@@ -27,6 +29,7 @@ const REGISTERED_FENCE_LANGS = new Set([
   'cpp',
   'c++',
   'c',
+  'go',
   'swift',
   'json',
   'text',

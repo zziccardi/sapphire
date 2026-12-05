@@ -29,9 +29,11 @@ const DOC_LINK_MAP: Record<string, string> = {
   'style_guide.md': '/docs/style-guide',
   'testing.md': '/docs/testing',
   'ai_agents.md': '/docs/ai-agents',
-  'lua_comparison.md': '/compare/lua',
-  'rust_comparison.md': '/compare/rust',
   'cpp_comparison.md': '/compare/cpp',
+  'go_comparison.md': '/compare/go',
+  'lua_comparison.md': '/compare/lua',
+  'python_comparison.md': '/compare/python',
+  'rust_comparison.md': '/compare/rust',
   'swift_comparison.md': '/compare/swift',
 };
 
@@ -49,6 +51,7 @@ const SUPPORTED_LANGS = new Set([
   'cpp',
   'c++',
   'c',
+  'go',
   'swift',
   'json',
   'text',

@@ -14,6 +14,16 @@ const comparisons = [
     ],
   },
   {
+    slug: 'go',
+    title: 'Sapphire vs Go',
+    tagline: 'Compile-time null safety, explicit immutability, and block-scoped RAII vs nil pointers and GC.',
+    highlights: [
+      'Explicit optionals (T?) and guard clauses instead of nil pointers and if err != nil boilerplate',
+      'Const-reference defaults and scope-bound exclusivity instead of unchecked mutable pointers and slices',
+      'Block-scoped LIFO cleanup (__del__) and exhaustive enum match instead of function-scoped defer and iota',
+    ],
+  },
+  {
     slug: 'lua',
     title: 'Sapphire vs Lua',
     tagline: 'Static types, explicit mutability, and scoped arenas vs dynamic tables and metatables.',
@@ -21,6 +31,16 @@ const comparisons = [
       'Catch missing values at compile time (T?, guard ?=) instead of runtime nil errors',
       'Typed structs, traits, and opt-in proto/clone templates instead of manual metatables',
       'Explicit var mutability, scope-bound exclusivity, and automatic scope-exit cleanup',
+    ],
+  },
+  {
+    slug: 'python',
+    title: 'Sapphire vs Python',
+    tagline: 'Python-like readability with compile-time type safety, explicit mutability, and deterministic cleanup.',
+    highlights: [
+      'Enforced static types and optionals (T?) instead of optional type hints and runtime None errors',
+      'Explicit var parameters and scope-bound exclusivity instead of shared mutable references everywhere',
+      'Automatic LIFO __del__ teardown and explicit fallibility instead of with blocks and exceptions',
     ],
   },
   {
@@ -48,7 +68,7 @@ const comparisons = [
 
 <BaseLayout
   title="Language Comparisons | Sapphire"
-  description="How Sapphire compares with C++, Lua, Rust, and Swift."
+  description="How Sapphire compares with C++, Go, Lua, Python, Rust, and Swift."
 >
   <section class="mx-auto max-w-6xl px-4 py-14 sm:px-6 lg:px-8">
     <div class="max-w-2xl">
@@ -57,7 +77,7 @@ const comparisons = [
       </h1>
       <p class="mt-3 text-[var(--text-secondary)]">
         Side-by-side design trade-offs, memory models, and code examples comparing
-        Sapphire with C++, Lua, Rust, and Swift.
+        Sapphire with C++, Go, Lua, Python, Rust, and Swift.
       </p>
     </div>
 

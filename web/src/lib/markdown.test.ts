@@ -18,7 +18,9 @@ describe('markdown helpers', () => {
     );
     expect(rewriteMarkdownHref('ai_agents.md#common-agent-pitfalls')).toBe('/docs/ai-agents#common-agent-pitfalls');
     expect(rewriteMarkdownHref('host_interop.md#love2d-interop')).toBe('/docs/host-interop#love2d-interop');
+    expect(rewriteMarkdownHref('go_comparison.md')).toBe('/compare/go');
     expect(rewriteMarkdownHref('lua_comparison.md')).toBe('/compare/lua');
+    expect(rewriteMarkdownHref('python_comparison.md')).toBe('/compare/python');
     expect(rewriteMarkdownHref('rust_comparison.md')).toBe('/compare/rust');
     expect(rewriteMarkdownHref('https://example.com')).toBe('https://example.com');
   });
