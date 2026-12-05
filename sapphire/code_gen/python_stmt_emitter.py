@@ -1737,7 +1737,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
           self.emit(f"{iter_tmp} = ")
           self.visit(node.iterable)
           k_py = self._declare_local_var(node.key_var)
-          v_py = self._declare_local_var(node.val_var)
+          v_py = self._declare_local_var(node.val_var or node.loop_var)
           self.newline()
           self.emit(
             f"for {k_py}, {v_py} in _sapphire_unwrap_read({iter_tmp}).items():"
@@ -1746,7 +1746,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
         else:
           iter_code = self.capture_expr(node.iterable)
           k_py = self._declare_local_var(node.key_var)
-          v_py = self._declare_local_var(node.val_var)
+          v_py = self._declare_local_var(node.val_var or node.loop_var)
           self.newline()
           self.emit(
             f"for {k_py}, {v_py} in _sapphire_unwrap_read({iter_code}).items():"
@@ -1758,13 +1758,13 @@ class PythonStmtMixin(_PythonTranspilerBase):
           self.newline()
           self.emit(f"{iter_tmp} = ")
           self.visit(node.iterable)
-          v_py = self._declare_local_var(node.val_var)
+          v_py = self._declare_local_var(node.val_var or node.loop_var)
           self.newline()
           self.emit(f"for {idx_tmp}, {v_py} in enumerate({iter_tmp}):")
           self._unwrap_writebacks[v_py] = ("index", iter_tmp, idx_tmp)
         else:
           iter_code = self.capture_expr(node.iterable)
-          v_py = self._declare_local_var(node.val_var)
+          v_py = self._declare_local_var(node.val_var or node.loop_var)
           self.newline()
           self.emit(f"for {v_py} in {iter_code}:")
 

@@ -349,7 +349,7 @@ class DeclVisitorMixin(_TypeCheckerBase):
 
   def _check_missing_return(
     self,
-    func_decl: FuncDeclNode,
+    func_decl: FuncDeclNode | TraitMemberNode,
     func_type: FunctionType,
   ) -> None:
     """Verifies that non-void, non-coroutine, non-extern functions return on all

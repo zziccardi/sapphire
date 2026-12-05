@@ -67,6 +67,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     `if`/`guard`.
     """
     expr_type = self.visit(binding.expr)
+    unwrapped_type: Type = expr_type
     is_borrowed_unwrap = False
     if binding.is_unwrap:
       if not isinstance(expr_type, OptionalType):
@@ -548,7 +549,11 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     then_term = (
       self._block_terminates(node.then_block)
       if isinstance(node.then_block, BlockNode)
-      else self._statement_terminates(node.then_block)
+      else (
+        self._statement_terminates(node.then_block)
+        if node.then_block is not None
+        else False
+      )
     )
     if node.else_block:
       saved_frozen = list(self.symbol_table.current_scope.frozen_lvalues)

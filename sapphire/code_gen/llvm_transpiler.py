@@ -156,7 +156,9 @@ class LLVMTranspiler(BaseTranspiler):
   # AST visitor dispatcher
   # -------------------------------------------------------------------------
 
-  def visit(self, node: ASTNode) -> Any:
+  def visit(self, node: ASTNode | None) -> Any:
+    if node is None:
+      return None
     method_name = f"visit_{type(node).__name__}"
     visitor = getattr(self, method_name, self.generic_visit)
     return visitor(node)

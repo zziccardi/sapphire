@@ -181,7 +181,7 @@ class SemanticTokensTypeChecker(TypeChecker):
     self.current_enum: EnumType | None = None
     self._in_monomorphization: bool = False
 
-  def visit(self, node: ASTNode) -> Any:
+  def visit(self, node: ASTNode | None) -> Any:
     old_node = self.current_node
     old_mono = self._in_monomorphization
     self.current_node = node
@@ -189,7 +189,7 @@ class SemanticTokensTypeChecker(TypeChecker):
       self._in_monomorphization = True
     try:
       res = super().visit(node)
-      if res is not None:
+      if node is not None and res is not None:
         self.node_types[node] = res
       return res
     finally:

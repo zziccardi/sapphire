@@ -958,9 +958,9 @@ class BaseTranspiler(ABC):
         if ret_names:
           self.func_return_types[decl.name] = ret_names
 
-    self.proto_structs: set[str] = set()
-    self.struct_destructible_fields: dict[str, list[str]] = {}
-    self.struct_parent_names: dict[str, list[str]] = {}
+    self.proto_structs = set()
+    self.struct_destructible_fields = {}
+    self.struct_parent_names = {}
     self.structs_with_destructor = {"Arena", "Ref", "SharedRef"}
     self._struct_decl_map: dict[str, StructDeclNode] = {}
     self._local_parent_names: set[str] = set()

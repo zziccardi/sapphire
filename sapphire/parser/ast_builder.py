@@ -12,7 +12,7 @@ from typing import Any
 
 from antlr4.ParserRuleContext import ParserRuleContext
 from antlr4.Token import Token
-from antlr4.tree.Tree import TerminalNode
+from antlr4.tree.Tree import TerminalNodeImpl
 
 from sapphire.common.errors import SapphireSyntaxError
 from sapphire.parser.ast import (
@@ -318,16 +318,16 @@ class ASTBuilder(SapphireVisitor):
   ) -> ImplBlockNode:
     trait_name = None
     if ctx.traitName is not None:
-      tn = ctx.traitName
+      tn: Any = ctx.traitName
       trait_name = (
         tn.getText()
-        if isinstance(tn, (ParserRuleContext, TerminalNode))
+        if isinstance(tn, (ParserRuleContext, TerminalNodeImpl))
         else (tn.text if isinstance(tn, Token) else str(tn))
       )
-    sn = ctx.structName
+    sn: Any = ctx.structName
     struct_name = (
       sn.getText()
-      if isinstance(sn, (ParserRuleContext, TerminalNode))
+      if isinstance(sn, (ParserRuleContext, TerminalNodeImpl))
       else (sn.text if isinstance(sn, Token) else str(sn))
     )
     tpl = ctx.typeParamList()
@@ -572,9 +572,10 @@ class ASTBuilder(SapphireVisitor):
 
   def visitType(self, ctx: Any) -> TypeNode:
     if ctx.QUESTION():
-      return OptionalTypeNode(
+      base: Any = (
         self.visit(ctx.type_()) if ctx.type_() else self.visitChildren(ctx)
       )
+      return OptionalTypeNode(base)
     elif ctx.baseType():
       return self.visit(ctx.baseType())
     elif ctx.functionType():
@@ -957,10 +958,10 @@ class ASTBuilder(SapphireVisitor):
     return CloneNode(expr, initializer_block, arena_expr)
 
   def visitMoveExpr(self, ctx: Any) -> MoveNode:
-    ident = ctx.IDENTIFIER()
+    ident: Any = ctx.IDENTIFIER()
     name = ident.getText()
     node = MoveNode(name)
-    token = ident.getSymbol() if isinstance(ident, TerminalNode) else None
+    token = ident.getSymbol() if isinstance(ident, TerminalNodeImpl) else None
     if token is not None:
       node.name_span = SourceSpan(
         start_line=token.line, start_column=token.column, length=len(name)
@@ -1280,6 +1281,7 @@ class ASTBuilder(SapphireVisitor):
 
         if tokens.LA(1) != Token.EOF:
           extra_tok = tokens.LT(1)
+          assert extra_tok is not None
           tok_line = extra_tok.line + expr_line_offset
           tok_col = (
             extra_tok.column + expr_col_offset
@@ -1390,10 +1392,12 @@ class ASTBuilder(SapphireVisitor):
   def visitStructInitField(
     self, ctx: Any
   ) -> ArgumentNode:
-    ident = ctx.IDENTIFIER()
+    ident: Any = ctx.IDENTIFIER()
     name = ident.getText()
     expr_ctx = ctx.expression()
-    name_token = ident.getSymbol() if isinstance(ident, TerminalNode) else None
+    name_token = (
+      ident.getSymbol() if isinstance(ident, TerminalNodeImpl) else None
+    )
     if expr_ctx is None:
       raise SapphireSyntaxError(
         f"Field '{name}' in struct initializer must be assigned an expression "

@@ -372,8 +372,10 @@ class LuaTranspiler(
   # Visitor Dispatcher
   # ==========================================
 
-  def visit(self, node: ASTNode) -> None:
+  def visit(self, node: ASTNode | None) -> None:
     """Visit an AST node and emit its corresponding Lua code."""
+    if node is None:
+      return
     if self.source_map_builder and node.start_line is not None:
       src = self.source_file
       if src:

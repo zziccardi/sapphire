@@ -288,7 +288,9 @@ class DeclarationPass:
         )
 
       if sub_ast is not None:
-        DeclarationPass._mark_file_uri(sub_ast, from_fs_path(mod_file_path))
+        mod_uri = from_fs_path(mod_file_path)
+        if mod_uri:
+          DeclarationPass._mark_file_uri(sub_ast, mod_uri)
 
         from sapphire.semantics.type_checker import TypeChecker
 

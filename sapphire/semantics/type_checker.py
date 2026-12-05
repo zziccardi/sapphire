@@ -764,7 +764,7 @@ class TypeChecker(
       self.context.record_type(node, res)
     return res
 
-  def generic_visit(self, node: ASTNode) -> Any:
+  def generic_visit(self, node: ASTNode | None) -> Any:
     """Default fallback when no specific visitor method is defined."""
     raise NotImplementedError(
       f"No visit_{node.__class__.__name__} method defined."

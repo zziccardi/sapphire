@@ -478,6 +478,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
 
         src_t = self.get_inferred_type(node.expr)
         src_base = src_t.base_type if isinstance(src_t, OptionalType) else src_t
+        assert isinstance(node.target_type, OptionalTypeNode)
         inner = node.target_type.base_type
         target = inner.name if isinstance(inner, BasicTypeNode) else str(inner)
         if isinstance(src_base, PrimitiveType) and (
@@ -749,7 +750,10 @@ class LuaStmtMixin(_LuaTranspilerBase):
           default_expr = get_default_value_for_type_node(val_type)
           if default_expr:
             defaults.append(self.capture_expr(default_expr))
-            if default_expr.lit_type != "none":
+            if not (
+              isinstance(default_expr, LiteralNode)
+              and default_expr.lit_type == "none"
+            ):
               has_non_nil = True
           else:
             defaults.append("nil")
@@ -903,6 +907,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
 
       if has_index_target and len(node.targets) == 1:
         target = node.targets[0]
+        assert isinstance(target, IndexExprNode)
         if self._is_map_expr(target.array):
           setter = "_SP_RT._sapphire_map_set"
         elif self._is_non_opt_array_expr(target.array):

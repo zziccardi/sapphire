@@ -1,5 +1,6 @@
 """Semantic lint checks for Sapphire."""
 
+from collections.abc import Sequence
 from typing import Any
 
 from sapphire.parser.ast import (
@@ -298,7 +299,7 @@ def check_if_contains_access(checker: Any, node: IfNode) -> None:
 
 
 def check_guard_contains_access(
-  checker: Any, guard_node: GuardStmtNode, remaining_stmts: list[ASTNode]
+  checker: Any, guard_node: GuardStmtNode, remaining_stmts: Sequence[ASTNode]
 ) -> None:
   """Warns on `guard map.contains(k)` followed by `map[k]` / `map.get(k)`."""
   if not remaining_stmts:
