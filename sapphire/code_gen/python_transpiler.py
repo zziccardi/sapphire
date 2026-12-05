@@ -56,7 +56,11 @@ from sapphire.parser.ast import (
 @TranspilerRegistry.register(
   aliases=["python", "py"], display_name="Python", default_extension=".py"
 )
-class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
+class PythonTranspiler(
+  PythonStmtMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  PythonExprMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  BaseTranspiler,
+):
   """AST visitor to transpile Sapphire code to Python."""
 
   def _mangle_name(self, name: str) -> str:
@@ -84,13 +88,13 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
       return ".".join(self._mangle_name(part) for part in name.split("."))
     return self._mangle_name(name)
 
-  def _resolve_var_name(self, raw_name: str) -> str:
+  def _resolve_var_name(self, name: str) -> str:
     """Resolves a Sapphire variable name through lexical shadowing and keyword
     mangling.
     """
-    if raw_name in self._identifier_map:
-      return self._identifier_map[raw_name]
-    return self._mangle_name(raw_name)
+    if name in self._identifier_map:
+      return self._identifier_map[name]
+    return self._mangle_name(name)
 
   def _declare_local_var(self, raw_name: str) -> str:
     """Declares a local variable in the current lexical scope, alpha-renaming if
@@ -130,6 +134,9 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
     # Python-specific metadata & scoping state
     self.struct_traits: dict[str, set[str]] = {}
     self._current_struct_name: str | None = None
+    self.testing_alias: str = "testing"
+    self._slotted_structs: set[str] = set()
+    self._struct_slot_names: dict[str, set[str]] = {}
     self.clone_helper_counter = 0
     self._lexical_scopes: list[set[str]] = []
     self._current_func_globals: set[str] = set()
@@ -149,12 +156,12 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
       self._py_lineno += 1
     self.emit("\n" + "  " * self.indent_level)
 
-  def record_line(self, sp_line: int) -> None:
+  def record_line(self, sp_line: int | None) -> None:
     """Records a mapping from the current Python output line to a Sapphire
     source
     line.
     """
-    if sp_line and sp_line > 0:
+    if sp_line is not None and sp_line > 0:
       self._line_map[self._py_lineno] = sp_line
 
   @staticmethod
@@ -227,12 +234,15 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
 
     # Detect testing module import alias
     self.testing_alias = "testing"
-    for imp in getattr(program, "imports", []):
+    self._slotted_structs: set[str] = set()
+    self._struct_slot_names: dict[str, set[str]] = {}
+    self._current_struct_name: str | None = None
+    for imp in program.imports:
       if imp.path == "std.testing" or imp.path.startswith("std.testing"):
         self.testing_alias = imp.alias if imp.alias else imp.path.split(".")[-1]
 
     # 1. Imports
-    for imp in getattr(program, "imports", []):
+    for imp in program.imports:
       self.visit(imp)
 
     # 2. Collect impl block methods to attach to class definitions
@@ -249,7 +259,12 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
           self.global_vars.add(self._mangle_name(name))
 
     for decl in program.declarations:
-      if getattr(decl, "type_params", None):
+      if (
+        isinstance(
+          decl, (StructDeclNode, FuncDeclNode, ImplBlockNode, TraitDeclNode)
+        )
+        and decl.type_params
+      ):
         continue
       if isinstance(decl, ImplBlockNode):
         continue
@@ -294,7 +309,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
       self.newline()
 
     # 5. Transpile export manifest to __all__
-    if getattr(program, "export_block", None):
+    if program.export_block:
       self.visit(program.export_block)
 
     # 6. Emit source line map for test runner demangling
@@ -385,7 +400,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
     decls = [
       d
       for d in program.declarations
-      if isinstance(d, StructDeclNode) and not getattr(d, "type_params", None)
+      if isinstance(d, StructDeclNode) and not d.type_params
     ]
     changed = True
     while changed:
@@ -407,9 +422,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
           set(self._struct_slot_names[p_names[0]]) if p_names else set()
         )
         own_slots = {
-          self._mangle_name(f.name)
-          for f in decl.fields
-          if not getattr(f, "is_static", False)
+          self._mangle_name(f.name) for f in decl.fields if not f.is_static
         }
         if decl.name in self.structs_with_destructor:
           own_slots.add("_sapphire_disposed_")
@@ -487,7 +500,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
               f"self.{self._mangle_name(f.name)} = {self.capture_expr(d_expr)}"
             )
       self._emit_deferred_default_inits(func.parameters)
-      if getattr(func, "base_initializers", None):
+      if func.base_initializers:
         for base_init in func.base_initializers:
           self.newline()
           args_list = ["self"]
@@ -497,6 +510,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
               args_list.append(f"{self._mangle_name(arg.name)}={val}")
             else:
               args_list.append(val)
+          assert isinstance(base_init.callee, IdentifierNode)
           base_name = self._mangle_dotted(base_init.callee.name)
           self.emit(f"{base_name}._init_sapphire({', '.join(args_list)})")
       self.visit(func.body)
@@ -514,7 +528,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
     is_proto = node.is_prototype
     traits = self.struct_traits.get(node.name, set())
     is_test_case = any("TestCase" in t for t in traits)
-    test_base = f"{getattr(self, 'testing_alias', 'testing')}.TestCase"
+    test_base = f"{self.testing_alias}.TestCase"
     cls_name = self._mangle_name(node.name)
 
     raw_parents = list(node.parent_names or [])
@@ -544,12 +558,10 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
     init_member = next(
       (m for m in methods if m.func_decl.name == "__init__"), None
     )
-    static_fields = [f for f in node.fields if getattr(f, "is_static", False)]
-    instance_fields = [
-      f for f in node.fields if not getattr(f, "is_static", False)
-    ]
+    static_fields = [f for f in node.fields if f.is_static]
+    instance_fields = [f for f in node.fields if not f.is_static]
 
-    if node.name in getattr(self, "_slotted_structs", set()):
+    if node.name in self._slotted_structs:
       ancestor_slots = (
         self._struct_slot_names.get(raw_parents[0], set())
         if len(raw_parents) == 1
@@ -586,8 +598,8 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
     needs_init_sapphire = (
       init_member is not None
       and (
-        node.name in getattr(self, "_local_parent_names", set())
-        or node.name in getattr(self, "_exported_symbols", set())
+        node.name in self._local_parent_names
+        or node.name in self._exported_symbols
         or not all(
           f.default_expr is None or self._is_const_default_expr(f.default_expr)
           for f in flat_fields
@@ -714,7 +726,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
         self.emit("pass")
       self.dedent()
     else:
-      canonical_fields = getattr(node, "_canonical_fields", None)
+      canonical_fields = self.get_canonical_fields(node)
       all_names: list[str] | None = None
       if canonical_fields is not None:
         all_names = [fn for fn, _ in canonical_fields]
@@ -824,10 +836,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
       self.emit("return c")
       self.dedent()
 
-    has_explicit_del = any(
-      getattr(m, "func_decl", None) and m.func_decl.name == "__del__"
-      for m in methods
-    )
+    has_explicit_del = any(m.func_decl.name == "__del__" for m in methods)
     destructible_parents = [
       p for p in raw_parents if p in self.structs_with_destructor
     ]
@@ -841,7 +850,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
       )
     )
 
-    old_struct_name = getattr(self, "_current_struct_name", None)
+    old_struct_name = self._current_struct_name
     self._current_struct_name = node.name
     try:
       emit_methods = [
@@ -931,7 +940,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
     if isinstance(node, list):
       return any(cls._body_has_coroutine_yield(item) for item in node)
     if isinstance(node, ASTNode):
-      for k, v in node.__dict__.items():
+      for k, v in node.iter_fields():
         if not k.startswith("_") and isinstance(v, (ASTNode, list)):
           if cls._body_has_coroutine_yield(v):
             return True
@@ -949,7 +958,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
     if isinstance(node, list):
       return any(cls._body_has_return(item) for item in node)
     if isinstance(node, ASTNode):
-      for k, v in node.__dict__.items():
+      for k, v in node.iter_fields():
         if not k.startswith("_") and isinstance(v, (ASTNode, list)):
           if cls._body_has_return(v):
             return True
@@ -985,9 +994,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
 
   def visit_ImplMemberNode(self, node: ImplMemberNode) -> None:
     func = node.func_decl
-    is_test_func = any(
-      getattr(a, "name", "") == "test" for a in getattr(func, "annotations", [])
-    )
+    is_test_func = any(a.name == "test" for a in func.annotations)
     if is_test_func and not self.test_mode:
       return
 
@@ -1027,7 +1034,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
     self._loop_vars_stack = []
     self._plain_local_containers = set()
     try:
-      cur_struct = getattr(self, "_current_struct_name", None)
+      cur_struct = self._current_struct_name
       cur_cls = self._mangle_name(cur_struct) if cur_struct else ""
       if is_coroutine_func(func):
         needs_dummy_yield = not self._body_has_coroutine_yield(func.body)
@@ -1106,7 +1113,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
           self.newline()
           self.emit(f"global {', '.join(sorted(assigned_globals))}")
         self._emit_deferred_default_inits(func.parameters)
-        if func.name == "__init__" and getattr(func, "base_initializers", None):
+        if func.name == "__init__" and func.base_initializers:
           for base_init in func.base_initializers:
             self.newline()
             args_list = ["self"]
@@ -1116,6 +1123,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
                 args_list.append(f"{self._mangle_name(arg.name)}={val}")
               else:
                 args_list.append(val)
+            assert isinstance(base_init.callee, IdentifierNode)
             base_name = self._mangle_dotted(base_init.callee.name)
             args_str = ", ".join(args_list)
             self.emit(f"{base_name}._init_sapphire({args_str})")
@@ -1141,13 +1149,13 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
             self.newline()
             self.emit("finally:")
             self.indent()
-            if has_auto_teardown:
+            if has_auto_teardown and cur_struct is not None:
               self._emit_struct_auto_teardown(cur_struct, call_parents=True)
             self._emit_py_mark_disposed(cur_struct, cur_cls)
             self.dedent()
           else:
             self.visit(func.body)
-            if has_auto_teardown:
+            if has_auto_teardown and cur_struct is not None:
               self._emit_struct_auto_teardown(cur_struct, call_parents=True)
             self._emit_py_mark_disposed(cur_struct, cur_cls)
         else:
@@ -1161,7 +1169,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
       self._plain_local_containers = prev_plain
 
     export_ann = next(
-      (a for a in getattr(func, "annotations", []) if a.name == "export"),
+      (a for a in func.annotations if a.name == "export"),
       None,
     )
     if export_ann and export_ann.arg:
@@ -1197,15 +1205,10 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
         return
 
       if isinstance(n, IfNode):
-        bindings = getattr(
-          n,
-          "bindings",
-          [n.init_binding] if getattr(n, "init_binding", None) else [],
-        )
         branch_locals = set(current_locals)
-        for b in bindings:
+        for b in n.bindings:
           _collect_locals_and_assignments(b.expr, branch_locals)
-          for name in getattr(b, "let_names", [b.let_name]):
+          for name in b.let_names or [b.let_name]:
             if name:
               branch_locals.add(name)
               branch_locals.add(self._mangle_name(name))
@@ -1222,7 +1225,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
         if n.val_var:
           loop_locals.add(n.val_var)
           loop_locals.add(self._mangle_name(n.val_var))
-        if getattr(n, "key_var", None):
+        if n.key_var:
           loop_locals.add(n.key_var)
           loop_locals.add(self._mangle_name(n.key_var))
         _collect_locals_and_assignments(n.block, loop_locals)
@@ -1245,9 +1248,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
         for clause in n.clauses:
           if clause.binding:
             _collect_locals_and_assignments(clause.binding.expr, current_locals)
-            for name in getattr(
-              clause.binding, "let_names", [clause.binding.let_name]
-            ):
+            for name in clause.binding.let_names or [clause.binding.let_name]:
               if name:
                 current_locals.add(name)
                 current_locals.add(self._mangle_name(name))
@@ -1257,9 +1258,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
         return
 
       if isinstance(n, AssignmentNode):
-        targets = getattr(n, "targets", [])
-        if not targets and getattr(n, "target", None):
-          targets = [n.target]
+        targets = n.targets
         for t in targets:
           if isinstance(t, IdentifierNode):
             m_name = self._mangle_name(t.name)
@@ -1271,7 +1270,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
               assigned.add(m_name)
 
       if isinstance(n, ASTNode):
-        for k, v in n.__dict__.items():
+        for k, v in n.iter_fields():
           if k.startswith("_"):
             continue
           if isinstance(v, list):
@@ -1284,9 +1283,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
     return assigned
 
   def visit_TraitDeclNode(self, node: TraitDeclNode) -> None:
-    default_members = [
-      m for m in node.members if getattr(m, "body", None) is not None
-    ]
+    default_members = [m for m in node.members if m.body is not None]
     cls_name = self._mangle_name(node.name)
     self.newline()
     self.emit(f"class {cls_name}:")
@@ -1315,9 +1312,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
     self.newline()
 
   def visit_FuncDeclNode(self, node: FuncDeclNode) -> None:
-    is_test_func = any(
-      getattr(a, "name", "") == "test" for a in getattr(node, "annotations", [])
-    )
+    is_test_func = any(a.name == "test" for a in node.annotations)
     if is_test_func and not self.test_mode:
       return
 
@@ -1341,7 +1336,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
     self._loop_vars_stack = []
     self._plain_local_containers = set()
     export_ann = next(
-      (a for a in getattr(node, "annotations", []) if a.name == "export"), None
+      (a for a in node.annotations if a.name == "export"), None
     )
     try:
       if is_coroutine_func(node):
@@ -1369,7 +1364,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
         else:
           self.emit(f"return _SapphireCoroutine({gen_name})")
         self.dedent()
-      elif getattr(node, "is_monomorphized", False) and not export_ann:
+      elif node.is_monomorphized and not export_ann:
         with self.scoped_buffer() as buf:
           self.emit(f"({', '.join(params)}):")
           self.indent()

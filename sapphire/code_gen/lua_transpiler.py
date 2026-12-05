@@ -5,6 +5,7 @@ corresponding to the semantic behavior of Sapphire, including a runtime header
 for prototypal inheritance delegation and Arena memory management.
 """
 
+from dataclasses import fields as dataclass_fields
 from typing import Any
 
 from sapphire.code_gen.base_transpiler import (
@@ -26,6 +27,7 @@ from sapphire.parser.ast import (
   EnumDeclNode,
   ExportStmtNode,
   FuncDeclNode,
+  IdentifierNode,
   ImplBlockNode,
   ImplMemberNode,
   ImportStmtNode,
@@ -91,7 +93,11 @@ LUA_RESERVED_WORDS = {
   display_name="Lua 5.1",
   default_extension=".lua",
 )
-class LuaTranspiler(LuaStmtMixin, LuaExprMixin, BaseTranspiler):
+class LuaTranspiler(
+  LuaStmtMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  LuaExprMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  BaseTranspiler,
+):
   """AST visitor to transpile Sapphire code to Lua 5.1."""
 
   def _mangle_name(self, name: str) -> str:
@@ -107,7 +113,7 @@ class LuaTranspiler(LuaStmtMixin, LuaExprMixin, BaseTranspiler):
   def _lua_mod_sym(self, raw_name: str) -> str:
     """Resolves a top-level Lua module symbol (using `_MOD.<name>` on spill)."""
     m = self._mangle_name(raw_name)
-    if raw_name in getattr(self, "_module_ns_names", ()):
+    if raw_name in self._module_ns_names:
       return f"_MOD.{m}"
     return m
 
@@ -147,6 +153,9 @@ class LuaTranspiler(LuaStmtMixin, LuaExprMixin, BaseTranspiler):
     self._loop_stack: list[bool] = []
     self._lifted_match_arity: dict[int, int] = {}
     self._module_ns_names: set[str] = set()
+    self._lifted_short_circuits: dict[int, str] = {}
+    self._in_del_repeat: bool = False
+    self._multi_parent_structs: list[tuple[str, list[str]]] = []
 
   def emit(self, text: str) -> None:
     """Emits text on the current line and updates line/column numbers."""
@@ -213,7 +222,7 @@ class LuaTranspiler(LuaStmtMixin, LuaExprMixin, BaseTranspiler):
       self.newline()
 
     # 1b. Transpile module imports
-    for imp in getattr(program, "imports", []):
+    for imp in program.imports:
       self.visit(imp)
 
     # 2. Collect known struct names and impl block methods
@@ -224,7 +233,12 @@ class LuaTranspiler(LuaStmtMixin, LuaExprMixin, BaseTranspiler):
     has_main = False
 
     for decl in program.declarations:
-      if getattr(decl, "type_params", None):
+      if (
+        isinstance(
+          decl, (StructDeclNode, FuncDeclNode, ImplBlockNode, TraitDeclNode)
+        )
+        and decl.type_params
+      ):
         continue
       if isinstance(decl, ImplBlockNode):
         continue
@@ -244,20 +258,17 @@ class LuaTranspiler(LuaStmtMixin, LuaExprMixin, BaseTranspiler):
         if isinstance(decl, StructDeclNode):
           forward_raw_names.append(decl.name)
         elif isinstance(decl, TraitDeclNode) and any(
-          getattr(m, "body", None) is not None for m in decl.members
+          m.body is not None for m in decl.members
         ):
           forward_raw_names.append(decl.name)
         elif isinstance(decl, EnumDeclNode):
           extra_top_raw_names.append(decl.name)
         elif isinstance(decl, VarDeclNode):
-          is_extern = any(
-            getattr(a, "name", "") == "extern"
-            for a in getattr(decl, "annotations", [])
-          )
+          is_extern = any(a.name == "extern" for a in decl.annotations)
           if not is_extern:
             extra_top_raw_names.extend(decl.names)
       for decl in func_decls:
-        anns = getattr(decl, "annotations", [])
+        anns = decl.annotations
         if any(a.name == "export" for a in anns):
           continue
         if not self.test_mode and any(a.name == "test" for a in anns):
@@ -293,7 +304,7 @@ class LuaTranspiler(LuaStmtMixin, LuaExprMixin, BaseTranspiler):
         self.emit(f"{m_struct}.{m_method} = {m_trait}.{m_method}")
         self.newline()
         export_ann = next(
-          (a for a in getattr(member, "annotations", []) if a.name == "export"),
+          (a for a in member.annotations if a.name == "export"),
           None,
         )
         if export_ann and export_ann.arg:
@@ -339,7 +350,7 @@ class LuaTranspiler(LuaStmtMixin, LuaExprMixin, BaseTranspiler):
       self.emit(LUA_SOURCEMAP_DEMANGLER)
       self.newline()
 
-    if getattr(program, "export_block", None):
+    if program.export_block:
       self.visit(program.export_block)
     elif self.test_mode and self.declared_symbols:
       self.newline()
@@ -361,12 +372,12 @@ class LuaTranspiler(LuaStmtMixin, LuaExprMixin, BaseTranspiler):
   # Visitor Dispatcher
   # ==========================================
 
-  def visit(self, node: ASTNode) -> None:
+  def visit(self, node: ASTNode | None) -> None:
     """Visit an AST node and emit its corresponding Lua code."""
-    if (
-      self.source_map_builder and getattr(node, "start_line", None) is not None
-    ):
-      src = getattr(node, "source_file", None) or self.source_file
+    if node is None:
+      return
+    if self.source_map_builder and node.start_line is not None:
+      src = self.source_file
       if src:
         self._pending_source_mapping = (
           src,
@@ -515,7 +526,7 @@ class LuaTranspiler(LuaStmtMixin, LuaExprMixin, BaseTranspiler):
         self.newline()
         self.emit(f"if {mp}._init_fields then {mp}._init_fields(self) end")
     for f in node.fields:
-      if getattr(f, "is_static", False):
+      if f.is_static:
         continue
       default_expr = f.default_expr or get_default_value_for_type_node(
         f.field_type
@@ -677,9 +688,7 @@ class LuaTranspiler(LuaStmtMixin, LuaExprMixin, BaseTranspiler):
       self.indent()
       self.newline()
       self.emit("local _args = { ... }")
-      instance_fields = [
-        f for f in node.fields if not getattr(f, "is_static", False)
-      ]
+      instance_fields = [f for f in node.fields if not f.is_static]
       for idx, f in enumerate(instance_fields):
         self.newline()
         mangled_f = self._mangle_name(f.name)
@@ -839,7 +848,7 @@ class LuaTranspiler(LuaStmtMixin, LuaExprMixin, BaseTranspiler):
       self.newline()
       return
 
-    canonical_fields = getattr(node, "_canonical_fields", None)
+    canonical_fields = self.get_canonical_fields(node)
     if canonical_fields is None and self.semantic_context is not None:
       struct_type = self.semantic_context.symbol_table.lookup_type(node.name)
       if isinstance(struct_type, StructType):
@@ -928,12 +937,10 @@ class LuaTranspiler(LuaStmtMixin, LuaExprMixin, BaseTranspiler):
         )
         self.newline()
       else:
-        if not hasattr(self, "_multi_parent_structs"):
-          self._multi_parent_structs = []
         self._multi_parent_structs.append((raw_name, list(node.parent_names)))
 
     for f in node.fields:
-      if getattr(f, "is_static", False) and f.default_expr is not None:
+      if f.is_static and f.default_expr is not None:
         default_code = self.capture_expr(f.default_expr)
         self.emit(
           f"{struct_name}.{self._mangle_name(f.name)} = {default_code}"
@@ -963,10 +970,7 @@ class LuaTranspiler(LuaStmtMixin, LuaExprMixin, BaseTranspiler):
       self.emit("end")
       self.newline()
 
-    has_explicit_del = any(
-      getattr(m, "func_decl", None) and m.func_decl.name == "__del__"
-      for m in methods
-    )
+    has_explicit_del = any(m.func_decl.name == "__del__" for m in methods)
     destructible_parents = [
       p for p in (node.parent_names or []) if p in self.structs_with_destructor
     ]
@@ -1118,9 +1122,7 @@ class LuaTranspiler(LuaStmtMixin, LuaExprMixin, BaseTranspiler):
     self, node: ImplMemberNode, struct_name: str
   ) -> None:
     func = node.func_decl
-    is_test_func = any(
-      getattr(a, "name", "") == "test" for a in getattr(func, "annotations", [])
-    )
+    is_test_func = any(a.name == "test" for a in func.annotations)
     if is_test_func and not self.test_mode:
       return
 
@@ -1131,7 +1133,7 @@ class LuaTranspiler(LuaStmtMixin, LuaExprMixin, BaseTranspiler):
       else self._mangle_name(func.name)
     )
     export_ann = next(
-      (a for a in getattr(func, "annotations", []) if a.name == "export"),
+      (a for a in func.annotations if a.name == "export"),
       None,
     )
     non_self_params = [p for p in func.parameters if p.name != "self"]
@@ -1202,20 +1204,19 @@ class LuaTranspiler(LuaStmtMixin, LuaExprMixin, BaseTranspiler):
       else:
         self.emit("end)")
     else:
-      if func.name == "__init__" and getattr(func, "base_initializers", None):
+      if func.name == "__init__" and func.base_initializers:
         for base_init in func.base_initializers:
+          assert isinstance(base_init.callee, IdentifierNode)
           raw_parent = base_init.callee.name
           parent_name = self._mangle_dotted(raw_parent)
-          resolved = getattr(base_init, "_resolved_arguments", None)
-          omitted_slots = getattr(base_init, "_omitted_arg_slots", set())
+          bi_res = self.get_call_resolution(base_init)
+          resolved = bi_res.resolved_arguments if bi_res is not None else None
+          omitted_slots = (
+            bi_res.omitted_arg_slots if bi_res is not None else set()
+          )
           p_members = self.struct_methods.get(raw_parent, [])
           p_init = next(
-            (
-              m
-              for m in p_members
-              if getattr(m, "func_decl", None)
-              and m.func_decl.name == "__init__"
-            ),
+            (m for m in p_members if m.func_decl.name == "__init__"),
             None,
           )
           p_init_params = (
@@ -1232,16 +1233,14 @@ class LuaTranspiler(LuaStmtMixin, LuaExprMixin, BaseTranspiler):
             total_base_slots = len(resolved)
             if p_opt_def_slots and max(p_opt_def_slots) + 1 > total_base_slots:
               total_base_slots = max(p_opt_def_slots) + 1
-            if getattr(base_init, "_requires_eval_order_temps", False):
+            if bi_res is not None and bi_res.requires_eval_order_temps:
               temp_binds = []
               for arg_idx, arg in enumerate(base_init.arguments):
                 val = self.capture_expr(arg.expr)
                 temp_binds.append(f"local _a{arg_idx} = {val}")
               slot_to_temp = {
                 slot: f"_a{arg_idx}"
-                for arg_idx, slot in enumerate(
-                  getattr(base_init, "_eval_order_slots", [])
-                )
+                for arg_idx, slot in enumerate(bi_res.eval_order_slots)
               }
               call_args = ["self"]
               for i in range(total_base_slots):
@@ -1329,9 +1328,10 @@ class LuaTranspiler(LuaStmtMixin, LuaExprMixin, BaseTranspiler):
           next_loop = in_loop or isinstance(n, (WhileNode, ForNode))
           any_ret = False
           in_l_ret = False
-          for k, v in getattr(n, "__dict__", {}).items():
-            if k.startswith("_"):
+          for f in dataclass_fields(n):
+            if f.name.startswith("_"):
               continue
+            v = getattr(n, f.name)
             if isinstance(v, ASTNode):
               r, lr = _scan_returns(v, next_loop)
               any_ret = any_ret or r
@@ -1351,7 +1351,7 @@ class LuaTranspiler(LuaStmtMixin, LuaExprMixin, BaseTranspiler):
           self.newline()
           self.emit("repeat")
           self.indent()
-          prev_in_del = getattr(self, "_in_del_repeat", False)
+          prev_in_del = self._in_del_repeat
           self._in_del_repeat = True
           try:
             self.visit(func.body)
@@ -1373,9 +1373,7 @@ class LuaTranspiler(LuaStmtMixin, LuaExprMixin, BaseTranspiler):
         self.visit(func.body)
 
   def visit_TraitDeclNode(self, node: TraitDeclNode) -> None:
-    default_members = [
-      m for m in node.members if getattr(m, "body", None) is not None
-    ]
+    default_members = [m for m in node.members if m.body is not None]
     if not default_members:
       # Pure abstract traits are compile-time contracts erased at runtime
       return
@@ -1398,9 +1396,7 @@ class LuaTranspiler(LuaStmtMixin, LuaExprMixin, BaseTranspiler):
       self._visit_ImplMemberNode_for_struct(synth_member, node.name)
 
   def visit_FuncDeclNode(self, node: FuncDeclNode) -> None:
-    is_test_func = any(
-      getattr(a, "name", "") == "test" for a in getattr(node, "annotations", [])
-    )
+    is_test_func = any(a.name == "test" for a in node.annotations)
     if is_test_func and not self.test_mode:
       return
     if is_test_func:
@@ -1408,10 +1404,7 @@ class LuaTranspiler(LuaStmtMixin, LuaExprMixin, BaseTranspiler):
 
     fn_name = self._mangle_name(node.name)
     fn_sym = self._lua_mod_sym(node.name)
-    if any(
-      getattr(a, "name", "") == "on_reload"
-      for a in getattr(node, "annotations", [])
-    ):
+    if any(a.name == "on_reload" for a in node.annotations):
       self.on_reload_callbacks.append(fn_sym)
 
     export_ann = next((a for a in node.annotations if a.name == "export"), None)

@@ -210,7 +210,11 @@ class TestArenaChecker(unittest.TestCase):
     mut_box = VariableSymbol("mut_box", box_t, is_mutable=True)
     st.define("mut_box", mut_box)
     recv = IdentifierNode("mut_box")
-    fake_checker = type("C", (), {"node_types": {recv: box_t}})()
+    fake_checker = type(
+        "C",
+        (),
+        {"node_types": {recv: box_t}, "has_shared_ref_base": lambda self, n: False},
+    )()
     errs = []
     ArenaChecker.validate_arena_mutability(
         st, MemberAccessNode(recv, "arena", False), errs.append, checker=fake_checker
@@ -366,7 +370,12 @@ class TestArenaChecker(unittest.TestCase):
     o_inner = MemberAccessNode(o_id, "const_inner", False)
     o_arena = MemberAccessNode(o_inner, "arena", False)
     fake_checker = type(
-        "C", (), {"node_types": {o_id: outer_t, o_inner: inner_t}}
+        "C",
+        (),
+        {
+            "node_types": {o_id: outer_t, o_inner: inner_t},
+            "has_shared_ref_base": lambda self, n: False,
+        },
     )()
     errs = []
     ArenaChecker.validate_arena_mutability(

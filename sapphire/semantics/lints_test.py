@@ -15,6 +15,7 @@ from sapphire.parser.ast import (
     IndexExprNode,
     LiteralNode,
     MemberAccessNode,
+    TraitMemberNode,
     UnaryOpNode,
 )
 from sapphire.parser.ast_builder import ASTBuilder
@@ -132,7 +133,7 @@ class TestLintsHelpers(unittest.TestCase):
   def test_scan_optional_ref_and_trait_mutating_method(self):
     trait_t = TraitType("Mutatable")
     mut_fn = FunctionType([], PrimitiveType("void"))
-    mut_fn.ast_decl = SimpleNamespace(modifier="var")
+    mut_fn.ast_decl = TraitMemberNode("bump", [], modifier="var")
     trait_t.methods["bump"] = mut_fn
 
     recv = IdentifierNode("m")

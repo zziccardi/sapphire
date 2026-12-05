@@ -233,7 +233,10 @@ class TestASTNodes(unittest.TestCase):
 
   def test_tuple_serialization_and_guard_if_init_bindings(self):
     """Verifies tuple serialization in to_dict and GuardStmtNode/IfNode init_binding helpers."""
+    from dataclasses import dataclass
+
     from sapphire.parser.ast import (
+      ASTNode,
       BlockNode,
       GuardClauseNode,
       GuardStmtNode,
@@ -241,8 +244,11 @@ class TestASTNodes(unittest.TestCase):
       IfNode,
     )
 
-    node = BasicTypeNode("int")
-    node.custom_tuple = (LiteralNode(1, "int"), "raw")
+    @dataclass(eq=False, slots=True)
+    class _TupleTestNode(ASTNode):
+      custom_tuple: tuple
+
+    node = _TupleTestNode((LiteralNode(1, "int"), "raw"))
     serialized = node.to_dict()
     self.assertEqual(serialized["custom_tuple"][0]["value"], 1)
     self.assertEqual(serialized["custom_tuple"][1], "raw")
@@ -300,6 +306,15 @@ class TestASTNodes(unittest.TestCase):
     self.assertEqual(TraitDeclNode("Tr", [], None).type_params, [])
     self.assertEqual(CallNode(n1, [], None).type_args, [])
     self.assertEqual(StructInitializerNode("S", [], None, None).type_args, [])
+
+  def test_ast_nodes_reject_undeclared_attributes(self):
+    """Verifies slots=True prevents dynamic monkey-patching on AST nodes."""
+    ident = IdentifierNode("x")
+    with self.assertRaises(AttributeError):
+      ident.undeclared_attr = 123  # type: ignore[attr-defined]
+    var_decl = VarDeclNode(False, ["x"], [None], [])
+    with self.assertRaises(AttributeError):
+      var_decl.undeclared_attr = 456  # type: ignore[attr-defined]
 
 
 if __name__ == "__main__":

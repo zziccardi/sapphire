@@ -727,10 +727,10 @@ class TestTypeCheckerBasics(TypeCheckerTestBase, unittest.TestCase):
     tc = TypeChecker()
     self.assertEqual(tc._resolve_type_node(None), PrimitiveType("none"))
 
-    class DummyWithReturnType:
-      return_type = BasicTypeNode("int")
+    from sapphire.parser.ast import LambdaNode, LiteralNode
 
-    res_types = tc._resolve_return_types(DummyWithReturnType())
+    dummy_lambda = LambdaNode([], BasicTypeNode("int"), LiteralNode(1, "int"))
+    res_types = tc._resolve_return_types(dummy_lambda)
     self.assertEqual(res_types, [PrimitiveType("int")])
 
   def test_string_enum_type_checking_valid(self):

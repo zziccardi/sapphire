@@ -9,21 +9,86 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from sapphire.common.diagnostics import Diagnostic
-from sapphire.parser.ast import ASTNode, CallNode, LambdaNode, MatchExprNode
+from sapphire.parser.ast import (
+  ASTNode,
+  BlockNode,
+  CallNode,
+  FuncDeclNode,
+  HeaderBindingNode,
+  LambdaNode,
+  MatchExprNode,
+  MemberAccessNode,
+  StructDeclNode,
+  StructFieldNode,
+  StructInitializerNode,
+  VarDeclNode,
+)
 from sapphire.semantics.symbol_table import SymbolTable, Type
 
 
-@dataclass(frozen=True)
+@dataclass(slots=True)
 class CallResolution:
-  """Resolved semantic dispatch metadata for a CallNode."""
+  """Resolved semantic dispatch and evaluation-order metadata for a CallNode."""
 
-  kind: str
+  kind: str = ""
   method_name: str | None = None
   receiver_type: Type | None = None
   is_auto_deref: bool = False
+  resolved_arguments: list[Any] | None = None
+  omitted_arg_slots: set[int] = field(default_factory=set)
+  requires_eval_order_temps: bool = False
+  eval_order_slots: list[int] = field(default_factory=list)
+  auto_borrow_arg_indices: set[int] = field(default_factory=set)
+  is_struct_constructor: bool = False
+  is_ref_constructor: bool = False
+  is_shared_ref_constructor: bool = False
 
 
-@dataclass
+@dataclass(slots=True)
+class MemberResolution:
+  """Resolved dispatch metadata for a MemberAccessNode."""
+
+  is_call: bool = False
+  is_instance_method: bool = False
+  is_static_method: bool = False
+  is_auto_deref: bool = False
+  is_array_method: bool = False
+  array_method: str | None = None
+  array_receiver_type: Type | None = None
+  is_map_method: bool = False
+  map_method: str | None = None
+  map_receiver_type: Type | None = None
+  is_coroutine_method: bool = False
+  coroutine_method: str | None = None
+  coroutine_receiver_type: Type | None = None
+  is_string_from: bool = False
+  is_string_method: bool = False
+  is_enum_from: bool = False
+  enum_type: Type | None = None
+  is_shared_ref_share: bool = False
+  is_shared_ref_downgrade: bool = False
+  is_weak_ref_upgrade: bool = False
+  is_qualified_ancestor_call: bool = False
+  qualified_ancestor_type: Type | None = None
+  qualified_ancestor_method: Any | None = None
+  has_diagnosed_module_import: bool = False
+  diagnosed_module_type: Type | None = None
+  target_name: str | None = None
+
+
+@dataclass(slots=True)
+class StructInitializerPlan:
+  """Resolved field ordering and evaluation plan for a StructInitializerNode."""
+
+  resolved_field_names: list[str] = field(default_factory=list)
+  resolved_field_exprs: list[ASTNode | None] = field(default_factory=list)
+  omitted_field_slots: set[int] = field(default_factory=set)
+  optional_explicit_default_slots: set[int] = field(default_factory=set)
+  requires_eval_order_temps: bool = False
+  eval_order_slots: list[int] = field(default_factory=list)
+
+
+@dataclass(slots=True)
 class ClosureCaptures:
   """Resolved variable captures for a LambdaNode."""
 
@@ -35,6 +100,7 @@ class TypeCheckerProtocol(Protocol):
   """Public structural interface implemented by TypeChecker for helpers."""
 
   symbol_table: SymbolTable
+  context: "SemanticContext"
   node_types: dict[ASTNode, Type]
   expected_type: Type | None
   source_file_path: str | None
@@ -67,8 +133,28 @@ class SemanticContext:
     self.symbol_table: SymbolTable = symbol_table or SymbolTable()
     self.node_types: dict[ASTNode, Type] = {}
     self.call_resolutions: dict[CallNode, CallResolution] = {}
+    self.member_resolutions: dict[MemberAccessNode, MemberResolution] = {}
+    self.struct_init_plans: dict[
+      StructInitializerNode, StructInitializerPlan
+    ] = {}
     self.closure_captures: dict[LambdaNode, ClosureCaptures] = {}
+    self.stack_borrow_symbols: dict[ASTNode, set[str]] = {}
     self.exhaustive_matches: set[MatchExprNode] = set()
+    self.canonical_struct_fields: dict[
+      StructDeclNode, list[StructFieldNode]
+    ] = {}
+    self.block_destructibles: dict[BlockNode, list[str]] = {}
+    self.implicit_moves: set[ASTNode] = set()
+    self.string_concats: set[ASTNode] = set()
+    self.coroutine_yields: set[ASTNode] = set()
+    self.borrowed_decls: set[VarDeclNode] = set()
+    self.auto_borrow_args: set[ASTNode] = set()
+    self.bound_names: dict[HeaderBindingNode, list[str]] = {}
+    self.writeback_containers: dict[HeaderBindingNode, Any] = {}
+    self.default_trait_members: dict[ASTNode, list[Any]] = {}
+    self.prechecked_module_consts: set[ASTNode] = set()
+    self.prechecked_symbols: dict[ASTNode, dict[str, Any]] = {}
+    self.already_type_checked_funcs: set[FuncDeclNode] = set()
     self.diagnostics: list[Diagnostic] = []
     self.errors: list[str] = []
 
@@ -95,6 +181,14 @@ class SemanticContext:
       return None
     return self.call_resolutions.get(node)
 
+  def get_or_create_call(self, node: CallNode) -> CallResolution:
+    """Returns the CallResolution for *node*, creating one if absent."""
+    res = self.call_resolutions.get(node)
+    if res is None:
+      res = CallResolution()
+      self.call_resolutions[node] = res
+    return res
+
   def record_closure_captures(
     self, node: LambdaNode, captures: ClosureCaptures
   ) -> None:
@@ -116,3 +210,27 @@ class SemanticContext:
   def is_exhaustive_match(self, node: MatchExprNode | None) -> bool:
     """Returns True if *node* was proven exhaustive during type checking."""
     return node is not None and node in self.exhaustive_matches
+
+  def get_member(
+    self, node: MemberAccessNode | None
+  ) -> MemberResolution | None:
+    """Retrieves resolved dispatch metadata for a MemberAccessNode."""
+    if node is None:
+      return None
+    return self.member_resolutions.get(node)
+
+  def get_or_create_member(self, node: MemberAccessNode) -> MemberResolution:
+    """Returns the MemberResolution for *node*, creating one if absent."""
+    res = self.member_resolutions.get(node)
+    if res is None:
+      res = MemberResolution()
+      self.member_resolutions[node] = res
+    return res
+
+  def get_struct_init_plan(
+    self, node: StructInitializerNode | None
+  ) -> StructInitializerPlan | None:
+    """Retrieves the resolved field/eval plan for a StructInitializerNode."""
+    if node is None:
+      return None
+    return self.struct_init_plans.get(node)

@@ -189,11 +189,11 @@ class TestSignatureProviderHelpers(unittest.TestCase):
     self.assertIs(resolved, ft)
 
     # Fallback scan over node_types with binding_types dict
-    class _BindingNode:
-      binding_types = {"bound_e": target_st}
-      start_line = 3
+    from sapphire.parser.ast import VarDeclNode
 
-    binding_node = _BindingNode()
+    binding_node = VarDeclNode(False, ["bound_e"], [None], [])
+    binding_node.binding_types = {"bound_e": target_st}
+    binding_node.start_line = 3
     resolved, _ = SignatureProvider._resolve_member_callee(
         mock_ls, uri, "bound_e.hit", 4, sym_table, {binding_node: target_st}
     )

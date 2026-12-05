@@ -5,9 +5,16 @@ monolithic TypeChecker.
 """
 
 import copy
+from dataclasses import fields as dataclass_fields
 from typing import Any
 
-from sapphire.parser.ast import ASTNode, BasicTypeNode, ImplBlockNode, TypeNode
+from sapphire.parser.ast import (
+  ASTNode,
+  BasicTypeNode,
+  ImplBlockNode,
+  TraitMemberNode,
+  TypeNode,
+)
 from sapphire.semantics.symbol_table import (
   ArrayType,
   FunctionSymbol,
@@ -53,11 +60,14 @@ class GenericsChecker:
       return [GenericsChecker.substitute_ast(item, param_map) for item in node]
     if isinstance(node, ASTNode):
       new_node = copy.copy(node)
-      for k, v in node.__dict__.items():
+      for f in dataclass_fields(node):
+        v = getattr(node, f.name)
         if isinstance(v, (ASTNode, list)):
-          setattr(new_node, k, GenericsChecker.substitute_ast(v, param_map))
+          setattr(
+            new_node, f.name, GenericsChecker.substitute_ast(v, param_map)
+          )
         else:
-          setattr(new_node, k, v)
+          setattr(new_node, f.name, v)
       return new_node
     return copy.deepcopy(node)
 
@@ -106,14 +116,12 @@ class GenericsChecker:
     impl_map = dict(
       zip(generic_struct_type.type_params, type_arg_nodes, strict=False)
     )
-    struct_args = getattr(decl, "struct_type_args", None) or []
+    struct_args = decl.struct_type_args
     if len(struct_args) == len(type_arg_nodes):
       for s_arg, t_node in zip(struct_args, type_arg_nodes, strict=False):
         if isinstance(s_arg, BasicTypeNode) and not s_arg.type_args:
           impl_map[s_arg.name] = t_node
-    elif getattr(decl, "type_params", None) and len(decl.type_params) == len(
-      type_arg_nodes
-    ):
+    elif decl.type_params and len(decl.type_params) == len(type_arg_nodes):
       for tp_name, t_node in zip(
         decl.type_params, type_arg_nodes, strict=False
       ):
@@ -160,7 +168,7 @@ class GenericsChecker:
     if existing and isinstance(existing, StructType):
       return existing
 
-    mono_depth = getattr(checker, "_mono_depth", 0)
+    mono_depth = checker._mono_depth
     if mono_depth >= MAX_MONO_DEPTH:
       checker.error(
         f"Maximum generic monomorphization recursion depth ({MAX_MONO_DEPTH}) "
@@ -195,7 +203,7 @@ class GenericsChecker:
       mangled_name, StructSymbol(mangled_name, mono_struct_type)
     )
 
-    old_mono = getattr(checker, "_in_monomorphization", False)
+    old_mono = checker._in_monomorphization
     checker._in_monomorphization = True
     checker._mono_depth = mono_depth + 1
     try:
@@ -213,7 +221,7 @@ class GenericsChecker:
           has_default=has_default,
           has_explicit_default=f.default_expr is not None,
         )
-      cloned_decl._canonical_fields = [
+      canonical_fields = [
         (
           f_name,
           isinstance(f_obj.field_type, OptionalType)
@@ -221,6 +229,7 @@ class GenericsChecker:
         )
         for f_name, f_obj in mono_struct_type.fields.items()
       ]
+      checker.context.canonical_struct_fields[cloned_decl] = canonical_fields
 
       from sapphire.semantics.struct_layout_pass import StructLayoutPass
 
@@ -228,7 +237,7 @@ class GenericsChecker:
       StructLayoutPass.check_arena_field_ordering(checker, [mono_struct_type])
 
       # Instantiate generic impl blocks matching generic_struct_type.name
-      if hasattr(checker, "program") and checker.program:
+      if checker.program:
         for decl in list(checker.program.declarations):
           if (
             isinstance(decl, ImplBlockNode)
@@ -265,8 +274,8 @@ class GenericsChecker:
                 trait_method = trait_type.methods[member.func_decl.name]
                 if (
                   member.modifier is None
-                  and getattr(trait_method.ast_decl, "modifier", None)
-                  == "static"
+                  and isinstance(trait_method.ast_decl, TraitMemberNode)
+                  and trait_method.ast_decl.modifier == "static"
                 ):
                   member.modifier = "static"
               func_decl = member.func_decl
@@ -276,13 +285,9 @@ class GenericsChecker:
               ]
               ret_t = checker._resolve_return_types(func_decl)
               num_defaults = sum(
-                1
-                for p in func_decl.parameters
-                if getattr(p, "default_expr", None) is not None
+                1 for p in func_decl.parameters if p.default_expr is not None
               )
-              param_defaults = [
-                getattr(p, "default_expr", None) for p in func_decl.parameters
-              ]
+              param_defaults = [p.default_expr for p in func_decl.parameters]
               sig = FunctionType(
                 p_types,
                 ret_t,
@@ -375,7 +380,7 @@ class GenericsChecker:
     if existing and isinstance(existing, FunctionSymbol):
       return mangled_name
 
-    mono_depth = getattr(checker, "_mono_depth", 0)
+    mono_depth = checker._mono_depth
     if mono_depth >= MAX_MONO_DEPTH:
       checker.error(
         f"Maximum generic monomorphization recursion depth ({MAX_MONO_DEPTH}) "
@@ -396,11 +401,11 @@ class GenericsChecker:
     while root_scope.parent:
       root_scope = root_scope.parent
 
-    old_mono = getattr(checker, "_in_monomorphization", False)
+    old_mono = checker._in_monomorphization
     saved_scope = checker.symbol_table.current_scope
-    saved_frozen = list(getattr(checker, "_temporary_frozen_lvalues", []))
-    saved_loop_depth = getattr(checker, "loop_depth", 0)
-    saved_branch_depth = getattr(checker, "_branch_depth", 0)
+    saved_frozen = list(checker._temporary_frozen_lvalues)
+    saved_loop_depth = checker.loop_depth
+    saved_branch_depth = checker._branch_depth
     saved_func = checker.current_function
     saved_func_scope = checker.current_function_scope
     saved_struct = checker.current_struct
@@ -408,7 +413,7 @@ class GenericsChecker:
     saved_in_init = checker.is_in_init
     saved_in_del = checker.is_in_del
     saved_moved = set(checker.moved_symbols)
-    saved_uninit = set(getattr(checker, "uninitialized_symbols", set()))
+    saved_uninit = set(checker.uninitialized_symbols)
 
     checker._in_monomorphization = True
     checker._mono_depth = mono_depth + 1
@@ -431,13 +436,9 @@ class GenericsChecker:
       ]
       ret_t = checker._resolve_return_types(cloned_func)
       num_defaults = sum(
-        1
-        for p in cloned_func.parameters
-        if getattr(p, "default_expr", None) is not None
+        1 for p in cloned_func.parameters if p.default_expr is not None
       )
-      param_defaults = [
-        getattr(p, "default_expr", None) for p in cloned_func.parameters
-      ]
+      param_defaults = [p.default_expr for p in cloned_func.parameters]
       mono_func_type = FunctionType(
         p_types,
         ret_t,
@@ -452,8 +453,8 @@ class GenericsChecker:
       )
       root_scope.define(mangled_name, mono_func_sym)
 
-      cloned_func._already_type_checked = True
-      if hasattr(checker, "program") and checker.program:
+      checker.context.already_type_checked_funcs.add(cloned_func)
+      if checker.program:
         checker.program.declarations.append(cloned_func)
 
       # Type check the body of the monomorphized function in clean root scope

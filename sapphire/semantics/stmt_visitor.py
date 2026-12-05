@@ -98,14 +98,16 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
     """Type-checks `let` and `var` declarations (including multi-value
     unpacking).
     """
-    if hasattr(node, "annotations") and node.annotations:
+    if node.annotations:
       DeclarationPass.validate_annotations(self, node.annotations, node=node)
     if any(a.name == "extern" for a in node.annotations):
       return
 
     for name in node.names:
       existing = self.symbol_table.lookup_current_scope(name)
-      if existing and not getattr(existing, "_from_declare_globals", False):
+      if existing and not (
+        isinstance(existing, VariableSymbol) and existing.from_declare_globals
+      ):
         self.error(f"Identifier '{name}' is already defined in this scope.")
         return
 
@@ -200,7 +202,7 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
       if self.current_function is None and not node.is_mutable:
         sym.is_constant_expr = True
       if not node.is_mutable and (
-        getattr(prev_sym, "is_type_alias", False)
+        (isinstance(prev_sym, VariableSymbol) and prev_sym.is_type_alias)
         or self._is_struct_type_receiver(expr_node)
       ):
         sym.is_type_alias = True
@@ -211,7 +213,7 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
       is_local_borrow = False
       if (
         self.current_function is not None
-        and not getattr(sym, "is_type_alias", False)
+        and not sym.is_type_alias
         and not isinstance(expr_node, (MoveNode, CopyNode))
         and not expr_type.is_implicitly_copyable_type(self.symbol_table)
         and not expr_type.is_move_only_type(self.symbol_table)
@@ -224,12 +226,11 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
             self._check_borrow_source_mutable(expr_node, node)
           sym.is_borrowed_unwrap = True
           sym.is_borrowed_local = True
-          node.is_borrow = True
+          self.context.borrowed_decls.add(node)
           freeze_entry = (lval_path[0], lval_path[1], "active local borrow")
           self.symbol_table.current_scope.frozen_lvalues.append(freeze_entry)
-          pending = getattr(self, "_pending_guard_unwrap_freezes", None)
-          if pending is not None:
-            pending.append((name, freeze_entry))
+          if self._pending_guard_unwrap_freezes is not None:
+            self._pending_guard_unwrap_freezes.append((name, freeze_entry))
 
       if not is_local_borrow:
         self._check_value_ownership_transfer(expr_node, expr_type, node=node)
@@ -325,13 +326,15 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
     mut_caps = set()
     read_caps = set()
     if isinstance(expr_node, LambdaNode):
-      mut_caps = set(getattr(expr_node, "closure_mutated_captures", set()))
-      read_caps = set(getattr(expr_node, "closure_read_captures", set()))
+      caps = self.context.get_closure_captures(expr_node)
+      if caps is not None:
+        mut_caps = set(caps.mutated)
+        read_caps = set(caps.read)
     elif isinstance(expr_node, (IdentifierNode, MoveNode)):
       src_sym = self.symbol_table.lookup(expr_node.name)
       if isinstance(src_sym, VariableSymbol):
-        mut_caps = set(getattr(src_sym, "closure_mutated_captures", set()))
-        read_caps = set(getattr(src_sym, "closure_read_captures", set()))
+        mut_caps = set(src_sym.closure_mutated_captures)
+        read_caps = set(src_sym.closure_read_captures)
     if replace:
       target_sym.closure_mutated_captures = mut_caps
       target_sym.closure_read_captures = read_caps
@@ -435,7 +438,7 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
     target_types = []
     for t in node.targets:
       t_type = self._check_lvalue(t)
-      t.inferred_type = t_type
+      self.context.record_type(t, t_type)
       target_types.append(t_type)
 
     old_expected = self.expected_type
@@ -485,7 +488,7 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
           node=node,
         )
       if node.op == "+=" and isinstance(target_type, StringType):
-        node.is_string_concat = True
+        self.context.string_concats.add(node)
       self._check_value_ownership_transfer(expr_node, expr_type, node=node)
       self._update_assignment_target(target, target_type, expr_node, node)
 
@@ -535,15 +538,9 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
 
     # Imported structs with `__init__` enforce encapsulation outside their
     # module.
-    if (
-      getattr(receiver_type, "is_imported", False)
-      and "__init__" in receiver_type.methods
-    ):
+    if receiver_type.is_imported and "__init__" in receiver_type.methods:
       is_same_module = False
-      if (
-        getattr(receiver_type, "defining_module", None)
-        and self.source_file_path
-      ):
+      if receiver_type.defining_module and self.source_file_path:
         if os.path.abspath(receiver_type.defining_module) == os.path.abspath(
           self.source_file_path
         ):
@@ -589,7 +586,7 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
     if root is not None:
       if root.name == "self":
         self_sym = self.symbol_table.lookup("self")
-        if self_sym and not self_sym.is_mutable:
+        if isinstance(self_sym, VariableSymbol) and not self_sym.is_mutable:
           self.error(
             f"Cannot mutate field '{node.member}' within an immutable method. "
             "Declare the method with 'var func' to allow mutation of 'self'.",
@@ -711,7 +708,7 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
           f"Identifier '{node.name}' is not a mutable variable.", node=node
         )
         return sym.symbol_type
-      if getattr(sym, "is_borrowed_local", False):
+      if sym.is_borrowed_local:
         self.error(
           f"Cannot reassign borrowed local variable '{node.name}'; mutate "
           f"fields on '{node.name}' or assign to the source directly.",
@@ -854,9 +851,7 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
   def visit_YieldNode(self, node: YieldNode) -> None:
     """Type-checks `yield` inside `match` blocks or `Coroutine<T>` functions."""
     if self._match_stack:
-      expr_nodes = getattr(node, "expressions", None) or (
-        [node.expr] if getattr(node, "expr", None) else []
-      )
+      expr_nodes = node.expressions or []
       actual_types = [self.visit(e) for e in expr_nodes]
       for e_node, a_type in zip(expr_nodes, actual_types, strict=False):
         self._check_value_ownership_transfer(e_node, a_type, node=node)
@@ -888,7 +883,7 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
       )
       return
 
-    node.is_coroutine_yield = True
+    self.context.coroutine_yields.add(node)
     # Move-only RAII bindings cannot remain live across a coroutine suspension.
     curr_scope = self.symbol_table.current_scope
     while curr_scope is not None:
@@ -911,8 +906,8 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
       curr_scope = curr_scope.parent
 
     expected_yield = coro_type.yield_type
-    expr_nodes = getattr(node, "expressions", None) or (
-      [node.expr] if getattr(node, "expr", None) else []
+    expr_nodes = node.expressions or (
+      [node.expr] if node.expr is not None else []
     )
     actual_types = [self.visit(e) for e in expr_nodes]
     for e_node, a_type in zip(expr_nodes, actual_types, strict=False):

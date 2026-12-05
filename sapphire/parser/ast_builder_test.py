@@ -152,9 +152,9 @@ class TestASTBuilder(unittest.TestCase):
     self.assertEqual(player_decl.name, "Player")
     self.assertEqual(player_decl.parent_names, ["Position", "Health"])
     self.assertEqual(player_decl.parent_name, "Position")
-    self.assertEqual(len(player_decl.parent_names_info), 2)
-    self.assertEqual(player_decl.parent_names_info[0]["name"], "Position")
-    self.assertEqual(player_decl.parent_names_info[1]["name"], "Health")
+    self.assertEqual(len(player_decl.parent_spans), 2)
+    self.assertEqual(player_decl.parent_spans[0].name, "Position")
+    self.assertEqual(player_decl.parent_spans[1].name, "Health")
 
   def test_dotted_parent_struct_declaration(self):
     """Verifies parsing of struct declarations inheriting from imported modules (e.g. struct Character: entity.Entity)."""
@@ -165,8 +165,8 @@ class TestASTBuilder(unittest.TestCase):
     self.assertEqual(char_decl.name, "Character")
     self.assertEqual(char_decl.parent_names, ["entity.Entity"])
     self.assertEqual(char_decl.parent_name, "entity.Entity")
-    self.assertEqual(len(char_decl.parent_names_info), 1)
-    self.assertEqual(char_decl.parent_names_info[0]["name"], "entity.Entity")
+    self.assertEqual(len(char_decl.parent_spans), 1)
+    self.assertEqual(char_decl.parent_spans[0].name, "entity.Entity")
 
   def test_additional_syntax(self):
     """Verifies parsing of standard if/else, multi-parameter lambdas, and other literals/expressions."""
@@ -593,8 +593,8 @@ class TestASTBuilder(unittest.TestCase):
     self.assertEqual(parts[0].value, "Hello ")
     self.assertIsInstance(parts[1], IdentifierNode)
     self.assertEqual(parts[1].name, "name")
-    self.assertEqual(parts[1].name_line, 1)
-    self.assertEqual(parts[1].name_column, 17)
+    self.assertEqual(parts[1].name_span.line, 1)
+    self.assertEqual(parts[1].name_span.column, 17)
     self.assertIsInstance(parts[2], LiteralNode)
     self.assertEqual(parts[2].value, "!")
 
@@ -1037,14 +1037,14 @@ class TestASTBuilder(unittest.TestCase):
     ident1 = parts[1]
     self.assertIsInstance(ident1, IdentifierNode)
     self.assertEqual(ident1.name, "my_var")
-    self.assertEqual(ident1.name_line, 2)
-    self.assertEqual(ident1.name_column, 3)
+    self.assertEqual(ident1.name_span.line, 2)
+    self.assertEqual(ident1.name_span.column, 3)
 
     bin_expr = parts[3]
     self.assertIsInstance(bin_expr, BinaryOpNode)
     self.assertEqual(bin_expr.left.name, "other")
-    self.assertEqual(bin_expr.left.name_line, 3)
-    self.assertEqual(bin_expr.left.name_column, 3)
+    self.assertEqual(bin_expr.left.name_span.line, 3)
+    self.assertEqual(bin_expr.left.name_span.column, 3)
 
   def test_arena_in_and_clone_precedence(self):
     """Verifies tight precedence for 'in <arena>' suffixes and 'clone' operands."""
@@ -1155,17 +1155,17 @@ class TestASTBuilder(unittest.TestCase):
     self.assertEqual(len(inner_fn.param_types), 2)
 
   def test_qualified_base_type_name_length(self):
-    """Verifies BasicTypeNode.name_length covers full qualified identifier paths."""
+    """Verifies BasicTypeNode.name_span.length covers full qualified identifier paths."""
     ast = self._get_ast("let x: mod.MyStruct; let y: a.b.Box<int>;")
     t1 = ast.declarations[0].val_types[0]
     self.assertIsInstance(t1, BasicTypeNode)
     self.assertEqual(t1.name, "mod.MyStruct")
-    self.assertEqual(t1.name_length, len("mod.MyStruct"))
+    self.assertEqual(t1.name_span.length, len("mod.MyStruct"))
 
     t2 = ast.declarations[1].val_types[0]
     self.assertIsInstance(t2, BasicTypeNode)
     self.assertEqual(t2.name, "a.b.Box")
-    self.assertEqual(t2.name_length, len("a.b.Box"))
+    self.assertEqual(t2.name_span.length, len("a.b.Box"))
 
 
 if __name__ == "__main__":

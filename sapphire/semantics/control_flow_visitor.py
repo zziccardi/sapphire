@@ -1,6 +1,8 @@
 """Control-flow AST visitor methods for TypeChecker (if, guard, match, loops).
 """
 
+from collections.abc import Sequence
+from dataclasses import fields as dataclass_fields
 from typing import TYPE_CHECKING, Any
 
 from sapphire.parser.ast import (
@@ -65,6 +67,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     `if`/`guard`.
     """
     expr_type = self.visit(binding.expr)
+    unwrapped_type: Type = expr_type
     is_borrowed_unwrap = False
     if binding.is_unwrap:
       if not isinstance(expr_type, OptionalType):
@@ -77,7 +80,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         binding.expr, (IdentifierNode, MemberAccessNode, IndexExprNode)
       ) and not isinstance(binding.expr, MoveNode):
         is_borrowed_unwrap = True
-    let_names = getattr(binding, "let_names", [binding.let_name])
+    let_names = binding.let_names or [binding.let_name]
     if not binding.is_unwrap:
       unwrapped_type = expr_type
       transfer_type = (
@@ -125,7 +128,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     else:
       names_and_types = [(binding.let_name, unwrapped_type)]
 
-    binding._bound_names = [name for name, _ in names_and_types]
+    bound_names = [name for name, _ in names_and_types]
+    self.context.bound_names[binding] = bound_names
     for name, b_type in names_and_types:
       sym = VariableSymbol(name, b_type, is_mutable=binding.is_mutable)
       sym.is_borrowed_unwrap = is_borrowed_unwrap
@@ -161,8 +165,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       return self._block_always_yields(stmt)
     if isinstance(stmt, ExprStmtNode) and isinstance(stmt.expr, MatchExprNode):
       stmt = stmt.expr
-    if isinstance(stmt, MatchExprNode) and getattr(
-      stmt, "_is_exhaustive", False
+    if isinstance(stmt, MatchExprNode) and self.context.is_exhaustive_match(
+      stmt
     ):
       return bool(stmt.cases) and all(
         self._stmt_always_yields(c.body) for c in stmt.cases
@@ -170,7 +174,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     return False
 
   def _block_always_yields(self, block: BlockNode) -> bool:
-    for stmt in getattr(block, "statements", []):
+    for stmt in block.statements:
       if self._stmt_always_yields(stmt):
         return True
     return False
@@ -456,7 +460,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       subject_type = self.visit(node.subject)
     finally:
       self.expected_type = old_expected
-    is_stmt = getattr(node, "is_statement", False)
+    is_stmt = node.is_statement
 
     seen_enum_variants: set[str] = set()
     # [seen_true, seen_false] and [seen_none, seen_some, has_ellipsis]
@@ -503,7 +507,6 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     is_exhaustive = self._verify_match_exhaustiveness(
       subject_type, seen_enum_variants, bool_flags, opt_flags
     )
-    node._is_exhaustive = is_exhaustive
     if is_exhaustive:
       self.context.mark_exhaustive_match(node)
 
@@ -546,7 +549,11 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     then_term = (
       self._block_terminates(node.then_block)
       if isinstance(node.then_block, BlockNode)
-      else self._statement_terminates(node.then_block)
+      else (
+        self._statement_terminates(node.then_block)
+        if node.then_block is not None
+        else False
+      )
     )
     if node.else_block:
       saved_frozen = list(self.symbol_table.current_scope.frozen_lvalues)
@@ -616,10 +623,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         if cond_type != PrimitiveType("bool"):
           c_node = (
             node.condition
-            if (
-              hasattr(node.condition, "start_line")
-              and isinstance(node.condition.start_line, int)
-            )
+            if isinstance(node.condition.start_line, int)
             else None
           )
           self.error("If condition must resolve to 'bool'.", node=c_node)
@@ -693,10 +697,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     if cond_type != PrimitiveType("bool"):
       c_node = (
         node.condition
-        if (
-          hasattr(node.condition, "start_line")
-          and isinstance(node.condition.start_line, int)
-        )
+        if node.condition is not None
+        and isinstance(node.condition.start_line, int)
         else None
       )
       self.error("If condition must resolve to 'bool'.", node=c_node)
@@ -706,7 +708,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     pre_init_fields = set(self.initialized_fields)
     self._branch_depth += 1
     try:
-      self._visit_block_with_terminating_unfreeze(node.then_block)
+      if node.then_block is not None:
+        self._visit_block_with_terminating_unfreeze(node.then_block)
       check_if_contains_access(self, node)
       self._visit_if_else_branch(
         node, pre_branch_moved, pre_uninit, pre_init_fields
@@ -768,6 +771,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
           (iter_res[0], iter_res[1], "for-in loop iteration")
         )
 
+      val_var_name = node.val_var or node.loop_var
       if isinstance(iter_type, ArrayType):
         if node.key_var is not None:
           self.error(
@@ -776,9 +780,9 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
           )
         elem_type = iter_type.element_type
         self.node_types[node] = elem_type
-        val_sym = VariableSymbol(node.val_var, elem_type, node.is_mutable)
+        val_sym = VariableSymbol(val_var_name, elem_type, node.is_mutable)
         val_sym.is_borrowed_unwrap = True
-        self.symbol_table.define(node.val_var, val_sym)
+        self.symbol_table.define(val_var_name, val_sym)
         ArenaChecker.validate_arena_escape(
           self.symbol_table,
           val_sym,
@@ -794,8 +798,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
           )
         self.node_types[node] = PrimitiveType("int")
         self.symbol_table.define(
-          node.val_var,
-          VariableSymbol(node.val_var, PrimitiveType("int"), node.is_mutable),
+          val_var_name,
+          VariableSymbol(val_var_name, PrimitiveType("int"), node.is_mutable),
         )
       elif isinstance(iter_type, MapType):
         self.node_types[node] = iter_type.value_type
@@ -805,10 +809,10 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
             "val in map'."
           )
           val_sym = VariableSymbol(
-            node.val_var, iter_type.value_type, node.is_mutable
+            val_var_name, iter_type.value_type, node.is_mutable
           )
           val_sym.is_borrowed_unwrap = True
-          self.symbol_table.define(node.val_var, val_sym)
+          self.symbol_table.define(val_var_name, val_sym)
           ArenaChecker.validate_arena_escape(
             self.symbol_table,
             val_sym,
@@ -821,12 +825,12 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
             node.key_var, iter_type.key_type, node.is_mutable
           )
           val_sym = VariableSymbol(
-            node.val_var, iter_type.value_type, node.is_mutable
+            val_var_name, iter_type.value_type, node.is_mutable
           )
           key_sym.is_borrowed_unwrap = True
           val_sym.is_borrowed_unwrap = True
           self.symbol_table.define(node.key_var, key_sym)
-          self.symbol_table.define(node.val_var, val_sym)
+          self.symbol_table.define(val_var_name, val_sym)
           for sym in (key_sym, val_sym):
             ArenaChecker.validate_arena_escape(
               self.symbol_table,
@@ -846,8 +850,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
             ),
           )
         self.symbol_table.define(
-          node.val_var,
-          VariableSymbol(node.val_var, PrimitiveType("none"), node.is_mutable),
+          val_var_name,
+          VariableSymbol(val_var_name, PrimitiveType("none"), node.is_mutable),
         )
 
       self.visit(node.block)
@@ -925,8 +929,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       return self._block_terminates(stmt)
     if isinstance(stmt, ExprStmtNode) and isinstance(stmt.expr, MatchExprNode):
       stmt = stmt.expr
-    if isinstance(stmt, MatchExprNode) and getattr(
-      stmt, "_is_exhaustive", False
+    if isinstance(stmt, MatchExprNode) and self.context.is_exhaustive_match(
+      stmt
     ):
       return bool(stmt.cases) and all(
         self._statement_terminates(c.body) for c in stmt.cases
@@ -952,8 +956,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       return self._block_always_returns(stmt)
     if isinstance(stmt, ExprStmtNode) and isinstance(stmt.expr, MatchExprNode):
       stmt = stmt.expr
-    if isinstance(stmt, MatchExprNode) and getattr(
-      stmt, "_is_exhaustive", False
+    if isinstance(stmt, MatchExprNode) and self.context.is_exhaustive_match(
+      stmt
     ):
       return bool(stmt.cases) and all(
         self._stmt_always_returns(c.body) for c in stmt.cases
@@ -961,7 +965,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     return False
 
   def _block_always_returns(self, block: BlockNode) -> bool:
-    for stmt in getattr(block, "statements", []):
+    for stmt in block.statements:
       if self._stmt_always_returns(stmt):
         return True
     return False
@@ -976,7 +980,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     Inner-loop `break` / `continue` only exit the loop, not an outer unwrap, so
     unfreezing inside an inner loop requires an unconditional `return`.
     """
-    active = getattr(self, "_active_unwrap_freezes", [])
+    active = self._active_unwrap_freezes
     temporarily_unfrozen = []
     if (
       active and isinstance(block, BlockNode) and self._block_terminates(block)
@@ -1002,7 +1006,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
           unwrap_scope.frozen_lvalues.append(freeze_entry)
 
   def _block_terminates(self, block: BlockNode) -> bool:
-    for stmt in getattr(block, "statements", []):
+    for stmt in block.statements:
       if self._statement_terminates(stmt):
         return True
     return False
@@ -1016,14 +1020,15 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         self._ast_captures_ident_in_lambda(item, name) for item in ast_node
       )
     if isinstance(ast_node, LambdaNode):
-      param_names = {p.name for p in getattr(ast_node, "parameters", [])}
+      param_names = {p.name for p in ast_node.parameters}
       if name not in param_names and self._ast_references_ident(
         ast_node.body, name
       ):
         return True
       return False
     if isinstance(ast_node, ASTNode):
-      for val in ast_node.__dict__.values():
+      for f in dataclass_fields(ast_node):
+        val = getattr(ast_node, f.name)
         if isinstance(
           val, (ASTNode, list)
         ) and self._ast_captures_ident_in_lambda(val, name):
@@ -1050,7 +1055,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     if not recv_res:
       return None
     arg = expr.arguments[0]
-    key_expr = arg.expr if hasattr(arg, "expr") else arg
+    key_expr = arg.expr
     return (recv_res, recv, key_expr, isinstance(recv_t, ArrayType))
 
   def _register_unwrap_binding_freeze(
@@ -1101,14 +1106,14 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       return None
     if container_info:
       _, recv, key_expr, is_array = container_info
-      binding._writeback_container = (recv, key_expr, is_array)
+      self.context.writeback_containers[binding] = (recv, key_expr, is_array)
     freeze_entry = (b_res[0], b_res[1], freeze_label)
     self.symbol_table.current_scope.frozen_lvalues.append(freeze_entry)
     return (binding.let_name, freeze_entry)
 
   def _visit_stmts_with_unwrap_nll(
     self,
-    stmts: list[ASTNode],
+    stmts: Sequence[ASTNode],
     initial_freezes: list[tuple[str, tuple[str, list[str], str]]] | None = None,
     freeze_scope: Any = None,
   ) -> None:
@@ -1116,8 +1121,6 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     `guard var`.
     """
     active_scope = freeze_scope or self.symbol_table.current_scope
-    if not hasattr(self, "_active_unwrap_freezes"):
-      self._active_unwrap_freezes = []
     pushed_count = 0
     tracked: list[tuple[str, tuple[str, list[str], str], int]] = []
 
@@ -1153,7 +1156,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
 
     try:
       for s_idx, stmt in enumerate(stmts):
-        prev_pending = getattr(self, "_pending_guard_unwrap_freezes", None)
+        prev_pending = self._pending_guard_unwrap_freezes
         self._pending_guard_unwrap_freezes = []
         try:
           self.visit(stmt)
@@ -1220,7 +1223,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     finally:
       outer_scope.symbols = post_clause_symbols
 
-    if self._block_terminates(node.else_block):
+    if node.else_block is not None and self._block_terminates(node.else_block):
       self._restore_moved_symbols(pre_else_moved)
       self.uninitialized_symbols = pre_else_uninit
       self.initialized_fields = pre_else_init_fields
@@ -1233,8 +1236,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     if guard_freezes:
       for _, freeze_entry in guard_freezes:
         outer_scope.frozen_lvalues.append(freeze_entry)
-      pending = getattr(self, "_pending_guard_unwrap_freezes", None)
-      if pending is not None:
-        pending.extend(guard_freezes)
+      if self._pending_guard_unwrap_freezes is not None:
+        self._pending_guard_unwrap_freezes.extend(guard_freezes)
 
     return PrimitiveType("none")

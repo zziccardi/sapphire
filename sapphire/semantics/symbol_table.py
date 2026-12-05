@@ -77,15 +77,48 @@ __all__ = [
 class Symbol:
   """Base class for all symbols in the symbol table."""
 
+  __slots__ = (
+    "name",
+    "symbol_type",
+    "scope_defined",
+    "decl_order",
+    "ast_decl",
+    "comments",
+  )
+
   def __init__(self, name: str, symbol_type: Type):
     self.name = name
     self.symbol_type = symbol_type
     self.scope_defined: Scope | None = None
     self.decl_order: int = 0
+    self.ast_decl: Any | None = None
+    self.comments: list[str] = []
 
 
 class VariableSymbol(Symbol):
   """Represents variables and parameters."""
+
+  __slots__ = (
+    "is_mutable",
+    "is_parameter",
+    "arena_dependency",
+    "arena_generation",
+    "arena_dep_records",
+    "has_param_arena_ref",
+    "is_moved",
+    "proto_ancestors",
+    "stack_borrow_symbols",
+    "closure_mutated_captures",
+    "closure_read_captures",
+    "is_borrowed_local",
+    "is_borrowed_unwrap",
+    "is_constant_expr",
+    "is_type_alias",
+    "is_extern",
+    "from_declare_globals",
+    "implicit_move_line",
+    "loop_depth",
+  )
 
   def __init__(
     self,
@@ -106,25 +139,38 @@ class VariableSymbol(Symbol):
     self.stack_borrow_symbols: set[str] = set()
     self.closure_mutated_captures: set[str] = set()
     self.closure_read_captures: set[str] = set()
+    self.is_borrowed_local: bool = False
+    self.is_borrowed_unwrap: bool = False
+    self.is_constant_expr: bool = False
+    self.is_type_alias: bool = False
+    self.is_extern: bool = False
+    self.from_declare_globals: bool = False
+    self.implicit_move_line: int | None = None
+    self.loop_depth: int = 0
 
 
 class FunctionSymbol(Symbol):
   """Represents functions and methods."""
 
+  __slots__ = ("type_params", "return_types")
+
   def __init__(
     self,
     name: str,
-    signature: FunctionType,
+    signature: FunctionType | None,
     type_params: list[str] | None = None,
     ast_decl: Any | None = None,
   ):
-    super().__init__(name, signature)
+    super().__init__(name, signature)  # type: ignore[arg-type]
     self.type_params = type_params or []
     self.ast_decl = ast_decl
+    self.return_types: list[Type] = []
 
 
 class StructSymbol(Symbol):
   """Represents a struct definition symbol."""
+
+  __slots__ = ()
 
   def __init__(self, name: str, struct_type: StructType):
     super().__init__(name, struct_type)
@@ -133,12 +179,16 @@ class StructSymbol(Symbol):
 class TraitSymbol(Symbol):
   """Represents a trait definition symbol."""
 
+  __slots__ = ()
+
   def __init__(self, name: str, trait_type: TraitType):
     super().__init__(name, trait_type)
 
 
 class EnumSymbol(Symbol):
   """Represents an enum definition symbol."""
+
+  __slots__ = ()
 
   def __init__(self, name: str, enum_type: EnumType):
     super().__init__(name, enum_type)
@@ -147,7 +197,10 @@ class EnumSymbol(Symbol):
 class ModuleType(Type):
   """Represents a module type for imported modules."""
 
+  __slots__ = ("path",)
+
   def __init__(self, path: str):
+    super().__init__()
     self.path = path
 
   def __repr__(self) -> str:
@@ -157,15 +210,19 @@ class ModuleType(Type):
 class ModuleSymbol(Symbol):
   """Represents an imported module symbol (e.g. 'graphics' or 'enums')."""
 
+  __slots__ = ("module_path", "exports", "file_path")
+
   def __init__(
     self,
     name: str,
     module_path: str,
     exports: dict[str, Symbol] | None = None,
+    file_path: str | None = None,
   ):
     super().__init__(name, ModuleType(module_path))
     self.module_path = module_path
     self.exports: dict[str, Symbol] = exports or {}
+    self.file_path: str | None = file_path
 
   def lookup_export(self, symbol_name: str) -> Symbol | None:
     return self.exports.get(symbol_name)
@@ -189,7 +246,7 @@ class Scope:
   def define(self, name: str, symbol: Symbol) -> None:
     """Defines a symbol in the current scope."""
     existing = self.symbols.get(name)
-    if existing is not None and getattr(existing, "decl_order", 0) > 0:
+    if existing is not None and existing.decl_order > 0:
       symbol.decl_order = existing.decl_order
     else:
       symbol.decl_order = self._next_decl_order

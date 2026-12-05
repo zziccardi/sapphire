@@ -444,28 +444,27 @@ class TestDefinitionProvider(unittest.TestCase):
 
   def test_extract_node_range_fallbacks(self):
     """Verifies HeaderBindingNode let_name_* and start_line/end_line fallback ranges."""
-    from types import SimpleNamespace
-
     from sapphire.parser.ast import (
       HeaderBindingNode,
       IdentifierNode,
       LiteralNode,
+      SourceSpan,
     )
 
     hb = HeaderBindingNode(False, "x", None, LiteralNode(1, "int"), True)
-    hb.let_name_line = 4
-    hb.let_name_column = 6
-    hb.let_name_length = 1
+    hb.let_name_span = SourceSpan(start_line=4, start_column=6, length=1)
     r1 = DefinitionProvider._extract_node_range(hb, IdentifierNode("x"))
     self.assertIsNotNone(r1)
     self.assertEqual(r1.start.line, 3)
     self.assertEqual(r1.start.character, 6)
     self.assertEqual(r1.end.character, 7)
 
-    # Fallback to start_line/start_column/end_line/end_column when name_* absent
-    plain = SimpleNamespace(
-        start_line=2, start_column=3, end_line=2, end_column=8
-    )
+    # Fallback to start_line/start_column/end_line/end_column when name_span absent
+    plain = IdentifierNode("y")
+    plain.start_line = 2
+    plain.start_column = 3
+    plain.end_line = 2
+    plain.end_column = 8
     r2 = DefinitionProvider._extract_node_range(plain, IdentifierNode("y"))
     self.assertIsNotNone(r2)
     self.assertEqual(r2.start.line, 1)
@@ -485,26 +484,21 @@ class TestDefinitionProvider(unittest.TestCase):
       ImplBlockNode,
       ImplMemberNode,
       ProgramNode,
+      SourceSpan,
       StructDeclNode,
       StructFieldNode,
     )
 
     enum_mem = EnumMemberNode("Active", None)
-    enum_mem.name_line = 2
-    enum_mem.name_column = 2
-    enum_mem.name_length = 6
+    enum_mem.name_span = SourceSpan(start_line=2, start_column=2, length=6)
     enum_decl = EnumDeclNode("Status", [enum_mem])
 
     field_decl = StructFieldNode(True, "hp", BasicTypeNode("int"), None)
-    field_decl.name_line = 5
-    field_decl.name_column = 4
-    field_decl.name_length = 2
+    field_decl.name_span = SourceSpan(start_line=5, start_column=4, length=2)
     struct_decl = StructDeclNode("Hero", fields=[field_decl])
 
     method_fn = FuncDeclNode("heal", [], [], BlockNode([]))
-    method_fn.name_line = 9
-    method_fn.name_column = 7
-    method_fn.name_length = 4
+    method_fn.name_span = SourceSpan(start_line=9, start_column=7, length=4)
     impl_decl = ImplBlockNode("Hero", None, [ImplMemberNode(None, method_fn)])
 
     prog = ProgramNode([enum_decl, struct_decl, impl_decl])

@@ -335,11 +335,11 @@ class TestSignatureProvider(unittest.TestCase):
     st = StructType("Vec2")
     st.fields["x"] = StructField("x", PrimitiveType("int"), True)
 
-    class _BindingNode:
-      binding_types = {"v": st}
-      start_line = 2
+    from sapphire.parser.ast import VarDeclNode
 
-    node = _BindingNode()
+    node = VarDeclNode(False, ["v"], [None], [])
+    node.binding_types = {"v": st}
+    node.start_line = 2
     uri = "file:///bt_dot.sp"
     mock_ls = SimpleNamespace(
         ast_cache={uri: SimpleNamespace(declarations=[])},

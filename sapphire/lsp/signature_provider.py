@@ -15,11 +15,32 @@ from lsprotocol.types import (
 from sapphire.lsp.completion_provider import _find_enclosing_impl_struct
 from sapphire.lsp.definition_provider import find_local_decl as _find_local_decl
 from sapphire.lsp.semantic_tokens import utf16_to_codepoint
+from sapphire.parser.ast import (
+  ASTNode,
+  ForNode,
+  HeaderBindingNode,
+  IdentifierNode,
+  ImportStmtNode,
+  MemberAccessNode,
+  ParameterNode,
+  StructFieldNode,
+  VarDeclNode,
+)
 from sapphire.semantics.symbol_table import (
+  STRING_METHODS,
   FunctionSymbol,
   FunctionType,
   ModuleSymbol,
+  OptionalType,
+  PrimitiveType,
+  RefType,
+  SharedRefType,
+  StringType,
+  StructMethod,
   StructSymbol,
+  StructType,
+  Symbol,
+  TraitType,
 )
 
 
@@ -44,15 +65,16 @@ def _struct_constructor_signature(st: Any) -> FunctionType | None:
   """Builds a constructor FunctionType from `__init__` if defined, else struct
   fields.
   """
-  methods = getattr(st, "methods", None) or {}
-  if "__init__" in methods:
-    init_method = methods["__init__"]
-    m_type = getattr(init_method, "method_type", init_method)
+  if not isinstance(st, StructType):
+    return None
+  if "__init__" in st.methods:
+    init_method = st.methods["__init__"]
+    m_type = init_method.method_type
     if isinstance(m_type, FunctionType):
       param_names = list(m_type.param_names)
       param_types = list(m_type.param_types)
-      param_mutabilities = list(getattr(m_type, "param_mutabilities", []))
-      param_defaults = list(getattr(m_type, "param_defaults", []))
+      param_mutabilities = list(m_type.param_mutabilities)
+      param_defaults = list(m_type.param_defaults)
       if param_names and param_names[0] == "self":
         param_names = param_names[1:]
         param_types = param_types[1:]
@@ -65,23 +87,34 @@ def _struct_constructor_signature(st: Any) -> FunctionType | None:
         st,
         param_mutabilities=param_mutabilities,
         param_names=param_names,
-        num_defaults=getattr(m_type, "num_defaults", 0),
+        num_defaults=m_type.num_defaults,
         param_defaults=param_defaults,
-        ast_decl=getattr(m_type, "ast_decl", None),
+        ast_decl=m_type.ast_decl,
       )
-      ctor_sig.comments = getattr(m_type, "comments", "") or getattr(
-        st, "comments", ""
-      )
+      ctor_sig.comments = m_type.comments or st.comments
       return ctor_sig
 
-  if hasattr(st, "fields"):
-    param_names = list(getattr(st, "fields", {}).keys())
-    param_types = [
-      f_obj.field_type for f_obj in getattr(st, "fields", {}).values()
-    ]
-    ctor_sig = FunctionType(param_types, st, param_names=param_names)
-    ctor_sig.comments = getattr(st, "comments", "")
-    return ctor_sig
+  param_names = list(st.fields.keys())
+  param_types = [f_obj.field_type for f_obj in st.fields.values()]
+  ctor_sig = FunctionType(param_types, st, param_names=param_names)
+  ctor_sig.comments = st.comments
+  return ctor_sig
+
+
+def _node_binding_name(node: ASTNode) -> str | None:
+  """Extracts the primary bound/referenced identifier name from an AST node."""
+  if isinstance(node, (IdentifierNode, ParameterNode, StructFieldNode)):
+    return node.name
+  if isinstance(node, VarDeclNode):
+    return node.name
+  if isinstance(node, MemberAccessNode):
+    return node.member
+  if isinstance(node, ImportStmtNode):
+    return node.alias
+  if isinstance(node, HeaderBindingNode):
+    return node.let_name
+  if isinstance(node, ForNode):
+    return node.key_var or node.val_var or node.loop_var
   return None
 
 
@@ -171,7 +204,7 @@ class SignatureProvider:
 
   @staticmethod
   def _resolve_module_export_callable(
-    mod_sym: Any, member_name: str
+    mod_sym: ModuleSymbol, member_name: str
   ) -> FunctionType | None:
     """Resolves a callable function or struct constructor exported from a
     module.
@@ -180,16 +213,19 @@ class SignatureProvider:
     if exp is None:
       return None
     if isinstance(exp, FunctionSymbol):
-      return exp.symbol_type
+      return (
+        exp.symbol_type if isinstance(exp.symbol_type, FunctionType) else None
+      )
     if isinstance(exp, FunctionType):
       return exp
-    if isinstance(exp, StructSymbol):
+    if isinstance(exp, StructSymbol) and isinstance(
+      exp.symbol_type, StructType
+    ):
       return _struct_constructor_signature(exp.symbol_type)
-    if hasattr(exp, "fields") or hasattr(exp, "methods"):
+    if isinstance(exp, StructType):
       return _struct_constructor_signature(exp)
-    sym_t = getattr(exp, "symbol_type", None)
-    if isinstance(sym_t, FunctionType):
-      return sym_t
+    if isinstance(exp, Symbol) and isinstance(exp.symbol_type, FunctionType):
+      return exp.symbol_type
     return None
 
   @classmethod
@@ -212,10 +248,7 @@ class SignatureProvider:
 
     # Check imported module exports first (`math.sqrt(`, `mod.Struct(`).
     mod_sym = sym_table.lookup(obj_name)
-    if (
-      isinstance(mod_sym, ModuleSymbol)
-      or type(mod_sym).__name__ == "ModuleSymbol"
-    ):
+    if isinstance(mod_sym, ModuleSymbol):
       func_type = cls._resolve_module_export_callable(mod_sym, method_name)
       return func_type, method_name
 
@@ -226,34 +259,34 @@ class SignatureProvider:
     if receiver_type is None and ast is not None:
       decl_node = _find_local_decl(ast, obj_name, line)
       if decl_node is not None:
-        binding_types = getattr(decl_node, "binding_types", None)
-        if isinstance(binding_types, dict) and obj_name in binding_types:
-          receiver_type = binding_types[obj_name]
+        if (
+          isinstance(decl_node, (VarDeclNode, HeaderBindingNode))
+          and obj_name in decl_node.binding_types
+        ):
+          receiver_type = decl_node.binding_types[obj_name]
         else:
           receiver_type = node_types.get(decl_node)
 
     if receiver_type is None and node_types:
       min_dist = float("inf")
       for node in node_types.keys():
-        binding_types = getattr(node, "binding_types", None)
-        if isinstance(binding_types, dict) and obj_name in binding_types:
-          s_line = getattr(node, "start_line", getattr(node, "name_line", None))
+        if (
+          isinstance(node, (VarDeclNode, HeaderBindingNode))
+          and obj_name in node.binding_types
+        ):
+          s_line = node.start_line or (
+            node.name_span.line if node.name_span is not None else None
+          )
           dist = abs(s_line - line) if s_line else 0
           if dist < min_dist:
             min_dist = dist
-            receiver_type = binding_types[obj_name]
+            receiver_type = node.binding_types[obj_name]
           continue
-        n_name = (
-          getattr(node, "name", None)
-          or getattr(node, "member", None)
-          or getattr(node, "alias", None)
-          or getattr(node, "let_name", None)
-          or getattr(node, "key_var", None)
-          or getattr(node, "val_var", None)
-          or getattr(node, "loop_var", None)
-        )
+        n_name = _node_binding_name(node) if isinstance(node, ASTNode) else None
         if n_name == obj_name:
-          s_line = getattr(node, "start_line", getattr(node, "name_line", None))
+          s_line = node.start_line or (
+            node.name_span.line if node.name_span is not None else None
+          )
           dist = abs(s_line - line) if s_line else 0
           if dist < min_dist:
             min_dist = dist
@@ -261,38 +294,40 @@ class SignatureProvider:
 
     if not receiver_type:
       sym = sym_table.lookup(obj_name)
-      if sym:
-        receiver_type = getattr(sym, "symbol_type", None)
+      if sym is not None:
+        receiver_type = sym.symbol_type
     if not receiver_type:  # pragma: no cover
       receiver_type = sym_table.lookup_type(obj_name)
 
     if not receiver_type:
       return None, method_name
 
-    if type(receiver_type).__name__ == "OptionalType":
-      receiver_type = getattr(receiver_type, "base_type", receiver_type)
-    if type(receiver_type).__name__ in ("SharedRefType", "RefType") and not (
-      type(receiver_type).__name__ == "SharedRefType"
+    if isinstance(receiver_type, OptionalType):
+      receiver_type = receiver_type.base_type
+    if isinstance(receiver_type, (SharedRefType, RefType)) and not (
+      isinstance(receiver_type, SharedRefType)
       and method_name in ("share", "downgrade")
     ):
-      receiver_type = getattr(receiver_type, "inner_type", receiver_type)
+      receiver_type = receiver_type.inner_type
 
     func_type = None
-    if hasattr(receiver_type, "get_method"):
+    if isinstance(receiver_type, StructType):
       method_obj = receiver_type.get_method(method_name, sym_table)
-      if method_obj:
-        func_type = getattr(method_obj, "method_type", None)
-    elif (
-      hasattr(receiver_type, "methods") and method_name in receiver_type.methods
+      if method_obj is not None:
+        func_type = method_obj.method_type
+    elif isinstance(receiver_type, TraitType) and (
+      method_name in receiver_type.methods
     ):
       method_obj = receiver_type.methods[method_name]
-      func_type = getattr(method_obj, "method_type", method_obj)
-    elif (
-      type(receiver_type).__name__ in ("StringType", "PrimitiveType")
-      and getattr(receiver_type, "name", "") == "String"
+      func_type = (
+        method_obj.method_type
+        if isinstance(method_obj, StructMethod)
+        else method_obj
+      )
+    elif isinstance(receiver_type, StringType) or (
+      isinstance(receiver_type, PrimitiveType)
+      and receiver_type.name == "String"
     ):
-      from sapphire.semantics.symbol_table import STRING_METHODS
-
       func_type = STRING_METHODS.get(method_name)
 
     return func_type, method_name
@@ -303,15 +338,19 @@ class SignatureProvider:
   ) -> FunctionType | None:
     """Resolves a direct function call or struct constructor signature."""
     sym = sym_table.lookup(callee_name)
-    if sym:
+    if sym is not None:
       if isinstance(sym, FunctionSymbol):
-        return sym.symbol_type
-      if isinstance(sym, StructSymbol):
+        return (
+          sym.symbol_type if isinstance(sym.symbol_type, FunctionType) else None
+        )
+      if isinstance(sym, StructSymbol) and isinstance(
+        sym.symbol_type, StructType
+      ):
         return _struct_constructor_signature(sym.symbol_type)
       return None
 
     st = sym_table.lookup_type(callee_name)
-    if st and (hasattr(st, "fields") or hasattr(st, "methods")):
+    if isinstance(st, StructType):
       return _struct_constructor_signature(st)
     return None
 
@@ -332,7 +371,7 @@ class SignatureProvider:
     text_before_cursor = ""
     try:
       doc = ls.workspace.get_text_document(uri)
-      source = getattr(doc, "source", None)
+      source = doc.source if doc is not None else None
       if isinstance(source, str):
         lines = source.splitlines()
         if 0 <= line - 1 < len(lines):
@@ -363,7 +402,7 @@ class SignatureProvider:
 
     param_names = list(func_type.param_names)
     param_types = list(func_type.param_types)
-    param_mutabilities = list(getattr(func_type, "param_mutabilities", []))
+    param_mutabilities = list(func_type.param_mutabilities)
 
     if (
       func_type.has_self
@@ -391,7 +430,7 @@ class SignatureProvider:
     sig_label = (
       f"{fn_display_name}({', '.join(param_strs)}) -> {func_type.return_type}"
     )
-    doc_comments = getattr(func_type, "comments", "")
+    doc_comments = func_type.comments
     doc_content = (
       MarkupContent(kind=MarkupKind.Markdown, value=doc_comments)
       if doc_comments

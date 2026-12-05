@@ -38,8 +38,8 @@ These rules supplement the root `AGENTS.md` when working on the Sapphire compile
 
 ## 2. Semantic & Runtime Invariants
 * Preserve existing semantic and codegen helpers when adding orthogonal checks rather than rewriting unrelated passes.
-* `ASTNode` and all subclasses in `sapphire/parser/ast.py` are `@dataclass(eq=False)` (preserving identity hashing for `dict[ASTNode, Type]` side-tables and exact `to_dict()` snapshots; keep `is_parenthesized` as `field(default=False, init=False, repr=False)`). Verify exact attribute names (`RefType.inner_type`, `OptionalType.base_type`, `SourceSpan`).
-* Pass `SemanticContext` explicitly into transpilers and query types via `self.get_inferred_type(node)` instead of `getattr(node, "inferred_type", None)`. Use `BaseTranspiler`'s stackable `OutputBuffer` / `EmitterState` (`scoped_buffer`, `capture_expr`) instead of spawning sub-transpilers.
+* **Slotted AST, Symbol, Type, and SemanticContext models**: `ASTNode`, `SourceSpan`, `NamedSpan` (`sapphire/parser/ast.py`), and `SemanticContext` dataclasses use `@dataclass(..., slots=True)` (`eq=False` on `ASTNode` for identity hashing in `dict[ASTNode, ...]` side-tables); `Symbol`, `Type`, `StructField`, and `StructMethod` use `__slots__`. Never monkey-patch undeclared attributes onto them. Any `init=False` `ASTNode` subclass must declare all instance fields as class-body annotations and call `self._init_base_fields()` at the start of `__init__`. Never traverse AST nodes via `node.__dict__` or `vars(node)` — use `node.iter_fields()` or `dataclasses.fields(node)`. Store parser/LSP positions in `SourceSpan`/`NamedSpan` (never ad-hoc `*_line`/`*_column`/`*_length` or `*_info` dicts).
+* **Static typing over `getattr`/`hasattr`/`setattr`**: Prefer declared typed fields and `isinstance(...)` narrowing across parser, semantics, codegen, and LSP; reserve dynamic attribute lookup for visitor `visit_<Class>` dispatch, `ASTNode.iter_fields()` / `dataclasses.fields()`, `__abstractmethods__`, and external boundaries (`argparse.Namespace`, `pygls`). Store all semantics-to-codegen metadata in `SemanticContext` (auto-bound from `ProgramNode.semantic_context` when omitted), query types via `self.get_inferred_type(node)`, and use `BaseTranspiler`'s stackable `OutputBuffer` / `EmitterState` (`scoped_buffer`, `capture_expr`) instead of spawning sub-transpilers.
 * Core diagnostics and stable `ErrorCode` constants live in `sapphire/common/diagnostics.py` and `sapphire/common/error_codes.py` — never import `sapphire.cli.*` from parser or semantics modules. In `TypeChecker._make_diagnostic()`, always run `_infer_diagnostic_metadata()` before falling back to `classify_error_code()` so fix-it hints are preserved.
 * Follow Sapphire syntax conventions: generic trait impls use `impl Trait for Struct<T>` (never `impl<T>`); never use `new` for constructors or runtime helpers (use `__init__` / `.init`); the built-in string type is capitalized `String`.
 * In Python and Lua runtime preambles, `SapphireObject` clones delegate missing lookups to `__proto__`; per-instance lifecycle flags (e.g. `_sapphire_disposed_`) must inspect own storage (`__dict__` / `object.__setattr__` in Python; `rawget`/`rawset` in Lua), and implicit `clone` must inherit the source object's `__arena`.
@@ -61,7 +61,7 @@ These rules supplement the root `AGENTS.md` when working on the Sapphire compile
 * **No test masking via `self.skipTest()`**: Only skip tests if optional prerequisite binaries (e.g. `lua`) are genuinely absent from `PATH`. Never catch runtime errors or non-zero exit codes to call `self.skipTest()`; failures must fail with `self.fail()`.
 * **Strict semantic checks**: Never wrap `TypeChecker().check(ast)` in blanket `try...except Exception: pass` in transpiler tests unless testing compile-time rejection.
 * **Process & DI isolation**: `run_tests_python()` runs in an isolated subprocess (matching `run_tests_lua()`) — do not mutate `sys.path` or `sys.modules` in-process. Use `TranspilerRegistry.create_isolated()` / `TranspilerRegistry.scoped()` for backend registry tests, and pass `workspace=FakeWorkspace(...)` to `SapphireLanguageServer` / `create_server()` (never mock `ls.protocol._workspace`).
-* **Shared test helpers**: Prefer `parse_source()`, `parse_and_check()`, `check_source()`, `TypeCheckerTestBase`, and `FakeWorkspace` from `testing/test_utils.py` over duplicating lexer/parser boilerplate.
+* **Shared test helpers & typed fixtures**: Prefer `parse_source()`, `parse_and_check()`, `check_source()`, `TypeCheckerTestBase`, and `FakeWorkspace` from `testing/test_utils.py` over duplicating lexer/parser boilerplate. Construct real `ASTNode`/`Symbol`/`Type`/`SemanticContext` instances (or `MagicMock(spec=...)`) in tests rather than ad-hoc dummy classes, `SimpleNamespace` mocks, or monkey-patching slotted AST nodes.
 * **True backend verification**: Do not rely purely on substring matching. For LLVM IR, verify structural integrity via `llvmlite.binding.parse_assembly(ir).verify()` and assert execution output with MCJIT where feasible.
 * **Cross-backend parity**: For every new language feature or stdlib API, run both `pipenv run sapphire test` and `pipenv run sapphire test -t lua`, and add parity tests in `sapphire/code_gen/transpiler_parity_test.py` covering edge values (`none`, `false`, `0`, `NaN`, negative indices, Unicode) plus negative compile-time tests for new semantic rules. In Lua 5.1 differential harnesses comparing `tostring()` output, normalize IEEE-754 `-0.0` (`if _r == 0 then _r = 0 end`).
 * **Runnable sample execution**: Non-host-bound scripts in `samples/` must execute cleanly with exit code 0 in `samples_compilation_test.py`.
@@ -119,9 +119,11 @@ These rules supplement the root `AGENTS.md` when working on the Sapphire compile
     `program.declarations`); inspect `program.export_block` whenever collecting
     exported symbols for constructor inlining or diamond destructor guards.
   * Initialize transpiler metadata collections in `BaseTranspiler.__init__` and
-    attach layout/call metadata (`_canonical_fields`, `_resolved_field_exprs`,
-    `_optional_explicit_default_slots`) on AST nodes so harnesses that omit
-    `semantic_context` or call `visit_*` directly still work.
+    store layout/call metadata (`canonical_struct_fields`, `struct_init_plans`,
+    `CallResolution`, `MemberResolution`) in `SemanticContext` (auto-bound from
+    `ProgramNode.semantic_context` in `BaseTranspiler._collect_struct_metadata`,
+    so harnesses that omit `semantic_context` still work without monkey-patching
+    slotted AST nodes).
   * Struct class aliases (`let Alias = MyStruct;`) infer `StructType` on the
     identifier; guard fast-path struct copy helpers (`_sp_copy` / `_copy`)
     against class objects (`v is Cls` / `v == Cls`) and skip known struct class

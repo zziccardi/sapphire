@@ -20,17 +20,20 @@ from sapphire.parser.ast import (
   MapLiteralNode,
   MemberAccessNode,
   MoveNode,
+  StructDeclNode,
   StructInitializerNode,
   TernaryExprNode,
   UnaryOpNode,
 )
 from sapphire.semantics.symbol_table import (
   EnumSymbol,
+  EnumType,
   ModuleSymbol,
   StructSymbol,
   StructType,
   SymbolTable,
   TraitSymbol,
+  TraitType,
   VariableSymbol,
 )
 
@@ -69,7 +72,7 @@ def _check_ident_const(
   if isinstance(sym, (EnumSymbol, StructSymbol, TraitSymbol)):
     return True, None
   if isinstance(sym, VariableSymbol):
-    if getattr(sym, "is_constant_expr", False) and not sym.is_mutable:
+    if sym.is_constant_expr and not sym.is_mutable:
       return True, None
     return False, (
       f"Variable '{node.name}' is not a compile-time constant expression."
@@ -98,7 +101,7 @@ def _check_member_const(
   # Allow Enum.Variant or constant module.CONSTANT.
   if isinstance(node.receiver, IdentifierNode):
     type_obj = symbol_table.lookup_type(node.receiver.name)
-    if type_obj is not None and getattr(type_obj, "name", None):
+    if isinstance(type_obj, (StructType, TraitType, EnumType)):
       return True, None
     sym = symbol_table.lookup(node.receiver.name)
     if isinstance(sym, EnumSymbol):
@@ -106,13 +109,6 @@ def _check_member_const(
     if isinstance(sym, ModuleSymbol):
       exp = sym.lookup_export(node.member)
       if exp is not None:
-        from sapphire.semantics.symbol_table import (
-          EnumType,
-          StructSymbol,
-          TraitSymbol,
-          TraitType,
-        )
-
         if isinstance(
           exp,
           (
@@ -126,7 +122,7 @@ def _check_member_const(
         ):
           return True, None
         if isinstance(exp, VariableSymbol):
-          if not exp.is_mutable and getattr(exp, "is_constant_expr", False):
+          if not exp.is_mutable and exp.is_constant_expr:
             return True, None
           return False, (
             f"Imported member '{node.receiver.name}.{node.member}' is not a "
@@ -136,7 +132,7 @@ def _check_member_const(
           f"Imported symbol '{node.receiver.name}.{node.member}' cannot be "
           "used as a compile-time constant value."
         )
-      if sym.exports or getattr(sym, "file_path", None):
+      if sym.exports or sym.file_path:
         return False, (
           f"Module '{sym.name}' has no exported constant '{node.member}'."
         )
@@ -153,12 +149,12 @@ def _check_struct_init_const(
     )
   st_type = symbol_table.lookup_type(node.struct_name)
   if isinstance(st_type, StructType):
-    if getattr(st_type, "is_prototype", False):
+    if st_type.is_prototype:
       return False, (
         f"Prototype struct '{node.struct_name}' cannot be allocated in a "
         "compile-time constant expression."
       )
-    if "__init__" in getattr(st_type, "methods", {}):
+    if "__init__" in st_type.methods:
       return False, (
         f"Struct '{node.struct_name}' defines an '__init__' constructor and "
         "cannot be instantiated in a compile-time constant expression."
@@ -169,12 +165,11 @@ def _check_struct_init_const(
       ok, err = is_constant_expression(field_arg.expr, symbol_table)
       if not ok:
         return False, err
-  if isinstance(st_type, StructType) and getattr(st_type, "ast_decl", None):
-    for f_decl in getattr(st_type.ast_decl, "fields", []):
-      if (
-        f_decl.name not in provided_fields
-        and getattr(f_decl, "default_expr", None) is not None
-      ):
+  if isinstance(st_type, StructType) and isinstance(
+    st_type.ast_decl, StructDeclNode
+  ):
+    for f_decl in st_type.ast_decl.fields:
+      if f_decl.name not in provided_fields and f_decl.default_expr is not None:
         ok, err = is_constant_expression(f_decl.default_expr, symbol_table)
         if not ok:
           return False, (

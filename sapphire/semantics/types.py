@@ -29,6 +29,14 @@ def _modules_match(m1: str | None, m2: str | None) -> bool:
 class Type:
   """Base class for all types in the Sapphire type system."""
 
+  __slots__ = ("ast_decl", "comments", "defining_module", "is_imported")
+
+  def __init__(self) -> None:
+    self.ast_decl: Any | None = None
+    self.comments: Any = ""
+    self.defining_module: str | None = None
+    self.is_imported: bool = False
+
   def is_compatible(self, other: "Type") -> bool:
     """Returns True if self is compatible with other (e.g. for assignment)."""
     if isinstance(self, NoneType) and isinstance(other, OptionalType):
@@ -223,7 +231,10 @@ class Type:
 class StringType(Type):
   """Represents the built-in String reference type."""
 
+  __slots__ = ("name",)
+
   def __init__(self):
+    super().__init__()
     self.name = "String"
 
   def __eq__(self, other: object) -> bool:
@@ -236,7 +247,10 @@ class StringType(Type):
 class PrimitiveType(Type):
   """Represents primitive scalar value types like 'int', 'float', 'bool'."""
 
+  __slots__ = ("name",)
+
   def __init__(self, name: str):
+    super().__init__()
     self.name = name
 
   def __eq__(self, other: object) -> bool:
@@ -253,7 +267,10 @@ class PrimitiveType(Type):
 class OptionalType(Type):
   """Represents an optional wrapper type (e.g., 'T?')."""
 
+  __slots__ = ("base_type",)
+
   def __init__(self, base_type: Type):
+    super().__init__()
     self.base_type = base_type
 
   def __eq__(self, other: object) -> bool:
@@ -268,7 +285,10 @@ class OptionalType(Type):
 class MultiReturnType(Type):
   """Represents a multi-return type tuple (e.g. (float, float))."""
 
+  __slots__ = ("types",)
+
   def __init__(self, types: list[Type]):
+    super().__init__()
     self.types = types
 
   def __eq__(self, other: object) -> bool:
@@ -288,6 +308,19 @@ class FunctionType(Type):
   * (int, int) -> (float, float)
   """
 
+  __slots__ = (
+    "param_types",
+    "param_mutabilities",
+    "has_named_params",
+    "param_names",
+    "has_self",
+    "extern_name",
+    "num_defaults",
+    "param_defaults",
+    "is_testing_assertion",
+    "return_type",
+  )
+
   def __init__(
     self,
     param_types: list[Type],
@@ -300,6 +333,7 @@ class FunctionType(Type):
     param_defaults: list[Any] | None = None,
     ast_decl: Any | None = None,
   ):
+    super().__init__()
     self.param_types = param_types
     if isinstance(return_type, list):
       if len(return_type) == 0:
@@ -399,6 +433,16 @@ class FunctionType(Type):
 class StructField:
   """Represents a field in a struct."""
 
+  __slots__ = (
+    "name",
+    "field_type",
+    "is_mutable",
+    "has_default",
+    "has_explicit_default",
+    "comments",
+    "is_static",
+  )
+
   def __init__(
     self,
     name: str,
@@ -421,6 +465,15 @@ class StructField:
 class StructMethod:
   """Represents a method in a struct impl block."""
 
+  __slots__ = (
+    "name",
+    "method_type",
+    "modifier",
+    "is_trait_default",
+    "impl_trait_name",
+    "ast_decl",
+  )
+
   def __init__(
     self,
     name: str,
@@ -434,12 +487,16 @@ class StructMethod:
     self.modifier = modifier  # 'static', 'var', or None
     self.is_trait_default = is_trait_default
     self.impl_trait_name = impl_trait_name
+    self.ast_decl: Any | None = None
 
 
 class GenericTypeParameter(Type):
   """Represents a generic type parameter (e.g., 'T', 'K', 'V')."""
 
+  __slots__ = ("name",)
+
   def __init__(self, name: str):
+    super().__init__()
     self.name = name
 
   def is_compatible(self, other: "Type") -> bool:
@@ -457,6 +514,20 @@ class GenericTypeParameter(Type):
 class StructType(Type):
   """Represents a user-defined struct type."""
 
+  __slots__ = (
+    "name",
+    "parent_types",
+    "fields",
+    "static_fields",
+    "methods",
+    "implemented_traits",
+    "implemented_trait_types",
+    "is_cloned",
+    "is_prototype",
+    "type_params",
+    "parent_names",
+  )
+
   def __init__(
     self,
     name: str,
@@ -469,6 +540,7 @@ class StructType(Type):
     defining_module: str | None = None,
     is_imported: bool = False,
   ):
+    super().__init__()
     self.name = name
     if parent_names is None:
       self.parent_names = [parent_name] if parent_name else []
@@ -682,6 +754,14 @@ class StructType(Type):
 class TraitType(Type):
   """Represents a user-defined trait type."""
 
+  __slots__ = (
+    "name",
+    "methods",
+    "default_methods",
+    "type_params",
+    "implementors",
+  )
+
   def __init__(
     self,
     name: str,
@@ -690,6 +770,7 @@ class TraitType(Type):
     ast_decl: Any | None = None,
     defining_module: str | None = None,
   ):
+    super().__init__()
     self.name = name
     self.methods: dict[str, FunctionType] = {}
     self.default_methods: dict[str, Any] = {}
@@ -697,6 +778,7 @@ class TraitType(Type):
     self.type_params = type_params or []
     self.ast_decl = ast_decl
     self.defining_module = defining_module
+    self.is_imported: bool = False
     self.implementors: list[StructType] = []
 
   def add_implementor(self, struct_type: "StructType") -> None:
@@ -722,17 +804,23 @@ class TraitType(Type):
 class EnumType(Type):
   """Represents a custom enum type definition."""
 
+  __slots__ = ("name", "variants")
+
   def __init__(
     self,
     name: str,
     variants: dict[str, int | str] | None = None,
     comments: str | None = None,
     defining_module: str | None = None,
+    ast_decl: Any | None = None,
   ):
+    super().__init__()
     self.name = name
     self.variants: dict[str, int | str] = variants or {}
     self.comments = comments or ""
     self.defining_module = defining_module
+    self.ast_decl = ast_decl
+    self.is_imported: bool = False
 
   @property
   def value_type(self) -> str:
@@ -755,6 +843,8 @@ class EnumType(Type):
 class ArenaType(Type):
   """Represents the built-in Arena type."""
 
+  __slots__ = ()
+
   @property
   def has_destructor(self) -> bool:
     return True
@@ -766,6 +856,8 @@ class ArenaType(Type):
 class RangeType(Type):
   """Represents the built-in Range type returned by range()."""
 
+  __slots__ = ()
+
   def __eq__(self, other: object) -> bool:
     return isinstance(other, RangeType)
 
@@ -775,6 +867,8 @@ class RangeType(Type):
 
 class NoneType(Type):
   """Represents the special type of the 'none' literal."""
+
+  __slots__ = ()
 
   def __eq__(self, other: object) -> bool:
     if isinstance(other, NoneType):
@@ -805,6 +899,8 @@ class InferredType(Type):
   ``PrimitiveType`` before the symbol table entry is finalised.
   """
 
+  __slots__ = ()
+
   def is_compatible(self, other: "Type") -> bool:
     return True
 
@@ -815,12 +911,15 @@ class InferredType(Type):
 class ArrayType(Type):
   """Represents an array type (e.g. '[int]' or '[int; 3]')."""
 
+  __slots__ = ("element_type", "size", "is_fixed_size")
+
   def __init__(
     self,
     element_type: Type,
     size: int | None = None,
     is_fixed_size: bool | None = None,
   ):
+    super().__init__()
     self.element_type = element_type
     self.size = size
     self.is_fixed_size = (
@@ -859,7 +958,10 @@ class ArrayType(Type):
 class MapType(Type):
   """Represents a map type (e.g. '[key_type: value_type]')."""
 
+  __slots__ = ("key_type", "value_type")
+
   def __init__(self, key_type: Type, value_type: Type):
+    super().__init__()
     self.key_type = key_type
     self.value_type = value_type
 
@@ -894,7 +996,10 @@ class MapType(Type):
 class CoroutineType(Type):
   """Represents a Coroutine type (e.g. 'Coroutine<T>' or 'Coroutine<void>')."""
 
+  __slots__ = ("yield_type",)
+
   def __init__(self, yield_type: Type | None = None):
+    super().__init__()
     self.yield_type = yield_type if yield_type is not None else NoneType()
 
   def is_compatible(self, other: "Type") -> bool:
@@ -926,7 +1031,10 @@ class CoroutineType(Type):
 class RefType(Type):
   """Represents unique heap ownership 'Ref<T>'."""
 
+  __slots__ = ("inner_type", "is_move_only")
+
   def __init__(self, inner_type: Type):
+    super().__init__()
     self.inner_type = inner_type
     self.is_move_only = True
 
@@ -949,7 +1057,10 @@ class RefType(Type):
 class SharedRefType(Type):
   """Represents reference-counted heap ownership 'SharedRef<T>'."""
 
+  __slots__ = ("inner_type",)
+
   def __init__(self, inner_type: Type):
+    super().__init__()
     self.inner_type = inner_type
 
   def is_compatible(self, other: "Type") -> bool:
@@ -971,7 +1082,10 @@ class SharedRefType(Type):
 class WeakRefType(Type):
   """Represents non-owning weak reference 'WeakRef<T>'."""
 
+  __slots__ = ("inner_type",)
+
   def __init__(self, inner_type: Type):
+    super().__init__()
     self.inner_type = inner_type
 
   def is_compatible(self, other: "Type") -> bool:

@@ -1536,7 +1536,6 @@ class TestLuaTranspiler(unittest.TestCase):
     self.assertIn("while true do", lua)
 
     b = BlockNode([])
-    b._private_attr = "private"
     self.assertFalse(_has_continue_node(b))
 
   def test_multi_parent_struct_lua(self):

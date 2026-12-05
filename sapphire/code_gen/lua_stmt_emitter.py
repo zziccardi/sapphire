@@ -1,5 +1,6 @@
 """Statement and control-flow code generation mixin for LuaTranspiler."""
 
+from dataclasses import fields as dataclass_fields
 from typing import TYPE_CHECKING, Any
 
 from sapphire.code_gen.base_transpiler import (
@@ -10,6 +11,7 @@ from sapphire.code_gen.intrinsics import _resolve_range_args
 from sapphire.parser.ast import (
   AssignmentNode,
   ASTNode,
+  BasicTypeNode,
   BinaryOpNode,
   BlockNode,
   BreakNode,
@@ -55,7 +57,7 @@ def _get_optional_cast_fn(node: CastExprNode) -> str | None:
   if not isinstance(node.target_type, OptionalTypeNode):
     return None
   inner = node.target_type.base_type
-  target = inner.name if hasattr(inner, "name") else str(inner)
+  target = inner.name if isinstance(inner, BasicTypeNode) else str(inner)
   return _OPTIONAL_CAST_FN_MAP.get(target)
 
 
@@ -75,9 +77,10 @@ def _has_continue_node(node: ASTNode) -> bool:
     return True
   if isinstance(node, (WhileNode, ForNode, LambdaNode, FuncDeclNode)):
     return False
-  for attr_name, attr_val in getattr(node, "__dict__", {}).items():
-    if attr_name.startswith("_"):
+  for f in dataclass_fields(node):
+    if f.name.startswith("_"):
       continue
+    attr_val = getattr(node, f.name)
     if isinstance(attr_val, ASTNode):
       if _has_continue_node(attr_val):
         return True
@@ -204,7 +207,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
         for item in node
       )
     if isinstance(node, ASTNode):
-      for k, v in node.__dict__.items():
+      for k, v in node.iter_fields():
         if k.startswith("_"):
           continue
         if isinstance(v, (ASTNode, list)):
@@ -225,7 +228,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
     if isinstance(node, list):
       return any(self._stmt_contains_match_yield(item) for item in node)
     if isinstance(node, ASTNode):
-      for k, v in node.__dict__.items():
+      for k, v in node.iter_fields():
         if k.startswith("_"):
           continue
         if isinstance(v, (ASTNode, list)):
@@ -251,11 +254,13 @@ class LuaStmtMixin(_LuaTranspilerBase):
 
   def _visit_block(
     self,
-    node: BlockNode,
+    node: BlockNode | None,
     extra_destructibles: list[str] | None = None,
   ) -> None:
     """Visits a BlockNode with LIFO RAII teardown and Lua 5.1 terminator safety.
     """
+    if node is None:
+      return
     prev_wb = self._unwrap_writebacks.copy()
     self._unwrap_writebacks = dict(prev_wb)
     self.destructor_stack.append([])
@@ -263,8 +268,9 @@ class LuaStmtMixin(_LuaTranspilerBase):
       self.destructor_stack[-1].append(d_var)
       self._var_branch_depth[d_var] = self._branch_depth
     prev_id_map = self._identifier_map.copy() if self._module_ns_names else None
-    if getattr(node, "_block_destructibles", None):
-      for d_var in node._block_destructibles:
+    block_destructibles = self._block_destructibles.get(node)
+    if block_destructibles:
+      for d_var in block_destructibles:
         if d_var not in self.destructor_stack[-1]:
           self.destructor_stack[-1].append(d_var)
           self._var_branch_depth[d_var] = self._branch_depth
@@ -419,7 +425,9 @@ class LuaStmtMixin(_LuaTranspilerBase):
           for arg in node.arguments:
             self._lift_match_expressions(arg.expr)
           recv_id = IdentifierNode(recv_tmp)
-          recv_id.inferred_type = self.get_inferred_type(orig_recv)
+          orig_t = self.get_inferred_type(orig_recv)
+          if orig_t is not None and self.semantic_context is not None:
+            self.semantic_context.record_type(recv_id, orig_t)
           node.callee.receiver = recv_id
           node.callee.is_optional = False
           self.newline()
@@ -441,8 +449,11 @@ class LuaStmtMixin(_LuaTranspilerBase):
         self._lift_match_expressions(node.receiver)
         recv_tmp = self._next_temp_name("_opt_r")
         res_var = self._next_temp_name("_opt_res")
-        member_name = getattr(node, "target_name", None) or self._mangle_name(
-          node.member
+        m_res = self.get_member_resolution(node)
+        member_name = (
+          m_res.target_name
+          if m_res is not None and m_res.target_name
+          else self._mangle_name(node.member)
         )
         self.newline()
         self.emit(f"local {recv_tmp} = ")
@@ -467,8 +478,9 @@ class LuaStmtMixin(_LuaTranspilerBase):
 
         src_t = self.get_inferred_type(node.expr)
         src_base = src_t.base_type if isinstance(src_t, OptionalType) else src_t
+        assert isinstance(node.target_type, OptionalTypeNode)
         inner = node.target_type.base_type
-        target = inner.name if hasattr(inner, "name") else str(inner)
+        target = inner.name if isinstance(inner, BasicTypeNode) else str(inner)
         if isinstance(src_base, PrimitiveType) and (
           src_base.name == target
           or (src_base.name == "int" and target == "float")
@@ -550,7 +562,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
       return
 
     if isinstance(node, ASTNode):
-      for k, v in node.__dict__.items():
+      for k, v in node.iter_fields():
         if k.startswith("_"):
           continue
         if isinstance(v, (ASTNode, list)):
@@ -611,8 +623,9 @@ class LuaStmtMixin(_LuaTranspilerBase):
     """Emits evaluation of a header/guard binding into `val_var` and returns
     writeback metadata.
     """
-    if hasattr(binding, "_writeback_container"):
-      recv_expr, key_expr, is_arr = binding._writeback_container
+    wb_container = self.get_writeback_container(binding)
+    if wb_container is not None:
+      recv_expr, key_expr, is_arr = wb_container
       wb_recv = self._next_temp_name("_wb_recv")
       wb_key = self._next_temp_name("_wb_key")
       self.emit(f"local {wb_recv} = ")
@@ -629,7 +642,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
       self.emit(f"local {val_var} = {slot_expr}")
       return ("arr_index" if is_arr else "map_index", wb_recv, wb_key)
 
-    if binding.is_unwrap and getattr(binding, "is_mutable", False):
+    if binding.is_unwrap and binding.is_mutable:
       expr = binding.expr
       if isinstance(expr, IdentifierNode):
         target_var = self._identifier_map.get(
@@ -639,8 +652,11 @@ class LuaStmtMixin(_LuaTranspilerBase):
         return ("var", target_var)
       if isinstance(expr, MemberAccessNode) and not expr.is_optional:
         wb_recv = self._next_temp_name("_wb_recv")
-        member_name = getattr(expr, "target_name", None) or self._mangle_name(
-          expr.member
+        m_res = self.get_member_resolution(expr)
+        member_name = (
+          m_res.target_name
+          if m_res is not None and m_res.target_name
+          else self._mangle_name(expr.member)
         )
         self.emit(f"local {wb_recv} = ")
         self.visit(expr.receiver)
@@ -701,7 +717,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
         for idx, expr in enumerate(node.exprs):
           if idx > 0:
             self.emit(", ")
-          if getattr(node, "is_borrow", False):
+          if self.is_borrowed_decl(node):
             self.visit(expr)
           else:
             self._emit_value_expr(expr)
@@ -722,7 +738,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
         for idx, expr in enumerate(node.exprs):
           if idx > 0:
             self.emit(", ")
-          if getattr(node, "is_borrow", False):
+          if self.is_borrowed_decl(node):
             self.visit(expr)
           else:
             self._emit_value_expr(expr)
@@ -734,7 +750,10 @@ class LuaStmtMixin(_LuaTranspilerBase):
           default_expr = get_default_value_for_type_node(val_type)
           if default_expr:
             defaults.append(self.capture_expr(default_expr))
-            if default_expr.lit_type != "none":
+            if not (
+              isinstance(default_expr, LiteralNode)
+              and default_expr.lit_type == "none"
+            ):
               has_non_nil = True
           else:
             defaults.append("nil")
@@ -763,7 +782,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
       elif node.expr:
         st_name = self._expr_destructible_struct(node.expr, return_index=idx)
 
-      if st_name and not getattr(node, "is_borrow", False):
+      if st_name and not self.is_borrowed_decl(node):
         m_name = self._mangle_name(name)
         self.variable_types[m_name] = st_name
         if self.destructor_stack:
@@ -799,7 +818,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
     if node.op != "+=":
       return False
     return (
-      getattr(node, "is_string_concat", False)
+      self.is_string_concat(node)
       or self._is_string_expr(node.target)
       or self._is_string_expr(node.expr)
     )
@@ -850,10 +869,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
         for idx, expr in enumerate(node.exprs):
           if idx > 0:
             self.emit(", ")
-          if getattr(node, "is_borrow", False):
-            self.visit(expr)
-          else:
-            self._emit_value_expr(expr)
+          self._emit_value_expr(expr)
         for m_t in live_destructible_targets:
           if (
             m_t not in self.moved_vars
@@ -891,6 +907,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
 
       if has_index_target and len(node.targets) == 1:
         target = node.targets[0]
+        assert isinstance(target, IndexExprNode)
         if self._is_map_expr(target.array):
           setter = "_SP_RT._sapphire_map_set"
         elif self._is_non_opt_array_expr(target.array):
@@ -941,9 +958,12 @@ class LuaStmtMixin(_LuaTranspilerBase):
       self._emit_compound_rhs(m_t, node, is_int_div, is_str_concat)
     elif isinstance(node.target, MemberAccessNode):
       obj_tmp = self._next_temp_name("_cobj")
-      member_name = getattr(
-        node.target, "target_name", None
-      ) or self._mangle_name(node.target.member)
+      m_res = self.get_member_resolution(node.target)
+      member_name = (
+        m_res.target_name
+        if m_res is not None and m_res.target_name
+        else self._mangle_name(node.target.member)
+      )
       self.emit(f"local {obj_tmp} = ")
       self.visit(node.target.receiver)
       self.newline()
@@ -1102,7 +1122,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
         if idx > 0:
           self.emit(", ")
         self.visit(expr)
-    elif getattr(self, "_in_del_repeat", False):
+    elif self._in_del_repeat:
       self.emit("break")
     else:
       self.emit("return")
@@ -1124,7 +1144,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
       if n is None or isinstance(n, (MatchExprNode, LambdaNode, FuncDeclNode)):
         return
       if isinstance(n, YieldNode):
-        exprs = getattr(n, "expressions", None) or ([n.expr] if n.expr else [])
+        exprs = n.expressions
         if len(exprs) > max_arity:
           max_arity = len(exprs)
         return
@@ -1133,7 +1153,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
           _walk(item)
         return
       if isinstance(n, ASTNode):
-        for k, v in n.__dict__.items():
+        for k, v in n.iter_fields():
           if not k.startswith("_") and isinstance(v, (ASTNode, list)):
             _walk(v)
 
@@ -1237,9 +1257,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
     return target_var or ""
 
   def visit_YieldNode(self, node: YieldNode) -> None:
-    exprs = getattr(node, "expressions", None) or (
-      [node.expr] if node.expr else []
-    )
+    exprs = node.expressions
     self._lift_match_expressions(exprs)
     target = self._current_match_target
     done_flag = self._current_match_done_flag
@@ -1309,7 +1327,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
   def _emit_single_binding_if(self, node: IfNode, binding: Any) -> None:
     """Emits a single `if let`/`if var` (optional unwrap or init) statement."""
     self._lift_match_expressions(binding.expr)
-    let_names = getattr(binding, "let_names", [binding.let_name])
+    let_names = binding.let_names or [binding.let_name]
     let_name = binding.let_name
 
     st_name = self._expr_destructible_struct(binding.expr)
@@ -1363,7 +1381,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
         self.emit(f"local {m_n} = {val_var}")
 
       extra_destructibles: list[str] = []
-      if is_owned_destructible:
+      if is_owned_destructible and st_name is not None:
         for m_n in mangled_names:
           self.variable_types[m_n] = st_name
           extra_destructibles.append(m_n)
@@ -1386,7 +1404,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
       self._emit_value_expr(binding.expr)
       self.newline()
       extra_destructibles = []
-      if st_name and not getattr(node, "is_borrow", False):
+      if st_name:
         self.variable_types[m_n] = st_name
         extra_destructibles.append(m_n)
       self.emit("if ")
@@ -1428,7 +1446,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
     ) -> None:
       if idx < len(bindings):
         b = bindings[idx]
-        let_names = getattr(b, "let_names", [b.let_name])
+        let_names = b.let_names or [b.let_name]
         let_name = b.let_name
         self._lift_match_expressions(b.expr)
         st_name = self._expr_destructible_struct(b.expr)
@@ -1458,7 +1476,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
             self.emit(f"local {m_n} = {val_var}")
 
           current_destructibles = list(prior_destructibles)
-          if is_owned:
+          if is_owned and st_name is not None:
             for m_n in mangled_names:
               self.variable_types[m_n] = st_name
               current_destructibles.append(m_n)
@@ -1485,7 +1503,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
           self.emit(f"local {m_n} = ")
           self._emit_value_expr(b.expr)
           current_destructibles = list(prior_destructibles)
-          if is_owned:
+          if is_owned and st_name is not None:
             self.variable_types[m_n] = st_name
             current_destructibles.append(m_n)
           emit_binding_level(idx + 1, current_destructibles, wb_entries)
@@ -1546,11 +1564,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
       self.emit("end")
 
   def visit_IfNode(self, node: IfNode) -> None:
-    bindings = getattr(
-      node,
-      "bindings",
-      [node.init_binding] if getattr(node, "init_binding", None) else [],
-    )
+    bindings = node.bindings
     if not bindings:
       self._emit_simple_if(node)
     elif len(bindings) == 1:
@@ -1627,14 +1641,15 @@ class LuaStmtMixin(_LuaTranspilerBase):
       from sapphire.semantics.types import MapType, OptionalType
 
       self._lift_match_expressions(node.iterable)
-      val_var = self._mangle_name(node.val_var)
+      raw_val_var = node.val_var or node.loop_var
+      val_var = self._mangle_name(raw_val_var)
       key_var = (
         self._mangle_name(node.key_var) if node.key_var is not None else None
       )
-      self._plain_local_containers.discard(node.val_var)
+      self._plain_local_containers.discard(raw_val_var)
       if node.key_var is not None:
         self._plain_local_containers.discard(node.key_var)
-      is_mut = getattr(node, "is_mutable", False)
+      is_mut = node.is_mutable
       is_non_opt_arr = self._is_non_opt_array_expr(node.iterable)
 
       close_guard_if = False
@@ -1643,12 +1658,19 @@ class LuaStmtMixin(_LuaTranspilerBase):
         isinstance(node.iterable, CallNode)
         and isinstance(node.iterable.callee, IdentifierNode)
         and node.iterable.callee.name == "range"
-        and not getattr(node.iterable, "_requires_eval_order_temps", False)
+        and not (
+          (c_res := self.get_call_resolution(node.iterable)) is not None
+          and c_res.requires_eval_order_temps
+        )
       )
 
       if node.key_var is not None:
+        from sapphire.semantics.types import RefType, SharedRefType, WeakRefType
+
         iter_t = self.get_inferred_type(node.iterable)
-        while isinstance(iter_t, OptionalType) or hasattr(iter_t, "inner_type"):
+        while isinstance(
+          iter_t, (OptionalType, RefType, SharedRefType, WeakRefType)
+        ):
           iter_t = (
             iter_t.base_type
             if isinstance(iter_t, OptionalType)
@@ -1695,7 +1717,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
           self.emit(f"for {key_var}, {val_var} in _SP_RT._sapphire_iter_map(")
           self.visit(node.iterable)
           self.emit(") do")
-      elif is_direct_range:
+      elif is_direct_range and isinstance(node.iterable, CallNode):
         range_args = _resolve_range_args(node.iterable)
         if len(range_args) == 1:
           self.newline()
@@ -1844,7 +1866,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
       if clause.binding:
         binding = clause.binding
         self._lift_match_expressions(binding.expr)
-        let_names = getattr(binding, "let_names", [binding.let_name])
+        let_names = binding.let_names or [binding.let_name]
         tmp_var = self._next_temp_name("_guard_val")
 
         self.newline()

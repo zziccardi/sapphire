@@ -37,12 +37,9 @@ class StructLayoutPass:
   @staticmethod
   def check_unboxed_recursion(checker: Any, struct_types: list[Any]) -> None:
     """Rejects direct or mutual unboxed recursion across non-proto structs."""
-    reported_cycles: set[frozenset] = getattr(
-      checker, "_reported_recursive_struct_cycles", None
+    reported_cycles: set[frozenset[str]] = (
+      checker._reported_recursive_struct_cycles
     )
-    if reported_cycles is None:
-      reported_cycles = set()
-      checker._reported_recursive_struct_cycles = reported_cycles
 
     fully_checked: set[str] = set()
 
@@ -84,7 +81,7 @@ class StructLayoutPass:
       for d in program.declarations
       if isinstance(d, StructDeclNode)
       and not d.type_params
-      and not getattr(d, "is_monomorphized", False)
+      and not d.is_monomorphized
     ]
     processed = set()
     visiting = set()
@@ -134,7 +131,7 @@ class StructLayoutPass:
                 struct_type.fields[field_name] = field_obj
 
       for f in node.fields:
-        if getattr(f, "is_static", False):
+        if f.is_static:
           if f.is_mutable:
             checker.error(
               f"Static field '{f.name}' in struct '{node.name}' must be "
@@ -201,7 +198,7 @@ class StructLayoutPass:
           has_explicit_default=f.default_expr is not None,
         )
 
-      node._canonical_fields = [
+      canonical_fields = [
         (
           f_name,
           isinstance(f_obj.field_type, OptionalType)
@@ -209,6 +206,7 @@ class StructLayoutPass:
         )
         for f_name, f_obj in struct_type.fields.items()
       ]
+      checker.context.canonical_struct_fields[node] = canonical_fields
       visiting.remove(node.name)
       processed.add(node.name)
 
@@ -217,23 +215,21 @@ class StructLayoutPass:
       if (
         isinstance(decl, StructDeclNode)
         and not decl.type_params
-        and not getattr(decl, "is_monomorphized", False)
+        and not decl.is_monomorphized
       ):
         process_struct(decl)
       elif (
         isinstance(decl, VarDeclNode)
         and not decl.is_mutable
-        and not any(
-          a.name == "extern" for a in getattr(decl, "annotations", [])
-        )
+        and not any(a.name == "extern" for a in decl.annotations)
       ):
         prior_map = {
           name: checker.symbol_table.lookup_current_scope(name)
           for name in decl.names
         }
         checker.visit(decl)
-        decl._prechecked_module_const = True
-        decl._prechecked_symbols = {
+        checker.context.prechecked_module_consts.add(decl)
+        checker.context.prechecked_symbols[decl] = {
           name: checker.symbol_table.lookup_current_scope(name)
           for name in decl.names
         }

@@ -3,6 +3,8 @@
 import unittest
 from unittest.mock import MagicMock
 
+from antlr4.Token import Token
+
 from sapphire.parser.error_listener import (
   CustomErrorListener,
   format_syntax_error_message,
@@ -14,11 +16,11 @@ class TestErrorListener(unittest.TestCase):
 
   def test_format_syntax_error_message_match_expression(self):
     tokens = [
-        MagicMock(text="match", channel=0),
-        MagicMock(text="x", channel=0),
-        MagicMock(text="{", channel=0),
-        MagicMock(text="}", channel=0),
-        MagicMock(text="let", channel=0, tokenIndex=4),
+        MagicMock(spec=Token, text="match", channel=0),
+        MagicMock(spec=Token, text="x", channel=0),
+        MagicMock(spec=Token, text="{", channel=0),
+        MagicMock(spec=Token, text="}", channel=0),
+        MagicMock(spec=Token, text="let", channel=0, tokenIndex=4),
     ]
     mock_stream = MagicMock()
     mock_stream.get.side_effect = lambda i: tokens[i]

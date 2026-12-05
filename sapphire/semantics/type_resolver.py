@@ -1,5 +1,6 @@
 """Type resolution and pre-pass global/lambda analysis for TypeChecker."""
 
+from dataclasses import fields as dataclass_fields
 from typing import TYPE_CHECKING, Any
 
 from sapphire.parser.ast import (
@@ -23,6 +24,7 @@ from sapphire.parser.ast import (
   ProgramNode,
   StructDeclNode,
   StructFieldNode,
+  TraitMemberNode,
   TypeNode,
   VarDeclNode,
 )
@@ -42,6 +44,7 @@ from sapphire.semantics.symbol_table import (
   SharedRefType,
   StructMethod,
   StructType,
+  Symbol,
   TraitType,
   Type,
   VariableSymbol,
@@ -111,7 +114,7 @@ class TypeResolverMixin(_TypeCheckerBase):
     struct_type = self.symbol_table.lookup_type(decl.struct_name)
     trait_type = (
       self.symbol_table.lookup_type(decl.trait_name)
-      if getattr(decl, "trait_name", None)
+      if decl.trait_name
       else None
     )
     struct_is_generic = isinstance(struct_type, StructType) and bool(
@@ -139,9 +142,7 @@ class TypeResolverMixin(_TypeCheckerBase):
       "Range",
     }
     if struct_is_generic:
-      for arg in getattr(decl, "struct_type_args", []) + getattr(
-        decl, "trait_type_args", []
-      ):
+      for arg in decl.struct_type_args + decl.trait_type_args:
         if (
           isinstance(arg, BasicTypeNode) and arg.name not in builtin_type_names
         ):
@@ -157,7 +158,7 @@ class TypeResolverMixin(_TypeCheckerBase):
       # only treat unresolved type args that match the trait's declared type
       # parameter names as generic; typos like `impl Trait<Typo> for S` remain
       # undefined-type errors.
-      for arg in getattr(decl, "trait_type_args", []):
+      for arg in decl.trait_type_args:
         if (
           isinstance(arg, BasicTypeNode)
           and arg.name in trait_tparams
@@ -201,9 +202,7 @@ class TypeResolverMixin(_TypeCheckerBase):
         [self._substitute_type_params(p, type_map) for p in t.param_types],
         self._substitute_type_params(t.return_type, type_map),
         param_mutabilities=t.param_mutabilities,
-        param_names=(
-          t.param_names if getattr(t, "has_named_params", True) else None
-        ),
+        param_names=(t.param_names if t.has_named_params else None),
         has_self=t.has_self,
         extern_name=t.extern_name,
         num_defaults=t.num_defaults,
@@ -258,7 +257,8 @@ class TypeResolverMixin(_TypeCheckerBase):
           trait_method = trait_type.methods[member.func_decl.name]
           if (
             member.modifier is None
-            and getattr(trait_method.ast_decl, "modifier", None) == "static"
+            and isinstance(trait_method.ast_decl, TraitMemberNode)
+            and trait_method.ast_decl.modifier == "static"
           ):
             member.modifier = "static"
         func_decl = member.func_decl
@@ -273,13 +273,9 @@ class TypeResolverMixin(_TypeCheckerBase):
           param_mutabilities.append(p.is_mutable)
         ret_type = self._resolve_return_types(func_decl)
         num_defaults = sum(
-          1
-          for p in func_decl.parameters
-          if getattr(p, "default_expr", None) is not None
+          1 for p in func_decl.parameters if p.default_expr is not None
         )
-        param_defaults = [
-          getattr(p, "default_expr", None) for p in func_decl.parameters
-        ]
+        param_defaults = [p.default_expr for p in func_decl.parameters]
         signature = FunctionType(
           param_types,
           ret_type,
@@ -401,9 +397,10 @@ class TypeResolverMixin(_TypeCheckerBase):
         continue
       if not trait_type.default_methods:
         continue
-      decl.default_trait_members = []
+      default_members: list[Any] = []
+      self.context.default_trait_members[decl] = default_members
       trait_type_map: dict[str, Type] = {}
-      if trait_type.type_params and getattr(decl, "trait_type_args", None):
+      if trait_type.type_params and decl.trait_type_args:
         resolved_args = [
           self._resolve_type_node(t) for t in decl.trait_type_args
         ]
@@ -431,6 +428,7 @@ class TypeResolverMixin(_TypeCheckerBase):
           if trait_type_map
           else trait_sig
         )
+        assert isinstance(expected_sig, FunctionType)
         struct_type.methods[m_name] = StructMethod(
           m_name,
           expected_sig,
@@ -438,7 +436,7 @@ class TypeResolverMixin(_TypeCheckerBase):
           is_trait_default=True,
           impl_trait_name=trait_type.name,
         )
-        decl.default_trait_members.append(
+        default_members.append(
           (decl.trait_name, m_name, trait_member.modifier, trait_member)
         )
 
@@ -453,12 +451,13 @@ class TypeResolverMixin(_TypeCheckerBase):
   def _resolve_return_types(self, node: Any) -> list[Type]:
     if isinstance(node, FunctionTypeNode):
       return [self._resolve_type_node(t) for t in node.return_types]
-    if hasattr(node, "return_types") and node.return_types:
-      return [self._resolve_type_node(t) for t in node.return_types]
-    elif hasattr(node, "return_type") and node.return_type:
-      return [self._resolve_type_node(node.return_type)]
-    else:
+    if isinstance(node, (FuncDeclNode, TraitMemberNode)):
+      if node.return_types:
+        return [self._resolve_type_node(t) for t in node.return_types]
       return [PrimitiveType("none")]
+    if isinstance(node, LambdaNode) and node.return_type:
+      return [self._resolve_type_node(node.return_type)]
+    return [PrimitiveType("none")]
 
   def _resolve_type_node(self, node: TypeNode | None) -> Type:
     """Helper to map an AST TypeNode into a semantic Type object."""
@@ -501,9 +500,7 @@ class TypeResolverMixin(_TypeCheckerBase):
           exp_sym = mod_sym.lookup_export(parts[1])
           if exp_sym:
             resolved = (
-              exp_sym.symbol_type
-              if hasattr(exp_sym, "symbol_type")
-              else exp_sym
+              exp_sym.symbol_type if isinstance(exp_sym, Symbol) else exp_sym
             )
             if (
               node.type_args
@@ -575,11 +572,11 @@ class TypeResolverMixin(_TypeCheckerBase):
       if (
         isinstance(decl, VarDeclNode)
         and decl.is_mutable
-        and not getattr(decl, "is_extern", False)
+        and not any(a.name == "extern" for a in decl.annotations)
       ):
         for name in decl.names:
           self.module_var_globals.add(name)
-    if getattr(program, "export_block", None):
+    if program.export_block:
       for spec in program.export_block.specifiers:
         self.exported_symbols.add(spec.symbol)
     self.exported_var_globals = self.module_var_globals & self.exported_symbols
@@ -593,7 +590,7 @@ class TypeResolverMixin(_TypeCheckerBase):
         self._scan_func_global_accesses(decl.name, decl)
       elif isinstance(decl, ImplBlockNode):
         for member in decl.members:
-          fdecl = getattr(member, "func_decl", member)
+          fdecl = member.func_decl
           if isinstance(fdecl, FuncDeclNode):
             func_id = f"{decl.struct_name}.{fdecl.name}"
             self._scan_func_global_accesses(
@@ -667,7 +664,7 @@ class TypeResolverMixin(_TypeCheckerBase):
           for item in node:
             _walk(item, parent)
         elif isinstance(node, ASTNode):
-          for attr_val in vars(node).values():
+          for _, attr_val in node.iter_fields():
             if isinstance(attr_val, (ASTNode, list)):
               _walk(attr_val, node)
 
@@ -681,7 +678,7 @@ class TypeResolverMixin(_TypeCheckerBase):
     for decl in program.declarations:
       if isinstance(decl, ImplBlockNode):
         for member in decl.members:
-          fdecl = getattr(member, "func_decl", member)
+          fdecl = member.func_decl
           if isinstance(fdecl, FuncDeclNode):
             _scan_method(decl.struct_name, fdecl)
 
@@ -736,9 +733,9 @@ class TypeResolverMixin(_TypeCheckerBase):
         return
       if isinstance(node, IfNode):
         saved = set(local_names)
-        for b in getattr(node, "bindings", None) or []:
+        for b in node.bindings:
           walk(b.expr)
-          for n in getattr(b, "let_names", None) or [b.let_name]:
+          for n in b.let_names or [b.let_name]:
             local_names.add(n)
         walk(node.condition)
         walk(node.then_block)
@@ -758,10 +755,7 @@ class TypeResolverMixin(_TypeCheckerBase):
         local_names.update(saved)
         return
       if isinstance(node, VarDeclNode):
-        expr_list = getattr(node, "exprs", None) or (
-          [node.expr] if getattr(node, "expr", None) else []
-        )
-        for e in expr_list:
+        for e in node.exprs:
           walk(e)
         for n in node.names:
           local_names.add(n)
@@ -812,7 +806,8 @@ class TypeResolverMixin(_TypeCheckerBase):
           walk(arg.expr)
         return
       if isinstance(node, ASTNode):
-        for v in node.__dict__.values():
+        for f in dataclass_fields(node):
+          v = getattr(node, f.name)
           if isinstance(v, (ASTNode, list)):
             walk(v)
 
@@ -840,9 +835,9 @@ class TypeResolverMixin(_TypeCheckerBase):
         return
       if isinstance(node, IfNode):
         saved = set(local_names)
-        for b in getattr(node, "bindings", None) or []:
+        for b in node.bindings:
           walk(b.expr)
-          for n in getattr(b, "let_names", None) or [b.let_name]:
+          for n in b.let_names or [b.let_name]:
             local_names.add(n)
         walk(node.condition)
         walk(node.then_block)
@@ -862,10 +857,7 @@ class TypeResolverMixin(_TypeCheckerBase):
         local_names.update(saved)
         return
       if isinstance(node, VarDeclNode):
-        expr_list = getattr(node, "exprs", None) or (
-          [node.expr] if getattr(node, "expr", None) else []
-        )
-        for e in expr_list:
+        for e in node.exprs:
           walk(e)
         for n in node.names:
           local_names.add(n)
@@ -897,7 +889,8 @@ class TypeResolverMixin(_TypeCheckerBase):
                 borrows.update(sym.stack_borrow_symbols)
         return
       if isinstance(node, ASTNode):
-        for v in node.__dict__.values():
+        for f in dataclass_fields(node):
+          v = getattr(node, f.name)
           if isinstance(v, (ASTNode, list)):
             walk(v)
 
@@ -947,11 +940,11 @@ class TypeResolverMixin(_TypeCheckerBase):
         return
       if isinstance(node, IfNode):
         saved = set(local_names)
-        for b in getattr(node, "bindings", None) or []:
+        for b in node.bindings:
           walk(b.expr)
           if b.is_mutable:
             record_mutated(b.expr)
-          for n in getattr(b, "let_names", None) or [b.let_name]:
+          for n in b.let_names or [b.let_name]:
             local_names.add(n)
         walk(node.condition)
         walk(node.then_block)
@@ -971,10 +964,7 @@ class TypeResolverMixin(_TypeCheckerBase):
         local_names.update(saved)
         return
       if isinstance(node, VarDeclNode):
-        expr_list = getattr(node, "exprs", None) or (
-          [node.expr] if getattr(node, "expr", None) else []
-        )
-        for e in expr_list:
+        for e in node.exprs:
           walk(e)
         for n in node.names:
           local_names.add(n)
@@ -1001,7 +991,9 @@ class TypeResolverMixin(_TypeCheckerBase):
           elif isinstance(recv_type, TraitType):
             fn = recv_type.methods.get(node.callee.member)
             is_mut_method = bool(
-              fn and getattr(fn.ast_decl, "modifier", None) == "var"
+              fn
+              and isinstance(fn.ast_decl, TraitMemberNode)
+              and fn.ast_decl.modifier == "var"
             )
           elif isinstance(recv_type, (ArrayType, MapType)):
             if node.callee.member in collection_mutators:
@@ -1019,7 +1011,7 @@ class TypeResolverMixin(_TypeCheckerBase):
         if isinstance(callee_type, FunctionType):
           param_muts = callee_type.param_mutabilities or []
           param_names = callee_type.param_names or []
-          if getattr(callee_type, "has_self", False) and isinstance(
+          if callee_type.has_self and isinstance(
             node.callee, MemberAccessNode
           ):
             param_muts = param_muts[1:]
@@ -1047,11 +1039,12 @@ class TypeResolverMixin(_TypeCheckerBase):
           if isinstance(sym, VariableSymbol):
             if ArenaChecker.is_reference_type(sym.symbol_type):
               read.add(sym.name)
-            mutated.update(getattr(sym, "closure_mutated_captures", set()))
-            read.update(getattr(sym, "closure_read_captures", set()))
+            mutated.update(sym.closure_mutated_captures)
+            read.update(sym.closure_read_captures)
         return
       if isinstance(node, ASTNode):
-        for v in node.__dict__.values():
+        for f in dataclass_fields(node):
+          v = getattr(node, f.name)
           if isinstance(v, (ASTNode, list)):
             walk(v)
 

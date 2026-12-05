@@ -327,8 +327,7 @@ class TestLLVMTranspiler(unittest.TestCase):
     node1 = VarDeclNode(is_mutable=True, names=["a"], val_type=BasicTypeNode("int"))
     transpiler.visit(node1)
 
-    node2 = VarDeclNode(is_mutable=True, names=["b"])
-    node2.type_node = BasicTypeNode("float")
+    node2 = VarDeclNode(is_mutable=True, names=["b"], val_type=BasicTypeNode("float"))
     transpiler.visit(node2)
 
   def test_isolated_ir_context_across_transpilers(self):

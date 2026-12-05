@@ -27,6 +27,7 @@ from sapphire.parser.ast import (
   ReturnNode,
   StructInitializerNode,
   TernaryExprNode,
+  TraitMemberNode,
   UnaryOpNode,
   YieldNode,
 )
@@ -56,9 +57,10 @@ class BorrowChecker:
     """Collects variable names of local stack borrows attached to *node*."""
     if node is None:
       return set()
-    borrows = getattr(node, "stack_borrow_symbols", None)
-    if borrows:
-      return set(borrows)
+    if checker is not None and isinstance(node, ASTNode):
+      borrows = checker.context.stack_borrow_symbols.get(node)
+      if borrows:
+        return set(borrows)
     if isinstance(node, (IdentifierNode, MoveNode)):
       sym = symbol_table.lookup(node.name)
       if isinstance(sym, VariableSymbol) and sym.stack_borrow_symbols:
@@ -147,10 +149,7 @@ class BorrowChecker:
           walk_match_stmt(stmt.then_block)
           walk_match_stmt(stmt.else_block)
         elif isinstance(stmt, YieldNode):
-          exprs = getattr(stmt, "expressions", None) or (
-            [stmt.expr] if getattr(stmt, "expr", None) else []
-          )
-          for yexpr in exprs:
+          for yexpr in stmt.expressions:
             out.update(
               BorrowChecker.collect_stack_borrow_symbols(
                 symbol_table, yexpr, checker
@@ -382,8 +381,13 @@ class BorrowChecker:
   ) -> None:
     """Validates arena transfers into `var` parameters or mutating receivers."""
     arg_exprs = [a.expr for a in node.arguments]
-    if isinstance(node.callee, MemberAccessNode) and not getattr(
-      node.callee, "is_qualified_ancestor_call", False
+    callee_res = (
+      checker.context.get_member(node.callee)
+      if isinstance(node.callee, MemberAccessNode)
+      else None
+    )
+    if isinstance(node.callee, MemberAccessNode) and not (
+      callee_res is not None and callee_res.is_qualified_ancestor_call
     ):
       recv_expr = node.callee.receiver
       # If mutating method on variable receiver (or receiver symbol is
@@ -401,7 +405,11 @@ class BorrowChecker:
           method_is_mutating = True
       elif isinstance(recv_type, TraitType):
         trait_fn = recv_type.methods.get(node.callee.member)
-        if trait_fn and getattr(trait_fn.ast_decl, "modifier", None) == "var":
+        if (
+          trait_fn
+          and isinstance(trait_fn.ast_decl, TraitMemberNode)
+          and trait_fn.ast_decl.modifier == "var"
+        ):
           method_is_mutating = True
       if method_is_mutating and arg_exprs:
         BorrowChecker.validate_container_mutation(
@@ -409,9 +417,9 @@ class BorrowChecker:
         )
 
     param_muts = signature.param_mutabilities or []
-    param_names = getattr(signature, "param_names", None) or []
+    param_names = signature.param_names or []
     if (
-      getattr(signature, "has_self", False)
+      signature.has_self
       and isinstance(node.callee, MemberAccessNode)
       and not is_constructor
     ):
@@ -485,10 +493,15 @@ class BorrowChecker:
     """Records and validates the implicit `self` borrow for non-static method
     calls.
     """
+    callee_res = (
+      checker.context.get_member(node.callee)
+      if isinstance(node.callee, MemberAccessNode)
+      else None
+    )
     if (
       is_constructor
       or not isinstance(node.callee, MemberAccessNode)
-      or getattr(node.callee, "is_qualified_ancestor_call", False)
+      or (callee_res is not None and callee_res.is_qualified_ancestor_call)
     ):
       return
 
@@ -518,7 +531,11 @@ class BorrowChecker:
       trait_fn = receiver_type.methods.get(node.callee.member)
       if trait_fn:
         has_method = True
-        modifier = getattr(trait_fn.ast_decl, "modifier", None)
+        modifier = (
+          trait_fn.ast_decl.modifier
+          if isinstance(trait_fn.ast_decl, TraitMemberNode)
+          else None
+        )
     else:
       return
 
@@ -545,7 +562,7 @@ class BorrowChecker:
     # specific projections against active `if var` / `guard var` freezes.
     reason = None
     method_fields = (
-      getattr(checker, "_method_self_field_accesses", {}).get(
+      checker._method_self_field_accesses.get(
         (receiver_type.name, node.callee.member)
       )
       if isinstance(receiver_type, StructType)
@@ -596,7 +613,7 @@ class BorrowChecker:
     expected_mutabilities = signature.param_mutabilities
     if (
       not is_constructor
-      and getattr(signature, "has_self", False)
+      and signature.has_self
       and isinstance(node.callee, MemberAccessNode)
     ):
       expected_param_types = signature.param_types[1:]
@@ -670,13 +687,15 @@ class BorrowChecker:
     mut_caps: set[str] = set()
     read_caps: set[str] = set()
     if isinstance(expr, LambdaNode):
-      mut_caps = set(getattr(expr, "closure_mutated_captures", set()))
-      read_caps = set(getattr(expr, "closure_read_captures", set()))
+      caps = checker.context.get_closure_captures(expr)
+      if caps is not None:
+        mut_caps = set(caps.mutated)
+        read_caps = set(caps.read)
     elif isinstance(expr, IdentifierNode):
       sym = checker.symbol_table.lookup(expr.name)
       if isinstance(sym, VariableSymbol):
-        mut_caps = set(getattr(sym, "closure_mutated_captures", set()))
-        read_caps = set(getattr(sym, "closure_read_captures", set()))
+        mut_caps = set(sym.closure_mutated_captures)
+        read_caps = set(sym.closure_read_captures)
     for name in sorted(mut_caps):
       borrows.append((name, [], True))
     for name in sorted(read_caps - mut_caps):
@@ -728,14 +747,14 @@ class BorrowChecker:
           if isinstance(sym1, VariableSymbol) and isinstance(
             sym2, VariableSymbol
           ):
-            if m1 and (r1 in getattr(sym2, "proto_ancestors", set())):
+            if m1 and (r1 in sym2.proto_ancestors):
               checker.error(
                 f"Aliasing conflict: prototype '{r1}' is mutably borrowed "
                 f"while its cloned descendant '{r2}' is borrowed in the same "
                 "call.",
                 node=node,
               )
-            elif m2 and (r2 in getattr(sym1, "proto_ancestors", set())):
+            elif m2 and (r2 in sym1.proto_ancestors):
               checker.error(
                 f"Aliasing conflict: prototype '{r2}' is mutably borrowed "
                 f"while its cloned descendant '{r1}' is borrowed in the same "

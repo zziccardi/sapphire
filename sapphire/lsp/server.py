@@ -5,6 +5,7 @@ tokens for accurate syntax highlighting in Visual Studio Code.
 """
 
 import os
+from dataclasses import fields as dataclass_fields
 from typing import Any
 
 from antlr4 import CommonTokenStream, InputStream
@@ -63,6 +64,7 @@ from sapphire.lsp.semantic_tokens import (
   encode_semantic_tokens,
   find_node_at_position,
 )
+from sapphire.parser.ast import ASTNode, ProgramNode
 from sapphire.parser.ast_builder import ASTBuilder
 from sapphire.parser.gen.SapphireLexer import SapphireLexer
 from sapphire.parser.gen.SapphireParser import SapphireParser
@@ -98,11 +100,7 @@ class ANTLRDiagnosticListener(ErrorListener):
 
   def syntaxError(self, recognizer, offendingSymbol, line, column, msg, e):
     length = 1
-    if (
-      offendingSymbol
-      and hasattr(offendingSymbol, "text")
-      and offendingSymbol.text
-    ):
+    if offendingSymbol is not None and offendingSymbol.text:
       length = len(offendingSymbol.text)
 
     from sapphire.parser.error_listener import format_syntax_error_message
@@ -132,9 +130,7 @@ class ANTLRDiagnosticListener(ErrorListener):
 
 def _mark_file_uri(node: Any, uri: str) -> None:
   """Recursively tags every reachable ASTNode in *node* with *uri*."""
-  from sapphire.parser.ast import ASTNode
-
-  visited: set = set()
+  visited: set[int] = set()
 
   def _walk(cur: Any) -> None:
     if not isinstance(cur, ASTNode):
@@ -144,7 +140,8 @@ def _mark_file_uri(node: Any, uri: str) -> None:
       return
     visited.add(obj_id)
     cur.file_uri = uri
-    for val in cur.__dict__.values():
+    for f in dataclass_fields(cur):
+      val = getattr(cur, f.name)
       if isinstance(val, ASTNode):
         _walk(val)
       elif isinstance(val, (list, tuple)):
@@ -161,7 +158,7 @@ def _mark_file_uri(node: Any, uri: str) -> None:
 
 def _is_uri_open_in_workspace(ls: SapphireLanguageServer, uri: str) -> bool:
   """Returns True when *uri* is currently open in the editor workspace."""
-  workspace = getattr(ls, "workspace", None)
+  workspace = ls.workspace
   if workspace is None:
     return False
   open_docs = getattr(workspace, "text_documents", None)
@@ -173,18 +170,19 @@ def _is_uri_open_in_workspace(ls: SapphireLanguageServer, uri: str) -> bool:
 def _preload_module_dependencies(
   ls: SapphireLanguageServer,
   doc_uri: str,
-  ast: Any,
+  ast: ProgramNode,
   ws_root: str | None = None,
 ) -> None:
   from pygls.uris import from_fs_path
 
-  for s_decl in getattr(ast, "imports", []):
-    if getattr(s_decl, "path", None):
+  for s_decl in ast.imports:
+    if s_decl.path:
       mod_path_fs = _resolve_module_path(doc_uri, s_decl.path, ws_root)
       if mod_path_fs and os.path.isfile(mod_path_fs):
         abs_mod_path = os.path.abspath(mod_path_fs)
         mod_uri = from_fs_path(abs_mod_path)
-        s_decl.target_file_uri = mod_uri
+        if not mod_uri:
+          continue
         # Do not clobber unsaved in-memory editor buffers with stale on-disk
         # files.
         if _is_uri_open_in_workspace(ls, mod_uri) and mod_uri in ls.ast_cache:
@@ -264,7 +262,7 @@ def validate_source(
   except SapphireSyntaxError as syn_err:
     err_line = max(1, syn_err.line or 1)
     err_col = max(0, syn_err.column or 0)
-    err_len = max(1, getattr(syn_err, "length", 1) or 1)
+    err_len = 1
     lines = doc_text.splitlines()
     start_char = err_col
     end_char = err_col + err_len
@@ -289,12 +287,8 @@ def validate_source(
 
   has_syntax_errors = bool(listener.diagnostics)
   has_usable_ast = bool(
-    ast
-    and (
-      getattr(ast, "declarations", None)
-      or getattr(ast, "imports", None)
-      or doc_uri not in ls.ast_cache
-    )
+    isinstance(ast, ProgramNode)
+    and (ast.declarations or ast.imports or doc_uri not in ls.ast_cache)
   )
   # Preserve existing semantic tokens when syntax errors occur during typing,
   # while still keeping partial AST/symbol caches fresh when declarations exist.
@@ -306,17 +300,23 @@ def validate_source(
       checker.raw_tokens, doc_text=doc_text
     )
 
-  if has_usable_ast and (
-    not has_syntax_errors
-    or getattr(ast, "declarations", None)
-    or doc_uri not in ls.ast_cache
+  if (
+    has_usable_ast
+    and isinstance(ast, ProgramNode)
+    and (
+      not has_syntax_errors or ast.declarations or doc_uri not in ls.ast_cache
+    )
   ):
     ls.ast_cache[doc_uri] = ast
     ls.node_types_cache[doc_uri] = checker.node_types
     ls.symbol_table_cache[doc_uri] = checker.symbol_table
 
     # Process imports and pre-load dependency ASTs for definition navigation
-    ws_root = getattr(getattr(ls, "workspace", None), "root_uri", None)
+    ws_root = (
+      getattr(ls.workspace, "root_uri", None)
+      if ls.workspace is not None
+      else None
+    )
     _preload_module_dependencies(ls, doc_uri, ast, ws_root)
 
   # If syntax errors are present, report them immediately
@@ -364,7 +364,7 @@ def validate_source(
         source="sapphire-semantics",
       )
     )
-  for warn in getattr(checker, "lsp_warnings", []):
+  for warn in checker.lsp_warnings:
     start_pos = Position(
       line=warn["range"]["start"]["line"],
       character=warn["range"]["start"]["character"],
@@ -436,10 +436,8 @@ def document_symbol(
   uri = params.text_document.uri
   if uri not in ls.ast_cache:
     doc = ls.workspace.get_text_document(uri)
-    if doc and getattr(doc, "source", None):
+    if doc and doc.source:
       validate_source(ls, uri, doc.source)
-
-  from sapphire.parser.ast import ProgramNode
 
   ast = ls.ast_cache.get(uri)
   if not ast or not isinstance(ast, ProgramNode):

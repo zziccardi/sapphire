@@ -266,7 +266,7 @@ def _transpile_imports(
   """Recursively transpiles non-stdlib imported Sapphire modules."""
   from sapphire.semantics.module_resolver import resolve_module_path
 
-  for imp in getattr(ast, "imports", []):
+  for imp in ast.imports:
     sub_source = resolve_module_path(imp.path, source_file_path=input_file)
     if is_stdlib_stub(imp.path, sub_source) or not sub_source:
       continue
@@ -347,7 +347,7 @@ def _has_local_sp_imports(
   """Returns True if *ast* imports at least one non-stdlib local `.sp` file."""
   from sapphire.semantics.module_resolver import resolve_module_path
 
-  for imp in getattr(ast, "imports", []):
+  for imp in ast.imports:
     sub_source = resolve_module_path(imp.path, source_file_path=input_file)
     if is_stdlib_stub(imp.path, sub_source) or not sub_source:
       continue

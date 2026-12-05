@@ -545,7 +545,7 @@ def _check_file_recursive(
     return
 
   if check_transitive:
-    for imp in getattr(ast, "imports", []):
+    for imp in ast.imports:
       sub_source = resolve_module_path(imp.path, source_file_path=file_path)
       if is_stdlib_stub(imp.path, sub_source) or not sub_source:
         continue

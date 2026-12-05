@@ -7,6 +7,7 @@ from sapphire.code_gen.intrinsics import IntrinsicRegistry
 from sapphire.parser.ast import (
   ArrayLiteralNode,
   ASTNode,
+  BasicTypeNode,
   BinaryOpNode,
   BlockNode,
   CallNode,
@@ -73,10 +74,12 @@ class LuaExprMixin(_LuaTranspilerBase):
   def _is_runtime_method_call(self, member_node: MemberAccessNode) -> bool:
     """Returns True if *member_node* invokes a Lua runtime method needing `:`.
     """
-    if (
-      getattr(member_node, "is_shared_ref_share", False)
-      or getattr(member_node, "is_shared_ref_downgrade", False)
-      or getattr(member_node, "is_weak_ref_upgrade", False)
+    m_res = self.get_member_resolution(member_node)
+    if m_res is not None and (
+      m_res.is_shared_ref_share
+      or m_res.is_shared_ref_downgrade
+      or m_res.is_weak_ref_upgrade
+      or m_res.is_coroutine_method
     ):
       return True
     from sapphire.semantics.types import (
@@ -186,9 +189,8 @@ class LuaExprMixin(_LuaTranspilerBase):
       self.emit(name)
 
   def visit_BinaryOpNode(self, node: BinaryOpNode) -> None:
-    lifted = getattr(self, "_lifted_short_circuits", None)
-    if lifted and id(node) in lifted:
-      self.emit(lifted[id(node)])
+    if id(node) in self._lifted_short_circuits:
+      self.emit(self._lifted_short_circuits[id(node)])
       return
 
     if node.op == "??":
@@ -268,7 +270,7 @@ class LuaExprMixin(_LuaTranspilerBase):
   def _is_string_concat_binop(self, node: BinaryOpNode) -> bool:
     """Returns True if *node* is a string concatenation `+` BinaryOpNode."""
     return node.op == "+" and (
-      getattr(node, "is_string_concat", False)
+      self.is_string_concat(node)
       or (isinstance(node.left, LiteralNode) and node.left.lit_type == "string")
       or (
         isinstance(node.right, LiteralNode) and node.right.lit_type == "string"
@@ -312,9 +314,8 @@ class LuaExprMixin(_LuaTranspilerBase):
       self.emit(")")
 
   def visit_TernaryExprNode(self, node: TernaryExprNode) -> None:
-    lifted = getattr(self, "_lifted_short_circuits", None)
-    if lifted and id(node) in lifted:
-      self.emit(lifted[id(node)])
+    if id(node) in self._lifted_short_circuits:
+      self.emit(self._lifted_short_circuits[id(node)])
       return
     self.emit("((function() if ")
     self.visit(node.condition)
@@ -339,9 +340,8 @@ class LuaExprMixin(_LuaTranspilerBase):
   def visit_CastExprNode(self, node: CastExprNode) -> None:
     from sapphire.semantics.types import OptionalType, PrimitiveType
 
-    lifted = getattr(self, "_lifted_short_circuits", None)
-    if lifted and id(node) in lifted:
-      self.emit(lifted[id(node)])
+    if id(node) in self._lifted_short_circuits:
+      self.emit(self._lifted_short_circuits[id(node)])
       return
     if isinstance(node.target_type, OptionalTypeNode):
       is_opt_target = True
@@ -349,7 +349,11 @@ class LuaExprMixin(_LuaTranspilerBase):
     else:
       is_opt_target = False
       inner_type = node.target_type
-    target = getattr(inner_type, "name", str(inner_type))
+    target = (
+      inner_type.name
+      if isinstance(inner_type, BasicTypeNode)
+      else str(inner_type)
+    )
     src_t = self.get_inferred_type(node.expr)
     if not is_opt_target and isinstance(src_t, PrimitiveType):
       if src_t.name == target or (src_t.name == "int" and target == "float"):
@@ -422,22 +426,22 @@ class LuaExprMixin(_LuaTranspilerBase):
     p_types: list[Any] = []
     p_defaults: list[Any] = []
     if isinstance(callee_t, FunctionType):
-      if getattr(callee_t, "extern_name", None):
+      if callee_t.extern_name:
         return set()
       p_types = callee_t.param_types
-      p_defaults = getattr(callee_t, "param_defaults", None) or []
+      p_defaults = callee_t.param_defaults or []
     elif isinstance(callee_t, StructType):
       init_m = callee_t.methods.get("__init__")
       if init_m is not None:
         sig = init_m.method_type
-        if getattr(sig, "extern_name", None):
+        if sig.extern_name:
           return set()
         if sig.has_self and sig.param_names and sig.param_names[0] == "self":
           p_types = sig.param_types[1:]
-          p_defaults = (getattr(sig, "param_defaults", None) or [])[1:]
+          p_defaults = (sig.param_defaults or [])[1:]
         else:
           p_types = sig.param_types
-          p_defaults = getattr(sig, "param_defaults", None) or []
+          p_defaults = sig.param_defaults or []
     slots: set[int] = set()
     for idx, p_t in enumerate(p_types):
       if not isinstance(p_t, OptionalType):
@@ -462,9 +466,8 @@ class LuaExprMixin(_LuaTranspilerBase):
     """Emits comma-separated Lua argument expressions, preserving omitted
     optional non-none default slots (including trailing omitted slots).
     """
-    omitted_slots = (
-      getattr(node, "_omitted_arg_slots", set()) if node else set()
-    )
+    c_res = self.get_call_resolution(node)
+    omitted_slots = c_res.omitted_arg_slots if c_res is not None else set()
     opt_def_slots = self._get_callee_opt_default_slots(node)
     total_slots = len(exprs)
     if opt_def_slots:
@@ -492,9 +495,10 @@ class LuaExprMixin(_LuaTranspilerBase):
       self.emit(f"local _a{arg_idx} = ")
       self.visit(arg.expr)
       self.emit("; ")
+    c_res = self.get_call_resolution(node)
+    eval_slots = c_res.eval_order_slots if c_res is not None else []
     slot_to_temp = {
-      slot: f"_a{arg_idx}"
-      for arg_idx, slot in enumerate(getattr(node, "_eval_order_slots", []))
+      slot: f"_a{arg_idx}" for arg_idx, slot in enumerate(eval_slots)
     }
     opt_def_slots = self._get_callee_opt_default_slots(node)
     if opt_def_slots:
@@ -512,9 +516,8 @@ class LuaExprMixin(_LuaTranspilerBase):
     return res
 
   def visit_CallNode(self, node: CallNode) -> None:
-    lifted = getattr(self, "_lifted_short_circuits", None)
-    if lifted and id(node) in lifted:
-      self.emit(lifted[id(node)])
+    if id(node) in self._lifted_short_circuits:
+      self.emit(self._lifted_short_circuits[id(node)])
       return
 
     if IntrinsicRegistry.try_emit("lua", self, node):
@@ -525,13 +528,16 @@ class LuaExprMixin(_LuaTranspilerBase):
       isinstance(node.callee, IdentifierNode)
       and node.callee.name in self.known_structs
     )
-    if getattr(node, "_is_struct_constructor", False) or is_local_struct:
+    c_res = self.get_call_resolution(node)
+    if (c_res is not None and c_res.is_struct_constructor) or is_local_struct:
       if node.arena_expr:
         self.visit(node.arena_expr)
         self.emit(":register(")
-      resolved_exprs = getattr(node, "_resolved_arguments", None)
+      resolved_exprs = c_res.resolved_arguments if c_res is not None else None
       if resolved_exprs is not None:
-        needs_temps = bool(getattr(node, "_requires_eval_order_temps", False))
+        needs_temps = bool(
+          c_res is not None and c_res.requires_eval_order_temps
+        )
         if needs_temps:
           self.emit("(function() ")
           temp_args = self._format_reordered_slot_temps(
@@ -563,17 +569,20 @@ class LuaExprMixin(_LuaTranspilerBase):
 
     self._record_consumed_call_moves(node.arguments)
 
-    resolved_exprs = getattr(node, "_resolved_arguments", None)
+    resolved_exprs = c_res.resolved_arguments if c_res is not None else None
     if resolved_exprs is None:
       resolved_exprs = [arg.expr for arg in node.arguments]
-    needs_temps = bool(getattr(node, "_requires_eval_order_temps", False))
+    needs_temps = bool(c_res is not None and c_res.requires_eval_order_temps)
 
     if isinstance(node.callee, MemberAccessNode) and node.callee.is_optional:
-      member_name = getattr(
-        node.callee, "target_name", None
-      ) or self._mangle_name(node.callee.member)
-      use_colon = getattr(
-        node.callee, "is_instance_method", False
+      m_res = self.get_member_resolution(node.callee)
+      member_name = (
+        m_res.target_name
+        if m_res is not None and m_res.target_name
+        else self._mangle_name(node.callee.member)
+      )
+      use_colon = (
+        m_res is not None and m_res.is_instance_method
       ) or self._is_runtime_method_call(node.callee)
       sep = ":" if use_colon else "."
       self.emit("((function(_r) if _r ~= nil then ")
@@ -601,15 +610,22 @@ class LuaExprMixin(_LuaTranspilerBase):
         SharedRefType,
       )
 
-      member_name = getattr(
-        node.callee, "target_name", None
-      ) or self._mangle_name(node.callee.member)
-      receiver_name = getattr(node.callee.receiver, "name", None)
+      m_res = self.get_member_resolution(node.callee)
+      member_name = (
+        m_res.target_name
+        if m_res is not None and m_res.target_name
+        else self._mangle_name(node.callee.member)
+      )
+      receiver_name = (
+        node.callee.receiver.name
+        if isinstance(node.callee.receiver, IdentifierNode)
+        else None
+      )
       mangled_recv = self._mangle_name(receiver_name) if receiver_name else None
       is_rt_method = self._is_runtime_method_call(node.callee)
-      if getattr(node.callee, "is_instance_method", False) or is_rt_method:
+      if (m_res is not None and m_res.is_instance_method) or is_rt_method:
         use_colon = True
-      elif getattr(node.callee, "is_static_method", False):
+      elif m_res is not None and m_res.is_static_method:
         use_colon = False
       elif isinstance(self.get_inferred_type(node.callee), FunctionType):
         use_colon = False
@@ -686,12 +702,14 @@ class LuaExprMixin(_LuaTranspilerBase):
       self.emit(")")
 
   def visit_MemberAccessNode(self, node: MemberAccessNode) -> None:
-    lifted = getattr(self, "_lifted_short_circuits", None)
-    if lifted and id(node) in lifted:
-      self.emit(lifted[id(node)])
+    if id(node) in self._lifted_short_circuits:
+      self.emit(self._lifted_short_circuits[id(node)])
       return
-    member_name = getattr(node, "target_name", None) or self._mangle_name(
-      node.member
+    m_res = self.get_member_resolution(node)
+    member_name = (
+      m_res.target_name
+      if m_res is not None and m_res.target_name
+      else self._mangle_name(node.member)
     )
     if node.is_optional:
       self.emit("((function(_r) if _r ~= nil then return _r.")
@@ -742,13 +760,25 @@ class LuaExprMixin(_LuaTranspilerBase):
     """Restores outer RAII, loop, match, and writeback state after a nested
     function body.
     """
-    for k, v in saved.items():
-      setattr(self, k, v)
+    self.destructor_stack = saved["destructor_stack"]
+    self.loop_destructor_depth = saved["loop_destructor_depth"]
+    self.moved_vars = saved["moved_vars"]
+    self._var_branch_depth = saved["_var_branch_depth"]
+    self._pending_null_vars = saved["_pending_null_vars"]
+    self._pending_unconditional_null_vars = saved[
+      "_pending_unconditional_null_vars"
+    ]
+    self._branch_depth = saved["_branch_depth"]
+    self._current_match_target = saved["_current_match_target"]
+    self._current_match_done_flag = saved["_current_match_done_flag"]
+    self._match_loop_depth = saved["_match_loop_depth"]
+    self._unwrap_writebacks = saved["_unwrap_writebacks"]
+    self._loop_stack = saved["_loop_stack"]
+    self._plain_local_containers = saved["_plain_local_containers"]
 
   def visit_CloneNode(self, node: CloneNode) -> None:
-    lifted = getattr(self, "_lifted_short_circuits", None)
-    if lifted and id(node) in lifted:
-      self.emit(lifted[id(node)])
+    if id(node) in self._lifted_short_circuits:
+      self.emit(self._lifted_short_circuits[id(node)])
       return
     self.emit("_SP_RT._clone_helper(")
     self.visit(node.expr)
@@ -908,17 +938,16 @@ class LuaExprMixin(_LuaTranspilerBase):
       self.emit(":register(")
 
     mangled_struct = self._mangle_dotted(node.struct_name)
-    resolved_exprs = getattr(node, "_resolved_field_exprs", None)
-    if resolved_exprs is not None:
-      opt_explicit_defaults = getattr(
-        node, "_optional_explicit_default_slots", set()
-      )
+    plan = self.get_struct_init_plan(node)
+    resolved_exprs = plan.resolved_field_exprs if plan is not None else None
+    if resolved_exprs is not None and plan is not None:
+      opt_explicit_defaults = plan.optional_explicit_default_slots
       last_needed = -1
       for idx, expr in enumerate(resolved_exprs):
         if expr is not None or idx in opt_explicit_defaults:
           last_needed = idx
 
-      if getattr(node, "_requires_eval_order_temps", False):
+      if plan.requires_eval_order_temps:
         self.emit("(function() ")
         for f_idx, f_arg in enumerate(node.fields):
           self.emit(f"local _a{f_idx} = ")
@@ -926,7 +955,7 @@ class LuaExprMixin(_LuaTranspilerBase):
           self.emit("; ")
         slot_to_temp = {
           slot: f"_a{f_idx}"
-          for f_idx, slot in enumerate(getattr(node, "_eval_order_slots", []))
+          for f_idx, slot in enumerate(plan.eval_order_slots)
         }
         args_out: list[str] = []
         for idx in range(last_needed + 1):

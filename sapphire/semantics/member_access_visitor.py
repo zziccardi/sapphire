@@ -7,6 +7,7 @@ from sapphire.parser.ast import (
   IdentifierNode,
   MemberAccessNode,
   MoveNode,
+  TraitMemberNode,
 )
 from sapphire.semantics.collection_checker import CollectionChecker
 from sapphire.semantics.symbol_table import (
@@ -27,6 +28,7 @@ from sapphire.semantics.symbol_table import (
   StringType,
   StructSymbol,
   StructType,
+  Symbol,
   TraitType,
   Type,
   VariableSymbol,
@@ -116,7 +118,10 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
           mod_sym = self._find_imported_module_by_path(sub_path)
           if mod_sym:
             remaining = dotted_recv[i:]
-            call_suffix = "()" if getattr(node, "is_call", False) else ""
+            node_res = self.context.get_member(node)
+            call_suffix = (
+              "()" if (node_res is not None and node_res.is_call) else ""
+            )
             if remaining:
               sug = (
                 f"{mod_sym.name}.{'.'.join(remaining)}.{node.member}"
@@ -130,16 +135,16 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
               f"Did you mean '{sug}'?",
               node=node.receiver,
             )
-            node.receiver.has_diagnosed_module_import = True
-            node.receiver.diagnosed_module_type = ModuleType(
-              mod_sym.module_path
-            )
+            if isinstance(node.receiver, MemberAccessNode):
+              recv_res = self.context.get_or_create_member(node.receiver)
+              recv_res.has_diagnosed_module_import = True
+              recv_res.diagnosed_module_type = ModuleType(mod_sym.module_path)
             if not remaining:
               exp_sym = mod_sym.lookup_export(node.member)
               if exp_sym:
                 return (
                   exp_sym.symbol_type
-                  if hasattr(exp_sym, "symbol_type")
+                  if isinstance(exp_sym, Symbol)
                   else exp_sym
                 )
             return PrimitiveType("none")
@@ -168,8 +173,9 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
               f"Did you mean '{sug}'?",
               node=node,
             )
-            node.has_diagnosed_module_import = True
-            node.diagnosed_module_type = ModuleType(mod_sym.module_path)
+            res = self.context.get_or_create_member(node)
+            res.has_diagnosed_module_import = True
+            res.diagnosed_module_type = ModuleType(mod_sym.module_path)
             return ModuleType(mod_sym.module_path)
 
     return None
@@ -198,11 +204,11 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
     """Resolves member access on builtin, module, enum, and trait types."""
     if isinstance(receiver_type, StringType):
       if node.member == "from":
-        node.is_string_from = True
+        self.context.get_or_create_member(node).is_string_from = True
         return FunctionType([StringType()], StringType())
       method = STRING_METHODS.get(node.member)
       if method:
-        node.is_string_method = True
+        self.context.get_or_create_member(node).is_string_method = True
         return method
       self.error(f"String has no method '{node.member}'.")
       return PrimitiveType("none")
@@ -216,9 +222,10 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
 
     if isinstance(receiver_type, CoroutineType):
       if node.member in COROUTINE_METHODS:
-        node.is_coroutine_method = True
-        node.coroutine_method = node.member
-        node.coroutine_receiver_type = receiver_type
+        res = self.context.get_or_create_member(node)
+        res.is_coroutine_method = True
+        res.coroutine_method = node.member
+        res.coroutine_receiver_type = receiver_type
         y_type = receiver_type.yield_type
         if node.member == "step":
           ret_t = (
@@ -251,9 +258,7 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
           exp_sym = mod_sym.lookup_export(node.member)
           if exp_sym:
             return (
-              exp_sym.symbol_type
-              if hasattr(exp_sym, "symbol_type")
-              else exp_sym
+              exp_sym.symbol_type if isinstance(exp_sym, Symbol) else exp_sym
             )
           mod_path = mod_sym.module_path or ""
           if node.member in _ASSERTION_NAMES and (
@@ -264,7 +269,7 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
             fn_t = FunctionType([], PrimitiveType("none"))
             fn_t.is_testing_assertion = True
             return fn_t
-          if mod_sym.exports or getattr(mod_sym, "file_path", None):
+          if mod_sym.exports or mod_sym.file_path:
             self.error(
               f"Module '{mod_sym.name}' has no exported member "
               f"'{node.member}'.",
@@ -274,8 +279,9 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
 
     if isinstance(receiver_type, EnumType):
       if node.member == "from":
-        node.is_enum_from = True
-        node.enum_type = receiver_type
+        res = self.context.get_or_create_member(node)
+        res.is_enum_from = True
+        res.enum_type = receiver_type
         return FunctionType([StringType()], OptionalType(receiver_type))
       if node.member in receiver_type.variants:
         return receiver_type
@@ -285,17 +291,21 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
     if isinstance(receiver_type, TraitType):
       method = receiver_type.methods.get(node.member)
       if method:
-        if getattr(method, "extern_name", None):
-          node.target_name = method.extern_name
-        is_static = getattr(method.ast_decl, "modifier", None) == "static"
-        node.is_static_method = is_static
-        node.is_instance_method = not is_static
+        res = self.context.get_or_create_member(node)
+        if method.extern_name:
+          res.target_name = method.extern_name
+        is_static = (
+          isinstance(method.ast_decl, TraitMemberNode)
+          and method.ast_decl.modifier == "static"
+        )
+        res.is_static_method = is_static
+        res.is_instance_method = not is_static
         return method
       if node.member in _ASSERTION_NAMES and (
         receiver_type is self.symbol_table.testcase_trait
         or receiver_type.name == "TestCase"
       ):
-        node.is_instance_method = True
+        self.context.get_or_create_member(node).is_instance_method = True
         fn_t = FunctionType([], PrimitiveType("none"))
         fn_t.is_testing_assertion = True
         return fn_t
@@ -312,7 +322,7 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
         )
       )
     ):
-      node.is_instance_method = True
+      self.context.get_or_create_member(node).is_instance_method = True
       fn_t = FunctionType([], PrimitiveType("none"))
       fn_t.is_testing_assertion = True
       return fn_t
@@ -329,8 +339,9 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
       )
       return PrimitiveType("none")
 
-    if getattr(node, "has_diagnosed_module_import", False):
-      return getattr(node, "diagnosed_module_type", PrimitiveType("none"))
+    existing_res = self.context.get_member(node)
+    if existing_res is not None and existing_res.has_diagnosed_module_import:
+      return existing_res.diagnosed_module_type or PrimitiveType("none")
 
     diagnosed_type = self._diagnose_unaliased_module_access(node)
     if diagnosed_type is not None:
@@ -359,14 +370,16 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
     # auto-deref.
     if isinstance(receiver_type, SharedRefType):
       if node.member == "share":
-        node.is_shared_ref_share = True
-        node.is_instance_method = True
+        res = self.context.get_or_create_member(node)
+        res.is_shared_ref_share = True
+        res.is_instance_method = True
         return FunctionType(
           [receiver_type], receiver_type, param_names=["self"], has_self=True
         )
       if node.member == "downgrade":
-        node.is_shared_ref_downgrade = True
-        node.is_instance_method = True
+        res = self.context.get_or_create_member(node)
+        res.is_shared_ref_downgrade = True
+        res.is_instance_method = True
         return FunctionType(
           [receiver_type],
           WeakRefType(receiver_type.inner_type),
@@ -374,14 +387,15 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
           has_self=True,
         )
       receiver_type = receiver_type.inner_type
-      node.is_auto_deref = True
+      self.context.get_or_create_member(node).is_auto_deref = True
     elif isinstance(receiver_type, RefType):
       receiver_type = receiver_type.inner_type
-      node.is_auto_deref = True
+      self.context.get_or_create_member(node).is_auto_deref = True
     elif isinstance(receiver_type, WeakRefType):
       if node.member == "upgrade":
-        node.is_weak_ref_upgrade = True
-        node.is_instance_method = True
+        res = self.context.get_or_create_member(node)
+        res.is_weak_ref_upgrade = True
+        res.is_instance_method = True
         return FunctionType(
           [receiver_type],
           OptionalType(SharedRefType(receiver_type.inner_type)),
@@ -397,7 +411,8 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
 
     # Re-check builtin receivers (String, Array, Map, Coroutine, Enum, Trait)
     # after auto-deref from Ref<T>/SharedRef<T>.
-    if getattr(node, "is_auto_deref", False):
+    deref_res = self.context.get_member(node)
+    if deref_res is not None and deref_res.is_auto_deref:
       builtin_res = self._resolve_builtin_receiver_member(node, receiver_type)
       if builtin_res is not None:
         return builtin_res
@@ -461,8 +476,9 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
           node=node,
         )
         return method.method_type
-      node.is_static_method = False
-      node.is_instance_method = True
+      res = self.context.get_or_create_member(node)
+      res.is_static_method = False
+      res.is_instance_method = True
       return method.method_type
 
     self.error(f"Struct '{receiver_type.name}' has no member '{node.member}'.")
@@ -474,7 +490,8 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
       sym = self.symbol_table.lookup(expr.name)
       if sym is not None:
         return isinstance(sym, StructSymbol) or (
-          getattr(sym, "is_type_alias", False)
+          isinstance(sym, VariableSymbol)
+          and sym.is_type_alias
           and isinstance(sym.symbol_type, StructType)
         )
       return isinstance(self.symbol_table.lookup_type(expr.name), StructType)
@@ -526,11 +543,13 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
       return PrimitiveType("none")
 
     if method.modifier == "static":
-      node.is_static_method = True
-      node.is_instance_method = False
+      res = self.context.get_or_create_member(node)
+      res.is_static_method = True
+      res.is_instance_method = False
       return method.method_type
 
-    if not getattr(node, "is_call", False):
+    node_res = self.context.get_member(node)
+    if not (node_res is not None and node_res.is_call):
       self.error(
         f"Cannot reference unbound instance method "
         f"'{receiver_type.name}.{node.member}' as a value; call it with "
@@ -575,11 +594,12 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
       )
       return PrimitiveType("none")
 
-    node.is_qualified_ancestor_call = True
-    node.qualified_ancestor_type = receiver_type
-    node.qualified_ancestor_method = method
-    node.is_static_method = True
-    node.is_instance_method = False
+    res = self.context.get_or_create_member(node)
+    res.is_qualified_ancestor_call = True
+    res.qualified_ancestor_type = receiver_type
+    res.qualified_ancestor_method = method
+    res.is_static_method = True
+    res.is_instance_method = False
 
     mt = method.method_type
     self_mut = method.modifier == "var"
@@ -590,7 +610,7 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
       param_mutabilities=[self_mut] + list(mt.param_mutabilities),
       has_self=False,
       num_defaults=mt.num_defaults,
-      param_defaults=[None] + list(getattr(mt, "param_defaults", [])),
+      param_defaults=[None] + list(mt.param_defaults),
       ast_decl=mt.ast_decl,
     )
     # Explicit `self` is passed as argument 0, so disable implicit-self slicing.

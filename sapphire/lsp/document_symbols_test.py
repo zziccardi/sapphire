@@ -323,35 +323,35 @@ func helper() {}
 
   def test_get_name_position_and_impl_fallback_columns(self):
     from sapphire.lsp.document_symbols import _get_name_position
-    # 1. Test node with name_column = None
-    class MockNode:
-      name_line = None
-      start_line = 4
-      name_column = None
-      start_column = 2
-      name_length = None
+    from sapphire.parser.ast import SourceSpan
 
-    line, col, length = _get_name_position(MockNode(), "fallback")
+    # 1. Test node with name_span = None
+    fallback_node = BasicTypeNode("fallback")
+    fallback_node.start_line = 4
+    fallback_node.start_column = 2
+    fallback_node.name_span = None
+
+    line, col, length = _get_name_position(fallback_node, "fallback")
     self.assertEqual((line, col, length), (4, 2, 8))
 
-    # 2. Test ImplBlockNode with struct_name_column = None, trait_name_column = 6
+    # 2. Test ImplBlockNode with struct_name_span = None, trait_name_span at col 6
     impl_trait_only = ImplBlockNode("MyStruct", "MyTrait", [])
     impl_trait_only.start_line = 10
-    impl_trait_only.struct_name_line = None
-    impl_trait_only.struct_name_column = None
-    impl_trait_only.trait_name_line = 10
-    impl_trait_only.trait_name_column = 6
+    impl_trait_only.struct_name_span = None
+    impl_trait_only.trait_name_span = SourceSpan(
+      start_line=10, start_column=6, length=7
+    )
     ast_t = ProgramNode([impl_trait_only])
     syms_t = extract_document_symbols(ast_t)
     self.assertEqual(len(syms_t), 1)
     self.assertEqual(syms_t[0].selection_range.start.character, 6)
 
-    # 3. Test ImplBlockNode with both struct_name_column = None and trait_name_column = None
+    # 3. Test ImplBlockNode with both struct_name_span and trait_name_span None
     impl_none = ImplBlockNode("MyStruct", None, [])
     impl_none.start_line = 15
     impl_none.start_column = 4
-    impl_none.struct_name_line = None
-    impl_none.struct_name_column = None
+    impl_none.struct_name_span = None
+    impl_none.trait_name_span = None
     ast_none = ProgramNode([impl_none])
     syms_none = extract_document_symbols(ast_none)
     self.assertEqual(len(syms_none), 1)

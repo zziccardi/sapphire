@@ -1,5 +1,6 @@
 """Semantic lint checks for Sapphire."""
 
+from collections.abc import Sequence
 from typing import Any
 
 from sapphire.parser.ast import (
@@ -15,6 +16,7 @@ from sapphire.parser.ast import (
   LambdaNode,
   LiteralNode,
   MemberAccessNode,
+  TraitMemberNode,
   UnaryOpNode,
 )
 from sapphire.semantics.arena_checker import ArenaChecker
@@ -39,21 +41,21 @@ def _exprs_equal(a: ASTNode | None, b: ASTNode | None) -> bool:
   """Returns True when two AST expressions are structurally identical."""
   if a is None or b is None or type(a) is not type(b):
     return False
-  if isinstance(a, IdentifierNode):
+  if isinstance(a, IdentifierNode) and isinstance(b, IdentifierNode):
     return a.name == b.name
-  if isinstance(a, MemberAccessNode):
+  if isinstance(a, MemberAccessNode) and isinstance(b, MemberAccessNode):
     return (
       a.member == b.member
       and a.is_optional == b.is_optional
       and _exprs_equal(a.receiver, b.receiver)
     )
-  if isinstance(a, LiteralNode):
+  if isinstance(a, LiteralNode) and isinstance(b, LiteralNode):
     return a.value == b.value and a.lit_type == b.lit_type
-  if isinstance(a, IndexExprNode):
+  if isinstance(a, IndexExprNode) and isinstance(b, IndexExprNode):
     return _exprs_equal(a.array, b.array) and _exprs_equal(a.index, b.index)
-  if isinstance(a, UnaryOpNode):
+  if isinstance(a, UnaryOpNode) and isinstance(b, UnaryOpNode):
     return a.op == b.op and _exprs_equal(a.expr, b.expr)
-  if isinstance(a, BinaryOpNode):
+  if isinstance(a, BinaryOpNode) and isinstance(b, BinaryOpNode):
     return (
       a.op == b.op
       and _exprs_equal(a.left, b.left)
@@ -78,7 +80,7 @@ def _extract_map_contains(
   if not isinstance(node_types.get(recv), MapType):
     return None
   arg = expr.arguments[0]
-  key_expr = arg.expr if hasattr(arg, "expr") else arg
+  key_expr = arg.expr
   return (expr, recv, key_expr)
 
 
@@ -121,7 +123,7 @@ def _is_matching_map_get(node: ASTNode, recv: ASTNode, key: ASTNode) -> bool:
   ):
     return False
   arg = node.arguments[0]
-  arg_expr = arg.expr if hasattr(arg, "expr") else arg
+  arg_expr = arg.expr
   return _exprs_equal(node.callee.receiver, recv) and _exprs_equal(
     arg_expr, key
   )
@@ -222,12 +224,16 @@ def _scan_subtrees_for_map_access(
             is_mut_method = True
         elif not is_mut_method and isinstance(recv_t, TraitType):
           tm = recv_t.methods.get(node.callee.member)
-          if tm is not None and getattr(tm.ast_decl, "modifier", None) == "var":
+          if (
+            tm is not None
+            and isinstance(tm.ast_decl, TraitMemberNode)
+            and tm.ast_decl.modifier == "var"
+          ):
             is_mut_method = True
         if is_mut_method:
           state["has_in_place_mutation"] = True
 
-    for attr_name, value in node.__dict__.items():
+    for attr_name, value in node.iter_fields():
       if attr_name.startswith("_"):
         continue
       if isinstance(value, (ASTNode, list)):
@@ -293,16 +299,14 @@ def check_if_contains_access(checker: Any, node: IfNode) -> None:
 
 
 def check_guard_contains_access(
-  checker: Any, guard_node: GuardStmtNode, remaining_stmts: list[ASTNode]
+  checker: Any, guard_node: GuardStmtNode, remaining_stmts: Sequence[ASTNode]
 ) -> None:
   """Warns on `guard map.contains(k)` followed by `map[k]` / `map.get(k)`."""
   if not remaining_stmts:
     return
-  clauses = getattr(guard_node, "clauses", None) or []
-  conds = [
-    c.condition for c in clauses if getattr(c, "condition", None) is not None
-  ]
-  if not conds and getattr(guard_node, "condition", None) is not None:
+  clauses = guard_node.clauses
+  conds = [c.condition for c in clauses if c.condition is not None]
+  if not conds and guard_node.condition is not None:
     conds = [guard_node.condition]
   for cond in conds:
     for call_node, recv, key_expr, rhs_exprs in _collect_contains_in_and_chain(
