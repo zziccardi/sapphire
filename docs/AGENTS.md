@@ -15,3 +15,12 @@
   dialects.
 - Use `Lua 5.1` only in technical docs where the target version matters;
   otherwise refer simply to `Lua`.
+- **Cross-platform heading anchors (GitHub + Astro)**: Avoid `&` or extra
+  punctuation (such as `...` or `{ ... }`) in linked Markdown headings—use
+  `and` instead of `&` and keep inline code in headings concise so anchor slugs
+  resolve identically on both GitHub and Astro (enforced by
+  `web/src/data/docs.test.ts`).
+- **Terminology**: Refer to Sapphire's memory-safety model as **Scope-Bound
+  Exclusivity** (not "borrow-checking", which conflates it with Rust), and say
+  **lifetime-annotation-free** rather than "lifetime-free" (resources still have
+  lifetimes; they just do not require explicit annotations).

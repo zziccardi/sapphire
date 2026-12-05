@@ -77,7 +77,7 @@ Sapphire targets a different balance:
   1. **Opt-in prototypal state delegation (`proto` & `clone`)**: Prototypal
      inheritance allows runtime objects to delegate state to an active
      prototype
-     ([docs/SPEC.md (Prototypal State Delegation)](SPEC.md#prototypal-state-delegation-proto-clone)).
+     ([docs/SPEC.md (Prototypal State Delegation)](SPEC.md#prototypal-state-delegation-proto-and-clone)).
      Clones dynamically delegate field reads to their prototype, allowing
      state sharing without reference counting or runtime `RefCell` panics.
   2. **Copy-on-Write (CoW) mutation safety**: When a clone mutates a nested
@@ -90,7 +90,7 @@ Sapphire targets a different balance:
      arenas (`Entity { ... } in my_arena`), running LIFO `__del__()` destructors
      and bulk-freeing upon scope exit while scope/LIFO escape checks prevent
      dangling references
-     ([docs/SPEC.md (Memory Architecture)](SPEC.md#memory-architecture-arenas-smart-references)).
+     ([docs/SPEC.md (Memory Architecture)](SPEC.md#memory-architecture-arenas-and-smart-references)).
      For heap lifetimes outliving lexical scopes, `Ref<T>` provides unique
      ownership and `SharedRef<T>` / `WeakRef<T>` provide deeply immutable
      shared DAG topologies.
@@ -129,11 +129,11 @@ Sapphire targets a different balance:
   1. **Monomorphization by default**: Generic structs, functions, and
      implementations are fully monomorphized at compile time with zero runtime
      overhead
-     ([docs/SPEC.md (Generics & Parametric Polymorphism)](SPEC.md#generics-parametric-polymorphism)).
+     ([docs/SPEC.md (Generics & Parametric Polymorphism)](SPEC.md#generics-and-parametric-polymorphism)).
   2. **Zero-vtable heterogeneous trait collections (`[Trait]`)**: An array
      typed as `[Renderable]` can store any struct implementing `Renderable`
      without vtables or fat pointers
-     ([docs/SPEC.md (Traits)](SPEC.md#traits-compile-time-contracts-implicit-subtyping)).
+     ([docs/SPEC.md (Traits)](SPEC.md#traits-compile-time-contracts-and-implicit-subtyping)).
      The native compiler synthesizes an internal closed tagged union (sum type)
      with contiguous memory layout and inlinable jump/branch tables to direct
      static function calls.
@@ -159,7 +159,7 @@ Sapphire targets a different balance:
      source files, performs fast incremental recompilation, patches living
      in-memory prototypes and structs in place, and triggers `@on_reload`
      lifecycle callbacks without resetting runtime application state
-     ([docs/SPEC.md (Live Hot-Reloading)](SPEC.md#live-hot-reloading-on_reload-lifecycle-hook)).
+     ([docs/SPEC.md (Live Hot-Reloading)](SPEC.md#live-hot-reloading-and-on_reload-lifecycle-hook)).
   2. **High-level expressiveness**:
      - Python-style string interpolation: `f"Player {name} has {hp} HP"`.
      - Named parameters with default values:

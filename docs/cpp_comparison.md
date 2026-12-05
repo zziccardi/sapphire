@@ -46,7 +46,7 @@ vulnerabilities at compile time:
   1. **Complete Elimination of Null Pointers**: Sapphire has no `nullptr` or
      raw pointer types. Empty states are represented exclusively through
      first-class optionals (`T?`) and the `none` keyword
-     ([docs/SPEC.md (Optionals & Null Safety)](SPEC.md#optionals-null-safety)).
+     ([docs/SPEC.md (Optionals & Null Safety)](SPEC.md#optionals-and-null-safety)).
   2. **Compile-Time Safe Unwrapping**: Optionals must be unwrapped safely
      using conditional unwrapping (`if let x ?= opt`), Swift-style guard
      statements (`guard let x ?= opt else { ... }`), or nil-coalescing
@@ -55,7 +55,7 @@ vulnerabilities at compile time:
      checking, and collections provide safe optional lookups
      (`array.get(idx)`, `map.get(key)`) that return `none` on out-of-bounds
      access rather than triggering undefined behavior
-     ([docs/SPEC.md (Collection Access & Indexing)](SPEC.md#collection-access-indexing)).
+     ([docs/SPEC.md (Collection Access & Indexing)](SPEC.md#collection-access-and-indexing)).
   4. **Const-Reference by Default**: Non-primitive types are passed by
      constant reference by default without raw pointer syntax or manual
      address-of operators (`&`)
@@ -84,7 +84,7 @@ vulnerabilities at compile time:
      complexities while maintaining ergonomic syntax.
   3. **Strict Separation of Data and Behavior**: Data layouts (`struct`) and
      method implementations (`impl`) are strictly segregated
-     ([docs/SPEC.md (Structs & Implementation Blocks)](SPEC.md#structs-implementation-blocks)),
+     ([docs/SPEC.md (Structs & Implementation Blocks)](SPEC.md#structs-and-implementation-blocks)),
      preventing accidental field hiding or layout corruption.
 
 ### 2.3 Virtual Method Tables (vtables) & Dynamic Dispatch Penalties
@@ -102,16 +102,16 @@ vulnerabilities at compile time:
   2. **Compile-Time Monomorphization**: Parametric polymorphism (generics) and
      trait implementations are monomorphized into specialized static functions
      with direct jump instructions and full inlining opportunities
-     ([docs/SPEC.md (Generics & Parametric Polymorphism)](SPEC.md#generics-parametric-polymorphism)).
+     ([docs/SPEC.md (Generics & Parametric Polymorphism)](SPEC.md#generics-and-parametric-polymorphism)).
   3. **Tagged-Union Heterogeneous Collections**: Heterogeneous collections
      typed by traits (e.g. `[Renderable]`) do not use fat pointers or vtables.
      The native compiler synthesizes internal closed tagged unions with
      contiguous memory layouts and inlinable branch/jump tables
-     ([docs/SPEC.md (Traits)](SPEC.md#traits-compile-time-contracts-implicit-subtyping)).
+     ([docs/SPEC.md (Traits)](SPEC.md#traits-compile-time-contracts-and-implicit-subtyping)).
   4. **Data-Only Prototypal Inheritance**: Dynamic prototypal delegation
      (`proto` / `clone`) delegates and shadows state only; methods remain
      statically dispatched based on concrete types
-     ([docs/SPEC.md (Prototypal State Delegation)](SPEC.md#prototypal-state-delegation-proto-clone)).
+     ([docs/SPEC.md (Prototypal State Delegation)](SPEC.md#prototypal-state-delegation-proto-and-clone)).
   5. **Explicit Open-Boundary Dynamic Trait Objects (`Dynamic<Trait>`)**:
      Virtual method tables are never generated implicitly. Crossing open
      dynamic library boundaries (`.so` / `.dylib`) uses the explicit
@@ -134,7 +134,7 @@ vulnerabilities at compile time:
   2. **Explicit, Typed Fallibility**: Functions express failure explicitly in
      their signatures using optional return types (`T?`), multiple return
      values (`T, bool`), or tagged unions with pattern matching
-     ([docs/SPEC.md (Match Expressions)](SPEC.md#match-expressions) & [Functions](SPEC.md#functions-closures-coroutines)). Callers must acknowledge error
+     ([docs/SPEC.md (Match Expressions)](SPEC.md#match-expressions) & [Functions](SPEC.md#functions-closures-and-coroutines)). Callers must acknowledge error
      paths explicitly.
   3. **Deterministic Scope Teardown**: Struct destructors (`func __del__()`)
      guarantee deterministic LIFO teardown on scope exit, early `return`, or
@@ -181,12 +181,12 @@ vulnerabilities at compile time:
      by default. Mutation requires explicit `var` declarations, and
      non-static methods cannot mutate `self` unless explicitly declared with
      `var func` ([docs/SPEC.md (Variable Bindings)](SPEC.md#variable-bindings-let-and-var)
-     & [§9](SPEC.md#structs-implementation-blocks)).
+     & [§9](SPEC.md#structs-and-implementation-blocks)).
   3. **Copy-on-Write (CoW) Mutation Safety**: In prototypal delegation,
      mutating a nested reference field inside a cloned object automatically
      triggers a shallow Copy-on-Write intercept, isolating the clone's state
      from the prototype
-     ([docs/SPEC.md (Prototypal State Delegation)](SPEC.md#prototypal-state-delegation-proto-clone)).
+     ([docs/SPEC.md (Prototypal State Delegation)](SPEC.md#prototypal-state-delegation-proto-and-clone)).
 
 ### 2.7 Dangling References, Escapes & Lifetime Bugs
 
@@ -200,7 +200,7 @@ vulnerabilities at compile time:
      always performed by value with compiler-enforced Return-Value Optimization
      (RVO) and copy elision, constructing the instance directly in the
      caller's stack frame ([docs/SPEC.md (Variable Bindings)](SPEC.md#variable-bindings-let-and-var)
-     & [§12.2](SPEC.md#memory-architecture-arenas-smart-references)).
+     & [§12.2](SPEC.md#memory-architecture-arenas-and-smart-references)).
   2. **Prohibited Local Reference Returns**: Returning borrowed references to
      local stack frames is statically rejected at compile time
      ([docs/SPEC.md (Variable Bindings)](SPEC.md#variable-bindings-let-and-var)).
@@ -208,7 +208,7 @@ vulnerabilities at compile time:
      objects reside in explicit `Arena`s. The compiler statically enforces
      escape-checking rules, prohibiting inner-arena references from being
      assigned to outer-scope variables or returned from functions
-     ([docs/SPEC.md (Memory Architecture)](SPEC.md#memory-architecture-arenas-smart-references)).
+     ([docs/SPEC.md (Memory Architecture)](SPEC.md#memory-architecture-arenas-and-smart-references)).
 
 ## 3. Explicit Trade-offs: What Sapphire Gives Up vs. C++
 
