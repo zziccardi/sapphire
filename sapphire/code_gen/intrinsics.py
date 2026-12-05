@@ -41,6 +41,12 @@ def _is_trivial_expr(expr: Any) -> bool:
   return isinstance(expr, (LiteralNode, IdentifierNode))
 
 
+def _member_receiver(node: CallNode) -> ASTNode:
+  """Returns the receiver expression of a member-call intrinsic."""
+  assert isinstance(node.callee, MemberAccessNode)
+  return node.callee.receiver
+
+
 def emit_in_call_order(
   target: str,
   transpiler: Any,
@@ -72,10 +78,10 @@ def emit_in_call_order(
 
   params: list[str] = []
   source_vals: list[Any] = []
-  has_recv = isinstance(node.callee, MemberAccessNode)
-  orig_recv = node.callee.receiver if has_recv else None
+  callee = node.callee if isinstance(node.callee, MemberAccessNode) else None
+  orig_recv = callee.receiver if callee is not None else None
 
-  if has_recv:
+  if callee is not None:
     recv_tmp = transpiler._next_temp_name("_ir")
     params.append(recv_tmp)
     source_vals.append(orig_recv)
@@ -92,8 +98,8 @@ def emit_in_call_order(
     for e in canonical_exprs
   ]
 
-  if has_recv:
-    node.callee.receiver = IdentifierNode(params[0])
+  if callee is not None:
+    callee.receiver = IdentifierNode(params[0])
   try:
     if target == "python":
       transpiler.emit(f"((lambda {', '.join(params)}: ")
@@ -116,8 +122,8 @@ def emit_in_call_order(
     else:
       emit_fn(canonical_exprs)
   finally:
-    if has_recv:
-      node.callee.receiver = orig_recv
+    if callee is not None and orig_recv is not None:
+      callee.receiver = orig_recv
 
 
 class IntrinsicRegistry:
@@ -179,8 +185,9 @@ class IntrinsicRegistry:
         if (
           isinstance(node.callee, MemberAccessNode) and node.callee.is_optional
         ):
+          callee = node.callee
           tmp_name = transpiler._next_temp_name("_opt")
-          orig_recv = node.callee.receiver
+          orig_recv = callee.receiver
           try:
             if target == "python":
               if isinstance(orig_recv, IdentifierNode):
@@ -189,14 +196,14 @@ class IntrinsicRegistry:
                 handler(transpiler, node)
                 transpiler.emit(f" if {recv_code} is not None else None)")
               else:
-                node.callee.receiver = IdentifierNode(tmp_name)
+                callee.receiver = IdentifierNode(tmp_name)
                 transpiler.emit("(")
                 handler(transpiler, node)
                 transpiler.emit(f" if ({tmp_name} := ")
                 transpiler.visit(orig_recv)
                 transpiler.emit(") is not None else None)")
             elif target == "lua":
-              node.callee.receiver = IdentifierNode(tmp_name)
+              callee.receiver = IdentifierNode(tmp_name)
               transpiler.emit(
                 f"(function({tmp_name}) if {tmp_name} ~= nil then return "
               )
@@ -205,10 +212,10 @@ class IntrinsicRegistry:
               transpiler.visit(orig_recv)
               transpiler.emit(")")
             else:
-              node.callee.receiver = orig_recv
+              callee.receiver = orig_recv
               handler(transpiler, node)
           finally:
-            node.callee.receiver = orig_recv
+            callee.receiver = orig_recv
         else:
           handler(transpiler, node)
         return True
@@ -359,7 +366,7 @@ def _emit_string_from_lua(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("Enum", "from", "python")
 def _emit_enum_from_py(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_sapphire_enum_from(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
   transpiler.visit(node.arguments[0].expr)
   transpiler.emit(")")
@@ -368,7 +375,7 @@ def _emit_enum_from_py(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("Enum", "from", "lua")
 def _emit_enum_from_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_SP_RT._sapphire_enum_from(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
   transpiler.visit(node.arguments[0].expr)
   transpiler.emit(")")
@@ -382,60 +389,60 @@ def _emit_enum_from_lua(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("String", "size", "python")
 def _emit_str_size_py(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("len(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
 
 @IntrinsicRegistry.register("String", "size", "lua")
 def _emit_str_size_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_SP_RT._sapphire_string_size(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
 
 @IntrinsicRegistry.register("String", "empty", "python")
 def _emit_str_empty_py(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("(len(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(") == 0)")
 
 
 @IntrinsicRegistry.register("String", "empty", "lua")
 def _emit_str_empty_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("(#")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(" == 0)")
 
 
 @IntrinsicRegistry.register("String", "lower", "python")
 def _emit_str_lower_py(transpiler: Any, node: CallNode) -> None:
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(".lower()")
 
 
 @IntrinsicRegistry.register("String", "lower", "lua")
 def _emit_str_lower_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("string.lower(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
 
 @IntrinsicRegistry.register("String", "upper", "python")
 def _emit_str_upper_py(transpiler: Any, node: CallNode) -> None:
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(".upper()")
 
 
 @IntrinsicRegistry.register("String", "upper", "lua")
 def _emit_str_upper_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("string.upper(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
 
 @IntrinsicRegistry.register("String", "strip", "python")
 def _emit_str_strip_py(transpiler: Any, node: CallNode) -> None:
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(".strip(")
   if node.arguments:
     transpiler.visit(node.arguments[0].expr)
@@ -445,7 +452,7 @@ def _emit_str_strip_py(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("String", "strip", "lua")
 def _emit_str_strip_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_SP_RT._sapphire_string_strip(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   if node.arguments:
     transpiler.emit(", ")
     transpiler.visit(node.arguments[0].expr)
@@ -470,7 +477,7 @@ def _emit_str_slice_py(transpiler: Any, node: CallNode) -> None:
   start_expr, end_expr = _resolve_slice_args(node)
 
   def _emit(exprs: list[Any]) -> None:
-    transpiler.visit(node.callee.receiver)
+    transpiler.visit(_member_receiver(node))
     transpiler.emit("[")
     transpiler.visit(exprs[0])
     transpiler.emit(":")
@@ -487,7 +494,7 @@ def _emit_str_slice_lua(transpiler: Any, node: CallNode) -> None:
 
   def _emit(exprs: list[Any]) -> None:
     transpiler.emit("_SP_RT._sapphire_string_slice(")
-    transpiler.visit(node.callee.receiver)
+    transpiler.visit(_member_receiver(node))
     transpiler.emit(", ")
     transpiler.visit(exprs[0])
     if exprs[1] is not None:
@@ -506,13 +513,13 @@ def _emit_str_split_py(transpiler: Any, node: CallNode) -> None:
     and node.arguments[0].expr.lit_type == "string"
     and node.arguments[0].expr.value != ""
   ):
-    transpiler.visit(node.callee.receiver)
+    transpiler.visit(_member_receiver(node))
     transpiler.emit(".split(")
     transpiler.visit(node.arguments[0].expr)
     transpiler.emit(")")
     return
   transpiler.emit("_sapphire_string_split(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   if node.arguments:
     transpiler.emit(", ")
     transpiler.visit(node.arguments[0].expr)
@@ -522,7 +529,7 @@ def _emit_str_split_py(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("String", "split", "lua")
 def _emit_str_split_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_SP_RT._sapphire_string_split(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   if node.arguments:
     transpiler.emit(", ")
     transpiler.visit(node.arguments[0].expr)
@@ -531,7 +538,7 @@ def _emit_str_split_lua(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("String", "contains", "python")
 def _emit_str_contains_py(transpiler: Any, node: CallNode) -> None:
-  recv = node.callee.receiver
+  recv = _member_receiver(node)
   arg_expr = node.arguments[0].expr
   if isinstance(recv, IdentifierNode) or isinstance(
     arg_expr, (IdentifierNode, LiteralNode)
@@ -552,7 +559,7 @@ def _emit_str_contains_py(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("String", "contains", "lua")
 def _emit_str_contains_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("(string.find(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
   transpiler.visit(node.arguments[0].expr)
   transpiler.emit(", 1, true) ~= nil)")
@@ -561,7 +568,7 @@ def _emit_str_contains_lua(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("String", "find", "python")
 def _emit_str_find_py(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_sapphire_string_find(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   for arg in node.arguments:
     transpiler.emit(", ")
     if arg.name:
@@ -585,7 +592,7 @@ def _emit_str_find_lua(transpiler: Any, node: CallNode) -> None:
 
   def _emit(exprs: list[Any]) -> None:
     transpiler.emit("_SP_RT._sapphire_string_find(")
-    transpiler.visit(node.callee.receiver)
+    transpiler.visit(_member_receiver(node))
     for p_expr in exprs:
       transpiler.emit(", ")
       if p_expr is None:
@@ -600,7 +607,7 @@ def _emit_str_find_lua(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("String", "to_int", "python")
 def _emit_str_to_int_py(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_sapphire_string_to_int(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   if node.arguments:
     for arg in node.arguments:
       transpiler.emit(", ")
@@ -613,7 +620,7 @@ def _emit_str_to_int_py(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("String", "to_int", "lua")
 def _emit_str_to_int_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_SP_RT._sapphire_string_to_int(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   if node.arguments:
     for arg in node.arguments:
       transpiler.emit(", ")
@@ -624,28 +631,28 @@ def _emit_str_to_int_lua(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("String", "to_float", "python")
 def _emit_str_to_float_py(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_sapphire_string_to_float(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
 
 @IntrinsicRegistry.register("String", "to_float", "lua")
 def _emit_str_to_float_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_SP_RT._sapphire_string_to_float(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
 
 @IntrinsicRegistry.register("String", "to_bool", "python")
 def _emit_str_to_bool_py(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_sapphire_string_to_bool(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
 
 @IntrinsicRegistry.register("String", "to_bool", "lua")
 def _emit_str_to_bool_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_SP_RT._sapphire_string_to_bool(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
 

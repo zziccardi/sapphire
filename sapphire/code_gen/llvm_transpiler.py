@@ -58,6 +58,7 @@ Sample generated LLVM IR:
 from typing import Any
 
 from sapphire.code_gen.base_transpiler import BaseTranspiler
+from sapphire.code_gen.transpiler_registry import TranspilerRegistry
 from sapphire.parser.ast import (
   AssignmentNode,
   ASTNode,
@@ -74,10 +75,11 @@ from sapphire.parser.ast import (
   VarDeclNode,
 )
 
+ir: Any
 try:
   from llvmlite import ir
 except ImportError:  # pragma: no cover
-  ir = None  # type: ignore[assignment]
+  ir = None
 
 try:
   import llvmlite.binding as llvm
@@ -87,9 +89,6 @@ try:
   DEFAULT_TRIPLE = llvm.get_default_triple()
 except Exception:  # pragma: no cover
   DEFAULT_TRIPLE = "x86_64-pc-linux-gnu"
-
-
-from sapphire.code_gen.transpiler_registry import TranspilerRegistry
 
 
 @TranspilerRegistry.register(
@@ -121,7 +120,7 @@ class LLVMTranspiler(BaseTranspiler):
     self.struct_types: dict[str, Any] = {}
     self.struct_field_types: dict[str, list] = {}
     self.named_values: dict[str, Any] = {}
-    self.builder: Any | None = None
+    self.builder: Any = None
     self.current_function: Any | None = None
 
     # Primitive type mapping
@@ -172,7 +171,7 @@ class LLVMTranspiler(BaseTranspiler):
   # Helper utilities
   # -------------------------------------------------------------------------
 
-  def get_llvm_type(self, type_node: Any) -> ir.Type:
+  def get_llvm_type(self, type_node: Any) -> Any:
     """Maps Sapphire AST type nodes or semantic Type objects to LLVM IR types.
     """
     if type_node is None:
@@ -197,7 +196,7 @@ class LLVMTranspiler(BaseTranspiler):
 
     raise NotImplementedError(f"Unsupported type: {type_name}")
 
-  def _infer_expr_llvm_type(self, expr: Any) -> ir.Type | None:
+  def _infer_expr_llvm_type(self, expr: Any) -> Any:
     """Infers an LLVM IR type from an expression's semantic type or literal
     kind.
     """
@@ -215,7 +214,7 @@ class LLVMTranspiler(BaseTranspiler):
         return self.float_type
     return None
 
-  def _zero_constant(self, llvm_type: ir.Type) -> ir.Constant:
+  def _zero_constant(self, llvm_type: Any) -> Any:
     """Returns the Sapphire default zero constant for *llvm_type*."""
     if llvm_type == self.int_type:
       return ir.Constant(self.int_type, 0)
@@ -227,7 +226,7 @@ class LLVMTranspiler(BaseTranspiler):
       return ir.Constant(llvm_type, None)
     return ir.Constant(llvm_type, None)
 
-  def _match_type(self, val: ir.Value, target_type: ir.Type) -> ir.Value:
+  def _match_type(self, val: Any, target_type: Any) -> Any:
     """Helper to convert values when types differ (e.g. sitofp for int->float).
     """
     if val.type == target_type:
@@ -236,7 +235,7 @@ class LLVMTranspiler(BaseTranspiler):
       return self.builder.sitofp(val, self.float_type, name="sitofp_tmp")
     return val
 
-  def _emit_binary_op(self, op: str, lhs: ir.Value, rhs: ir.Value) -> ir.Value:
+  def _emit_binary_op(self, op: str, lhs: Any, rhs: Any) -> Any:
     """Emits an LLVM arithmetic or comparison instruction for *op*."""
     # Type promotion if operating on mixed int and float
     if lhs.type == self.float_type and rhs.type == self.int_type:
@@ -294,7 +293,7 @@ class LLVMTranspiler(BaseTranspiler):
       self.visit(declaration)
     return str(self.module)
 
-  def visit_StructDeclNode(self, node: StructDeclNode) -> ir.Type:
+  def visit_StructDeclNode(self, node: StructDeclNode) -> Any:
     """Lowers a Sapphire struct (including parent fields) into a flat LLVM
     aggregate type.
     """
@@ -332,7 +331,7 @@ class LLVMTranspiler(BaseTranspiler):
     self.struct_field_types[struct_name] = list(field_types)
     return llvm_struct
 
-  def visit_FuncDeclNode(self, node: FuncDeclNode) -> ir.Function:
+  def visit_FuncDeclNode(self, node: FuncDeclNode) -> Any:
     """Lowers a Sapphire function declaration or `@extern` prototype into LLVM
     IR.
     """
@@ -418,7 +417,7 @@ class LLVMTranspiler(BaseTranspiler):
   def visit_ExprStmtNode(self, node: ExprStmtNode) -> Any:
     return self.visit(node.expr)
 
-  def visit_VarDeclNode(self, node: VarDeclNode) -> ir.AllocaInstr:
+  def visit_VarDeclNode(self, node: VarDeclNode) -> Any:
     """Allocates a stack slot for a local variable, inferring type and
     zero-initializing.
     """
@@ -457,7 +456,7 @@ class LLVMTranspiler(BaseTranspiler):
     self.named_values[name] = alloca
     return alloca
 
-  def visit_AssignmentNode(self, node: AssignmentNode) -> ir.Value:
+  def visit_AssignmentNode(self, node: AssignmentNode) -> Any:
     """Updates the value stored in a variable's stack slot (`alloca`),
     supporting
     compound ops.
@@ -492,7 +491,7 @@ class LLVMTranspiler(BaseTranspiler):
       f"Assignment to {type(target).__name__} is not supported yet."
     )
 
-  def visit_ReturnNode(self, node: ReturnNode) -> ir.Instruction:
+  def visit_ReturnNode(self, node: ReturnNode) -> Any:
     exprs = node.expressions
     if len(exprs) > 1:
       raise NotImplementedError(
@@ -517,7 +516,7 @@ class LLVMTranspiler(BaseTranspiler):
   # Expressions
   # -------------------------------------------------------------------------
 
-  def visit_LiteralNode(self, node: LiteralNode) -> ir.Constant:
+  def visit_LiteralNode(self, node: LiteralNode) -> Any:
     if isinstance(node.value, bool):
       return ir.Constant(self.bool_type, int(node.value))
     elif isinstance(node.value, int):
@@ -527,7 +526,7 @@ class LLVMTranspiler(BaseTranspiler):
 
     raise NotImplementedError(f"Unsupported literal type: {type(node.value)}")
 
-  def visit_IdentifierNode(self, node: IdentifierNode) -> ir.Value:
+  def visit_IdentifierNode(self, node: IdentifierNode) -> Any:
     """Loads and returns the value stored in an identifier's stack location."""
     if node.name in self.named_values:
       val_or_ptr = self.named_values[node.name]
@@ -539,7 +538,7 @@ class LLVMTranspiler(BaseTranspiler):
 
     raise NameError(f"Unknown symbol: {node.name}")
 
-  def visit_BinaryOpNode(self, node: BinaryOpNode) -> ir.Value:
+  def visit_BinaryOpNode(self, node: BinaryOpNode) -> Any:
     """Lowers binary arithmetic and comparison operations to LLVM IR
     instructions.
     """

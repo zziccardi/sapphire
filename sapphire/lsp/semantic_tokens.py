@@ -174,8 +174,8 @@ class SemanticTokensTypeChecker(TypeChecker):
     # List of raw tokens: (line, column, length, token_type, modifier_bitmask)
     self.raw_tokens: list[tuple[int, int, int, str, int]] = []
     self.current_node: ASTNode | None = None
-    self.lsp_errors: list[dict] = []
-    self.lsp_warnings: list[dict] = []
+    self.lsp_errors: list[dict[str, Any]] = []  # type: ignore[assignment]
+    self.lsp_warnings: list[dict[str, Any]] = []
     self.node_types: dict = self.context.node_types
     self.current_trait: TraitType | None = None
     self.current_enum: EnumType | None = None
@@ -252,15 +252,27 @@ class SemanticTokensTypeChecker(TypeChecker):
       "source": "sapphire-semantic",
     }
 
-  def error(self, message: str, node: ASTNode | None = None) -> None:
+  def error(
+    self,
+    message: str,
+    node: ASTNode | None = None,
+    hint: str | None = None,
+    code: str | None = None,
+  ) -> None:
     target_node, diagnostic = self._build_lsp_diagnostic(message, 1, node)
     self.lsp_errors.append(diagnostic)
-    super().error(message, node=target_node)
+    super().error(message, node=target_node, hint=hint, code=code)
 
-  def warning(self, message: str, node: ASTNode | None = None) -> None:
+  def warning(
+    self,
+    message: str,
+    node: ASTNode | None = None,
+    hint: str | None = None,
+    code: str | None = None,
+  ) -> None:
     target_node, diagnostic = self._build_lsp_diagnostic(message, 2, node)
     self.lsp_warnings.append(diagnostic)
-    super().warning(message, node=target_node)
+    super().warning(message, node=target_node, hint=hint, code=code)
 
   def add_token(
     self,

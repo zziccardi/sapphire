@@ -157,11 +157,11 @@ class FunctionSymbol(Symbol):
   def __init__(
     self,
     name: str,
-    signature: FunctionType,
+    signature: FunctionType | None,
     type_params: list[str] | None = None,
     ast_decl: Any | None = None,
   ):
-    super().__init__(name, signature)
+    super().__init__(name, signature)  # type: ignore[arg-type]
     self.type_params = type_params or []
     self.ast_decl = ast_decl
     self.return_types: list[Type] = []

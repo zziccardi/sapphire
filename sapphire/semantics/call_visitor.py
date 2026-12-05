@@ -209,7 +209,9 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       # Infer generic type parameters from call arguments when omitted.
       # Snapshot move state so speculative inference does not double-move args.
       inferred_map: dict[str, Type] = {}
-      param_names = sym.symbol_type.param_names or []
+      fn_type = sym.symbol_type
+      assert isinstance(fn_type, FunctionType)
+      param_names = fn_type.param_names or []
       saved_moved = set(self.moved_symbols)
       saved_errors_len = len(self.errors)
       saved_diags_len = len(self.diagnostics)
@@ -221,10 +223,8 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
             )
           else:
             param_idx = idx
-          if param_idx is not None and param_idx < len(
-            sym.symbol_type.param_types
-          ):
-            param_t = sym.symbol_type.param_types[param_idx]
+          if param_idx is not None and param_idx < len(fn_type.param_types):
+            param_t = fn_type.param_types[param_idx]
             arg_t = self.visit(arg.expr)
             self._unify_generic_type(param_t, arg_t, inferred_map)
       finally:
@@ -251,9 +251,9 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
     )
     if isinstance(node.callee, IdentifierNode):
       node.callee.name = mangled_name
-    else:
+    elif isinstance(node.callee, MemberAccessNode):
       node.callee.member = mangled_name
-    if mod_sym:
+    if isinstance(mod_sym, ModuleSymbol):
       mono_sym = self.symbol_table.lookup(mangled_name)
       if mono_sym:
         mod_sym.exports[mangled_name] = mono_sym

@@ -98,7 +98,12 @@ def _get_name_position(
   fallbacks.
   """
   span = node.name_span
-  if span is not None:
+  if (
+    span is not None
+    and span.line is not None
+    and span.column is not None
+    and span.length is not None
+  ):
     return span.line, span.column, span.length
   line = node.start_line or 1
   col = node.start_column if node.start_column is not None else 0
@@ -227,7 +232,12 @@ def _build_impl_symbol(decl: ImplBlockNode) -> DocumentSymbol:
     decl.start_line, decl.start_column, decl.end_line, decl.end_column
   )
   sel_span = decl.struct_name_span or decl.trait_name_span
-  if sel_span is not None:
+  if (
+    sel_span is not None
+    and sel_span.line is not None
+    and sel_span.column is not None
+    and sel_span.length is not None
+  ):
     sel_line = sel_span.line
     sel_col = sel_span.column
     sel_len = sel_span.length
@@ -271,9 +281,10 @@ def _build_var_symbols(decl: VarDeclNode) -> list[DocumentSymbol]:
   out: list[DocumentSymbol] = []
   if decl.binding_spans:
     for b in decl.binding_spans:
-      b_sel = _create_range(
-        b.span.line, b.span.column, b.span.line, b.span.column + b.span.length
-      )
+      b_line = b.span.line if b.span.line is not None else decl.start_line
+      b_col = b.span.column if b.span.column is not None else 0
+      b_len = b.span.length if b.span.length is not None else len(b.name)
+      b_sel = _create_range(b_line, b_col, b_line, b_col + b_len)
       _ensure_contained(full_range, b_sel)
       out.append(
         DocumentSymbol(

@@ -1,6 +1,7 @@
 """Control-flow AST visitor methods for TypeChecker (if, guard, match, loops).
 """
 
+from collections.abc import Sequence
 from dataclasses import fields as dataclass_fields
 from typing import TYPE_CHECKING, Any
 
@@ -691,7 +692,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     if cond_type != PrimitiveType("bool"):
       c_node = (
         node.condition
-        if isinstance(node.condition.start_line, int)
+        if node.condition is not None
+        and isinstance(node.condition.start_line, int)
         else None
       )
       self.error("If condition must resolve to 'bool'.", node=c_node)
@@ -701,7 +703,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     pre_init_fields = set(self.initialized_fields)
     self._branch_depth += 1
     try:
-      self._visit_block_with_terminating_unfreeze(node.then_block)
+      if node.then_block is not None:
+        self._visit_block_with_terminating_unfreeze(node.then_block)
       check_if_contains_access(self, node)
       self._visit_if_else_branch(
         node, pre_branch_moved, pre_uninit, pre_init_fields
@@ -763,6 +766,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
           (iter_res[0], iter_res[1], "for-in loop iteration")
         )
 
+      val_var_name = node.val_var or node.loop_var
       if isinstance(iter_type, ArrayType):
         if node.key_var is not None:
           self.error(
@@ -771,9 +775,9 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
           )
         elem_type = iter_type.element_type
         self.node_types[node] = elem_type
-        val_sym = VariableSymbol(node.val_var, elem_type, node.is_mutable)
+        val_sym = VariableSymbol(val_var_name, elem_type, node.is_mutable)
         val_sym.is_borrowed_unwrap = True
-        self.symbol_table.define(node.val_var, val_sym)
+        self.symbol_table.define(val_var_name, val_sym)
         ArenaChecker.validate_arena_escape(
           self.symbol_table,
           val_sym,
@@ -789,8 +793,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
           )
         self.node_types[node] = PrimitiveType("int")
         self.symbol_table.define(
-          node.val_var,
-          VariableSymbol(node.val_var, PrimitiveType("int"), node.is_mutable),
+          val_var_name,
+          VariableSymbol(val_var_name, PrimitiveType("int"), node.is_mutable),
         )
       elif isinstance(iter_type, MapType):
         self.node_types[node] = iter_type.value_type
@@ -800,10 +804,10 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
             "val in map'."
           )
           val_sym = VariableSymbol(
-            node.val_var, iter_type.value_type, node.is_mutable
+            val_var_name, iter_type.value_type, node.is_mutable
           )
           val_sym.is_borrowed_unwrap = True
-          self.symbol_table.define(node.val_var, val_sym)
+          self.symbol_table.define(val_var_name, val_sym)
           ArenaChecker.validate_arena_escape(
             self.symbol_table,
             val_sym,
@@ -816,12 +820,12 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
             node.key_var, iter_type.key_type, node.is_mutable
           )
           val_sym = VariableSymbol(
-            node.val_var, iter_type.value_type, node.is_mutable
+            val_var_name, iter_type.value_type, node.is_mutable
           )
           key_sym.is_borrowed_unwrap = True
           val_sym.is_borrowed_unwrap = True
           self.symbol_table.define(node.key_var, key_sym)
-          self.symbol_table.define(node.val_var, val_sym)
+          self.symbol_table.define(val_var_name, val_sym)
           for sym in (key_sym, val_sym):
             ArenaChecker.validate_arena_escape(
               self.symbol_table,
@@ -841,8 +845,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
             ),
           )
         self.symbol_table.define(
-          node.val_var,
-          VariableSymbol(node.val_var, PrimitiveType("none"), node.is_mutable),
+          val_var_name,
+          VariableSymbol(val_var_name, PrimitiveType("none"), node.is_mutable),
         )
 
       self.visit(node.block)
@@ -1104,7 +1108,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
 
   def _visit_stmts_with_unwrap_nll(
     self,
-    stmts: list[ASTNode],
+    stmts: Sequence[ASTNode],
     initial_freezes: list[tuple[str, tuple[str, list[str], str]]] | None = None,
     freeze_scope: Any = None,
   ) -> None:
@@ -1214,7 +1218,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     finally:
       outer_scope.symbols = post_clause_symbols
 
-    if self._block_terminates(node.else_block):
+    if node.else_block is not None and self._block_terminates(node.else_block):
       self._restore_moved_symbols(pre_else_moved)
       self.uninitialized_symbols = pre_else_uninit
       self.initialized_fields = pre_else_init_fields

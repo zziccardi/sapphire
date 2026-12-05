@@ -181,6 +181,8 @@ def _preload_module_dependencies(
       if mod_path_fs and os.path.isfile(mod_path_fs):
         abs_mod_path = os.path.abspath(mod_path_fs)
         mod_uri = from_fs_path(abs_mod_path)
+        if not mod_uri:
+          continue
         # Do not clobber unsaved in-memory editor buffers with stale on-disk
         # files.
         if _is_uri_open_in_workspace(ls, mod_uri) and mod_uri in ls.ast_cache:

@@ -428,6 +428,7 @@ class TypeResolverMixin(_TypeCheckerBase):
           if trait_type_map
           else trait_sig
         )
+        assert isinstance(expected_sig, FunctionType)
         struct_type.methods[m_name] = StructMethod(
           m_name,
           expected_sig,

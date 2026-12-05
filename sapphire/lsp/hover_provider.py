@@ -108,8 +108,7 @@ class HoverProvider:
     """Finds the specific binding name under `(line, col)` in a multi-var node.
     """
     for info in node.binding_spans:
-      sp = info.span
-      if sp.line == line and sp.column <= col < sp.column + sp.length:
+      if info.span.contains(line, col):
         return info.name
     return None
 
@@ -179,17 +178,9 @@ class HoverProvider:
     elif isinstance(node, ImplBlockNode):
       t_span = node.trait_name_span
       s_span = node.struct_name_span
-      if (
-        node.trait_name
-        and t_span is not None
-        and t_span.line == line
-        and t_span.column <= col < t_span.column + t_span.length
-      ):
+      if node.trait_name and t_span is not None and t_span.contains(line, col):
         node_type = sym_table.lookup_type(node.trait_name)
-      elif s_span is None or (
-        s_span.line == line
-        and s_span.column <= col < s_span.column + s_span.length
-      ):
+      elif s_span is None or s_span.contains(line, col):
         node_type = sym_table.lookup_type(node.struct_name)
 
     return node, node_type
@@ -268,18 +259,10 @@ class HoverProvider:
     elif isinstance(node, ImplBlockNode):
       t_span = node.trait_name_span
       s_span = node.struct_name_span
-      if (
-        node.trait_name
-        and t_span is not None
-        and t_span.line == line
-        and t_span.column <= col < t_span.column + t_span.length
-      ):
+      if node.trait_name and t_span is not None and t_span.contains(line, col):
         node_name = node.trait_name
         category = "trait"
-      elif s_span is None or (
-        s_span.line == line
-        and s_span.column <= col < s_span.column + s_span.length
-      ):
+      elif s_span is None or s_span.contains(line, col):
         node_name = node.struct_name
         st = ls.symbol_table_cache[uri].lookup_type(node.struct_name)
         category = (

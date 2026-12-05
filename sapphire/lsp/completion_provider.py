@@ -1,7 +1,7 @@
 """LSP code completion provider for Sapphire."""
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from lsprotocol.types import CompletionItem, CompletionList, CompletionParams
@@ -102,7 +102,7 @@ def _node_binding_name(node: ASTNode) -> str | None:
 
 
 def _collect_block_stmt_locals(
-  stmts: list[ASTNode],
+  stmts: Sequence[ASTNode],
   line: int,
   node_types: dict,
   add_item: Callable[[str, int, str], None],
@@ -142,7 +142,7 @@ def _collect_block_stmt_locals(
       else_block = stmt.else_block
       in_else = else_block is not None and _line_in_node_span(else_block, line)
       if in_else:
-        else_stmts: list[ASTNode] = (
+        else_stmts: Sequence[ASTNode] = (
           [else_block]
           if isinstance(else_block, IfNode)
           else (

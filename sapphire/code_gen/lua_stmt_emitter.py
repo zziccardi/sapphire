@@ -254,11 +254,13 @@ class LuaStmtMixin(_LuaTranspilerBase):
 
   def _visit_block(
     self,
-    node: BlockNode,
+    node: BlockNode | None,
     extra_destructibles: list[str] | None = None,
   ) -> None:
     """Visits a BlockNode with LIFO RAII teardown and Lua 5.1 terminator safety.
     """
+    if node is None:
+      return
     prev_wb = self._unwrap_writebacks.copy()
     self._unwrap_writebacks = dict(prev_wb)
     self.destructor_stack.append([])
@@ -1374,7 +1376,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
         self.emit(f"local {m_n} = {val_var}")
 
       extra_destructibles: list[str] = []
-      if is_owned_destructible:
+      if is_owned_destructible and st_name is not None:
         for m_n in mangled_names:
           self.variable_types[m_n] = st_name
           extra_destructibles.append(m_n)
@@ -1469,7 +1471,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
             self.emit(f"local {m_n} = {val_var}")
 
           current_destructibles = list(prior_destructibles)
-          if is_owned:
+          if is_owned and st_name is not None:
             for m_n in mangled_names:
               self.variable_types[m_n] = st_name
               current_destructibles.append(m_n)
@@ -1496,7 +1498,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
           self.emit(f"local {m_n} = ")
           self._emit_value_expr(b.expr)
           current_destructibles = list(prior_destructibles)
-          if is_owned:
+          if is_owned and st_name is not None:
             self.variable_types[m_n] = st_name
             current_destructibles.append(m_n)
           emit_binding_level(idx + 1, current_destructibles, wb_entries)
@@ -1634,11 +1636,12 @@ class LuaStmtMixin(_LuaTranspilerBase):
       from sapphire.semantics.types import MapType, OptionalType
 
       self._lift_match_expressions(node.iterable)
-      val_var = self._mangle_name(node.val_var)
+      raw_val_var = node.val_var or node.loop_var
+      val_var = self._mangle_name(raw_val_var)
       key_var = (
         self._mangle_name(node.key_var) if node.key_var is not None else None
       )
-      self._plain_local_containers.discard(node.val_var)
+      self._plain_local_containers.discard(raw_val_var)
       if node.key_var is not None:
         self._plain_local_containers.discard(node.key_var)
       is_mut = node.is_mutable
@@ -1709,7 +1712,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
           self.emit(f"for {key_var}, {val_var} in _SP_RT._sapphire_iter_map(")
           self.visit(node.iterable)
           self.emit(") do")
-      elif is_direct_range:
+      elif is_direct_range and isinstance(node.iterable, CallNode):
         range_args = _resolve_range_args(node.iterable)
         if len(range_args) == 1:
           self.newline()

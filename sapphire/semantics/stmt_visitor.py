@@ -586,7 +586,7 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
     if root is not None:
       if root.name == "self":
         self_sym = self.symbol_table.lookup("self")
-        if self_sym and not self_sym.is_mutable:
+        if isinstance(self_sym, VariableSymbol) and not self_sym.is_mutable:
           self.error(
             f"Cannot mutate field '{node.member}' within an immutable method. "
             "Declare the method with 'var func' to allow mutation of 'self'.",

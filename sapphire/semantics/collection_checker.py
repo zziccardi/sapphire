@@ -7,6 +7,7 @@ the core TypeChecker.
 from typing import Any
 
 from sapphire.parser.ast import (
+  ASTNode,
   CallNode,
   IdentifierNode,
   LiteralNode,
@@ -27,6 +28,11 @@ from sapphire.semantics.symbol_table import (
   Type,
   VariableSymbol,
 )
+
+
+def _call_receiver(node: CallNode) -> ASTNode:
+  assert isinstance(node.callee, MemberAccessNode)
+  return node.callee.receiver
 
 
 class CollectionChecker:
@@ -473,7 +479,7 @@ class CollectionChecker:
 
     fn_type = CollectionChecker._visit_callback_with_frozen_receiver(
       checker,
-      node.callee.receiver,
+      _call_receiver(node),
       fn_arg.expr,
       FunctionType([elem_type], InferredType()),
       ".map() callback",
@@ -500,7 +506,7 @@ class CollectionChecker:
     )
     if is_in_place:
       CollectionChecker._check_mutating_receiver(
-        checker, node.callee.receiver, ".map()", "in-place transformation"
+        checker, _call_receiver(node), ".map()", "in-place transformation"
       )
       if isinstance(fn_type, FunctionType) and not ret_elem_type.is_compatible(
         elem_type
@@ -532,7 +538,7 @@ class CollectionChecker:
 
     fn_type = CollectionChecker._visit_callback_with_frozen_receiver(
       checker,
-      node.callee.receiver,
+      _call_receiver(node),
       fn_arg.expr,
       FunctionType([elem_type], PrimitiveType("bool")),
       ".filter() callback",
@@ -569,7 +575,7 @@ class CollectionChecker:
           f"'{receiver_type}'."
         )
       CollectionChecker._check_mutating_receiver(
-        checker, node.callee.receiver, ".filter()", "in-place transformation"
+        checker, _call_receiver(node), ".filter()", "in-place transformation"
       )
 
     return ArrayType(elem_type)
@@ -598,7 +604,7 @@ class CollectionChecker:
     acc_type = checker.visit(initial_arg.expr)
     fn_type = CollectionChecker._visit_callback_with_frozen_receiver(
       checker,
-      node.callee.receiver,
+      _call_receiver(node),
       fn_arg.expr,
       FunctionType([acc_type, elem_type], acc_type),
       ".reduce() callback",
@@ -651,7 +657,7 @@ class CollectionChecker:
       )
     CollectionChecker._check_mutating_receiver(
       checker,
-      node.callee.receiver,
+      _call_receiver(node),
       method,
       "mutating method",
       include_iteration_hint=True,
@@ -671,10 +677,10 @@ class CollectionChecker:
         )
       if ArenaChecker.is_reference_type(elem_type):
         CollectionChecker._check_container_self_aliasing(
-          checker, node.callee.receiver, arg_expr, "element", "push", node
+          checker, _call_receiver(node), arg_expr, "element", "push", node
         )
       ArenaChecker.validate_container_mutation(
-        checker, node.callee.receiver, [arg_expr], error_node=node
+        checker, _call_receiver(node), [arg_expr], error_node=node
       )
       return elem_type
 
@@ -714,14 +720,14 @@ class CollectionChecker:
       if ArenaChecker.is_reference_type(elem_type):
         CollectionChecker._check_container_self_aliasing(
           checker,
-          node.callee.receiver,
+          _call_receiver(node),
           element_arg.expr,
           "element",
           "insert",
           node,
         )
       ArenaChecker.validate_container_mutation(
-        checker, node.callee.receiver, [element_arg.expr], error_node=node
+        checker, _call_receiver(node), [element_arg.expr], error_node=node
       )
       return elem_type
 
@@ -770,7 +776,7 @@ class CollectionChecker:
 
     if CollectionChecker._check_in_place_arg(checker, in_place_arg, "reverse"):
       CollectionChecker._check_mutating_receiver(
-        checker, node.callee.receiver, ".reverse()", "in-place transformation"
+        checker, _call_receiver(node), ".reverse()", "in-place transformation"
       )
     return ArrayType(elem_type, size=receiver_type.size)
 
@@ -792,7 +798,7 @@ class CollectionChecker:
     if by_arg:
       by_type = CollectionChecker._visit_callback_with_frozen_receiver(
         checker,
-        node.callee.receiver,
+        _call_receiver(node),
         by_arg.expr,
         FunctionType([elem_type, elem_type], PrimitiveType("int")),
         ".sort() callback",
@@ -832,7 +838,7 @@ class CollectionChecker:
 
     if CollectionChecker._check_in_place_arg(checker, in_place_arg, "sort"):
       CollectionChecker._check_mutating_receiver(
-        checker, node.callee.receiver, ".sort()", "in-place transformation"
+        checker, _call_receiver(node), ".sort()", "in-place transformation"
       )
     return ArrayType(elem_type, size=receiver_type.size)
 
@@ -960,12 +966,12 @@ class CollectionChecker:
 
     if ArenaChecker.is_reference_type(k_type):
       CollectionChecker._check_container_self_aliasing(
-        checker, node.callee.receiver, key_arg.expr, "key", method_name, node
+        checker, _call_receiver(node), key_arg.expr, "key", method_name, node
       )
     if ArenaChecker.is_reference_type(v_type):
       CollectionChecker._check_container_self_aliasing(
         checker,
-        node.callee.receiver,
+        _call_receiver(node),
         val_arg.expr,
         value_param,
         method_name,
@@ -973,7 +979,7 @@ class CollectionChecker:
       )
     ArenaChecker.validate_container_mutation(
       checker,
-      node.callee.receiver,
+      _call_receiver(node),
       [key_arg.expr, val_arg.expr],
       error_node=node,
     )
@@ -992,7 +998,7 @@ class CollectionChecker:
 
     if method in ("insert", "get_or_insert", "remove", "clear"):
       CollectionChecker._check_mutating_receiver(
-        checker, node.callee.receiver, method, "mutating method"
+        checker, _call_receiver(node), method, "mutating method"
       )
 
     if method == "size":

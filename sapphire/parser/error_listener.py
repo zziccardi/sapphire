@@ -20,6 +20,8 @@ def format_syntax_error_message(
       stream = recognizer.getTokenStream()
       if stream:
         idx = offendingSymbol.tokenIndex
+        if idx is None:
+          return msg
         prev_idx = idx - 1
         while prev_idx >= 0 and stream.get(prev_idx).channel != 0:
           prev_idx -= 1  # pragma: no cover

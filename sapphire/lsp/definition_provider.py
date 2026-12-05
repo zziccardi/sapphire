@@ -5,6 +5,7 @@ and struct/trait members from cursor position.
 """
 
 import os
+from collections.abc import Sequence
 from typing import Any
 
 from lsprotocol.types import (
@@ -120,7 +121,7 @@ def _line_in_node_span(node: ASTNode, line: int) -> bool:
 
 
 def _find_decl_in_stmts(
-  stmts: list[ASTNode], name: str, line: int
+  stmts: Sequence[ASTNode], name: str, line: int
 ) -> ASTNode | None:
   """Searches statements (including containing nested blocks) for local decl."""
   found_in_block: ASTNode | None = None
@@ -152,7 +153,7 @@ def _find_decl_in_stmts(
       else_block = stmt.else_block
       in_else = else_block is not None and _line_in_node_span(else_block, line)
       if in_else:
-        else_stmts: list[ASTNode] = (
+        else_stmts: Sequence[ASTNode] = (
           [else_block]
           if isinstance(else_block, IfNode)
           else (
@@ -421,12 +422,7 @@ class DefinitionProvider:
           )
         elif node is target_decl and line is not None and col is not None:
           matched_info = next(
-            (
-              info
-              for info in binding_spans
-              if info.span.line == line
-              and info.span.column <= col < info.span.column + info.span.length
-            ),
+            (info for info in binding_spans if info.span.contains(line, col)),
             None,
           )
         if matched_info is None:
@@ -443,7 +439,12 @@ class DefinitionProvider:
       else:
         span = target_decl.val_var_span or target_decl.loop_var_span or span
 
-    if span is not None:
+    if (
+      span is not None
+      and span.line is not None
+      and span.column is not None
+      and span.length is not None
+    ):
       return Range(
         start=Position(line=span.line - 1, character=span.column),
         end=Position(line=span.line - 1, character=span.column + span.length),
@@ -624,13 +625,14 @@ class DefinitionProvider:
         target_fs = resolve_module_path(uri, node.path, ws_root)
         if target_fs:
           target_uri = from_fs_path(os.path.abspath(target_fs))
-          return Location(
-            uri=target_uri,
-            range=Range(
-              start=Position(line=0, character=0),
-              end=Position(line=0, character=0),
-            ),
-          )
+          if target_uri:
+            return Location(
+              uri=target_uri,
+              range=Range(
+                start=Position(line=0, character=0),
+                end=Position(line=0, character=0),
+              ),
+            )
     elif isinstance(node, (IdentifierNode, MoveNode)):
       # Resolve local declarations (parameters, let/var, unwrap/loop bindings)
       # before globals so shadowing locals jump to their enclosing declaration.
@@ -639,13 +641,14 @@ class DefinitionProvider:
         sym = sym_table.lookup(node.name)
         if isinstance(sym, ModuleSymbol) and sym.file_path:
           mod_uri = from_fs_path(os.path.abspath(sym.file_path))
-          return Location(
-            uri=mod_uri,
-            range=Range(
-              start=Position(line=0, character=0),
-              end=Position(line=0, character=0),
-            ),
-          )
+          if mod_uri:
+            return Location(
+              uri=mod_uri,
+              range=Range(
+                start=Position(line=0, character=0),
+                end=Position(line=0, character=0),
+              ),
+            )
         target_ast = cls._extract_decl_ast(sym)
       if not target_ast:
         type_obj = sym_table.lookup_type(node.name)
@@ -677,8 +680,7 @@ class DefinitionProvider:
           target_ast = type_obj.ast_decl
     elif isinstance(node, StructDeclNode):
       for info in node.parent_spans:
-        sp = info.span
-        if sp.line == line and sp.column <= col < sp.column + sp.length:
+        if info.span.contains(line, col):
           parent_type = sym_table.lookup_type(info.name)
           if parent_type is not None and parent_type.ast_decl is not None:
             target_ast = parent_type.ast_decl
@@ -687,12 +689,7 @@ class DefinitionProvider:
         target_ast = node
     elif isinstance(node, ImplBlockNode):
       t_span = node.trait_name_span
-      if (
-        node.trait_name
-        and t_span is not None
-        and t_span.line == line
-        and t_span.column <= col < t_span.column + t_span.length
-      ):
+      if node.trait_name and t_span is not None and t_span.contains(line, col):
         trait_type = sym_table.lookup_type(node.trait_name)
         if trait_type is not None and trait_type.ast_decl is not None:
           target_ast = trait_type.ast_decl

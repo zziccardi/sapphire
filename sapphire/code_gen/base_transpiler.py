@@ -191,27 +191,9 @@ class BaseTranspiler(ABC):
     self.structs_with_custom_copy: set[str] = set()
     self._diamond_destructible_structs: set[str] = set()
     self._plain_local_containers: set[str] = set()
-    self.extern_vars: set[str] = set()
-    self._identifier_map: dict[str, str] = {}
-    self._unwrap_writebacks: dict[str, Any] = {}
-    self._branch_depth: int = 0
-    self._var_branch_depth: dict[str, int] = {}
-    self._pending_null_vars: list[str] = []
-    self._pending_unconditional_null_vars: list[str] = []
-    self._pending_destroy_moved_vars: list[str] = []
+    self.extern_vars: dict[str, str] = {}
     self.known_structs: set[str] = set()
-    self.struct_parent_names: dict[str, list[str]] = {}
     self.struct_traits: dict[str, set[str]] = {}
-    self.moved_vars: set[str] = set()
-    self.destructor_stack: list[list[str]] = []
-    self.loop_destructor_depth: list[int] = []
-    self.variable_types: dict[str, str] = {}
-    self.structs_with_destructor: set[str] = set()
-    self.func_return_types: dict[str, list[str]] = {}
-    self.method_return_types: dict[tuple[str, str], list[str]] = {}
-    self.struct_methods: dict[str, list[ImplMemberNode]] = {}
-    self.struct_destructible_fields: dict[str, list[str]] = {}
-    self.proto_structs: set[str] = set()
     self._block_destructibles: dict[BlockNode, list[str]] = {}
     self._temp_counter: int = 0
 
@@ -220,13 +202,6 @@ class BaseTranspiler(ABC):
 
   def _resolve_var_name(self, name: str) -> str:
     return self._identifier_map.get(name, self._mangle_name(name))
-
-  def _next_temp_name(self, prefix: str = "_t") -> str:
-    self._temp_counter += 1
-    return f"{prefix}_{self._temp_counter}"
-
-  def _type_needs_destructor(self, typ: Any) -> bool:
-    return False
 
   def get_member_resolution(self, node: ASTNode | None) -> Any:
     if self.semantic_context is None or not isinstance(node, MemberAccessNode):
@@ -604,8 +579,10 @@ class BaseTranspiler(ABC):
   def transpile(self, program: ProgramNode) -> str:
     """Transpile a fully-typed `ProgramNode` into target source code."""
 
-  def visit(self, node: ASTNode) -> Any:
+  def visit(self, node: ASTNode | None) -> Any:
     """Dispatch *node* to the appropriate `visit_*` method."""
+    if node is None:
+      return None
     method_name = f"visit_{node.__class__.__name__}"
     visitor = getattr(self, method_name, self.generic_visit)
     return visitor(node)
@@ -907,10 +884,12 @@ class BaseTranspiler(ABC):
           self.emit(f"{var_name} = {null_literal}")
       pending.clear()
 
-  def _visit_in_branch(self, node: ASTNode) -> None:
+  def _visit_in_branch(self, node: ASTNode | None) -> None:
     """Visits *node* inside a conditional branch depth for move drop-flag
     tracking.
     """
+    if node is None:
+      return
     self._branch_depth += 1
     try:
       self.visit(node)

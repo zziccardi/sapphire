@@ -308,11 +308,13 @@ class PythonStmtMixin(_PythonTranspilerBase):
 
   def _visit_block(
     self,
-    node: BlockNode,
+    node: BlockNode | None,
     extra_destructibles: list[str] | None = None,
   ) -> None:
     """Visits a BlockNode with lexical scope isolation and LIFO RAII teardown.
     """
+    if node is None:
+      return
     prev_wb = self._unwrap_writebacks.copy()
     self._unwrap_writebacks = dict(prev_wb)
     prev_id_map = self._identifier_map.copy()
@@ -369,6 +371,8 @@ class PythonStmtMixin(_PythonTranspilerBase):
     param_raw_names = {p.name for p in node.parameters}
 
     caps = self._find_captured_loop_vars(node.body, param_raw_names)
+    make_fn = ""
+    cap_str = ""
     assigned_nonlocals = self._find_assigned_nonlocals(
       node.body, param_raw_names
     )
@@ -1434,7 +1438,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
           py_let_names.append(py_n)
           self.emit(f"{py_n} = {val_var}")
 
-        if is_owned_destructible:
+        if is_owned_destructible and st_name is not None:
           for py_n in py_let_names:
             self.variable_types[py_n] = st_name
             extra_destructibles.append(py_n)
@@ -1547,7 +1551,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
               self.emit(f"{py_n} = {val_var}")
 
             current_destructibles = list(prior_destructibles)
-            if is_owned:
+            if is_owned and st_name is not None:
               for py_n in py_let_names:
                 self.variable_types[py_n] = st_name
                 current_destructibles.append(py_n)
@@ -1582,7 +1586,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
             self.emit(f"{py_n} = ")
             self._emit_value_expr(b.expr)
             current_destructibles = list(prior_destructibles)
-            if is_owned:
+            if is_owned and st_name is not None:
               self.variable_types[py_n] = st_name
               current_destructibles.append(py_n)
             emit_binding_level(idx + 1, current_destructibles, wb_entries)

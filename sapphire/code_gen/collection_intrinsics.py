@@ -2,7 +2,11 @@
 
 from typing import Any
 
-from sapphire.code_gen.intrinsics import IntrinsicRegistry, emit_in_call_order
+from sapphire.code_gen.intrinsics import (
+  IntrinsicRegistry,
+  _member_receiver,
+  emit_in_call_order,
+)
 from sapphire.parser.ast import CallNode, IdentifierNode, LiteralNode
 
 # ==============================================================================
@@ -13,44 +17,44 @@ from sapphire.parser.ast import CallNode, IdentifierNode, LiteralNode
 @IntrinsicRegistry.register("Array", "size", "python")
 def _emit_arr_size_py(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("len(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
 
 @IntrinsicRegistry.register("Array", "size", "lua")
 def _emit_arr_size_lua(transpiler: Any, node: CallNode) -> None:
-  if transpiler._is_plain_local_var(node.callee.receiver):
+  if transpiler._is_plain_local_var(_member_receiver(node)):
     transpiler.emit("#")
-    transpiler.visit(node.callee.receiver)
+    transpiler.visit(_member_receiver(node))
     return
   transpiler.emit("_SP_RT._sapphire_array_size(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
 
 @IntrinsicRegistry.register("Array", "empty", "python")
 def _emit_arr_empty_py(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("(len(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(") == 0)")
 
 
 @IntrinsicRegistry.register("Array", "empty", "lua")
 def _emit_arr_empty_lua(transpiler: Any, node: CallNode) -> None:
-  if transpiler._is_plain_local_var(node.callee.receiver):
+  if transpiler._is_plain_local_var(_member_receiver(node)):
     transpiler.emit("(#")
-    transpiler.visit(node.callee.receiver)
+    transpiler.visit(_member_receiver(node))
     transpiler.emit(" == 0)")
     return
   transpiler.emit("_SP_RT._sapphire_array_empty(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
 
 @IntrinsicRegistry.register("Array", "get", "python")
 def _emit_arr_get_py(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_sapphire_array_get(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
   transpiler.visit(node.arguments[0].expr)
   transpiler.emit(")")
@@ -60,11 +64,11 @@ def _emit_arr_get_py(transpiler: Any, node: CallNode) -> None:
 def _emit_arr_get_lua(transpiler: Any, node: CallNode) -> None:
   get_fn = (
     "_SP_RT._sapphire_array_get_val"
-    if transpiler._is_non_opt_array_expr(node.callee.receiver)
+    if transpiler._is_non_opt_array_expr(_member_receiver(node))
     else "_SP_RT._sapphire_array_get"
   )
   transpiler.emit(f"{get_fn}(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
   transpiler.visit(node.arguments[0].expr)
   transpiler.emit(")")
@@ -82,7 +86,7 @@ def _emit_arr_map_py(transpiler: Any, node: CallNode) -> None:
 
   def _emit(exprs: list[Any]) -> None:
     transpiler.emit("_sapphire_array_map(")
-    transpiler.visit(node.callee.receiver)
+    transpiler.visit(_member_receiver(node))
     transpiler.emit(", ")
     transpiler.visit(exprs[0])
     if exprs[1] is not None:
@@ -107,7 +111,7 @@ def _emit_arr_map_lua(transpiler: Any, node: CallNode) -> None:
 
   def _emit(exprs: list[Any]) -> None:
     transpiler.emit("_SP_RT._sapphire_array_map(")
-    transpiler.visit(node.callee.receiver)
+    transpiler.visit(_member_receiver(node))
     transpiler.emit(", ")
     transpiler.visit(exprs[0])
     if exprs[1] is not None:
@@ -130,7 +134,7 @@ def _emit_arr_filter_py(transpiler: Any, node: CallNode) -> None:
 
   def _emit(exprs: list[Any]) -> None:
     transpiler.emit("_sapphire_array_filter(")
-    transpiler.visit(node.callee.receiver)
+    transpiler.visit(_member_receiver(node))
     transpiler.emit(", ")
     transpiler.visit(exprs[0])
     if exprs[1] is not None:
@@ -155,7 +159,7 @@ def _emit_arr_filter_lua(transpiler: Any, node: CallNode) -> None:
 
   def _emit(exprs: list[Any]) -> None:
     transpiler.emit("_SP_RT._sapphire_array_filter(")
-    transpiler.visit(node.callee.receiver)
+    transpiler.visit(_member_receiver(node))
     transpiler.emit(", ")
     transpiler.visit(exprs[0])
     if exprs[1] is not None:
@@ -181,7 +185,7 @@ def _emit_arr_reduce_py(transpiler: Any, node: CallNode) -> None:
 
   def _emit(exprs: list[Any]) -> None:
     transpiler.emit("_sapphire_array_reduce(")
-    transpiler.visit(node.callee.receiver)
+    transpiler.visit(_member_receiver(node))
     transpiler.emit(", ")
     transpiler.visit(exprs[0])
     transpiler.emit(", ")
@@ -211,7 +215,7 @@ def _emit_arr_reduce_lua(transpiler: Any, node: CallNode) -> None:
 
   def _emit(exprs: list[Any]) -> None:
     transpiler.emit("_SP_RT._sapphire_array_reduce(")
-    transpiler.visit(node.callee.receiver)
+    transpiler.visit(_member_receiver(node))
     transpiler.emit(", ")
     transpiler.visit(exprs[0])
     transpiler.emit(", ")
@@ -229,7 +233,7 @@ def _emit_arr_reduce_lua(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("Array", "contains", "python")
 def _emit_arr_contains_py(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_sapphire_array_contains(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
   transpiler.visit(node.arguments[0].expr)
   transpiler.emit(")")
@@ -238,7 +242,7 @@ def _emit_arr_contains_py(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("Array", "contains", "lua")
 def _emit_arr_contains_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_SP_RT._sapphire_array_contains(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
   transpiler.visit(node.arguments[0].expr)
   transpiler.emit(")")
@@ -247,7 +251,7 @@ def _emit_arr_contains_lua(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("Array", "reverse", "python")
 def _emit_arr_reverse_py(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_sapphire_array_reverse(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   if node.arguments:
     transpiler.emit(", in_place=")
     transpiler.visit(node.arguments[0].expr)
@@ -257,7 +261,7 @@ def _emit_arr_reverse_py(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("Array", "reverse", "lua")
 def _emit_arr_reverse_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_SP_RT._sapphire_array_reverse(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   if node.arguments:
     transpiler.emit(", ")
     transpiler.visit(node.arguments[0].expr)
@@ -281,7 +285,7 @@ def _emit_arr_slice_py(transpiler: Any, node: CallNode) -> None:
 
   def _emit(exprs: list[Any]) -> None:
     transpiler.emit("_sapphire_array_slice(")
-    transpiler.visit(node.callee.receiver)
+    transpiler.visit(_member_receiver(node))
     transpiler.emit(", ")
     transpiler.visit(exprs[0])
     if exprs[1] is not None:
@@ -298,7 +302,7 @@ def _emit_arr_slice_lua(transpiler: Any, node: CallNode) -> None:
 
   def _emit(exprs: list[Any]) -> None:
     transpiler.emit("_SP_RT._sapphire_array_slice(")
-    transpiler.visit(node.callee.receiver)
+    transpiler.visit(_member_receiver(node))
     transpiler.emit(", ")
     transpiler.visit(exprs[0])
     if exprs[1] is not None:
@@ -324,7 +328,7 @@ def _emit_arr_sort_py(transpiler: Any, node: CallNode) -> None:
 
   def _emit(exprs: list[Any]) -> None:
     transpiler.emit("_sapphire_array_sort(")
-    transpiler.visit(node.callee.receiver)
+    transpiler.visit(_member_receiver(node))
     transpiler.emit(", ")
     if exprs[0] is not None:
       transpiler.visit(exprs[0])
@@ -360,7 +364,7 @@ def _emit_arr_sort_lua(transpiler: Any, node: CallNode) -> None:
 
   def _emit(exprs: list[Any]) -> None:
     transpiler.emit("_SP_RT._sapphire_array_sort(")
-    transpiler.visit(node.callee.receiver)
+    transpiler.visit(_member_receiver(node))
     transpiler.emit(", ")
     if exprs[0] is not None:
       transpiler.visit(exprs[0])
@@ -384,7 +388,7 @@ def _emit_arr_sort_lua(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("Array", "join", "python")
 def _emit_arr_join_py(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_sapphire_array_join(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   if node.arguments:
     transpiler.emit(", ")
     transpiler.visit(node.arguments[0].expr)
@@ -394,7 +398,7 @@ def _emit_arr_join_py(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("Array", "join", "lua")
 def _emit_arr_join_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_SP_RT._sapphire_array_join(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   if node.arguments:
     transpiler.emit(", ")
     transpiler.visit(node.arguments[0].expr)
@@ -404,7 +408,7 @@ def _emit_arr_join_lua(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("Array", "push", "python")
 def _emit_arr_push_py(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_sapphire_array_push(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
   transpiler.visit(node.arguments[0].expr)
   transpiler.emit(")")
@@ -414,11 +418,11 @@ def _emit_arr_push_py(transpiler: Any, node: CallNode) -> None:
 def _emit_arr_push_lua(transpiler: Any, node: CallNode) -> None:
   push_fn = (
     "_SP_RT._sapphire_array_push_val"
-    if transpiler._is_non_opt_array_expr(node.callee.receiver)
+    if transpiler._is_non_opt_array_expr(_member_receiver(node))
     else "_SP_RT._sapphire_array_push"
   )
   transpiler.emit(f"{push_fn}(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
   transpiler.visit(node.arguments[0].expr)
   transpiler.emit(")")
@@ -427,14 +431,14 @@ def _emit_arr_push_lua(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("Array", "pop", "python")
 def _emit_arr_pop_py(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_sapphire_array_pop(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
 
 @IntrinsicRegistry.register("Array", "pop", "lua")
 def _emit_arr_pop_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_SP_RT._sapphire_array_pop(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
 
@@ -450,7 +454,7 @@ def _emit_arr_insert_py(transpiler: Any, node: CallNode) -> None:
 
   def _emit(exprs: list[Any]) -> None:
     transpiler.emit("_sapphire_array_insert(")
-    transpiler.visit(node.callee.receiver)
+    transpiler.visit(_member_receiver(node))
     transpiler.emit(", ")
     transpiler.visit(exprs[0])
     transpiler.emit(", ")
@@ -474,7 +478,7 @@ def _emit_arr_insert_lua(transpiler: Any, node: CallNode) -> None:
 
   def _emit(exprs: list[Any]) -> None:
     transpiler.emit("_SP_RT._sapphire_array_insert(")
-    transpiler.visit(node.callee.receiver)
+    transpiler.visit(_member_receiver(node))
     transpiler.emit(", ")
     transpiler.visit(exprs[0])
     transpiler.emit(", ")
@@ -487,7 +491,7 @@ def _emit_arr_insert_lua(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("Array", "remove", "python")
 def _emit_arr_remove_py(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_sapphire_array_remove(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
   transpiler.visit(node.arguments[0].expr)
   transpiler.emit(")")
@@ -496,7 +500,7 @@ def _emit_arr_remove_py(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("Array", "remove", "lua")
 def _emit_arr_remove_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_SP_RT._sapphire_array_remove(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
   transpiler.visit(node.arguments[0].expr)
   transpiler.emit(")")
@@ -505,14 +509,14 @@ def _emit_arr_remove_lua(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("Array", "clear", "python")
 def _emit_arr_clear_py(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_sapphire_array_clear(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
 
 @IntrinsicRegistry.register("Array", "clear", "lua")
 def _emit_arr_clear_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_SP_RT._sapphire_array_clear(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
 
@@ -528,7 +532,7 @@ def _emit_arr_swap_py(transpiler: Any, node: CallNode) -> None:
 
   def _emit(exprs: list[Any]) -> None:
     transpiler.emit("_sapphire_array_swap(")
-    transpiler.visit(node.callee.receiver)
+    transpiler.visit(_member_receiver(node))
     transpiler.emit(", ")
     transpiler.visit(exprs[0])
     transpiler.emit(", ")
@@ -550,7 +554,7 @@ def _emit_arr_swap_lua(transpiler: Any, node: CallNode) -> None:
 
   def _emit(exprs: list[Any]) -> None:
     transpiler.emit("_SP_RT._sapphire_array_swap(")
-    transpiler.visit(node.callee.receiver)
+    transpiler.visit(_member_receiver(node))
     transpiler.emit(", ")
     transpiler.visit(exprs[0])
     transpiler.emit(", ")
@@ -568,34 +572,34 @@ def _emit_arr_swap_lua(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("Map", "size", "python")
 def _emit_map_size_py(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("len(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
 
 @IntrinsicRegistry.register("Map", "size", "lua")
 def _emit_map_size_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_SP_RT._sapphire_map_size(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
 
 @IntrinsicRegistry.register("Map", "empty", "python")
 def _emit_map_empty_py(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("(len(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(") == 0)")
 
 
 @IntrinsicRegistry.register("Map", "empty", "lua")
 def _emit_map_empty_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_SP_RT._sapphire_map_empty(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
 
 @IntrinsicRegistry.register("Map", "contains", "python")
 def _emit_map_contains_py(transpiler: Any, node: CallNode) -> None:
-  recv = node.callee.receiver
+  recv = _member_receiver(node)
   arg_expr = node.arguments[0].expr
   if isinstance(recv, IdentifierNode) or isinstance(
     arg_expr, (IdentifierNode, LiteralNode)
@@ -616,7 +620,7 @@ def _emit_map_contains_py(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("Map", "contains", "lua")
 def _emit_map_contains_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_SP_RT._sapphire_map_contains(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
   transpiler.visit(node.arguments[0].expr)
   transpiler.emit(")")
@@ -625,7 +629,7 @@ def _emit_map_contains_lua(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("Map", "get", "python")
 def _emit_map_get_py(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_sapphire_map_get(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
   transpiler.visit(node.arguments[0].expr)
   transpiler.emit(")")
@@ -634,7 +638,7 @@ def _emit_map_get_py(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("Map", "get", "lua")
 def _emit_map_get_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_SP_RT._sapphire_map_get(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
   transpiler.visit(node.arguments[0].expr)
   transpiler.emit(")")
@@ -643,28 +647,28 @@ def _emit_map_get_lua(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("Map", "keys", "python")
 def _emit_map_keys_py(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_sapphire_map_keys(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
 
 @IntrinsicRegistry.register("Map", "keys", "lua")
 def _emit_map_keys_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_SP_RT._sapphire_map_keys(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
 
 @IntrinsicRegistry.register("Map", "values", "python")
 def _emit_map_values_py(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_sapphire_map_values(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
 
 @IntrinsicRegistry.register("Map", "values", "lua")
 def _emit_map_values_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_SP_RT._sapphire_map_values(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
 
@@ -680,7 +684,7 @@ def _emit_map_insert_py(transpiler: Any, node: CallNode) -> None:
 
   def _emit(exprs: list[Any]) -> None:
     transpiler.emit("_sapphire_map_insert(")
-    transpiler.visit(node.callee.receiver)
+    transpiler.visit(_member_receiver(node))
     transpiler.emit(", ")
     transpiler.visit(exprs[0])
     transpiler.emit(", ")
@@ -702,7 +706,7 @@ def _emit_map_insert_lua(transpiler: Any, node: CallNode) -> None:
 
   def _emit(exprs: list[Any]) -> None:
     transpiler.emit("_SP_RT._sapphire_map_insert(")
-    transpiler.visit(node.callee.receiver)
+    transpiler.visit(_member_receiver(node))
     transpiler.emit(", ")
     transpiler.visit(exprs[0])
     transpiler.emit(", ")
@@ -724,7 +728,7 @@ def _emit_map_get_or_insert_py(transpiler: Any, node: CallNode) -> None:
 
   def _emit(exprs: list[Any]) -> None:
     transpiler.emit("_sapphire_map_get_or_insert(")
-    transpiler.visit(node.callee.receiver)
+    transpiler.visit(_member_receiver(node))
     transpiler.emit(", ")
     transpiler.visit(exprs[0])
     transpiler.emit(", ")
@@ -748,7 +752,7 @@ def _emit_map_get_or_insert_lua(transpiler: Any, node: CallNode) -> None:
 
   def _emit(exprs: list[Any]) -> None:
     transpiler.emit("_SP_RT._sapphire_map_get_or_insert(")
-    transpiler.visit(node.callee.receiver)
+    transpiler.visit(_member_receiver(node))
     transpiler.emit(", ")
     transpiler.visit(exprs[0])
     transpiler.emit(", ")
@@ -761,7 +765,7 @@ def _emit_map_get_or_insert_lua(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("Map", "remove", "python")
 def _emit_map_remove_py(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_sapphire_map_remove(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
   transpiler.visit(node.arguments[0].expr)
   transpiler.emit(")")
@@ -770,7 +774,7 @@ def _emit_map_remove_py(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("Map", "remove", "lua")
 def _emit_map_remove_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_SP_RT._sapphire_map_remove(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
   transpiler.visit(node.arguments[0].expr)
   transpiler.emit(")")
@@ -779,12 +783,12 @@ def _emit_map_remove_lua(transpiler: Any, node: CallNode) -> None:
 @IntrinsicRegistry.register("Map", "clear", "python")
 def _emit_map_clear_py(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_sapphire_map_clear(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
 
 @IntrinsicRegistry.register("Map", "clear", "lua")
 def _emit_map_clear_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_SP_RT._sapphire_map_clear(")
-  transpiler.visit(node.callee.receiver)
+  transpiler.visit(_member_receiver(node))
   transpiler.emit(")")

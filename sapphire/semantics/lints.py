@@ -40,21 +40,21 @@ def _exprs_equal(a: ASTNode | None, b: ASTNode | None) -> bool:
   """Returns True when two AST expressions are structurally identical."""
   if a is None or b is None or type(a) is not type(b):
     return False
-  if isinstance(a, IdentifierNode):
+  if isinstance(a, IdentifierNode) and isinstance(b, IdentifierNode):
     return a.name == b.name
-  if isinstance(a, MemberAccessNode):
+  if isinstance(a, MemberAccessNode) and isinstance(b, MemberAccessNode):
     return (
       a.member == b.member
       and a.is_optional == b.is_optional
       and _exprs_equal(a.receiver, b.receiver)
     )
-  if isinstance(a, LiteralNode):
+  if isinstance(a, LiteralNode) and isinstance(b, LiteralNode):
     return a.value == b.value and a.lit_type == b.lit_type
-  if isinstance(a, IndexExprNode):
+  if isinstance(a, IndexExprNode) and isinstance(b, IndexExprNode):
     return _exprs_equal(a.array, b.array) and _exprs_equal(a.index, b.index)
-  if isinstance(a, UnaryOpNode):
+  if isinstance(a, UnaryOpNode) and isinstance(b, UnaryOpNode):
     return a.op == b.op and _exprs_equal(a.expr, b.expr)
-  if isinstance(a, BinaryOpNode):
+  if isinstance(a, BinaryOpNode) and isinstance(b, BinaryOpNode):
     return (
       a.op == b.op
       and _exprs_equal(a.left, b.left)

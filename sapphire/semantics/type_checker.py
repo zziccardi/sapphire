@@ -35,7 +35,6 @@ from sapphire.semantics.symbol_table import (
   ArrayType,
   EnumType,
   FunctionSymbol,
-  FunctionType,
   InferredType,
   MapType,
   ModuleSymbol,
@@ -54,11 +53,11 @@ from sapphire.semantics.type_resolver import TypeResolverMixin
 
 
 class TypeChecker(
-  DeclVisitorMixin,
-  StmtVisitorMixin,
-  CallVisitorMixin,
-  ExprVisitorMixin,
-  TypeResolverMixin,
+  DeclVisitorMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  StmtVisitorMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  CallVisitorMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  ExprVisitorMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  TypeResolverMixin,  # pyright: ignore[reportGeneralTypeIssues]
 ):
   """Walks the AST to perform type-checking and semantic validation."""
 
@@ -75,7 +74,7 @@ class TypeChecker(
     self.diagnostics: list[Diagnostic] = self.context.diagnostics
     self.source_file_path: str | None = source_file_path
     self.source_content: Any | None = source_content
-    self.current_function: FunctionType | None = None
+    self.current_function: Any | None = None
     self.current_struct: StructType | None = None
     self.is_in_init: bool = False
     self.is_in_del: bool = False
@@ -112,7 +111,7 @@ class TypeChecker(
     self._method_self_field_accesses: dict[Any, Any] = {}
     self._pending_guard_unwrap_freezes: list[Any] | None = None
     self._active_unwrap_freezes: list[Any] = []
-    self.lsp_errors: list[Any] | None = None
+    self.lsp_errors: list[dict[str, Any]] | None = None
 
   @property
   def temporary_frozen_lvalues(self) -> list[tuple[str, list[str], str]]:
@@ -751,7 +750,7 @@ class TypeChecker(
     """
     StructLayoutPass.resolve_struct_layouts(self, program)
 
-  def visit(self, node: ASTNode) -> Any:
+  def visit(self, node: ASTNode | None) -> Any:
     """Visit a node by dynamically calling its corresponding visit method."""
     method_name = f"visit_{node.__class__.__name__}"
     visitor = getattr(self, method_name, self.generic_visit)

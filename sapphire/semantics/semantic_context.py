@@ -70,7 +70,7 @@ class MemberResolution:
   is_weak_ref_upgrade: bool = False
   is_qualified_ancestor_call: bool = False
   qualified_ancestor_type: Type | None = None
-  qualified_ancestor_method: str | None = None
+  qualified_ancestor_method: Any | None = None
   has_diagnosed_module_import: bool = False
   diagnosed_module_type: Type | None = None
   target_name: str | None = None
@@ -100,6 +100,7 @@ class TypeCheckerProtocol(Protocol):
   """Public structural interface implemented by TypeChecker for helpers."""
 
   symbol_table: SymbolTable
+  context: "SemanticContext"
   node_types: dict[ASTNode, Type]
   expected_type: Type | None
   source_file_path: str | None
@@ -152,7 +153,7 @@ class SemanticContext:
     self.writeback_containers: dict[HeaderBindingNode, Any] = {}
     self.default_trait_members: dict[ASTNode, list[Any]] = {}
     self.prechecked_module_consts: set[ASTNode] = set()
-    self.prechecked_symbols: dict[ASTNode, list[Any]] = {}
+    self.prechecked_symbols: dict[ASTNode, dict[str, Any]] = {}
     self.already_type_checked_funcs: set[FuncDeclNode] = set()
     self.diagnostics: list[Diagnostic] = []
     self.errors: list[str] = []

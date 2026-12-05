@@ -56,7 +56,11 @@ from sapphire.parser.ast import (
 @TranspilerRegistry.register(
   aliases=["python", "py"], display_name="Python", default_extension=".py"
 )
-class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
+class PythonTranspiler(
+  PythonStmtMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  PythonExprMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  BaseTranspiler,
+):
   """AST visitor to transpile Sapphire code to Python."""
 
   def _mangle_name(self, name: str) -> str:
@@ -84,13 +88,13 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
       return ".".join(self._mangle_name(part) for part in name.split("."))
     return self._mangle_name(name)
 
-  def _resolve_var_name(self, raw_name: str) -> str:
+  def _resolve_var_name(self, name: str) -> str:
     """Resolves a Sapphire variable name through lexical shadowing and keyword
     mangling.
     """
-    if raw_name in self._identifier_map:
-      return self._identifier_map[raw_name]
-    return self._mangle_name(raw_name)
+    if name in self._identifier_map:
+      return self._identifier_map[name]
+    return self._mangle_name(name)
 
   def _declare_local_var(self, raw_name: str) -> str:
     """Declares a local variable in the current lexical scope, alpha-renaming if
@@ -152,12 +156,12 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
       self._py_lineno += 1
     self.emit("\n" + "  " * self.indent_level)
 
-  def record_line(self, sp_line: int) -> None:
+  def record_line(self, sp_line: int | None) -> None:
     """Records a mapping from the current Python output line to a Sapphire
     source
     line.
     """
-    if sp_line and sp_line > 0:
+    if sp_line is not None and sp_line > 0:
       self._line_map[self._py_lineno] = sp_line
 
   @staticmethod
@@ -506,6 +510,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
               args_list.append(f"{self._mangle_name(arg.name)}={val}")
             else:
               args_list.append(val)
+          assert isinstance(base_init.callee, IdentifierNode)
           base_name = self._mangle_dotted(base_init.callee.name)
           self.emit(f"{base_name}._init_sapphire({', '.join(args_list)})")
       self.visit(func.body)
@@ -1118,6 +1123,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
                 args_list.append(f"{self._mangle_name(arg.name)}={val}")
               else:
                 args_list.append(val)
+            assert isinstance(base_init.callee, IdentifierNode)
             base_name = self._mangle_dotted(base_init.callee.name)
             args_str = ", ".join(args_list)
             self.emit(f"{base_name}._init_sapphire({args_str})")
@@ -1143,13 +1149,13 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
             self.newline()
             self.emit("finally:")
             self.indent()
-            if has_auto_teardown:
+            if has_auto_teardown and cur_struct is not None:
               self._emit_struct_auto_teardown(cur_struct, call_parents=True)
             self._emit_py_mark_disposed(cur_struct, cur_cls)
             self.dedent()
           else:
             self.visit(func.body)
-            if has_auto_teardown:
+            if has_auto_teardown and cur_struct is not None:
               self._emit_struct_auto_teardown(cur_struct, call_parents=True)
             self._emit_py_mark_disposed(cur_struct, cur_cls)
         else:

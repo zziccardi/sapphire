@@ -27,6 +27,7 @@ from sapphire.parser.ast import (
   EnumDeclNode,
   ExportStmtNode,
   FuncDeclNode,
+  IdentifierNode,
   ImplBlockNode,
   ImplMemberNode,
   ImportStmtNode,
@@ -92,7 +93,11 @@ LUA_RESERVED_WORDS = {
   display_name="Lua 5.1",
   default_extension=".lua",
 )
-class LuaTranspiler(LuaStmtMixin, LuaExprMixin, BaseTranspiler):
+class LuaTranspiler(
+  LuaStmtMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  LuaExprMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  BaseTranspiler,
+):
   """AST visitor to transpile Sapphire code to Lua 5.1."""
 
   def _mangle_name(self, name: str) -> str:
@@ -1199,6 +1204,7 @@ class LuaTranspiler(LuaStmtMixin, LuaExprMixin, BaseTranspiler):
     else:
       if func.name == "__init__" and func.base_initializers:
         for base_init in func.base_initializers:
+          assert isinstance(base_init.callee, IdentifierNode)
           raw_parent = base_init.callee.name
           parent_name = self._mangle_dotted(raw_parent)
           bi_res = self.get_call_resolution(base_init)

@@ -16,7 +16,7 @@ try:
 except ImportError:
   from pathlib import Path
 
-  def from_fs_path(path: str) -> str:
+  def from_fs_path(path: str) -> str | None:
     return Path(path).resolve().as_uri()
 
 
@@ -343,7 +343,12 @@ class DeclarationPass:
 
     # 1. Reuse global cross-file module cache when mtime/size and deps match.
     cached_entry = DeclarationPass._module_cache.get(mod_file_path)
-    if DeclarationPass._is_cache_entry_valid(cached_entry, mtime, fsize):
+    if (
+      cached_entry is not None
+      and mtime is not None
+      and fsize is not None
+      and DeclarationPass._is_cache_entry_valid(cached_entry, mtime, fsize)
+    ):
       mod_sym.exports.update(cached_entry[2])
       resolved_dep_stats[mod_file_path] = (mtime, fsize)
       if len(cached_entry) > 3:
@@ -482,6 +487,7 @@ class DeclarationPass:
           checker.symbol_table.define(module_name, mod_sym)
           checker.symbol_table.define_type(module_name, ModuleType(imp.path))
         else:
+          assert isinstance(existing, ModuleSymbol)
           mod_sym = existing
 
         if imp.path == "std.testing" or imp.path.startswith("std.testing"):

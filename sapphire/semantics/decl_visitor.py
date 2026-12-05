@@ -391,10 +391,10 @@ class DeclVisitorMixin(_TypeCheckerBase):
     self.current_function_scope = self.symbol_table.current_scope
     old_current_function = self.current_function
 
-    resolved_params = [
+    resolved_params: list[Type] = [
       (
         struct_type
-        if p.name == "self" and p.param_type is None
+        if p.name == "self" and p.param_type is None and struct_type is not None
         else self._resolve_type_node(p.param_type)
       )
       for p in func_decl.parameters
@@ -443,6 +443,7 @@ class DeclVisitorMixin(_TypeCheckerBase):
           )
         else:
           for base_init in func_decl.base_initializers:
+            assert isinstance(base_init.callee, IdentifierNode)
             parent_name = base_init.callee.name
             if parent_name not in struct_type.parent_names:
               self.error(
@@ -504,7 +505,7 @@ class DeclVisitorMixin(_TypeCheckerBase):
               )
 
     # Define 'self' unless it is a static method
-    if node.modifier != "static":
+    if node.modifier != "static" and struct_type is not None:
       is_mutable = (node.modifier == "var") or (
         func_decl.name in ("__init__", "__del__")
       )
