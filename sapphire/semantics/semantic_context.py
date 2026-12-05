@@ -26,7 +26,7 @@ from sapphire.parser.ast import (
 from sapphire.semantics.symbol_table import SymbolTable, Type
 
 
-@dataclass
+@dataclass(slots=True)
 class CallResolution:
   """Resolved semantic dispatch and evaluation-order metadata for a CallNode."""
 
@@ -44,7 +44,7 @@ class CallResolution:
   is_shared_ref_constructor: bool = False
 
 
-@dataclass
+@dataclass(slots=True)
 class MemberResolution:
   """Resolved dispatch metadata for a MemberAccessNode."""
 
@@ -76,7 +76,7 @@ class MemberResolution:
   target_name: str | None = None
 
 
-@dataclass
+@dataclass(slots=True)
 class StructInitializerPlan:
   """Resolved field ordering and evaluation plan for a StructInitializerNode."""
 
@@ -88,7 +88,7 @@ class StructInitializerPlan:
   eval_order_slots: list[int] = field(default_factory=list)
 
 
-@dataclass
+@dataclass(slots=True)
 class ClosureCaptures:
   """Resolved variable captures for a LambdaNode."""
 

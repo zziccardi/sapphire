@@ -428,6 +428,15 @@ class TestSymbolTable(unittest.TestCase):
     self.assertFalse(fn1.is_compatible(fn2))
     self.assertFalse(fn1.is_compatible(fn3))
 
+  def test_symbols_and_types_reject_undeclared_attributes(self):
+    """Verifies __slots__ prevents dynamic monkey-patching on Symbols/Types."""
+    sym = VariableSymbol("x", self.int_type, is_mutable=False)
+    with self.assertRaises(AttributeError):
+      sym.undeclared_attr = 1  # type: ignore[attr-defined]
+    st = StructType("Hero")
+    with self.assertRaises(AttributeError):
+      st.undeclared_attr = 2  # type: ignore[attr-defined]
+
 
 if __name__ == "__main__":
   unittest.main()

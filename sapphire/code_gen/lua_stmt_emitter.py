@@ -207,7 +207,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
         for item in node
       )
     if isinstance(node, ASTNode):
-      for k, v in node.__dict__.items():
+      for k, v in node.iter_fields():
         if k.startswith("_"):
           continue
         if isinstance(v, (ASTNode, list)):
@@ -228,7 +228,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
     if isinstance(node, list):
       return any(self._stmt_contains_match_yield(item) for item in node)
     if isinstance(node, ASTNode):
-      for k, v in node.__dict__.items():
+      for k, v in node.iter_fields():
         if k.startswith("_"):
           continue
         if isinstance(v, (ASTNode, list)):
@@ -423,7 +423,9 @@ class LuaStmtMixin(_LuaTranspilerBase):
           for arg in node.arguments:
             self._lift_match_expressions(arg.expr)
           recv_id = IdentifierNode(recv_tmp)
-          recv_id.inferred_type = self.get_inferred_type(orig_recv)
+          orig_t = self.get_inferred_type(orig_recv)
+          if orig_t is not None and self.semantic_context is not None:
+            self.semantic_context.record_type(recv_id, orig_t)
           node.callee.receiver = recv_id
           node.callee.is_optional = False
           self.newline()
@@ -557,7 +559,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
       return
 
     if isinstance(node, ASTNode):
-      for k, v in node.__dict__.items():
+      for k, v in node.iter_fields():
         if k.startswith("_"):
           continue
         if isinstance(v, (ASTNode, list)):
@@ -1144,7 +1146,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
           _walk(item)
         return
       if isinstance(n, ASTNode):
-        for k, v in n.__dict__.items():
+        for k, v in n.iter_fields():
           if not k.startswith("_") and isinstance(v, (ASTNode, list)):
             _walk(v)
 

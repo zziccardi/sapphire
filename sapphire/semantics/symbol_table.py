@@ -77,6 +77,15 @@ __all__ = [
 class Symbol:
   """Base class for all symbols in the symbol table."""
 
+  __slots__ = (
+    "name",
+    "symbol_type",
+    "scope_defined",
+    "decl_order",
+    "ast_decl",
+    "comments",
+  )
+
   def __init__(self, name: str, symbol_type: Type):
     self.name = name
     self.symbol_type = symbol_type
@@ -88,6 +97,28 @@ class Symbol:
 
 class VariableSymbol(Symbol):
   """Represents variables and parameters."""
+
+  __slots__ = (
+    "is_mutable",
+    "is_parameter",
+    "arena_dependency",
+    "arena_generation",
+    "arena_dep_records",
+    "has_param_arena_ref",
+    "is_moved",
+    "proto_ancestors",
+    "stack_borrow_symbols",
+    "closure_mutated_captures",
+    "closure_read_captures",
+    "is_borrowed_local",
+    "is_borrowed_unwrap",
+    "is_constant_expr",
+    "is_type_alias",
+    "is_extern",
+    "from_declare_globals",
+    "implicit_move_line",
+    "loop_depth",
+  )
 
   def __init__(
     self,
@@ -121,6 +152,8 @@ class VariableSymbol(Symbol):
 class FunctionSymbol(Symbol):
   """Represents functions and methods."""
 
+  __slots__ = ("type_params", "return_types")
+
   def __init__(
     self,
     name: str,
@@ -131,10 +164,13 @@ class FunctionSymbol(Symbol):
     super().__init__(name, signature)
     self.type_params = type_params or []
     self.ast_decl = ast_decl
+    self.return_types: list[Type] = []
 
 
 class StructSymbol(Symbol):
   """Represents a struct definition symbol."""
+
+  __slots__ = ()
 
   def __init__(self, name: str, struct_type: StructType):
     super().__init__(name, struct_type)
@@ -143,12 +179,16 @@ class StructSymbol(Symbol):
 class TraitSymbol(Symbol):
   """Represents a trait definition symbol."""
 
+  __slots__ = ()
+
   def __init__(self, name: str, trait_type: TraitType):
     super().__init__(name, trait_type)
 
 
 class EnumSymbol(Symbol):
   """Represents an enum definition symbol."""
+
+  __slots__ = ()
 
   def __init__(self, name: str, enum_type: EnumType):
     super().__init__(name, enum_type)
@@ -157,7 +197,10 @@ class EnumSymbol(Symbol):
 class ModuleType(Type):
   """Represents a module type for imported modules."""
 
+  __slots__ = ("path",)
+
   def __init__(self, path: str):
+    super().__init__()
     self.path = path
 
   def __repr__(self) -> str:
@@ -166,6 +209,8 @@ class ModuleType(Type):
 
 class ModuleSymbol(Symbol):
   """Represents an imported module symbol (e.g. 'graphics' or 'enums')."""
+
+  __slots__ = ("module_path", "exports", "file_path")
 
   def __init__(
     self,

@@ -101,7 +101,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
         for item in node
       )
     if isinstance(node, ASTNode):
-      for k, v in node.__dict__.items():
+      for k, v in node.iter_fields():
         if k.startswith("_"):
           continue
         if isinstance(v, (ASTNode, list)):
@@ -122,7 +122,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
     if isinstance(node, list):
       return any(self._stmt_contains_match_yield(item) for item in node)
     if isinstance(node, ASTNode):
-      for k, v in node.__dict__.items():
+      for k, v in node.iter_fields():
         if k.startswith("_"):
           continue
         if isinstance(v, (ASTNode, list)):
@@ -233,7 +233,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
               if py_n not in self._current_func_globals:
                 assigned_py.add(py_n)
       if isinstance(n, ASTNode):
-        for k, v in n.__dict__.items():
+        for k, v in n.iter_fields():
           if k.startswith("_"):
             continue
           if isinstance(v, list):
@@ -292,7 +292,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
           referenced_pys.add(self._resolve_var_name(n.name))
         return
       if isinstance(n, ASTNode):
-        for k, v in n.__dict__.items():
+        for k, v in n.iter_fields():
           if k.startswith("_"):
             continue
           if isinstance(v, list):
@@ -642,7 +642,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
       return
 
     if isinstance(node, ASTNode):
-      for k, v in node.__dict__.items():
+      for k, v in node.iter_fields():
         if k.startswith("_"):
           continue
         if isinstance(v, (ASTNode, list)):

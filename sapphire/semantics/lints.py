@@ -232,7 +232,7 @@ def _scan_subtrees_for_map_access(
         if is_mut_method:
           state["has_in_place_mutation"] = True
 
-    for attr_name, value in node.__dict__.items():
+    for attr_name, value in node.iter_fields():
       if attr_name.startswith("_"):
         continue
       if isinstance(value, (ASTNode, list)):

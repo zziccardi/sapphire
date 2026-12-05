@@ -935,7 +935,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
     if isinstance(node, list):
       return any(cls._body_has_coroutine_yield(item) for item in node)
     if isinstance(node, ASTNode):
-      for k, v in node.__dict__.items():
+      for k, v in node.iter_fields():
         if not k.startswith("_") and isinstance(v, (ASTNode, list)):
           if cls._body_has_coroutine_yield(v):
             return True
@@ -953,7 +953,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
     if isinstance(node, list):
       return any(cls._body_has_return(item) for item in node)
     if isinstance(node, ASTNode):
-      for k, v in node.__dict__.items():
+      for k, v in node.iter_fields():
         if not k.startswith("_") and isinstance(v, (ASTNode, list)):
           if cls._body_has_return(v):
             return True
@@ -1264,7 +1264,7 @@ class PythonTranspiler(PythonStmtMixin, PythonExprMixin, BaseTranspiler):
               assigned.add(m_name)
 
       if isinstance(n, ASTNode):
-        for k, v in n.__dict__.items():
+        for k, v in n.iter_fields():
           if k.startswith("_"):
             continue
           if isinstance(v, list):

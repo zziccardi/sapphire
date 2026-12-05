@@ -663,7 +663,7 @@ class TypeResolverMixin(_TypeCheckerBase):
           for item in node:
             _walk(item, parent)
         elif isinstance(node, ASTNode):
-          for attr_val in vars(node).values():
+          for _, attr_val in node.iter_fields():
             if isinstance(attr_val, (ASTNode, list)):
               _walk(attr_val, node)
 

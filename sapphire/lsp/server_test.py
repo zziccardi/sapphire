@@ -687,12 +687,7 @@ class TestLSPServer(unittest.TestCase):
     # Hover after end column
     self.assertIsNone(find_node_at_position(node_with_pos, 5, 25))
 
-    # Node attributes to skip: key in ("current_node", "lsp_errors", "raw_tokens", "node_types")
-    node_with_pos.current_node = ASTNode()
-    node_with_pos.lsp_errors = ASTNode()
-    node_with_pos.raw_tokens = ASTNode()
-    node_with_pos.node_types = ASTNode()
-    # Query it to trigger the iteration and skipped attributes continue branch
+    # Query inside bounds returns the node itself
     self.assertEqual(find_node_at_position(node_with_pos, 5, 15), node_with_pos)
 
     # 2. Test Hover edge cases with mocked caches

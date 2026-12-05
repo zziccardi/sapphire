@@ -10,7 +10,7 @@ from dataclasses import fields as dataclass_fields
 from typing import Any, Optional, Union
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SourceSpan:
   """Structured source location span (1-indexed lines, 0-indexed columns)."""
 
@@ -62,7 +62,7 @@ class SourceSpan:
     )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NamedSpan:
   """An identifier name paired with its source location span."""
 
@@ -71,7 +71,7 @@ class NamedSpan:
   val_type: Any | None = None
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class ASTNode:
   """Base class for all AST nodes."""
 
@@ -85,6 +85,22 @@ class ASTNode:
   length: int | None = field(default=None, init=False, repr=False)
   name_span: SourceSpan | None = field(default=None, init=False, repr=False)
   file_uri: str | None = field(default=None, init=False, repr=False)
+
+  def _init_base_fields(self) -> None:
+    """Initializes slotted ASTNode base fields for init=False subclasses."""
+    self.is_parenthesized = False
+    self.start_line = None
+    self.start_column = None
+    self.end_line = None
+    self.end_column = None
+    self.length = None
+    self.name_span = None
+    self.file_uri = None
+
+  def iter_fields(self):
+    """Yields (field_name, value) pairs for all dataclass fields."""
+    for f in dataclass_fields(self):
+      yield f.name, getattr(self, f.name)
 
   @property
   def span(self) -> SourceSpan:
@@ -117,7 +133,7 @@ class ASTNode:
       f.name for f in dataclass_fields(self) if not f.init
     }
     result = {"node_type": self.__class__.__name__}
-    for key, value in self.__dict__.items():
+    for key, value in self.iter_fields():
       # Skip positioning, span, and non-init metadata during AST serialization
       if key in init_false_names and key != "is_parenthesized":
         continue
@@ -135,14 +151,14 @@ class ASTNode:
 # ==========================================
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class TypeNode(ASTNode):
   """Base class for all type representations in the AST."""
 
   pass
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class BasicTypeNode(TypeNode):
   """Represents a basic type (e.g. 'int', 'float', 'bool', or a struct name like
   'Stack<int>').
@@ -156,14 +172,14 @@ class BasicTypeNode(TypeNode):
       self.type_args = []
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class OptionalTypeNode(TypeNode):
   """Represents an optional type wrapper (e.g. 'int?')."""
 
   base_type: TypeNode
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class ArrayTypeNode(TypeNode):
   """Represents an array type wrapper (e.g. '[int]' or '[int; 3]')."""
 
@@ -171,7 +187,7 @@ class ArrayTypeNode(TypeNode):
   size: int | None = None
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class MapTypeNode(TypeNode):
   """Represents a map type wrapper (e.g. '[String: int]')."""
 
@@ -179,7 +195,7 @@ class MapTypeNode(TypeNode):
   val_type: TypeNode
 
 
-@dataclass(eq=False, init=False)
+@dataclass(eq=False, init=False, slots=True)
 class FunctionTypeNode(TypeNode):
   """Represents a function type signature (e.g. '(int, int) -> float' or '(int)
   ->
@@ -194,6 +210,7 @@ class FunctionTypeNode(TypeNode):
     param_types: list[TypeNode],
     return_types: TypeNode | list[TypeNode],
   ):
+    self._init_base_fields()
     self.param_types = param_types
     if isinstance(return_types, list):
       self.return_types = return_types
@@ -210,15 +227,20 @@ class FunctionTypeNode(TypeNode):
 # ==========================================
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class DeclNode(ASTNode):
   """Base class for all declaration nodes."""
 
   is_monomorphized: bool = field(default=False, init=False, repr=False)
   comments: list[str] = field(default_factory=list, init=False, repr=False)
 
+  def _init_base_fields(self) -> None:
+    super()._init_base_fields()
+    self.is_monomorphized = False
+    self.comments = []
 
-@dataclass(eq=False)
+
+@dataclass(eq=False, slots=True)
 class ImportStmtNode(ASTNode):
   """Represents a module import statement (e.g. 'import lib.love2d.graphics as
   gfx;').
@@ -229,7 +251,7 @@ class ImportStmtNode(ASTNode):
   path_span: SourceSpan | None = field(default=None, init=False, repr=False)
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class ExportSpecifierNode(ASTNode):
   """Represents a specifier in an export manifest block (e.g. 'Image',
   'enums.DrawMode', or 'new_image as create_image').
@@ -244,7 +266,7 @@ class ExportSpecifierNode(ASTNode):
     return self.alias if self.alias else self.symbol
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class ExportStmtNode(ASTNode):
   """Represents an explicit module export manifest block (e.g. 'export { Image,
   new_image };').
@@ -253,7 +275,7 @@ class ExportStmtNode(ASTNode):
   specifiers: list[ExportSpecifierNode]
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class ProgramNode(ASTNode):
   """Root node of a Sapphire program, containing top-level declarations,
   imports,
@@ -270,7 +292,7 @@ class ProgramNode(ASTNode):
       self.imports = []
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class StructFieldNode(ASTNode):
   """Represents a single field in a struct declaration (e.g. 'var x: float;' or
   'var x = 0;').
@@ -283,7 +305,7 @@ class StructFieldNode(ASTNode):
   is_static: bool = False
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class AnnotationNode(ASTNode):
   """Represents an annotation decorator (e.g. '@extern' or
   '@export("love.update")').
@@ -294,7 +316,7 @@ class AnnotationNode(ASTNode):
   at_span: SourceSpan | None = field(default=None, init=False, repr=False)
 
 
-@dataclass(eq=False, init=False)
+@dataclass(eq=False, init=False, slots=True)
 class StructDeclNode(DeclNode):
   """Represents a struct declaration."""
 
@@ -319,6 +341,7 @@ class StructDeclNode(DeclNode):
     type_params: list[str] | None = None,
     parent_name: str | None = None,
   ):
+    self._init_base_fields()
     self.name = name
     if parent_names is None:
       self.parent_names = [parent_name] if parent_name else []
@@ -345,7 +368,7 @@ class StructDeclNode(DeclNode):
       self.parent_names = [value]
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class EnumMemberNode(ASTNode):
   """Represents a member/variant in an enum declaration."""
 
@@ -353,7 +376,7 @@ class EnumMemberNode(ASTNode):
   value: int | str | None = None
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class EnumDeclNode(DeclNode):
   """Represents an enum declaration."""
 
@@ -361,7 +384,7 @@ class EnumDeclNode(DeclNode):
   members: list[EnumMemberNode]
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class ParameterNode(ASTNode):
   """Represents a parameter in a function signature."""
 
@@ -371,7 +394,7 @@ class ParameterNode(ASTNode):
   default_expr: ASTNode | None = None
 
 
-@dataclass(eq=False, init=False)
+@dataclass(eq=False, init=False, slots=True)
 class FuncDeclNode(DeclNode):
   """Represents a function declaration, supporting single or multiple return
   types.
@@ -396,6 +419,7 @@ class FuncDeclNode(DeclNode):
     type_params: list[str] | None = None,
     base_initializers: list["CallNode"] | None = None,
   ):
+    self._init_base_fields()
     self.name = name
     self.parameters = parameters
     if return_types is not None:
@@ -418,7 +442,7 @@ class FuncDeclNode(DeclNode):
     return self.return_types[0] if self.return_types else None
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class ImplMemberNode(ASTNode):
   """Represents a member inside an impl block (e.g. static/var/immutable
   methods).
@@ -428,7 +452,7 @@ class ImplMemberNode(ASTNode):
   func_decl: FuncDeclNode
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class ImplBlockNode(DeclNode):
   """Represents a Rust-style implementation block."""
 
@@ -454,7 +478,7 @@ class ImplBlockNode(DeclNode):
       self.struct_type_args = []
 
 
-@dataclass(eq=False, init=False)
+@dataclass(eq=False, init=False, slots=True)
 class TraitMemberNode(ASTNode):
   """Represents a method signature (and optional default body) inside a trait
   declaration.
@@ -479,6 +503,7 @@ class TraitMemberNode(ASTNode):
     type_params: list[str] | None = None,
     body: Optional["BlockNode"] = None,
   ):
+    self._init_base_fields()
     self.name = name
     self.parameters = parameters
     if return_types is not None:
@@ -500,7 +525,7 @@ class TraitMemberNode(ASTNode):
     return self.return_types[0] if self.return_types else None
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class TraitDeclNode(DeclNode):
   """Represents a trait declaration."""
 
@@ -518,21 +543,21 @@ class TraitDeclNode(DeclNode):
 # ==========================================
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class StmtNode(ASTNode):
   """Base class for all statement nodes."""
 
   pass
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class BlockNode(StmtNode):
   """Represents a block of statements enclosed in curly braces."""
 
   statements: list[StmtNode]
 
 
-@dataclass(eq=False, init=False)
+@dataclass(eq=False, init=False, slots=True)
 class VarDeclNode(StmtNode):
   """Represents a variable declaration statement (let/var), supporting
   multi-variable bindings.
@@ -562,6 +587,7 @@ class VarDeclNode(StmtNode):
     expr: ASTNode | None = None,
     name: str | None = None,
   ):
+    self._init_base_fields()
     self.is_mutable = is_mutable
     if names is not None:
       if isinstance(names, list):
@@ -618,7 +644,7 @@ class VarDeclNode(StmtNode):
     return res
 
 
-@dataclass(eq=False, init=False)
+@dataclass(eq=False, init=False, slots=True)
 class AssignmentNode(StmtNode):
   """Represents an assignment statement (e.g. 'x = 5;' or 'x, y = 10, 20;')."""
 
@@ -634,6 +660,7 @@ class AssignmentNode(StmtNode):
     target: ASTNode | None = None,
     expr: ASTNode | None = None,
   ):
+    self._init_base_fields()
     if targets is not None and not (
       isinstance(targets, list) and len(targets) == 0
     ):
@@ -673,14 +700,14 @@ class AssignmentNode(StmtNode):
     return res
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class ExprStmtNode(StmtNode):
   """Represents an expression evaluated as a statement."""
 
   expr: ASTNode
 
 
-@dataclass(eq=False, init=False)
+@dataclass(eq=False, init=False, slots=True)
 class ReturnNode(StmtNode):
   """Represents a return statement, supporting single or multiple returned
   expressions.
@@ -693,6 +720,7 @@ class ReturnNode(StmtNode):
     exprs: ASTNode | list[ASTNode] | None = None,
     expr: ASTNode | None = None,
   ):
+    self._init_base_fields()
     if exprs is not None:
       if isinstance(exprs, list):
         self.expressions = exprs
@@ -713,7 +741,7 @@ class ReturnNode(StmtNode):
     return res
 
 
-@dataclass(eq=False, init=False)
+@dataclass(eq=False, init=False, slots=True)
 class YieldNode(StmtNode):
   """Represents a yield statement, supporting single or multiple yielded
   expressions.
@@ -726,6 +754,7 @@ class YieldNode(StmtNode):
     exprs: ASTNode | list[ASTNode] | None = None,
     expr: ASTNode | None = None,
   ):
+    self._init_base_fields()
     if exprs is not None:
       if isinstance(exprs, list):
         self.expressions = exprs
@@ -747,21 +776,21 @@ class YieldNode(StmtNode):
     return res
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class BreakNode(StmtNode):
   """Represents a break statement (e.g. 'break;')."""
 
   pass
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class ContinueNode(StmtNode):
   """Represents a continue statement (e.g. 'continue;')."""
 
   pass
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class HeaderBindingNode(ASTNode):
   """Represents a variable binding inside control-flow headers (e.g. let x ?= y
   or
@@ -789,7 +818,7 @@ class HeaderBindingNode(ASTNode):
       self.let_names = [self.let_name]
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class GuardClauseNode(ASTNode):
   """Represents a single clause within a guard statement (binding or boolean
   condition).
@@ -799,7 +828,7 @@ class GuardClauseNode(ASTNode):
   condition: ASTNode | None = None
 
 
-@dataclass(eq=False, init=False)
+@dataclass(eq=False, init=False, slots=True)
 class GuardStmtNode(StmtNode):
   """Represents a guard statement (e.g.
   'guard let a ?= x; a > 0 else { ... }').
@@ -817,6 +846,7 @@ class GuardStmtNode(StmtNode):
     bindings: list[HeaderBindingNode] | None = None,
     condition: ASTNode | None = None,
   ):
+    self._init_base_fields()
     if clauses is not None:
       self.clauses = clauses
       self.bindings = [c.binding for c in clauses if c.binding is not None]
@@ -831,7 +861,7 @@ class GuardStmtNode(StmtNode):
     self.else_block = else_block
 
 
-@dataclass(eq=False, init=False)
+@dataclass(eq=False, init=False, slots=True)
 class IfNode(StmtNode):
   """Represents an if/else conditional statement, supporting multi-bindings and
   conditions.
@@ -850,6 +880,7 @@ class IfNode(StmtNode):
     else_block: Union[BlockNode, "IfNode"] | None = None,
     bindings: list[HeaderBindingNode] | None = None,
   ):
+    self._init_base_fields()
     if bindings is not None:
       self.bindings = bindings
     elif init_binding is not None:
@@ -872,7 +903,7 @@ class IfNode(StmtNode):
       self.bindings = []
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class WhileNode(StmtNode):
   """Represents a while loop."""
 
@@ -880,7 +911,7 @@ class WhileNode(StmtNode):
   block: BlockNode
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class ForNode(StmtNode):
   """Represents a for-in loop."""
 
@@ -906,14 +937,14 @@ class ForNode(StmtNode):
 # ==========================================
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class ExprNode(ASTNode):
   """Base class for all expression nodes."""
 
   pass
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class LiteralNode(ExprNode):
   """Represents a literal value (int, float, string, bool, none)."""
 
@@ -921,21 +952,21 @@ class LiteralNode(ExprNode):
   lit_type: str
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class InterpolatedStringNode(ExprNode):
   """Represents an interpolated string (f"Hello {name}")."""
 
   parts: list[ASTNode]
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class IdentifierNode(ExprNode):
   """Represents an identifier/variable reference."""
 
   name: str
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class BinaryOpNode(ExprNode):
   """Represents a binary operation (e.g. '+', '-', '==', '&&')."""
 
@@ -944,7 +975,7 @@ class BinaryOpNode(ExprNode):
   right: ASTNode
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class TernaryExprNode(ExprNode):
   """Represents a ternary conditional expression (e.g. 'condition ? true_expr :
   false_expr').
@@ -955,7 +986,7 @@ class TernaryExprNode(ExprNode):
   false_expr: ASTNode
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class UnaryOpNode(ExprNode):
   """Represents a unary operation (e.g. '-', '!')."""
 
@@ -963,7 +994,7 @@ class UnaryOpNode(ExprNode):
   expr: ASTNode
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class CastExprNode(ExprNode):
   """Represents an explicit type cast expression (e.g. 'x as float')."""
 
@@ -971,7 +1002,7 @@ class CastExprNode(ExprNode):
   target_type: TypeNode
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class ArgumentNode(ASTNode):
   """Represents an argument passed to a function call, potentially named (e.g.
   'x =
@@ -982,7 +1013,7 @@ class ArgumentNode(ASTNode):
   expr: ASTNode
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class CallNode(ExprNode):
   """Represents a function or method call."""
 
@@ -996,7 +1027,7 @@ class CallNode(ExprNode):
       self.type_args = []
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class MemberAccessNode(ExprNode):
   """Represents a member or property access (e.g. 'obj.field' or 'obj?.field' or
   'obj.__proto__').
@@ -1008,7 +1039,7 @@ class MemberAccessNode(ExprNode):
   member_span: SourceSpan | None = field(default=None, init=False, repr=False)
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class CloneNode(ExprNode):
   """Represents a clone expression (e.g. 'clone prototype_enemy { self.health =
   25;
@@ -1020,7 +1051,7 @@ class CloneNode(ExprNode):
   arena_expr: ASTNode | None = None
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class MoveNode(ExprNode):
   """Represents an explicit ownership transfer expression (e.g. 'move
   resource').
@@ -1029,14 +1060,14 @@ class MoveNode(ExprNode):
   name: str
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class CopyNode(ExprNode):
   """Represents an explicit deep value copy expression (e.g. 'copy value')."""
 
   expr: ASTNode
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class LambdaParamNode(ASTNode):
   """Represents a parameter in a lambda expression."""
 
@@ -1044,7 +1075,7 @@ class LambdaParamNode(ASTNode):
   param_type: TypeNode | None = None
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class LambdaNode(ExprNode):
   """Represents an anonymous lambda function (e.g. '(x: int) -> int { return x;
   }').
@@ -1055,14 +1086,14 @@ class LambdaNode(ExprNode):
   body: BlockNode | ASTNode
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class ArrayLiteralNode(ExprNode):
   """Represents an array literal (e.g. '[1, 2, 3]')."""
 
   elements: list[ASTNode]
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class MapEntryNode(ASTNode):
   """Represents an entry in a map literal (key: value)."""
 
@@ -1070,14 +1101,14 @@ class MapEntryNode(ASTNode):
   value: ASTNode
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class MapLiteralNode(ExprNode):
   """Represents a map literal (e.g. '{"a": 1, "b": 2}')."""
 
   entries: list[MapEntryNode]
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class IndexExprNode(ExprNode):
   """Represents an array indexing expression (e.g. 'arr[0]')."""
 
@@ -1085,7 +1116,7 @@ class IndexExprNode(ExprNode):
   index: ASTNode
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class StructInitializerNode(ExprNode):
   """Represents a curly-brace struct initializer expression (e.g. 'Weapon {
   damage
@@ -1102,14 +1133,14 @@ class StructInitializerNode(ExprNode):
       self.type_args = []
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class EllipsisPatternNode(ASTNode):
   """Represents the '...' wildcard pattern in a match case."""
 
   pass
 
 
-@dataclass(eq=False, init=False)
+@dataclass(eq=False, init=False, slots=True)
 class MatchCaseNode(ASTNode):
   """Represents a single case branch in a match expression."""
 
@@ -1121,6 +1152,7 @@ class MatchCaseNode(ASTNode):
     pattern: ASTNode | list[ASTNode],
     body: BlockNode | ASTNode,
   ):
+    self._init_base_fields()
     self.patterns: list[ASTNode] = (
       pattern if isinstance(pattern, list) else [pattern]
     )
@@ -1132,7 +1164,7 @@ class MatchCaseNode(ASTNode):
     return self.patterns[0]
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class MatchExprNode(ExprNode):
   """Represents a match expression (e.g. 'match status { HttpStatus.Ok ->
   "Success", ... -> "Error", }').

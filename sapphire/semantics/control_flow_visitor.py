@@ -505,7 +505,6 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     is_exhaustive = self._verify_match_exhaustiveness(
       subject_type, seen_enum_variants, bool_flags, opt_flags
     )
-    node._is_exhaustive = is_exhaustive
     if is_exhaustive:
       self.context.mark_exhaustive_match(node)
 
