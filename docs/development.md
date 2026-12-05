@@ -6,7 +6,7 @@ Make sure you have [Pipenv](https://pipenv.pypa.io/) installed. Install
 dependencies by running:
 
 ```bash
-pipenv install
+pipenv install --dev
 ```
 
 ## ANTLR
@@ -63,7 +63,8 @@ sapphire samples/overview.sp
 ## Compilation and execution
 
 The `sapphire` CLI tool provides convenient commands for compiling and
-executing Sapphire programs across supported targets (`python`, `lua`).
+executing Sapphire programs across supported targets (`python`, `lua`,
+`lua5.1`, `love2d`, `love`).
 
 To compile and immediately run a Sapphire source file in one step (Python by
 default, or Lua 5.1 via `-t lua`):
@@ -86,8 +87,8 @@ running it:
 # Transpile to Python (.py)
 sapphire build samples/overview.sp [-o custom_output.py]
 
-# Transpile to Lua 5.1 (.lua)
-sapphire build samples/overview.sp -t lua [-o custom_output.lua]
+# Transpile to Lua 5.1 (.lua) and disable source maps for release builds
+sapphire build samples/overview.sp -t lua [-o custom_output.lua] [--no_sourcemap]
 
 # Print detailed per-file compilation progress (supported by `build` and `run`)
 sapphire build -v samples/overview.sp
@@ -97,10 +98,13 @@ Note: The high-level compilation driver function `transpile_file()` is
 exported by `sapphire/code_gen/transpiler.py`. When `-o` targets an output path
 outside the input file's directory tree, transitive project dependencies are
 isolated under the target output directory and prebuilt `sapphire/lib/`
-bindings are reused without modifying files in-place. Additional CLI inspection
-commands include:
+bindings are reused without modifying files in-place. Additional CLI commands
+and flags include:
 
 ```bash
+# Print CLI version
+sapphire --version
+
 # Parse source and print concrete parse tree
 pipenv run sapphire parse samples/overview.sp
 
@@ -115,6 +119,12 @@ pipenv run sapphire check samples/overview.sp -t lua --json
 
 # Check only the single file without traversing imported modules:
 pipenv run sapphire check samples/overview.sp --no-transitive
+
+# Run native Sapphire tests with filtering, JSON output, or no source maps:
+pipenv run sapphire test --filter math -t lua --json --no_sourcemap
+
+# Launch the Language Server Protocol (LSP) server over stdio:
+pipenv run sapphire lsp
 ```
 
 ## Testing and verification
@@ -239,11 +249,13 @@ Releases adhere to [semantic versioning](https://semver.org/)
 
 1. Update the version string in `pyproject.toml` under `[project] version`.
 2. Update the version string in `tools/vscode-extension/package.json`.
-3. Commit the version bump:
+3. Update `CHANGELOG.md` and (optionally) add curated release notes at
+   `docs/releases/vX.Y.Z.md`.
+4. Commit the version bump:
    ```bash
    git commit -am "chore: bump version to v0.1.0"
    ```
-4. Create and push an annotated Git tag:
+5. Create and push an annotated Git tag:
    ```bash
    git tag -a v0.1.0 -m "Release v0.1.0"
    git push origin v0.1.0
@@ -252,11 +264,15 @@ Releases adhere to [semantic versioning](https://semver.org/)
 ### Release CI automation
 
 Pushing a `v*` tag triggers `.github/workflows/release.yml`, which:
-1. Runs the complete test suite: Python unit tests, coverage verification,
-   Sapphire native E2E test suites on both Python and Lua backends, and sample
-   compilations.
-2. Builds the source distribution and wheel packages via `python -m build`.
+1. Runs the complete verification suite: ANTLR generated-parser sync check,
+   `pipenv run lint`, Python unit tests, coverage verification, Sapphire native
+   E2E test suites on both Python and Lua backends, and sample compilations.
+2. Builds the source distribution and wheel packages via `python -m build`,
+   validates them with `twine check`, and smoke-tests installing and running
+   the built wheel.
 3. Compiles and packages the VS Code extension into a `.vsix` archive.
 4. Publishes distribution packages directly to PyPI via Trusted Publishing.
-5. Publishes a GitHub Release with auto-generated release notes and attaches the
-   `.whl`, `.tar.gz`, and `.vsix` release artifacts.
+5. Publishes a GitHub Release using curated release notes from
+   `docs/releases/<tag>.md` when present (falling back to auto-generated
+   release notes otherwise) and attaches the `.whl`, `.tar.gz`, and `.vsix`
+   release artifacts.

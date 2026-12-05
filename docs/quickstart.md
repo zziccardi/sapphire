@@ -30,8 +30,9 @@ sapphire --help
 ## Installing the VS Code extension
 
 Sapphire ships with a Language Server Protocol (LSP) server and VS Code
-extension providing syntax highlighting, hover types, diagnostics, and
-autocompletion.
+extension providing syntax highlighting, hover types, diagnostics,
+autocompletion, go-to-definition, signature help, document symbols, and
+semantic tokens.
 
 Download `sapphire-0.1.0.vsix` from the GitHub releases page and install it:
 
@@ -105,22 +106,21 @@ import lib.love2d.enums;
 import lib.love2d.graphics;
 import lib.love2d.love2d;
 
-let love = love2d.love;
 var box_x = 120.0;
 
 @export("love.update")
 func update(dt: float) {
-  if love.keyboard.isDown(enums.KeyCode.Right) {
+  if love2d.love.keyboard.isDown(enums.KeyCode.Right) {
     box_x += 220.0 * dt;
   }
 }
 
 @export("love.draw")
 func draw() {
-  love.graphics.clear(r = 0.08, g = 0.1, b = 0.14);
-  love.graphics.setColorRgba(0.3, 0.75, 1.0);
-  love.graphics.rectangle(mode = enums.DrawMode.Fill, x = box_x, y = 140.0,
-                          width = 64.0, height = 64.0);
+  love2d.love.graphics.clear(r = 0.08, g = 0.1, b = 0.14);
+  love2d.love.graphics.setColorRgba(0.3, 0.75, 1.0);
+  love2d.love.graphics.rectangle(mode = enums.DrawMode.Fill, x = box_x,
+                                 y = 140.0, width = 64.0, height = 64.0);
 }
 ```
 

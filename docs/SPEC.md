@@ -145,10 +145,11 @@ string interpolation using the `f"..."` prefix and binary `+` concatenation:
 * **Structs**: User-defined `struct` types cannot be interpolated directly and
   cause a compile-time error; explicit conversion methods (e.g.
   `{player.to_string()}`) must be called.
-* **Built-in methods**: Strings provide built-in methods including `.size()`,
-  `.empty()`, `.lower()`, `.upper()`, `.strip()`, `.split()`, `.contains()`,
-  `.find()`, `.slice()`, `.to_int()`, `.to_float()`, and `.to_bool()`. For full method
-  specifications, see
+* **Built-in methods & conversions**: `String.from(value)` converts primitives
+  (`int`, `float`, `bool`), enums, or `String` values to `String`. String
+  instances provide `.size()`, `.empty()`, `.lower()`, `.upper()`, `.strip()`,
+  `.split()`, `.contains()`, `.find()`, `.slice()`, `.to_int()`, `.to_float()`,
+  and `.to_bool()`. For full method specifications, see
   [built-in string methods](builtins.md#built-in-methods) and
   [string operations](builtins.md#operations-and-capabilities).
 
@@ -162,18 +163,23 @@ let concat = "Greetings, " + name;
 
 ### Collection types & literals
 
-* **Array literals (`[T]`)**: Arrays are ordered, strongly typed, homogeneous
-  sequences defined as comma-separated values inside square brackets:
+* **Array literals (`[T]` and fixed-size `[T; N]`)**: Arrays are ordered,
+  strongly typed, homogeneous sequences defined as comma-separated values inside
+  square brackets. Dynamic arrays use `[T]` (or legacy alias `Array<T>`);
+  fixed-size arrays use `[T; N]` where `N` is a compile-time integer constant
+  and reject length-changing mutators (`push`, `pop`, `insert`, `remove`,
+  `clear`, `filter(..., in_place = true)`):
   ```sapphire
   let numbers: [int] = [10, 20, 30];
+  let rgb: [int; 3] = [255, 128, 0];
   ```
   Arrays support functional transformations and mutating operations such as
   `.map()`, `.filter()`, `.reduce()`, `.push()`, `.pop()`, `.swap()`, and
   `.sort()`. For the full method suite, see
   [built-in array methods](builtins.md#built-in-methods-1).
-* **Map literals (`[K: V]`)**: Maps are strongly typed key-value dictionaries
-  defined inside curly braces (`{key: value}`). Keys must be `String`, `int`,
-  or an `enum` type:
+* **Map literals (`[K: V]`)**: Maps (also accepted via legacy alias `Map<K, V>`)
+  are strongly typed key-value dictionaries defined inside curly braces
+  (`{key: value}`). Keys must be `String`, `int`, or an `enum` type:
   ```sapphire
   let scores: [String: int] = {"alice": 100, "bob": 95};
   ```
@@ -256,6 +262,7 @@ highest to lowest:
 | :--- | :--- | :--- |
 | **Postfix / Primary** | `()`, `[]`, `.`, `?.` | Left-to-right |
 | **Unary** | `-`, `+`, `!` | Right-to-left |
+| **Ownership / Clone** | `clone`, `move`, `copy` | Right-to-left |
 | **Type Cast** | `as` | Left-to-right |
 | **Multiplicative** | `*`, `/`, `%` | Left-to-right |
 | **Additive / Concat** | `+`, `-` | Left-to-right |
@@ -302,13 +309,14 @@ let label = score >= 60 ? "Pass" : "Fail";
 ### Type casting (the `as` operator)
 
 The `as` operator performs infallible, compile-time guaranteed static
-conversions between compatible scalar types:
+conversions:
 
-* **Numeric conversions**: Widening and narrowing between numeric types
-  (`int` to `float` and `float` to `int` via truncation toward zero).
-* **Enum conversions**: Static conversion from an enum variant to its
-  underlying primitive type (`Direction.North as int` or `DrawMode.Fill as
-  String`).
+* **Numeric & boolean conversions**: Widening and narrowing between `int`,
+  `float` (truncating toward zero), and `bool`.
+* **Enum conversions**: Static conversion from any enum variant to `int` or
+  `String` (`Direction.North as int` or `DrawMode.Fill as String`).
+* **Compatible type widening**: Explicit widening between already-compatible
+  types (such as `T as T?` or `Struct as Trait`).
 
 #### Prohibited conversions with the `as` operator
 
@@ -324,11 +332,14 @@ The `as` operator is strictly restricted to infallible conversions:
 
 ### Collection access and indexing
 
-* **Array indexing**:
-  * **Standard indexing (`array[i]`)**: Reads element at index `i` (0-based)
-    and returns `T`. Dynamic out-of-bounds indexing halts with a runtime panic.
-  * **Safe lookup (`array.get(i)`)**: Returns optional `T?`, safely evaluating
-    to `none` on out-of-bounds access.
+* **Array indexing (`[T]` and `[T; N]`)**:
+  * **Standard indexing (`array[i]`)**: Reads element at index `i` (0-based;
+    negative indices wrap from the end) and returns `T`. Constant out-of-bounds
+    indices on `[T; N]` are rejected at compile time; dynamic out-of-bounds
+    indexing halts with a runtime panic.
+  * **Safe lookup (`array.get(i)`)**: Returns optional `T?` (wrapping negative
+    indices from the end), safely evaluating to `none` when `i < -size()` or
+    `i >= size()`.
 * **Map indexing**:
   * **Standard indexing (`map[key]`)**: Reads value for `key` and returns `V`.
     Dynamic missing-key access panics at runtime.
@@ -365,12 +376,14 @@ if let active_target ?= target {
 }
 ```
 
-* **Immutable unwrap (`if let ?=` / `guard let ?=`)**: For copy and CoW value
-  types, `let` binds an immutable value snapshot (allowing `target` to be
-  reassigned inside the block, such as `self.current_path = none;`). When the
-  optional wraps a move-only type, `let` binds a scoped immutable borrow and
-  freezes the source lvalue against reassignment or `move` for the duration of
-  the binding's scope.
+* **Immutable unwrap (`if let ?=` / `guard let ?=`)**: For implicitly copyable
+  types (`int`, `float`, `bool`, `String`, `enum`, `Range`, `WeakRef<T>`,
+  `proto` handles, and `[T; N]` of copy types), `let` binds an immutable value
+  snapshot (allowing `target` to be reassigned inside the block). For
+  non-copyable types (regular `struct`s, dynamic collections, and move-only
+  resources), `let` binds a scoped immutable borrow (preventing `move` or
+  escaping without `copy`, and freezing move-only source lvalues against
+  reassignment or `move` for the duration of the binding's scope).
 * **In-place mutable unwrap (`if var ?=` / `guard var ?=`)**: Requires a
   mutable source lvalue (a variable, field, direct index expression, or
   `container.get(k)` on a mutable `Map` or `Array` lvalue) and binds an
@@ -494,7 +507,9 @@ func process_user(users: [String: User], id: String): int {
 * **Control-flow termination**: The `else` block executes if any clause
   evaluates to `none` or `false`. The compiler statically verifies that every
   code path inside the `else` block terminates control flow via `return`,
-  `break`, or `continue`.
+  `break`, `continue`, a diverging `assert(false, ...)`, or an exhaustive
+  `match` where every arm terminates. (Runtime invariants elsewhere can also use
+  the built-in `assert(cond: bool, msg: String = "assertion failed"): void`.)
 
 ### Match expressions
 
@@ -522,9 +537,11 @@ control flow (statements).
 * **Mandatory comma separators**: Every case branch (including multi-statement
   blocks ending in `}`) must be followed by a comma `,`.
 * **Default case**: The wildcard pattern uses the ellipsis token `... ->`.
-* **Exhaustiveness**: The compiler statically verifies that all variants of
-  `enum`, `bool`, and `optional` subjects are handled or an ellipsis `...`
-  default branch is present.
+* **Exhaustiveness & enum shorthands**: The compiler statically verifies that
+  all variants of `enum`, `bool`, and `optional` subjects are handled or an
+  ellipsis `...` default branch is present. When matching an `enum` (or
+  `Enum?`), variant patterns may be written either qualified (`Direction.North`)
+  or unqualified (`North`).
 
 ```sapphire
 // Value-producing match expression
@@ -701,11 +718,11 @@ annotations, the compiler enforces compile-time **reference exclusivity**:
   call remains valid because mutations isolate locally via copy-on-write shadow
   state.
 * **Module-level `var` global reentrancy**: Module-level `let` constants may be
-  borrowed freely. A module-level mutable `var` binding of a non-primitive type
-  cannot be passed by reference (constant or `var`) if the global is `export`ed
-  from its module or if the callee's transitive call graph (or a dynamic
-  closure/`Dynamic<Trait>` target) reads or mutates that global, preventing
-  reentrant global-vs-parameter aliasing.
+  borrowed freely. Module-level mutable `var` bindings cannot be exported; a
+  module-private non-primitive `var` binding cannot be passed by reference
+  (constant or `var`) if the callee's transitive call graph (or a dynamic
+  closure target) reads or mutates that global, preventing reentrant
+  global-vs-parameter aliasing.
 
 ```sapphire
 // Rejected: 'player' is passed mutably as 'target' and as a const-ref as
@@ -1004,9 +1021,9 @@ func make_next(t: Token): Token {
 * **Custom `__copy__()` hook**: Must take 0 parameters (`self` is implicitly
   immutable; `static` and `var func` are rejected) and return the enclosing
   struct type. Direct calls (`x.__copy__()`) are rejected. Defining `__copy__()`
-  opts the struct out of implicit assignment copying so assignment never runs
-  arbitrary user code, and allows RAII structs with `__del__()` to opt into
-  explicit copying.
+  customizes explicit `copy <expr>` duplication (regular `struct`s are never
+  implicitly copied on assignment) and allows RAII structs with `__del__()` to
+  opt into explicit copying.
 * **Inheritance**: If a parent struct defines `__copy__()` or `__del__()`, a
   child struct does not auto-synthesize `copy` and must define its own
   `func __copy__(): Child` if copying is desired.
@@ -1256,10 +1273,12 @@ Sapphire provides a tiered model for trait polymorphism:
    are checked statically at compile time. Functions accepting trait types
    enforce method presence, and calls are emitted directly on underlying
    instances without runtime boxing or vtable overhead.
-2. **Static monomorphization via direct trait parameters (zero-cost calls)**:
-   Functions accepting trait types directly (e.g. `func render(a: Actor)`)
-   enable specialize direct-call code for each concrete struct implementing the
-   trait, enabling inlining and eliminating fat pointers.
+2. **Static monomorphization via direct trait parameters (native AOT roadmap)**:
+   In the current transpilers, only explicit `<T>` generics monomorphize;
+   direct trait parameters use compile-time checking + runtime erasure (item 1).
+   In the planned native backend, direct trait parameters (`func render(a:
+   Actor)`) specialize direct-call code for each concrete implementing struct,
+   enabling inlining and eliminating fat pointers.
 3. **Closed-world tagged unions & dynamic trait objects (native AOT roadmap)**:
    In the planned native backend, heterogeneous trait collections (`[Trait]`)
    lower to closed tagged unions over contiguous memory with direct jump tables.
@@ -1546,19 +1565,25 @@ let img = gfx.new_image("hero.png");
 Sapphire supports native interoperability with scripting host engines (such as
 **Love2D** in Lua 5.1 / LuaJIT environments):
 
-### `@extern` (host variable binding)
+### `@extern` (host variable & module binding)
 
-Binds Sapphire variables to external host symbols provided by the runtime
-environment without generating variable declarations:
+Binds Sapphire variables to external host symbols or host modules provided by
+the runtime environment:
 
 ```sapphire
 @extern
 var love: LoveEngine;
+
+@extern("math")
+var py_math: PyMath;
 ```
 
 * **Declaration requirements**: Variable declarations marked with `@extern`
   must specify an explicit type annotation and cannot have an initializer
   expression (`@extern var x = 5;` is rejected).
+* **Module import form (`@extern("module.name")`)**: On the Python backend,
+  passing a dotted module path emits `import <module.name> as <name>` while
+  exposing the binding under the declared Sapphire trait/type.
 
 ### `@export` (transpiled symbol renaming)
 
@@ -1589,18 +1614,31 @@ trait Graphics {
 
 ### Live hot-reloading and `@on_reload` lifecycle hook
 
-Sapphire provides development hot-reloading (`sapphire run --dev`) under the
-Lua / Love2D backend:
-* **In-place patching**: Structures and prototype metatables persist across
-  reloads, updating method definitions without resetting application state.
-* **`@on_reload` hook**: Functions annotated with `@on_reload` are automatically
-  invoked whenever the containing module is reloaded:
+Sapphire provides development file watching via `sapphire run --dev` (and
+`sapphire build --dev`):
+* **In-place patching (Lua / Love2D)**: Structures and prototype metatables
+  persist across reloads, updating method definitions without resetting
+  application state.
+* **`@on_reload` hook (Lua / Love2D)**: Functions annotated with `@on_reload`
+  are automatically invoked whenever the containing module is reloaded:
   ```sapphire
   @on_reload
   func handle_reload() {
     print("[Hot Reload] Game state patched successfully!");
   }
   ```
+* **Auto-restart (Python & standalone Lua)**: On non-Love2D targets, `--dev`
+  incrementally re-transpiles changed `.sp` files and restarts the child
+  process automatically.
+
+### Compiler diagnostics, error codes & semantic lints
+
+`sapphire check` (and `--json` mode) emits structured diagnostics carrying
+stable `ErrorCode` identifiers (defined in `sapphire/common/error_codes.py`)
+alongside non-fatal semantic lint warnings—including redundant
+`if`/`guard map.contains(k)` followed by `map[k]`/`.get(k)` (prefer
+`if let v ?= map.get(k)`) and unidiomatic equality assertions inside
+`std.testing` (`expect_true(a == b)` -> `expect_eq(a, b)`).
 
 ## Compiler pipeline & toolchain architecture
 

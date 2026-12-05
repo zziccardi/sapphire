@@ -5,7 +5,7 @@ their exported functions, types, semantics, and target platform behavior.
 
 ## Overview
 
-Sapphire's standard library is distributed under the `lib/` directory and
+Sapphire's standard library is bundled under the `sapphire/lib/` directory and
 organized into the `std` namespace, alongside engine bindings such as
 `lib.love2d`. Modules provide cross-backend parity across both Python and
 Lua 5.1 runtime targets.
@@ -237,9 +237,10 @@ and slicing helpers.
 * `func size(s: String): int?`
   Returns the number of UTF-8 characters (codepoints) in `s`, or `none` if `s`
   is not valid UTF-8.
-* `func offset(s: String, n: int, i: int = 1): int?`
+* `func offset(s: String, n: int, i: int? = none): int?`
   Returns the 1-based byte position where the `n`-th UTF-8 character encoding
-  begins (starting from byte index `i`), or `none` if out of range.
+  begins (starting from byte index `i`, defaulting to `1` when `n >= 0` and
+  `len_bytes + 1` when `n < 0`), or `none` if out of range.
 * `func sub(s: String, start_char: int, end_char: int? = none): String`
   Returns the 0-indexed half-open UTF-8 character slice `[start_char, end_char)`,
   supporting negative character indices.
@@ -259,9 +260,9 @@ Lua 5.1 / Love2D game packages.
 * `lib.love2d.keyboard`: Keyboard input handling and key repeat controls.
 * `lib.love2d.mouse`: Cursor and mouse position/button polling.
 * `lib.love2d.timer`: Frame delta time, FPS reporting, and timer sleeping.
-* `lib.love2d.enums`: Typed string enums for draw modes, filter modes, key
-  codes, gamepad buttons (`GamepadButton`), gamepad axes (`GamepadAxis`), and
-  alignment.
+* `lib.love2d.enums`: Typed string enums (`DrawMode`, `FilterMode`, `WrapMode`,
+  `AlignMode`, `ArcMode`, `HintingMode`, `KeyCode`, `GamepadButton`, and
+  `GamepadAxis`).
 * `lib.love2d.love2d`: Master engine binding providing the `@extern var love`
   runtime context.
 
@@ -272,12 +273,10 @@ import lib.love2d.enums;
 import lib.love2d.graphics;
 import lib.love2d.love2d;
 
-let love = love2d.love;
-
 @export("love.draw")
 func draw() {
-  love.graphics.setColorRgba(1.0, 1.0, 1.0, 1.0);
-  love.graphics.rectangle(enums.DrawMode.Fill, 100.0, 100.0, 200.0, 150.0);
-  love.graphics.print("Hello from Sapphire on Love2D!", 110.0, 120.0);
+  love2d.love.graphics.setColorRgba(1.0, 1.0, 1.0, 1.0);
+  love2d.love.graphics.rectangle(enums.DrawMode.Fill, 100.0, 100.0, 200.0, 150.0);
+  love2d.love.graphics.print("Hello from Sapphire on Love2D!", 110.0, 120.0);
 }
 ```

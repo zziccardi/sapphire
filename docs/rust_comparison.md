@@ -15,9 +15,12 @@ development and prototyping.
 
 Sapphire targets a different balance:
 * **Memory safety without lifetimes**: Non-primitives are borrowed by constant
-  reference at call sites by default, while local/field assignments store owned
-  values (Copy/CoW or move-only RAII), replacing `'a` lifetime annotations with
-  call-site exclusivity, iteration freezes, and lexical/LIFO escape checks.
+  reference at call sites by default; local `let`/`var` bindings of structs and
+  dynamic collections create zero-copy NLL-checked scoped borrows, while struct
+  fields and collections store owned values (via implicit owning-sink moves,
+  explicit `move`, or explicit `copy`), replacing `'a` lifetime annotations with
+  call-site exclusivity, scoped borrow/iteration freezes, and lexical/LIFO
+  escape checks.
 * **Prototyping & dynamic ergonomics**: Opt-in prototypal state delegation
   (`proto` / `clone`) in mutable lexical `Arena`s simplifies mutable graph and
   entity modeling, while `Ref<T>` and deeply read-only `SharedRef<T>` handle
@@ -38,11 +41,13 @@ Sapphire targets a different balance:
   block or moving values while borrowed.
 * **Sapphire's solution**:
   Sapphire achieves reference safety without lifetime annotations:
-  1. **Const-reference parameters & owned storage**: Non-primitive types
-     (`struct`, `Array`, `Map`, `String`, `proto`) are passed to functions by
-     **constant reference** by default without `&` syntax, while struct fields
-     and local bindings hold owned Copy/CoW or move-only values rather than raw
-     stack borrows.
+  1. **Const-reference parameters, scoped local borrows & owned fields**:
+     Non-primitive types (`struct`, `Array`, `Map`, `String`, `proto`) are
+     passed to functions by **constant reference** by default without `&`
+     syntax. Local bindings (`let b = a;` / `var b = a;`) of regular structs and
+     dynamic collections create zero-copy NLL-checked scoped local borrows
+     (freezing the parent until last use), while struct fields and collections
+     always hold owned values rather than stored stack borrows.
   2. **Call-site exclusivity & collection freeze**: Instead of global `'a`
      lifetime subtyping, Sapphire enforces compile-time call-site reference
      exclusivity across member and subscript paths (`items.push(items[0])` is
@@ -140,12 +145,12 @@ Sapphire targets a different balance:
   3. **Data-only dynamic delegation**: Methods on `proto` objects are
      dispatched statically based on concrete type; only state delegation is
      dynamic.
-  4. **Explicit open-boundary dynamic trait objects (`Dynamic<Trait>`)**:
-     Unlike Rust where `dyn Trait` is often reached for inside crates, Sapphire
-     isolates dynamic vtables to explicit `Dynamic<Trait>` wrappers used solely
-     when crossing open dynamic library boundaries where whole-program closed
-     tagged-union analysis cannot be performed
-     ([docs/builtins.md](builtins.md#dynamic)).
+  4. **Explicit open-boundary dynamic trait objects (`Dynamic<Trait>`, native
+     AOT roadmap)**: Unlike Rust where `dyn Trait` is often reached for inside
+     crates, Sapphire's planned native backend isolates dynamic vtables to
+     explicit `Dynamic<Trait>` wrappers used solely when crossing open dynamic
+     library boundaries where whole-program closed tagged-union analysis cannot
+     be performed ([docs/builtins.md](builtins.md#dynamic)).
 
 ### 2.5 Compilation speed and iteration loops
 
@@ -165,8 +170,9 @@ Sapphire targets a different balance:
      - Named parameters with default values:
        `attack(defender = enemy, bonus = 10)`.
      - Multiple return values with destructuring: `let x, y = get_pos();`.
-     - Top-level scripting: Execution can start immediately without boilerplate
-       `fn main()` harnesses.
+     - Clean entry point: Executable logic lives in `func main()` (or exported
+       host callbacks) with module-level `let` constants evaluated at compile
+       time.
 
 ### 2.6 Control flow & error/optional ergonomics
 
@@ -180,7 +186,7 @@ Sapphire targets a different balance:
   1. **Swift-style `guard` statements**:
      ```sapphire
      func process(users: [String: User], id: String): int {
-       guard let user ?= users[id]; user.is_active else {
+       guard let user ?= users.get(id); user.is_active else {
          return -1;
        }
        // `user` is automatically promoted to non-optional User in outer scope
@@ -209,10 +215,10 @@ where Rust chooses absolute fine-grained control:
 | Dimension | Rust | Sapphire | Rationale / concession in Sapphire |
 | :--- | :--- | :--- | :--- |
 | **Heap memory granularity** | Individual heap allocations (`Box<T>`) freed immediately when dropped. | Stack-first + mutable lexical `Arena`s + `Ref<T>` / deeply read-only `SharedRef<T>`. | **Trade-off:** Individual objects within an `Arena` cannot be freed independently prior to whole-arena teardown, and `SharedRef<T>` forbids interior mutation. In exchange, lifetime annotations and `RefCell` panics are eliminated. |
-| **Shared-memory concurrency** | Multi-threaded shared state via `Send`/`Sync` and `Arc<Mutex<T>>`. | Share-nothing thread-local isolates with message passing. | **Trade-off:** Arenas, `SharedRef<T>`, and globals cannot be shared directly across OS threads. In exchange, data races are impossible and standard refcounts avoid atomic overhead. |
+| **Shared-memory concurrency** | Multi-threaded shared state via `Send`/`Sync` and `Arc<Mutex<T>>`. | Planned share-nothing thread-local isolates with message passing (native AOT roadmap). | **Trade-off:** Arenas, `SharedRef<T>`, and globals will not be shared directly across OS threads. In exchange, data races are impossible and standard refcounts avoid atomic overhead. |
 | **Interior reference returns** | Can return references to struct fields using matching lifetimes (`fn get<'a>(&'a self) -> &'a Field`). | Statically forbidden. Structs must be returned by value (via RVO) or copied. | **Trade-off:** Prevents returning zero-copy sub-field references from local stack allocations. In exchange, eliminates dangling references and lifetime parameters. |
 | **Dynamic proto indirection** | Flat memory layouts; all layout known statically. | Standard `struct`s are flat; `proto` types use lookup and shadow tables. | **Trade-off:** Cloned `proto` property lookups carry minor pointer-chasing overhead. In exchange, grants dynamic live state delegation. |
-| **Closed vs. open polymorphism** | Trait objects (`dyn Trait`) can be extended across crates without recompilation (open set). | Closed tagged unions for `[Trait]` within modules; explicit `Dynamic<Trait>` for open boundaries. | **Trade-off:** Internal collections require whole-program or module visibility of implementors for zero-vtable optimization. `Dynamic<Trait>` explicitly opts into vtables when crossing open library boundaries. |
+| **Closed vs. open polymorphism** | Trait objects (`dyn Trait`) can be extended across crates without recompilation (open set). | Closed tagged unions for `[Trait]` within modules; planned explicit `Dynamic<Trait>` for open boundaries (native AOT roadmap). | **Trade-off:** Internal collections require whole-program or module visibility of implementors for zero-vtable optimization. `Dynamic<Trait>` will explicitly opt into vtables when crossing open library boundaries. |
 | **Toolchain & native target** | Mature LLVM native compiler producing optimized machine code. | Transpiles to Python / Lua 5.1; experimental LLVM generator in progress. | **Trade-off:** Sapphire prioritizes fast prototyping, host engine integration (e.g. Love2D), and syntax stabilization before finalizing its native Rust/LLVM compiler. |
 
 ## 4. Feature-by-feature comparison matrix
@@ -220,12 +226,12 @@ where Rust chooses absolute fine-grained control:
 | Feature | Rust | Sapphire | Sapphire advantage / difference |
 | :--- | :--- | :--- | :--- |
 | **Reference syntax** | Explicit `&T`, `&mut T` | Passed by constant reference by default; `var` for mutable parameters | Clean syntax without visual pointer markers |
-| **Lifetime annotations** | Mandatory for reference-holding structs and cross-scope borrows (`'a`) | None | Eliminates lifetime annotations via call-site exclusivity and owned storage |
-| **Aliasing rules** | Static borrow checker (`&T` XOR `&mut T` across entire lifetimes) | Scope-bound call-site exclusivity + collection iteration freeze | Focused, predictable rules without cross-struct `'a` cascades |
+| **Lifetime annotations** | Mandatory for reference-holding structs and cross-scope borrows (`'a`) | None | Eliminates lifetime annotations via call-site exclusivity, NLL scoped local borrows, and owned fields/collections |
+| **Aliasing rules** | Static borrow checker (`&T` XOR `&mut T` across entire lifetimes) | Scope-bound call-site exclusivity + NLL scoped local borrows + collection iteration freeze | Focused, predictable rules without cross-struct `'a` cascades |
 | **Cyclic / graph data** | Requires `Rc<RefCell<T>>`, unsafe, or index generational arenas | Mutable `proto` / `struct` in `var` `Arena`; read-only `SharedRef<T>` / `WeakRef<T>` | Direct state delegation in arenas without `RefCell` runtime panics |
 | **Structural reuse** | Composition only; manual forwarding boilerplate | Syntactic delegation (`struct Child: Parent`) with auto-forwarding | Zero-vtable code reuse without forwarding boilerplate |
 | **Up-casting** | Not allowed on structs; allowed via `dyn Trait` | Strictly forbidden (`Child as Parent` rejected) | Eliminates object slicing and method override ambiguity |
-| **Dynamic dispatch** | Vtables via `dyn Trait` fat pointers | Zero vtables by default; monomorphized traits and closed tagged unions; opt-in `Dynamic<Trait>` | Eliminates vtables in application code while preserving open-boundary ABI flexibility |
+| **Dynamic dispatch** | Vtables via `dyn Trait` fat pointers | Zero vtables by default; monomorphized traits and closed tagged unions; planned opt-in `Dynamic<Trait>` (native roadmap) | Eliminates vtables in application code while preserving open-boundary ABI flexibility |
 | **Iteration & dev loops** | Full native recompile; no hot reload | Live hot-reloading (`--dev`) with in-place metatable patching | Instant game/simulation tweaking without state loss |
 | **Optional unwrapping** | `if let Some(x) = opt`, `match`, `?` | `if let x ?= opt`, `guard let x ?= opt else`, `??`, `?.` | Swift-style readability; un-indented guard promotion |
 | **Destructors & RAII** | `Drop::drop` | Move-only `__del__()` (with RVO & drop flags) and lexical `{ ... }` blocks | Deterministic LIFO scope destruction without exception overhead |

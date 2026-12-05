@@ -32,7 +32,7 @@ For full syntax, types, and Love2D bindings, consult the `sapphire-lang` skill (
 * `sapphire/` — Compiler, AST, semantic analyzer, transpilers, CLI, and LSP (see `sapphire/AGENTS.md` and [`docs/compiler.md`](docs/compiler.md)).
 * `sapphire/lib/` — Sapphire standard library (`sapphire/lib/std/`) and Love2D bindings (`sapphire/lib/love2d/`).
 * `samples/` & `testing/` — Sample programs and cross-backend E2E tests.
-* `docs/` — Language docs ([`SPEC.md`](docs/SPEC.md), [`style_guide.md`](docs/style_guide.md), [`development.md`](docs/development.md), [`builtins.md`](docs/builtins.md), [`testing.md`](docs/testing.md), [`docs/AGENTS.md`](docs/AGENTS.md)).
+* `docs/` — Language docs (see [`docs/README.md`](docs/README.md), [`SPEC.md`](docs/SPEC.md), [`design.md`](docs/design.md), [`quickstart.md`](docs/quickstart.md), [`style_guide.md`](docs/style_guide.md), [`development.md`](docs/development.md), [`builtins.md`](docs/builtins.md), [`stdlib.md`](docs/stdlib.md), [`host_interop.md`](docs/host_interop.md), [`testing.md`](docs/testing.md), [`roadmap.md`](docs/roadmap.md), [`ai_agents.md`](docs/ai_agents.md), `*_comparison.md`, and [`docs/AGENTS.md`](docs/AGENTS.md)).
 * `web/` — Astro documentation & playground site ([`web/AGENTS.md`](web/AGENTS.md)).
 
 ## 4. Essential Commands
@@ -42,8 +42,9 @@ For full syntax, types, and Love2D bindings, consult the `sapphire-lang` skill (
 pipenv run test
 pipenv run test-fast
 
-# Lint & coverage (Python statement+branch gate and Lua stdlib report)
+# Lint, typecheck & coverage (Python statement+branch gate and Lua stdlib report)
 pipenv run lint
+pipenv run typecheck
 pipenv run coverage
 pipenv run coverage-lua
 
@@ -65,6 +66,7 @@ pipenv run sapphire samples/overview.sp -t lua
 * **Markdown conventions**: Keep lines ≤ 80 characters (except links), use sentence case for headings, avoid horizontal rules (`---`), and ensure any edited complete Sapphire sample in Markdown compiles cleanly.
 * **Phased planning**: For cross-cutting compiler or specification initiatives spanning multiple subsystems, structure plans into small, independently testable phases and pause after each phase for review unless asked to run continuously.
 * **Pre-Completion Checklist**:
+  * [ ] `pipenv run lint` and `pipenv run typecheck` pass with zero errors.
   * [ ] `pipenv run test` passes with zero failures, zero errors, and no unexpected skipped tests.
   * [ ] Affected e2e/integration tests pass across all relevant backends.
   * [ ] Any edited complete Sapphire sample code in Markdown files compiles correctly.

@@ -290,7 +290,7 @@ modules, samples, and Sapphire source files should adhere to these guidelines.
       let empty_ids: [int] = [];
       var visited: [String: bool] = {};
       var active_sprite: Sprite?;  // Avoid unneeded ` = none`
-      let scene: [Renderable] = [sprite];
+      let scene: [Renderable] = [copy sprite];
       active_sprite = sprite;
       print(f"{empty_ids.size()} {visited.size()} {scene.size()}");
     }

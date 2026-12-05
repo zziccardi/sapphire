@@ -104,17 +104,20 @@ call.
   mutating methods and field mutations at any projection depth.
   `let r = Ref(...)` freezes inner fields and `var func` calls (use
   `var r = Ref(...)` when mutability is required).
-- **Module-level `var` global reentrancy**: Non-primitive mutable module-level
-  `var` bindings cannot be passed by reference if exported or if the callee
-  reads or mutates them in its transitive call graph; top-level non-aliased
-  method calls (`submit_btn.render()`) and `let` constants remain valid.
+- **Module-level `var` global reentrancy**: Module-level mutable `var` bindings
+  cannot be exported; a module-private non-primitive `var` binding cannot be
+  passed by reference if the callee reads or mutates it in its transitive call
+  graph. Top-level non-aliased method calls (`submit_btn.render()`) and `let`
+  constants remain valid.
 - Avoid cyclic back-pointers (such as `entity.entity_store = self`) where an
   entity method mutates its owning container.
 
 ## 3. Types, Optionals & Casts
 
 ### Primitive Types & Casts (`as`)
-- Primitives: `int`, `float`, `bool`, `String`, `none`, `void`.
+- Primitives (passed by value): `int`, `float`, `bool`, `none`, `void`.
+  (`String` is an immutable built-in reference type passed by constant reference
+  by default.)
 - `int` widens implicitly to `float`.
 - Explicit infallible casts use `as`:
   - Numeric: `(damage as float)`, `(x as int)`.
@@ -133,12 +136,15 @@ call.
   - Struct up-casting (`enemy as Character` is strictly prohibited; use traits).
 
 ### Collections & Standard Math
-- **Arrays (`[T]` or `Array<T>`)**: 0-indexed.
+- **Arrays (`[T]`, fixed-size `[T; N]`, or legacy `Array<T>`)**: 0-indexed
+  (negative indices wrap from the end). Fixed-size arrays (`let rgb: [int; 3] =
+  [255, 128, 0];`) reject length-changing mutators and check constant indices at
+  compile time.
   - `arr[i]` panics on out-of-bounds; `arr.get(i)` returns `T?`.
   - Methods: `.size()`, `.empty()`, `.push(v)`, `.pop()`, `.insert(i, v)`,
-    `.remove(i)`, `.clear()`, `.contains(v)`, `.map(fn)`, `.filter(fn)`,
-    `.reduce(initial, fn)`, `.reverse(in_place = false)`,
-    `.slice(start, end = none)`, and
+    `.remove(i)`, `.clear()`, `.contains(v)`, `.join(sep = none)`,
+    `.swap(i, j)`, `.map(fn)`, `.filter(fn)`, `.reduce(initial, fn)`,
+    `.reverse(in_place = false)`, `.slice(start, end = none)`, and
     `.sort(by = none, reverse = false, in_place = false)` (where `by` is an
     optional `(T, T) -> int` comparator returning `< 0`, `0`, or `> 0`). Prefer
     built-in `.sort(by = ..., in_place = true)`, `.reverse(in_place = true)`,
@@ -148,9 +154,10 @@ call.
   - Methods: `.size()`, `.empty()`, `.contains(k)`, `.keys()`, `.values()`,
     `.insert(k, v)`, `.get_or_insert(k, default)`, `.remove(k)`, `.clear()`.
 - **Generic `std.math`**: `math.abs<T>`, `math.min<T>`, `math.max<T>`,
-  `math.safe_div<T>`, `math.floor<T>`, `math.ceil<T>`, `math.sqrt<T>`, and
-  `math.pow<T>` are generic over both `int` and `float`—use `math.abs(x)`
-  directly for floats rather than defining custom `abs_float` helpers.
+  `math.safe_div<T>`, `math.floor<T>`, `math.ceil<T>`, `math.sqrt<T>`,
+  `math.pow<T>`, and `math.log<T>(x, base = none)` are generic over both `int`
+  and `float`—use `math.abs(x)` directly for floats rather than defining custom
+  `abs_float` helpers.
 
 ### Null Safety & Optionals
 - Nullable type: `T?`. Empty literal is `none` (never `nil`).
@@ -407,17 +414,19 @@ var elite_goblin = clone base_goblin {
 
 ### Love2D Bindings (`sapphire/lib/love2d/`) & Trait Rules
 - **Host API Traits (`static func`)**: `graphics.Graphics`, `timer.Timer`,
-  `keyboard.Keyboard`, and `mouse.Mouse` declare module functions with
-  `static func` (transpiling to Lua dot syntax `love.graphics.rectangle(...)`).
+  `keyboard.Keyboard`, `mouse.Mouse`, and `event.Event` declare module functions
+  with `static func` (transpiling to Lua dot syntax
+  `love.graphics.rectangle(...)`).
 - **Resource Handle Traits (implicit `self`)**: `graphics.Image`, `graphics.Quad`,
   `graphics.Canvas`, `graphics.Font`, `mouse.Cursor`, and `joystick.Joystick`
   use `func` / `var func` without `self` (transpiling to Lua colon syntax
   `quad:getViewport()`), while module traits use `static func` (transpiling to
   Lua dot syntax). Explicit `self` in parameter lists is a compiler error.
 - **String Enums (`lib.love2d.enums`)**: Includes `DrawMode`, `FilterMode`,
-  `WrapMode`, `AlignMode`, `ArcMode`, `KeyCode` (full Love2D `KeyConstant` set:
-  `A`–`Z`, `Num0`–`Num9`, `F1`–`F12`, navigation/editing, modifiers/locks,
-  punctuation, numpad, and misc keys), `GamepadButton`, and `GamepadAxis`.
+  `WrapMode`, `AlignMode`, `ArcMode`, `HintingMode`, `KeyCode` (full Love2D
+  `KeyConstant` set: `A`–`Z`, `Num0`–`Num9`, `F1`–`F12`, navigation/editing,
+  modifiers/locks, punctuation, numpad, and misc keys), `GamepadButton`, and
+  `GamepadAxis`.
 - **Quad-less `love.graphics.draw` (`drawImageAt` / `drawCanvasAt`)**: Never
   pass `none` (`nil`) as `quad` to `drawImage` / `drawCanvas` — Love2D rejects
   `nil` in argument #2 (`Quad expected, got nil`). Branch on `if let quad ?=
@@ -485,12 +494,13 @@ impl testing.TestCase for MathTestSuite {
 
 ## 8. Performance & Writing Efficient Sapphire Code
 
-- **In-place nested container mutation (`if var`)**: Assigning a local map,
-  array, or struct back into a container (`grid[y] = row`) triggers a value
-  copy to preserve value semantics. Inside a loop over columns,
-  copy-out/write-back (`var row = grid.get(y) ?? {}; row[x] = true;
-  grid[y] = row;`) turns row population into O(W^2) table copying. Mutate
-  existing inner containers in place via `if var`:
+- **In-place nested container mutation (`if var`)**: Avoid copying an inner
+  container out (`var row = copy ...; row[x] = true; grid[y] = row;`) inside a
+  loop over columns, which turns row population into O(W^2) table copying.
+  Mutate existing inner containers in place via `if var` (note that assigning an
+  owned local container into `grid[y] = row` implicitly moves `row` with zero
+  copy overhead, whereas mutating an existing entry in place via `if var` avoids
+  both copying and re-hashing):
   ```sapphire
   func set_coord_flag(x: int, y: int, var grid: [int: [int: bool]]) {
     if var row ?= grid.get(y) {
@@ -533,8 +543,9 @@ or Lua:
   standalone `if`/`while`/`for`/statement-`match` blocks and `export { ... }`
   manifests). Every `match` arm uses `->` and ends with `,`; wildcard is
   `... ->`; value-producing block arms return via `yield <expr>;`.
-- **Parameter order**: Immutable (`const`) parameters first, mutable (`var`)
-  parameters next, defaulted parameters last.
+- **Parameter order**: Defaulted parameters must come last (enforced by the
+  compiler); by style convention, place immutable parameters before mutable
+  (`var`) parameters.
 - **No struct up-casting**: `Child as Parent` is prohibited; use `trait`s.
 - **Optional chaining**: Repeat `?.` on every hop after the first (`a?.b()?.c`);
   do not chain `?.` into `?[idx]` (unwrap with `if let` first).

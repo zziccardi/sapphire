@@ -50,3 +50,5 @@ rendered docs and try code in the browser at
   AOT backend roadmap, and post-0.1 language exploration.
 * [development.md](development.md) — Local development setup, test commands,
   and tooling workflow.
+* [releases/v0.1.0.md](releases/v0.1.0.md) — `v0.1.0` release notes and
+  feature overview.

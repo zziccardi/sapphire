@@ -13,7 +13,7 @@ These rules supplement the root `AGENTS.md` when working on the Sapphire compile
      ▼ (sapphire/parser/ast_builder.py)
 [Abstract Syntax Tree (AST)]
      │
-     ▼ (sapphire/semantics/type_checker.py, arena_checker.py, generics_checker.py)
+     ▼ (sapphire/semantics/type_checker.py, borrow_checker.py, arena_checker.py, generics_checker.py, ...)
 [Typed AST, SemanticContext & Symbol Table]
      │
      ▼ (sapphire/code_gen/transpiler_registry.py)
@@ -32,13 +32,16 @@ These rules supplement the root `AGENTS.md` when working on the Sapphire compile
      Ensure all four generated files (`SapphireLexer.py`, `SapphireParser.py`, `SapphireListener.py`, `SapphireVisitor.py`) are updated.
   2. Update `sapphire/parser/ast.py` and `sapphire/parser/ast_builder.py`.
   3. Update `sapphire/semantics/type_checker.py` and `sapphire/semantics/symbol_table.py`.
-  4. Update both `sapphire/code_gen/python_transpiler.py` and `sapphire/code_gen/lua_transpiler.py`.
+  4. Update `sapphire/code_gen/base_transpiler.py`, the Python and Lua
+     transpilers/emitters (`python_transpiler.py`, `python_expr_emitter.py`,
+     `python_stmt_emitter.py`, `lua_transpiler.py`, `lua_expr_emitter.py`,
+     `lua_stmt_emitter.py`), and `sapphire/code_gen/llvm_transpiler.py`.
   5. Regenerate the VS Code TextMate grammar via `python3 tools/vscode-extension/scripts/generate_grammar.py`.
   6. Add or update unit tests in `sapphire/` and end-to-end tests in `testing/e2e/`.
 
 ## 2. Semantic & Runtime Invariants
 * Preserve existing semantic and codegen helpers when adding orthogonal checks rather than rewriting unrelated passes.
-* **Slotted AST, Symbol, Type, and SemanticContext models**: `ASTNode`, `SourceSpan`, `NamedSpan` (`sapphire/parser/ast.py`), and `SemanticContext` dataclasses use `@dataclass(..., slots=True)` (`eq=False` on `ASTNode` for identity hashing in `dict[ASTNode, ...]` side-tables); `Symbol`, `Type`, `StructField`, and `StructMethod` use `__slots__`. Never monkey-patch undeclared attributes onto them. Any `init=False` `ASTNode` subclass must declare all instance fields as class-body annotations and call `self._init_base_fields()` at the start of `__init__`. Never traverse AST nodes via `node.__dict__` or `vars(node)` — use `node.iter_fields()` or `dataclasses.fields(node)`. Store parser/LSP positions in `SourceSpan`/`NamedSpan` (never ad-hoc `*_line`/`*_column`/`*_length` or `*_info` dicts).
+* **Slotted AST, Symbol, Type, and `semantic_context.py` metadata models**: `ASTNode`, `SourceSpan`, `NamedSpan` (`sapphire/parser/ast.py`), and the metadata record dataclasses in `sapphire/semantics/semantic_context.py` (`CallResolution`, `MemberResolution`, `StructInitializerPlan`, `ClosureCaptures`) use `@dataclass(..., slots=True)` (`eq=False` on `ASTNode` for identity hashing in `dict[ASTNode, ...]` side-tables); `Symbol`, `Type`, `StructField`, and `StructMethod` use `__slots__`. Never monkey-patch undeclared attributes onto them. Any `init=False` `ASTNode` subclass must declare all instance fields as class-body annotations and call `self._init_base_fields()` at the start of `__init__`. Never traverse AST nodes via `node.__dict__` or `vars(node)` — use `node.iter_fields()` or `dataclasses.fields(node)`. Store parser/LSP positions in `SourceSpan`/`NamedSpan` (never ad-hoc `*_line`/`*_column`/`*_length` or `*_info` dicts).
 * **Static typing over `getattr`/`hasattr`/`setattr`**: Prefer declared typed fields and `isinstance(...)` narrowing across parser, semantics, codegen, and LSP; reserve dynamic attribute lookup for visitor `visit_<Class>` dispatch, `ASTNode.iter_fields()` / `dataclasses.fields()`, `__abstractmethods__`, and external boundaries (`argparse.Namespace`, `pygls`). Store all semantics-to-codegen metadata in `SemanticContext` (auto-bound from `ProgramNode.semantic_context` when omitted), query types via `self.get_inferred_type(node)`, and use `BaseTranspiler`'s stackable `OutputBuffer` / `EmitterState` (`scoped_buffer`, `capture_expr`) instead of spawning sub-transpilers.
 * Core diagnostics and stable `ErrorCode` constants live in `sapphire/common/diagnostics.py` and `sapphire/common/error_codes.py` — never import `sapphire.cli.*` from parser or semantics modules. In `TypeChecker._make_diagnostic()`, always run `_infer_diagnostic_metadata()` before falling back to `classify_error_code()` so fix-it hints are preserved.
 * Follow Sapphire syntax conventions: generic trait impls use `impl Trait for Struct<T>` (never `impl<T>`); never use `new` for constructors or runtime helpers (use `__init__` / `.init`); the built-in string type is capitalized `String`.
@@ -54,8 +57,8 @@ These rules supplement the root `AGENTS.md` when working on the Sapphire compile
 ## 3. Python Code Quality Standards
 * Target Python `>=3.12` with PEP 585/604 annotations (`list[...]`, `dict[...]`, `T | None`), 2-space indent, and ≤ 80-char lines on production code (enforced by `pipenv run lint` with Ruff `["E", "F", "B", "I", "W", "UP"]` and `pipenv run typecheck` with Pyright). Avoid wildcard imports (`import *`) and import-time `sys.path` mutations.
 * **Typed mixins**: Use `if TYPE_CHECKING:` host base classes (`_TypeCheckerBase`, `_PythonTranspilerBase`, `_LuaTranspilerBase`) on visitor/emitter mixins. Inherit `_TypeCheckerBase` only on root mixins (`MemberAccessVisitorMixin`, `ControlFlowVisitorMixin`) so subclasses inherit it transitively without MRO conflicts.
-* **Module size**: Aim for a soft maximum of ~1,000 lines per non-test implementation file in `sapphire/` (excluding `sapphire/parser/gen/`). Split larger analyzers or transpilers into cohesive mixins/helpers (e.g., `*_visitor.py`, `*_emitter.py`, `*_runtime.py`), re-export public symbols from the original module for backward compatibility, and use `type(self)()` rather than hardcoding the concrete transpiler class inside emitter mixins.
-* **Function size & comments**: Aim for soft maximums of ~50–80 lines for standard functions/helpers and ~80–120 lines for AST visitors/dispatchers (splitting multi-responsibility blocks rather than adding `# 1. ...` section banners). Add inline comments for "why, not what": cross-pass AST attributes, ownership/freeze/escape invariants, target-backend asymmetries (e.g. Lua 1-based indexing), and ordering constraints.
+* **Module size**: Aim for a soft maximum of ~1,000 lines per non-test implementation file in `sapphire/` (excluding `sapphire/parser/gen/`). Split larger analyzers or transpilers into cohesive mixins/helpers (e.g., `*_visitor.py`, `*_emitter.py`, `*_runtime.py`), and re-export public symbols from the original module for backward compatibility.
+* **Function size & comments**: Aim for soft maximums of ~50–80 lines for standard functions/helpers and ~80–120 lines for AST visitors/dispatchers (splitting multi-responsibility blocks rather than adding `# 1. ...` section banners). Add inline comments for "why, not what": cross-pass `SemanticContext` side-tables, ownership/freeze/escape invariants, target-backend asymmetries (e.g. Lua 1-based indexing), and ordering constraints.
 
 ## 4. Testing & Verification Standards
 * **No test masking via `self.skipTest()`**: Only skip tests if optional prerequisite binaries (e.g. `lua`) are genuinely absent from `PATH`. Never catch runtime errors or non-zero exit codes to call `self.skipTest()`; failures must fail with `self.fail()`.
