@@ -72,4 +72,9 @@ pipenv run sapphire samples/overview.sp -t lua
 
 ## 6. Planning (`/plan`)
 
-Whenever `/plan` is used, always generate the plan as an artifact rather than outputting it only inline in chat.
+* Whenever `/plan` is used, always generate the plan as an artifact rather than
+  outputting it only inline in chat.
+* Never start implementing or modifying workspace files after receiving plan
+  comments or answers to open questions. Update the plan artifact to reflect
+  the feedback, stop, and wait for explicit user confirmation (e.g., "proceed",
+  "go ahead", "implement") before making code changes.

@@ -993,10 +993,12 @@ def _build_lua_test_harness(
   lib_dir = os.path.abspath(
     find_sapphire_lib_dir() or os.path.join(workspace_root, "sapphire", "lib")
   )
+  lib_parent = os.path.dirname(lib_dir)
   sp_dir = os.path.dirname(os.path.abspath(sp_file))
   out_dir = os.path.dirname(os.path.abspath(out_lua))
   esc_workspace_root = _escape_lua_string(workspace_root)
   esc_lib_dir = _escape_lua_string(lib_dir)
+  esc_lib_parent = _escape_lua_string(lib_parent)
   esc_sp_dir = _escape_lua_string(sp_dir)
   esc_out_dir = _escape_lua_string(out_dir)
   esc_out_lua = _escape_lua_string(out_lua)
@@ -1004,10 +1006,12 @@ def _build_lua_test_harness(
 
   pkg_path = (
     f'package.path = "{esc_out_dir}/?.lua;{esc_out_dir}/?/init.lua;'
-    f"{esc_workspace_root}/?.lua;"
-    f"{esc_workspace_root}/?/init.lua;"
     f"{esc_lib_dir}/?.lua;"
     f"{esc_lib_dir}/?/init.lua;"
+    f"{esc_lib_parent}/?.lua;"
+    f"{esc_lib_parent}/?/init.lua;"
+    f"{esc_workspace_root}/?.lua;"
+    f"{esc_workspace_root}/?/init.lua;"
     f'{esc_sp_dir}/?.lua;{esc_sp_dir}/?/init.lua;" .. package.path'
   )
   dofile_stmt = (
