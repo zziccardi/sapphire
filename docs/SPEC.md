@@ -1126,10 +1126,9 @@ struct Player: Position, Health {
 * **Method forwarding**: Inherent methods and trait implementations from parent
   structures are forwarded statically at compile time. Child `impl` blocks may
   override parent methods (and call `Parent.method(self, ...)` via qualified
-  ancestor dispatch). Conflicting inherited trait methods across multiple
-  parents produce a compile-time ambiguity error requiring an explicit child
-  override; inherent method lookup resolves in parent declaration order unless
-  overridden.
+  ancestor dispatch). Conflicting inherited methods (both inherent and trait)
+  across multiple parents produce a compile-time ambiguity error requiring an
+  explicit child override.
 * **Conflict prevention**: Duplicate field names across parents or between
   parent and child produce a compile-time `SemanticError`.
 * **Circular inheritance**: Circular struct delegation is strictly forbidden.
