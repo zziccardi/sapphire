@@ -322,8 +322,8 @@ impl Node {
       arr_vals = [rng.choice(["none", "0", "3", "-2", "8"]) for _ in range(4)]
       map_a = rng.choice(["none", "0", "5", "-4"])
       map_b = rng.choice(["none", "0", "9", "-1"])
-      idx1 = rng.choice([0, 1, 2, 3, -1, -2, -4])
-      idx2 = rng.choice([0, 1, -1, -3])
+      idx1 = rng.choice([0, 1, 2, 3])
+      idx2 = rng.choice([0, 1, -1, 4])
       key1 = rng.choice(['"a"', '"b"', '"missing"'])
       key2 = rng.choice(['"a"', '"b"'])
       delta1 = rng.choice([-3, 0, 4, 7])

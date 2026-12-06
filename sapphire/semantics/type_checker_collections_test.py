@@ -200,13 +200,14 @@ class TestTypeCheckerCollections(TypeCheckerTestBase, unittest.TestCase):
       """)
     self.assertIn("Array index out of bounds: index 3 is out of bounds for array of size 3.", str(ctx.exception))
 
-    # 2. Valid negative indexing and out of bounds negative index on array literal
-    self._check("""
-    func test() {
-      let last = [10, 20, 30][-1];
-      let first = [10, 20, 30][-3];
-    }
-    """)
+    # 2. Negative indexing is rejected at compile time
+    with self.assertRaises(SemanticError) as ctx:
+      self._check("""
+      func test() {
+        let last = [10, 20, 30][-1];
+      }
+      """)
+    self.assertIn("Negative array index -1 is not allowed", str(ctx.exception))
 
     with self.assertRaises(SemanticError) as ctx:
       self._check("""
@@ -214,7 +215,7 @@ class TestTypeCheckerCollections(TypeCheckerTestBase, unittest.TestCase):
         let x = [10, 20, 30][-4];
       }
       """)
-    self.assertIn("Array index out of bounds: index -4 is out of bounds for array of size 3.", str(ctx.exception))
+    self.assertIn("Negative array index -4 is not allowed", str(ctx.exception))
 
     # 3. Out of bounds index on array variable
     with self.assertRaises(SemanticError) as ctx:
@@ -236,26 +237,27 @@ class TestTypeCheckerCollections(TypeCheckerTestBase, unittest.TestCase):
       """)
     self.assertIn("Array index out of bounds: index 10 is out of bounds for array of size 3.", str(ctx.exception))
 
-    # 5. Valid constant indexing
+    # 5. Valid constant indexing and .first() / .last()
     self._check("""
     func test() {
       let arr = [10, 20, 30];
       let first = arr[0];
       let last = arr[2];
-      let back = arr[-1];
+      let opt_first: int? = arr.first();
+      let opt_last: int? = arr.last();
     }
     """)
 
   def test_fixed_size_array_type_checking(self):
     """Verifies semantic analysis and bounds rules for [T; N] fixed-size arrays."""
-    # 1. Valid declaration, literal assignment, and indexing
+    # 1. Valid declaration, literal assignment, indexing, and first/last
     self._check("""
     func test() {
       let scores: [int; 3] = [95, 88, 72];
       let first = scores[0];
       let last = scores[2];
-      let back = scores[-1];
-      let front_neg = scores[-3];
+      let opt_first: int? = scores.first();
+      let opt_last: int? = scores.last();
     }
     """)
 
@@ -278,15 +280,15 @@ class TestTypeCheckerCollections(TypeCheckerTestBase, unittest.TestCase):
       """)
     self.assertIn("Array index out of bounds: index 3 is out of bounds for array of size 3.", str(ctx.exception))
 
-    # 4. Constant out of bounds negative index
+    # 4. Constant negative index rejected
     with self.assertRaises(SemanticError) as ctx:
       self._check("""
       func test() {
         let scores: [int; 3] = [95, 88, 72];
-        let val = scores[-4];
+        let val = scores[-1];
       }
       """)
-    self.assertIn("Array index out of bounds: index -4 is out of bounds for array of size 3.", str(ctx.exception))
+    self.assertIn("Negative array index -1 is not allowed", str(ctx.exception))
 
     # 5. Assignable from [T; N] to unbounded [T]
     self._check("""

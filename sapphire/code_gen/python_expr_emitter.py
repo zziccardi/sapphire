@@ -558,9 +558,31 @@ class PythonExprMixin(_PythonTranspilerBase):
     self.emit("}")
 
   def visit_IndexExprNode(self, node: IndexExprNode) -> None:
+    from sapphire.semantics.types import (
+      ArrayType,
+      OptionalType,
+      RefType,
+      SharedRefType,
+    )
+
     self.visit(node.array)
     self.emit("[")
-    self.visit(node.index)
+    arr_t = self.get_inferred_type(node.array)
+    while isinstance(arr_t, (OptionalType, RefType, SharedRefType)):
+      arr_t = (
+        arr_t.base_type if isinstance(arr_t, OptionalType) else arr_t.inner_type
+      )
+    is_non_neg_lit = (
+      isinstance(node.index, LiteralNode)
+      and node.index.lit_type == "int"
+      and int(node.index.value) >= 0
+    )
+    if isinstance(arr_t, ArrayType) and not is_non_neg_lit:
+      self.emit("_sapphire_array_idx(")
+      self.visit(node.index)
+      self.emit(")")
+    else:
+      self.visit(node.index)
     self.emit("]")
 
   def visit_StructInitializerNode(self, node: StructInitializerNode) -> None:

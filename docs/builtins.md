@@ -365,7 +365,9 @@ Sapphire provides standard methods on `Array` instances (`[T]` and `[T; N]`).
 | `size(): int` | Returns the total number of elements in the array. |
 | `empty(): bool` | Returns `true` if `size() == 0`, otherwise `false`. |
 | `contains(element: T): bool` | Returns `true` if `element` exists in the array, otherwise `false`. |
-| `get(index: int): T?` | Safely retrieves element at `index` (negative indices wrap from the end), returning `none` if `index < -size()` or `index >= size()`. |
+| `get(index: int): T?` | Safely retrieves element at non-negative `index`, returning `none` if `index < 0` or `index >= size()`. |
+| `first(): T?` | Returns the first element (`none` if the array is empty; returns `T??` for `[T?]`). |
+| `last(): T?` | Returns the last element (`none` if the array is empty; returns `T??` for `[T?]`). |
 | `map<U>(fn: (T) -> U, in_place: bool = false): [U]` | Returns an array by applying `fn` to each element (preserves `[U; N]` on fixed-size arrays). Mutates `self` in place when `in_place = true` (requires `U == T`). |
 | `filter(fn: (T) -> bool, in_place: bool = false): [T]` | Returns a dynamic array containing elements for which `fn` returns `true`. Mutates `self` in place when `in_place = true` (rejected at compile time on fixed-size `[T; N]`). |
 | `reduce<U>(initial: U, fn: (acc: U, item: T) -> U, reverse: bool = false): U` | Accumulates elements using `fn` starting from `initial`. Iterates right-to-left when `reverse = true`. |
@@ -406,7 +408,7 @@ Sapphire provides standard methods on `Array` instances (`[T]` and `[T; N]`).
 
 * **`get(index: int): T?`**
 
-  Safely accesses the element at `index`. Negative indices wrap from the end (`-1` is the last element); returns `none` if `index < -size()` or `index >= size()`.
+  Safely accesses the element at 0-based non-negative `index`; returns `none` if `index < 0` or `index >= size()` (returns `T??` for `[T?]`).
   ```sapphire
   let items = [10, 20, 30];
   if let val ?= items.get(1) {

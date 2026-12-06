@@ -86,6 +86,7 @@ do
   local _math_floor = math.floor
   local _math_ceil = math.ceil
   local _math_fmod = math.fmod
+  local _math_huge = math.huge
   local _str_byte = string.byte
   local _str_find = string.find
   local _str_sub = string.sub
@@ -963,10 +964,16 @@ do
     if _type(v) == "boolean" then return v and 1 or 0 end
     local n = _tonumber(v)
     if not n then return 0 end
+    if n ~= n or n == _math_huge or n == -_math_huge then
+      _error("Cannot convert non-finite float (NaN or Inf) to int")
+    end
     if n >= 0 then return _math_floor(n) else return _math_ceil(n) end
   end
 
   _SP_RT._sapphire_trunc = function(n)
+    if n ~= n or n == _math_huge or n == -_math_huge then
+      _error("Cannot convert non-finite float (NaN or Inf) to int")
+    end
     if n >= 0 then return _math_floor(n) else return _math_ceil(n) end
   end
 
@@ -1026,30 +1033,39 @@ do
     return #arr == 0
   end
 
+  local function _maybe_cow_wrap(orig, key, val)
+    if _type(val) == "table" and _type(orig) == "table" and _getmetatable(orig) == _COW_MT then
+      return _create_cow_proxy(orig, key, val)
+    end
+    return val
+  end
+
   _SP_RT._sapphire_array_at = function(arr, index)
+    local orig = arr
     arr = _unwrap_read(arr)
     local len = #arr
-    local idx_1 = index < 0 and (len + index + 1) or (index + 1)
+    local idx_1 = index + 1
     if idx_1 < 1 or idx_1 > len then
       _error("Array index out of bounds: " .. _tostring(index) .. " (size " .. _tostring(len) .. ")")
     end
-    return _unwrap_opt(arr[idx_1])
+    return _maybe_cow_wrap(orig, idx_1, _unwrap_opt(arr[idx_1]))
   end
 
   _SP_RT._sapphire_array_at_val = function(arr, index)
+    local orig = arr
     arr = _unwrap_read(arr)
     local len = #arr
-    local idx_1 = index < 0 and (len + index + 1) or (index + 1)
+    local idx_1 = index + 1
     if idx_1 < 1 or idx_1 > len then
       _error("Array index out of bounds: " .. _tostring(index) .. " (size " .. _tostring(len) .. ")")
     end
-    return arr[idx_1]
+    return _maybe_cow_wrap(orig, idx_1, arr[idx_1])
   end
 
   _SP_RT._sapphire_array_set = function(arr, index, val)
     arr = _unwrap_write(arr)
     local len = #arr
-    local idx_1 = index < 0 and (len + index + 1) or (index + 1)
+    local idx_1 = index + 1
     if idx_1 < 1 or idx_1 > len then
       _error("Array index out of bounds: " .. _tostring(index) .. " (size " .. _tostring(len) .. ")")
     end
@@ -1060,7 +1076,7 @@ do
   _SP_RT._sapphire_array_set_val = function(arr, index, val)
     arr = _unwrap_write(arr)
     local len = #arr
-    local idx_1 = index < 0 and (len + index + 1) or (index + 1)
+    local idx_1 = index + 1
     if idx_1 < 1 or idx_1 > len then
       _error("Array index out of bounds: " .. _tostring(index) .. " (size " .. _tostring(len) .. ")")
     end
@@ -1071,7 +1087,7 @@ do
   _SP_RT._sapphire_array_ref = function(arr, index)
     arr = _unwrap_write(arr)
     local len = #arr
-    local idx_1 = index < 0 and (len + index + 1) or (index + 1)
+    local idx_1 = index + 1
     if idx_1 < 1 or idx_1 > len then
       _error("Array index out of bounds: " .. _tostring(index) .. " (size " .. _tostring(len) .. ")")
     end
@@ -1085,12 +1101,13 @@ do
   end
 
   _SP_RT._sapphire_array_get_val = function(arr, index)
+    local orig = arr
     arr = _unwrap_read(arr)
     if arr == nil then return nil end
     local len = #arr
-    local idx_1 = index < 0 and (len + index + 1) or (index + 1)
+    local idx_1 = index + 1
     if idx_1 >= 1 and idx_1 <= len then
-      return arr[idx_1]
+      return _maybe_cow_wrap(orig, idx_1, arr[idx_1])
     end
     return nil
   end
@@ -1350,25 +1367,75 @@ do
   end
 
   _SP_RT._sapphire_array_get = function(arr, index)
+    local orig = arr
     arr = _unwrap_read(arr)
     if arr == nil then return nil end
     local len = #arr
-    local idx_1 = index < 0 and (len + index + 1) or (index + 1)
+    local idx_1 = index + 1
     if idx_1 >= 1 and idx_1 <= len then
-      return _unwrap_opt(arr[idx_1])
+      return _maybe_cow_wrap(orig, idx_1, _unwrap_opt(arr[idx_1]))
     end
     return nil
   end
 
   _SP_RT._sapphire_array_get_opt = function(arr, index)
+    local orig = arr
     arr = _unwrap_read(arr)
     if arr == nil then return nil end
     local len = #arr
-    local idx_1 = index < 0 and (len + index + 1) or (index + 1)
+    local idx_1 = index + 1
     if idx_1 >= 1 and idx_1 <= len then
-      return _some(_unwrap_opt(arr[idx_1]))
+      return _some(_maybe_cow_wrap(orig, idx_1, _unwrap_opt(arr[idx_1])))
     end
     return nil
+  end
+
+  _SP_RT._sapphire_array_first = function(arr)
+    local orig = arr
+    arr = _unwrap_read(arr)
+    if arr == nil or #arr == 0 then return nil end
+    return _maybe_cow_wrap(orig, 1, _unwrap_opt(arr[1]))
+  end
+
+  _SP_RT._sapphire_array_first_val = function(arr)
+    local orig = arr
+    arr = _unwrap_read(arr)
+    if arr == nil or #arr == 0 then return nil end
+    return _maybe_cow_wrap(orig, 1, arr[1])
+  end
+
+  _SP_RT._sapphire_array_first_opt = function(arr)
+    local orig = arr
+    arr = _unwrap_read(arr)
+    if arr == nil or #arr == 0 then return nil end
+    return _some(_maybe_cow_wrap(orig, 1, _unwrap_opt(arr[1])))
+  end
+
+  _SP_RT._sapphire_array_last = function(arr)
+    local orig = arr
+    arr = _unwrap_read(arr)
+    if arr == nil then return nil end
+    local len = #arr
+    if len == 0 then return nil end
+    return _maybe_cow_wrap(orig, len, _unwrap_opt(arr[len]))
+  end
+
+  _SP_RT._sapphire_array_last_val = function(arr)
+    local orig = arr
+    arr = _unwrap_read(arr)
+    if arr == nil then return nil end
+    local len = #arr
+    if len == 0 then return nil end
+    return _maybe_cow_wrap(orig, len, arr[len])
+  end
+
+  _SP_RT._sapphire_array_last_opt = function(arr)
+    local orig = arr
+    arr = _unwrap_read(arr)
+    if arr == nil then return nil end
+    local len = #arr
+    if len == 0 then return nil end
+    return _some(_maybe_cow_wrap(orig, len, _unwrap_opt(arr[len])))
   end
 
   _SP_RT._sapphire_array_pop_opt = function(arr)
@@ -1410,12 +1477,13 @@ do
   end
 
   _SP_RT._sapphire_map_at = function(m, k)
+    local orig = m
     m = _unwrap_read(m)
     local v = m[k]
     if v == nil then
       _error("KeyError: key '" .. _tostring(k) .. "' not found in map")
     end
-    return _unwrap_opt(v)
+    return _maybe_cow_wrap(orig, k, _unwrap_opt(v))
   end
 
   _SP_RT._sapphire_map_set = function(m, k, v)
@@ -1425,17 +1493,19 @@ do
   end
 
   _SP_RT._sapphire_map_get = function(m, k)
+    local orig = m
     m = _unwrap_read(m)
     if m == nil then return nil end
-    return _unwrap_opt(m[k])
+    return _maybe_cow_wrap(orig, k, _unwrap_opt(m[k]))
   end
 
   _SP_RT._sapphire_map_get_opt = function(m, k)
+    local orig = m
     m = _unwrap_read(m)
     if m == nil then return nil end
     local v = m[k]
     if v == nil then return nil end
-    return _some(_unwrap_opt(v))
+    return _some(_maybe_cow_wrap(orig, k, _unwrap_opt(v)))
   end
 
   _SP_RT._sapphire_map_keys = function(m)

@@ -73,6 +73,13 @@ class CollectionChecker:
           param_names=["self", "index"],
           has_self=True,
         )
+      elif node.member in ("first", "last"):
+        return FunctionType(
+          [receiver_type],
+          OptionalType(elem_t),
+          param_names=["self"],
+          has_self=True,
+        )
       elif node.member == "map":
         return FunctionType(
           [
@@ -861,6 +868,10 @@ class CollectionChecker:
       if node.arguments:
         checker.error(".empty() takes no arguments.")
       return PrimitiveType("bool")
+    if method in ("first", "last"):
+      if node.arguments:
+        checker.error(f".{method}() takes no arguments.")
+      return OptionalType(elem_type)
     if method == "map":
       return CollectionChecker._check_array_map(checker, node, receiver_type)
     if method == "filter":

@@ -324,7 +324,8 @@ The `as` operator performs infallible, compile-time guaranteed static
 conversions:
 
 * **Numeric & boolean conversions**: Widening and narrowing between `int`,
-  `float` (truncating toward zero), and `bool`.
+  `float` (truncating toward zero; casting `NaN`, `+inf`, or `-inf` to `int`
+  raises a runtime panic), and `bool`.
 * **Enum conversions**: Static conversion from any enum variant to `int` or
   `String` (`Direction.North as int` or `DrawMode.Fill as String`).
 * **Compatible type widening**: Explicit widening between already-compatible
@@ -345,13 +346,13 @@ The `as` operator is strictly restricted to infallible conversions:
 ### Collection access and indexing
 
 * **Array indexing (`[T]` and `[T; N]`)**:
-  * **Standard indexing (`array[i]`)**: Reads element at index `i` (0-based;
-    negative indices wrap from the end) and returns `T`. Constant out-of-bounds
-    indices on `[T; N]` are rejected at compile time; dynamic out-of-bounds
-    indexing halts with a runtime panic.
-  * **Safe lookup (`array.get(i)`)**: Returns optional `T?` (wrapping negative
-    indices from the end), safely evaluating to `none` when `i < -size()` or
-    `i >= size()`.
+  * **Standard indexing (`array[i]`)**: Reads element at 0-based non-negative
+    index `i` and returns `T`. Negative constant indices and constant
+    out-of-bounds indices on `[T; N]` are rejected at compile time; dynamic
+    negative or out-of-bounds indexing halts with a runtime panic.
+  * **Safe lookup (`array.get(i)`, `array.first()`, `array.last()`)**: Return
+    optional `T?` (or `T??` for `[T?]`), safely evaluating to `none` when
+    `i < 0`, `i >= size()`, or the array is empty.
 * **Map indexing**:
   * **Standard indexing (`map[key]`)**: Reads value for `key` and returns `V`.
     Dynamic missing-key access panics at runtime.
@@ -1125,10 +1126,9 @@ struct Player: Position, Health {
 * **Method forwarding**: Inherent methods and trait implementations from parent
   structures are forwarded statically at compile time. Child `impl` blocks may
   override parent methods (and call `Parent.method(self, ...)` via qualified
-  ancestor dispatch). Conflicting inherited trait methods across multiple
-  parents produce a compile-time ambiguity error requiring an explicit child
-  override; inherent method lookup resolves in parent declaration order unless
-  overridden.
+  ancestor dispatch). Conflicting inherited methods (both inherent and trait)
+  across multiple parents produce a compile-time ambiguity error requiring an
+  explicit child override.
 * **Conflict prevention**: Duplicate field names across parents or between
   parent and child produce a compile-time `SemanticError`.
 * **Circular inheritance**: Circular struct delegation is strictly forbidden.
@@ -1660,8 +1660,9 @@ Sapphire provides development file watching via `sapphire run --dev` (and
 stable `ErrorCode` identifiers (defined in `sapphire/common/error_codes.py`)
 alongside non-fatal semantic lint warnings—including redundant
 `if`/`guard map.contains(k)` followed by `map[k]`/`.get(k)` (prefer
-`if let v ?= map.get(k)`) and unidiomatic equality assertions inside
-`std.testing` (`expect_true(a == b)` -> `expect_eq(a, b)`).
+`if let v ?= map.get(k)`), silently discarded optional (`T?`) expression
+results (suppressible with `let _ = ...;`), and unidiomatic equality assertions
+inside `std.testing` (`expect_true(a == b)` -> `expect_eq(a, b)`).
 
 ## Normative vs. backend-defined semantics
 
@@ -1679,9 +1680,11 @@ Every conforming Sapphire backend must implement the following identically:
 * **Integer `/` and `%`**: Both truncate toward zero so
   `(a / b) * b + (a % b) == a` holds for all signed operands. Division or
   remainder by `0` raises a runtime panic.
-* **Floating-point `/` and `%`**: Follow IEEE-754 (`1.0 / 0.0 -> +inf`,
-  `-1.0 / 0.0 -> -inf`, `0.0 / 0.0 -> NaN`, `x % 0.0 -> NaN`, truncated
-  remainder matching `fmod`).
+* **Floating-point `/`, `%`, and `as int`**: `/` and `%` follow IEEE-754
+  (`1.0 / 0.0 -> +inf`, `-1.0 / 0.0 -> -inf`, `0.0 / 0.0 -> NaN`,
+  `x % 0.0 -> NaN`, truncated remainder matching `fmod`). Casting a non-finite
+  `float` (`NaN`, `+inf`, or `-inf`) to `int` via `as int` raises a runtime
+  panic.
 * **`NaN` comparisons and sorting**: `NaN != NaN` is `true` and ordered
   comparisons (`<`, `<=`, `>`, `>=`) with `NaN` evaluate to `false`. Default
   `Array.sort()` uses a canonical total order placing `NaN` strictly after

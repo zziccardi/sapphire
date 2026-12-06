@@ -355,17 +355,17 @@ class TestPythonTranspiler(unittest.TestCase):
     result = self._transpile_and_run(code, "run_index()")
     self.assertEqual(result, 200)
 
-  def test_fixed_size_array_and_negative_indexing(self):
-    """Verifies that fixed-size arrays and negative indexing execute correctly in Python."""
+  def test_fixed_size_array_and_first_last(self):
+    """Verifies that fixed-size arrays and .first()/.last() execute correctly in Python."""
     code = """
-    func run_fixed_and_negative(): int {
+    func run_fixed_and_first_last(): int {
       let scores: [int; 3] = [10, 20, 30];
-      let last = scores[-1];
-      let first = scores[-3];
+      let last = scores.last() ?? 0;
+      let first = scores.first() ?? 0;
       return last + first;
     }
     """
-    result = self._transpile_and_run(code, "run_fixed_and_negative()")
+    result = self._transpile_and_run(code, "run_fixed_and_first_last()")
     self.assertEqual(result, 40)
 
 

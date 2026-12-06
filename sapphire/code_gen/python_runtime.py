@@ -815,25 +815,50 @@ def _sapphire_map_remove_opt(m, k):
     return _SapphireSome(val)
   return None
 
+def _sapphire_array_idx(index):
+  if index < 0:
+    raise IndexError(f"Array index out of bounds: {index}")
+  return index
+
 def _sapphire_array_get(arr, index):
   arr = _sapphire_unwrap_read(arr)
   if arr is None:
     return None
-  n = len(arr)
-  idx = n + index if index < 0 else index
-  if 0 <= idx < n:
-    return arr[idx]
+  if 0 <= index < len(arr):
+    return arr[index]
   return None
 
 def _sapphire_array_get_opt(arr, index):
   arr = _sapphire_unwrap_read(arr)
   if arr is None:
     return None
-  n = len(arr)
-  idx = n + index if index < 0 else index
-  if 0 <= idx < n:
-    return _SapphireSome(arr[idx])
+  if 0 <= index < len(arr):
+    return _SapphireSome(arr[index])
   return None
+
+def _sapphire_array_first(arr):
+  arr = _sapphire_unwrap_read(arr)
+  if arr is None or len(arr) == 0:
+    return None
+  return arr[0]
+
+def _sapphire_array_first_opt(arr):
+  arr = _sapphire_unwrap_read(arr)
+  if arr is None or len(arr) == 0:
+    return None
+  return _SapphireSome(arr[0])
+
+def _sapphire_array_last(arr):
+  arr = _sapphire_unwrap_read(arr)
+  if arr is None or len(arr) == 0:
+    return None
+  return arr[-1]
+
+def _sapphire_array_last_opt(arr):
+  arr = _sapphire_unwrap_read(arr)
+  if arr is None or len(arr) == 0:
+    return None
+  return _SapphireSome(arr[-1])
 
 def _sapphire_array_pop_opt(arr):
   arr = _sapphire_unwrap_write(arr)

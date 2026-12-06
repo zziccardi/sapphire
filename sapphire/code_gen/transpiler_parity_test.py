@@ -1091,6 +1091,175 @@ class SemanticParityTest(unittest.TestCase):
         "val:1,present_none,missing|true,true|true,true,true,5,true|10,none,30,done|true,true,true,true",
     )
 
+  def _assert_both_panic(
+      self,
+      source: str,
+      fn_name: str,
+      expected_py_exc: type[BaseException] | tuple[type[BaseException], ...],
+  ):
+    """Asserts that fn_name raises a runtime error in BOTH Python and Lua."""
+    ast_py = ASTBuilder().visit(
+        SapphireParser(
+            CommonTokenStream(SapphireLexer(InputStream(source)))
+        ).program()
+    )
+    TypeChecker().check(ast_py)
+    py_code = PythonTranspiler(test_mode=True).transpile(ast_py)
+    ctx = {}
+    exec(py_code, ctx)  # pylint: disable=exec-used
+    with self.assertRaises(
+        expected_py_exc, msg=f"Python did not panic for {fn_name}"
+    ):
+      ctx[fn_name]()
+
+    lua_bin = (
+        shutil.which("lua")
+        or shutil.which("luajit")
+        or shutil.which("lua5.1")
+    )
+    if not lua_bin:
+      self.skipTest("Lua interpreter not found in PATH.")
+
+    ast_lua = ASTBuilder().visit(
+        SapphireParser(
+            CommonTokenStream(SapphireLexer(InputStream(source)))
+        ).program()
+    )
+    TypeChecker().check(ast_lua)
+    lua_code = LuaTranspiler(test_mode=True).transpile(ast_lua)
+    lib_path = str(pathlib.Path(__file__).parent.parent / "lib")
+    driver = (
+        f"package.path = \"{lib_path}/?.lua;{lib_path}/?/init.lua;\" .. package.path\n"
+        "local __mod = (function()\n"
+        f"{lua_code}\n"
+        "end)()\n"
+        f"local fn = (__mod and __mod.{fn_name}) or {fn_name}\n"
+        "print(tostring(fn()))\n"
+    )
+    with tempfile.NamedTemporaryFile(
+        suffix=".lua", mode="w", delete=False, encoding="utf-8"
+    ) as tmp:
+      tmp.write(driver)
+      tmp_path = tmp.name
+    try:
+      proc = subprocess.run(
+          [lua_bin, tmp_path],
+          capture_output=True, text=True, timeout=10,
+      )
+      self.assertNotEqual(
+          proc.returncode,
+          0,
+          f"Lua did not panic for {fn_name}; stdout={proc.stdout!r}",
+      )
+    finally:
+      os.unlink(tmp_path)
+
+  def test_float_as_int_non_finite_panics(self):
+    for label, expr in [
+        ("nan", "(0.0 / 0.0) as int"),
+        ("pos_inf", "(1.0 / 0.0) as int"),
+        ("neg_inf", "(-1.0 / 0.0) as int"),
+    ]:
+      code = f"""
+      func run(): int {{
+        return {expr};
+      }}
+      export {{ run }}
+      """
+      with self.subTest(case=label):
+        self._assert_both_panic(code, "run", (ValueError, OverflowError))
+
+  def test_deep_nested_proto_cow_isolation(self):
+    code = """
+    struct Slot {
+      var count: int;
+    }
+
+    struct Inventory {
+      var slots: [Slot];
+      var tags: [String: [int]];
+    }
+
+    proto Unit {
+      var inv: Inventory;
+    }
+
+    func test_deep_cow(): String {
+      var a = Arena();
+      let base = Unit {
+        inv = Inventory {
+          slots = [Slot { count = 1 }, Slot { count = 2 }],
+          tags = {"hp": [10, 20]},
+        },
+      } in a;
+      var c = clone base {};
+      c.inv.slots[0].count += 5;
+      c.inv.tags["hp"][1] = 99;
+      return f"{base.inv.slots[0].count},{c.inv.slots[0].count}|{base.inv.tags["hp"][1]},{c.inv.tags["hp"][1]}";
+    }
+
+    export { test_deep_cow }
+    """
+    py_val, lua_val = self._execute_both(code, "test_deep_cow")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(py_val, "1,6|20,99")
+
+  def test_dynamic_negative_array_index_panics_both_backends(self):
+    read_code = """
+    func run(): int {
+      let arr = [10, 20, 30];
+      var i = -1;
+      return arr[i];
+    }
+    export { run }
+    """
+    write_code = """
+    func run(): int {
+      var arr = [10, 20, 30];
+      var i = -1;
+      arr[i] = 99;
+      return arr[0];
+    }
+    export { run }
+    """
+    self._assert_both_panic(read_code, "run", IndexError)
+    self._assert_both_panic(write_code, "run", IndexError)
+
+  def test_array_first_last_and_negative_get_parity(self):
+    code = """
+    func test_first_last(): String {
+      let nums = [10, 20, 30];
+      let empty: [int] = [];
+      let f_val = nums.first() ?? -1;
+      let l_val = nums.last() ?? -1;
+      let e_f = empty.first() == none;
+      let e_l = empty.last() == none;
+      let neg_g = nums.get(-1) == none;
+
+      // Nested optional [int?] preserves T?? on .first() and .last()
+      let opt_arr: [int?] = [none, 42];
+      let opt_empty: [int?] = [];
+      let first_present_none = opt_arr.first() != none;
+      var first_inner_is_none = false;
+      if let inner ?= opt_arr.first() {
+        first_inner_is_none = inner == none;
+      }
+      var last_inner_val = -1;
+      if let inner ?= opt_arr.last() {
+        last_inner_val = inner ?? -2;
+      }
+      let opt_empty_first = opt_empty.first() == none;
+      let opt_empty_last = opt_empty.last() == none;
+
+      return f"{f_val},{l_val}|{e_f},{e_l},{neg_g}|{first_present_none},{first_inner_is_none},{last_inner_val},{opt_empty_first},{opt_empty_last}";
+    }
+
+    export { test_first_last }
+    """
+    py_val, lua_val = self._execute_both(code, "test_first_last")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(py_val, "10,30|true,true,true|true,true,42,true,true")
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -1011,6 +1011,52 @@ class TestTypeCheckerStructs(TypeCheckerTestBase, unittest.TestCase):
       """)
     self.assertIn("Struct 'C' has no field 'X'", str(ctx6.exception))
 
+  def test_multi_parent_inherent_method_conflict_and_resolution(self):
+    # 1. Conflicting inherent methods across two parents without override -> error
+    with self.assertRaises(SemanticError) as ctx:
+      self._check("""
+      struct A { var a: int; }
+      impl A {
+        func score(): int { return 1; }
+      }
+      struct B { var b: int; }
+      impl B {
+        func score(): int { return 2; }
+      }
+      struct C: A, B {}
+      """)
+    self.assertIn(
+      "Ambiguous inherited method 'score' in struct 'C'",
+      str(ctx.exception),
+    )
+
+    # 2. Explicit child override (delegating via qualified ancestor dispatch) -> ok
+    self._check("""
+    struct A { var a: int; }
+    impl A {
+      func score(): int { return 1; }
+    }
+    struct B { var b: int; }
+    impl B {
+      func score(): int { return 2; }
+    }
+    struct C: A, B {}
+    impl C {
+      func score(): int { return A.score(self) + B.score(self); }
+    }
+    """)
+
+    # 3. Diamond inheritance sharing the same Base method -> NOT ambiguous
+    self._check("""
+    struct Base {}
+    impl Base {
+      func ping(): int { return 42; }
+    }
+    struct Left: Base { var l: int; }
+    struct Right: Base { var r: int; }
+    struct Leaf: Left, Right {}
+    """)
+
 
 if __name__ == "__main__":
   unittest.main()

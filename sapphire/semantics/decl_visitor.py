@@ -129,6 +129,7 @@ class DeclVisitorMixin(_TypeCheckerBase):
       or len(struct_type.parent_types) <= 1
     ):
       return
+    checked_trait_methods: set[str] = set()
     for trait_name in sorted(struct_type.implemented_traits):
       trait_type = struct_type.implemented_trait_types.get(trait_name)
       if not isinstance(trait_type, TraitType):
@@ -137,6 +138,7 @@ class DeclVisitorMixin(_TypeCheckerBase):
       if not isinstance(trait_type, TraitType):
         continue
       for m_name in trait_type.methods:
+        checked_trait_methods.add(m_name)
         if m_name in struct_type.methods:
           continue
         providers: list[tuple[StructType, StructMethod]] = []
@@ -162,6 +164,52 @@ class DeclVisitorMixin(_TypeCheckerBase):
                 node=node,
               )
               break
+
+    # Detect conflicting inherited inherent methods across multiple parents.
+    def _collect_parent_method_names(
+      st: StructType, seen: set[int]
+    ) -> set[str]:
+      if id(st) in seen:
+        return set()
+      seen.add(id(st))
+      names = {
+        m_name
+        for m_name in st.methods
+        if m_name not in ("__init__", "__del__", "__copy__")
+      }
+      for p in st.parent_types:
+        names.update(_collect_parent_method_names(p, seen))
+      if not st.parent_types and st.parent_names:
+        for p_name in st.parent_names:
+          p_t = self.symbol_table.lookup_type(p_name)
+          if isinstance(p_t, StructType):
+            names.update(_collect_parent_method_names(p_t, seen))
+      return names
+
+    inherent_names: set[str] = set()
+    for parent in struct_type.parent_types:
+      inherent_names.update(_collect_parent_method_names(parent, set()))
+
+    for m_name in sorted(inherent_names):
+      if m_name in struct_type.methods or m_name in checked_trait_methods:
+        continue
+      providers = []
+      for parent in struct_type.parent_types:
+        m = parent.get_method(m_name, self.symbol_table)
+        if m is not None:
+          providers.append((parent, m))
+      if len(providers) > 1:
+        first_parent, first_method = providers[0]
+        for other_parent, other_method in providers[1:]:
+          if other_method is not first_method:
+            self.error(
+              f"Ambiguous inherited method '{m_name}' in struct '{node.name}' "
+              f"(inherited from '{first_parent.name}' and "
+              f"'{other_parent.name}'). Override '{m_name}' in "
+              f"'impl {node.name}' to disambiguate.",
+              node=node,
+            )
+            break
 
   def visit_EnumDeclNode(self, node: EnumDeclNode) -> None:
     # Members already verified in pre-pass

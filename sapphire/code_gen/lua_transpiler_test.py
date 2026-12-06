@@ -280,21 +280,21 @@ class TestLuaTranspiler(unittest.TestCase):
     self.assertIn("for _for_idx_1 = 1, #_for_arr_1 do", lua_code)
     self.assertIn("local n = _for_arr_1[_for_idx_1]", lua_code)
 
-  def test_fixed_size_array_and_negative_indexing(self):
-    """Verifies Lua code generation for fixed-size arrays and negative indices."""
+  def test_fixed_size_array_and_first_last(self):
+    """Verifies Lua code generation for fixed-size arrays and .first()/.last()."""
     code = """
     func test() {
       let scores: [int; 3] = [10, 20, 30];
-      let last = scores[-1];
-      let first = scores[-3];
-      var idx = -1;
-      let dynamic_last = scores[idx];
+      let last = scores.last();
+      let first = scores.first();
+      var idx = 1;
+      let dynamic_val = scores[idx];
     }
     """
     lua_code = self._transpile(code)
     self.assertIn("local scores = {10, 20, 30}", lua_code)
-    self.assertIn("local last = _SP_RT._sapphire_array_at_val(scores, (-1))", lua_code)
-    self.assertIn("local first = _SP_RT._sapphire_array_at_val(scores, (-3))", lua_code)
+    self.assertIn("_SP_RT._sapphire_array_last_val(scores)", lua_code)
+    self.assertIn("_SP_RT._sapphire_array_first_val(scores)", lua_code)
     self.assertIn("_SP_RT._sapphire_array_at_val(scores, idx)", lua_code)
 
   def test_struct_declaration_and_impl(self):

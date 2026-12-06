@@ -104,6 +104,8 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
       return
 
     for name in node.names:
+      if name == "_":
+        continue
       existing = self.symbol_table.lookup_current_scope(name)
       if existing and not (
         isinstance(existing, VariableSymbol) and existing.from_declare_globals
@@ -738,7 +740,10 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
     return PrimitiveType("none")
 
   def visit_ExprStmtNode(self, node: ExprStmtNode) -> None:
-    self.visit(node.expr)
+    from sapphire.semantics.lints import check_discarded_optional
+
+    expr_type = self.visit(node.expr)
+    check_discarded_optional(self, node, expr_type)
 
   def _mark_rvo_return_moved(
     self, expr_node: ASTNode | None, expr_type: Type
