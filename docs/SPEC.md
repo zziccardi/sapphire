@@ -1663,6 +1663,70 @@ alongside non-fatal semantic lint warnings—including redundant
 `if let v ?= map.get(k)`) and unidiomatic equality assertions inside
 `std.testing` (`expect_true(a == b)` -> `expect_eq(a, b)`).
 
+## Normative vs. backend-defined semantics
+
+Sapphire targets Python, Lua 5.1 / LuaJIT, and a future native AOT / LLVM
+backend (see [docs/roadmap.md](roadmap.md#why-code-written-today-stays-portable)
+for portability details). To keep programs predictable across targets, this
+specification distinguishes **normative guarantees** (required identically on
+every backend) from **backend-defined behaviors** (which may vary by host
+runtime).
+
+### Normative guarantees
+
+Every conforming Sapphire backend must implement the following identically:
+
+* **Integer `/` and `%`**: Both truncate toward zero so
+  `(a / b) * b + (a % b) == a` holds for all signed operands. Division or
+  remainder by `0` raises a runtime panic.
+* **Floating-point `/` and `%`**: Follow IEEE-754 (`1.0 / 0.0 -> +inf`,
+  `-1.0 / 0.0 -> -inf`, `0.0 / 0.0 -> NaN`, `x % 0.0 -> NaN`, truncated
+  remainder matching `fmod`).
+* **`NaN` comparisons and sorting**: `NaN != NaN` is `true` and ordered
+  comparisons (`<`, `<=`, `>`, `>=`) with `NaN` evaluate to `false`. Default
+  `Array.sort()` uses a canonical total order placing `NaN` strictly after
+  `+inf` (last when ascending, first when descending).
+* **Strict string concatenation**: `+` and `+=` concatenate strings only when
+  both operands have type `String`; non-`String` formatting requires `f"..."` or
+  `String.from(...)`.
+* **Implicit zero-defaults**: Omitted struct fields and uninitialized local
+  variables of type `int` (`0`), `float` (`0.0`), `bool` (`false`), `String`
+  (`""`), and `T?` (`none`) initialize deterministically to their zero value.
+* **Nested optionals (`T??`) vs. optional chaining (`?.`)**: `?.` flattens
+  chained optional accesses, whereas `[K: V?].get(k)`, `[T?].get(i)` / `.pop()`
+  / `.remove(i)`, `Coroutine<T?>.step()`, and explicit `T??` bindings preserve
+  nesting so an absent outer `none` is distinct from a present outer value
+  wrapping an inner `none`.
+* **Evaluation order**: Function arguments (including reordered named
+  arguments), binary operands, and collection literals evaluate strictly
+  left-to-right.
+* **Deterministic teardown & CoW isolation**: Struct `__del__` destructors and
+  lexical `Arena`s run in reverse declaration (LIFO) order on every scope exit,
+  and nested mutations on cloned `proto` instances trigger recursive
+  path-copying CoW.
+* **Modular `@arena_safe` traits**: Traits are heap-safe by default; only
+  `@arena_safe` traits may be implemented by `proto` or arena-holding structs,
+  and `@arena_safe` traits cannot be boxed in `Ref<T>` / `SharedRef<T>`.
+
+### Backend-defined behaviors
+
+The following properties depend on the target runtime and should not be relied
+upon for cross-backend determinism:
+
+* **Integer width and overflow**: Python uses arbitrary-precision integers;
+  Lua 5.1 / LuaJIT stores numbers as IEEE-754 64-bit floats (exact integer
+  precision up to `2^53`); native LLVM targets 64-bit signed `i64`.
+* **Map iteration order**: Iteration order over `[K: V]` maps (`for k, v in m`,
+  `m.keys()`, `m.values()`) is unspecified (insertion-ordered in Python 3.7+,
+  hash-bucket order in Lua 5.1 / LuaJIT).
+* **Float-to-string formatting**: Minor formatting differences such as `-0.0`
+  rendering or trailing precision digits in `f"{x}"` / `String.from(x)` follow
+  the host runtime.
+* **Call stack limits**: Maximum recursion depth before stack overflow depends
+  on the host VM or OS stack size.
+* **Host interop (`@extern`)**: Behavior of `@extern` declarations and native
+  host objects (e.g., Love2D resources) is defined by the host runtime.
+
 ## Compiler pipeline & toolchain architecture
 
 ### Source map generation & runtime stack trace demangling
