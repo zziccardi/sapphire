@@ -263,8 +263,8 @@ Lua 5.1 / Love2D game packages.
 * `lib.love2d.enums`: Typed string enums (`DrawMode`, `FilterMode`, `WrapMode`,
   `AlignMode`, `ArcMode`, `HintingMode`, `KeyCode`, `GamepadButton`, and
   `GamepadAxis`).
-* `lib.love2d.love2d`: Master engine binding providing the `@extern var love`
-  runtime context.
+* `lib.love2d.love2d`: Master engine binding exporting `LoveEngine` (bound via
+  `@extern var love: love2d.LoveEngine;`).
 
 ### Usage example
 
@@ -273,10 +273,13 @@ import lib.love2d.enums;
 import lib.love2d.graphics;
 import lib.love2d.love2d;
 
+@extern
+var love: love2d.LoveEngine;
+
 @export("love.draw")
 func draw() {
-  love2d.love.graphics.setColorRgba(1.0, 1.0, 1.0, 1.0);
-  love2d.love.graphics.rectangle(enums.DrawMode.Fill, 100.0, 100.0, 200.0, 150.0);
-  love2d.love.graphics.print("Hello from Sapphire on Love2D!", 110.0, 120.0);
+  love.graphics.setColor(r = 1.0, g = 1.0, b = 1.0, a = 1.0);
+  love.graphics.rectangle(enums.DrawMode.Fill, 100.0, 100.0, 200.0, 150.0);
+  love.graphics.print("Hello from Sapphire on Love2D!", 110.0, 120.0);
 }
 ```

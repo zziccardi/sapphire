@@ -152,7 +152,9 @@ const hostSapphireCode = `import lib.love2d.enums;
 import lib.love2d.graphics;
 import lib.love2d.love2d;
 
-let love = love2d.love;
+@extern
+var love: love2d.LoveEngine;
+
 var hero_x = 200.0;
 
 @export("love.update")
@@ -164,9 +166,9 @@ func update(dt: float) {
 
 @export("love.draw")
 func draw() {
-  love.graphics.setColorRgba(0.3, 0.75, 1.0);
-  love.graphics.circle(
-      mode = enums.DrawMode.Fill, x = hero_x, y = 180.0, radius = 24.0);
+  love.graphics.setColor(r = 0.3, g = 0.75, b = 1.0);
+  love.graphics.circle(enums.DrawMode.Fill, x = hero_x, y = 180.0,
+                       radius = 24.0);
 }
 
 @on_reload
@@ -179,7 +181,6 @@ local enums = require("lib.love2d.enums")
 local graphics = require("lib.love2d.graphics")
 local love2d = require("lib.love2d.love2d")
 
-local love = love2d.love
 local hero_x = 200.0
 
 function love.update(dt)

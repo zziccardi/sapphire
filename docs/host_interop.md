@@ -33,7 +33,7 @@ automatically imports that host module and binds it to the Sapphire identifier.
 * **Host callbacks**: Placing `@export("love.update")` on a top-level function
   emits `function love.update(dt) ... end` directly in Lua, registering it as
   an engine callback with zero trampoline overhead.
-* **Trait method aliasing**: Placing `@export("setColor")` on a trait method
+* **Trait method aliasing**: Placing `@export("draw")` on a trait method
   lets Sapphire expose clean, strongly typed overloads that all compile down to
   the same host API name.
 
@@ -53,9 +53,10 @@ trait Image {
 }
 
 trait Graphics {
-  @export("setColor")
-  static func setColorRgba(r: float, g: float, b: float, a: float = 1.0);
+  @export("draw")
+  static func drawImageAt(image: Image, x: float = 0.0, y: float = 0.0);
 
+  static func setColor(r: float, g: float, b: float, a: float = 1.0);
   static func newImage(path: String): Image;
 }
 ```
@@ -67,8 +68,8 @@ as a first-class example of host interoperability.
 
 ### Built-in `lib.love2d` modules
 
-* `lib.love2d.love2d`: Master binding exporting `LoveEngine` and
-  `@extern var love`.
+* `lib.love2d.love2d`: Master binding exporting `LoveEngine` (bound via
+  `@extern var love: love2d.LoveEngine;`).
 * `lib.love2d.graphics`: `Graphics`, `Image`, `Canvas`, `Font`, `Quad`, and
   `Color`.
 * `lib.love2d.enums`: Typed string enums (`DrawMode`, `KeyCode`, `FilterMode`,
@@ -91,6 +92,9 @@ import lib.love2d.enums;
 import lib.love2d.graphics;
 import lib.love2d.love2d;
 
+@extern
+var love: love2d.LoveEngine;
+
 let SPEED = 240.0;
 
 var hero_x = 200.0;
@@ -98,30 +102,28 @@ var hero_y = 200.0;
 
 @export("love.load")
 func load() {
-  love2d.love.graphics.setBackgroundColor(r = 0.08, g = 0.1, b = 0.15);
+  love.graphics.setBackgroundColor(r = 0.08, g = 0.1, b = 0.15);
 }
 
 @export("love.update")
 func update(dt: float) {
-  if love2d.love.keyboard.isDown(enums.KeyCode.Left) ||
-     love2d.love.keyboard.isDown(enums.KeyCode.A) {
+  if love.keyboard.isDown(enums.KeyCode.Left) ||
+     love.keyboard.isDown(enums.KeyCode.A) {
     hero_x -= SPEED * dt;
   }
-  if love2d.love.keyboard.isDown(enums.KeyCode.Right) ||
-     love2d.love.keyboard.isDown(enums.KeyCode.D) {
+  if love.keyboard.isDown(enums.KeyCode.Right) ||
+     love.keyboard.isDown(enums.KeyCode.D) {
     hero_x += SPEED * dt;
   }
 }
 
 @export("love.draw")
 func draw() {
-  love2d.love.graphics.clear(r = 0.08, g = 0.1, b = 0.15);
-  love2d.love.graphics.setColorRgba(0.9, 0.35, 0.45);
-  love2d.love.graphics.circle(mode = enums.DrawMode.Fill, x = hero_x,
-                              y = hero_y, radius = 24.0);
-  love2d.love.graphics.setColorRgba(1.0, 1.0, 1.0);
-  love2d.love.graphics.print(text = f"FPS: {love2d.love.timer.getFPS()}",
-                             x = 12.0, y = 12.0);
+  love.graphics.clear(r = 0.08, g = 0.1, b = 0.15);
+  love.graphics.setColor(0.9, 0.35, 0.45);
+  love.graphics.circle(enums.DrawMode.Fill, hero_x, hero_y, radius = 24.0);
+  love.graphics.setColor(1.0, 1.0, 1.0);
+  love.graphics.print(f"FPS: {love.timer.getFPS()}", x = 12.0, y = 12.0);
 }
 ```
 

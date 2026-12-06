@@ -1605,9 +1605,10 @@ trait Image {
 
 // Module functions use `static func` (transpiles to Lua dot syntax)
 trait Graphics {
-  @export("setColor")
-  static func setColorRgba(r: float, g: float, b: float, a: float = 1.0);
+  @export("draw")
+  static func drawImageAt(image: Image, x: float = 0.0, y: float = 0.0);
 
+  static func setColor(r: float, g: float, b: float, a: float = 1.0);
   static func rectangle(mode: String, x: float, y: float, w: float, h: float);
 }
 ```
