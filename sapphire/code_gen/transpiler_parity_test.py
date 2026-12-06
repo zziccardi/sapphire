@@ -876,7 +876,7 @@ class SemanticParityTest(unittest.TestCase):
       var s = "hi";
       s += " ";
       s += "there";
-      let s2 = "sum=" + (1 + 2) + ":" + false;
+      let s2 = f"sum={1 + 2}:{false}";
 
       let h = Holder {
         cb = (x: int) -> x * 3,
@@ -932,6 +932,163 @@ class SemanticParityTest(unittest.TestCase):
     self.assertEqual(
         py_val,
         "hi there|sum=3:false|12|10|20|1|16,21|10|10|11,22|11,12",
+    )
+
+  def test_numeric_div_mod_and_nan_sort_parity(self):
+    code = """
+    func test_numeric_parity(): String {
+      // Truncating integer / and % satisfying (a / b) * b + (a % b) == a
+      let q1 = -7 / 3;
+      let r1 = -7 % 3;
+      let q2 = 7 / -3;
+      let r2 = 7 % -3;
+      let q3 = -7 / -3;
+      let r3 = -7 % -3;
+      let id1 = q1 * 3 + r1 == -7;
+      let id2 = q2 * -3 + r2 == 7;
+      let id3 = q3 * -3 + r3 == -7;
+
+      // Compound /= and %= on int and float
+      var ci = -7;
+      ci %= 3;
+      var cf = -7.5;
+      cf %= 2.0;
+      var fd = 1.0;
+      fd /= 0.0;
+
+      // IEEE-754 float / 0.0 and % 0.0
+      let pos_inf = 1.0 / 0.0;
+      let neg_inf = -1.0 / 0.0;
+      let nan_div = 0.0 / 0.0;
+      let nan_mod = 1.0 % 0.0;
+      let fmod_neg = -7.5 % 2.0;
+
+      let nan_checks = (nan_div != nan_div) && (nan_mod != nan_mod)
+        && (pos_inf > 1000000.0) && (neg_inf < -1000000.0)
+        && (fd == pos_inf) && (fmod_neg == -1.5) && (cf == -1.5);
+
+      // NaN canonical total-order sorting (ascending: NaN last; descending: NaN first)
+      var asc = [3.0, nan_div, 1.0, neg_inf, pos_inf, 2.0];
+      asc.sort(in_place = true);
+      let asc_ok = (asc[0] == neg_inf) && (asc[1] == 1.0) && (asc[2] == 2.0)
+        && (asc[3] == 3.0) && (asc[4] == pos_inf) && (asc[5] != asc[5]);
+
+      let desc = asc.sort(reverse = true);
+      let desc_ok = (desc[0] != desc[0]) && (desc[1] == pos_inf)
+        && (desc[2] == 3.0) && (desc[3] == 2.0) && (desc[4] == 1.0)
+        && (desc[5] == neg_inf);
+
+      return f"{q1},{r1},{q2},{r2},{q3},{r3}|{ci}|{id1},{id2},{id3}|{nan_checks}|{asc_ok},{desc_ok}";
+    }
+
+    export { test_numeric_parity }
+    """
+    py_val, lua_val = self._execute_both(code, "test_numeric_parity")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(
+        py_val,
+        "-2,-1,-2,1,2,-1|-1|true,true,true|true|true,true",
+    )
+
+  def test_string_implicit_default_parity(self):
+    code = """
+    struct Label {
+      var text: String;
+      var count: int;
+    }
+
+    func test_string_default(): String {
+      var local_s: String;
+      let lbl = Label {};
+      let ok = (local_s == "") && (lbl.text == "") && (lbl.count == 0);
+      local_s += "ok";
+      return f"{ok}|{local_s}|{lbl.text.size()}";
+    }
+
+    export { test_string_default }
+    """
+    py_val, lua_val = self._execute_both(code, "test_string_default")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(py_val, "true|ok|0")
+
+  def test_nested_optionals_parity(self):
+    code = """
+    func gen_opt(): Coroutine<int?> {
+      yield 10;
+      yield none;
+      yield 30;
+    }
+
+    func check_guard(m: [String: int?], k: String): String {
+      guard let inner ?= m.get(k) else {
+        return "missing";
+      }
+      if let v ?= inner {
+        return f"val:{v}";
+      }
+      return "present_none";
+    }
+
+    func test_nested_optionals(): String {
+      // 1. Map<String, int?>.get distinguishes absent key vs present none vs value
+      var m: [String: int?] = {"a": 1, "b": none};
+      let r_a = check_guard(m, "a");
+      let r_b = check_guard(m, "b");
+      let r_c = check_guard(m, "c");
+
+      // Map.remove on [String: int?]
+      let rem_b = m.remove("b");
+      let rem_b_present = rem_b != none;
+      let rem_missing = m.remove("missing");
+      let rem_missing_absent = rem_missing == none;
+
+      // 2. Array<int?>.get, .pop, .remove distinguish present none vs out-of-bounds/empty
+      var arr: [int?] = [5, none];
+      let a_present_none = arr.get(1) != none;
+      let a_oob = arr.get(9) == none;
+      var popped_is_present_none = false;
+      if let inner ?= arr.pop() {
+        popped_is_present_none = inner == none;
+      }
+      let arr_after_pop = arr.remove(0) ?? -1;
+      let arr_empty_pop = arr.pop() == none;
+
+      // 3. Coroutine<int?>.step distinguishes yielded none vs exhaustion
+      var co = gen_opt();
+      var steps: [String] = [];
+      while true {
+        if let yielded ?= co.step() {
+          if let n ?= yielded {
+            steps.push(f"{n}");
+          } else {
+            steps.push("none");
+          }
+        } else {
+          steps.push("done");
+          break;
+        }
+      }
+
+      // 4. Direct T?? variable coercion, ??, and ==/!=
+      let inner_none: int? = none;
+      var nested: int?? = inner_none;
+      let nested_is_present = nested != none;
+      let unwrapped_via_coalesce = nested ?? 99;
+      let coalesce_preserved_none = unwrapped_via_coalesce == none;
+      nested = none;
+      let nested_now_absent = nested == none;
+      let fallback_used = (nested ?? 99) == 99;
+
+      return f"{r_a},{r_b},{r_c}|{rem_b_present},{rem_missing_absent}|{a_present_none},{a_oob},{popped_is_present_none},{arr_after_pop ?? -2},{arr_empty_pop}|{steps.join(",")}|{nested_is_present},{coalesce_preserved_none},{nested_now_absent},{fallback_used}";
+    }
+
+    export { test_nested_optionals }
+    """
+    py_val, lua_val = self._execute_both(code, "test_nested_optionals")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(
+        py_val,
+        "val:1,present_none,missing|true,true|true,true,true,5,true|10,none,30,done|true,true,true,true",
     )
 
 

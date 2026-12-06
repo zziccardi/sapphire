@@ -84,7 +84,20 @@ def get_default_value_for_type_node(
       return LiteralNode(value=0.0, lit_type="float")
     elif type_node.name == "bool":
       return LiteralNode(value=False, lit_type="bool")
+    elif type_node.name == "String":
+      return LiteralNode(value="", lit_type="string")
   return None
+
+
+def optional_depth(t: Any) -> int:
+  """Returns optional nesting depth (`T` -> 0, `T?` -> 1, `T??` -> 2)."""
+  from sapphire.semantics.types import OptionalType
+
+  depth = 0
+  while isinstance(t, OptionalType):
+    depth += 1
+    t = t.base_type
+  return depth
 
 
 def is_coroutine_func(node: ASTNode | None) -> bool:
@@ -237,6 +250,26 @@ class BaseTranspiler(ABC):
       self.semantic_context is not None
       and node in self.semantic_context.borrowed_decls
     )
+
+  def _nested_opt_wraps(
+    self,
+    expr: ASTNode,
+    dst_type: Any,
+    type_node: TypeNode | None = None,
+  ) -> int:
+    """Returns number of `_some(...)` wrapper layers needed for *expr*."""
+    if isinstance(expr, LiteralNode) and expr.lit_type == "none":
+      return 0
+    d_dst = optional_depth(dst_type)
+    if d_dst == 0 and type_node is not None:
+      cur: TypeNode | None = type_node
+      while isinstance(cur, OptionalTypeNode):
+        d_dst += 1
+        cur = cur.base_type
+    if d_dst < 2:
+      return 0
+    d_src = optional_depth(self.get_inferred_type(expr))
+    return max(0, d_dst - max(d_src, 1))
 
   def is_coroutine_yield(self, node: YieldNode) -> bool:
     return (

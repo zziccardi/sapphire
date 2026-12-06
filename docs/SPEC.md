@@ -133,8 +133,10 @@ Strings are immutable UTF-8 text sequences. Sapphire supports Python-style
 string interpolation using the `f"..."` prefix and binary `+` concatenation:
 
 * **Syntax**: `f"literal {expression} literal"`
-* **String concatenation**: Expressions evaluate string concatenation via `+`
-  whenever either operand is a `String` (e.g. `"Hello " + name`).
+* **String concatenation**: Binary `+` (and `+=`) performs string
+  concatenation only when **both** operands are `String` (e.g.
+  `"Hello " + name`). Concatenating a `String` with a non-`String` operand is a
+  compile-time error; use `f"..."` interpolation or `String.from(...)` instead.
 * **Nested quotes**: Expressions inside interpolation braces support nested
   quotes directly without escaping (e.g. `f"Hello {user.get("name")}"`).
 * **Brace escaping**: Double curly braces `{{` and `}}` within an f-string
@@ -279,11 +281,21 @@ strictly statements in Sapphire rather than value-producing expressions.
 ### Core operators
 
 * **Arithmetic**: `+` (addition), `-` (subtraction), `*` (multiplication),
-  `/` (division), `%` (modulo). Division by zero raises a runtime panic.
+  `/` (division), `%` (remainder).
+  * **Integer `/` and `%`**: Both truncate toward zero so
+    `(a / b) * b + (a % b) == a` holds identically across all backends (e.g.,
+    `-7 / 3 == -2` and `-7 % 3 == -1`). Integer division or remainder by `0`
+    raises a runtime panic.
+  * **Floating-point `/` and `%`**: Follow IEEE-754 semantics (`1.0 / 0.0`
+    yields `+inf`, `-1.0 / 0.0` yields `-inf`, `0.0 / 0.0` and `x % 0.0` yield
+    `NaN`; `%` computes truncated remainder matching `fmod`).
 * **Unary**: `-` (negation), `+` (unary plus), `!` (logical NOT).
 * **Comparison**: `==` (equality), `!=` (inequality), `<` (less than),
   `<=` (less or equal), `>` (greater than), `>=` (greater or equal). Operands
-  must have compatible types.
+  must have compatible types. Floating-point `NaN` follows IEEE-754 (`NaN !=
+  NaN` is `true`; all ordered comparisons with `NaN` are `false`). Default
+  `Array.sort()` uses a canonical total order placing `NaN` strictly after
+  `+inf` (at the end for ascending sort, at the start for descending sort).
 * **Logical**: `&&` (short-circuiting AND), `||` (short-circuiting OR).
 
 ### Ternary expressions (the `? :` operator)
@@ -411,8 +423,13 @@ let name: String? = target?.get_name();
 * **Short-circuiting**: If the receiver is `none`, property access and method
   calls are short-circuited, and the entire expression evaluates to `none`.
 * **Static type rules**: Accessing a property or method of type `T` on an
-  optional `Receiver?` evaluates to `T?`. If `T` is already an optional type,
-  the result remains `T?` (optional types do not nest into `T??`).
+  optional `Receiver?` via `?.` evaluates to `T?` (optional chaining flattens
+  so `?.` never adds redundant optional layers). Outside of `?.`, optional
+  types compose genuinely (`T??`): containers holding optional values
+  (`[K: V?].get(k)`, `[T?].get(i)` / `.pop()` / `.remove(i)`) and coroutines
+  yielding optionals (`Coroutine<T?>.step()`) return `T??`, distinguishing an
+  absent outer result (`none`) from a present outer result holding an inner
+  `none`.
 
 ### Nil-coalescing operator (`??`)
 
@@ -922,11 +939,11 @@ impl Weapon {
    let p = Point { x = 10.0 };
    ```
 
-Fields declared with explicit default values, optional types (`T?`), or
-primitive scalar types (`int`, `float`, `bool`, which default implicitly to
-`0`, `0.0`, `false`) may be omitted during initialization. The compiler
-verifies that all non-optional reference fields without defaults are
-initialized.
+Fields declared with explicit default values, optional types (`T?`), `String`
+(defaulting to `""`), or primitive scalar types (`int`, `float`, `bool`, which
+default implicitly to `0`, `0.0`, `false`) may be omitted during
+initialization. The compiler verifies that all other non-optional fields without
+defaults are initialized.
 
 ### Finite stack layout & recursive type indirection
 
@@ -1436,10 +1453,12 @@ Every `proto` instance exposes a read-only `__proto__` property:
 
 #### Copy-on-Write (CoW) state isolation
 
-To prevent unexpected cross-instance mutations, mutating a property within a
-nested reference field of a cloned instance triggers **Copy-on-Write (CoW)**:
-the runtime shallow-copies the immediate nested reference locally on the clone
-before applying the mutation, isolating the prototype from mutations.
+To prevent unexpected cross-instance mutations, mutating a property or element
+along any nested reference path of a cloned `proto` instance (e.g.,
+`clone.inv.items[0].dmg = 99`) triggers **recursive path-copying Copy-on-Write
+(CoW)**: the runtime lazily wraps nested reads in CoW proxies and, on mutation,
+materializes and copies each shared link along the mutated path locally on the
+clone, isolating the prototype at arbitrary nesting depth.
 
 ### Smart heap references (`Ref<T>`, `SharedRef<T>`, `WeakRef<T>`)
 
@@ -1461,11 +1480,14 @@ that must outlive lexical scopes, Sapphire provides first-class smart pointers:
 * **Heap self-containment**: Because `Ref<T>` and `SharedRef<T>` can outlive
   any lexical `Arena`, wrapping an arena-allocated `proto` or any value
   transitively holding an `Arena` dependency in `Ref(...)` or `SharedRef(...)`
-  is rejected at compile time. For closed-world `trait` types (including host
-  resource handle traits), boxing is permitted when no known implementor in the
-  program is a `proto` or transitively holds an arena reference; traits with
-  any `proto` implementor, open `Dynamic<Trait>` objects, and unbounded generic
-  type parameters remain rejected.
+  is rejected at compile time. Traits are **heap-safe by default** and checked
+  locally: standard traits (including host resource handle traits) may be boxed
+  in `Ref<T>` / `SharedRef<T>` without annotation, and cannot be implemented by
+  a `proto` or arena-holding struct. To allow `proto` or arena-backed
+  implementors, annotate the trait with `@arena_safe`; `@arena_safe` traits
+  cannot be boxed in `Ref<T>` / `SharedRef<T>` or escape an arena scope. Open
+  `Dynamic<Trait>` objects and unbounded generic type parameters remain
+  rejected.
 * **Weak observer (`WeakRef<T>`)**: Non-owning reference created via
   `s.downgrade()`. Prevents cycles. Safely upgraded to `SharedRef<T>?` via
   `if let active ?= w.upgrade() { ... }`.
@@ -1640,6 +1662,70 @@ alongside non-fatal semantic lint warnings—including redundant
 `if`/`guard map.contains(k)` followed by `map[k]`/`.get(k)` (prefer
 `if let v ?= map.get(k)`) and unidiomatic equality assertions inside
 `std.testing` (`expect_true(a == b)` -> `expect_eq(a, b)`).
+
+## Normative vs. backend-defined semantics
+
+Sapphire targets Python, Lua 5.1 / LuaJIT, and a future native AOT / LLVM
+backend (see [docs/roadmap.md](roadmap.md#why-code-written-today-stays-portable)
+for portability details). To keep programs predictable across targets, this
+specification distinguishes **normative guarantees** (required identically on
+every backend) from **backend-defined behaviors** (which may vary by host
+runtime).
+
+### Normative guarantees
+
+Every conforming Sapphire backend must implement the following identically:
+
+* **Integer `/` and `%`**: Both truncate toward zero so
+  `(a / b) * b + (a % b) == a` holds for all signed operands. Division or
+  remainder by `0` raises a runtime panic.
+* **Floating-point `/` and `%`**: Follow IEEE-754 (`1.0 / 0.0 -> +inf`,
+  `-1.0 / 0.0 -> -inf`, `0.0 / 0.0 -> NaN`, `x % 0.0 -> NaN`, truncated
+  remainder matching `fmod`).
+* **`NaN` comparisons and sorting**: `NaN != NaN` is `true` and ordered
+  comparisons (`<`, `<=`, `>`, `>=`) with `NaN` evaluate to `false`. Default
+  `Array.sort()` uses a canonical total order placing `NaN` strictly after
+  `+inf` (last when ascending, first when descending).
+* **Strict string concatenation**: `+` and `+=` concatenate strings only when
+  both operands have type `String`; non-`String` formatting requires `f"..."` or
+  `String.from(...)`.
+* **Implicit zero-defaults**: Omitted struct fields and uninitialized local
+  variables of type `int` (`0`), `float` (`0.0`), `bool` (`false`), `String`
+  (`""`), and `T?` (`none`) initialize deterministically to their zero value.
+* **Nested optionals (`T??`) vs. optional chaining (`?.`)**: `?.` flattens
+  chained optional accesses, whereas `[K: V?].get(k)`, `[T?].get(i)` / `.pop()`
+  / `.remove(i)`, `Coroutine<T?>.step()`, and explicit `T??` bindings preserve
+  nesting so an absent outer `none` is distinct from a present outer value
+  wrapping an inner `none`.
+* **Evaluation order**: Function arguments (including reordered named
+  arguments), binary operands, and collection literals evaluate strictly
+  left-to-right.
+* **Deterministic teardown & CoW isolation**: Struct `__del__` destructors and
+  lexical `Arena`s run in reverse declaration (LIFO) order on every scope exit,
+  and nested mutations on cloned `proto` instances trigger recursive
+  path-copying CoW.
+* **Modular `@arena_safe` traits**: Traits are heap-safe by default; only
+  `@arena_safe` traits may be implemented by `proto` or arena-holding structs,
+  and `@arena_safe` traits cannot be boxed in `Ref<T>` / `SharedRef<T>`.
+
+### Backend-defined behaviors
+
+The following properties depend on the target runtime and should not be relied
+upon for cross-backend determinism:
+
+* **Integer width and overflow**: Python uses arbitrary-precision integers;
+  Lua 5.1 / LuaJIT stores numbers as IEEE-754 64-bit floats (exact integer
+  precision up to `2^53`); native LLVM targets 64-bit signed `i64`.
+* **Map iteration order**: Iteration order over `[K: V]` maps (`for k, v in m`,
+  `m.keys()`, `m.values()`) is unspecified (insertion-ordered in Python 3.7+,
+  hash-bucket order in Lua 5.1 / LuaJIT).
+* **Float-to-string formatting**: Minor formatting differences such as `-0.0`
+  rendering or trailing precision digits in `f"{x}"` / `String.from(x)` follow
+  the host runtime.
+* **Call stack limits**: Maximum recursion depth before stack overflow depends
+  on the host VM or OS stack size.
+* **Host interop (`@extern`)**: Behavior of `@extern` declarations and native
+  host objects (e.g., Love2D resources) is defined by the host runtime.
 
 ## Compiler pipeline & toolchain architecture
 

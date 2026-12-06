@@ -166,37 +166,35 @@ class PythonExprMixin(_PythonTranspilerBase):
       self.emit(self._lifted_short_circuits[id(node)])
       return
 
-    if node.op == "+" and self.is_string_concat(node):
-      self.emit("(")
-      if self._is_non_opt_string_expr(node.left):
-        self.visit(node.left)
-      else:
-        self.emit("_sapphire_string_from(")
-        self.visit(node.left)
-        self.emit(")")
-      self.emit(" + ")
-      if self._is_non_opt_string_expr(node.right):
-        self.visit(node.right)
-      else:
-        self.emit("_sapphire_string_from(")
-        self.visit(node.right)
-        self.emit(")")
-      self.emit(")")
-      return
-
-    if node.op == "/":
+    if node.op in ("/", "%"):
       from sapphire.semantics.types import PrimitiveType
 
       lt = self.get_inferred_type(node.left)
       rt = self.get_inferred_type(node.right)
       it = self.get_inferred_type(node)
-      if (
+      is_int_op = (
         isinstance(lt, PrimitiveType)
         and lt.name == "int"
         and isinstance(rt, PrimitiveType)
         and rt.name == "int"
-      ) or (isinstance(it, PrimitiveType) and it.name == "int"):
-        self.emit("_sapphire_div(")
+      ) or (isinstance(it, PrimitiveType) and it.name == "int")
+      is_float_op = (
+        (isinstance(lt, PrimitiveType) and lt.name == "float")
+        or (isinstance(rt, PrimitiveType) and rt.name == "float")
+        or (isinstance(it, PrimitiveType) and it.name == "float")
+      )
+      helper = None
+      if node.op == "/":
+        if is_int_op:
+          helper = "_sapphire_div"
+        elif is_float_op:
+          helper = "_sapphire_fdiv"
+      elif is_int_op:
+        helper = "_sapphire_mod"
+      elif is_float_op:
+        helper = "_sapphire_fmod"
+      if helper is not None:
+        self.emit(f"{helper}(")
         self.visit(node.left)
         self.emit(", ")
         self.visit(node.right)
@@ -204,19 +202,45 @@ class PythonExprMixin(_PythonTranspilerBase):
         return
 
     if node.op == "??":
+      from sapphire.code_gen.base_transpiler import optional_depth
+
+      unbox = (
+        ".v" if optional_depth(self.get_inferred_type(node.left)) >= 2 else ""
+      )
       if isinstance(node.left, IdentifierNode):
         lhs_name = self._resolve_var_name(node.left.name)
-        self.emit(f"({lhs_name} if {lhs_name} is not None else ")
+        self.emit(f"({lhs_name}{unbox} if {lhs_name} is not None else ")
         self.visit(node.right)
         self.emit(")")
       else:
         v_tmp = self._next_temp_name("_v")
-        self.emit(f"({v_tmp} if ({v_tmp} := ")
+        self.emit(f"({v_tmp}{unbox} if ({v_tmp} := ")
         self.visit(node.left)
         self.emit(") is not None else ")
         self.visit(node.right)
         self.emit(")")
       return
+
+    if node.op in ("==", "!="):
+      lt = self.get_inferred_type(node.left)
+      rt = self.get_inferred_type(node.right)
+      l_wraps = self._nested_opt_wraps(node.left, rt)
+      r_wraps = self._nested_opt_wraps(node.right, lt)
+      if l_wraps > 0 or r_wraps > 0:
+        self.emit("(")
+        if l_wraps > 0:
+          self.emit("_SapphireSome(" * l_wraps)
+        self.visit(node.left)
+        if l_wraps > 0:
+          self.emit(")" * l_wraps)
+        self.emit(f" {node.op} ")
+        if r_wraps > 0:
+          self.emit("_SapphireSome(" * r_wraps)
+        self.visit(node.right)
+        if r_wraps > 0:
+          self.emit(")" * r_wraps)
+        self.emit(")")
+        return
 
     op_map = {"&&": "and", "||": "or"}
     op = op_map.get(node.op, node.op)

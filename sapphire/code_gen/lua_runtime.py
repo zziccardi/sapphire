@@ -85,6 +85,7 @@ do
   local _error = error
   local _math_floor = math.floor
   local _math_ceil = math.ceil
+  local _math_fmod = math.fmod
   local _str_byte = string.byte
   local _str_find = string.find
   local _str_sub = string.sub
@@ -193,6 +194,13 @@ do
     return self
   end
 
+  _G._SP_SOME_MT = _G._SP_SOME_MT or { __is_some = true }
+  local _SOME_MT = _G._SP_SOME_MT
+  local function _some(v)
+    return _setmetatable({ v = v }, _SOME_MT)
+  end
+  _SP_RT._some = _some
+
   function _Coroutine:step(...)
     if self._done then
       return nil
@@ -210,6 +218,26 @@ do
       self._done = true
     end
     return val
+  end
+
+  function _Coroutine:step_opt(...)
+    if self._done then
+      return nil
+    end
+    local co = self._co
+    if not co or _co_status(co) == "dead" then
+      self._done = true
+      return nil
+    end
+    local ok, val = _co_resume(co, ...)
+    if not ok then
+      _error(val)
+    end
+    if _co_status(co) == "dead" then
+      self._done = true
+      return nil
+    end
+    return _some(val)
   end
 
   function _Coroutine:is_done()
@@ -622,7 +650,14 @@ do
     if b == _SP_NONE then b = nil end
     if a == b then return true end
     if _type(a) ~= "table" or _type(b) ~= "table" then return false end
-    if _getmetatable(a) ~= nil or _getmetatable(b) ~= nil then return false end
+    local mta, mtb = _getmetatable(a), _getmetatable(b)
+    if mta == _SOME_MT or mtb == _SOME_MT then
+      if mta == _SOME_MT and mtb == _SOME_MT then
+        return _sapphire_eq(a.v, b.v)
+      end
+      return false
+    end
+    if mta ~= nil or mtb ~= nil then return false end
     local count_a = 0
     for k, va in _pairs(a) do
       count_a = count_a + 1
@@ -950,6 +985,15 @@ do
     if q >= 0 then return _math_floor(q) else return _math_ceil(q) end
   end
 
+  _SP_RT._sapphire_mod = function(a, b)
+    if b == 0 then _error("modulo by zero") end
+    local q = a / b
+    local t = q >= 0 and _math_floor(q) or _math_ceil(q)
+    return a - t * b
+  end
+
+  _SP_RT._sapphire_fmod = _math_fmod
+
   local _enum_rev_cache = _setmetatable({}, { __mode = "k" })
   _SP_RT._sapphire_enum_from = function(enum_tbl, val)
     if val == nil or enum_tbl == nil then return nil end
@@ -1188,10 +1232,44 @@ do
       end
     end
     if by == nil then
-      if reverse then
-        _tbl_sort(target, _sort_desc)
+      local has_nan = false
+      for i = 1, #target do
+        local v = target[i]
+        if v ~= v then
+          has_nan = true
+          break
+        end
+      end
+      if not has_nan then
+        if reverse then
+          _tbl_sort(target, _sort_desc)
+        else
+          _tbl_sort(target)
+        end
       else
-        _tbl_sort(target)
+        local nums, nans = {}, {}
+        local ni, ki = 1, 1
+        for i = 1, #target do
+          local v = target[i]
+          if v ~= v then
+            nans[ki] = v
+            ki = ki + 1
+          else
+            nums[ni] = v
+            ni = ni + 1
+          end
+        end
+        if reverse then
+          _tbl_sort(nums, _sort_desc)
+          local oi = 1
+          for i = 1, ki - 1 do target[oi] = nans[i]; oi = oi + 1 end
+          for i = 1, ni - 1 do target[oi] = nums[i]; oi = oi + 1 end
+        else
+          _tbl_sort(nums)
+          local oi = 1
+          for i = 1, ni - 1 do target[oi] = nums[i]; oi = oi + 1 end
+          for i = 1, ki - 1 do target[oi] = nans[i]; oi = oi + 1 end
+        end
       end
     elseif reverse then
       _tbl_sort(target, function(a, b)
@@ -1282,6 +1360,36 @@ do
     return nil
   end
 
+  _SP_RT._sapphire_array_get_opt = function(arr, index)
+    arr = _unwrap_read(arr)
+    if arr == nil then return nil end
+    local len = #arr
+    local idx_1 = index < 0 and (len + index + 1) or (index + 1)
+    if idx_1 >= 1 and idx_1 <= len then
+      return _some(_unwrap_opt(arr[idx_1]))
+    end
+    return nil
+  end
+
+  _SP_RT._sapphire_array_pop_opt = function(arr)
+    arr = _unwrap_write(arr)
+    local len = #arr
+    if len == 0 then return nil end
+    local v = arr[len]
+    arr[len] = nil
+    return _some(_unwrap_opt(v))
+  end
+
+  _SP_RT._sapphire_array_remove_opt = function(arr, index)
+    arr = _unwrap_write(arr)
+    local len = #arr
+    local idx_1 = index < 0 and (len + index + 1) or (index + 1)
+    if idx_1 >= 1 and idx_1 <= len then
+      return _some(_unwrap_opt(_tbl_remove(arr, idx_1)))
+    end
+    return nil
+  end
+
   _SP_RT._sapphire_map_size = function(m)
     m = _unwrap_read(m)
     local count = 0
@@ -1320,6 +1428,14 @@ do
     m = _unwrap_read(m)
     if m == nil then return nil end
     return _unwrap_opt(m[k])
+  end
+
+  _SP_RT._sapphire_map_get_opt = function(m, k)
+    m = _unwrap_read(m)
+    if m == nil then return nil end
+    local v = m[k]
+    if v == nil then return nil end
+    return _some(_unwrap_opt(v))
   end
 
   _SP_RT._sapphire_map_keys = function(m)
@@ -1365,6 +1481,14 @@ do
     local val = m[k]
     m[k] = nil
     return _unwrap_opt(val)
+  end
+
+  _SP_RT._sapphire_map_remove_opt = function(m, k)
+    m = _unwrap_write(m)
+    local val = m[k]
+    if val == nil then return nil end
+    m[k] = nil
+    return _some(_unwrap_opt(val))
   end
 
   _SP_RT._sapphire_map_clear = function(m)

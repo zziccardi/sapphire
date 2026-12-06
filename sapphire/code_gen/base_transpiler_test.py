@@ -41,7 +41,12 @@ class TestBaseTranspilerHelpers(unittest.TestCase):
     self.assertIsNotNone(default_bool)
     self.assertEqual(default_bool.value, False)
 
-    other_node = BasicTypeNode("String")
+    str_node = BasicTypeNode("String")
+    default_str = get_default_value_for_type_node(str_node)
+    self.assertIsNotNone(default_str)
+    self.assertEqual(default_str.value, "")
+
+    other_node = BasicTypeNode("MyStruct")
     self.assertIsNone(get_default_value_for_type_node(other_node))
 
   def test_is_coroutine_func(self):

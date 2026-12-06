@@ -405,6 +405,9 @@ class ASTBuilder(SapphireVisitor):
   def visitTraitDeclaration(
     self, ctx: Any
   ) -> TraitDeclNode:
+    annotations = (
+      [self.visit(a) for a in ctx.annotation()] if ctx.annotation() else []
+    )
     name = ctx.IDENTIFIER().getText()
     type_params = (
       self.visitTypeParamList(ctx.typeParamList())
@@ -412,7 +415,9 @@ class ASTBuilder(SapphireVisitor):
       else []
     )
     members = [self.visit(m) for m in ctx.traitMember()]
-    node = TraitDeclNode(name, members, type_params=type_params)
+    node = TraitDeclNode(
+      name, members, type_params=type_params, annotations=annotations
+    )
     # Positioning for Language Server:
     name_token = ctx.IDENTIFIER().getSymbol()
     node.name_span = SourceSpan(
@@ -576,6 +581,11 @@ class ASTBuilder(SapphireVisitor):
         self.visit(ctx.type_()) if ctx.type_() else self.visitChildren(ctx)
       )
       return OptionalTypeNode(base)
+    elif ctx.COALESCE():
+      base_co: Any = (
+        self.visit(ctx.type_()) if ctx.type_() else self.visitChildren(ctx)
+      )
+      return OptionalTypeNode(OptionalTypeNode(base_co))
     elif ctx.baseType():
       return self.visit(ctx.baseType())
     elif ctx.functionType():

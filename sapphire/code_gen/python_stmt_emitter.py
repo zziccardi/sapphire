@@ -533,10 +533,17 @@ class PythonStmtMixin(_PythonTranspilerBase):
           self.visit(node.left)
           self.newline()
           if node.op == "??":
+            from sapphire.code_gen.base_transpiler import optional_depth
+
+            is_nested_opt = (
+              optional_depth(self.get_inferred_type(node.left)) >= 2
+            )
             self.emit(f"if {res_var} is None:")
           elif node.op == "&&":
+            is_nested_opt = False
             self.emit(f"if {res_var}:")
           else:
+            is_nested_opt = False
             self.emit(f"if not {res_var}:")
           self.indent()
           self._branch_depth += 1
@@ -549,6 +556,13 @@ class PythonStmtMixin(_PythonTranspilerBase):
           finally:
             self._branch_depth -= 1
           self.dedent()
+          if is_nested_opt:
+            self.newline()
+            self.emit("else:")
+            self.indent()
+            self.newline()
+            self.emit(f"{res_var} = {res_var}.v")
+            self.dedent()
           self._lifted_short_circuits[id(node)] = res_var
         return
       self._lift_match_expressions(node.left)
@@ -801,10 +815,17 @@ class PythonStmtMixin(_PythonTranspilerBase):
       for idx, expr in enumerate(node.exprs):
         if idx > 0:
           self.emit(", ")
+        val_t = node.val_types[idx] if idx < len(node.val_types) else None
+        dst_t = self.get_inferred_type(val_t) if val_t is not None else None
+        wraps = self._nested_opt_wraps(expr, dst_t, val_t)
+        if wraps > 0:
+          self.emit("_SapphireSome(" * wraps)
         if self.is_borrowed_decl(node):
           self.visit(expr)
         else:
           self._emit_value_expr(expr)
+        if wraps > 0:
+          self.emit(")" * wraps)
     else:
       defaults = []
       for idx, _name in enumerate(node.names):
@@ -862,20 +883,34 @@ class PythonStmtMixin(_PythonTranspilerBase):
       else:
         self._plain_local_containers.discard(name)
 
-  def _is_int_div_assign(self, node: AssignmentNode) -> bool:
-    """Returns True if `node` is an integer `/=` compound assignment."""
-    if node.op != "/=":
-      return False
+  def _compound_op_helper(self, node: AssignmentNode) -> str | None:
+    """Returns runtime helper name for `/=` and `%=` compound assignments."""
+    if node.op not in ("/=", "%="):
+      return None
     from sapphire.semantics.types import PrimitiveType
 
     tt = self.get_inferred_type(node.target)
     et = self.get_inferred_type(node.expr)
-    return (
+    is_int_op = (
       isinstance(tt, PrimitiveType)
       and tt.name == "int"
       and isinstance(et, PrimitiveType)
       and et.name == "int"
     )
+    is_float_op = (isinstance(tt, PrimitiveType) and tt.name == "float") or (
+      isinstance(et, PrimitiveType) and et.name == "float"
+    )
+    if node.op == "/=":
+      if is_int_op:
+        return "_sapphire_div"
+      if is_float_op:
+        return "_sapphire_fdiv"
+      return None
+    if is_int_op:
+      return "_sapphire_mod"
+    if is_float_op:
+      return "_sapphire_fmod"
+    return None
 
   def visit_AssignmentNode(self, node: AssignmentNode) -> None:
     self._lift_match_expressions(node.targets)
@@ -955,12 +990,23 @@ class PythonStmtMixin(_PythonTranspilerBase):
       for idx, expr in enumerate(node.exprs):
         if idx > 0:
           self.emit(", ")
+        dst_t = (
+          self.get_inferred_type(node.targets[idx])
+          if idx < len(node.targets)
+          else None
+        )
+        wraps = self._nested_opt_wraps(expr, dst_t)
+        if wraps > 0:
+          self.emit("_SapphireSome(" * wraps)
         self._emit_value_expr(expr)
+        if wraps > 0:
+          self.emit(")" * wraps)
       self._emit_writebacks(node.targets)
       return
 
     # Compound assignment (+=, -=, *=, /=, %=)
-    if self._is_int_div_assign(node):
+    op_helper = self._compound_op_helper(node)
+    if op_helper is not None:
       self.newline()
       self.record_line(node.start_line)
       if isinstance(node.target, IdentifierNode):
@@ -970,11 +1016,11 @@ class PythonStmtMixin(_PythonTranspilerBase):
           ext_lhs = (
             f"_sp_builtins.{self.extern_vars[node.target.name]}"
           )
-          self.emit(f"{ext_lhs} = _sapphire_div({ext_lhs}, ")
+          self.emit(f"{ext_lhs} = {op_helper}({ext_lhs}, ")
           self.visit(node.expr)
           self.emit(")")
         else:
-          self.emit(f"{py_t} = _sapphire_div({py_t}, ")
+          self.emit(f"{py_t} = {op_helper}({py_t}, ")
           self.visit(node.expr)
           self.emit(")")
       elif isinstance(node.target, MemberAccessNode):
@@ -989,7 +1035,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
         self.visit(node.target.receiver)
         self.newline()
         self.emit(
-          f"{obj_tmp}.{member_name} = _sapphire_div({obj_tmp}.{member_name}, "
+          f"{obj_tmp}.{member_name} = {op_helper}({obj_tmp}.{member_name}, "
         )
         self.visit(node.expr)
         self.emit(")")
@@ -1003,13 +1049,13 @@ class PythonStmtMixin(_PythonTranspilerBase):
         self.visit(node.target.index)
         self.newline()
         self.emit(
-          f"{arr_tmp}[{idx_tmp}] = _sapphire_div({arr_tmp}[{idx_tmp}], "
+          f"{arr_tmp}[{idx_tmp}] = {op_helper}({arr_tmp}[{idx_tmp}], "
         )
         self.visit(node.expr)
         self.emit(")")
       else:
         self.visit(node.target)
-        self.emit(" = _sapphire_div(")
+        self.emit(f" = {op_helper}(")
         self.visit(node.target)
         self.emit(", ")
         self.visit(node.expr)
@@ -1402,9 +1448,16 @@ class PythonStmtMixin(_PythonTranspilerBase):
       self.newline()
 
       # Map unwrapped identifier(s) to the temporary during condition eval.
+      from sapphire.code_gen.base_transpiler import optional_depth
+
+      unbox = (
+        ".v"
+        if optional_depth(self.get_inferred_type(binding.expr)) >= 2
+        else ""
+      )
       old_map = self._identifier_map.copy()
       if len(let_names) == 1:
-        self._identifier_map[let_name] = val_var
+        self._identifier_map[let_name] = f"{val_var}{unbox}"
       else:
         for idx, name in enumerate(let_names):
           self._identifier_map[name] = f"{val_var}[{idx}]"
@@ -1436,7 +1489,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
         else:
           py_n = self._declare_local_var(let_name)
           py_let_names.append(py_n)
-          self.emit(f"{py_n} = {val_var}")
+          self.emit(f"{py_n} = {val_var}{unbox}")
 
         if is_owned_destructible and st_name is not None:
           for py_n in py_let_names:
@@ -1546,9 +1599,16 @@ class PythonStmtMixin(_PythonTranspilerBase):
                 if n_idx < len(let_names) - 1:
                   self.newline()
             else:
+              from sapphire.code_gen.base_transpiler import optional_depth
+
+              unbox = (
+                ".v"
+                if optional_depth(self.get_inferred_type(b.expr)) >= 2
+                else ""
+              )
               py_n = self._declare_local_var(let_name)
               py_let_names.append(py_n)
-              self.emit(f"{py_n} = {val_var}")
+              self.emit(f"{py_n} = {val_var}{unbox}")
 
             current_destructibles = list(prior_destructibles)
             if is_owned and st_name is not None:
@@ -1848,9 +1908,17 @@ class PythonStmtMixin(_PythonTranspilerBase):
               if idx < len(let_names) - 1:
                 self.newline()
           else:
+            from sapphire.code_gen.base_transpiler import optional_depth
+
+            unbox = (
+              ".v"
+              if binding.is_unwrap
+              and optional_depth(self.get_inferred_type(binding.expr)) >= 2
+              else ""
+            )
             py_n = self._declare_local_var(binding.let_name)
             py_let_names.append(py_n)
-            self.emit(f"{py_n} = {tmp_var}")
+            self.emit(f"{py_n} = {tmp_var}{unbox}")
           if wb_entry and len(py_let_names) == 1:
             self._unwrap_writebacks[py_let_names[0]] = wb_entry
         elif clause.condition:
@@ -1909,9 +1977,17 @@ class PythonStmtMixin(_PythonTranspilerBase):
             if idx < len(let_names) - 1:
               self.newline()
         else:
+          from sapphire.code_gen.base_transpiler import optional_depth
+
+          unbox = (
+            ".v"
+            if binding.is_unwrap
+            and optional_depth(self.get_inferred_type(binding.expr)) >= 2
+            else ""
+          )
           py_n = self._declare_local_var(binding.let_name)
           py_let_names.append(py_n)
-          self.emit(f"{py_n} = {tmp_var}")
+          self.emit(f"{py_n} = {tmp_var}{unbox}")
 
         st_name = self._expr_destructible_struct(binding.expr)
         if st_name and (

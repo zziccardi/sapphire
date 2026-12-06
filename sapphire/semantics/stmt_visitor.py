@@ -489,6 +489,13 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
         )
       if node.op == "+=" and isinstance(target_type, StringType):
         self.context.string_concats.add(node)
+      elif node.op in ("-=", "*=", "/=", "%=") and isinstance(
+        target_type, StringType
+      ):
+        self.error(
+          f"Arithmetic operator '{node.op}' requires numeric types.",
+          node=node,
+        )
       self._check_value_ownership_transfer(expr_node, expr_type, node=node)
       self._update_assignment_target(target, target_type, expr_node, node)
 

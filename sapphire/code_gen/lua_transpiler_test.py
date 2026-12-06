@@ -384,14 +384,14 @@ class TestLuaTranspiler(unittest.TestCase):
     let is_active = false;
     let opt_name: String? = none;
     let greeting = "Hello " + "World";
-    var msg = "Score: " + 10;
+    var msg = f"Score: {10}";
     let not_active = !is_active;
     """
     lua_code = self._transpile(code)
     self.assertIn("local is_active = false", lua_code)
     self.assertIn("local opt_name = nil", lua_code)
     self.assertIn('"Hello " .. "World"', lua_code)
-    self.assertIn('"Score: " .. 10', lua_code)
+    self.assertIn("Score: ", lua_code)
     self.assertIn("not is_active", lua_code)
 
   def test_optional_chaining_and_while_loop(self):
@@ -1304,7 +1304,7 @@ class TestLuaTranspiler(unittest.TestCase):
     self.assertIn("self.i = 0", lua)
     self.assertIn("self.f = 0.0", lua)
     self.assertIn("self.b = false", lua)
-    self.assertIn("local local_i, local_s = 0, nil", lua)
+    self.assertIn('local local_i, local_s = 0, ""', lua)
     self.assertIn("local local_f = 0.0", lua)
     self.assertIn("local local_b = false", lua)
 

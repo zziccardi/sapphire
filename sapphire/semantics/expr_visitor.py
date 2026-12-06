@@ -221,8 +221,16 @@ class ExprVisitorMixin(_TypeCheckerBase):
       if node.op == "+" and (
         isinstance(left, StringType) or isinstance(right, StringType)
       ):
-        self.context.string_concats.add(node)
-        return StringType()
+        if isinstance(left, StringType) and isinstance(right, StringType):
+          self.context.string_concats.add(node)
+          return StringType()
+        other = right if isinstance(left, StringType) else left
+        self.error(
+          f"Operator '+' cannot concatenate 'String' with '{other}'; "
+          "use f-strings or String.from(...).",
+          node=node,
+        )
+        return PrimitiveType("none")
       # Supports int and float operations; InferredType is a permitted
       # placeholder during lambda body analysis — treat it as numeric.
       is_numeric_left = (

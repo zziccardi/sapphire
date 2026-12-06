@@ -28,6 +28,7 @@ for _cand in [os.path.join(_curr_dir, "lib"), os.path.join(_parent_dir, "lib"), 
 
 import builtins as _sp_builtins
 import copy
+import math as _sp_math
 import types
 from enum import Enum, IntEnum
 
@@ -41,12 +42,39 @@ def _sapphire_div(a, b):
     return a // b
   return int(a / b)
 
+def _sapphire_mod(a, b):
+  if b == 0:
+    raise ZeroDivisionError("integer modulo by zero")
+  return a - _sapphire_div(a, b) * b
+
+def _sapphire_fdiv(a, b):
+  if b == 0.0:
+    if a == 0.0 or a != a:
+      return float("nan")
+    sign = _sp_math.copysign(1.0, a) * _sp_math.copysign(1.0, b)
+    return _sp_math.copysign(float("inf"), sign)
+  return a / b
+
+def _sapphire_fmod(a, b):
+  if b == 0.0 or a != a or b != b or _sp_math.isinf(a):
+    return float("nan")
+  return _sp_math.fmod(a, b)
+
 def _sapphire_assert(cond, msg="assertion failed"):
   if not cond:
     raise AssertionError(msg)
 
 def _sapphire_string_contains(s, sub):
   return sub in s
+
+class _SapphireSome:
+  __slots__ = ("v",)
+
+  def __init__(self, v):
+    self.v = v
+
+  def __eq__(self, other):
+    return isinstance(other, _SapphireSome) and self.v == other.v
 
 class _SapphireCoroutine:
   __slots__ = ('_fn', '_args', '_kwargs', '_gen', '_done')
@@ -64,6 +92,15 @@ class _SapphireCoroutine:
       return None
     try:
       return next(self._gen)
+    except StopIteration:
+      self._done = True
+      return None
+
+  def step_opt(self):
+    if self._done:
+      return None
+    try:
+      return _SapphireSome(next(self._gen))
     except StopIteration:
       self._done = True
       return None
@@ -663,10 +700,24 @@ def _sapphire_array_slice(arr, start, end=None):
 def _sapphire_array_sort(arr, by=None, reverse=False, in_place=False):
   arr = _sapphire_unwrap_write(arr) if in_place else _sapphire_unwrap_read(arr)
   if by is None:
+    has_nan = False
+    for x in arr:
+      if type(x) is float and x != x:
+        has_nan = True
+        break
+    if not has_nan:
+      if in_place:
+        arr.sort(reverse=reverse)
+        return arr
+      return sorted(arr, reverse=reverse)
+    nums = [x for x in arr if not (type(x) is float and x != x)]
+    nans = [x for x in arr if type(x) is float and x != x]
+    nums.sort(reverse=reverse)
+    res = (nans + nums) if reverse else (nums + nans)
     if in_place:
-      arr.sort(reverse=reverse)
+      arr[:] = res
       return arr
-    return sorted(arr, reverse=reverse)
+    return res
   global _cmp_to_key
   if _cmp_to_key is None:
     from functools import cmp_to_key as _ctk
@@ -757,6 +808,13 @@ def _sapphire_map_remove(m, k):
   m = _sapphire_unwrap_write(m)
   return dict.pop(m, k, None) if isinstance(m, dict) else m.pop(k, None)
 
+def _sapphire_map_remove_opt(m, k):
+  m = _sapphire_unwrap_write(m)
+  if k in m:
+    val = dict.pop(m, k) if isinstance(m, dict) else m.pop(k)
+    return _SapphireSome(val)
+  return None
+
 def _sapphire_array_get(arr, index):
   arr = _sapphire_unwrap_read(arr)
   if arr is None:
@@ -767,11 +825,42 @@ def _sapphire_array_get(arr, index):
     return arr[idx]
   return None
 
+def _sapphire_array_get_opt(arr, index):
+  arr = _sapphire_unwrap_read(arr)
+  if arr is None:
+    return None
+  n = len(arr)
+  idx = n + index if index < 0 else index
+  if 0 <= idx < n:
+    return _SapphireSome(arr[idx])
+  return None
+
+def _sapphire_array_pop_opt(arr):
+  arr = _sapphire_unwrap_write(arr)
+  if not arr:
+    return None
+  return _SapphireSome(arr.pop())
+
+def _sapphire_array_remove_opt(arr, index):
+  arr = _sapphire_unwrap_write(arr)
+  idx = len(arr) + index if index < 0 else index
+  if 0 <= idx < len(arr):
+    return _SapphireSome(arr.pop(idx))
+  return None
+
 def _sapphire_map_get(m, key):
   m = _sapphire_unwrap_read(m)
   if m is None or not isinstance(m, dict):
     return None
   return dict.get(m, key, None)
+
+def _sapphire_map_get_opt(m, key):
+  m = _sapphire_unwrap_read(m)
+  if m is None or not isinstance(m, dict):
+    return None
+  if key in m:
+    return _SapphireSome(m[key])
+  return None
 
 def _sapphire_map_clear(m):
   m = _sapphire_unwrap_write(m)

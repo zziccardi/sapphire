@@ -45,7 +45,6 @@ from sapphire.semantics.symbol_table import (
   GenericTypeParameter,
   InferredType,
   MapType,
-  ModuleSymbol,
   NoneType,
   OptionalType,
   PrimitiveType,
@@ -53,7 +52,6 @@ from sapphire.semantics.symbol_table import (
   RefType,
   SharedRefType,
   StringType,
-  StructSymbol,
   StructType,
   SymbolTable,
   TraitType,
@@ -104,68 +102,6 @@ class ArenaChecker:
     )
 
   @staticmethod
-  def _struct_implements_trait(
-    struct_type: StructType,
-    trait_type: TraitType,
-    symbol_table: SymbolTable | None = None,
-  ) -> bool:
-    """Returns True if *struct_type* implements *trait_type* (module-aware)."""
-    impl_types = struct_type.implemented_trait_types
-    if impl_types and trait_type.name in impl_types:
-      return impl_types[trait_type.name] == trait_type
-    return struct_type.implements_trait(trait_type, symbol_table)
-
-  @staticmethod
-  def _collect_trait_implementors(
-    trait_type: TraitType,
-    symbol_table: SymbolTable | None = None,
-    checker: Any | None = None,
-  ) -> list[StructType]:
-    """Collects all known closed-world struct/proto implementors of a trait."""
-    implementors: list[StructType] = []
-    seen_ids: set[int] = set()
-
-    def _add(st: Any) -> None:
-      if not isinstance(st, StructType):
-        return
-      obj_id = id(st)
-      if obj_id in seen_ids:
-        return
-      if ArenaChecker._struct_implements_trait(st, trait_type, symbol_table):
-        seen_ids.add(obj_id)
-        implementors.append(st)
-
-    for st in trait_type.implementors:
-      _add(st)
-
-    if symbol_table is not None:
-      scope = symbol_table.current_scope
-      visited_scopes: set[int] = set()
-      while scope is not None and id(scope) not in visited_scopes:
-        visited_scopes.add(id(scope))
-        for t in scope.types.values():
-          _add(t)
-        for sym in scope.symbols.values():
-          if isinstance(sym, StructSymbol):
-            _add(sym.symbol_type)
-          elif isinstance(sym, ModuleSymbol):
-            for exp in sym.exports.values():
-              if isinstance(exp, StructSymbol):
-                _add(exp.symbol_type)
-        scope = scope.parent
-
-    if checker is not None:
-      checked_imports = checker._checked_import_results
-      if isinstance(checked_imports, dict):
-        for entry in checked_imports.values():
-          if isinstance(entry, tuple) and entry and isinstance(entry[0], dict):
-            for exp in entry[0].values():
-              if isinstance(exp, StructSymbol):
-                _add(exp.symbol_type)
-
-    return implementors
-
-  @staticmethod
   def type_can_hold_arena_ref(
     type_obj: Type | None,
     seen: set[str] | None = None,
@@ -179,29 +115,7 @@ class ArenaChecker:
     if isinstance(type_obj, GenericTypeParameter):
       return True
     if isinstance(type_obj, TraitType):
-      if not is_box_check or (symbol_table is None and checker is None):
-        return True
-      seen_set = set() if seen is None else seen
-      trait_key = f"trait:{type_obj.defining_module or ''}:{type_obj.name}"
-      if trait_key in seen_set:
-        return False
-      seen_set.add(trait_key)
-      try:
-        implementors = ArenaChecker._collect_trait_implementors(
-          type_obj, symbol_table=symbol_table, checker=checker
-        )
-        return any(
-          ArenaChecker.type_can_hold_arena_ref(
-            impl_st,
-            seen_set,
-            is_box_check=True,
-            symbol_table=symbol_table,
-            checker=checker,
-          )
-          for impl_st in implementors
-        )
-      finally:
-        seen_set.remove(trait_key)
+      return type_obj.is_arena_safe
     if isinstance(type_obj, FunctionType):
       if is_box_check:
         return any(

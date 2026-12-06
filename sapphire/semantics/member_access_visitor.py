@@ -228,6 +228,8 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
         res.coroutine_receiver_type = receiver_type
         y_type = receiver_type.yield_type
         if node.member == "step":
+          if isinstance(y_type, OptionalType):
+            res.target_name = "step_opt"
           ret_t = (
             NoneType() if isinstance(y_type, NoneType) else OptionalType(y_type)
           )

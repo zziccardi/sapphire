@@ -1585,9 +1585,10 @@ class TestTypeCheckerBasics(TypeCheckerTestBase, unittest.TestCase):
 
     with self.assertRaises(SemanticError) as ctx:
       self._check("""
+      struct Box { var x: int; }
       func f(flag: bool) {
-        var s: String;
-        if flag { s = "hi"; }
+        var s: Box;
+        if flag { s = Box { x = 1 }; }
         let t = s;
       }
       """)
@@ -1670,6 +1671,20 @@ class TestTypeCheckerBasics(TypeCheckerTestBase, unittest.TestCase):
       import std.math;
       func f(x: math.TestCase) {}
       """)
+
+  def test_strict_string_concat_and_compound_ops(self):
+    """Binary + requires both operands to be String; invalid String compound ops error."""
+    with self.assertRaises(SemanticError) as ctx:
+      self._check('func f() { let s = "a" + 1; }')
+    self.assertIn("cannot concatenate 'String' with 'int'", str(ctx.exception))
+
+    with self.assertRaises(SemanticError) as ctx2:
+      self._check('func f() { let s = 1 + "a"; }')
+    self.assertIn("cannot concatenate 'String' with 'int'", str(ctx2.exception))
+
+    with self.assertRaises(SemanticError) as ctx3:
+      self._check('func f() { var s = "a"; s -= "b"; }')
+    self.assertIn("requires numeric types", str(ctx3.exception))
 
 
 if __name__ == "__main__":

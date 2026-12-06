@@ -17,6 +17,7 @@ proto ComponentTheme {
 }
 
 // 3. Widget Contract Trait
+@arena_safe
 trait Widget {
   func render();
   func handle_click();

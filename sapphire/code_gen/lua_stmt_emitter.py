@@ -377,10 +377,17 @@ class LuaStmtMixin(_LuaTranspilerBase):
           self.visit(node.left)
           self.newline()
           if node.op == "??":
+            from sapphire.code_gen.base_transpiler import optional_depth
+
+            is_nested_opt = (
+              optional_depth(self.get_inferred_type(node.left)) >= 2
+            )
             self.emit(f"if {res_var} == nil then")
           elif node.op == "&&":
+            is_nested_opt = False
             self.emit(f"if {res_var} then")
           else:
+            is_nested_opt = False
             self.emit(f"if not {res_var} then")
           self.indent()
           self._branch_depth += 1
@@ -393,6 +400,13 @@ class LuaStmtMixin(_LuaTranspilerBase):
           finally:
             self._branch_depth -= 1
           self.dedent()
+          if is_nested_opt:
+            self.newline()
+            self.emit("else")
+            self.indent()
+            self.newline()
+            self.emit(f"{res_var} = {res_var}.v")
+            self.dedent()
           self.newline()
           self.emit("end")
           self._lifted_short_circuits[id(node)] = res_var
@@ -738,10 +752,17 @@ class LuaStmtMixin(_LuaTranspilerBase):
         for idx, expr in enumerate(node.exprs):
           if idx > 0:
             self.emit(", ")
+          val_t = node.val_types[idx] if idx < len(node.val_types) else None
+          dst_t = self.get_inferred_type(val_t) if val_t is not None else None
+          wraps = self._nested_opt_wraps(expr, dst_t, val_t)
+          if wraps > 0:
+            self.emit("_SP_RT._some(" * wraps)
           if self.is_borrowed_decl(node):
             self.visit(expr)
           else:
             self._emit_value_expr(expr)
+          if wraps > 0:
+            self.emit(")" * wraps)
       else:
         defaults = []
         has_non_nil = False
@@ -798,20 +819,30 @@ class LuaStmtMixin(_LuaTranspilerBase):
       else:
         self._plain_local_containers.discard(name)
 
-  def _is_int_div_assign(self, node: AssignmentNode) -> bool:
-    """Returns True if *node* is an integer `/=` compound assignment."""
-    if node.op != "/=":
-      return False
+  def _compound_op_helper(self, node: AssignmentNode) -> str | None:
+    """Returns Lua runtime helper for int `/=`, int `%=`, or float `%=`."""
+    if node.op not in ("/=", "%="):
+      return None
     from sapphire.semantics.types import PrimitiveType
 
     tt = self.get_inferred_type(node.target)
     et = self.get_inferred_type(node.expr)
-    return (
+    is_int_op = (
       isinstance(tt, PrimitiveType)
       and tt.name == "int"
       and isinstance(et, PrimitiveType)
       and et.name == "int"
     )
+    is_float_op = (isinstance(tt, PrimitiveType) and tt.name == "float") or (
+      isinstance(et, PrimitiveType) and et.name == "float"
+    )
+    if node.op == "/=":
+      return "_SP_RT._sapphire_div" if is_int_op else None
+    if is_int_op:
+      return "_SP_RT._sapphire_mod"
+    if is_float_op:
+      return "_SP_RT._sapphire_fmod"
+    return None
 
   def _is_string_concat_assign(self, node: AssignmentNode) -> bool:
     """Returns True if *node* is a String `+=` compound assignment."""
@@ -827,14 +858,14 @@ class LuaStmtMixin(_LuaTranspilerBase):
     self,
     lhs_code: str,
     node: AssignmentNode,
-    is_int_div: bool,
+    op_helper: str | None,
     is_str_concat: bool,
   ) -> None:
     """Emits the RHS computation for a compound assignment given already-safe
     *lhs_code*.
     """
-    if is_int_div:
-      self.emit(f"_SP_RT._sapphire_div({lhs_code}, ")
+    if op_helper is not None:
+      self.emit(f"{op_helper}({lhs_code}, ")
       self.visit(node.expr)
       self.emit(")")
     elif is_str_concat:
@@ -941,12 +972,22 @@ class LuaStmtMixin(_LuaTranspilerBase):
       for idx, expr in enumerate(node.exprs):
         if idx > 0:
           self.emit(", ")
+        dst_t = (
+          self.get_inferred_type(node.targets[idx])
+          if idx < len(node.targets)
+          else None
+        )
+        wraps = self._nested_opt_wraps(expr, dst_t)
+        if wraps > 0:
+          self.emit("_SP_RT._some(" * wraps)
         self._emit_value_expr(expr)
+        if wraps > 0:
+          self.emit(")" * wraps)
       self._emit_writebacks(node.targets)
       return
 
     # Compound assignment (+=, -=, *=, /=, %=)
-    is_int_div = self._is_int_div_assign(node)
+    op_helper = self._compound_op_helper(node)
     is_str_concat = self._is_string_concat_assign(node)
     self.newline()
     if isinstance(node.target, IdentifierNode):
@@ -955,7 +996,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
       )
       self.moved_vars.discard(m_t)
       self.emit(f"{m_t} = ")
-      self._emit_compound_rhs(m_t, node, is_int_div, is_str_concat)
+      self._emit_compound_rhs(m_t, node, op_helper, is_str_concat)
     elif isinstance(node.target, MemberAccessNode):
       obj_tmp = self._next_temp_name("_cobj")
       m_res = self.get_member_resolution(node.target)
@@ -969,7 +1010,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
       self.newline()
       lhs_code = f"{obj_tmp}.{member_name}"
       self.emit(f"{lhs_code} = ")
-      self._emit_compound_rhs(lhs_code, node, is_int_div, is_str_concat)
+      self._emit_compound_rhs(lhs_code, node, op_helper, is_str_concat)
     elif isinstance(node.target, IndexExprNode):
       arr_tmp = self._next_temp_name("_carr")
       idx_tmp = self._next_temp_name("_cidx")
@@ -983,7 +1024,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
         self.emit(f", {idx_tmp})")
         self.newline()
         self.emit(f"{arr_tmp}[{idx_tmp}] = ")
-        self._emit_compound_rhs(val_tmp, node, is_int_div, is_str_concat)
+        self._emit_compound_rhs(val_tmp, node, op_helper, is_str_concat)
       else:
         self.emit(f"local {arr_tmp}, {idx_tmp} = _SP_RT._sapphire_array_ref(")
         self.visit(node.target.array)
@@ -993,11 +1034,11 @@ class LuaStmtMixin(_LuaTranspilerBase):
         self.newline()
         lhs_code = f"{arr_tmp}[{idx_tmp}]"
         self.emit(f"{lhs_code} = ")
-        self._emit_compound_rhs(lhs_code, node, is_int_div, is_str_concat)
+        self._emit_compound_rhs(lhs_code, node, op_helper, is_str_concat)
     else:
       lhs_code = self.capture_expr(node.target)
       self.emit(f"{lhs_code} = ")
-      self._emit_compound_rhs(lhs_code, node, is_int_div, is_str_concat)
+      self._emit_compound_rhs(lhs_code, node, op_helper, is_str_concat)
     self._emit_writebacks([node.target])
 
   def visit_ExprStmtNode(self, node: ExprStmtNode) -> None:
@@ -1350,10 +1391,17 @@ class LuaStmtMixin(_LuaTranspilerBase):
       wb_entry = self._emit_binding_rhs_and_writeback(binding, val_var)
       self.newline()
 
+      from sapphire.code_gen.base_transpiler import optional_depth
+
+      unbox = (
+        ".v"
+        if optional_depth(self.get_inferred_type(binding.expr)) >= 2
+        else ""
+      )
       # Map unwrapped identifier(s) to the temporary during condition eval.
       old_map = self._identifier_map.copy()
       if len(let_names) == 1:
-        self._identifier_map[let_name] = val_var
+        self._identifier_map[let_name] = f"{val_var}{unbox}"
       else:
         for idx, name in enumerate(let_names):
           self._identifier_map[name] = f"{val_var}[{idx + 1}]"
@@ -1378,7 +1426,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
       else:
         m_n = self._mangle_name(let_name)
         mangled_names.append(m_n)
-        self.emit(f"local {m_n} = {val_var}")
+        self.emit(f"local {m_n} = {val_var}{unbox}")
 
       extra_destructibles: list[str] = []
       if is_owned_destructible and st_name is not None:
@@ -1471,9 +1519,16 @@ class LuaStmtMixin(_LuaTranspilerBase):
               if n_idx < len(let_names) - 1:
                 self.newline()
           else:
+            from sapphire.code_gen.base_transpiler import optional_depth
+
+            unbox = (
+              ".v"
+              if optional_depth(self.get_inferred_type(b.expr)) >= 2
+              else ""
+            )
             m_n = self._mangle_name(let_name)
             mangled_names.append(m_n)
-            self.emit(f"local {m_n} = {val_var}")
+            self.emit(f"local {m_n} = {val_var}{unbox}")
 
           current_destructibles = list(prior_destructibles)
           if is_owned and st_name is not None:
@@ -1891,9 +1946,17 @@ class LuaStmtMixin(_LuaTranspilerBase):
             if idx < len(let_names) - 1:
               self.newline()
         else:
+          from sapphire.code_gen.base_transpiler import optional_depth
+
+          unbox = (
+            ".v"
+            if binding.is_unwrap
+            and optional_depth(self.get_inferred_type(binding.expr)) >= 2
+            else ""
+          )
           m_n = self._mangle_name(binding.let_name)
           mangled_names.append(m_n)
-          self.emit(f"local {m_n} = {tmp_var}")
+          self.emit(f"local {m_n} = {tmp_var}{unbox}")
 
         st_name = self._expr_destructible_struct(binding.expr)
         if st_name and (

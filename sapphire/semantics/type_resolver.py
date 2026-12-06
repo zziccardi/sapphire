@@ -42,6 +42,7 @@ from sapphire.semantics.symbol_table import (
   PrimitiveType,
   RefType,
   SharedRefType,
+  StringType,
   StructMethod,
   StructType,
   Symbol,
@@ -99,7 +100,7 @@ class TypeResolverMixin(_TypeCheckerBase):
       return PrimitiveType("none")
 
   def _has_implicit_default_value(self, ftype: Type) -> bool:
-    if isinstance(ftype, OptionalType):
+    if isinstance(ftype, (OptionalType, StringType)):
       return True
     if isinstance(ftype, PrimitiveType) and ftype.name in (
       "int",
@@ -378,6 +379,60 @@ class TypeResolverMixin(_TypeCheckerBase):
             gp_type = self.symbol_table.lookup_type(gp_name)
             if isinstance(gp_type, StructType):
               stack.append(gp_type)
+
+  def _validate_trait_arena_safety(self, program: ProgramNode) -> None:
+    """Pass 3.25: enforces local `@arena_safe` contract on trait impls.
+
+    Runs after struct field layouts are resolved so structs transitively
+    holding `proto` or `Arena` fields are checked accurately.
+    """
+    checked: set[tuple[int, int]] = set()
+    for decl in program.declarations:
+      if isinstance(decl, ImplBlockNode) and decl.trait_name:
+        if self._get_impl_type_params(decl):
+          continue
+        struct_type = self.symbol_table.lookup_type(decl.struct_name)
+        trait_type = self.symbol_table.lookup_type(decl.trait_name)
+        if not isinstance(struct_type, StructType) or not isinstance(
+          trait_type, TraitType
+        ):
+          continue
+        key = (id(struct_type), id(trait_type))
+        if key in checked:
+          continue
+        checked.add(key)
+        if (
+          not trait_type.is_arena_safe
+          and ArenaChecker.type_can_hold_arena_ref(
+            struct_type, is_box_check=True
+          )
+        ):
+          self.error(
+            f"Arena-backed type '{struct_type.name}' cannot implement "
+            f"heap-safe trait '{trait_type.name}'; annotate the trait with "
+            "'@arena_safe' to allow proto/arena implementors.",
+            node=decl,
+          )
+      elif isinstance(decl, StructDeclNode) and not decl.type_params:
+        struct_type = self.symbol_table.lookup_type(decl.name)
+        if not isinstance(struct_type, StructType):
+          continue
+        if not ArenaChecker.type_can_hold_arena_ref(
+          struct_type, is_box_check=True
+        ):
+          continue
+        for t_obj in struct_type.implemented_trait_types.values():
+          key = (id(struct_type), id(t_obj))
+          if key in checked:
+            continue
+          checked.add(key)
+          if not t_obj.is_arena_safe:
+            self.error(
+              f"Arena-backed type '{struct_type.name}' cannot implement "
+              f"heap-safe trait '{t_obj.name}'; annotate the trait with "
+              "'@arena_safe' to allow proto/arena implementors.",
+              node=decl,
+            )
 
   def _attach_default_trait_methods(self, program: ProgramNode) -> None:
     """Sub-pass 2c: attaches non-overridden trait default methods to structs.

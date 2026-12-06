@@ -29,10 +29,12 @@ impl Vector2D {
 }
 
 // 2. Behavioral contracts (Traits)
+@arena_safe
 trait Updatable {
   var func update(dt: float);
 }
 
+@arena_safe
 trait Combatant {
   var func take_damage(amount: int);
   func get_health(): int;

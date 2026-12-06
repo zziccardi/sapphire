@@ -8,6 +8,7 @@
 let MAX_PLAYERS = 100;
 
 // 1. Traits defining contracts
+@arena_safe
 trait Damageable {
   var func take_damage(amount: int);
 }

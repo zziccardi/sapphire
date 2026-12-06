@@ -53,7 +53,14 @@ def _emit_arr_empty_lua(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("Array", "get", "python")
 def _emit_arr_get_py(transpiler: Any, node: CallNode) -> None:
-  transpiler.emit("_sapphire_array_get(")
+  from sapphire.code_gen.base_transpiler import optional_depth
+
+  get_fn = (
+    "_sapphire_array_get_opt"
+    if optional_depth(transpiler.get_inferred_type(node)) >= 2
+    else "_sapphire_array_get"
+  )
+  transpiler.emit(f"{get_fn}(")
   transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
   transpiler.visit(node.arguments[0].expr)
@@ -62,11 +69,14 @@ def _emit_arr_get_py(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("Array", "get", "lua")
 def _emit_arr_get_lua(transpiler: Any, node: CallNode) -> None:
-  get_fn = (
-    "_SP_RT._sapphire_array_get_val"
-    if transpiler._is_non_opt_array_expr(_member_receiver(node))
-    else "_SP_RT._sapphire_array_get"
-  )
+  from sapphire.code_gen.base_transpiler import optional_depth
+
+  if optional_depth(transpiler.get_inferred_type(node)) >= 2:
+    get_fn = "_SP_RT._sapphire_array_get_opt"
+  elif transpiler._is_non_opt_array_expr(_member_receiver(node)):
+    get_fn = "_SP_RT._sapphire_array_get_val"
+  else:
+    get_fn = "_SP_RT._sapphire_array_get"
   transpiler.emit(f"{get_fn}(")
   transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
@@ -430,14 +440,28 @@ def _emit_arr_push_lua(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("Array", "pop", "python")
 def _emit_arr_pop_py(transpiler: Any, node: CallNode) -> None:
-  transpiler.emit("_sapphire_array_pop(")
+  from sapphire.code_gen.base_transpiler import optional_depth
+
+  pop_fn = (
+    "_sapphire_array_pop_opt"
+    if optional_depth(transpiler.get_inferred_type(node)) >= 2
+    else "_sapphire_array_pop"
+  )
+  transpiler.emit(f"{pop_fn}(")
   transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
 
 @IntrinsicRegistry.register("Array", "pop", "lua")
 def _emit_arr_pop_lua(transpiler: Any, node: CallNode) -> None:
-  transpiler.emit("_SP_RT._sapphire_array_pop(")
+  from sapphire.code_gen.base_transpiler import optional_depth
+
+  pop_fn = (
+    "_SP_RT._sapphire_array_pop_opt"
+    if optional_depth(transpiler.get_inferred_type(node)) >= 2
+    else "_SP_RT._sapphire_array_pop"
+  )
+  transpiler.emit(f"{pop_fn}(")
   transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
@@ -490,7 +514,14 @@ def _emit_arr_insert_lua(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("Array", "remove", "python")
 def _emit_arr_remove_py(transpiler: Any, node: CallNode) -> None:
-  transpiler.emit("_sapphire_array_remove(")
+  from sapphire.code_gen.base_transpiler import optional_depth
+
+  rem_fn = (
+    "_sapphire_array_remove_opt"
+    if optional_depth(transpiler.get_inferred_type(node)) >= 2
+    else "_sapphire_array_remove"
+  )
+  transpiler.emit(f"{rem_fn}(")
   transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
   transpiler.visit(node.arguments[0].expr)
@@ -499,7 +530,14 @@ def _emit_arr_remove_py(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("Array", "remove", "lua")
 def _emit_arr_remove_lua(transpiler: Any, node: CallNode) -> None:
-  transpiler.emit("_SP_RT._sapphire_array_remove(")
+  from sapphire.code_gen.base_transpiler import optional_depth
+
+  rem_fn = (
+    "_SP_RT._sapphire_array_remove_opt"
+    if optional_depth(transpiler.get_inferred_type(node)) >= 2
+    else "_SP_RT._sapphire_array_remove"
+  )
+  transpiler.emit(f"{rem_fn}(")
   transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
   transpiler.visit(node.arguments[0].expr)
@@ -628,7 +666,14 @@ def _emit_map_contains_lua(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("Map", "get", "python")
 def _emit_map_get_py(transpiler: Any, node: CallNode) -> None:
-  transpiler.emit("_sapphire_map_get(")
+  from sapphire.code_gen.base_transpiler import optional_depth
+
+  get_fn = (
+    "_sapphire_map_get_opt"
+    if optional_depth(transpiler.get_inferred_type(node)) >= 2
+    else "_sapphire_map_get"
+  )
+  transpiler.emit(f"{get_fn}(")
   transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
   transpiler.visit(node.arguments[0].expr)
@@ -637,7 +682,14 @@ def _emit_map_get_py(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("Map", "get", "lua")
 def _emit_map_get_lua(transpiler: Any, node: CallNode) -> None:
-  transpiler.emit("_SP_RT._sapphire_map_get(")
+  from sapphire.code_gen.base_transpiler import optional_depth
+
+  get_fn = (
+    "_SP_RT._sapphire_map_get_opt"
+    if optional_depth(transpiler.get_inferred_type(node)) >= 2
+    else "_SP_RT._sapphire_map_get"
+  )
+  transpiler.emit(f"{get_fn}(")
   transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
   transpiler.visit(node.arguments[0].expr)
@@ -764,7 +816,14 @@ def _emit_map_get_or_insert_lua(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("Map", "remove", "python")
 def _emit_map_remove_py(transpiler: Any, node: CallNode) -> None:
-  transpiler.emit("_sapphire_map_remove(")
+  from sapphire.code_gen.base_transpiler import optional_depth
+
+  rem_fn = (
+    "_sapphire_map_remove_opt"
+    if optional_depth(transpiler.get_inferred_type(node)) >= 2
+    else "_sapphire_map_remove"
+  )
+  transpiler.emit(f"{rem_fn}(")
   transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
   transpiler.visit(node.arguments[0].expr)
@@ -773,7 +832,14 @@ def _emit_map_remove_py(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("Map", "remove", "lua")
 def _emit_map_remove_lua(transpiler: Any, node: CallNode) -> None:
-  transpiler.emit("_SP_RT._sapphire_map_remove(")
+  from sapphire.code_gen.base_transpiler import optional_depth
+
+  rem_fn = (
+    "_SP_RT._sapphire_map_remove_opt"
+    if optional_depth(transpiler.get_inferred_type(node)) >= 2
+    else "_SP_RT._sapphire_map_remove"
+  )
+  transpiler.emit(f"{rem_fn}(")
   transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
   transpiler.visit(node.arguments[0].expr)
