@@ -1204,6 +1204,62 @@ class SemanticParityTest(unittest.TestCase):
     self.assertEqual(py_val, lua_val)
     self.assertEqual(py_val, "1,6|20,99")
 
+  def test_dynamic_negative_array_index_panics_both_backends(self):
+    read_code = """
+    func run(): int {
+      let arr = [10, 20, 30];
+      var i = -1;
+      return arr[i];
+    }
+    export { run }
+    """
+    write_code = """
+    func run(): int {
+      var arr = [10, 20, 30];
+      var i = -1;
+      arr[i] = 99;
+      return arr[0];
+    }
+    export { run }
+    """
+    self._assert_both_panic(read_code, "run", IndexError)
+    self._assert_both_panic(write_code, "run", IndexError)
+
+  def test_array_first_last_and_negative_get_parity(self):
+    code = """
+    func test_first_last(): String {
+      let nums = [10, 20, 30];
+      let empty: [int] = [];
+      let f_val = nums.first() ?? -1;
+      let l_val = nums.last() ?? -1;
+      let e_f = empty.first() == none;
+      let e_l = empty.last() == none;
+      let neg_g = nums.get(-1) == none;
+
+      // Nested optional [int?] preserves T?? on .first() and .last()
+      let opt_arr: [int?] = [none, 42];
+      let opt_empty: [int?] = [];
+      let first_present_none = opt_arr.first() != none;
+      var first_inner_is_none = false;
+      if let inner ?= opt_arr.first() {
+        first_inner_is_none = inner == none;
+      }
+      var last_inner_val = -1;
+      if let inner ?= opt_arr.last() {
+        last_inner_val = inner ?? -2;
+      }
+      let opt_empty_first = opt_empty.first() == none;
+      let opt_empty_last = opt_empty.last() == none;
+
+      return f"{f_val},{l_val}|{e_f},{e_l},{neg_g}|{first_present_none},{first_inner_is_none},{last_inner_val},{opt_empty_first},{opt_empty_last}";
+    }
+
+    export { test_first_last }
+    """
+    py_val, lua_val = self._execute_both(code, "test_first_last")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(py_val, "10,30|true,true,true|true,true,42,true,true")
+
 
 if __name__ == "__main__":
   unittest.main()

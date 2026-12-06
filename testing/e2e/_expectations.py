@@ -262,10 +262,10 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
     },
     "fixed_arrays_test.sp": {
         "test_fixed_array_indexing": 60,
-        "test_fixed_array_negative_indexing": 60,
-        "test_dynamic_array_negative_indexing": 500,
+        "test_fixed_array_first_and_last": 60,
+        "test_dynamic_array_first_last_and_neg_get": 500,
         "test_fixed_array_assignment_to_dynamic": 3,
-        "test_fixed_array_mutation_with_negative_index": 99,
+        "test_fixed_array_mutation_by_index": 99,
     },
     "soundness_interactions_test.sp": {
         "test_loop_reinit_and_conditional_move_drop_flags": 123,

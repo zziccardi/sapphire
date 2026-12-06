@@ -895,14 +895,20 @@ class ExprVisitorMixin(_TypeCheckerBase):
   ) -> None:
     const_idx = self._get_const_int_value(node.index)
     if const_idx is not None:
+      if const_idx < 0:
+        self.error(
+          f"Negative array index {const_idx} is not allowed; array indices "
+          "must be non-negative (use '.last()' to access the final element).",
+          node=node,
+        )
+        return
       size = array_type.size
-      if size is not None:
-        if const_idx >= size or const_idx < -size:
-          self.error(
-            f"Array index out of bounds: index {const_idx} is out of bounds "
-            f"for array of size {size}.",
-            node=node,
-          )
+      if size is not None and const_idx >= size:
+        self.error(
+          f"Array index out of bounds: index {const_idx} is out of bounds "
+          f"for array of size {size}.",
+          node=node,
+        )
 
   def _check_map_literal_key(self, node: IndexExprNode) -> None:
     if isinstance(node.array, MapLiteralNode) and isinstance(

@@ -1040,13 +1040,37 @@ class PythonStmtMixin(_PythonTranspilerBase):
         self.visit(node.expr)
         self.emit(")")
       elif isinstance(node.target, IndexExprNode):
+        from sapphire.semantics.types import (
+          ArrayType,
+          OptionalType,
+          RefType,
+          SharedRefType,
+        )
+
         arr_tmp = self._next_temp_name("_div_arr")
         idx_tmp = self._next_temp_name("_div_idx")
         self.emit(f"{arr_tmp} = ")
         self.visit(node.target.array)
         self.newline()
-        self.emit(f"{idx_tmp} = ")
-        self.visit(node.target.index)
+        arr_t = self.get_inferred_type(node.target.array)
+        while isinstance(arr_t, (OptionalType, RefType, SharedRefType)):
+          arr_t = (
+            arr_t.base_type
+            if isinstance(arr_t, OptionalType)
+            else arr_t.inner_type
+          )
+        is_non_neg_lit = (
+          isinstance(node.target.index, LiteralNode)
+          and node.target.index.lit_type == "int"
+          and int(node.target.index.value) >= 0
+        )
+        if isinstance(arr_t, ArrayType) and not is_non_neg_lit:
+          self.emit(f"{idx_tmp} = _sapphire_array_idx(")
+          self.visit(node.target.index)
+          self.emit(")")
+        else:
+          self.emit(f"{idx_tmp} = ")
+          self.visit(node.target.index)
         self.newline()
         self.emit(
           f"{arr_tmp}[{idx_tmp}] = {op_helper}({arr_tmp}[{idx_tmp}], "

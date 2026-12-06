@@ -346,13 +346,13 @@ The `as` operator is strictly restricted to infallible conversions:
 ### Collection access and indexing
 
 * **Array indexing (`[T]` and `[T; N]`)**:
-  * **Standard indexing (`array[i]`)**: Reads element at index `i` (0-based;
-    negative indices wrap from the end) and returns `T`. Constant out-of-bounds
-    indices on `[T; N]` are rejected at compile time; dynamic out-of-bounds
-    indexing halts with a runtime panic.
-  * **Safe lookup (`array.get(i)`)**: Returns optional `T?` (wrapping negative
-    indices from the end), safely evaluating to `none` when `i < -size()` or
-    `i >= size()`.
+  * **Standard indexing (`array[i]`)**: Reads element at 0-based non-negative
+    index `i` and returns `T`. Negative constant indices and constant
+    out-of-bounds indices on `[T; N]` are rejected at compile time; dynamic
+    negative or out-of-bounds indexing halts with a runtime panic.
+  * **Safe lookup (`array.get(i)`, `array.first()`, `array.last()`)**: Return
+    optional `T?` (or `T??` for `[T?]`), safely evaluating to `none` when
+    `i < 0`, `i >= size()`, or the array is empty.
 * **Map indexing**:
   * **Standard indexing (`map[key]`)**: Reads value for `key` and returns `V`.
     Dynamic missing-key access panics at runtime.

@@ -84,6 +84,64 @@ def _emit_arr_get_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit(")")
 
 
+@IntrinsicRegistry.register("Array", "first", "python")
+def _emit_arr_first_py(transpiler: Any, node: CallNode) -> None:
+  from sapphire.code_gen.base_transpiler import optional_depth
+
+  fn = (
+    "_sapphire_array_first_opt"
+    if optional_depth(transpiler.get_inferred_type(node)) >= 2
+    else "_sapphire_array_first"
+  )
+  transpiler.emit(f"{fn}(")
+  transpiler.visit(_member_receiver(node))
+  transpiler.emit(")")
+
+
+@IntrinsicRegistry.register("Array", "first", "lua")
+def _emit_arr_first_lua(transpiler: Any, node: CallNode) -> None:
+  from sapphire.code_gen.base_transpiler import optional_depth
+
+  if optional_depth(transpiler.get_inferred_type(node)) >= 2:
+    fn = "_SP_RT._sapphire_array_first_opt"
+  elif transpiler._is_non_opt_array_expr(_member_receiver(node)):
+    fn = "_SP_RT._sapphire_array_first_val"
+  else:
+    fn = "_SP_RT._sapphire_array_first"
+  transpiler.emit(f"{fn}(")
+  transpiler.visit(_member_receiver(node))
+  transpiler.emit(")")
+
+
+@IntrinsicRegistry.register("Array", "last", "python")
+def _emit_arr_last_py(transpiler: Any, node: CallNode) -> None:
+  from sapphire.code_gen.base_transpiler import optional_depth
+
+  fn = (
+    "_sapphire_array_last_opt"
+    if optional_depth(transpiler.get_inferred_type(node)) >= 2
+    else "_sapphire_array_last"
+  )
+  transpiler.emit(f"{fn}(")
+  transpiler.visit(_member_receiver(node))
+  transpiler.emit(")")
+
+
+@IntrinsicRegistry.register("Array", "last", "lua")
+def _emit_arr_last_lua(transpiler: Any, node: CallNode) -> None:
+  from sapphire.code_gen.base_transpiler import optional_depth
+
+  if optional_depth(transpiler.get_inferred_type(node)) >= 2:
+    fn = "_SP_RT._sapphire_array_last_opt"
+  elif transpiler._is_non_opt_array_expr(_member_receiver(node)):
+    fn = "_SP_RT._sapphire_array_last_val"
+  else:
+    fn = "_SP_RT._sapphire_array_last"
+  transpiler.emit(f"{fn}(")
+  transpiler.visit(_member_receiver(node))
+  transpiler.emit(")")
+
+
 @IntrinsicRegistry.register("Array", "map", "python")
 def _emit_arr_map_py(transpiler: Any, node: CallNode) -> None:
   fn_expr = None

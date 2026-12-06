@@ -1209,6 +1209,8 @@ ARRAY_METHODS: dict[str, bool] = {
   "empty": True,
   "contains": True,
   "get": True,
+  "first": True,
+  "last": True,
   "map": True,
   "filter": True,
   "reduce": True,

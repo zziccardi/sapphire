@@ -167,7 +167,7 @@ export { run_bench }
     }
   }
   arr.sort(in_place = true);
-  acc += arr[0] + arr[-1];
+  acc += arr[0] + (arr.last() ?? 0);
   return acc;
 }
 
