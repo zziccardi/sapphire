@@ -990,6 +990,27 @@ class SemanticParityTest(unittest.TestCase):
         "-2,-1,-2,1,2,-1|-1|true,true,true|true|true,true",
     )
 
+  def test_string_implicit_default_parity(self):
+    code = """
+    struct Label {
+      var text: String;
+      var count: int;
+    }
+
+    func test_string_default(): String {
+      var local_s: String;
+      let lbl = Label {};
+      let ok = (local_s == "") && (lbl.text == "") && (lbl.count == 0);
+      local_s += "ok";
+      return f"{ok}|{local_s}|{lbl.text.size()}";
+    }
+
+    export { test_string_default }
+    """
+    py_val, lua_val = self._execute_both(code, "test_string_default")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(py_val, "true|ok|0")
+
 
 if __name__ == "__main__":
   unittest.main()

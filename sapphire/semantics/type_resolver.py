@@ -42,6 +42,7 @@ from sapphire.semantics.symbol_table import (
   PrimitiveType,
   RefType,
   SharedRefType,
+  StringType,
   StructMethod,
   StructType,
   Symbol,
@@ -99,7 +100,7 @@ class TypeResolverMixin(_TypeCheckerBase):
       return PrimitiveType("none")
 
   def _has_implicit_default_value(self, ftype: Type) -> bool:
-    if isinstance(ftype, OptionalType):
+    if isinstance(ftype, (OptionalType, StringType)):
       return True
     if isinstance(ftype, PrimitiveType) and ftype.name in (
       "int",

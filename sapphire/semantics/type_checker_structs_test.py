@@ -121,11 +121,12 @@ class TestTypeCheckerStructs(TypeCheckerTestBase, unittest.TestCase):
 
   def test_struct_initialization_checking(self):
     """Verifies semantic checking of struct initializers."""
-    # 1. Missing required field (non-primitive, non-optional reference type)
+    # 1. Missing required field (non-primitive, non-optional struct type)
     code_missing = """
+    struct Owner { var id: int; }
     struct Point {
       var x: int;
-      var owner: String;
+      var owner: Owner;
     }
     func test() {
       let p = Point { x = 10 }; // Missing required field owner

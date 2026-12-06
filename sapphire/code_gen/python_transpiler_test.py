@@ -1100,9 +1100,12 @@ class TestPythonTranspiler(unittest.TestCase):
     self.assertIn("f = 0.0", py)
     self.assertIn("b = False", py)
     self.assertIn("opt = None", py)
-    self.assertIn("s = None", py)
+    self.assertIn('s = ""', py)
     self.assertIsNone(get_default_value_for_type_node(None))
-    self.assertIsNone(get_default_value_for_type_node(BasicTypeNode("String")))
+    self.assertEqual(
+        get_default_value_for_type_node(BasicTypeNode("String")).value, ""
+    )
+    self.assertIsNone(get_default_value_for_type_node(BasicTypeNode("Foo")))
 
   def test_implicit_struct_field_and_var_defaults_execution_python(self):
     """Verifies runtime values for uninitialized struct fields (int=0, float=0.0, bool=False, T?=None)."""

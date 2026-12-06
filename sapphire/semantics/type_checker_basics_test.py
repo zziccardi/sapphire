@@ -1585,9 +1585,10 @@ class TestTypeCheckerBasics(TypeCheckerTestBase, unittest.TestCase):
 
     with self.assertRaises(SemanticError) as ctx:
       self._check("""
+      struct Box { var x: int; }
       func f(flag: bool) {
-        var s: String;
-        if flag { s = "hi"; }
+        var s: Box;
+        if flag { s = Box { x = 1 }; }
         let t = s;
       }
       """)

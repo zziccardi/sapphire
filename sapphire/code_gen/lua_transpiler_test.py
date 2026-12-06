@@ -1304,7 +1304,7 @@ class TestLuaTranspiler(unittest.TestCase):
     self.assertIn("self.i = 0", lua)
     self.assertIn("self.f = 0.0", lua)
     self.assertIn("self.b = false", lua)
-    self.assertIn("local local_i, local_s = 0, nil", lua)
+    self.assertIn('local local_i, local_s = 0, ""', lua)
     self.assertIn("local local_f = 0.0", lua)
     self.assertIn("local local_b = false", lua)
 

@@ -84,6 +84,8 @@ def get_default_value_for_type_node(
       return LiteralNode(value=0.0, lit_type="float")
     elif type_node.name == "bool":
       return LiteralNode(value=False, lit_type="bool")
+    elif type_node.name == "String":
+      return LiteralNode(value="", lit_type="string")
   return None
 
 

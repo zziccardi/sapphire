@@ -934,11 +934,11 @@ impl Weapon {
    let p = Point { x = 10.0 };
    ```
 
-Fields declared with explicit default values, optional types (`T?`), or
-primitive scalar types (`int`, `float`, `bool`, which default implicitly to
-`0`, `0.0`, `false`) may be omitted during initialization. The compiler
-verifies that all non-optional reference fields without defaults are
-initialized.
+Fields declared with explicit default values, optional types (`T?`), `String`
+(defaulting to `""`), or primitive scalar types (`int`, `float`, `bool`, which
+default implicitly to `0`, `0.0`, `false`) may be omitted during
+initialization. The compiler verifies that all other non-optional fields without
+defaults are initialized.
 
 ### Finite stack layout & recursive type indirection
 
