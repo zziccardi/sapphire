@@ -235,7 +235,7 @@ class DeclNode(ASTNode):
   comments: list[str] = field(default_factory=list, init=False, repr=False)
 
   def _init_base_fields(self) -> None:
-    super()._init_base_fields()
+    ASTNode._init_base_fields(self)
     self.is_monomorphized = False
     self.comments = []
 
@@ -637,7 +637,7 @@ class VarDeclNode(StmtNode):
     return self.exprs[0] if self.exprs else None
 
   def to_dict(self) -> dict[str, Any]:
-    res = super().to_dict()
+    res = ASTNode.to_dict(self)
     res["name"] = self.name
     res["val_type"] = self.val_type.to_dict() if self.val_type else None
     res["expr"] = self.expr.to_dict() if self.expr else None
@@ -694,7 +694,7 @@ class AssignmentNode(StmtNode):
     return self.exprs[0]
 
   def to_dict(self) -> dict[str, Any]:
-    res = super().to_dict()
+    res = ASTNode.to_dict(self)
     res["target"] = self.target.to_dict() if self.targets else None
     res["expr"] = self.expr.to_dict() if self.exprs else None
     return res
@@ -736,7 +736,7 @@ class ReturnNode(StmtNode):
     return self.expressions[0] if self.expressions else None
 
   def to_dict(self) -> dict[str, Any]:
-    res = super().to_dict()
+    res = ASTNode.to_dict(self)
     res["expr"] = self.expr.to_dict() if self.expr is not None else None
     return res
 
@@ -770,7 +770,7 @@ class YieldNode(StmtNode):
     return self.expressions[0] if self.expressions else None
 
   def to_dict(self) -> dict[str, Any]:
-    res = super().to_dict()
+    res = ASTNode.to_dict(self)
     res["exprs"] = [e.to_dict() for e in self.expressions]
     res["expr"] = self.expr.to_dict() if self.expr is not None else None
     return res
