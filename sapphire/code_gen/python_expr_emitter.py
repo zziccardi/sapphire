@@ -166,24 +166,6 @@ class PythonExprMixin(_PythonTranspilerBase):
       self.emit(self._lifted_short_circuits[id(node)])
       return
 
-    if node.op == "+" and self.is_string_concat(node):
-      self.emit("(")
-      if self._is_non_opt_string_expr(node.left):
-        self.visit(node.left)
-      else:
-        self.emit("_sapphire_string_from(")
-        self.visit(node.left)
-        self.emit(")")
-      self.emit(" + ")
-      if self._is_non_opt_string_expr(node.right):
-        self.visit(node.right)
-      else:
-        self.emit("_sapphire_string_from(")
-        self.visit(node.right)
-        self.emit(")")
-      self.emit(")")
-      return
-
     if node.op in ("/", "%"):
       from sapphire.semantics.types import PrimitiveType
 

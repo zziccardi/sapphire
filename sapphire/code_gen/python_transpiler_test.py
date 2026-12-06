@@ -2950,7 +2950,7 @@ class TestPhase5PythonFixes(unittest.TestCase):
     func run(): String {
       let arr = [true, false];
       let j = arr.join(",");
-      let s = "flag=" + true + ",c=" + Color.Red;
+      let s = f"flag={true},c={Color.Red}";
       return j + "|" + s;
     }
     """
@@ -3152,7 +3152,7 @@ class TestPhase5PythonFixes(unittest.TestCase):
         },
         ... -> "other",
       };
-      return res + ":" + side;
+      return f"{res}:{side}";
     }
 
     func lifting_gauntlet(): [int] {

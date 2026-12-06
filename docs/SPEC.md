@@ -133,8 +133,10 @@ Strings are immutable UTF-8 text sequences. Sapphire supports Python-style
 string interpolation using the `f"..."` prefix and binary `+` concatenation:
 
 * **Syntax**: `f"literal {expression} literal"`
-* **String concatenation**: Expressions evaluate string concatenation via `+`
-  whenever either operand is a `String` (e.g. `"Hello " + name`).
+* **String concatenation**: Binary `+` (and `+=`) performs string
+  concatenation only when **both** operands are `String` (e.g.
+  `"Hello " + name`). Concatenating a `String` with a non-`String` operand is a
+  compile-time error; use `f"..."` interpolation or `String.from(...)` instead.
 * **Nested quotes**: Expressions inside interpolation braces support nested
   quotes directly without escaping (e.g. `f"Hello {user.get("name")}"`).
 * **Brace escaping**: Double curly braces `{{` and `}}` within an f-string

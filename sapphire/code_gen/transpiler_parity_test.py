@@ -876,7 +876,7 @@ class SemanticParityTest(unittest.TestCase):
       var s = "hi";
       s += " ";
       s += "there";
-      let s2 = "sum=" + (1 + 2) + ":" + false;
+      let s2 = f"sum={1 + 2}:{false}";
 
       let h = Holder {
         cb = (x: int) -> x * 3,
