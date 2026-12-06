@@ -279,11 +279,21 @@ strictly statements in Sapphire rather than value-producing expressions.
 ### Core operators
 
 * **Arithmetic**: `+` (addition), `-` (subtraction), `*` (multiplication),
-  `/` (division), `%` (modulo). Division by zero raises a runtime panic.
+  `/` (division), `%` (remainder).
+  * **Integer `/` and `%`**: Both truncate toward zero so
+    `(a / b) * b + (a % b) == a` holds identically across all backends (e.g.,
+    `-7 / 3 == -2` and `-7 % 3 == -1`). Integer division or remainder by `0`
+    raises a runtime panic.
+  * **Floating-point `/` and `%`**: Follow IEEE-754 semantics (`1.0 / 0.0`
+    yields `+inf`, `-1.0 / 0.0` yields `-inf`, `0.0 / 0.0` and `x % 0.0` yield
+    `NaN`; `%` computes truncated remainder matching `fmod`).
 * **Unary**: `-` (negation), `+` (unary plus), `!` (logical NOT).
 * **Comparison**: `==` (equality), `!=` (inequality), `<` (less than),
   `<=` (less or equal), `>` (greater than), `>=` (greater or equal). Operands
-  must have compatible types.
+  must have compatible types. Floating-point `NaN` follows IEEE-754 (`NaN !=
+  NaN` is `true`; all ordered comparisons with `NaN` are `false`). Default
+  `Array.sort()` uses a canonical total order placing `NaN` strictly after
+  `+inf` (at the end for ascending sort, at the start for descending sort).
 * **Logical**: `&&` (short-circuiting AND), `||` (short-circuiting OR).
 
 ### Ternary expressions (the `? :` operator)

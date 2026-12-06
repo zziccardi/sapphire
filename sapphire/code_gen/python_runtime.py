@@ -28,6 +28,7 @@ for _cand in [os.path.join(_curr_dir, "lib"), os.path.join(_parent_dir, "lib"), 
 
 import builtins as _sp_builtins
 import copy
+import math as _sp_math
 import types
 from enum import Enum, IntEnum
 
@@ -40,6 +41,24 @@ def _sapphire_div(a, b):
       return -(-a // b) if a < 0 else -(a // -b)
     return a // b
   return int(a / b)
+
+def _sapphire_mod(a, b):
+  if b == 0:
+    raise ZeroDivisionError("integer modulo by zero")
+  return a - _sapphire_div(a, b) * b
+
+def _sapphire_fdiv(a, b):
+  if b == 0.0:
+    if a == 0.0 or a != a:
+      return float("nan")
+    sign = _sp_math.copysign(1.0, a) * _sp_math.copysign(1.0, b)
+    return _sp_math.copysign(float("inf"), sign)
+  return a / b
+
+def _sapphire_fmod(a, b):
+  if b == 0.0 or a != a or b != b or _sp_math.isinf(a):
+    return float("nan")
+  return _sp_math.fmod(a, b)
 
 def _sapphire_assert(cond, msg="assertion failed"):
   if not cond:
@@ -663,10 +682,24 @@ def _sapphire_array_slice(arr, start, end=None):
 def _sapphire_array_sort(arr, by=None, reverse=False, in_place=False):
   arr = _sapphire_unwrap_write(arr) if in_place else _sapphire_unwrap_read(arr)
   if by is None:
+    has_nan = False
+    for x in arr:
+      if type(x) is float and x != x:
+        has_nan = True
+        break
+    if not has_nan:
+      if in_place:
+        arr.sort(reverse=reverse)
+        return arr
+      return sorted(arr, reverse=reverse)
+    nums = [x for x in arr if not (type(x) is float and x != x)]
+    nans = [x for x in arr if type(x) is float and x != x]
+    nums.sort(reverse=reverse)
+    res = (nans + nums) if reverse else (nums + nans)
     if in_place:
-      arr.sort(reverse=reverse)
+      arr[:] = res
       return arr
-    return sorted(arr, reverse=reverse)
+    return res
   global _cmp_to_key
   if _cmp_to_key is None:
     from functools import cmp_to_key as _ctk

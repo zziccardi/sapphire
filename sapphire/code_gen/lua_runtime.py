@@ -85,6 +85,7 @@ do
   local _error = error
   local _math_floor = math.floor
   local _math_ceil = math.ceil
+  local _math_fmod = math.fmod
   local _str_byte = string.byte
   local _str_find = string.find
   local _str_sub = string.sub
@@ -950,6 +951,15 @@ do
     if q >= 0 then return _math_floor(q) else return _math_ceil(q) end
   end
 
+  _SP_RT._sapphire_mod = function(a, b)
+    if b == 0 then _error("modulo by zero") end
+    local q = a / b
+    local t = q >= 0 and _math_floor(q) or _math_ceil(q)
+    return a - t * b
+  end
+
+  _SP_RT._sapphire_fmod = _math_fmod
+
   local _enum_rev_cache = _setmetatable({}, { __mode = "k" })
   _SP_RT._sapphire_enum_from = function(enum_tbl, val)
     if val == nil or enum_tbl == nil then return nil end
@@ -1188,10 +1198,44 @@ do
       end
     end
     if by == nil then
-      if reverse then
-        _tbl_sort(target, _sort_desc)
+      local has_nan = false
+      for i = 1, #target do
+        local v = target[i]
+        if v ~= v then
+          has_nan = true
+          break
+        end
+      end
+      if not has_nan then
+        if reverse then
+          _tbl_sort(target, _sort_desc)
+        else
+          _tbl_sort(target)
+        end
       else
-        _tbl_sort(target)
+        local nums, nans = {}, {}
+        local ni, ki = 1, 1
+        for i = 1, #target do
+          local v = target[i]
+          if v ~= v then
+            nans[ki] = v
+            ki = ki + 1
+          else
+            nums[ni] = v
+            ni = ni + 1
+          end
+        end
+        if reverse then
+          _tbl_sort(nums, _sort_desc)
+          local oi = 1
+          for i = 1, ki - 1 do target[oi] = nans[i]; oi = oi + 1 end
+          for i = 1, ni - 1 do target[oi] = nums[i]; oi = oi + 1 end
+        else
+          _tbl_sort(nums)
+          local oi = 1
+          for i = 1, ni - 1 do target[oi] = nums[i]; oi = oi + 1 end
+          for i = 1, ki - 1 do target[oi] = nans[i]; oi = oi + 1 end
+        end
       end
     elseif reverse then
       _tbl_sort(target, function(a, b)

@@ -934,6 +934,62 @@ class SemanticParityTest(unittest.TestCase):
         "hi there|sum=3:false|12|10|20|1|16,21|10|10|11,22|11,12",
     )
 
+  def test_numeric_div_mod_and_nan_sort_parity(self):
+    code = """
+    func test_numeric_parity(): String {
+      // Truncating integer / and % satisfying (a / b) * b + (a % b) == a
+      let q1 = -7 / 3;
+      let r1 = -7 % 3;
+      let q2 = 7 / -3;
+      let r2 = 7 % -3;
+      let q3 = -7 / -3;
+      let r3 = -7 % -3;
+      let id1 = q1 * 3 + r1 == -7;
+      let id2 = q2 * -3 + r2 == 7;
+      let id3 = q3 * -3 + r3 == -7;
+
+      // Compound /= and %= on int and float
+      var ci = -7;
+      ci %= 3;
+      var cf = -7.5;
+      cf %= 2.0;
+      var fd = 1.0;
+      fd /= 0.0;
+
+      // IEEE-754 float / 0.0 and % 0.0
+      let pos_inf = 1.0 / 0.0;
+      let neg_inf = -1.0 / 0.0;
+      let nan_div = 0.0 / 0.0;
+      let nan_mod = 1.0 % 0.0;
+      let fmod_neg = -7.5 % 2.0;
+
+      let nan_checks = (nan_div != nan_div) && (nan_mod != nan_mod)
+        && (pos_inf > 1000000.0) && (neg_inf < -1000000.0)
+        && (fd == pos_inf) && (fmod_neg == -1.5) && (cf == -1.5);
+
+      // NaN canonical total-order sorting (ascending: NaN last; descending: NaN first)
+      var asc = [3.0, nan_div, 1.0, neg_inf, pos_inf, 2.0];
+      asc.sort(in_place = true);
+      let asc_ok = (asc[0] == neg_inf) && (asc[1] == 1.0) && (asc[2] == 2.0)
+        && (asc[3] == 3.0) && (asc[4] == pos_inf) && (asc[5] != asc[5]);
+
+      let desc = asc.sort(reverse = true);
+      let desc_ok = (desc[0] != desc[0]) && (desc[1] == pos_inf)
+        && (desc[2] == 3.0) && (desc[3] == 2.0) && (desc[4] == 1.0)
+        && (desc[5] == neg_inf);
+
+      return f"{q1},{r1},{q2},{r2},{q3},{r3}|{ci}|{id1},{id2},{id3}|{nan_checks}|{asc_ok},{desc_ok}";
+    }
+
+    export { test_numeric_parity }
+    """
+    py_val, lua_val = self._execute_both(code, "test_numeric_parity")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(
+        py_val,
+        "-2,-1,-2,1,2,-1|-1|true,true,true|true|true,true",
+    )
+
 
 if __name__ == "__main__":
   unittest.main()

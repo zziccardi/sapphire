@@ -184,19 +184,35 @@ class PythonExprMixin(_PythonTranspilerBase):
       self.emit(")")
       return
 
-    if node.op == "/":
+    if node.op in ("/", "%"):
       from sapphire.semantics.types import PrimitiveType
 
       lt = self.get_inferred_type(node.left)
       rt = self.get_inferred_type(node.right)
       it = self.get_inferred_type(node)
-      if (
+      is_int_op = (
         isinstance(lt, PrimitiveType)
         and lt.name == "int"
         and isinstance(rt, PrimitiveType)
         and rt.name == "int"
-      ) or (isinstance(it, PrimitiveType) and it.name == "int"):
-        self.emit("_sapphire_div(")
+      ) or (isinstance(it, PrimitiveType) and it.name == "int")
+      is_float_op = (
+        (isinstance(lt, PrimitiveType) and lt.name == "float")
+        or (isinstance(rt, PrimitiveType) and rt.name == "float")
+        or (isinstance(it, PrimitiveType) and it.name == "float")
+      )
+      helper = None
+      if node.op == "/":
+        if is_int_op:
+          helper = "_sapphire_div"
+        elif is_float_op:
+          helper = "_sapphire_fdiv"
+      elif is_int_op:
+        helper = "_sapphire_mod"
+      elif is_float_op:
+        helper = "_sapphire_fmod"
+      if helper is not None:
+        self.emit(f"{helper}(")
         self.visit(node.left)
         self.emit(", ")
         self.visit(node.right)

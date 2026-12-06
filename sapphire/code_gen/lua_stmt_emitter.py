@@ -798,20 +798,30 @@ class LuaStmtMixin(_LuaTranspilerBase):
       else:
         self._plain_local_containers.discard(name)
 
-  def _is_int_div_assign(self, node: AssignmentNode) -> bool:
-    """Returns True if *node* is an integer `/=` compound assignment."""
-    if node.op != "/=":
-      return False
+  def _compound_op_helper(self, node: AssignmentNode) -> str | None:
+    """Returns Lua runtime helper for int `/=`, int `%=`, or float `%=`."""
+    if node.op not in ("/=", "%="):
+      return None
     from sapphire.semantics.types import PrimitiveType
 
     tt = self.get_inferred_type(node.target)
     et = self.get_inferred_type(node.expr)
-    return (
+    is_int_op = (
       isinstance(tt, PrimitiveType)
       and tt.name == "int"
       and isinstance(et, PrimitiveType)
       and et.name == "int"
     )
+    is_float_op = (isinstance(tt, PrimitiveType) and tt.name == "float") or (
+      isinstance(et, PrimitiveType) and et.name == "float"
+    )
+    if node.op == "/=":
+      return "_SP_RT._sapphire_div" if is_int_op else None
+    if is_int_op:
+      return "_SP_RT._sapphire_mod"
+    if is_float_op:
+      return "_SP_RT._sapphire_fmod"
+    return None
 
   def _is_string_concat_assign(self, node: AssignmentNode) -> bool:
     """Returns True if *node* is a String `+=` compound assignment."""
@@ -827,14 +837,14 @@ class LuaStmtMixin(_LuaTranspilerBase):
     self,
     lhs_code: str,
     node: AssignmentNode,
-    is_int_div: bool,
+    op_helper: str | None,
     is_str_concat: bool,
   ) -> None:
     """Emits the RHS computation for a compound assignment given already-safe
     *lhs_code*.
     """
-    if is_int_div:
-      self.emit(f"_SP_RT._sapphire_div({lhs_code}, ")
+    if op_helper is not None:
+      self.emit(f"{op_helper}({lhs_code}, ")
       self.visit(node.expr)
       self.emit(")")
     elif is_str_concat:
@@ -946,7 +956,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
       return
 
     # Compound assignment (+=, -=, *=, /=, %=)
-    is_int_div = self._is_int_div_assign(node)
+    op_helper = self._compound_op_helper(node)
     is_str_concat = self._is_string_concat_assign(node)
     self.newline()
     if isinstance(node.target, IdentifierNode):
@@ -955,7 +965,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
       )
       self.moved_vars.discard(m_t)
       self.emit(f"{m_t} = ")
-      self._emit_compound_rhs(m_t, node, is_int_div, is_str_concat)
+      self._emit_compound_rhs(m_t, node, op_helper, is_str_concat)
     elif isinstance(node.target, MemberAccessNode):
       obj_tmp = self._next_temp_name("_cobj")
       m_res = self.get_member_resolution(node.target)
@@ -969,7 +979,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
       self.newline()
       lhs_code = f"{obj_tmp}.{member_name}"
       self.emit(f"{lhs_code} = ")
-      self._emit_compound_rhs(lhs_code, node, is_int_div, is_str_concat)
+      self._emit_compound_rhs(lhs_code, node, op_helper, is_str_concat)
     elif isinstance(node.target, IndexExprNode):
       arr_tmp = self._next_temp_name("_carr")
       idx_tmp = self._next_temp_name("_cidx")
@@ -983,7 +993,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
         self.emit(f", {idx_tmp})")
         self.newline()
         self.emit(f"{arr_tmp}[{idx_tmp}] = ")
-        self._emit_compound_rhs(val_tmp, node, is_int_div, is_str_concat)
+        self._emit_compound_rhs(val_tmp, node, op_helper, is_str_concat)
       else:
         self.emit(f"local {arr_tmp}, {idx_tmp} = _SP_RT._sapphire_array_ref(")
         self.visit(node.target.array)
@@ -993,11 +1003,11 @@ class LuaStmtMixin(_LuaTranspilerBase):
         self.newline()
         lhs_code = f"{arr_tmp}[{idx_tmp}]"
         self.emit(f"{lhs_code} = ")
-        self._emit_compound_rhs(lhs_code, node, is_int_div, is_str_concat)
+        self._emit_compound_rhs(lhs_code, node, op_helper, is_str_concat)
     else:
       lhs_code = self.capture_expr(node.target)
       self.emit(f"{lhs_code} = ")
-      self._emit_compound_rhs(lhs_code, node, is_int_div, is_str_concat)
+      self._emit_compound_rhs(lhs_code, node, op_helper, is_str_concat)
     self._emit_writebacks([node.target])
 
   def visit_ExprStmtNode(self, node: ExprStmtNode) -> None:

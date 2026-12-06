@@ -862,20 +862,34 @@ class PythonStmtMixin(_PythonTranspilerBase):
       else:
         self._plain_local_containers.discard(name)
 
-  def _is_int_div_assign(self, node: AssignmentNode) -> bool:
-    """Returns True if `node` is an integer `/=` compound assignment."""
-    if node.op != "/=":
-      return False
+  def _compound_op_helper(self, node: AssignmentNode) -> str | None:
+    """Returns runtime helper name for `/=` and `%=` compound assignments."""
+    if node.op not in ("/=", "%="):
+      return None
     from sapphire.semantics.types import PrimitiveType
 
     tt = self.get_inferred_type(node.target)
     et = self.get_inferred_type(node.expr)
-    return (
+    is_int_op = (
       isinstance(tt, PrimitiveType)
       and tt.name == "int"
       and isinstance(et, PrimitiveType)
       and et.name == "int"
     )
+    is_float_op = (isinstance(tt, PrimitiveType) and tt.name == "float") or (
+      isinstance(et, PrimitiveType) and et.name == "float"
+    )
+    if node.op == "/=":
+      if is_int_op:
+        return "_sapphire_div"
+      if is_float_op:
+        return "_sapphire_fdiv"
+      return None
+    if is_int_op:
+      return "_sapphire_mod"
+    if is_float_op:
+      return "_sapphire_fmod"
+    return None
 
   def visit_AssignmentNode(self, node: AssignmentNode) -> None:
     self._lift_match_expressions(node.targets)
@@ -960,7 +974,8 @@ class PythonStmtMixin(_PythonTranspilerBase):
       return
 
     # Compound assignment (+=, -=, *=, /=, %=)
-    if self._is_int_div_assign(node):
+    op_helper = self._compound_op_helper(node)
+    if op_helper is not None:
       self.newline()
       self.record_line(node.start_line)
       if isinstance(node.target, IdentifierNode):
@@ -970,11 +985,11 @@ class PythonStmtMixin(_PythonTranspilerBase):
           ext_lhs = (
             f"_sp_builtins.{self.extern_vars[node.target.name]}"
           )
-          self.emit(f"{ext_lhs} = _sapphire_div({ext_lhs}, ")
+          self.emit(f"{ext_lhs} = {op_helper}({ext_lhs}, ")
           self.visit(node.expr)
           self.emit(")")
         else:
-          self.emit(f"{py_t} = _sapphire_div({py_t}, ")
+          self.emit(f"{py_t} = {op_helper}({py_t}, ")
           self.visit(node.expr)
           self.emit(")")
       elif isinstance(node.target, MemberAccessNode):
@@ -989,7 +1004,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
         self.visit(node.target.receiver)
         self.newline()
         self.emit(
-          f"{obj_tmp}.{member_name} = _sapphire_div({obj_tmp}.{member_name}, "
+          f"{obj_tmp}.{member_name} = {op_helper}({obj_tmp}.{member_name}, "
         )
         self.visit(node.expr)
         self.emit(")")
@@ -1003,13 +1018,13 @@ class PythonStmtMixin(_PythonTranspilerBase):
         self.visit(node.target.index)
         self.newline()
         self.emit(
-          f"{arr_tmp}[{idx_tmp}] = _sapphire_div({arr_tmp}[{idx_tmp}], "
+          f"{arr_tmp}[{idx_tmp}] = {op_helper}({arr_tmp}[{idx_tmp}], "
         )
         self.visit(node.expr)
         self.emit(")")
       else:
         self.visit(node.target)
-        self.emit(" = _sapphire_div(")
+        self.emit(f" = {op_helper}(")
         self.visit(node.target)
         self.emit(", ")
         self.visit(node.expr)
