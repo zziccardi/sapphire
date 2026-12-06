@@ -1448,10 +1448,12 @@ Every `proto` instance exposes a read-only `__proto__` property:
 
 #### Copy-on-Write (CoW) state isolation
 
-To prevent unexpected cross-instance mutations, mutating a property within a
-nested reference field of a cloned instance triggers **Copy-on-Write (CoW)**:
-the runtime shallow-copies the immediate nested reference locally on the clone
-before applying the mutation, isolating the prototype from mutations.
+To prevent unexpected cross-instance mutations, mutating a property or element
+along any nested reference path of a cloned `proto` instance (e.g.,
+`clone.inv.items[0].dmg = 99`) triggers **recursive path-copying Copy-on-Write
+(CoW)**: the runtime lazily wraps nested reads in CoW proxies and, on mutation,
+materializes and copies each shared link along the mutated path locally on the
+clone, isolating the prototype at arbitrary nesting depth.
 
 ### Smart heap references (`Ref<T>`, `SharedRef<T>`, `WeakRef<T>`)
 
@@ -1473,11 +1475,14 @@ that must outlive lexical scopes, Sapphire provides first-class smart pointers:
 * **Heap self-containment**: Because `Ref<T>` and `SharedRef<T>` can outlive
   any lexical `Arena`, wrapping an arena-allocated `proto` or any value
   transitively holding an `Arena` dependency in `Ref(...)` or `SharedRef(...)`
-  is rejected at compile time. For closed-world `trait` types (including host
-  resource handle traits), boxing is permitted when no known implementor in the
-  program is a `proto` or transitively holds an arena reference; traits with
-  any `proto` implementor, open `Dynamic<Trait>` objects, and unbounded generic
-  type parameters remain rejected.
+  is rejected at compile time. Traits are **heap-safe by default** and checked
+  locally: standard traits (including host resource handle traits) may be boxed
+  in `Ref<T>` / `SharedRef<T>` without annotation, and cannot be implemented by
+  a `proto` or arena-holding struct. To allow `proto` or arena-backed
+  implementors, annotate the trait with `@arena_safe`; `@arena_safe` traits
+  cannot be boxed in `Ref<T>` / `SharedRef<T>` or escape an arena scope. Open
+  `Dynamic<Trait>` objects and unbounded generic type parameters remain
+  rejected.
 * **Weak observer (`WeakRef<T>`)**: Non-owning reference created via
   `s.downgrade()`. Prevents cycles. Safely upgraded to `SharedRef<T>?` via
   `if let active ?= w.upgrade() { ... }`.

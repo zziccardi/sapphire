@@ -67,6 +67,7 @@ func test_nested_struct_cow_isolation(): int {
   return c1.unit.stats.hp * 10000 + c2.unit.stats.hp * 100 + base.unit.stats.hp;
 }
 
+@arena_safe
 trait Combatant {
   func get_hp(): int;
   var func set_hp(hp: int);

@@ -15,6 +15,7 @@ from sapphire.parser.ast import (
   TraitMemberNode,
   TypeNode,
 )
+from sapphire.semantics.arena_checker import ArenaChecker
 from sapphire.semantics.symbol_table import (
   ArrayType,
   FunctionSymbol,
@@ -263,6 +264,19 @@ class GenericsChecker:
                   trait_type
                 )
                 trait_type.add_implementor(mono_struct_type)
+                if (
+                  not trait_type.is_arena_safe
+                  and ArenaChecker.type_can_hold_arena_ref(
+                    mono_struct_type, is_box_check=True
+                  )
+                ):
+                  checker.error(
+                    f"Arena-backed type '{mono_struct_type.name}' cannot "
+                    f"implement heap-safe trait '{trait_type.name}'; annotate "
+                    "the trait with '@arena_safe' to allow proto/arena "
+                    "implementors.",
+                    node=cloned_impl,
+                  )
               else:
                 checker.error(
                   "Cannot implement undefined trait "

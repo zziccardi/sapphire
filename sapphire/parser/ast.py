@@ -532,10 +532,13 @@ class TraitDeclNode(DeclNode):
   name: str
   members: list[TraitMemberNode]
   type_params: list[str] = field(default_factory=list)
+  annotations: list[AnnotationNode] = field(default_factory=list)
 
   def __post_init__(self) -> None:
     if self.type_params is None:
       self.type_params = []
+    if self.annotations is None:
+      self.annotations = []
 
 
 # ==========================================

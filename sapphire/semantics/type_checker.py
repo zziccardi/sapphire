@@ -684,6 +684,9 @@ class TypeChecker(
     # order
     self._resolve_struct_layouts(program)
 
+    # Pass 3.25: Enforce local @arena_safe contract on trait implementations
+    self._validate_trait_arena_safety(program)
+
     # Pass 3.5: Pre-analyze module-level var globals and call graph accesses
     self._analyze_global_accesses(program)
     self._analyze_method_self_fields(program)

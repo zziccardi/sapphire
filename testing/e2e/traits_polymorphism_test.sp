@@ -233,6 +233,7 @@ struct ViewCamera {
   var zoom: int = 2;
 }
 
+@arena_safe
 trait StackGameState {
   var func update(var pop_requests: [bool]);
   func draw(camera: ViewCamera): int;

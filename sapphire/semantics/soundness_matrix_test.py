@@ -253,7 +253,12 @@ class TestSoundnessMatrix(unittest.TestCase):
       let s = SharedRef(Holder { c = none });
     }
     """
-    self._assert_compile_error(code, "Cannot store arena-referencing type")
+    self._assert_compile_error(code, "cannot implement heap-safe trait")
+
+    code_arena_safe = code.replace("trait Combatant", "@arena_safe\n    trait Combatant")
+    self._assert_compile_error(
+        code_arena_safe, "Cannot store arena-referencing type"
+    )
 
   def test_ref_rejects_trait_implemented_by_struct_holding_proto(self):
     code = """
@@ -276,7 +281,12 @@ class TestSoundnessMatrix(unittest.TestCase):
       let r = Ref(Boxed { w = none });
     }
     """
-    self._assert_compile_error(code, "Cannot store arena-referencing type")
+    self._assert_compile_error(code, "cannot implement heap-safe trait")
+
+    code_arena_safe = code.replace("trait Wrapper", "@arena_safe\n    trait Wrapper")
+    self._assert_compile_error(
+        code_arena_safe, "Cannot store arena-referencing type"
+    )
 
   def test_shared_ref_rejects_trait_inherited_by_child_holding_proto(self):
     code = """
@@ -302,7 +312,12 @@ class TestSoundnessMatrix(unittest.TestCase):
       let s = SharedRef(Holder { b = none });
     }
     """
-    self._assert_compile_error(code, "Cannot store arena-referencing type")
+    self._assert_compile_error(code, "cannot implement heap-safe trait")
+
+    code_arena_safe = code.replace("trait BaseTrait", "@arena_safe\n    trait BaseTrait")
+    self._assert_compile_error(
+        code_arena_safe, "Cannot store arena-referencing type"
+    )
 
   def test_move_and_return_self_arena_owning_struct_allowed(self):
     code = """

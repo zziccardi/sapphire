@@ -760,6 +760,7 @@ class TraitType(Type):
     "default_methods",
     "type_params",
     "implementors",
+    "is_arena_safe",
   )
 
   def __init__(
@@ -769,6 +770,7 @@ class TraitType(Type):
     type_params: list[str] | None = None,
     ast_decl: Any | None = None,
     defining_module: str | None = None,
+    is_arena_safe: bool = False,
   ):
     super().__init__()
     self.name = name
@@ -780,6 +782,7 @@ class TraitType(Type):
     self.defining_module = defining_module
     self.is_imported: bool = False
     self.implementors: list[StructType] = []
+    self.is_arena_safe: bool = is_arena_safe
 
   def add_implementor(self, struct_type: "StructType") -> None:
     """Records a struct or proto that implements this trait."""

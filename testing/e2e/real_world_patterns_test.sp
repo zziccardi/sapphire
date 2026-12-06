@@ -6,6 +6,7 @@
  * match yield, and optional coroutines stored on structs.
  */
 
+@arena_safe
 trait Combatant {
   func get_hp(): int;
   var func take_damage(dmg: int);

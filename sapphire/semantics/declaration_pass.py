@@ -521,7 +521,9 @@ class DeclarationPass:
   @staticmethod
   def _validate_decl_annotations(checker: Any, decl: ASTNode) -> None:
     """Validates annotations on a top-level declaration and its members."""
-    if isinstance(decl, (FuncDeclNode, StructDeclNode, VarDeclNode)):
+    if isinstance(
+      decl, (FuncDeclNode, StructDeclNode, TraitDeclNode, VarDeclNode)
+    ):
       if decl.annotations:
         DeclarationPass.validate_annotations(
           checker, decl.annotations, node=decl
@@ -587,11 +589,13 @@ class DeclarationPass:
     ) or checker.symbol_table.lookup_type(decl.name):
       checker.error(f"Redefinition of identifier '{decl.name}'.")
       return
+    is_arena_safe = any(a.name == "arena_safe" for a in decl.annotations)
     trait_type = TraitType(
       decl.name,
       type_params=decl.type_params,
       ast_decl=decl,
       defining_module=checker.source_file_path or "__main__",
+      is_arena_safe=is_arena_safe,
     )
     # Forward-register trait before resolving member signatures so
     # self-referencing

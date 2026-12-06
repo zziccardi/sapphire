@@ -77,7 +77,7 @@ implMember
     ;
 
 traitDeclaration
-    : TRAIT IDENTIFIER typeParamList? LBRACE traitMember* RBRACE
+    : annotation* TRAIT IDENTIFIER typeParamList? LBRACE traitMember* RBRACE
     ;
 
 returnTypeList

@@ -51,10 +51,12 @@ impl Vector2D {
 }
 
 // 2. Behavioral traits (love2d engine contracts)
+@arena_safe
 trait Updatable {
   var func update(dt: float);
 }
 
+@arena_safe
 trait Drawable {
   func draw();
 }
@@ -132,6 +134,7 @@ impl GameEngine {
 }
 
 // 5. Core love2d-style engine callbacks
+@arena_safe
 trait Love2D {
   var func load();
   var func update(dt: float);

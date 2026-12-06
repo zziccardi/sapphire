@@ -1058,10 +1058,11 @@ class TestTypeCheckerProtos(TypeCheckerTestBase, unittest.TestCase):
       }
       """)
 
-    # 6b. Storing borrowed trait parameter (directly or via local struct) into
-    # module-level global must still be rejected.
+    # 6b. Storing borrowed @arena_safe trait parameter (directly or via local
+    # struct) into module-level global must still be rejected.
     with self.assertRaises(SemanticError):
       self._check("""
+      @arena_safe
       trait Service { func run(); }
       struct Holder { var svc: Service; }
       var G: Holder? = none;
