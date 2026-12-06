@@ -324,7 +324,8 @@ The `as` operator performs infallible, compile-time guaranteed static
 conversions:
 
 * **Numeric & boolean conversions**: Widening and narrowing between `int`,
-  `float` (truncating toward zero), and `bool`.
+  `float` (truncating toward zero; casting `NaN`, `+inf`, or `-inf` to `int`
+  raises a runtime panic), and `bool`.
 * **Enum conversions**: Static conversion from any enum variant to `int` or
   `String` (`Direction.North as int` or `DrawMode.Fill as String`).
 * **Compatible type widening**: Explicit widening between already-compatible
@@ -1679,9 +1680,11 @@ Every conforming Sapphire backend must implement the following identically:
 * **Integer `/` and `%`**: Both truncate toward zero so
   `(a / b) * b + (a % b) == a` holds for all signed operands. Division or
   remainder by `0` raises a runtime panic.
-* **Floating-point `/` and `%`**: Follow IEEE-754 (`1.0 / 0.0 -> +inf`,
-  `-1.0 / 0.0 -> -inf`, `0.0 / 0.0 -> NaN`, `x % 0.0 -> NaN`, truncated
-  remainder matching `fmod`).
+* **Floating-point `/`, `%`, and `as int`**: `/` and `%` follow IEEE-754
+  (`1.0 / 0.0 -> +inf`, `-1.0 / 0.0 -> -inf`, `0.0 / 0.0 -> NaN`,
+  `x % 0.0 -> NaN`, truncated remainder matching `fmod`). Casting a non-finite
+  `float` (`NaN`, `+inf`, or `-inf`) to `int` via `as int` raises a runtime
+  panic.
 * **`NaN` comparisons and sorting**: `NaN != NaN` is `true` and ordered
   comparisons (`<`, `<=`, `>`, `>=`) with `NaN` evaluate to `false`. Default
   `Array.sort()` uses a canonical total order placing `NaN` strictly after
