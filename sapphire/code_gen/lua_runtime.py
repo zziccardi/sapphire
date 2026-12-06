@@ -194,6 +194,13 @@ do
     return self
   end
 
+  _G._SP_SOME_MT = _G._SP_SOME_MT or { __is_some = true }
+  local _SOME_MT = _G._SP_SOME_MT
+  local function _some(v)
+    return _setmetatable({ v = v }, _SOME_MT)
+  end
+  _SP_RT._some = _some
+
   function _Coroutine:step(...)
     if self._done then
       return nil
@@ -211,6 +218,26 @@ do
       self._done = true
     end
     return val
+  end
+
+  function _Coroutine:step_opt(...)
+    if self._done then
+      return nil
+    end
+    local co = self._co
+    if not co or _co_status(co) == "dead" then
+      self._done = true
+      return nil
+    end
+    local ok, val = _co_resume(co, ...)
+    if not ok then
+      _error(val)
+    end
+    if _co_status(co) == "dead" then
+      self._done = true
+      return nil
+    end
+    return _some(val)
   end
 
   function _Coroutine:is_done()
@@ -623,7 +650,14 @@ do
     if b == _SP_NONE then b = nil end
     if a == b then return true end
     if _type(a) ~= "table" or _type(b) ~= "table" then return false end
-    if _getmetatable(a) ~= nil or _getmetatable(b) ~= nil then return false end
+    local mta, mtb = _getmetatable(a), _getmetatable(b)
+    if mta == _SOME_MT or mtb == _SOME_MT then
+      if mta == _SOME_MT and mtb == _SOME_MT then
+        return _sapphire_eq(a.v, b.v)
+      end
+      return false
+    end
+    if mta ~= nil or mtb ~= nil then return false end
     local count_a = 0
     for k, va in _pairs(a) do
       count_a = count_a + 1
@@ -1326,6 +1360,36 @@ do
     return nil
   end
 
+  _SP_RT._sapphire_array_get_opt = function(arr, index)
+    arr = _unwrap_read(arr)
+    if arr == nil then return nil end
+    local len = #arr
+    local idx_1 = index < 0 and (len + index + 1) or (index + 1)
+    if idx_1 >= 1 and idx_1 <= len then
+      return _some(_unwrap_opt(arr[idx_1]))
+    end
+    return nil
+  end
+
+  _SP_RT._sapphire_array_pop_opt = function(arr)
+    arr = _unwrap_write(arr)
+    local len = #arr
+    if len == 0 then return nil end
+    local v = arr[len]
+    arr[len] = nil
+    return _some(_unwrap_opt(v))
+  end
+
+  _SP_RT._sapphire_array_remove_opt = function(arr, index)
+    arr = _unwrap_write(arr)
+    local len = #arr
+    local idx_1 = index < 0 and (len + index + 1) or (index + 1)
+    if idx_1 >= 1 and idx_1 <= len then
+      return _some(_unwrap_opt(_tbl_remove(arr, idx_1)))
+    end
+    return nil
+  end
+
   _SP_RT._sapphire_map_size = function(m)
     m = _unwrap_read(m)
     local count = 0
@@ -1364,6 +1428,14 @@ do
     m = _unwrap_read(m)
     if m == nil then return nil end
     return _unwrap_opt(m[k])
+  end
+
+  _SP_RT._sapphire_map_get_opt = function(m, k)
+    m = _unwrap_read(m)
+    if m == nil then return nil end
+    local v = m[k]
+    if v == nil then return nil end
+    return _some(_unwrap_opt(v))
   end
 
   _SP_RT._sapphire_map_keys = function(m)
@@ -1409,6 +1481,14 @@ do
     local val = m[k]
     m[k] = nil
     return _unwrap_opt(val)
+  end
+
+  _SP_RT._sapphire_map_remove_opt = function(m, k)
+    m = _unwrap_write(m)
+    local val = m[k]
+    if val == nil then return nil end
+    m[k] = nil
+    return _some(_unwrap_opt(val))
   end
 
   _SP_RT._sapphire_map_clear = function(m)

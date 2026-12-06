@@ -581,6 +581,11 @@ class ASTBuilder(SapphireVisitor):
         self.visit(ctx.type_()) if ctx.type_() else self.visitChildren(ctx)
       )
       return OptionalTypeNode(base)
+    elif ctx.COALESCE():
+      base_co: Any = (
+        self.visit(ctx.type_()) if ctx.type_() else self.visitChildren(ctx)
+      )
+      return OptionalTypeNode(OptionalTypeNode(base_co))
     elif ctx.baseType():
       return self.visit(ctx.baseType())
     elif ctx.functionType():

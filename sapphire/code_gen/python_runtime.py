@@ -67,6 +67,15 @@ def _sapphire_assert(cond, msg="assertion failed"):
 def _sapphire_string_contains(s, sub):
   return sub in s
 
+class _SapphireSome:
+  __slots__ = ("v",)
+
+  def __init__(self, v):
+    self.v = v
+
+  def __eq__(self, other):
+    return isinstance(other, _SapphireSome) and self.v == other.v
+
 class _SapphireCoroutine:
   __slots__ = ('_fn', '_args', '_kwargs', '_gen', '_done')
 
@@ -83,6 +92,15 @@ class _SapphireCoroutine:
       return None
     try:
       return next(self._gen)
+    except StopIteration:
+      self._done = True
+      return None
+
+  def step_opt(self):
+    if self._done:
+      return None
+    try:
+      return _SapphireSome(next(self._gen))
     except StopIteration:
       self._done = True
       return None
@@ -790,6 +808,13 @@ def _sapphire_map_remove(m, k):
   m = _sapphire_unwrap_write(m)
   return dict.pop(m, k, None) if isinstance(m, dict) else m.pop(k, None)
 
+def _sapphire_map_remove_opt(m, k):
+  m = _sapphire_unwrap_write(m)
+  if k in m:
+    val = dict.pop(m, k) if isinstance(m, dict) else m.pop(k)
+    return _SapphireSome(val)
+  return None
+
 def _sapphire_array_get(arr, index):
   arr = _sapphire_unwrap_read(arr)
   if arr is None:
@@ -800,11 +825,42 @@ def _sapphire_array_get(arr, index):
     return arr[idx]
   return None
 
+def _sapphire_array_get_opt(arr, index):
+  arr = _sapphire_unwrap_read(arr)
+  if arr is None:
+    return None
+  n = len(arr)
+  idx = n + index if index < 0 else index
+  if 0 <= idx < n:
+    return _SapphireSome(arr[idx])
+  return None
+
+def _sapphire_array_pop_opt(arr):
+  arr = _sapphire_unwrap_write(arr)
+  if not arr:
+    return None
+  return _SapphireSome(arr.pop())
+
+def _sapphire_array_remove_opt(arr, index):
+  arr = _sapphire_unwrap_write(arr)
+  idx = len(arr) + index if index < 0 else index
+  if 0 <= idx < len(arr):
+    return _SapphireSome(arr.pop(idx))
+  return None
+
 def _sapphire_map_get(m, key):
   m = _sapphire_unwrap_read(m)
   if m is None or not isinstance(m, dict):
     return None
   return dict.get(m, key, None)
+
+def _sapphire_map_get_opt(m, key):
+  m = _sapphire_unwrap_read(m)
+  if m is None or not isinstance(m, dict):
+    return None
+  if key in m:
+    return _SapphireSome(m[key])
+  return None
 
 def _sapphire_map_clear(m):
   m = _sapphire_unwrap_write(m)

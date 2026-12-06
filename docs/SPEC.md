@@ -423,8 +423,13 @@ let name: String? = target?.get_name();
 * **Short-circuiting**: If the receiver is `none`, property access and method
   calls are short-circuited, and the entire expression evaluates to `none`.
 * **Static type rules**: Accessing a property or method of type `T` on an
-  optional `Receiver?` evaluates to `T?`. If `T` is already an optional type,
-  the result remains `T?` (optional types do not nest into `T??`).
+  optional `Receiver?` via `?.` evaluates to `T?` (optional chaining flattens
+  so `?.` never adds redundant optional layers). Outside of `?.`, optional
+  types compose genuinely (`T??`): containers holding optional values
+  (`[K: V?].get(k)`, `[T?].get(i)` / `.pop()` / `.remove(i)`) and coroutines
+  yielding optionals (`Coroutine<T?>.step()`) return `T??`, distinguishing an
+  absent outer result (`none`) from a present outer result holding an inner
+  `none`.
 
 ### Nil-coalescing operator (`??`)
 

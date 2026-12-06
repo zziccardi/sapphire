@@ -194,10 +194,17 @@ class LuaExprMixin(_LuaTranspilerBase):
       return
 
     if node.op == "??":
+      from sapphire.code_gen.base_transpiler import optional_depth
+
+      unbox = (
+        ".v" if optional_depth(self.get_inferred_type(node.left)) >= 2 else ""
+      )
       v_tmp = self._next_temp_name("_v")
       self.emit(f"((function() local {v_tmp} = ")
       self.visit(node.left)
-      self.emit(f"; if {v_tmp} ~= nil then return {v_tmp} else return ")
+      self.emit(
+        f"; if {v_tmp} ~= nil then return {v_tmp}{unbox} else return "
+      )
       self.visit(node.right)
       self.emit(" end end)())")
       return
@@ -236,27 +243,56 @@ class LuaExprMixin(_LuaTranspilerBase):
         return
 
     if node.op in ("==", "!="):
-      lt = _unwrap_ref_opt_type(self.get_inferred_type(node.left))
-      rt = _unwrap_ref_opt_type(self.get_inferred_type(node.right))
-      if isinstance(lt, (ArrayType, MapType)) or isinstance(
-        rt, (ArrayType, MapType)
+      from sapphire.code_gen.base_transpiler import optional_depth
+
+      raw_lt = self.get_inferred_type(node.left)
+      raw_rt = self.get_inferred_type(node.right)
+      lt = _unwrap_ref_opt_type(raw_lt)
+      rt = _unwrap_ref_opt_type(raw_rt)
+      is_nested_opt_eq = (
+        optional_depth(raw_lt) >= 2 or optional_depth(raw_rt) >= 2
+      )
+      if (
+        is_nested_opt_eq
+        or isinstance(lt, (ArrayType, MapType))
+        or isinstance(rt, (ArrayType, MapType))
       ):
         eq_fn = (
           "_SP_RT._sapphire_array_eq"
-          if isinstance(lt, ArrayType) and isinstance(rt, ArrayType)
+          if not is_nested_opt_eq
+          and isinstance(lt, ArrayType)
+          and isinstance(rt, ArrayType)
           else "_SP_RT._sapphire_eq"
         )
+        l_wraps = self._nested_opt_wraps(node.left, raw_rt)
+        r_wraps = self._nested_opt_wraps(node.right, raw_lt)
         if node.op == "!=":
           self.emit(f"(not {eq_fn}(")
+          if l_wraps > 0:
+            self.emit("_SP_RT._some(" * l_wraps)
           self.visit(node.left)
+          if l_wraps > 0:
+            self.emit(")" * l_wraps)
           self.emit(", ")
+          if r_wraps > 0:
+            self.emit("_SP_RT._some(" * r_wraps)
           self.visit(node.right)
+          if r_wraps > 0:
+            self.emit(")" * r_wraps)
           self.emit("))")
         else:
           self.emit(f"{eq_fn}(")
+          if l_wraps > 0:
+            self.emit("_SP_RT._some(" * l_wraps)
           self.visit(node.left)
+          if l_wraps > 0:
+            self.emit(")" * l_wraps)
           self.emit(", ")
+          if r_wraps > 0:
+            self.emit("_SP_RT._some(" * r_wraps)
           self.visit(node.right)
+          if r_wraps > 0:
+            self.emit(")" * r_wraps)
           self.emit(")")
         return
 

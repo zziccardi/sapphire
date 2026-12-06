@@ -118,6 +118,7 @@ type
     | functionType
     | collectionType
     | type QUESTION
+    | type COALESCE
     | LPAREN type RPAREN
     ;
 

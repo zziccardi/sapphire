@@ -202,19 +202,45 @@ class PythonExprMixin(_PythonTranspilerBase):
         return
 
     if node.op == "??":
+      from sapphire.code_gen.base_transpiler import optional_depth
+
+      unbox = (
+        ".v" if optional_depth(self.get_inferred_type(node.left)) >= 2 else ""
+      )
       if isinstance(node.left, IdentifierNode):
         lhs_name = self._resolve_var_name(node.left.name)
-        self.emit(f"({lhs_name} if {lhs_name} is not None else ")
+        self.emit(f"({lhs_name}{unbox} if {lhs_name} is not None else ")
         self.visit(node.right)
         self.emit(")")
       else:
         v_tmp = self._next_temp_name("_v")
-        self.emit(f"({v_tmp} if ({v_tmp} := ")
+        self.emit(f"({v_tmp}{unbox} if ({v_tmp} := ")
         self.visit(node.left)
         self.emit(") is not None else ")
         self.visit(node.right)
         self.emit(")")
       return
+
+    if node.op in ("==", "!="):
+      lt = self.get_inferred_type(node.left)
+      rt = self.get_inferred_type(node.right)
+      l_wraps = self._nested_opt_wraps(node.left, rt)
+      r_wraps = self._nested_opt_wraps(node.right, lt)
+      if l_wraps > 0 or r_wraps > 0:
+        self.emit("(")
+        if l_wraps > 0:
+          self.emit("_SapphireSome(" * l_wraps)
+        self.visit(node.left)
+        if l_wraps > 0:
+          self.emit(")" * l_wraps)
+        self.emit(f" {node.op} ")
+        if r_wraps > 0:
+          self.emit("_SapphireSome(" * r_wraps)
+        self.visit(node.right)
+        if r_wraps > 0:
+          self.emit(")" * r_wraps)
+        self.emit(")")
+        return
 
     op_map = {"&&": "and", "||": "or"}
     op = op_map.get(node.op, node.op)

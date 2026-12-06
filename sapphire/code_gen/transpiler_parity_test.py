@@ -1011,6 +1011,86 @@ class SemanticParityTest(unittest.TestCase):
     self.assertEqual(py_val, lua_val)
     self.assertEqual(py_val, "true|ok|0")
 
+  def test_nested_optionals_parity(self):
+    code = """
+    func gen_opt(): Coroutine<int?> {
+      yield 10;
+      yield none;
+      yield 30;
+    }
+
+    func check_guard(m: [String: int?], k: String): String {
+      guard let inner ?= m.get(k) else {
+        return "missing";
+      }
+      if let v ?= inner {
+        return f"val:{v}";
+      }
+      return "present_none";
+    }
+
+    func test_nested_optionals(): String {
+      // 1. Map<String, int?>.get distinguishes absent key vs present none vs value
+      var m: [String: int?] = {"a": 1, "b": none};
+      let r_a = check_guard(m, "a");
+      let r_b = check_guard(m, "b");
+      let r_c = check_guard(m, "c");
+
+      // Map.remove on [String: int?]
+      let rem_b = m.remove("b");
+      let rem_b_present = rem_b != none;
+      let rem_missing = m.remove("missing");
+      let rem_missing_absent = rem_missing == none;
+
+      // 2. Array<int?>.get, .pop, .remove distinguish present none vs out-of-bounds/empty
+      var arr: [int?] = [5, none];
+      let a_present_none = arr.get(1) != none;
+      let a_oob = arr.get(9) == none;
+      var popped_is_present_none = false;
+      if let inner ?= arr.pop() {
+        popped_is_present_none = inner == none;
+      }
+      let arr_after_pop = arr.remove(0) ?? -1;
+      let arr_empty_pop = arr.pop() == none;
+
+      // 3. Coroutine<int?>.step distinguishes yielded none vs exhaustion
+      var co = gen_opt();
+      var steps: [String] = [];
+      while true {
+        if let yielded ?= co.step() {
+          if let n ?= yielded {
+            steps.push(f"{n}");
+          } else {
+            steps.push("none");
+          }
+        } else {
+          steps.push("done");
+          break;
+        }
+      }
+
+      // 4. Direct T?? variable coercion, ??, and ==/!=
+      let inner_none: int? = none;
+      var nested: int?? = inner_none;
+      let nested_is_present = nested != none;
+      let unwrapped_via_coalesce = nested ?? 99;
+      let coalesce_preserved_none = unwrapped_via_coalesce == none;
+      nested = none;
+      let nested_now_absent = nested == none;
+      let fallback_used = (nested ?? 99) == 99;
+
+      return f"{r_a},{r_b},{r_c}|{rem_b_present},{rem_missing_absent}|{a_present_none},{a_oob},{popped_is_present_none},{arr_after_pop ?? -2},{arr_empty_pop}|{steps.join(",")}|{nested_is_present},{coalesce_preserved_none},{nested_now_absent},{fallback_used}";
+    }
+
+    export { test_nested_optionals }
+    """
+    py_val, lua_val = self._execute_both(code, "test_nested_optionals")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(
+        py_val,
+        "val:1,present_none,missing|true,true|true,true,true,5,true|10,none,30,done|true,true,true,true",
+    )
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -377,10 +377,17 @@ class LuaStmtMixin(_LuaTranspilerBase):
           self.visit(node.left)
           self.newline()
           if node.op == "??":
+            from sapphire.code_gen.base_transpiler import optional_depth
+
+            is_nested_opt = (
+              optional_depth(self.get_inferred_type(node.left)) >= 2
+            )
             self.emit(f"if {res_var} == nil then")
           elif node.op == "&&":
+            is_nested_opt = False
             self.emit(f"if {res_var} then")
           else:
+            is_nested_opt = False
             self.emit(f"if not {res_var} then")
           self.indent()
           self._branch_depth += 1
@@ -393,6 +400,13 @@ class LuaStmtMixin(_LuaTranspilerBase):
           finally:
             self._branch_depth -= 1
           self.dedent()
+          if is_nested_opt:
+            self.newline()
+            self.emit("else")
+            self.indent()
+            self.newline()
+            self.emit(f"{res_var} = {res_var}.v")
+            self.dedent()
           self.newline()
           self.emit("end")
           self._lifted_short_circuits[id(node)] = res_var
@@ -738,10 +752,17 @@ class LuaStmtMixin(_LuaTranspilerBase):
         for idx, expr in enumerate(node.exprs):
           if idx > 0:
             self.emit(", ")
+          val_t = node.val_types[idx] if idx < len(node.val_types) else None
+          dst_t = self.get_inferred_type(val_t) if val_t is not None else None
+          wraps = self._nested_opt_wraps(expr, dst_t, val_t)
+          if wraps > 0:
+            self.emit("_SP_RT._some(" * wraps)
           if self.is_borrowed_decl(node):
             self.visit(expr)
           else:
             self._emit_value_expr(expr)
+          if wraps > 0:
+            self.emit(")" * wraps)
       else:
         defaults = []
         has_non_nil = False
@@ -951,7 +972,17 @@ class LuaStmtMixin(_LuaTranspilerBase):
       for idx, expr in enumerate(node.exprs):
         if idx > 0:
           self.emit(", ")
+        dst_t = (
+          self.get_inferred_type(node.targets[idx])
+          if idx < len(node.targets)
+          else None
+        )
+        wraps = self._nested_opt_wraps(expr, dst_t)
+        if wraps > 0:
+          self.emit("_SP_RT._some(" * wraps)
         self._emit_value_expr(expr)
+        if wraps > 0:
+          self.emit(")" * wraps)
       self._emit_writebacks(node.targets)
       return
 
@@ -1360,10 +1391,17 @@ class LuaStmtMixin(_LuaTranspilerBase):
       wb_entry = self._emit_binding_rhs_and_writeback(binding, val_var)
       self.newline()
 
+      from sapphire.code_gen.base_transpiler import optional_depth
+
+      unbox = (
+        ".v"
+        if optional_depth(self.get_inferred_type(binding.expr)) >= 2
+        else ""
+      )
       # Map unwrapped identifier(s) to the temporary during condition eval.
       old_map = self._identifier_map.copy()
       if len(let_names) == 1:
-        self._identifier_map[let_name] = val_var
+        self._identifier_map[let_name] = f"{val_var}{unbox}"
       else:
         for idx, name in enumerate(let_names):
           self._identifier_map[name] = f"{val_var}[{idx + 1}]"
@@ -1388,7 +1426,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
       else:
         m_n = self._mangle_name(let_name)
         mangled_names.append(m_n)
-        self.emit(f"local {m_n} = {val_var}")
+        self.emit(f"local {m_n} = {val_var}{unbox}")
 
       extra_destructibles: list[str] = []
       if is_owned_destructible and st_name is not None:
@@ -1481,9 +1519,16 @@ class LuaStmtMixin(_LuaTranspilerBase):
               if n_idx < len(let_names) - 1:
                 self.newline()
           else:
+            from sapphire.code_gen.base_transpiler import optional_depth
+
+            unbox = (
+              ".v"
+              if optional_depth(self.get_inferred_type(b.expr)) >= 2
+              else ""
+            )
             m_n = self._mangle_name(let_name)
             mangled_names.append(m_n)
-            self.emit(f"local {m_n} = {val_var}")
+            self.emit(f"local {m_n} = {val_var}{unbox}")
 
           current_destructibles = list(prior_destructibles)
           if is_owned and st_name is not None:
@@ -1901,9 +1946,17 @@ class LuaStmtMixin(_LuaTranspilerBase):
             if idx < len(let_names) - 1:
               self.newline()
         else:
+          from sapphire.code_gen.base_transpiler import optional_depth
+
+          unbox = (
+            ".v"
+            if binding.is_unwrap
+            and optional_depth(self.get_inferred_type(binding.expr)) >= 2
+            else ""
+          )
           m_n = self._mangle_name(binding.let_name)
           mangled_names.append(m_n)
-          self.emit(f"local {m_n} = {tmp_var}")
+          self.emit(f"local {m_n} = {tmp_var}{unbox}")
 
         st_name = self._expr_destructible_struct(binding.expr)
         if st_name and (
