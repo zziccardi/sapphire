@@ -68,6 +68,7 @@ trait Graphics {
 
   static func getColor(): float, float, float, float;
 
+  // TODO: Rename to just `setColor`.
   @export("setColor")
   static func setColorRgba(r: float, g: float, b: float, a: float = 1.0);
 

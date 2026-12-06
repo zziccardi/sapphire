@@ -8,10 +8,8 @@ import lib.love2d.keyboard;
 import lib.love2d.mouse;
 import lib.love2d.timer;
 
-export {
-  LoveEngine,
-  love,
-}
+// Usage: `@extern var love: love2d.LoveEngine;`
+export { LoveEngine }
 
 struct LoveEngine {
   var event: event.Event;
@@ -21,6 +19,3 @@ struct LoveEngine {
   var mouse: mouse.Mouse;
   var timer: timer.Timer;
 }
-
-@extern
-var love: LoveEngine;

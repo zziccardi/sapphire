@@ -91,6 +91,9 @@ import lib.love2d.enums;
 import lib.love2d.graphics;
 import lib.love2d.love2d;
 
+@extern
+var love: love2d.LoveEngine;
+
 let SPEED = 240.0;
 
 var hero_x = 200.0;
@@ -98,30 +101,28 @@ var hero_y = 200.0;
 
 @export("love.load")
 func load() {
-  love2d.love.graphics.setBackgroundColor(r = 0.08, g = 0.1, b = 0.15);
+  love.graphics.setBackgroundColor(r = 0.08, g = 0.1, b = 0.15);
 }
 
 @export("love.update")
 func update(dt: float) {
-  if love2d.love.keyboard.isDown(enums.KeyCode.Left) ||
-     love2d.love.keyboard.isDown(enums.KeyCode.A) {
+  if love.keyboard.isDown(enums.KeyCode.Left) ||
+     love.keyboard.isDown(enums.KeyCode.A) {
     hero_x -= SPEED * dt;
   }
-  if love2d.love.keyboard.isDown(enums.KeyCode.Right) ||
-     love2d.love.keyboard.isDown(enums.KeyCode.D) {
+  if love.keyboard.isDown(enums.KeyCode.Right) ||
+     love.keyboard.isDown(enums.KeyCode.D) {
     hero_x += SPEED * dt;
   }
 }
 
 @export("love.draw")
 func draw() {
-  love2d.love.graphics.clear(r = 0.08, g = 0.1, b = 0.15);
-  love2d.love.graphics.setColorRgba(0.9, 0.35, 0.45);
-  love2d.love.graphics.circle(mode = enums.DrawMode.Fill, x = hero_x,
-                              y = hero_y, radius = 24.0);
-  love2d.love.graphics.setColorRgba(1.0, 1.0, 1.0);
-  love2d.love.graphics.print(text = f"FPS: {love2d.love.timer.getFPS()}",
-                             x = 12.0, y = 12.0);
+  love.graphics.clear(r = 0.08, g = 0.1, b = 0.15);
+  love.graphics.setColorRgba(0.9, 0.35, 0.45);
+  love.graphics.circle(enums.DrawMode.Fill, hero_x, hero_y, radius = 24.0);
+  love.graphics.setColorRgba(1.0, 1.0, 1.0);
+  love.graphics.print(f"FPS: {love.timer.getFPS()}", x = 12.0, y = 12.0);
 }
 ```
 
