@@ -106,21 +106,25 @@ import lib.love2d.enums;
 import lib.love2d.graphics;
 import lib.love2d.love2d;
 
+@extern
+var love: love2d.LoveEngine;
+
 var box_x = 120.0;
 
 @export("love.update")
 func update(dt: float) {
-  if love2d.love.keyboard.isDown(enums.KeyCode.Right) {
+  if love.keyboard.isDown(enums.KeyCode.Right) {
     box_x += 220.0 * dt;
   }
 }
 
 @export("love.draw")
 func draw() {
-  love2d.love.graphics.clear(r = 0.08, g = 0.1, b = 0.14);
-  love2d.love.graphics.setColorRgba(0.3, 0.75, 1.0);
-  love2d.love.graphics.rectangle(mode = enums.DrawMode.Fill, x = box_x,
-                                 y = 140.0, width = 64.0, height = 64.0);
+  love.graphics.clear(r = 0.08, g = 0.1, b = 0.14);
+  love.graphics.setColor(0.3, 0.75, 1.0);
+  love.graphics.rectangle(enums.DrawMode.Fill,
+                          x = box_x, y = 140.0,
+                          width = 64.0, height = 64.0);
 }
 ```
 

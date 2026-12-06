@@ -42,7 +42,8 @@ trait Quad {
 }
 
 trait Graphics {
-  static func clear(r: float = 0.0, g: float = 0.0, b: float = 0.0, a: float = 1.0);
+  static func clear(r: float = 0.0, g: float = 0.0, b: float = 0.0,
+                    a: float = 1.0);
   static func setBackgroundColor(r: float, g: float, b: float, a: float = 1.0);
   static func present();
 
@@ -68,9 +69,7 @@ trait Graphics {
 
   static func getColor(): float, float, float, float;
 
-  // TODO: Rename to just `setColor`.
-  @export("setColor")
-  static func setColorRgba(r: float, g: float, b: float, a: float = 1.0);
+  static func setColor(r: float, g: float, b: float, a: float = 1.0);
 
   static func rectangle(mode: enums.DrawMode, x: float, y: float,
                         width: float, height: float);
