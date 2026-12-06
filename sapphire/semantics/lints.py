@@ -21,8 +21,11 @@ from sapphire.parser.ast import (
 )
 from sapphire.semantics.arena_checker import ArenaChecker
 from sapphire.semantics.symbol_table import (
+  CoroutineType,
   MapType,
+  NoneType,
   OptionalType,
+  PrimitiveType,
   RefType,
   StructType,
   TraitType,
@@ -316,3 +319,38 @@ def check_guard_contains_access(
       _maybe_warn_contains_access(
         checker, call_node, recv, key_expr, subtrees, "guard"
       )
+
+
+def check_discarded_optional(
+  checker: Any, stmt_node: ASTNode, expr_type: Any
+) -> None:
+  """Warns when an expression statement discards an optional (`T?`) result."""
+  if not isinstance(expr_type, OptionalType):
+    return
+
+  inner: Any = expr_type
+  while isinstance(inner, OptionalType):
+    inner = inner.base_type
+  if isinstance(inner, NoneType) or (
+    isinstance(inner, PrimitiveType) and inner.name in ("none", "void")
+  ):
+    return
+
+  expr = getattr(stmt_node, "expr", None)
+  if isinstance(expr, CallNode) and isinstance(expr.callee, MemberAccessNode):
+    m_res = checker.context.get_member(expr.callee)
+    if (
+      m_res is not None
+      and (m_res.is_array_method or m_res.is_map_method)
+      and expr.callee.member in ("pop", "remove")
+    ):
+      return
+    recv_type = checker.node_types.get(expr.callee.receiver)
+    if isinstance(recv_type, CoroutineType) and expr.callee.member == "step":
+      return
+
+  checker.warning(
+    f"Discarded optional result of type '{expr_type}'. Handle the value "
+    "(e.g. with 'if let ?=') or explicitly discard it with 'let _ = ...;'.",
+    node=stmt_node,
+  )

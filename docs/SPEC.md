@@ -1660,8 +1660,9 @@ Sapphire provides development file watching via `sapphire run --dev` (and
 stable `ErrorCode` identifiers (defined in `sapphire/common/error_codes.py`)
 alongside non-fatal semantic lint warnings—including redundant
 `if`/`guard map.contains(k)` followed by `map[k]`/`.get(k)` (prefer
-`if let v ?= map.get(k)`) and unidiomatic equality assertions inside
-`std.testing` (`expect_true(a == b)` -> `expect_eq(a, b)`).
+`if let v ?= map.get(k)`), silently discarded optional (`T?`) expression
+results (suppressible with `let _ = ...;`), and unidiomatic equality assertions
+inside `std.testing` (`expect_true(a == b)` -> `expect_eq(a, b)`).
 
 ## Normative vs. backend-defined semantics
 

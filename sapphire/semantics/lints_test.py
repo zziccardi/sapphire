@@ -303,6 +303,59 @@ class TestLintsIntegration(unittest.TestCase):
     self.assertEqual(len(checker.errors), 0)
     self.assertTrue(any("if let v ?=" in w for w in checker.warnings))
 
+  def test_discarded_optional_warns_and_wildcard_suppresses(self):
+    code = """
+    func find_id(flag: bool): int? {
+      return flag ? 42 : none;
+    }
+    func test(arr: [int], m: [String: int?]) {
+      find_id(true);
+      arr.first();
+      m.get("a");
+    }
+    """
+    checker = _check_code(code)
+    self.assertEqual(len(checker.errors), 0)
+    self.assertEqual(len(checker.warnings), 3)
+    self.assertTrue(
+        all("Discarded optional result" in w for w in checker.warnings)
+    )
+
+    suppressed = """
+    func find_id(flag: bool): int? {
+      return flag ? 42 : none;
+    }
+    func test(arr: [int]) {
+      let _ = find_id(true);
+      let _ = arr.first();
+    }
+    """
+    checker2 = _check_code(suppressed)
+    self.assertEqual(len(checker2.errors), 0)
+    self.assertEqual(checker2.warnings, [])
+
+  def test_discarded_optional_skips_void_chain_and_mutating_removals(self):
+    code = """
+    struct Box { var n: int; }
+    impl Box {
+      var func reset() { self.n = 0; }
+    }
+    func gen(): Coroutine<int> {
+      yield 1;
+    }
+    func test(var b: Box?, var arr: [int], var m: [String: int]) {
+      b?.reset();
+      arr.pop();
+      arr.remove(0);
+      m.remove("k");
+      var co = gen();
+      co.step();
+    }
+    """
+    checker = _check_code(code)
+    self.assertEqual(len(checker.errors), 0)
+    self.assertEqual(checker.warnings, [])
+
 
 if __name__ == "__main__":
   unittest.main()
