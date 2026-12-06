@@ -32,7 +32,6 @@ local graphics = require("lib.love2d.graphics")
 local love2d = require("lib.love2d.love2d")
 
 local SPEED = 250.0
-local love = love2d.love
 local hero_x = 200.0
 local hero_y = 200.0
 

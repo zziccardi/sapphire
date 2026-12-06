@@ -2389,7 +2389,12 @@ func run() {
       ))
       self.assertIsNotNone(def_res)
       self.assertEqual(def_res.uri, graphics_uri)
-      self.assertEqual(def_res.range.start.line, 45)  # line 46 in 1-based indexing
+      with open(graphics_file, encoding="utf-8") as f:
+        graphics_lines = f.read().splitlines()
+      expected_bg_line = next(
+          i for i, ln in enumerate(graphics_lines) if "setBackgroundColor" in ln
+      )
+      self.assertEqual(def_res.range.start.line, expected_bg_line)
 
       enums_file = os.path.join(repo_root, "sapphire", "lib", "love2d", "enums.sp")
       enums_uri = from_fs_path(enums_file)

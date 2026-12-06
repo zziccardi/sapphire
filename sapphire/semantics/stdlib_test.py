@@ -243,15 +243,19 @@ class TestStdlibModules(unittest.TestCase):
     import lib.love2d.love2d as love2d;
     import lib.love2d.enums as enums;
 
+    @extern
+    var love: love2d.LoveEngine;
+
     func check() {
-      let name = love2d.love.joystick.getName();
-      let c = love2d.love.graphics.newCanvas();
-      let c2 = love2d.love.graphics.newCanvas(320.0, 240.0);
-      love2d.love.graphics.printf("Hello", 0.0, 0.0, 200.0, enums.AlignMode.Center);
-      let img = love2d.love.graphics.newImage("sprite.png");
-      let q = love2d.love.graphics.newQuad(0.0, 0.0, 16.0, 16.0, 64.0, 64.0);
-      love2d.love.graphics.drawImage(img, q, 10.0, 20.0);
-      love2d.love.graphics.drawImageAt(img, 10.0, 20.0);
+      let name = love.joystick.getName();
+      let c = love.graphics.newCanvas();
+      let c2 = love.graphics.newCanvas(320.0, 240.0);
+      love.graphics.setColor(0.2, 0.4, 0.6);
+      love.graphics.printf("Hello", 0.0, 0.0, 200.0, enums.AlignMode.Center);
+      let img = love.graphics.newImage("sprite.png");
+      let q = love.graphics.newQuad(0.0, 0.0, 16.0, 16.0, 64.0, 64.0);
+      love.graphics.drawImage(img, q, 10.0, 20.0);
+      love.graphics.drawImageAt(img, 10.0, 20.0);
     }
     """
     ast = self._parse_and_check(valid_code)
@@ -260,8 +264,12 @@ class TestStdlibModules(unittest.TestCase):
     # Nonexistent Image.draw must be rejected
     bad_img_draw = """
     import lib.love2d.love2d as love2d;
+
+    @extern
+    var love: love2d.LoveEngine;
+
     func check() {
-      let img = love2d.love.graphics.newImage("sprite.png");
+      let img = love.graphics.newImage("sprite.png");
       img.draw(1.0, 2.0);
     }
     """
@@ -271,9 +279,13 @@ class TestStdlibModules(unittest.TestCase):
     # drawImage requires non-optional Quad (not none)
     bad_quad = """
     import lib.love2d.love2d as love2d;
+
+    @extern
+    var love: love2d.LoveEngine;
+
     func check() {
-      let img = love2d.love.graphics.newImage("sprite.png");
-      love2d.love.graphics.drawImage(img, none, 0.0, 0.0);
+      let img = love.graphics.newImage("sprite.png");
+      love.graphics.drawImage(img, none, 0.0, 0.0);
     }
     """
     with self.assertRaises(SapphireTypeError):
