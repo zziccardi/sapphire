@@ -370,6 +370,27 @@ func helper() {}
     self.assertEqual(symbols[1].kind, SymbolKind.Constant)
     self.assertIsNone(symbols[1].detail)
 
+  def test_utf16_columns_and_none_impl_func_decl(self):
+    """Verifies UTF-16 column conversion after emoji and None func_decl guard."""
+    from sapphire.parser.ast import ImplMemberNode
+
+    source = "/* 💡 */ func greet() {}\n"
+    ast = _parse_to_ast(source)
+    symbols = extract_document_symbols(ast, doc_text=source)
+    self.assertEqual(len(symbols), 1)
+    # "/* 💡 */ func " is 14 code points, 15 UTF-16 code units (💡 is 2 units).
+    expected_u16 = len(source[: source.index("greet")].encode("utf-16-le")) // 2
+    self.assertEqual(symbols[0].selection_range.start.character, expected_u16)
+
+    impl_broken = ImplBlockNode(
+      struct_name="Foo",
+      trait_name=None,
+      members=[ImplMemberNode(func_decl=None, modifier=None)],  # type: ignore[arg-type]
+    )
+    syms_broken = extract_document_symbols(ProgramNode([impl_broken]))
+    self.assertEqual(len(syms_broken), 1)
+    self.assertIsNone(syms_broken[0].children)
+
 
 if __name__ == "__main__":
   unittest.main()

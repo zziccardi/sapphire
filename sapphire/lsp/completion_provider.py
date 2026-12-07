@@ -327,31 +327,36 @@ class CompletionProvider:
     receiver_type = None
     best_node = None
 
-    # Resolve `self.` directly from the enclosing `impl` block so sibling
-    # `impl` blocks never hijack completions.
-    if receiver_name == "self":
+    parts = [p.strip() for p in receiver_name.split(".") if p.strip()]
+    if not parts:
+      return None
+    root_name = parts[0]
+
+    # Resolve `self.` (and `self.field.`) directly from the enclosing `impl`
+    # block so sibling `impl` blocks never hijack completions.
+    if root_name == "self":
       receiver_type = _find_enclosing_impl_struct(ast, sym_table, line)
 
     # Prefer lexically visible local declaration (including multi-var bindings).
     if receiver_type is None and ast is not None:
-      local_decl = find_local_decl(ast, receiver_name, line)
+      local_decl = find_local_decl(ast, root_name, line)
       if local_decl is not None:
         if (
           isinstance(local_decl, (VarDeclNode, HeaderBindingNode))
-          and receiver_name in local_decl.binding_types
+          and root_name in local_decl.binding_types
         ):
-          receiver_type = local_decl.binding_types[receiver_name]
+          receiver_type = local_decl.binding_types[root_name]
           best_node = local_decl
         elif local_decl in node_types:
           receiver_type = node_types[local_decl]
           best_node = local_decl
 
-    if receiver_type is None:
+    if root_name != "self" and not best_node and not receiver_type:
       min_dist = float("inf")
       for node in node_types.keys():
         if (
           isinstance(node, (VarDeclNode, HeaderBindingNode))
-          and receiver_name in node.binding_types
+          and root_name in node.binding_types
         ):
           s_line = node.start_line or (
             node.name_span.line if node.name_span is not None else None
@@ -360,10 +365,10 @@ class CompletionProvider:
           if dist < min_dist:
             min_dist = dist
             best_node = node
-            receiver_type = node.binding_types[receiver_name]
+            receiver_type = node.binding_types[root_name]
           continue
         n_name = _node_binding_name(node) if isinstance(node, ASTNode) else None
-        if n_name == receiver_name:
+        if n_name == root_name:
           s_line = node.start_line or (
             node.name_span.line if node.name_span is not None else None
           )
@@ -374,9 +379,53 @@ class CompletionProvider:
             receiver_type = node_types.get(node)
 
     if not receiver_type and sym_table is not None:
-      sym = sym_table.lookup(receiver_name)
+      sym = sym_table.lookup(root_name)
       if sym is not None:
         receiver_type = sym.symbol_type
+
+    active_mod_sym: ModuleSymbol | None = (
+      sym_table.lookup(root_name)
+      if sym_table is not None
+      and isinstance(sym_table.lookup(root_name), ModuleSymbol)
+      else None
+    )
+
+    # Walk chained member hops (`a.b.c.`) beyond the root identifier.
+    for hop in parts[1:]:
+      while isinstance(receiver_type, (OptionalType, SharedRefType, RefType)):
+        receiver_type = (
+          receiver_type.base_type
+          if isinstance(receiver_type, OptionalType)
+          else receiver_type.inner_type
+        )
+      if active_mod_sym is not None:
+        exp = active_mod_sym.lookup_export(hop)
+        active_mod_sym = exp if isinstance(exp, ModuleSymbol) else None
+        if isinstance(exp, Symbol):
+          receiver_type = exp.symbol_type
+        elif exp is not None:
+          receiver_type = exp
+        else:
+          return None
+      elif isinstance(receiver_type, StructType):
+        fld = receiver_type.fields.get(hop)
+        if fld is None and sym_table is not None:
+          seen_p: set[str] = set()
+          q_p = list(receiver_type.parent_names)
+          while q_p and fld is None:
+            p_name = q_p.pop(0)
+            if p_name in seen_p:
+              continue
+            seen_p.add(p_name)
+            p_type = sym_table.lookup_type(p_name)
+            if isinstance(p_type, StructType):
+              fld = p_type.fields.get(hop)
+              q_p.extend(p_type.parent_names)
+        if fld is None:
+          return None
+        receiver_type = fld.field_type
+      else:
+        return None
 
     if isinstance(receiver_type, OptionalType):
       receiver_type = receiver_type.base_type  # pragma: no cover
@@ -399,12 +448,10 @@ class CompletionProvider:
       return CompletionList(is_incomplete=False, items=items)
 
     if isinstance(receiver_type, ModuleType) or (
-      not best_node
-      and sym_table is not None
-      and isinstance(sym_table.lookup(receiver_name), ModuleSymbol)
+      not best_node and active_mod_sym is not None
     ):
-      mod_sym = (
-        sym_table.lookup(receiver_name) if sym_table is not None else None
+      mod_sym = active_mod_sym or (
+        sym_table.lookup(root_name) if sym_table is not None else None
       )
       exports = mod_sym.exports if isinstance(mod_sym, ModuleSymbol) else {}
       items = []
@@ -521,7 +568,9 @@ class CompletionProvider:
       pass
 
     dot_match = re.search(
-      r"([a-zA-Z_][a-zA-Z0-9_]*)\.([a-zA-Z0-9_]*)$", line_text[:col]
+      r"([a-zA-Z_][a-zA-Z0-9_]*(?:\s*\.\s*[a-zA-Z_][a-zA-Z0-9_]*)*)"
+      r"\.([a-zA-Z0-9_]*)$",
+      line_text[:col],
     )
     if dot_match:
       dot_result = cls._get_dot_completions(

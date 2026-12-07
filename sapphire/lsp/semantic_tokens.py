@@ -561,8 +561,18 @@ class SemanticTokensTypeChecker(TypeChecker):
 
   def visit_AssignmentNode(self, node) -> None:
     super().visit_AssignmentNode(node)
-    for target in node.targets:
-      self.visit(target)
+    saved_errors = len(self.errors)
+    saved_lsp_errors = len(self.lsp_errors)
+    saved_warnings = len(self.warnings)
+    saved_lsp_warnings = len(self.lsp_warnings)
+    try:
+      for target in node.targets:
+        self.visit(target)
+    finally:
+      del self.errors[saved_errors:]
+      del self.lsp_errors[saved_lsp_errors:]
+      del self.warnings[saved_warnings:]
+      del self.lsp_warnings[saved_lsp_warnings:]
 
   def _record_header_binding_tokens(self, binding) -> None:
     mods = 1 if binding.is_mutable else (1 | 4)

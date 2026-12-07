@@ -264,7 +264,12 @@ class HoverProvider:
         category = "trait"
       elif s_span is None or s_span.contains(line, col):
         node_name = node.struct_name
-        st = ls.symbol_table_cache[uri].lookup_type(node.struct_name)
+        sym_table = ls.symbol_table_cache.get(uri)
+        st = (
+          sym_table.lookup_type(node.struct_name)
+          if sym_table is not None
+          else None
+        )
         category = (
           "proto"
           if isinstance(st, StructType) and st.is_prototype
@@ -288,7 +293,15 @@ class HoverProvider:
       category = "variable"
       node_name = cls._match_binding_name(node, line, col) or node.let_name
     elif isinstance(node, ForNode):
-      category, node_name = "variable", node.loop_var
+      category = "variable"
+      if (
+        node.key_var is not None
+        and node.key_var_span is not None
+        and node.key_var_span.contains(line, col)
+      ):
+        node_name = node.key_var
+      else:
+        node_name = node.val_var or node.loop_var
     elif isinstance(node, BasicTypeNode):
       node_name = node.name
 

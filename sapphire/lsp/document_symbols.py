@@ -10,6 +10,7 @@ from typing import Any
 
 from lsprotocol.types import DocumentSymbol, Position, Range, SymbolKind
 
+from sapphire.lsp.semantic_tokens import codepoint_span_to_utf16
 from sapphire.parser.ast import (
   ArrayTypeNode,
   ASTNode,
@@ -55,11 +56,21 @@ def _format_type_node(node: TypeNode | None) -> str:
   return str(node)
 
 
+def _to_utf16_col(
+  doc_lines: list[str] | None, line_0: int, cp_col: int
+) -> int:
+  if doc_lines is not None and 0 <= line_0 < len(doc_lines):
+    u16_col, _ = codepoint_span_to_utf16(doc_lines[line_0], cp_col, 0)
+    return u16_col
+  return cp_col
+
+
 def _create_range(
   start_line: int | None,
   start_col: int | None,
   end_line: int | None,
   end_col: int | None,
+  doc_lines: list[str] | None = None,
 ) -> Range:
   """Creates an LSP 0-based Range from 1-based line and 0-based column numbers.
   """
@@ -67,6 +78,8 @@ def _create_range(
   s_col = start_col if start_col is not None and start_col >= 0 else 0
   e_line = (end_line - 1) if end_line is not None and end_line > 0 else s_line
   e_col = end_col if end_col is not None and end_col >= 0 else s_col + 1
+  s_col = _to_utf16_col(doc_lines, s_line, s_col)
+  e_col = _to_utf16_col(doc_lines, e_line, e_col)
   return Range(
     start=Position(line=s_line, character=s_col),
     end=Position(line=e_line, character=e_col),
@@ -127,18 +140,28 @@ def _format_func_signature(
   return f"({params_str}){ret_str}"
 
 
-def _decl_ranges(decl: ASTNode, name: str) -> tuple[Range, Range]:
+def _decl_ranges(
+  decl: ASTNode, name: str, doc_lines: list[str] | None = None
+) -> tuple[Range, Range]:
   """Builds full and selection LSP Ranges for a named AST declaration."""
   full_range = _create_range(
-    decl.start_line, decl.start_column, decl.end_line, decl.end_column
+    decl.start_line,
+    decl.start_column,
+    decl.end_line,
+    decl.end_column,
+    doc_lines,
   )
   name_line, name_col, name_len = _get_name_position(decl, name)
-  sel_range = _create_range(name_line, name_col, name_line, name_col + name_len)
+  sel_range = _create_range(
+    name_line, name_col, name_line, name_col + name_len, doc_lines
+  )
   _ensure_contained(full_range, sel_range)
   return full_range, sel_range
 
 
-def _build_struct_symbol(decl: StructDeclNode) -> DocumentSymbol:
+def _build_struct_symbol(
+  decl: StructDeclNode, doc_lines: list[str] | None = None
+) -> DocumentSymbol:
   kind = SymbolKind.Class if decl.is_prototype else SymbolKind.Struct
   details = []
   if decl.type_params:
@@ -146,11 +169,11 @@ def _build_struct_symbol(decl: StructDeclNode) -> DocumentSymbol:
   if decl.parent_names:
     details.append(f": {', '.join(decl.parent_names)}")
   detail_str = "".join(details) or ("proto" if decl.is_prototype else "struct")
-  full_range, sel_range = _decl_ranges(decl, decl.name)
+  full_range, sel_range = _decl_ranges(decl, decl.name, doc_lines)
 
   field_symbols: list[DocumentSymbol] = []
   for field in decl.fields:
-    f_range, f_sel_range = _decl_ranges(field, field.name)
+    f_range, f_sel_range = _decl_ranges(field, field.name, doc_lines)
     field_symbols.append(
       DocumentSymbol(
         name=field.name,
@@ -171,11 +194,13 @@ def _build_struct_symbol(decl: StructDeclNode) -> DocumentSymbol:
   )
 
 
-def _build_enum_symbol(decl: EnumDeclNode) -> DocumentSymbol:
-  full_range, sel_range = _decl_ranges(decl, decl.name)
+def _build_enum_symbol(
+  decl: EnumDeclNode, doc_lines: list[str] | None = None
+) -> DocumentSymbol:
+  full_range, sel_range = _decl_ranges(decl, decl.name, doc_lines)
   member_symbols: list[DocumentSymbol] = []
   for m in decl.members:
-    m_range, m_sel = _decl_ranges(m, m.name)
+    m_range, m_sel = _decl_ranges(m, m.name, doc_lines)
     member_symbols.append(
       DocumentSymbol(
         name=m.name,
@@ -195,11 +220,13 @@ def _build_enum_symbol(decl: EnumDeclNode) -> DocumentSymbol:
   )
 
 
-def _build_trait_symbol(decl: TraitDeclNode) -> DocumentSymbol:
-  full_range, sel_range = _decl_ranges(decl, decl.name)
+def _build_trait_symbol(
+  decl: TraitDeclNode, doc_lines: list[str] | None = None
+) -> DocumentSymbol:
+  full_range, sel_range = _decl_ranges(decl, decl.name, doc_lines)
   method_symbols: list[DocumentSymbol] = []
   for tm in decl.members:
-    tm_range, tm_sel = _decl_ranges(tm, tm.name)
+    tm_range, tm_sel = _decl_ranges(tm, tm.name, doc_lines)
     method_symbols.append(
       DocumentSymbol(
         name=tm.name,
@@ -222,14 +249,20 @@ def _build_trait_symbol(decl: TraitDeclNode) -> DocumentSymbol:
   )
 
 
-def _build_impl_symbol(decl: ImplBlockNode) -> DocumentSymbol:
+def _build_impl_symbol(
+  decl: ImplBlockNode, doc_lines: list[str] | None = None
+) -> DocumentSymbol:
   impl_name = (
     f"impl {decl.trait_name} for {decl.struct_name}"
     if decl.trait_name
     else f"impl {decl.struct_name}"
   )
   full_range = _create_range(
-    decl.start_line, decl.start_column, decl.end_line, decl.end_column
+    decl.start_line,
+    decl.start_column,
+    decl.end_line,
+    decl.end_column,
+    doc_lines,
   )
   sel_span = decl.struct_name_span or decl.trait_name_span
   if (
@@ -245,13 +278,17 @@ def _build_impl_symbol(decl: ImplBlockNode) -> DocumentSymbol:
     sel_line = decl.start_line or 1
     sel_col = decl.start_column if decl.start_column is not None else 0
     sel_len = len(decl.struct_name)
-  sel_range = _create_range(sel_line, sel_col, sel_line, sel_col + sel_len)
+  sel_range = _create_range(
+    sel_line, sel_col, sel_line, sel_col + sel_len, doc_lines
+  )
   _ensure_contained(full_range, sel_range)
 
   methods: list[DocumentSymbol] = []
   for m in decl.members:
     fn = m.func_decl
-    fn_range, fn_sel = _decl_ranges(fn, fn.name)
+    if fn is None:
+      continue
+    fn_range, fn_sel = _decl_ranges(fn, fn.name, doc_lines)
     methods.append(
       DocumentSymbol(
         name=fn.name,
@@ -273,10 +310,16 @@ def _build_impl_symbol(decl: ImplBlockNode) -> DocumentSymbol:
   )
 
 
-def _build_var_symbols(decl: VarDeclNode) -> list[DocumentSymbol]:
+def _build_var_symbols(
+  decl: VarDeclNode, doc_lines: list[str] | None = None
+) -> list[DocumentSymbol]:
   kind = SymbolKind.Variable if decl.is_mutable else SymbolKind.Constant
   full_range = _create_range(
-    decl.start_line, decl.start_column, decl.end_line, decl.end_column
+    decl.start_line,
+    decl.start_column,
+    decl.end_line,
+    decl.end_column,
+    doc_lines,
   )
   out: list[DocumentSymbol] = []
   if decl.binding_spans:
@@ -284,7 +327,7 @@ def _build_var_symbols(decl: VarDeclNode) -> list[DocumentSymbol]:
       b_line = b.span.line if b.span.line is not None else decl.start_line
       b_col = b.span.column if b.span.column is not None else 0
       b_len = b.span.length if b.span.length is not None else len(b.name)
-      b_sel = _create_range(b_line, b_col, b_line, b_col + b_len)
+      b_sel = _create_range(b_line, b_col, b_line, b_col + b_len, doc_lines)
       _ensure_contained(full_range, b_sel)
       out.append(
         DocumentSymbol(
@@ -315,7 +358,9 @@ def _build_var_symbols(decl: VarDeclNode) -> list[DocumentSymbol]:
   return out
 
 
-def extract_document_symbols(ast: Any) -> list[DocumentSymbol]:
+def extract_document_symbols(
+  ast: Any, doc_text: str | None = None
+) -> list[DocumentSymbol]:
   """Extracts all symbols defined in the given ProgramNode AST, ordered by
   position.
   """
@@ -323,17 +368,19 @@ def extract_document_symbols(ast: Any) -> list[DocumentSymbol]:
   if not isinstance(ast, ProgramNode):
     return symbols
 
+  doc_lines = doc_text.splitlines() if isinstance(doc_text, str) else None
+
   for decl in ast.declarations:
     if isinstance(decl, StructDeclNode):
-      symbols.append(_build_struct_symbol(decl))
+      symbols.append(_build_struct_symbol(decl, doc_lines))
     elif isinstance(decl, EnumDeclNode):
-      symbols.append(_build_enum_symbol(decl))
+      symbols.append(_build_enum_symbol(decl, doc_lines))
     elif isinstance(decl, TraitDeclNode):
-      symbols.append(_build_trait_symbol(decl))
+      symbols.append(_build_trait_symbol(decl, doc_lines))
     elif isinstance(decl, ImplBlockNode):
-      symbols.append(_build_impl_symbol(decl))
+      symbols.append(_build_impl_symbol(decl, doc_lines))
     elif isinstance(decl, FuncDeclNode):
-      full_range, sel_range = _decl_ranges(decl, decl.name)
+      full_range, sel_range = _decl_ranges(decl, decl.name, doc_lines)
       symbols.append(
         DocumentSymbol(
           name=decl.name,
@@ -344,7 +391,7 @@ def extract_document_symbols(ast: Any) -> list[DocumentSymbol]:
         )
       )
     elif isinstance(decl, VarDeclNode):
-      symbols.extend(_build_var_symbols(decl))
+      symbols.extend(_build_var_symbols(decl, doc_lines))
 
   # Sort all symbols and their children strictly by start position in document.
   symbols.sort(key=lambda s: (s.range.start.line, s.range.start.character))
