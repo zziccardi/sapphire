@@ -19,7 +19,7 @@ These rules supplement the root `AGENTS.md` when working on the Sapphire compile
      ▼ (sapphire/code_gen/transpiler_registry.py)
      ├──> Python Transpiler (python_transpiler.py) ──> [.py file]
      ├──> Lua Transpiler (lua_transpiler.py)       ──> [.lua file + .lua.map]
-     └──> LLVM Transpiler (llvm_transpiler.py)     ──> [.ll IR]
+     └──> LLVM Transpiler (llvm_transpiler.py)     ──> [.ll IR] (experimental placeholder)
 ```
 
 ### Extending the Pipeline
@@ -32,10 +32,13 @@ These rules supplement the root `AGENTS.md` when working on the Sapphire compile
      Ensure all four generated files (`SapphireLexer.py`, `SapphireParser.py`, `SapphireListener.py`, `SapphireVisitor.py`) are updated.
   2. Update `sapphire/parser/ast.py` and `sapphire/parser/ast_builder.py`.
   3. Update `sapphire/semantics/type_checker.py` and `sapphire/semantics/symbol_table.py`.
-  4. Update `sapphire/code_gen/base_transpiler.py`, the Python and Lua
+  4. Update `sapphire/code_gen/base_transpiler.py` and the Python and Lua
      transpilers/emitters (`python_transpiler.py`, `python_expr_emitter.py`,
      `python_stmt_emitter.py`, `lua_transpiler.py`, `lua_expr_emitter.py`,
-     `lua_stmt_emitter.py`), and `sapphire/code_gen/llvm_transpiler.py`.
+     `lua_stmt_emitter.py`). (`llvm_transpiler.py` is a frozen experimental
+     placeholder superseded by the planned Rust/LLVM compiler; only update it if
+     explicitly requested or if an abstract `BaseTranspiler` method signature
+     changes.)
   5. Regenerate the VS Code TextMate grammar via `python3 tools/vscode-extension/scripts/generate_grammar.py`.
   6. Add or update unit tests in `sapphire/` and end-to-end tests in `testing/e2e/`.
 

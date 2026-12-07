@@ -193,6 +193,8 @@ class LuaStmtMixin(_LuaTranspilerBase):
     if isinstance(node, (LambdaNode, FuncDeclNode)):
       return False
     if isinstance(node, CloneNode):
+      if node.initializer_block:
+        return True
       return self._contains_liftable_expr(
         node.expr, include_moves=include_moves
       ) or (
@@ -1088,9 +1090,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
     should_evaluate_first = bool(
       node.expressions
       and destructors_to_run
-      and not all(
-        isinstance(e, (LiteralNode, IdentifierNode)) for e in node.expressions
-      )
+      and not all(isinstance(e, LiteralNode) for e in node.expressions)
     )
 
     if should_evaluate_first:
@@ -1435,6 +1435,9 @@ class LuaStmtMixin(_LuaTranspilerBase):
           extra_destructibles.append(m_n)
 
       prev_wb = self._unwrap_writebacks.copy()
+      prev_id_map = self._identifier_map.copy()
+      for name in let_names:
+        self._identifier_map.pop(name, None)
       if wb_entry and len(mangled_names) == 1:
         self._unwrap_writebacks[mangled_names[0]] = wb_entry
       self._branch_depth += 1
@@ -1445,6 +1448,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
       finally:
         self._branch_depth -= 1
         self._unwrap_writebacks = prev_wb
+        self._identifier_map = prev_id_map
       self.dedent()
     else:
       m_n = self._mangle_name(let_name)
@@ -1455,18 +1459,23 @@ class LuaStmtMixin(_LuaTranspilerBase):
       if st_name:
         self.variable_types[m_n] = st_name
         extra_destructibles.append(m_n)
-      self.emit("if ")
-      self.visit(node.condition)
-      self.emit(" then")
-      self.indent()
-      self._branch_depth += 1
+      prev_id_map = self._identifier_map.copy()
+      self._identifier_map.pop(let_name, None)
       try:
-        self._visit_block(
-          node.then_block, extra_destructibles=extra_destructibles
-        )
+        self.emit("if ")
+        self.visit(node.condition)
+        self.emit(" then")
+        self.indent()
+        self._branch_depth += 1
+        try:
+          self._visit_block(
+            node.then_block, extra_destructibles=extra_destructibles
+          )
+        finally:
+          self._branch_depth -= 1
+        self.dedent()
       finally:
-        self._branch_depth -= 1
-      self.dedent()
+        self._identifier_map = prev_id_map
 
     if node.else_block:
       self.newline()
@@ -1540,7 +1549,13 @@ class LuaStmtMixin(_LuaTranspilerBase):
           if wb_entry and len(mangled_names) == 1:
             next_wbs[mangled_names[0]] = wb_entry
 
-          emit_binding_level(idx + 1, current_destructibles, next_wbs)
+          prev_id_map = self._identifier_map.copy()
+          for name in let_names:
+            self._identifier_map.pop(name, None)
+          try:
+            emit_binding_level(idx + 1, current_destructibles, next_wbs)
+          finally:
+            self._identifier_map = prev_id_map
           self.dedent()
           if prior_destructibles:
             self.newline()
@@ -1561,7 +1576,12 @@ class LuaStmtMixin(_LuaTranspilerBase):
           if is_owned and st_name is not None:
             self.variable_types[m_n] = st_name
             current_destructibles.append(m_n)
-          emit_binding_level(idx + 1, current_destructibles, wb_entries)
+          prev_id_map = self._identifier_map.copy()
+          self._identifier_map.pop(let_name, None)
+          try:
+            emit_binding_level(idx + 1, current_destructibles, wb_entries)
+          finally:
+            self._identifier_map = prev_id_map
       else:
         prev_wb = self._unwrap_writebacks.copy()
         self._unwrap_writebacks = dict(prev_wb)
@@ -1884,7 +1904,14 @@ class LuaStmtMixin(_LuaTranspilerBase):
       if array_elem_binding:
         self.newline()
         self.emit(array_elem_binding)
-      self._visit_loop_body(node.block, has_continue)
+      prev_id_map = self._identifier_map.copy()
+      self._identifier_map.pop(raw_val_var, None)
+      if node.key_var is not None:
+        self._identifier_map.pop(node.key_var, None)
+      try:
+        self._visit_loop_body(node.block, has_continue)
+      finally:
+        self._identifier_map = prev_id_map
       self.dedent()
       self.newline()
       self.emit("end")
@@ -1916,6 +1943,20 @@ class LuaStmtMixin(_LuaTranspilerBase):
   # Guard Statements Visitor
   # ==========================================
 
+  def _emit_guard_else_block(self, else_block: BlockNode | None) -> None:
+    """Emits a guard `else` block with isolated expression-lift caches so
+    multi-clause guards declare fresh `local` temps in every branch.
+    """
+    if else_block is None:
+      return
+    saved_sc = dict(self._lifted_short_circuits)
+    saved_m = dict(self._lifted_matches)
+    try:
+      self._visit_in_branch(else_block)
+    finally:
+      self._lifted_short_circuits = saved_sc
+      self._lifted_matches = saved_m
+
   def visit_GuardStmtNode(self, node: GuardStmtNode) -> None:
     for clause in node.clauses:
       if clause.binding:
@@ -1931,7 +1972,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
         if binding.is_unwrap:
           self.emit(f"if {tmp_var} == nil then")
           self.indent()
-          self._visit_in_branch(node.else_block)
+          self._emit_guard_else_block(node.else_block)
           self.dedent()
           self.newline()
           self.emit("end")
@@ -1940,6 +1981,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
         mangled_names: list[str] = []
         if len(let_names) > 1:
           for idx, name in enumerate(let_names):
+            self._identifier_map.pop(name, None)
             m_n = self._mangle_name(name)
             mangled_names.append(m_n)
             self.emit(f"local {m_n} = {tmp_var}[{idx + 1}]")
@@ -1954,6 +1996,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
             and optional_depth(self.get_inferred_type(binding.expr)) >= 2
             else ""
           )
+          self._identifier_map.pop(binding.let_name, None)
           m_n = self._mangle_name(binding.let_name)
           mangled_names.append(m_n)
           self.emit(f"local {m_n} = {tmp_var}{unbox}")
@@ -1977,7 +2020,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
         self.visit(clause.condition)
         self.emit(") then")
         self.indent()
-        self._visit_in_branch(node.else_block)
+        self._emit_guard_else_block(node.else_block)
         self.dedent()
         self.newline()
         self.emit("end")

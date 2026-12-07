@@ -235,22 +235,22 @@ detection of built-in standard library modules is provided via
   - Calls on host trait fields (e.g. `love.graphics.rectangle(...)`) transpile
     using dot notation (`.`) rather than colon (`:`) syntax.
 
-### LLVM IR target (experimental – `llvm_transpiler.py`)
+### LLVM IR target (experimental placeholder – `llvm_transpiler.py`)
 
-- **Experimental native backend (opt-in import)**: Defined in
+- **Experimental placeholder (opt-in import)**: Defined in
   [llvm_transpiler.py](../sapphire/code_gen/llvm_transpiler.py), this backend
-  lowers Sapphire AST nodes directly into LLVM IR text using `llvmlite`. It is
-  not imported by `transpiler.py` or exposed in the CLI's `TARGET_CHOICES`
-  (`python`, `lua`, `lua5.1`, `love2d`, `love`); callers must explicitly
+  is an experimental proof-of-concept using `llvmlite`. It is not imported by
+  `transpiler.py` or exposed in the CLI's `TARGET_CHOICES` (`python`, `lua`,
+  `lua5.1`, `love2d`, `love`); callers must explicitly
   `import sapphire.code_gen.llvm_transpiler` before resolving `"llvm"` via
   `TranspilerRegistry.get("llvm")`.
-- **Supported primitive & stack operations**: Handles primitive types
-  (`int` -> `i64`, `float` -> `double`, `bool` -> `i1`, `void`), function
-  declarations, stack-allocated variables (`alloca`/`load`/`store`), arithmetic
-  with implicit promotion, basic block returns, and struct definitions.
-- **AOT & JIT foundation**: Lays the foundation for Ahead-Of-Time (AOT) native
-  executable compilation via `clang`/`llc` and in-memory JIT execution.
-  Unimplemented high-level features raise `NotImplementedError`.
+- **Frozen minimal scope**: Handles primitive types (`int` -> `i64`, `float` ->
+  `double`, `bool` -> `i1`, `void`), function declarations, stack-allocated
+  variables (`alloca`/`load`/`store`), arithmetic with implicit promotion,
+  basic block returns, and simple struct definitions. New Sapphire features are
+  intentionally not implemented here because production LLVM IR emission is
+  slated for the planned native Rust compiler (see [roadmap.md](roadmap.md)).
+  Unimplemented features raise `NotImplementedError`.
 
 ### High-level compiler driver API, diagnostics & LSP
 

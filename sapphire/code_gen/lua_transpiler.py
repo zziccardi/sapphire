@@ -1431,8 +1431,11 @@ class LuaTranspiler(
         self._identifier_map.pop(p.name, None)
     try:
       if self.dev_mode and export_ann and export_ann.arg == "love.update":
+        dt_param = params[0] if params else "dt"
         self.newline()
-        self.emit("if _SP_DEV_WATCHER then _SP_DEV_WATCHER.check(dt) end")
+        self.emit(
+          f"if _SP_DEV_WATCHER then _SP_DEV_WATCHER.check({dt_param}) end"
+        )
 
       self._emit_default_params(
         node.parameters, has_opt_default, use_varargs=use_varargs

@@ -425,6 +425,190 @@ class TestLuaStmtEmitter(unittest.TestCase):
     out = self._transpile_and_run_lua(code, "print(run())")
     self.assertEqual(out, "16036")
 
+  def test_shared_ref_bool_false_and_equality(self):
+    """Verifies SharedRef<bool>(false) unwraps to false and SharedRef<[bool]> compares equal."""
+    code = """
+    func run(): String {
+      let a: SharedRef<[bool]> = SharedRef<[bool]>([false, true]);
+      let b: SharedRef<[bool]> = SharedRef<[bool]>([false, true]);
+      let c: SharedRef<[bool]> = SharedRef<[bool]>([true, true]);
+      let eq_same = a == b;
+      let eq_diff = a == c;
+      return f"{eq_same},{eq_diff}";
+    }
+    """
+    out = self._transpile_and_run_lua(
+      code,
+      "print(run(), tostring(_SP_RT._unwrap_read(SharedRef(false))),"
+      " tostring(_SP_RT._unwrap_write(SharedRef(false))))",
+    )
+    self.assertEqual(out, "true,false\tfalse\tfalse")
+
+  def test_shared_ref_struct_with_strong_weak_fields(self):
+    """Verifies SharedRef does not confuse user structs having strong/weak fields."""
+    code = """
+    struct Stats {
+      var strong: int;
+      var weak: int;
+    }
+    func run(): int {
+      let s: SharedRef<Stats> = SharedRef<Stats>(Stats { strong = 7, weak = 3 });
+      return s.strong * 10 + s.weak;
+    }
+    """
+    out = self._transpile_and_run_lua(code, "print(run())")
+    self.assertEqual(out, "73")
+
+  def test_neg_zero_normalization_lua(self):
+    """Verifies int cast and string-to-int normalize -0.0 to 0 in Lua."""
+    code = """
+    func run(): String {
+      let a = (-0.0) as int;
+      let b = "-0".to_int() ?? -1;
+      let c = (-0.0) / 1.0;
+      return f"{a},{b},{c as int}";
+    }
+    """
+    out = self._transpile_and_run_lua(code, "print(run())")
+    self.assertEqual(out, "0,0,0")
+
+  def test_return_identifier_evaluated_before_raii_teardown(self):
+    """Verifies `return g` evaluates before local RAII destructors run."""
+    code = """
+    var g: int = 10;
+    struct Hook {
+      var id: int;
+    }
+    impl Hook {
+      func __del__() {
+        g = 99;
+      }
+    }
+    func run(): int {
+      let h = Hook { id = 1 };
+      return g;
+    }
+    """
+    out = self._transpile_and_run_lua(code, "print(run(), g)")
+    self.assertEqual(out, "10\t99")
+
+  def test_guard_multi_clause_else_with_short_circuit_expr(self):
+    """Verifies multi-clause guard else block isolates lifted short-circuit temps."""
+    code = """
+    func check(a: int?, b: int?, fallback: int?): int {
+      guard let x ?= a; let y ?= b else {
+        return fallback ?? -1;
+      }
+      return x + y;
+    }
+    """
+    out = self._transpile_and_run_lua(
+      code,
+      "print(check(nil, 5, 42), check(10, nil, 7), check(3, 4, nil))",
+    )
+    self.assertEqual(out, "42\t7\t7")
+
+  def test_nested_optional_literals_and_raii_lua(self):
+    """Verifies T?? in array/map literals and RAII teardown of Res?? in Lua."""
+    code = """
+    var drops: int = 0;
+    struct Res {
+      var id: int;
+    }
+    impl Res {
+      func __del__() {
+        drops += self.id;
+      }
+    }
+    func run(): String {
+      let arr: [int??] = [none, 5];
+      let a0 = arr[0] == none;
+      let a1 = arr[1] != none;
+      let m: [String: int??] = {"k": none, "v": 9};
+      let m0 = m["k"] == none;
+      let m1 = m["v"] != none;
+      {
+        let r: Res?? = Res { id = 11 };
+      }
+      return f"{a0},{a1},{m0},{m1},{drops}";
+    }
+    """
+    out = self._transpile_and_run_lua(code, "print(run())")
+    self.assertEqual(out, "true,true,true,true,11")
+
+  def test_lambda_return_inside_del_lua(self):
+    """Verifies a lambda with `return` inside `__del__` does not emit `break`."""
+    code = """
+    var log_val: int = 0;
+    struct Item {
+      var v: int;
+    }
+    impl Item {
+      func __del__() {
+        let f: (int) -> int = (x: int) -> {
+          return x + 1;
+        };
+        log_val = f(self.v);
+      }
+    }
+    func run(): int {
+      {
+        let it = Item { v = 41 };
+      }
+      return log_val;
+    }
+    """
+    out = self._transpile_and_run_lua(code, "print(run())")
+    self.assertEqual(out, "42")
+
+  def test_dev_mode_love_update_uses_declared_param_name(self):
+    """Verifies dev_mode @export('love.update') uses the function's param name."""
+    code = """
+    @export("love.update")
+    func tick(delta: float) {
+      let x = delta;
+    }
+    """
+    lexer = SapphireLexer(InputStream(code))
+    parser = SapphireParser(CommonTokenStream(lexer))
+    ast = ASTBuilder().visitProgram(parser.program())
+    checker = TypeChecker()
+    checker.check(ast)
+    self.assertEqual(checker.errors, [])
+    lua_code = LuaTranspiler(dev_mode=True).transpile(ast)
+    user_code = lua_code.split("function love.update", 1)[1]
+    self.assertIn("_SP_DEV_WATCHER.check(delta)", user_code)
+    self.assertNotIn("_SP_DEV_WATCHER.check(dt)", user_code)
+
+  def test_module_spill_does_not_shadow_for_if_let_guard_locals(self):
+    """Verifies >120 top-level decls do not shadow for / if-let / guard locals."""
+    decls = "\n".join(f"let g_{i}: int = {i};" for i in range(125))
+    code = (
+      decls
+      + """
+    let item: int = 999;
+    let found: int = 888;
+    let kept: int = 777;
+
+    func run(opt: int?): int {
+      var total = 0;
+      for item in range(1, 4) {
+        total += item;
+      }
+      if let found ?= opt {
+        total += found;
+      }
+      guard let kept ?= opt else {
+        return -1;
+      }
+      return total + kept;
+    }
+    """
+    )
+    out = self._transpile_and_run_lua(code, "print(_MOD.run(10))")
+    # 1+2+3 + 10 + 10 = 26 (not 999/888/777)
+    self.assertEqual(out, "26")
+
 
 if __name__ == "__main__":
   unittest.main()
