@@ -154,8 +154,26 @@ class LuaTranspiler(
     self._lifted_match_arity: dict[int, int] = {}
     self._module_ns_names: set[str] = set()
     self._lifted_short_circuits: dict[int, str] = {}
-    self._in_del_repeat: bool = False
     self._multi_parent_structs: list[tuple[str, list[str]]] = []
+
+  def scoped_function_state(self):
+    """Snapshots/restores shared emitter state plus Lua loop/container sets."""
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _ctx():
+      saved_loop_stack = self._loop_stack
+      saved_plain = self._plain_local_containers
+      self._loop_stack = []
+      self._plain_local_containers = set()
+      try:
+        with BaseTranspiler.scoped_function_state(self):
+          yield
+      finally:
+        self._loop_stack = saved_loop_stack
+        self._plain_local_containers = saved_plain
+
+    return _ctx()
 
   def emit(self, text: str) -> None:
     """Emits text on the current line and updates line/column numbers."""

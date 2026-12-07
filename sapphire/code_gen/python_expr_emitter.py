@@ -544,10 +544,7 @@ class PythonExprMixin(_PythonTranspilerBase):
     param_raw_names = {p.name for p in node.parameters}
     caps = self._find_captured_loop_vars(node.body, param_raw_names)
 
-    prev_id_map = self._identifier_map.copy()
-    for p in node.parameters:
-      self._identifier_map.pop(p.name, None)
-    try:
+    with self.shadow_local_names(p.name for p in node.parameters):
       if caps:
         cap_str = ", ".join(caps)
         self.emit(f"((lambda {cap_str}: (lambda {', '.join(params)}: ")
@@ -557,8 +554,6 @@ class PythonExprMixin(_PythonTranspilerBase):
         self.emit(f"(lambda {', '.join(params)}: ")
         self.visit(node.body)
         self.emit(")")
-    finally:
-      self._identifier_map = prev_id_map
 
   def _emit_nested_opt_wrapped_py(
     self, expr: ASTNode, target_type: Any

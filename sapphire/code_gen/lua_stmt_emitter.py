@@ -1090,7 +1090,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
     should_evaluate_first = bool(
       node.expressions
       and destructors_to_run
-      and not all(isinstance(e, LiteralNode) for e in node.expressions)
+      and self._return_needs_pre_raii_temp(node)
     )
 
     if should_evaluate_first:
@@ -1949,13 +1949,8 @@ class LuaStmtMixin(_LuaTranspilerBase):
     """
     if else_block is None:
       return
-    saved_sc = dict(self._lifted_short_circuits)
-    saved_m = dict(self._lifted_matches)
-    try:
+    with self.scoped_branch_state():
       self._visit_in_branch(else_block)
-    finally:
-      self._lifted_short_circuits = saved_sc
-      self._lifted_matches = saved_m
 
   def visit_GuardStmtNode(self, node: GuardStmtNode) -> None:
     for clause in node.clauses:

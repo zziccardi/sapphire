@@ -30,7 +30,10 @@ def _discover_test_files() -> List[str]:
       ]
       for name in sorted(names):
         if name.endswith("_test.py"):
-          files.append(os.path.relpath(os.path.join(root, name), _REPO_ROOT))
+          full_path = os.path.abspath(os.path.join(root, name))
+          if full_path == os.path.abspath(__file__):
+            continue
+          files.append(os.path.relpath(full_path, _REPO_ROOT))
   files.sort()
   return files
 

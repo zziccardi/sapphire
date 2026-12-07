@@ -49,10 +49,16 @@ _NON_EXEC_RE = re.compile(
 
 
 def _executable_lines(lua_path: str) -> Set[int]:
-  """Approximates executable line numbers in a Lua 5.1 source file."""
+  """Approximates executable line numbers in a Lua 5.1 source file.
+
+  Supports coverage exclusion pragmas:
+  - `-- cov: ignore` ignores the current line.
+  - `-- cov: ignore-start` / `-- cov: ignore-end` ignores a block of lines.
+  """
   exec_lines: Set[int] = set()
   in_block_comment = False
   in_long_string = False
+  in_ignore_block = False
   with open(lua_path, "r", encoding="utf-8") as f:
     for idx, raw in enumerate(f, 1):
       line = raw.strip()
@@ -63,6 +69,16 @@ def _executable_lines(lua_path: str) -> Set[int]:
       if in_long_string:
         if "]]" in line:
           in_long_string = False
+        continue
+      if "-- cov: ignore-start" in line:
+        in_ignore_block = True
+        continue
+      if "-- cov: ignore-end" in line:
+        in_ignore_block = False
+        continue
+      if in_ignore_block:
+        continue
+      if "-- cov: ignore" in line:
         continue
       if line.startswith("--[["):
         if "]]" not in line[4:]:
@@ -84,8 +100,15 @@ def _executable_lines(lua_path: str) -> Set[int]:
   return exec_lines
 
 
+_LUA_COVERAGE_COMMANDS = [
+    [sys.executable, "-m", "sapphire.cli.sapphire", "test", "-t", "lua"],
+    [sys.executable, "-m", "unittest", "sapphire.semantics.stdlib_test"],
+    [sys.executable, "-m", "unittest", "sapphire.cli.test_runner_test"],
+]
+
+
 def run_lua_coverage(fail_under: float = 0.0) -> int:
-  """Runs `sapphire test -t lua` with line-hook collection and prints a report."""
+  """Runs Lua-exercising test suites with line-hook collection and reports."""
   with tempfile.TemporaryDirectory() as tmp_dir:
     hook_path = os.path.join(tmp_dir, "cov_hook.lua")
     log_path = os.path.join(tmp_dir, "cov_hits.log")
@@ -99,17 +122,18 @@ def run_lua_coverage(fail_under: float = 0.0) -> int:
         os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
     )
 
-    proc = subprocess.run(
-        [sys.executable, "-m", "sapphire.cli.sapphire", "test", "-t", "lua"],
-        cwd=_REPO_ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-    if proc.returncode != 0:
-      sys.stdout.write(proc.stdout)
-      sys.stderr.write(proc.stderr)
-      return proc.returncode
+    for cmd in _LUA_COVERAGE_COMMANDS:
+      proc = subprocess.run(
+          cmd,
+          cwd=_REPO_ROOT,
+          env=env,
+          capture_output=True,
+          text=True,
+      )
+      if proc.returncode != 0:
+        sys.stdout.write(proc.stdout)
+        sys.stderr.write(proc.stderr)
+        return proc.returncode
 
     hits_by_file: Dict[str, Set[int]] = {}
     if os.path.isfile(log_path):

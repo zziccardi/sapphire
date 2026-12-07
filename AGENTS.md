@@ -66,7 +66,7 @@ pipenv run sapphire samples/overview.sp -t lua
 * **Markdown conventions**: Keep lines ≤ 80 characters (except links), use sentence case for headings, avoid horizontal rules (`---`), and ensure any edited complete Sapphire sample in Markdown compiles cleanly.
 * **Phased planning**: For cross-cutting compiler or specification initiatives spanning multiple subsystems, structure plans into small, independently testable phases and pause after each phase for review unless asked to run continuously.
 * **Pre-Completion Checklist**:
-  * [ ] `pipenv run lint` and `pipenv run typecheck` pass with zero errors.
+  * [ ] `pipenv run lint` and `pipenv run typecheck` pass with zero errors (or run `pipenv run check-all` for Python + Web + VS Code together).
   * [ ] `pipenv run test` passes with zero failures, zero errors, and no unexpected skipped tests.
   * [ ] Affected e2e/integration tests pass across all relevant backends.
   * [ ] Any edited complete Sapphire sample code in Markdown files compiles correctly.

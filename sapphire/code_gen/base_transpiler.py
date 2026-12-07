@@ -7,11 +7,16 @@ divergence impossible to miss.
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from sapphire.code_gen.emitter_state import EmitterState, OutputBuffer
+from sapphire.code_gen.emitter_state import (
+  BranchFrame,
+  EmitterState,
+  FunctionFrame,
+  OutputBuffer,
+)
 from sapphire.parser.ast import (
   ArgumentNode,
   ArrayLiteralNode,
@@ -220,6 +225,29 @@ class BaseTranspiler(ABC):
     if self.semantic_context is None or not isinstance(node, MemberAccessNode):
       return None
     return self.semantic_context.get_member(node)
+
+  def _return_needs_pre_raii_temp(self, node: ReturnNode) -> bool:
+    """Returns True when *node* must evaluate before active RAII teardown."""
+    if self.semantic_context is not None:
+      plan = self.semantic_context.get_return_lowering_plan(node)
+      if plan is not None:
+        return plan.needs_pre_raii_temp
+    return bool(node.expressions) and not all(
+      isinstance(e, LiteralNode) for e in node.expressions
+    )
+
+  def _guard_can_fold_else(
+    self,
+    node: GuardStmtNode,
+    *,
+    has_destructible_clause: bool | None = None,
+  ) -> bool:
+    """Returns True when a multi-clause `guard` can fold its `else` block."""
+    if self.semantic_context is not None:
+      plan = self.semantic_context.get_guard_lowering_plan(node)
+      if plan is not None:
+        return plan.can_fold_else
+    return len(node.clauses) > 1 and not bool(has_destructible_clause)
 
   def get_call_resolution(self, node: ASTNode | None) -> Any:
     if self.semantic_context is None or not isinstance(node, CallNode):
@@ -603,6 +631,44 @@ class BaseTranspiler(ABC):
   @_unwrap_writebacks.setter
   def _unwrap_writebacks(self, value: dict[str, Any]) -> None:
     self.state.unwrap_writebacks = value
+
+  @property
+  def _in_del_repeat(self) -> bool:
+    return self.state.in_del_repeat
+
+  @_in_del_repeat.setter
+  def _in_del_repeat(self, value: bool) -> None:
+    self.state.in_del_repeat = value
+
+  @contextmanager
+  def scoped_branch_state(self) -> Iterator[None]:
+    """Snapshots and restores per-branch lift caches and identifier mappings."""
+    frame = BranchFrame.capture(self.state)
+    try:
+      yield
+    finally:
+      frame.restore(self.state)
+
+  @contextmanager
+  def scoped_function_state(self) -> Iterator[None]:
+    """Snapshots, resets, and restores per-function RAII/match/lift state."""
+    frame = FunctionFrame.capture(self.state)
+    frame.reset_for_nested(self.state)
+    try:
+      yield
+    finally:
+      frame.restore(self.state)
+
+  @contextmanager
+  def shadow_local_names(self, names: Iterable[str]) -> Iterator[None]:
+    """Temporarily removes *names* from `_identifier_map` for a scope."""
+    prev_map = dict(self.state.identifier_map)
+    for name in names:
+      self.state.identifier_map.pop(name, None)
+    try:
+      yield
+    finally:
+      self.state.identifier_map = prev_map
 
   # ------------------------------------------------------------------
   # Core interface & shared helpers

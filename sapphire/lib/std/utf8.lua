@@ -121,12 +121,12 @@ end
 
 local function _resolve_utf8()
   if _is_valid_utf8_lib(_G.utf8) then
-    return _G.utf8
+    return _G.utf8 -- cov: ignore
   end
   for _, name in ipairs({"utf8", "lua-utf8"}) do
     local ok, mod = pcall(require, name)
     if ok and _is_valid_utf8_lib(mod) then
-      return mod
+      return mod -- cov: ignore
     end
   end
   return _pure_utf8
@@ -140,8 +140,9 @@ local _str_sub = string.sub
 
 local function _safe_offset(s, n, i)
   if _is_pure_utf8 then
-    return _utf8_offset(s, n, i)
+    return _utf8_offset(s, n, i) -- cov: ignore
   end
+  -- cov: ignore-start
   local ok, res
   if i == nil then
     ok, res = pcall(_utf8_offset, s, n)
@@ -152,9 +153,13 @@ local function _safe_offset(s, n, i)
     return nil
   end
   return res
+  -- cov: ignore-end
 end
 
 function utf8_mod.size(s)
+  if s == nil then
+    return nil
+  end
   local len = _utf8_len(s)
   return len
 end

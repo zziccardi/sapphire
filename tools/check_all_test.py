@@ -1,0 +1,63 @@
+"""Unit tests for tools/check_all.py."""
+
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from tools import check_all
+
+
+class CheckAllTest(unittest.TestCase):
+  def test_build_steps_defaults_and_skips(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      os.makedirs(os.path.join(tmp, "web", "node_modules"))
+      os.makedirs(
+        os.path.join(tmp, "tools", "vscode-extension", "node_modules")
+      )
+      with patch.object(check_all.shutil, "which", return_value="/usr/bin/npm"):
+        steps = check_all.build_steps(repo_root=tmp)
+        names = [s.name for s in steps]
+        self.assertIn("Python lint (ruff)", names)
+        self.assertIn("Python typecheck (pyright)", names)
+        self.assertIn("Web unit tests (vitest)", names)
+        self.assertIn("Web check & build (astro)", names)
+        self.assertIn("VS Code extension build & tests", names)
+
+        skipped = check_all.build_steps(
+          skip_web=True, skip_vscode=True, repo_root=tmp
+        )
+        skipped_names = [s.name for s in skipped]
+        self.assertNotIn("Web unit tests (vitest)", skipped_names)
+        self.assertNotIn("VS Code extension build & tests", skipped_names)
+
+        full_steps = check_all.build_steps(
+          full=True, skip_web=True, skip_vscode=True, repo_root=tmp
+        )
+        full_names = [s.name for s in full_steps]
+        self.assertIn("Lua stdlib coverage", full_names)
+
+  def test_run_steps_stops_on_failure(self):
+    class FakeProc:
+      def __init__(self, rc: int) -> None:
+        self.returncode = rc
+
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, cwd=None):
+      calls.append(cmd)
+      return FakeProc(0 if len(calls) == 1 else 2)
+
+    steps = [
+      check_all.CheckStep("step1", ["cmd1"], "."),
+      check_all.CheckStep("step2", ["cmd2"], "."),
+      check_all.CheckStep("step3", ["cmd3"], "."),
+    ]
+    with patch.object(check_all.subprocess, "run", side_effect=fake_run):
+      rc = check_all.run_steps(steps)
+    self.assertEqual(rc, 2)
+    self.assertEqual(len(calls), 2)
+
+
+if __name__ == "__main__":
+  unittest.main()

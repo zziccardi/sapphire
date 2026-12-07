@@ -706,6 +706,11 @@ class TypeChecker(
     if self.errors:
       raise SemanticError("\n".join(self.errors))
 
+    # Pass 5: Compute backend-independent lowering plans in SemanticContext
+    from sapphire.semantics.lowering_planner import populate_lowering_plans
+
+    populate_lowering_plans(program, self.context)
+
   def _substitute_ast(self, node: Any, param_map: dict[str, TypeNode]) -> Any:
     return GenericsChecker.substitute_ast(node, param_map)
 

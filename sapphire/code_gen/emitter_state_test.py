@@ -95,6 +95,57 @@ class TestEmitterStateAndBuffers(unittest.TestCase):
     ctx.record_type(other, PrimitiveType("bool"))
     self.assertEqual(pt.get_inferred_type(other), PrimitiveType("bool"))
 
+  def test_scoped_branch_state_restores_on_exit_and_exception(self):
+    lt = LuaTranspiler()
+    lt._lifted_short_circuits[1] = "_sc_1"
+    lt._lifted_matches[2] = "_m_2"
+    lt._identifier_map["x"] = "_MOD.x"
+
+    with lt.scoped_branch_state():
+      lt._lifted_short_circuits[99] = "_sc_inner"
+      lt._lifted_matches[88] = "_m_inner"
+      lt._identifier_map["x"] = "local_x"
+
+    self.assertEqual(lt._lifted_short_circuits, {1: "_sc_1"})
+    self.assertEqual(lt._lifted_matches, {2: "_m_2"})
+    self.assertEqual(lt._identifier_map, {"x": "_MOD.x"})
+
+    with self.assertRaises(RuntimeError):
+      with lt.scoped_branch_state():
+        lt._lifted_short_circuits[77] = "_sc_boom"
+        raise RuntimeError("boom")
+    self.assertEqual(lt._lifted_short_circuits, {1: "_sc_1"})
+
+  def test_scoped_function_state_resets_and_restores_lua(self):
+    lt = LuaTranspiler()
+    lt.destructor_stack = [["a"]]
+    lt.moved_vars = {"m"}
+    lt._in_del_repeat = True
+    lt._loop_stack = [True]
+    lt._plain_local_containers = {"arr"}
+
+    with lt.scoped_function_state():
+      self.assertEqual(lt.destructor_stack, [])
+      self.assertEqual(lt.moved_vars, set())
+      self.assertFalse(lt._in_del_repeat)
+      self.assertEqual(lt._loop_stack, [])
+      self.assertEqual(lt._plain_local_containers, set())
+      lt.destructor_stack = [["inner"]]
+      lt._in_del_repeat = True
+
+    self.assertEqual(lt.destructor_stack, [["a"]])
+    self.assertEqual(lt.moved_vars, {"m"})
+    self.assertTrue(lt._in_del_repeat)
+    self.assertEqual(lt._loop_stack, [True])
+    self.assertEqual(lt._plain_local_containers, {"arr"})
+
+  def test_shadow_local_names_pops_and_restores(self):
+    pt = PythonTranspiler()
+    pt._identifier_map = {"a": "_MOD.a", "b": "_MOD.b"}
+    with pt.shadow_local_names(["a", "missing"]):
+      self.assertEqual(pt._identifier_map, {"b": "_MOD.b"})
+    self.assertEqual(pt._identifier_map, {"a": "_MOD.a", "b": "_MOD.b"})
+
 
 if __name__ == "__main__":
   unittest.main()

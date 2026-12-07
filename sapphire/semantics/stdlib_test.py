@@ -520,5 +520,58 @@ class TestStdlibModules(unittest.TestCase):
     """)
     self.assertEqual(out, "OK")
 
+  def test_lua_utf8_and_os_edge_cases(self):
+    """Verifies pure-Lua UTF-8 validation/offset/sub edge cases and os helpers."""
+    out = self._run_lua("""
+      local u = require("std.utf8")
+      local p = u._pure_utf8
+      local o = require("std.os")
 
+      -- Valid 1/2/3/4-byte UTF-8 sequences
+      local sample = "a" .. "\\195\\169" .. "\\226\\130\\172" .. "\\240\\159\\152\\128"
+      assert(u.size(sample) == 4)
+      assert(u.size(nil) == nil)
+      assert(p.len(sample) == 4)
+      assert(p.len(nil) == nil)
 
+      -- Invalid leading byte, truncated 2/3/4-byte, bad continuation, overlong, surrogate, >U+10FFFF
+      for _, bad in ipairs({
+        "\\128", "\\195", "\\195\\65", "\\226\\130", "\\226\\65\\172",
+        "\\224\\128\\128", "\\237\\160\\128", "\\240\\159\\152",
+        "\\240\\65\\152\\128", "\\240\\128\\128\\128", "\\244\\144\\128\\128",
+      }) do
+        assert(p.len(bad) == nil)
+        assert(u.size(bad) == nil)
+      end
+
+      -- offset edge cases on both public API and _pure_utf8 fallback
+      for _, fn in ipairs({u.offset, p.offset}) do
+        assert(fn(sample, 0, 3) == 2)
+        assert(fn(sample, 1, 3) == nil)
+        assert(fn(sample, 1, 99) == nil)
+        assert(fn(sample, 1, -99) == nil)
+        assert(fn(sample, 1, -4) == 7)
+        assert(fn(sample, 2) == 2)
+        assert(fn(sample, -1) == 7)
+        assert(fn(sample, 10, 1) == nil)
+        assert(fn(sample, -1, #sample + 1) == 7)
+        assert(fn(sample, -10, 1) == nil)
+      end
+
+      -- sub edge cases: nil/empty, invalid UTF-8, negative/clamped indices, inverted range, ASCII fast-path
+      assert(u.sub(nil, 0, 1) == "")
+      assert(u.sub("", 0, 1) == "")
+      assert(u.sub("\\255", 0, 1) == "")
+      assert(u.sub(sample, -10, 1) == "a")
+      assert(u.sub(sample, 10, 12) == "")
+      assert(u.sub(sample, 2, 1) == "")
+      assert(u.sub(sample, 1, -1) == "\\195\\169\\226\\130\\172")
+      assert(u.sub(sample, 0, 99) == sample)
+      assert(u.sub("abcdef", 1, 4) == "bcd")
+
+      -- os.args returns at least the script path
+      local a = o.args()
+      assert(type(a) == "table" and #a >= 1)
+      print("OK")
+    """)
+    self.assertEqual(out, "OK")

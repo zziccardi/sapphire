@@ -27,6 +27,7 @@ test = "sh -c 'python -m unittest discover -s sapphire -p \"*_test.py\" && pytho
 test-fast = "python tools/parallel_test.py"
 check-samples = "python -m unittest sapphire/code_gen/samples_compilation_test.py"
 coverage = "sh -c 'coverage run --source=sapphire,tools/vscode-extension/scripts -m unittest discover -s sapphire -p \"*_test.py\" && coverage run -a --source=sapphire,tools/vscode-extension/scripts -m unittest discover -s testing -p \"*_test.py\" && coverage run -a --source=sapphire,tools/vscode-extension/scripts -m unittest discover -s tools -p \"*_test.py\" && coverage run -a --source=sapphire,tools/vscode-extension/scripts -m unittest discover -s tools/vscode-extension/scripts -p \"*_test.py\" && coverage report -m --fail-under=93 && coverage html'"
-coverage-lua = "python tools/lua_coverage.py"
+coverage-lua = "python tools/lua_coverage.py --fail-under=85"
+check-all = "python tools/check_all.py"
 lint = "ruff check sapphire/"
 typecheck = "pyright"
