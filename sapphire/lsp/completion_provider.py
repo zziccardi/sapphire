@@ -84,6 +84,51 @@ _KEYWORDS = [
 ]
 
 
+def resolve_member_chain(
+  receiver_type: Any,
+  active_mod_sym: ModuleSymbol | None,
+  hops: list[str],
+  sym_table: Any,
+) -> tuple[Any, ModuleSymbol | None, bool]:
+  """Walks chained member hops (`a.b.c`) through modules and struct fields."""
+  for hop in hops:
+    while isinstance(receiver_type, (OptionalType, SharedRefType, RefType)):
+      receiver_type = (
+        receiver_type.base_type
+        if isinstance(receiver_type, OptionalType)
+        else receiver_type.inner_type
+      )
+    if active_mod_sym is not None:
+      exp = active_mod_sym.lookup_export(hop)
+      active_mod_sym = exp if isinstance(exp, ModuleSymbol) else None
+      if isinstance(exp, Symbol):
+        receiver_type = exp.symbol_type
+      elif exp is not None:
+        receiver_type = exp
+      else:
+        return None, None, False
+    elif isinstance(receiver_type, StructType):
+      fld = receiver_type.fields.get(hop)
+      if fld is None and sym_table is not None:
+        seen_p: set[str] = set()
+        q_p = list(receiver_type.parent_names)
+        while q_p and fld is None:
+          p_name = q_p.pop(0)
+          if p_name in seen_p:
+            continue
+          seen_p.add(p_name)
+          p_type = sym_table.lookup_type(p_name)
+          if isinstance(p_type, StructType):
+            fld = p_type.fields.get(hop)
+            q_p.extend(p_type.parent_names)
+      if fld is None:
+        return None, None, False
+      receiver_type = fld.field_type
+    else:
+      return None, None, False
+  return receiver_type, active_mod_sym, True
+
+
 def _node_binding_name(node: ASTNode) -> str | None:
   """Extracts the primary bound/referenced identifier name from an AST node."""
   if isinstance(node, (IdentifierNode, ParameterNode, StructFieldNode)):
@@ -390,42 +435,11 @@ class CompletionProvider:
       else None
     )
 
-    # Walk chained member hops (`a.b.c.`) beyond the root identifier.
-    for hop in parts[1:]:
-      while isinstance(receiver_type, (OptionalType, SharedRefType, RefType)):
-        receiver_type = (
-          receiver_type.base_type
-          if isinstance(receiver_type, OptionalType)
-          else receiver_type.inner_type
-        )
-      if active_mod_sym is not None:
-        exp = active_mod_sym.lookup_export(hop)
-        active_mod_sym = exp if isinstance(exp, ModuleSymbol) else None
-        if isinstance(exp, Symbol):
-          receiver_type = exp.symbol_type
-        elif exp is not None:
-          receiver_type = exp
-        else:
-          return None
-      elif isinstance(receiver_type, StructType):
-        fld = receiver_type.fields.get(hop)
-        if fld is None and sym_table is not None:
-          seen_p: set[str] = set()
-          q_p = list(receiver_type.parent_names)
-          while q_p and fld is None:
-            p_name = q_p.pop(0)
-            if p_name in seen_p:
-              continue
-            seen_p.add(p_name)
-            p_type = sym_table.lookup_type(p_name)
-            if isinstance(p_type, StructType):
-              fld = p_type.fields.get(hop)
-              q_p.extend(p_type.parent_names)
-        if fld is None:
-          return None
-        receiver_type = fld.field_type
-      else:
-        return None
+    receiver_type, active_mod_sym, ok = resolve_member_chain(
+      receiver_type, active_mod_sym, parts[1:], sym_table
+    )
+    if not ok:
+      return None
 
     if isinstance(receiver_type, OptionalType):
       receiver_type = receiver_type.base_type  # pragma: no cover

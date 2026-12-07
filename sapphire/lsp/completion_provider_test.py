@@ -449,6 +449,53 @@ class TestSignatureProvider(unittest.TestCase):
     )
     self.assertNotIn(dep_uri, ls.ast_cache)
 
+  def test_resolve_member_chain_edges(self):
+    """Covers optional/ref unwrapping, module hops, inherited fields, and misses."""
+    from sapphire.lsp.completion_provider import resolve_member_chain
+    from sapphire.semantics.symbol_table import (
+      ModuleSymbol,
+      OptionalType,
+      PrimitiveType,
+      StructType,
+      SymbolTable,
+      VariableSymbol,
+    )
+    from sapphire.semantics.types import StructField
+
+    st_tbl = SymbolTable()
+    base = StructType("Base")
+    base.fields["val"] = StructField("val", PrimitiveType("int"), True)
+    child = StructType("Child", parent_names=["Base"])
+    st_tbl.define_type("Base", base)
+    st_tbl.define_type("Child", child)
+
+    # Optional/inherited hop succeeds
+    t, _, ok = resolve_member_chain(OptionalType(child), None, ["val"], st_tbl)
+    self.assertTrue(ok)
+    self.assertEqual(t, PrimitiveType("int"))
+
+    # Missing field on struct fails cleanly
+    _, _, ok_miss = resolve_member_chain(child, None, ["nope"], st_tbl)
+    self.assertFalse(ok_miss)
+
+    # Non-struct hop fails cleanly
+    _, _, ok_prim = resolve_member_chain(PrimitiveType("int"), None, ["x"], st_tbl)
+    self.assertFalse(ok_prim)
+
+    # Module export hop (Symbol, raw Type, and missing export)
+    mod = ModuleSymbol("m", "m", exports={
+      "v": VariableSymbol("v", child, is_mutable=False),
+      "raw_t": base,
+    })
+    t_sym, _, ok_sym = resolve_member_chain(None, mod, ["v", "val"], st_tbl)
+    self.assertTrue(ok_sym)
+    self.assertEqual(t_sym, PrimitiveType("int"))
+    t_raw, _, ok_raw = resolve_member_chain(None, mod, ["raw_t"], st_tbl)
+    self.assertTrue(ok_raw)
+    self.assertIs(t_raw, base)
+    _, _, ok_m_miss = resolve_member_chain(None, mod, ["missing"], st_tbl)
+    self.assertFalse(ok_m_miss)
+
 
 if __name__ == "__main__":
   unittest.main()

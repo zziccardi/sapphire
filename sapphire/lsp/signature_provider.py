@@ -341,41 +341,13 @@ class SignatureProvider:
     if not receiver_type:  # pragma: no cover
       receiver_type = sym_table.lookup_type(root_name)
 
-    for hop in hops:
-      while isinstance(receiver_type, (OptionalType, SharedRefType, RefType)):
-        receiver_type = (
-          receiver_type.base_type
-          if isinstance(receiver_type, OptionalType)
-          else receiver_type.inner_type
-        )
-      if active_mod_sym is not None:
-        exp = active_mod_sym.lookup_export(hop)
-        active_mod_sym = exp if isinstance(exp, ModuleSymbol) else None
-        if isinstance(exp, Symbol):
-          receiver_type = exp.symbol_type
-        elif exp is not None:
-          receiver_type = exp
-        else:
-          return None, method_name
-      elif isinstance(receiver_type, StructType):
-        fld = receiver_type.fields.get(hop)
-        if fld is None and sym_table is not None:
-          seen_p: set[str] = set()
-          q_p = list(receiver_type.parent_names)
-          while q_p and fld is None:
-            p_name = q_p.pop(0)
-            if p_name in seen_p:
-              continue
-            seen_p.add(p_name)
-            p_type = sym_table.lookup_type(p_name)
-            if isinstance(p_type, StructType):
-              fld = p_type.fields.get(hop)
-              q_p.extend(p_type.parent_names)
-        if fld is None:
-          return None, method_name
-        receiver_type = fld.field_type
-      else:
-        return None, method_name
+    from sapphire.lsp.completion_provider import resolve_member_chain
+
+    receiver_type, active_mod_sym, ok = resolve_member_chain(
+      receiver_type, active_mod_sym, hops, sym_table
+    )
+    if not ok:
+      return None, method_name
 
     if active_mod_sym is not None:
       func_type = cls._resolve_module_export_callable(
