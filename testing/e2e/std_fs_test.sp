@@ -41,7 +41,7 @@ func test_nonexistent_file(): int {
 }
 
 @test
-func test_crlf_roundtrip() {
+func test_crlf_roundtrip(): int {
   let path = "test_sapphire_fs_crlf.txt";
   let payload = "line1\r\nline2\nline3\r\n";
   testing.assert_true(fs.write_file(path, payload));
@@ -49,4 +49,5 @@ func test_crlf_roundtrip() {
   testing.expect_eq(content, payload);
   testing.expect_true(fs.remove_file(path));
   testing.expect_false(fs.remove_file(path));
+  return 1;
 }

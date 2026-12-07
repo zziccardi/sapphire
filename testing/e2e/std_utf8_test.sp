@@ -46,7 +46,7 @@ func test_utf8_offset(): int {
 }
 
 @test
-func test_utf8_edge_cases() {
+func test_utf8_edge_cases(): int {
   testing.expect_eq(utf8.size("") ?? -1, 0);
   testing.expect_eq(utf8.sub("", 0, 2), "");
   testing.expect_eq(utf8.sub("héllo", -3), "llo");
@@ -61,4 +61,5 @@ func test_utf8_edge_cases() {
   testing.expect_none(utf8.offset("a💡b", 1, -99));
   testing.expect_eq(utf8.offset("a💡b", 0, 1) ?? -1, 1);
   testing.expect_eq(utf8.offset("a💡b", 0, 7) ?? -1, 7);
+  return 1;
 }

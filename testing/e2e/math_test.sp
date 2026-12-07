@@ -66,7 +66,7 @@ func test_pow_ceil_floor(): int {
 }
 
 @test
-func test_math_edge_cases() {
+func test_math_edge_cases(): int {
   testing.expect_eq(math.abs(5), 5);
   testing.expect_eq(math.min(20, 10), 10);
   testing.expect_eq(math.max(20, 10), 20);
@@ -79,4 +79,5 @@ func test_math_edge_cases() {
   testing.expect_eq(math.pow(1.0, 0.0), 1.0);
   testing.expect_ne(math.ceil(-0.5), 1);
   testing.expect_eq(math.floor(-0.5), -1);
+  return 1;
 }
