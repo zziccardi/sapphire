@@ -257,9 +257,9 @@ const bundleUrl = withBase('/sapphire-compiler.json');
       });
     });
 
-    const restartBtn = document.getElementById('pg-restart') as HTMLButtonElement | null;
+    const restartBtn = document.getElementById('pg-restart');
     if (!workerUrl) return;
-    let worker: Worker | null = null;
+    let worker = null;
     let isWorkerReady = false;
 
     function spawnWorker() {
