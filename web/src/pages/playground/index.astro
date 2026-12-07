@@ -62,6 +62,15 @@ const bundleUrl = withBase('/sapphire-compiler.json');
           <span>Run</span>
           <kbd class="hidden rounded bg-white/20 px-1.5 py-0.5 text-[10px] sm:inline">Ctrl+Enter</kbd>
         </button>
+
+        <button
+          type="button"
+          id="pg-restart"
+          title="Stop execution and restart WebAssembly runtime"
+          class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-sm font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+        >
+          <span>Restart</span>
+        </button>
       </div>
     </div>
 
@@ -248,12 +257,74 @@ const bundleUrl = withBase('/sapphire-compiler.json');
       });
     });
 
-    const worker = workerUrl ? new Worker(workerUrl) : null;
-    if (!worker) return;
+    const restartBtn = document.getElementById('pg-restart') as HTMLButtonElement | null;
+    if (!workerUrl) return;
+    let worker: Worker | null = null;
     let isWorkerReady = false;
 
+    function spawnWorker() {
+      if (worker) {
+        worker.terminate();
+      }
+      isWorkerReady = false;
+      if (runBtn) runBtn.disabled = true;
+      if (statusText) statusText.textContent = 'Initializing WebAssembly...';
+      if (statusDot) statusDot.className = 'h-2 w-2 rounded-full bg-amber-400';
+
+      const w = new Worker(workerUrl);
+      worker = w;
+
+      w.onerror = (event) => {
+        if (worker !== w) return;
+        isWorkerReady = false;
+        if (runBtn) runBtn.disabled = true;
+        if (statusText) statusText.textContent = 'Worker crashed';
+        if (statusDot) statusDot.className = 'h-2 w-2 rounded-full bg-rose-500';
+        if (outOutput) {
+          outOutput.textContent = event?.message || 'Playground worker crashed unexpectedly.';
+        }
+      };
+
+      w.onmessage = (event) => {
+        if (worker !== w) return;
+        const msg = event.data;
+        if (msg.type === 'status') {
+          if (statusText) statusText.textContent = msg.message;
+        } else if (msg.type === 'ready') {
+          isWorkerReady = true;
+          if (statusText) statusText.textContent = 'Ready (Pyodide Wasm)';
+          if (statusDot) statusDot.className = 'h-2 w-2 rounded-full bg-emerald-400';
+          if (runBtn) runBtn.disabled = false;
+          if (outOutput) outOutput.textContent = 'Ready!';
+        } else if (msg.type === 'result') {
+          if (runBtn) runBtn.disabled = !isWorkerReady;
+          if (statusText) statusText.textContent = msg.ok ? 'Execution succeeded' : 'Compilation / runtime error';
+          if (statusDot) {
+            statusDot.className = msg.ok
+              ? 'h-2 w-2 rounded-full bg-emerald-400'
+              : 'h-2 w-2 rounded-full bg-rose-500';
+          }
+          if (outOutput) {
+            const combined = [msg.stdout, msg.stderr].filter(Boolean).join('\n');
+            outOutput.textContent = combined || '(Program exited with no output)';
+          }
+          if (outPython) outPython.textContent = msg.pythonCode || '// No Python output';
+          if (outLua) outLua.textContent = msg.luaCode || '-- No Lua output';
+        } else if (msg.type === 'error') {
+          if (runBtn) runBtn.disabled = !isWorkerReady;
+          if (statusText) {
+            statusText.textContent = isWorkerReady ? 'Worker error' : 'Initialization failed';
+          }
+          if (statusDot) statusDot.className = 'h-2 w-2 rounded-full bg-rose-500';
+          if (outOutput) outOutput.textContent = msg.error;
+        }
+      };
+
+      w.postMessage({ type: 'init', bundleUrl });
+    }
+
     function runCode() {
-      if (!isWorkerReady || !editor || !runBtn || !outOutput) return;
+      if (!worker || !isWorkerReady || !editor || !runBtn || !outOutput) return;
       runBtn.disabled = true;
       if (statusText) statusText.textContent = 'Compiling & running...';
       if (statusDot) statusDot.className = 'h-2 w-2 rounded-full bg-sky-400 animate-pulse';
@@ -262,50 +333,11 @@ const bundleUrl = withBase('/sapphire-compiler.json');
     }
 
     runBtn?.addEventListener('click', runCode);
+    restartBtn?.addEventListener('click', () => {
+      if (outOutput) outOutput.textContent = 'Restarting WebAssembly runtime...';
+      spawnWorker();
+    });
 
-    worker.onerror = (event) => {
-      if (runBtn) runBtn.disabled = !isWorkerReady;
-      if (statusText) statusText.textContent = 'Worker crashed';
-      if (statusDot) statusDot.className = 'h-2 w-2 rounded-full bg-rose-500';
-      if (outOutput) {
-        outOutput.textContent = event?.message || 'Playground worker crashed unexpectedly.';
-      }
-    };
-
-    worker.onmessage = (event) => {
-      const msg = event.data;
-      if (msg.type === 'status') {
-        if (statusText) statusText.textContent = msg.message;
-      } else if (msg.type === 'ready') {
-        isWorkerReady = true;
-        if (statusText) statusText.textContent = 'Ready (Pyodide Wasm)';
-        if (statusDot) statusDot.className = 'h-2 w-2 rounded-full bg-emerald-400';
-        if (runBtn) runBtn.disabled = false;
-        if (outOutput) outOutput.textContent = 'Ready!';
-      } else if (msg.type === 'result') {
-        if (runBtn) runBtn.disabled = !isWorkerReady;
-        if (statusText) statusText.textContent = msg.ok ? 'Execution succeeded' : 'Compilation / runtime error';
-        if (statusDot) {
-          statusDot.className = msg.ok
-            ? 'h-2 w-2 rounded-full bg-emerald-400'
-            : 'h-2 w-2 rounded-full bg-rose-500';
-        }
-        if (outOutput) {
-          const combined = [msg.stdout, msg.stderr].filter(Boolean).join('\n');
-          outOutput.textContent = combined || '(Program exited with no output)';
-        }
-        if (outPython) outPython.textContent = msg.pythonCode || '// No Python output';
-        if (outLua) outLua.textContent = msg.luaCode || '-- No Lua output';
-      } else if (msg.type === 'error') {
-        if (runBtn) runBtn.disabled = !isWorkerReady;
-        if (statusText) {
-          statusText.textContent = isWorkerReady ? 'Worker error' : 'Initialization failed';
-        }
-        if (statusDot) statusDot.className = 'h-2 w-2 rounded-full bg-rose-500';
-        if (outOutput) outOutput.textContent = msg.error;
-      }
-    };
-
-    worker.postMessage({ type: 'init', bundleUrl });
+    spawnWorker();
   })();
 </script>

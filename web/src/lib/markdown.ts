@@ -217,7 +217,11 @@ export async function renderMarkdownString(source: string): Promise<RenderedMark
       code({ text, lang }) {
         const cleanLang = (lang ?? '').trim().toLowerCase();
         if (cleanLang === 'mermaid') {
-          return `<pre class="mermaid">${text.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</pre>\n`;
+          const escaped = text
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
+          return `<pre class="mermaid">${escaped}</pre>\n`;
         }
         const token = `<!--SAPPHIRE_CODE_BLOCK_${codeBlocks.length}-->`;
         codeBlocks.push({ token, code: text, lang: normalizeLang(lang) });

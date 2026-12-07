@@ -118,4 +118,16 @@ describe('markdown helpers', () => {
     expect(result.html).toContain('<table>');
     expect(result.html).toContain('</table>\n</div>');
   });
+
+  it('escapes &, <, and > inside mermaid code blocks', async () => {
+    const md = [
+      '```mermaid',
+      'flowchart LR',
+      '  A["A & B <T>"] --> C',
+      '```',
+    ].join('\n');
+    const result = await renderMarkdownString(md);
+    expect(result.html).toContain('<pre class="mermaid">');
+    expect(result.html).toContain('A &amp; B &lt;T&gt;');
+  });
 });

@@ -39,17 +39,22 @@ describe('extension.ts', () => {
     assert.equal(res, undefined);
   });
 
-  it('should handle activation with no workspace folders', () => {
+  it('should activate for single-file .sp without workspace folders', () => {
+    mockState.activeTextEditor = {
+      document: { uri: { scheme: 'file', fsPath: '/tmp/hello.sp' } }
+    };
     activate({ subscriptions: [] });
-    assert.equal(mockState.lastErrorMessage, 'Sapphire LSP requires an open workspace.');
-    assert.equal(mockState.clientInstance, null);
+    assert.equal(mockState.lastErrorMessage, '');
+    assert.notEqual(mockState.clientInstance, null);
+    assert.equal(mockState.clientInstance.serverOptions.run.options.cwd, '/tmp');
   });
 
-  it('should handle activation with empty workspace folders array', () => {
+  it('should activate with undefined cwd when no workspace or active file exists', () => {
     mockState.workspaceFolders = [];
     activate({ subscriptions: [] });
-    assert.equal(mockState.lastErrorMessage, 'Sapphire LSP requires an open workspace.');
-    assert.equal(mockState.clientInstance, null);
+    assert.equal(mockState.lastErrorMessage, '');
+    assert.notEqual(mockState.clientInstance, null);
+    assert.equal(mockState.clientInstance.serverOptions.run.options, undefined);
   });
 
   it('should activate successfully with default sapphire CLI setting and register watcher', () => {
@@ -60,7 +65,7 @@ describe('extension.ts', () => {
     assert.equal(mockState.clientInstance.serverOptions.run.command, 'sapphire');
     assert.deepEqual(mockState.clientInstance.serverOptions.run.args, ['lsp']);
     assert.equal(mockState.startCalled, true);
-    assert.equal(context.subscriptions.length, 2);
+    assert.equal(context.subscriptions.length, 3);
     assert.equal(
       context.subscriptions[0],
       mockState.clientInstance.clientOptions.synchronize.fileEvents
@@ -80,7 +85,7 @@ describe('extension.ts', () => {
     assert.deepEqual(mockState.clientInstance.serverOptions.run.args, ['lsp']);
   });
 
-  it('should show error message if LanguageClient fails to start', async () => {
+  it('should clear client and show error message if LanguageClient fails to start', async () => {
     mockState.workspaceFolders = [{ uri: { fsPath: '/mock/workspace' } }];
     mockState.startShouldFail = true;
     activate({ subscriptions: [] });
@@ -90,6 +95,19 @@ describe('extension.ts', () => {
       mockState.lastErrorMessage,
       "Failed to start Sapphire Language Server ('sapphire lsp'): Start failed mock. Please ensure 'sapphire' is installed on your system PATH or configure 'sapphire.lsp.path' in VS Code settings."
     );
+    assert.equal(deactivate(), undefined);
+  });
+
+  it('should restart client when sapphire.lsp.path configuration changes', async () => {
+    mockState.workspaceFolders = [{ uri: { fsPath: '/mock/workspace' } }];
+    activate({ subscriptions: [] });
+    mockState.config['lsp.path'] = '/custom/sapphire';
+    for (const listener of mockState.configListeners) {
+      listener({ affectsConfiguration: (k) => k === 'sapphire.lsp.path' });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    assert.equal(mockState.stopCalled, true);
+    assert.equal(mockState.clientInstance.serverOptions.run.command, '/custom/sapphire');
   });
 
   it('should handle deactivate with active client', async () => {
