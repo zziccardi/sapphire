@@ -4,6 +4,7 @@
  */
 
 import std.utf8 as utf8;
+import std.testing as testing;
 
 @test
 func test_utf8_size(): int {
@@ -42,4 +43,22 @@ func test_utf8_offset(): int {
     return 1;
   }
   return 0;
+}
+
+@test
+func test_utf8_edge_cases() {
+  testing.expect_eq(utf8.size("") ?? -1, 0);
+  testing.expect_eq(utf8.sub("", 0, 2), "");
+  testing.expect_eq(utf8.sub("héllo", -3), "llo");
+  testing.expect_eq(utf8.sub("héllo", 1, -1), "éll");
+  testing.expect_eq(utf8.sub("héllo", 10, 20), "");
+  testing.expect_eq(utf8.sub("héllo", 3, 1), "");
+  testing.expect_eq(utf8.offset("a💡b", 1, -1) ?? -1, 6);
+  testing.expect_eq(utf8.offset("a💡b", -2) ?? -1, 2);
+  testing.expect_none(utf8.offset("a💡b", 10));
+  testing.expect_none(utf8.offset("a💡b", -10));
+  testing.expect_none(utf8.offset("a💡b", 1, 99));
+  testing.expect_none(utf8.offset("a💡b", 1, -99));
+  testing.expect_eq(utf8.offset("a💡b", 0, 1) ?? -1, 1);
+  testing.expect_eq(utf8.offset("a💡b", 0, 7) ?? -1, 7);
 }

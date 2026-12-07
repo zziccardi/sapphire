@@ -553,4 +553,9 @@ or Lua:
   last use of `v`; capture a flag or finish using `v` before mutating `m`.
 - **Module scope**: No executable procedural statements at module scope;
   module-level `let` initializers must be compile-time constant expressions.
+- **No exceptions, fail-fast panics**: User code has no `try`/`catch`/`throw`
+  (use `T?`, `guard`, and `match`). Invalid inputs to non-optional stdlib
+  functions (e.g. `math.ceil`/`floor` on `NaN`/`Inf`, `os.set_env` with empty
+  or `=`/NUL keys, `time.sleep` on non-finite durations) panic/fail-fast across
+  both Python and Lua backends; fallible APIs returning `T?` return `none`.
 

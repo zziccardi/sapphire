@@ -41,7 +41,18 @@ function os_mod.get_env(name)
 end
 
 function os_mod.set_env(name, value)
+  if
+    type(name) ~= "string"
+    or name == ""
+    or name:find("=", 1, true)
+    or name:find("\0", 1, true)
+  then
+    error("os.set_env: invalid environment variable name", 2)
+  end
   local str_val = tostring(value)
+  if str_val:find("\0", 1, true) then
+    error("os.set_env: environment variable value contains NUL byte", 2)
+  end
   _env_overrides[name] = str_val
   if _os and _os.setenv then
     pcall(_os.setenv, name, str_val)

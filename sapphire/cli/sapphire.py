@@ -64,7 +64,7 @@ def _prepare_exec_env() -> dict[str, str]:
   """Prepares execution environment with standard Sapphire library paths."""
   env = os.environ.copy()
   discovered_lib = find_sapphire_lib_dir()
-  lib_dir = discovered_lib or os.path.join(root_dir, "lib")
+  lib_dir = discovered_lib or os.path.join(src_dir, "lib")
   lib_parent = os.path.dirname(lib_dir)
 
   # Do NOT add `lib/std` directly to PYTHONPATH: `lib/std/math.py`,

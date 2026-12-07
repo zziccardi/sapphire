@@ -6,7 +6,7 @@ import os as _os
 def read_file(path: str) -> str | None:
   """Reads file content as a string, or returns None if reading fails."""
   try:
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8", newline="") as f:
       return f.read()
   except Exception:
     return None
@@ -15,7 +15,7 @@ def read_file(path: str) -> str | None:
 def write_file(path: str, content: str) -> bool:
   """Writes string content to a file, returning True on success."""
   try:
-    with open(path, "w", encoding="utf-8") as f:
+    with open(path, "w", encoding="utf-8", newline="") as f:
       f.write(content)
     return True
   except Exception:

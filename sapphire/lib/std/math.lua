@@ -5,7 +5,7 @@ local _math_sqrt = math.sqrt
 local _math_floor = math.floor
 local _math_ceil = math.ceil
 local _math_log = math.log
-local _math_type = math.type
+local _math_huge = math.huge
 
 function math_mod.abs(x)
   if x < 0 then
@@ -41,9 +41,9 @@ function math_mod.safe_div__int(a, b)
   end
   local q = a / b
   if q >= 0 then
-    return _math_floor(q)
+    return _math_floor(q) + 0
   end
-  return _math_ceil(q)
+  return _math_ceil(q) + 0
 end
 
 function math_mod.safe_div__float(a, b)
@@ -56,9 +56,6 @@ end
 function math_mod.safe_div(a, b)
   if b == 0 then
     return nil
-  end
-  if _math_type and _math_type(a) == "integer" and _math_type(b) == "integer" then
-    return math_mod.safe_div__int(a, b)
   end
   return a / b
 end
@@ -80,8 +77,19 @@ function math_mod.pow(base, exp)
   return base ^ exp
 end
 
-math_mod.ceil = _math_ceil
-math_mod.floor = _math_floor
+function math_mod.ceil(x)
+  if x ~= x or x == _math_huge or x == -_math_huge then
+    error("math.ceil: cannot convert non-finite float (NaN or Inf) to int", 2)
+  end
+  return _math_ceil(x) + 0
+end
+
+function math_mod.floor(x)
+  if x ~= x or x == _math_huge or x == -_math_huge then
+    error("math.floor: cannot convert non-finite float (NaN or Inf) to int", 2)
+  end
+  return _math_floor(x) + 0
+end
 
 -- Generic monomorphization aliases
 math_mod.abs__int = math_mod.abs

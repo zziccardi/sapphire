@@ -112,10 +112,10 @@ def parse_and_check(
   from sapphire.semantics.type_checker import TypeChecker
 
   ast = parse_source(source, file_path=file_path)
+  _ = target
   checker = TypeChecker(
     source_file_path=file_path,
     source_content=source,
-    target=target,
   )
   checker.check(ast)
   return ast, checker

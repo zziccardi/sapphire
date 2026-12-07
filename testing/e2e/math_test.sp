@@ -4,6 +4,7 @@
  */
 
 import std.math as math;
+import std.testing as testing;
 
 @test
 func test_abs(): int {
@@ -62,4 +63,20 @@ func test_pow_ceil_floor(): int {
     return 1;
   }
   return 0;
+}
+
+@test
+func test_math_edge_cases() {
+  testing.expect_eq(math.abs(5), 5);
+  testing.expect_eq(math.min(20, 10), 10);
+  testing.expect_eq(math.max(20, 10), 20);
+  testing.expect_none(math.sqrt(-4.0));
+  testing.expect_none(math.log(10.0, 1.0));
+  testing.expect_none(math.log(10.0, -2.0));
+  testing.expect_none(math.safe_div(5.0, 0.0));
+  let fdiv = testing.assert_not_none(math.safe_div(7.0, 2.0));
+  testing.expect_almost_eq(fdiv, 3.5, 0.00001);
+  testing.expect_eq(math.pow(1.0, 0.0), 1.0);
+  testing.expect_ne(math.ceil(-0.5), 1);
+  testing.expect_eq(math.floor(-0.5), -1);
 }

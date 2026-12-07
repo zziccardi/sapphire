@@ -15,7 +15,7 @@ from typing import List, Tuple
 
 
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_SEARCH_ROOTS = ("sapphire", os.path.join("tools", "vscode-extension", "scripts"))
+_SEARCH_ROOTS = ("sapphire", "testing", "tools")
 
 
 def _discover_test_files() -> List[str]:
@@ -25,7 +25,9 @@ def _discover_test_files() -> List[str]:
     if not os.path.isdir(abs_root):
       continue
     for root, dirs, names in os.walk(abs_root):
-      dirs[:] = [d for d in dirs if d not in ("__pycache__", "gen")]
+      dirs[:] = [
+        d for d in dirs if d not in ("__pycache__", "gen", "node_modules")
+      ]
       for name in sorted(names):
         if name.endswith("_test.py"):
           files.append(os.path.relpath(os.path.join(root, name), _REPO_ROOT))

@@ -945,6 +945,37 @@ impl t.TestCase for TdSuite {
     self.assertLess(lib_idx, parent_idx)
     self.assertLess(parent_idx, root_idx)
 
+  def test_structured_results_ignore_spoofed_stdout_and_preserve_parens_msg(
+    self,
+  ):
+    """Verifies stdout '[ PASS ]' cannot spoof counts and user_message preserves parens."""
+    import io
+    import json
+    from contextlib import redirect_stdout
+
+    sp_file = os.path.join(self.temp_dir, "spoof_and_msg_test.sp")
+    with open(sp_file, "w", encoding="utf-8") as f:
+      f.write("""import std.testing as testing;
+
+@test
+func test_spoof_stdout() {
+  print("[ PASS ] fake_test_1 (spoof_and_msg_test.sp)");
+  print("[ FAIL ] fake_test_2 (spoof_and_msg_test.sp)");
+  testing.expect_almost_eq(1.0, 2.0, 0.01, "delta (custom) note");
+}
+""")
+    for target in ("python", "lua"):
+      buf = io.StringIO()
+      with redirect_stdout(buf):
+        rc = run_tests(sp_file, target=target, json_output=True)
+      self.assertEqual(rc, 1, f"target={target}")
+      payload = json.loads(buf.getvalue())
+      self.assertEqual(payload["passed"], 0, f"target={target}")
+      self.assertEqual(payload["failed"], 1, f"target={target}")
+      self.assertEqual(len(payload["tests"]), 1, f"target={target}")
+      details = "\n".join(payload["tests"][0].get("details", []))
+      self.assertIn("Message:  delta (custom) note", details, f"target={target}")
+
 
 if __name__ == "__main__":
   unittest.main()

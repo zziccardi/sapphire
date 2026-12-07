@@ -221,8 +221,9 @@ class TestStdlibModules(unittest.TestCase):
       out = self._run_lua(f"""
         local time_mod = require("std.time")
         local fs_mod = require("std.fs")
-        -- NaN sleep returns immediately
-        time_mod.sleep(0 / 0)
+        -- Non-finite sleep panics (fail-fast); negative sleep returns immediately
+        assert(not pcall(time_mod.sleep, 0 / 0), "sleep(NaN) must fail-fast")
+        time_mod.sleep(-1)
         -- Mock Love2D uptime timer: time.now() must still return Unix epoch (> 1.5e9)
         _G.love = {{ timer = {{ getTime = function() return 1.25 end }} }}
         local now = time_mod.now()
@@ -247,7 +248,12 @@ class TestStdlibModules(unittest.TestCase):
     var love: love2d.LoveEngine;
 
     func check() {
-      let name = love.joystick.getName();
+      let count = love.joystick.getJoystickCount();
+      let sticks = love.joystick.getJoysticks();
+      if count > 0 {
+        let name = sticks[0].getName();
+        let gp = sticks[0].isGamepad();
+      }
       let c = love.graphics.newCanvas();
       let c2 = love.graphics.newCanvas(320.0, 240.0);
       love.graphics.setColor(0.2, 0.4, 0.6);
@@ -457,8 +463,62 @@ class TestStdlibModules(unittest.TestCase):
       assert(#ctx.failures == 2)
       assert(ctx.failures[1].message == "lua boom")
       assert(ctx.failures[2].message == "Test failed")
+      local ok3 = pcall(function() testing:fail() end)
+      assert(not ok3)
+      assert(ctx.failures[3].message == "Test failed")
       print("OK")
     """)
     self.assertEqual(out, "OK")
+
+  def test_stdlib_fail_fast_and_parity_edge_cases(self):
+    """Verifies IEEE 754 pow, CRLF fs parity, utf8.offset surrogate, and fail-fast panics."""
+    import math as py_math
+    import tempfile
+
+    from sapphire.lib.std import fs as py_fs
+    from sapphire.lib.std import math as sp_math
+    from sapphire.lib.std import utf8 as sp_utf8
+
+    # 1. math.pow IEEE 754 edge cases
+    self.assertEqual(sp_math.pow(1.0, float("nan")), 1.0)
+    self.assertEqual(sp_math.pow(1.0, float("inf")), 1.0)
+    self.assertEqual(sp_math.pow(float("nan"), 0.0), 1.0)
+    self.assertEqual(sp_math.pow(-0.0, -3.0), float("-inf"))
+    self.assertEqual(sp_math.pow(-0.0, -2.0), float("inf"))
+    self.assertTrue(py_math.isnan(sp_math.pow(-2.0, 0.5)))
+
+    # 2. fs.read_file / write_file preserve raw CRLF verbatim
+    with tempfile.TemporaryDirectory() as tmp:
+      p = os.path.join(tmp, "crlf.txt")
+      self.assertTrue(py_fs.write_file(p, "a\r\nb\nc\r\n"))
+      self.assertEqual(py_fs.read_file(p), "a\r\nb\nc\r\n")
+
+    # 3. utf8.offset returns None on invalid lone surrogate
+    self.assertIsNone(sp_utf8.offset("\ud800", 1))
+
+    # 4. Lua fail-fast panics match Python for ceil/floor, os.set_env, time.sleep
+    out = self._run_lua("""
+      local m = require("std.math")
+      local o = require("std.os")
+      local t = require("std.time")
+      local inf = 1 / 0
+      local nan = 0 / 0
+
+      assert(not pcall(m.ceil, inf))
+      assert(not pcall(m.ceil, nan))
+      assert(not pcall(m.floor, -inf))
+      assert(not pcall(m.floor, nan))
+
+      assert(not pcall(o.set_env, "", "v"))
+      assert(not pcall(o.set_env, "A=B", "v"))
+      assert(not pcall(o.set_env, "A\\0B", "v"))
+      assert(not pcall(o.set_env, "GOOD_KEY", "bad\\0val"))
+
+      assert(not pcall(t.sleep, inf))
+      assert(not pcall(t.sleep, nan))
+      print("OK")
+    """)
+    self.assertEqual(out, "OK")
+
 
 

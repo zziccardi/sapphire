@@ -1795,6 +1795,12 @@ throwable exceptions in favor of:
   allows the compiler to enforce that all error variants are handled.
 * **Resource safety without `finally`**: Lexical RAII and arena destruction
   guarantee that resources are automatically cleaned up on scope exit.
+* **Fail-fast panics for contract violations**: While user code cannot throw or
+  catch exceptions, unrecoverable runtime contract violations (such as
+  out-of-bounds indexing, division by zero, non-finite float-to-`int`
+  conversions, or invalid arguments to non-optional standard-library functions
+  like `math.ceil`/`floor`, `os.set_env`, and `time.sleep`) halt immediately via
+  a runtime panic, consistent with systems languages such as Rust.
 
 ### Module-level and construction-contract encapsulation
 

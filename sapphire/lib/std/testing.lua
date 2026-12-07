@@ -16,7 +16,7 @@ function testing.TestContext.init(name)
 end
 testing.TestContext._new = testing.TestContext.init
 
-function testing.TestContext:record_failure(message, fatal, kind, expected, actual)
+function testing.TestContext:record_failure(message, fatal, kind, expected, actual, user_msg)
   local level = 3
   local info = debug.getinfo(level, "Sl")
   while info and (info.short_src:find("testing%.lua") or info.short_src:find("std[/\\]testing")) do
@@ -27,6 +27,7 @@ function testing.TestContext:record_failure(message, fatal, kind, expected, actu
   local lineno = info and info.currentline or 0
   table.insert(self.failures, {
     message = message,
+    user_message = (user_msg and user_msg ~= "") and tostring(user_msg) or "",
     filename = filename,
     lineno = lineno,
     fatal = fatal,
@@ -170,7 +171,7 @@ function testing.assert_true(cond, msg, extra)
   local ctx = testing.get_active_context()
   cond = unwrap(cond)
   if not cond then
-    ctx:record_failure(format_msg("Expected condition to be true", msg), true, "bool", true, cond)
+    ctx:record_failure(format_msg("Expected condition to be true", msg), true, "bool", true, cond, msg)
   else
     ctx.passed_assertions = ctx.passed_assertions + 1
   end
@@ -181,7 +182,7 @@ function testing.assert_false(cond, msg, extra)
   local ctx = testing.get_active_context()
   cond = unwrap(cond)
   if cond then
-    ctx:record_failure(format_msg("Expected condition to be false", msg), true, "bool", false, cond)
+    ctx:record_failure(format_msg("Expected condition to be false", msg), true, "bool", false, cond, msg)
   else
     ctx.passed_assertions = ctx.passed_assertions + 1
   end
@@ -193,7 +194,7 @@ function testing.assert_eq(actual, expected, msg, extra)
   actual = unwrap(actual)
   expected = unwrap(expected)
   if not deep_eq(actual, expected) then
-    ctx:record_failure(format_msg("Expected " .. repr(expected) .. ", got " .. repr(actual), msg), true, "eq", expected, actual)
+    ctx:record_failure(format_msg("Expected " .. repr(expected) .. ", got " .. repr(actual), msg), true, "eq", expected, actual, msg)
   else
     ctx.passed_assertions = ctx.passed_assertions + 1
   end
@@ -205,7 +206,7 @@ function testing.assert_ne(actual, expected, msg, extra)
   actual = unwrap(actual)
   expected = unwrap(expected)
   if deep_eq(actual, expected) then
-    ctx:record_failure(format_msg("Expected value to not equal " .. repr(expected), msg), true, "ne", "anything != " .. repr(expected), actual)
+    ctx:record_failure(format_msg("Expected value to not equal " .. repr(expected), msg), true, "ne", "anything != " .. repr(expected), actual, msg)
   else
     ctx.passed_assertions = ctx.passed_assertions + 1
   end
@@ -218,7 +219,7 @@ function testing.assert_almost_eq(a, b, eps, msg, extra)
   b = unwrap(b)
   local ctx = testing.get_active_context()
   if not (math.abs(a - b) <= eps) then
-    ctx:record_failure(format_msg("Expected " .. tostring(a) .. " to almost equal " .. tostring(b), msg), true, "almost_eq", b, a)
+    ctx:record_failure(format_msg("Expected " .. tostring(a) .. " to almost equal " .. tostring(b), msg), true, "almost_eq", b, a, msg)
   else
     ctx.passed_assertions = ctx.passed_assertions + 1
   end
@@ -228,7 +229,7 @@ function testing.assert_none(opt, msg, extra)
   opt, msg = normalize_args(opt, msg, extra)
   local ctx = testing.get_active_context()
   if not is_none(opt) then
-    ctx:record_failure(format_msg("Expected nil/None, got " .. tostring(unwrap(opt)), msg), true, "none", nil, unwrap(opt))
+    ctx:record_failure(format_msg("Expected nil/None, got " .. tostring(unwrap(opt)), msg), true, "none", nil, unwrap(opt), msg)
   else
     ctx.passed_assertions = ctx.passed_assertions + 1
   end
@@ -238,7 +239,7 @@ function testing.assert_not_none(opt, msg, extra)
   opt, msg = normalize_args(opt, msg, extra)
   local ctx = testing.get_active_context()
   if is_none(opt) then
-    ctx:record_failure(format_msg("Expected non-nil value, got nil", msg), true, "not_none", "<non-nil>", nil)
+    ctx:record_failure(format_msg("Expected non-nil value, got nil", msg), true, "not_none", "<non-nil>", nil, msg)
   else
     ctx.passed_assertions = ctx.passed_assertions + 1
     return unwrap(opt)
@@ -246,12 +247,14 @@ function testing.assert_not_none(opt, msg, extra)
 end
 
 function testing.fail(msg, extra)
-  if extra ~= nil then
+  if msg == testing then
+    msg = extra
+  elseif extra ~= nil then
     msg = extra
   end
   local ctx = testing.get_active_context()
   local message = (msg and msg ~= "") and tostring(msg) or "Test failed"
-  ctx:record_failure(message, true, "fail")
+  ctx:record_failure(message, true, "fail", nil, nil, msg)
 end
 
 function testing.expect_true(cond, msg, extra)
@@ -259,7 +262,7 @@ function testing.expect_true(cond, msg, extra)
   local ctx = testing.get_active_context()
   cond = unwrap(cond)
   if not cond then
-    ctx:record_failure(format_msg("Expected condition to be true", msg), false, "bool", true, cond)
+    ctx:record_failure(format_msg("Expected condition to be true", msg), false, "bool", true, cond, msg)
   else
     ctx.passed_assertions = ctx.passed_assertions + 1
   end
@@ -270,7 +273,7 @@ function testing.expect_false(cond, msg, extra)
   local ctx = testing.get_active_context()
   cond = unwrap(cond)
   if cond then
-    ctx:record_failure(format_msg("Expected condition to be false", msg), false, "bool", false, cond)
+    ctx:record_failure(format_msg("Expected condition to be false", msg), false, "bool", false, cond, msg)
   else
     ctx.passed_assertions = ctx.passed_assertions + 1
   end
@@ -282,7 +285,7 @@ function testing.expect_eq(actual, expected, msg, extra)
   actual = unwrap(actual)
   expected = unwrap(expected)
   if not deep_eq(actual, expected) then
-    ctx:record_failure(format_msg("Expected " .. repr(expected) .. ", got " .. repr(actual), msg), false, "eq", expected, actual)
+    ctx:record_failure(format_msg("Expected " .. repr(expected) .. ", got " .. repr(actual), msg), false, "eq", expected, actual, msg)
   else
     ctx.passed_assertions = ctx.passed_assertions + 1
   end
@@ -294,7 +297,7 @@ function testing.expect_ne(actual, expected, msg, extra)
   actual = unwrap(actual)
   expected = unwrap(expected)
   if deep_eq(actual, expected) then
-    ctx:record_failure(format_msg("Expected value to not equal " .. repr(expected), msg), false, "ne", "anything != " .. repr(expected), actual)
+    ctx:record_failure(format_msg("Expected value to not equal " .. repr(expected), msg), false, "ne", "anything != " .. repr(expected), actual, msg)
   else
     ctx.passed_assertions = ctx.passed_assertions + 1
   end
@@ -307,7 +310,7 @@ function testing.expect_almost_eq(a, b, eps, msg, extra)
   b = unwrap(b)
   local ctx = testing.get_active_context()
   if not (math.abs(a - b) <= eps) then
-    ctx:record_failure(format_msg("Expected " .. tostring(a) .. " to almost equal " .. tostring(b), msg), false, "almost_eq", b, a)
+    ctx:record_failure(format_msg("Expected " .. tostring(a) .. " to almost equal " .. tostring(b), msg), false, "almost_eq", b, a, msg)
   else
     ctx.passed_assertions = ctx.passed_assertions + 1
   end
@@ -317,7 +320,7 @@ function testing.expect_none(opt, msg, extra)
   opt, msg = normalize_args(opt, msg, extra)
   local ctx = testing.get_active_context()
   if not is_none(opt) then
-    ctx:record_failure(format_msg("Expected nil/None, got " .. tostring(unwrap(opt)), msg), false, "none", nil, unwrap(opt))
+    ctx:record_failure(format_msg("Expected nil/None, got " .. tostring(unwrap(opt)), msg), false, "none", nil, unwrap(opt), msg)
   else
     ctx.passed_assertions = ctx.passed_assertions + 1
   end
@@ -327,7 +330,7 @@ function testing.expect_not_none(opt, msg, extra)
   opt, msg = normalize_args(opt, msg, extra)
   local ctx = testing.get_active_context()
   if is_none(opt) then
-    ctx:record_failure(format_msg("Expected non-nil value, got nil", msg), false, "not_none", "<non-nil>", nil)
+    ctx:record_failure(format_msg("Expected non-nil value, got nil", msg), false, "not_none", "<non-nil>", nil, msg)
   else
     ctx.passed_assertions = ctx.passed_assertions + 1
   end

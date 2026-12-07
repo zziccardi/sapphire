@@ -36,6 +36,7 @@ class TestContext:
     kind: str = "generic",
     expected=None,
     actual=None,
+    user_message: str = "",
   ):
     if caller_frame is None:
       caller_frame = _caller_frame(2)
@@ -43,6 +44,7 @@ class TestContext:
     lineno = caller_frame.f_lineno if caller_frame else 0
     failure_info = {
       "message": message,
+      "user_message": user_message or "",
       "filename": filename,
       "lineno": lineno,
       "fatal": fatal,
@@ -167,6 +169,7 @@ def assert_true(cond: bool, msg: str = "", _caller=None):
       kind="bool",
       expected=True,
       actual=cond,
+      user_message=msg,
     )
   else:
     ctx.passed_assertions += 1
@@ -182,6 +185,7 @@ def assert_false(cond: bool, msg: str = "", _caller=None):
       kind="bool",
       expected=False,
       actual=cond,
+      user_message=msg,
     )
   else:
     ctx.passed_assertions += 1
@@ -197,6 +201,7 @@ def assert_eq(actual, expected, msg: str = "", _caller=None):
       kind="eq",
       expected=expected,
       actual=actual,
+      user_message=msg,
     )
   else:
     ctx.passed_assertions += 1
@@ -212,6 +217,7 @@ def assert_ne(actual, expected, msg: str = "", _caller=None):
       kind="ne",
       expected=f"anything != {expected!r}",
       actual=actual,
+      user_message=msg,
     )
   else:
     ctx.passed_assertions += 1
@@ -229,6 +235,7 @@ def assert_almost_eq(
       kind="almost_eq",
       expected=b,
       actual=a,
+      user_message=msg,
     )
   else:
     ctx.passed_assertions += 1
@@ -244,6 +251,7 @@ def assert_none(opt, msg: str = "", _caller=None):
       kind="none",
       expected=None,
       actual=opt,
+      user_message=msg,
     )
   else:
     ctx.passed_assertions += 1
@@ -259,6 +267,7 @@ def assert_not_none(opt, msg: str = "", _caller=None):
       kind="not_none",
       expected="<non-None>",
       actual=None,
+      user_message=msg,
     )
   else:
     ctx.passed_assertions += 1
@@ -272,6 +281,7 @@ def fail(msg: str = "", _caller=None):
     fatal=True,
     caller_frame=_caller or _caller_frame(1),
     kind="fail",
+    user_message=msg,
   )
 
 
@@ -285,6 +295,7 @@ def expect_true(cond: bool, msg: str = "", _caller=None):
       kind="bool",
       expected=True,
       actual=cond,
+      user_message=msg,
     )
   else:
     ctx.passed_assertions += 1
@@ -300,6 +311,7 @@ def expect_false(cond: bool, msg: str = "", _caller=None):
       kind="bool",
       expected=False,
       actual=cond,
+      user_message=msg,
     )
   else:
     ctx.passed_assertions += 1
@@ -315,6 +327,7 @@ def expect_eq(actual, expected, msg: str = "", _caller=None):
       kind="eq",
       expected=expected,
       actual=actual,
+      user_message=msg,
     )
   else:
     ctx.passed_assertions += 1
@@ -330,6 +343,7 @@ def expect_ne(actual, expected, msg: str = "", _caller=None):
       kind="ne",
       expected=f"anything != {expected!r}",
       actual=actual,
+      user_message=msg,
     )
   else:
     ctx.passed_assertions += 1
@@ -347,6 +361,7 @@ def expect_almost_eq(
       kind="almost_eq",
       expected=b,
       actual=a,
+      user_message=msg,
     )
   else:
     ctx.passed_assertions += 1
@@ -362,6 +377,7 @@ def expect_none(opt, msg: str = "", _caller=None):
       kind="none",
       expected=None,
       actual=opt,
+      user_message=msg,
     )
   else:
     ctx.passed_assertions += 1
@@ -377,6 +393,7 @@ def expect_not_none(opt, msg: str = "", _caller=None):
       kind="not_none",
       expected="<non-None>",
       actual=None,
+      user_message=msg,
     )
   else:
     ctx.passed_assertions += 1
