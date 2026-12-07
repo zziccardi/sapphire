@@ -314,22 +314,27 @@ class TestSignatureProviderIntegration(unittest.TestCase):
       "struct Outer {\n"
       "  var inner: Inner;\n"
       "}\n"
-      "func demo(o: Outer) {\n"
+      "struct Child : Outer {\n"
+      "  var extra: int;\n"
+      "}\n"
+      "func demo(o: Outer, c: Child) {\n"
       '  o.inner.add(1, "x");\n'
+      '  c.inner.add(2, "y");\n'
       "}\n"
     )
     uri = "file:///sig_chain.sp"
     ls = self._make_server_with_doc(uri, code)
-    res = SignatureProvider.provide_signature_help(
-      ls,
-      SignatureHelpParams(
-        text_document=TextDocumentIdentifier(uri=uri),
-        position=Position(line=10, character=17),
-      ),
-    )
-    self.assertIsNotNone(res)
-    self.assertEqual(res.active_parameter, 1)
-    self.assertIn("add(a: int, b: String)", res.signatures[0].label)
+    for ln in (13, 14):
+      res = SignatureProvider.provide_signature_help(
+        ls,
+        SignatureHelpParams(
+          text_document=TextDocumentIdentifier(uri=uri),
+          position=Position(line=ln, character=17),
+        ),
+      )
+      self.assertIsNotNone(res)
+      self.assertEqual(res.active_parameter, 1)
+      self.assertIn("add(a: int, b: String)", res.signatures[0].label)
 
 
 if __name__ == "__main__":

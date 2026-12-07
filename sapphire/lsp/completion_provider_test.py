@@ -372,34 +372,46 @@ class TestSignatureProvider(unittest.TestCase):
       "struct Outer {",
       "  var inner: Inner;",
       "}",
-      "func demo(o: Outer, m: [String: int]) {",
+      "struct Child : Outer {",
+      "  var extra: int;",
+      "}",
+      "func demo(o: Outer, c: Child, m: [String: int]) {",
       "  for k, v in m {",
       "    let t = v;",
       "  }",
       "  o.inner.",
+      "  c.inner.",
       "}",
     ])
     uri = "file:///chain_and_lifecycle.sp"
     ls = _make_ls(uri, code)
 
-    # 1. Chained dot completion on `o.inner.`
+    # 1. Chained dot completion on `o.inner.` and inherited `c.inner.`
     res = CompletionProvider.provide_completion(
       ls,
       CompletionParams(
         text_document=TextDocumentIdentifier(uri=uri),
-        position=Position(line=10, character=10),
+        position=Position(line=13, character=10),
       ),
     )
     self.assertIn("score", {item.label for item in res.items})
+    res_inh = CompletionProvider.provide_completion(
+      ls,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=14, character=10),
+      ),
+    )
+    self.assertIn("score", {item.label for item in res_inh.items})
 
     # 2. Hover on `k` in `for k, v in m` reports `k` (not `v`)
-    valid_code = code.replace("  o.inner.\n", "")
+    valid_code = code.replace("  o.inner.\n  c.inner.\n", "")
     _edit_doc(ls, uri, valid_code)
     hov_k = HoverProvider.provide_hover(
       ls,
       HoverParams(
         text_document=TextDocumentIdentifier(uri=uri),
-        position=Position(line=7, character=6),
+        position=Position(line=10, character=6),
       ),
       find_node_fn=find_node_at_position,
     )
