@@ -771,64 +771,6 @@ class LuaExprMixin(_LuaTranspilerBase):
       self.visit(node.receiver)
       self.emit(f".{member_name}")
 
-  def _save_nested_fn_state(self) -> dict[str, Any]:
-    """Saves outer RAII, loop, match, and writeback state before a nested
-    function
-    body.
-    """
-    saved = {
-      "destructor_stack": self.destructor_stack,
-      "loop_destructor_depth": self.loop_destructor_depth,
-      "moved_vars": self.moved_vars,
-      "_var_branch_depth": self._var_branch_depth,
-      "_pending_null_vars": self._pending_null_vars,
-      "_pending_unconditional_null_vars": self._pending_unconditional_null_vars,
-      "_branch_depth": self._branch_depth,
-      "_current_match_target": self._current_match_target,
-      "_current_match_done_flag": self._current_match_done_flag,
-      "_match_loop_depth": self._match_loop_depth,
-      "_unwrap_writebacks": self._unwrap_writebacks,
-      "_loop_stack": self._loop_stack,
-      "_plain_local_containers": self._plain_local_containers,
-      "_in_del_repeat": self._in_del_repeat,
-    }
-    self.destructor_stack = []
-    self.loop_destructor_depth = []
-    self.moved_vars = set()
-    self._var_branch_depth = {}
-    self._pending_null_vars = []
-    self._pending_unconditional_null_vars = []
-    self._branch_depth = 0
-    self._current_match_target = None
-    self._current_match_done_flag = None
-    self._match_loop_depth = 0
-    self._unwrap_writebacks = {}
-    self._loop_stack = []
-    self._plain_local_containers = set()
-    self._in_del_repeat = False
-    return saved
-
-  def _restore_nested_fn_state(self, saved: dict[str, Any]) -> None:
-    """Restores outer RAII, loop, match, and writeback state after a nested
-    function body.
-    """
-    self.destructor_stack = saved["destructor_stack"]
-    self.loop_destructor_depth = saved["loop_destructor_depth"]
-    self.moved_vars = saved["moved_vars"]
-    self._var_branch_depth = saved["_var_branch_depth"]
-    self._pending_null_vars = saved["_pending_null_vars"]
-    self._pending_unconditional_null_vars = saved[
-      "_pending_unconditional_null_vars"
-    ]
-    self._branch_depth = saved["_branch_depth"]
-    self._current_match_target = saved["_current_match_target"]
-    self._current_match_done_flag = saved["_current_match_done_flag"]
-    self._match_loop_depth = saved["_match_loop_depth"]
-    self._unwrap_writebacks = saved["_unwrap_writebacks"]
-    self._loop_stack = saved["_loop_stack"]
-    self._plain_local_containers = saved["_plain_local_containers"]
-    self._in_del_repeat = saved["_in_del_repeat"]
-
   def visit_CloneNode(self, node: CloneNode) -> None:
     if id(node) in self._lifted_short_circuits:
       self.emit(self._lifted_short_circuits[id(node)])
@@ -839,11 +781,8 @@ class LuaExprMixin(_LuaTranspilerBase):
     if node.initializer_block:
       self.emit(", function(self)")
       self.indent()
-      saved = self._save_nested_fn_state()
-      try:
+      with self.scoped_function_state():
         self.visit(BlockNode(node.initializer_block))
-      finally:
-        self._restore_nested_fn_state(saved)
       self.dedent()
       self.newline()
       self.emit("end")
@@ -906,14 +845,10 @@ class LuaExprMixin(_LuaTranspilerBase):
     params = [self._mangle_name(p.name) for p in node.parameters]
     self.emit(f"(function({', '.join(params)})")
     self.indent()
-    saved = self._save_nested_fn_state()
-    prev_id_map = (
-      self._identifier_map.copy() if self._module_ns_names else None
-    )
-    if prev_id_map is not None:
-      for p in node.parameters:
-        self._identifier_map.pop(p.name, None)
-    try:
+    with (
+      self.scoped_function_state(),
+      self.shadow_local_names(p.name for p in node.parameters),
+    ):
       if isinstance(node.body, BlockNode):
         self.visit(node.body)
       else:
@@ -922,10 +857,6 @@ class LuaExprMixin(_LuaTranspilerBase):
         self.newline()
         self.emit("return ")
         self.visit(node.body)
-    finally:
-      if prev_id_map is not None:
-        self._identifier_map = prev_id_map
-      self._restore_nested_fn_state(saved)
     self.dedent()
     self.newline()
     self.emit("end)")

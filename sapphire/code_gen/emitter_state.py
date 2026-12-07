@@ -78,3 +78,100 @@ class EmitterState:
   current_match_done_flag: str | None = None
   match_loop_depth: int = 0
   unwrap_writebacks: dict[str, Any] = field(default_factory=dict)
+  in_del_repeat: bool = False
+
+
+@dataclass(slots=True)
+class BranchFrame:
+  """Snapshot of per-branch emitter state restored on branch exit."""
+
+  lifted_short_circuits: dict[int, str]
+  lifted_matches: dict[int, str]
+  identifier_map: dict[str, str]
+
+  @classmethod
+  def capture(cls, state: EmitterState) -> "BranchFrame":
+    return cls(
+      lifted_short_circuits=dict(state.lifted_short_circuits),
+      lifted_matches=dict(state.lifted_matches),
+      identifier_map=dict(state.identifier_map),
+    )
+
+  def restore(self, state: EmitterState) -> None:
+    state.lifted_short_circuits = self.lifted_short_circuits
+    state.lifted_matches = self.lifted_matches
+    state.identifier_map = self.identifier_map
+
+
+@dataclass(slots=True)
+class FunctionFrame:
+  """Snapshot of per-function emitter state restored after nested functions."""
+
+  destructor_stack: list[list[str]]
+  loop_destructor_depth: list[int]
+  moved_vars: set[str]
+  var_branch_depth: dict[str, int]
+  pending_null_vars: list[str]
+  pending_unconditional_null_vars: list[str]
+  branch_depth: int
+  current_match_target: str | None
+  current_match_done_flag: str | None
+  match_loop_depth: int
+  unwrap_writebacks: dict[str, Any]
+  lifted_short_circuits: dict[int, str]
+  lifted_matches: dict[int, str]
+  identifier_map: dict[str, str]
+  in_del_repeat: bool
+
+  @classmethod
+  def capture(cls, state: EmitterState) -> "FunctionFrame":
+    return cls(
+      destructor_stack=state.destructor_stack,
+      loop_destructor_depth=state.loop_destructor_depth,
+      moved_vars=state.moved_vars,
+      var_branch_depth=state.var_branch_depth,
+      pending_null_vars=state.pending_null_vars,
+      pending_unconditional_null_vars=state.pending_unconditional_null_vars,
+      branch_depth=state.branch_depth,
+      current_match_target=state.current_match_target,
+      current_match_done_flag=state.current_match_done_flag,
+      match_loop_depth=state.match_loop_depth,
+      unwrap_writebacks=state.unwrap_writebacks,
+      lifted_short_circuits=dict(state.lifted_short_circuits),
+      lifted_matches=dict(state.lifted_matches),
+      identifier_map=dict(state.identifier_map),
+      in_del_repeat=state.in_del_repeat,
+    )
+
+  def reset_for_nested(self, state: EmitterState) -> None:
+    state.destructor_stack = []
+    state.loop_destructor_depth = []
+    state.moved_vars = set()
+    state.var_branch_depth = {}
+    state.pending_null_vars = []
+    state.pending_unconditional_null_vars = []
+    state.branch_depth = 0
+    state.current_match_target = None
+    state.current_match_done_flag = None
+    state.match_loop_depth = 0
+    state.unwrap_writebacks = {}
+    state.in_del_repeat = False
+
+  def restore(self, state: EmitterState) -> None:
+    state.destructor_stack = self.destructor_stack
+    state.loop_destructor_depth = self.loop_destructor_depth
+    state.moved_vars = self.moved_vars
+    state.var_branch_depth = self.var_branch_depth
+    state.pending_null_vars = self.pending_null_vars
+    state.pending_unconditional_null_vars = (
+      self.pending_unconditional_null_vars
+    )
+    state.branch_depth = self.branch_depth
+    state.current_match_target = self.current_match_target
+    state.current_match_done_flag = self.current_match_done_flag
+    state.match_loop_depth = self.match_loop_depth
+    state.unwrap_writebacks = self.unwrap_writebacks
+    state.lifted_short_circuits = self.lifted_short_circuits
+    state.lifted_matches = self.lifted_matches
+    state.identifier_map = self.identifier_map
+    state.in_del_repeat = self.in_del_repeat
