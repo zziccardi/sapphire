@@ -557,6 +557,15 @@ class SapphireListener(ParseTreeListener):
         pass
 
 
+    # Enter a parse tree produced by SapphireParser#PostfixExpr.
+    def enterPostfixExpr(self, ctx:SapphireParser.PostfixExprContext):
+        pass
+
+    # Exit a parse tree produced by SapphireParser#PostfixExpr.
+    def exitPostfixExpr(self, ctx:SapphireParser.PostfixExprContext):
+        pass
+
+
     # Enter a parse tree produced by SapphireParser#MultiplicativeExpr.
     def enterMultiplicativeExpr(self, ctx:SapphireParser.MultiplicativeExprContext):
         pass
@@ -608,15 +617,6 @@ class SapphireListener(ParseTreeListener):
 
     # Exit a parse tree produced by SapphireParser#CastExpr.
     def exitCastExpr(self, ctx:SapphireParser.CastExprContext):
-        pass
-
-
-    # Enter a parse tree produced by SapphireParser#PrimaryExpr.
-    def enterPrimaryExpr(self, ctx:SapphireParser.PrimaryExprContext):
-        pass
-
-    # Exit a parse tree produced by SapphireParser#PrimaryExpr.
-    def exitPrimaryExpr(self, ctx:SapphireParser.PrimaryExprContext):
         pass
 
 

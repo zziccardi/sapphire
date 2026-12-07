@@ -314,6 +314,11 @@ class SapphireVisitor(ParseTreeVisitor):
         return self.visitChildren(ctx)
 
 
+    # Visit a parse tree produced by SapphireParser#PostfixExpr.
+    def visitPostfixExpr(self, ctx:SapphireParser.PostfixExprContext):
+        return self.visitChildren(ctx)
+
+
     # Visit a parse tree produced by SapphireParser#MultiplicativeExpr.
     def visitMultiplicativeExpr(self, ctx:SapphireParser.MultiplicativeExprContext):
         return self.visitChildren(ctx)
@@ -341,11 +346,6 @@ class SapphireVisitor(ParseTreeVisitor):
 
     # Visit a parse tree produced by SapphireParser#CastExpr.
     def visitCastExpr(self, ctx:SapphireParser.CastExprContext):
-        return self.visitChildren(ctx)
-
-
-    # Visit a parse tree produced by SapphireParser#PrimaryExpr.
-    def visitPrimaryExpr(self, ctx:SapphireParser.PrimaryExprContext):
         return self.visitChildren(ctx)
 
 
