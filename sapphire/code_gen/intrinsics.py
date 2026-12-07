@@ -540,8 +540,8 @@ def _emit_str_split_lua(transpiler: Any, node: CallNode) -> None:
 def _emit_str_contains_py(transpiler: Any, node: CallNode) -> None:
   recv = _member_receiver(node)
   arg_expr = node.arguments[0].expr
-  if isinstance(recv, IdentifierNode) or isinstance(
-    arg_expr, (IdentifierNode, LiteralNode)
+  if isinstance(recv, (IdentifierNode, LiteralNode)) or isinstance(
+    arg_expr, LiteralNode
   ):
     transpiler.emit("(")
     transpiler.visit(arg_expr)

@@ -48,6 +48,8 @@ from sapphire.semantics.symbol_table import (
   StringType,
   StructSymbol,
   StructType,
+  Symbol,
+  TraitType,
   Type,
   VariableSymbol,
   WeakRefType,
@@ -184,6 +186,21 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       return BasicTypeNode("Coroutine", type_args=t_args)
     if isinstance(t, NoneType):
       return BasicTypeNode("void")
+    if isinstance(t, (TraitType, StructType, EnumType)):
+      if self.symbol_table.lookup_type(t.name) is t:
+        return BasicTypeNode(t.name)
+      # Find an imported module alias exporting this exact type object.
+      root_scope = self.symbol_table.current_scope
+      while root_scope.parent:
+        root_scope = root_scope.parent
+      for mod_name, sym in root_scope.symbols.items():
+        if isinstance(sym, ModuleSymbol):
+          for exp_name, exp_val in sym.exports.items():
+            if exp_val is t or (
+              isinstance(exp_val, Symbol) and exp_val.symbol_type is t
+            ):
+              return BasicTypeNode(f"{mod_name}.{exp_name}")
+      return BasicTypeNode(t.name)
     return BasicTypeNode(str(t))
 
   def _try_monomorphize_generic_call(self, node: CallNode) -> None:
@@ -534,7 +551,13 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           if isinstance(
             root_sym, VariableSymbol
           ) and ArenaChecker.is_reference_type(root_sym.symbol_type):
-            if any(
+            if callee_dynamic:
+              self.error(
+                f"Cannot invoke method '{node.callee.member}' on mutable "
+                f"global '{root}' via dynamic or higher-order callee.",
+                node=node,
+              )
+            elif any(
               root in callee_transitive.get(k, set()) for k in matching_keys
             ):
               self.error(
@@ -824,6 +847,18 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       if (
         isinstance(effective_arg_type, ArrayType)
         and isinstance(param_type, ArrayType)
+        and effective_arg_type.is_fixed_size != param_type.is_fixed_size
+      ):
+        self.error(
+          f"Argument type mismatch at position {idx + 1}. "
+          f"Expected '{param_type}', got '{arg_type}' "
+          "(cannot pass fixed-size array to dynamic 'var' array parameter "
+          "or vice versa).",
+          node=arg,
+        )
+      elif (
+        isinstance(effective_arg_type, ArrayType)
+        and isinstance(param_type, ArrayType)
         and not isinstance(effective_arg_type.element_type, NoneType)
         and not isinstance(param_type.element_type, NoneType)
         and not param_type.element_type.is_compatible(
@@ -854,6 +889,18 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           f"Expected '{param_type}', got '{arg_type}' "
           "(mutable 'var' map parameters are invariant in their key/value "
           "types).",
+          node=arg,
+        )
+      elif (
+        isinstance(effective_arg_type, PrimitiveType)
+        and isinstance(param_type, PrimitiveType)
+        and effective_arg_type != param_type
+      ):
+        self.error(
+          f"Argument type mismatch at position {idx + 1}. "
+          f"Expected '{param_type}', got '{arg_type}' "
+          "(mutable 'var' primitive parameters require an exact invariant "
+          "type).",
           node=arg,
         )
 

@@ -31,7 +31,13 @@ else
 end
 
 function time_mod.sleep(seconds)
-  if not (type(seconds) == "number" and seconds > 0) then
+  if type(seconds) ~= "number" then
+    return
+  end
+  if seconds ~= seconds or seconds == math.huge or seconds == -math.huge then
+    error("time.sleep: duration must be a finite number", 2)
+  end
+  if seconds <= 0 then
     return
   end
   if _G.love and _G.love.timer and _G.love.timer.sleep then

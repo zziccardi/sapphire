@@ -1,15 +1,16 @@
-"""Experimental LLVM IR code-generation backend for Sapphire ASTs.
+"""Experimental LLVM IR placeholder backend for Sapphire ASTs.
 
-Current state:
-  This module provides an experimental `LLVMTranspiler` that lowers type-checked
-  Sapphire AST nodes into LLVM IR using `llvmlite`. It supports top-level
-  declarations, functions, primitive types (`int` -> `i64`, `float` -> `double`,
-  `bool` -> `i1`, `void`), stack-allocated local variables (`alloca` / `load` /
-  `store`), integer/float arithmetic with implicit type promotion, basic block
-  termination safeguards, and struct aggregate types.
+Status:
+  This module is an experimental proof-of-concept placeholder using `llvmlite`.
+  It is intentionally NOT maintained to track new Sapphire language features;
+  production native compilation will be implemented in the planned Rust-based
+  compiler targeting LLVM IR directly.
 
-  High-level features requiring dynamic runtime libraries (e.g. pattern
-  matching, traits, lambdas) are currently unimplemented and gracefully raise
+  Current minimal scope covers top-level declarations, functions, primitive
+  types (`int` -> `i64`, `float` -> `double`, `bool` -> `i1`, `void`),
+  stack-allocated local variables (`alloca` / `load` / `store`), integer/float
+  arithmetic with implicit type promotion, basic block termination safeguards,
+  and simple struct aggregate types. Unimplemented features raise
   `NotImplementedError`.
 
 Key benefits of outputting to LLVM IR:

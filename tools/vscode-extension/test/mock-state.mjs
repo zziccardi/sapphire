@@ -1,5 +1,7 @@
 export const mockState = {
   workspaceFolders: undefined,
+  activeTextEditor: undefined,
+  configListeners: [],
   config: {
     'lsp.path': 'sapphire'
   },
@@ -12,6 +14,8 @@ export const mockState = {
   outputLines: [],
   reset() {
     this.workspaceFolders = undefined;
+    this.activeTextEditor = undefined;
+    this.configListeners = [];
     this.config = {
       'lsp.path': 'sapphire'
     };

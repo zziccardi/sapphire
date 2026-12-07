@@ -225,7 +225,19 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
         if lval_path is not None:
           is_local_borrow = True
           if node.is_mutable:
+            freeze_reason = self.get_frozen_lvalue_reason(
+              lval_path[0], lval_path[1]
+            )
+            if freeze_reason is not None:
+              self.error(
+                f"Cannot mutably borrow '{lval_path[0]}' while it is frozen "
+                f"by {freeze_reason} (mutable aliasing violation).",
+                node=node,
+              )
             self._check_borrow_source_mutable(expr_node, node)
+          root_src = self.symbol_table.lookup(lval_path[0])
+          if isinstance(root_src, VariableSymbol):
+            sym.borrow_source_symbol = root_src
           sym.is_borrowed_unwrap = True
           sym.is_borrowed_local = True
           self.context.borrowed_decls.add(node)
@@ -265,6 +277,8 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
     while isinstance(cur, (MemberAccessNode, IndexExprNode)):
       if isinstance(cur, MemberAccessNode):
         recv_type = self.node_types.get(cur.receiver)
+        if isinstance(recv_type, RefType):
+          recv_type = recv_type.inner_type
         if isinstance(recv_type, StructType):
           field_info = recv_type.fields.get(cur.member)
           if field_info is not None and not field_info.is_mutable:
@@ -491,13 +505,17 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
         )
       if node.op == "+=" and isinstance(target_type, StringType):
         self.context.string_concats.add(node)
-      elif node.op in ("-=", "*=", "/=", "%=") and isinstance(
-        target_type, StringType
-      ):
-        self.error(
-          f"Arithmetic operator '{node.op}' requires numeric types.",
-          node=node,
-        )
+      elif node.op in ("+=", "-=", "*=", "/=", "%="):
+        if not (
+          isinstance(target_type, PrimitiveType)
+          and target_type.name in ("int", "float")
+        ):
+          self.error(
+            f"Arithmetic operator '{node.op}' requires numeric types"
+            + (" (or 'String' for '+=')" if node.op == "+=" else "")
+            + f", got '{target_type}'.",
+            node=node,
+          )
       self._check_value_ownership_transfer(expr_node, expr_type, node=node)
       self._update_assignment_target(target, target_type, expr_node, node)
 
@@ -924,6 +942,13 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
     actual_types = [self.visit(e) for e in expr_nodes]
     for e_node, a_type in zip(expr_nodes, actual_types, strict=False):
       self._check_value_ownership_transfer(e_node, a_type, node=node)
+      ArenaChecker.validate_stack_borrow_return_escape(
+        self.symbol_table,
+        self.current_function_scope,
+        e_node,
+        lambda msg, n: self.error(msg, node=n),
+        checker=self,
+      )
 
     if isinstance(expected_yield, NoneType):
       if len(actual_types) > 1:

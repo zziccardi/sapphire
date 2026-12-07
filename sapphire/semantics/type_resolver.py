@@ -13,6 +13,7 @@ from sapphire.parser.ast import (
   ForNode,
   FuncDeclNode,
   FunctionTypeNode,
+  GuardStmtNode,
   IdentifierNode,
   IfNode,
   ImplBlockNode,
@@ -1005,6 +1006,18 @@ class TypeResolverMixin(_TypeCheckerBase):
         walk(node.then_block)
         local_names.clear()
         local_names.update(saved)
+        walk(node.else_block)
+        return
+      if isinstance(node, GuardStmtNode):
+        for clause in node.clauses:
+          if clause.binding is not None:
+            walk(clause.binding.expr)
+            if clause.binding.is_mutable:
+              record_mutated(clause.binding.expr)
+            for n in clause.binding.let_names or [clause.binding.let_name]:
+              local_names.add(n)
+          if clause.condition is not None:
+            walk(clause.condition)
         walk(node.else_block)
         return
       if isinstance(node, ForNode):

@@ -130,6 +130,9 @@ class SignatureProvider:
     n = len(text_before_cursor)
     i = 0
     in_string: str | None = None
+    in_fstring = False
+    fstring_brace_stack: list[int] = []
+    angle_depth = 0
     in_line_comment = False
     in_block_comment = False
 
@@ -153,8 +156,18 @@ class SignatureProvider:
         if ch == "\\" and i + 1 < n:
           i += 2
           continue
+        if in_fstring and ch == "{":
+          if nxt == "{":
+            i += 2
+            continue
+          fstring_brace_stack.append(len(stack))
+          in_string = None
+          in_fstring = False
+          i += 1
+          continue
         if ch == in_string:
           in_string = None
+          in_fstring = False
         i += 1
         continue
 
@@ -166,18 +179,43 @@ class SignatureProvider:
         in_block_comment = True
         i += 2
         continue
+      if ch == "f" and nxt == '"':
+        in_string = '"'
+        in_fstring = True
+        i += 2
+        continue
       if ch in ('"', "'"):
         in_string = ch
+        in_fstring = False
         i += 1
         continue
 
-      if ch in ("(", "[", "{"):
-        stack.append([ch, i, 0])
+      if (
+        ch == "}"
+        and fstring_brace_stack
+        and len(stack) == fstring_brace_stack[-1]
+      ):
+        fstring_brace_stack.pop()
+        in_string = '"'
+        in_fstring = True
+        i += 1
+        continue
+
+      if ch == "<":
+        # Track likely generic type-argument lists (e.g. Map<int, String>)
+        prev_ch = text_before_cursor[i - 1] if i > 0 else ""
+        if prev_ch.isalnum() or prev_ch in ("_", ">", "]"):
+          angle_depth += 1
+      elif ch == ">" and angle_depth > 0:
+        angle_depth -= 1
+      elif ch in ("(", "[", "{"):
+        stack.append([ch, i, 0, angle_depth])
+        angle_depth = 0
       elif ch in (")", "]", "}"):
         expected = matching[ch]
         if stack and stack[-1][0] == expected:
-          stack.pop()
-      elif ch == "," and stack and stack[-1][0] == "(":
+          angle_depth = stack.pop()[3]
+      elif ch == "," and angle_depth == 0 and stack and stack[-1][0] == "(":
         stack[-1][2] += 1
       i += 1
 
@@ -194,12 +232,12 @@ class SignatureProvider:
 
     callee_text = _strip_trailing_type_args(text_before_cursor[:call_end_index])
     match = re.search(
-      r"([a-zA-Z_][a-zA-Z0-9_]*(?:\s*\.\s*[a-zA-Z_][a-zA-Z0-9_]*)*)$",
+      r"([a-zA-Z_][a-zA-Z0-9_]*(?:[ \t]*\.[ \t]*[a-zA-Z_][a-zA-Z0-9_]*)*)$",
       callee_text,
     )
     if not match:
       return None
-    callee_name = re.sub(r"\s*\.\s*", ".", match.group(1))
+    callee_name = re.sub(r"[ \t]*\.[ \t]*", ".", match.group(1))
     return callee_name, commas
 
   @staticmethod
@@ -238,32 +276,36 @@ class SignatureProvider:
     sym_table: Any,
     node_types: dict,
   ) -> tuple[FunctionType | None, str]:
-    """Resolves a dotted `obj.method` or `mod.func` call to its FunctionType and
-    display name.
+    """Resolves a dotted `obj.method`, `a.b.method`, or `mod.func` call to its
+    FunctionType and display name.
     """
     parts = callee_name.split(".")
-    obj_name = parts[-2]
+    root_name = parts[0]
+    hops = parts[1:-1]
     method_name = parts[-1]
     ast = ls.ast_cache.get(uri)
 
     # Check imported module exports first (`math.sqrt(`, `mod.Struct(`).
-    mod_sym = sym_table.lookup(obj_name)
-    if isinstance(mod_sym, ModuleSymbol):
+    mod_sym = sym_table.lookup(root_name)
+    if isinstance(mod_sym, ModuleSymbol) and not hops:
       func_type = cls._resolve_module_export_callable(mod_sym, method_name)
       return func_type, method_name
 
     receiver_type = None
-    if obj_name == "self":
+    active_mod_sym: ModuleSymbol | None = (
+      mod_sym if isinstance(mod_sym, ModuleSymbol) else None
+    )
+    if root_name == "self":
       receiver_type = _find_enclosing_impl_struct(ast, sym_table, line)
 
     if receiver_type is None and ast is not None:
-      decl_node = _find_local_decl(ast, obj_name, line)
+      decl_node = _find_local_decl(ast, root_name, line)
       if decl_node is not None:
         if (
           isinstance(decl_node, (VarDeclNode, HeaderBindingNode))
-          and obj_name in decl_node.binding_types
+          and root_name in decl_node.binding_types
         ):
-          receiver_type = decl_node.binding_types[obj_name]
+          receiver_type = decl_node.binding_types[root_name]
         else:
           receiver_type = node_types.get(decl_node)
 
@@ -272,7 +314,7 @@ class SignatureProvider:
       for node in node_types.keys():
         if (
           isinstance(node, (VarDeclNode, HeaderBindingNode))
-          and obj_name in node.binding_types
+          and root_name in node.binding_types
         ):
           s_line = node.start_line or (
             node.name_span.line if node.name_span is not None else None
@@ -280,10 +322,10 @@ class SignatureProvider:
           dist = abs(s_line - line) if s_line else 0
           if dist < min_dist:
             min_dist = dist
-            receiver_type = node.binding_types[obj_name]
+            receiver_type = node.binding_types[root_name]
           continue
         n_name = _node_binding_name(node) if isinstance(node, ASTNode) else None
-        if n_name == obj_name:
+        if n_name == root_name:
           s_line = node.start_line or (
             node.name_span.line if node.name_span is not None else None
           )
@@ -293,11 +335,25 @@ class SignatureProvider:
             receiver_type = node_types.get(node)
 
     if not receiver_type:
-      sym = sym_table.lookup(obj_name)
+      sym = sym_table.lookup(root_name)
       if sym is not None:
         receiver_type = sym.symbol_type
     if not receiver_type:  # pragma: no cover
-      receiver_type = sym_table.lookup_type(obj_name)
+      receiver_type = sym_table.lookup_type(root_name)
+
+    from sapphire.lsp.completion_provider import resolve_member_chain
+
+    receiver_type, active_mod_sym, ok = resolve_member_chain(
+      receiver_type, active_mod_sym, hops, sym_table
+    )
+    if not ok:
+      return None, method_name
+
+    if active_mod_sym is not None:
+      func_type = cls._resolve_module_export_callable(
+        active_mod_sym, method_name
+      )
+      return func_type, method_name
 
     if not receiver_type:
       return None, method_name

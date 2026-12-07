@@ -15,7 +15,10 @@ def _is_utf8_cont(b: int) -> bool:
 
 
 def offset(s: str, n: int, i: int | None = None) -> int | None:
-  raw = s.encode("utf-8")
+  try:
+    raw = s.encode("utf-8")
+  except UnicodeEncodeError:
+    return None
   slen = len(raw)
   if i is None:
     i = 1 if n >= 0 else slen + 1

@@ -194,7 +194,10 @@ def _format_python_failure(f: dict, sp_file: str, sp_line_map: dict) -> str:
   if kind in ("eq", "ne", "almost_eq", "bool", "none", "not_none"):
     lines_out.append(f"  Expected: {expected!r}")
     lines_out.append(f"  Actual:   {actual!r}")
-    if user_msg:
+    if "user_message" in f:
+      if f["user_message"]:
+        lines_out.append(f"  Message:  {f['user_message']}")
+    elif user_msg:
       user_only = re.sub(r"^[^(]+ \((.+)\)$", r"\1", user_msg)
       if user_only != user_msg:
         lines_out.append(f"  Message:  {user_only}")
@@ -525,7 +528,9 @@ def _build_python_test_harness(
 
 
 def _report_python_test_results(
-  sp_file: str, payload: dict[str, Any]
+  sp_file: str,
+  payload: dict[str, Any],
+  records_out: list[dict[str, Any]] | None = None,
 ) -> tuple[int, int, list[str]]:
   """Prints formatted pass/fail output for results returned by the subprocess.
   """
@@ -543,24 +548,85 @@ def _report_python_test_results(
     if status == "pass":
       passed += 1
       print(f"[ PASS ] {label} ({base_name})")
+      if records_out is not None:
+        records_out.append(
+          {
+            "status": "pass",
+            "name": f"{label} ({base_name})",
+            "file": sp_file,
+          }
+        )
     elif status == "error":
       failed += 1
       msg = item.get("message") or "Unknown error"
       kind = item.get("error_kind")
       if kind == "instantiation":
-        print(f"[ FAIL ] {label} ({msg})")
+        name_hdr = f"{label} ({msg})"
+        print(f"[ FAIL ] {name_hdr}")
         logs.append(f"{label}: {msg}")
+        details: list[str] = []
       elif kind == "setup":
-        print(f"[ FAIL ] {label} ({msg})")
+        name_hdr = f"{label} ({msg})"
+        print(f"[ FAIL ] {name_hdr}")
+        details = []
       else:
-        print(f"[ FAIL ] {label} ({base_name})")
+        name_hdr = f"{label} ({base_name})"
+        print(f"[ FAIL ] {name_hdr}")
         print(f"  {msg}")
         logs.append(msg)
+        details = [msg]
+      if records_out is not None:
+        records_out.append(
+          {
+            "status": "fail",
+            "name": name_hdr,
+            "file": sp_file,
+            "details": details,
+          }
+        )
     else:
       failed += 1
-      _print_python_test_failures(
-        label, sp_file, item.get("failures", []), item.get("err"), sp_line_map
-      )
+      failures = item.get("failures", [])
+      err = item.get("err")
+      _print_python_test_failures(label, sp_file, failures, err, sp_line_map)
+      if records_out is not None:
+        all_fails = list(failures)
+        if err and not any(f.get("fatal") for f in all_fails):
+          all_fails.append(
+            {
+              "message": err,
+              "lineno": 0,
+              "filename": sp_file,
+              "kind": "generic",
+            }
+          )
+        header_line = 0
+        for f in all_fails:
+          ln = _resolve_sp_lineno(sp_line_map, f.get("lineno", 0))
+          if ln > 0:
+            header_line = ln
+            break
+        name_hdr = (
+          f"{label} ({base_name}:{header_line})"
+          if header_line > 0
+          else f"{label} ({base_name})"
+        )
+        detail_lines: list[str] = []
+        for f in all_fails:
+          for ln_txt in _format_python_failure(
+            f, sp_file, sp_line_map
+          ).splitlines():
+            stripped = ln_txt.strip()
+            if stripped:
+              detail_lines.append(stripped)
+        records_out.append(
+          {
+            "status": "fail",
+            "name": name_hdr,
+            "file": sp_file,
+            "details": detail_lines,
+          }
+        )
 
   return passed, failed, logs
 
@@ -570,6 +636,7 @@ def run_tests_python(
   standalone_tests: list[str],
   suite_tests: dict[str, list[str]],
   filter_pattern: str | None = None,
+  records_out: list[dict[str, Any]] | None = None,
 ) -> tuple[int, int, list[str]]:
   """Executes discovered tests in an isolated Python subprocess."""
   stem = os.path.splitext(os.path.basename(sp_file))[0]
@@ -588,6 +655,15 @@ def run_tests_python(
       print(f"[ FAIL ] {os.path.basename(sp_file)} (transpilation failed)")
       for line in str(e).splitlines():
         print(f"  {line}")
+      if records_out is not None:
+        records_out.append(
+          {
+            "status": "fail",
+            "name": f"{os.path.basename(sp_file)} (transpilation failed)",
+            "file": sp_file,
+            "details": [ln.strip() for ln in str(e).splitlines() if ln.strip()],
+          }
+        )
       return 0, 1, [f"Transpilation failed: {e}"]
 
     result_json = os.path.join(tmp_dir, f"{stem}.result.json")
@@ -624,7 +700,9 @@ def run_tests_python(
     with open(result_json, encoding="utf-8") as f:
       payload = json.load(f)
 
-    passed, failed, logs = _report_python_test_results(sp_file, payload)
+    passed, failed, logs = _report_python_test_results(
+      sp_file, payload, records_out=records_out
+    )
     if res.returncode != 0 and failed == 0:  # pragma: no cover
       failed = 1
       crash_msg = (
@@ -753,30 +831,83 @@ local function format_val(v)
   return tostring(v)
 end
 
-local function print_failure(f)
+local function _json_esc(s)
+  s = tostring(s or "")
+  s = s:gsub("\\\\", "\\\\\\\\")
+  s = s:gsub('"', '\\\\"')
+  s = s:gsub("\\n", "\\\\n")
+  s = s:gsub("\\r", "\\\\r")
+  s = s:gsub("\\t", "\\\\t")
+  return '"' .. s .. '"'
+end
+
+local _sp_test_records = {}
+
+local function _record_test(status, name, details)
+  table.insert(_sp_test_records, {
+    status = status,
+    name = name,
+    details = details or {},
+  })
+end
+
+local function _write_results(path)
+  if not path or path == "" then return end
+  local fh = io.open(path, "w")
+  if not fh then return end
+  fh:write('{"passed":' .. tostring(total_passed)
+    .. ',"failed":' .. tostring(total_failed) .. ',"tests":[')
+  for i, rec in ipairs(_sp_test_records) do
+    if i > 1 then fh:write(",") end
+    fh:write('{"status":' .. _json_esc(rec.status)
+      .. ',"name":' .. _json_esc(rec.name) .. ',"details":[')
+    for j, d in ipairs(rec.details) do
+      if j > 1 then fh:write(",") end
+      fh:write(_json_esc(d))
+    end
+    fh:write("]}")
+  end
+  fh:write("]}")
+  fh:close()
+end
+
+local function print_failure(f, out_details)
   local kind = f.kind or "generic"
   local user_msg = f.message or ""
+  local function emit_detail(line)
+    print(line)
+    if out_details then
+      local stripped = line:match("^%s*(.-)%s*$")
+      if stripped and stripped ~= "" then
+        table.insert(out_details, stripped)
+      end
+    end
+  end
   if kind == "eq" or kind == "ne" or kind == "almost_eq"
       or kind == "bool" or kind == "none" or kind == "not_none" then
-    print("  Expected: " .. format_val(f.expected))
-    print("  Actual:   " .. format_val(f.actual))
-    if user_msg ~= "" then
+    emit_detail("  Expected: " .. format_val(f.expected))
+    emit_detail("  Actual:   " .. format_val(f.actual))
+    if f.user_message ~= nil then
+      if f.user_message ~= "" then
+        emit_detail("  Message:  " .. tostring(f.user_message))
+      end
+    elseif user_msg ~= "" then
       local user_only = user_msg:match("%((.+)%)$")
       if user_only and user_only ~= user_msg then
-        print("  Message:  " .. tostring(user_only))
+        emit_detail("  Message:  " .. tostring(user_only))
       end
     end
   else
-    print("  " .. user_msg)
+    emit_detail("  " .. user_msg)
   end
 
   local sp_line, _, sp_text = get_sp_info(f.lineno)
   if sp_line and sp_line > 0 and sp_text then
     local stripped = sp_text:match("^%s*(.-)%s*$")
     local line_str = tostring(sp_line)
-    print("  Line " .. line_str .. ":  " .. stripped)
+    emit_detail("  Line " .. line_str .. ":  " .. stripped)
     local indent = string.rep(" ", #line_str + 8)
-    print("  " .. indent .. string.rep("^", #stripped))
+    emit_detail("  " .. indent .. string.rep("^", #stripped))
   end
 end
 
@@ -813,23 +944,28 @@ def _emit_lua_standalone_tests(
       or _G["{esc_lua_fn}"] or _G["{esc_fn}"]
     if type(fn) ~= "function" then
       total_failed = total_failed + 1
-      print("[ FAIL ] {esc_fn} ({esc_sp_basename})")
-      print("  Test function '{esc_fn}' not found or not callable")
+      local hdr = "{esc_fn} ({esc_sp_basename})"
+      local msg = "Test function '{esc_fn}' not found or not callable"
+      print("[ FAIL ] " .. hdr)
+      print("  " .. msg)
+      _record_test("fail", hdr, {{ msg }})
     else
       local ok, err = pcall(fn)
       if ok and #ctx.failures == 0 then
         total_passed = total_passed + 1
-        print("[ PASS ] {esc_fn} ({esc_sp_basename})")
+        local hdr = "{esc_fn} ({esc_sp_basename})"
+        print("[ PASS ] " .. hdr)
+        _record_test("pass", hdr)
       else
         total_failed = total_failed + 1
         local header_line = get_first_sp_line(ctx.failures)
-        if header_line > 0 then
-          print("[ FAIL ] {esc_fn} ({esc_sp_basename}:" .. header_line .. ")")
-        else
-          print("[ FAIL ] {esc_fn} ({esc_sp_basename})")
-        end
+        local hdr = (header_line > 0)
+          and ("{esc_fn} ({esc_sp_basename}:" .. header_line .. ")")
+          or "{esc_fn} ({esc_sp_basename})"
+        print("[ FAIL ] " .. hdr)
+        local details = {{}}
         for _, f in ipairs(ctx.failures) do
-          print_failure(f)
+          print_failure(f, details)
         end
         if not ok then
           local has_fatal = false
@@ -837,9 +973,12 @@ def _emit_lua_standalone_tests(
             if f.fatal then has_fatal = true break end
           end
           if not has_fatal then
-            print("  Unhandled Error: " .. tostring(err))
+            local em = "Unhandled Error: " .. tostring(err)
+            print("  " .. em)
+            table.insert(details, em)
           end
         end
+        _record_test("fail", hdr, details)
       end
     end
   end
@@ -899,14 +1038,17 @@ def _emit_lua_suite_tests(
 
     if not init_ok then
       total_failed = total_failed + 1
-      print(
-        "[ FAIL ] {esc_full} (instantiation failed: "
+      local hdr = "{esc_full} (instantiation failed: "
         .. tostring(init_err) .. ")"
-      )
+      print("[ FAIL ] " .. hdr)
+      _record_test("fail", hdr, {{}})
     elseif not inst then
       total_failed = total_failed + 1
-      print("[ FAIL ] {esc_full} ({esc_sp_basename})")
-      print("  Test suite struct '{esc_struct}' could not be instantiated")
+      local hdr = "{esc_full} ({esc_sp_basename})"
+      local msg = "Test suite struct '{esc_struct}' could not be instantiated"
+      print("[ FAIL ] " .. hdr)
+      print("  " .. msg)
+      _record_test("fail", hdr, {{ msg }})
     else
       local setup_ok, setup_err = true, nil
       if inst.set_up then
@@ -914,14 +1056,18 @@ def _emit_lua_suite_tests(
       end
       if not setup_ok then
         total_failed = total_failed + 1
-        print("[ FAIL ] {esc_full} (set_up failed: "
-            .. tostring(setup_err) .. ")")
+        local hdr = "{esc_full} (set_up failed: " .. tostring(setup_err) .. ")"
+        print("[ FAIL ] " .. hdr)
+        _record_test("fail", hdr, {{}})
       else
         local test_fn = inst["{esc_lua_m}"] or inst["{esc_m}"]
         if type(test_fn) ~= "function" then
           total_failed = total_failed + 1
-          print("[ FAIL ] {esc_full} ({esc_sp_basename})")
-          print("  Test method '{esc_m}' not found on struct '{esc_struct}'")
+          local hdr = "{esc_full} ({esc_sp_basename})"
+          local msg = "Test method '{esc_m}' not found on struct '{esc_struct}'"
+          print("[ FAIL ] " .. hdr)
+          print("  " .. msg)
+          _record_test("fail", hdr, {{ msg }})
         else
           local ok, err = pcall(function() test_fn(inst) end)
           local td_ok, td_err = true, nil
@@ -944,18 +1090,19 @@ def _emit_lua_suite_tests(
 
           if ok and #ctx.failures == 0 then
             total_passed = total_passed + 1
-            print("[ PASS ] {esc_full} ({esc_sp_basename})")
+            local hdr = "{esc_full} ({esc_sp_basename})"
+            print("[ PASS ] " .. hdr)
+            _record_test("pass", hdr)
           else
             total_failed = total_failed + 1
             local header_line = get_first_sp_line(ctx.failures)
-            if header_line > 0 then
-              print("[ FAIL ] {esc_full} ({esc_sp_basename}:"
-                  .. header_line .. ")")
-            else
-              print("[ FAIL ] {esc_full} ({esc_sp_basename})")
-            end
+            local hdr = (header_line > 0)
+              and ("{esc_full} ({esc_sp_basename}:" .. header_line .. ")")
+              or "{esc_full} ({esc_sp_basename})"
+            print("[ FAIL ] " .. hdr)
+            local details = {{}}
             for _, f in ipairs(ctx.failures) do
-              print_failure(f)
+              print_failure(f, details)
             end
             if not ok then
               local has_fatal = false
@@ -963,9 +1110,12 @@ def _emit_lua_suite_tests(
                 if f.fatal then has_fatal = true break end
               end
               if not has_fatal then
-                print("  Unhandled Error: " .. tostring(err))
+                local em = "Unhandled Error: " .. tostring(err)
+                print("  " .. em)
+                table.insert(details, em)
               end
             end
+            _record_test("fail", hdr, details)
           end
         end
       end
@@ -982,6 +1132,7 @@ def _build_lua_test_harness(
   standalone_tests: list[str],
   suite_tests: dict[str, list[str]],
   filter_pattern: str | None,
+  result_json: str | None = None,
 ) -> str:
   """Constructs a self-contained Lua 5.1 script that executes discovered tests.
   """
@@ -1003,6 +1154,7 @@ def _build_lua_test_harness(
   esc_out_dir = _escape_lua_string(out_dir)
   esc_out_lua = _escape_lua_string(out_lua)
   esc_sp_basename = _escape_lua_string(os.path.basename(sp_file))
+  esc_result_json = _escape_lua_string(result_json or "")
 
   pkg_path = (
     f'package.path = "{esc_out_dir}/?.lua;{esc_out_dir}/?/init.lua;'
@@ -1022,15 +1174,20 @@ def _build_lua_test_harness(
     pkg_path,
     _LUA_RELATIVE_LOADER,
     'local testing = require("std.testing")',
-    dofile_stmt,
-    "if not target_mod_ok then",
-    f'  print("[ FAIL ] {esc_sp_basename} (module load error)")',
-    '  print("  " .. tostring(target_mod))',
-    "  os.exit(1)",
-    "end",
     "local total_passed = 0",
     "local total_failed = 0",
     _LUA_HARNESS_HELPERS,
+    dofile_stmt,
+    "if not target_mod_ok then",
+    "  total_failed = 1",
+    f'  local hdr = "{esc_sp_basename} (module load error)"',
+    '  local em = tostring(target_mod)',
+    '  print("[ FAIL ] " .. hdr)',
+    '  print("  " .. em)',
+    '  _record_test("fail", hdr, { em })',
+    f'  _write_results("{esc_result_json}")',
+    "  os.exit(1)",
+    "end",
   ]
   lua_script_lines.extend(
     _emit_lua_standalone_tests(
@@ -1040,6 +1197,7 @@ def _build_lua_test_harness(
   lua_script_lines.extend(
     _emit_lua_suite_tests(suite_tests, esc_sp_basename, filter_pattern)
   )
+  lua_script_lines.append(f'_write_results("{esc_result_json}")')
   lua_script_lines.append("os.exit((total_failed > 0) and 1 or 0)")
   return "\n".join(lua_script_lines)
 
@@ -1050,6 +1208,7 @@ def run_tests_lua(
   suite_tests: dict[str, list[str]],
   filter_pattern: str | None = None,
   sourcemap: bool = True,
+  records_out: list[dict[str, Any]] | None = None,
 ) -> tuple[int, int, list[str]]:
   """Executes discovered tests in Lua 5.1 target backend."""
   stem = os.path.splitext(os.path.basename(sp_file))[0]
@@ -1069,6 +1228,15 @@ def run_tests_lua(
       print(f"[ FAIL ] {os.path.basename(sp_file)} (transpilation failed)")
       for line in str(e).splitlines():
         print(f"  {line}")
+      if records_out is not None:
+        records_out.append(
+          {
+            "status": "fail",
+            "name": f"{os.path.basename(sp_file)} (transpilation failed)",
+            "file": sp_file,
+            "details": [ln.strip() for ln in str(e).splitlines() if ln.strip()],
+          }
+        )
       return 0, 1, [f"Transpilation failed: {e}"]
 
     lua_bin = find_lua_binary()
@@ -1084,8 +1252,14 @@ def run_tests_lua(
       )
       return 0, 1, ["Lua interpreter not found"]
 
+    result_json = os.path.join(tmp_dir, f"{stem}.result.json")
     harness_src = _build_lua_test_harness(
-      sp_file, out_lua, standalone_tests, suite_tests, filter_pattern
+      sp_file,
+      out_lua,
+      standalone_tests,
+      suite_tests,
+      filter_pattern,
+      result_json=result_json,
     )
     runner_tmp = os.path.join(tmp_dir, f"{stem}.runner.lua")
     with open(runner_tmp, "w", encoding="utf-8") as f:
@@ -1098,11 +1272,32 @@ def run_tests_lua(
     if stderr_text:  # pragma: no cover
       print(stderr_text, file=sys.stderr)
 
-    stdout_lines = [
-      line.strip() for line in res.stdout.splitlines() if line.strip()
-    ]
-    passed = sum(1 for line in stdout_lines if line.startswith("[ PASS ]"))
-    failed = sum(1 for line in stdout_lines if line.startswith("[ FAIL ]"))
+    passed = 0
+    failed = 0
+    if os.path.isfile(result_json):
+      with open(result_json, encoding="utf-8") as f:
+        payload = json.load(f)
+      passed = int(payload.get("passed", 0))
+      failed = int(payload.get("failed", 0))
+      if records_out is not None:
+        for rec in payload.get("tests", []):
+          entry: dict[str, Any] = {
+            "status": rec.get("status", "fail"),
+            "name": rec.get("name", ""),
+            "file": sp_file,
+          }
+          if entry["status"] == "fail":
+            entry["details"] = list(rec.get("details", []))
+          records_out.append(entry)
+    else:
+      stdout_lines = [
+        line.strip() for line in res.stdout.splitlines() if line.strip()
+      ]
+      passed = sum(1 for line in stdout_lines if line.startswith("[ PASS ]"))
+      failed = sum(1 for line in stdout_lines if line.startswith("[ FAIL ]"))
+      if records_out is not None:
+        records_out.extend(_parse_test_output_lines(res.stdout, sp_file))
+
     errs: list[str] = []
     if stderr_text:
       errs.append(stderr_text)
@@ -1113,6 +1308,15 @@ def run_tests_lua(
         + (f": {stderr_text}" if stderr_text else "")
       )
       print(f"[ FAIL ] {os.path.basename(sp_file)} ({crash_msg})")
+      if records_out is not None:
+        records_out.append(
+          {
+            "status": "fail",
+            "name": f"{os.path.basename(sp_file)} ({crash_msg})",
+            "file": sp_file,
+            "details": [],
+          }
+        )
       if not errs:
         errs.append(crash_msg)
 
@@ -1253,21 +1457,31 @@ def run_tests(
     if json_output:
       out_buf = io.StringIO()
       err_buf = io.StringIO()
+      file_records: list[dict[str, Any]] = []
       with (
         contextlib.redirect_stdout(out_buf),
         contextlib.redirect_stderr(err_buf),
       ):
         if use_lua_backend:
           passed, failed, errs = run_tests_lua(
-            sp_file, standalone_tests, suite_tests, filter_pattern, sourcemap
+            sp_file,
+            standalone_tests,
+            suite_tests,
+            filter_pattern,
+            sourcemap,
+            records_out=file_records,
           )
         else:
           passed, failed, errs = run_tests_python(
-            sp_file, standalone_tests, suite_tests, filter_pattern
+            sp_file,
+            standalone_tests,
+            suite_tests,
+            filter_pattern,
+            records_out=file_records,
           )
       total_passed += passed
       total_failed += failed
-      test_records.extend(_parse_test_output_lines(out_buf.getvalue(), sp_file))
+      test_records.extend(file_records)
       for err_msg in errs:
         file_errors.append({"file": sp_file, "message": err_msg})
       extra_err = err_buf.getvalue().strip()

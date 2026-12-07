@@ -351,6 +351,151 @@ class TestSignatureProvider(unittest.TestCase):
     self.assertIsNotNone(res)
     self.assertIn("x", {item.label for item in res.items})
 
+  def test_chained_dot_completion_and_lifecycle_cache_hygiene(self):
+    """Verifies a.b. completion, empty-doc cache clearing, did_close, watched files, and <EOF>."""
+    from types import SimpleNamespace
+
+    from lsprotocol.types import HoverParams
+
+    from sapphire.lsp.hover_provider import HoverProvider
+    from sapphire.lsp.semantic_tokens import find_node_at_position
+    from sapphire.lsp.server import (
+      did_change_watched_files,
+      did_close,
+      validate_source,
+    )
+
+    code = "\n".join([
+      "struct Inner {",
+      "  var score: int;",
+      "}",
+      "struct Outer {",
+      "  var inner: Inner;",
+      "}",
+      "struct Child : Outer {",
+      "  var extra: int;",
+      "}",
+      "func demo(o: Outer, c: Child, m: [String: int]) {",
+      "  for k, v in m {",
+      "    let t = v;",
+      "  }",
+      "  o.inner.",
+      "  c.inner.",
+      "}",
+    ])
+    uri = "file:///chain_and_lifecycle.sp"
+    ls = _make_ls(uri, code)
+
+    # 1. Chained dot completion on `o.inner.` and inherited `c.inner.`
+    res = CompletionProvider.provide_completion(
+      ls,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=13, character=10),
+      ),
+    )
+    self.assertIn("score", {item.label for item in res.items})
+    res_inh = CompletionProvider.provide_completion(
+      ls,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=14, character=10),
+      ),
+    )
+    self.assertIn("score", {item.label for item in res_inh.items})
+
+    # 2. Hover on `k` in `for k, v in m` reports `k` (not `v`)
+    valid_code = code.replace("  o.inner.\n  c.inner.\n", "")
+    _edit_doc(ls, uri, valid_code)
+    hov_k = HoverProvider.provide_hover(
+      ls,
+      HoverParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=10, character=6),
+      ),
+      find_node_fn=find_node_at_position,
+    )
+    self.assertIsNotNone(hov_k)
+    self.assertIn("k", hov_k.contents.value)
+
+    # 3. Clearing file to empty updates caches (does not retain stale AST)
+    _edit_doc(ls, uri, "")
+    self.assertEqual(ls.ast_cache[uri].declarations, [])
+    self.assertEqual(ls.tokens_cache[uri], [])
+
+    # 4. <EOF> syntax error range length is clamped to 1
+    _edit_doc(ls, uri, "func broken(")
+    pub_call = ls.text_document_publish_diagnostics.call_args[0][0]
+    self.assertTrue(len(pub_call.diagnostics) >= 1)
+    eof_diag = pub_call.diagnostics[-1]
+    self.assertEqual(
+      eof_diag.range.end.character - eof_diag.range.start.character, 1
+    )
+
+    # 5. did_close evicts all caches and clears diagnostics
+    did_close(ls, SimpleNamespace(text_document=TextDocumentIdentifier(uri=uri)))
+    self.assertNotIn(uri, ls.ast_cache)
+    self.assertNotIn(uri, ls.tokens_cache)
+    self.assertNotIn(uri, ls.symbol_table_cache)
+    last_pub = ls.text_document_publish_diagnostics.call_args[0][0]
+    self.assertEqual(last_pub.diagnostics, [])
+
+    # 6. did_change_watched_files evicts non-open cached dependency
+    dep_uri = "file:///dep_closed.sp"
+    validate_source(ls, dep_uri, "let x = 1;")
+    self.assertIn(dep_uri, ls.ast_cache)
+    did_change_watched_files(
+      ls, SimpleNamespace(changes=[SimpleNamespace(uri=dep_uri)])
+    )
+    self.assertNotIn(dep_uri, ls.ast_cache)
+
+  def test_resolve_member_chain_edges(self):
+    """Covers optional/ref unwrapping, module hops, inherited fields, and misses."""
+    from sapphire.lsp.completion_provider import resolve_member_chain
+    from sapphire.semantics.symbol_table import (
+      ModuleSymbol,
+      OptionalType,
+      PrimitiveType,
+      StructType,
+      SymbolTable,
+      VariableSymbol,
+    )
+    from sapphire.semantics.types import StructField
+
+    st_tbl = SymbolTable()
+    base = StructType("Base")
+    base.fields["val"] = StructField("val", PrimitiveType("int"), True)
+    child = StructType("Child", parent_names=["Base"])
+    st_tbl.define_type("Base", base)
+    st_tbl.define_type("Child", child)
+
+    # Optional/inherited hop succeeds
+    t, _, ok = resolve_member_chain(OptionalType(child), None, ["val"], st_tbl)
+    self.assertTrue(ok)
+    self.assertEqual(t, PrimitiveType("int"))
+
+    # Missing field on struct fails cleanly
+    _, _, ok_miss = resolve_member_chain(child, None, ["nope"], st_tbl)
+    self.assertFalse(ok_miss)
+
+    # Non-struct hop fails cleanly
+    _, _, ok_prim = resolve_member_chain(PrimitiveType("int"), None, ["x"], st_tbl)
+    self.assertFalse(ok_prim)
+
+    # Module export hop (Symbol, raw Type, and missing export)
+    mod = ModuleSymbol("m", "m", exports={
+      "v": VariableSymbol("v", child, is_mutable=False),
+      "raw_t": base,
+    })
+    t_sym, _, ok_sym = resolve_member_chain(None, mod, ["v", "val"], st_tbl)
+    self.assertTrue(ok_sym)
+    self.assertEqual(t_sym, PrimitiveType("int"))
+    t_raw, _, ok_raw = resolve_member_chain(None, mod, ["raw_t"], st_tbl)
+    self.assertTrue(ok_raw)
+    self.assertIs(t_raw, base)
+    _, _, ok_m_miss = resolve_member_chain(None, mod, ["missing"], st_tbl)
+    self.assertFalse(ok_m_miss)
+
 
 if __name__ == "__main__":
   unittest.main()

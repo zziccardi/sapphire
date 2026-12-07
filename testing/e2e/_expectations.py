@@ -18,6 +18,7 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_safe_div": 1,
         "test_log": 2.0,
         "test_pow_ceil_floor": 1,
+        "test_math_edge_cases": 1,
     },
     "std_os_test.sp": {
         "test_args": 1,
@@ -26,6 +27,7 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
     "std_fs_test.sp": {
         "test_file_roundtrip": 1,
         "test_nonexistent_file": 1,
+        "test_crlf_roundtrip": 1,
     },
     "std_time_test.sp": {
         "test_now": 1,
@@ -36,6 +38,7 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_utf8_sub": "llo💡",
         "test_utf8_sub_to_end": "abc",
         "test_utf8_offset": 1,
+        "test_utf8_edge_cases": 1,
     },
     "arithmetic_test.sp": {
         "test_integer_arithmetic": 15,

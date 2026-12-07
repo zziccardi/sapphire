@@ -113,14 +113,18 @@ class StructLayoutPass:
             checker.error(
               f"Parent '{parent_name}' of '{node.name}' is not a struct type."
             )
+          elif parent_name in visiting:
+            checker.error(
+              f"Circular inheritance detected involving struct '{parent_name}'."
+            )
           else:
-            if parent_type not in struct_type.parent_types:
-              struct_type.parent_types.append(parent_type)
             parent_node = next(
               (s for s in structs_to_process if s.name == parent_name), None
             )
             if parent_node:
               process_struct(parent_node)
+            if parent_type not in struct_type.parent_types:
+              struct_type.parent_types.append(parent_type)
             for field_name, field_obj in parent_type.fields.items():
               if field_name in struct_type.fields:
                 checker.error(

@@ -1395,7 +1395,12 @@ class PythonTranspiler(
           self.newline()
           self.emit(f"global {', '.join(sorted(assigned_globals))}")
         self._emit_deferred_default_inits(node.parameters)
-        self.visit(node.body)
+        prev_ret_types = getattr(self, "_current_return_types", [])
+        self._current_return_types = list(node.return_types or [])
+        try:
+          self.visit(node.body)
+        finally:
+          self._current_return_types = prev_ret_types
         self.dedent()
     finally:
       self._lexical_scopes = prev_scopes

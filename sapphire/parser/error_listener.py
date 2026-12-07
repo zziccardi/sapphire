@@ -53,13 +53,50 @@ def format_syntax_error_message(
               if tok.text in (";", "{", "}", "->"):
                 break
               if tok.text == "match":
-                return (
-                  "Missing semicolon ';' after closing brace '}' of match "
-                  "expression. "
-                  "Match expressions (e.g. in variable declarations or "
-                  "returns) must end with a semicolon ';' "
-                  "(e.g. 'let x = match ... };')."
+                # Only suggest a missing semicolon when `match` is in an
+                # expression context (not a standalone `match` statement).
+                before_match = curr - 1
+                while (
+                  before_match >= 0 and stream.get(before_match).channel != 0
+                ):
+                  before_match -= 1
+                prev_tok = (
+                  stream.get(before_match).text if before_match >= 0 else None
                 )
+                if prev_tok in (
+                  "=",
+                  "return",
+                  "yield",
+                  "(",
+                  "[",
+                  ",",
+                  "->",
+                  "?",
+                  ":",
+                  "??",
+                  "&&",
+                  "||",
+                  "==",
+                  "!=",
+                  "+",
+                  "-",
+                  "*",
+                  "/",
+                  "%",
+                  "+=",
+                  "-=",
+                  "*=",
+                  "/=",
+                  "%=",
+                ):
+                  return (
+                    "Missing semicolon ';' after closing brace '}' of match "
+                    "expression. "
+                    "Match expressions (e.g. in variable declarations or "
+                    "returns) must end with a semicolon ';' "
+                    "(e.g. 'let x = match ... };')."
+                  )
+                break
               curr -= 1
     except Exception:  # pragma: no cover
       pass

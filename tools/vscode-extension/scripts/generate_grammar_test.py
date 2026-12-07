@@ -61,6 +61,32 @@ class TestGenerateGrammar(unittest.TestCase):
     mock_makedirs.assert_called_once()
     mock_file.assert_called_once()
 
+  def test_committed_tm_language_matches_antlr_grammar(self):
+    """Verifies syntaxes/sapphire.tmLanguage.json has not drifted from Sapphire.g4."""
+    import json
+    import tempfile
+    import generate_grammar
+
+    with open(generate_grammar.OUTPUT_FILE, "r", encoding="utf-8") as f:
+      committed = json.load(f)
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      tmp_out = os.path.join(tmp_dir, "sapphire.tmLanguage.json")
+      with (
+        patch.object(generate_grammar, "OUTPUT_DIR", tmp_dir),
+        patch.object(generate_grammar, "OUTPUT_FILE", tmp_out),
+      ):
+        main(quiet=True)
+      with open(tmp_out, "r", encoding="utf-8") as f:
+        regenerated = json.load(f)
+
+    self.assertEqual(
+      committed,
+      regenerated,
+      "syntaxes/sapphire.tmLanguage.json is out of sync with grammar/Sapphire.g4; "
+      "run `python3 tools/vscode-extension/scripts/generate_grammar.py`.",
+    )
+
 
 if __name__ == "__main__":
   unittest.main()

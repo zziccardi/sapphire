@@ -15,6 +15,8 @@ from sapphire.parser.ast import (
   BlockNode,
   CallNode,
   CastExprNode,
+  CloneNode,
+  CopyNode,
   ExprStmtNode,
   IdentifierNode,
   IfNode,
@@ -33,12 +35,17 @@ from sapphire.parser.ast import (
 )
 from sapphire.semantics.arena_checker import ArenaChecker
 from sapphire.semantics.symbol_table import (
+  ArrayType,
+  EnumType,
   FunctionType,
+  MapType,
   NoneType,
   OptionalType,
   PrimitiveType,
+  RangeType,
   RefType,
   SharedRefType,
+  StringType,
   StructType,
   SymbolTable,
   TraitType,
@@ -48,7 +55,28 @@ from sapphire.semantics.symbol_table import (
 
 
 class BorrowChecker:
-  """Validates stack borrows, container mutations, and call-site aliasing."""
+  """Validates stack borrows, container mutations, and aliasing."""
+
+  @staticmethod
+  def _type_can_hold_closure(type_obj: Type | None) -> bool:
+    """Returns True if *type_obj* could carry a closure or coroutine value."""
+    if type_obj is None:
+      return True
+    if isinstance(
+      type_obj, (PrimitiveType, StringType, NoneType, EnumType, RangeType)
+    ):
+      return False
+    if isinstance(type_obj, OptionalType):
+      return BorrowChecker._type_can_hold_closure(type_obj.base_type)
+    if isinstance(type_obj, ArrayType):
+      return BorrowChecker._type_can_hold_closure(type_obj.element_type)
+    if isinstance(type_obj, MapType):
+      return BorrowChecker._type_can_hold_closure(
+        type_obj.key_type
+      ) or BorrowChecker._type_can_hold_closure(type_obj.value_type)
+    if isinstance(type_obj, (RefType, SharedRefType)):
+      return BorrowChecker._type_can_hold_closure(type_obj.inner_type)
+    return True
 
   @staticmethod
   def collect_stack_borrow_symbols(
@@ -74,10 +102,28 @@ class BorrowChecker:
       return BorrowChecker.collect_stack_borrow_symbols(
         symbol_table, node.array, checker
       )
-    if isinstance(node, (UnaryOpNode, CastExprNode)):
+    if isinstance(node, (UnaryOpNode, CastExprNode, CopyNode, CloneNode)):
       return BorrowChecker.collect_stack_borrow_symbols(
         symbol_table, node.expr, checker
       )
+    if isinstance(node, CallNode):
+      ret_t = checker.node_types.get(node) if checker is not None else None
+      if BorrowChecker._type_can_hold_closure(ret_t):
+        out: set[str] = set()
+        for arg in node.arguments:
+          out.update(
+            BorrowChecker.collect_stack_borrow_symbols(
+              symbol_table, arg.expr, checker
+            )
+          )
+        if isinstance(node.callee, MemberAccessNode):
+          out.update(
+            BorrowChecker.collect_stack_borrow_symbols(
+              symbol_table, node.callee.receiver, checker
+            )
+          )
+        return out
+      return set()
     if isinstance(node, BinaryOpNode):
       out: set[str] = set()
       out.update(
@@ -331,6 +377,13 @@ class BorrowChecker:
     recv_sym = checker.symbol_table.lookup(root.name)
     if not isinstance(recv_sym, VariableSymbol):
       return
+    seen_syms: set[int] = set()
+    while (
+      recv_sym.borrow_source_symbol is not None
+      and id(recv_sym) not in seen_syms
+    ):
+      seen_syms.add(id(recv_sym))
+      recv_sym = recv_sym.borrow_source_symbol
     existing_arena_deps = list(recv_sym.arena_dep_records)
     for val_expr in value_exprs:
       ArenaChecker.validate_arena_escape(
@@ -506,7 +559,9 @@ class BorrowChecker:
       return
 
     receiver_node = node.callee.receiver
-    receiver_type = checker.visit(receiver_node)
+    receiver_type = checker.node_types.get(receiver_node)
+    if receiver_type is None:
+      receiver_type = checker.visit(receiver_node)
     if isinstance(receiver_type, OptionalType):
       receiver_type = receiver_type.base_type
     is_shared_ref = False

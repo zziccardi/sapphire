@@ -52,12 +52,17 @@ def _executable_lines(lua_path: str) -> Set[int]:
   """Approximates executable line numbers in a Lua 5.1 source file."""
   exec_lines: Set[int] = set()
   in_block_comment = False
+  in_long_string = False
   with open(lua_path, "r", encoding="utf-8") as f:
     for idx, raw in enumerate(f, 1):
       line = raw.strip()
       if in_block_comment:
         if "]]" in line:
           in_block_comment = False
+        continue
+      if in_long_string:
+        if "]]" in line:
+          in_long_string = False
         continue
       if line.startswith("--[["):
         if "]]" not in line[4:]:
@@ -69,6 +74,12 @@ def _executable_lines(lua_path: str) -> Set[int]:
         continue
       if re.match(r"^(?:local\s+)?function\b", line) and "end" not in line:
         continue
+      # Track opening multi-line [[ ... ]] strings (e.g. ffi.cdef([[ ... ]]))
+      # so interior text lines aren't counted as executable Lua statements.
+      code_part = line.split("--", 1)[0]
+      open_idx = code_part.find("[[")
+      if open_idx != -1 and "]]" not in code_part[open_idx + 2 :]:
+        in_long_string = True
       exec_lines.add(idx)
   return exec_lines
 

@@ -33,6 +33,22 @@ import std.math as m;
 Module resolution checks the active toolchain distribution path, local
 workspace directories, and installed `site-packages` packaging automatically.
 
+### Error handling and fail-fast semantics
+
+Sapphire omits throwable exceptions (`try`/`catch`/`throw`) in user code.
+Standard-library APIs follow systems-language conventions (consistent with the
+planned native Rust/LLVM compiler):
+
+* **Expected failure returns optionals or booleans**: Fallible operations return
+  `T?` (e.g. `fs.read_file`, `math.sqrt`, `math.safe_div`, `math.log`,
+  `os.get_env`, `utf8.size`, `utf8.offset`) or `bool` (e.g. `fs.write_file`,
+  `fs.remove_file`).
+* **Contract violations panic (fail-fast)**: Non-optional stdlib functions panic
+  on invalid inputs across both Python and Lua backends rather than silently
+  masking bugs—for example, `math.ceil`/`math.floor` on `NaN`/`±Inf`,
+  `os.set_env` with empty keys or keys/values containing `=` or NUL bytes, and
+  `time.sleep` with non-finite durations (`NaN`/`±Inf`).
+
 ## Filesystem module (`std.fs`)
 
 The `std.fs` module provides basic filesystem read, write, existence checking,
@@ -41,11 +57,13 @@ and file removal operations.
 ### Exported functions
 
 * `func read_file(path: String): String?`
-  Reads the entire contents of a file at `path` as a UTF-8 string. Returns
-  `none` if the file does not exist or if a read error occurs.
+  Reads the entire contents of a file at `path` as a UTF-8 string, preserving
+  raw line endings (`\r\n` and `\n`) verbatim across backends. Returns `none` if
+  the file does not exist or if a read error occurs.
 * `func write_file(path: String, content: String): bool`
-  Writes string content to a file at `path` (overwriting existing contents).
-  Returns `true` on success and `false` on failure.
+  Writes string content to a file at `path` (overwriting existing contents and
+  preserving raw line endings verbatim). Returns `true` on success and `false`
+  on failure.
 * `func remove_file(path: String): bool`
   Deletes the file at `path`. Returns `true` on success and `false` if the file
   does not exist or cannot be removed.

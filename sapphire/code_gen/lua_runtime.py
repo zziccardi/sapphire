@@ -139,7 +139,7 @@ do
         obj = _rawget(obj, "_val")
       elseif mt and mt.__is_shared_ref then
         local cb = _rawget(obj, "_cb")
-        obj = cb and cb.val or nil
+        if cb then obj = cb.val else obj = nil end
       else
         return obj
       end
@@ -163,7 +163,7 @@ do
         obj = _rawget(obj, "_val")
       elseif mt and mt.__is_shared_ref then
         local cb = _rawget(obj, "_cb")
-        obj = cb and cb.val or nil
+        if cb then obj = cb.val else obj = nil end
       else
         return obj
       end
@@ -639,14 +639,8 @@ do
   end
 
   local function _sapphire_eq(a, b)
-    if _type(a) == "table" then
-      local mta = _getmetatable(a)
-      if mta and mta.__get_active then a = mta.__get_active(a) end
-    end
-    if _type(b) == "table" then
-      local mtb = _getmetatable(b)
-      if mtb and mtb.__get_active then b = mtb.__get_active(b) end
-    end
+    a = _unwrap_read(a)
+    b = _unwrap_read(b)
     if a == _SP_NONE then a = nil end
     if b == _SP_NONE then b = nil end
     if a == b then return true end
@@ -675,14 +669,8 @@ do
   _SP_RT._sapphire_eq = _sapphire_eq
 
   _SP_RT._sapphire_array_eq = function(a, b)
-    if _type(a) == "table" then
-      local mta = _getmetatable(a)
-      if mta and mta.__get_active then a = mta.__get_active(a) end
-    end
-    if _type(b) == "table" then
-      local mtb = _getmetatable(b)
-      if mtb and mtb.__get_active then b = mtb.__get_active(b) end
-    end
+    a = _unwrap_read(a)
+    b = _unwrap_read(b)
     if a == b then return true end
     if _type(a) ~= "table" or _type(b) ~= "table" then return false end
     local len = #a
@@ -908,6 +896,7 @@ do
   end
 
   _SP_RT._sapphire_string_to_int = function(s, radix)
+    s = _unwrap_read(s)
     if _type(s) ~= "string" then return nil end
     local r = radix or 10
     if r < 2 or r > 36 then return nil end
@@ -941,10 +930,11 @@ do
     end
     local num = _tonumber(body, r)
     if num == nil then return nil end
-    return sign * num
+    return (sign * num) + 0
   end
 
   _SP_RT._sapphire_string_to_float = function(s)
+    s = _unwrap_read(s)
     if _type(s) ~= "string" then return nil end
     local clean = s:match("^%s*(.-)%s*$")
     if clean == "" then return nil end
@@ -953,6 +943,7 @@ do
   end
 
   _SP_RT._sapphire_string_to_bool = function(s)
+    s = _unwrap_read(s)
     if _type(s) ~= "string" then return nil end
     local clean = s:match("^%s*(.-)%s*$"):lower()
     if clean == "true" then return true end
@@ -967,14 +958,14 @@ do
     if n ~= n or n == _math_huge or n == -_math_huge then
       _error("Cannot convert non-finite float (NaN or Inf) to int")
     end
-    if n >= 0 then return _math_floor(n) else return _math_ceil(n) end
+    if n >= 0 then return _math_floor(n) + 0 else return _math_ceil(n) + 0 end
   end
 
   _SP_RT._sapphire_trunc = function(n)
     if n ~= n or n == _math_huge or n == -_math_huge then
       _error("Cannot convert non-finite float (NaN or Inf) to int")
     end
-    if n >= 0 then return _math_floor(n) else return _math_ceil(n) end
+    if n >= 0 then return _math_floor(n) + 0 else return _math_ceil(n) + 0 end
   end
 
   _SP_RT._sapphire_cast_float = function(v)
@@ -989,7 +980,7 @@ do
   _SP_RT._sapphire_div = function(a, b)
     if b == 0 then _error("division by zero") end
     local q = a / b
-    if q >= 0 then return _math_floor(q) else return _math_ceil(q) end
+    if q >= 0 then return _math_floor(q) + 0 else return _math_ceil(q) + 0 end
   end
 
   _SP_RT._sapphire_mod = function(a, b)
@@ -1627,6 +1618,10 @@ do
     local t = _type(obj)
     if t == "table" then
       local mt = _getmetatable(obj)
+      if mt == _SOME_MT then
+        _sapphire_del(obj.v)
+        return
+      end
       if mt == Arena then
         obj:destroy()
       elseif mt and mt.__is_ref then
@@ -1763,15 +1758,16 @@ do
     local t_mt = is_tbl and _getmetatable(target) or nil
     if t_mt and t_mt.__is_shared_ref then
       cb = _rawget(target, "_cb")
-    elseif is_tbl and _rawget(target, "strong") ~= nil and _rawget(target, "weak") ~= nil then
+      if cb then cb.strong = cb.strong + 1 end
+    elseif is_tbl and _rawget(target, "_sp_cb") == true then
       cb = target
     elseif t_mt and t_mt.__is_ref then
       local val = _rawget(target, "_val")
       _rawset(target, "_sapphire_disposed_", true)
       _rawset(target, "_val", nil)
-      cb = { val = val, strong = 1, weak = 0 }
+      cb = { val = val, strong = 1, weak = 0, _sp_cb = true }
     else
-      cb = { val = target, strong = 1, weak = 0 }
+      cb = { val = target, strong = 1, weak = 0, _sp_cb = true }
     end
     return _setmetatable({ _cb = cb }, _SHARED_REF_MT)
   end

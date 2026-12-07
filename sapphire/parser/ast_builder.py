@@ -516,26 +516,36 @@ class ASTBuilder(SapphireVisitor):
   def visitBaseInitializerList(
     self, ctx: Any
   ) -> list[CallNode]:
-    return [self.visitBaseInitializer(b) for b in ctx.baseInitializer()]
+    return [self.visit(b) for b in ctx.baseInitializer()]
 
   def visitBaseInitializer(
     self, ctx: Any
   ) -> CallNode:
-    callee_name = ctx.identifierPath().getText()
+    id_path = ctx.identifierPath()
+    callee_name = id_path.getText()
     callee = IdentifierNode(callee_name)
-    token = ctx.identifierPath().start
-    callee.start_line = token.line
-    callee.start_column = token.column
+    start_tok = id_path.start
+    stop_tok = id_path.stop
+    callee.start_line = start_tok.line
+    callee.start_column = start_tok.column
+    if stop_tok is not None:
+      end_col = stop_tok.column + len(stop_tok.text)
+      callee.end_line = stop_tok.line
+      callee.end_column = end_col
+      if start_tok.line == stop_tok.line:
+        callee.length = end_col - start_tok.column
+    callee.name_span = SourceSpan(
+      start_line=start_tok.line,
+      start_column=start_tok.column,
+      length=callee.length or len(callee_name),
+    )
     type_args = (
       self.visitTypeArgumentList(ctx.typeArgumentList())
       if ctx.typeArgumentList()
       else []
     )
     args = self.visit(ctx.argumentList()) if ctx.argumentList() else []
-    call_node = CallNode(callee, args, type_args=type_args)
-    call_node.start_line = token.line
-    call_node.start_column = token.column
-    return call_node
+    return CallNode(callee, args, type_args=type_args)
 
   def visitParameterList(
     self, ctx: Any
@@ -585,7 +595,17 @@ class ASTBuilder(SapphireVisitor):
       base_co: Any = (
         self.visit(ctx.type_()) if ctx.type_() else self.visitChildren(ctx)
       )
-      return OptionalTypeNode(OptionalTypeNode(base_co))
+      inner = OptionalTypeNode(base_co)
+      if ctx.start is not None:
+        co_tok = ctx.COALESCE().getSymbol()
+        end_col = co_tok.column + 1
+        inner.start_line = ctx.start.line
+        inner.start_column = ctx.start.column
+        inner.end_line = co_tok.line
+        inner.end_column = end_col
+        if ctx.start.line == co_tok.line:
+          inner.length = end_col - ctx.start.column
+      return OptionalTypeNode(inner)
     elif ctx.baseType():
       return self.visit(ctx.baseType())
     elif ctx.functionType():
@@ -935,9 +955,9 @@ class ASTBuilder(SapphireVisitor):
   def visitTernaryExpr(
     self, ctx: Any
   ) -> TernaryExprNode:
-    condition = self.visit(ctx.nonLambdaExpression(0))
-    true_expr = self.visit(ctx.expression())
-    false_expr = self.visit(ctx.nonLambdaExpression(1))
+    condition = self.visit(ctx.nonLambdaExpression())
+    true_expr = self.visit(ctx.expression(0))
+    false_expr = self.visit(ctx.expression(1))
     return TernaryExprNode(condition, true_expr, false_expr)
 
   def visitCoalesceExpr(
@@ -960,7 +980,7 @@ class ASTBuilder(SapphireVisitor):
   def visitCloneExpr(self, ctx: Any) -> CloneNode:
     expr = self.visit(ctx.postfixExpression(0))
     initializer_block = None
-    if ctx.statement():
+    if ctx.LBRACE() is not None:
       initializer_block = [self.visit(s) for s in ctx.statement()]
     arena_expr = None
     if ctx.IN() is not None:
@@ -982,24 +1002,22 @@ class ASTBuilder(SapphireVisitor):
     expr = self.visit(ctx.postfixExpression())
     return CopyNode(expr)
 
-  def visitIndexExpr(
-    self, ctx: Any
-  ) -> IndexExprNode:
+  def visitIndexExpr(self, ctx: Any) -> IndexExprNode:
     array = self.visit(ctx.nonLambdaExpression())
     index = self.visit(ctx.expression())
     return IndexExprNode(array, index)
 
   def visitCallExpr(self, ctx: Any) -> CallNode:
-    callee = self.visit(ctx.nonLambdaExpression())
+    callee = self.visit(ctx.postfixExpression(0))
     type_args = (
       self.visitTypeArgumentList(ctx.typeArgumentList())
       if ctx.typeArgumentList()
       else []
     )
     args = self.visit(ctx.argumentList()) if ctx.argumentList() else []
-    arena_expr = None
-    if ctx.IN() is not None:
-      arena_expr = self.visit(ctx.postfixExpression())
+    arena_expr = (
+      self.visit(ctx.postfixExpression(1)) if ctx.IN() is not None else None
+    )
     return CallNode(callee, args, type_args=type_args, arena_expr=arena_expr)
 
   def visitArgumentList(
@@ -1037,10 +1055,11 @@ class ASTBuilder(SapphireVisitor):
     )
     return node
 
-  def visitMemberAccessExpr(
-    self, ctx: Any
-  ) -> MemberAccessNode:
+  def visitMemberAccessExpr(self, ctx: Any) -> MemberAccessNode:
     return self._build_member_access(self.visit(ctx.nonLambdaExpression()), ctx)
+
+  def visitPostfixExpr(self, ctx: Any) -> ASTNode:
+    return self.visit(ctx.postfixExpression())
 
   def visitPostfixIndexExpr(
     self, ctx: Any
@@ -1089,19 +1108,34 @@ class ASTBuilder(SapphireVisitor):
     self, ctx: Any
   ) -> list[LambdaParamNode]:
     if ctx.IDENTIFIER():
-      return [LambdaParamNode(ctx.IDENTIFIER().getText(), None)]
+      ident = ctx.IDENTIFIER()
+      name = ident.getText()
+      node = LambdaParamNode(name, None)
+      tok = ident.getSymbol()
+      node.start_line = tok.line
+      node.start_column = tok.column
+      node.end_line = tok.line
+      node.end_column = tok.column + len(tok.text)
+      node.length = len(tok.text)
+      node.name_span = SourceSpan(
+        start_line=tok.line, start_column=tok.column, length=len(tok.text)
+      )
+      return [node]
     else:
       return [self.visit(p) for p in ctx.lambdaParameter()]
 
   def visitLambdaParameter(
     self, ctx: Any
   ) -> LambdaParamNode:
-    name = ctx.IDENTIFIER().getText()
+    ident = ctx.IDENTIFIER()
+    name = ident.getText()
     param_type = self.visit(ctx.type_()) if ctx.type_() else None
-    return LambdaParamNode(name, param_type)
-
-  def visitPrimaryExpr(self, ctx: Any) -> ASTNode:
-    return self.visit(ctx.primaryExpression())
+    node = LambdaParamNode(name, param_type)
+    tok = ident.getSymbol()
+    node.name_span = SourceSpan(
+      start_line=tok.line, start_column=tok.column, length=len(tok.text)
+    )
+    return node
 
   def visitPrimaryExpression(
     self, ctx: Any
@@ -1222,28 +1256,70 @@ class ASTBuilder(SapphireVisitor):
           expr_line_offset = base_line - 1
           expr_col_offset = base_column + start_expr
 
-        brace_depth = 1
-        in_quote = False
+        # Track nested string / f-string / brace frames so quoted `{` or `}`
+        # inside nested f-strings (e.g. f"{f"a {"}"}"}") do not corrupt depth.
+        scan_stack: list[str] = ["interp"]
 
-        while i < n and brace_depth > 0:
+        while i < n and scan_stack:
           c = raw_text[i]
-          if c == "\\":
-            i += 2
-            continue
-          if in_quote:
+          top = scan_stack[-1]
+          if top == "str":
+            if c == "\\":
+              i += 2
+              continue
             if c == '"':
-              in_quote = False
-          else:
-            if c == '"':
-              in_quote = True
-            elif c == "{":
-              brace_depth += 1
-            elif c == "}":
-              brace_depth -= 1
-          if brace_depth > 0:
+              scan_stack.pop()
             i += 1
+          elif top == "fstr":
+            if c == "\\":
+              i += 2
+              continue
+            if c == '"':
+              scan_stack.pop()
+              i += 1
+            elif c == "{":
+              if i + 1 < n and raw_text[i + 1] == "{":
+                i += 2
+              else:
+                scan_stack.append("interp")
+                i += 1
+            elif c == "}":
+              if i + 1 < n and raw_text[i + 1] == "}":
+                i += 2
+              else:
+                i += 1
+            else:
+              i += 1
+          else:
+            if c == "\\":
+              i += 2
+              continue
+            if (
+              c == "f"
+              and i + 1 < n
+              and raw_text[i + 1] == '"'
+              and (
+                i == start_expr
+                or not (raw_text[i - 1].isalnum() or raw_text[i - 1] == "_")
+              )
+            ):
+              scan_stack.append("fstr")
+              i += 2
+            elif c == '"':
+              scan_stack.append("str")
+              i += 1
+            elif c == "{":
+              scan_stack.append("brace")
+              i += 1
+            elif c == "}":
+              scan_stack.pop()
+              if not scan_stack:
+                break
+              i += 1
+            else:
+              i += 1
 
-        if brace_depth > 0:
+        if scan_stack:
           raise SapphireSyntaxError(
             "Unterminated '{' in f-string interpolation.",
             line=expr_line_offset + 1,
@@ -1455,5 +1531,12 @@ class ASTBuilder(SapphireVisitor):
     self, ctx: Any
   ) -> list[ASTNode]:
     if ctx.ELLIPSIS():
-      return [EllipsisPatternNode()]
+      node = EllipsisPatternNode()
+      tok = ctx.ELLIPSIS().getSymbol()
+      node.start_line = tok.line
+      node.start_column = tok.column
+      node.end_line = tok.line
+      node.end_column = tok.column + len(tok.text)
+      node.length = len(tok.text)
+      return [node]
     return [self.visit(expr_ctx) for expr_ctx in ctx.nonLambdaExpression()]

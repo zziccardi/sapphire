@@ -56,7 +56,18 @@ _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
     ("aliasing", "aliased", "mutable borrow", "mutably borrowed"),
     ErrorCode.E_BORROW_ALIAS,
   ),
-  (("escape", "arena"), ErrorCode.E_ARENA_ESCAPE),
+  (("arena",), ErrorCode.E_ARENA_ESCAPE),
+  (
+    (
+      "borrowed local",
+      "captures local",
+      "stack borrow",
+      "stack-borrow",
+      "borrow escape",
+    ),
+    ErrorCode.E_BORROW_ESCAPE,
+  ),
+  (("escape",), ErrorCode.E_ARENA_ESCAPE),
   (("exhaustive", "missing match arm"), ErrorCode.E_EXHAUSTIVENESS),
   (
     ("undefined", "not defined", "unknown identifier", "unknown type"),
@@ -65,10 +76,6 @@ _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
   (
     ("already defined", "duplicate", "redeclared", "redefinition"),
     ErrorCode.E_DUPLICATE_SYMBOL,
-  ),
-  (
-    ("expects ", "expected ", "argument", "parameter count", "arity"),
-    ErrorCode.E_ARITY_MISMATCH,
   ),
   (("cannot cast", "up-cast", "upcast"), ErrorCode.E_INVALID_CAST),
   (
@@ -84,6 +91,35 @@ _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
   (("proto", "clone"), ErrorCode.E_INVALID_PROTO),
   (("import", "export", "module"), ErrorCode.E_INVALID_MODULE),
   (("generic", "type argument", "type parameter"), ErrorCode.E_INVALID_GENERIC),
+  (
+    (
+      "type mismatch",
+      "cannot assign",
+      "incompatible type",
+      "not compatible with expected",
+      "must be of type",
+    ),
+    ErrorCode.E_TYPE_MISMATCH,
+  ),
+  (
+    (
+      "expects ",
+      "argument count",
+      "parameter count",
+      "arity",
+      "too many arguments",
+      "too few arguments",
+      "not enough arguments",
+      "expected at least",
+      "expected at most",
+      "missing required argument",
+      "missing required parameter",
+      "unexpected keyword argument",
+      "unexpected positional argument",
+      "got 0 arguments",
+    ),
+    ErrorCode.E_ARITY_MISMATCH,
+  ),
   (("optional", "coalesce", "unwrap", "nil"), ErrorCode.E_INVALID_OPTIONAL),
   (
     ("no field", "no member", "no method", "has no attribute"),
@@ -93,10 +129,6 @@ _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
   (("constant", "const "), ErrorCode.E_INVALID_CONST),
   (("array", "map", "index"), ErrorCode.E_INVALID_COLLECTION),
   (("struct",), ErrorCode.E_INVALID_STRUCT),
-  (
-    ("type mismatch", "cannot assign", "incompatible type", "must be of type"),
-    ErrorCode.E_TYPE_MISMATCH,
-  ),
   (
     ("operator", "operand", "cannot apply", "invalid binary", "invalid unary"),
     ErrorCode.E_INVALID_OPERATION,

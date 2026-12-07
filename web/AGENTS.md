@@ -43,11 +43,16 @@
   (`after:absolute after:inset-0`) for clickable cards, constrain `<select>`
   and flex children (`min-w-0 max-w-full`) to prevent mobile overflow, and
   provide `Escape` to leave Tab-indenting editors.
+- **Inline scripts (`<script is:inline>`)**: Astro checks `<script is:inline>`
+  blocks as plain JavaScript, not TypeScript—never use TypeScript type
+  annotations (`let x: T`) or `as` assertions inside them (`astro check` fails
+  with `ts(8010)` / `ts(8016)`).
 - **Markdown & Security**: Always pass a replacement callback (`() => html`) to
   `String.prototype.replace` when inserting highlighted code blocks so `$`
-  patterns (`$$`, `$&`, `$'`) are never interpreted. Escape `<` as `\u003c` in
-  inline JSON `<script>` tags, sanitize `javascript:`/`data:` URIs and HTML
-  attributes, never strip HTML tags with a single-pass regex like
+  patterns (`$$`, `$&`, `$'`) are never interpreted. Escape `&` (`&amp;`)
+  before `<`/`>` in Mermaid `<pre class="mermaid">` blocks, escape `<` as
+  `\u003c` in inline JSON `<script>` tags, sanitize `javascript:`/`data:` URIs
+  and HTML attributes, never strip HTML tags with a single-pass regex like
   `.replace(/<[^>]+>/g, '')` (triggers CodeQL
   `js/incomplete-multi-character-sanitization`—reuse `stripHtmlTags` from
   `src/lib/markdown.ts`), keep `src/lib/highlight.ts` registered languages

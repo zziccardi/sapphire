@@ -57,11 +57,20 @@ def log(x, base=None):
 def pow(base, exp):
   bf = float(base)
   ef = float(exp)
+  if ef == 0.0 or bf == 1.0:
+    return 1.0
   if _math.isnan(bf) or _math.isnan(ef):
     return float("nan")
   if bf == 0.0 and ef < 0.0:
+    if (
+      _math.copysign(1.0, bf) < 0.0
+      and not _math.isinf(ef)
+      and ef.is_integer()
+      and int(ef) % 2 != 0
+    ):
+      return float("-inf")
     return float("inf")
-  if bf < 0.0 and not ef.is_integer():
+  if bf < 0.0 and not _math.isinf(ef) and not ef.is_integer():
     return float("nan")
   try:
     return float(_math.pow(bf, ef))

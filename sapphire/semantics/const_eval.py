@@ -165,17 +165,30 @@ def _check_struct_init_const(
       ok, err = is_constant_expression(field_arg.expr, symbol_table)
       if not ok:
         return False, err
-  if isinstance(st_type, StructType) and isinstance(
-    st_type.ast_decl, StructDeclNode
-  ):
-    for f_decl in st_type.ast_decl.fields:
-      if f_decl.name not in provided_fields and f_decl.default_expr is not None:
-        ok, err = is_constant_expression(f_decl.default_expr, symbol_table)
-        if not ok:
-          return False, (
-            f"Default value of omitted field '{f_decl.name}' in struct "
-            f"'{node.struct_name}' is not a compile-time constant. {err}"
-          )
+  if isinstance(st_type, StructType):
+    checked_fields = set(provided_fields)
+    stack: list[StructType] = [st_type]
+    visited_st: set[int] = set()
+    while stack:
+      cur_st = stack.pop(0)
+      if id(cur_st) in visited_st:
+        continue
+      visited_st.add(id(cur_st))
+      if isinstance(cur_st.ast_decl, StructDeclNode):
+        for f_decl in cur_st.ast_decl.fields:
+          if f_decl.name in checked_fields:
+            continue
+          checked_fields.add(f_decl.name)
+          if f_decl.default_expr is not None:
+            ok, err = is_constant_expression(f_decl.default_expr, symbol_table)
+            if not ok:
+              return False, (
+                f"Default value of omitted field '{f_decl.name}' in struct "
+                f"'{node.struct_name}' is not a compile-time constant. {err}"
+              )
+      for p in cur_st.parent_types:
+        if isinstance(p, StructType):
+          stack.append(p)
   return True, None
 
 

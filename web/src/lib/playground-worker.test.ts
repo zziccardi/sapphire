@@ -1,0 +1,123 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { describe, expect, it } from 'vitest';
+
+const WORKER_PATH = path.resolve(
+  __dirname,
+  '../../public/playground-worker.js',
+);
+
+function createWorkerHarness(options?: {
+  bundleOk?: boolean;
+  runResult?: Record<string, unknown>;
+}) {
+  const messages: Array<Record<string, unknown>> = [];
+  const writtenFiles: Record<string, string> = {};
+  const globalsMap = new Map<string, unknown>();
+
+  const mockPyodide = {
+    loadPackage: async () => {},
+    pyimport: () => ({ install: async () => {} }),
+    FS: {
+      mkdirTree: () => {},
+      writeFile: (filePath: string, content: string) => {
+        writtenFiles[filePath] = content;
+      },
+    },
+    globals: {
+      set: (key: string, val: unknown) => {
+        globalsMap.set(key, val);
+      },
+    },
+    runPythonAsync: async (code: string) => {
+      if (code.includes('json.dumps(')) {
+        return JSON.stringify(
+          options?.runResult ?? {
+            ok: true,
+            stdout: 'hello\n',
+            stderr: '',
+            pythonCode: 'print("hello")',
+            luaCode: 'print("hello")',
+          },
+        );
+      }
+      return undefined;
+    },
+  };
+
+  const sandbox: Record<string, unknown> = {
+    self: {
+      postMessage: (msg: Record<string, unknown>) => {
+        messages.push(msg);
+      },
+      onmessage: null,
+    },
+    importScripts: () => {},
+    loadPyodide: async () => mockPyodide,
+    fetch: async () => ({
+      ok: options?.bundleOk ?? true,
+      status: options?.bundleOk === false ? 404 : 200,
+      json: async () => ({
+        files: {
+          'sapphire/code_gen/transpiler.py': '# mock',
+        },
+      }),
+    }),
+  };
+
+  const script = fs.readFileSync(WORKER_PATH, 'utf-8');
+  vm.runInNewContext(script, sandbox);
+
+  const selfObj = sandbox.self as {
+    onmessage: (event: { data: Record<string, unknown> }) => Promise<void>;
+  };
+
+  return {
+    send: (data: Record<string, unknown>) => selfObj.onmessage({ data }),
+    messages,
+    writtenFiles,
+    globalsMap,
+  };
+}
+
+describe('playground-worker.js', () => {
+  it('posts error when run is invoked before init', async () => {
+    const harness = createWorkerHarness();
+    await harness.send({ type: 'run', source: 'func main() {}' });
+    expect(harness.messages).toEqual([
+      { type: 'error', error: 'Pyodide is not initialized yet.' },
+    ]);
+  });
+
+  it('initializes Pyodide, mounts bundle files, and runs Sapphire source', async () => {
+    const harness = createWorkerHarness();
+    await harness.send({ type: 'init', bundleUrl: '/bundle.json' });
+    expect(harness.writtenFiles['/sapphire/sapphire/code_gen/transpiler.py']).toBe(
+      '# mock',
+    );
+    expect(harness.messages.at(-1)).toEqual({ type: 'ready' });
+
+    await harness.send({ type: 'run', source: 'func main() { print("hi"); }' });
+    expect(harness.globalsMap.get('_sapphire_source')).toBe(
+      'func main() { print("hi"); }',
+    );
+    expect(harness.messages.at(-1)).toEqual({
+      type: 'result',
+      ok: true,
+      stdout: 'hello\n',
+      stderr: '',
+      pythonCode: 'print("hello")',
+      luaCode: 'print("hello")',
+    });
+  });
+
+  it('posts error when compiler bundle fetch fails', async () => {
+    const harness = createWorkerHarness({ bundleOk: false });
+    await harness.send({ type: 'init', bundleUrl: '/missing.json' });
+    expect(harness.messages.at(-1)).toEqual({
+      type: 'error',
+      error: 'Failed to fetch compiler bundle (404)',
+    });
+  });
+});

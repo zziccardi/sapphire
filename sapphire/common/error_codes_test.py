@@ -14,6 +14,7 @@ class TestErrorCodes(unittest.TestCase):
       ("Use of moved variable 'x'", ErrorCode.E_USE_AFTER_MOVE),
       ("Cannot assign to immutable variable 'x'", ErrorCode.E_IMMUTABLE_ASSIGN),
       ("Mutable borrow aliasing violation", ErrorCode.E_BORROW_ALIAS),
+      ("Closure captures local variable 'x'", ErrorCode.E_BORROW_ESCAPE),
       ("Proto value cannot escape arena scope", ErrorCode.E_ARENA_ESCAPE),
       ("Non-exhaustive match expression", ErrorCode.E_EXHAUSTIVENESS),
       ("Undefined variable 'foo'", ErrorCode.E_UNDEFINED_SYMBOL),
@@ -21,7 +22,20 @@ class TestErrorCodes(unittest.TestCase):
       ("Function 'f' expects 2 arguments, got 1", ErrorCode.E_ARITY_MISMATCH),
       ("Cannot cast Child as Parent", ErrorCode.E_INVALID_CAST),
       ("Function must return 'int'", ErrorCode.E_INVALID_RETURN),
+      ("'break' outside of loop", ErrorCode.E_INVALID_CONTROL_FLOW),
+      ("Cannot yield outside coroutine", ErrorCode.E_INVALID_COROUTINE),
+      ("Trait method not implemented", ErrorCode.E_INVALID_TRAIT_IMPL),
+      ("Cannot clone non-proto struct", ErrorCode.E_INVALID_PROTO),
+      ("Cannot import module 'missing'", ErrorCode.E_INVALID_MODULE),
+      ("Generic struct 'Box' requires type argument", ErrorCode.E_INVALID_GENERIC),
+      ("Cannot coalesce non-optional value", ErrorCode.E_INVALID_OPTIONAL),
+      ("Struct 'S' has no member 'foo'", ErrorCode.E_INVALID_MEMBER),
+      ("Expression is not callable", ErrorCode.E_INVALID_CALL),
+      ("Expected constant expression", ErrorCode.E_INVALID_CONST),
+      ("Array index must be integer", ErrorCode.E_INVALID_COLLECTION),
+      ("Invalid struct declaration", ErrorCode.E_INVALID_STRUCT),
       ("Cannot assign 'String' to 'int'", ErrorCode.E_TYPE_MISMATCH),
+      ("Invalid binary operator '+'", ErrorCode.E_INVALID_OPERATION),
       ("Something completely unexpected", ErrorCode.E_SEMANTIC),
     ]
     for msg, expected in cases:
@@ -49,9 +63,26 @@ class TestErrorCodes(unittest.TestCase):
         "func f() { let r = add(1); }",
         ErrorCode.E_ARITY_MISMATCH,
       ),
+      (
+        "func g(x: int) {}\nfunc f() { g(\"hi\"); }",
+        ErrorCode.E_TYPE_MISMATCH,
+      ),
+      (
+        "func f(): int { return \"hi\"; }",
+        ErrorCode.E_INVALID_RETURN,
+      ),
+      (
+        "func f() { let a: [int] = [\"hi\"]; }",
+        ErrorCode.E_TYPE_MISMATCH,
+      ),
+      (
+        "struct Box<T> { let v: T; }\n"
+        "func f() { let b = Box { v = 1 }; }",
+        ErrorCode.E_INVALID_GENERIC,
+      ),
     ]
     for source, expected_code in cases:
-      with self.subTest(expected_code=expected_code):
+      with self.subTest(expected_code=expected_code, source=source):
         ast = parse_source(source)
         checker = TypeChecker(source_content=source)
         with self.assertRaises(SemanticError):

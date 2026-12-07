@@ -23,7 +23,7 @@ the current toolchain:
 | **Static analyzer** | Full type checker, call-site borrow/exclusivity checker, collection iteration freeze, lexical `Arena` and LIFO escape checker, move/RAII drop-flag analysis, finite stack layout checks, monomorphized generics, and static lints. |
 | **Python backend** | Production transpiler with slotted structs, deterministic `_sapphire_del` RAII, lazy CoW prototypes, PEP 701 f-strings, and `@extern`/`@export` interop. |
 | **Lua 5.1 / LuaJIT backend** | Production transpiler tuned to avoid LuaJIT trace aborts, with V3 source maps (`.lua.map`), runtime stack-trace demangling, Love2D crash-screen integration, and `--dev` live hot-reloading. |
-| **LLVM IR prototype** | Experimental backend (`sapphire-lang[llvm]` via `llvmlite`) lowering primitives (`int`, `float`, `bool`, `void`), functions, stack locals, arithmetic, and basic structs. High-level features raise `NotImplementedError`. |
+| **LLVM IR placeholder** | Experimental proof-of-concept (`sapphire-lang[llvm]` via `llvmlite`) lowering primitives (`int`, `float`, `bool`, `void`), functions, stack locals, arithmetic, and basic structs. Intentionally frozen; full LLVM IR codegen will live in the planned native Rust compiler. |
 | **Standard library & bindings** | Cross-backend `std.math`, `std.fs`, `std.os`, `std.time`, `std.utf8`, `std.testing`, plus built-in Love2D host bindings (`lib.love2d.*`). |
 | **Tooling & IDE** | Unified `sapphire` CLI (`run`, `build`, `check`, `test`, `lsp`, `parse`, `dump-ast`), `--json` diagnostics, LSP server, VS Code extension, and browser playground. |
 

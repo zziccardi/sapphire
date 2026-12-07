@@ -317,5 +317,44 @@ class TestASTNodes(unittest.TestCase):
       var_decl.undeclared_attr = 456  # type: ignore[attr-defined]
 
 
+  def test_source_span_contains_offset_and_helpers(self):
+    """Verifies SourceSpan.contains, offset, and AST dataclass defaults."""
+    from sapphire.parser.ast import (
+      BlockNode,
+      ExportSpecifierNode,
+      ForNode,
+      MatchCaseNode,
+      SourceSpan,
+    )
+
+    span = SourceSpan(2, 4, 2, 10, 6)
+    self.assertTrue(span.contains(2, 4))
+    self.assertTrue(span.contains(2, 9))
+    self.assertFalse(span.contains(2, 10))
+    self.assertFalse(span.contains(1, 5))
+
+    shifted = span.offset(3, 2)
+    self.assertEqual(shifted.start_line, 5)
+    self.assertEqual(shifted.start_column, 4)
+    self.assertEqual(shifted.end_line, 5)
+    self.assertEqual(shifted.end_column, 10)
+
+    line1_shifted = SourceSpan(1, 4, 1, 10, 6).offset(3, 2)
+    self.assertEqual(line1_shifted.start_line, 4)
+    self.assertEqual(line1_shifted.start_column, 6)
+    self.assertEqual(line1_shifted.end_column, 12)
+
+    spec1 = ExportSpecifierNode("foo")
+    spec2 = ExportSpecifierNode("foo", alias="bar")
+    self.assertEqual(spec1.exported_name, "foo")
+    self.assertEqual(spec2.exported_name, "bar")
+
+    for_node = ForNode(False, "item", IdentifierNode("arr"), BlockNode([]))
+    self.assertEqual(for_node.val_var, "item")
+
+    mc = MatchCaseNode([LiteralNode(1, "int")], LiteralNode(2, "int"))
+    self.assertEqual(mc.pattern.value, 1)
+
+
 if __name__ == "__main__":
   unittest.main()

@@ -289,6 +289,53 @@ class TestSignatureProviderIntegration(unittest.TestCase):
     self.assertIsNotNone(res)
     self.assertIn("greet(name: String)", res.signatures[0].label)
 
+  def test_chained_receiver_generics_and_fstring_signature_help(self):
+    """Verifies a.b.method(, generic <K, V> commas, and f-string interpolation calls."""
+    # 1. Generic <K, V> commas inside call args do not shift active_parameter
+    parsed_gen = SignatureProvider._parse_active_call(
+      "foo(Map<int, String>(), "
+    )
+    self.assertEqual(parsed_gen, ("foo", 1))
+
+    # 2. Call inside f-string interpolation resolves active callee and param
+    parsed_fstr = SignatureProvider._parse_active_call(
+      'let s = f"val={add(1, '
+    )
+    self.assertEqual(parsed_fstr, ("add", 1))
+
+    # 3. Chained dotted receiver `outer.inner.add(1, ` resolves Inner.add
+    code = (
+      "struct Inner {\n"
+      "  var n: int;\n"
+      "}\n"
+      "impl Inner {\n"
+      "  func add(a: int, b: String): int { return a; }\n"
+      "}\n"
+      "struct Outer {\n"
+      "  var inner: Inner;\n"
+      "}\n"
+      "struct Child : Outer {\n"
+      "  var extra: int;\n"
+      "}\n"
+      "func demo(o: Outer, c: Child) {\n"
+      '  o.inner.add(1, "x");\n'
+      '  c.inner.add(2, "y");\n'
+      "}\n"
+    )
+    uri = "file:///sig_chain.sp"
+    ls = self._make_server_with_doc(uri, code)
+    for ln in (13, 14):
+      res = SignatureProvider.provide_signature_help(
+        ls,
+        SignatureHelpParams(
+          text_document=TextDocumentIdentifier(uri=uri),
+          position=Position(line=ln, character=17),
+        ),
+      )
+      self.assertIsNotNone(res)
+      self.assertEqual(res.active_parameter, 1)
+      self.assertIn("add(a: int, b: String)", res.signatures[0].label)
+
 
 if __name__ == "__main__":
   unittest.main()

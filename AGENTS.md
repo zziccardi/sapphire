@@ -21,7 +21,7 @@ When authoring Sapphire code or extending the compiler, always uphold these inva
 * **No struct up-casting**: `Child as Parent` is prohibited to prevent object slicing.
 * **Scope-bound memory safety**: Non-primitives pass by constant reference by default; mutable parameters require `var`. Call-site aliasing checks prevent data corruption without lifetime annotations.
 * **Deterministic resource management**: Structs support LIFO RAII via `__del__()` (making them move-only, with RVO). Dynamic prototypes (`proto` / `clone`) reside in lexically scoped `Arena`s with escape checking and copy-on-write on nested reference mutations.
-* **No throwable exceptions**: No `try`/`catch`/`throw`; use optionals (`T?`), multiple return values, `guard`, and `match`.
+* **No throwable exceptions**: No `try`/`catch`/`throw` in user code; use optionals (`T?`), multiple return values, `guard`, and `match`. Unrecoverable runtime invariant violations and invalid inputs to non-optional stdlib functions (`math.ceil`/`floor` on `NaN`/`Inf`, `os.set_env` invalid keys, `time.sleep` non-finite durations) intentionally panic / fail-fast across both backends, aligned with the planned native Rust/LLVM compiler.
 * **Formatting & module rules**: Max 80 chars per line, 2-space indent, explicit semicolons (`;`) on all statements (except `export { ... }` manifest blocks), no executable procedural statements at module scope.
 
 For full syntax, types, and Love2D bindings, consult the `sapphire-lang` skill (`.agents/skills/sapphire-lang/SKILL.md`) and [`docs/SPEC.md`](docs/SPEC.md).

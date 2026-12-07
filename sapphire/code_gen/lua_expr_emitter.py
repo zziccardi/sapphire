@@ -790,6 +790,7 @@ class LuaExprMixin(_LuaTranspilerBase):
       "_unwrap_writebacks": self._unwrap_writebacks,
       "_loop_stack": self._loop_stack,
       "_plain_local_containers": self._plain_local_containers,
+      "_in_del_repeat": self._in_del_repeat,
     }
     self.destructor_stack = []
     self.loop_destructor_depth = []
@@ -804,6 +805,7 @@ class LuaExprMixin(_LuaTranspilerBase):
     self._unwrap_writebacks = {}
     self._loop_stack = []
     self._plain_local_containers = set()
+    self._in_del_repeat = False
     return saved
 
   def _restore_nested_fn_state(self, saved: dict[str, Any]) -> None:
@@ -825,6 +827,7 @@ class LuaExprMixin(_LuaTranspilerBase):
     self._unwrap_writebacks = saved["_unwrap_writebacks"]
     self._loop_stack = saved["_loop_stack"]
     self._plain_local_containers = saved["_plain_local_containers"]
+    self._in_del_repeat = saved["_in_del_repeat"]
 
   def visit_CloneNode(self, node: CloneNode) -> None:
     if id(node) in self._lifted_short_circuits:
@@ -931,23 +934,27 @@ class LuaExprMixin(_LuaTranspilerBase):
     from sapphire.semantics.types import OptionalType
 
     arr_t = self.get_inferred_type(node)
-    is_opt_arr = isinstance(arr_t, ArrayType) and isinstance(
-      arr_t.element_type, OptionalType
-    )
+    elem_t = arr_t.element_type if isinstance(arr_t, ArrayType) else None
+    is_opt_arr = isinstance(elem_t, OptionalType)
     self.emit("{")
     for idx, elem in enumerate(node.elements):
       if idx > 0:
         self.emit(", ")
-      self._emit_opt_wrapped(elem, is_optional_slot=is_opt_arr)
+      wraps = self._nested_opt_wraps(elem, elem_t)
+      if wraps > 0:
+        self.emit("_SP_RT._some(" * wraps)
+        self._emit_opt_wrapped(elem, is_optional_slot=False)
+        self.emit(")" * wraps)
+      else:
+        self._emit_opt_wrapped(elem, is_optional_slot=is_opt_arr)
     self.emit("}")
 
   def visit_MapLiteralNode(self, node: MapLiteralNode) -> None:
     from sapphire.semantics.types import OptionalType
 
     map_t = self.get_inferred_type(node)
-    is_opt_map = isinstance(map_t, MapType) and isinstance(
-      map_t.value_type, OptionalType
-    )
+    val_t = map_t.value_type if isinstance(map_t, MapType) else None
+    is_opt_map = isinstance(val_t, OptionalType)
     self.emit("{")
     for idx, entry in enumerate(node.entries):
       if idx > 0:
@@ -955,7 +962,13 @@ class LuaExprMixin(_LuaTranspilerBase):
       self.emit("[")
       self.visit(entry.key)
       self.emit("] = ")
-      self._emit_opt_wrapped(entry.value, is_optional_slot=is_opt_map)
+      wraps = self._nested_opt_wraps(entry.value, val_t)
+      if wraps > 0:
+        self.emit("_SP_RT._some(" * wraps)
+        self._emit_opt_wrapped(entry.value, is_optional_slot=False)
+        self.emit(")" * wraps)
+      else:
+        self._emit_opt_wrapped(entry.value, is_optional_slot=is_opt_map)
     self.emit("}")
 
   def visit_IndexExprNode(self, node: IndexExprNode) -> None:

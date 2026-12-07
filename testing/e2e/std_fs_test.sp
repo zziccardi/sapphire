@@ -4,6 +4,7 @@
  */
 
 import std.fs as fs;
+import std.testing as testing;
 
 @test
 func test_file_roundtrip(): int {
@@ -37,4 +38,16 @@ func test_nonexistent_file(): int {
     return 1;
   }
   return 0;
+}
+
+@test
+func test_crlf_roundtrip(): int {
+  let path = "test_sapphire_fs_crlf.txt";
+  let payload = "line1\r\nline2\nline3\r\n";
+  testing.assert_true(fs.write_file(path, payload));
+  let content = testing.assert_not_none(fs.read_file(path));
+  testing.expect_eq(content, payload);
+  testing.expect_true(fs.remove_file(path));
+  testing.expect_false(fs.remove_file(path));
+  return 1;
 }

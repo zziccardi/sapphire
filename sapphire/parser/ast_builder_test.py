@@ -1022,8 +1022,10 @@ class TestASTBuilder(unittest.TestCase):
 
     # Incomplete expression
     with self.assertRaises(SapphireSyntaxError) as ctx_inc:
-      self._get_ast('let s = f"{1 + }";')
-    self.assertIn("Invalid expression in f-string interpolation", str(ctx_inc.exception))
+      self._get_ast('let s = f"{(1 + )}";')
+    self.assertIn(
+      "Invalid expression in f-string interpolation", str(ctx_inc.exception)
+    )
 
     # Unterminated brace via direct helper invocation
     with self.assertRaises(SapphireSyntaxError) as ctx_unterm:
@@ -1085,7 +1087,9 @@ class TestASTBuilder(unittest.TestCase):
     self.assertEqual(expr4.left.expr.name, "a")
 
     # clone self.base { hp = 50; } in self.get_arena() == none
-    ast5 = self._get_ast("let b = clone self.base { hp = 50; } in self.get_arena() == none;")
+    ast5 = self._get_ast(
+      "let b = clone self.base { hp = 50; } in self.get_arena() == none;"
+    )
     expr5 = ast5.declarations[0].exprs[0]
     self.assertIsInstance(expr5, BinaryOpNode)
     self.assertEqual(expr5.op, "==")
@@ -1166,6 +1170,93 @@ class TestASTBuilder(unittest.TestCase):
     self.assertIsInstance(t2, BasicTypeNode)
     self.assertEqual(t2.name, "a.b.Box")
     self.assertEqual(t2.name_span.length, len("a.b.Box"))
+
+  def test_generic_call_with_multiple_identifier_type_args(self):
+    """Verifies convert<String, User>(x) parses as a single generic CallNode in comma lists."""
+    ast = self._get_ast("""
+    func f(x: String): User {
+      let r = convert<String, User>(x);
+      let a = [convert<String, User>(x)];
+      foo(convert<String, User>(x));
+      return convert<String, User>(x);
+    }
+    """)
+    stmts = ast.declarations[0].body.statements
+    self.assertEqual(len(stmts[0].exprs), 1)
+    self.assertIsInstance(stmts[0].exprs[0], CallNode)
+    self.assertEqual(len(stmts[0].exprs[0].type_args), 2)
+    self.assertEqual(len(stmts[1].exprs[0].elements), 1)
+    self.assertIsInstance(stmts[1].exprs[0].elements[0], CallNode)
+    self.assertEqual(len(stmts[2].expr.arguments), 1)
+    self.assertIsInstance(stmts[2].expr.arguments[0].expr, CallNode)
+    self.assertEqual(len(stmts[3].expressions), 1)
+    self.assertIsInstance(stmts[3].expressions[0], CallNode)
+
+  def test_nested_fstring_with_quoted_braces(self):
+    """Verifies nested f-strings containing quoted '{' or '}' parse cleanly."""
+    ast1 = self._get_ast('let s = f"{f"a {"}"}"}";')
+    self.assertIsInstance(ast1.declarations[0].exprs[0], InterpolatedStringNode)
+    ast2 = self._get_ast('let s = f"{f"a {"{"}"}";')
+    self.assertIsInstance(ast2.declarations[0].exprs[0], InterpolatedStringNode)
+
+  def test_match_expression_rejects_lone_and_double_commas(self):
+    """Verifies match expressions reject lone commas and double trailing commas."""
+    with self.assertRaises(SyntaxError):
+      self._get_ast("let r = match x { , };")
+    with self.assertRaises(SyntaxError):
+      self._get_ast("let r = match x { 1 -> 2,, };")
+
+  def test_ternary_allows_unparenthesized_lambda_in_false_branch(self):
+    """Verifies ternary false branch accepts unparenthesized lambdas."""
+    from sapphire.parser.ast import LambdaNode, TernaryExprNode
+
+    ast = self._get_ast("let f = cond ? a : x -> x + 1;")
+    expr = ast.declarations[0].exprs[0]
+    self.assertIsInstance(expr, TernaryExprNode)
+    self.assertIsInstance(expr.false_expr, LambdaNode)
+    self.assertEqual(expr.false_expr.parameters[0].name, "x")
+
+  def test_empty_clone_initializer_block_and_missing_spans(self):
+    """Verifies empty clone {} preserves [] and ASTBuilder populates all spans."""
+    from sapphire.parser.ast import (
+      CloneNode,
+      EllipsisPatternNode,
+      OptionalTypeNode,
+    )
+
+    ast_clone = self._get_ast("let x = clone a {};")
+    clone_node = ast_clone.declarations[0].exprs[0]
+    self.assertIsInstance(clone_node, CloneNode)
+    self.assertEqual(clone_node.initializer_block, [])
+
+    ast_base = self._get_ast("impl Child { func __init__(): Base(1) {} }")
+    base_init = (
+      ast_base.declarations[0].members[0].func_decl.base_initializers[0]
+    )
+    self.assertIsNotNone(base_init.end_column)
+    self.assertIsNotNone(base_init.callee.name_span)
+
+    ast_lam = self._get_ast(
+      "let f1 = x -> x + 1; let f2 = (y: int) -> y + 1;"
+    )
+    p1 = ast_lam.declarations[0].exprs[0].parameters[0]
+    p2 = ast_lam.declarations[1].exprs[0].parameters[0]
+    self.assertIsNotNone(p1.start_line)
+    self.assertIsNotNone(p1.name_span)
+    self.assertIsNotNone(p2.name_span)
+
+    ast_match = self._get_ast("let r = match x { ... -> 1 };")
+    ell = ast_match.declarations[0].exprs[0].cases[0].patterns[0]
+    self.assertIsInstance(ell, EllipsisPatternNode)
+    self.assertIsNotNone(ell.start_line)
+    self.assertEqual(ell.length, 3)
+
+    ast_opt = self._get_ast("let x: int??;")
+    outer_opt = ast_opt.declarations[0].val_types[0]
+    self.assertIsInstance(outer_opt, OptionalTypeNode)
+    self.assertIsInstance(outer_opt.base_type, OptionalTypeNode)
+    self.assertIsNotNone(outer_opt.base_type.start_line)
+    self.assertIsNotNone(outer_opt.base_type.end_column)
 
 
 if __name__ == "__main__":

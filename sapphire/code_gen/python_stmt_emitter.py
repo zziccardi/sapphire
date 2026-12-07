@@ -318,6 +318,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
     prev_wb = self._unwrap_writebacks.copy()
     self._unwrap_writebacks = dict(prev_wb)
     prev_id_map = self._identifier_map.copy()
+    prev_plain = set(self._plain_local_containers)
     pushed_scope = bool(self._lexical_scopes)
     if pushed_scope:
       self._lexical_scopes.append(set())
@@ -361,6 +362,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
         del self._loop_vars_stack[-1][loop_frame_len:]
       self._identifier_map = prev_id_map
       self._unwrap_writebacks = prev_wb
+      self._plain_local_containers = prev_plain
 
   def visit_BlockNode(self, node: BlockNode) -> None:
     self._visit_block(node)
@@ -369,6 +371,9 @@ class PythonStmtMixin(_PythonTranspilerBase):
     fn_name = self._next_temp_name("_lambda")
     params = [self._mangle_name(p.name) for p in node.parameters]
     param_raw_names = {p.name for p in node.parameters}
+    from sapphire.code_gen.base_transpiler import is_coroutine_func
+
+    is_coro = is_coroutine_func(node)
 
     caps = self._find_captured_loop_vars(node.body, param_raw_names)
     make_fn = ""
@@ -391,6 +396,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
       self._var_branch_depth,
       self._pending_null_vars,
       self._pending_unconditional_null_vars,
+      self._pending_destroy_moved_vars,
       self._branch_depth,
       self._current_match_target,
       self._current_match_done_flag,
@@ -398,6 +404,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
       self._unwrap_writebacks,
       self._current_func_globals,
       self._loop_vars_stack,
+      self._plain_local_containers,
     )
     prev_id_map = self._identifier_map.copy()
     for p in node.parameters:
@@ -410,6 +417,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
     self._var_branch_depth = {}
     self._pending_null_vars = []
     self._pending_unconditional_null_vars = []
+    self._pending_destroy_moved_vars = []
     self._branch_depth = 0
     self._current_match_target = None
     self._current_match_done_flag = None
@@ -417,6 +425,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
     self._unwrap_writebacks = {}
     self._current_func_globals = set(assigned_globals)
     self._loop_vars_stack = []
+    self._plain_local_containers = set()
 
     try:
       if caps:
@@ -426,26 +435,58 @@ class PythonStmtMixin(_PythonTranspilerBase):
         self.emit(f"def {make_fn}({cap_str}):")
         self.indent()
 
-      self.newline()
-      self.emit(f"def {fn_name}({', '.join(params)}):")
-      self.indent()
-      if assigned_nonlocals:
+      if is_coro:
+        gen_name = f"_gen_{fn_name}"
         self.newline()
-        self.emit(f"nonlocal {', '.join(sorted(assigned_nonlocals))}")
-      if assigned_globals:
+        self.emit(f"def {gen_name}({', '.join(params)}):")
+        self.indent()
+        if assigned_nonlocals:
+          self.newline()
+          self.emit(f"nonlocal {', '.join(sorted(assigned_nonlocals))}")
+        if assigned_globals:
+          self.newline()
+          self.emit(f"global {', '.join(sorted(assigned_globals))}")
+        if isinstance(node.body, BlockNode):
+          self.visit(node.body)
+        else:
+          self._lift_match_expressions(node.body)
+          self.newline()
+          self.emit("yield ")
+          self.visit(node.body)
+          self._drain_pending_null_vars("None")
+        self.dedent()
         self.newline()
-        self.emit(f"global {', '.join(sorted(assigned_globals))}")
-
-      if isinstance(node.body, BlockNode):
-        self.visit(node.body)
+        self.emit(f"def {fn_name}({', '.join(params)}):")
+        self.indent()
+        self.newline()
+        if params:
+          self.emit(
+            f"return _SapphireCoroutine({gen_name}, {', '.join(params)})"
+          )
+        else:
+          self.emit(f"return _SapphireCoroutine({gen_name})")
+        self.dedent()
       else:
-        self._lift_match_expressions(node.body)
         self.newline()
-        self.emit("return ")
-        self.visit(node.body)
-        self._drain_pending_null_vars("None")
+        self.emit(f"def {fn_name}({', '.join(params)}):")
+        self.indent()
+        if assigned_nonlocals:
+          self.newline()
+          self.emit(f"nonlocal {', '.join(sorted(assigned_nonlocals))}")
+        if assigned_globals:
+          self.newline()
+          self.emit(f"global {', '.join(sorted(assigned_globals))}")
 
-      self.dedent()
+        if isinstance(node.body, BlockNode):
+          self.visit(node.body)
+        else:
+          self._lift_match_expressions(node.body)
+          self.newline()
+          self.emit("return ")
+          self.visit(node.body)
+          self._drain_pending_null_vars("None")
+
+        self.dedent()
 
       if caps:
         self.newline()
@@ -463,6 +504,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
         self._var_branch_depth,
         self._pending_null_vars,
         self._pending_unconditional_null_vars,
+        self._pending_destroy_moved_vars,
         self._branch_depth,
         self._current_match_target,
         self._current_match_done_flag,
@@ -470,6 +512,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
         self._unwrap_writebacks,
         self._current_func_globals,
         self._loop_vars_stack,
+        self._plain_local_containers,
       ) = saved_state
 
     return fn_name
@@ -933,7 +976,22 @@ class PythonStmtMixin(_PythonTranspilerBase):
         for idx, expr in enumerate(node.exprs):
           if idx > 0:
             self.emit(", ")
-          self._emit_value_expr(expr)
+          t_type = (
+            self.get_inferred_type(node.targets[idx])
+            if idx < len(node.targets)
+            else None
+          )
+          wraps = (
+            self._nested_opt_wraps(expr, t_type)
+            if isinstance(expr, ASTNode)
+            else 0
+          )
+          if wraps > 0:
+            self.emit("_SapphireSome(" * wraps)
+            self._emit_value_expr(expr)
+            self.emit(")" * wraps)
+          else:
+            self._emit_value_expr(expr)
         for py_t in live_destructible_targets:
           if (
             py_t not in self.moved_vars
@@ -1214,6 +1272,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
       and d not in self._pending_unconditional_null_vars
     ]
 
+    ret_types = getattr(self, "_current_return_types", [])
     if (
       node.expressions
       and destructors_to_run
@@ -1227,7 +1286,8 @@ class PythonStmtMixin(_PythonTranspilerBase):
         ret_tmps.append(tmp_name)
         self.newline()
         self.emit(f"{tmp_name} = ")
-        self.visit(expr)
+        ret_t = ret_types[idx] if idx < len(ret_types) else None
+        self._emit_nested_opt_wrapped_py(expr, ret_t)
 
       self._drain_pending_destroy_moved_vars()
       for var_name in destructors_to_run:
@@ -1263,7 +1323,8 @@ class PythonStmtMixin(_PythonTranspilerBase):
       for idx, expr in enumerate(node.expressions):
         if idx > 0:
           self.emit(", ")
-        self.visit(expr)
+        ret_t = ret_types[idx] if idx < len(ret_types) else None
+        self._emit_nested_opt_wrapped_py(expr, ret_t)
     self._pending_null_vars.clear()
     self._pending_unconditional_null_vars.clear()
     self._pending_destroy_moved_vars.clear()
@@ -1824,7 +1885,8 @@ class PythonStmtMixin(_PythonTranspilerBase):
           v_py = self._declare_local_var(node.val_var or node.loop_var)
           self.newline()
           self.emit(
-            f"for {k_py}, {v_py} in _sapphire_unwrap_read({iter_tmp}).items():"
+            f"for {k_py}, {v_py} in "
+            f"_sapphire_unwrap_write({iter_tmp}).items():"
           )
           self._unwrap_writebacks[v_py] = ("index", iter_tmp, k_py)
         else:
@@ -1844,7 +1906,10 @@ class PythonStmtMixin(_PythonTranspilerBase):
           self.visit(node.iterable)
           v_py = self._declare_local_var(node.val_var or node.loop_var)
           self.newline()
-          self.emit(f"for {idx_tmp}, {v_py} in enumerate({iter_tmp}):")
+          self.emit(
+            f"for {idx_tmp}, {v_py} in "
+            f"enumerate(_sapphire_unwrap_write({iter_tmp})):"
+          )
           self._unwrap_writebacks[v_py] = ("index", iter_tmp, idx_tmp)
         else:
           iter_code = self.capture_expr(node.iterable)
@@ -1889,6 +1954,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
       self.visit(node.condition)
 
   def visit_GuardStmtNode(self, node: GuardStmtNode) -> None:
+    pre_guard_id_map = self._identifier_map.copy()
     has_destructible_clause = any(
       clause.binding is not None
       and bool(self._expr_destructible_struct(clause.binding.expr))
@@ -1970,7 +2036,12 @@ class PythonStmtMixin(_PythonTranspilerBase):
       self.newline()
       self.emit(f"if not {guard_ok}:")
       self.indent()
-      self._visit_in_branch(node.else_block)
+      post_guard_id_map = self._identifier_map
+      self._identifier_map = pre_guard_id_map
+      try:
+        self._visit_in_branch(node.else_block)
+      finally:
+        self._identifier_map = post_guard_id_map
       self.dedent()
       return
 
@@ -1988,7 +2059,12 @@ class PythonStmtMixin(_PythonTranspilerBase):
         if binding.is_unwrap:
           self.emit(f"if {tmp_var} is None:")
           self.indent()
-          self._visit_in_branch(node.else_block)
+          saved_id_map = self._identifier_map
+          self._identifier_map = pre_guard_id_map
+          try:
+            self._visit_in_branch(node.else_block)
+          finally:
+            self._identifier_map = saved_id_map
           self.dedent()
           self.newline()
 
@@ -2032,5 +2108,10 @@ class PythonStmtMixin(_PythonTranspilerBase):
         self.visit(clause.condition)
         self.emit("):")
         self.indent()
-        self._visit_in_branch(node.else_block)
+        saved_id_map = self._identifier_map
+        self._identifier_map = pre_guard_id_map
+        try:
+          self._visit_in_branch(node.else_block)
+        finally:
+          self._identifier_map = saved_id_map
         self.dedent()

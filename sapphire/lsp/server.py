@@ -14,6 +14,7 @@ from lsprotocol.types import (
   TEXT_DOCUMENT_COMPLETION,
   TEXT_DOCUMENT_DEFINITION,
   TEXT_DOCUMENT_DID_CHANGE,
+  TEXT_DOCUMENT_DID_CLOSE,
   TEXT_DOCUMENT_DID_OPEN,
   TEXT_DOCUMENT_DID_SAVE,
   TEXT_DOCUMENT_DOCUMENT_SYMBOL,
@@ -100,7 +101,11 @@ class ANTLRDiagnosticListener(ErrorListener):
 
   def syntaxError(self, recognizer, offendingSymbol, line, column, msg, e):
     length = 1
-    if offendingSymbol is not None and offendingSymbol.text:
+    if (
+      offendingSymbol is not None
+      and offendingSymbol.text
+      and offendingSymbol.text != "<EOF>"
+    ):
       length = len(offendingSymbol.text)
 
     from sapphire.parser.error_listener import format_syntax_error_message
@@ -288,10 +293,16 @@ def validate_source(
   has_syntax_errors = bool(listener.diagnostics)
   has_usable_ast = bool(
     isinstance(ast, ProgramNode)
-    and (ast.declarations or ast.imports or doc_uri not in ls.ast_cache)
+    and (
+      not has_syntax_errors
+      or ast.declarations
+      or ast.imports
+      or doc_uri not in ls.ast_cache
+    )
   )
   # Preserve existing semantic tokens when syntax errors occur during typing,
-  # while still keeping partial AST/symbol caches fresh when declarations exist.
+  # while still keeping partial AST/symbol caches fresh when declarations exist,
+  # and clearing stale caches when the document becomes validly empty.
   if not has_syntax_errors and ast:
     encoded = encode_semantic_tokens(checker.raw_tokens, doc_text=doc_text)
     ls.tokens_cache[doc_uri] = encoded
@@ -300,13 +311,7 @@ def validate_source(
       checker.raw_tokens, doc_text=doc_text
     )
 
-  if (
-    has_usable_ast
-    and isinstance(ast, ProgramNode)
-    and (
-      not has_syntax_errors or ast.declarations or doc_uri not in ls.ast_cache
-    )
-  ):
+  if has_usable_ast and isinstance(ast, ProgramNode):
     ls.ast_cache[doc_uri] = ast
     ls.node_types_cache[doc_uri] = checker.node_types
     ls.symbol_table_cache[doc_uri] = checker.symbol_table
@@ -396,7 +401,21 @@ def did_open(ls: SapphireLanguageServer, params):
 def did_change(ls: SapphireLanguageServer, params):
   """Triggered when a document is modified."""
   doc = ls.workspace.get_text_document(params.text_document.uri)
+  ls.mtime_cache.pop(doc.uri, None)
   validate_source(ls, doc.uri, doc.source)
+
+
+def did_close(ls: SapphireLanguageServer, params):
+  """Triggered when a document is closed in the editor."""
+  uri = params.text_document.uri
+  ls.tokens_cache.pop(uri, None)
+  ls.ast_cache.pop(uri, None)
+  ls.node_types_cache.pop(uri, None)
+  ls.symbol_table_cache.pop(uri, None)
+  ls.mtime_cache.pop(uri, None)
+  ls.text_document_publish_diagnostics(
+    PublishDiagnosticsParams(uri=uri, diagnostics=[])
+  )
 
 
 def did_save(ls: SapphireLanguageServer, params):
@@ -407,9 +426,18 @@ def did_save(ls: SapphireLanguageServer, params):
 
 
 def did_change_watched_files(ls: SapphireLanguageServer, params):
-  """No-op handler to silent log warnings from workspace/didChangeWatchedFiles.
-  """
-  pass
+  """Invalidates cached dependency metadata when watched .sp files change."""
+  changes = getattr(params, "changes", None) or []
+  for change in changes:
+    uri = getattr(change, "uri", None)
+    if not uri:
+      continue
+    ls.mtime_cache.pop(uri, None)
+    if not _is_uri_open_in_workspace(ls, uri):
+      ls.ast_cache.pop(uri, None)
+      ls.node_types_cache.pop(uri, None)
+      ls.symbol_table_cache.pop(uri, None)
+      ls.tokens_cache.pop(uri, None)
 
 
 def semantic_tokens_full(
@@ -434,16 +462,21 @@ def document_symbol(
   File.
   """
   uri = params.text_document.uri
-  if uri not in ls.ast_cache:
+  doc_text: str | None = None
+  try:
     doc = ls.workspace.get_text_document(uri)
-    if doc and doc.source:
-      validate_source(ls, uri, doc.source)
+    if doc is not None and isinstance(doc.source, str):
+      doc_text = doc.source
+  except Exception:
+    doc = None
+  if uri not in ls.ast_cache and doc_text:
+    validate_source(ls, uri, doc_text)
 
   ast = ls.ast_cache.get(uri)
   if not ast or not isinstance(ast, ProgramNode):
     return []
 
-  return extract_document_symbols(ast)
+  return extract_document_symbols(ast, doc_text=doc_text)
 
 
 def hover(ls: SapphireLanguageServer, params: HoverParams) -> Hover | None:
@@ -565,6 +598,7 @@ def register_features(ls: SapphireLanguageServer) -> None:
   """Binds all Sapphire LSP feature handlers onto *ls*."""
   ls.feature(TEXT_DOCUMENT_DID_OPEN)(did_open)
   ls.feature(TEXT_DOCUMENT_DID_CHANGE)(did_change)
+  ls.feature(TEXT_DOCUMENT_DID_CLOSE)(did_close)
   ls.feature(TEXT_DOCUMENT_DID_SAVE)(did_save)
   ls.feature(WORKSPACE_DID_CHANGE_WATCHED_FILES)(did_change_watched_files)
   ls.feature(
