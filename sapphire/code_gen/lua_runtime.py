@@ -6,6 +6,16 @@ Provides the embedded runtime header emitted into transpiled Lua modules:
 - `SapphireObject` prototype delegation (`__proto__`) using `rawget`/`rawset`
   for per-instance lifecycle flags (`_sapphire_disposed_`) and CoW isolation.
 - 1-based array/string/map helpers (`_sapphire_array_*`, `_sapphire_map_*`).
+
+Runtime Sentinel Registry (never duck-type user-visible field names):
+- `_G._SP_NONE` (`_SP_RT._SP_NONE`): table-identity sentinel for Sapphire `none`
+  stored inside Lua arrays/maps/shadow tables (where raw `nil` deletes keys).
+- `_G._SP_UNSET` (`_SP_RT._SP_UNSET`): omitted optional-default argument marker.
+- `_G._SP_SOME_MT` (`__is_some = true`): metatable tagging `_SP_RT._some(v)`
+  nested-optional (`T??`) boxes.
+- `_sp_cb = true`: private table key identifying `_SharedRef` control blocks.
+- `_G._SP_K_{PROTO,SHADOW,CLASS,PARENT,KEY,TARGET}`: unique table-identity keys
+  for prototype/CoW internal slots.
 """
 
 # ==========================================

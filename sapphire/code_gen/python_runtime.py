@@ -6,6 +6,13 @@ Provides the embedded runtime header emitted into transpiled Python modules:
   `object.__setattr__` for per-instance lifecycle flags (`_sapphire_disposed_`)
   and Copy-on-Write isolation on nested mutations.
 - Bounds-safe collection and string intrinsic helpers.
+
+Runtime Sentinel Registry (never duck-type user-visible field names):
+- `_SP_UNSET = object()`: identity sentinel for omitted optional-default args.
+- `_SapphireSome`: wrapper class boxing nested-optional (`T??`) values so
+  `Some(None)` is distinct from outer `None`.
+- `_sapphire_disposed_`: own-`__dict__` flag marking disposed RAII/proto objs.
+- `_sapphire_destroyed_classes_`: per-instance set guarding diamond RAII bases.
 """
 
 # ==========================================
