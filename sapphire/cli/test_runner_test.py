@@ -976,6 +976,73 @@ func test_spoof_stdout() {
       details = "\n".join(payload["tests"][0].get("details", []))
       self.assertIn("Message:  delta (custom) note", details, f"target={target}")
 
+  def test_report_python_records_and_legacy_fallback(self):
+    """Covers _report_python_test_results error kinds, legacy message parsing, and _parse_test_output_lines."""
+    from sapphire.cli.test_runner import (
+      _format_python_failure,
+      _parse_test_output_lines,
+      _report_python_test_results,
+    )
+
+    records: list[dict] = []
+    payload = {
+      "sp_line_map": {},
+      "results": [
+        {"label": "t_pass", "status": "pass"},
+        {
+          "label": "S.t_init",
+          "status": "error",
+          "error_kind": "instantiation",
+          "message": "init boom",
+        },
+        {
+          "label": "S.t_setup",
+          "status": "error",
+          "error_kind": "setup",
+          "message": "setup boom",
+        },
+        {
+          "label": "S.t_other",
+          "status": "error",
+          "error_kind": "other",
+          "message": "other boom",
+        },
+        {
+          "label": "t_err_only",
+          "status": "fail",
+          "failures": [],
+          "err": "runtime crash",
+        },
+      ],
+    }
+    with suppress_output():
+      passed, failed, logs = _report_python_test_results(
+        self.sample_sp, payload, records_out=records
+      )
+    self.assertEqual((passed, failed), (1, 4))
+    self.assertEqual(len(records), 5)
+    self.assertTrue(any("init boom" in m for m in logs))
+
+    legacy = _format_python_failure(
+      {
+        "kind": "eq",
+        "expected": 1,
+        "actual": 2,
+        "message": "Expected 1, got 2 (custom msg)",
+        "lineno": 0,
+      },
+      self.sample_sp,
+      {},
+    )
+    self.assertIn("Message:  custom msg", legacy)
+
+    parsed = _parse_test_output_lines(
+      "[ PASS ] a (f.sp)\n[ FAIL ] b (f.sp)\n  Expected: 1\n  Actual: 2\n",
+      "f.sp",
+    )
+    self.assertEqual(len(parsed), 2)
+    self.assertEqual(parsed[1]["details"], ["Expected: 1", "Actual: 2"])
+
 
 if __name__ == "__main__":
   unittest.main()

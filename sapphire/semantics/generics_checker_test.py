@@ -233,3 +233,99 @@ class TestGenericsChecker(unittest.TestCase):
       impl Factory for S {}
       """)
 
+  def test_generic_struct_special_methods_and_static_fields(self):
+    # Valid static let on generic struct
+    self._check_code("""
+    struct Counter<T> {
+      static let ZERO: int = 0;
+      let val: T;
+    }
+    func main() {
+      let c = Counter<int> { val = 1 };
+      let _ = c.val;
+    }
+    """)
+
+    # Static field without initializer on generic struct
+    with self.assertRaises(SemanticError):
+      self._check_code("""
+      struct Bad<T> {
+        static let X: int;
+        let v: T;
+      }
+      func main() { let _ = Bad<int> { v = 1 }; }
+      """)
+
+    # Undefined trait impl on generic struct
+    with self.assertRaises(SemanticError):
+      self._check_code("""
+      struct Box<T> { let v: T; }
+      impl MissingTrait for Box<T> {}
+      func main() { let _ = Box<int> { v = 1 }; }
+      """)
+
+    # Arena-backed generic struct implementing non-@arena_safe trait
+    with self.assertRaises(SemanticError):
+      self._check_code("""
+      proto Node { var x: int = 0; }
+      trait Renderable { func draw(); }
+      struct Holder<T> { var item: T; }
+      impl Renderable for Holder<T> { func draw() {} }
+      func main() {
+        let a = Arena();
+        let n = a.alloc(Node { x = 1 });
+        let _ = Holder<Node> { item = n };
+      }
+      """)
+
+    # Invalid __del__, __init__, __copy__, and duplicate method on generic struct
+    bad_specials = [
+      """
+      struct B<T> { let v: T; }
+      impl B<T> {
+        static func __del__() {}
+      }
+      func main() { let _ = B<int> { v = 1 }; }
+      """,
+      """
+      struct B<T> { let v: T; }
+      impl B<T> {
+        func __del__(x: int): int { return x; }
+      }
+      func main() { let _ = B<int> { v = 1 }; }
+      """,
+      """
+      struct B<T> { let v: T; }
+      impl B<T> {
+        static func __init__(): int { return 1; }
+      }
+      func main() { let _ = B<int> { v = 1 }; }
+      """,
+      """
+      struct B<T> { let v: T; }
+      impl B<T> {
+        static func __copy__(x: int): int { return x; }
+      }
+      func main() { let _ = B<int> { v = 1 }; }
+      """,
+      """
+      struct B<T> { let v: T; }
+      impl B<T> {
+        var func __copy__(): int { return 1; }
+      }
+      func main() { let _ = B<int> { v = 1 }; }
+      """,
+      """
+      struct B<T> { let v: T; }
+      impl B<T> {
+        func dup(): int { return 1; }
+        func dup(): int { return 2; }
+      }
+      func main() { let _ = B<int> { v = 1 }; }
+      """,
+    ]
+    for src in bad_specials:
+      with self.assertRaises(SemanticError):
+        self._check_code(src)
+
+

@@ -609,6 +609,124 @@ class TestLuaStmtEmitter(unittest.TestCase):
     # 1+2+3 + 10 + 10 = 26 (not 999/888/777)
     self.assertEqual(out, "26")
 
+  def test_inline_lambda_exprs_and_reordered_struct_literal_lua(self):
+    """Covers inline ??, ?., optional float->int cast, and reordered struct literal eval order."""
+    code = """
+    var order: int = 0;
+
+    struct Box {
+      var v: int;
+    }
+    impl Box {
+      func get_v(): int { return self.v; }
+    }
+
+    struct Pair {
+      var a: int;
+      var b: int;
+      var c: int? = 9;
+    }
+
+    func step(n: int): int {
+      order = order * 10 + n;
+      return order;
+    }
+
+    func run(): String {
+      order = 0;
+      let f_coal: (int?) -> int = (x: int?) -> x ?? 7;
+      let f_cast: (int) -> int? = (x: int) -> x as int?;
+      let f_chain: (Box?) -> int = (b: Box?) -> b?.get_v() ?? -1;
+      let p = Pair { b = step(1), a = step(2) };
+      let r1 = f_coal(none);
+      let r2 = f_cast(3) ?? -1;
+      let r3 = f_chain(Box { v = 5 });
+      let r4 = f_chain(none);
+      return f"{r1},{r2},{r3},{r4},{p.a},{p.b},{p.c ?? 0}";
+    }
+    """
+    out = self._transpile_and_run_lua(code, "print(run())")
+    self.assertEqual(out, "7,3,5,-1,12,1,9")
+
+  def test_codegen_edge_paths_lua_and_python(self):
+    """Covers inline ?.field, inline clone init, reordered static/SharedRef calls, static coroutine, f-string join fallback, and named base init."""
+    from sapphire.code_gen.python_transpiler import PythonTranspiler
+
+    code = """
+    var trace: int = 0;
+
+    func bump(n: int): int {
+      trace = trace * 10 + n;
+      return trace;
+    }
+
+    struct Base {
+      var a: int;
+      var b: int;
+      var opt: int? = 4;
+    }
+    impl Base {
+      func __init__(a: int, b: int, opt: int? = 4) {
+        self.a = a;
+        self.b = b;
+        self.opt = opt;
+      }
+      static func pair_sum(x: int, y: int): int {
+        return x * 100 + y;
+      }
+      func method_sum(x: int, y: int): int {
+        return self.a + x * 10 + y;
+      }
+      static func counter(start: int): Coroutine<int> {
+        yield start;
+        yield start + 1;
+      }
+    }
+
+    struct Derived : Base {
+      var extra: int;
+    }
+    impl Derived {
+      func __init__(e: int) : Base(b = 2, a = 1) {
+        self.extra = e;
+      }
+    }
+
+    proto Unit {
+      var hp: int = 10;
+    }
+
+    func run(): String {
+      trace = 0;
+      let f_fld: (Base?) -> int = (b: Base?) -> b?.a ?? -1;
+      let d = Derived(7);
+      let s1 = Base.pair_sum(y = bump(1), x = bump(2));
+      let sr: SharedRef<Base> = SharedRef<Base>(Base(3, 4));
+      let s2 = sr.method_sum(y = bump(3), x = bump(4));
+      var co = Base.counter(5);
+      let c1 = co.step() ?? -1;
+      var a = Arena();
+      let u = Unit { hp = 10 } in a;
+      let f_clone: (Unit) -> Unit = (src: Unit) -> clone src { self.hp = 99; } in a;
+      let u2 = f_clone(u);
+      let name = "bob";
+      let opt: int? = 8;
+      let escaped = f"a=\\"x\\" {name} {c1} {opt}";
+      let f1 = f_fld(Base(6, 7));
+      return f"{f1},{d.a},{d.b},{d.extra},{s1},{s2},{u2.hp},{escaped.size()}";
+    }
+    """
+    lexer = SapphireLexer(InputStream(code))
+    parser = SapphireParser(CommonTokenStream(lexer))
+    ast = ASTBuilder().visitProgram(parser.program())
+    checker = TypeChecker()
+    checker.check(ast)
+    self.assertEqual(checker.errors, [], f"Unexpected errors: {checker.errors}")
+    py_code = PythonTranspiler().transpile(ast)
+    self.assertIn("def counter", py_code)
+    out = self._transpile_and_run_lua(code, "print(run())")
+    self.assertEqual(out, "6,1,2,7,1201,12466,99,13")
+
 
 if __name__ == "__main__":
   unittest.main()
