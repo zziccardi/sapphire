@@ -226,6 +226,29 @@ class BaseTranspiler(ABC):
       return None
     return self.semantic_context.get_member(node)
 
+  def _return_needs_pre_raii_temp(self, node: ReturnNode) -> bool:
+    """Returns True when *node* must evaluate before active RAII teardown."""
+    if self.semantic_context is not None:
+      plan = self.semantic_context.get_return_lowering_plan(node)
+      if plan is not None:
+        return plan.needs_pre_raii_temp
+    return bool(node.expressions) and not all(
+      isinstance(e, LiteralNode) for e in node.expressions
+    )
+
+  def _guard_can_fold_else(
+    self,
+    node: GuardStmtNode,
+    *,
+    has_destructible_clause: bool | None = None,
+  ) -> bool:
+    """Returns True when a multi-clause `guard` can fold its `else` block."""
+    if self.semantic_context is not None:
+      plan = self.semantic_context.get_guard_lowering_plan(node)
+      if plan is not None:
+        return plan.can_fold_else
+    return len(node.clauses) > 1 and not bool(has_destructible_clause)
+
   def get_call_resolution(self, node: ASTNode | None) -> Any:
     if self.semantic_context is None or not isinstance(node, CallNode):
       return None

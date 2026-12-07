@@ -1090,7 +1090,7 @@ class LuaStmtMixin(_LuaTranspilerBase):
     should_evaluate_first = bool(
       node.expressions
       and destructors_to_run
-      and not all(isinstance(e, LiteralNode) for e in node.expressions)
+      and self._return_needs_pre_raii_temp(node)
     )
 
     if should_evaluate_first:

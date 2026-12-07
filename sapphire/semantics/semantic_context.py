@@ -14,10 +14,12 @@ from sapphire.parser.ast import (
   BlockNode,
   CallNode,
   FuncDeclNode,
+  GuardStmtNode,
   HeaderBindingNode,
   LambdaNode,
   MatchExprNode,
   MemberAccessNode,
+  ReturnNode,
   StructDeclNode,
   StructFieldNode,
   StructInitializerNode,
@@ -96,6 +98,20 @@ class ClosureCaptures:
   mutated: set[str] = field(default_factory=set)
 
 
+@dataclass(slots=True)
+class ReturnLoweringPlan:
+  """Pre-codegen lowering metadata for a ReturnNode."""
+
+  needs_pre_raii_temp: bool = False
+
+
+@dataclass(slots=True)
+class GuardLoweringPlan:
+  """Pre-codegen lowering metadata for a GuardStmtNode."""
+
+  can_fold_else: bool = False
+
+
 class TypeCheckerProtocol(Protocol):
   """Public structural interface implemented by TypeChecker for helpers."""
 
@@ -155,6 +171,8 @@ class SemanticContext:
     self.prechecked_module_consts: set[ASTNode] = set()
     self.prechecked_symbols: dict[ASTNode, dict[str, Any]] = {}
     self.already_type_checked_funcs: set[FuncDeclNode] = set()
+    self.return_lowering_plans: dict[ReturnNode, ReturnLoweringPlan] = {}
+    self.guard_lowering_plans: dict[GuardStmtNode, GuardLoweringPlan] = {}
     self.diagnostics: list[Diagnostic] = []
     self.errors: list[str] = []
 
@@ -234,3 +252,19 @@ class SemanticContext:
     if node is None:
       return None
     return self.struct_init_plans.get(node)
+
+  def get_return_lowering_plan(
+    self, node: ReturnNode | None
+  ) -> ReturnLoweringPlan | None:
+    """Retrieves the pre-codegen lowering plan for a ReturnNode."""
+    if node is None:
+      return None
+    return self.return_lowering_plans.get(node)
+
+  def get_guard_lowering_plan(
+    self, node: GuardStmtNode | None
+  ) -> GuardLoweringPlan | None:
+    """Retrieves the pre-codegen lowering plan for a GuardStmtNode."""
+    if node is None:
+      return None
+    return self.guard_lowering_plans.get(node)

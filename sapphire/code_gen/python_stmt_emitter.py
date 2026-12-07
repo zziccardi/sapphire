@@ -1276,9 +1276,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
     if (
       node.expressions
       and destructors_to_run
-      and not all(
-        isinstance(e, (LiteralNode, IdentifierNode)) for e in node.expressions
-      )
+      and self._return_needs_pre_raii_temp(node)
     ):
       ret_tmps = []
       for idx, expr in enumerate(node.expressions):
@@ -1964,7 +1962,9 @@ class PythonStmtMixin(_PythonTranspilerBase):
       )
       for clause in node.clauses
     )
-    if len(node.clauses) > 1 and not has_destructible_clause:
+    if self._guard_can_fold_else(
+      node, has_destructible_clause=has_destructible_clause
+    ):
       guard_ok = self._next_temp_name("_guard_ok")
       self.newline()
       self.emit(f"{guard_ok} = True")
