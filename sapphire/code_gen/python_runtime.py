@@ -164,6 +164,8 @@ class Arena:
     self.destroy()
 
 def _sapphire_del(obj):
+  while isinstance(obj, _SapphireSome):
+    obj = obj.v
   if obj is None:
     return
   cls = type(obj)
@@ -541,6 +543,8 @@ def _sapphire_unwrap_write(obj):
       return obj
 
 def _sapphire_copy(val, _seen=None, _copy_refs=False):
+  if isinstance(val, _SapphireSome):
+    return _SapphireSome(_sapphire_copy(val.v, _seen, _copy_refs))
   if isinstance(val, _LazyCoWProxy):
     val = val._get_active()
   if isinstance(val, _SapphireRef):
@@ -607,6 +611,7 @@ def _sapphire_string_find(s, sub, start=0, reverse=False):
   return None if res == -1 else res
 
 def _sapphire_string_to_int(s, radix=10):
+  s = _sapphire_unwrap_read(s)
   if s is None:
     return None
   try:
@@ -615,6 +620,7 @@ def _sapphire_string_to_int(s, radix=10):
     return None
 
 def _sapphire_string_to_float(s):
+  s = _sapphire_unwrap_read(s)
   if s is None:
     return None
   try:
@@ -623,6 +629,7 @@ def _sapphire_string_to_float(s):
     return None
 
 def _sapphire_string_to_bool(s):
+  s = _sapphire_unwrap_read(s)
   if not isinstance(s, str):
     return None
   val = s.strip().lower()
@@ -633,8 +640,7 @@ def _sapphire_string_to_bool(s):
   return None
 
 def _sapphire_string_from(val):
-  if isinstance(val, _LazyCoWProxy):
-    val = val._get_active()
+  val = _sapphire_unwrap_read(val)
   if val is True:
     return "true"
   if val is False:

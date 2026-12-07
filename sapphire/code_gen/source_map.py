@@ -211,7 +211,7 @@ class SourceMapBuilder:
     )
 
     for m in sorted_mappings:
-      if m.gen_line in seen_lines:
+      if m.gen_line <= 0 or m.gen_line in seen_lines:
         continue
       seen_lines.add(m.gen_line)
 

@@ -94,7 +94,7 @@ def optional_depth(t: Any) -> int:
   from sapphire.semantics.types import OptionalType
 
   depth = 0
-  while isinstance(t, OptionalType):
+  while isinstance(t, (OptionalType, OptionalTypeNode)):
     depth += 1
     t = t.base_type
   return depth
@@ -1051,6 +1051,34 @@ class BaseTranspiler(ABC):
         elif f_decl.name == "__copy__":
           self.structs_with_custom_copy.add(s_name)
 
+    # Also seed structs_with_destructor with imported destructible structs
+    # referenced by local struct fields or parent classes via SemanticContext.
+    if self.semantic_context is not None:
+      from sapphire.semantics.types import StructType
+
+      for decl in program.declarations:
+        if isinstance(decl, StructDeclNode) and not decl.is_prototype:
+          st = self.semantic_context.node_types.get(decl)
+          if isinstance(st, StructType):
+            for p_st in st.parent_types:
+              if isinstance(p_st, StructType) and self._type_needs_destructor(
+                p_st
+              ):
+                self.structs_with_destructor.add(p_st.name)
+                for p_name in decl.parent_names or []:
+                  if p_name == p_st.name or p_name.endswith(f".{p_st.name}"):
+                    self.structs_with_destructor.add(p_name)
+            for f_node in decl.fields:
+              if f_node.is_static:
+                continue
+              f_obj = st.fields.get(f_node.name)
+              if f_obj is not None and self._type_needs_destructor(
+                f_obj.field_type
+              ):
+                t_name = extract_type_name(f_node.field_type)
+                if t_name:
+                  self.structs_with_destructor.add(t_name)
+
     changed = True
     while changed:
       changed = False
@@ -1213,7 +1241,9 @@ class BaseTranspiler(ABC):
     if inferred is None:
       return "NONE", None
     is_opt = isinstance(inferred, OptionalType)
-    t = inferred.base_type if is_opt else inferred
+    t = inferred
+    while isinstance(t, OptionalType):
+      t = t.base_type
     if isinstance(t, ArrayType):
       if self._is_immutable_value_type(t.element_type):
         return ("DEEP" if is_opt else "SHALLOW_ARRAY"), t

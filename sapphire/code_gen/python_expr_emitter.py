@@ -2,12 +2,13 @@
 PythonTranspiler.
 """
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sapphire.code_gen.intrinsics import IntrinsicRegistry
 from sapphire.parser.ast import (
   ArrayLiteralNode,
   AssignmentNode,
+  ASTNode,
   BasicTypeNode,
   BinaryOpNode,
   BlockNode,
@@ -381,12 +382,32 @@ class PythonExprMixin(_PythonTranspilerBase):
       else:
         args.append("")
 
+    from sapphire.semantics.types import FunctionType
+
+    callee_t = self.get_inferred_type(node.callee)
+    param_types: list[Any] = []
+    param_names: list[str] = []
+    if isinstance(callee_t, FunctionType):
+      param_types = list(callee_t.param_types)
+      param_names = list(callee_t.param_names or [])
+      if (
+        callee_t.has_self
+        and isinstance(node.callee, MemberAccessNode)
+        and not self._is_struct_constructor_call(node)
+      ):
+        param_types = param_types[1:]
+        param_names = param_names[1:] if param_names else []
+
     for idx, arg in enumerate(node.arguments):
       if idx > 0:
         self.emit(", ")
       if args[idx]:
         self.emit(args[idx])
-      self.visit(arg.expr)
+      p_idx = idx
+      if arg.name and param_names and arg.name in param_names:
+        p_idx = param_names.index(arg.name)
+      p_t = param_types[p_idx] if p_idx < len(param_types) else None
+      self._emit_nested_opt_wrapped_py(arg.expr, p_t)
     self.emit(")")
     if node.arena_expr:
       self.emit(")")
@@ -539,22 +560,42 @@ class PythonExprMixin(_PythonTranspilerBase):
     finally:
       self._identifier_map = prev_id_map
 
+  def _emit_nested_opt_wrapped_py(
+    self, expr: ASTNode, target_type: Any
+  ) -> None:
+    wraps = self._nested_opt_wraps(expr, target_type)
+    if wraps > 0:
+      self.emit("_SapphireSome(" * wraps)
+      self.visit(expr)
+      self.emit(")" * wraps)
+    else:
+      self.visit(expr)
+
   def visit_ArrayLiteralNode(self, node: ArrayLiteralNode) -> None:
+    from sapphire.semantics.types import ArrayType
+
+    arr_t = self.get_inferred_type(node)
+    elem_t = arr_t.element_type if isinstance(arr_t, ArrayType) else None
     self.emit("[")
     for idx, elem in enumerate(node.elements):
       if idx > 0:
         self.emit(", ")
-      self.visit(elem)
+      self._emit_nested_opt_wrapped_py(elem, elem_t)
     self.emit("]")
 
   def visit_MapLiteralNode(self, node: MapLiteralNode) -> None:
+    from sapphire.semantics.types import MapType
+
+    map_t = self.get_inferred_type(node)
+    key_t = map_t.key_type if isinstance(map_t, MapType) else None
+    val_t = map_t.value_type if isinstance(map_t, MapType) else None
     self.emit("{")
     for idx, entry in enumerate(node.entries):
       if idx > 0:
         self.emit(", ")
-      self.visit(entry.key)
+      self._emit_nested_opt_wrapped_py(entry.key, key_t)
       self.emit(": ")
-      self.visit(entry.value)
+      self._emit_nested_opt_wrapped_py(entry.value, val_t)
     self.emit("}")
 
   def visit_IndexExprNode(self, node: IndexExprNode) -> None:
@@ -586,12 +627,17 @@ class PythonExprMixin(_PythonTranspilerBase):
     self.emit("]")
 
   def visit_StructInitializerNode(self, node: StructInitializerNode) -> None:
+    from sapphire.semantics.types import StructType
+
+    st_t = self.get_inferred_type(node)
+    st_fields = st_t.fields if isinstance(st_t, StructType) else {}
     if node.arena_expr:
       self.visit(node.arena_expr)
       self.emit(".register(")
     self.emit(f"{self._mangle_dotted(node.struct_name)}(")
     plan = self.get_struct_init_plan(node)
     resolved_exprs = plan.resolved_field_exprs if plan is not None else None
+    field_names_by_idx = list(st_fields.keys())
     use_positional = False
     last_provided = -1
     if (
@@ -611,14 +657,21 @@ class PythonExprMixin(_PythonTranspilerBase):
           self.emit(", ")
         expr = resolved_exprs[idx]
         if expr is not None:
-          self.visit(expr)
+          f_t = (
+            st_fields[field_names_by_idx[idx]].field_type
+            if idx < len(field_names_by_idx)
+            else None
+          )
+          self._emit_nested_opt_wrapped_py(expr, f_t)
     else:
       for idx, arg in enumerate(node.fields):
         if idx > 0:
           self.emit(", ")
         if arg.name:
           self.emit(f"{self._mangle_name(arg.name)}=")
-        self.visit(arg.expr)
+        f_obj = st_fields.get(arg.name) if arg.name else None
+        f_t = f_obj.field_type if f_obj is not None else None
+        self._emit_nested_opt_wrapped_py(arg.expr, f_t)
     self.emit(")")
     if node.arena_expr:
       self.emit(")")
