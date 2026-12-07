@@ -118,6 +118,7 @@ class VariableSymbol(Symbol):
     "from_declare_globals",
     "implicit_move_line",
     "loop_depth",
+    "borrow_source_symbol",
   )
 
   def __init__(
@@ -147,6 +148,7 @@ class VariableSymbol(Symbol):
     self.from_declare_globals: bool = False
     self.implicit_move_line: int | None = None
     self.loop_depth: int = 0
+    self.borrow_source_symbol: VariableSymbol | None = None
 
 
 class FunctionSymbol(Symbol):

@@ -696,6 +696,53 @@ class ExprVisitorMixin(_TypeCheckerBase):
 
     try:
       body_type = self.visit(node.body)
+      if isinstance(node.body, BlockNode):
+        check_ret = declared_ret or expected_ret
+        if (
+          check_ret is not None
+          and not isinstance(check_ret, (NoneType, InferredType))
+          and not (
+            isinstance(check_ret, PrimitiveType)
+            and check_ret.name in ("none", "void")
+          )
+        ):
+          from sapphire.semantics.symbol_table import CoroutineType
+
+          if not isinstance(check_ret, CoroutineType):
+            if not self._block_always_returns(node.body):
+              self.error(
+                f"Lambda expects return value of type '{check_ret}', "
+                "but not all control paths return a value.",
+                node=node,
+              )
+      else:
+        eff_ret = declared_ret if declared_ret is not None else body_type
+        if declared_ret is not None and not body_type.is_compatible(
+          declared_ret
+        ):
+          self.error(
+            f"Lambda body type '{body_type}' is incompatible with declared "
+            f"return type '{declared_ret}'.",
+            node=node,
+          )
+        if not isinstance(eff_ret, (NoneType, InferredType)):
+          self._check_return_ownership_transfer(
+            node.body, eff_ret, node=node
+          )
+        ArenaChecker.validate_return_escape(
+          self.symbol_table,
+          self.current_function_scope,
+          node.body,
+          lambda msg, n: self.error(msg, node=n),
+          checker=self,
+        )
+        ArenaChecker.validate_stack_borrow_return_escape(
+          self.symbol_table,
+          self.current_function_scope,
+          node.body,
+          lambda msg, n: self.error(msg, node=n),
+          checker=self,
+        )
     finally:
       self.expected_type = old_expected
       self.current_function = old_func
@@ -727,7 +774,7 @@ class ExprVisitorMixin(_TypeCheckerBase):
       else (expected_ret or PrimitiveType("none"))
     )
     if node.return_type:
-      ret_type = self._resolve_type_node(node.return_type)
+      ret_type = declared_ret or self._resolve_type_node(node.return_type)
 
     self._restore_moved_symbols(pre_lambda_moved)
     self.uninitialized_symbols = pre_lambda_uninit
@@ -977,13 +1024,19 @@ class ExprVisitorMixin(_TypeCheckerBase):
         )
         return PrimitiveType("none")
 
-    def _struct_has_init(st: StructType) -> bool:
+    def _struct_has_init(
+      st: StructType, _visited: set[int] | None = None
+    ) -> bool:
+      seen = _visited if _visited is not None else set()
+      if id(st) in seen:
+        return False
+      seen.add(id(st))
       if "__init__" in st.methods:
         return True
       if st.parent_names:
         for p_name in st.parent_names:
           p_type = self.symbol_table.lookup_type(p_name)
-          if isinstance(p_type, StructType) and _struct_has_init(p_type):
+          if isinstance(p_type, StructType) and _struct_has_init(p_type, seen):
             return True
       return False
 

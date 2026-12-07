@@ -518,8 +518,17 @@ class TypeChecker(
       ret_expr, MoveNode
     ):
       sym = self.symbol_table.lookup(ret_expr.name)
+      is_captured_outer = (
+        isinstance(sym, VariableSymbol)
+        and sym.scope_defined is not None
+        and self.current_function_scope is not None
+        and not ArenaChecker.is_descendant_scope(
+          sym.scope_defined, self.current_function_scope
+        )
+      )
       is_non_owned = (
         ret_expr.name == "self"
+        or is_captured_outer
         or (
           isinstance(sym, VariableSymbol)
           and (

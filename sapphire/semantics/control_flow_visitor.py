@@ -130,12 +130,32 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
 
     bound_names = [name for name, _ in names_and_types]
     self.context.bound_names[binding] = bound_names
+    src_root_sym: VariableSymbol | None = None
+    if is_borrowed_unwrap:
+      src_path = ArenaChecker.get_lvalue_path(self.symbol_table, binding.expr)
+      if src_path is None:
+        c_info = self._resolve_container_get_unwrap(binding.expr)
+        if c_info is not None:
+          src_path = c_info[0]
+      if src_path is not None:
+        looked_up = self.symbol_table.lookup(src_path[0])
+        if isinstance(looked_up, VariableSymbol):
+          src_root_sym = looked_up
     for name, b_type in names_and_types:
       sym = VariableSymbol(name, b_type, is_mutable=binding.is_mutable)
       sym.is_borrowed_unwrap = is_borrowed_unwrap
+      if src_root_sym is not None:
+        sym.borrow_source_symbol = src_root_sym
       sym.ast_decl = binding
       self.symbol_table.define(name, sym)
       ArenaChecker.validate_arena_escape(
+        self.symbol_table,
+        sym,
+        binding.expr,
+        lambda msg: self.error(msg, node=owner_node),
+        checker=self,
+      )
+      ArenaChecker.validate_stack_borrow_escape(
         self.symbol_table,
         sym,
         binding.expr,
@@ -729,6 +749,10 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     pre_loop_init_fields = set(self.initialized_fields)
     loop_outer_scope = self.symbol_table.current_scope
     self._loop_context_stack.append((pre_loop_moved, loop_outer_scope))
+    break_moved: set[VariableSymbol] = set()
+    if not hasattr(self, "_loop_break_moved_stack"):
+      self._loop_break_moved_stack: list[set[VariableSymbol]] = []
+    self._loop_break_moved_stack.append(break_moved)
     try:
       cond_type = self.visit(node.condition)
       if cond_type != PrimitiveType("bool"):
@@ -743,6 +767,19 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         )
     finally:
       self._loop_context_stack.pop()
+      popped_break_moved = self._loop_break_moved_stack.pop()
+      if popped_break_moved:
+        self._restore_moved_symbols(
+          self.moved_symbols
+          | {
+            s
+            for s in popped_break_moved
+            if s.scope_defined is None
+            or ArenaChecker.is_descendant_scope(
+              loop_outer_scope, s.scope_defined
+            )
+          }
+        )
       self._branch_depth -= 1
       self.loop_depth -= 1
       # Loop body may execute 0 times; restore pre-loop initialization
@@ -761,6 +798,10 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     pre_loop_init_fields = set(self.initialized_fields)
     loop_outer_scope = self.symbol_table.current_scope
     self._loop_context_stack.append((pre_loop_moved, loop_outer_scope))
+    break_moved: set[VariableSymbol] = set()
+    if not hasattr(self, "_loop_break_moved_stack"):
+      self._loop_break_moved_stack = []
+    self._loop_break_moved_stack.append(break_moved)
     try:
       iter_type = self.visit(node.iterable)
       self.symbol_table.enter_scope()
@@ -784,6 +825,13 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         val_sym.is_borrowed_unwrap = True
         self.symbol_table.define(val_var_name, val_sym)
         ArenaChecker.validate_arena_escape(
+          self.symbol_table,
+          val_sym,
+          node.iterable,
+          lambda msg: self.error(msg, node=node),
+          checker=self,
+        )
+        ArenaChecker.validate_stack_borrow_escape(
           self.symbol_table,
           val_sym,
           node.iterable,
@@ -820,6 +868,13 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
             lambda msg: self.error(msg, node=node),
             checker=self,
           )
+          ArenaChecker.validate_stack_borrow_escape(
+            self.symbol_table,
+            val_sym,
+            node.iterable,
+            lambda msg: self.error(msg, node=node),
+            checker=self,
+          )
         else:
           key_sym = VariableSymbol(
             node.key_var, iter_type.key_type, node.is_mutable
@@ -833,6 +888,13 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
           self.symbol_table.define(val_var_name, val_sym)
           for sym in (key_sym, val_sym):
             ArenaChecker.validate_arena_escape(
+              self.symbol_table,
+              sym,
+              node.iterable,
+              lambda msg: self.error(msg, node=node),
+              checker=self,
+            )
+            ArenaChecker.validate_stack_borrow_escape(
               self.symbol_table,
               sym,
               node.iterable,
@@ -868,6 +930,19 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         )
     finally:
       self._loop_context_stack.pop()
+      popped_break_moved = self._loop_break_moved_stack.pop()
+      if popped_break_moved:
+        self._restore_moved_symbols(
+          self.moved_symbols
+          | {
+            s
+            for s in popped_break_moved
+            if s.scope_defined is None
+            or ArenaChecker.is_descendant_scope(
+              loop_outer_scope, s.scope_defined
+            )
+          }
+        )
       self._branch_depth -= 1
       self.loop_depth -= 1
       # Loop body may execute 0 times; restore pre-loop initialization
@@ -878,6 +953,11 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
   def visit_BreakNode(self, node: BreakNode) -> None:
     if self.loop_depth <= 0:
       self.error("'break' statement outside of loop.")
+      return
+    if hasattr(self, "_loop_break_moved_stack") and (
+      self._loop_break_moved_stack
+    ):
+      self._loop_break_moved_stack[-1].update(self.moved_symbols)
 
   def visit_ContinueNode(self, node: ContinueNode) -> None:
     if self.loop_depth <= 0:
@@ -1101,6 +1181,14 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       self.error(
         f"Mutable optional unwrap ('if var' / 'guard var') cannot borrow "
         f"through constant field '{field_name}' of '{struct_name}'.",
+        node=binding.expr,
+      )
+      return None
+    freeze_reason = self.get_frozen_lvalue_reason(b_res[0], b_res[1])
+    if freeze_reason is not None:
+      self.error(
+        f"Cannot mutably unwrap '{b_res[0]}' while it is frozen by "
+        f"{freeze_reason} (mutable aliasing violation).",
         node=binding.expr,
       )
       return None

@@ -412,7 +412,20 @@ class CollectionChecker:
         (recv_res[0], recv_res[1], freeze_label)
       )
     try:
-      return checker.visit(callback_expr)
+      cb_type = checker.visit(callback_expr)
+      if recv_res is not None and isinstance(callback_expr, IdentifierNode):
+        cb_sym = checker.symbol_table.lookup(callback_expr.name)
+        if (
+          isinstance(cb_sym, VariableSymbol)
+          and recv_res[0] in cb_sym.closure_mutated_captures
+        ):
+          checker.error(
+            f"Cannot pass closure '{callback_expr.name}' that mutates "
+            f"'{recv_res[0]}' into {freeze_label} (mutable aliasing "
+            "violation).",
+            node=callback_expr,
+          )
+      return cb_type
     finally:
       if recv_res:
         checker.temporary_frozen_lvalues.pop()
@@ -583,6 +596,12 @@ class CollectionChecker:
         )
       CollectionChecker._check_mutating_receiver(
         checker, _call_receiver(node), ".filter()", "in-place transformation"
+      )
+    elif elem_type.is_move_only_type(checker.symbol_table):
+      checker.error(
+        f"Cannot call non-in-place '.filter()' on array of move-only type "
+        f"'{elem_type}'; use '.filter(..., in_place = true)' instead.",
+        node=node,
       )
 
     return ArrayType(elem_type)
@@ -781,9 +800,18 @@ class CollectionChecker:
     )
     in_place_arg = args.get("in_place")
 
-    if CollectionChecker._check_in_place_arg(checker, in_place_arg, "reverse"):
+    is_in_place = CollectionChecker._check_in_place_arg(
+      checker, in_place_arg, "reverse"
+    )
+    if is_in_place:
       CollectionChecker._check_mutating_receiver(
         checker, _call_receiver(node), ".reverse()", "in-place transformation"
+      )
+    elif elem_type.is_move_only_type(checker.symbol_table):
+      checker.error(
+        f"Cannot call non-in-place '.reverse()' on array of move-only type "
+        f"'{elem_type}'; use '.reverse(in_place = true)' instead.",
+        node=node,
       )
     return ArrayType(elem_type, size=receiver_type.size)
 
@@ -843,9 +871,18 @@ class CollectionChecker:
           f"'reverse' parameter in .sort() must be 'bool', got '{rev_t}'."
         )
 
-    if CollectionChecker._check_in_place_arg(checker, in_place_arg, "sort"):
+    is_in_place = CollectionChecker._check_in_place_arg(
+      checker, in_place_arg, "sort"
+    )
+    if is_in_place:
       CollectionChecker._check_mutating_receiver(
         checker, _call_receiver(node), ".sort()", "in-place transformation"
+      )
+    elif elem_type.is_move_only_type(checker.symbol_table):
+      checker.error(
+        f"Cannot call non-in-place '.sort()' on array of move-only type "
+        f"'{elem_type}'; use '.sort(in_place = true)' instead.",
+        node=node,
       )
     return ArrayType(elem_type, size=receiver_type.size)
 
@@ -898,6 +935,11 @@ class CollectionChecker:
         checker, node, receiver_type
       )
     if method == "slice":
+      if elem_type.is_move_only_type(checker.symbol_table):
+        checker.error(
+          f"Cannot call '.slice()' on array of move-only type '{elem_type}'.",
+          node=node,
+        )
       args = CollectionChecker._bind_args(
         node.arguments, ["start", "end"], checker=checker, method_name="slice"
       )
@@ -1034,10 +1076,21 @@ class CollectionChecker:
     if method == "keys":
       if node.arguments:
         checker.error(".keys() takes no arguments.")
+      if k_type.is_move_only_type(checker.symbol_table):
+        checker.error(
+          f"Cannot call '.keys()' on map with move-only key type '{k_type}'.",
+          node=node,
+        )
       return ArrayType(k_type)
     if method == "values":
       if node.arguments:
         checker.error(".values() takes no arguments.")
+      if v_type.is_move_only_type(checker.symbol_table):
+        checker.error(
+          f"Cannot call '.values()' on map with move-only value type "
+          f"'{v_type}'.",
+          node=node,
+        )
       return ArrayType(v_type)
     if method == "insert":
       return CollectionChecker._check_map_insert(checker, node, receiver_type)

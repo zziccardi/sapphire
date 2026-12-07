@@ -692,47 +692,61 @@ class StructType(Type):
     return False
 
   def get_method(
-    self, name: str, symbol_table: Any | None = None
+    self,
+    name: str,
+    symbol_table: Any | None = None,
+    _visited: set[int] | None = None,
   ) -> Optional["StructMethod"]:
     """Look up a method on this struct, falling back to parent structs if
     symbol_table is provided.
     """
+    seen = _visited if _visited is not None else set()
+    if id(self) in seen:
+      return None
+    seen.add(id(self))
     if name in self.methods:
       return self.methods[name]
     if self.parent_types:
       for parent in self.parent_types:
-        res = parent.get_method(name, symbol_table)
+        res = parent.get_method(name, symbol_table, seen)
         if res:
           return res
     if self.parent_names and symbol_table:
       for p_name in self.parent_names:
         parent = symbol_table.lookup_type(p_name)
         if isinstance(parent, StructType):
-          res = parent.get_method(name, symbol_table)
+          res = parent.get_method(name, symbol_table, seen)
           if res:
             return res
     return None
 
   def implements_trait(
-    self, trait: "TraitType", symbol_table: Any | None = None
+    self,
+    trait: "TraitType",
+    symbol_table: Any | None = None,
+    _visited: set[int] | None = None,
   ) -> bool:
     """Returns True if this struct nominally implements the given trait
     (directly
     or via parent structs).
     """
+    seen = _visited if _visited is not None else set()
+    if id(self) in seen:
+      return False
+    seen.add(id(self))
     if trait.name in self.implemented_traits:
       return True
     if self.parent_types:
       for parent in self.parent_types:
         if isinstance(parent, StructType) and parent.implements_trait(
-          trait, symbol_table
+          trait, symbol_table, seen
         ):
           return True
     if self.parent_names and symbol_table:
       for p_name in self.parent_names:
         parent = symbol_table.lookup_type(p_name)
         if isinstance(parent, StructType) and parent.implements_trait(
-          trait, symbol_table
+          trait, symbol_table, seen
         ):
           return True
     return False
