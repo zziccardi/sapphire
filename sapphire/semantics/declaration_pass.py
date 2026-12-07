@@ -200,34 +200,81 @@ class DeclarationPass:
           if exp:
             if isinstance(exp, StructType):
               exp.is_imported = True
-              exp.defining_module = defining_mod
+              if not exp.defining_module or exp.defining_module == "__main__":
+                exp.defining_module = defining_mod
             elif isinstance(exp, (TraitType, EnumType)):
-              exp.defining_module = defining_mod
+              if not exp.defining_module or exp.defining_module == "__main__":
+                exp.defining_module = defining_mod
             elif isinstance(exp, Symbol):
               if isinstance(exp.symbol_type, StructType):
                 exp.symbol_type.is_imported = True
-                exp.symbol_type.defining_module = defining_mod
+                if (
+                  not exp.symbol_type.defining_module
+                  or exp.symbol_type.defining_module == "__main__"
+                ):
+                  exp.symbol_type.defining_module = defining_mod
               elif isinstance(exp.symbol_type, (TraitType, EnumType)):
-                exp.symbol_type.defining_module = defining_mod
+                if (
+                  not exp.symbol_type.defining_module
+                  or exp.symbol_type.defining_module == "__main__"
+                ):
+                  exp.symbol_type.defining_module = defining_mod
             computed_exports[export_name] = exp
     else:
+      builtin_names = {
+        "print",
+        "assert",
+        "range",
+        "Ref",
+        "SharedRef",
+        "WeakRef",
+        "Arena",
+        "Coroutine",
+        "Range",
+        "void",
+      }
       sub_root = sub_checker.symbol_table.current_scope
       while sub_root.parent:
         sub_root = sub_root.parent
       for name, sym in sub_root.symbols.items():
+        if name in builtin_names or isinstance(sym, ModuleSymbol):
+          continue
         if isinstance(sym.symbol_type, StructType):
           sym.symbol_type.is_imported = True
-          sym.symbol_type.defining_module = defining_mod
+          if (
+            not sym.symbol_type.defining_module
+            or sym.symbol_type.defining_module == "__main__"
+          ):
+            sym.symbol_type.defining_module = defining_mod
         elif isinstance(sym.symbol_type, (TraitType, EnumType)):
-          sym.symbol_type.defining_module = defining_mod
+          if (
+            not sym.symbol_type.defining_module
+            or sym.symbol_type.defining_module == "__main__"
+          ):
+            sym.symbol_type.defining_module = defining_mod
         computed_exports[name] = sym
       for name, t in sub_root.types.items():
-        if name not in ("int", "float", "bool", "String", "none", "Arena"):
+        if name not in (
+          "int",
+          "float",
+          "bool",
+          "String",
+          "none",
+          "void",
+          "Arena",
+          "Ref",
+          "SharedRef",
+          "WeakRef",
+          "Coroutine",
+          "Range",
+        ):
           if isinstance(t, StructType):
             t.is_imported = True
-            t.defining_module = defining_mod
+            if not t.defining_module or t.defining_module == "__main__":
+              t.defining_module = defining_mod
           elif isinstance(t, (TraitType, EnumType)):
-            t.defining_module = defining_mod
+            if not t.defining_module or t.defining_module == "__main__":
+              t.defining_module = defining_mod
           computed_exports[name] = t
     return computed_exports
 
@@ -757,9 +804,8 @@ class DeclarationPass:
 
   @staticmethod
   def declare_globals(checker: Any, program: ProgramNode) -> None:
-    """Pass 1: Collect struct, enum, and function declarations into global
-    scope.
-    """
+    """Pass 1: Collect struct, enum, trait, var, and function declarations."""
+    valid_decls: list[ASTNode] = []
     for decl in program.declarations:
       if not isinstance(
         decl,
@@ -778,9 +824,12 @@ class DeclarationPass:
           node=decl,
         )
         continue
-
       DeclarationPass._validate_decl_annotations(checker, decl)
+      valid_decls.append(decl)
 
+    # Pass 1a: Register struct and enum type names first so traits and
+    # functions declared earlier in the file can reference them.
+    for decl in valid_decls:
       if isinstance(decl, StructDeclNode):
         if checker.symbol_table.lookup_current_scope(
           decl.name
@@ -802,9 +851,15 @@ class DeclarationPass:
         )
       elif isinstance(decl, EnumDeclNode):
         DeclarationPass._declare_enum_global(checker, decl)
-      elif isinstance(decl, TraitDeclNode):
+
+    # Pass 1b: Register traits (now able to reference all structs/enums).
+    for decl in valid_decls:
+      if isinstance(decl, TraitDeclNode):
         DeclarationPass._declare_trait_global(checker, decl)
-      elif isinstance(decl, VarDeclNode):
+
+    # Pass 1c: Register module variables and function signatures.
+    for decl in valid_decls:
+      if isinstance(decl, VarDeclNode):
         DeclarationPass._declare_var_global(checker, decl)
       elif isinstance(decl, FuncDeclNode):
         DeclarationPass._declare_func_global(checker, decl)

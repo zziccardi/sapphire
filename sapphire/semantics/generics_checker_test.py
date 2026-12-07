@@ -11,6 +11,7 @@ from sapphire.semantics.symbol_table import (
   OptionalType,
   PrimitiveType,
 )
+from sapphire.semantics.type_checker import SemanticError
 
 
 class TestGenericsChecker(unittest.TestCase):
@@ -158,3 +159,77 @@ class TestGenericsChecker(unittest.TestCase):
       }
     }
     """)
+
+  def test_generic_struct_static_fields_inheritance_and_default_traits(self):
+    with self.assertRaises(SemanticError):
+      self._check_code("""
+      struct Box<T> { static var BAD: int = 42; let val: T; }
+      func main() { let _ = Box<int> { val = 1 }; }
+      """)
+
+    self._check_code("""
+    struct Base { let x: int = 1; }
+    struct Child<T> : Base { let v: T; }
+    func main() {
+      let c = Child<int> { x = 2, v = 3 };
+      let _ = c.x;
+    }
+    """)
+
+    self._check_code("""
+    trait Greet {
+      func name(): String;
+      func hello(): String { return self.name(); }
+    }
+    struct Box<T> { let v: T; }
+    impl Greet for Box<T> {
+      func name(): String { return "box"; }
+    }
+    func main() {
+      let b = Box<int> { v = 1 };
+      let _: String = b.hello();
+    }
+    """)
+
+  def test_generic_function_inference_with_trait_type(self):
+    self._check_code("""
+    trait Speak { func say(): int; }
+    func id<T>(x: T): T { return x; }
+    func take(s: Speak) { let _ = id(s); }
+    """)
+
+  def test_dynamic_array_reverse_map_sort_preserves_dynamic_mutability(self):
+    self._check_code("""
+    func main() {
+      var a = [1, 2, 3];
+      var b = a.reverse();
+      b.push(4);
+      var c = a.map(x -> x + 1);
+      c.push(5);
+      var d = a.sort();
+      d.push(6);
+    }
+    """)
+
+  def test_compound_assignment_rejects_non_numeric_and_forward_refs_work(self):
+    with self.assertRaises(SemanticError):
+      self._check_code("""
+      func main() {
+        var b = true;
+        b += false;
+      }
+      """)
+
+    self._check_code("""
+    func foo(s: MyStruct): int { return s.x; }
+    struct MyStruct { let x: int = 1; }
+    """)
+
+    with self.assertRaises(SemanticError):
+      self._check_code("""
+      trait Factory { static func make(): int; }
+      struct S {}
+      impl S { func make(): int { return 1; } }
+      impl Factory for S {}
+      """)
+

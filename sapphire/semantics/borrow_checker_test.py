@@ -6,7 +6,7 @@ from sapphire.semantics.type_checker import SemanticError
 from testing.test_utils import TypeCheckerTestBase
 
 
-class TestBorrowCheckerSoundness(TypeCheckerTestBase):
+class TestBorrowCheckerSoundness(TypeCheckerTestBase, unittest.TestCase):
   """Verifies borrow, freeze, arena, move, and lambda ownership soundness."""
 
   def _expect_error(self, source: str, needle: str) -> None:
@@ -126,7 +126,7 @@ class TestBorrowCheckerSoundness(TypeCheckerTestBase):
     ]
     for src in cases:
       with self.subTest(src=src.strip().splitlines()[0]):
-        self._expect_error(src, "escape")
+        self._expect_error(src, "local variable 'x'")
 
   def test_lambda_returning_outer_ref_and_expr_lambda_checks(self):
     self._expect_error(

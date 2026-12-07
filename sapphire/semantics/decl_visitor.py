@@ -327,12 +327,12 @@ class DeclVisitorMixin(_TypeCheckerBase):
                   "requires "
                   "an instance method."
                 )
-              elif trait_mod == "static" and impl_mod == "var":
+              elif trait_mod == "static" and impl_mod != "static":
                 self.error(
                   f"Method '{trait_method_name}' in struct "
                   f"'{node.struct_name}' "
-                  f"is declared 'var', but trait '{node.trait_name}' requires "
-                  "a 'static' method."
+                  f"is an instance method, but trait '{node.trait_name}' "
+                  "requires a 'static' method."
                 )
       else:
         self.error(f"Trait '{node.trait_name}' is not defined.")

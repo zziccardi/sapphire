@@ -505,7 +505,11 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
       mod_sym = self.symbol_table.lookup(expr.receiver.name)
       if isinstance(mod_sym, ModuleSymbol):
         exp_sym = mod_sym.lookup_export(expr.member)
-        return isinstance(exp_sym, (StructSymbol, StructType))
+        return isinstance(exp_sym, (StructSymbol, StructType)) or (
+          isinstance(exp_sym, VariableSymbol)
+          and exp_sym.is_type_alias
+          and isinstance(exp_sym.symbol_type, StructType)
+        )
     return False
 
   def _resolve_struct_type_member_access(

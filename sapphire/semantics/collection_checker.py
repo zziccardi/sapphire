@@ -535,10 +535,18 @@ class CollectionChecker:
           "In-place mapping requires closure return type to match element "
           f"type '{elem_type}', got '{ret_elem_type}'."
         )
-      return ArrayType(elem_type, size=receiver_type.size)
+      return ArrayType(
+        elem_type,
+        size=receiver_type.size,
+        is_fixed_size=receiver_type.is_fixed_size,
+      )
 
     if receiver_type.size is not None:
-      return ArrayType(ret_elem_type, size=receiver_type.size)
+      return ArrayType(
+        ret_elem_type,
+        size=receiver_type.size,
+        is_fixed_size=receiver_type.is_fixed_size,
+      )
     return ArrayType(ret_elem_type)
 
   @staticmethod
@@ -813,7 +821,11 @@ class CollectionChecker:
         f"'{elem_type}'; use '.reverse(in_place = true)' instead.",
         node=node,
       )
-    return ArrayType(elem_type, size=receiver_type.size)
+    return ArrayType(
+      elem_type,
+      size=receiver_type.size,
+      is_fixed_size=receiver_type.is_fixed_size,
+    )
 
   @staticmethod
   def _check_array_sort(
@@ -884,7 +896,11 @@ class CollectionChecker:
         f"'{elem_type}'; use '.sort(in_place = true)' instead.",
         node=node,
       )
-    return ArrayType(elem_type, size=receiver_type.size)
+    return ArrayType(
+      elem_type,
+      size=receiver_type.size,
+      is_fixed_size=receiver_type.is_fixed_size,
+    )
 
   @staticmethod
   def check_array_method_call(checker: Any, node: CallNode) -> Type | None:

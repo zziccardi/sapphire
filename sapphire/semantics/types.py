@@ -735,7 +735,9 @@ class StructType(Type):
       return False
     seen.add(id(self))
     if trait.name in self.implemented_traits:
-      return True
+      impl_trait = self.implemented_trait_types.get(trait.name)
+      if impl_trait is None or impl_trait == trait:
+        return True
     if self.parent_types:
       for parent in self.parent_types:
         if isinstance(parent, StructType) and parent.implements_trait(

@@ -90,8 +90,14 @@ class GenericsChecker:
       val_m = GenericsChecker.mangle_type_name(type_obj.value_type)
       return f"Map_{key_m}_{val_m}"
     elif isinstance(type_obj, FunctionType):
+      muts = type_obj.param_mutabilities or [False] * len(type_obj.param_types)
       p_str = "_".join(
-        GenericsChecker.mangle_type_name(t) for t in type_obj.param_types
+        (
+          f"var_{GenericsChecker.mangle_type_name(t)}"
+          if is_m
+          else GenericsChecker.mangle_type_name(t)
+        )
+        for t, is_m in zip(type_obj.param_types, muts, strict=False)
       )
       r_str = (
         "_".join(
@@ -208,8 +214,47 @@ class GenericsChecker:
     checker._in_monomorphization = True
     checker._mono_depth = mono_depth + 1
     try:
+      # Inherit fields and parent_types from parent structs
+      if cloned_decl.parent_names:
+        for parent_name in cloned_decl.parent_names:
+          p_type = checker.symbol_table.lookup_type(parent_name)
+          if isinstance(p_type, StructType):
+            mono_struct_type.parent_types.append(p_type)
+            for p_fname, p_fobj in p_type.fields.items():
+              mono_struct_type.fields[p_fname] = p_fobj
+          else:
+            checker.error(
+              f"Parent struct '{parent_name}' not found for "
+              f"'{mono_struct_type.name}'."
+            )
+
       # Resolve fields for monomorphized struct
       for f in cloned_decl.fields:
+        if f.is_static:
+          if f.is_mutable:
+            checker.error(
+              f"Static field '{f.name}' in struct '{mono_struct_type.name}' "
+              "cannot be mutable; use 'static let' instead.",
+              node=f,
+            )
+            continue
+          if f.default_expr is None:
+            checker.error(
+              f"Static field '{f.name}' in struct '{mono_struct_type.name}' "
+              "must have an initializer.",
+              node=f,
+            )
+            continue
+          ftype = checker._resolve_field_type(f, mono_struct_type.name)
+          mono_struct_type.static_fields[f.name] = StructField(
+            f.name,
+            ftype,
+            False,
+            has_default=True,
+            has_explicit_default=True,
+            is_static=True,
+          )
+          continue
         ftype = checker._resolve_field_type(f, mono_struct_type.name)
         has_default = (
           f.default_expr is not None
@@ -357,8 +402,24 @@ class GenericsChecker:
                   f"'{generic_struct_type.name}'."
                 )
               mono_struct_type.methods[func_decl.name] = StructMethod(
-                func_decl.name, sig, member.modifier
+                func_decl.name,
+                sig,
+                member.modifier,
+                impl_trait_name=(
+                  trait_type.name if isinstance(trait_type, TraitType) else None
+                ),
               )
+            if isinstance(trait_type, TraitType):
+              for def_name, def_member in trait_type.default_methods.items():
+                if def_name not in mono_struct_type.methods:
+                  def_sig = trait_type.methods.get(def_name)
+                  if def_sig is not None:
+                    mono_struct_type.methods[def_name] = StructMethod(
+                      def_name,
+                      def_sig,
+                      def_member.modifier,
+                      impl_trait_name=trait_type.name,
+                    )
             checker.program.declarations.append(cloned_impl)
 
         checker.program.declarations.append(cloned_decl)
