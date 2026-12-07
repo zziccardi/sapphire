@@ -39,6 +39,7 @@ It leverages the compiler's lexer, parser, and `TypeChecker` to inspect document
 ## Files
 
 - [server.py](server.py): Main LSP server entrypoint running over `stdio` and wiring LSP request/notification handlers.
+- [workspace_store.py](workspace_store.py): Centralized per-URI AST, type, symbol, token, and mtime cache store and invalidation lifecycle.
 - [completion_provider.py](completion_provider.py): Dot-access (`obj.`, `self.`) and scope-level identifier completions.
 - [definition_provider.py](definition_provider.py): Go-to-definition resolution across local scopes, structs, traits, enums, and imported modules.
 - [hover_provider.py](hover_provider.py): Hover tooltip formatting with type signatures and doc comments.

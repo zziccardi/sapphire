@@ -65,6 +65,7 @@ from sapphire.lsp.semantic_tokens import (
   encode_semantic_tokens,
   find_node_at_position,
 )
+from sapphire.lsp.workspace_store import WorkspaceStore
 from sapphire.parser.ast import ASTNode, ProgramNode
 from sapphire.parser.ast_builder import ASTBuilder
 from sapphire.parser.gen.SapphireLexer import SapphireLexer
@@ -77,12 +78,27 @@ class SapphireLanguageServer(LanguageServer):
   def __init__(self, *args, workspace: Any | None = None, **kwargs):
     super().__init__(*args, **kwargs)
     self._custom_workspace = workspace
-    # Cache of delta-encoded semantic tokens: uri -> list of integers
-    self.tokens_cache = {}
-    self.ast_cache = {}
-    self.node_types_cache = {}
-    self.symbol_table_cache = {}
-    self.mtime_cache = {}
+    self.store = WorkspaceStore(lambda: self.workspace)
+
+  @property
+  def tokens_cache(self) -> dict[str, list[int]]:
+    return self.store.tokens_cache
+
+  @property
+  def ast_cache(self) -> dict[str, ProgramNode]:
+    return self.store.ast_cache
+
+  @property
+  def node_types_cache(self) -> dict[str, dict[Any, Any]]:
+    return self.store.node_types_cache
+
+  @property
+  def symbol_table_cache(self) -> dict[str, Any]:
+    return self.store.symbol_table_cache
+
+  @property
+  def mtime_cache(self) -> dict[str, tuple[int, int]]:
+    return self.store.mtime_cache
 
   @property
   def workspace(self):
@@ -163,13 +179,7 @@ def _mark_file_uri(node: Any, uri: str) -> None:
 
 def _is_uri_open_in_workspace(ls: SapphireLanguageServer, uri: str) -> bool:
   """Returns True when *uri* is currently open in the editor workspace."""
-  workspace = ls.workspace
-  if workspace is None:
-    return False
-  open_docs = getattr(workspace, "text_documents", None)
-  if isinstance(open_docs, dict) and uri in open_docs:
-    return True
-  return False
+  return ls.store.is_open(uri)
 
 
 def _preload_module_dependencies(
@@ -190,7 +200,7 @@ def _preload_module_dependencies(
           continue
         # Do not clobber unsaved in-memory editor buffers with stale on-disk
         # files.
-        if _is_uri_open_in_workspace(ls, mod_uri) and mod_uri in ls.ast_cache:
+        if ls.store.is_open(mod_uri) and mod_uri in ls.store.ast_cache:
           continue
         try:
           stat_res = os.stat(abs_mod_path)
@@ -198,8 +208,8 @@ def _preload_module_dependencies(
         except OSError:
           mtime_key = None
 
-        cached_mtime = ls.mtime_cache.get(mod_uri)
-        if mod_uri not in ls.ast_cache or (
+        cached_mtime = ls.store.mtime_cache.get(mod_uri)
+        if mod_uri not in ls.store.ast_cache or (
           mtime_key is not None and cached_mtime != mtime_key
         ):
           try:
@@ -221,11 +231,13 @@ def _preload_module_dependencies(
                 sub_checker.check(sub_ast)
               except Exception:
                 pass
-              ls.ast_cache[mod_uri] = sub_ast
-              ls.symbol_table_cache[mod_uri] = sub_checker.symbol_table
-              ls.node_types_cache[mod_uri] = sub_checker.node_types
-              if mtime_key is not None:
-                ls.mtime_cache[mod_uri] = mtime_key
+              ls.store.update_analysis(
+                mod_uri,
+                sub_ast,
+                sub_checker.node_types,
+                sub_checker.symbol_table,
+                mtime_key=mtime_key,
+              )
               _preload_module_dependencies(ls, mod_uri, sub_ast, ws_root)
           except Exception:  # pragma: no cover
             pass
@@ -303,18 +315,16 @@ def validate_source(
   # Preserve existing semantic tokens when syntax errors occur during typing,
   # while still keeping partial AST/symbol caches fresh when declarations exist,
   # and clearing stale caches when the document becomes validly empty.
-  if not has_syntax_errors and ast:
+  if ast:
     encoded = encode_semantic_tokens(checker.raw_tokens, doc_text=doc_text)
-    ls.tokens_cache[doc_uri] = encoded
-  elif ast and doc_uri not in ls.tokens_cache:
-    ls.tokens_cache[doc_uri] = encode_semantic_tokens(
-      checker.raw_tokens, doc_text=doc_text
+    ls.store.update_tokens(
+      doc_uri, encoded, has_syntax_errors=has_syntax_errors
     )
 
   if has_usable_ast and isinstance(ast, ProgramNode):
-    ls.ast_cache[doc_uri] = ast
-    ls.node_types_cache[doc_uri] = checker.node_types
-    ls.symbol_table_cache[doc_uri] = checker.symbol_table
+    ls.store.update_analysis(
+      doc_uri, ast, checker.node_types, checker.symbol_table
+    )
 
     # Process imports and pre-load dependency ASTs for definition navigation
     ws_root = (
@@ -401,18 +411,14 @@ def did_open(ls: SapphireLanguageServer, params):
 def did_change(ls: SapphireLanguageServer, params):
   """Triggered when a document is modified."""
   doc = ls.workspace.get_text_document(params.text_document.uri)
-  ls.mtime_cache.pop(doc.uri, None)
+  ls.store.invalidate_mtime(doc.uri)
   validate_source(ls, doc.uri, doc.source)
 
 
 def did_close(ls: SapphireLanguageServer, params):
   """Triggered when a document is closed in the editor."""
   uri = params.text_document.uri
-  ls.tokens_cache.pop(uri, None)
-  ls.ast_cache.pop(uri, None)
-  ls.node_types_cache.pop(uri, None)
-  ls.symbol_table_cache.pop(uri, None)
-  ls.mtime_cache.pop(uri, None)
+  ls.store.evict(uri)
   ls.text_document_publish_diagnostics(
     PublishDiagnosticsParams(uri=uri, diagnostics=[])
   )
@@ -421,23 +427,16 @@ def did_close(ls: SapphireLanguageServer, params):
 def did_save(ls: SapphireLanguageServer, params):
   """Triggered when a document is saved."""
   doc = ls.workspace.get_text_document(params.text_document.uri)
-  ls.mtime_cache.pop(doc.uri, None)
+  ls.store.invalidate_mtime(doc.uri)
   validate_source(ls, doc.uri, doc.source)
 
 
 def did_change_watched_files(ls: SapphireLanguageServer, params):
   """Invalidates cached dependency metadata when watched .sp files change."""
   changes = getattr(params, "changes", None) or []
-  for change in changes:
-    uri = getattr(change, "uri", None)
-    if not uri:
-      continue
-    ls.mtime_cache.pop(uri, None)
-    if not _is_uri_open_in_workspace(ls, uri):
-      ls.ast_cache.pop(uri, None)
-      ls.node_types_cache.pop(uri, None)
-      ls.symbol_table_cache.pop(uri, None)
-      ls.tokens_cache.pop(uri, None)
+  ls.store.invalidate_watched_files(
+    getattr(change, "uri", "") for change in changes
+  )
 
 
 def semantic_tokens_full(
