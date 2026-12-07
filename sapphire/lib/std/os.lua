@@ -7,11 +7,13 @@ local _env_overrides = {}
 
 local _has_ffi, _ffi = pcall(require, "ffi")
 if _has_ffi and _ffi then
+  -- cov: ignore-start
   pcall(function()
     _ffi.cdef([[
       int setenv(const char *name, const char *value, int overwrite);
     ]])
   end)
+  -- cov: ignore-end
 end
 
 function os_mod.args()
@@ -55,10 +57,10 @@ function os_mod.set_env(name, value)
   end
   _env_overrides[name] = str_val
   if _os and _os.setenv then
-    pcall(_os.setenv, name, str_val)
+    pcall(_os.setenv, name, str_val) -- cov: ignore
   end
   if _has_ffi and _ffi and _ffi.C and _ffi.C.setenv then
-    pcall(_ffi.C.setenv, name, str_val, 1)
+    pcall(_ffi.C.setenv, name, str_val, 1) -- cov: ignore
   end
 end
 
