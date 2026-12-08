@@ -1041,6 +1041,48 @@ def Ref(val):
 
 def SharedRef(val):
   return _SapphireSharedRef(val)
+
+def _sapphire_import_local(mod_path, base_file=None):
+  import importlib
+  import importlib.util
+  import os
+  import sys
+
+  cache_key = f"_sp_mod_{mod_path}"
+  if cache_key in sys.modules:
+    return sys.modules[cache_key]
+  rel_parts = mod_path.split(".")
+  search_dirs = []
+  if base_file:
+    base_dir = os.path.dirname(os.path.abspath(base_file))
+    search_dirs.append(base_dir)
+  stdlib_roots = tuple(
+    os.path.abspath(p)
+    for p in (sys.prefix, getattr(sys, "base_prefix", sys.prefix))
+    if p
+  )
+  for p in sys.path:
+    if not p:
+      continue
+    abs_p = os.path.abspath(p)
+    if any(abs_p == r or abs_p.startswith(r + os.sep) for r in stdlib_roots):
+      continue
+    if abs_p not in search_dirs:
+      search_dirs.append(abs_p)
+  for root in search_dirs:
+    cand = os.path.join(root, *rel_parts) + ".py"
+    if os.path.isfile(cand):
+      spec = importlib.util.spec_from_file_location(cache_key, cand)
+      if spec is not None and spec.loader is not None:
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[cache_key] = mod
+        try:
+          spec.loader.exec_module(mod)
+        except Exception:
+          sys.modules.pop(cache_key, None)
+          raise
+        return mod
+  return importlib.import_module(mod_path)
 """
 
 RUNTIME_PREAMBLE = PYTHON_RUNTIME_PREAMBLE

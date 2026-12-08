@@ -279,6 +279,9 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
     "cross_module_test.sp": {
         "test_cross_module_inheritance_trait_and_ancestor_dispatch": 127,
     },
+    "stdlib_collision_test.sp": {
+        "test_stdlib_named_user_modules": 22,
+    },
     "real_world_patterns_test.sp": {
         "test_arena_proto_trait_in_map_on_moved_struct": 5030,
         "test_nested_closures_capturing_self_and_local": 4427,

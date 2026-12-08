@@ -1785,6 +1785,44 @@ do
   _SP_RT._WeakRef = _WeakRef
   _SP_RT.SharedRef = _SharedRef.create
   _SP_RT.WeakRef = _WeakRef.create
+
+  function _SP_RT._sapphire_require_local(mod_path)
+    local cache_key = "_sp_mod_" .. mod_path
+    if package and package.loaded and package.loaded[cache_key] ~= nil then
+      return package.loaded[cache_key]
+    end
+    local rel_path = mod_path:gsub("%.", "/")
+    local chunk, load_err = nil, nil
+    if love and love.filesystem and love.filesystem.load then
+      local candidate = rel_path .. ".lua"
+      if love.filesystem.getInfo and love.filesystem.getInfo(candidate) then
+        chunk, load_err = love.filesystem.load(candidate)
+      end
+    end
+    if not chunk and package and package.path then
+      for tmpl in package.path:gmatch("[^;]+") do
+        local cand = tmpl:gsub("%?", rel_path)
+        local f = io and io.open and io.open(cand, "r")
+        if f then
+          f:close()
+          chunk, load_err = loadfile(cand)
+          break
+        end
+      end
+    end
+    if not chunk then
+      if load_err then
+        error(load_err, 2)
+      end
+      return require(mod_path)
+    end
+    local res = chunk(mod_path)
+    if res == nil then res = true end
+    if package and package.loaded then
+      package.loaded[cache_key] = res
+    end
+    return res
+  end
 end
 local Arena, Ref, SharedRef, WeakRef = _SP_RT.Arena, _SP_RT.Ref, _SP_RT.SharedRef, _SP_RT.WeakRef
 """

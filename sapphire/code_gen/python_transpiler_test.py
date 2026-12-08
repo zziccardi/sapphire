@@ -2527,7 +2527,9 @@ class TestSharedFixtures(unittest.TestCase):
     spec.loader.exec_module(mod)
     return mod.EXPECTATIONS
 
-  def _transpile_and_exec(self, source: str) -> dict:
+  def _transpile_and_exec(
+      self, source: str, source_file_path: str | None = None
+  ) -> dict:
     """Transpile *source* to Python, exec it, return {fn_name: result}."""
     input_stream = InputStream(source)
     from sapphire.parser.ast_builder import ASTBuilder as _Builder
@@ -2541,7 +2543,7 @@ class TestSharedFixtures(unittest.TestCase):
     parser = _Parser(stream)
     tree = parser.program()
     ast = _Builder().visit(tree)
-    checker = _Checker()
+    checker = _Checker(source_file_path=source_file_path)
     checker.check(ast)
     if checker.errors:
       raise AssertionError(f"Type errors in code:\n{source}\nErrors: {checker.errors}")
@@ -2550,6 +2552,40 @@ class TestSharedFixtures(unittest.TestCase):
     lib_path = str(repo_root / "sapphire" / "lib")
     if lib_path not in sys.path:
       sys.path.insert(0, lib_path)
+
+    # Transpile sibling local `.sp` imports (e.g. `import types;`) into a temp
+    # directory so `_sapphire_import_local` loads them identically to real runs.
+    sibling_tmp_ctx = None
+    sibling_exec_file = None
+    sibling_cache_keys: list[str] = []
+    if source_file_path:
+      import tempfile as _tempfile
+
+      from sapphire.semantics.module_resolver import (
+        resolve_module_path as _resolve_mod,
+      )
+      sibling_imports = [
+          imp.path
+          for imp in ast.imports
+          if not imp.path.startswith(("std.", "lib.", "testing.e2e."))
+      ]
+      if sibling_imports:
+        sibling_tmp_ctx = _tempfile.TemporaryDirectory()
+        tmp_root = pathlib.Path(sibling_tmp_ctx.name)
+        sibling_exec_file = str(tmp_root / "__fixture_main__.py")
+        for mod_path in sibling_imports:
+          sp_path = _resolve_mod(mod_path, source_file_path=source_file_path)
+          if sp_path and os.path.isfile(sp_path):
+            sub_src = pathlib.Path(sp_path).read_text(encoding="utf-8")
+            sub_tree = _Parser(CommonTokenStream(_Lexer(InputStream(sub_src)))).program()
+            sub_ast = _Builder().visit(sub_tree)
+            sub_checker = _Checker(source_file_path=sp_path)
+            sub_checker.check(sub_ast)
+            sub_py = Transpiler(test_mode=True).transpile(sub_ast)
+            out_py = tmp_root.joinpath(*mod_path.split(".")).with_suffix(".py")
+            out_py.parent.mkdir(parents=True, exist_ok=True)
+            out_py.write_text(sub_py, encoding="utf-8")
+            sibling_cache_keys.append(f"_sp_mod_{mod_path}")
 
     # Transpile any local `testing.e2e.*` helper modules imported by the fixture.
     local_imports = [
@@ -2596,6 +2632,8 @@ class TestSharedFixtures(unittest.TestCase):
 
     try:
       ctx: dict = {}
+      if sibling_exec_file:
+        ctx["__file__"] = sibling_exec_file
       exec(py_code, ctx)  # pylint: disable=exec-used
       results = {}
       for name, obj in ctx.items():
@@ -2607,6 +2645,10 @@ class TestSharedFixtures(unittest.TestCase):
           results[name] = val
       return results
     finally:
+      for ck in sibling_cache_keys:
+        sys.modules.pop(ck, None)
+      if sibling_tmp_ctx is not None:
+        sibling_tmp_ctx.cleanup()
       for mod_path in loaded_mods:
         sys.modules.pop(mod_path, None)
         if e2e_pkg is not None:
@@ -2802,7 +2844,9 @@ class TestSharedFixtures(unittest.TestCase):
       if not expectations:
         self.skipTest(f"No expectations registered for {fixture_name}")
       source = fixture_path.read_text(encoding="utf-8")
-      results = self._transpile_and_exec(source)
+      results = self._transpile_and_exec(
+          source, source_file_path=str(fixture_path)
+      )
       for fn_name, expected in expectations.items():
         with self.subTest(fixture=fixture_name, fn=fn_name):
           self.assertIn(

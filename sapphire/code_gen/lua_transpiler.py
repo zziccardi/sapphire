@@ -455,7 +455,12 @@ class LuaTranspiler(
     raw_alias = node.alias if node.alias else node.path.split(".")[-1]
     alias_name = self._mangle_name(raw_alias)
     self.imported_modules.add(alias_name)
-    self.emit(f'local {alias_name} = require("{node.path}")')
+    if node.path.startswith(("std.", "lib.")):
+      self.emit(f'local {alias_name} = require("{node.path}")')
+    else:
+      self.emit(
+        f'local {alias_name} = _SP_RT._sapphire_require_local("{node.path}")'
+      )
     if self.dev_mode:
       file_path = node.path.replace(".", "/") + ".lua"
       self.newline()

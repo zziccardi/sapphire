@@ -367,10 +367,16 @@ class PythonTranspiler(
   def visit_ImportStmtNode(self, node: ImportStmtNode) -> None:
     raw_alias = node.alias if node.alias else node.path.split(".")[-1]
     alias = self._mangle_name(raw_alias)
-    if node.alias or "." in node.path or alias != raw_alias:
-      self.emit(f"import {node.path} as {alias}")
+    if node.path.startswith(("std.", "lib.")):
+      if node.alias or "." in node.path or alias != raw_alias:
+        self.emit(f"import {node.path} as {alias}")
+      else:
+        self.emit(f"import {node.path}")
     else:
-      self.emit(f"import {node.path}")
+      self.emit(
+        f'{alias} = _sapphire_import_local("{node.path}", '
+        '__file__ if "__file__" in globals() else None)'
+      )
     self.newline()
 
   def visit_ExportStmtNode(self, node: ExportStmtNode) -> None:

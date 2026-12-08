@@ -1577,10 +1577,17 @@ let img = gfx.new_image("hero.png");
 
 ### Transpilation semantics
 
-* **Python target**: Imports transpile to native `import ...`. Export manifests
-  emit `__all__ = [...]`.
-* **Lua 5.1 target**: Imports transpile to `local mod = require(...)`. Export
-  manifests emit a module table `local _M = {}` and append `return _M`.
+* **Python target**: `std.*` and `lib.*` imports transpile to native
+  `import ...`, while local user modules load via an isolated file-based loader
+  (`_sapphire_import_local`) so user filenames (such as `types.sp` or `io.sp`)
+  never collide with Python's standard library. Export manifests emit
+  `__all__ = [...]`.
+* **Lua 5.1 target**: `std.*` and `lib.*` imports transpile to
+  `local mod = require(...)`, while local user modules load via an isolated
+  loader (`_SP_RT._sapphire_require_local`) so user filenames (such as
+  `string.sp` or `table.sp`) never collide with Lua's preloaded standard
+  library. Export manifests emit a module table `local _M = {}` and append
+  `return _M`.
 
 ## Host runtime interoperability and annotations
 
