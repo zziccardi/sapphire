@@ -78,3 +78,18 @@ func test_array_slice(): int {
   }
   return total;
 }
+
+func append_to_first_row(var grid: [[int]]) {
+  if var row ?= grid.get(0) {
+    row.push(20);
+  }
+}
+
+@test
+func test_nested_dynamic_array_mutation(): int {
+  var grid = [[10]];
+  append_to_first_row(grid = grid);
+  grid[0].push(30);
+  return grid[0][0] + grid[0][1] + grid[0][2];
+}
+

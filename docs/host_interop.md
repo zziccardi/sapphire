@@ -151,6 +151,12 @@ project `.sp` files and reload changes live:
 sapphire run samples/love2d_demo.sp -t love2d -o main.lua --dev
 ```
 
+Unlike Python and standalone Lua runs—which compile into an ephemeral temporary
+directory when `-o` is omitted so the source directory stays clean—the `love2d`
+target intentionally emits into the project directory because Love2D launches
+the directory (`love <dir>`) and resolves `conf.lua` and relative game assets
+alongside `main.lua`.
+
 During a Lua / Love2D hot-reload (on Python and standalone Lua targets,
 `--dev` re-transpiles and restarts the process instead of patching in place):
 

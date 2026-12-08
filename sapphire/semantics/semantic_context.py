@@ -41,6 +41,7 @@ class CallResolution:
   requires_eval_order_temps: bool = False
   eval_order_slots: list[int] = field(default_factory=list)
   auto_borrow_arg_indices: set[int] = field(default_factory=set)
+  var_param_slots: set[int] = field(default_factory=set)
   is_struct_constructor: bool = False
   is_ref_constructor: bool = False
   is_shared_ref_constructor: bool = False

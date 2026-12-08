@@ -904,17 +904,8 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           node=arg,
         )
 
-    if param_is_var and isinstance(arg.expr, IdentifierNode):
-      sym = self.symbol_table.lookup(arg.expr.name)
-      if (
-        isinstance(sym, VariableSymbol)
-        and isinstance(sym.symbol_type, ArrayType)
-        and not sym.symbol_type.is_fixed_size
-        and sym.symbol_type.size is not None
-      ):
-        sym.symbol_type = ArrayType(
-          sym.symbol_type.element_type, size=None, is_fixed_size=False
-        )
+    if param_is_var:
+      self._widen_dynamic_array_sizes_for_lvalue(arg.expr)
 
   def _check_range_arguments(
     self,
@@ -988,6 +979,31 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
         node=call_node,
       )
 
+  def _is_extern_or_stdlib_callee(
+    self, callee_node: ASTNode | None, signature: FunctionType
+  ) -> bool:
+    """Returns True if *callee_node* targets an `@extern` or `std.*`/`lib.*`
+    host function that does not use Sapphire's boxed `var`-parameter ABI.
+    """
+    ast_decl = getattr(signature, "ast_decl", None)
+    if ast_decl is not None and any(
+      getattr(a, "name", None) == "extern"
+      for a in getattr(ast_decl, "annotations", [])
+    ):
+      return True
+    cur = callee_node
+    while isinstance(cur, MemberAccessNode):
+      cur = cur.receiver
+    if isinstance(cur, IdentifierNode):
+      sym = self.symbol_table.lookup(cur.name)
+      if isinstance(sym, VariableSymbol) and sym.is_extern:
+        return True
+      if isinstance(sym, ModuleSymbol) and sym.module_path.startswith(
+        ("std.", "lib.")
+      ):
+        return True
+    return False
+
   def _finalize_call_eval_order(
     self,
     call_node: CallNode,
@@ -995,6 +1011,9 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
     callee_node: ASTNode | None,
     bound_slots: dict[int, ArgumentNode],
     arg_param_indices: list[int | None],
+    expected_mutabilities: list[bool] | None = None,
+    is_extern_callee: bool = False,
+    skip_explicit_self_slot: bool = False,
   ) -> None:
     """Attaches canonicalized argument order and eval-temp flags for codegen."""
     call_res = self.context.get_or_create_call(call_node)
@@ -1003,6 +1022,7 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       call_res.omitted_arg_slots = set()
       call_res.requires_eval_order_temps = False
       call_res.eval_order_slots = []
+      call_res.var_param_slots = set()
       return
 
     max_idx = max(bound_slots.keys())
@@ -1013,6 +1033,16 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
     call_res.omitted_arg_slots = {
       i for i in range(max_idx + 1) if i not in bound_slots
     }
+    if not is_extern_callee and expected_mutabilities:
+      call_res.var_param_slots = {
+        i
+        for i in bound_slots
+        if i < len(expected_mutabilities)
+        and expected_mutabilities[i]
+        and not (skip_explicit_self_slot and i == 0)
+      }
+    else:
+      call_res.var_param_slots = set()
     valid_slots = [p for p in arg_param_indices if p is not None]
     is_reordered = any(
       valid_slots[k] > valid_slots[k + 1] for k in range(len(valid_slots) - 1)
@@ -1272,6 +1302,30 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           has_binding_error = True
 
     if call_node is not None and not has_binding_error:
+      is_extern_callee = self._is_extern_or_stdlib_callee(
+        callee_node, signature
+      )
+      m_res = (
+        self.context.get_member(callee_node)
+        if isinstance(callee_node, MemberAccessNode)
+        else None
+      )
+      skip_explicit_self = (
+        (m_res is not None and m_res.is_qualified_ancestor_call)
+        or (
+          not has_implicit_self
+          and signature.has_self
+          and bool(expected_param_names)
+          and expected_param_names[0] == "self"
+        )
+      )
       self._finalize_call_eval_order(
-        call_node, arguments, callee_node, bound_slots, arg_param_indices
+        call_node,
+        arguments,
+        callee_node,
+        bound_slots,
+        arg_param_indices,
+        expected_mutabilities=expected_mutabilities,
+        is_extern_callee=is_extern_callee,
+        skip_explicit_self_slot=skip_explicit_self,
       )

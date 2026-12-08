@@ -519,6 +519,10 @@ class LuaExprMixin(_LuaTranspilerBase):
     c_res = self.get_call_resolution(node)
     omitted_slots = c_res.omitted_arg_slots if c_res is not None else set()
     opt_def_slots = self._get_callee_opt_default_slots(node)
+    active_var = getattr(self, "_active_var_call_boxes", None)
+    var_boxes: dict[int, str] = (
+      active_var[1] if active_var and active_var[0] == id(node) else {}
+    )
     total_slots = len(exprs)
     if opt_def_slots:
       max_opt = max(opt_def_slots)
@@ -527,7 +531,9 @@ class LuaExprMixin(_LuaTranspilerBase):
     for idx in range(total_slots):
       if idx > 0:
         self.emit(", ")
-      if idx < len(exprs):
+      if idx in var_boxes:
+        self.emit(var_boxes[idx])
+      elif idx < len(exprs):
         if idx in omitted_slots and idx in opt_def_slots:
           self.emit("_SP_RT._SP_UNSET")
         else:
@@ -541,12 +547,20 @@ class LuaExprMixin(_LuaTranspilerBase):
     self, node: CallNode, total_slots: int
   ) -> list[str]:
     """Binds side-effecting call args in source order and returns slot list."""
-    for arg_idx, arg in enumerate(node.arguments):
-      self.emit(f"local _a{arg_idx} = ")
-      self.visit(arg.expr)
-      self.emit("; ")
     c_res = self.get_call_resolution(node)
     eval_slots = c_res.eval_order_slots if c_res is not None else []
+    active_var = getattr(self, "_active_var_call_boxes", None)
+    var_boxes: dict[int, str] = (
+      active_var[1] if active_var and active_var[0] == id(node) else {}
+    )
+    for arg_idx, arg in enumerate(node.arguments):
+      slot = eval_slots[arg_idx] if arg_idx < len(eval_slots) else arg_idx
+      self.emit(f"local _a{arg_idx} = ")
+      if slot in var_boxes:
+        self.emit(var_boxes[slot])
+      else:
+        self.visit(arg.expr)
+      self.emit("; ")
     slot_to_temp = {
       slot: f"_a{arg_idx}" for arg_idx, slot in enumerate(eval_slots)
     }
@@ -566,6 +580,10 @@ class LuaExprMixin(_LuaTranspilerBase):
     return res
 
   def visit_CallNode(self, node: CallNode) -> None:
+    if id(node) in self._lifted_multi_calls:
+      tbl_var, count = self._lifted_multi_calls[id(node)]
+      self.emit(f"(unpack or table.unpack)({tbl_var}, 1, {count})")
+      return
     if id(node) in self._lifted_short_circuits:
       self.emit(self._lifted_short_circuits[id(node)])
       return
@@ -847,7 +865,7 @@ class LuaExprMixin(_LuaTranspilerBase):
     self.indent()
     with (
       self.scoped_function_state(),
-      self.shadow_local_names(p.name for p in node.parameters),
+      self.bind_var_param_boxes(node.parameters, "[1]", inherit_outer=True),
     ):
       if isinstance(node.body, BlockNode):
         self.visit(node.body)

@@ -974,6 +974,40 @@ class ArrayType(Type):
     return f"[{self.element_type}]"
 
 
+def strip_dynamic_array_sizes(type_obj: Type) -> Type:
+  """Recursively clears literal-inferred `.size` on dynamic `ArrayType`s.
+
+  Preserves static bounds on fixed-size `[T; N]` arrays (`is_fixed_size=True`)
+  while widening all nested dynamic `[T]` dimensions (including inside
+  `OptionalType`, `MapType`, `RefType`, and `SharedRefType`) so subsequent
+  mutations cannot trigger false-positive static out-of-bounds errors.
+  """
+  if isinstance(type_obj, ArrayType):
+    elem = strip_dynamic_array_sizes(type_obj.element_type)
+    if type_obj.is_fixed_size:
+      if elem is type_obj.element_type:
+        return type_obj
+      return ArrayType(elem, size=type_obj.size, is_fixed_size=True)
+    if type_obj.size is None and elem is type_obj.element_type:
+      return type_obj
+    return ArrayType(elem, size=None, is_fixed_size=False)
+  if isinstance(type_obj, OptionalType):
+    base = strip_dynamic_array_sizes(type_obj.base_type)
+    return type_obj if base is type_obj.base_type else OptionalType(base)
+  if isinstance(type_obj, MapType):
+    val = strip_dynamic_array_sizes(type_obj.value_type)
+    if val is type_obj.value_type:
+      return type_obj
+    return MapType(type_obj.key_type, val)
+  if isinstance(type_obj, RefType):
+    inner = strip_dynamic_array_sizes(type_obj.inner_type)
+    return type_obj if inner is type_obj.inner_type else RefType(inner)
+  if isinstance(type_obj, SharedRefType):
+    inner = strip_dynamic_array_sizes(type_obj.inner_type)
+    return type_obj if inner is type_obj.inner_type else SharedRefType(inner)
+  return type_obj
+
+
 class MapType(Type):
   """Represents a map type (e.g. '[key_type: value_type]')."""
 

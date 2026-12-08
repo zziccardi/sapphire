@@ -1165,6 +1165,48 @@ class TestTypeCheckerCollections(TypeCheckerTestBase, unittest.TestCase):
       """)
     self.assertIn(".swap() requires mandatory 'i' and 'j' arguments", str(ctx.exception))
 
+  def test_nested_dynamic_array_bounds_invalidation(self):
+    """Verifies nested dynamic array literal sizes are recursively cleared on mutation."""
+    # 1. Passing nested dynamic array to a `var` parameter clears inner sizes.
+    self._check("""
+    func append_to_first_row(var grid: [[int]]) {
+      if var row ?= grid.get(0) {
+        row.push(20);
+      }
+    }
+    func main(): int {
+      var grid = [[10]];
+      append_to_first_row(grid = grid);
+      return grid[0][1];
+    }
+    """)
+
+    # 2. Direct nested push (`grid[0].push`) and `if var` unwrap clear inner sizes.
+    self._check("""
+    func main(): int {
+      var grid = [[10]];
+      grid[0].push(20);
+      if var row ?= grid.get(0) {
+        row.push(30);
+      }
+      return grid[0][1] + grid[0][2];
+    }
+    """)
+
+    # 3. Fixed-size inner arrays `[int; 1]` retain strict static bounds checking.
+    with self.assertRaises(SemanticError) as ctx:
+      self._check("""
+      func touch(var grid: [[int; 1]]) {
+        grid[0][0] = 99;
+      }
+      func main(): int {
+        var grid: [[int; 1]] = [[10]];
+        touch(grid = grid);
+        return grid[0][1];
+      }
+      """)
+    self.assertIn("Array index out of bounds: index 1 is out of bounds for array of size 1.", str(ctx.exception))
+
   def test_map_bracket_assignment(self):
     """Verifies map[k] = v assignment, key type checks, and constness."""
     self._check("""

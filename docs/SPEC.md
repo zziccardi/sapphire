@@ -671,7 +671,7 @@ Sapphire distinguishes clearly between **storage semantics** and
 **calling conventions**:
 
 * **Primitive scalars** (`int`, `float`, `bool`, `none`) are passed by
-  **value**.
+  **value** by default (when not declared with `var`).
 * **Non-primitive types** (user-defined `struct`s, `proto`s, and collections
   `String`, `Array`, `Map`, `Arena`, `Range`) are passed by **constant
   reference (borrow)** by default to eliminate copy overhead without pointer
@@ -685,13 +685,19 @@ Sapphire distinguishes clearly between **storage semantics** and
 
 Callers have explicit control over parameter mutability and ownership transfer:
 
-* **Constant borrow (default)**: Passing an identifier without modifiers passes
-  it by constant reference. The caller retains ownership, and the callee cannot
-  mutate the value.
-* **Exclusive mutable borrow (`var`)**: Declared with `var` in the function
-  signature (`func update(var target: Entity)`). Gives the callee exclusive
-  mutable access. The caller retains ownership after the call completes. Callers
-  cannot pass immutable `let` constants to `var` parameters.
+* **Constant borrow / value (default)**: Passing an identifier without
+  modifiers passes primitives by value and non-primitives by constant
+  reference. The caller retains ownership, and the callee cannot mutate the
+  value.
+* **Exclusive mutable `inout` borrow (`var`)**: Declared with `var` in the
+  function signature (`func update(var target: Entity)`,
+  `func increment(var count: int)`). Gives the callee exclusive mutable access
+  with `inout` semantics—both in-place field/element mutations and
+  whole-variable reassignments (`target = replacement;`, `count += 1;`)
+  propagate back to the caller's binding. The caller retains ownership after
+  the call completes. Callers cannot pass immutable `let` constants to `var`
+  parameters, and `var` primitive parameters require an exact invariant type
+  (no implicit `int` to `float` widening).
 * **Ownership transfer (`move`)**: Callers pass `move <identifier>` (e.g.
   `consume(move resource)`). Ownership is transferred into the function, and
   the caller's variable is statically invalidated in the current scope. Moving
@@ -1577,10 +1583,17 @@ let img = gfx.new_image("hero.png");
 
 ### Transpilation semantics
 
-* **Python target**: Imports transpile to native `import ...`. Export manifests
-  emit `__all__ = [...]`.
-* **Lua 5.1 target**: Imports transpile to `local mod = require(...)`. Export
-  manifests emit a module table `local _M = {}` and append `return _M`.
+* **Python target**: `std.*` and `lib.*` imports transpile to native
+  `import ...`, while local user modules load via an isolated file-based loader
+  (`_sapphire_import_local`) so user filenames (such as `types.sp` or `io.sp`)
+  never collide with Python's standard library. Export manifests emit
+  `__all__ = [...]`.
+* **Lua 5.1 target**: `std.*` and `lib.*` imports transpile to
+  `local mod = require(...)`, while local user modules load via an isolated
+  loader (`_SP_RT._sapphire_require_local`) so user filenames (such as
+  `string.sp` or `table.sp`) never collide with Lua's preloaded standard
+  library. Export manifests emit a module table `local _M = {}` and append
+  `return _M`.
 
 ## Host runtime interoperability and annotations
 
@@ -1852,7 +1865,9 @@ rejects this dual-entry pattern:
 * **Call-site mutability markers**: Mandatory call-site markers (such as
   `modify(var target)`) are under evaluation to alert code reviewers to mutating
   arguments.
-* **Standard `Result<T, E>` sum type**: While optionals (`T?`) and multi-value
-  returns handle common failure states, a standard algebraic `Result<T, E>`
-  type with associated error payloads may be introduced for rich error
-  reporting.
+* **Typed tagged unions / `Result<T, E>` (uncommitted proposal)**: While
+  optionals (`T?`) and multi-value returns handle common failure states,
+  post-`0.1` exploration is evaluating general typed tagged unions (which could
+  subsume `Result<T, E>`-style error payloads without special-casing a single
+  sum type). See [Language proposals and design decisions](proposals.md) for
+  current verdicts and rationale.

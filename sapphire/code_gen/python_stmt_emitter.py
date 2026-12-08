@@ -85,6 +85,8 @@ class PythonStmtMixin(_PythonTranspilerBase):
       return False
     if isinstance(node, MatchExprNode):
       return True
+    if isinstance(node, CallNode) and self._call_has_var_param_slots(node):
+      return True
     if isinstance(node, MoveNode):
       return include_moves
     if isinstance(node, CloneNode) and node.initializer_block:
@@ -155,6 +157,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
     outer_raws: set[str] = set()
     for scope in self._lexical_scopes:
       outer_raws.update(scope)
+    outer_raws.difference_update(self._var_param_boxes.keys())
     if not outer_raws:
       return set()
 
@@ -407,8 +410,15 @@ class PythonStmtMixin(_PythonTranspilerBase):
       self._plain_local_containers,
     )
     prev_id_map = self._identifier_map.copy()
+    prev_var_boxes = self._var_param_boxes.copy()
     for p in node.parameters:
-      self._identifier_map.pop(p.name, None)
+      if getattr(p, "is_mutable", False):
+        mangled_p = self._mangle_name(p.name)
+        self._var_param_boxes[p.name] = mangled_p
+        self._identifier_map[p.name] = f"{mangled_p}[0]"
+      else:
+        self._var_param_boxes.pop(p.name, None)
+        self._identifier_map.pop(p.name, None)
     self._lexical_scopes.append(set(param_raw_names))
 
     self.destructor_stack = []
@@ -497,6 +507,7 @@ class PythonStmtMixin(_PythonTranspilerBase):
     finally:
       self._lexical_scopes.pop()
       self._identifier_map = prev_id_map
+      self._var_param_boxes = prev_var_boxes
       (
         self.destructor_stack,
         self.loop_destructor_depth,
@@ -516,6 +527,178 @@ class PythonStmtMixin(_PythonTranspilerBase):
       ) = saved_state
 
     return fn_name
+
+  def _emit_lifted_var_call(self, node: CallNode) -> None:
+    """Lifts a `CallNode` with boxed `var` arguments into box-wrap + call +
+    writeback statements.
+
+    Rationale: Wrapping each `var` argument in a 1-element `[val]` box avoids
+    rewriting return tuples, preserves early/multiple returns, and keeps
+    first-class function/closure/trait ABIs uniform.
+    """
+    from sapphire.semantics.types import (
+      ArrayType,
+      FunctionType,
+      OptionalType,
+      RefType,
+      SharedRefType,
+    )
+
+    call_res = self.get_call_resolution(node)
+    if not call_res or not call_res.var_param_slots:
+      return
+
+    callee_t = self.get_inferred_type(node.callee)
+    param_types: list[Any] = []
+    param_names: list[str] = []
+    if isinstance(callee_t, FunctionType):
+      param_types = list(callee_t.param_types)
+      param_names = list(callee_t.param_names or [])
+      if (
+        callee_t.has_self
+        and isinstance(node.callee, MemberAccessNode)
+        and not self._is_struct_constructor_call(node)
+      ):
+        param_types = param_types[1:]
+        param_names = param_names[1:] if param_names else []
+
+    arg_slots: list[int] = []
+    for idx, arg in enumerate(node.arguments):
+      p_idx = idx
+      if arg.name and param_names and arg.name in param_names:
+        p_idx = param_names.index(arg.name)
+      arg_slots.append(p_idx)
+
+    # Lift callee and argument sub-expressions (excluding outer var lvalue).
+    self._lift_match_expressions(node.callee)
+    for arg, p_idx in zip(node.arguments, arg_slots, strict=False):
+      if p_idx in call_res.var_param_slots:
+        if isinstance(arg.expr, MemberAccessNode):
+          self._lift_match_expressions(arg.expr.receiver)
+        elif isinstance(arg.expr, IndexExprNode):
+          self._lift_match_expressions(arg.expr.array)
+          self._lift_match_expressions(arg.expr.index)
+        elif not isinstance(arg.expr, IdentifierNode):
+          self._lift_match_expressions(arg.expr)
+      else:
+        self._lift_match_expressions(arg.expr)
+
+    var_boxes: dict[int, str] = {}
+    writebacks: list[tuple[Any, ...]] = []
+    for idx, (arg, p_idx) in enumerate(
+      zip(node.arguments, arg_slots, strict=False)
+    ):
+      if p_idx not in call_res.var_param_slots:
+        continue
+      expr = arg.expr
+      if (
+        isinstance(expr, IdentifierNode) and expr.name in self._var_param_boxes
+      ):
+        var_boxes[idx] = self._var_param_boxes[expr.name]
+      elif isinstance(expr, IdentifierNode):
+        box = self._next_temp_name("_vb")
+        target_name = self._resolve_var_name(expr.name)
+        self.newline()
+        self.emit(f"{box} = [{target_name}]")
+        var_boxes[idx] = box
+        writebacks.append(("ident", expr, target_name, box))
+      elif isinstance(expr, MemberAccessNode):
+        obj_tmp = self._next_temp_name("_vobj")
+        self.newline()
+        self.emit(f"{obj_tmp} = ")
+        self.visit(expr.receiver)
+        member = self._mangle_name(expr.member)
+        init_tmp = self._next_temp_name("_vinit")
+        self.newline()
+        self.emit(f"{init_tmp} = {obj_tmp}.{member}")
+        box = self._next_temp_name("_vb")
+        self.newline()
+        self.emit(f"{box} = [{init_tmp}]")
+        var_boxes[idx] = box
+        writebacks.append(("member", obj_tmp, member, box, init_tmp))
+      elif isinstance(expr, IndexExprNode):
+        c_tmp = self._next_temp_name("_vc")
+        i_tmp = self._next_temp_name("_vi")
+        self.newline()
+        self.emit(f"{c_tmp} = ")
+        self.visit(expr.array)
+        arr_t = self.get_inferred_type(expr.array)
+        while isinstance(arr_t, (OptionalType, RefType, SharedRefType)):
+          arr_t = (
+            arr_t.base_type
+            if isinstance(arr_t, OptionalType)
+            else arr_t.inner_type
+          )
+        self.newline()
+        self.emit(f"{i_tmp} = ")
+        if isinstance(arr_t, ArrayType):
+          self.emit("_sapphire_array_idx(")
+          self.visit(expr.index)
+          self.emit(")")
+        else:
+          self.visit(expr.index)
+        box = self._next_temp_name("_vb")
+        self.newline()
+        self.emit(f"{box} = [{c_tmp}[{i_tmp}]]")
+        var_boxes[idx] = box
+        writebacks.append(("index", c_tmp, i_tmp, box))
+      else:
+        box = self._next_temp_name("_vb")
+        self.newline()
+        self.emit(f"{box} = [")
+        p_t = param_types[p_idx] if p_idx < len(param_types) else None
+        self._emit_nested_opt_wrapped_py(expr, p_t)
+        self.emit("]")
+        var_boxes[idx] = box
+
+    if not self._is_struct_constructor_call(node):
+      self._record_consumed_call_moves(node.arguments)
+
+    res_var = self._next_temp_name("_vcall")
+    self.newline()
+    self.emit(f"{res_var} = ")
+    if node.arena_expr:
+      self.visit(node.arena_expr)
+      self.emit(".register(")
+    self.visit(node.callee)
+    self.emit("(")
+    for idx, (arg, p_idx) in enumerate(
+      zip(node.arguments, arg_slots, strict=False)
+    ):
+      if idx > 0:
+        self.emit(", ")
+      if arg.name:
+        self.emit(f"{self._mangle_name(arg.name)}=")
+      if idx in var_boxes:
+        self.emit(var_boxes[idx])
+      else:
+        p_t = param_types[p_idx] if p_idx < len(param_types) else None
+        self._emit_nested_opt_wrapped_py(arg.expr, p_t)
+    self.emit(")")
+    if node.arena_expr:
+      self.emit(")")
+
+    for wb in writebacks:
+      kind = wb[0]
+      if kind == "ident":
+        _, expr, target_name, box = wb
+        self.newline()
+        self.emit(f"{target_name} = {box}[0]")
+        self._emit_writebacks([expr])
+      elif kind == "member":
+        _, obj_tmp, member, box, init_tmp = wb
+        self.newline()
+        self.emit(f"if {box}[0] is not {init_tmp}:")
+        self.indent()
+        self.newline()
+        self.emit(f"{obj_tmp}.{member} = {box}[0]")
+        self.dedent()
+      elif kind == "index":
+        _, c_tmp, i_tmp, box = wb
+        self.newline()
+        self.emit(f"{c_tmp}[{i_tmp}] = {box}[0]")
+
+    self._lifted_short_circuits[id(node)] = res_var
 
   def _lift_match_expressions(self, node: Any) -> None:
     """Lifts MatchExprNode, block/complex LambdaNode, CloneNode init, and
@@ -656,6 +839,11 @@ class PythonStmtMixin(_PythonTranspilerBase):
           self.dedent()
           self._lifted_short_circuits[id(node)] = res_var
         return
+
+    if isinstance(node, CallNode) and self._call_has_var_param_slots(node):
+      if id(node) not in self._lifted_short_circuits:
+        self._emit_lifted_var_call(node)
+      return
 
     if isinstance(node, LambdaNode):
       if isinstance(node.body, BlockNode) or self._contains_liftable_expr(
@@ -964,7 +1152,10 @@ class PythonStmtMixin(_PythonTranspilerBase):
         self._resolve_var_name(t.name)
         for t in node.targets
         if isinstance(t, IdentifierNode)
-        and self._is_active_destructible_var(self._resolve_var_name(t.name))
+        and (
+          self._is_active_destructible_var(self._resolve_var_name(t.name))
+          or self._is_destructible_var_param(t)
+        )
         and self._resolve_var_name(t.name) not in self.moved_vars
       ]
       if live_destructible_targets:

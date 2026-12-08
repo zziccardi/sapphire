@@ -81,6 +81,13 @@ export const DOC_PAGES: DocPageMeta[] = [
     summary: 'What ships in 0.1.0 today, the planned native AOT/LLVM compiler, and post-0.1 exploration.',
   },
   {
+    slug: 'proposals',
+    file: 'proposals.md',
+    title: 'Proposals & Design Decisions',
+    group: 'Compiler & Contributing',
+    summary: 'Evaluated post-0.1 language and stdlib proposals with approved, deferred, and rejected verdicts.',
+  },
+  {
     slug: 'testing',
     file: 'testing.md',
     title: 'Testing Framework',

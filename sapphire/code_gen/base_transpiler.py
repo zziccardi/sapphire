@@ -659,16 +659,76 @@ class BaseTranspiler(ABC):
     finally:
       frame.restore(self.state)
 
+  @property
+  def _var_param_boxes(self) -> dict[str, str]:
+    return self.state.var_param_boxes
+
+  @_var_param_boxes.setter
+  def _var_param_boxes(self, value: dict[str, str]) -> None:
+    self.state.var_param_boxes = value
+
+  @property
+  def _lifted_multi_calls(self) -> dict[int, tuple[str, int]]:
+    return self.state.lifted_multi_calls
+
+  @_lifted_multi_calls.setter
+  def _lifted_multi_calls(self, value: dict[int, tuple[str, int]]) -> None:
+    self.state.lifted_multi_calls = value
+
+  def _call_has_var_param_slots(self, node: CallNode) -> bool:
+    """Returns True if *node* passes at least one boxed `var` parameter."""
+    call_res = self.get_call_resolution(node)
+    return bool(call_res and call_res.var_param_slots)
+
+  @contextmanager
+  def bind_var_param_boxes(
+    self,
+    parameters: Iterable[Any],
+    index_suffix: str,
+    *,
+    inherit_outer: bool = False,
+  ) -> Iterator[None]:
+    """Maps `var` parameters (excluding `self`) to 1-element mutable boxes.
+
+    Uses 1-element boxes (`[val]` in Python, `{val}` in Lua) rather than
+    return-tuple rewriting so return shapes, early returns, and first-class
+    callable signatures remain unchanged.
+    """
+    prev_boxes = dict(self.state.var_param_boxes)
+    prev_id_map = dict(self.state.identifier_map)
+    if not inherit_outer:
+      self.state.var_param_boxes = {}
+    for p in parameters:
+      if p.name == "self":
+        continue
+      if getattr(p, "is_mutable", False):
+        mangled = self._mangle_name(p.name)
+        self.state.var_param_boxes[p.name] = mangled
+        self.state.identifier_map[p.name] = f"{mangled}{index_suffix}"
+      else:
+        self.state.var_param_boxes.pop(p.name, None)
+        self.state.identifier_map.pop(p.name, None)
+    try:
+      yield
+    finally:
+      self.state.var_param_boxes = prev_boxes
+      self.state.identifier_map = prev_id_map
+
   @contextmanager
   def shadow_local_names(self, names: Iterable[str]) -> Iterator[None]:
-    """Temporarily removes *names* from `_identifier_map` for a scope."""
+    """Temporarily removes *names* from `_identifier_map` and
+    `_var_param_boxes` for a scope.
+    """
     prev_map = dict(self.state.identifier_map)
+    prev_boxes = dict(self.state.var_param_boxes)
     for name in names:
       self.state.identifier_map.pop(name, None)
+      self.state.var_param_boxes.pop(name, None)
     try:
       yield
     finally:
       self.state.identifier_map = prev_map
+      self.state.var_param_boxes = prev_boxes
 
   # ------------------------------------------------------------------
   # Core interface & shared helpers
@@ -900,6 +960,27 @@ class BaseTranspiler(ABC):
     """Returns True if *m_name* is tracked in an active destructor stack frame.
     """
     return any(m_name in frame for frame in self.destructor_stack)
+
+  def _is_destructible_var_param(self, target: IdentifierNode) -> bool:
+    """Returns True if *target* is a boxed `var` param holding an RAII type."""
+    if target.name not in self._var_param_boxes:
+      return False
+    from sapphire.semantics.types import (
+      ArenaType,
+      OptionalType,
+      RefType,
+      SharedRefType,
+      StructType,
+    )
+
+    t = self.get_inferred_type(target)
+    while isinstance(t, OptionalType):
+      t = t.base_type
+    if isinstance(t, (ArenaType, RefType, SharedRefType)):
+      return True
+    if isinstance(t, StructType):
+      return t.name in self.structs_with_destructor
+    return False
 
   def _record_move(self, m_name: str) -> None:
     """Tracks unconditional vs conditional move of *m_name* for RAII drop flags.

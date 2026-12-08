@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any
 
@@ -227,67 +228,89 @@ def run_command(args):
   dev_mode = getattr(args, "dev", False)
   verbose = getattr(args, "verbose", False)
   ext = ".lua" if target in ("lua", "lua5.1", "love2d", "love") else ".py"
-  output_file = args.output or (os.path.splitext(source_file)[0] + ext)
   sourcemap = not getattr(args, "no_sourcemap", False)
+
+  # Default to an ephemeral temp directory for Python and standalone Lua runs
+  # so `sapphire run` never pollutes the user's source tree (matching
+  # `sapphire test`). The `love2d` target is an intentional exception: Love2D
+  # launches a directory (`love <run_dir>`) and resolves `conf.lua` and
+  # relative game assets alongside `main.lua`, so it continues emitting into
+  # the project directory unless `-o` specifies another path.
+  tmp_dir_obj: tempfile.TemporaryDirectory[str] | None = None
+  if args.output:
+    output_file = args.output
+  elif target in ("love2d", "love"):
+    output_file = os.path.splitext(source_file)[0] + ext
+  else:
+    tmp_dir_obj = tempfile.TemporaryDirectory(prefix="sapphire_run_")
+    base_stem = os.path.splitext(os.path.basename(source_file))[0]
+    output_file = os.path.join(tmp_dir_obj.name, base_stem + ext)
+
   try:
-    out_path = transpile_file(
-      source_file,
-      output_file,
-      target=target,
-      sourcemap=sourcemap,
-      dev_mode=dev_mode,
-      verbose=verbose,
-    )
-  except SapphireError as e:
-    print(f"Error: {e}", file=sys.stderr)
-    sys.exit(1)
-
-  exec_env = _prepare_exec_env()
-
-  if target in ("love2d", "love"):
-    love_bin = _find_love_binary()
-    if not love_bin:
-      print(
-        "Error: Love2D executable ('love') not found in PATH or standard "
-        "installation directories (/Applications/love.app).",
-        file=sys.stderr,
+    try:
+      out_path = transpile_file(
+        source_file,
+        output_file,
+        target=target,
+        sourcemap=sourcemap,
+        dev_mode=dev_mode,
+        verbose=verbose,
       )
+    except SapphireError as e:
+      print(f"Error: {e}", file=sys.stderr)
       sys.exit(1)
-    run_dir = os.path.dirname(os.path.abspath(output_file)) or "."
-    cmd = [love_bin, run_dir]
-    if dev_mode:
-      _run_dev_watcher(
-        source_file, output_file, target, sourcemap, cmd, verbose=verbose
-      )
-      return
-    else:
+
+    exec_env = _prepare_exec_env()
+    if tmp_dir_obj is not None and target in ("lua", "lua5.1"):
+      tmp_lua = f"{tmp_dir_obj.name}/?.lua;{tmp_dir_obj.name}/?/init.lua"
+      exec_env["LUA_PATH"] = f"{tmp_lua};{exec_env.get('LUA_PATH', ';;')}"
+
+    if target in ("love2d", "love"):
+      love_bin = _find_love_binary()
+      if not love_bin:
+        print(
+          "Error: Love2D executable ('love') not found in PATH or standard "
+          "installation directories (/Applications/love.app).",
+          file=sys.stderr,
+        )
+        sys.exit(1)
+      run_dir = os.path.dirname(os.path.abspath(output_file)) or "."
+      cmd = [love_bin, run_dir]
+      if dev_mode:
+        _run_dev_watcher(
+          source_file, output_file, target, sourcemap, cmd, verbose=verbose
+        )
+        return
       if verbose:
         print("\n--- Executing Love2D Engine ---")
       result = subprocess.run(cmd, env=exec_env)
       sys.exit(result.returncode)
 
-  if verbose:
-    print("\n--- Executing Sapphire Program ---")
-  if target in ("lua", "lua5.1"):
-    lua_bin = _find_lua_binary()
-    if not lua_bin:
-      print(
-        "Error: Lua interpreter ('lua', 'luajit', or 'lua5.1')"
-        " not found in PATH.",
-        file=sys.stderr,
-      )
-      sys.exit(1)
-    cmd = [lua_bin, out_path]
-  else:
-    cmd = [sys.executable, out_path]
+    if verbose:
+      print("\n--- Executing Sapphire Program ---")
+    if target in ("lua", "lua5.1"):
+      lua_bin = _find_lua_binary()
+      if not lua_bin:
+        print(
+          "Error: Lua interpreter ('lua', 'luajit', or 'lua5.1')"
+          " not found in PATH.",
+          file=sys.stderr,
+        )
+        sys.exit(1)
+      cmd = [lua_bin, out_path]
+    else:
+      cmd = [sys.executable, out_path]
 
-  if dev_mode:
-    _run_dev_watcher(
-      source_file, output_file, target, sourcemap, cmd, verbose=verbose
-    )
-  else:
-    result = subprocess.run(cmd, env=exec_env)
-    sys.exit(result.returncode)
+    if dev_mode:
+      _run_dev_watcher(
+        source_file, output_file, target, sourcemap, cmd, verbose=verbose
+      )
+    else:
+      result = subprocess.run(cmd, env=exec_env)
+      sys.exit(result.returncode)
+  finally:
+    if tmp_dir_obj is not None:
+      tmp_dir_obj.cleanup()
 
 
 def build_command(args):
@@ -639,6 +662,24 @@ def check_command(args):
     check_transitive=check_transitive,
     is_root=True,
   )
+
+  def _dedupe_diags(diags: list[Diagnostic]) -> list[Diagnostic]:
+    seen: set[tuple[str | None, int | None, int | None, str | None, str]] = (
+      set()
+    )
+    unique: list[Diagnostic] = []
+    for d in diags:
+      norm_path = os.path.abspath(d.file_path) if d.file_path else None
+      key = (norm_path, d.line, d.column, d.code, d.message)
+      if key not in seen:
+        seen.add(key)
+        unique.append(d)
+    return unique
+
+  error_diags = _dedupe_diags(error_diags)
+  warning_diags = _dedupe_diags(warning_diags)
+  formatted_errors = list(dict.fromkeys(formatted_errors))
+  formatted_warnings = list(dict.fromkeys(formatted_warnings))
 
   if json_output:
     payload = {

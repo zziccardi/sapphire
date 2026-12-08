@@ -21,7 +21,8 @@
   `and` instead of `&` and keep inline code in headings concise so anchor slugs
   resolve identically on both GitHub and Astro (enforced by
   `web/src/data/docs.test.ts`).
-- **Terminology**: Refer to Sapphire's memory-safety model as **Scope-Bound
-  Exclusivity** (not "borrow-checking", which conflates it with Rust), and say
+- **Terminology**: Refer to Sapphire's memory-safety model as **scope-bound
+  exclusivity** (sentence case, not title-cased like a proper noun, and not
+  "borrow-checking", which conflates it with Rust), and say
   **lifetime-annotation-free** rather than "lifetime-free" (resources still have
   lifetimes; they just do not require explicit annotations).

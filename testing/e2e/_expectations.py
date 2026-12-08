@@ -135,6 +135,7 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_array_get": 1,
         "test_array_swap": 1,
         "test_array_slice": 180,
+        "test_nested_dynamic_array_mutation": 60,
     },
     "expressions_and_casting_test.sp": {
         "test_float_to_int_cast": 9,
@@ -277,6 +278,17 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
     },
     "cross_module_test.sp": {
         "test_cross_module_inheritance_trait_and_ancestor_dispatch": 127,
+    },
+    "stdlib_collision_test.sp": {
+        "test_stdlib_named_user_modules": 22,
+    },
+    "var_params_test.sp": {
+        "test_var_primitive_and_forwarding": 1393,
+        "test_var_whole_collection_rebind": 311,
+        "test_var_field_and_index_lvalues": 621,
+        "test_var_in_expr_and_multi_return": 4262,
+        "test_var_closure_and_first_class": 12,
+        "test_var_raii_overwrite_destroys_old": 18,
     },
     "real_world_patterns_test.sp": {
         "test_arena_proto_trait_in_map_on_moved_struct": 5030,

@@ -90,9 +90,11 @@ compiler:
 Before locking down a `1.0` specification, several open language and ecosystem
 questions are on the horizon:
 
-* **Tagged-union payload enums and richer error handling**: Evaluating whether
-  to extend `enum` variants with associated data payloads (enabling ergonomic
-  `Result<T, E>` patterns alongside `T?` and multiple return values).
+* **Typed tagged unions (uncommitted proposal)**: Evaluating general typed
+  tagged unions (which could also express `Result<T, E>` patterns alongside
+  `T?` and multiple return values) rather than committing to a special-cased
+  `Result<T, E>` type. See
+  [Language proposals and design decisions](proposals.md).
 * **Generic trait bounds**: Evaluating optional definition-site trait
   constraints (`func sort<T: Comparable>`) versus keeping purely
   instantiation-site monomorphized checking.

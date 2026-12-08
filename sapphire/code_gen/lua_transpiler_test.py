@@ -3254,7 +3254,9 @@ class TestSharedFixtures(unittest.TestCase):
     spec.loader.exec_module(mod)
     return mod.EXPECTATIONS
 
-  def _transpile_fixture(self, source: str) -> str:
+  def _transpile_fixture(
+      self, source: str, source_file_path: str | None = None
+  ) -> str:
     """Parse *source* and return the generated Lua code string."""
     from sapphire.parser.ast_builder import ASTBuilder as _Builder
     from sapphire.parser.gen.SapphireLexer import SapphireLexer as _Lexer
@@ -3268,11 +3270,13 @@ class TestSharedFixtures(unittest.TestCase):
     parser = _Parser(stream)
     tree = parser.program()
     ast = _Builder().visit(tree)
-    checker = _Checker()
+    checker = _Checker(source_file_path=source_file_path)
     checker.check(ast)
     if checker.errors:
       raise AssertionError(f"Type errors in fixture:\n{source}\nErrors: {checker.errors}")
-    return LuaTranspiler(test_mode=True).transpile(ast)
+    return LuaTranspiler(
+        test_mode=True, semantic_context=checker.context
+    ).transpile(ast)
 
   def test_lua_if_let_destructuring_and_optional_method_args(self):
     """Verifies multi-binding if-let tuple destructuring, RAII if-let bindings, and optional method arguments."""
@@ -3502,7 +3506,9 @@ class TestSharedFixtures(unittest.TestCase):
       source = fixture_path.read_text(encoding="utf-8")
 
       # Level 1: transpilation must not raise
-      lua_code = self._transpile_fixture(source)
+      lua_code = self._transpile_fixture(
+          source, source_file_path=str(fixture_path)
+      )
       self.assertIsInstance(lua_code, str)
       self.assertGreater(len(lua_code), 0)
 
@@ -3524,22 +3530,30 @@ class TestSharedFixtures(unittest.TestCase):
       lib_path = str(repo_root / "sapphire" / "lib")
       extra_lua_path = ""
       dep_tmp_ctx = None
-      if "import testing.e2e." in source:
+      from sapphire.semantics.module_resolver import (
+        resolve_module_path as _resolve_mod,
+      )
+      local_mods: list[str] = []
+      for line in source.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("import "):
+          mod_path = stripped.split()[1].rstrip(";")
+          if not mod_path.startswith(("std.", "lib.")):
+            local_mods.append(mod_path)
+      if local_mods:
         dep_tmp_ctx = tempfile.TemporaryDirectory()
         dep_root = pathlib.Path(dep_tmp_ctx.name)
-        for line in source.splitlines():
-          stripped = line.strip()
-          if stripped.startswith("import testing.e2e."):
-            mod_path = stripped.split()[1].rstrip(";")
-            parts = mod_path.split(".")
-            sp_path = repo_root.joinpath(*parts).with_suffix(".sp")
-            if sp_path.exists():
-              dep_lua = self._transpile_fixture(
-                  sp_path.read_text(encoding="utf-8")
-              )
-              out_file = dep_root.joinpath(*parts).with_suffix(".lua")
-              out_file.parent.mkdir(parents=True, exist_ok=True)
-              out_file.write_text(dep_lua, encoding="utf-8")
+        for mod_path in local_mods:
+          sp_resolved = _resolve_mod(mod_path, source_file_path=str(fixture_path))
+          if sp_resolved and os.path.isfile(sp_resolved):
+            sp_path = pathlib.Path(sp_resolved)
+            dep_lua = self._transpile_fixture(
+                sp_path.read_text(encoding="utf-8"),
+                source_file_path=str(sp_path),
+            )
+            out_file = dep_root.joinpath(*mod_path.split(".")).with_suffix(".lua")
+            out_file.parent.mkdir(parents=True, exist_ok=True)
+            out_file.write_text(dep_lua, encoding="utf-8")
         extra_lua_path = f"{dep_root}/?.lua;{dep_root}/?/init.lua;"
       try:
         for fn_name, expected in expectations.items():

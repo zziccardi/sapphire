@@ -544,7 +544,9 @@ class PythonExprMixin(_PythonTranspilerBase):
     param_raw_names = {p.name for p in node.parameters}
     caps = self._find_captured_loop_vars(node.body, param_raw_names)
 
-    with self.shadow_local_names(p.name for p in node.parameters):
+    with self.bind_var_param_boxes(
+      node.parameters, "[0]", inherit_outer=True
+    ):
       if caps:
         cap_str = ", ".join(caps)
         self.emit(f"((lambda {cap_str}: (lambda {', '.join(params)}: ")
