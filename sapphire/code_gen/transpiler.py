@@ -273,12 +273,28 @@ def _transpile_imports(
     if isolated_root is not None:
       if _is_prebuilt_lib_module(sub_source, ext):
         continue
-      sub_output = os.path.join(isolated_root, *imp.path.split(".")) + ext
+      parts = imp.path.split(".")
+      if (
+        ext == ".py"
+        and not imp.path.startswith(("std.", "lib."))
+        and parts[-1] in sys.stdlib_module_names
+      ):
+        parts[-1] = f"_sp_mod_{parts[-1]}"
+      sub_output = os.path.join(isolated_root, *parts) + ext
       os.makedirs(os.path.dirname(sub_output), exist_ok=True)
-      if ext == ".py":
+      if ext == ".py" and imp.path.startswith(("std.", "lib.")):
         _ensure_isolated_python_packages(isolated_root, sub_output)
     else:
-      sub_output = os.path.splitext(sub_source)[0] + ext
+      src_stem = os.path.splitext(os.path.basename(sub_source))[0]
+      if (
+        ext == ".py"
+        and not imp.path.startswith(("std.", "lib."))
+        and src_stem in sys.stdlib_module_names
+      ):
+        src_dir = os.path.dirname(sub_source)
+        sub_output = os.path.join(src_dir, f"_sp_mod_{src_stem}{ext}")
+      else:
+        sub_output = os.path.splitext(sub_source)[0] + ext
     transpile_file(
       sub_source,
       sub_output,

@@ -17,8 +17,8 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 | [In-place mutating filter (`retain_mut`)](#in-place-mutating-filter) | Rejected as new method | Optional polish |
 | [Typed tagged unions and `Result<T, E>`](#typed-tagged-unions-and-result) | Proposal (uncommitted) | Post-0.1 |
 | [Ternary scoped `let` borrows](#ternary-scoped-let-borrows) | Deferred | Ergonomics backlog |
-| [`std.random` seedable PRNG](#std-random-seedable-prng) | Approved | `0.1.x` candidate |
-| [`std.net.url` parser](#std-net-url-parser) | Rejected for `0.1.x` stdlib | User-space / `@extern` |
+| [`std.random` seedable PRNG](#seedable-random-number-generator) | Approved | `0.1.x` candidate |
+| [`std.net.url` parser](#url-parser-module) | Rejected for `0.1.x` stdlib | User-space / `@extern` |
 | [Share-nothing isolate concurrency](#share-nothing-isolate-concurrency) | Deferred | Phase 2 (Native AOT) |
 
 ## First-class `Set` collection
@@ -100,21 +100,22 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   multiple borrow sources, freeze entries, and arena lineages. Defer until
   multi-source borrow tracking is designed alongside `match` expressions.
 
-## `std.random` seedable PRNG
+## Seedable random number generator
 
 * **Status**: Approved (`0.1.x` candidate).
 * **Context**: Games, simulations, and property tests benefit from a
-  cross-backend pseudorandom number generator.
+  cross-backend pseudorandom number generator (`std.random`).
 * **Decision**: Add a seedable, deterministic `random.Rng(seed = ...)` struct
   rather than module-global mutable state—respecting Sapphire's module-global
   reentrancy rules and keeping tests reproducible. The chosen algorithm must
   produce identical sequences across Lua 5.1's 53-bit `double` numbers and
   Python's arbitrary-precision integers.
 
-## `std.net.url` parser
+## URL parser module
 
 * **Status**: Rejected for `0.1.x` standard library.
-* **Context**: Service prototypes sometimes parse URLs into structured fields.
+* **Context**: Service prototypes sometimes parse URLs (`std.net.url`) into
+  structured fields.
 * **Decision**: Sapphire intentionally ships a compact standard library and
   relies on `@extern` bindings for host ecosystem libraries
   ([Core design ideas](design.md#deliberate-omissions-and-trade-offs)).
@@ -127,7 +128,7 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 * **Status**: Deferred to Phase 2 (Native AOT backend).
 * **Context**: Parallel fan-out/fan-in patterns (`isolate.map`) are desirable
   for service workloads.
-* **Decision**: [SPEC.md](SPEC.md#concurrency-and-thread-isolation-model) and
+* **Decision**: [SPEC.md](SPEC.md) and
   [Roadmap and native backend](roadmap.md#share-nothing-isolate-concurrency)
   deliberately tie share-nothing isolates to the native AOT runtime. Shipping
   an isolate API on Python or single-threaded Lua 5.1 now would produce either

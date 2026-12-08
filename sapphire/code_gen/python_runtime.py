@@ -1070,18 +1070,22 @@ def _sapphire_import_local(mod_path, base_file=None):
     if abs_p not in search_dirs:
       search_dirs.append(abs_p)
   for root in search_dirs:
-    cand = os.path.join(root, *rel_parts) + ".py"
-    if os.path.isfile(cand):
-      spec = importlib.util.spec_from_file_location(cache_key, cand)
-      if spec is not None and spec.loader is not None:
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[cache_key] = mod
-        try:
-          spec.loader.exec_module(mod)
-        except Exception:
-          sys.modules.pop(cache_key, None)
-          raise
-        return mod
+    cands = (
+      os.path.join(root, *rel_parts[:-1], f"_sp_mod_{rel_parts[-1]}.py"),
+      os.path.join(root, *rel_parts) + ".py",
+    )
+    for cand in cands:
+      if os.path.isfile(cand):
+        spec = importlib.util.spec_from_file_location(cache_key, cand)
+        if spec is not None and spec.loader is not None:
+          mod = importlib.util.module_from_spec(spec)
+          sys.modules[cache_key] = mod
+          try:
+            spec.loader.exec_module(mod)
+          except Exception:
+            sys.modules.pop(cache_key, None)
+            raise
+          return mod
   return importlib.import_module(mod_path)
 """
 
