@@ -605,6 +605,7 @@ class CollectionChecker:
       CollectionChecker._check_mutating_receiver(
         checker, _call_receiver(node), ".filter()", "in-place transformation"
       )
+      checker._widen_dynamic_array_sizes_for_lvalue(_call_receiver(node))
     elif elem_type.is_move_only_type(checker.symbol_table):
       checker.error(
         f"Cannot call non-in-place '.filter()' on array of move-only type "

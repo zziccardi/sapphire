@@ -149,6 +149,24 @@ class TypeChecker(
     """Public wrapper for `_is_reference_type`."""
     return self._is_reference_type(type_obj)
 
+  def _widen_dynamic_array_sizes_for_lvalue(
+    self, expr: ASTNode | None
+  ) -> None:
+    """Recursively clears inferred dynamic array sizes on an lvalue's root."""
+    from sapphire.semantics.types import strip_dynamic_array_sizes
+
+    cur = expr
+    while isinstance(cur, (MemberAccessNode, IndexExprNode)):
+      cur = cur.receiver if isinstance(cur, MemberAccessNode) else cur.array
+    if not isinstance(cur, IdentifierNode):
+      return
+    sym = self.symbol_table.lookup(cur.name)
+    seen: set[int] = set()
+    while isinstance(sym, VariableSymbol) and id(sym) not in seen:
+      seen.add(id(sym))
+      sym.symbol_type = strip_dynamic_array_sizes(sym.symbol_type)
+      sym = sym.borrow_source_symbol
+
   def _restore_moved_symbols(self, target_moved: set[VariableSymbol]) -> None:
     """Restores `moved_symbols` to *target_moved* and keeps `sym.is_moved`
     synced.

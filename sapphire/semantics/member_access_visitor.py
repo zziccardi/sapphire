@@ -183,20 +183,9 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
   def _widen_array_size_on_mutation(
     self, node: MemberAccessNode, receiver_type: ArrayType
   ) -> None:
-    """Clears inferred static size when a dynamic array is mutated."""
-    if (
-      node.member in ("push", "pop", "insert", "remove", "clear")
-      and not receiver_type.is_fixed_size
-      and receiver_type.size is not None
-      and isinstance(node.receiver, IdentifierNode)
-    ):
-      sym = self.symbol_table.lookup(node.receiver.name)
-      if isinstance(sym, VariableSymbol) and isinstance(
-        sym.symbol_type, ArrayType
-      ):
-        sym.symbol_type = ArrayType(
-          sym.symbol_type.element_type, size=None, is_fixed_size=False
-        )
+    """Clears inferred static sizes when a dynamic array is mutated."""
+    if node.member in ("push", "pop", "insert", "remove", "clear"):
+      self._widen_dynamic_array_sizes_for_lvalue(node.receiver)
 
   def _resolve_builtin_receiver_member(
     self, node: MemberAccessNode, receiver_type: Type

@@ -772,6 +772,98 @@ class SapphireCLITest(unittest.TestCase):
       self.assertIn("Compilation successful!", out)
       self.assertIn("--- Executing Sapphire Program ---", out)
 
+  def test_check_imported_error_deduplicated_text_and_json(self):
+    """Verifies imported semantic errors are emitted once in text and --json modes."""
+    import io
+    import json
+    from contextlib import redirect_stderr, redirect_stdout
+
+    with tempfile.TemporaryDirectory() as tmp:
+      helper_sp = os.path.join(tmp, "helper.sp")
+      main_sp = os.path.join(tmp, "main.sp")
+      with open(helper_sp, "w", encoding="utf-8") as f:
+        f.write(
+            "export { Foo, bad }\n"
+            "struct Foo { var x: int = 1; }\n"
+            "func bad(f: Foo): Foo { return f; }\n"
+        )
+      with open(main_sp, "w", encoding="utf-8") as f:
+        f.write(
+            "import helper;\n"
+            "func main() {\n"
+            "  let f = helper.Foo { x = 1 };\n"
+            "  let g = helper.bad(f = f);\n"
+            "  print(String.from(g.x));\n"
+            "}\n"
+        )
+
+      # Text mode: error appears exactly once.
+      stderr_buf = io.StringIO()
+      with patch.object(sys, "argv", ["sapphire", "check", main_sp]):
+        with redirect_stdout(io.StringIO()), redirect_stderr(stderr_buf):
+          with self.assertRaises(SystemExit) as cm:
+            main()
+      self.assertEqual(cm.exception.code, 1)
+      self.assertEqual(
+          stderr_buf.getvalue().count("Cannot implicitly copy borrowed or global value"),
+          1,
+      )
+
+      # JSON mode: errors list contains exactly one entry for helper.sp.
+      stdout_buf = io.StringIO()
+      with patch.object(sys, "argv", ["sapphire", "check", main_sp, "--json"]):
+        with redirect_stdout(stdout_buf), redirect_stderr(io.StringIO()):
+          with self.assertRaises(SystemExit) as cm:
+            main()
+      self.assertEqual(cm.exception.code, 1)
+      payload = json.loads(stdout_buf.getvalue())
+      self.assertEqual(len(payload["errors"]), 1)
+
+  def test_run_ephemeral_temp_dir_vs_love2d_and_explicit_output(self):
+    """Verifies `sapphire run` keeps source dirs clean on Python/Lua, but emits in-place for love2d and -o."""
+    import io
+    from contextlib import redirect_stderr, redirect_stdout
+
+    with tempfile.TemporaryDirectory() as tmp:
+      helper_sp = os.path.join(tmp, "helper.sp")
+      main_sp = os.path.join(tmp, "main.sp")
+      with open(helper_sp, "w", encoding="utf-8") as f:
+        f.write('export { greet }\nfunc greet(): String { return "hi"; }\n')
+      with open(main_sp, "w", encoding="utf-8") as f:
+        f.write("import helper;\nfunc main() { print(helper.greet()); }\n")
+
+      # Python default run: leaves no .py or _sapphire_runtime.py in source dir.
+      with patch.object(sys, "argv", ["sapphire", "run", main_sp]):
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+          with self.assertRaises(SystemExit) as cm:
+            main()
+      self.assertEqual(cm.exception.code, 0)
+      self.assertEqual(sorted(os.listdir(tmp)), ["helper.sp", "main.sp"])
+
+      # Explicit -o writes into the requested path.
+      explicit_out = os.path.join(tmp, "explicit.py")
+      with patch.object(sys, "argv", ["sapphire", "run", main_sp, "-o", explicit_out]):
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+          with self.assertRaises(SystemExit) as cm:
+            main()
+      self.assertEqual(cm.exception.code, 0)
+      self.assertTrue(os.path.exists(explicit_out))
+
+    # Love2D intentionally emits into the source directory for asset resolution.
+    with tempfile.TemporaryDirectory() as tmp:
+      game_sp = os.path.join(tmp, "game.sp")
+      with open(game_sp, "w", encoding="utf-8") as f:
+        f.write("func main() {}\n")
+      with patch.object(sys, "argv", ["sapphire", "run", game_sp, "-t", "love2d"]):
+        with patch("sapphire.cli.sapphire._find_love_binary", return_value="/usr/bin/love"):
+          with patch("subprocess.run") as mock_run:
+            mock_run.return_value.returncode = 0
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+              with self.assertRaises(SystemExit) as cm:
+                main()
+      self.assertEqual(cm.exception.code, 0)
+      self.assertTrue(os.path.exists(os.path.join(tmp, "game.lua")))
+
 
 if __name__ == "__main__":
   unittest.main()

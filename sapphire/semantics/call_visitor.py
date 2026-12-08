@@ -904,17 +904,8 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           node=arg,
         )
 
-    if param_is_var and isinstance(arg.expr, IdentifierNode):
-      sym = self.symbol_table.lookup(arg.expr.name)
-      if (
-        isinstance(sym, VariableSymbol)
-        and isinstance(sym.symbol_type, ArrayType)
-        and not sym.symbol_type.is_fixed_size
-        and sym.symbol_type.size is not None
-      ):
-        sym.symbol_type = ArrayType(
-          sym.symbol_type.element_type, size=None, is_fixed_size=False
-        )
+    if param_is_var:
+      self._widen_dynamic_array_sizes_for_lvalue(arg.expr)
 
   def _check_range_arguments(
     self,

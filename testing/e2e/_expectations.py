@@ -135,6 +135,7 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_array_get": 1,
         "test_array_swap": 1,
         "test_array_slice": 180,
+        "test_nested_dynamic_array_mutation": 60,
     },
     "expressions_and_casting_test.sp": {
         "test_float_to_int_cast": 9,

@@ -96,6 +96,12 @@ sapphire build hello.sp -o hello.py
 sapphire build hello.sp -t lua -o hello.lua
 ```
 
+By default, `sapphire run` (for Python and standalone Lua) compiles into an
+ephemeral temporary directory so your source tree stays clean unless you pass
+`-o`. The `love2d` target is an intentional exception: it emits into the
+project directory so Love2D can load `main.lua` alongside `conf.lua` and
+relative game assets.
+
 ## Running a Love2D project with live hot-reload
 
 Sapphire includes typed Love2D bindings under `lib.love2d` and built-in dev
