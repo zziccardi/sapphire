@@ -176,6 +176,8 @@ class LuaStmtMixin(_LuaTranspilerBase):
       return True
     if isinstance(node, BinaryOpNode) and node.op == "??":
       return True
+    if isinstance(node, CallNode) and self._call_has_var_param_slots(node):
+      return True
     if (
       isinstance(node, CallNode)
       and isinstance(node.callee, MemberAccessNode)
@@ -323,6 +325,151 @@ class LuaStmtMixin(_LuaTranspilerBase):
   def visit_BlockNode(self, node: BlockNode) -> None:
     self._visit_block(node)
 
+  def _emit_lifted_var_call(self, node: CallNode) -> None:
+    """Lifts a `CallNode` with boxed `var` arguments into box-wrap + call +
+    writeback statements.
+
+    Rationale: Wrapping each `var` argument in a 1-element `{val}` box avoids
+    rewriting return tuples, preserves early/multiple returns, and keeps
+    first-class function/closure/trait ABIs uniform.
+    """
+    from sapphire.semantics.types import MultiReturnType
+
+    call_res = self.get_call_resolution(node)
+    if not call_res or not call_res.var_param_slots:
+      return
+    resolved_args = call_res.resolved_arguments or []
+
+    # Lift callee and argument sub-expressions (excluding outer var lvalue).
+    self._lift_match_expressions(node.callee)
+    for slot_idx, arg_expr in enumerate(resolved_args):
+      if slot_idx in call_res.omitted_arg_slots:
+        continue
+      if slot_idx in call_res.var_param_slots:
+        if isinstance(arg_expr, MemberAccessNode):
+          self._lift_match_expressions(arg_expr.receiver)
+        elif isinstance(arg_expr, IndexExprNode):
+          self._lift_match_expressions(arg_expr.array)
+          self._lift_match_expressions(arg_expr.index)
+        elif not isinstance(arg_expr, IdentifierNode):
+          self._lift_match_expressions(arg_expr)
+      else:
+        self._lift_match_expressions(arg_expr)
+
+    var_boxes: dict[int, str] = {}
+    writebacks: list[tuple[Any, ...]] = []
+    for slot_idx in sorted(call_res.var_param_slots):
+      if slot_idx >= len(resolved_args):
+        continue
+      expr = resolved_args[slot_idx]
+      if (
+        isinstance(expr, IdentifierNode) and expr.name in self._var_param_boxes
+      ):
+        var_boxes[slot_idx] = self._var_param_boxes[expr.name]
+      elif isinstance(expr, IdentifierNode):
+        box = self._next_temp_name("_vb")
+        target_name = self._resolve_var_name(expr.name)
+        self.newline()
+        self.emit(f"local {box} = {{{target_name}}}")
+        var_boxes[slot_idx] = box
+        writebacks.append(("ident", expr, target_name, box))
+      elif isinstance(expr, MemberAccessNode):
+        obj_tmp = self._next_temp_name("_vobj")
+        self.newline()
+        self.emit(f"local {obj_tmp} = ")
+        self.visit(expr.receiver)
+        member = self._mangle_name(expr.member)
+        init_tmp = self._next_temp_name("_vinit")
+        self.newline()
+        self.emit(f"local {init_tmp} = {obj_tmp}.{member}")
+        box = self._next_temp_name("_vb")
+        self.newline()
+        self.emit(f"local {box} = {{{init_tmp}}}")
+        var_boxes[slot_idx] = box
+        writebacks.append(("member", obj_tmp, member, box, init_tmp))
+      elif isinstance(expr, IndexExprNode):
+        c_tmp = self._next_temp_name("_vc")
+        i_tmp = self._next_temp_name("_vi")
+        self.newline()
+        self.emit(f"local {c_tmp} = ")
+        self.visit(expr.array)
+        self.newline()
+        self.emit(f"local {i_tmp} = ")
+        self.visit(expr.index)
+        is_map = self._is_map_expr(expr.array)
+        is_non_opt_arr = not is_map and self._is_non_opt_array_expr(expr.array)
+        getter = (
+          "_SP_RT._sapphire_map_at"
+          if is_map
+          else (
+            "_SP_RT._sapphire_array_at_val"
+            if is_non_opt_arr
+            else "_SP_RT._sapphire_array_at"
+          )
+        )
+        setter = (
+          "_SP_RT._sapphire_map_set"
+          if is_map
+          else (
+            "_SP_RT._sapphire_array_set_val"
+            if is_non_opt_arr
+            else "_SP_RT._sapphire_array_set"
+          )
+        )
+        box = self._next_temp_name("_vb")
+        self.newline()
+        self.emit(f"local {box} = {{{getter}({c_tmp}, {i_tmp})}}")
+        var_boxes[slot_idx] = box
+        writebacks.append(("index", setter, c_tmp, i_tmp, box))
+      else:
+        box = self._next_temp_name("_vb")
+        self.newline()
+        self.emit(f"local {box} = {{")
+        self.visit(expr)
+        self.emit("}")
+        var_boxes[slot_idx] = box
+
+    call_t = self.get_inferred_type(node)
+    is_multi = isinstance(call_t, MultiReturnType) and len(call_t.types) > 1
+    res_var = self._next_temp_name("_vcall")
+    prev_active = getattr(self, "_active_var_call_boxes", None)
+    self._active_var_call_boxes = (id(node), var_boxes)
+    try:
+      self.newline()
+      if is_multi:
+        self.emit(f"local {res_var} = {{")
+        self.visit_CallNode(node)
+        self.emit("}")
+      else:
+        self.emit(f"local {res_var} = ")
+        self.visit_CallNode(node)
+    finally:
+      self._active_var_call_boxes = prev_active
+
+    for wb in writebacks:
+      kind = wb[0]
+      if kind == "ident":
+        _, expr, target_name, box = wb
+        self.newline()
+        self.emit(f"{target_name} = {box}[1]")
+        self._emit_writebacks([expr])
+      elif kind == "member":
+        _, obj_tmp, member, box, init_tmp = wb
+        self.newline()
+        self.emit(
+          f"if {box}[1] ~= {init_tmp} then {obj_tmp}.{member} = {box}[1] end"
+        )
+      elif kind == "index":
+        _, setter, c_tmp, i_tmp, box = wb
+        self.newline()
+        self.emit(f"{setter}({c_tmp}, {i_tmp}, {box}[1])")
+
+    if is_multi:
+      assert isinstance(call_t, MultiReturnType)
+      self._lifted_multi_calls[id(node)] = (res_var, len(call_t.types))
+    else:
+      self._lifted_short_circuits[id(node)] = res_var
+
   def _lift_match_expressions(self, node: Any) -> None:
     """Lifts MatchExprNode and IIFE-prone short-circuit/optional expressions."""
     if node is None:
@@ -458,6 +605,14 @@ class LuaStmtMixin(_LuaTranspilerBase):
         self.newline()
         self.emit("end")
         self._lifted_short_circuits[id(node)] = res_var
+      return
+
+    if isinstance(node, CallNode) and self._call_has_var_param_slots(node):
+      if (
+        id(node) not in self._lifted_short_circuits
+        and id(node) not in self._lifted_multi_calls
+      ):
+        self._emit_lifted_var_call(node)
       return
 
     if isinstance(node, MemberAccessNode) and node.is_optional:
@@ -886,10 +1041,13 @@ class LuaStmtMixin(_LuaTranspilerBase):
       has_index_target = any(isinstance(t, IndexExprNode) for t in node.targets)
 
       live_destructible_targets = [
-        self._mangle_name(t.name)
+        self._resolve_var_name(t.name)
         for t in node.targets
         if isinstance(t, IdentifierNode)
-        and self._is_active_destructible_var(self._mangle_name(t.name))
+        and (
+          self._is_active_destructible_var(self._mangle_name(t.name))
+          or self._is_destructible_var_param(t)
+        )
         and self._mangle_name(t.name) not in self.moved_vars
       ]
       if live_destructible_targets or (

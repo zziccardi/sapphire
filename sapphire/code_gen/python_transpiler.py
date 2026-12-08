@@ -178,20 +178,22 @@ class PythonTranspiler(
   def _format_param(self, p) -> str:
     pname = self._mangle_name(p.name)
     if p.default_expr:
+      if getattr(p, "is_mutable", False) and p.name != "self":
+        return f"{pname}=_SP_UNSET"
       if self._is_const_default_expr(p.default_expr):
         return f"{pname}={self.capture_expr(p.default_expr)}"
       return f"{pname}=_SP_UNSET"
     return pname
 
   def _emit_deferred_default_inits(self, parameters: list[Any]) -> None:
-    """Emits runtime initialization for non-literal default parameters inside
-    the
-    body.
+    """Emits runtime initialization for non-literal and `var` default
+    parameters inside the body.
     """
     for p in parameters:
       if p.name == "self" or not p.default_expr:
         continue
-      if self._is_const_default_expr(p.default_expr):
+      is_var_param = bool(getattr(p, "is_mutable", False))
+      if not is_var_param and self._is_const_default_expr(p.default_expr):
         continue
       pname = self._mangle_name(p.name)
       self.newline()
@@ -199,8 +201,13 @@ class PythonTranspiler(
       self.indent()
       self._lift_match_expressions(p.default_expr)
       self.newline()
-      self.emit(f"{pname} = ")
-      self._emit_value_expr(p.default_expr)
+      if is_var_param:
+        self.emit(f"{pname} = [")
+        self._emit_value_expr(p.default_expr)
+        self.emit("]")
+      else:
+        self.emit(f"{pname} = ")
+        self._emit_value_expr(p.default_expr)
       self._drain_pending_null_vars("None")
       self.dedent()
 
@@ -1028,6 +1035,7 @@ class PythonTranspiler(
 
     prev_scopes = self._lexical_scopes
     prev_id_map = self._identifier_map
+    prev_var_boxes = self._var_param_boxes
     prev_func_globals = self._current_func_globals
     prev_loop_vars = self._loop_vars_stack
     prev_plain = self._plain_local_containers
@@ -1036,6 +1044,12 @@ class PythonTranspiler(
     )
     self._lexical_scopes = [set(param_raw_names)]
     self._identifier_map = {}
+    self._var_param_boxes = {}
+    for p in func.parameters:
+      if p.name != "self" and getattr(p, "is_mutable", False):
+        mangled_p = self._mangle_name(p.name)
+        self._var_param_boxes[p.name] = mangled_p
+        self._identifier_map[p.name] = f"{mangled_p}[0]"
     self._current_func_globals = set(assigned_globals)
     self._loop_vars_stack = []
     self._plain_local_containers = set()
@@ -1170,6 +1184,7 @@ class PythonTranspiler(
     finally:
       self._lexical_scopes = prev_scopes
       self._identifier_map = prev_id_map
+      self._var_param_boxes = prev_var_boxes
       self._current_func_globals = prev_func_globals
       self._loop_vars_stack = prev_loop_vars
       self._plain_local_containers = prev_plain
@@ -1330,6 +1345,7 @@ class PythonTranspiler(
 
     prev_scopes = self._lexical_scopes
     prev_id_map = self._identifier_map
+    prev_var_boxes = self._var_param_boxes
     prev_func_globals = self._current_func_globals
     prev_loop_vars = self._loop_vars_stack
     prev_plain = self._plain_local_containers
@@ -1338,12 +1354,19 @@ class PythonTranspiler(
     )
     self._lexical_scopes = [set(param_raw_names)]
     self._identifier_map = {}
-    self._current_func_globals = set(assigned_globals)
-    self._loop_vars_stack = []
-    self._plain_local_containers = set()
+    self._var_param_boxes = {}
     export_ann = next(
       (a for a in node.annotations if a.name == "export"), None
     )
+    if not export_ann:
+      for p in node.parameters:
+        if p.name != "self" and getattr(p, "is_mutable", False):
+          mangled_p = self._mangle_name(p.name)
+          self._var_param_boxes[p.name] = mangled_p
+          self._identifier_map[p.name] = f"{mangled_p}[0]"
+    self._current_func_globals = set(assigned_globals)
+    self._loop_vars_stack = []
+    self._plain_local_containers = set()
     try:
       if is_coroutine_func(node):
         gen_name = f"_sp_gen_{fn_name}"
@@ -1411,6 +1434,7 @@ class PythonTranspiler(
     finally:
       self._lexical_scopes = prev_scopes
       self._identifier_map = prev_id_map
+      self._var_param_boxes = prev_var_boxes
       self._current_func_globals = prev_func_globals
       self._loop_vars_stack = prev_loop_vars
       self._plain_local_containers = prev_plain

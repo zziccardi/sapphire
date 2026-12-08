@@ -671,7 +671,7 @@ Sapphire distinguishes clearly between **storage semantics** and
 **calling conventions**:
 
 * **Primitive scalars** (`int`, `float`, `bool`, `none`) are passed by
-  **value**.
+  **value** by default (when not declared with `var`).
 * **Non-primitive types** (user-defined `struct`s, `proto`s, and collections
   `String`, `Array`, `Map`, `Arena`, `Range`) are passed by **constant
   reference (borrow)** by default to eliminate copy overhead without pointer
@@ -685,13 +685,19 @@ Sapphire distinguishes clearly between **storage semantics** and
 
 Callers have explicit control over parameter mutability and ownership transfer:
 
-* **Constant borrow (default)**: Passing an identifier without modifiers passes
-  it by constant reference. The caller retains ownership, and the callee cannot
-  mutate the value.
-* **Exclusive mutable borrow (`var`)**: Declared with `var` in the function
-  signature (`func update(var target: Entity)`). Gives the callee exclusive
-  mutable access. The caller retains ownership after the call completes. Callers
-  cannot pass immutable `let` constants to `var` parameters.
+* **Constant borrow / value (default)**: Passing an identifier without
+  modifiers passes primitives by value and non-primitives by constant
+  reference. The caller retains ownership, and the callee cannot mutate the
+  value.
+* **Exclusive mutable `inout` borrow (`var`)**: Declared with `var` in the
+  function signature (`func update(var target: Entity)`,
+  `func increment(var count: int)`). Gives the callee exclusive mutable access
+  with `inout` semantics—both in-place field/element mutations and
+  whole-variable reassignments (`target = replacement;`, `count += 1;`)
+  propagate back to the caller's binding. The caller retains ownership after
+  the call completes. Callers cannot pass immutable `let` constants to `var`
+  parameters, and `var` primitive parameters require an exact invariant type
+  (no implicit `int` to `float` widening).
 * **Ownership transfer (`move`)**: Callers pass `move <identifier>` (e.g.
   `consume(move resource)`). Ownership is transferred into the function, and
   the caller's variable is statically invalidated in the current scope. Moving

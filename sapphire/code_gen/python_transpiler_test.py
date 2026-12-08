@@ -2547,7 +2547,9 @@ class TestSharedFixtures(unittest.TestCase):
     checker.check(ast)
     if checker.errors:
       raise AssertionError(f"Type errors in code:\n{source}\nErrors: {checker.errors}")
-    py_code = Transpiler(test_mode=True).transpile(ast)
+    py_code = Transpiler(
+        test_mode=True, semantic_context=checker.context
+    ).transpile(ast)
     repo_root = _E2E_DIR.parent.parent
     lib_path = str(repo_root / "sapphire" / "lib")
     if lib_path not in sys.path:

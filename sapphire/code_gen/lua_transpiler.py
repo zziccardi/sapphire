@@ -1108,19 +1108,25 @@ class LuaTranspiler(
       if p.default_expr is None:
         continue
       pname = self._mangle_name(p.name)
+      is_var_param = bool(getattr(p, "is_mutable", False))
       is_opt = isinstance(p.param_type, OptionalTypeNode)
       if is_opt:
         if (
-          isinstance(p.default_expr, LiteralNode)
+          not is_var_param
+          and isinstance(p.default_expr, LiteralNode)
           and p.default_expr.lit_type == "none"
         ):
           continue
         cond = (
           f"_n_args < {idx + 1} or {pname} == _SP_RT._SP_UNSET"
           if use_varargs
-          else f"{pname} == _SP_RT._SP_UNSET"
+          else (
+            f"{pname} == nil or {pname} == _SP_RT._SP_UNSET"
+            if is_var_param
+            else f"{pname} == _SP_RT._SP_UNSET"
+          )
         )
-      elif use_varargs:
+      elif use_varargs or is_var_param:
         cond = f"{pname} == nil or {pname} == _SP_RT._SP_UNSET"
       else:
         cond = f"{pname} == nil"
@@ -1131,15 +1137,23 @@ class LuaTranspiler(
         self.indent()
         self._lift_match_expressions(p.default_expr)
         self.newline()
-        self.emit(f"{pname} = ")
-        self.visit(p.default_expr)
+        if is_var_param:
+          self.emit(f"{pname} = {{")
+          self.visit(p.default_expr)
+          self.emit("}")
+        else:
+          self.emit(f"{pname} = ")
+          self.visit(p.default_expr)
         self.dedent()
         self.newline()
         self.emit("end")
       else:
         self.newline()
         default_code = self.capture_expr(p.default_expr)
-        self.emit(f"if {cond} then {pname} = {default_code} end")
+        if is_var_param:
+          self.emit(f"if {cond} then {pname} = {{{default_code}}} end")
+        else:
+          self.emit(f"if {cond} then {pname} = {default_code} end")
 
   def _visit_ImplMemberNode_for_struct(
     self, node: ImplMemberNode, struct_name: str
@@ -1184,7 +1198,8 @@ class LuaTranspiler(
       self._emit_default_params(
         non_self_params, has_opt_default, use_varargs=use_varargs
       )
-      self._emit_impl_member_body(node, func, struct_name, params)
+      with self.bind_var_param_boxes(non_self_params, "[1]"):
+        self._emit_impl_member_body(node, func, struct_name, params)
     finally:
       self._plain_local_containers = prev_plain
       if prev_id_map is not None:
@@ -1464,24 +1479,26 @@ class LuaTranspiler(
         node.parameters, has_opt_default, use_varargs=use_varargs
       )
 
-      if is_coroutine_func(node):
-        self.newline()
-        if params:
-          self.emit(
-            f"return _SP_RT._Coroutine.create(function({', '.join(params)})"
-          )
+      var_params_to_box = [] if export_ann else node.parameters
+      with self.bind_var_param_boxes(var_params_to_box, "[1]"):
+        if is_coroutine_func(node):
+          self.newline()
+          if params:
+            self.emit(
+              f"return _SP_RT._Coroutine.create(function({', '.join(params)})"
+            )
+          else:
+            self.emit("return _SP_RT._Coroutine.create(function()")
+          self.indent()
+          self.visit(node.body)
+          self.dedent()
+          self.newline()
+          if params:
+            self.emit(f"end, {', '.join(params)})")
+          else:
+            self.emit("end)")
         else:
-          self.emit("return _SP_RT._Coroutine.create(function()")
-        self.indent()
-        self.visit(node.body)
-        self.dedent()
-        self.newline()
-        if params:
-          self.emit(f"end, {', '.join(params)})")
-        else:
-          self.emit("end)")
-      else:
-        self.visit(node.body)
+          self.visit(node.body)
     finally:
       self._plain_local_containers = prev_plain
       if prev_id_map is not None:

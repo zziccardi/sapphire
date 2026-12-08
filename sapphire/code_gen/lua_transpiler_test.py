@@ -3274,7 +3274,9 @@ class TestSharedFixtures(unittest.TestCase):
     checker.check(ast)
     if checker.errors:
       raise AssertionError(f"Type errors in fixture:\n{source}\nErrors: {checker.errors}")
-    return LuaTranspiler(test_mode=True).transpile(ast)
+    return LuaTranspiler(
+        test_mode=True, semantic_context=checker.context
+    ).transpile(ast)
 
   def test_lua_if_let_destructuring_and_optional_method_args(self):
     """Verifies multi-binding if-let tuple destructuring, RAII if-let bindings, and optional method arguments."""

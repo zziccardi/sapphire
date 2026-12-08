@@ -70,7 +70,17 @@ class EmitterState:
   # Expression lifting & temporary naming
   lifted_matches: dict[int, str] = field(default_factory=dict)
   lifted_short_circuits: dict[int, str] = field(default_factory=dict)
+  lifted_multi_calls: dict[int, tuple[str, int]] = field(default_factory=dict)
   temp_name_counters: dict[str, int] = field(default_factory=dict)
+
+  # Boxed `var` parameters (`param_name -> mangled_box_var`).
+  # Rationale: Lowering `var` parameters via 1-element mutable boxes (`[val]`
+  # in Python, `{val}` in Lua) instead of rewriting return tuples preserves
+  # exact return shapes (void, single, and multiple returns), requires zero
+  # rewriting of early `return` statements, works uniformly across first-class
+  # functions/closures/trait methods because `FunctionType.param_mutabilities`
+  # is invariant, and lets forwarded `var` arguments pass the box directly.
+  var_param_boxes: dict[str, str] = field(default_factory=dict)
 
   # Active match & unwrap writeback context
   current_match_target: str | None = None
@@ -87,20 +97,26 @@ class BranchFrame:
 
   lifted_short_circuits: dict[int, str]
   lifted_matches: dict[int, str]
+  lifted_multi_calls: dict[int, tuple[str, int]]
   identifier_map: dict[str, str]
+  var_param_boxes: dict[str, str]
 
   @classmethod
   def capture(cls, state: EmitterState) -> "BranchFrame":
     return cls(
       lifted_short_circuits=dict(state.lifted_short_circuits),
       lifted_matches=dict(state.lifted_matches),
+      lifted_multi_calls=dict(state.lifted_multi_calls),
       identifier_map=dict(state.identifier_map),
+      var_param_boxes=dict(state.var_param_boxes),
     )
 
   def restore(self, state: EmitterState) -> None:
     state.lifted_short_circuits = self.lifted_short_circuits
     state.lifted_matches = self.lifted_matches
+    state.lifted_multi_calls = self.lifted_multi_calls
     state.identifier_map = self.identifier_map
+    state.var_param_boxes = self.var_param_boxes
 
 
 @dataclass(slots=True)
@@ -120,7 +136,9 @@ class FunctionFrame:
   unwrap_writebacks: dict[str, Any]
   lifted_short_circuits: dict[int, str]
   lifted_matches: dict[int, str]
+  lifted_multi_calls: dict[int, tuple[str, int]]
   identifier_map: dict[str, str]
+  var_param_boxes: dict[str, str]
   in_del_repeat: bool
 
   @classmethod
@@ -139,7 +157,9 @@ class FunctionFrame:
       unwrap_writebacks=state.unwrap_writebacks,
       lifted_short_circuits=dict(state.lifted_short_circuits),
       lifted_matches=dict(state.lifted_matches),
+      lifted_multi_calls=dict(state.lifted_multi_calls),
       identifier_map=dict(state.identifier_map),
+      var_param_boxes=dict(state.var_param_boxes),
       in_del_repeat=state.in_del_repeat,
     )
 
@@ -173,5 +193,7 @@ class FunctionFrame:
     state.unwrap_writebacks = self.unwrap_writebacks
     state.lifted_short_circuits = self.lifted_short_circuits
     state.lifted_matches = self.lifted_matches
+    state.lifted_multi_calls = self.lifted_multi_calls
     state.identifier_map = self.identifier_map
+    state.var_param_boxes = self.var_param_boxes
     state.in_del_repeat = self.in_del_repeat
