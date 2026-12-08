@@ -1,0 +1,135 @@
+# Language proposals and design decisions
+
+This page tracks evaluated post-`0.1` language, standard library, and ergonomics
+proposals along with their current verdicts grounded in Sapphire's core design
+principles ([Core design ideas](design.md) and
+[Language specification](SPEC.md)). Recording rejected and deferred decisions
+here prevents duplicated RFC work and clarifies what belongs in `0.1.x`,
+post-`0.1`, or the Phase 2 native AOT compiler.
+
+## Summary of verdicts
+
+| Proposal | Status | Target phase |
+| :--- | :--- | :--- |
+| [First-class `Set<T>` collection](#first-class-set-collection) | Approved | Post-0.1 |
+| [Composite tuple map keys](#composite-tuple-map-keys) | Rejected | Never |
+| [Value-type struct map and set keys](#value-type-struct-map-and-set-keys) | Deferred (needs RFC) | Post-0.1 |
+| [In-place mutating filter (`retain_mut`)](#in-place-mutating-filter) | Rejected as new method | Optional polish |
+| [Typed tagged unions and `Result<T, E>`](#typed-tagged-unions-and-result) | Proposal (uncommitted) | Post-0.1 |
+| [Ternary scoped `let` borrows](#ternary-scoped-let-borrows) | Deferred | Ergonomics backlog |
+| [`std.random` seedable PRNG](#std-random-seedable-prng) | Approved | `0.1.x` candidate |
+| [`std.net.url` parser](#std-net-url-parser) | Rejected for `0.1.x` stdlib | User-space / `@extern` |
+| [Share-nothing isolate concurrency](#share-nothing-isolate-concurrency) | Deferred | Phase 2 (Native AOT) |
+
+## First-class `Set` collection
+
+* **Status**: Approved (post-0.1).
+* **Context**: Without a built-in set type, deduplication and membership tests
+  rely on `[String: bool]` or `[int: bool]` maps, obscuring intent and omitting
+  set algebra (`union`, `intersection`, `difference`).
+* **Decision**: Add `Set<T>` with the same key constraints, `for-in` iteration
+  freeze, and scope-bound exclusivity rules as `[K: V]`, lowering to Python
+  `set`, Lua `{ [k] = true }`, and a contiguous hash set in the native backend.
+* **Rejected syntax**: Do **not** add `{T}` type or literal syntax—curly braces
+  are already overloaded across blocks, map literals (`{k: v}`), struct
+  literals (`Point { x = 1 }`), and `export { ... }`. Use `Set<T>` with
+  explicit constructors (`Set<T>()`, `Set.from([...])`).
+
+## Composite tuple map keys
+
+* **Status**: **Rejected**.
+* **Context**: Map keys are currently limited to `String`, `int`, and `enum`,
+  prompting requests for anonymous tuple keys such as `(int, int)`.
+* **Decision**: Directly contradicts
+  [Anonymous tuples vs. lightweight named structs](SPEC.md#anonymous-tuples-vs-lightweight-named-structs).
+  Sapphire intentionally omits general-purpose anonymous tuples because
+  positional indexing (`tuple[0]`) hurts readability and refactor safety. Use
+  named structs instead.
+
+## Value-type struct map and set keys
+
+* **Status**: Deferred (needs dedicated RFC).
+* **Context**: Using small named value structs as map/set keys avoids manual
+  string formatting (`f"{a}:{b}"`) and delimiter-collision hazards.
+* **Decision**: Viable for post-0.1 exploration, but blocked on three
+  prerequisites that must be specified together:
+  1. **Structural equality (`==`) on structs**: Formalize value equality rules
+     (including `__init__`-encapsulated structs and `float`/`NaN` fields).
+  2. **Key immutability**: Restrict hashable struct keys to all-`let` keyable
+     fields (or immutable copies) so keys cannot mutate inside a map.
+  3. **Lua lowering cost**: Lua tables hash table keys by reference identity,
+     so value-struct keys require either canonical serialization or a custom
+     Lua hash-table runtime without regressing LuaJIT trace performance.
+
+## In-place mutating filter
+
+* **Status**: Rejected as a new `retain_mut` method name.
+* **Context**: `[T].filter(fn, in_place = true)` already works on owned
+  `var [T]` arrays (including structs, `proto` handles, and move-only types),
+  but its callback currently receives elements as immutable const-ref
+  `(T) -> bool`, preventing single-pass mutation and filtering.
+* **Decision**: Do not introduce a Rust-style `retain_mut` name that breaks
+  Sapphire's uniform `in_place = true` API convention (`map`, `filter`,
+  `reverse`, `sort`). Two passes (`for var item in arr` followed by
+  `arr.filter(..., in_place = true)`) remain clear and safe; if single-pass
+  mutation proves necessary, extend `.filter(..., in_place = true)` to accept
+  `(var item: T) -> bool` callbacks while keeping container freeze enforced.
+
+## Typed tagged unions and `Result`
+
+* **Status**: Proposal (post-0.1, uncommitted).
+* **Context**: Optionals (`T?`) and multiple return values (`T?, ErrorCode`)
+  handle common fallible functions without throwable exceptions, while rich
+  error payloads motivate algebraic sum types such as `Result<T, E>`.
+* **Decision**: Neither `Result<T, E>` nor payload enums are committed yet.
+  Current design direction leans toward **general typed tagged unions** rather
+  than hard-coding only a special-cased `Result<T, E>` type. Because tagged
+  unions cut across grammar, `match`/`guard` destructuring, RAII drop flags per
+  active variant, arena escape analysis, recursive layout checks, and
+  LuaJIT-friendly lowering, they remain a post-0.1 design milestone.
+
+## Ternary scoped `let` borrows
+
+* **Status**: Deferred (ergonomics backlog).
+* **Context**: `let chosen = cond ? configs[0] : fallback;` currently requires
+  an explicit `copy` on non-trivial structs because scoped local borrows only
+  track a single lvalue root.
+* **Decision**: Conceptually aligned with scope-bound exclusivity for read-only
+  `let` borrows (freezing both arms until `chosen`'s last use and lowering to a
+  `const T*` natively), but requires extending `VariableSymbol` to track
+  multiple borrow sources, freeze entries, and arena lineages. Defer until
+  multi-source borrow tracking is designed alongside `match` expressions.
+
+## `std.random` seedable PRNG
+
+* **Status**: Approved (`0.1.x` candidate).
+* **Context**: Games, simulations, and property tests benefit from a
+  cross-backend pseudorandom number generator.
+* **Decision**: Add a seedable, deterministic `random.Rng(seed = ...)` struct
+  rather than module-global mutable state—respecting Sapphire's module-global
+  reentrancy rules and keeping tests reproducible. The chosen algorithm must
+  produce identical sequences across Lua 5.1's 53-bit `double` numbers and
+  Python's arbitrary-precision integers.
+
+## `std.net.url` parser
+
+* **Status**: Rejected for `0.1.x` standard library.
+* **Context**: Service prototypes sometimes parse URLs into structured fields.
+* **Decision**: Sapphire intentionally ships a compact standard library and
+  relies on `@extern` bindings for host ecosystem libraries
+  ([Core design ideas](design.md#deliberate-omissions-and-trade-offs)).
+  RFC 3986 / WHATWG URL parsing is edge-case-heavy and out of scope before core
+  primitives such as JSON/serialization and path utilities land. Use `@extern`
+  host bindings or a user-space `.sp` module.
+
+## Share-nothing isolate concurrency
+
+* **Status**: Deferred to Phase 2 (Native AOT backend).
+* **Context**: Parallel fan-out/fan-in patterns (`isolate.map`) are desirable
+  for service workloads.
+* **Decision**: [SPEC.md](SPEC.md#concurrency-and-thread-isolation-model) and
+  [Roadmap and native backend](roadmap.md#share-nothing-isolate-concurrency)
+  deliberately tie share-nothing isolates to the native AOT runtime. Shipping
+  an isolate API on Python or single-threaded Lua 5.1 now would produce either
+  a sequential shim or a leaky host-specific abstraction and risk locking in
+  the wrong concurrency primitive before the native runtime exists.

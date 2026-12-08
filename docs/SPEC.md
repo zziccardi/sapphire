@@ -1865,7 +1865,9 @@ rejects this dual-entry pattern:
 * **Call-site mutability markers**: Mandatory call-site markers (such as
   `modify(var target)`) are under evaluation to alert code reviewers to mutating
   arguments.
-* **Standard `Result<T, E>` sum type**: While optionals (`T?`) and multi-value
-  returns handle common failure states, a standard algebraic `Result<T, E>`
-  type with associated error payloads may be introduced for rich error
-  reporting.
+* **Typed tagged unions / `Result<T, E>` (uncommitted proposal)**: While
+  optionals (`T?`) and multi-value returns handle common failure states,
+  post-`0.1` exploration is evaluating general typed tagged unions (which could
+  subsume `Result<T, E>`-style error payloads without special-casing a single
+  sum type). See [Language proposals and design decisions](proposals.md) for
+  current verdicts and rationale.

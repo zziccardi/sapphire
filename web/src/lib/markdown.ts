@@ -25,6 +25,7 @@ const DOC_LINK_MAP: Record<string, string> = {
   'stdlib.md': '/docs/stdlib',
   'compiler.md': '/docs/compiler',
   'roadmap.md': '/docs/roadmap',
+  'proposals.md': '/docs/proposals',
   'development.md': '/docs/development',
   'style_guide.md': '/docs/style-guide',
   'testing.md': '/docs/testing',

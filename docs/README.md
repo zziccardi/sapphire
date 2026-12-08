@@ -48,6 +48,8 @@ rendered docs and try code in the browser at
   semantic passes, transpilers, and LSP).
 * [roadmap.md](roadmap.md) — What is available in `0.1.0` today, the native
   AOT backend roadmap, and post-0.1 language exploration.
+* [proposals.md](proposals.md) — Evaluated post-0.1 language and standard
+  library proposals, verdicts, and design rationale.
 * [development.md](development.md) — Local development setup, test commands,
   and tooling workflow.
 * [releases/v0.1.0.md](releases/v0.1.0.md) — `v0.1.0` release notes and
