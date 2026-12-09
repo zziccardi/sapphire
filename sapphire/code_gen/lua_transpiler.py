@@ -42,14 +42,17 @@ from sapphire.parser.ast import (
 
 LUA_RUNTIME_MODULE_IMPORT = """-- Sapphire Lua 5.1 Runtime Module Import
 local function _sp_load_runtime()
-  local ok, rt = pcall(require, "_sapphire_runtime")
-  if ok and type(rt) == "table" then return rt end
   local info = debug and debug.getinfo and debug.getinfo(2, "S")
   if info and info.source and info.source:sub(1, 1) == "@" then
     local curr_dir = info.source:sub(2):match("^(.*[/\\\\])") or "./"
     local chunk = loadfile(curr_dir .. "_sapphire_runtime.lua")
-    if chunk then return chunk() end
+    if chunk then
+      local rt = chunk()
+      if type(rt) == "table" then return rt end
+    end
   end
+  local ok, rt = pcall(require, "_sapphire_runtime")
+  if ok and type(rt) == "table" then return rt end
   error("Could not load _sapphire_runtime.lua")
 end
 local _SP_RT = _sp_load_runtime()

@@ -11,42 +11,52 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 
 | Proposal | Status | Target phase |
 | :--- | :--- | :--- |
-| [First-class `Set<T>` collection](#first-class-set-collection) | Approved | Post-0.1 |
-| [Composite tuple map keys](#composite-tuple-map-keys) | Rejected | Never |
-| [Value-type struct map and set keys](#value-type-struct-map-and-set-keys) | Deferred (needs RFC) | Post-0.1 |
-| [In-place mutating filter (`retain_mut`)](#in-place-mutating-filter) | Rejected as new method | Optional polish |
+| [Generic trait bounds](#generic-trait-bounds) | Approved (needs RFC) | Post-0.1 |
 | [Typed tagged unions and `Result<T, E>`](#typed-tagged-unions-and-result) | Proposal (uncommitted) | Post-0.1 |
+| [Value-type struct map and set keys](#value-type-struct-map-and-set-keys) | Deferred (needs RFC) | Post-0.1 |
+| [Composite tuple map keys](#composite-tuple-map-keys) | Rejected | Never |
+| [Optional ownership extraction (`opt.take()`)](#optional-ownership-extraction-opttake) | Approved | `0.1.x` candidate |
+| [Non-owning `Ref<T>` borrows in function parameters](#non-owning-reft-borrows-in-function-parameters) | Proposal (uncommitted) | Post-0.1 |
+| [Iterative mutable cursor rebinding](#iterative-mutable-cursor-rebinding) | Deferred | Ergonomics backlog |
 | [Ternary scoped `let` borrows](#ternary-scoped-let-borrows) | Deferred | Ergonomics backlog |
+| [First-class `Set<T>` collection](#first-class-set-collection) | Approved | Post-0.1 |
+| [In-place mutating filter (`retain_mut`)](#in-place-mutating-filter) | Rejected as new method | Optional polish |
 | [`std.random` seedable PRNG](#seedable-random-number-generator) | Approved | `0.1.x` candidate |
 | [`std.net.url` parser](#url-parser-module) | Rejected for `0.1.x` stdlib | User-space / `@extern` |
 | [Share-nothing isolate concurrency](#share-nothing-isolate-concurrency) | Deferred | Phase 2 (Native AOT) |
 
-## First-class `Set` collection
+## Type system and generics
 
-* **Status**: Approved (post-0.1).
-* **Context**: Without a built-in set type, deduplication and membership tests
-  rely on `[String: bool]` or `[int: bool]` maps, obscuring intent and omitting
-  set algebra (`union`, `intersection`, `difference`).
-* **Decision**: Add `Set<T>` with the same key constraints, `for-in` iteration
-  freeze, and scope-bound exclusivity rules as `[K: V]`, lowering to Python
-  `set`, Lua `{ [k] = true }`, and a contiguous hash set in the native backend.
-* **Rejected syntax**: Do **not** add `{T}` type or literal syntax—curly braces
-  are already overloaded across blocks, map literals (`{k: v}`), struct
-  literals (`Point { x = 1 }`), and `export { ... }`. Use `Set<T>` with
-  explicit constructors (`Set<T>()`, `Set.from([...])`).
+### Generic trait bounds
 
-## Composite tuple map keys
+* **Status**: Approved (post-0.1, needs dedicated RFC).
+* **Context**: Sapphire supports parametric generics (`struct RingBuffer<T>`,
+  `func identity<T>(val: T): T`) via compile-time monomorphization, but type
+  parameters cannot yet declare trait constraints such as `<T: Comparable>`. As
+  a result, reference algorithms and ordered containers (`bubble_sort`,
+  `quick_sort`, `merge_sort`, `binary_search`, `BinarySearchTree`) currently
+  use concrete `int` types or explicit comparator lambdas.
+* **Decision**: Add trait-bound syntax (`func sort<T: Comparable>(var arr:
+  [T])`) enforced during semantic analysis before monomorphization, preserving
+  zero-vtable static dispatch. Requires specifying built-in operator traits
+  (`Comparable`, `Equatable`) for primitives (`int`, `float`, `String`) and
+  checking bounds consistently across generic structs, `impl` blocks, and
+  functions.
 
-* **Status**: **Rejected**.
-* **Context**: Map keys are currently limited to `String`, `int`, and `enum`,
-  prompting requests for anonymous tuple keys such as `(int, int)`.
-* **Decision**: Directly contradicts
-  [Anonymous tuples vs. lightweight named structs](SPEC.md#anonymous-tuples-vs-lightweight-named-structs).
-  Sapphire intentionally omits general-purpose anonymous tuples because
-  positional indexing (`tuple[0]`) hurts readability and refactor safety. Use
-  named structs instead.
+### Typed tagged unions and `Result`
 
-## Value-type struct map and set keys
+* **Status**: Proposal (post-0.1, uncommitted).
+* **Context**: Optionals (`T?`) and multiple return values (`T?, ErrorCode`)
+  handle common fallible functions without throwable exceptions, while rich
+  error payloads motivate algebraic sum types such as `Result<T, E>`.
+* **Decision**: Neither `Result<T, E>` nor payload enums are committed yet.
+  Current design direction leans toward **general typed tagged unions** rather
+  than hard-coding only a special-cased `Result<T, E>` type. Because tagged
+  unions cut across grammar, `match`/`guard` destructuring, RAII drop flags per
+  active variant, arena escape analysis, recursive layout checks, and
+  LuaJIT-friendly lowering, they remain a post-0.1 design milestone.
+
+### Value-type struct map and set keys
 
 * **Status**: Deferred (needs dedicated RFC).
 * **Context**: Using small named value structs as map/set keys avoids manual
@@ -61,7 +71,90 @@ post-`0.1`, or the Phase 2 native AOT compiler.
      so value-struct keys require either canonical serialization or a custom
      Lua hash-table runtime without regressing LuaJIT trace performance.
 
-## In-place mutating filter
+### Composite tuple map keys
+
+* **Status**: **Rejected**.
+* **Context**: Map keys are currently limited to `String`, `int`, and `enum`,
+  prompting requests for anonymous tuple keys such as `(int, int)`.
+* **Decision**: Directly contradicts
+  [Anonymous tuples vs. lightweight named structs](SPEC.md#anonymous-tuples-vs-lightweight-named-structs).
+  Sapphire intentionally omits general-purpose anonymous tuples because
+  positional indexing (`tuple[0]`) hurts readability and refactor safety. Use
+  named structs instead.
+
+## Ownership, borrowing, and smart references
+
+### Optional ownership extraction (`opt.take()`)
+
+* **Status**: Approved (`0.1.x` candidate).
+* **Context**: Sapphire's `move` operator intentionally accepts only bare
+  identifiers (`move x`), disallowing partial field moves such as `move
+  self.head` to avoid per-field drop flags and partially moved struct states.
+  However, without an atomic extraction primitive on mutable optional lvalues,
+  `Ref<Node>?`-based linked lists (`push_front`, `pop_front`), queues, and BST
+  deletions or rotations cannot move a node out of a field while leaving `none`
+  behind.
+* **Decision**: Introduce a built-in `.take(): T?` method on mutable `T?`
+  lvalues (such as `self.head.take()`), atomically transferring ownership of
+  the stored value out and writing `none` back into the source slot. This
+  preserves whole-struct initialization invariants while unlocking idiomatic
+  `Ref<T>`-owned recursive data structures.
+
+### Non-owning `Ref<T>` borrows in function parameters
+
+* **Status**: Proposal (post-0.1, uncommitted).
+* **Context**: `Ref<T>` supports transparent dereferencing for method calls
+  (`left_child.insert(value)` borrows the inner `T` as `self`), but passing a
+  `Ref<T>` binding to a free function (`func helper(var node: Ref<T>)`) is
+  currently rejected as a by-value transfer of a move-only type.
+* **Decision**: Evaluate allowing either automatic `Ref<T>` dereference
+  coercion into `T` / `var T` parameters (mirroring method-call dereferencing)
+  or non-owning borrows of `Ref<T>` parameters while reserving ownership
+  transfer for explicit `move` arguments. Keep `Ref<T>` move semantics explicit
+  at call sites so ownership transfers remain visible.
+
+### Iterative mutable cursor rebinding
+
+* **Status**: Deferred (ergonomics backlog).
+* **Context**: Walking a mutable linked structure iteratively with `if var nxt
+  ?= curr.next { curr = nxt; }` is rejected because `curr` remains frozen while
+  `nxt` is live. Today, callers use recursive helper methods (such as
+  `node.append(new_node)` on `proto ListNode`) instead of an iterative cursor
+  loop, which can hit stack depth limits on very long chains.
+* **Decision**: Defer iterative cursor re-borrowing until NLL borrow-graph
+  tracking is extended for loop-carried re-borrows (alongside multi-source
+  borrows). Document recursive `impl` traversal and indexed arrays as the
+  recommended patterns in the meantime.
+
+### Ternary scoped `let` borrows
+
+* **Status**: Deferred (ergonomics backlog).
+* **Context**: `let chosen = cond ? configs[0] : fallback;` currently requires
+  an explicit `copy` on non-trivial structs because scoped local borrows only
+  track a single lvalue root.
+* **Decision**: Conceptually aligned with scope-bound exclusivity for read-only
+  `let` borrows (freezing both arms until `chosen`'s last use and lowering to a
+  `const T*` natively), but requires extending `VariableSymbol` to track
+  multiple borrow sources, freeze entries, and arena lineages. Defer until
+  multi-source borrow tracking is designed alongside `match` expressions.
+
+## Collections and standard library
+
+### First-class `Set` collection
+
+* **Status**: Approved (post-0.1).
+* **Context**: Without a built-in set type, deduplication and membership tests
+  rely on `[String: bool]` or `[int: bool]` maps, obscuring intent and omitting
+  set algebra (`union`, `intersection`, `difference`).
+* **Decision**: Add `Set<T>` with the same key constraints, `for-in` iteration
+  freeze, and scope-bound exclusivity rules as `[K: V]`, lowering to Python
+  `set`, Lua `{ [k] = true }`, and a contiguous hash set in the native backend.
+* **Rejected syntax**: Do **not** add `{T}` type or literal syntax—curly braces
+  are already overloaded across blocks, map literals (`{k: v}`), struct
+  literals (`Point { x = 1 }`), and `export { ... }`. Use `Set<T>` with
+  explicit constructors (`Set<T>()`, `Set.from([...])`).
+
+### In-place mutating filter
 
 * **Status**: Rejected as a new `retain_mut` method name.
 * **Context**: `[T].filter(fn, in_place = true)` already works on owned
@@ -75,32 +168,7 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   mutation proves necessary, extend `.filter(..., in_place = true)` to accept
   `(var item: T) -> bool` callbacks while keeping container freeze enforced.
 
-## Typed tagged unions and `Result`
-
-* **Status**: Proposal (post-0.1, uncommitted).
-* **Context**: Optionals (`T?`) and multiple return values (`T?, ErrorCode`)
-  handle common fallible functions without throwable exceptions, while rich
-  error payloads motivate algebraic sum types such as `Result<T, E>`.
-* **Decision**: Neither `Result<T, E>` nor payload enums are committed yet.
-  Current design direction leans toward **general typed tagged unions** rather
-  than hard-coding only a special-cased `Result<T, E>` type. Because tagged
-  unions cut across grammar, `match`/`guard` destructuring, RAII drop flags per
-  active variant, arena escape analysis, recursive layout checks, and
-  LuaJIT-friendly lowering, they remain a post-0.1 design milestone.
-
-## Ternary scoped `let` borrows
-
-* **Status**: Deferred (ergonomics backlog).
-* **Context**: `let chosen = cond ? configs[0] : fallback;` currently requires
-  an explicit `copy` on non-trivial structs because scoped local borrows only
-  track a single lvalue root.
-* **Decision**: Conceptually aligned with scope-bound exclusivity for read-only
-  `let` borrows (freezing both arms until `chosen`'s last use and lowering to a
-  `const T*` natively), but requires extending `VariableSymbol` to track
-  multiple borrow sources, freeze entries, and arena lineages. Defer until
-  multi-source borrow tracking is designed alongside `match` expressions.
-
-## Seedable random number generator
+### Seedable random number generator
 
 * **Status**: Approved (`0.1.x` candidate).
 * **Context**: Games, simulations, and property tests benefit from a
@@ -111,7 +179,7 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   produce identical sequences across Lua 5.1's 53-bit `double` numbers and
   Python's arbitrary-precision integers.
 
-## URL parser module
+### URL parser module
 
 * **Status**: Rejected for `0.1.x` standard library.
 * **Context**: Service prototypes sometimes parse URLs (`std.net.url`) into
@@ -123,7 +191,9 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   primitives such as JSON/serialization and path utilities land. Use `@extern`
   host bindings or a user-space `.sp` module.
 
-## Share-nothing isolate concurrency
+## Concurrency and runtime
+
+### Share-nothing isolate concurrency
 
 * **Status**: Deferred to Phase 2 (Native AOT backend).
 * **Context**: Parallel fan-out/fan-in patterns (`isolate.map`) are desirable

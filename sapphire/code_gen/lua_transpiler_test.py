@@ -2207,6 +2207,35 @@ class TestLuaTranspiler(unittest.TestCase):
         proc = subprocess.run([lua_bin, lua_path], capture_output=True, text=True, check=True)
         self.assertEqual(proc.stdout.strip(), "2,4,6,8")
 
+  def test_lua_runtime_prefers_colocated_over_stale_luapath(self):
+    """Verifies _sp_load_runtime() loads colocated _sapphire_runtime.lua before LUA_PATH."""
+    import shutil
+    import subprocess
+    import tempfile
+    code = """
+    func main() {
+      var arr = [1, 2, 3];
+      arr.push(4);
+      let doubled = arr.map(x -> x * 2);
+      print(doubled.join(","));
+    }
+    """
+    with tempfile.TemporaryDirectory() as out_dir, tempfile.TemporaryDirectory() as stale_dir:
+      stale_rt = os.path.join(stale_dir, "_sapphire_runtime.lua")
+      with open(stale_rt, "w", encoding="utf-8") as f:
+        f.write("return {}\n")
+      sp_path = os.path.join(out_dir, "app.sp")
+      lua_path = os.path.join(out_dir, "app.lua")
+      with open(sp_path, "w", encoding="utf-8") as f:
+        f.write(code)
+      transpile_file(sp_path, lua_path, target="lua", quiet=True, use_runtime_module=True)
+      lua_bin = shutil.which("lua") or shutil.which("luajit") or shutil.which("lua5.1") or shutil.which("lua5.4")
+      if lua_bin:
+        env = os.environ.copy()
+        env["LUA_PATH"] = f"{stale_dir}/?.lua;;"
+        proc = subprocess.run([lua_bin, lua_path], env=env, capture_output=True, text=True, check=True)
+        self.assertEqual(proc.stdout.strip(), "2,4,6,8")
+
   def test_defaults_and_base_init_preserve_module_context_lua(self):
     """Verifies _make_expr_transpiler preserves imported_modules, _identifier_map, and constants in defaults/base_inits."""
     code = """

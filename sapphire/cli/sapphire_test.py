@@ -519,6 +519,27 @@ class SapphireCLITest(unittest.TestCase):
       self.assertIn(custom_py, env["PYTHONPATH"])
       self.assertIn(custom_lua, env["LUA_PATH"])
 
+  def test_run_lua_with_explicit_output_prepends_out_dir_to_luapath(self):
+    out_dir = os.path.join(self.temp_dir.name, "lua_out")
+    os.makedirs(out_dir, exist_ok=True)
+    out_lua = os.path.join(out_dir, "app.lua")
+    test_args = ["sapphire", "run", self.sp_file, "-t", "lua", "-o", out_lua]
+    captured_env = {}
+
+    def fake_run(cmd, env=None, **kwargs):
+      captured_env.update(env or {})
+      return subprocess.CompletedProcess(cmd, 0)
+
+    with patch.object(sys, "argv", test_args):
+      with patch("subprocess.run", side_effect=fake_run):
+        with self.assertRaises(SystemExit) as cm:
+          with suppress_output():
+            main()
+        self.assertEqual(cm.exception.code, 0)
+
+    expected_prefix = f"{os.path.abspath(out_dir)}/?.lua;{os.path.abspath(out_dir)}/?/init.lua;"
+    self.assertTrue(captured_env["LUA_PATH"].startswith(expected_prefix))
+
   def test_check_subcommand_json_success_and_error(self):
     import io
     import json
