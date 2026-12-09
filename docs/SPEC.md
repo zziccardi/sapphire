@@ -728,12 +728,14 @@ annotations, the compiler enforces compile-time **reference exclusivity**:
   collection built-ins such as `items.push(items[0])` and
   `items.insert(0, items[0])`), the receiver is implicitly treated as a mutable
   argument, preventing buffer reallocation while element borrows are evaluated.
-* **Collection subscript projection exclusivity**: Because subscript paths
-  (`items[i]`, `items[j]`) resolve to a shared element projection `items['[]']`,
-  passing two elements from the same collection where at least one is a mutable
-  parameter (`var`) is rejected at compile time. To swap two elements within
-  the same collection in place without triggering aliasing conflicts, use the
-  built-in `items.swap(i, j)` method.
+* **Collection subscript projection exclusivity**: When two arguments index
+  into the same collection with dynamic (or identical constant) indices and at
+  least one is passed mutably (`var`), the compiler cannot prove the slots are
+  distinct and rejects the call. Passing two elements at **provably distinct
+  compile-time constant indices** (such as `items[0]` and `items[1]`, or
+  `scores["a"]` and `scores["b"]`) is permitted. To swap two elements at
+  dynamic indices without triggering aliasing conflicts, use the built-in
+  `items.swap(i, j)` method.
 * **Directional prototype-lineage exclusivity**: Because `proto` clones read
   unshadowed fields live from their prototype chain, mutably borrowing a
   prototype ancestor (`var base`) in the same call that borrows (mutably or
@@ -743,10 +745,11 @@ annotations, the compiler enforces compile-time **reference exclusivity**:
   state.
 * **Module-level `var` global reentrancy**: Module-level `let` constants may be
   borrowed freely. Module-level mutable `var` bindings cannot be exported; a
-  module-private non-primitive `var` binding cannot be passed by reference
-  (constant or `var`) if the callee's transitive call graph (or a dynamic
-  closure target) reads or mutates that global, preventing reentrant
-  global-vs-parameter aliasing.
+  module-private non-primitive `var` binding cannot be passed mutably (`var`)
+  if the callee's transitive call graph reads or mutates that global, nor
+  passed by constant reference if the callee's transitive call graph mutates
+  that global (or invokes a dynamic/higher-order target). Passing a global by
+  constant reference when the callee only reads it is permitted.
 
 ```sapphire
 // Rejected: 'player' is passed mutably as 'target' and as a const-ref as
@@ -798,15 +801,17 @@ let add = (a: int, b: int) -> int {
 ```
 
 * **Lexical capture**: Closures capture surrounding local variables by
-  constant borrowed reference by default (and copy immutable primitive scalars
-  by value).
+  constant borrowed reference by default (and copy immutable implicitly
+  copyable `let` values such as `int`, `float`, `bool`, `String`, `enum`, and
+  `Range` by value).
 * **Escape safety**: Non-escaping closures invoked locally within their
   defining scope (such as collection `.map()`/`.filter()` predicates) may
   borrow surrounding stack variables freely. Closures that **escape**—returned
   from a function, stored into an outer scope, or assigned to a variable
   declared earlier in LIFO order than a captured stack binding—cannot capture
-  local stack-allocated non-primitives or local `var` bindings; long-lived state
-  must reside in an outliving `Arena` or heap `Ref<T>`/`SharedRef<T>`.
+  local non-copyable stack values (including unique `Ref<T>`) or local `var`
+  bindings; long-lived shared state must reside in an outliving `Arena` or
+  `SharedRef<T>`.
 
 ### Coroutines (`Coroutine<T>`)
 
@@ -1504,12 +1509,13 @@ that must outlive lexical scopes, Sapphire provides first-class smart pointers:
 
 The compiler enforces static scope-bound and LIFO escape rules for arenas:
 * **Scope & same-scope LIFO outlives**: An arena-backed reference (or any
-  struct/collection transitively storing one) can only be assigned into a
-  target variable, struct field, or collection (`arr[i] = x`, `arr.push(x)`,
-  `[x]`, `{k: x}`) whose owning `Arena` outlives the target—meaning the arena
-  is declared in an ancestor lexical scope, or in the same lexical scope
-  **prior to** the target binding (so reverse-declaration LIFO teardown
-  destroys the reference before tearing down the arena).
+  struct/collection transitively storing one) cannot escape into a binding
+  declared in an enclosing (outer) scope. Within the **same** lexical scope,
+  if the target binding's type transitively runs a `__del__()` destructor on
+  drop, the `Arena` must be declared **prior to** the target binding so
+  reverse-declaration LIFO teardown destroys the target before tearing down the
+  arena (plain destructor-less handles such as `Enemy?` or `[Enemy]` run no
+  user code on drop and may be declared in either order in the same scope).
 * **Cross-arena clone outlives**: When cloning into an explicit target arena
   (`clone base in target_arena`), `base`'s arena must outlive `target_arena` so
   live prototype delegation never dangles.

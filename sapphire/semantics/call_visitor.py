@@ -477,9 +477,14 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           self._init_used_arena_fields.add(node.arena_expr.member)
     return callee_type, signature
 
-  def _check_module_var_reentrancy(self, node: CallNode) -> None:
-    """Rejects passing mutable non-primitive globals that the callee also
-    touches.
+  def _check_module_var_reentrancy(
+    self,
+    node: CallNode,
+    signature: FunctionType | None = None,
+    is_constructor: bool = False,
+  ) -> None:
+    """Rejects passing mutable non-primitive globals that the callee mutates
+    (or reads when passed mutably).
     """
     callee_id = None
     is_known_func = False
@@ -497,6 +502,7 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       is_known_func = True
 
     callee_transitive = self.func_transitive_globals
+    callee_transitive_writes = self.func_transitive_global_writes
     callee_dynamic = self.func_transitive_dynamic
     matching_keys = (
       [
@@ -507,8 +513,26 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       if callee_id
       else []
     )
+    has_dynamic_callee = not is_known_func or any(
+      k in callee_dynamic for k in matching_keys
+    )
 
-    for arg in node.arguments:
+    expected_mutabilities: list[bool] = []
+    expected_param_names: list[str] = []
+    if signature is not None:
+      expected_mutabilities = list(signature.param_mutabilities or [])
+      expected_param_names = list(signature.param_names or [])
+      if (
+        not is_constructor
+        and signature.has_self
+        and isinstance(node.callee, MemberAccessNode)
+      ):
+        expected_mutabilities = expected_mutabilities[1:]
+        expected_param_names = (
+          expected_param_names[1:] if expected_param_names else []
+        )
+
+    for idx, arg in enumerate(node.arguments):
       arg_path = ArenaChecker.get_lvalue_path(self.symbol_table, arg.expr)
       if not arg_path:
         continue
@@ -521,21 +545,40 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
         and ArenaChecker.is_reference_type(root_sym.symbol_type)
       ):
         continue
+      param_idx = idx
+      if arg.name and expected_param_names and arg.name in expected_param_names:
+        param_idx = expected_param_names.index(arg.name)
+      is_mut_param = (
+        bool(expected_mutabilities[param_idx])
+        if param_idx < len(expected_mutabilities)
+        else False
+      )
       if root in self.exported_var_globals:
         self.error(
           f"Cannot pass exported mutable global '{root}' by reference.",
           node=node,
         )
-      elif not is_known_func or any(k in callee_dynamic for k in matching_keys):
+      elif has_dynamic_callee:
         self.error(
           f"Cannot pass mutable global '{root}' by reference to "
           "dynamic or higher-order callee.",
           node=node,
         )
-      elif any(root in callee_transitive.get(k, set()) for k in matching_keys):
+      elif is_mut_param and any(
+        root in callee_transitive.get(k, set()) for k in matching_keys
+      ):
         self.error(
           f"Cannot pass mutable global '{root}' by reference: callee "
           f"accesses '{root}' in its call graph (reentrant global "
+          "aliasing hazard).",
+          node=node,
+        )
+      elif not is_mut_param and any(
+        root in callee_transitive_writes.get(k, set()) for k in matching_keys
+      ):
+        self.error(
+          f"Cannot pass mutable global '{root}' by reference: callee "
+          f"mutates '{root}' in its call graph (reentrant global "
           "aliasing hazard).",
           node=node,
         )
@@ -551,18 +594,40 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           if isinstance(
             root_sym, VariableSymbol
           ) and ArenaChecker.is_reference_type(root_sym.symbol_type):
-            if callee_dynamic:
+            recv_t = self.node_types.get(node.callee.receiver)
+            if isinstance(recv_t, OptionalType):
+              recv_t = recv_t.base_type
+            if isinstance(recv_t, (RefType, SharedRefType)):
+              recv_t = recv_t.inner_type
+            is_mut_recv = True
+            if isinstance(recv_t, StructType):
+              m_obj = recv_t.get_method(node.callee.member, self.symbol_table)
+              if m_obj is not None:
+                is_mut_recv = m_obj.modifier == "var"
+            elif isinstance(recv_t, (ArrayType, MapType, StringType)):
+              is_mut_recv = node.callee.member in self._mutating_method_names
+            if has_dynamic_callee:
               self.error(
                 f"Cannot invoke method '{node.callee.member}' on mutable "
                 f"global '{root}' via dynamic or higher-order callee.",
                 node=node,
               )
-            elif any(
+            elif is_mut_recv and any(
               root in callee_transitive.get(k, set()) for k in matching_keys
             ):
               self.error(
                 f"Cannot invoke method '{node.callee.member}' on mutable "
                 f"global '{root}': method accesses '{root}' in its call "
+                "graph (reentrant global aliasing hazard).",
+                node=node,
+              )
+            elif not is_mut_recv and any(
+              root in callee_transitive_writes.get(k, set())
+              for k in matching_keys
+            ):
+              self.error(
+                f"Cannot invoke method '{node.callee.member}' on mutable "
+                f"global '{root}': method mutates '{root}' in its call "
                 "graph (reentrant global aliasing hazard).",
                 node=node,
               )
@@ -696,7 +761,9 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
         self, node, signature, is_constructor
       )
 
-    self._check_module_var_reentrancy(node)
+    self._check_module_var_reentrancy(
+      node, signature=signature, is_constructor=is_constructor
+    )
 
     if is_constructor:
       return callee_type

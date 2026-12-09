@@ -298,4 +298,10 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_ternary_match_and_multi_return": 2311,
         "test_optional_coroutine_on_struct_guard_step": 59,
     },
+    "ergonomics_safety_test.sp": {
+        "test_constant_index_pairwise_mut": 3518,
+        "test_escaping_closure_copyable_captures": "go:0",
+        "test_readonly_global_and_method_with_hof": 160,
+        "test_same_scope_destructorless_arena_order": 77,
+    },
 }

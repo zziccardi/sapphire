@@ -503,6 +503,73 @@ class BorrowChecker:
         )
 
   @staticmethod
+  def _const_index_segment(
+    symbol_table: SymbolTable, index_node: ASTNode
+  ) -> str:
+    """Returns a constant index token for provably constant indices, or '[]'."""
+    from sapphire.parser.ast import LiteralNode
+
+    cur = index_node
+    if isinstance(cur, UnaryOpNode) and cur.op == "+":
+      cur = cur.expr
+    if isinstance(cur, LiteralNode):
+      if (
+        cur.lit_type == "int"
+        and isinstance(cur.value, int)
+        and not isinstance(cur.value, bool)
+        and cur.value >= 0
+      ):
+        return f"[#int:{cur.value}]"
+      if cur.lit_type == "string" and isinstance(cur.value, str):
+        return f"[#str:{cur.value!r}]"
+      return "[]"
+    if isinstance(cur, MemberAccessNode) and isinstance(
+      cur.receiver, IdentifierNode
+    ):
+      t_obj = symbol_table.lookup_type(cur.receiver.name)
+      if isinstance(t_obj, EnumType) and cur.member in t_obj.variants:
+        return f"[#enum:{t_obj.name}.{cur.member}]"
+      return "[]"
+    if isinstance(cur, IdentifierNode):
+      sym = symbol_table.lookup(cur.name)
+      if (
+        isinstance(sym, VariableSymbol)
+        and sym.is_constant_expr
+        and not sym.is_mutable
+        and sym.ast_decl is not None
+      ):
+        decl = sym.ast_decl
+        exprs = getattr(decl, "exprs", None)
+        names = getattr(decl, "names", None)
+        if (
+          isinstance(exprs, list)
+          and isinstance(names, list)
+          and cur.name in names
+        ):
+          idx = names.index(cur.name)
+          init_expr = (
+            exprs[0]
+            if len(exprs) == 1
+            else (exprs[idx] if idx < len(exprs) else None)
+          )
+          if init_expr is not None and init_expr is not index_node:
+            return BorrowChecker._const_index_segment(symbol_table, init_expr)
+    return "[]"
+
+  @staticmethod
+  def paths_overlap(p1: list[str], p2: list[str]) -> bool:
+    """Returns True if two lvalue paths may refer to overlapping memory."""
+    for s1, s2 in zip(p1, p2, strict=False):
+      if s1 == s2:
+        continue
+      if (s1 == "[]" and s2.startswith("[")) or (
+        s2 == "[]" and s1.startswith("[")
+      ):
+        continue
+      return False
+    return True
+
+  @staticmethod
   def get_lvalue_path(
     symbol_table: SymbolTable, node: ASTNode
   ) -> tuple[str, list[str]] | None:
@@ -522,7 +589,8 @@ class BorrowChecker:
       res = BorrowChecker.get_lvalue_path(symbol_table, node.array)
       if res is not None:
         root, path = res
-        return (root, path + ["[]"])
+        seg = BorrowChecker._const_index_segment(symbol_table, node.index)
+        return (root, path + [seg])
     return None
 
   @staticmethod
@@ -770,11 +838,13 @@ class BorrowChecker:
         r1, p1, m1 = borrows[i]
         r2, p2, m2 = borrows[j]
         if r1 == r2:
-          # Prefix overlap means one borrow is the root/ancestor of the other.
-          overlap = p1[: len(p2)] == p2 or p2[: len(p1)] == p1
+          # Prefix/index overlap means one borrow may alias the other.
+          overlap = BorrowChecker.paths_overlap(p1, p2)
           if overlap and (m1 or m2):
             hint = ""
-            if "[]" in p1 and "[]" in p2:
+            if any(s.startswith("[") for s in p1) and any(
+              s.startswith("[") for s in p2
+            ):
               hint = (
                 f" Hint: To swap two elements in a collection, use "
                 f"'{r1}.swap(i, j)'. To pass an element while modifying "

@@ -959,12 +959,32 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
 
   def test_phase3_same_scope_lifo_and_transitive_escapes(self):
     """Rejects same-scope LIFO escapes, container/wrapper/closure/sink escapes, and Ref boxing."""
-    lifo_same_scope = """
+    # Plain destructor-less proto handle declared before Arena in the same
+    # scope is safe (dropping a raw proto handle runs no user code).
+    lifo_plain_ok = """
     proto Goblin { var hp: int; }
     func main() {
       var g: Goblin? = none;
       var a = Arena();
       g = Goblin { hp = 1 } in a;
+    }
+    """
+    self._check(lifo_plain_ok)
+
+    # Struct with __del__() declared before Arena in the same scope would run
+    # its destructor after the Arena is freed and must still be rejected.
+    lifo_same_scope = """
+    proto Goblin { var hp: int; }
+    struct Watcher { var g: Goblin?; }
+    impl Watcher {
+      func __del__() {
+        if let e ?= self.g { print(String.from(e.hp)); }
+      }
+    }
+    func main() {
+      var w = Watcher { g = none };
+      var a = Arena();
+      w.g = Goblin { hp = 1 } in a;
     }
     """
     with self.assertRaises(SemanticError) as ctx:
@@ -1339,14 +1359,26 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
 
   def test_enhanced_aliasing_hints(self):
     """Verifies that aliasing conflict and frozen collection diagnostics include actionable hints."""
-    # 1. Subscript aliasing hint
+    # 0. Distinct compile-time constant indices do not alias and are allowed.
+    self._check("""
+    struct Item { var v: int; }
+    func process(var a: Item, b: Item) {}
+    func main() {
+      var items = [Item { v = 1 }, Item { v = 2 }];
+      process(items[0], items[1]);
+    }
+    """)
+
+    # 1. Dynamic subscript aliasing hint
     with self.assertRaises(SemanticError) as ctx:
       self._check("""
       struct Item { var v: int; }
       func process(var a: Item, b: Item) {}
       func main() {
         var items = [Item { v = 1 }, Item { v = 2 }];
-        process(items[0], items[1]);
+        let i = 0;
+        let j = 1;
+        process(items[i], items[j]);
       }
       """)
     err = str(ctx.exception)
@@ -1745,7 +1777,8 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         return Holder { xs = a };
       }
       """)
-    self.assertIn("Cannot implicitly copy non-trivial type '[int]'", str(ctx1.exception))
+    self.assertIn("Cannot move borrowed parameter 'a' of non-trivial type '[int]'", str(ctx1.exception))
+    self.assertNotIn("'move a'", str(ctx1.exception))
 
     # Rejected: escaping map without explicit copy (param)
     with self.assertRaises(SemanticError) as ctx2:
@@ -1755,7 +1788,8 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         return Holder { m = m };
       }
       """)
-    self.assertIn("Cannot implicitly copy non-trivial type '[String: int]'", str(ctx2.exception))
+    self.assertIn("Cannot move borrowed parameter 'm' of non-trivial type '[String: int]'", str(ctx2.exception))
+    self.assertNotIn("'move m'", str(ctx2.exception))
 
     # Rejected: escaping struct containing dynamic array without explicit copy (param)
     with self.assertRaises(SemanticError) as ctx3:
@@ -1765,7 +1799,8 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         return [b1];
       }
       """)
-    self.assertIn("Cannot implicitly copy non-trivial type 'Bag'", str(ctx3.exception))
+    self.assertIn("Cannot move borrowed parameter 'b1' of non-trivial type 'Bag'", str(ctx3.exception))
+    self.assertNotIn("'move b1'", str(ctx3.exception))
 
     # Rejected: returning borrowed dynamic array without explicit copy
     with self.assertRaises(SemanticError) as ctx4:
@@ -2127,7 +2162,11 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         }
       }
       """)
-    self.assertIn("Cannot implicitly copy", str(ctx_loop.exception))
+    self.assertIn(
+      "Cannot move outer-loop variable 'outer' of non-trivial type '[int]'",
+      str(ctx_loop.exception),
+    )
+    self.assertNotIn("'move outer'", str(ctx_loop.exception))
 
     # Rejected: RAII (__del__) and SharedRef still require explicit move/.share()
     with self.assertRaises(SemanticError) as ctx_raii:
@@ -2141,6 +2180,94 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
       }
       """)
     self.assertIn("Cannot copy move-only type 'Handle'", str(ctx_raii.exception))
+
+  def test_escaping_closure_copyable_and_ref_soundness(self):
+    """Escaping closures may capture immutable copyable values (String/enum/Range) but not unique Ref<T>."""
+    self._check("""
+    enum Dir { North, South }
+    struct Data { var n: int; }
+    func make_greeter(): () -> String {
+      let msg = "hello";
+      return () -> String { return msg; };
+    }
+    func make_dir_fn(): () -> Dir {
+      let d = Dir.North;
+      return () -> Dir { return d; };
+    }
+    func make_shared_reader(): () -> int {
+      let s = SharedRef(Data { n = 7 });
+      return () -> int { return s.n; };
+    }
+    """)
+
+    # Soundness: unique Ref<T> drops on function exit and must not escape in a
+    # borrowing closure.
+    with self.assertRaises(SemanticError) as ctx_ref:
+      self._check("""
+      struct Res { var n: int; }
+      impl Res { func __del__() {} }
+      func make_dangling(): () -> int {
+        let r = Ref(Res { n = 42 });
+        return () -> int { return r.n; };
+      }
+      """)
+    self.assertIn("Cannot return closure capturing local variable 'r'", str(ctx_ref.exception))
+
+  def test_constant_index_pairwise_borrows(self):
+    """Distinct compile-time constant indices do not alias; duplicates and dynamic/negative indices still conflict."""
+    self._check("""
+    struct Player { var hp: int; }
+    let FIRST = 0;
+    let SECOND = 1;
+    func duel(var a: Player, var b: Player) {
+      let tmp = a.hp;
+      a.hp = b.hp;
+      b.hp = tmp;
+    }
+    func main() {
+      var ps = [Player { hp = 10 }, Player { hp = 20 }];
+      duel(ps[0], ps[1]);
+      duel(ps[FIRST], ps[SECOND]);
+      var mp: [String: Player] = {"a": Player { hp = 1 }, "b": Player { hp = 2 }};
+      duel(mp["a"], mp["b"]);
+    }
+    """)
+
+    # Same constant index must still fail.
+    with self.assertRaises(SemanticError) as ctx_same:
+      self._check("""
+      struct Player { var hp: int; }
+      func duel(var a: Player, var b: Player) {}
+      func main() {
+        var ps = [Player { hp = 10 }, Player { hp = 20 }];
+        duel(ps[0], ps[0]);
+      }
+      """)
+    self.assertIn("Aliasing conflict", str(ctx_same.exception))
+
+    # Constant + dynamic index must still fail.
+    with self.assertRaises(SemanticError) as ctx_dyn:
+      self._check("""
+      struct Player { var hp: int; }
+      func duel(var a: Player, var b: Player) {}
+      func main() {
+        var ps = [Player { hp = 10 }, Player { hp = 20 }];
+        let i = 1;
+        duel(ps[0], ps[i]);
+      }
+      """)
+    self.assertIn("Aliasing conflict", str(ctx_dyn.exception))
+
+    # Container push + constant index must still fail (buffer reallocation).
+    with self.assertRaises(SemanticError) as ctx_push:
+      self._check("""
+      struct Player { var hp: int; }
+      func main() {
+        var ps = [Player { hp = 10 }];
+        ps.push(ps[0]);
+      }
+      """)
+    self.assertIn("Aliasing conflict", str(ctx_push.exception))
 
 
 if __name__ == "__main__":

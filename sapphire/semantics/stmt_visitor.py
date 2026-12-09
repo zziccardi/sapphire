@@ -200,6 +200,7 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
 
       prev_sym = self.symbol_table.lookup_current_scope(name)
       sym = VariableSymbol(name, var_type, node.is_mutable)
+      sym.ast_decl = node
       sym.loop_depth = self.loop_depth
       if self.current_function is None and not node.is_mutable:
         sym.is_constant_expr = True

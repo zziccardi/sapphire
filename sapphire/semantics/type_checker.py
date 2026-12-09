@@ -106,6 +106,10 @@ class TypeChecker(
     self._reported_recursive_struct_cycles: set[frozenset[str]] = set()
     self.program: ProgramNode | None = None
     self.func_transitive_globals: dict[str, set[str]] = {}
+    self.func_transitive_global_writes: dict[str, set[str]] = {}
+    self.func_global_access_nodes: dict[tuple[str, str], ASTNode] = {}
+    self.func_global_write_nodes: dict[tuple[str, str], ASTNode] = {}
+    self._mutating_method_names: set[str] = set()
     self.func_transitive_dynamic: set[str] = set()
     self.module_var_globals: set[str] = set()
     self.exported_var_globals: set[str] = set()
@@ -276,15 +280,16 @@ class TypeChecker(
     self, root: str, path: list[str]
   ) -> str | None:
     """Returns freeze reason if lvalue path overlaps with a frozen lvalue."""
+    from sapphire.semantics.borrow_checker import BorrowChecker
+
     scope = self.symbol_table.current_scope
     all_frozen = list(self._temporary_frozen_lvalues)
     while scope is not None:
       all_frozen.extend(scope.frozen_lvalues)
       scope = scope.parent
     for f_root, f_path, reason in all_frozen:
-      if f_root == root:
-        if f_path[: len(path)] == path or path[: len(f_path)] == f_path:
-          return reason
+      if f_root == root and BorrowChecker.paths_overlap(f_path, path):
+        return reason
     return None
 
   def has_shared_ref_base(self, node: ASTNode) -> bool:
@@ -456,18 +461,54 @@ class TypeChecker(
       ):
         if self._try_implicit_move_local(expr_node, diag_node):
           return
-        self.error(
-          f"Cannot implicitly copy non-trivial type '{expr_type}'; use "
-          f"explicit 'move {expr_node.name}' to transfer ownership or "
-          f"'copy {expr_node.name}' to duplicate.",
-          node=diag_node,
-        )
+        non_move_reason = self._why_cannot_move_local(expr_node)
+        if non_move_reason is not None:
+          self.error(
+            f"Cannot move {non_move_reason} '{expr_node.name}' of non-trivial "
+            f"type '{expr_type}' into an owning context; use "
+            f"'copy {expr_node.name}' explicitly.",
+            node=diag_node,
+          )
+        else:
+          self.error(
+            f"Cannot implicitly copy non-trivial type '{expr_type}'; use "
+            f"explicit 'move {expr_node.name}' to transfer ownership or "
+            f"'copy {expr_node.name}' to duplicate.",
+            node=diag_node,
+          )
       elif isinstance(expr_node, (MemberAccessNode, IndexExprNode)):
         self.error(
           f"Cannot implicitly copy non-trivial type '{expr_type}' from a "
           "field or collection index; use 'copy <expr>' explicitly.",
           node=diag_node,
         )
+
+  def _why_cannot_move_local(self, expr_node: IdentifierNode) -> str | None:
+    """Returns a human-readable reason if *expr_node* cannot be moved."""
+    if expr_node.name == "self":
+      return "receiver"
+    sym = self.symbol_table.lookup(expr_node.name)
+    if not isinstance(sym, VariableSymbol):
+      return None
+    if sym.is_parameter:
+      return "borrowed parameter"
+    if sym.is_borrowed_local:
+      return "borrowed local variable"
+    if sym.is_borrowed_unwrap:
+      return "borrowed unwrap binding"
+    if sym.scope_defined is None or sym.scope_defined.parent is None:
+      return "module-level global"
+    if (
+      isinstance(self.current_function, FunctionSymbol)
+      and self.current_function.name == "<lambda>"
+      and not ArenaChecker.is_descendant_scope(
+        sym.scope_defined, self.current_function_scope
+      )
+    ):
+      return "captured outer variable"
+    if sym.loop_depth != self.loop_depth:
+      return "outer-loop variable"
+    return None
 
   def _try_implicit_move_local(
     self, expr_node: IdentifierNode, diag_node: ASTNode
