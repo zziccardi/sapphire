@@ -508,6 +508,292 @@ class TestArenaChecker(unittest.TestCase):
     self.assertFalse(ArenaChecker.symbol_outlives(p2, p1))
     self.assertTrue(ArenaChecker.symbol_outlives(p1, local_a))
 
+  def test_arena_checker_helper_edge_cases(self):
+    """Covers ArenaChecker type-reachability, proto-value, clone-init, and
+    return-escape helper branches.
+    """
+    from sapphire.parser.ast import (
+      ArgumentNode,
+      ArrayLiteralNode,
+      AssignmentNode,
+      BasicTypeNode,
+      ForNode,
+      IfNode,
+      YieldNode,
+    )
+    from sapphire.semantics.symbol_table import (
+      ArrayType,
+      CoroutineType,
+      FunctionType,
+      InferredType,
+      MapType,
+      RefType,
+      StructField,
+      StructMethod,
+    )
 
+    proto_t = StructType("Goblin", is_prototype=True)
+    plain_t = StructType("Point")
+    plain_t.fields["x"] = StructField(
+      "x", PrimitiveType("int"), is_mutable=True
+    )
+    holder_t = StructType("Squad")
+    holder_t.fields["lead"] = StructField("lead", proto_t, is_mutable=True)
+    cyc_t = StructType("Cyclic")
+    cyc_t.fields["self_ref"] = StructField(
+      "self_ref", OptionalType(cyc_t), is_mutable=True
+    )
 
+    # 1. type_contains_proto across all type kinds
+    self.assertFalse(ArenaChecker.type_contains_proto(None))
+    self.assertFalse(ArenaChecker.type_contains_proto(InferredType()))
+    self.assertFalse(ArenaChecker.type_contains_proto(PrimitiveType("int")))
+    self.assertTrue(
+      ArenaChecker.type_contains_proto(FunctionType([], proto_t))
+    )
+    self.assertFalse(
+      ArenaChecker.type_contains_proto(FunctionType([], PrimitiveType("int")))
+    )
+    self.assertTrue(ArenaChecker.type_contains_proto(OptionalType(proto_t)))
+    self.assertTrue(ArenaChecker.type_contains_proto(ArrayType(proto_t)))
+    self.assertTrue(
+      ArenaChecker.type_contains_proto(MapType(PrimitiveType("int"), proto_t))
+    )
+    self.assertTrue(ArenaChecker.type_contains_proto(CoroutineType(proto_t)))
+    self.assertTrue(ArenaChecker.type_contains_proto(RefType(proto_t)))
+    self.assertTrue(ArenaChecker.type_contains_proto(holder_t))
+    self.assertFalse(ArenaChecker.type_contains_proto(cyc_t))
 
+    # 2. type_can_hold_arena_ref & types_can_transfer_arena_ref parent_names
+    st = SymbolTable()
+    st.define_type("Squad", holder_t)
+    child_t = StructType("EliteSquad", parent_names=["Squad"])
+    self.assertTrue(
+      ArenaChecker.type_can_hold_arena_ref(
+        child_t, is_box_check=True, symbol_table=st
+      )
+    )
+    self.assertTrue(
+      ArenaChecker.types_can_transfer_arena_ref(
+        proto_t, child_t, symbol_table=st
+      )
+    )
+    self.assertFalse(
+      ArenaChecker.types_can_transfer_arena_ref(
+        plain_t, child_t, receiver_cannot_rebind=True, symbol_table=st
+      )
+    )
+
+    # 3. type_has_destructor across container, Arena, Ref, and cyclic types
+    self.assertTrue(ArenaChecker.type_has_destructor(None))
+    self.assertTrue(ArenaChecker.type_has_destructor(InferredType()))
+    self.assertTrue(ArenaChecker.type_has_destructor(ArenaType()))
+    self.assertTrue(
+      ArenaChecker.type_has_destructor(
+        MapType(PrimitiveType("int"), ArenaType())
+      )
+    )
+    dtor_t = StructType("Res")
+    dtor_t.methods["__del__"] = StructMethod(
+      "__del__", FunctionType([], PrimitiveType("none")), None
+    )
+    self.assertTrue(ArenaChecker.type_has_destructor(RefType(dtor_t)))
+    self.assertFalse(ArenaChecker.type_has_destructor(cyc_t))
+
+    # 4. _collect_clone_init_dep_entries fallback AST walker
+    st.enter_scope()
+    a_sym = VariableSymbol("a", ArenaType(), is_mutable=True)
+    g_sym = VariableSymbol("g", proto_t, is_mutable=False)
+    g_sym.arena_dep_entries = [("a", 0, a_sym)]
+    st.define("a", a_sym)
+    st.define("g", g_sym)
+    stmts = [
+      BlockNode([
+        IfNode(
+          LiteralNode(True, "bool"),
+          BlockNode([
+            AssignmentNode(
+              [MemberAccessNode(IdentifierNode("self"), "ally", False)],
+              "=",
+              [IdentifierNode("g")],
+            )
+          ]),
+          None,
+        ),
+        ForNode(
+          False,
+          "i",
+          ArrayLiteralNode([]),
+          BlockNode([
+            ExprStmtNode(
+              CallNode(
+                MemberAccessNode(IdentifierNode("self"), "attach", False),
+                [ArgumentNode(None, IdentifierNode("g"))],
+              )
+            ),
+            ExprStmtNode(
+              CallNode(
+                IdentifierNode("helper"),
+                [
+                  ArgumentNode(None, IdentifierNode("self")),
+                  ArgumentNode(None, IdentifierNode("g")),
+                ],
+              )
+            ),
+          ]),
+        ),
+      ])
+    ]
+    clone_deps = ArenaChecker._collect_clone_init_dep_entries(st, stmts, None)
+    self.assertTrue(any(d[0] == "a" for d in clone_deps))
+
+    # 5. _expr_may_carry_param_arena_ref across ternary, ??, unary, match
+    p_sym = VariableSymbol("pg", proto_t, is_mutable=False, is_parameter=True)
+    p_sym.has_param_arena_ref = True
+    st.define("pg", p_sym)
+    self.assertTrue(
+      ArenaChecker._expr_may_carry_param_arena_ref(
+        st,
+        TernaryExprNode(
+          LiteralNode(True, "bool"),
+          LiteralNode(None, "none"),
+          IdentifierNode("pg"),
+        ),
+      )
+    )
+    self.assertTrue(
+      ArenaChecker._expr_may_carry_param_arena_ref(
+        st, BinaryOpNode(LiteralNode(None, "none"), "??", IdentifierNode("pg"))
+      )
+    )
+    self.assertFalse(
+      ArenaChecker._expr_may_carry_param_arena_ref(
+        st, BinaryOpNode(LiteralNode(1, "int"), "+", LiteralNode(2, "int"))
+      )
+    )
+    self.assertTrue(
+      ArenaChecker._expr_may_carry_param_arena_ref(
+        st, UnaryOpNode("!", IdentifierNode("pg"))
+      )
+    )
+    self.assertTrue(
+      ArenaChecker._expr_may_carry_param_arena_ref(
+        st,
+        MatchExprNode(
+          LiteralNode(1, "int"),
+          [
+            MatchCaseNode(
+              [LiteralNode(1, "int")],
+              BlockNode([YieldNode([IdentifierNode("pg")])]),
+            )
+          ],
+        ),
+      )
+    )
+    self.assertTrue(
+      ArenaChecker._expr_may_carry_param_arena_ref(
+        st,
+        MatchExprNode(
+          LiteralNode(1, "int"),
+          [
+            MatchCaseNode(
+              [LiteralNode(1, "int")],
+              BlockNode([ReturnNode([IdentifierNode("pg")])]),
+            )
+          ],
+        ),
+      )
+    )
+    self.assertTrue(
+      ArenaChecker._expr_may_carry_param_arena_ref(
+        st,
+        MatchExprNode(
+          LiteralNode(1, "int"),
+          [
+            MatchCaseNode(
+              [LiteralNode(1, "int")],
+              BlockNode([ExprStmtNode(IdentifierNode("pg"))]),
+            )
+          ],
+        ),
+      )
+    )
+    self.assertTrue(
+      ArenaChecker._expr_may_carry_param_arena_ref(
+        st,
+        MatchExprNode(
+          LiteralNode(1, "int"),
+          [MatchCaseNode([LiteralNode(1, "int")], IdentifierNode("pg"))],
+        ),
+      )
+    )
+
+    # 6. _expr_may_contain_proto_value across literals, containers, ternary, ??
+    self.assertFalse(ArenaChecker._expr_may_contain_proto_value(st, None))
+    self.assertFalse(
+      ArenaChecker._expr_may_contain_proto_value(st, LiteralNode(None, "none"))
+    )
+    self.assertFalse(
+      ArenaChecker._expr_may_contain_proto_value(st, ArrayLiteralNode([]))
+    )
+    self.assertFalse(
+      ArenaChecker._expr_may_contain_proto_value(
+        st,
+        MapLiteralNode([
+          MapEntryNode(LiteralNode("k", "String"), LiteralNode(None, "none"))
+        ]),
+      )
+    )
+    self.assertTrue(
+      ArenaChecker._expr_may_contain_proto_value(
+        st,
+        StructInitializerNode("Goblin", [], arena_expr=IdentifierNode("a")),
+      )
+    )
+    self.assertFalse(
+      ArenaChecker._expr_may_contain_proto_value(
+        st,
+        StructInitializerNode(
+          "Squad", [ArgumentNode("lead", LiteralNode(None, "none"))]
+        ),
+      )
+    )
+    self.assertFalse(
+      ArenaChecker._expr_may_contain_proto_value(
+        st,
+        TernaryExprNode(
+          LiteralNode(True, "bool"),
+          LiteralNode(None, "none"),
+          LiteralNode(None, "none"),
+        ),
+      )
+    )
+    self.assertFalse(
+      ArenaChecker._expr_may_contain_proto_value(
+        st,
+        BinaryOpNode(
+          LiteralNode(None, "none"), "??", LiteralNode(None, "none")
+        ),
+      )
+    )
+    self.assertFalse(
+      ArenaChecker._expr_may_contain_proto_value(
+        st, CastExprNode(LiteralNode(None, "none"), BasicTypeNode("int"))
+      )
+    )
+
+    # 7. validate_return_escape on TernaryExprNode, ??, and reassigned arena
+    a_sym.arena_generation = 1
+    errs: list[str] = []
+    ArenaChecker.validate_return_escape(
+      st,
+      st.current_scope,
+      TernaryExprNode(
+        LiteralNode(True, "bool"),
+        IdentifierNode("g"),
+        BinaryOpNode(IdentifierNode("g"), "??", IdentifierNode("g")),
+      ),
+      lambda msg, _node=None: errs.append(msg),
+      is_local_scope_fn=lambda _sc: True,
+    )
+    self.assertTrue(any("moved or reassigned Arena" in e for e in errs))

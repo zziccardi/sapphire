@@ -15,7 +15,9 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 | [Typed tagged unions and `Result<T, E>`](#typed-tagged-unions-and-result) | Proposal (uncommitted) | Post-0.1 |
 | [Value-type struct map and set keys](#value-type-struct-map-and-set-keys) | Deferred (needs RFC) | Post-0.1 |
 | [Composite tuple map keys](#composite-tuple-map-keys) | Rejected | Never |
-| [Optional ownership extraction (`opt.take()`)](#optional-ownership-extraction-opttake) | Approved | `0.1.x` candidate |
+| [Optional ownership extraction (`opt.take()`)](#optional-ownership-extraction-opttake) | Approved (needs RFC) | Post-0.1 |
+| [Static partial field moves and move-only local borrows](#static-partial-field-moves-and-move-only-local-borrows) | Deferred (needs RFC) | Post-0.1 |
+| [Escaping closure value and move captures](#escaping-closure-value-and-move-captures) | Proposal (needs RFC) | Post-0.1 |
 | [Non-owning `Ref<T>` borrows in function parameters](#non-owning-reft-borrows-in-function-parameters) | Proposal (uncommitted) | Post-0.1 |
 | [Iterative mutable cursor rebinding](#iterative-mutable-cursor-rebinding) | Deferred | Ergonomics backlog |
 | [Ternary scoped `let` borrows](#ternary-scoped-let-borrows) | Deferred | Ergonomics backlog |
@@ -87,19 +89,56 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 
 ### Optional ownership extraction (`opt.take()`)
 
-* **Status**: Approved (`0.1.x` candidate).
+* **Status**: Approved (post-0.1, needs dedicated RFC).
 * **Context**: Sapphire's `move` operator intentionally accepts only bare
   identifiers (`move x`), disallowing partial field moves such as `move
   self.head` to avoid per-field drop flags and partially moved struct states.
-  However, without an atomic extraction primitive on mutable optional lvalues,
+  However, without an atomic extraction primitive on mutable lvalues,
   `Ref<Node>?`-based linked lists (`push_front`, `pop_front`), queues, and BST
   deletions or rotations cannot move a node out of a field while leaving `none`
-  behind.
-* **Decision**: Introduce a built-in `.take(): T?` method on mutable `T?`
-  lvalues (such as `self.head.take()`), atomically transferring ownership of
-  the stored value out and writing `none` back into the source slot. This
-  preserves whole-struct initialization invariants while unlocking idiomatic
+  (or a replacement value) behind.
+* **Decision**: Specify in a post-0.1 RFC a built-in `.take(): T?` method on
+  mutable `T?` lvalues (such as `self.head.take()`, covering nested `T??`
+  boxing and boxed `var` parameters) alongside a companion `replace(var slot,
+  new_val)` swap-out primitive for non-optional fields (including `self.field`
+  and structs with `__del__()`). Both preserve whole-struct initialization
+  invariants without partially moved states while unlocking idiomatic
   `Ref<T>`-owned recursive data structures.
+
+### Static partial field moves and move-only local borrows
+
+* **Status**: Deferred (post-0.1, needs dedicated RFC).
+* **Context**: Moving an owned field out of a local non-`__del__` struct (`move
+  s.field`) or taking a scoped local borrow of a move-only field (`var inner =
+  holder.h;`) is currently disallowed because ownership tracking operates at
+  whole-variable granularity and move-only bindings require explicit `move`.
+* **Decision**: Defer both to a dedicated post-0.1 RFC so that partial field
+  move rules (restricting to non-`__del__` structs, tracking moved fields until
+  reassignment or scope exit, and avoiding undefined partially moved states)
+  and scoped local borrows of move-only lvalues can be designed cleanly without
+  complicating `0.1` drop flags or scope-bound exclusivity.
+
+### Escaping closure value and move captures
+
+* **Status**: Proposal (post-0.1, needs dedicated RFC).
+* **Context**: Today, escaping closures may capture immutable Tier 1 `let`
+  values (`int`, `float`, `bool`, `String`, `enum`, `Range`) and
+  `SharedRef<T>`/`WeakRef<T>` handles by value, while capturing owned non-RAII
+  structs or dynamic collections (`Point`, `[int]`, `[K: V]`) or `var`
+  primitives is rejected with `E_BORROW_ESCAPE`.
+* **Decision**: Evaluate explicit capture semantics in a post-0.1 RFC to allow
+  moving owned non-RAII structs and dynamic collections into an escaping
+  closure with zero hidden copy (marking the outer binding moved) and
+  snapshotting `var` primitives by value.
+* **Syntax considerations**: Prefer explicit **capture-list syntax**—such as
+  `[move p, copy q] (x: int) -> ...`—over a leading prefix like `move (x: int)
+  -> ...`, so the syntax clearly expresses moving *values into the closure*
+  rather than moving the closure value itself, and makes per-variable capture
+  modes (`move` vs. `copy`) explicit.
+* **Non-goal**: Keep RAII/move-only types (`__del__()`, `Ref<T>`, `Arena`,
+  `Coroutine<T>`) and arena-backed `proto` handles excluded from escaping
+  closure move-captures so Sapphire continues to avoid Rust's
+  `Fn`/`FnMut`/`FnOnce` callable-trait split.
 
 ### Non-owning `Ref<T>` borrows in function parameters
 
