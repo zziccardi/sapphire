@@ -5,6 +5,6 @@ Parsing program to Parse Tree...
 --- STDERR ---
 
 Syntax Analysis failed with errors:
-Syntax Error [E_SYNTAX]: syntax_error.sp:2:15 - mismatched input ';' expecting {'clone', 'move', 'copy', 'none', 'match', 'true', 'false', 'self', '+', '-', '!', '(', '{', '[', IDENTIFIER, INT_LIT, FLOAT_LIT, STRING_LIT, INTERPOLATED_STRING_LIT}
+Syntax Error [E_SYNTAX]: syntax_error.sp:2:15 - Expected an expression after '=' (found ';').
   Line 2:    let x: int = ;
                           ^

@@ -722,6 +722,7 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
           node=node,
           code="E_FROZEN_LVALUE",
           hint=self.format_frozen_lvalue_hint(frozen),
+          related=self.build_frozen_lvalue_related(frozen),
         )
 
     if isinstance(node, IdentifierNode):

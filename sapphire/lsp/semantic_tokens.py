@@ -259,10 +259,13 @@ class SemanticTokensTypeChecker(TypeChecker):
     node: ASTNode | None = None,
     hint: str | None = None,
     code: str | None = None,
+    related: list[Any] | None = None,
   ) -> None:
     target_node, diagnostic = self._build_lsp_diagnostic(message, 1, node)
     self.lsp_errors.append(diagnostic)
-    super().error(message, node=target_node, hint=hint, code=code)
+    super().error(
+      message, node=target_node, hint=hint, code=code, related=related
+    )
 
   def warning(
     self,
@@ -270,10 +273,13 @@ class SemanticTokensTypeChecker(TypeChecker):
     node: ASTNode | None = None,
     hint: str | None = None,
     code: str | None = None,
+    related: list[Any] | None = None,
   ) -> None:
     target_node, diagnostic = self._build_lsp_diagnostic(message, 2, node)
     self.lsp_warnings.append(diagnostic)
-    super().warning(message, node=target_node, hint=hint, code=code)
+    super().warning(
+      message, node=target_node, hint=hint, code=code, related=related
+    )
 
   def add_token(
     self,

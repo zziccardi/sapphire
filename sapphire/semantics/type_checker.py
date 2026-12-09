@@ -8,7 +8,11 @@ Sapphire language.
 from dataclasses import fields as dataclass_fields
 from typing import Any
 
-from sapphire.common.diagnostics import Diagnostic, format_diagnostic
+from sapphire.common.diagnostics import (
+  Diagnostic,
+  RelatedSpan,
+  format_diagnostic,
+)
 from sapphire.common.errors import SemanticError
 from sapphire.parser.ast import (
   ASTNode,
@@ -88,6 +92,8 @@ class TypeChecker(
     self.moved_symbols: set[VariableSymbol] = set()
     self.uninitialized_symbols: set[VariableSymbol] = set()
     self._mono_depth: int = 0
+    self._instantiation_stack: list[RelatedSpan] = []
+    self._mono_instantiation_notes: dict[int, RelatedSpan] = {}
     self._branch_depth: int = 0
     self._init_assigned_arena_fields: set[str] = set()
     self._init_used_arena_fields: set[str] = set()
@@ -335,6 +341,57 @@ class TypeChecker(
       f"Capture any needed state before the last use of {holder_desc}, "
       f"or mutate '{frozen.root}' after the unwrap block ends."
     )
+
+  def make_related_span(
+    self, message: str, node: ASTNode | None
+  ) -> RelatedSpan | None:
+    """Builds a RelatedSpan from an AST node if it carries line metadata."""
+    if node is None or not getattr(node, "start_line", None):
+      return None
+    return RelatedSpan(
+      message=message,
+      file_path=self.source_file_path,
+      line=node.start_line,
+      column=node.start_column,
+      length=node.length,
+    )
+
+  def build_frozen_lvalue_related(
+    self, frozen: FrozenLvalue
+  ) -> list[RelatedSpan]:
+    """Builds secondary spans showing where a freeze started and ends."""
+    spans: list[RelatedSpan] = []
+    if frozen.kind == "local_borrow":
+      holder = f"'{frozen.holder_name}'" if frozen.holder_name else "borrow"
+      bind_span = self.make_related_span(
+        f"scoped borrow {holder} created here", frozen.bind_node
+      )
+      if bind_span is not None:
+        spans.append(bind_span)
+      last_span = self.make_related_span(
+        f"scoped borrow {holder} last used here", frozen.last_use_node
+      )
+      if last_span is not None:
+        spans.append(last_span)
+    elif frozen.kind in ("if_var", "guard_var"):
+      holder = f"'{frozen.holder_name}'" if frozen.holder_name else "unwrap"
+      bind_span = self.make_related_span(
+        f"mutable unwrap {holder} created here", frozen.bind_node
+      )
+      if bind_span is not None:
+        spans.append(bind_span)
+      last_span = self.make_related_span(
+        f"mutable unwrap {holder} last used here", frozen.last_use_node
+      )
+      if last_span is not None:
+        spans.append(last_span)
+    elif frozen.kind == "for_in":
+      loop_span = self.make_related_span(
+        f"'{frozen.root}' frozen by for-in loop here", frozen.bind_node
+      )
+      if loop_span is not None:
+        spans.append(loop_span)
+    return spans
 
   def has_shared_ref_base(self, node: ASTNode) -> bool:
     """Returns True if *node* or any base in its chain is a SharedRef."""
@@ -715,6 +772,7 @@ class TypeChecker(
     node: ASTNode | None = None,
     hint: str | None = None,
     code: str | None = None,
+    related: list[RelatedSpan] | None = None,
   ) -> Diagnostic:
     """Constructs a structured Diagnostic for an error or warning."""
     diag_node = node if node is not None else self._current_node
@@ -727,6 +785,9 @@ class TypeChecker(
       from sapphire.common.error_codes import classify_error_code
 
       code = str(classify_error_code(message))
+    merged_related: list[RelatedSpan] = list(related) if related else []
+    if severity == "error" and self._instantiation_stack:
+      merged_related.extend(reversed(self._instantiation_stack))
     return Diagnostic(
       severity=severity,
       message=message,
@@ -736,6 +797,7 @@ class TypeChecker(
       length=length,
       hint=hint,
       code=code,
+      related=merged_related,
     )
 
   def _format_diagnostic_entry(
@@ -745,6 +807,7 @@ class TypeChecker(
     node: ASTNode | None = None,
     hint: str | None = None,
     code: str | None = None,
+    related: list[RelatedSpan] | None = None,
   ) -> str:
     """Formats a diagnostic string for an error or warning."""
     diag_node = node if node is not None else self._current_node
@@ -763,11 +826,16 @@ class TypeChecker(
         source_content=self.source_content,
         hint=hint,
         code=code,
+        related=related,
       )
     prefix = f"[{code}] " if code else ""
+    parts = [f"{prefix}{message}"]
+    if related:
+      for rel in related:
+        parts.append(f"  Note: {rel.message}")
     if hint:
-      return f"{prefix}{message}\n  Hint: {hint}"
-    return f"{prefix}{message}"
+      parts.append(f"  Hint: {hint}")
+    return "\n".join(parts)
 
   def error(
     self,
@@ -775,15 +843,21 @@ class TypeChecker(
     node: ASTNode | None = None,
     hint: str | None = None,
     code: str | None = None,
+    related: list[RelatedSpan] | None = None,
   ) -> None:
     """Logs a semantic error."""
     diag = self._make_diagnostic(
-      "error", message, node=node, hint=hint, code=code
+      "error", message, node=node, hint=hint, code=code, related=related
     )
     self.diagnostics.append(diag)
     self.errors.append(
       self._format_diagnostic_entry(
-        "Semantic Error", message, node, hint=diag.hint, code=diag.code
+        "Semantic Error",
+        message,
+        node,
+        hint=diag.hint,
+        code=diag.code,
+        related=diag.related,
       )
     )
 
@@ -793,15 +867,21 @@ class TypeChecker(
     node: ASTNode | None = None,
     hint: str | None = None,
     code: str | None = None,
+    related: list[RelatedSpan] | None = None,
   ) -> None:
     """Logs a non-fatal semantic warning."""
     diag = self._make_diagnostic(
-      "warning", message, node=node, hint=hint, code=code
+      "warning", message, node=node, hint=hint, code=code, related=related
     )
     self.diagnostics.append(diag)
     self.warnings.append(
       self._format_diagnostic_entry(
-        "Warning", message, node, hint=diag.hint, code=diag.code
+        "Warning",
+        message,
+        node,
+        hint=diag.hint,
+        code=diag.code,
+        related=diag.related,
       )
     )
 

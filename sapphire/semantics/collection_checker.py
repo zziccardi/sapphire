@@ -380,6 +380,7 @@ class CollectionChecker:
           f"while it is frozen ({frozen.reason}).",
           code="E_FROZEN_LVALUE",
           hint=hint,
+          related=checker.build_frozen_lvalue_related(frozen),
         )
     elif isinstance(receiver, IdentifierNode):
       sym = checker.symbol_table.lookup(receiver.name)

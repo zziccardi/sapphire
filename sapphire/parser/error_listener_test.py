@@ -212,3 +212,71 @@ class TestErrorListener(unittest.TestCase):
     listener.syntaxError(None, mock_eof, 1, 9, "missing ';'", None)
     self.assertEqual(len(listener.diagnostics), 1)
     self.assertEqual(listener.diagnostics[0].length, 1)
+
+  def _parse_diagnostics(self, code: str):
+    from antlr4 import CommonTokenStream, InputStream
+
+    from sapphire.parser.gen.SapphireLexer import SapphireLexer
+    from sapphire.parser.gen.SapphireParser import SapphireParser
+
+    listener = CustomErrorListener(
+      file_path="test.sp", source_content=code, quiet=True
+    )
+    lexer = SapphireLexer(InputStream(code))
+    lexer.removeErrorListeners()
+    lexer.addErrorListener(listener)
+    parser = SapphireParser(CommonTokenStream(lexer))
+    parser.removeErrorListeners()
+    parser.addErrorListener(listener)
+    parser.program()
+    return listener.diagnostics
+
+  def test_syntax_error_rewrites_common_learner_mistakes(self):
+    # Missing semicolon anchors to end of previous line.
+    d_semi = self._parse_diagnostics("func main() {\n  let x = 1\n  let y = 2;\n}\n")
+    self.assertTrue(
+      any(
+        d.line == 2 and "Expected ';' at end of statement" in d.message
+        for d in d_semi
+      ),
+      [f"{d.line}: {d.message}" for d in d_semi],
+    )
+
+    # Raw ANTLR expression-starter token dump rewritten cleanly.
+    d_expr = self._parse_diagnostics("func main() {\n  let x = ;\n}\n")
+    self.assertTrue(
+      any(
+        "Expected an expression after '='" in d.message
+        and "'clone'" not in d.message
+        for d in d_expr
+      ),
+      [d.message for d in d_expr],
+    )
+
+    # Cross-language keywords: fn, def, class.
+    for kw, expected in (
+      ("fn foo() {}", "Use 'func'"),
+      ("def bar() {}", "Use 'func'"),
+      ("class Point { var x: int; }", "Use 'struct'"),
+    ):
+      diags = self._parse_diagnostics(kw + "\n")
+      self.assertTrue(
+        any(expected in d.message for d in diags),
+        f"{kw!r} -> {[d.message for d in diags]}",
+      )
+
+    # Arrow typo `=>` instead of `->`.
+    d_arrow = self._parse_diagnostics(
+      "func main() {\n  let x = match 1 { 1 => 2, ... -> 3 };\n}\n"
+    )
+    self.assertTrue(
+      any("Use '->'" in d.message for d in d_arrow),
+      [d.message for d in d_arrow],
+    )
+
+    # Missing ':' before return type.
+    d_ret = self._parse_diagnostics("func foo() int {\n  return 1;\n}\n")
+    self.assertTrue(
+      any("Missing ':' before return type 'int'" in d.message for d in d_ret),
+      [d.message for d in d_ret],
+    )

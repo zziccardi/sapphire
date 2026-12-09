@@ -2389,6 +2389,87 @@ func gen(): Coroutine<int> {
     assert c6.diagnostics[0].hint is not None
     self.assertIn("{ ... }", c6.diagnostics[0].hint)
 
+  def test_phase3_related_spans_and_error_type_cascade_suppression(self):
+    from antlr4 import CommonTokenStream, InputStream
+
+    from sapphire.parser.ast_builder import ASTBuilder
+    from sapphire.parser.gen.SapphireLexer import SapphireLexer
+    from sapphire.parser.gen.SapphireParser import SapphireParser
+
+    def _run_checker(code: str) -> TypeChecker:
+      stream = CommonTokenStream(SapphireLexer(InputStream(code)))
+      parser = SapphireParser(stream)
+      tree = parser.program()
+      self.assertEqual(parser.getNumberOfSyntaxErrors(), 0)
+      ast = ASTBuilder().visit(tree)
+      checker = TypeChecker(source_file_path="test.sp", source_content=code)
+      try:
+        checker.check(ast)
+      except SemanticError:
+        pass
+      return checker
+
+    # 1. Local borrow freeze emits related spans for borrow creation & last use.
+    c1 = _run_checker("""
+struct Pos { var x: int; }
+func main() {
+  var a = Pos { x = 1 };
+  let b = a;
+  a.x = 2;
+  print(String.from(b.x));
+}
+""")
+    self.assertEqual(len(c1.diagnostics), 1)
+    rel1 = c1.diagnostics[0].related
+    self.assertEqual(len(rel1), 2)
+    self.assertIn("borrow 'b' created here", rel1[0].message)
+    self.assertEqual(rel1[0].line, 5)
+    self.assertIn("borrow 'b' last used here", rel1[1].message)
+    self.assertEqual(rel1[1].line, 7)
+
+    # 2. Use-after-move emits a related span pointing to the move line.
+    c2 = _run_checker("""
+struct Handle { var id: int; }
+impl Handle { func __del__() {} }
+func main() {
+  let h = Handle { id = 1 };
+  let h2 = move h;
+  print(String.from(h.id));
+}
+""")
+    self.assertEqual(len(c2.diagnostics), 1)
+    rel2 = c2.diagnostics[0].related
+    self.assertEqual(len(rel2), 1)
+    self.assertIn("value 'h' moved here", rel2[0].message)
+    self.assertEqual(rel2[0].line, 6)
+
+    # 3. Module-global reentrancy emits a related span for the callee mutation.
+    c3 = _run_checker("""
+var items: [int] = [1, 2];
+func mutate(xs: [int]) {
+  items.push(3);
+}
+func main() {
+  mutate(items);
+}
+""")
+    self.assertEqual(len(c3.diagnostics), 1)
+    rel3 = c3.diagnostics[0].related
+    self.assertTrue(
+      any("mutated here in 'mutate'" in r.message and r.line == 4 for r in rel3),
+      rel3,
+    )
+
+    # 4. null/nil/None typo gives 'none' hint and does NOT cascade to return error.
+    c4 = _run_checker("""
+func find(): int? {
+  return null;
+}
+""")
+    self.assertEqual(len(c4.diagnostics), 1)
+    self.assertIn("'none'", c4.diagnostics[0].message)
+    self.assertIn("null", c4.diagnostics[0].message)
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -39,6 +39,8 @@ class Type:
 
   def is_compatible(self, other: "Type") -> bool:
     """Returns True if self is compatible with other (e.g. for assignment)."""
+    if isinstance(other, ErrorType):
+      return True
     if isinstance(self, NoneType) and isinstance(other, OptionalType):
       return True
     if isinstance(self, OptionalType) and isinstance(other, OptionalType):
@@ -226,6 +228,31 @@ class Type:
           )
       return True, None
     return True, None
+
+
+class ErrorType(Type):
+  """Poison sentinel type returned after a semantic error to curb cascades."""
+
+  def is_compatible(self, other: "Type") -> bool:
+    return True
+
+  def is_implicitly_copyable_type(
+    self,
+    symbol_table: Any | None = None,
+    _seen: set[str] | None = None,
+  ) -> bool:
+    return True
+
+  def is_explicitly_copyable_type(
+    self,
+    symbol_table: Any | None = None,
+    _seen: set[str] | None = None,
+    _is_top_level: bool = True,
+  ) -> tuple[bool, str | None]:
+    return True, None
+
+  def __repr__(self) -> str:
+    return "<error>"
 
 
 class StringType(Type):

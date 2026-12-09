@@ -705,6 +705,7 @@ class BorrowChecker:
         node=node,
         code="E_FROZEN_LVALUE",
         hint=checker.format_frozen_lvalue_hint(frozen),
+        related=checker.build_frozen_lvalue_related(frozen),
       )
     root_sym = checker.symbol_table.lookup(root)
     if isinstance(root_sym, VariableSymbol) and not root_sym.is_mutable:
@@ -785,6 +786,7 @@ class BorrowChecker:
             node=node,
             code="E_FROZEN_LVALUE",
             hint=checker.format_frozen_lvalue_hint(frozen),
+            related=checker.build_frozen_lvalue_related(frozen),
           )
         root_sym = checker.symbol_table.lookup(root)
         if isinstance(root_sym, VariableSymbol) and not root_sym.is_mutable:

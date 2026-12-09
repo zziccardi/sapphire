@@ -532,6 +532,23 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           expected_param_names[1:] if expected_param_names else []
         )
 
+    def _global_related(root_name: str, writes_only: bool) -> list[Any] | None:
+      node_map = (
+        self.func_global_write_nodes
+        if writes_only
+        else self.func_global_access_nodes
+      )
+      verb = "mutated" if writes_only else "accessed"
+      for k in matching_keys:
+        site = node_map.get((k, root_name))
+        if site is not None:
+          sp = self.make_related_span(
+            f"global '{root_name}' {verb} here in '{k}'", site
+          )
+          if sp is not None:
+            return [sp]
+      return None
+
     for idx, arg in enumerate(node.arguments):
       arg_path = ArenaChecker.get_lvalue_path(self.symbol_table, arg.expr)
       if not arg_path:
@@ -578,6 +595,7 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
             f"accessing '{root}' directly inside the callee while borrowing "
             "it via a parameter."
           ),
+          related=_global_related(root, writes_only=False),
         )
       elif not is_mut_param and any(
         root in callee_transitive_writes.get(k, set()) for k in matching_keys
@@ -593,6 +611,7 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
             f"mutating '{root}' directly inside the callee while borrowing "
             "it via a parameter."
           ),
+          related=_global_related(root, writes_only=True),
         )
 
     if isinstance(node.callee, MemberAccessNode):
@@ -637,6 +656,7 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
                   f"Avoid referencing '{root}' directly inside "
                   f"'{node.callee.member}' (use 'self' instead)."
                 ),
+                related=_global_related(root, writes_only=False),
               )
             elif not is_mut_recv and any(
               root in callee_transitive_writes.get(k, set())
@@ -652,6 +672,7 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
                   f"Avoid mutating '{root}' directly inside "
                   f"'{node.callee.member}' while borrowing '{root}' as 'self'."
                 ),
+                related=_global_related(root, writes_only=True),
               )
 
   def _collect_coroutine_call_borrows(self, node: CallNode) -> None:
