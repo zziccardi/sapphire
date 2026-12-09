@@ -11,6 +11,7 @@ from sapphire.parser.ast import (
   BlockNode,
   CallNode,
   CloneNode,
+  CopyNode,
   ForNode,
   FuncDeclNode,
   FunctionTypeNode,
@@ -673,6 +674,22 @@ class TypeResolverMixin(_TypeCheckerBase):
           ):
             self._mutating_method_names.add(member.func_decl.name)
 
+    self._module_var_struct_types: dict[str, str] = {}
+    for decl in program.declarations:
+      if isinstance(decl, VarDeclNode) and not any(
+        a.name == "extern" for a in decl.annotations
+      ):
+        for idx, name in enumerate(decl.names):
+          tnode = decl.val_types[idx] if idx < len(decl.val_types) else None
+          expr = decl.exprs[idx] if idx < len(decl.exprs) else None
+          s_name = self._extract_struct_name_from_type_node(tnode)
+          if s_name is None:
+            s_name = self._infer_expr_struct_name(
+              expr, self._module_var_struct_types
+            )
+          if s_name is not None:
+            self._module_var_struct_types[name] = s_name
+
     for decl in program.declarations:
       if isinstance(decl, FuncDeclNode):
         self._scan_func_global_accesses(decl.name, decl)
@@ -697,11 +714,13 @@ class TypeResolverMixin(_TypeCheckerBase):
       changed = False
       for f_id, called_set in self.func_direct_calls.items():
         for callee in called_set:
-          matching = [
-            k
-            for k in self.func_direct_globals
-            if k == callee or k.endswith(f".{callee}")
-          ]
+          if callee.startswith("*."):
+            suffix = callee[1:]
+            matching = [
+              k for k in self.func_direct_globals if k.endswith(suffix)
+            ]
+          else:
+            matching = [callee] if callee in self.func_direct_globals else []
           for m in matching:
             before_len = len(self.func_transitive_globals[f_id])
             self.func_transitive_globals[f_id].update(
@@ -803,6 +822,142 @@ class TypeResolverMixin(_TypeCheckerBase):
           if len(cur) > before:
             changed = True
 
+  def _extract_struct_name_from_type(self, type_obj: Any) -> str | None:
+    """Unwraps optional/ref wrappers and returns struct name if StructType."""
+    cur = type_obj
+    while isinstance(cur, (OptionalType, RefType, SharedRefType, WeakRefType)):
+      cur = cur.base_type if isinstance(cur, OptionalType) else cur.inner_type
+    if isinstance(cur, StructType):
+      return cur.name
+    return None
+
+  def _extract_struct_name_from_type_node(self, type_node: Any) -> str | None:
+    """Resolves a TypeNode to a StructType name when statically known."""
+    if type_node is None:
+      return None
+    if isinstance(type_node, OptionalTypeNode):
+      return self._extract_struct_name_from_type_node(type_node.base_type)
+    if isinstance(type_node, BasicTypeNode):
+      if (
+        type_node.name in ("Ref", "SharedRef", "WeakRef")
+        and type_node.type_args
+      ):
+        return self._extract_struct_name_from_type_node(type_node.type_args[0])
+      resolved = self.symbol_table.lookup_type(type_node.name)
+      if isinstance(resolved, StructType):
+        return resolved.name
+    return None
+
+  def _resolve_struct_method_callees(
+    self, struct_name: str, method_name: str
+  ) -> list[str]:
+    """Resolves defining 'Struct.method' key(s), walking parent structs."""
+    st = self.symbol_table.lookup_type(struct_name)
+    if not isinstance(st, StructType):
+      return [f"{struct_name}.{method_name}"]
+
+    seen: set[int] = set()
+
+    def _find(cur: StructType) -> list[str]:
+      if id(cur) in seen:
+        return []
+      seen.add(id(cur))
+      if method_name in cur.methods:
+        return [f"{cur.name}.{method_name}"]
+      parents: list[StructType] = list(cur.parent_types)
+      if not parents and cur.parent_names:
+        for p_name in cur.parent_names:
+          p_t = self.symbol_table.lookup_type(p_name)
+          if isinstance(p_t, StructType):
+            parents.append(p_t)
+      found: list[str] = []
+      for parent in parents:
+        found.extend(_find(parent))
+      return found
+
+    resolved = _find(st)
+    return resolved if resolved else [f"{struct_name}.{method_name}"]
+
+  def _infer_expr_struct_name(
+    self,
+    expr: Any,
+    var_types: dict[str, str],
+    struct_name: str | None = None,
+  ) -> str | None:
+    """Infers the nominal struct name of an expression during Pass 3.5."""
+    if expr is None:
+      return None
+    if isinstance(expr, IdentifierNode):
+      if expr.name == "self":
+        return struct_name
+      if expr.name in var_types:
+        return var_types[expr.name]
+      if expr.name in self._module_var_struct_types:
+        return self._module_var_struct_types[expr.name]
+      sym = self.symbol_table.lookup(expr.name)
+      if isinstance(sym, VariableSymbol):
+        return self._extract_struct_name_from_type(sym.symbol_type)
+      return None
+    if isinstance(expr, StructInitializerNode):
+      st = self.symbol_table.lookup_type(expr.struct_name)
+      return st.name if isinstance(st, StructType) else None
+    if isinstance(expr, CloneNode):
+      return self._infer_expr_struct_name(
+        expr.expr, var_types, struct_name=struct_name
+      )
+    if isinstance(expr, CopyNode):
+      return self._infer_expr_struct_name(
+        expr.expr, var_types, struct_name=struct_name
+      )
+    if isinstance(expr, MoveNode):
+      if expr.name in var_types:
+        return var_types[expr.name]
+      if expr.name in self._module_var_struct_types:
+        return self._module_var_struct_types[expr.name]
+      return None
+    if isinstance(expr, CallNode):
+      if isinstance(expr.callee, IdentifierNode):
+        t = self.symbol_table.lookup_type(expr.callee.name)
+        if isinstance(t, StructType):
+          return t.name
+        sym = self.symbol_table.lookup(expr.callee.name)
+        if isinstance(sym, FunctionSymbol) and isinstance(
+          sym.symbol_type, FunctionType
+        ):
+          return self._extract_struct_name_from_type(
+            sym.symbol_type.return_type
+          )
+      elif isinstance(expr.callee, MemberAccessNode):
+        recv_sn: str | None = None
+        if isinstance(expr.callee.receiver, IdentifierNode):
+          t = self.symbol_table.lookup_type(expr.callee.receiver.name)
+          if isinstance(t, StructType):
+            recv_sn = t.name
+        if recv_sn is None:
+          recv_sn = self._infer_expr_struct_name(
+            expr.callee.receiver, var_types, struct_name=struct_name
+          )
+        if recv_sn is not None:
+          st = self.symbol_table.lookup_type(recv_sn)
+          if isinstance(st, StructType):
+            m_info = st.get_method(expr.callee.member, self.symbol_table)
+            if m_info is not None:
+              return self._extract_struct_name_from_type(
+                m_info.method_type.return_type
+              )
+      return None
+    if isinstance(expr, MemberAccessNode):
+      recv_sn = self._infer_expr_struct_name(
+        expr.receiver, var_types, struct_name=struct_name
+      )
+      if recv_sn is not None:
+        st = self.symbol_table.lookup_type(recv_sn)
+        if isinstance(st, StructType):
+          fld = st.fields.get(expr.member)
+          if fld is not None:
+            return self._extract_struct_name_from_type(fld.field_type)
+    return None
+
   def _scan_func_global_accesses(
     self,
     func_id: str,
@@ -813,8 +968,14 @@ class TypeResolverMixin(_TypeCheckerBase):
     direct_global_writes: set[str] = set()
     direct_calls: set[str] = set()
     local_names: set[str] = {p.name for p in decl.parameters}
+    local_var_types: dict[str, str] = {}
+    for p in decl.parameters:
+      p_sn = self._extract_struct_name_from_type_node(p.param_type)
+      if p_sn is not None:
+        local_var_types[p.name] = p_sn
     if struct_name:
       local_names.add("self")
+      local_var_types["self"] = struct_name
 
     def mark_read(name: str, node: ASTNode) -> None:
       if name in self.module_var_globals and name not in local_names:
@@ -840,7 +1001,10 @@ class TypeResolverMixin(_TypeCheckerBase):
         )
 
     def _callee_param_is_mutable(
-      callee_node: Any, arg_idx: int, arg_name: str | None
+      callee_node: Any,
+      arg_idx: int,
+      arg_name: str | None,
+      recv_struct: str | None = None,
     ) -> bool:
       if isinstance(callee_node, IdentifierNode):
         sym = self.symbol_table.lookup(callee_node.name)
@@ -858,9 +1022,35 @@ class TypeResolverMixin(_TypeCheckerBase):
           if p_idx < len(muts):
             return bool(muts[p_idx])
           return False
+      elif isinstance(callee_node, MemberAccessNode) and recv_struct:
+        st = self.symbol_table.lookup_type(recv_struct)
+        if isinstance(st, StructType):
+          m_info = st.get_method(callee_node.member, self.symbol_table)
+          if m_info is not None:
+            sig = m_info.method_type
+            muts = list(sig.param_mutabilities or [])
+            pnames = list(sig.param_names or [])
+            if sig.has_self and pnames and pnames[0] == "self":
+              muts = muts[1:]
+              pnames = pnames[1:]
+            p_idx = (
+              pnames.index(arg_name)
+              if arg_name and pnames and arg_name in pnames
+              else arg_idx
+            )
+            if p_idx < len(muts):
+              return bool(muts[p_idx])
+            return False
       # Unknown / dynamic / method callee: conservatively assume mutable if
       # parameter signature is not directly resolved here.
       return True
+
+    def _bind_local(name: str, s_name: str | None) -> None:
+      local_names.add(name)
+      if s_name is not None:
+        local_var_types[name] = s_name
+      else:
+        local_var_types.pop(name, None)
 
     def walk(node: Any) -> None:
       if node is None:
@@ -871,54 +1061,92 @@ class TypeResolverMixin(_TypeCheckerBase):
         return
       if isinstance(node, BlockNode):
         saved = set(local_names)
+        saved_types = dict(local_var_types)
         walk(node.statements)
         local_names.clear()
         local_names.update(saved)
+        local_var_types.clear()
+        local_var_types.update(saved_types)
         return
       if isinstance(node, IfNode):
         saved = set(local_names)
+        saved_types = dict(local_var_types)
         for b in node.bindings:
           if b.is_mutable:
             mark_write(b.expr, node)
           walk(b.expr)
-          for n in b.let_names or [b.let_name]:
-            local_names.add(n)
+          b_sn = self._infer_expr_struct_name(
+            b.expr, local_var_types, struct_name=struct_name
+          )
+          names = b.let_names or [b.let_name]
+          for n in names:
+            _bind_local(n, b_sn if len(names) == 1 else None)
         walk(node.condition)
         walk(node.then_block)
         local_names.clear()
         local_names.update(saved)
+        local_var_types.clear()
+        local_var_types.update(saved_types)
         walk(node.else_block)
         return
       if isinstance(node, GuardStmtNode):
+        saved_for_else = set(local_names)
+        saved_types_for_else = dict(local_var_types)
         for clause in node.clauses:
           if clause.binding is not None:
             if clause.binding.is_mutable:
               mark_write(clause.binding.expr, node)
             walk(clause.binding.expr)
-            for n in clause.binding.let_names or [clause.binding.let_name]:
-              local_names.add(n)
+            b_sn = self._infer_expr_struct_name(
+              clause.binding.expr, local_var_types, struct_name=struct_name
+            )
+            names = clause.binding.let_names or [clause.binding.let_name]
+            for n in names:
+              _bind_local(n, b_sn if len(names) == 1 else None)
           elif clause.condition is not None:
             walk(clause.condition)
+        post_guard = set(local_names)
+        post_guard_types = dict(local_var_types)
+        local_names.clear()
+        local_names.update(saved_for_else)
+        local_var_types.clear()
+        local_var_types.update(saved_types_for_else)
         walk(node.else_block)
+        local_names.clear()
+        local_names.update(post_guard)
+        local_var_types.clear()
+        local_var_types.update(post_guard_types)
         return
       if isinstance(node, ForNode):
         walk(node.iterable)
         saved = set(local_names)
+        saved_types = dict(local_var_types)
         if node.key_var:
-          local_names.add(node.key_var)
+          _bind_local(node.key_var, None)
         if node.val_var:
-          local_names.add(node.val_var)
+          _bind_local(node.val_var, None)
         walk(node.block)
         local_names.clear()
         local_names.update(saved)
+        local_var_types.clear()
+        local_var_types.update(saved_types)
         return
       if isinstance(node, VarDeclNode):
         for e in node.exprs:
           if node.is_mutable:
             mark_write(e, node)
           walk(e)
-        for n in node.names:
-          local_names.add(n)
+        for idx, n in enumerate(node.names):
+          tnode = (
+            node.val_types[idx] if idx < len(node.val_types) else None
+          )
+          expr = node.exprs[idx] if idx < len(node.exprs) else None
+          s_name = self._extract_struct_name_from_type_node(tnode)
+          if s_name is None:
+            s_name = self._infer_expr_struct_name(
+              expr, local_var_types, struct_name=struct_name
+            )
+          _bind_local(n, s_name)
         return
       if isinstance(node, AssignmentNode):
         for tgt in node.targets:
@@ -937,11 +1165,15 @@ class TypeResolverMixin(_TypeCheckerBase):
         return
       if isinstance(node, LambdaNode):
         saved = set(local_names)
+        saved_types = dict(local_var_types)
         for p in node.parameters:
-          local_names.add(p.name)
+          p_sn = self._extract_struct_name_from_type_node(p.param_type)
+          _bind_local(p.name, p_sn)
         walk(node.body)
         local_names.clear()
         local_names.update(saved)
+        local_var_types.clear()
+        local_var_types.update(saved_types)
         return
       if isinstance(node, IdentifierNode):
         mark_read(node.name, node)
@@ -949,6 +1181,7 @@ class TypeResolverMixin(_TypeCheckerBase):
       if isinstance(node, CallNode):
         if node.arena_expr is not None:
           mark_write(node.arena_expr, node)
+        recv_struct: str | None = None
         if isinstance(node.callee, IdentifierNode):
           callee_name = node.callee.name
           if callee_name in local_names:
@@ -956,33 +1189,68 @@ class TypeResolverMixin(_TypeCheckerBase):
           elif callee_name in self.module_var_globals:
             mark_read(callee_name, node)
             self.func_has_dynamic.add(func_id)
+          elif isinstance(
+            self.symbol_table.lookup_type(callee_name), StructType
+          ):
+            direct_calls.update(
+              self._resolve_struct_method_callees(callee_name, "__init__")
+            )
           else:
             direct_calls.add(callee_name)
         elif isinstance(node.callee, MemberAccessNode):
           walk(node.callee.receiver)
           m_name = node.callee.member
-          is_mut_method = m_name in self._mutating_method_names or (
-            m_name == "filter"
-            and any(a.name == "in_place" for a in node.arguments)
+          recv = node.callee.receiver
+          is_static_struct = (
+            isinstance(recv, IdentifierNode)
+            and recv.name not in local_names
+            and isinstance(
+              self.symbol_table.lookup_type(recv.name), StructType
+            )
           )
-          if is_mut_method:
-            mark_write(node.callee.receiver, node)
-          if (
-            isinstance(node.callee.receiver, IdentifierNode)
-            and node.callee.receiver.name == "self"
-            and struct_name
-          ):
-            direct_calls.add(f"{struct_name}.{m_name}")
-          elif isinstance(node.callee.receiver, IdentifierNode):
-            direct_calls.add(f"{node.callee.receiver.name}.{m_name}")
-            direct_calls.add(m_name)
+          is_module_call = (
+            isinstance(recv, IdentifierNode)
+            and recv.name not in local_names
+            and isinstance(self.symbol_table.lookup(recv.name), ModuleSymbol)
+          )
+          if is_static_struct and isinstance(recv, IdentifierNode):
+            recv_struct = recv.name
+            direct_calls.update(
+              self._resolve_struct_method_callees(recv.name, m_name)
+            )
+          elif is_module_call:
+            pass
           else:
-            direct_calls.add(m_name)
+            recv_struct = self._infer_expr_struct_name(
+              recv, local_var_types, struct_name=struct_name
+            )
+            if recv_struct is not None:
+              direct_calls.update(
+                self._resolve_struct_method_callees(recv_struct, m_name)
+              )
+            else:
+              direct_calls.add(f"*.{m_name}")
+          is_mut_method: bool | None = None
+          if recv_struct is not None:
+            st = self.symbol_table.lookup_type(recv_struct)
+            if isinstance(st, StructType):
+              m_info = st.get_method(m_name, self.symbol_table)
+              if m_info is not None:
+                is_mut_method = m_info.modifier == "var"
+          if is_mut_method is None:
+            is_mut_method = m_name in self._mutating_method_names or (
+              m_name == "filter"
+              and any(a.name == "in_place" for a in node.arguments)
+            )
+          if is_mut_method:
+            mark_write(recv, node)
         else:
           walk(node.callee)
           self.func_has_dynamic.add(func_id)
         for idx, arg in enumerate(node.arguments):
-          if _callee_param_is_mutable(node.callee, idx, arg.name):
+          if _callee_param_is_mutable(
+            node.callee, idx, arg.name, recv_struct=recv_struct
+          ):
             mark_write(arg.expr, node)
           walk(arg.expr)
         return

@@ -506,6 +506,86 @@ class TestTypeCheckerCoroutines(TypeCheckerTestBase, unittest.TestCase):
     }
     """)
 
+  def test_coro1_var_primitive_pass_by_value_not_borrowed(self):
+    """Verifies CORO-1: pass-by-value var primitives do not borrow the stack."""
+    # 1. Outer coroutine assigned from inner var primitive (by-value param)
+    self._check("""
+    struct Holder { var co: Coroutine<int>; }
+    func gen(start: int): Coroutine<int> {
+      yield start;
+    }
+    func main(): Holder {
+      var outer_co: Coroutine<int>? = none;
+      {
+        var n = 10;
+        outer_co = gen(n);
+      }
+      var m = 20;
+      return Holder { co = gen(m) };
+    }
+    """)
+
+    # 2. Primitive field of local var struct passed by value (and named arg)
+    self._check("""
+    struct Counter { var count: int; }
+    struct Holder { var co: Coroutine<int>; }
+    func gen(start: int): Coroutine<int> {
+      yield start;
+    }
+    func make(): Holder {
+      var c = Counter { count = 7 };
+      let _co = gen(start = c.count);
+      return Holder { co = gen(c.count) };
+    }
+    """)
+
+    # 3. Negative: var primitive parameter MUST still be tracked as a borrow
+    with self.assertRaises(SemanticError) as ctx_var:
+      self._check("""
+      struct Holder { var co: Coroutine<int>; }
+      func gen_mut(var n: int): Coroutine<int> {
+        n += 1;
+        yield n;
+      }
+      func make(): Holder {
+        var n = 10;
+        return Holder { co = gen_mut(n) };
+      }
+      """)
+    self.assertIn("borrowing local variable 'n'", str(ctx_var.exception))
+
+    # 4. Negative: non-primitive reference argument MUST still be rejected
+    with self.assertRaises(SemanticError) as ctx_ref:
+      self._check("""
+      struct Holder { var co: Coroutine<int>; }
+      func gen_arr(items: [int]): Coroutine<int> {
+        yield items[0];
+      }
+      func make(): Holder {
+        let items = [1, 2, 3];
+        return Holder { co = gen_arr(items) };
+      }
+      """)
+    self.assertIn("borrowing local variable 'items'", str(ctx_ref.exception))
+
+    # 5. Negative: method receiver self is still borrowed even with int arg
+    with self.assertRaises(SemanticError) as ctx_self:
+      self._check("""
+      struct Agent { var hp: int; }
+      struct Holder { var co: Coroutine<int>; }
+      impl Agent {
+        func stream(delta: int): Coroutine<int> {
+          yield self.hp + delta;
+        }
+      }
+      func make(): Holder {
+        var a = Agent { hp = 10 };
+        var d = 5;
+        return Holder { co = a.stream(d) };
+      }
+      """)
+    self.assertIn("borrowing local variable 'a'", str(ctx_self.exception))
+
 
 if __name__ == "__main__":
   unittest.main()

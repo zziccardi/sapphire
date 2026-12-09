@@ -486,33 +486,42 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
     """Rejects passing mutable non-primitive globals that the callee mutates
     (or reads when passed mutably).
     """
-    callee_id = None
+    callee_transitive = self.func_transitive_globals
+    callee_transitive_writes = self.func_transitive_global_writes
+    callee_dynamic = self.func_transitive_dynamic
+    matching_keys: list[str] = []
     is_known_func = False
-    if isinstance(node.callee, IdentifierNode):
+    if is_constructor and isinstance(node.callee, IdentifierNode):
+      ctor_t = self.symbol_table.lookup_type(node.callee.name)
+      if isinstance(ctor_t, StructType):
+        is_known_func = True
+        matching_keys = [
+          k
+          for k in self._resolve_struct_method_callees(ctor_t.name, "__init__")
+          if k in callee_transitive
+        ]
+    elif isinstance(node.callee, IdentifierNode):
       callee_id = node.callee.name
       callee_sym = self.symbol_table.lookup(callee_id)
       if isinstance(callee_sym, FunctionSymbol):
         is_known_func = True
+      if callee_id in callee_transitive:
+        matching_keys = [callee_id]
     elif isinstance(node.callee, MemberAccessNode):
       recv_t = self.node_types.get(node.callee.receiver)
-      if isinstance(recv_t, StructType):
-        callee_id = f"{recv_t.name}.{node.callee.member}"
-      else:
-        callee_id = node.callee.member
+      recv_sn = self._extract_struct_name_from_type(recv_t)
       is_known_func = True
-
-    callee_transitive = self.func_transitive_globals
-    callee_transitive_writes = self.func_transitive_global_writes
-    callee_dynamic = self.func_transitive_dynamic
-    matching_keys = (
-      [
-        k
-        for k in callee_transitive
-        if k == callee_id or k.endswith(f".{callee_id}")
-      ]
-      if callee_id
-      else []
-    )
+      if recv_sn is not None:
+        matching_keys = [
+          k
+          for k in self._resolve_struct_method_callees(
+            recv_sn, node.callee.member
+          )
+          if k in callee_transitive
+        ]
+      elif recv_t is None or isinstance(recv_t, TraitType):
+        suffix = f".{node.callee.member}"
+        matching_keys = [k for k in callee_transitive if k.endswith(suffix)]
     has_dynamic_callee = not is_known_func or any(
       k in callee_dynamic for k in matching_keys
     )
@@ -675,7 +684,9 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
                 related=_global_related(root, writes_only=True),
               )
 
-  def _collect_coroutine_call_borrows(self, node: CallNode) -> None:
+  def _collect_coroutine_call_borrows(
+    self, node: CallNode, signature: FunctionType | None = None
+  ) -> None:
     """Records local stack variables borrowed by a returned Coroutine<T>."""
     coro_borrows: set[str] = set()
     if isinstance(node.callee, MemberAccessNode):
@@ -697,7 +708,58 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           self.symbol_table, node.callee.receiver, self
         )
       )
-    for arg in node.arguments:
+
+    expected_param_types: list[Type] = (
+      list(signature.param_types) if signature is not None else []
+    )
+    expected_param_names: list[str] = (
+      list(signature.param_names)
+      if signature is not None and signature.param_names
+      else []
+    )
+    expected_param_muts: list[bool] = (
+      list(signature.param_mutabilities)
+      if signature is not None and signature.param_mutabilities
+      else []
+    )
+    callee_res = (
+      self.context.get_member(node.callee)
+      if isinstance(node.callee, MemberAccessNode)
+      else None
+    )
+    is_qualified_anc = (
+      callee_res is not None and callee_res.is_qualified_ancestor_call
+    )
+    has_implicit_self = (
+      signature is not None
+      and signature.has_self
+      and not is_qualified_anc
+      and isinstance(node.callee, MemberAccessNode)
+      and bool(expected_param_names)
+      and expected_param_names[0] == "self"
+      and len(expected_param_types) == len(expected_param_names)
+    )
+    if has_implicit_self:
+      expected_param_types = expected_param_types[1:]
+      expected_param_names = expected_param_names[1:]
+      expected_param_muts = (
+        expected_param_muts[1:] if expected_param_muts else []
+      )
+
+    for idx, arg in enumerate(node.arguments):
+      param_idx = idx
+      if arg.name and expected_param_names and arg.name in expected_param_names:
+        param_idx = expected_param_names.index(arg.name)
+      param_type = (
+        expected_param_types[param_idx]
+        if param_idx < len(expected_param_types)
+        else None
+      )
+      param_is_var = (
+        expected_param_muts[param_idx]
+        if param_idx < len(expected_param_muts)
+        else False
+      )
       a_path = ArenaChecker.get_lvalue_path(self.symbol_table, arg.expr)
       if a_path:
         root, _ = a_path
@@ -706,13 +768,18 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           isinstance(a_sym, VariableSymbol)
           and a_sym.scope_defined is not None
           and a_sym.scope_defined.parent is not None
-          and (
-            ArenaChecker.is_reference_type(a_sym.symbol_type)
-            or a_sym.is_mutable
-          )
         ):
-          coro_borrows.add(a_sym.name)
-          coro_borrows.update(a_sym.stack_borrow_symbols)
+          eff_type = (
+            param_type if param_type is not None else a_sym.symbol_type
+          )
+          is_borrowed = (
+            param_is_var
+            or ArenaChecker.is_reference_type(eff_type)
+            or (signature is None and a_sym.is_mutable)
+          )
+          if is_borrowed:
+            coro_borrows.add(a_sym.name)
+            coro_borrows.update(a_sym.stack_borrow_symbols)
       coro_borrows.update(
         ArenaChecker.collect_stack_borrow_symbols(
           self.symbol_table, arg.expr, self
@@ -821,7 +888,7 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
         ret_type = OptionalType(ret_type)
 
     if isinstance(ret_type, CoroutineType):
-      self._collect_coroutine_call_borrows(node)
+      self._collect_coroutine_call_borrows(node, signature)
 
     return ret_type
 
