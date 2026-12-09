@@ -101,6 +101,7 @@ class TypeChecker(
     self._current_node: ASTNode | None = None
     self._hit_import_cycle: bool = False
     self._in_monomorphization: bool = False
+    self._layouts_resolved: bool = False
     self._reported_lsp_import_sites: set[tuple[str, int, int]] = set()
     self._reported_recursive_struct_cycles: set[frozenset[str]] = set()
     self.program: ProgramNode | None = None
@@ -710,6 +711,7 @@ class TypeChecker(
     # Pass 3: Resolve struct layouts and module-level let constants in source
     # order
     self._resolve_struct_layouts(program)
+    self._layouts_resolved = True
 
     # Pass 3.25: Enforce local @arena_safe contract on trait implementations
     self._validate_trait_arena_safety(program)

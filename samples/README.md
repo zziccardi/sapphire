@@ -46,6 +46,7 @@ sapphire samples/overview.sp -t lua
 | [destructors.sp](destructors.sp) | Deterministic LIFO destructors (`__del__`) |
 | [raii_resource_demo.sp](raii_resource_demo.sp) | Scope-bound RAII resource cleanup and explicit `move` |
 | [coroutine_demo.sp](coroutine_demo.sp) | Stackless `Coroutine<T>` generators and `yield` |
+| [producer_consumer.sp](producer_consumer.sp) | Cooperative producer/consumer with generic `RingBuffer<T>` and backpressure |
 
 ## Game dev, apps & host interop
 

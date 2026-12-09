@@ -339,3 +339,171 @@ class TestGenerics(unittest.TestCase):
     tc.check(ast)
     self.assertIsNotNone(tc.symbol_table.lookup("identity__int"))
     self.assertEqual(mod_sym.exports["identity__int"].name, "identity__int")
+
+  def test_generic_struct_in_multiple_function_signatures(self):
+    """Verifies generic structs with impls can appear in multiple signatures."""
+    code = """
+    struct Box<T> {
+      var val: T;
+    }
+
+    impl Box<T> {
+      func __init__(val: T) {
+        self.val = val;
+      }
+
+      func get(): T {
+        return copy self.val;
+      }
+
+      var func set(val: T) {
+        self.val = copy val;
+      }
+    }
+
+    func read_box(b: Box<int>): int {
+      return b.get();
+    }
+
+    func bump_box(delta: int, var b: Box<int>): Box<int> {
+      b.set(b.get() + delta);
+      return Box<int>(val = b.get());
+    }
+
+    func main() {
+      var b = Box<int>(val = 10);
+      let c = bump_box(5, b);
+      let total = read_box(b) + read_box(c);
+    }
+    """
+    ast = self._check(code)
+    py_code = PythonTranspiler().transpile(ast)
+    self.assertIn("class Box__int", py_code)
+    lua_code = LuaTranspiler().transpile(ast)
+    self.assertIn("Box__int", lua_code)
+
+  def test_generic_struct_in_trait_and_impl_signatures(self):
+    """Verifies generic structs in trait and other impl method signatures."""
+    code = """
+    struct Wrapper<T> {
+      var value: T;
+    }
+
+    impl Wrapper<T> {
+      func unwrap(): T {
+        return copy self.value;
+      }
+    }
+
+    trait Reader {
+      func extract(w: Wrapper<int>): int;
+    }
+
+    struct IntReader {}
+
+    impl Reader for IntReader {
+      func extract(w: Wrapper<int>): int {
+        return w.unwrap();
+      }
+    }
+
+    impl IntReader {
+      func double_extract(w: Wrapper<int>): int {
+        return self.extract(w) * 2;
+      }
+    }
+
+    func main() {
+      let r = IntReader {};
+      let w = Wrapper<int> { value = 21 };
+      let res = r.double_extract(w);
+    }
+    """
+    ast = self._check(code)
+    py_code = PythonTranspiler().transpile(ast)
+    self.assertIn("class Wrapper__int", py_code)
+    lua_code = LuaTranspiler().transpile(ast)
+    self.assertIn("Wrapper__int", lua_code)
+
+  def test_pre_pass3_monomorphized_struct_layout_and_arena_safety(self):
+    """Verifies deferred @arena_safe, arena ordering, and parent inheritance."""
+    # 1. @arena_safe triggers exactly once (no duplicate, no false negative)
+    #    even when a generic struct wraps a concrete struct holding a proto.
+    arena_code = """
+    trait HeapOnly {
+      func ping(): int;
+    }
+
+    proto Node {
+      var id: int;
+    }
+
+    struct ProtoHolder {
+      var node: Node;
+    }
+
+    struct Holder<T> {
+      var inner: T;
+    }
+
+    impl HeapOnly for Holder<T> {
+      func ping(): int {
+        return 1;
+      }
+    }
+
+    func accept(h: Holder<ProtoHolder>): int {
+      return h.ping();
+    }
+    """
+    with self.assertRaises(SemanticError) as ctx:
+      self._check(arena_code)
+    err_msg = str(ctx.exception)
+    self.assertEqual(err_msg.count("cannot implement heap-safe trait"), 1)
+
+    # 2. Arena field ordering still enforced when concrete ProtoHolder is laid
+    #    out in Pass 3 after Holder<ProtoHolder> was monomorphized in Pass 1.
+    ordering_code = """
+    proto Node {
+      var id: int;
+    }
+
+    struct ProtoHolder {
+      var node: Node;
+    }
+
+    struct BadOrder<T> {
+      var payload: T;
+      var arena: Arena;
+    }
+
+    func touch(b: BadOrder<ProtoHolder>) {}
+    """
+    with self.assertRaises(SemanticError) as order_ctx:
+      self._check(ordering_code)
+    self.assertIn(
+      "must be declared before prototype-referencing field",
+      str(order_ctx.exception),
+    )
+
+    # 3. Generic struct inheriting a concrete parent backfills parent fields.
+    inherit_code = """
+    struct Base {
+      var tag: int;
+    }
+
+    struct Tagged<T>: Base {
+      var value: T;
+    }
+
+    func read_tag(t: Tagged<int>): int {
+      return t.tag + t.value;
+    }
+
+    func main() {
+      let t = Tagged<int> { tag = 10, value = 32 };
+      let total = read_tag(t);
+    }
+    """
+    self._check(inherit_code)
+

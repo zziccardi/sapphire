@@ -200,6 +200,7 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_generic_function_specialization": 42,
         "test_generic_function_type_param_and_inference": 42,
         "test_generic_struct_with_optional_and_array": 30,
+        "test_generic_struct_passed_across_functions": 42,
     },
     "traits_polymorphism_test.sp": {
         "test_polymorphic_trait_call": 303,
