@@ -23,6 +23,9 @@ describe('markdown helpers', () => {
     expect(rewriteMarkdownHref('python_comparison.md')).toBe('/compare/python');
     expect(rewriteMarkdownHref('rust_comparison.md')).toBe('/compare/rust');
     expect(rewriteMarkdownHref('https://example.com')).toBe('https://example.com');
+    expect(
+      rewriteMarkdownHref('https://zziccardi.github.io/sapphire/playground/?sample=arena_demo'),
+    ).toBe('/playground/?sample=arena_demo');
   });
 
   it('strips nested or malformed HTML tags safely in slugify', () => {

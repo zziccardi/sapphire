@@ -53,6 +53,7 @@ sapphire samples/overview.sp -t lua
 | Sample | What it demonstrates |
 | :--- | :--- |
 | [love2d_demo.sp](love2d_demo.sp) | Love2D host bindings (`@extern` / `@export`) targeting Lua 5.1 |
+| [love2d_showcase.sp](love2d_showcase.sp) | Love2D hot-reload showcase with `proto`/`clone` drones in an `Arena` and `@on_reload` toast |
 | [game_loop.sp](game_loop.sp) | Love2D-style `load` / `update` / `draw` game loop architecture |
 | [simulation.sp](simulation.sp) | Multi-entity simulation combining traits, arenas, and state updates |
 | [python_interop.sp](python_interop.sp) | Calling into Python host runtime APIs via `@extern` |
