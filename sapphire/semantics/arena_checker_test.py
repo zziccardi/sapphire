@@ -444,5 +444,59 @@ class TestArenaChecker(unittest.TestCase):
         ArenaChecker.type_can_hold_arena_ref(arena_trait, is_box_check=False)
     )
 
+  def test_phase1_helpers_own_arena_params_and_stack_borrow_types(self):
+    """Covers type_owns_arena, symbol_outlives param pair, and stack borrow types."""
+    from sapphire.semantics.borrow_checker import BorrowChecker
+    from sapphire.semantics.symbol_table import (
+        CoroutineType,
+        FunctionType,
+        StructField,
+    )
+
+    # 1. type_owns_arena
+    self.assertTrue(ArenaChecker.type_owns_arena(ArenaType()))
+    self.assertTrue(ArenaChecker.type_owns_arena(OptionalType(ArenaType())))
+    holder_t = StructType("World")
+    holder_t.fields["arena"] = StructField("arena", ArenaType(), is_mutable=True)
+    self.assertTrue(ArenaChecker.type_owns_arena(holder_t))
+    plain_t = StructType("Stats")
+    plain_t.fields["total"] = StructField(
+        "total", PrimitiveType("int"), is_mutable=True
+    )
+    self.assertFalse(ArenaChecker.type_owns_arena(plain_t))
+
+    # 2. BorrowChecker.type_can_hold_stack_borrow
+    self.assertFalse(BorrowChecker.type_can_hold_stack_borrow(PrimitiveType("int")))
+    self.assertFalse(BorrowChecker.type_can_hold_stack_borrow(plain_t))
+    self.assertTrue(
+        BorrowChecker.type_can_hold_stack_borrow(
+            FunctionType([], PrimitiveType("int"))
+        )
+    )
+    self.assertTrue(
+        BorrowChecker.type_can_hold_stack_borrow(
+            CoroutineType(PrimitiveType("int"))
+        )
+    )
+    cb_holder = StructType("CbHolder")
+    cb_holder.fields["cb"] = StructField(
+        "cb", FunctionType([], PrimitiveType("int")), is_mutable=True
+    )
+    self.assertTrue(BorrowChecker.type_can_hold_stack_borrow(cb_holder))
+
+    # 3. symbol_outlives does not compare decl_order across borrowed func inputs
+    st = SymbolTable()
+    st.enter_scope()
+    p1 = VariableSymbol("out", plain_t, is_mutable=True, is_parameter=True)
+    p2 = VariableSymbol("a", ArenaType(), is_mutable=True, is_parameter=True)
+    local_a = VariableSymbol("local_a", ArenaType(), is_mutable=True)
+    st.define("out", p1)
+    st.define("a", p2)
+    st.define("local_a", local_a)
+    self.assertFalse(ArenaChecker.symbol_outlives(p1, p2))
+    self.assertFalse(ArenaChecker.symbol_outlives(p2, p1))
+    self.assertTrue(ArenaChecker.symbol_outlives(p1, local_a))
+
+
 
 

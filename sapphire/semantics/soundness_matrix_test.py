@@ -383,6 +383,323 @@ class TestSoundnessMatrix(unittest.TestCase):
     """
     self._assert_compile_error(code, "external")
 
+  def test_uaf1_spawn_into_var_sink_from_inner_arena_rejected(self):
+    code = """
+    proto Goblin { var hp: int; }
+    func spawn_into(var out: [Goblin], var a: Arena) {
+      out.push(Goblin { hp = 10 } in a);
+    }
+    func bad(): int {
+      var out: [Goblin] = [];
+      {
+        var inner_a = Arena();
+        spawn_into(out, inner_a);
+      }
+      return out[0].hp;
+    }
+    """
+    self._assert_compile_error(code, "nested arena 'inner_a'")
+
+  def test_uaf1_return_value_from_inner_arena_arg_rejected(self):
+    code = """
+    proto Goblin { var hp: int; }
+    func make_goblin(var a: Arena): Goblin {
+      return Goblin { hp = 10 } in a;
+    }
+    func bad(): int {
+      var g: Goblin? = none;
+      {
+        var inner_a = Arena();
+        g = make_goblin(inner_a);
+      }
+      if let x ?= g { return x.hp; }
+      return 0;
+    }
+    """
+    self._assert_compile_error(code, "nested arena 'inner_a'")
+
+  def test_uaf1_clone_between_arenas_direction_checked(self):
+    base = """
+    proto Goblin { var hp: int; }
+    func clone_between(var dst: Arena, var src: Arena) {
+      let g = Goblin { hp = 1 } in src;
+      let c = clone g in dst;
+    }
+    func clone_into(var dst: Arena, base: Goblin) {
+      let c = clone base in dst;
+    }
+    """
+    bad = base + """
+    func bad() {
+      var outer_a = Arena();
+      {
+        var inner_a = Arena();
+        clone_between(outer_a, inner_a);
+      }
+    }
+    """
+    self._assert_compile_error(bad, "shorter-lived Arena 'inner_a'")
+
+    bad_proto = base + """
+    func bad_proto() {
+      var outer_a = Arena();
+      {
+        var inner_a = Arena();
+        let g = Goblin { hp = 1 } in inner_a;
+        clone_into(outer_a, g);
+      }
+    }
+    """
+    self._assert_compile_error(bad_proto, "shorter-lived Arena 'inner_a'")
+
+    good = base + """
+    func good() {
+      var a1 = Arena();
+      var a2 = Arena();
+      clone_between(a2, a1);
+      let g = Goblin { hp = 1 } in a1;
+      {
+        var inner_a = Arena();
+        clone_into(inner_a, g);
+      }
+    }
+    """
+    self._assert_compiles(good)
+
+  def test_fp1_stack_containers_hold_refs_from_multiple_arenas(self):
+    code = """
+    proto Goblin { var hp: int; var target: Goblin? = none; }
+    struct Bag { var first: Goblin? = none; var second: Goblin? = none; }
+    func good(): int {
+      var a1 = Arena();
+      let g1 = Goblin { hp = 10 } in a1;
+      {
+        var a2 = Arena();
+        let g2 = Goblin { hp = 20 } in a2;
+        var visible: [Goblin] = [];
+        visible.push(g1);
+        visible.push(g2);
+        var bag = Bag { first = g1, second = none };
+        bag.second = g2;
+        return visible[0].hp + visible[1].hp;
+      }
+    }
+    """
+    self._assert_compiles(code)
+
+    bad_proto_mutation = """
+    proto Goblin { var hp: int; var target: Goblin? = none; }
+    struct Bag { var first: Goblin? = none; }
+    func bad() {
+      var a1 = Arena();
+      var g1 = Goblin { hp = 10 } in a1;
+      {
+        var a2 = Arena();
+        let g2 = Goblin { hp = 20 } in a2;
+        g1.target = g2;
+      }
+    }
+    """
+    self._assert_compile_error(bad_proto_mutation, "shorter-lived Arena 'a2'")
+
+  def test_fp3_capturing_closure_alongside_non_closure_var_sink(self):
+    code = """
+    struct Stats { var total: int; }
+    func apply_int(var total: int, f: () -> int) {
+      total = total + f();
+    }
+    func apply_stats(var s: Stats, f: () -> int) {
+      s.total = s.total + f();
+    }
+    func good(): int {
+      var total = 0;
+      var stats = Stats { total = 0 };
+      {
+        var delta = 5;
+        apply_int(total, () -> delta);
+        apply_stats(stats, () -> delta);
+      }
+      return total + stats.total;
+    }
+    """
+    self._assert_compiles(code)
+
+    bad_holder = """
+    struct Holder { var cb: (() -> int)?; }
+    func store_cb(var h: Holder, f: () -> int) {
+      h.cb = f;
+    }
+    func bad() {
+      var h = Holder { cb = none };
+      {
+        var delta = 5;
+        store_cb(h, () -> delta);
+      }
+    }
+    """
+    self._assert_compile_error(bad_holder, "cannot escape")
+
+  def test_fp4_destructible_var_param_before_arena_param(self):
+    base = """
+    proto Goblin { var hp: int; }
+    struct Bag { var g: Goblin? = none; }
+    impl Bag {
+      func __del__() {}
+    }
+    func spawn_into(var out: Bag, var a: Arena) {
+      out.g = Goblin { hp = 7 } in a;
+    }
+    """
+    good = base + """
+    func good() {
+      var a = Arena();
+      var b = Bag { g = none };
+      spawn_into(b, a);
+    }
+    """
+    self._assert_compiles(good)
+
+    bad_order = base + """
+    func bad() {
+      var b = Bag { g = none };
+      var a = Arena();
+      spawn_into(b, a);
+    }
+    """
+    self._assert_compile_error(bad_order, "later-declared arena 'a'")
+
+  def test_fp5_frame_arena_reset_loop_and_branch_rebind(self):
+    good = """
+    proto Goblin { var hp: int; }
+    func game_loop(): int {
+      var frame = Arena();
+      var active = Goblin { hp = 1 } in frame;
+      var i = 0;
+      while i < 3 {
+        let prev = active.hp;
+        frame = Arena();
+        active = Goblin { hp = prev + 1 } in frame;
+        i = i + 1;
+      }
+      if i > 1 {
+        frame = Arena();
+        active = Goblin { hp = 99 } in frame;
+      }
+      return active.hp;
+    }
+    """
+    self._assert_compiles(good)
+
+    bad_in_loop = """
+    proto Goblin { var hp: int; }
+    func bad_loop(): int {
+      var frame = Arena();
+      var active = Goblin { hp = 1 } in frame;
+      var i = 0;
+      while i < 3 {
+        let prev = active.hp;
+        frame = Arena();
+        i = i + 1;
+      }
+      return 0;
+    }
+    """
+    self._assert_compile_error(bad_in_loop, "Cannot reset Arena 'frame'")
+
+    bad_continue = """
+    proto Goblin { var hp: int; }
+    func bad_continue(flag: bool): int {
+      var frame = Arena();
+      var active = Goblin { hp = 1 } in frame;
+      var i = 0;
+      while i < 3 {
+        let prev = active.hp;
+        if flag {
+          frame = Arena();
+          continue;
+        }
+        i = i + 1;
+      }
+      return 0;
+    }
+    """
+    self._assert_compile_error(bad_continue, "Cannot reset Arena 'frame'")
+
+    bad_after_loop = """
+    proto Goblin { var hp: int; }
+    func bad_after(): int {
+      var frame = Arena();
+      var active = Goblin { hp = 1 } in frame;
+      for i in range(0, 3) {
+        frame = Arena();
+      }
+      return active.hp;
+    }
+    """
+    self._assert_compile_error(bad_after_loop, "reassigned or reset")
+
+  def test_fp6_terminating_branch_arena_move_does_not_poison_siblings(self):
+    code = """
+    proto Goblin { var hp: int; }
+    func good(cond: bool, flag: int): int {
+      var a = Arena();
+      let g = Goblin { hp = 10 } in a;
+      if cond {
+        let moved_a = move a;
+        return 1;
+      }
+      guard !cond else {
+        a = Arena();
+        return 2;
+      }
+      match flag {
+        0 -> {
+          let moved_a = move a;
+          return 3;
+        },
+        1 -> {
+          return g.hp;
+        },
+        ... -> {
+          a = Arena();
+          return 4;
+        }
+      };
+    }
+    """
+    self._assert_compiles(code)
+
+  def test_fp9_shadowed_arena_name_uses_symbol_identity(self):
+    good = """
+    proto Goblin { var hp: int; }
+    func good(): int {
+      var a = Arena();
+      let outer_g = Goblin { hp = 42 } in a;
+      {
+        var a = Arena();
+        let inner_g = Goblin { hp = 7 } in a;
+        a = Arena();
+      }
+      return outer_g.hp;
+    }
+    """
+    self._assert_compiles(good)
+
+    bad_inner = """
+    proto Goblin { var hp: int; }
+    func bad(): int {
+      var a = Arena();
+      let outer_g = Goblin { hp = 42 } in a;
+      {
+        var a = Arena();
+        let inner_g = Goblin { hp = 7 } in a;
+        a = Arena();
+        return inner_g.hp;
+      }
+    }
+    """
+    self._assert_compile_error(bad_inner, "reassigned or reset")
+
   # ------------------------------------------------------------------
   # 5. No struct up-casting (`Child as Parent`)
   # ------------------------------------------------------------------

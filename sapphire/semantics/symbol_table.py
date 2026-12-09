@@ -124,6 +124,8 @@ class VariableSymbol(Symbol):
     "arena_dependency",
     "arena_generation",
     "arena_dep_records",
+    "arena_dep_entries",
+    "own_arena_entries",
     "has_param_arena_ref",
     "is_moved",
     "proto_ancestors",
@@ -156,6 +158,8 @@ class VariableSymbol(Symbol):
     self.arena_dependency: str | None = None
     self.arena_generation: int = 0
     self.arena_dep_records: list[tuple[str, int]] = []
+    self.arena_dep_entries: list[tuple[str, int, Any]] = []
+    self.own_arena_entries: list[tuple[str, int, Any]] = []
     self.has_param_arena_ref: bool = False
     self.is_moved: bool = False
     self.proto_ancestors: set[str] = set()

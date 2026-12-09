@@ -494,13 +494,16 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     union_moved: set[VariableSymbol] = set(pre_match_moved)
     pre_match_uninit = set(self.uninitialized_symbols)
     pre_match_init_fields = set(self.initialized_fields)
+    pre_match_arena = self._snapshot_arena_state()
     fallthrough_uninit: list[set[VariableSymbol]] = []
     fallthrough_init_fields: list[set[str]] = []
+    fallthrough_arena_snaps: list[dict[VariableSymbol, Any]] = []
 
     for case in node.cases:
       self._restore_moved_symbols(pre_match_moved)
       self.uninitialized_symbols = set(pre_match_uninit)
       self.initialized_fields = set(pre_match_init_fields)
+      self._restore_arena_state(pre_match_arena)
 
       pat_old_expected = self.expected_type
       self.expected_type = None
@@ -521,6 +524,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         union_moved |= self.moved_symbols
         fallthrough_uninit.append(set(self.uninitialized_symbols))
         fallthrough_init_fields.append(set(self.initialized_fields))
+        fallthrough_arena_snaps.append(self._snapshot_arena_state())
 
     if node.cases:
       self._restore_moved_symbols(union_moved)
@@ -530,6 +534,14 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     )
     if is_exhaustive:
       self.context.mark_exhaustive_match(node)
+
+    if is_exhaustive:
+      if fallthrough_arena_snaps:
+        self._merge_arena_states(fallthrough_arena_snaps)
+      else:
+        self._restore_arena_state(pre_match_arena)
+    else:
+      self._merge_arena_states([pre_match_arena, *fallthrough_arena_snaps])
 
     if is_exhaustive and fallthrough_uninit:
       merged_uninit: set[VariableSymbol] = set()
@@ -557,6 +569,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     then_moved: set[VariableSymbol] | None = None,
     then_uninit: set[VariableSymbol] | None = None,
     then_init_fields: set[str] | None = None,
+    pre_arena: dict[VariableSymbol, Any] | None = None,
+    then_arena: dict[VariableSymbol, Any] | None = None,
   ) -> None:
     """Visits an `else` branch with `if var` freezes cleared and merges branch
     states.
@@ -567,6 +581,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       then_uninit = set(self.uninitialized_symbols)
     if then_init_fields is None:
       then_init_fields = set(self.initialized_fields)
+    if then_arena is None:
+      then_arena = self._snapshot_arena_state()
     then_term = (
       self._block_terminates(node.then_block)
       if isinstance(node.then_block, BlockNode)
@@ -585,10 +601,13 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       self._restore_moved_symbols(pre_branch_moved)
       self.uninitialized_symbols = set(pre_uninit)
       self.initialized_fields = set(pre_init_fields)
+      if pre_arena is not None:
+        self._restore_arena_state(pre_arena)
       self.visit(node.else_block)
       else_moved = set(self.moved_symbols)
       else_uninit = set(self.uninitialized_symbols)
       else_init_fields = set(self.initialized_fields)
+      else_arena = self._snapshot_arena_state()
       else_term = (
         self._statement_terminates(node.else_block)
         if isinstance(node.else_block, ASTNode)
@@ -600,19 +619,32 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         self._restore_moved_symbols(else_moved)
         self.uninitialized_symbols = else_uninit
         self.initialized_fields = else_init_fields
+        self._restore_arena_state(else_arena)
       elif else_term and not then_term:
         self._restore_moved_symbols(then_moved)
         self.uninitialized_symbols = then_uninit
         self.initialized_fields = then_init_fields
+        self._restore_arena_state(then_arena)
+      elif then_term and else_term:
+        self._restore_moved_symbols(then_moved | else_moved)
+        self.uninitialized_symbols = then_uninit | else_uninit
+        self.initialized_fields = then_init_fields & else_init_fields
+        if pre_arena is not None:
+          self._restore_arena_state(pre_arena)
       else:
         self._restore_moved_symbols(then_moved | else_moved)
         self.uninitialized_symbols = then_uninit | else_uninit
         self.initialized_fields = then_init_fields & else_init_fields
+        self._merge_arena_states([then_arena, else_arena])
     else:
       if then_term:
         self._restore_moved_symbols(pre_branch_moved)
+        if pre_arena is not None:
+          self._restore_arena_state(pre_arena)
       else:
         self._restore_moved_symbols(then_moved)
+        if pre_arena is not None:
+          self._merge_arena_states([pre_arena, then_arena])
       self.uninitialized_symbols = set(pre_uninit)
       self.initialized_fields = set(pre_init_fields)
 
@@ -655,6 +687,11 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         )
 
       post_header_moved = set(self.moved_symbols)
+      post_header_arena = {
+        s: v
+        for s, v in self._snapshot_arena_state().items()
+        if s.scope_defined != if_header_scope
+      }
       self._branch_depth += 1
       try:
         try:
@@ -698,6 +735,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
           )
           self.symbol_table.exit_scope()
 
+        then_arena = self._snapshot_arena_state()
         else_pre_moved = {
           s for s in post_header_moved if s.scope_defined != if_header_scope
         }
@@ -709,6 +747,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
           then_moved=then_moved,
           then_uninit=then_uninit,
           then_init_fields=then_init_fields,
+          pre_arena=post_header_arena,
+          then_arena=then_arena,
         )
       finally:
         self._branch_depth -= 1
@@ -727,13 +767,18 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     pre_branch_moved = set(self.moved_symbols)
     pre_uninit = set(self.uninitialized_symbols)
     pre_init_fields = set(self.initialized_fields)
+    pre_branch_arena = self._snapshot_arena_state()
     self._branch_depth += 1
     try:
       if node.then_block is not None:
         self._visit_block_with_terminating_unfreeze(node.then_block)
       check_if_contains_access(self, node)
       self._visit_if_else_branch(
-        node, pre_branch_moved, pre_uninit, pre_init_fields
+        node,
+        pre_branch_moved,
+        pre_uninit,
+        pre_init_fields,
+        pre_arena=pre_branch_arena,
       )
     finally:
       self._branch_depth -= 1
@@ -748,17 +793,32 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     pre_loop_moved = set(self.moved_symbols)
     pre_loop_uninit = set(self.uninitialized_symbols)
     pre_loop_init_fields = set(self.initialized_fields)
+    pre_loop_arena = self._snapshot_arena_state()
     loop_outer_scope = self.symbol_table.current_scope
+    loop_nodes: list[ASTNode | None] = [node.condition, node.block]
     self._loop_context_stack.append((pre_loop_moved, loop_outer_scope))
+    self._loop_arena_context_stack.append(
+      (pre_loop_arena, loop_outer_scope, loop_nodes)
+    )
     break_moved: set[VariableSymbol] = set()
-    if not hasattr(self, "_loop_break_moved_stack"):
-      self._loop_break_moved_stack: list[set[VariableSymbol]] = []
     self._loop_break_moved_stack.append(break_moved)
+    break_arena_snaps: list[dict[VariableSymbol, Any]] = []
+    self._loop_break_arena_snaps_stack.append(break_arena_snaps)
+    body_terminates = False
     try:
       cond_type = self.visit(node.condition)
       if cond_type != PrimitiveType("bool"):
         self.error("While condition must resolve to 'bool'.")
       self.visit(node.block)
+      body_terminates = (
+        isinstance(node.block, BlockNode)
+        and self._block_terminates(node.block)
+      )
+
+      if not body_terminates:
+        self._check_loop_arena_back_edge(
+          pre_loop_arena, loop_outer_scope, loop_nodes, node
+        )
 
       for sym in self.moved_symbols - pre_loop_moved:
         self.error(
@@ -772,7 +832,9 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         )
     finally:
       self._loop_context_stack.pop()
+      self._loop_arena_context_stack.pop()
       popped_break_moved = self._loop_break_moved_stack.pop()
+      popped_break_arena_snaps = self._loop_break_arena_snaps_stack.pop()
       if popped_break_moved:
         self._restore_moved_symbols(
           self.moved_symbols
@@ -785,6 +847,12 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
             )
           }
         )
+      post_loop_arena = self._snapshot_arena_state()
+      exit_snaps = [pre_loop_arena]
+      if not body_terminates:
+        exit_snaps.append(post_loop_arena)
+      exit_snaps.extend(popped_break_arena_snaps)
+      self._merge_arena_states(exit_snaps)
       self._branch_depth -= 1
       self.loop_depth -= 1
       # Loop body may execute 0 times; restore pre-loop initialization
@@ -804,11 +872,23 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     loop_outer_scope = self.symbol_table.current_scope
     self._loop_context_stack.append((pre_loop_moved, loop_outer_scope))
     break_moved: set[VariableSymbol] = set()
-    if not hasattr(self, "_loop_break_moved_stack"):
-      self._loop_break_moved_stack = []
     self._loop_break_moved_stack.append(break_moved)
+    break_arena_snaps: list[dict[VariableSymbol, Any]] = []
+    self._loop_break_arena_snaps_stack.append(break_arena_snaps)
+    pre_loop_arena = self._snapshot_arena_state()
+    loop_nodes: list[ASTNode | None] = [node.block]
+    self._loop_arena_context_stack.append(
+      (pre_loop_arena, loop_outer_scope, loop_nodes)
+    )
+    body_terminates = False
     try:
       iter_type = self.visit(node.iterable)
+      pre_loop_arena = self._snapshot_arena_state()
+      self._loop_arena_context_stack[-1] = (
+        pre_loop_arena,
+        loop_outer_scope,
+        loop_nodes,
+      )
       self.symbol_table.enter_scope()
       for_scope = self.symbol_table.current_scope
       iter_res = ArenaChecker.get_lvalue_path(self.symbol_table, node.iterable)
@@ -929,10 +1009,19 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         )
 
       self.visit(node.block)
+      body_terminates = (
+        isinstance(node.block, BlockNode)
+        and self._block_terminates(node.block)
+      )
       self._restore_moved_symbols(
         {s for s in self.moved_symbols if s.scope_defined != for_scope}
       )
       self.symbol_table.exit_scope()
+
+      if not body_terminates:
+        self._check_loop_arena_back_edge(
+          pre_loop_arena, loop_outer_scope, loop_nodes, node
+        )
 
       for sym in self.moved_symbols - pre_loop_moved:
         self.error(
@@ -946,7 +1035,9 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         )
     finally:
       self._loop_context_stack.pop()
+      self._loop_arena_context_stack.pop()
       popped_break_moved = self._loop_break_moved_stack.pop()
+      popped_break_arena_snaps = self._loop_break_arena_snaps_stack.pop()
       if popped_break_moved:
         self._restore_moved_symbols(
           self.moved_symbols
@@ -959,6 +1050,12 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
             )
           }
         )
+      post_loop_arena = self._snapshot_arena_state()
+      exit_snaps = [pre_loop_arena]
+      if not body_terminates:
+        exit_snaps.append(post_loop_arena)
+      exit_snaps.extend(popped_break_arena_snaps)
+      self._merge_arena_states(exit_snaps)
       self._branch_depth -= 1
       self.loop_depth -= 1
       # Loop body may execute 0 times; restore pre-loop initialization
@@ -970,15 +1067,24 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     if self.loop_depth <= 0:
       self.error("'break' statement outside of loop.")
       return
-    if hasattr(self, "_loop_break_moved_stack") and (
-      self._loop_break_moved_stack
-    ):
+    if self._loop_break_moved_stack:
       self._loop_break_moved_stack[-1].update(self.moved_symbols)
+    if self._loop_break_arena_snaps_stack:
+      self._loop_break_arena_snaps_stack[-1].append(
+        self._snapshot_arena_state()
+      )
 
   def visit_ContinueNode(self, node: ContinueNode) -> None:
     if self.loop_depth <= 0:
       self.error("'continue' statement outside of loop.")
       return
+    if self._loop_arena_context_stack:
+      pre_loop_arena, loop_outer_scope, loop_nodes = (
+        self._loop_arena_context_stack[-1]
+      )
+      self._check_loop_arena_back_edge(
+        pre_loop_arena, loop_outer_scope, loop_nodes, node
+      )
     if self._loop_context_stack:
       pre_loop_moved, loop_outer_scope = self._loop_context_stack[-1]
       for sym in self.moved_symbols - pre_loop_moved:
@@ -1334,6 +1440,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     pre_else_uninit = set(self.uninitialized_symbols)
     pre_else_init_fields = set(self.initialized_fields)
     outer_scope.symbols = pre_clause_symbols
+    pre_else_arena = self._snapshot_arena_state()
     try:
       self.symbol_table.enter_scope()
       try:
@@ -1347,6 +1454,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       self._restore_moved_symbols(pre_else_moved)
       self.uninitialized_symbols = pre_else_uninit
       self.initialized_fields = pre_else_init_fields
+      self._restore_arena_state(pre_else_arena)
     else:
       self.error(
         "Guard else block must terminate control flow (via return, break, or "

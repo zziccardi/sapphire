@@ -33,11 +33,15 @@ from sapphire.parser.ast import (
   UnaryOpNode,
   YieldNode,
 )
-from sapphire.semantics.arena_checker import ArenaChecker
+from sapphire.semantics.arena_checker import ArenaChecker, _dedup_dep_entries
 from sapphire.semantics.symbol_table import (
+  ArenaType,
   ArrayType,
+  CoroutineType,
   EnumType,
   FunctionType,
+  GenericTypeParameter,
+  InferredType,
   MapType,
   NoneType,
   OptionalType,
@@ -51,6 +55,7 @@ from sapphire.semantics.symbol_table import (
   TraitType,
   Type,
   VariableSymbol,
+  WeakRefType,
 )
 
 
@@ -58,25 +63,81 @@ class BorrowChecker:
   """Validates stack borrows, container mutations, and aliasing."""
 
   @staticmethod
-  def _type_can_hold_closure(type_obj: Type | None) -> bool:
-    """Returns True if *type_obj* could carry a closure or coroutine value."""
-    if type_obj is None:
+  def type_can_hold_stack_borrow(
+    type_obj: Type | None,
+    seen: set[str] | None = None,
+    symbol_table: SymbolTable | None = None,
+    checker: Any | None = None,
+  ) -> bool:
+    """Returns True if *type_obj* can directly or transitively store a
+    closure or coroutine carrying a stack borrow.
+    """
+    if type_obj is None or isinstance(
+      type_obj, (InferredType, GenericTypeParameter, TraitType)
+    ):
+      return True
+    if isinstance(type_obj, (FunctionType, CoroutineType)):
       return True
     if isinstance(
-      type_obj, (PrimitiveType, StringType, NoneType, EnumType, RangeType)
+      type_obj,
+      (PrimitiveType, StringType, NoneType, EnumType, RangeType, ArenaType),
     ):
       return False
     if isinstance(type_obj, OptionalType):
-      return BorrowChecker._type_can_hold_closure(type_obj.base_type)
+      return BorrowChecker.type_can_hold_stack_borrow(
+        type_obj.base_type, seen, symbol_table=symbol_table, checker=checker
+      )
     if isinstance(type_obj, ArrayType):
-      return BorrowChecker._type_can_hold_closure(type_obj.element_type)
+      return BorrowChecker.type_can_hold_stack_borrow(
+        type_obj.element_type, seen, symbol_table=symbol_table, checker=checker
+      )
     if isinstance(type_obj, MapType):
-      return BorrowChecker._type_can_hold_closure(
-        type_obj.key_type
-      ) or BorrowChecker._type_can_hold_closure(type_obj.value_type)
-    if isinstance(type_obj, (RefType, SharedRefType)):
-      return BorrowChecker._type_can_hold_closure(type_obj.inner_type)
-    return True
+      return BorrowChecker.type_can_hold_stack_borrow(
+        type_obj.key_type, seen, symbol_table=symbol_table, checker=checker
+      ) or BorrowChecker.type_can_hold_stack_borrow(
+        type_obj.value_type, seen, symbol_table=symbol_table, checker=checker
+      )
+    if isinstance(type_obj, (RefType, SharedRefType, WeakRefType)):
+      return BorrowChecker.type_can_hold_stack_borrow(
+        type_obj.inner_type, seen, symbol_table=symbol_table, checker=checker
+      )
+    if isinstance(type_obj, StructType):
+      seen_set = set() if seen is None else seen
+      key = f"sborrow:{type_obj.defining_module or ''}:{type_obj.name}"
+      if key in seen_set:
+        return False
+      seen_set.add(key)
+      try:
+        if any(
+          BorrowChecker.type_can_hold_stack_borrow(
+            f.field_type, seen_set, symbol_table=symbol_table, checker=checker
+          )
+          for f in type_obj.fields.values()
+        ):
+          return True
+        for p_type in type_obj.parent_types:
+          if BorrowChecker.type_can_hold_stack_borrow(
+            p_type, seen_set, symbol_table=symbol_table, checker=checker
+          ):
+            return True
+        if symbol_table is not None and not type_obj.parent_types:
+          for p_name in type_obj.parent_names:
+            p_type = symbol_table.lookup_type(p_name)
+            if isinstance(
+              p_type, StructType
+            ) and BorrowChecker.type_can_hold_stack_borrow(
+              p_type, seen_set, symbol_table=symbol_table, checker=checker
+            ):
+              return True
+        return False
+      finally:
+        seen_set.remove(key)
+    return False
+
+  @staticmethod
+  def _type_can_hold_closure(type_obj: Type | None) -> bool:
+    """Backward-compatible alias for `type_can_hold_stack_borrow`."""
+    return BorrowChecker.type_can_hold_stack_borrow(type_obj)
 
   @staticmethod
   def collect_stack_borrow_symbols(
@@ -108,7 +169,9 @@ class BorrowChecker:
       )
     if isinstance(node, CallNode):
       ret_t = checker.node_types.get(node) if checker is not None else None
-      if BorrowChecker._type_can_hold_closure(ret_t):
+      if BorrowChecker.type_can_hold_stack_borrow(
+        ret_t, symbol_table=symbol_table, checker=checker
+      ):
         out: set[str] = set()
         for arg in node.arguments:
           out.update(
@@ -236,6 +299,10 @@ class BorrowChecker:
     checker: Any = None,
   ) -> None:
     """Rejects assigning a closure/coroutine stack borrow to target."""
+    if not BorrowChecker.type_can_hold_stack_borrow(
+      target_sym.symbol_type, symbol_table=symbol_table, checker=checker
+    ):
+      return
     stack_borrows = BorrowChecker.collect_stack_borrow_symbols(
       symbol_table, expr_node, checker
     )
@@ -346,8 +413,12 @@ class BorrowChecker:
     error_callback: Callable[[str], None],
   ) -> bool:
     """Verifies no arena backing *sym* has been moved or reassigned."""
-    for arena_name, dep_gen in sym.arena_dep_records:
-      arena_sym = symbol_table.lookup(arena_name)
+    for arena_name, dep_gen, sym_opt in ArenaChecker.get_symbol_dep_entries(
+      sym
+    ):
+      arena_sym = ArenaChecker.resolve_dep_symbol(
+        symbol_table, arena_name, sym_opt
+      )
       if isinstance(arena_sym, VariableSymbol):
         if arena_sym.is_moved:
           error_callback(
@@ -364,11 +435,43 @@ class BorrowChecker:
     return True
 
   @staticmethod
+  def _collect_receiver_host_arenas(
+    checker: Any,
+    receiver_expr: ASTNode,
+    recv_sym: VariableSymbol,
+  ) -> list[tuple[str, int, Any]]:
+    """Collects backing host arenas of *receiver_expr* (excluding element-only
+    arena deps stored inside stack arrays/maps/structs).
+    """
+    host_entries: list[tuple[str, int, Any]] = list(recv_sym.own_arena_entries)
+    cur: Any = receiver_expr
+    while cur is not None:
+      cur_type = checker.node_types.get(cur)
+      if cur_type is None and isinstance(cur, IdentifierNode):
+        cur_sym = checker.symbol_table.lookup(cur.name)
+        if isinstance(cur_sym, VariableSymbol):
+          cur_type = cur_sym.symbol_type
+      if ArenaChecker._is_proto_type(cur_type):
+        host_entries.extend(
+          ArenaChecker.collect_arena_dep_entries(
+            checker.symbol_table, cur, checker
+          )
+        )
+      if isinstance(cur, MemberAccessNode):
+        cur = cur.receiver
+      elif isinstance(cur, IndexExprNode):
+        cur = cur.array
+      else:
+        break
+    return _dedup_dep_entries(host_entries)
+
+  @staticmethod
   def validate_container_mutation(
     checker: Any,
     receiver_expr: ASTNode,
     value_exprs: list[ASTNode],
     error_node: ASTNode | None = None,
+    include_arena_args: bool = False,
   ) -> None:
     """Propagates arena deps from *value_exprs* into *receiver_expr*'s root."""
     root = ArenaChecker.get_root_identifier(receiver_expr)
@@ -384,7 +487,19 @@ class BorrowChecker:
     ):
       seen_syms.add(id(recv_sym))
       recv_sym = recv_sym.borrow_source_symbol
-    existing_arena_deps = list(recv_sym.arena_dep_records)
+
+    host_arena_entries = BorrowChecker._collect_receiver_host_arenas(
+      checker, receiver_expr, recv_sym
+    )
+    recv_can_hold = ArenaChecker.type_can_hold_arena_ref(recv_sym.symbol_type)
+    recv_owns_arena = ArenaChecker.type_owns_arena(
+      recv_sym.symbol_type, checker.symbol_table
+    )
+    is_module_global = (
+      recv_sym.scope_defined is not None
+      and recv_sym.scope_defined.parent is None
+    )
+
     for val_expr in value_exprs:
       ArenaChecker.validate_arena_escape(
         checker.symbol_table,
@@ -405,20 +520,116 @@ class BorrowChecker:
         ),
         checker=checker,
       )
-      val_deps = ArenaChecker.collect_arena_deps(
+      val_deps = ArenaChecker.collect_arena_dep_entries(
         checker.symbol_table, val_expr, checker
       )
-      for a_name, _ in existing_arena_deps:
-        a_sym = checker.symbol_table.lookup(a_name)
+      arena_arg_entries: list[tuple[str, int, Any]] = []
+      if include_arena_args:
+        arena_arg_entries = ArenaChecker.collect_arena_arg_entries(
+          checker.symbol_table, val_expr, checker
+        )
+
+      if include_arena_args and arena_arg_entries and recv_can_hold:
+        propagated_arg_deps: list[tuple[str, int, Any]] = []
+        for arena_name, dep_gen, sym_opt in arena_arg_entries:
+          arena_sym = ArenaChecker.resolve_dep_symbol(
+            checker.symbol_table, arena_name, sym_opt
+          )
+          if isinstance(arena_sym, VariableSymbol):
+            if (
+              is_module_global
+              and checker.current_function is not None
+              and arena_sym.scope_defined is not None
+              and arena_sym.scope_defined.parent is not None
+            ):
+              checker.error(
+                f"Cannot store arena-referencing value from local Arena "
+                f"'{arena_name}' into module-level global '{recv_sym.name}'.",
+                node=error_node or val_expr,
+              )
+            elif arena_sym.is_moved or arena_sym.arena_generation != dep_gen:
+              checker.error(
+                f"Cannot assign reference from moved or reassigned Arena "
+                f"'{arena_name}' to '{recv_sym.name}'.",
+                node=error_node or val_expr,
+              )
+            elif recv_sym is not arena_sym and ArenaChecker.symbol_outlives(
+              recv_sym, arena_sym
+            ):
+              if arena_sym.scope_defined == recv_sym.scope_defined:
+                if ArenaChecker.type_has_destructor(
+                  recv_sym.symbol_type, checker.symbol_table
+                ):
+                  checker.error(
+                    f"Variable '{recv_sym.name}' cannot hold a reference to "
+                    f"an object allocated in later-declared arena "
+                    f"'{arena_name}'.",
+                    node=error_node or val_expr,
+                  )
+              else:
+                checker.error(
+                  f"Variable '{recv_sym.name}' in outer scope cannot hold a "
+                  f"reference to an object allocated in nested arena "
+                  f"'{arena_name}'.",
+                  node=error_node or val_expr,
+                )
+          propagated_arg_deps.append((arena_name, dep_gen, arena_sym))
+        ArenaChecker._merge_symbol_deps(
+          recv_sym,
+          _dedup_dep_entries(propagated_arg_deps),
+          replace=False,
+        )
+
+      all_val_deps = _dedup_dep_entries(val_deps + arena_arg_entries)
+
+      # If the mutable sink itself is/owns an Arena (e.g. `var dst: Arena`
+      # in `clone_between(outer_a, inner_a)` or `clone_into(outer_a, g)`),
+      # reject shorter-lived source arenas or prototypes.
+      if include_arena_args and recv_owns_arena and not recv_can_hold:
+        for b_name, b_gen, b_sym_opt in all_val_deps:
+          b_sym = ArenaChecker.resolve_dep_symbol(
+            checker.symbol_table, b_name, b_sym_opt
+          )
+          if not isinstance(b_sym, VariableSymbol) or recv_sym is b_sym:
+            continue
+          if b_sym.is_moved or b_sym.arena_generation != b_gen:
+            checker.error(
+              f"Cannot store reference from moved or reassigned Arena "
+              f"'{b_name}' inside Arena '{recv_sym.name}'.",
+              node=error_node or val_expr,
+            )
+          elif ArenaChecker.symbol_outlives(recv_sym, b_sym):
+            # Two Arenas declared in the same scope drop back-to-back with no
+            # user `__del__` code running between them, so passing two
+            # same-scope `var Arena` arguments (e.g. `run_scope(a1, a2)`) is
+            # valid; cross-scope nesting (outer vs inner arena) is rejected.
+            if (
+              recv_sym.scope_defined == b_sym.scope_defined
+              and isinstance(recv_sym.symbol_type, ArenaType)
+              and isinstance(b_sym.symbol_type, ArenaType)
+              and (b_name, b_gen, b_sym_opt) in arena_arg_entries
+              and (b_name, b_gen, b_sym_opt) not in val_deps
+            ):
+              continue
+            checker.error(
+              f"Cannot store reference from shorter-lived Arena '{b_name}' "
+              f"inside object tied to Arena '{recv_sym.name}'.",
+              node=error_node or val_expr,
+            )
+
+      for a_name, _a_gen, a_sym_opt in host_arena_entries:
+        a_sym = ArenaChecker.resolve_dep_symbol(
+          checker.symbol_table, a_name, a_sym_opt
+        )
         if not isinstance(a_sym, VariableSymbol):
           continue
-        for b_name, _ in val_deps:
-          if a_name == b_name:
+        for b_name, _b_gen, b_sym_opt in all_val_deps:
+          b_sym = ArenaChecker.resolve_dep_symbol(
+            checker.symbol_table, b_name, b_sym_opt
+          )
+          if not isinstance(b_sym, VariableSymbol) or a_sym is b_sym:
             continue
-          b_sym = checker.symbol_table.lookup(b_name)
-          if isinstance(b_sym, VariableSymbol) and ArenaChecker.symbol_outlives(
-            a_sym, b_sym
-          ):
+          if ArenaChecker.symbol_outlives(a_sym, b_sym):
             checker.error(
               f"Cannot store reference from shorter-lived Arena '{b_name}' "
               f"inside object tied to Arena '{a_name}'.",
@@ -466,7 +677,11 @@ class BorrowChecker:
           method_is_mutating = True
       if method_is_mutating and arg_exprs:
         BorrowChecker.validate_container_mutation(
-          checker, recv_expr, arg_exprs, error_node=node
+          checker,
+          recv_expr,
+          arg_exprs,
+          error_node=node,
+          include_arena_args=True,
         )
 
     param_muts = signature.param_mutabilities or []
@@ -499,7 +714,11 @@ class BorrowChecker:
       source_exprs = [expr for j, expr in enumerate(other_exprs) if j != v_idx]
       if source_exprs:
         BorrowChecker.validate_container_mutation(
-          checker, sink_expr, source_exprs, error_node=node
+          checker,
+          sink_expr,
+          source_exprs,
+          error_node=node,
+          include_arena_args=True,
         )
 
   @staticmethod
