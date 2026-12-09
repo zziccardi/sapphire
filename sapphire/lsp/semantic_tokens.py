@@ -218,40 +218,75 @@ class SemanticTokensTypeChecker(TypeChecker):
       self.node_types[node] = res
     return res
 
+  def _span_to_lsp_range(
+    self,
+    line: int | None,
+    col: int | None,
+    length: int | None,
+    lines: list[str] | None = None,
+  ) -> dict[str, dict[str, int]]:
+    line_num = line if (isinstance(line, int) and line > 0) else 1
+    col_num = col if (isinstance(col, int) and col >= 0) else 0
+    len_num = length if (isinstance(length, int) and length > 0) else 1
+    start_char = col_num
+    end_char = col_num + len_num
+    if lines is not None and 0 <= line_num - 1 < len(lines):
+      start_char, u16_len = codepoint_span_to_utf16(
+        lines[line_num - 1], col_num, len_num
+      )
+      end_char = start_char + u16_len
+    return {
+      "start": {"line": line_num - 1, "character": start_char},
+      "end": {"line": line_num - 1, "character": end_char},
+    }
+
   def _build_lsp_diagnostic(
-    self, message: str, severity: int, node: ASTNode | None = None
-  ) -> tuple[ASTNode | None, dict]:
+    self,
+    message: str,
+    severity: int,
+    node: ASTNode | None = None,
+    *,
+    code: str | None = None,
+    hint: str | None = None,
+    related: list[Any] | None = None,
+  ) -> tuple[ASTNode | None, dict[str, Any]]:
     target_node = node or self.current_node
-    line = 1
-    col = 0
-    length = 1
-    if target_node is not None:
-      if target_node.start_line is not None:
-        line = target_node.start_line
-      if target_node.start_column is not None:
-        col = target_node.start_column
-      if target_node.length is not None:
-        length = target_node.length
-
-    start_char = col
-    end_char = col + length
-    if isinstance(self.doc_text, str):
-      lines = self.doc_text.splitlines()
-      if 0 <= line - 1 < len(lines):
-        start_char, u16_len = codepoint_span_to_utf16(
-          lines[line - 1], col, length
-        )
-        end_char = start_char + u16_len
-
-    return target_node, {
-      "range": {
-        "start": {"line": line - 1, "character": start_char},
-        "end": {"line": line - 1, "character": end_char},
-      },
-      "message": message,
+    line = target_node.start_line if target_node is not None else None
+    col = target_node.start_column if target_node is not None else None
+    length = target_node.length if target_node is not None else None
+    doc_lines = (
+      self.doc_text.splitlines() if isinstance(self.doc_text, str) else None
+    )
+    full_message = f"{message}\nHint: {hint}" if hint else message
+    entry: dict[str, Any] = {
+      "range": self._span_to_lsp_range(line, col, length, doc_lines),
+      "message": full_message,
       "severity": severity,
       "source": "sapphire-semantic",
     }
+    if code:
+      entry["code"] = code
+    if hint:
+      entry["hint"] = hint
+    if related:
+      rel_entries: list[dict[str, Any]] = []
+      for rel in related:
+        rel_lines = (
+          doc_lines
+          if (rel.file_path is None or rel.file_path == self.source_file_path)
+          else None
+        )
+        rel_entries.append(
+          {
+            "message": rel.message,
+            "file_path": rel.file_path,
+            "range": self._span_to_lsp_range(
+              rel.line, rel.column, rel.length, rel_lines
+            ),
+          }
+        )
+      entry["related"] = rel_entries
+    return target_node, entry
 
   def error(
     self,
@@ -261,11 +296,20 @@ class SemanticTokensTypeChecker(TypeChecker):
     code: str | None = None,
     related: list[Any] | None = None,
   ) -> None:
-    target_node, diagnostic = self._build_lsp_diagnostic(message, 1, node)
-    self.lsp_errors.append(diagnostic)
+    target_node = node or self.current_node
     super().error(
       message, node=target_node, hint=hint, code=code, related=related
     )
+    diag = self.diagnostics[-1]
+    _, lsp_diag = self._build_lsp_diagnostic(
+      diag.message,
+      1,
+      target_node,
+      code=diag.code,
+      hint=diag.hint,
+      related=diag.related,
+    )
+    self.lsp_errors.append(lsp_diag)
 
   def warning(
     self,
@@ -275,11 +319,20 @@ class SemanticTokensTypeChecker(TypeChecker):
     code: str | None = None,
     related: list[Any] | None = None,
   ) -> None:
-    target_node, diagnostic = self._build_lsp_diagnostic(message, 2, node)
-    self.lsp_warnings.append(diagnostic)
+    target_node = node or self.current_node
     super().warning(
       message, node=target_node, hint=hint, code=code, related=related
     )
+    diag = self.diagnostics[-1]
+    _, lsp_diag = self._build_lsp_diagnostic(
+      diag.message,
+      2,
+      target_node,
+      code=diag.code,
+      hint=diag.hint,
+      related=diag.related,
+    )
+    self.lsp_warnings.append(lsp_diag)
 
   def add_token(
     self,
