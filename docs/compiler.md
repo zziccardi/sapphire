@@ -146,15 +146,18 @@ access analysis, and Pass 4 body checking):
 
 Stage 3 compiles the typed AST and `SemanticContext` into target language code,
 mapping Sapphire semantics to target runtimes. All backends inherit from
-`BaseTranspiler` ([base_transpiler.py](../sapphire/code_gen/base_transpiler.py)),
+`BaseTranspiler` ([base_transpiler.py](../sapphire/code_gen/base_transpiler.py)
+and [base_transpiler_raii.py](../sapphire/code_gen/base_transpiler_raii.py)),
 which auto-binds `ProgramNode.semantic_context`, exposes typed query helpers
 (`get_inferred_type`, `get_call`, `get_member`, `get_struct_init_plan`), and
 uses stackable `OutputBuffer` / `EmitterState`
 ([emitter_state.py](../sapphire/code_gen/emitter_state.py)) instead of spawning
-sub-transpilers. The Python and Lua backends split expression and statement
-lowering into dedicated mixins (`python_expr_emitter.py`,
-`python_stmt_emitter.py`, `lua_expr_emitter.py`, `lua_stmt_emitter.py`), and
-collection intrinsics live in `collection_intrinsics.py`.
+sub-transpilers. The Python and Lua backends split expression, statement,
+lifting, and control-flow lowering into dedicated mixins
+(`python_expr_emitter.py`, `python_stmt_emitter.py`, `python_stmt_lifting.py`,
+`python_control_flow_emitter.py`, `lua_expr_emitter.py`,
+`lua_stmt_emitter.py`, `lua_stmt_lifting.py`, `lua_control_flow_emitter.py`),
+and collection intrinsics live in `collection_intrinsics.py`.
 
 ### Open/Closed Target Backend Registry (`transpiler_registry.py`)
 Target code generators register dynamically with `TranspilerRegistry` in
@@ -204,7 +207,8 @@ detection of built-in standard library modules is provided via
 
 ### Lua 5.1 target (`lua_transpiler.py`)
 
-- **Runtime preamble (`lua_runtime.py`)**: Caches Lua standard library globals
+- **Runtime preamble (`lua_runtime.py`, `lua_runtime_core.py`,
+  `lua_runtime_collections.py`)**: Caches Lua standard library globals
   at module scope, shares reusable metatables (`_PROTO_MT`, `_COW_MT`,
   `_REF_MT`, `_SHARED_REF_MT`, `_WEAK_REF_MT`) keyed by cross-module
   `_G._SP_K_*` tokens, provides ASCII fast paths and zero-allocation UTF-8
