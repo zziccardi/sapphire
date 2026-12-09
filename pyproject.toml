@@ -65,4 +65,4 @@ select = ["E", "F", "B", "I", "W", "UP"]
 "*_test.py" = ["E501"]
 # Embedded Python/Lua runtime source templates.
 "sapphire/code_gen/python_runtime.py" = ["E501"]
-"sapphire/code_gen/lua_runtime.py" = ["E501"]
+"sapphire/code_gen/lua_runtime*.py" = ["E501"]

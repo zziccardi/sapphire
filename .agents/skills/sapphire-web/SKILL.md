@@ -1,0 +1,63 @@
+---
+name: sapphire-web
+description: >-
+  Guidelines for the Sapphire Astro documentation and Pyodide playground site
+  (web/), including routing, content sources, security/XSS hygiene, inline
+  scripts, accessibility, and build verification.
+---
+
+# Sapphire website and playground guidelines (`web/`)
+
+Use this skill when modifying the Astro site, docs renderer, or browser
+Pyodide playground in `web/`. See also `web/AGENTS.md` and `docs/AGENTS.md`.
+
+## 1. Stack, routing, and content sources
+
+* **Stack**: Astro + Tailwind CSS v4 + Shiki + Pagefind, deployed to GitHub
+  Pages at `/sapphire` (`web/astro.config.mjs`).
+* **Routing**: Wrap internal links and asset paths with `withBase()` from
+  `web/src/lib/url.ts`.
+* **Single source of truth**: Docs come from `../docs/` (`src/data/docs.ts`)
+  and examples from `../samples/` (`src/data/examples.ts`). When adding a doc
+  page, update both `DOC_LINK_MAP` in `web/src/lib/markdown.ts` and
+  `DOC_PAGES` in `web/src/data/docs.ts`.
+* **Pyodide compiler bundle**: `predev` and `prebuild` run
+  `web/scripts/bundle-compiler.mjs` to generate gitignored
+  `web/public/sapphire-compiler.json` from all non-test `.py`, `.sp`, and
+  `.lua` files under `sapphire/` (excluding `lsp/`, `__pycache__/`, and
+  `llvm_transpiler.py`).
+
+## 2. Astro, scripts, and security hygiene
+
+* **Astro whitespace**: Use explicit `{' '}` between inline text and adjacent
+  tags (`<span>`, `<code>`) across newlines so Astro does not collapse spaces.
+* **Inline scripts (`<script is:inline>`)**: Astro checks `<script is:inline>`
+  as plain JavaScript—never use TypeScript annotations (`let x: T`) or `as`
+  assertions inside them (`astro check` fails with `ts(8010)` / `ts(8016)`).
+* **Markdown and XSS safety**:
+  * Pass a replacement callback (`() => html`) to `String.prototype.replace`
+    when inserting highlighted code so `$` patterns (`$$`, `$&`, `$'`) are
+    never interpreted.
+  * Escape `&` (`&amp;`) before `<`/`>` in Mermaid `<pre class="mermaid">`
+    blocks, and escape `<` as `\u003c` in inline JSON `<script>` tags.
+  * Sanitize `javascript:`/`data:` URIs and HTML attributes; never strip HTML
+    tags with a single-pass regex like `.replace(/<[^>]+>/g, '')` (reuse
+    `stripHtmlTags` from `web/src/lib/markdown.ts`).
+  * Keep `web/src/lib/highlight.ts` registered languages aligned with
+    `docs/*.md` fences, and guard async UI queries (e.g., Pagefind search)
+    with a monotonic request ID to drop stale responses.
+
+## 3. Verification
+
+Run from `web/` (or via `pipenv run check-all` from the repo root):
+
+```bash
+npm test
+npm run build
+```
+
+Verify any embedded Sapphire snippets (e.g., in `index.astro`) with:
+
+```bash
+pipenv run sapphire check path/to/snippet.sp
+```
