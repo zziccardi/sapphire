@@ -261,9 +261,10 @@ def run_command(args):
       sys.exit(1)
 
     exec_env = _prepare_exec_env()
-    if tmp_dir_obj is not None and target in ("lua", "lua5.1"):
-      tmp_lua = f"{tmp_dir_obj.name}/?.lua;{tmp_dir_obj.name}/?/init.lua"
-      exec_env["LUA_PATH"] = f"{tmp_lua};{exec_env.get('LUA_PATH', ';;')}"
+    if target in ("lua", "lua5.1"):
+      out_dir = os.path.dirname(os.path.abspath(out_path)) or "."
+      out_lua = f"{out_dir}/?.lua;{out_dir}/?/init.lua"
+      exec_env["LUA_PATH"] = f"{out_lua};{exec_env.get('LUA_PATH', ';;')}"
 
     if target in ("love2d", "love"):
       love_bin = _find_love_binary()
