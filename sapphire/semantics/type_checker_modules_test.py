@@ -444,7 +444,7 @@ class TestTypeCheckerModules(TypeCheckerTestBase, unittest.TestCase):
       with self.assertRaises(SemanticError) as ctx2:
         checker2.check(ast2)
       self.assertIn("syntax_err.sp", str(ctx2.exception))
-      self.assertIn("Syntax Error:", str(ctx2.exception))
+      self.assertIn("Syntax Error [E_SYNTAX]:", str(ctx2.exception))
 
   def test_import_module_without_export_block(self):
     """Verifies importing a module without explicit export manifest exports all top-level types and symbols."""
@@ -695,7 +695,7 @@ class TestTypeCheckerModules(TypeCheckerTestBase, unittest.TestCase):
     with self.assertRaises(SemanticError) as ctx1:
       self._check(direct_access_reject)
     self.assertIn(
-        "callee accesses 'g_player' in its call graph", str(ctx1.exception)
+        "callee mutates 'g_player' in its call graph", str(ctx1.exception)
     )
 
     transitive_access_reject = """
@@ -714,8 +714,53 @@ class TestTypeCheckerModules(TypeCheckerTestBase, unittest.TestCase):
     with self.assertRaises(SemanticError) as ctx2:
       self._check(transitive_access_reject)
     self.assertIn(
-        "callee accesses 'g_player' in its call graph", str(ctx2.exception)
+        "callee mutates 'g_player' in its call graph", str(ctx2.exception)
     )
+
+    # Read-only const-ref argument + read-only global access is safe.
+    readonly_global_ok = """
+    struct Player { var hp: int; }
+    var g_player = Player { hp = 100 };
+    func compare_hp(p: Player): int {
+      return p.hp + g_player.hp;
+    }
+    func main() {
+      let _ = compare_hp(g_player);
+    }
+    """
+    self._check(readonly_global_ok)
+
+    # Mutable var parameter + read-only global access is still rejected.
+    mut_param_read_global_reject = """
+    struct Player { var hp: int; }
+    var g_player = Player { hp = 100 };
+    func bump(var p: Player): int {
+      p.hp += 1;
+      return g_player.hp;
+    }
+    func main() {
+      let _ = bump(g_player);
+    }
+    """
+    with self.assertRaises(SemanticError) as ctx_mut_read:
+      self._check(mut_param_read_global_reject)
+    self.assertIn(
+        "callee accesses 'g_player' in its call graph",
+        str(ctx_mut_read.exception),
+    )
+
+    # Unrelated higher-order function in the same module must not break
+    # direct method calls on module-level var globals.
+    unrelated_hof_method_ok = """
+    struct Counter { var n: int = 0; }
+    impl Counter { var func inc() { self.n += 1; } }
+    var g_counter = Counter { n = 0 };
+    func unrelated(f: (int) -> int): int { return f(1); }
+    func main() {
+      g_counter.inc();
+    }
+    """
+    self._check(unrelated_hof_method_ok)
 
     exported_global_reject = """
     struct Player { var hp: int; }

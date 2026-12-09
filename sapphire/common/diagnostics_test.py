@@ -5,6 +5,8 @@ import tempfile
 import unittest
 
 from sapphire.common.diagnostics import (
+  Diagnostic,
+  RelatedSpan,
   _read_file_lines_cached,
   format_diagnostic,
 )
@@ -66,6 +68,72 @@ class TestCommonDiagnostics(unittest.TestCase):
     )
     self.assertIn("general failure", formatted)
     self.assertNotIn("^", formatted)
+
+  def test_related_spans_format_and_json_dict(self):
+    src = "var a = 1;\nlet b = a;\na = 2;\nprint(b);\n"
+    rel = RelatedSpan(
+      message="borrow created here",
+      file_path="demo.sp",
+      line=2,
+      column=4,
+      length=1,
+    )
+    formatted = format_diagnostic(
+      error_type="Semantic Error",
+      message="cannot mutate 'a'",
+      file_path="demo.sp",
+      line=3,
+      column=0,
+      length=1,
+      source_content=src,
+      code="E_FROZEN_LVALUE",
+      hint="use copy a",
+      related=[rel],
+    )
+    self.assertIn(
+      "Semantic Error [E_FROZEN_LVALUE]: demo.sp:3:0 - cannot mutate 'a'",
+      formatted,
+    )
+    self.assertIn("Note: borrow created here (demo.sp:2:4)", formatted)
+    self.assertIn("let b = a;", formatted)
+    self.assertIn("Hint: use copy a", formatted)
+
+    diag = Diagnostic(
+      severity="error",
+      code="E_FROZEN_LVALUE",
+      message="cannot mutate 'a'",
+      file_path="demo.sp",
+      line=3,
+      column=0,
+      length=1,
+      hint="use copy a",
+      related=[rel],
+    )
+    as_dict = diag.to_dict()
+    self.assertIn("related", as_dict)
+    self.assertEqual(
+      as_dict["related"],
+      [
+        {
+          "message": "borrow created here",
+          "file": "demo.sp",
+          "line": 2,
+          "column": 4,
+          "length": 1,
+        }
+      ],
+    )
+
+    plain = Diagnostic(
+      severity="error",
+      code="E_TYPE_MISMATCH",
+      message="bad",
+      file_path="demo.sp",
+      line=1,
+      column=0,
+      length=1,
+    )
+    self.assertNotIn("related", plain.to_dict())
 
 
 if __name__ == "__main__":

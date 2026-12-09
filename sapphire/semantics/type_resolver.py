@@ -10,6 +10,7 @@ from sapphire.parser.ast import (
   BasicTypeNode,
   BlockNode,
   CallNode,
+  CloneNode,
   ForNode,
   FuncDeclNode,
   FunctionTypeNode,
@@ -25,6 +26,7 @@ from sapphire.parser.ast import (
   ProgramNode,
   StructDeclNode,
   StructFieldNode,
+  StructInitializerNode,
   TraitMemberNode,
   TypeNode,
   VarDeclNode,
@@ -33,6 +35,7 @@ from sapphire.semantics.arena_checker import ArenaChecker
 from sapphire.semantics.symbol_table import (
   ArrayType,
   CoroutineType,
+  FunctionSymbol,
   FunctionType,
   GenericTypeParameter,
   MapType,
@@ -385,7 +388,8 @@ class TypeResolverMixin(_TypeCheckerBase):
     """Pass 3.25: enforces local `@arena_safe` contract on trait impls.
 
     Runs after struct field layouts are resolved so structs transitively
-    holding `proto` or `Arena` fields are checked accurately.
+    holding `proto` or `Arena` fields are checked accurately. Checks explicit
+    `impl Trait for Struct` blocks first so diagnostics point at the `impl`.
     """
     checked: set[tuple[int, int]] = set()
     for decl in program.declarations:
@@ -414,7 +418,8 @@ class TypeResolverMixin(_TypeCheckerBase):
             "'@arena_safe' to allow proto/arena implementors.",
             node=decl,
           )
-      elif isinstance(decl, StructDeclNode) and not decl.type_params:
+    for decl in program.declarations:
+      if isinstance(decl, StructDeclNode) and not decl.type_params:
         struct_type = self.symbol_table.lookup_type(decl.name)
         if not isinstance(struct_type, StructType):
           continue
@@ -642,8 +647,31 @@ class TypeResolverMixin(_TypeCheckerBase):
     self.exported_var_globals = self.module_var_globals & self.exported_symbols
 
     self.func_direct_globals: dict[str, set[str]] = {}
+    self.func_direct_global_writes: dict[str, set[str]] = {}
+    self.func_global_access_nodes: dict[tuple[str, str], ASTNode] = {}
+    self.func_global_write_nodes: dict[tuple[str, str], ASTNode] = {}
     self.func_direct_calls: dict[str, set[str]] = {}
     self.func_has_dynamic: set[str] = set()
+    self._mutating_method_names: set[str] = {
+      "push",
+      "pop",
+      "insert",
+      "remove",
+      "clear",
+      "set",
+      "sort",
+      "swap",
+      "reverse",
+      "get_or_insert",
+      "extend",
+    }
+    for decl in program.declarations:
+      if isinstance(decl, ImplBlockNode):
+        for member in decl.members:
+          if member.modifier == "var" and isinstance(
+            member.func_decl, FuncDeclNode
+          ):
+            self._mutating_method_names.add(member.func_decl.name)
 
     for decl in program.declarations:
       if isinstance(decl, FuncDeclNode):
@@ -659,6 +687,9 @@ class TypeResolverMixin(_TypeCheckerBase):
 
     self.func_transitive_globals = {
       k: set(v) for k, v in self.func_direct_globals.items()
+    }
+    self.func_transitive_global_writes = {
+      k: set(v) for k, v in self.func_direct_global_writes.items()
     }
     self.func_transitive_dynamic = set(self.func_has_dynamic)
     changed = True
@@ -677,6 +708,12 @@ class TypeResolverMixin(_TypeCheckerBase):
               self.func_transitive_globals[m]
             )
             if len(self.func_transitive_globals[f_id]) > before_len:
+              changed = True
+            before_w = len(self.func_transitive_global_writes[f_id])
+            self.func_transitive_global_writes[f_id].update(
+              self.func_transitive_global_writes[m]
+            )
+            if len(self.func_transitive_global_writes[f_id]) > before_w:
               changed = True
             if (
               m in self.func_transitive_dynamic
@@ -773,10 +810,57 @@ class TypeResolverMixin(_TypeCheckerBase):
     struct_name: str | None = None,
   ) -> None:
     direct_globals: set[str] = set()
+    direct_global_writes: set[str] = set()
     direct_calls: set[str] = set()
     local_names: set[str] = {p.name for p in decl.parameters}
     if struct_name:
       local_names.add("self")
+
+    def mark_read(name: str, node: ASTNode) -> None:
+      if name in self.module_var_globals and name not in local_names:
+        direct_globals.add(name)
+        self.func_global_access_nodes.setdefault((func_id, name), node)
+
+    def mark_write(expr: Any, site_node: ASTNode) -> None:
+      if not isinstance(expr, ASTNode):
+        return
+      root = ArenaChecker.get_root_identifier(expr)
+      if (
+        root is not None
+        and root.name in self.module_var_globals
+        and root.name not in local_names
+      ):
+        direct_globals.add(root.name)
+        direct_global_writes.add(root.name)
+        self.func_global_access_nodes.setdefault(
+          (func_id, root.name), site_node
+        )
+        self.func_global_write_nodes.setdefault(
+          (func_id, root.name), site_node
+        )
+
+    def _callee_param_is_mutable(
+      callee_node: Any, arg_idx: int, arg_name: str | None
+    ) -> bool:
+      if isinstance(callee_node, IdentifierNode):
+        sym = self.symbol_table.lookup(callee_node.name)
+        if isinstance(sym, FunctionSymbol) and isinstance(
+          sym.symbol_type, FunctionType
+        ):
+          sig = sym.symbol_type
+          muts = sig.param_mutabilities or []
+          pnames = sig.param_names or []
+          p_idx = (
+            pnames.index(arg_name)
+            if arg_name and pnames and arg_name in pnames
+            else arg_idx
+          )
+          if p_idx < len(muts):
+            return bool(muts[p_idx])
+          return False
+      # Unknown / dynamic / method callee: conservatively assume mutable if
+      # parameter signature is not directly resolved here.
+      return True
 
     def walk(node: Any) -> None:
       if node is None:
@@ -794,6 +878,8 @@ class TypeResolverMixin(_TypeCheckerBase):
       if isinstance(node, IfNode):
         saved = set(local_names)
         for b in node.bindings:
+          if b.is_mutable:
+            mark_write(b.expr, node)
           walk(b.expr)
           for n in b.let_names or [b.let_name]:
             local_names.add(n)
@@ -801,6 +887,18 @@ class TypeResolverMixin(_TypeCheckerBase):
         walk(node.then_block)
         local_names.clear()
         local_names.update(saved)
+        walk(node.else_block)
+        return
+      if isinstance(node, GuardStmtNode):
+        for clause in node.clauses:
+          if clause.binding is not None:
+            if clause.binding.is_mutable:
+              mark_write(clause.binding.expr, node)
+            walk(clause.binding.expr)
+            for n in clause.binding.let_names or [clause.binding.let_name]:
+              local_names.add(n)
+          elif clause.condition is not None:
+            walk(clause.condition)
         walk(node.else_block)
         return
       if isinstance(node, ForNode):
@@ -816,9 +914,26 @@ class TypeResolverMixin(_TypeCheckerBase):
         return
       if isinstance(node, VarDeclNode):
         for e in node.exprs:
+          if node.is_mutable:
+            mark_write(e, node)
           walk(e)
         for n in node.names:
           local_names.add(n)
+        return
+      if isinstance(node, AssignmentNode):
+        for tgt in node.targets:
+          mark_write(tgt, node)
+          walk(tgt)
+        for e in node.exprs:
+          walk(e)
+        return
+      if isinstance(node, (StructInitializerNode, CloneNode)):
+        if node.arena_expr is not None:
+          mark_write(node.arena_expr, node)
+        for f in dataclass_fields(node):
+          v = getattr(node, f.name)
+          if isinstance(v, (ASTNode, list)):
+            walk(v)
         return
       if isinstance(node, LambdaNode):
         saved = set(local_names)
@@ -829,40 +944,46 @@ class TypeResolverMixin(_TypeCheckerBase):
         local_names.update(saved)
         return
       if isinstance(node, IdentifierNode):
-        if (
-          node.name in self.module_var_globals and node.name not in local_names
-        ):
-          direct_globals.add(node.name)
+        mark_read(node.name, node)
         return
       if isinstance(node, CallNode):
+        if node.arena_expr is not None:
+          mark_write(node.arena_expr, node)
         if isinstance(node.callee, IdentifierNode):
           callee_name = node.callee.name
           if callee_name in local_names:
             self.func_has_dynamic.add(func_id)
           elif callee_name in self.module_var_globals:
-            direct_globals.add(callee_name)
+            mark_read(callee_name, node)
             self.func_has_dynamic.add(func_id)
           else:
             direct_calls.add(callee_name)
         elif isinstance(node.callee, MemberAccessNode):
           walk(node.callee.receiver)
+          m_name = node.callee.member
+          is_mut_method = m_name in self._mutating_method_names or (
+            m_name == "filter"
+            and any(a.name == "in_place" for a in node.arguments)
+          )
+          if is_mut_method:
+            mark_write(node.callee.receiver, node)
           if (
             isinstance(node.callee.receiver, IdentifierNode)
             and node.callee.receiver.name == "self"
             and struct_name
           ):
-            direct_calls.add(f"{struct_name}.{node.callee.member}")
+            direct_calls.add(f"{struct_name}.{m_name}")
           elif isinstance(node.callee.receiver, IdentifierNode):
-            direct_calls.add(
-              f"{node.callee.receiver.name}.{node.callee.member}"
-            )
-            direct_calls.add(node.callee.member)
+            direct_calls.add(f"{node.callee.receiver.name}.{m_name}")
+            direct_calls.add(m_name)
           else:
-            direct_calls.add(node.callee.member)
+            direct_calls.add(m_name)
         else:
           walk(node.callee)
           self.func_has_dynamic.add(func_id)
-        for arg in node.arguments:
+        for idx, arg in enumerate(node.arguments):
+          if _callee_param_is_mutable(node.callee, idx, arg.name):
+            mark_write(arg.expr, node)
           walk(arg.expr)
         return
       if isinstance(node, ASTNode):
@@ -873,10 +994,11 @@ class TypeResolverMixin(_TypeCheckerBase):
 
     walk(decl.body)
     self.func_direct_globals[func_id] = direct_globals
+    self.func_direct_global_writes[func_id] = direct_global_writes
     self.func_direct_calls[func_id] = direct_calls
 
   def _scan_lambda_stack_borrows(self, lambda_node: LambdaNode) -> set[str]:
-    """Finds enclosing local stack non-primitive or var bindings in lambda."""
+    """Finds enclosing local stack non-copyable or var bindings in lambda."""
     local_names: set[str] = {p.name for p in lambda_node.parameters}
     borrows: set[str] = set()
 
@@ -938,11 +1060,13 @@ class TypeResolverMixin(_TypeCheckerBase):
               sym.scope_defined is not None
               and sym.scope_defined.parent is not None
             ):
-              is_ref = ArenaChecker.is_reference_type(sym.symbol_type)
+              is_copyable = sym.symbol_type.is_implicitly_copyable_type(
+                self.symbol_table
+              )
               is_plain_stack = (
-                is_ref
+                not is_copyable
                 and not sym.arena_dep_records
-                and not isinstance(sym.symbol_type, (SharedRefType, RefType))
+                and not isinstance(sym.symbol_type, SharedRefType)
               )
               if sym.is_mutable or is_plain_stack or sym.stack_borrow_symbols:
                 borrows.add(sym.name)

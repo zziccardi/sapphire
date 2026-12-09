@@ -1,6 +1,19 @@
 """Centralized catalog of stable Sapphire compiler diagnostic codes."""
 
+from dataclasses import dataclass
 from enum import StrEnum
+
+
+@dataclass(frozen=True)
+class ErrorExplanation:
+  """Human-readable explanation for a stable Sapphire ErrorCode."""
+
+  code: str
+  title: str
+  why: str
+  how_to_fix: str
+  example: str | None = None
+  doc_ref: str | None = None
 
 
 class ErrorCode(StrEnum):
@@ -9,9 +22,13 @@ class ErrorCode(StrEnum):
   E_SYNTAX = "E_SYNTAX"
   E_IMMUTABLE_ASSIGN = "E_IMMUTABLE_ASSIGN"
   E_USE_AFTER_MOVE = "E_USE_AFTER_MOVE"
+  E_OWNERSHIP_TRANSFER = "E_OWNERSHIP_TRANSFER"
+  E_FROZEN_LVALUE = "E_FROZEN_LVALUE"
   E_BORROW_ALIAS = "E_BORROW_ALIAS"
   E_BORROW_ESCAPE = "E_BORROW_ESCAPE"
   E_ARENA_ESCAPE = "E_ARENA_ESCAPE"
+  E_NO_STRUCT_UPCAST = "E_NO_STRUCT_UPCAST"
+  E_ENCAPSULATED_FIELD_MUTATION = "E_ENCAPSULATED_FIELD_MUTATION"
   E_TYPE_MISMATCH = "E_TYPE_MISMATCH"
   E_UNDEFINED_SYMBOL = "E_UNDEFINED_SYMBOL"
   E_DUPLICATE_SYMBOL = "E_DUPLICATE_SYMBOL"
@@ -35,8 +52,507 @@ class ErrorCode(StrEnum):
   E_SEMANTIC = "E_SEMANTIC"
 
 
+ERROR_EXPLANATIONS: dict[ErrorCode, ErrorExplanation] = {
+  ErrorCode.E_SYNTAX: ErrorExplanation(
+    code="E_SYNTAX",
+    title="Syntax error while parsing Sapphire source",
+    why=(
+      "The parser encountered tokens that do not match Sapphire's grammar "
+      "(for example, a missing ';', using 'fn'/'def'/'class' instead of "
+      "'func'/'struct', or writing '=>' instead of '->')."
+    ),
+    how_to_fix=(
+      "Check the highlighted line and the line directly above it for a "
+      "missing semicolon ';', mismatched brace, or keyword typo."
+    ),
+  ),
+  ErrorCode.E_IMMUTABLE_ASSIGN: ErrorExplanation(
+    code="E_IMMUTABLE_ASSIGN",
+    title="Attempted mutation of an immutable binding, field, or receiver",
+    why=(
+      "Sapphire defaults variables ('let'), parameters, fields, and methods "
+      "('func') to read-only so accidental mutations cannot happen silently "
+      "and readers can see at a glance what may change."
+    ),
+    how_to_fix=(
+      "Declare mutable bindings and fields with 'var', mutable parameters "
+      "with 'var x: T', and mutating methods with 'var func name(...)'."
+    ),
+    example=(
+      "var count = 0;\n"
+      "count += 1;\n"
+      "impl Counter {\n"
+      "  var func inc() { self.n += 1; }\n"
+      "}"
+    ),
+    doc_ref="docs/ownership.md#mutability-and-var-everywhere",
+  ),
+  ErrorCode.E_USE_AFTER_MOVE: ErrorExplanation(
+    code="E_USE_AFTER_MOVE",
+    title="Variable used after ownership was moved out",
+    why=(
+      "Once a value's ownership moves into another variable, collection, or "
+      "function, the old binding no longer owns it. Allowing reads or writes "
+      "after a move would create dangling pointers or run destructors twice."
+    ),
+    how_to_fix=(
+      "Use the new owner instead, pass a read-only reference instead of "
+      "moving, or explicitly duplicate the value with 'copy x' (when "
+      "copyable) before moving."
+    ),
+    example=(
+      "let b = move a; // ownership transferred to 'b'\n"
+      "// use 'b' here instead of 'a'"
+    ),
+    doc_ref="docs/ownership.md#deterministic-cleanup-and-explicit-move",
+  ),
+  ErrorCode.E_OWNERSHIP_TRANSFER: ErrorExplanation(
+    code="E_OWNERSHIP_TRANSFER",
+    title=(
+      "Explicit ownership transfer ('move', 'copy', or '.share()') required"
+    ),
+    why=(
+      "Sapphire keeps expensive copies and ownership hand-offs visible at "
+      "the call site. Move-only types (RAII structs and Ref<T>), SharedRef "
+      "clones, and borrowed parameters cannot be copied silently."
+    ),
+    how_to_fix=(
+      "Write 'move x' to hand off ownership of a local variable, 'copy x' to "
+      "make an independent duplicate, or 's.share()' to increment a "
+      "SharedRef's reference count."
+    ),
+    example=(
+      "let h2 = move handle;     // move-only resource\n"
+      "let s2 = shared.share();  // SharedRef<T>\n"
+      "items.push(copy param);   // borrowed parameter into owning sink"
+    ),
+    doc_ref="docs/ownership.md#the-four-ownership-tiers",
+  ),
+  ErrorCode.E_FROZEN_LVALUE: ErrorExplanation(
+    code="E_FROZEN_LVALUE",
+    title=(
+      "Attempted mutation of a value while a scoped borrow or loop is active"
+    ),
+    why=(
+      "Under scope-bound exclusivity, a value cannot be modified while a "
+      "local alias ('let b = a;'), a 'for-in' loop, or an active 'if var' / "
+      "'guard var' unwrap is still using it. This prevents iterator "
+      "invalidation and surprise aliasing bugs without lifetime annotations."
+    ),
+    how_to_fix=(
+      "Finish using the borrow before mutating the source, bind 'copy a' for "
+      "an independent duplicate, or for loops use 'arr.filter(fn, in_place = "
+      "true)' or stage new items in a second array."
+    ),
+    example=(
+      "var a = Pos { x = 1 };\n"
+      "let b = copy a; // independent snapshot; 'a' stays unfrozen\n"
+      "a.x = 2;"
+    ),
+    doc_ref="docs/ownership.md#scoped-borrows-and-frozen-values",
+  ),
+  ErrorCode.E_BORROW_ALIAS: ErrorExplanation(
+    code="E_BORROW_ALIAS",
+    title="Simultaneous overlapping mutable borrow in a single call",
+    why=(
+      "Passing the same variable (or overlapping paths such as two dynamic "
+      "indices of the same array) to a call where at least one parameter is "
+      "mutable ('var') would let two names mutate the same memory at once."
+    ),
+    how_to_fix=(
+      "Pass distinct variables or distinct constant indices ('arr[0], "
+      "arr[1]'), use 'arr.swap(i, j)', pass '(var arr, i, j)', or pass "
+      "'copy x' when a read-only snapshot suffices."
+    ),
+    example="players.swap(i, j); // safe built-in swap for dynamic indices",
+    doc_ref="docs/ownership.md#scope-bound-exclusivity-at-call-sites",
+  ),
+  ErrorCode.E_BORROW_ESCAPE: ErrorExplanation(
+    code="E_BORROW_ESCAPE",
+    title="Scoped borrow or local variable would outlive its declaring scope",
+    why=(
+      "Returned closures and stored coroutines can outlive the stack frame "
+      "that created them. Capturing a mutable 'var' local or a non-copyable "
+      "stack reference by borrow would leave a dangling reference."
+    ),
+    how_to_fix=(
+      "Capture copyable 'let' values (primitives, String, enum, Range), wrap "
+      "shared immutable state in 'SharedRef<T>', or pass data via a trait "
+      "object or function parameters."
+    ),
+    doc_ref="docs/ownership.md#closures-and-coroutines",
+  ),
+  ErrorCode.E_ARENA_ESCAPE: ErrorExplanation(
+    code="E_ARENA_ESCAPE",
+    title="Arena-backed value cannot escape or outlive its Arena",
+    why=(
+      "Prototype ('proto') values allocated in an 'Arena' are freed in bulk "
+      "when that Arena's scope ends. Returning them, storing them in an "
+      "outer scope or 'Ref<T>', or declaring an Arena after an RAII variable "
+      "that holds references into it would dangle when the Arena tears down."
+    ),
+    how_to_fix=(
+      "Pass 'var arena: Arena' from an outer scope that outlives the target, "
+      "declare the Arena before variables referencing it, mark traits "
+      "implemented by 'proto' types with '@arena_safe', or use plain structs "
+      "when values must escape."
+    ),
+    doc_ref="docs/ownership.md#lexical-arenas-and-prototypes",
+  ),
+  ErrorCode.E_NO_STRUCT_UPCAST: ErrorExplanation(
+    code="E_NO_STRUCT_UPCAST",
+    title="Struct up-casting ('Child as Parent') is disallowed",
+    why=(
+      "Struct inheritance in Sapphire is syntactic composition + forwarding "
+      "with zero vtables. Up-casting a child struct by value would slice off "
+      "its extra fields and break value semantics."
+    ),
+    how_to_fix=(
+      "Define a 'trait' for shared polymorphic behavior and accept the trait "
+      "in function parameters instead of up-casting structs."
+    ),
+  ),
+  ErrorCode.E_ENCAPSULATED_FIELD_MUTATION: ErrorExplanation(
+    code="E_ENCAPSULATED_FIELD_MUTATION",
+    title="Direct mutation of an encapsulated struct field is disallowed",
+    why=(
+      "When a struct defines an '__init__' constructor, Sapphire enforces "
+      "invariant encapsulation: external code cannot mutate its fields "
+      "directly because doing so could violate invariants established by "
+      "'__init__'."
+    ),
+    how_to_fix=(
+      "Expose a 'var func' method inside 'impl StructName { ... }' that "
+      "validates and updates the field."
+    ),
+  ),
+  ErrorCode.E_TYPE_MISMATCH: ErrorExplanation(
+    code="E_TYPE_MISMATCH",
+    title="Expression type does not match the expected type",
+    why=(
+      "Sapphire is statically typed and does not perform implicit lossy "
+      "conversions between unrelated types (such as 'int' and 'String', or "
+      "'int?' and 'int')."
+    ),
+    how_to_fix=(
+      "Convert explicitly (e.g. 'String.from(n)', 'x as float'), unwrap "
+      "optionals with 'guard let', 'if let', or '??', or update the type "
+      "annotation."
+    ),
+  ),
+  ErrorCode.E_UNDEFINED_SYMBOL: ErrorExplanation(
+    code="E_UNDEFINED_SYMBOL",
+    title="Identifier or type name is not defined in scope",
+    why=(
+      "The referenced variable, function, module, or type was not declared "
+      "in an enclosing scope or imported."
+    ),
+    how_to_fix=(
+      "Check spelling, add the missing 'import', or note that Sapphire uses "
+      "'none' (not 'null', 'nil', or 'None') for empty optionals."
+    ),
+  ),
+  ErrorCode.E_DUPLICATE_SYMBOL: ErrorExplanation(
+    code="E_DUPLICATE_SYMBOL",
+    title="Symbol declared more than once in the same scope",
+    why=(
+      "Redeclaring a variable, parameter, field, method, or type with the "
+      "same name in one scope makes references ambiguous."
+    ),
+    how_to_fix="Rename one of the conflicting declarations or remove the copy.",
+  ),
+  ErrorCode.E_ARITY_MISMATCH: ErrorExplanation(
+    code="E_ARITY_MISMATCH",
+    title="Wrong number or kind of arguments passed to a call",
+    why=(
+      "The call supplied too few, too many, or unknown keyword arguments "
+      "relative to the callee's parameter list."
+    ),
+    how_to_fix=(
+      "Match the function's declared parameter count, order, and keyword "
+      "names (supplying all parameters without defaults)."
+    ),
+  ),
+  ErrorCode.E_EXHAUSTIVENESS: ErrorExplanation(
+    code="E_EXHAUSTIVENESS",
+    title="Match expression does not cover all possible cases",
+    why=(
+      "Every 'match' expression must produce a value on all inputs so runtime "
+      "unmatched-case crashes cannot occur."
+    ),
+    how_to_fix=(
+      "Add arms for the missing enum variants or add a wildcard fallback arm "
+      "'... -> ...'."
+    ),
+  ),
+  ErrorCode.E_INVALID_RETURN: ErrorExplanation(
+    code="E_INVALID_RETURN",
+    title="Return statement does not match the enclosing function signature",
+    why=(
+      "A non-void function must return a value of its declared return type "
+      "along every control-flow path, and a void function cannot return a "
+      "value."
+    ),
+    how_to_fix=(
+      "Return the expected type on all branches or update the function's "
+      "return type annotation."
+    ),
+  ),
+  ErrorCode.E_INVALID_CONTROL_FLOW: ErrorExplanation(
+    code="E_INVALID_CONTROL_FLOW",
+    title="Control-flow statement used in an invalid context",
+    why=(
+      "'break' and 'continue' require an enclosing loop, and a 'guard' else "
+      "block must always exit the enclosing scope ('return', 'break', or "
+      "'continue')."
+    ),
+    how_to_fix=(
+      "Ensure 'break'/'continue' sit inside a loop and every 'guard ... else' "
+      "block terminates with 'return', 'break', or 'continue'."
+    ),
+  ),
+  ErrorCode.E_INVALID_OPERATION: ErrorExplanation(
+    code="E_INVALID_OPERATION",
+    title="Operator cannot be applied to the given operand types",
+    why=(
+      "Operators such as '+', '-', '*', '/', '&&', and comparisons are only "
+      "defined for compatible operand types."
+    ),
+    how_to_fix=(
+      "Check operand types (or check the instantiation Note if inside a "
+      "generic function/struct) and convert or implement the needed logic."
+    ),
+  ),
+  ErrorCode.E_INVALID_CAST: ErrorExplanation(
+    code="E_INVALID_CAST",
+    title="Unsupported 'as' type cast",
+    why=(
+      "Sapphire only permits safe, well-defined casts (such as numeric "
+      "conversions or enum-to-underlying-type casts)."
+    ),
+    how_to_fix=(
+      "Use an explicit conversion constructor or method (such as "
+      "'String.from(x)') instead of 'as'."
+    ),
+  ),
+  ErrorCode.E_INVALID_OPTIONAL: ErrorExplanation(
+    code="E_INVALID_OPTIONAL",
+    title="Invalid optional operation or unwrapping",
+    why=(
+      "Optional operators ('??', '?.', 'if let x ?= ...', 'guard let x ?= "
+      "...') require an optional 'T?' operand."
+    ),
+    how_to_fix=(
+      "Remove redundant optional unwrapping on non-optional values, or wrap "
+      "the value in an optional type 'T?'."
+    ),
+  ),
+  ErrorCode.E_INVALID_MEMBER: ErrorExplanation(
+    code="E_INVALID_MEMBER",
+    title="Field or method does not exist on the receiver type",
+    why=(
+      "The accessed member name was not found on the struct, proto, trait, "
+      "enum, module, or built-in type."
+    ),
+    how_to_fix=(
+      "Verify the member name, receiver type, and whether the method is "
+      "defined in an 'impl' block or exported by the module."
+    ),
+  ),
+  ErrorCode.E_INVALID_CALL: ErrorExplanation(
+    code="E_INVALID_CALL",
+    title="Expression is not callable",
+    why=(
+      "Call syntax 'f(...)' was applied to a value whose type is not a "
+      "function, closure, method, or struct constructor."
+    ),
+    how_to_fix=(
+      "Verify you are calling a function or method rather than a plain field "
+      "or variable."
+    ),
+  ),
+  ErrorCode.E_INVALID_GENERIC: ErrorExplanation(
+    code="E_INVALID_GENERIC",
+    title="Invalid generic type parameter or instantiation",
+    why=(
+      "Generic structs, traits, and functions require matching type-argument "
+      "counts, inferrable parameters, and finite instantiation depth."
+    ),
+    how_to_fix=(
+      "Supply explicit type arguments (e.g. 'Box<int>', 'make_none<int>()') "
+      "and ensure generic recursion terminates."
+    ),
+  ),
+  ErrorCode.E_INVALID_TRAIT_IMPL: ErrorExplanation(
+    code="E_INVALID_TRAIT_IMPL",
+    title="Trait declaration or 'impl Trait for Type' block is invalid",
+    why=(
+      "Every type implementing a trait must provide all required methods with "
+      "exact parameter, mutability ('var func'), static, and return-type "
+      "signatures."
+    ),
+    how_to_fix=(
+      "Implement all missing trait methods and align their signatures with "
+      "the trait definition."
+    ),
+  ),
+  ErrorCode.E_INVALID_STRUCT: ErrorExplanation(
+    code="E_INVALID_STRUCT",
+    title="Invalid struct declaration, initializer, or inheritance",
+    why=(
+      "Struct declarations must have acyclic inheritance, valid field types, "
+      "valid special methods ('__init__', '__del__', '__copy__'), and "
+      "complete initializers for fields without defaults."
+    ),
+    how_to_fix=(
+      "Check required fields in struct literals, remove inheritance cycles, "
+      "and verify special method signatures."
+    ),
+  ),
+  ErrorCode.E_INVALID_PROTO: ErrorExplanation(
+    code="E_INVALID_PROTO",
+    title="Invalid 'proto' declaration or 'clone' expression",
+    why=(
+      "'proto' declarations and 'clone' expressions only work on prototype "
+      "types allocated inside an 'Arena', and cannot be mixed with plain "
+      "struct inheritance or invalid overrides."
+    ),
+    how_to_fix=(
+      "Allocate 'proto' values with 'in <arena>' (or 'arena.alloc(...)') and "
+      "only 'clone' values of a 'proto' type."
+    ),
+    doc_ref="docs/ownership.md#lexical-arenas-and-prototypes",
+  ),
+  ErrorCode.E_INVALID_MODULE: ErrorExplanation(
+    code="E_INVALID_MODULE",
+    title="Invalid module import, export, or module-scope statement",
+    why=(
+      "Sapphire forbids executable procedural statements at module scope and "
+      "requires imports to resolve to existing modules with exported symbols."
+    ),
+    how_to_fix=(
+      "Move executable code into 'func main()', check import paths, and list "
+      "public symbols in an 'export { ... }' block."
+    ),
+  ),
+  ErrorCode.E_INVALID_COROUTINE: ErrorExplanation(
+    code="E_INVALID_COROUTINE",
+    title="Invalid coroutine declaration, 'yield', or '.step()' usage",
+    why=(
+      "'yield' can only appear inside a function returning 'Coroutine<T>', "
+      "and RAII resources with '__del__' cannot remain live across a 'yield' "
+      "point because a suspended coroutine might never be resumed."
+    ),
+    how_to_fix=(
+      "Declare the function as ': Coroutine<T>', and scope RAII values inside "
+      "an inner '{ ... }' block so they clean up before yielding."
+    ),
+    doc_ref="docs/ownership.md#closures-and-coroutines",
+  ),
+  ErrorCode.E_INVALID_CONST: ErrorExplanation(
+    code="E_INVALID_CONST",
+    title=(
+      "Non-constant expression used where a compile-time constant is required"
+    ),
+    why=(
+      "Fixed-size array lengths, enum values, and static 'let' fields require "
+      "compile-time constant expressions."
+    ),
+    how_to_fix=(
+      "Replace runtime expressions with literals or compile-time constant "
+      "expressions."
+    ),
+  ),
+  ErrorCode.E_INVALID_COLLECTION: ErrorExplanation(
+    code="E_INVALID_COLLECTION",
+    title="Invalid array, map, or indexing operation",
+    why=(
+      "Array indices must be 'int', map keys must match the map's key type "
+      "('String', 'int', or 'enum'), and fixed-size arrays cannot use "
+      "resizing methods like '.push()'."
+    ),
+    how_to_fix=(
+      "Check index/key types and use a dynamic '[T]' array when resizing is "
+      "needed."
+    ),
+  ),
+  ErrorCode.E_SEMANTIC: ErrorExplanation(
+    code="E_SEMANTIC",
+    title="General semantic validation error",
+    why=(
+      "The compiler detected a semantic rule violation that does not belong "
+      "to a more specific diagnostic category."
+    ),
+    how_to_fix=(
+      "Read the diagnostic message, any attached 'Note:' locations, and any "
+      "'Hint:' line for the exact requirement."
+    ),
+  ),
+}
+
+
+def get_error_explanation(code: str) -> ErrorExplanation | None:
+  """Looks up an ErrorExplanation by code (case-insensitive, E_ optional)."""
+  normalized = code.strip().upper()
+  if not normalized:
+    return None
+  if not normalized.startswith("E_"):
+    normalized = f"E_{normalized}"
+  try:
+    enum_code = ErrorCode(normalized)
+  except ValueError:
+    return None
+  return ERROR_EXPLANATIONS.get(enum_code)
+
+
+def format_error_explanation(code: str) -> str | None:
+  """Formats a terminal-friendly explanation for *code*, or None if unknown."""
+  exp = get_error_explanation(code)
+  if exp is None:
+    return None
+  lines = [
+    f"{exp.code} — {exp.title}",
+    "",
+    "Why:",
+    f"  {exp.why}",
+    "",
+    "How to fix:",
+    f"  {exp.how_to_fix}",
+  ]
+  if exp.example:
+    lines.extend(["", "Example:"])
+    for ex_line in exp.example.splitlines():
+      lines.append(f"  {ex_line}")
+  if exp.doc_ref:
+    lines.extend(["", f"See also: {exp.doc_ref}"])
+  return "\n".join(lines)
+
+
 _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
-  (("use of moved", "after move", "moved value"), ErrorCode.E_USE_AFTER_MOVE),
+  (
+    ("use of moved", "after move", "moved value", "cannot move variable"),
+    ErrorCode.E_USE_AFTER_MOVE,
+  ),
+  (("while it is frozen", "frozen by"), ErrorCode.E_FROZEN_LVALUE),
+  (
+    (
+      "cannot implicitly copy",
+      "cannot copy move-only",
+      "cannot copy or partially move",
+      "cannot move borrowed",
+      "cannot move receiver",
+      "cannot move module-level",
+      "cannot move captured",
+      "cannot move outer-loop",
+      "cannot move out of",
+      "cannot return borrowed",
+    ),
+    ErrorCode.E_OWNERSHIP_TRANSFER,
+  ),
+  (
+    ("encapsulated struct",),
+    ErrorCode.E_ENCAPSULATED_FIELD_MUTATION,
+  ),
   (
     (
       "cannot assign to immutable",
@@ -77,7 +593,8 @@ _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
     ("already defined", "duplicate", "redeclared", "redefinition"),
     ErrorCode.E_DUPLICATE_SYMBOL,
   ),
-  (("cannot cast", "up-cast", "upcast"), ErrorCode.E_INVALID_CAST),
+  (("cannot cast struct", "up-cast", "upcast"), ErrorCode.E_NO_STRUCT_UPCAST),
+  (("cannot cast",), ErrorCode.E_INVALID_CAST),
   (
     ("return ", "must return", "cannot return", "missing return"),
     ErrorCode.E_INVALID_RETURN,

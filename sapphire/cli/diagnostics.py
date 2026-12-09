@@ -6,12 +6,14 @@ Re-exports the core `Diagnostic` model and formatting helpers from
 
 from sapphire.common.diagnostics import (
   Diagnostic,
+  RelatedSpan,
   format_diagnostic,
   get_source_line,
 )
 
 __all__ = [
   "Diagnostic",
+  "RelatedSpan",
   "format_diagnostic",
   "get_source_line",
 ]

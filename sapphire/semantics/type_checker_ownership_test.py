@@ -157,7 +157,10 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
     """
     with self.assertRaises(SemanticError) as context:
       self._check(code_index_aliasing)
-    self.assertIn("Aliasing conflict: variable 'arr' (or a sub-field) is mutably borrowed", str(context.exception))
+    self.assertIn(
+      "Aliasing conflict: cannot mutably borrow an element of 'arr'",
+      str(context.exception),
+    )
 
     # 9. Optional reference type aliasing
     code_opt_ref_aliasing = """
@@ -959,12 +962,32 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
 
   def test_phase3_same_scope_lifo_and_transitive_escapes(self):
     """Rejects same-scope LIFO escapes, container/wrapper/closure/sink escapes, and Ref boxing."""
-    lifo_same_scope = """
+    # Plain destructor-less proto handle declared before Arena in the same
+    # scope is safe (dropping a raw proto handle runs no user code).
+    lifo_plain_ok = """
     proto Goblin { var hp: int; }
     func main() {
       var g: Goblin? = none;
       var a = Arena();
       g = Goblin { hp = 1 } in a;
+    }
+    """
+    self._check(lifo_plain_ok)
+
+    # Struct with __del__() declared before Arena in the same scope would run
+    # its destructor after the Arena is freed and must still be rejected.
+    lifo_same_scope = """
+    proto Goblin { var hp: int; }
+    struct Watcher { var g: Goblin?; }
+    impl Watcher {
+      func __del__() {
+        if let e ?= self.g { print(String.from(e.hp)); }
+      }
+    }
+    func main() {
+      var w = Watcher { g = none };
+      var a = Arena();
+      w.g = Goblin { hp = 1 } in a;
     }
     """
     with self.assertRaises(SemanticError) as ctx:
@@ -1339,18 +1362,30 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
 
   def test_enhanced_aliasing_hints(self):
     """Verifies that aliasing conflict and frozen collection diagnostics include actionable hints."""
-    # 1. Subscript aliasing hint
+    # 0. Distinct compile-time constant indices do not alias and are allowed.
+    self._check("""
+    struct Item { var v: int; }
+    func process(var a: Item, b: Item) {}
+    func main() {
+      var items = [Item { v = 1 }, Item { v = 2 }];
+      process(items[0], items[1]);
+    }
+    """)
+
+    # 1. Dynamic subscript aliasing hint
     with self.assertRaises(SemanticError) as ctx:
       self._check("""
       struct Item { var v: int; }
       func process(var a: Item, b: Item) {}
       func main() {
         var items = [Item { v = 1 }, Item { v = 2 }];
-        process(items[0], items[1]);
+        let i = 0;
+        let j = 1;
+        process(items[i], items[j]);
       }
       """)
     err = str(ctx.exception)
-    self.assertIn("Aliasing conflict: variable 'items' (or a sub-field) is mutably borrowed", err)
+    self.assertIn("Aliasing conflict: cannot mutably borrow an element of 'items'", err)
     self.assertIn("Hint: To swap two elements in a collection, use 'items.swap(i, j)'", err)
 
     # 2. Self-field method call aliasing hint
@@ -1745,7 +1780,8 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         return Holder { xs = a };
       }
       """)
-    self.assertIn("Cannot implicitly copy non-trivial type '[int]'", str(ctx1.exception))
+    self.assertIn("Cannot move borrowed parameter 'a' of non-trivial type '[int]'", str(ctx1.exception))
+    self.assertNotIn("'move a'", str(ctx1.exception))
 
     # Rejected: escaping map without explicit copy (param)
     with self.assertRaises(SemanticError) as ctx2:
@@ -1755,7 +1791,8 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         return Holder { m = m };
       }
       """)
-    self.assertIn("Cannot implicitly copy non-trivial type '[String: int]'", str(ctx2.exception))
+    self.assertIn("Cannot move borrowed parameter 'm' of non-trivial type '[String: int]'", str(ctx2.exception))
+    self.assertNotIn("'move m'", str(ctx2.exception))
 
     # Rejected: escaping struct containing dynamic array without explicit copy (param)
     with self.assertRaises(SemanticError) as ctx3:
@@ -1765,7 +1802,8 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         return [b1];
       }
       """)
-    self.assertIn("Cannot implicitly copy non-trivial type 'Bag'", str(ctx3.exception))
+    self.assertIn("Cannot move borrowed parameter 'b1' of non-trivial type 'Bag'", str(ctx3.exception))
+    self.assertNotIn("'move b1'", str(ctx3.exception))
 
     # Rejected: returning borrowed dynamic array without explicit copy
     with self.assertRaises(SemanticError) as ctx4:
@@ -2127,7 +2165,11 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         }
       }
       """)
-    self.assertIn("Cannot implicitly copy", str(ctx_loop.exception))
+    self.assertIn(
+      "Cannot move outer-loop variable 'outer' of non-trivial type '[int]'",
+      str(ctx_loop.exception),
+    )
+    self.assertNotIn("'move outer'", str(ctx_loop.exception))
 
     # Rejected: RAII (__del__) and SharedRef still require explicit move/.share()
     with self.assertRaises(SemanticError) as ctx_raii:
@@ -2141,6 +2183,359 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
       }
       """)
     self.assertIn("Cannot copy move-only type 'Handle'", str(ctx_raii.exception))
+
+  def test_escaping_closure_copyable_and_ref_soundness(self):
+    """Escaping closures may capture immutable copyable values (String/enum/Range) but not unique Ref<T>."""
+    self._check("""
+    enum Dir { North, South }
+    struct Data { var n: int; }
+    func make_greeter(): () -> String {
+      let msg = "hello";
+      return () -> String { return msg; };
+    }
+    func make_dir_fn(): () -> Dir {
+      let d = Dir.North;
+      return () -> Dir { return d; };
+    }
+    func make_shared_reader(): () -> int {
+      let s = SharedRef(Data { n = 7 });
+      return () -> int { return s.n; };
+    }
+    """)
+
+    # Soundness: unique Ref<T> drops on function exit and must not escape in a
+    # borrowing closure.
+    with self.assertRaises(SemanticError) as ctx_ref:
+      self._check("""
+      struct Res { var n: int; }
+      impl Res { func __del__() {} }
+      func make_dangling(): () -> int {
+        let r = Ref(Res { n = 42 });
+        return () -> int { return r.n; };
+      }
+      """)
+    self.assertIn("Cannot return closure capturing local variable 'r'", str(ctx_ref.exception))
+
+  def test_constant_index_pairwise_borrows(self):
+    """Distinct compile-time constant indices do not alias; duplicates and dynamic/negative indices still conflict."""
+    self._check("""
+    struct Player { var hp: int; }
+    let FIRST = 0;
+    let SECOND = 1;
+    func duel(var a: Player, var b: Player) {
+      let tmp = a.hp;
+      a.hp = b.hp;
+      b.hp = tmp;
+    }
+    func main() {
+      var ps = [Player { hp = 10 }, Player { hp = 20 }];
+      duel(ps[0], ps[1]);
+      duel(ps[FIRST], ps[SECOND]);
+      var mp: [String: Player] = {"a": Player { hp = 1 }, "b": Player { hp = 2 }};
+      duel(mp["a"], mp["b"]);
+    }
+    """)
+
+    # Same constant index must still fail.
+    with self.assertRaises(SemanticError) as ctx_same:
+      self._check("""
+      struct Player { var hp: int; }
+      func duel(var a: Player, var b: Player) {}
+      func main() {
+        var ps = [Player { hp = 10 }, Player { hp = 20 }];
+        duel(ps[0], ps[0]);
+      }
+      """)
+    self.assertIn("Aliasing conflict", str(ctx_same.exception))
+
+    # Constant + dynamic index must still fail.
+    with self.assertRaises(SemanticError) as ctx_dyn:
+      self._check("""
+      struct Player { var hp: int; }
+      func duel(var a: Player, var b: Player) {}
+      func main() {
+        var ps = [Player { hp = 10 }, Player { hp = 20 }];
+        let i = 1;
+        duel(ps[0], ps[i]);
+      }
+      """)
+    self.assertIn("Aliasing conflict", str(ctx_dyn.exception))
+
+    # Container push + constant index must still fail (buffer reallocation).
+    with self.assertRaises(SemanticError) as ctx_push:
+      self._check("""
+      struct Player { var hp: int; }
+      func main() {
+        var ps = [Player { hp = 10 }];
+        ps.push(ps[0]);
+      }
+      """)
+    self.assertIn("Aliasing conflict", str(ctx_push.exception))
+
+  def test_phase2_structured_hints_provenance_and_spans(self):
+    """Verifies tailored hints, explicit move lines, loop-move spans, and @arena_safe impl spans."""
+    from antlr4 import CommonTokenStream, InputStream
+
+    from sapphire.parser.ast_builder import ASTBuilder
+    from sapphire.parser.gen.SapphireLexer import SapphireLexer
+    from sapphire.parser.gen.SapphireParser import SapphireParser
+    from sapphire.semantics.type_checker import TypeChecker
+
+    def _run_checker(src: str):
+      tree = SapphireParser(
+        CommonTokenStream(SapphireLexer(InputStream(src)))
+      ).program()
+      ast = ASTBuilder().visit(tree)
+      checker = TypeChecker(source_file_path="test.sp", source_content=src)
+      try:
+        checker.check(ast)
+      except SemanticError:
+        pass
+      return checker
+
+    # 1. Scoped local borrow freeze names holder variable and last-use line (no unwrap/loop hint).
+    c1 = _run_checker("""
+struct Pos { var x: int = 0; }
+func main() {
+  var a = Pos { x = 1 };
+  let b = a;
+  a.x = 2;
+  print(String.from(b.x));
+}
+""")
+    self.assertEqual(len(c1.diagnostics), 1)
+    d1 = c1.diagnostics[0]
+    self.assertEqual(d1.code, "E_FROZEN_LVALUE")
+    self.assertIsNotNone(d1.hint)
+    assert d1.hint is not None
+    self.assertIn("'b'", d1.hint)
+    self.assertIn("line 7", d1.hint)
+    self.assertIn("copy a", d1.hint)
+    self.assertNotIn("unwrapped/iterated", d1.hint)
+
+    # 2. Explicit use-after-move reports exact move line in structured hint.
+    c2 = _run_checker("""
+struct Handle { var id: int; }
+impl Handle { func __del__() {} }
+func main() {
+  let h = Handle { id = 1 };
+  let h2 = move h;
+  print(String.from(h.id));
+}
+""")
+    self.assertEqual(len(c2.diagnostics), 1)
+    d2 = c2.diagnostics[0]
+    self.assertEqual(d2.code, "E_USE_AFTER_MOVE")
+    self.assertIsNotNone(d2.hint)
+    assert d2.hint is not None
+    self.assertIn("line 6", d2.hint)
+
+    # 3. Move inside a loop points caret to the move statement (line 7), not `for` (line 6).
+    c3 = _run_checker("""
+struct Handle { var id: int; }
+impl Handle { func __del__() {} }
+func main() {
+  let h = Handle { id = 1 };
+  for _ in range(3) {
+    let x = move h;
+  }
+}
+""")
+    self.assertEqual(len(c3.diagnostics), 1)
+    d3 = c3.diagnostics[0]
+    self.assertEqual(d3.code, "E_USE_AFTER_MOVE")
+    self.assertEqual(d3.line, 7)
+    self.assertIsNotNone(d3.hint)
+
+    # 4. for-in collection mutation classifies as E_FROZEN_LVALUE with structured hint.
+    c4 = _run_checker("""
+func main() {
+  var nums = [1, 2, 3];
+  for n in nums {
+    nums.push(n);
+  }
+}
+""")
+    self.assertEqual(len(c4.diagnostics), 1)
+    d4 = c4.diagnostics[0]
+    self.assertEqual(d4.code, "E_FROZEN_LVALUE")
+    self.assertIsNotNone(d4.hint)
+    assert d4.hint is not None
+    self.assertIn("nums.filter(fn, in_place = true)", d4.hint)
+
+    # 5. @arena_safe error points to `impl Entity for Goblin` (line 4), not `proto Goblin` (line 3).
+    c5 = _run_checker("""
+trait Entity { func hp(): int; }
+proto Goblin { var health: int = 10; }
+impl Entity for Goblin {
+  func hp(): int { return self.health; }
+}
+""")
+    self.assertEqual(len(c5.diagnostics), 1)
+    self.assertEqual(c5.diagnostics[0].line, 4)
+
+    # 6. Coroutine RAII across yield includes structured inner-block hint.
+    c6 = _run_checker("""
+struct Res { var id: int; }
+impl Res { func __del__() {} }
+func gen(): Coroutine<int> {
+  let r = Res { id = 1 };
+  yield 1;
+  print(String.from(r.id));
+}
+""")
+    self.assertEqual(len(c6.diagnostics), 1)
+    self.assertIsNotNone(c6.diagnostics[0].hint)
+    assert c6.diagnostics[0].hint is not None
+    self.assertIn("{ ... }", c6.diagnostics[0].hint)
+
+  def test_phase3_related_spans_and_error_type_cascade_suppression(self):
+    from antlr4 import CommonTokenStream, InputStream
+
+    from sapphire.parser.ast_builder import ASTBuilder
+    from sapphire.parser.gen.SapphireLexer import SapphireLexer
+    from sapphire.parser.gen.SapphireParser import SapphireParser
+
+    def _run_checker(code: str) -> TypeChecker:
+      stream = CommonTokenStream(SapphireLexer(InputStream(code)))
+      parser = SapphireParser(stream)
+      tree = parser.program()
+      self.assertEqual(parser.getNumberOfSyntaxErrors(), 0)
+      ast = ASTBuilder().visit(tree)
+      checker = TypeChecker(source_file_path="test.sp", source_content=code)
+      try:
+        checker.check(ast)
+      except SemanticError:
+        pass
+      return checker
+
+    # 1. Local borrow freeze emits related spans for borrow creation & last use.
+    c1 = _run_checker("""
+struct Pos { var x: int; }
+func main() {
+  var a = Pos { x = 1 };
+  let b = a;
+  a.x = 2;
+  print(String.from(b.x));
+}
+""")
+    self.assertEqual(len(c1.diagnostics), 1)
+    rel1 = c1.diagnostics[0].related
+    self.assertEqual(len(rel1), 2)
+    self.assertIn("borrow 'b' created here", rel1[0].message)
+    self.assertEqual(rel1[0].line, 5)
+    self.assertIn("borrow 'b' last used here", rel1[1].message)
+    self.assertEqual(rel1[1].line, 7)
+
+    # 2. Use-after-move emits a related span pointing to the move line.
+    c2 = _run_checker("""
+struct Handle { var id: int; }
+impl Handle { func __del__() {} }
+func main() {
+  let h = Handle { id = 1 };
+  let h2 = move h;
+  print(String.from(h.id));
+}
+""")
+    self.assertEqual(len(c2.diagnostics), 1)
+    rel2 = c2.diagnostics[0].related
+    self.assertEqual(len(rel2), 1)
+    self.assertIn("value 'h' moved here", rel2[0].message)
+    self.assertEqual(rel2[0].line, 6)
+
+    # 3. Module-global reentrancy emits a related span for the callee mutation.
+    c3 = _run_checker("""
+var items: [int] = [1, 2];
+func mutate(xs: [int]) {
+  items.push(3);
+}
+func main() {
+  mutate(items);
+}
+""")
+    self.assertEqual(len(c3.diagnostics), 1)
+    rel3 = c3.diagnostics[0].related
+    self.assertTrue(
+      any("mutated here in 'mutate'" in r.message and r.line == 4 for r in rel3),
+      rel3,
+    )
+
+    # 4. null/nil/None typo gives 'none' hint and does NOT cascade to return error.
+    c4 = _run_checker("""
+func find(): int? {
+  return null;
+}
+""")
+    self.assertEqual(len(c4.diagnostics), 1)
+    self.assertIn("'none'", c4.diagnostics[0].message)
+    self.assertIn("null", c4.diagnostics[0].message)
+
+    # 5. if var unwrap freeze emits related spans for unwrap creation & last use.
+    c5 = _run_checker("""
+func main() {
+  var opt: int? = 10;
+  if var x ?= opt {
+    opt = 20;
+    print(String.from(x));
+  }
+}
+""")
+    self.assertEqual(len(c5.diagnostics), 1)
+    rel5 = c5.diagnostics[0].related
+    self.assertTrue(any("mutable unwrap 'x' created here" in r.message for r in rel5))
+
+    # 6. Non-movable owning-sink diagnostics name exact reason without 'move' hint.
+    non_movable_cases = [
+      (
+        "struct P { var x: int; }\n"
+        "impl P { func push_self(var dst: [P]) { dst.push(self); } }\n",
+        "Cannot move receiver 'self'",
+      ),
+      (
+        "struct P { var x: int; }\n"
+        "func f() {\n"
+        "  var a = P { x = 1 };\n"
+        "  let b = a;\n"
+        "  var dst: [P] = [];\n"
+        "  dst.push(b);\n"
+        "}\n",
+        "Cannot move borrowed local variable 'b'",
+      ),
+      (
+        "struct P { var x: int; }\n"
+        "func f() {\n"
+        "  var opt: P? = P { x = 1 };\n"
+        "  var dst: [P] = [];\n"
+        "  if var p ?= opt { dst.push(p); }\n"
+        "}\n",
+        "Cannot move borrowed unwrap binding 'p'",
+      ),
+      (
+        "struct P { var x: int; }\n"
+        "func f() {\n"
+        "  let p = P { x = 1 };\n"
+        "  var dst: [P] = [];\n"
+        "  let nums = [1];\n"
+        "  let _ = nums.map(n -> { dst.push(p); return n; });\n"
+        "}\n",
+        "Cannot move captured outer variable 'p'",
+      ),
+      (
+        "struct P { var x: int; }\n"
+        "func f() {\n"
+        "  let p = P { x = 1 };\n"
+        "  var dst: [P] = [];\n"
+        "  for _ in range(2) { dst.push(p); }\n"
+        "}\n",
+        "Cannot move outer-loop variable 'p'",
+      ),
+    ]
+    for src, expected_substr in non_movable_cases:
+      ck = _run_checker(src)
+      self.assertTrue(
+        any(expected_substr in d.message and "'copy " in d.message for d in ck.diagnostics),
+        f"Expected {expected_substr!r}, got {[d.message for d in ck.diagnostics]}",
+      )
 
 
 if __name__ == "__main__":

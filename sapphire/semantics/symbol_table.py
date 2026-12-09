@@ -4,6 +4,7 @@ This module defines Symbol subclasses, Scope, and SymbolTable, and
 re-exports type definitions from sapphire.semantics.types for compatibility.
 """
 
+from dataclasses import dataclass
 from typing import Any, Optional
 
 from sapphire.semantics.types import (
@@ -15,6 +16,7 @@ from sapphire.semantics.types import (
   ArrayType,
   CoroutineType,
   EnumType,
+  ErrorType,
   FunctionType,
   GenericTypeParameter,
   InferredType,
@@ -44,6 +46,8 @@ __all__ = [
   "ArrayType",
   "CoroutineType",
   "EnumType",
+  "ErrorType",
+  "FrozenLvalue",
   "FunctionSymbol",
   "FunctionType",
   "GenericTypeParameter",
@@ -68,6 +72,22 @@ __all__ = [
   "VariableSymbol",
   "WeakRefType",
 ]
+
+
+@dataclass(eq=False)
+class FrozenLvalue:
+  """Tracks a frozen lvalue path and provenance for diagnostics and hints."""
+
+  root: str
+  path: list[str]
+  reason: str
+  kind: str = "other"
+  holder_name: str | None = None
+  bind_line: int | None = None
+  last_use_line: int | None = None
+  bind_node: Any | None = None
+  last_use_node: Any | None = None
+
 
 # ==========================================
 # Symbol Representations
@@ -117,6 +137,8 @@ class VariableSymbol(Symbol):
     "is_extern",
     "from_declare_globals",
     "implicit_move_line",
+    "move_line",
+    "move_node",
     "loop_depth",
     "borrow_source_symbol",
   )
@@ -147,6 +169,8 @@ class VariableSymbol(Symbol):
     self.is_extern: bool = False
     self.from_declare_globals: bool = False
     self.implicit_move_line: int | None = None
+    self.move_line: int | None = None
+    self.move_node: Any | None = None
     self.loop_depth: int = 0
     self.borrow_source_symbol: VariableSymbol | None = None
 
@@ -243,7 +267,7 @@ class Scope:
     self.types: dict[str, Type] = {}
     self.parent = parent
     self._next_decl_order: int = 1
-    self.frozen_lvalues: list[tuple[str, list[str], str]] = []
+    self.frozen_lvalues: list[FrozenLvalue] = []
 
   def define(self, name: str, symbol: Symbol) -> None:
     """Defines a symbol in the current scope."""

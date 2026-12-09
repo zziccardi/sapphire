@@ -147,11 +147,13 @@ maps, and Python interop, see [Host interop & Love2D](host_interop.md).
 
 ## Type-checking and testing
 
-Type-check a file and its transitive imports without generating code:
+Type-check a file and its transitive imports without generating code, or look
+up any compiler diagnostic code:
 
 ```bash
 sapphire check hello.sp
 sapphire check game.sp -t lua --json
+sapphire explain E_FROZEN_LVALUE
 ```
 
 Write unit tests using `std.testing` and `@test` methods, then run the built-in
@@ -167,6 +169,8 @@ test suite structure.
 
 ## Next steps
 
+* Read the [ownership, borrowing, and arenas guide](ownership.md) for a
+  step-by-step walkthrough of mutability, scoped borrows, moves, and arenas.
 * Read [Host interop & Love2D](host_interop.md) to bind external Lua or Python
   host APIs and use live hot-reloading.
 * Explore the [language specification](SPEC.md) for structs, traits,

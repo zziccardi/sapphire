@@ -368,20 +368,19 @@ class CollectionChecker:
             f"Cannot invoke {action_desc} '{method_label}' through constant "
             f"field '{field_name}' of '{struct_name}'."
           )
-      reason = checker.get_frozen_lvalue_reason(r, path)
-      if reason:
-        hint = ""
-        if include_iteration_hint and "for-in loop iteration" in reason:
-          hint = (
-            f" Hint: Collections are frozen during iteration to prevent "
-            f"iterator invalidation. To remove elements matching a "
-            f"predicate, use '{r}.filter(fn, in_place = true)'. To spawn "
-            f"or insert elements, stage them in a separate array and "
-            f"append after the loop."
-          )
+      frozen = checker.get_frozen_lvalue(r, path)
+      if frozen is not None:
+        hint: str | None = None
+        if include_iteration_hint or frozen.kind in ("for_in", "callback"):
+          hint = checker.format_frozen_lvalue_hint(frozen)
+        else:
+          hint = checker.format_frozen_lvalue_hint(frozen)
         checker.error(
           f"Cannot invoke {action_desc} '{method_label}' on '{r}' "
-          f"while it is frozen ({reason}).{hint}"
+          f"while it is frozen ({frozen.reason}).",
+          code="E_FROZEN_LVALUE",
+          hint=hint,
+          related=checker.build_frozen_lvalue_related(frozen),
         )
     elif isinstance(receiver, IdentifierNode):
       sym = checker.symbol_table.lookup(receiver.name)
@@ -404,12 +403,21 @@ class CollectionChecker:
     Freezing prevents mutations to the iterated collection from inside the
     callback (e.g. arr.map(x -> arr.push(x))).
     """
+    from sapphire.semantics.symbol_table import FrozenLvalue
+
     old_expected = checker.expected_type
     checker.expected_type = expected_fn_type
     recv_res = ArenaChecker.get_lvalue_path(checker.symbol_table, receiver)
     if recv_res:
       checker.temporary_frozen_lvalues.append(
-        (recv_res[0], recv_res[1], freeze_label)
+        FrozenLvalue(
+          root=recv_res[0],
+          path=recv_res[1],
+          reason=freeze_label,
+          kind="callback",
+          bind_line=getattr(receiver, "start_line", None),
+          bind_node=receiver,
+        )
       )
     try:
       cb_type = checker.visit(callback_expr)

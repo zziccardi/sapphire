@@ -37,6 +37,7 @@ from sapphire.semantics.symbol_table import (
   ArrayType,
   EnumSymbol,
   EnumType,
+  FrozenLvalue,
   MapType,
   MultiReturnType,
   NoneType,
@@ -62,7 +63,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     owner_node: ASTNode,
     freeze_label: str,
     non_optional_msg: str,
-  ) -> tuple[str, tuple[str, list[str], str]] | None:
+  ) -> tuple[str, FrozenLvalue] | None:
     """Resolves and defines a `let`/`var` or `?=` header binding for
     `if`/`guard`.
     """
@@ -579,7 +580,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       saved_frozen = list(self.symbol_table.current_scope.frozen_lvalues)
       # `if var` unwrap only freezes the source in the `then` branch.
       self.symbol_table.current_scope.frozen_lvalues = [
-        f for f in saved_frozen if f[2] != "active 'if var' unwrap"
+        f for f in saved_frozen if f.reason != "active 'if var' unwrap"
       ]
       self._restore_moved_symbols(pre_branch_moved)
       self.uninitialized_symbols = set(pre_uninit)
@@ -625,7 +626,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       self.symbol_table.enter_scope()
       if_header_scope = self.symbol_table.current_scope
       has_unwrap = False
-      unwrap_freezes: list[tuple[str, tuple[str, list[str], str]]] = []
+      unwrap_freezes: list[tuple[str, FrozenLvalue]] = []
       for binding in node.bindings:
         if binding.is_unwrap:
           has_unwrap = True
@@ -763,7 +764,11 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         self.error(
           f"Cannot move variable '{sym.name}' inside a loop without "
           "re-assigning it before the next iteration.",
-          node=node,
+          node=sym.move_node or node,
+          hint=(
+            f"Reassign '{sym.name}' before the next iteration, or pass "
+            f"'copy {sym.name}' if you need to reuse it across iterations."
+          ),
         )
     finally:
       self._loop_context_stack.pop()
@@ -809,7 +814,14 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       iter_res = ArenaChecker.get_lvalue_path(self.symbol_table, node.iterable)
       if iter_res:
         self.symbol_table.current_scope.frozen_lvalues.append(
-          (iter_res[0], iter_res[1], "for-in loop iteration")
+          FrozenLvalue(
+            root=iter_res[0],
+            path=iter_res[1],
+            reason="for-in loop iteration",
+            kind="for_in",
+            bind_line=node.start_line,
+            bind_node=node,
+          )
         )
 
       val_var_name = node.val_var or node.loop_var
@@ -926,7 +938,11 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         self.error(
           f"Cannot move variable '{sym.name}' inside a loop without "
           "re-assigning it before the next iteration.",
-          node=node,
+          node=sym.move_node or node,
+          hint=(
+            f"Reassign '{sym.name}' before the next iteration, or pass "
+            f"'copy {sym.name}' if you need to reuse it across iterations."
+          ),
         )
     finally:
       self._loop_context_stack.pop()
@@ -972,7 +988,11 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
           self.error(
             f"Cannot move variable '{sym.name}' before 'continue' without "
             "re-assigning it before the next iteration.",
-            node=node,
+            node=sym.move_node or node,
+            hint=(
+              f"Reassign '{sym.name}' before 'continue', or use "
+              f"'copy {sym.name}' instead of moving it."
+            ),
           )
 
   def _is_diverging_assert(self, stmt: ASTNode) -> bool:
@@ -1140,7 +1160,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
 
   def _register_unwrap_binding_freeze(
     self, binding: HeaderBindingNode, freeze_label: str
-  ) -> tuple[str, tuple[str, list[str], str]] | None:
+  ) -> tuple[str, FrozenLvalue] | None:
     """Validates and registers a mutable optional-unwrap freeze on an lvalue."""
     if not (binding.is_unwrap and binding.is_mutable):
       return None
@@ -1195,14 +1215,23 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     if container_info:
       _, recv, key_expr, is_array = container_info
       self.context.writeback_containers[binding] = (recv, key_expr, is_array)
-    freeze_entry = (b_res[0], b_res[1], freeze_label)
+    kind = "guard_var" if "guard" in freeze_label else "if_var"
+    freeze_entry = FrozenLvalue(
+      root=b_res[0],
+      path=b_res[1],
+      reason=freeze_label,
+      kind=kind,
+      holder_name=binding.let_name,
+      bind_line=binding.start_line,
+      bind_node=binding,
+    )
     self.symbol_table.current_scope.frozen_lvalues.append(freeze_entry)
     return (binding.let_name, freeze_entry)
 
   def _visit_stmts_with_unwrap_nll(
     self,
     stmts: Sequence[ASTNode],
-    initial_freezes: list[tuple[str, tuple[str, list[str], str]]] | None = None,
+    initial_freezes: list[tuple[str, FrozenLvalue]] | None = None,
     freeze_scope: Any = None,
   ) -> None:
     """Visits statements with non-lexical lifetime unfreezing for `if var` and
@@ -1210,10 +1239,10 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     """
     active_scope = freeze_scope or self.symbol_table.current_scope
     pushed_count = 0
-    tracked: list[tuple[str, tuple[str, list[str], str], int]] = []
+    tracked: list[tuple[str, FrozenLvalue, int]] = []
 
     def register_freezes(
-      freezes: list[tuple[str, tuple[str, list[str], str]]], start_idx: int
+      freezes: list[tuple[str, FrozenLvalue]], start_idx: int
     ) -> None:
       nonlocal pushed_count
       for var_name, freeze_entry in freezes:
@@ -1230,6 +1259,9 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
           if freeze_entry in active_scope.frozen_lvalues:
             active_scope.frozen_lvalues.remove(freeze_entry)
         else:
+          if 0 <= last_idx < len(stmts):
+            freeze_entry.last_use_line = stmts[last_idx].start_line
+            freeze_entry.last_use_node = stmts[last_idx]
           self._active_unwrap_freezes.append(
             (active_scope, var_name, freeze_entry, self.loop_depth)
           )
@@ -1273,7 +1305,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     """
     outer_scope = self.symbol_table.current_scope
     pre_clause_symbols = dict(outer_scope.symbols)
-    guard_freezes: list[tuple[str, tuple[str, list[str], str]]] = []
+    guard_freezes: list[tuple[str, FrozenLvalue]] = []
     for clause in node.clauses:
       if clause.binding:
         unwrap_entry = self._bind_header_binding(

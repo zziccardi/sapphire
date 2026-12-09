@@ -503,6 +503,73 @@ class BorrowChecker:
         )
 
   @staticmethod
+  def _const_index_segment(
+    symbol_table: SymbolTable, index_node: ASTNode
+  ) -> str:
+    """Returns a constant index token for provably constant indices, or '[]'."""
+    from sapphire.parser.ast import LiteralNode
+
+    cur = index_node
+    if isinstance(cur, UnaryOpNode) and cur.op == "+":
+      cur = cur.expr
+    if isinstance(cur, LiteralNode):
+      if (
+        cur.lit_type == "int"
+        and isinstance(cur.value, int)
+        and not isinstance(cur.value, bool)
+        and cur.value >= 0
+      ):
+        return f"[#int:{cur.value}]"
+      if cur.lit_type == "string" and isinstance(cur.value, str):
+        return f"[#str:{cur.value!r}]"
+      return "[]"
+    if isinstance(cur, MemberAccessNode) and isinstance(
+      cur.receiver, IdentifierNode
+    ):
+      t_obj = symbol_table.lookup_type(cur.receiver.name)
+      if isinstance(t_obj, EnumType) and cur.member in t_obj.variants:
+        return f"[#enum:{t_obj.name}.{cur.member}]"
+      return "[]"
+    if isinstance(cur, IdentifierNode):
+      sym = symbol_table.lookup(cur.name)
+      if (
+        isinstance(sym, VariableSymbol)
+        and sym.is_constant_expr
+        and not sym.is_mutable
+        and sym.ast_decl is not None
+      ):
+        decl = sym.ast_decl
+        exprs = getattr(decl, "exprs", None)
+        names = getattr(decl, "names", None)
+        if (
+          isinstance(exprs, list)
+          and isinstance(names, list)
+          and cur.name in names
+        ):
+          idx = names.index(cur.name)
+          init_expr = (
+            exprs[0]
+            if len(exprs) == 1
+            else (exprs[idx] if idx < len(exprs) else None)
+          )
+          if init_expr is not None and init_expr is not index_node:
+            return BorrowChecker._const_index_segment(symbol_table, init_expr)
+    return "[]"
+
+  @staticmethod
+  def paths_overlap(p1: list[str], p2: list[str]) -> bool:
+    """Returns True if two lvalue paths may refer to overlapping memory."""
+    for s1, s2 in zip(p1, p2, strict=False):
+      if s1 == s2:
+        continue
+      if (s1 == "[]" and s2.startswith("[")) or (
+        s2 == "[]" and s1.startswith("[")
+      ):
+        continue
+      return False
+    return True
+
+  @staticmethod
   def get_lvalue_path(
     symbol_table: SymbolTable, node: ASTNode
   ) -> tuple[str, list[str]] | None:
@@ -522,7 +589,8 @@ class BorrowChecker:
       res = BorrowChecker.get_lvalue_path(symbol_table, node.array)
       if res is not None:
         root, path = res
-        return (root, path + ["[]"])
+        seg = BorrowChecker._const_index_segment(symbol_table, node.index)
+        return (root, path + [seg])
     return None
 
   @staticmethod
@@ -615,7 +683,7 @@ class BorrowChecker:
 
     # If the method only touches a known subset of `self` fields, check those
     # specific projections against active `if var` / `guard var` freezes.
-    reason = None
+    frozen = None
     method_fields = (
       checker._method_self_field_accesses.get(
         (receiver_type.name, node.callee.member)
@@ -625,16 +693,19 @@ class BorrowChecker:
     )
     if method_fields is not None and len(method_fields) > 0:
       for field_name in method_fields:
-        reason = checker.get_frozen_lvalue_reason(root, path + [field_name])
-        if reason:
+        frozen = checker.get_frozen_lvalue(root, path + [field_name])
+        if frozen is not None:
           break
     else:
-      reason = checker.get_frozen_lvalue_reason(root, path)
-    if reason:
+      frozen = checker.get_frozen_lvalue(root, path)
+    if frozen is not None:
       checker.error(
         f"Cannot invoke mutating method '{node.callee.member}' "
-        f"on '{root}' while it is frozen ({reason}).",
+        f"on '{root}' while it is frozen ({frozen.reason}).",
         node=node,
+        code="E_FROZEN_LVALUE",
+        hint=checker.format_frozen_lvalue_hint(frozen),
+        related=checker.build_frozen_lvalue_related(frozen),
       )
     root_sym = checker.symbol_table.lookup(root)
     if isinstance(root_sym, VariableSymbol) and not root_sym.is_mutable:
@@ -707,12 +778,15 @@ class BorrowChecker:
       root, path = res
       borrows.append((root, path, is_mutable))
       if is_mutable:
-        reason = checker.get_frozen_lvalue_reason(root, path)
-        if reason:
+        frozen = checker.get_frozen_lvalue(root, path)
+        if frozen is not None:
           checker.error(
             f"Cannot pass '{root}' to 'var' parameter while it is "
-            f"frozen ({reason}).",
+            f"frozen ({frozen.reason}).",
             node=node,
+            code="E_FROZEN_LVALUE",
+            hint=checker.format_frozen_lvalue_hint(frozen),
+            related=checker.build_frozen_lvalue_related(frozen),
           )
         root_sym = checker.symbol_table.lookup(root)
         if isinstance(root_sym, VariableSymbol) and not root_sym.is_mutable:
@@ -770,30 +844,61 @@ class BorrowChecker:
         r1, p1, m1 = borrows[i]
         r2, p2, m2 = borrows[j]
         if r1 == r2:
-          # Prefix overlap means one borrow is the root/ancestor of the other.
-          overlap = p1[: len(p2)] == p2 or p2[: len(p1)] == p1
+          # Prefix/index overlap means one borrow may alias the other.
+          overlap = BorrowChecker.paths_overlap(p1, p2)
           if overlap and (m1 or m2):
-            hint = ""
-            if "[]" in p1 and "[]" in p2:
+            has_idx1 = any(s.startswith("[") for s in p1)
+            has_idx2 = any(s.startswith("[") for s in p2)
+            if has_idx1 and has_idx2:
+              msg = (
+                f"Aliasing conflict: cannot mutably borrow an element of "
+                f"'{r1}' while borrowing another element of '{r1}' in the same "
+                "call (the compiler cannot prove the indices are distinct)."
+              )
               hint = (
-                f" Hint: To swap two elements in a collection, use "
-                f"'{r1}.swap(i, j)'. To pass an element while modifying "
-                f"another, bind a local snapshot or process elements "
-                f"sequentially."
+                f"To swap two elements in a collection, use "
+                f"'{r1}.swap(i, j)'. For distinct constant positions, use "
+                "literal indices; otherwise bind a local snapshot with 'copy' "
+                "or pass the collection and indices."
               )
             elif (not p1 and p2) or (not p2 and p1):
-              field_path = ".".join(p2 if p2 else p1)
-              hint = (
-                f" Hint: Invoking a mutating method on '{r1}' conflicts with "
-                f"borrowing its field '{r1}.{field_path}'. Bind the field to "
-                f"a local variable before the call, or pass individual fields "
-                f"directly."
+              sub_parts = p2 if p2 else p1
+              if any(s.startswith("[") for s in sub_parts):
+                msg = (
+                  f"Aliasing conflict: variable '{r1}' (or a sub-field) "
+                  "is mutably borrowed and cannot be borrowed again in the "
+                  "same call."
+                )
+                hint = (
+                  f"Mutating '{r1}' (such as pushing or resizing) conflicts "
+                  f"with borrowing one of its elements in the same call. "
+                  f"Bind a local 'copy' of the element before calling."
+                )
+              else:
+                field_path = ".".join(sub_parts)
+                msg = (
+                  f"Aliasing conflict: variable '{r1}' (or a sub-field) "
+                  "is mutably borrowed and cannot be borrowed again in the "
+                  "same call."
+                )
+                hint = (
+                  f"Invoking a mutating method on '{r1}' conflicts with "
+                  f"borrowing its field '{r1}.{field_path}'. Bind the field "
+                  "to a local variable before the call, or pass individual "
+                  "fields directly."
+                )
+            else:
+              msg = (
+                f"Aliasing conflict: variable '{r1}' (or a sub-field) "
+                "is mutably borrowed and cannot be borrowed again in the same "
+                "call."
               )
-            checker.error(
-              f"Aliasing conflict: variable '{r1}' (or a sub-field) "
-              f"is mutably borrowed and cannot be borrowed again in the same "
-              f"call.{hint}"
-            )
+              hint = (
+                f"Pass distinct variables, pass a local 'copy' snapshot for "
+                f"the read-only argument, or combine the update into a single "
+                f"method on '{r1}'."
+              )
+            checker.error(msg, node=node, code="E_BORROW_ALIAS", hint=hint)
         else:
           # Mutably borrowing a prototype while borrowing its clone can corrupt
           # live delegated state.
@@ -808,6 +913,13 @@ class BorrowChecker:
                 f"while its cloned descendant '{r2}' is borrowed in the same "
                 "call.",
                 node=node,
+                code="E_BORROW_ALIAS",
+                hint=(
+                  f"Because '{r2}' delegates unshadowed fields live to "
+                  f"'{r1}', mutating '{r1}' mid-call can change '{r2}' while "
+                  f"it is borrowed. Separate reading '{r2}' from mutating "
+                  f"'{r1}'."
+                ),
               )
             elif m2 and (r2 in sym1.proto_ancestors):
               checker.error(
@@ -815,6 +927,13 @@ class BorrowChecker:
                 f"while its cloned descendant '{r1}' is borrowed in the same "
                 "call.",
                 node=node,
+                code="E_BORROW_ALIAS",
+                hint=(
+                  f"Because '{r1}' delegates unshadowed fields live to "
+                  f"'{r2}', mutating '{r2}' mid-call can change '{r1}' while "
+                  f"it is borrowed. Separate reading '{r1}' from mutating "
+                  f"'{r2}'."
+                ),
               )
 
   @staticmethod

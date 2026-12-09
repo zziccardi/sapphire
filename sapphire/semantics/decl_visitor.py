@@ -338,8 +338,15 @@ class DeclVisitorMixin(_TypeCheckerBase):
         self.error(f"Trait '{node.trait_name}' is not defined.")
 
     # Check each method implementation
-    for member in node.members:
-      self.visit(member)
+    inst_note = self._mono_instantiation_notes.get(id(node))
+    if inst_note is not None:
+      self._instantiation_stack.append(inst_note)
+    try:
+      for member in node.members:
+        self.visit(member)
+    finally:
+      if inst_note is not None:
+        self._instantiation_stack.pop()
 
     self._current_impl_trait = None
     self.current_struct = None

@@ -26,6 +26,7 @@ from sapphire.semantics.symbol_table import (
   ArenaType,
   ArrayType,
   CoroutineType,
+  FrozenLvalue,
   MapType,
   MultiReturnType,
   NoneType,
@@ -200,6 +201,7 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
 
       prev_sym = self.symbol_table.lookup_current_scope(name)
       sym = VariableSymbol(name, var_type, node.is_mutable)
+      sym.ast_decl = node
       sym.loop_depth = self.loop_depth
       if self.current_function is None and not node.is_mutable:
         sym.is_constant_expr = True
@@ -241,7 +243,15 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
           sym.is_borrowed_unwrap = True
           sym.is_borrowed_local = True
           self.context.borrowed_decls.add(node)
-          freeze_entry = (lval_path[0], lval_path[1], "active local borrow")
+          freeze_entry = FrozenLvalue(
+            root=lval_path[0],
+            path=lval_path[1],
+            reason="active local borrow",
+            kind="local_borrow",
+            holder_name=name,
+            bind_line=node.start_line,
+            bind_node=node,
+          )
           self.symbol_table.current_scope.frozen_lvalues.append(freeze_entry)
           if self._pending_guard_unwrap_freezes is not None:
             self._pending_guard_unwrap_freezes.append((name, freeze_entry))
@@ -704,18 +714,15 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
     res = ArenaChecker.get_lvalue_path(self.symbol_table, node)
     if res:
       root_name, field_path = res
-      reason = self.get_frozen_lvalue_reason(root_name, field_path)
-      if reason:
+      frozen = self.get_frozen_lvalue(root_name, field_path)
+      if frozen is not None:
         self.error(
           f"Cannot mutate or reassign '{root_name}' while it is frozen "
-          f"({reason}).",
+          f"({frozen.reason}).",
           node=node,
           code="E_FROZEN_LVALUE",
-          hint=(
-            "Capture any needed state before the last use of the "
-            "unwrapped/iterated binding, or mutate after the unwrap/loop "
-            "block ends."
-          ),
+          hint=self.format_frozen_lvalue_hint(frozen),
+          related=self.build_frozen_lvalue_related(frozen),
         )
 
     if isinstance(node, IdentifierNode):
@@ -930,6 +937,11 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
               f"Variable '{sym.name}' of move-only RAII type "
               f"'{sym.symbol_type}' cannot remain live across 'yield'.",
               node=node,
+              hint=(
+                f"Wrap '{sym.name}' in an inner '{{ ... }}' block so its "
+                "destructor runs before 'yield', or move it out before "
+                "suspending."
+              ),
             )
       if curr_scope is self.current_function_scope:
         break

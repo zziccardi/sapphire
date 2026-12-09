@@ -564,6 +564,7 @@ def _check_file_recursive(
         line=e.line,
         column=e.column,
         source_content=str(input_stream),
+        code="E_SYNTAX",
       )
     )
     return
@@ -737,6 +738,33 @@ def lsp_command(args):
   lsp_main()
 
 
+def explain_command(args):
+  """Handles `explain` subcommand: prints explanation for an ErrorCode."""
+  from sapphire.common.error_codes import (
+    ERROR_EXPLANATIONS,
+    ErrorCode,
+    format_error_explanation,
+  )
+
+  if getattr(args, "list", False) or not getattr(args, "code", None):
+    width = max(len(c.value) for c in ErrorCode)
+    for err_code in ErrorCode:
+      exp = ERROR_EXPLANATIONS[err_code]
+      print(f"{err_code.value:<{width}}  {exp.title}")
+    sys.exit(0)
+
+  rendered = format_error_explanation(args.code)
+  if rendered is None:
+    print(
+      f"Unknown diagnostic code '{args.code}'. "
+      "Run 'sapphire explain --list' to see all codes.",
+      file=sys.stderr,
+    )
+    sys.exit(1)
+  print(rendered)
+  sys.exit(0)
+
+
 def _get_cli_version() -> str:
   """Returns the installed sapphire-lang package version."""
   from importlib.metadata import PackageNotFoundError, version
@@ -905,9 +933,36 @@ def main():
   )
   check_parser.set_defaults(func=check_command)
 
+  # `explain` subcommand
+  explain_parser = subparsers.add_parser(
+    "explain",
+    help="Explain a Sapphire compiler diagnostic code (e.g. E_FROZEN_LVALUE)",
+  )
+  explain_parser.add_argument(
+    "code",
+    nargs="?",
+    default=None,
+    help="Diagnostic code to explain (omit or pass --list to list all codes)",
+  )
+  explain_parser.add_argument(
+    "--list",
+    action="store_true",
+    help="List all Sapphire diagnostic codes with one-line summaries",
+  )
+  explain_parser.set_defaults(func=explain_command)
+
   # Handle shortcut invocation (e.g. `sapphire samples/overview.sp` or
   # `sapphire -t lua samples/overview.sp`) without mutating sys.argv.
-  known_commands = {"build", "run", "test", "lsp", "parse", "dump-ast", "check"}
+  known_commands = {
+    "build",
+    "run",
+    "test",
+    "lsp",
+    "parse",
+    "dump-ast",
+    "check",
+    "explain",
+  }
   argv = list(sys.argv[1:])
   if (
     argv

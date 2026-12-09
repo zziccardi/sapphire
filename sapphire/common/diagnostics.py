@@ -7,10 +7,31 @@ styling and CLI-specific presentation live in `src.cli.diagnostics`.
 
 import os
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+
+
+@dataclass
+class RelatedSpan:
+  """Secondary source location providing context for a diagnostic."""
+
+  message: str
+  file_path: str | None = None
+  line: int | None = None
+  column: int | None = None
+  length: int | None = None
+
+  def to_dict(self) -> dict[str, Any]:
+    """Serializes the secondary span to a JSON-compatible dictionary."""
+    return {
+      "message": self.message,
+      "file": self.file_path,
+      "line": self.line,
+      "column": self.column,
+      "length": self.length,
+    }
 
 
 @dataclass
@@ -25,10 +46,11 @@ class Diagnostic:
   length: int | None = None
   hint: str | None = None
   code: str | None = None
+  related: list[RelatedSpan] = field(default_factory=list)
 
   def to_dict(self) -> dict[str, Any]:
     """Serializes the diagnostic to a JSON-compatible dictionary."""
-    return {
+    out: dict[str, Any] = {
       "severity": self.severity,
       "code": self.code,
       "message": self.message,
@@ -38,6 +60,9 @@ class Diagnostic:
       "column": self.column,
       "length": self.length,
     }
+    if self.related:
+      out["related"] = [r.to_dict() for r in self.related]
+    return out
 
 
 @lru_cache(maxsize=64)
@@ -100,6 +125,52 @@ def get_source_line(
   return None
 
 
+def _render_source_snippet(
+  line: int,
+  column: int | None,
+  length: int | None,
+  file_path: str | None,
+  source_content: str | Sequence[str] | None,
+  indent: str = "  ",
+) -> list[str]:
+  """Renders a source line and caret underline for a diagnostic span."""
+  if isinstance(source_content, str):
+    raw_line = get_source_line(line, source_text=source_content)
+  elif source_content is not None:
+    raw_line = get_source_line(line, source_lines=source_content)
+  elif file_path:
+    raw_line = get_source_line(line, file_path=file_path)
+  else:
+    raw_line = None
+
+  if raw_line is None:
+    return []
+
+  # Strip line endings before column slicing so past-EOL columns do not
+  # shift carets past the end of the displayed line.
+  clean_line = raw_line.rstrip("\r\n")
+  # Expand tabs to 4 spaces to maintain column alignment in terminal
+  expanded_line = clean_line.expandtabs(4)
+  line_str = str(line)
+  out = [f"{indent}Line {line_str}:  {expanded_line}"]
+
+  indent_pad = " " * (len(line_str) + 8)
+  if column is not None and column >= 0:
+    prefix_before_col = clean_line[:column].expandtabs(4)
+    col_offset = len(prefix_before_col)
+
+    caret_span = length if (length is not None and length > 0) else 1
+    available_chars = max(1, len(expanded_line) - col_offset)
+    caret_span = min(caret_span, available_chars)
+
+    out.append(f"{indent}{indent_pad}{' ' * col_offset}{'^' * caret_span}")
+  else:
+    indent_len = len(expanded_line) - len(expanded_line.lstrip())
+    stripped_len = max(1, len(expanded_line.strip()))
+    out.append(f"{indent}{indent_pad}{' ' * indent_len}{'^' * stripped_len}")
+  return out
+
+
 def format_diagnostic(
   error_type: str,
   message: str,
@@ -109,6 +180,8 @@ def format_diagnostic(
   length: int | None = None,
   source_content: str | Sequence[str] | None = None,
   hint: str | None = None,
+  code: str | None = None,
+  related: Sequence[RelatedSpan] | None = None,
 ) -> str:
   """Formats a diagnostic with source snippet, line numbers, and carets (^).
 
@@ -121,6 +194,8 @@ def format_diagnostic(
     length: Optional token/expression character length for caret span.
     source_content: Optional raw multi-line source string or sequence of lines.
     hint: Optional actionable fix-it hint displayed after the caret underline.
+    code: Optional stable error code displayed as `[CODE]` in the header.
+    related: Optional secondary spans displayed as `Note:` entries.
 
   Returns:
     Formatted multi-line diagnostic string.
@@ -136,50 +211,50 @@ def format_diagnostic(
     else:
       loc_parts.append(str(line))
 
+  prefix = f"{error_type} [{code}]" if code else error_type
   if loc_parts:
     loc_str = ":".join(loc_parts)
-    header = f"{error_type}: {loc_str} - {message}"
+    header = f"{prefix}: {loc_str} - {message}"
   else:
-    header = f"{error_type}: {message}"
+    header = f"{prefix}: {message}"
 
   lines_out.append(header)
 
   if line and line > 0:
-    if isinstance(source_content, str):
-      raw_line = get_source_line(line, source_text=source_content)
-    elif source_content is not None:
-      raw_line = get_source_line(line, source_lines=source_content)
-    elif file_path:
-      raw_line = get_source_line(line, file_path=file_path)
-    else:
-      raw_line = None
+    lines_out.extend(
+      _render_source_snippet(line, column, length, file_path, source_content)
+    )
 
-    if raw_line is not None:
-      # Strip line endings before column slicing so past-EOL columns do not
-      # shift carets past the end of the displayed line.
-      clean_line = raw_line.rstrip("\r\n")
-      # Expand tabs to 4 spaces to maintain column alignment in terminal
-      expanded_line = clean_line.expandtabs(4)
-      line_str = str(line)
-      lines_out.append(f"  Line {line_str}:  {expanded_line}")
-
-      indent_pad = " " * (len(line_str) + 8)
-
-      if column is not None and column >= 0:
-        prefix_before_col = clean_line[:column].expandtabs(4)
-        col_offset = len(prefix_before_col)
-
-        caret_span = length if (length is not None and length > 0) else 1
-        available_chars = max(1, len(expanded_line) - col_offset)
-        caret_span = min(caret_span, available_chars)
-
-        caret_line = f"  {indent_pad}{' ' * col_offset}{'^' * caret_span}"
+  if related:
+    for rel in related:
+      rel_loc_parts = []
+      if rel.file_path:
+        rel_loc_parts.append(os.path.basename(rel.file_path))
+      if rel.line and rel.line > 0:
+        if rel.column is not None and rel.column >= 0:
+          rel_loc_parts.append(f"{rel.line}:{rel.column}")
+        else:
+          rel_loc_parts.append(str(rel.line))
+      if rel_loc_parts:
+        lines_out.append(f"  Note: {rel.message} ({':'.join(rel_loc_parts)})")
       else:
-        indent_len = len(expanded_line) - len(expanded_line.lstrip())
-        stripped_len = max(1, len(expanded_line.strip()))
-        caret_line = f"  {indent_pad}{' ' * indent_len}{'^' * stripped_len}"
-
-      lines_out.append(caret_line)
+        lines_out.append(f"  Note: {rel.message}")
+      if rel.line and rel.line > 0:
+        rel_src = (
+          source_content
+          if (rel.file_path is None or rel.file_path == file_path)
+          else None
+        )
+        lines_out.extend(
+          _render_source_snippet(
+            rel.line,
+            rel.column,
+            rel.length,
+            rel.file_path or file_path,
+            rel_src,
+            indent="    ",
+          )
+        )
 
   if hint:
     lines_out.append(f"  Hint: {hint}")

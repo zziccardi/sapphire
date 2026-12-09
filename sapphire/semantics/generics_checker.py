@@ -210,9 +210,32 @@ class GenericsChecker:
       mangled_name, StructSymbol(mangled_name, mono_struct_type)
     )
 
+    from sapphire.common.diagnostics import RelatedSpan
+
+    bindings = ", ".join(
+      f"{p} = {t}"
+      for p, t in zip(
+        generic_struct_type.type_params, resolved_type_args, strict=False
+      )
+    )
+    inst_label = (
+      f"{generic_struct_type.name}"
+      f"<{', '.join(str(t) for t in resolved_type_args)}>"
+    )
+    call_site = getattr(checker, "_current_node", None)
+    inst_span = RelatedSpan(
+      message=f"while instantiating '{inst_label}' ({bindings})",
+      file_path=getattr(checker, "source_file_path", None),
+      line=getattr(call_site, "start_line", None),
+      column=getattr(call_site, "start_column", None),
+      length=getattr(call_site, "length", None),
+    )
+
     old_mono = checker._in_monomorphization
     checker._in_monomorphization = True
     checker._mono_depth = mono_depth + 1
+    checker._instantiation_stack.append(inst_span)
+    checker._mono_instantiation_notes[id(cloned_decl)] = inst_span
     try:
       # Inherit fields and parent_types from parent structs
       if cloned_decl.parent_names:
@@ -423,10 +446,12 @@ class GenericsChecker:
                       def_member.modifier,
                       impl_trait_name=trait_type.name,
                     )
+            checker._mono_instantiation_notes[id(cloned_impl)] = inst_span
             checker.program.declarations.append(cloned_impl)
 
         checker.program.declarations.append(cloned_decl)
     finally:
+      checker._instantiation_stack.pop()
       checker._mono_depth = mono_depth
       checker._in_monomorphization = old_mono
 
@@ -469,6 +494,24 @@ class GenericsChecker:
     if not func_sym.ast_decl:  # pragma: no cover
       return func_sym.name
 
+    from sapphire.common.diagnostics import RelatedSpan
+
+    bindings = ", ".join(
+      f"{p} = {t}"
+      for p, t in zip(func_sym.type_params, resolved_type_args, strict=False)
+    )
+    inst_label = (
+      f"{func_sym.name}<{', '.join(str(t) for t in resolved_type_args)}>"
+    )
+    call_site = getattr(checker, "_current_node", None)
+    inst_span = RelatedSpan(
+      message=f"while instantiating '{inst_label}' ({bindings})",
+      file_path=getattr(checker, "source_file_path", None),
+      line=getattr(call_site, "start_line", None),
+      column=getattr(call_site, "start_column", None),
+      length=getattr(call_site, "length", None),
+    )
+
     param_map = dict(zip(func_sym.type_params, type_arg_nodes, strict=False))
     cloned_func = GenericsChecker.substitute_ast(func_sym.ast_decl, param_map)
     cloned_func.name = mangled_name
@@ -495,6 +538,7 @@ class GenericsChecker:
 
     checker._in_monomorphization = True
     checker._mono_depth = mono_depth + 1
+    checker._instantiation_stack.append(inst_span)
     checker.symbol_table.current_scope = root_scope
     checker._temporary_frozen_lvalues = []
     checker.loop_depth = 0
@@ -538,6 +582,7 @@ class GenericsChecker:
       # Type check the body of the monomorphized function in clean root scope
       checker.visit_FuncDeclNode(cloned_func)
     finally:
+      checker._instantiation_stack.pop()
       checker.symbol_table.current_scope = saved_scope
       checker._temporary_frozen_lvalues = saved_frozen
       checker.loop_depth = saved_loop_depth

@@ -130,10 +130,25 @@ class TestArenaChecker(unittest.TestCase):
     self.assertEqual(len(errors), 0)
 
   def test_same_scope_lifo_and_mutability_checks(self):
+    from sapphire.semantics.types import FunctionType, StructField, StructMethod
+
     st = SymbolTable()
     proto_t = StructType("Goblin", is_prototype=True)
+    # Plain destructor-less proto handle declared before Arena in the same
+    # scope runs no user code on drop and is allowed.
     out_sym = VariableSymbol("out", OptionalType(proto_t), is_mutable=True)
     st.define("out", out_sym)
+    # RAII wrapper defining __del__() runs user code after Arena drops and is
+    # still rejected.
+    wrapper_t = StructType("Watcher")
+    wrapper_t.fields["target"] = StructField("target", proto_t, is_mutable=True)
+    wrapper_t.methods["__del__"] = StructMethod(
+      "__del__", FunctionType([], PrimitiveType("none")), None
+    )
+    watcher_sym = VariableSymbol(
+      "watcher", OptionalType(wrapper_t), is_mutable=True
+    )
+    st.define("watcher", watcher_sym)
     late_arena = VariableSymbol("late_arena", ArenaType(), is_mutable=True)
     st.define("late_arena", late_arena)
 
@@ -141,8 +156,16 @@ class TestArenaChecker(unittest.TestCase):
     val_sym.arena_dep_records = [("late_arena", 0)]
     st.define("val", val_sym)
 
+    ok_errors = []
+    ArenaChecker.validate_arena_escape(
+      st, out_sym, IdentifierNode("val"), ok_errors.append
+    )
+    self.assertEqual(len(ok_errors), 0)
+
     errors = []
-    ArenaChecker.validate_arena_escape(st, out_sym, IdentifierNode("val"), errors.append)
+    ArenaChecker.validate_arena_escape(
+      st, watcher_sym, IdentifierNode("val"), errors.append
+    )
     self.assertEqual(len(errors), 1)
     self.assertIn("later-declared arena", errors[0])
 

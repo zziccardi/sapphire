@@ -10,12 +10,14 @@ rendered docs and try code in the browser at
    Sapphire program.
 2. [design.md](design.md) — Core design ideas, distinctive language features,
    and deliberate trade-offs.
-3. [SPEC.md](SPEC.md) — Complete language specification (types, traits, arenas,
+3. [ownership.md](ownership.md) — Step-by-step guide to mutability, ownership,
+   scope-bound exclusivity, deterministic cleanup, and arenas.
+4. [SPEC.md](SPEC.md) — Complete language specification (types, traits, arenas,
    ownership, coroutines, and memory model).
-4. [style_guide.md](style_guide.md) — Formatting, naming, and idiomatic style.
-5. [testing.md](testing.md) — Writing and running native `@test` suites with
+5. [style_guide.md](style_guide.md) — Formatting, naming, and idiomatic style.
+6. [testing.md](testing.md) — Writing and running native `@test` suites with
    `std.testing`.
-6. [ai_agents.md](ai_agents.md) — Human readability, compiler-verified agent
+7. [ai_agents.md](ai_agents.md) — Human readability, compiler-verified agent
    workflows, and trade-offs when writing Sapphire with AI coding agents.
 
 ## Standard library & interop

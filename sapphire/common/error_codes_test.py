@@ -90,6 +90,35 @@ class TestErrorCodes(unittest.TestCase):
         self.assertTrue(len(checker.diagnostics) >= 1)
         self.assertEqual(checker.diagnostics[0].code, expected_code)
 
+  def test_error_explanations_complete_and_formatted(self):
+    from sapphire.common.error_codes import (
+      ERROR_EXPLANATIONS,
+      format_error_explanation,
+      get_error_explanation,
+    )
+
+    for code in ErrorCode:
+      self.assertIn(code, ERROR_EXPLANATIONS)
+      exp = ERROR_EXPLANATIONS[code]
+      self.assertEqual(exp.code, code.value)
+      self.assertTrue(exp.title.strip())
+      self.assertTrue(exp.why.strip())
+      self.assertTrue(exp.how_to_fix.strip())
+
+    # Case-insensitive and optional E_ prefix.
+    self.assertIsNotNone(get_error_explanation("e_frozen_lvalue"))
+    self.assertIsNotNone(get_error_explanation("FROZEN_LVALUE"))
+    self.assertIsNone(get_error_explanation(""))
+    self.assertIsNone(get_error_explanation("E_DOES_NOT_EXIST"))
+
+    rendered = format_error_explanation("E_FROZEN_LVALUE")
+    assert rendered is not None
+    self.assertIn("E_FROZEN_LVALUE", rendered)
+    self.assertIn("Why:", rendered)
+    self.assertIn("How to fix:", rendered)
+    self.assertIn("Example:", rendered)
+    self.assertIn("docs/ownership.md#", rendered)
+
 
 if __name__ == "__main__":
   unittest.main()

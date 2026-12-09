@@ -328,4 +328,66 @@ class TestGenericsChecker(unittest.TestCase):
       with self.assertRaises(SemanticError):
         self._check_code(src)
 
+  def test_generic_instantiation_notes_and_error_type_cascade_suppression(self):
+    from antlr4 import CommonTokenStream, InputStream
+
+    from sapphire.parser.ast_builder import ASTBuilder
+    from sapphire.parser.gen.SapphireLexer import SapphireLexer
+    from sapphire.parser.gen.SapphireParser import SapphireParser
+    from sapphire.semantics.type_checker import TypeChecker
+
+    def _collect(code: str) -> TypeChecker:
+      stream = CommonTokenStream(SapphireLexer(InputStream(code)))
+      parser = SapphireParser(stream)
+      tree = parser.program()
+      self.assertEqual(parser.getNumberOfSyntaxErrors(), 0)
+      ast = ASTBuilder().visit(tree)
+      checker = TypeChecker(source_file_path="gen.sp", source_content=code)
+      try:
+        checker.check(ast)
+      except SemanticError:
+        pass
+      return checker
+
+    # 1. Generic function instantiation error attaches call-site Note and no cascading return error.
+    c1 = _collect("""
+struct Empty {}
+func doubled<T>(x: T): T {
+  return x + x;
+}
+func main() {
+  let e = Empty {};
+  let _ = doubled(e);
+}
+""")
+    self.assertEqual(len(c1.diagnostics), 1)
+    d1 = c1.diagnostics[0]
+    self.assertIn("got 'Empty' and 'Empty'", d1.message)
+    self.assertTrue(
+      any("while instantiating 'doubled<Empty>'" in r.message and r.line == 8 for r in d1.related),
+      d1.related,
+    )
+
+    # 2. Generic struct method instantiation attaches struct instantiation Note.
+    c2 = _collect("""
+struct Empty {}
+struct Box<T> { var val: T; }
+impl Box<T> {
+  func doubled(): T {
+    return self.val + self.val;
+  }
+}
+func main() {
+  let b = Box<Empty> { val = Empty {} };
+  let _ = b.doubled();
+}
+""")
+    self.assertEqual(len(c2.diagnostics), 1)
+    d2 = c2.diagnostics[0]
+    self.assertIn("got 'Empty' and 'Empty'", d2.message)
+    self.assertTrue(
+      any("while instantiating 'Box<Empty>'" in r.message and r.line == 10 for r in d2.related),
+      d2.related,
+    )
+
 

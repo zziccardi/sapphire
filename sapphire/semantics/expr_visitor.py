@@ -35,6 +35,7 @@ from sapphire.semantics.symbol_table import (
   ArenaType,
   ArrayType,
   EnumType,
+  ErrorType,
   FunctionSymbol,
   FunctionType,
   InferredType,
@@ -102,24 +103,44 @@ class ExprVisitorMixin(_TypeCheckerBase):
           f"are imported by their module name directly (e.g. {names}).",
           node=node,
         )
+      elif node.name in ("null", "nil", "None"):
+        self.error(
+          f"Undefined identifier '{node.name}'. Did you mean 'none'?",
+          node=node,
+          hint="Sapphire uses 'none' for empty optional values.",
+        )
       else:
         self.error(f"Undefined identifier '{node.name}'.", node=node)
-      return PrimitiveType("none")
+      return ErrorType()
     if isinstance(sym, VariableSymbol):
       if sym in self.uninitialized_symbols:
         self.error(f"Use of uninitialized variable '{node.name}'.", node=node)
       if sym in self.moved_symbols:
         imp_line = sym.implicit_move_line
-        hint = (
-          f"Value '{node.name}' was implicitly moved at line {imp_line}. "
-          f"Use it before the move, borrow it from its new owner, or use "
-          f"'copy {node.name}' at line {imp_line} if you need an independent "
-          "duplicate."
-          if imp_line is not None
-          else None
+        exp_line = sym.move_line
+        if imp_line is not None:
+          hint = (
+            f"Value '{node.name}' was implicitly moved at line {imp_line}. "
+            f"Use it before the move, borrow it from its new owner, or use "
+            f"'copy {node.name}' at line {imp_line} if you need an independent "
+            "duplicate."
+          )
+        elif exp_line is not None:
+          hint = (
+            f"Value '{node.name}' was moved at line {exp_line}. Use it before "
+            f"the move, or use 'copy {node.name}' at line {exp_line} if the "
+            "type is copyable."
+          )
+        else:
+          hint = None
+        rel_span = self.make_related_span(
+          f"value '{node.name}' moved here", sym.move_node
         )
         self.error(
-          f"Use of moved variable '{node.name}'.", node=node, hint=hint
+          f"Use of moved variable '{node.name}'.",
+          node=node,
+          hint=hint,
+          related=[rel_span] if rel_span is not None else None,
         )
       ArenaChecker.check_use_validity(
         self.symbol_table, sym, lambda msg: self.error(msg, node=node)
@@ -130,7 +151,9 @@ class ExprVisitorMixin(_TypeCheckerBase):
     """Returns True if *left* and *right* support ordering operators (<, <=, >,
     >=).
     """
-    if isinstance(left, InferredType) or isinstance(right, InferredType):
+    if isinstance(left, (InferredType, ErrorType)) or isinstance(
+      right, (InferredType, ErrorType)
+    ):
       return True
     if (
       isinstance(left, PrimitiveType)
@@ -152,6 +175,8 @@ class ExprVisitorMixin(_TypeCheckerBase):
   def visit_BinaryOpNode(self, node: BinaryOpNode) -> Type:
     left = self.visit(node.left)
     right = self.visit(node.right)
+    if isinstance(left, ErrorType) or isinstance(right, ErrorType):
+      return ErrorType()
 
     # Coalescing operator
     if node.op == "??":
@@ -230,7 +255,7 @@ class ExprVisitorMixin(_TypeCheckerBase):
           "use f-strings or String.from(...).",
           node=node,
         )
-        return PrimitiveType("none")
+        return ErrorType()
       # Supports int and float operations; InferredType is a permitted
       # placeholder during lambda body analysis — treat it as numeric.
       is_numeric_left = (
@@ -240,8 +265,12 @@ class ExprVisitorMixin(_TypeCheckerBase):
         isinstance(right, PrimitiveType) and right.name in ("int", "float")
       ) or isinstance(right, InferredType)
       if not (is_numeric_left and is_numeric_right):
-        self.error(f"Arithmetic operator '{node.op}' requires numeric types.")
-        return PrimitiveType("none")
+        self.error(
+          f"Arithmetic operator '{node.op}' requires numeric types, "
+          f"got '{left}' and '{right}'.",
+          node=node,
+        )
+        return ErrorType()
 
       # If one side is a concrete float, propagate float; otherwise int.
       left_is_float = isinstance(left, PrimitiveType) and left.name == "float"
@@ -502,18 +531,28 @@ class ExprVisitorMixin(_TypeCheckerBase):
       return sym.symbol_type
     if sym in self.moved_symbols:
       imp_line = sym.implicit_move_line
-      hint = (
-        f"Value '{node.name}' was implicitly moved at line {imp_line}. "
-        f"Use it before the move, borrow it from its new owner, or use "
-        f"'copy {node.name}' at line {imp_line} if you need an independent "
-        "duplicate."
-        if imp_line is not None
-        else None
-      )
+      exp_line = sym.move_line
+      if imp_line is not None:
+        hint = (
+          f"Value '{node.name}' was implicitly moved at line {imp_line}. "
+          f"Use it before the move, borrow it from its new owner, or use "
+          f"'copy {node.name}' at line {imp_line} if you need an independent "
+          "duplicate."
+        )
+      elif exp_line is not None:
+        hint = (
+          f"Value '{node.name}' was already moved at line {exp_line}. "
+          f"Reassign '{node.name}' before moving it again."
+        )
+      else:
+        hint = None
       self.error(f"Use of moved variable '{node.name}'.", node=node, hint=hint)
       return sym.symbol_type
 
     sym.is_moved = True
+    sym.implicit_move_line = None
+    sym.move_line = node.start_line
+    sym.move_node = node
     if isinstance(sym.symbol_type, ArenaType):
       sym.arena_generation += 1
     self.moved_symbols.add(sym)

@@ -6,11 +6,13 @@ tokens for accurate syntax highlighting in Visual Studio Code.
 
 import os
 from dataclasses import fields as dataclass_fields
+from pathlib import Path
 from typing import Any
 
 from antlr4 import CommonTokenStream, InputStream
 from antlr4.error.ErrorListener import ErrorListener
 from lsprotocol.types import (
+  TEXT_DOCUMENT_CODE_ACTION,
   TEXT_DOCUMENT_COMPLETION,
   TEXT_DOCUMENT_DEFINITION,
   TEXT_DOCUMENT_DID_CHANGE,
@@ -22,12 +24,17 @@ from lsprotocol.types import (
   TEXT_DOCUMENT_SEMANTIC_TOKENS_FULL,
   TEXT_DOCUMENT_SIGNATURE_HELP,
   WORKSPACE_DID_CHANGE_WATCHED_FILES,
+  CodeAction,
+  CodeActionKind,
+  CodeActionOptions,
+  CodeActionParams,
   CompletionItem,
   CompletionList,
   CompletionOptions,
   CompletionParams,
   DefinitionParams,
   Diagnostic,
+  DiagnosticRelatedInformation,
   DiagnosticSeverity,
   DocumentSymbolParams,
   Hover,
@@ -116,34 +123,39 @@ class ANTLRDiagnosticListener(ErrorListener):
     self._lines = doc_text.splitlines() if isinstance(doc_text, str) else None
 
   def syntaxError(self, recognizer, offendingSymbol, line, column, msg, e):
-    length = 1
-    if (
+    from sapphire.parser.error_listener import rewrite_syntax_error
+
+    custom_msg, err_line, err_col, len_override = rewrite_syntax_error(
+      recognizer, offendingSymbol, line, column, msg
+    )
+    if len_override is not None:
+      length = len_override
+    elif (
       offendingSymbol is not None
       and offendingSymbol.text
       and offendingSymbol.text != "<EOF>"
     ):
       length = len(offendingSymbol.text)
+    else:
+      length = 1
 
-    from sapphire.parser.error_listener import format_syntax_error_message
-
-    custom_msg = format_syntax_error_message(recognizer, offendingSymbol, msg)
-
-    start_char = column
-    end_char = column + length
-    if self._lines is not None and 0 <= line - 1 < len(self._lines):
+    start_char = err_col
+    end_char = err_col + length
+    if self._lines is not None and 0 <= err_line - 1 < len(self._lines):
       start_char, u16_len = codepoint_span_to_utf16(
-        self._lines[line - 1], column, length
+        self._lines[err_line - 1], err_col, length
       )
       end_char = start_char + u16_len
 
     # LSP Diagnostic structure
     diag = Diagnostic(
       range=Range(
-        start=Position(line=line - 1, character=start_char),
-        end=Position(line=line - 1, character=end_char),
+        start=Position(line=max(0, err_line - 1), character=start_char),
+        end=Position(line=max(0, err_line - 1), character=end_char),
       ),
       message=f"Syntax Error: {custom_msg}",
       severity=DiagnosticSeverity.Error,
+      code="E_SYNTAX",
       source="sapphire-parser",
     )
     self.diagnostics.append(diag)
@@ -360,42 +372,65 @@ def validate_source(
     )
     return
 
+  def _to_lsp_diagnostic(
+    entry: dict[str, Any], severity: DiagnosticSeverity
+  ) -> Diagnostic:
+    start_pos = Position(
+      line=entry["range"]["start"]["line"],
+      character=entry["range"]["start"]["character"],
+    )
+    end_pos = Position(
+      line=entry["range"]["end"]["line"],
+      character=entry["range"]["end"]["character"],
+    )
+    related_info: list[DiagnosticRelatedInformation] | None = None
+    raw_related = entry.get("related")
+    if raw_related:
+      related_info = []
+      for rel in raw_related:
+        rel_fp = rel.get("file_path")
+        if not rel_fp or rel_fp == checker.source_file_path:
+          rel_uri = doc_uri
+        elif isinstance(rel_fp, str) and rel_fp.startswith("file://"):
+          rel_uri = rel_fp
+        else:
+          try:
+            rel_uri = Path(os.path.abspath(str(rel_fp))).as_uri()
+          except Exception:  # pragma: no cover
+            rel_uri = doc_uri
+        rel_range = Range(
+          start=Position(
+            line=rel["range"]["start"]["line"],
+            character=rel["range"]["start"]["character"],
+          ),
+          end=Position(
+            line=rel["range"]["end"]["line"],
+            character=rel["range"]["end"]["character"],
+          ),
+        )
+        related_info.append(
+          DiagnosticRelatedInformation(
+            location=Location(uri=rel_uri, range=rel_range),
+            message=rel["message"],
+          )
+        )
+    return Diagnostic(
+      range=Range(start=start_pos, end=end_pos),
+      message=entry["message"],
+      severity=severity,
+      code=entry.get("code"),
+      source="sapphire-semantics",
+      related_information=related_info,
+    )
+
   # Map custom diagnostics back to LSP Diagnostic types
-  diagnostics = []
-  for err in checker.lsp_errors:
-    start_pos = Position(
-      line=err["range"]["start"]["line"],
-      character=err["range"]["start"]["character"],
-    )
-    end_pos = Position(
-      line=err["range"]["end"]["line"],
-      character=err["range"]["end"]["character"],
-    )
-    diagnostics.append(
-      Diagnostic(
-        range=Range(start=start_pos, end=end_pos),
-        message=err["message"],
-        severity=DiagnosticSeverity.Error,
-        source="sapphire-semantics",
-      )
-    )
-  for warn in checker.lsp_warnings:
-    start_pos = Position(
-      line=warn["range"]["start"]["line"],
-      character=warn["range"]["start"]["character"],
-    )
-    end_pos = Position(
-      line=warn["range"]["end"]["line"],
-      character=warn["range"]["end"]["character"],
-    )
-    diagnostics.append(
-      Diagnostic(
-        range=Range(start=start_pos, end=end_pos),
-        message=warn["message"],
-        severity=DiagnosticSeverity.Warning,
-        source="sapphire-semantics",
-      )
-    )
+  diagnostics = [
+    _to_lsp_diagnostic(err, DiagnosticSeverity.Error)
+    for err in checker.lsp_errors
+  ] + [
+    _to_lsp_diagnostic(warn, DiagnosticSeverity.Warning)
+    for warn in checker.lsp_warnings
+  ]
 
   ls.text_document_publish_diagnostics(
     PublishDiagnosticsParams(uri=doc_uri, diagnostics=diagnostics)
@@ -593,6 +628,15 @@ def completion(
   return CompletionProvider.provide_completion(ls, params)
 
 
+def code_action(
+  ls: SapphireLanguageServer, params: CodeActionParams
+) -> list[CodeAction]:
+  """Provides Quick Fix code actions for Sapphire diagnostics."""
+  from sapphire.lsp.code_action_provider import CodeActionProvider
+
+  return CodeActionProvider.provide_code_actions(ls, params)
+
+
 def register_features(ls: SapphireLanguageServer) -> None:
   """Binds all Sapphire LSP feature handlers onto *ls*."""
   ls.feature(TEXT_DOCUMENT_DID_OPEN)(did_open)
@@ -617,6 +661,10 @@ def register_features(ls: SapphireLanguageServer) -> None:
     TEXT_DOCUMENT_COMPLETION,
     CompletionOptions(trigger_characters=TRIGGER_CHARACTERS),
   )(completion)
+  ls.feature(
+    TEXT_DOCUMENT_CODE_ACTION,
+    CodeActionOptions(code_action_kinds=[CodeActionKind.QuickFix]),
+  )(code_action)
 
 
 def create_server(

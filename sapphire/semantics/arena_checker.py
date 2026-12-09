@@ -881,6 +881,65 @@ class ArenaChecker:
     return False
 
   @staticmethod
+  def type_has_destructor(
+    type_obj: Type | None,
+    symbol_table: SymbolTable | None = None,
+    seen: set[str] | None = None,
+  ) -> bool:
+    """Returns True if dropping a binding of *type_obj* can run user `__del__`.
+
+    `proto` handles themselves do not run destructors on handle drop (their
+    `Arena` owns prototype teardown), so a plain `Goblin?` or `[Goblin]`
+    declared before an `Arena` in the same scope runs zero user code after the
+    arena is freed. Non-proto structs defining `__del__()` (or traits/generic
+    types that could wrap one) return True.
+    """
+    if type_obj is None or isinstance(
+      type_obj, (InferredType, GenericTypeParameter, TraitType)
+    ):
+      return True
+    if isinstance(type_obj, ArenaType):
+      return True
+    if isinstance(type_obj, OptionalType):
+      return ArenaChecker.type_has_destructor(
+        type_obj.base_type, symbol_table, seen
+      )
+    if isinstance(type_obj, ArrayType):
+      return ArenaChecker.type_has_destructor(
+        type_obj.element_type, symbol_table, seen
+      )
+    if isinstance(type_obj, MapType):
+      return ArenaChecker.type_has_destructor(
+        type_obj.key_type, symbol_table, seen
+      ) or ArenaChecker.type_has_destructor(
+        type_obj.value_type, symbol_table, seen
+      )
+    if isinstance(type_obj, (RefType, SharedRefType)):
+      return ArenaChecker.type_has_destructor(
+        type_obj.inner_type, symbol_table, seen
+      )
+    if isinstance(type_obj, StructType):
+      if type_obj.is_prototype:
+        return False
+      seen_set = set() if seen is None else seen
+      key = f"dtor:{type_obj.defining_module or ''}:{type_obj.name}"
+      if key in seen_set:
+        return False
+      seen_set.add(key)
+      try:
+        if type_obj.has_any_destructor(symbol_table):
+          return True
+        return any(
+          ArenaChecker.type_has_destructor(
+            f.field_type, symbol_table, seen_set
+          )
+          for f in type_obj.fields.values()
+        )
+      finally:
+        seen_set.remove(key)
+    return False
+
+  @staticmethod
   def validate_arena_escape(
     symbol_table: SymbolTable,
     target_sym: VariableSymbol,
@@ -950,10 +1009,13 @@ class ArenaChecker:
           target_sym, arena_sym
         ):
           if arena_sym.scope_defined == target_sym.scope_defined:
-            error_callback(
-              f"Variable '{target_sym.name}' cannot hold a reference to an "
-              f"object allocated in later-declared arena '{arena_name}'."
-            )
+            if ArenaChecker.type_has_destructor(
+              target_sym.symbol_type, symbol_table
+            ):
+              error_callback(
+                f"Variable '{target_sym.name}' cannot hold a reference to an "
+                f"object allocated in later-declared arena '{arena_name}'."
+              )
           else:
             error_callback(
               f"Variable '{target_sym.name}' in outer scope cannot hold a "
