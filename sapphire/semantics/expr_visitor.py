@@ -110,14 +110,22 @@ class ExprVisitorMixin(_TypeCheckerBase):
         self.error(f"Use of uninitialized variable '{node.name}'.", node=node)
       if sym in self.moved_symbols:
         imp_line = sym.implicit_move_line
-        hint = (
-          f"Value '{node.name}' was implicitly moved at line {imp_line}. "
-          f"Use it before the move, borrow it from its new owner, or use "
-          f"'copy {node.name}' at line {imp_line} if you need an independent "
-          "duplicate."
-          if imp_line is not None
-          else None
-        )
+        exp_line = sym.move_line
+        if imp_line is not None:
+          hint = (
+            f"Value '{node.name}' was implicitly moved at line {imp_line}. "
+            f"Use it before the move, borrow it from its new owner, or use "
+            f"'copy {node.name}' at line {imp_line} if you need an independent "
+            "duplicate."
+          )
+        elif exp_line is not None:
+          hint = (
+            f"Value '{node.name}' was moved at line {exp_line}. Use it before "
+            f"the move, or use 'copy {node.name}' at line {exp_line} if the "
+            "type is copyable."
+          )
+        else:
+          hint = None
         self.error(
           f"Use of moved variable '{node.name}'.", node=node, hint=hint
         )
@@ -502,18 +510,28 @@ class ExprVisitorMixin(_TypeCheckerBase):
       return sym.symbol_type
     if sym in self.moved_symbols:
       imp_line = sym.implicit_move_line
-      hint = (
-        f"Value '{node.name}' was implicitly moved at line {imp_line}. "
-        f"Use it before the move, borrow it from its new owner, or use "
-        f"'copy {node.name}' at line {imp_line} if you need an independent "
-        "duplicate."
-        if imp_line is not None
-        else None
-      )
+      exp_line = sym.move_line
+      if imp_line is not None:
+        hint = (
+          f"Value '{node.name}' was implicitly moved at line {imp_line}. "
+          f"Use it before the move, borrow it from its new owner, or use "
+          f"'copy {node.name}' at line {imp_line} if you need an independent "
+          "duplicate."
+        )
+      elif exp_line is not None:
+        hint = (
+          f"Value '{node.name}' was already moved at line {exp_line}. "
+          f"Reassign '{node.name}' before moving it again."
+        )
+      else:
+        hint = None
       self.error(f"Use of moved variable '{node.name}'.", node=node, hint=hint)
       return sym.symbol_type
 
     sym.is_moved = True
+    sym.implicit_move_line = None
+    sym.move_line = node.start_line
+    sym.move_node = node
     if isinstance(sym.symbol_type, ArenaType):
       sym.arena_generation += 1
     self.moved_symbols.add(sym)

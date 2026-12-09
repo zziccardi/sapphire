@@ -388,7 +388,8 @@ class TypeResolverMixin(_TypeCheckerBase):
     """Pass 3.25: enforces local `@arena_safe` contract on trait impls.
 
     Runs after struct field layouts are resolved so structs transitively
-    holding `proto` or `Arena` fields are checked accurately.
+    holding `proto` or `Arena` fields are checked accurately. Checks explicit
+    `impl Trait for Struct` blocks first so diagnostics point at the `impl`.
     """
     checked: set[tuple[int, int]] = set()
     for decl in program.declarations:
@@ -417,7 +418,8 @@ class TypeResolverMixin(_TypeCheckerBase):
             "'@arena_safe' to allow proto/arena implementors.",
             node=decl,
           )
-      elif isinstance(decl, StructDeclNode) and not decl.type_params:
+    for decl in program.declarations:
+      if isinstance(decl, StructDeclNode) and not decl.type_params:
         struct_type = self.symbol_table.lookup_type(decl.name)
         if not isinstance(struct_type, StructType):
           continue

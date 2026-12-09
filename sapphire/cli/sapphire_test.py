@@ -474,7 +474,7 @@ class SapphireCLITest(unittest.TestCase):
         with self.assertRaises(SystemExit) as cm:
           main()
       self.assertEqual(cm.exception.code, 1)
-    self.assertIn("Syntax Error:", stderr_buf.getvalue())
+    self.assertIn("Syntax Error [E_SYNTAX]:", stderr_buf.getvalue())
     self.assertIn("dep_syn_err.sp", stderr_buf.getvalue())
 
   def test_build_subcommand_compiler_error(self):

@@ -151,6 +151,7 @@ class CustomErrorListener(ErrorListener):
       column=column,
       length=length,
       source_content=source_content,
+      code="E_SYNTAX",
     )
     self.error_messages.append(diag)
     if not self.quiet:

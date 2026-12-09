@@ -572,6 +572,12 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           f"accesses '{root}' in its call graph (reentrant global "
           "aliasing hazard).",
           node=node,
+          code="E_BORROW_ALIAS",
+          hint=(
+            f"Pass 'copy {root}' if a snapshot is sufficient, or avoid "
+            f"accessing '{root}' directly inside the callee while borrowing "
+            "it via a parameter."
+          ),
         )
       elif not is_mut_param and any(
         root in callee_transitive_writes.get(k, set()) for k in matching_keys
@@ -581,6 +587,12 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           f"mutates '{root}' in its call graph (reentrant global "
           "aliasing hazard).",
           node=node,
+          code="E_BORROW_ALIAS",
+          hint=(
+            f"Pass 'copy {root}' if a snapshot is sufficient, or avoid "
+            f"mutating '{root}' directly inside the callee while borrowing "
+            "it via a parameter."
+          ),
         )
 
     if isinstance(node.callee, MemberAccessNode):
@@ -620,6 +632,11 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
                 f"global '{root}': method accesses '{root}' in its call "
                 "graph (reentrant global aliasing hazard).",
                 node=node,
+                code="E_BORROW_ALIAS",
+                hint=(
+                  f"Avoid referencing '{root}' directly inside "
+                  f"'{node.callee.member}' (use 'self' instead)."
+                ),
               )
             elif not is_mut_recv and any(
               root in callee_transitive_writes.get(k, set())
@@ -630,6 +647,11 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
                 f"global '{root}': method mutates '{root}' in its call "
                 "graph (reentrant global aliasing hazard).",
                 node=node,
+                code="E_BORROW_ALIAS",
+                hint=(
+                  f"Avoid mutating '{root}' directly inside "
+                  f"'{node.callee.member}' while borrowing '{root}' as 'self'."
+                ),
               )
 
   def _collect_coroutine_call_borrows(self, node: CallNode) -> None:

@@ -109,6 +109,7 @@ def format_diagnostic(
   length: int | None = None,
   source_content: str | Sequence[str] | None = None,
   hint: str | None = None,
+  code: str | None = None,
 ) -> str:
   """Formats a diagnostic with source snippet, line numbers, and carets (^).
 
@@ -121,6 +122,7 @@ def format_diagnostic(
     length: Optional token/expression character length for caret span.
     source_content: Optional raw multi-line source string or sequence of lines.
     hint: Optional actionable fix-it hint displayed after the caret underline.
+    code: Optional stable error code displayed as `[CODE]` in the header.
 
   Returns:
     Formatted multi-line diagnostic string.
@@ -136,11 +138,12 @@ def format_diagnostic(
     else:
       loc_parts.append(str(line))
 
+  prefix = f"{error_type} [{code}]" if code else error_type
   if loc_parts:
     loc_str = ":".join(loc_parts)
-    header = f"{error_type}: {loc_str} - {message}"
+    header = f"{prefix}: {loc_str} - {message}"
   else:
-    header = f"{error_type}: {message}"
+    header = f"{prefix}: {message}"
 
   lines_out.append(header)
 

@@ -9,9 +9,13 @@ class ErrorCode(StrEnum):
   E_SYNTAX = "E_SYNTAX"
   E_IMMUTABLE_ASSIGN = "E_IMMUTABLE_ASSIGN"
   E_USE_AFTER_MOVE = "E_USE_AFTER_MOVE"
+  E_OWNERSHIP_TRANSFER = "E_OWNERSHIP_TRANSFER"
+  E_FROZEN_LVALUE = "E_FROZEN_LVALUE"
   E_BORROW_ALIAS = "E_BORROW_ALIAS"
   E_BORROW_ESCAPE = "E_BORROW_ESCAPE"
   E_ARENA_ESCAPE = "E_ARENA_ESCAPE"
+  E_NO_STRUCT_UPCAST = "E_NO_STRUCT_UPCAST"
+  E_ENCAPSULATED_FIELD_MUTATION = "E_ENCAPSULATED_FIELD_MUTATION"
   E_TYPE_MISMATCH = "E_TYPE_MISMATCH"
   E_UNDEFINED_SYMBOL = "E_UNDEFINED_SYMBOL"
   E_DUPLICATE_SYMBOL = "E_DUPLICATE_SYMBOL"
@@ -36,7 +40,30 @@ class ErrorCode(StrEnum):
 
 
 _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
-  (("use of moved", "after move", "moved value"), ErrorCode.E_USE_AFTER_MOVE),
+  (
+    ("use of moved", "after move", "moved value", "cannot move variable"),
+    ErrorCode.E_USE_AFTER_MOVE,
+  ),
+  (("while it is frozen", "frozen by"), ErrorCode.E_FROZEN_LVALUE),
+  (
+    (
+      "cannot implicitly copy",
+      "cannot copy move-only",
+      "cannot copy or partially move",
+      "cannot move borrowed",
+      "cannot move receiver",
+      "cannot move module-level",
+      "cannot move captured",
+      "cannot move outer-loop",
+      "cannot move out of",
+      "cannot return borrowed",
+    ),
+    ErrorCode.E_OWNERSHIP_TRANSFER,
+  ),
+  (
+    ("encapsulated struct",),
+    ErrorCode.E_ENCAPSULATED_FIELD_MUTATION,
+  ),
   (
     (
       "cannot assign to immutable",
@@ -77,7 +104,8 @@ _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
     ("already defined", "duplicate", "redeclared", "redefinition"),
     ErrorCode.E_DUPLICATE_SYMBOL,
   ),
-  (("cannot cast", "up-cast", "upcast"), ErrorCode.E_INVALID_CAST),
+  (("cannot cast struct", "up-cast", "upcast"), ErrorCode.E_NO_STRUCT_UPCAST),
+  (("cannot cast",), ErrorCode.E_INVALID_CAST),
   (
     ("return ", "must return", "cannot return", "missing return"),
     ErrorCode.E_INVALID_RETURN,

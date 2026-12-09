@@ -157,7 +157,10 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
     """
     with self.assertRaises(SemanticError) as context:
       self._check(code_index_aliasing)
-    self.assertIn("Aliasing conflict: variable 'arr' (or a sub-field) is mutably borrowed", str(context.exception))
+    self.assertIn(
+      "Aliasing conflict: cannot mutably borrow an element of 'arr'",
+      str(context.exception),
+    )
 
     # 9. Optional reference type aliasing
     code_opt_ref_aliasing = """
@@ -1382,7 +1385,7 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
       }
       """)
     err = str(ctx.exception)
-    self.assertIn("Aliasing conflict: variable 'items' (or a sub-field) is mutably borrowed", err)
+    self.assertIn("Aliasing conflict: cannot mutably borrow an element of 'items'", err)
     self.assertIn("Hint: To swap two elements in a collection, use 'items.swap(i, j)'", err)
 
     # 2. Self-field method call aliasing hint
@@ -2268,6 +2271,123 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
       }
       """)
     self.assertIn("Aliasing conflict", str(ctx_push.exception))
+
+  def test_phase2_structured_hints_provenance_and_spans(self):
+    """Verifies tailored hints, explicit move lines, loop-move spans, and @arena_safe impl spans."""
+    from antlr4 import CommonTokenStream, InputStream
+
+    from sapphire.parser.ast_builder import ASTBuilder
+    from sapphire.parser.gen.SapphireLexer import SapphireLexer
+    from sapphire.parser.gen.SapphireParser import SapphireParser
+    from sapphire.semantics.type_checker import TypeChecker
+
+    def _run_checker(src: str):
+      tree = SapphireParser(
+        CommonTokenStream(SapphireLexer(InputStream(src)))
+      ).program()
+      ast = ASTBuilder().visit(tree)
+      checker = TypeChecker(source_file_path="test.sp", source_content=src)
+      try:
+        checker.check(ast)
+      except SemanticError:
+        pass
+      return checker
+
+    # 1. Scoped local borrow freeze names holder variable and last-use line (no unwrap/loop hint).
+    c1 = _run_checker("""
+struct Pos { var x: int = 0; }
+func main() {
+  var a = Pos { x = 1 };
+  let b = a;
+  a.x = 2;
+  print(String.from(b.x));
+}
+""")
+    self.assertEqual(len(c1.diagnostics), 1)
+    d1 = c1.diagnostics[0]
+    self.assertEqual(d1.code, "E_FROZEN_LVALUE")
+    self.assertIsNotNone(d1.hint)
+    assert d1.hint is not None
+    self.assertIn("'b'", d1.hint)
+    self.assertIn("line 7", d1.hint)
+    self.assertIn("copy a", d1.hint)
+    self.assertNotIn("unwrapped/iterated", d1.hint)
+
+    # 2. Explicit use-after-move reports exact move line in structured hint.
+    c2 = _run_checker("""
+struct Handle { var id: int; }
+impl Handle { func __del__() {} }
+func main() {
+  let h = Handle { id = 1 };
+  let h2 = move h;
+  print(String.from(h.id));
+}
+""")
+    self.assertEqual(len(c2.diagnostics), 1)
+    d2 = c2.diagnostics[0]
+    self.assertEqual(d2.code, "E_USE_AFTER_MOVE")
+    self.assertIsNotNone(d2.hint)
+    assert d2.hint is not None
+    self.assertIn("line 6", d2.hint)
+
+    # 3. Move inside a loop points caret to the move statement (line 7), not `for` (line 6).
+    c3 = _run_checker("""
+struct Handle { var id: int; }
+impl Handle { func __del__() {} }
+func main() {
+  let h = Handle { id = 1 };
+  for _ in range(3) {
+    let x = move h;
+  }
+}
+""")
+    self.assertEqual(len(c3.diagnostics), 1)
+    d3 = c3.diagnostics[0]
+    self.assertEqual(d3.code, "E_USE_AFTER_MOVE")
+    self.assertEqual(d3.line, 7)
+    self.assertIsNotNone(d3.hint)
+
+    # 4. for-in collection mutation classifies as E_FROZEN_LVALUE with structured hint.
+    c4 = _run_checker("""
+func main() {
+  var nums = [1, 2, 3];
+  for n in nums {
+    nums.push(n);
+  }
+}
+""")
+    self.assertEqual(len(c4.diagnostics), 1)
+    d4 = c4.diagnostics[0]
+    self.assertEqual(d4.code, "E_FROZEN_LVALUE")
+    self.assertIsNotNone(d4.hint)
+    assert d4.hint is not None
+    self.assertIn("nums.filter(fn, in_place = true)", d4.hint)
+
+    # 5. @arena_safe error points to `impl Entity for Goblin` (line 4), not `proto Goblin` (line 3).
+    c5 = _run_checker("""
+trait Entity { func hp(): int; }
+proto Goblin { var health: int = 10; }
+impl Entity for Goblin {
+  func hp(): int { return self.health; }
+}
+""")
+    self.assertEqual(len(c5.diagnostics), 1)
+    self.assertEqual(c5.diagnostics[0].line, 4)
+
+    # 6. Coroutine RAII across yield includes structured inner-block hint.
+    c6 = _run_checker("""
+struct Res { var id: int; }
+impl Res { func __del__() {} }
+func gen(): Coroutine<int> {
+  let r = Res { id = 1 };
+  yield 1;
+  print(String.from(r.id));
+}
+""")
+    self.assertEqual(len(c6.diagnostics), 1)
+    self.assertIsNotNone(c6.diagnostics[0].hint)
+    assert c6.diagnostics[0].hint is not None
+    self.assertIn("{ ... }", c6.diagnostics[0].hint)
 
 
 if __name__ == "__main__":

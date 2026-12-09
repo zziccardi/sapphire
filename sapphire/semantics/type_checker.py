@@ -34,6 +34,7 @@ from sapphire.semantics.struct_layout_pass import StructLayoutPass
 from sapphire.semantics.symbol_table import (
   ArrayType,
   EnumType,
+  FrozenLvalue,
   FunctionSymbol,
   InferredType,
   MapType,
@@ -90,7 +91,7 @@ class TypeChecker(
     self._branch_depth: int = 0
     self._init_assigned_arena_fields: set[str] = set()
     self._init_used_arena_fields: set[str] = set()
-    self._temporary_frozen_lvalues: list[tuple[str, list[str], str]] = []
+    self._temporary_frozen_lvalues: list[FrozenLvalue] = []
     self._loop_context_stack: list[tuple[set[VariableSymbol], Any]] = []
     self._checked_import_results: dict[
       str, tuple[dict[str, Any], list[str], dict[str, tuple[int, int]], bool]
@@ -119,7 +120,7 @@ class TypeChecker(
     self.lsp_errors: list[dict[str, Any]] | None = None
 
   @property
-  def temporary_frozen_lvalues(self) -> list[tuple[str, list[str], str]]:
+  def temporary_frozen_lvalues(self) -> list[FrozenLvalue]:
     """Public accessor for temporary frozen lvalues used by helper passes."""
     return self._temporary_frozen_lvalues
 
@@ -276,10 +277,10 @@ class TypeChecker(
       first = False
     return None
 
-  def get_frozen_lvalue_reason(
+  def get_frozen_lvalue(
     self, root: str, path: list[str]
-  ) -> str | None:
-    """Returns freeze reason if lvalue path overlaps with a frozen lvalue."""
+  ) -> FrozenLvalue | None:
+    """Returns the FrozenLvalue entry overlapping `(root, path)`, if any."""
     from sapphire.semantics.borrow_checker import BorrowChecker
 
     scope = self.symbol_table.current_scope
@@ -287,10 +288,53 @@ class TypeChecker(
     while scope is not None:
       all_frozen.extend(scope.frozen_lvalues)
       scope = scope.parent
-    for f_root, f_path, reason in all_frozen:
-      if f_root == root and BorrowChecker.paths_overlap(f_path, path):
-        return reason
+    for entry in all_frozen:
+      if entry.root == root and BorrowChecker.paths_overlap(entry.path, path):
+        return entry
     return None
+
+  def get_frozen_lvalue_reason(
+    self, root: str, path: list[str]
+  ) -> str | None:
+    """Returns freeze reason if lvalue path overlaps with a frozen lvalue."""
+    entry = self.get_frozen_lvalue(root, path)
+    return entry.reason if entry is not None else None
+
+  def format_frozen_lvalue_hint(self, frozen: FrozenLvalue) -> str:
+    """Returns a context-specific fix-it hint for a frozen-lvalue error."""
+    if frozen.kind == "local_borrow":
+      holder = f"'{frozen.holder_name}'" if frozen.holder_name else "a binding"
+      at_bind = (
+        f" (line {frozen.bind_line})" if frozen.bind_line is not None else ""
+      )
+      if frozen.last_use_line is not None:
+        return (
+          f"Variable {holder}{at_bind} holds a scoped borrow of "
+          f"'{frozen.root}' until its last use at line {frozen.last_use_line}. "
+          f"Mutate '{frozen.root}' after line {frozen.last_use_line}, or bind "
+          f"'copy {frozen.root}' for an independent duplicate."
+        )
+      return (
+        f"Variable {holder}{at_bind} holds a scoped borrow of "
+        f"'{frozen.root}'. Mutate '{frozen.root}' after {holder}'s last use, "
+        f"or bind 'copy {frozen.root}' for an independent duplicate."
+      )
+    if frozen.kind in ("for_in", "callback"):
+      return (
+        "Collections are frozen during iteration to prevent iterator "
+        "invalidation. To remove elements matching a predicate, use "
+        f"'{frozen.root}.filter(fn, in_place = true)'. To spawn or insert "
+        "elements, stage them in a separate array and append after the loop."
+      )
+    holder_desc = (
+      f"'{frozen.holder_name}'"
+      if frozen.holder_name
+      else "the unwrapped binding"
+    )
+    return (
+      f"Capture any needed state before the last use of {holder_desc}, "
+      f"or mutate '{frozen.root}' after the unwrap block ends."
+    )
 
   def has_shared_ref_base(self, node: ASTNode) -> bool:
     """Returns True if *node* or any base in its chain is a SharedRef."""
@@ -543,6 +587,8 @@ class TypeChecker(
       return False
     sym.is_moved = True
     sym.implicit_move_line = diag_node.start_line
+    sym.move_line = diag_node.start_line
+    sym.move_node = diag_node
     self.moved_symbols.add(sym)
     self.context.implicit_moves.add(expr_node)
     return True
@@ -639,8 +685,26 @@ class TypeChecker(
       return (
         "E_BORROW_ESCAPE",
         "Escaping closures and stored coroutines cannot borrow local "
-        "non-primitives or 'var' bindings. Pass a behavioral 'trait' "
-        "adapter or yield data instead of borrowing 'var' state.",
+        "non-copyable values or 'var' bindings. Pass a behavioral 'trait' "
+        "adapter, use 'SharedRef<T>', or yield data instead.",
+      )
+    if "allocated in later-declared arena" in message:
+      return (
+        "E_ARENA_ESCAPE",
+        "Declare the Arena before any RAII variable that references it so "
+        "destructors run in LIFO order before the Arena is torn down.",
+      )
+    if "allocated in nested arena" in message:
+      return (
+        "E_ARENA_ESCAPE",
+        "Declare the Arena in an enclosing scope that outlives the target "
+        "variable, or store plain owned data instead of an arena-backed value.",
+      )
+    if "allocated in local arena" in message:
+      return (
+        "E_ARENA_ESCAPE",
+        "Pass 'var arena: Arena' into this function as a parameter and "
+        "allocate into it, or return a plain struct or heap 'Ref<T>' instead.",
       )
     return None, None
 
@@ -680,6 +744,7 @@ class TypeChecker(
     message: str,
     node: ASTNode | None = None,
     hint: str | None = None,
+    code: str | None = None,
   ) -> str:
     """Formats a diagnostic string for an error or warning."""
     diag_node = node if node is not None else self._current_node
@@ -697,10 +762,12 @@ class TypeChecker(
         length=length,
         source_content=self.source_content,
         hint=hint,
+        code=code,
       )
+    prefix = f"[{code}] " if code else ""
     if hint:
-      return f"{message}\n  Hint: {hint}"
-    return message
+      return f"{prefix}{message}\n  Hint: {hint}"
+    return f"{prefix}{message}"
 
   def error(
     self,
@@ -716,7 +783,7 @@ class TypeChecker(
     self.diagnostics.append(diag)
     self.errors.append(
       self._format_diagnostic_entry(
-        "Semantic Error", message, node, hint=diag.hint
+        "Semantic Error", message, node, hint=diag.hint, code=diag.code
       )
     )
 
@@ -733,7 +800,9 @@ class TypeChecker(
     )
     self.diagnostics.append(diag)
     self.warnings.append(
-      self._format_diagnostic_entry("Warning", message, node, hint=diag.hint)
+      self._format_diagnostic_entry(
+        "Warning", message, node, hint=diag.hint, code=diag.code
+      )
     )
 
   def check(self, program: ProgramNode) -> None:

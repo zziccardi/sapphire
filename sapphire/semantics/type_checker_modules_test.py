@@ -444,7 +444,7 @@ class TestTypeCheckerModules(TypeCheckerTestBase, unittest.TestCase):
       with self.assertRaises(SemanticError) as ctx2:
         checker2.check(ast2)
       self.assertIn("syntax_err.sp", str(ctx2.exception))
-      self.assertIn("Syntax Error:", str(ctx2.exception))
+      self.assertIn("Syntax Error [E_SYNTAX]:", str(ctx2.exception))
 
   def test_import_module_without_export_block(self):
     """Verifies importing a module without explicit export manifest exports all top-level types and symbols."""

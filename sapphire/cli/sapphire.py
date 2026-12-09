@@ -564,6 +564,7 @@ def _check_file_recursive(
         line=e.line,
         column=e.column,
         source_content=str(input_stream),
+        code="E_SYNTAX",
       )
     )
     return
