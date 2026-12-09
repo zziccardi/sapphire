@@ -84,7 +84,7 @@ class TestSamplesCompilation(unittest.TestCase):
 
     runnable_samples = [
         s for s in sorted(_SAMPLES_DIR.glob("**/*.sp"))
-        if s.name != "love2d_demo.sp"
+        if not s.name.startswith("love2d_")
     ]
     targets = ["python"]
     if shutil.which("lua") or shutil.which("lua5.1") or shutil.which("luajit"):
