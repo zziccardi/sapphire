@@ -355,6 +355,35 @@ their runtime performance profiles differ sharply because of the underlying VMs.
   LuaJIT's element-by-element Lua loops because Lua 5.1 has no built-in C
   table-copy primitive.
 
+### Measured transpiler performance
+
+Median steady-state execution times (excluding process startup) measured with
+`--runs 5 --markdown` after 1 warmup iteration, verifying identical checksum
+outputs across both backends on every benchmark:
+
+* **Commit**: `6663d9e` (measured `2026-12-09 UTC`)
+* **Environment**: Linux 6.18.65 x86\_64, 2 vCPU Intel Xeon @ 2.30 GHz
+* **Runtimes**: CPython 3.12.16 vs. LuaJIT 2.1.1795877850
+
+| Benchmark | CPython (ms) | LuaJIT (ms) | Speedup | LuaJIT Traces / Aborts |
+| :--- | ---: | ---: | ---: | ---: |
+| `struct_literal_init` | 19.78 | 0.06 | 328.2x | 1 / 0 |
+| `struct_ctor_init` | 26.21 | 0.05 | 512.0x | 1 / 0 |
+| `proto_clone_read` | 93.11 | 10.66 | 8.7x | 8 / 7 |
+| `arena_register` | 4.16 | 0.68 | 6.1x | 4 / 0 |
+| `array_index_loop` | 10.59 | 1.60 | 6.6x | 7 / 0 |
+| `array_value_copy` | 0.09 | 0.01 | 10.5x | 4 / 0 |
+| `string_ops` | 6.97 | 1.08 | 6.5x | 6 / 1 |
+| `std_utf8_ops` | 4.49 | 1.01 | 4.4x | 5 / 0 |
+| `optionals_casts_div` | 17.79 | 1.58 | 11.2x | 2 / 1 |
+| `raii_multi_return` | 11.40 | 2.22 | 5.1x | 6 / 1 |
+
+On short-lived struct loops (`struct_literal_init` and `struct_ctor_init`),
+fixed-arity `Struct._new` lowering lets LuaJIT compile a single trace with zero
+aborts and sink transient struct allocations into registers. Across the remaining
+collection, arena, prototype, optional, UTF-8, and RAII workloads, LuaJIT runs
+4x–11x faster than CPython 3.12 on identical Sapphire source code.
+
 ### Running the transpiler benchmark harness
 
 Use [bench_transpilers.py](../testing/perf/bench_transpilers.py) to measure
@@ -362,6 +391,9 @@ Python and LuaJIT execution times, generated code size, cross-backend checksum
 parity, and `luajit -jv` trace-abort counts before and after codegen changes:
 
 ```bash
+# Print a Markdown summary table
+pipenv run python testing/perf/bench_transpilers.py --runs 5 --markdown
+
 # Save a baseline before making codegen changes
 pipenv run python testing/perf/bench_transpilers.py --runs 5 \
   --save-baseline /tmp/perf_base.json

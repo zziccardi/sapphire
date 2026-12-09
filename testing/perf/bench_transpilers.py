@@ -565,6 +565,53 @@ def _print_report(
     )
 
 
+def _format_markdown_report(
+  results: dict[str, dict[str, TargetResult]],
+  baseline: dict[str, dict[str, dict[str, object]]] | None = None,
+) -> str:
+  """Render benchmark results as a GitHub-flavored Markdown table."""
+  lines = [
+    "| Benchmark | CPython (ms) | LuaJIT (ms) | Speedup | "
+    "LuaJIT Traces / Aborts |",
+    "| :--- | ---: | ---: | ---: | ---: |",
+  ]
+  for name, per_target in results.items():
+    base_entry = baseline.get(name, {}) if baseline else {}
+    py_res = per_target.get("python")
+    lua_res = per_target.get("lua")
+
+    py_str = "-"
+    if py_res:
+      base_py = base_entry.get("python", {}).get("median_ms")
+      base_py_f = float(base_py) if isinstance(base_py, (int, float)) else None
+      py_str = (
+        f"{py_res.median_ms:.2f}"
+        f"{_format_delta(py_res.median_ms, base_py_f)}"
+      )
+
+    lua_str = "-"
+    trace_str = "-"
+    if lua_res:
+      base_lua = base_entry.get("lua", {}).get("median_ms")
+      base_lua_f = (
+        float(base_lua) if isinstance(base_lua, (int, float)) else None
+      )
+      lua_str = (
+        f"{lua_res.median_ms:.2f}"
+        f"{_format_delta(lua_res.median_ms, base_lua_f)}"
+      )
+      trace_str = f"{lua_res.jit_traces} / {lua_res.jit_aborts}"
+
+    speedup_str = "-"
+    if py_res and lua_res and lua_res.median_ms > 0:
+      speedup_str = f"{py_res.median_ms / lua_res.median_ms:.1f}x"
+
+    lines.append(
+      f"| `{name}` | {py_str} | {lua_str} | {speedup_str} | {trace_str} |"
+    )
+  return "\n".join(lines)
+
+
 def _serialize_results(
   results: dict[str, dict[str, TargetResult]],
 ) -> dict[str, dict[str, dict[str, object]]]:
@@ -616,6 +663,11 @@ def main(argv: list[str] | None = None) -> int:
     action="store_true",
     help="Print machine-readable JSON instead of a summary table.",
   )
+  parser.add_argument(
+    "--markdown",
+    action="store_true",
+    help="Print a GitHub-flavored Markdown results table.",
+  )
   args = parser.parse_args(argv)
 
   targets = ["python", "lua"] if args.target == "all" else [args.target]
@@ -638,6 +690,8 @@ def main(argv: list[str] | None = None) -> int:
 
   if args.json:
     print(json.dumps(payload, indent=2))
+  elif args.markdown:
+    print(_format_markdown_report(results, baseline))
   else:
     _print_report(results, baseline)
   return 0
