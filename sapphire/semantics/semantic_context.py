@@ -13,6 +13,7 @@ from sapphire.parser.ast import (
   ASTNode,
   BlockNode,
   CallNode,
+  CloneNode,
   FuncDeclNode,
   GuardStmtNode,
   HeaderBindingNode,
@@ -97,6 +98,7 @@ class ClosureCaptures:
 
   read: set[str] = field(default_factory=set)
   mutated: set[str] = field(default_factory=set)
+  captured_types: dict[str, Type] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -158,6 +160,7 @@ class SemanticContext:
       StructInitializerNode, StructInitializerPlan
     ] = {}
     self.closure_captures: dict[LambdaNode, ClosureCaptures] = {}
+    self.clone_self_arena_deps: dict[CloneNode, list[tuple[str, int, Any]]] = {}
     self.stack_borrow_symbols: dict[ASTNode, set[str]] = {}
     self.exhaustive_matches: set[MatchExprNode] = set()
     self.canonical_struct_fields: dict[

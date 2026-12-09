@@ -21,10 +21,12 @@ from sapphire.parser.ast import (
   CopyNode,
   ExprStmtNode,
   ForNode,
+  GuardStmtNode,
   IdentifierNode,
   IfNode,
   IndexExprNode,
   LambdaNode,
+  LiteralNode,
   MapLiteralNode,
   MatchExprNode,
   MemberAccessNode,
@@ -59,6 +61,8 @@ from sapphire.semantics.symbol_table import (
   VariableSymbol,
   WeakRefType,
 )
+
+_SELF_OWNED_SENTINEL = "__SELF_OWNED__"
 
 
 def _dedup_deps(deps: list[tuple[str, int]]) -> list[tuple[str, int]]:
@@ -363,6 +367,188 @@ class ArenaChecker:
     return []
 
   @staticmethod
+  def _reachable_arena_type_keys(
+    type_obj: Type | None,
+    *,
+    fields_only: bool = False,
+    symbol_table: SymbolTable | None = None,
+    seen: set[str] | None = None,
+  ) -> set[str] | None:
+    """Returns nominal type keys of arena-capable values reachable from
+    *type_obj*, or `None` as a conservative wildcard when any arena-capable
+    type may be produced or stored (e.g. `Arena`, generics, `@arena_safe`
+    traits, or `InferredType`).
+    """
+    if type_obj is None or isinstance(
+      type_obj, (InferredType, GenericTypeParameter, ArenaType)
+    ):
+      return None
+    if isinstance(
+      type_obj, (PrimitiveType, StringType, EnumType, RangeType, NoneType)
+    ):
+      return set()
+    if isinstance(type_obj, FunctionType):
+      keys: set[str] = {"__FUNC__"}
+      for rt in type_obj.return_types:
+        r_keys = ArenaChecker._reachable_arena_type_keys(
+          rt, symbol_table=symbol_table, seen=seen
+        )
+        if r_keys is None:
+          return None
+        keys.update(r_keys)
+      return keys
+    if isinstance(type_obj, CoroutineType):
+      keys = {"__CORO__"}
+      y_keys = ArenaChecker._reachable_arena_type_keys(
+        type_obj.yield_type, symbol_table=symbol_table, seen=seen
+      )
+      if y_keys is None:
+        return None
+      keys.update(y_keys)
+      return keys
+    if isinstance(type_obj, OptionalType):
+      return ArenaChecker._reachable_arena_type_keys(
+        type_obj.base_type,
+        fields_only=fields_only,
+        symbol_table=symbol_table,
+        seen=seen,
+      )
+    if isinstance(type_obj, ArrayType):
+      return ArenaChecker._reachable_arena_type_keys(
+        type_obj.element_type, symbol_table=symbol_table, seen=seen
+      )
+    if isinstance(type_obj, MapType):
+      k_keys = ArenaChecker._reachable_arena_type_keys(
+        type_obj.key_type, symbol_table=symbol_table, seen=seen
+      )
+      if k_keys is None:
+        return None
+      v_keys = ArenaChecker._reachable_arena_type_keys(
+        type_obj.value_type, symbol_table=symbol_table, seen=seen
+      )
+      if v_keys is None:
+        return None
+      return k_keys | v_keys
+    if isinstance(type_obj, (RefType, SharedRefType, WeakRefType)):
+      return ArenaChecker._reachable_arena_type_keys(
+        type_obj.inner_type,
+        fields_only=fields_only,
+        symbol_table=symbol_table,
+        seen=seen,
+      )
+    if isinstance(type_obj, TraitType):
+      if type_obj.is_arena_safe:
+        return None
+      seen_set = set() if seen is None else seen
+      t_key = f"trait:{type_obj.name}"
+      if t_key in seen_set:
+        return {t_key}
+      seen_set.add(t_key)
+      try:
+        keys = {t_key}
+        for impl_st in type_obj.implementors:
+          i_keys = ArenaChecker._reachable_arena_type_keys(
+            impl_st, symbol_table=symbol_table, seen=seen_set
+          )
+          if i_keys is None:
+            return None
+          keys.update(i_keys)
+        return keys
+      finally:
+        seen_set.remove(t_key)
+    if isinstance(type_obj, StructType):
+      seen_set = set() if seen is None else seen
+      s_key = f"struct:{type_obj.defining_module or ''}:{type_obj.name}"
+      if s_key in seen_set:
+        return set() if fields_only else {s_key}
+      seen_set.add(s_key)
+      try:
+        keys = set()
+        if not fields_only:
+          keys.add(s_key)
+          for tr_name in type_obj.implemented_traits:
+            keys.add(f"trait:{tr_name}")
+        for f in type_obj.fields.values():
+          f_keys = ArenaChecker._reachable_arena_type_keys(
+            f.field_type, symbol_table=symbol_table, seen=seen_set
+          )
+          if f_keys is None:
+            return None
+          keys.update(f_keys)
+        for p_type in type_obj.parent_types:
+          p_keys = ArenaChecker._reachable_arena_type_keys(
+            p_type,
+            fields_only=fields_only,
+            symbol_table=symbol_table,
+            seen=seen_set,
+          )
+          if p_keys is None:
+            return None
+          keys.update(p_keys)
+        if symbol_table is not None and not type_obj.parent_types:
+          for p_name in type_obj.parent_names:
+            p_type = symbol_table.lookup_type(p_name)
+            if isinstance(p_type, StructType):
+              p_keys = ArenaChecker._reachable_arena_type_keys(
+                p_type,
+                fields_only=fields_only,
+                symbol_table=symbol_table,
+                seen=seen_set,
+              )
+              if p_keys is None:
+                return None
+              keys.update(p_keys)
+        return keys
+      finally:
+        seen_set.remove(s_key)
+    return set()
+
+  @staticmethod
+  def types_can_transfer_arena_ref(
+    src_type: Type | None,
+    dst_type: Type | None,
+    *,
+    receiver_cannot_rebind: bool = False,
+    symbol_table: SymbolTable | None = None,
+    checker: Any | None = None,
+  ) -> bool:
+    """Returns True if an arena-backed value reachable from *src_type* can be
+    stored into or returned as *dst_type*.
+
+    When *receiver_cannot_rebind* is True (e.g. a `var func` receiver `self` or
+    a stack struct constructor), only field/element types of *dst_type* can
+    receive arena references rather than rebinding *dst_type* itself.
+    """
+    dst_keys = ArenaChecker._reachable_arena_type_keys(
+      dst_type,
+      fields_only=receiver_cannot_rebind,
+      symbol_table=symbol_table,
+    )
+    if dst_keys is not None and not dst_keys:
+      return False
+    src_keys = ArenaChecker._reachable_arena_type_keys(
+      src_type, symbol_table=symbol_table
+    )
+    if src_keys is not None and not src_keys:
+      return False
+    if src_keys is None or dst_keys is None:
+      return True
+    return bool(src_keys & dst_keys)
+
+  @staticmethod
+  def _follow_arena_owner(sym: VariableSymbol) -> VariableSymbol:
+    """Follows `arena_owner_symbol` links (cycle-guarded) to the underlying
+    variable owning an Arena across borrowed unwraps, `for-in`, and local
+    borrows.
+    """
+    owner = sym
+    seen: set[int] = set()
+    while owner.arena_owner_symbol is not None and id(owner) not in seen:
+      seen.add(id(owner))
+      owner = owner.arena_owner_symbol
+    return owner
+
+  @staticmethod
   def _resolve_arena_target(
     symbol_table: SymbolTable, arena_expr: ASTNode
   ) -> tuple[str, VariableSymbol | None, int] | None:
@@ -370,14 +556,16 @@ class ArenaChecker:
     if isinstance(arena_expr, IdentifierNode):
       sym = symbol_table.lookup(arena_expr.name)
       if isinstance(sym, VariableSymbol):
-        return (sym.name, sym, sym.arena_generation)
+        owner = ArenaChecker._follow_arena_owner(sym)
+        return (owner.name, owner, owner.arena_generation)
       return (arena_expr.name, None, 0)
-    if isinstance(arena_expr, MemberAccessNode):
+    if isinstance(arena_expr, (MemberAccessNode, IndexExprNode)):
       root = ArenaChecker.get_root_identifier(arena_expr)
       if root is not None:
         sym = symbol_table.lookup(root.name)
         if isinstance(sym, VariableSymbol):
-          return (sym.name, sym, sym.arena_generation)
+          owner = ArenaChecker._follow_arena_owner(sym)
+          return (owner.name, owner, owner.arena_generation)
         return (root.name, None, 0)
     return None
 
@@ -447,7 +635,7 @@ class ArenaChecker:
             f"declare it with 'var'."
           )
       return
-    if isinstance(arena_expr, MemberAccessNode):
+    if isinstance(arena_expr, (MemberAccessNode, IndexExprNode)):
       root = ArenaChecker.get_root_identifier(arena_expr)
       if root is None:
         error_callback(
@@ -529,6 +717,22 @@ class ArenaChecker:
         local_names.update(saved)
         walk(node.else_block)
         return
+      if isinstance(node, GuardStmtNode):
+        saved_for_else = set(local_names)
+        for c in node.clauses:
+          if c.binding:
+            walk(c.binding.expr)
+            for n in c.binding.let_names or [c.binding.let_name]:
+              local_names.add(n)
+          elif c.condition:
+            walk(c.condition)
+        after_guard = set(local_names)
+        local_names.clear()
+        local_names.update(saved_for_else)
+        walk(node.else_block)
+        local_names.clear()
+        local_names.update(after_guard)
+        return
       if isinstance(node, ForNode):
         walk(node.iterable)
         saved = set(local_names)
@@ -572,19 +776,42 @@ class ArenaChecker:
 
   @staticmethod
   def _collect_symbol_arena_dep_entries(
-    symbol_table: SymbolTable, name: str
+    symbol_table: SymbolTable,
+    name: str,
+    *,
+    is_moved_self: bool = False,
   ) -> list[tuple[str, int, Any]]:
-    """Returns `(arena_name, gen, arena_sym)` dep entries for *name*."""
+    """Returns `(arena_name, gen, arena_sym)` dep entries for *name*.
+
+    When *is_moved_self* is True (`move h` or implicit RVO move of `h`),
+    self-owned arena entries `(h, h.arena_generation, h)` are rewritten to
+    `_SELF_OWNED_SENTINEL` so nested constructors, array literals, returns,
+    and global assignments transfer the arena together with its objects.
+    """
     sym = symbol_table.lookup(name)
-    if isinstance(sym, VariableSymbol):
-      return ArenaChecker.get_symbol_dep_entries(sym)
-    return []
+    if not isinstance(sym, VariableSymbol):
+      return []
+    entries = ArenaChecker.get_symbol_dep_entries(sym)
+    if not is_moved_self:
+      return entries
+    out: list[tuple[str, int, Any]] = []
+    for a_name, dep_gen, a_sym_opt in entries:
+      a_sym = ArenaChecker.resolve_dep_symbol(symbol_table, a_name, a_sym_opt)
+      if (
+        isinstance(a_sym, VariableSymbol)
+        and a_sym is sym
+        and dep_gen == sym.arena_generation
+      ):
+        out.append((_SELF_OWNED_SENTINEL, 0, None))
+      else:
+        out.append((a_name, dep_gen, a_sym_opt))
+    return _dedup_dep_entries(out)
 
   @staticmethod
   def _collect_match_arena_dep_entries(
     symbol_table: SymbolTable, node: MatchExprNode, checker: Any
   ) -> list[tuple[str, int, Any]]:
-    """Collects arena dep entries across all branches of a `match` expr."""
+    """Collects arena dep entries across value-producing branches of `match`."""
     deps: list[tuple[str, int, Any]] = []
 
     def walk_stmt(stmt: Any) -> None:
@@ -596,22 +823,21 @@ class ArenaChecker:
       elif isinstance(stmt, IfNode):
         walk_stmt(stmt.then_block)
         walk_stmt(stmt.else_block)
+      elif isinstance(stmt, MatchExprNode):
+        for sub_case in stmt.cases:
+          if isinstance(sub_case.body, BlockNode):
+            walk_stmt(sub_case.body)
+          else:
+            deps.extend(
+              ArenaChecker.collect_arena_dep_entries(
+                symbol_table, sub_case.body, checker
+              )
+            )
       elif isinstance(stmt, YieldNode):
         for yexpr in stmt.expressions:
           deps.extend(
             ArenaChecker.collect_arena_dep_entries(symbol_table, yexpr, checker)
           )
-      elif isinstance(stmt, ReturnNode):
-        for rexpr in stmt.expressions:
-          deps.extend(
-            ArenaChecker.collect_arena_dep_entries(symbol_table, rexpr, checker)
-          )
-      elif isinstance(stmt, ExprStmtNode):
-        deps.extend(
-          ArenaChecker.collect_arena_dep_entries(
-            symbol_table, stmt.expr, checker
-          )
-        )
 
     for case in node.cases:
       if isinstance(case.body, BlockNode):
@@ -628,8 +854,12 @@ class ArenaChecker:
   def _collect_clone_init_dep_entries(
     symbol_table: SymbolTable, stmts: Sequence[ASTNode], checker: Any
   ) -> list[tuple[str, int, Any]]:
-    """Collects arena dep entries stored via statements in a `clone` block."""
+    """Collects arena dep entries stored into `self` inside a `clone` block."""
     deps: list[tuple[str, int, Any]] = []
+
+    def _targets_self(expr: ASTNode) -> bool:
+      root = ArenaChecker.get_root_identifier(expr)
+      return root is not None and root.name == "self"
 
     def walk(stmt: Any) -> None:
       if stmt is None:
@@ -646,25 +876,55 @@ class ArenaChecker:
       elif isinstance(stmt, ForNode):
         walk(stmt.block)
       elif isinstance(stmt, AssignmentNode):
-        for e in stmt.exprs:
-          if not (isinstance(e, IdentifierNode) and e.name == "self"):
-            deps.extend(
-              ArenaChecker.collect_arena_dep_entries(symbol_table, e, checker)
-            )
+        if any(_targets_self(t) for t in stmt.targets):
+          for e in stmt.exprs:
+            if not (isinstance(e, IdentifierNode) and e.name == "self"):
+              deps.extend(
+                ArenaChecker.collect_arena_dep_entries(symbol_table, e, checker)
+              )
       elif isinstance(stmt, ExprStmtNode):
         if isinstance(stmt.expr, CallNode):
-          for arg in stmt.expr.arguments:
-            if not (
-              isinstance(arg.expr, IdentifierNode) and arg.expr.name == "self"
-            ):
-              deps.extend(
-                ArenaChecker.collect_arena_dep_entries(
-                  symbol_table, arg.expr, checker
+          call = stmt.expr
+          recv_is_self = isinstance(
+            call.callee, MemberAccessNode
+          ) and _targets_self(call.callee.receiver)
+          arg_has_self = any(_targets_self(a.expr) for a in call.arguments)
+          if recv_is_self or arg_has_self:
+            for arg in call.arguments:
+              if not (
+                isinstance(arg.expr, IdentifierNode) and arg.expr.name == "self"
+              ):
+                deps.extend(
+                  ArenaChecker.collect_arena_dep_entries(
+                    symbol_table, arg.expr, checker
+                  )
                 )
-              )
 
     walk(stmts)
     return _dedup_dep_entries(deps)
+
+  @staticmethod
+  def _closure_can_transfer_to_type(
+    captured_types: dict[str, Type],
+    dst_type: Type,
+    *,
+    receiver_cannot_rebind: bool,
+    symbol_table: SymbolTable,
+    checker: Any,
+  ) -> bool:
+    """Returns True if any captured variable type in a closure can transfer
+    an arena ref to *dst_type*.
+    """
+    return any(
+      ArenaChecker.types_can_transfer_arena_ref(
+        cap_t,
+        dst_type,
+        receiver_cannot_rebind=receiver_cannot_rebind,
+        symbol_table=symbol_table,
+        checker=checker,
+      )
+      for cap_t in captured_types.values()
+    )
 
   @staticmethod
   def collect_arena_dep_entries(
@@ -714,37 +974,102 @@ class ArenaChecker:
         )
         if resolved:
           deps.append((resolved[0], resolved[2], resolved[1]))
+
+      ret_type = checker.node_types.get(node) if checker is not None else None
+      call_res = (
+        checker.context.get_call(node) if checker is not None else None
+      )
+      is_stack_ctor = bool(
+        call_res is not None
+        and call_res.is_struct_constructor
+        and not node.arena_expr
+      )
+
+      def _can_transfer(src_expr: ASTNode) -> bool:
+        if checker is None or ret_type is None:
+          return True
+        if isinstance(src_expr, LambdaNode):
+          caps = checker.context.get_closure_captures(src_expr)
+          if caps is not None:
+            return ArenaChecker._closure_can_transfer_to_type(
+              caps.captured_types,
+              ret_type,
+              receiver_cannot_rebind=is_stack_ctor,
+              symbol_table=symbol_table,
+              checker=checker,
+            )
+        src_t = checker.node_types.get(src_expr)
+        return ArenaChecker.types_can_transfer_arena_ref(
+          src_t,
+          ret_type,
+          receiver_cannot_rebind=is_stack_ctor,
+          symbol_table=symbol_table,
+          checker=checker,
+        )
+
       if isinstance(node.callee, MemberAccessNode):
-        deps.extend(
-          ArenaChecker.collect_arena_dep_entries(
-            symbol_table, node.callee.receiver, checker
+        if _can_transfer(node.callee.receiver):
+          deps.extend(
+            ArenaChecker.collect_arena_dep_entries(
+              symbol_table, node.callee.receiver, checker
+            )
           )
-        )
-        deps.extend(
-          ArenaChecker.collect_arena_arg_entries(
-            symbol_table, node.callee.receiver, checker
+          deps.extend(
+            ArenaChecker.collect_arena_arg_entries(
+              symbol_table, node.callee.receiver, checker
+            )
           )
-        )
       else:
-        deps.extend(
-          ArenaChecker.collect_arena_dep_entries(
-            symbol_table, node.callee, checker
+        collect_callee = True
+        if checker is not None and ret_type is not None:
+          if isinstance(node.callee, LambdaNode):
+            caps = checker.context.get_closure_captures(node.callee)
+            if caps is not None:
+              collect_callee = ArenaChecker._closure_can_transfer_to_type(
+                caps.captured_types,
+                ret_type,
+                receiver_cannot_rebind=is_stack_ctor,
+                symbol_table=symbol_table,
+                checker=checker,
+              )
+          elif isinstance(node.callee, IdentifierNode):
+            c_sym = symbol_table.lookup(node.callee.name)
+            if (
+              isinstance(c_sym, VariableSymbol)
+              and c_sym.closure_captured_types is not None
+            ):
+              collect_callee = ArenaChecker._closure_can_transfer_to_type(
+                c_sym.closure_captured_types,
+                ret_type,
+                receiver_cannot_rebind=is_stack_ctor,
+                symbol_table=symbol_table,
+                checker=checker,
+              )
+        if collect_callee:
+          deps.extend(
+            ArenaChecker.collect_arena_dep_entries(
+              symbol_table, node.callee, checker
+            )
           )
-        )
       for arg in node.arguments:
-        deps.extend(
-          ArenaChecker.collect_arena_dep_entries(
-            symbol_table, arg.expr, checker
+        if _can_transfer(arg.expr):
+          deps.extend(
+            ArenaChecker.collect_arena_dep_entries(
+              symbol_table, arg.expr, checker
+            )
           )
-        )
-        deps.extend(
-          ArenaChecker.collect_arena_arg_entries(
-            symbol_table, arg.expr, checker
+          deps.extend(
+            ArenaChecker.collect_arena_arg_entries(
+              symbol_table, arg.expr, checker
+            )
           )
-        )
       return _dedup_dep_entries(deps)
 
     if isinstance(node, CloneNode):
+      if checker is not None and node in checker.context.clone_self_arena_deps:
+        return _dedup_dep_entries(
+          list(checker.context.clone_self_arena_deps[node])
+        )
       deps.extend(
         ArenaChecker.collect_arena_dep_entries(symbol_table, node.expr, checker)
       )
@@ -763,16 +1088,50 @@ class ArenaChecker:
       return _dedup_dep_entries(deps)
 
     if isinstance(node, CopyNode):
+      if checker is not None:
+        copied_t = checker.node_types.get(node.expr) or checker.node_types.get(
+          node
+        )
+        if (
+          copied_t is not None
+          and not ArenaChecker._is_proto_type(copied_t)
+          and not ArenaChecker.type_can_hold_arena_ref(
+            copied_t,
+            is_box_check=True,
+            symbol_table=symbol_table,
+            checker=checker,
+          )
+        ):
+          return []
       return ArenaChecker.collect_arena_dep_entries(
         symbol_table, node.expr, checker
       )
 
-    if isinstance(node, (IdentifierNode, MoveNode)):
+    if isinstance(node, MoveNode):
       return ArenaChecker._collect_symbol_arena_dep_entries(
-        symbol_table, node.name
+        symbol_table, node.name, is_moved_self=True
+      )
+
+    if isinstance(node, IdentifierNode):
+      is_imp_move = bool(
+        checker is not None and node in checker.context.implicit_moves
+      )
+      return ArenaChecker._collect_symbol_arena_dep_entries(
+        symbol_table, node.name, is_moved_self=is_imp_move
       )
 
     if isinstance(node, MemberAccessNode):
+      if isinstance(node.receiver, IdentifierNode):
+        recv_sym = symbol_table.lookup(node.receiver.name)
+        if (
+          isinstance(recv_sym, VariableSymbol)
+          and recv_sym.field_arena_deps is not None
+          and node.member in recv_sym.field_arena_deps
+        ):
+          return _dedup_dep_entries(
+            list(recv_sym.own_arena_entries)
+            + list(recv_sym.field_arena_deps[node.member])
+          )
       return ArenaChecker.collect_arena_dep_entries(
         symbol_table, node.receiver, checker
       )
@@ -923,9 +1282,9 @@ class ArenaChecker:
       return []
 
     if isinstance(node, CopyNode):
-      return ArenaChecker.collect_own_arena_entries(
-        symbol_table, node.expr, checker
-      )
+      # Explicit `copy` allocates an independent stack value, never hosted
+      # inside the source object's arena.
+      return []
 
     if isinstance(node, TernaryExprNode):
       return _dedup_dep_entries(
@@ -1237,6 +1596,86 @@ class ArenaChecker:
     return False
 
   @staticmethod
+  def _expr_may_contain_proto_value(
+    symbol_table: SymbolTable, node: Any, checker: Any = None
+  ) -> bool:
+    """Returns True if *node* may actually produce a non-none `proto` value.
+
+    Allows empty literals (`[]`, `{}`), `none`, and stack struct initializers
+    whose proto-typed fields are all `none` (e.g. `Slot { g = none }`) to be
+    assigned to module-level globals (FP-18).
+    """
+    if node is None:
+      return False
+    if isinstance(node, LiteralNode):
+      return False
+    if isinstance(node, ArrayLiteralNode):
+      return any(
+        ArenaChecker._expr_may_contain_proto_value(symbol_table, elem, checker)
+        for elem in node.elements
+      )
+    if isinstance(node, MapLiteralNode):
+      return any(
+        ArenaChecker._expr_may_contain_proto_value(
+          symbol_table, entry.key, checker
+        )
+        or ArenaChecker._expr_may_contain_proto_value(
+          symbol_table, entry.value, checker
+        )
+        for entry in node.entries
+      )
+    if isinstance(node, StructInitializerNode):
+      if node.arena_expr is not None:
+        return True
+      if checker is not None:
+        s_t = checker.node_types.get(node)
+        if ArenaChecker._is_proto_type(s_t):
+          return True
+      return any(
+        ArenaChecker._expr_may_contain_proto_value(
+          symbol_table, f.expr, checker
+        )
+        for f in node.fields
+      )
+    if isinstance(node, TernaryExprNode):
+      return ArenaChecker._expr_may_contain_proto_value(
+        symbol_table, node.true_expr, checker
+      ) or ArenaChecker._expr_may_contain_proto_value(
+        symbol_table, node.false_expr, checker
+      )
+    if isinstance(node, BinaryOpNode) and node.op == "??":
+      return ArenaChecker._expr_may_contain_proto_value(
+        symbol_table, node.left, checker
+      ) or ArenaChecker._expr_may_contain_proto_value(
+        symbol_table, node.right, checker
+      )
+    if isinstance(node, CastExprNode):
+      return ArenaChecker._expr_may_contain_proto_value(
+        symbol_table, node.expr, checker
+      )
+    if checker is not None:
+      expr_type = checker.node_types.get(node)
+      if expr_type is not None:
+        return ArenaChecker.type_contains_proto(expr_type)
+    return False
+
+  @staticmethod
+  def _map_self_owned_entries(
+    symbol_table: SymbolTable,
+    entries: list[tuple[str, int, Any]],
+    target_sym: VariableSymbol,
+  ) -> list[tuple[str, int, Any]]:
+    """Maps `_SELF_OWNED_SENTINEL` entries to *target_sym*."""
+    out: list[tuple[str, int, Any]] = []
+    for a_name, dep_gen, sym_opt in entries:
+      if a_name == _SELF_OWNED_SENTINEL:
+        out.append((target_sym.name, target_sym.arena_generation, target_sym))
+      else:
+        a_sym = ArenaChecker.resolve_dep_symbol(symbol_table, a_name, sym_opt)
+        out.append((a_name, dep_gen, a_sym))
+    return _dedup_dep_entries(out)
+
+  @staticmethod
   def validate_arena_escape(
     symbol_table: SymbolTable,
     target_sym: VariableSymbol,
@@ -1253,6 +1692,7 @@ class ArenaChecker:
           target_sym, [], replace=True, own_entries=[]
         )
         target_sym.has_param_arena_ref = False
+        target_sym.field_arena_deps = None
       return
 
     has_param_ref = ArenaChecker._expr_may_carry_param_arena_ref(
@@ -1260,8 +1700,8 @@ class ArenaChecker:
     )
 
     # Module-level globals outlive all local/caller stack arenas; reject storing
-    # any explicit proto value or value carrying a borrowed parameter that may
-    # hold a caller-stack arena reference (including behind a trait).
+    # any proto value (unless moving a self-contained Arena-owning struct with
+    # no external arena refs) or value carrying a borrowed parameter ref.
     is_module_global = (
       target_sym.scope_defined is not None
       and target_sym.scope_defined.parent is None
@@ -1272,9 +1712,13 @@ class ArenaChecker:
       and checker.current_function is not None
     ):
       expr_type = checker.node_types.get(expr_node)
-      if has_param_ref or (
-        expr_type is not None and ArenaChecker.type_contains_proto(expr_type)
-      ):
+      may_have_proto = ArenaChecker._expr_may_contain_proto_value(
+        symbol_table, expr_node, checker
+      )
+      is_self_arena_owner = expr_type is not None and (
+        ArenaChecker.type_owns_arena(expr_type, symbol_table)
+      )
+      if has_param_ref or (may_have_proto and not is_self_arena_owner):
         error_callback(
           f"Cannot store arena-referencing value of type '{expr_type}' "
           f"into module-level global '{target_sym.name}'."
@@ -1285,12 +1729,21 @@ class ArenaChecker:
       symbol_table, expr_node, checker
     )
     moved_self_sym: VariableSymbol | None = None
-    if isinstance(expr_node, MoveNode):
+    if isinstance(expr_node, MoveNode) or (
+      isinstance(expr_node, IdentifierNode)
+      and checker is not None
+      and expr_node in checker.context.implicit_moves
+    ):
       looked = symbol_table.lookup(expr_node.name)
       if isinstance(looked, VariableSymbol):
         moved_self_sym = looked
     propagated_deps: list[tuple[str, int, Any]] = []
     for arena_name, dep_gen, sym_opt in dep_entries:
+      if arena_name == _SELF_OWNED_SENTINEL:
+        propagated_deps.append(
+          (target_sym.name, target_sym.arena_generation, target_sym)
+        )
+        continue
       arena_sym = ArenaChecker.resolve_dep_symbol(
         symbol_table, arena_name, sym_opt
       )
@@ -1353,6 +1806,63 @@ class ArenaChecker:
           propagated_own.append((arena_name, dep_gen, arena_sym))
       own_arg = _dedup_dep_entries(propagated_own)
 
+      # Populate per-field arena deps for stack struct initializers/copies so
+      # accessing a stack field (e.g. `e.pos`) does not inherit sibling proto
+      # field dependencies (FP-13).
+      target_t = target_sym.symbol_type
+      if (
+        isinstance(expr_node, StructInitializerNode)
+        and not expr_node.arena_expr
+        and isinstance(target_t, StructType)
+        and not target_t.is_prototype
+      ):
+        fmap: dict[str, list[tuple[str, int, Any]]] | None = {
+          fname: [] for fname in target_t.fields
+        }
+        for f_arg in expr_node.fields:
+          if f_arg.name is None:
+            fmap = None
+            break
+          f_entries = ArenaChecker.collect_arena_dep_entries(
+            symbol_table, f_arg.expr, checker
+          )
+          fmap[f_arg.name] = ArenaChecker._map_self_owned_entries(
+            symbol_table, f_entries, target_sym
+          )
+        target_sym.field_arena_deps = fmap
+      elif isinstance(expr_node, (IdentifierNode, MoveNode)):
+        src_sym = symbol_table.lookup(expr_node.name)
+        if (
+          isinstance(src_sym, VariableSymbol)
+          and src_sym.field_arena_deps is not None
+          and isinstance(target_t, StructType)
+          and not target_t.is_prototype
+        ):
+          copied_fmap: dict[str, list[tuple[str, int, Any]]] = {}
+          for fname, f_entries in src_sym.field_arena_deps.items():
+            remapped: list[tuple[str, int, Any]] = []
+            for a_name, dep_gen, sym_opt in f_entries:
+              a_sym = ArenaChecker.resolve_dep_symbol(
+                symbol_table, a_name, sym_opt
+              )
+              if (
+                isinstance(a_sym, VariableSymbol)
+                and moved_self_sym is not None
+                and a_sym is moved_self_sym
+                and a_sym.arena_generation == dep_gen
+              ):
+                remapped.append(
+                  (target_sym.name, target_sym.arena_generation, target_sym)
+                )
+              else:
+                remapped.append((a_name, dep_gen, a_sym))
+            copied_fmap[fname] = _dedup_dep_entries(remapped)
+          target_sym.field_arena_deps = copied_fmap
+        else:
+          target_sym.field_arena_deps = None
+      else:
+        target_sym.field_arena_deps = None
+
     replace = not is_partial_mutation
     ArenaChecker._merge_symbol_deps(
       target_sym,
@@ -1385,23 +1895,43 @@ class ArenaChecker:
     dep_entries = ArenaChecker.collect_arena_dep_entries(
       symbol_table, expr_node, checker
     )
-    moved_self_sym: VariableSymbol | None = None
-    if isinstance(expr_node, MoveNode):
-      looked = symbol_table.lookup(expr_node.name)
-      if isinstance(looked, VariableSymbol):
-        moved_self_sym = looked
+    moved_self_syms: set[VariableSymbol] = set()
+
+    def _collect_rvo_syms(n: ASTNode) -> None:
+      if isinstance(n, MoveNode):
+        looked = symbol_table.lookup(n.name)
+        if isinstance(looked, VariableSymbol):
+          moved_self_syms.add(looked)
+      elif isinstance(n, IdentifierNode):
+        looked = symbol_table.lookup(n.name)
+        if (
+          isinstance(looked, VariableSymbol)
+          and not looked.is_parameter
+          and not looked.is_borrowed_unwrap
+          and looked.name != "self"
+        ):
+          moved_self_syms.add(looked)
+      elif isinstance(n, TernaryExprNode):
+        _collect_rvo_syms(n.true_expr)
+        _collect_rvo_syms(n.false_expr)
+      elif isinstance(n, BinaryOpNode) and n.op == "??":
+        _collect_rvo_syms(n.left)
+        _collect_rvo_syms(n.right)
+
+    _collect_rvo_syms(expr_node)
     for arena_name, dep_gen, sym_opt in dep_entries:
+      if arena_name == _SELF_OWNED_SENTINEL:
+        continue
       arena_sym = ArenaChecker.resolve_dep_symbol(
         symbol_table, arena_name, sym_opt
       )
       if isinstance(arena_sym, VariableSymbol):
         if (
-          moved_self_sym is not None
-          and arena_sym is moved_self_sym
+          arena_sym in moved_self_syms
           and arena_sym.arena_generation == dep_gen
         ):
-          # Returning `move st` transfers st's own Arena and self-allocated
-          # fields together to the caller.
+          # Returning `move st` or RVO `return st` transfers st's own Arena
+          # and self-allocated fields together to the caller.
           continue
         if arena_sym.is_moved or arena_sym.arena_generation != dep_gen:
           error_callback(
@@ -1556,11 +2086,16 @@ class ArenaChecker:
     receiver_expr: ASTNode,
     value_exprs: list[ASTNode],
     error_node: ASTNode | None = None,
+    mutated_field: str | None = None,
   ) -> None:
     from sapphire.semantics.borrow_checker import BorrowChecker
 
     BorrowChecker.validate_container_mutation(
-      checker, receiver_expr, value_exprs, error_node
+      checker,
+      receiver_expr,
+      value_exprs,
+      error_node,
+      mutated_field=mutated_field,
     )
 
   @staticmethod

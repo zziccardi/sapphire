@@ -147,6 +147,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       sym.is_borrowed_unwrap = is_borrowed_unwrap
       if src_root_sym is not None:
         sym.borrow_source_symbol = src_root_sym
+        sym.arena_owner_symbol = ArenaChecker._follow_arena_owner(src_root_sym)
       sym.ast_decl = binding
       self.symbol_table.define(name, sym)
       ArenaChecker.validate_arena_escape(
@@ -494,15 +495,21 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     union_moved: set[VariableSymbol] = set(pre_match_moved)
     pre_match_uninit = set(self.uninitialized_symbols)
     pre_match_init_fields = set(self.initialized_fields)
+    pre_match_init_assigned_arenas = set(self._init_assigned_arena_fields)
+    pre_match_init_used_arenas = set(self._init_used_arena_fields)
     pre_match_arena = self._snapshot_arena_state()
     fallthrough_uninit: list[set[VariableSymbol]] = []
     fallthrough_init_fields: list[set[str]] = []
+    fallthrough_assigned_arenas: list[set[str]] = []
+    fallthrough_used_arenas: list[set[str]] = []
     fallthrough_arena_snaps: list[dict[VariableSymbol, Any]] = []
 
     for case in node.cases:
       self._restore_moved_symbols(pre_match_moved)
       self.uninitialized_symbols = set(pre_match_uninit)
       self.initialized_fields = set(pre_match_init_fields)
+      self._init_assigned_arena_fields = set(pre_match_init_assigned_arenas)
+      self._init_used_arena_fields = set(pre_match_init_used_arenas)
       self._restore_arena_state(pre_match_arena)
 
       pat_old_expected = self.expected_type
@@ -524,6 +531,10 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         union_moved |= self.moved_symbols
         fallthrough_uninit.append(set(self.uninitialized_symbols))
         fallthrough_init_fields.append(set(self.initialized_fields))
+        fallthrough_assigned_arenas.append(
+          set(self._init_assigned_arena_fields)
+        )
+        fallthrough_used_arenas.append(set(self._init_used_arena_fields))
         fallthrough_arena_snaps.append(self._snapshot_arena_state())
 
     if node.cases:
@@ -542,6 +553,23 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         self._restore_arena_state(pre_match_arena)
     else:
       self._merge_arena_states([pre_match_arena, *fallthrough_arena_snaps])
+
+    if fallthrough_assigned_arenas:
+      merged_assigned: set[str] = (
+        set() if is_exhaustive else set(pre_match_init_assigned_arenas)
+      )
+      for a_set in fallthrough_assigned_arenas:
+        merged_assigned |= a_set
+      self._init_assigned_arena_fields = merged_assigned
+      merged_used: set[str] = (
+        set() if is_exhaustive else set(pre_match_init_used_arenas)
+      )
+      for u_set in fallthrough_used_arenas:
+        merged_used |= u_set
+      self._init_used_arena_fields = merged_used
+    else:
+      self._init_assigned_arena_fields = set(pre_match_init_assigned_arenas)
+      self._init_used_arena_fields = set(pre_match_init_used_arenas)
 
     if is_exhaustive and fallthrough_uninit:
       merged_uninit: set[VariableSymbol] = set()
@@ -571,6 +599,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     then_init_fields: set[str] | None = None,
     pre_arena: dict[VariableSymbol, Any] | None = None,
     then_arena: dict[VariableSymbol, Any] | None = None,
+    pre_init_assigned_arenas: set[str] | None = None,
+    pre_init_used_arenas: set[str] | None = None,
   ) -> None:
     """Visits an `else` branch with `if var` freezes cleared and merges branch
     states.
@@ -583,6 +613,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       then_init_fields = set(self.initialized_fields)
     if then_arena is None:
       then_arena = self._snapshot_arena_state()
+    then_assigned_arenas = set(self._init_assigned_arena_fields)
+    then_used_arenas = set(self._init_used_arena_fields)
     then_term = (
       self._block_terminates(node.then_block)
       if isinstance(node.then_block, BlockNode)
@@ -601,12 +633,18 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       self._restore_moved_symbols(pre_branch_moved)
       self.uninitialized_symbols = set(pre_uninit)
       self.initialized_fields = set(pre_init_fields)
+      if pre_init_assigned_arenas is not None:
+        self._init_assigned_arena_fields = set(pre_init_assigned_arenas)
+      if pre_init_used_arenas is not None:
+        self._init_used_arena_fields = set(pre_init_used_arenas)
       if pre_arena is not None:
         self._restore_arena_state(pre_arena)
       self.visit(node.else_block)
       else_moved = set(self.moved_symbols)
       else_uninit = set(self.uninitialized_symbols)
       else_init_fields = set(self.initialized_fields)
+      else_assigned_arenas = set(self._init_assigned_arena_fields)
+      else_used_arenas = set(self._init_used_arena_fields)
       else_arena = self._snapshot_arena_state()
       else_term = (
         self._statement_terminates(node.else_block)
@@ -619,30 +657,54 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         self._restore_moved_symbols(else_moved)
         self.uninitialized_symbols = else_uninit
         self.initialized_fields = else_init_fields
+        self._init_assigned_arena_fields = else_assigned_arenas
+        self._init_used_arena_fields = else_used_arenas
         self._restore_arena_state(else_arena)
       elif else_term and not then_term:
         self._restore_moved_symbols(then_moved)
         self.uninitialized_symbols = then_uninit
         self.initialized_fields = then_init_fields
+        self._init_assigned_arena_fields = then_assigned_arenas
+        self._init_used_arena_fields = then_used_arenas
         self._restore_arena_state(then_arena)
       elif then_term and else_term:
         self._restore_moved_symbols(then_moved | else_moved)
         self.uninitialized_symbols = then_uninit | else_uninit
         self.initialized_fields = then_init_fields & else_init_fields
+        self._init_assigned_arena_fields = (
+          then_assigned_arenas | else_assigned_arenas
+        )
+        self._init_used_arena_fields = then_used_arenas | else_used_arenas
         if pre_arena is not None:
           self._restore_arena_state(pre_arena)
       else:
         self._restore_moved_symbols(then_moved | else_moved)
         self.uninitialized_symbols = then_uninit | else_uninit
         self.initialized_fields = then_init_fields & else_init_fields
+        self._init_assigned_arena_fields = (
+          then_assigned_arenas | else_assigned_arenas
+        )
+        self._init_used_arena_fields = then_used_arenas | else_used_arenas
         self._merge_arena_states([then_arena, else_arena])
     else:
       if then_term:
         self._restore_moved_symbols(pre_branch_moved)
+        if pre_init_assigned_arenas is not None:
+          self._init_assigned_arena_fields = set(pre_init_assigned_arenas)
+        if pre_init_used_arenas is not None:
+          self._init_used_arena_fields = set(pre_init_used_arenas)
         if pre_arena is not None:
           self._restore_arena_state(pre_arena)
       else:
         self._restore_moved_symbols(then_moved)
+        if pre_init_assigned_arenas is not None:
+          self._init_assigned_arena_fields = (
+            set(pre_init_assigned_arenas) | then_assigned_arenas
+          )
+        if pre_init_used_arenas is not None:
+          self._init_used_arena_fields = (
+            set(pre_init_used_arenas) | then_used_arenas
+          )
         if pre_arena is not None:
           self._merge_arena_states([pre_arena, then_arena])
       self.uninitialized_symbols = set(pre_uninit)
@@ -655,6 +717,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       pre_branch_moved = set(self.moved_symbols)
       pre_uninit = set(self.uninitialized_symbols)
       pre_init_fields = set(self.initialized_fields)
+      pre_init_assigned_arenas = set(self._init_assigned_arena_fields)
+      pre_init_used_arenas = set(self._init_used_arena_fields)
       self.symbol_table.enter_scope()
       if_header_scope = self.symbol_table.current_scope
       has_unwrap = False
@@ -749,6 +813,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
           then_init_fields=then_init_fields,
           pre_arena=post_header_arena,
           then_arena=then_arena,
+          pre_init_assigned_arenas=pre_init_assigned_arenas,
+          pre_init_used_arenas=pre_init_used_arenas,
         )
       finally:
         self._branch_depth -= 1
@@ -767,6 +833,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     pre_branch_moved = set(self.moved_symbols)
     pre_uninit = set(self.uninitialized_symbols)
     pre_init_fields = set(self.initialized_fields)
+    pre_init_assigned_arenas = set(self._init_assigned_arena_fields)
+    pre_init_used_arenas = set(self._init_used_arena_fields)
     pre_branch_arena = self._snapshot_arena_state()
     self._branch_depth += 1
     try:
@@ -779,6 +847,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         pre_uninit,
         pre_init_fields,
         pre_arena=pre_branch_arena,
+        pre_init_assigned_arenas=pre_init_assigned_arenas,
+        pre_init_used_arenas=pre_init_used_arenas,
       )
     finally:
       self._branch_depth -= 1
@@ -904,6 +974,12 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
           )
         )
 
+      iter_owner_sym: VariableSymbol | None = None
+      if iter_res:
+        looked_iter = self.symbol_table.lookup(iter_res[0])
+        if isinstance(looked_iter, VariableSymbol):
+          iter_owner_sym = ArenaChecker._follow_arena_owner(looked_iter)
+
       val_var_name = node.val_var or node.loop_var
       if isinstance(iter_type, ArrayType):
         if node.key_var is not None:
@@ -915,6 +991,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         self.node_types[node] = elem_type
         val_sym = VariableSymbol(val_var_name, elem_type, node.is_mutable)
         val_sym.is_borrowed_unwrap = True
+        if iter_owner_sym is not None:
+          val_sym.arena_owner_symbol = iter_owner_sym
         self.symbol_table.define(val_var_name, val_sym)
         ArenaChecker.validate_arena_escape(
           self.symbol_table,
@@ -952,6 +1030,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
             val_var_name, iter_type.value_type, node.is_mutable
           )
           val_sym.is_borrowed_unwrap = True
+          if iter_owner_sym is not None:
+            val_sym.arena_owner_symbol = iter_owner_sym
           self.symbol_table.define(val_var_name, val_sym)
           ArenaChecker.validate_arena_escape(
             self.symbol_table,
@@ -976,6 +1056,9 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
           )
           key_sym.is_borrowed_unwrap = True
           val_sym.is_borrowed_unwrap = True
+          if iter_owner_sym is not None:
+            key_sym.arena_owner_symbol = iter_owner_sym
+            val_sym.arena_owner_symbol = iter_owner_sym
           self.symbol_table.define(node.key_var, key_sym)
           self.symbol_table.define(val_var_name, val_sym)
           for sym in (key_sym, val_sym):
@@ -1439,6 +1522,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     pre_else_moved = set(self.moved_symbols)
     pre_else_uninit = set(self.uninitialized_symbols)
     pre_else_init_fields = set(self.initialized_fields)
+    pre_else_assigned_arenas = set(self._init_assigned_arena_fields)
+    pre_else_used_arenas = set(self._init_used_arena_fields)
     outer_scope.symbols = pre_clause_symbols
     pre_else_arena = self._snapshot_arena_state()
     try:
@@ -1454,6 +1539,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       self._restore_moved_symbols(pre_else_moved)
       self.uninitialized_symbols = pre_else_uninit
       self.initialized_fields = pre_else_init_fields
+      self._init_assigned_arena_fields = pre_else_assigned_arenas
+      self._init_used_arena_fields = pre_else_used_arenas
       self._restore_arena_state(pre_else_arena)
     else:
       self.error(

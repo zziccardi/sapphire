@@ -700,6 +700,480 @@ class TestSoundnessMatrix(unittest.TestCase):
     """
     self._assert_compile_error(bad_inner, "reassigned or reset")
 
+  def test_fp2_type_reachability_for_var_sinks_and_mutating_methods(self):
+    good = """
+    proto Goblin { var hp: int; }
+    struct Stats { var total: int; }
+    impl Stats {
+      var func record(g: Goblin) {
+        self.total = self.total + g.hp;
+      }
+    }
+    func add_hp(var s: Stats, g: Goblin) {
+      s.total = s.total + g.hp;
+    }
+    func good(): int {
+      var stats = Stats { total = 0 };
+      {
+        var a = Arena();
+        let g = Goblin { hp = 15 } in a;
+        stats.record(g);
+        add_hp(stats, g);
+      }
+      return stats.total;
+    }
+    """
+    self._assert_compiles(good)
+
+    bad = """
+    struct Pos { var x: int; }
+    proto Goblin { var pos: Pos; }
+    func steal(var out: Pos, g: Goblin) {
+      out = copy g.pos;
+    }
+    func bad(): int {
+      var p = Pos { x = 0 };
+      {
+        var a = Arena();
+        let g = Goblin { pos = Pos { x = 5 } in a } in a;
+        steal(p, g);
+      }
+      return p.x;
+    }
+    """
+    self._assert_compile_error(bad, "nested arena 'a'")
+
+  def test_fp7_conditional_init_arena_field_assignment(self):
+    good = """
+    proto Tag { var val: int; }
+    struct World {
+      var arena: Arena;
+      var tag: Tag? = none;
+    }
+    impl World {
+      func __init__(flag: bool) {
+        if flag {
+          self.arena = Arena();
+          self.tag = Tag { val = 1 } in self.arena;
+        } else {
+          self.arena = Arena();
+          self.tag = Tag { val = 2 } in self.arena;
+        }
+      }
+    }
+    func good(): World {
+      return World(true);
+    }
+    """
+    self._assert_compiles(good)
+
+    bad = """
+    struct World { var arena: Arena; }
+    impl World {
+      func __init__(flag: bool) {
+        if flag {
+          self.arena = Arena();
+        }
+        self.arena = Arena();
+      }
+    }
+    """
+    self._assert_compile_error(bad, "Cannot reassign Arena field 'self.arena'")
+
+  def test_fp8_clear_collection_releases_arena_deps(self):
+    good = """
+    proto Goblin { var hp: int; }
+    func good(): int {
+      var a = Arena();
+      var items: [Goblin] = [Goblin { hp = 1 } in a];
+      var table: [String: Goblin] = {"a": Goblin { hp = 2 } in a};
+      items.clear();
+      table.clear();
+      a = Arena();
+      return items.size() + table.size();
+    }
+    """
+    self._assert_compiles(good)
+
+    bad = """
+    proto Goblin { var hp: int; }
+    func bad(): int {
+      var a = Arena();
+      var items: [Goblin] = [Goblin { hp = 1 } in a];
+      a = Arena();
+      return items.size();
+    }
+    """
+    self._assert_compile_error(bad, "reassigned or reset")
+
+  def test_fp10_borrowed_unwrap_and_for_in_arena_owner_propagation(self):
+    good = """
+    proto Goblin { var hp: int; }
+    struct Holder { var arena: Arena; }
+    func good(): int {
+      var opt_a: Arena? = Arena();
+      var out: [Goblin] = [];
+      if var a ?= opt_a {
+        out.push(Goblin { hp = 10 } in a);
+      }
+      var holders: [Holder] = [Holder { arena = Arena() }];
+      var from_holders: [Goblin] = [];
+      for var h in holders {
+        from_holders.push(Goblin { hp = 20 } in h.arena);
+      }
+      guard var a2 ?= opt_a else { return 0; }
+      let g2 = Goblin { hp = 30 } in a2;
+      return out[0].hp + from_holders[0].hp + g2.hp;
+    }
+    """
+    self._assert_compiles(good)
+
+    bad_reset = """
+    proto Goblin { var hp: int; }
+    func bad(): int {
+      var opt_a: Arena? = Arena();
+      var out: [Goblin] = [];
+      if var a ?= opt_a {
+        out.push(Goblin { hp = 10 } in a);
+      }
+      opt_a = none;
+      return out[0].hp;
+    }
+    """
+    self._assert_compile_error(bad_reset, "reassigned or reset")
+
+  def test_fp11_generalized_self_arena_moves_and_global_transfer(self):
+    good = """
+    proto Tag { var val: int; }
+    struct Holder { var arena: Arena; var tag: Tag? = none; }
+    struct Wrapper { var h: Holder; }
+    var G_HOLDER: Holder? = none;
+
+    func make_rvo(): Holder {
+      var h = Holder { arena = Arena() };
+      h.tag = Tag { val = 1 } in h.arena;
+      return h;
+    }
+    func make_wrapped(): Wrapper {
+      var h = Holder { arena = Arena() };
+      h.tag = Tag { val = 2 } in h.arena;
+      return Wrapper { h = move h };
+    }
+    func make_list(): [Holder] {
+      var h = Holder { arena = Arena() };
+      h.tag = Tag { val = 3 } in h.arena;
+      return [move h];
+    }
+    func store_global() {
+      var h = Holder { arena = Arena() };
+      h.tag = Tag { val = 4 } in h.arena;
+      G_HOLDER = move h;
+    }
+    """
+    self._assert_compiles(good)
+
+    bad_global_external = """
+    proto Tag { var val: int; }
+    struct Holder { var arena: Arena; var tag: Tag? = none; }
+    var G_HOLDER: Holder? = none;
+    func bad() {
+      var ext = Arena();
+      var h = Holder { arena = Arena() };
+      h.tag = Tag { val = 4 } in ext;
+      G_HOLDER = move h;
+    }
+    """
+    self._assert_compile_error(bad_global_external, "ext")
+
+  def test_fp12_call_return_type_reachability_and_closure_captures(self):
+    good = """
+    proto Goblin { var hp: int; }
+    struct Vec2 { var x: int; var y: int; }
+    struct Report { var total: int; }
+    impl Report {
+      func __init__(g: Goblin) {
+        self.total = g.hp;
+      }
+    }
+    impl Goblin {
+      func get_pos(): Vec2 {
+        return Vec2 { x = self.hp, y = 0 };
+      }
+    }
+    func good(): [Vec2] {
+      var a = Arena();
+      let g = Goblin { hp = 10 } in a;
+      let v = g.get_pos();
+      let r = Report(g);
+      let fn = () -> Vec2 { return Vec2 { x = g.hp, y = r.total }; };
+      let v2 = fn();
+      let list: [Goblin] = [g];
+      let mapped = list.map((x: Goblin) -> Vec2 { return Vec2 { x = x.hp, y = v.x + v2.x }; });
+      return mapped;
+    }
+    """
+    self._assert_compiles(good)
+
+    bad_closure_point = """
+    struct Vec2 { var x: int; }
+    func bad(): Vec2 {
+      var a = Arena();
+      let p = Vec2 { x = 1 } in a;
+      let fn = () -> Vec2 { return p; };
+      return fn();
+    }
+    """
+    self._assert_compile_error(bad_closure_point, "local arena 'a'")
+
+  def test_fp13_per_field_struct_arena_tracking(self):
+    good = """
+    proto Tag { var id: int; }
+    struct Pos { var x: int; }
+    struct Entity { var pos: Pos; var tag: Tag?; }
+    struct World { var arena: Arena; var pos: Pos; var tag: Tag? = none; }
+    func get_entity_pos(): Pos {
+      var a = Arena();
+      let e = Entity { pos = Pos { x = 5 }, tag = Tag { id = 1 } in a };
+      return copy e.pos;
+    }
+    func get_world_pos(): Pos {
+      var w = World { arena = Arena(), pos = Pos { x = 9 } };
+      w.tag = Tag { id = 2 } in w.arena;
+      return copy w.pos;
+    }
+    """
+    self._assert_compiles(good)
+
+    bad_tag = """
+    proto Tag { var id: int; }
+    struct Pos { var x: int; }
+    struct Entity { var pos: Pos; var tag: Tag?; }
+    func bad(): Tag? {
+      var a = Arena();
+      let e = Entity { pos = Pos { x = 5 }, tag = Tag { id = 1 } in a };
+      return e.tag;
+    }
+    """
+    self._assert_compile_error(bad_tag, "local arena 'a'")
+
+  def test_fp14_discarded_expr_stmt_in_match_block_arm(self):
+    code = """
+    proto Goblin { var hp: int; }
+    func touch(g: Goblin) {}
+    func good(flag: int): int {
+      var res = 0;
+      {
+        var a = Arena();
+        let g = Goblin { hp = 5 } in a;
+        var delta = 3;
+        let cb = () -> delta;
+        res = match flag {
+          0 -> {
+            touch(g);
+            let _ = cb();
+            yield 10;
+          },
+          ... -> {
+            yield 20;
+          }
+        };
+      }
+      return res;
+    }
+    """
+    self._assert_compiles(code)
+
+  def test_fp15_clone_init_scratch_var_and_readonly_call(self):
+    good = """
+    proto Goblin { var hp: int; var target: Goblin? = none; }
+    func read_hp(g: Goblin): int { return g.hp; }
+    func good(): int {
+      var outer_a = Arena();
+      let base = Goblin { hp = 10 } in outer_a;
+      var out: Goblin? = none;
+      {
+        var inner_a = Arena();
+        let tmp = Goblin { hp = 5 } in inner_a;
+        out = clone base {
+          let bonus = read_hp(tmp);
+          self.hp = self.hp + bonus;
+        } in outer_a;
+      }
+      if let g ?= out { return g.hp; }
+      return 0;
+    }
+    """
+    self._assert_compiles(good)
+
+    bad = """
+    proto Goblin { var hp: int; var target: Goblin? = none; }
+    func bad() {
+      var outer_a = Arena();
+      let base = Goblin { hp = 10 } in outer_a;
+      var out: Goblin? = none;
+      {
+        var inner_a = Arena();
+        let tmp = Goblin { hp = 5 } in inner_a;
+        out = clone base {
+          self.target = tmp;
+        } in outer_a;
+      }
+    }
+    """
+    self._assert_compile_error(bad, "inner_a")
+
+  def test_fp16_guard_binding_inside_lambda_shadows_outer_arena_var(self):
+    code = """
+    proto Goblin { var hp: int; }
+    func good(): () -> int {
+      var a = Arena();
+      let g = Goblin { hp = 1 } in a;
+      let _ = g.hp;
+      return () -> int {
+        let opt: int? = 42;
+        guard let g ?= opt else { return 0; }
+        return g;
+      };
+    }
+    """
+    self._assert_compiles(code)
+
+  def test_fp17_indexed_arena_allocation_and_invalidation(self):
+    good = """
+    proto Goblin { var hp: int; }
+    func good(): int {
+      var arenas: [Arena] = [Arena()];
+      var pools: [String: Arena] = {"main": Arena()};
+      let g1 = Goblin { hp = 10 } in arenas[0];
+      let g2 = Goblin { hp = 20 } in pools["main"];
+      return g1.hp + g2.hp;
+    }
+    """
+    self._assert_compiles(good)
+
+    bad_pop = """
+    proto Goblin { var hp: int; }
+    func bad(): int {
+      var arenas: [Arena] = [Arena()];
+      let g = Goblin { hp = 10 } in arenas[0];
+      let _ = arenas.pop();
+      return g.hp;
+    }
+    """
+    self._assert_compile_error(bad_pop, "reassigned or reset")
+
+    bad_overwrite = """
+    proto Goblin { var hp: int; }
+    func bad(): int {
+      var arenas: [Arena] = [Arena()];
+      let g = Goblin { hp = 10 } in arenas[0];
+      arenas[0] = Arena();
+      return g.hp;
+    }
+    """
+    self._assert_compile_error(bad_overwrite, "reassigned or reset")
+
+  def test_fp18_empty_literal_and_none_slot_assigned_to_global(self):
+    good = """
+    proto Goblin { var hp: int; }
+    struct Slot { var g: Goblin?; }
+    var G_ARR: [Goblin] = [];
+    var G_SLOT: Slot = Slot { g = none };
+    func reset_globals() {
+      G_ARR = [];
+      G_SLOT = Slot { g = none };
+    }
+    """
+    self._assert_compiles(good)
+
+    bad = """
+    proto Goblin { var hp: int; }
+    struct Slot { var g: Goblin?; }
+    var G_SLOT: Slot = Slot { g = none };
+    func bad() {
+      var a = Arena();
+      let g = Goblin { hp = 1 } in a;
+      G_SLOT = Slot { g = g };
+    }
+    """
+    self._assert_compile_error(bad, "module-level global 'G_SLOT'")
+
+  def test_fp20_boxing_stateless_function_returning_optional_proto(self):
+    good = """
+    proto Goblin { var hp: int; }
+    func make_none(): Goblin? { return none; }
+    func good() {
+      let r1 = Ref(make_none);
+      let r2 = SharedRef(make_none);
+      let r3 = Ref(() -> Goblin? { return none; });
+    }
+    """
+    self._assert_compiles(good)
+
+    bad_param = """
+    proto Goblin { var hp: int; }
+    func bad(cb: () -> Goblin?) {
+      let r = Ref(cb);
+    }
+    """
+    self._assert_compile_error(bad_param, "Cannot store arena-referencing type")
+
+  def test_fp21_immutable_arena_owner_field_after_proto_field(self):
+    good = """
+    proto Tag { var val: int; }
+    struct Owner { var arena: Arena; }
+    struct Cache {
+      var cached: Tag? = none;
+      let owner: Owner;
+    }
+    func good(): Cache {
+      return Cache { owner = Owner { arena = Arena() } };
+    }
+    """
+    self._assert_compiles(good)
+
+    bad_mut = """
+    proto Tag { var val: int; }
+    struct Owner { var arena: Arena; }
+    struct BadCache {
+      var cached: Tag? = none;
+      var owner: Owner;
+    }
+    """
+    self._assert_compile_error(bad_mut, "must be declared before")
+
+  def test_fp22_explicit_copy_plain_struct_escapes_local_arena(self):
+    good = """
+    struct Point { var x: int; }
+    func good(): Point {
+      var a = Arena();
+      let p = Point { x = 42 } in a;
+      return copy p;
+    }
+    """
+    self._assert_compiles(good)
+
+    bad_no_copy = """
+    struct Point { var x: int; }
+    func bad(): Point {
+      var a = Arena();
+      let p = Point { x = 42 } in a;
+      return p;
+    }
+    """
+    self._assert_compile_error(bad_no_copy, "local arena 'a'")
+
+    bad_squad_copy = """
+    proto Target { var hp: int; }
+    struct Squad { var leader: Target; }
+    func bad(): Squad {
+      var a = Arena();
+      let s = Squad { leader = Target { hp = 10 } in a };
+      return copy s;
+    }
+    """
+    self._assert_compile_error(bad_squad_copy, "local arena 'a'")
+
   # ------------------------------------------------------------------
   # 5. No struct up-casting (`Child as Parent`)
   # ------------------------------------------------------------------

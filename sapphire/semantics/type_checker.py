@@ -198,57 +198,51 @@ class TypeChecker(
 
   def _snapshot_arena_state(
     self,
-  ) -> dict[
-    VariableSymbol,
-    tuple[list[tuple[str, int, Any]], list[tuple[str, int, Any]], bool, int],
-  ]:
-    """Captures arena deps, own-arena deps, param-ref flag, and generation
-    for all live variable symbols visible from the current scope.
+  ) -> dict[VariableSymbol, tuple[Any, ...]]:
+    """Captures arena deps, own-arena deps, param-ref flag, generation, and
+    per-field arena deps for all live variable symbols visible from the current
+    scope.
     """
     from sapphire.semantics.symbol_table import Scope
 
-    snap: dict[
-      VariableSymbol,
-      tuple[list[tuple[str, int, Any]], list[tuple[str, int, Any]], bool, int],
-    ] = {}
+    snap: dict[VariableSymbol, tuple[Any, ...]] = {}
     scope = self.symbol_table.current_scope
     while isinstance(scope, Scope):
       for sym in scope.symbols.values():
         if isinstance(sym, VariableSymbol) and sym not in snap:
+          fdeps = (
+            {k: list(v) for k, v in sym.field_arena_deps.items()}
+            if sym.field_arena_deps is not None
+            else None
+          )
           snap[sym] = (
             list(ArenaChecker.get_symbol_dep_entries(sym)),
             list(sym.own_arena_entries),
             sym.has_param_arena_ref,
             sym.arena_generation,
+            fdeps,
           )
       scope = scope.parent
     return snap
 
   def _restore_arena_state(
     self,
-    snap: dict[
-      VariableSymbol,
-      tuple[list[tuple[str, int, Any]], list[tuple[str, int, Any]], bool, int],
-    ],
+    snap: dict[VariableSymbol, tuple[Any, ...]],
   ) -> None:
     """Restores arena tracking state for all symbols in *snap*."""
-    for sym, (dep_entries, own_entries, has_param, gen) in snap.items():
+    for sym, (dep_entries, own_entries, has_param, gen, fdeps) in snap.items():
       ArenaChecker._merge_symbol_deps(
         sym, list(dep_entries), replace=True, own_entries=list(own_entries)
       )
       sym.has_param_arena_ref = has_param
       sym.arena_generation = gen
+      sym.field_arena_deps = (
+        {k: list(v) for k, v in fdeps.items()} if fdeps is not None else None
+      )
 
   def _merge_arena_states(
     self,
-    branch_snaps: list[
-      dict[
-        VariableSymbol,
-        tuple[
-          list[tuple[str, int, Any]], list[tuple[str, int, Any]], bool, int
-        ],
-      ]
-    ],
+    branch_snaps: list[dict[VariableSymbol, tuple[Any, ...]]],
   ) -> None:
     """Merges arena state across non-terminating control-flow branches.
 
@@ -277,12 +271,7 @@ class TypeChecker(
 
     def _lift_entries(
       entries: list[tuple[str, int, Any]],
-      snap: dict[
-        VariableSymbol,
-        tuple[
-          list[tuple[str, int, Any]], list[tuple[str, int, Any]], bool, int
-        ],
-      ],
+      snap: dict[VariableSymbol, tuple[Any, ...]],
     ) -> list[tuple[str, int, Any]]:
       out: list[tuple[str, int, Any]] = []
       for a_name, dep_gen, a_sym in entries:
@@ -300,12 +289,21 @@ class TypeChecker(
       merged_deps: list[tuple[str, int, Any]] = []
       merged_own: list[tuple[str, int, Any]] = []
       merged_param = False
+      all_have_fdeps = True
+      merged_fdeps: dict[str, list[tuple[str, int, Any]]] = {}
       for snap in branch_snaps:
-        dep_entries, own_entries, has_param, _gen = snap[sym]
+        dep_entries, own_entries, has_param, _gen, fdeps = snap[sym]
         merged_deps.extend(_lift_entries(dep_entries, snap))
         merged_own.extend(_lift_entries(own_entries, snap))
         if has_param:
           merged_param = True
+        if fdeps is None:
+          all_have_fdeps = False
+        elif all_have_fdeps:
+          for fname, f_entries in fdeps.items():
+            merged_fdeps.setdefault(fname, []).extend(
+              _lift_entries(f_entries, snap)
+            )
       ArenaChecker._merge_symbol_deps(
         sym,
         _dedup_dep_entries(merged_deps),
@@ -314,6 +312,12 @@ class TypeChecker(
       )
       sym.has_param_arena_ref = merged_param
       sym.arena_generation = merged_gen[sym]
+      if all_have_fdeps:
+        sym.field_arena_deps = {
+          k: _dedup_dep_entries(v) for k, v in merged_fdeps.items()
+        }
+      else:
+        sym.field_arena_deps = None
 
   def _check_loop_arena_back_edge(
     self,

@@ -277,8 +277,9 @@ class TestArenaChecker(unittest.TestCase):
     cast = CastExprNode(UnaryOpNode("-", IdentifierNode("v1")), PrimitiveType("int"))
     self.assertEqual(ArenaChecker.collect_arena_deps(st, cast), [("a1", 0)])
 
-    # MatchExprNode with BlockNode cases (ReturnNode and ExprStmtNode)
-    match_expr = MatchExprNode(
+    # MatchExprNode with BlockNode cases: discarded ReturnNode/ExprStmtNode
+    # do not yield values from the match expression (FP-14).
+    match_discarded = MatchExprNode(
         LiteralNode(1, "int"),
         [
             MatchCaseNode(
@@ -289,6 +290,16 @@ class TestArenaChecker(unittest.TestCase):
                 LiteralNode(2, "int"),
                 BlockNode([ExprStmtNode(IdentifierNode("v2"))]),
             ),
+        ],
+    )
+    self.assertEqual(
+        ArenaChecker.collect_arena_deps(st, match_discarded), []
+    )
+    match_expr = MatchExprNode(
+        LiteralNode(1, "int"),
+        [
+            MatchCaseNode(LiteralNode(1, "int"), IdentifierNode("v1")),
+            MatchCaseNode(LiteralNode(2, "int"), IdentifierNode("v2")),
         ],
     )
     self.assertEqual(

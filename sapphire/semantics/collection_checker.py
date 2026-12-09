@@ -730,6 +730,9 @@ class CollectionChecker:
     if method == "pop":
       if node.arguments:
         checker.error(".pop() takes no arguments.")
+      CollectionChecker._bump_arena_container_gen(
+        checker, _call_receiver(node), elem_type
+      )
       return OptionalType(elem_type)
 
     if method == "insert":
@@ -783,11 +786,17 @@ class CollectionChecker:
         checker.error(
           f"Argument 'index' in .remove() must be 'int', got '{idx_t}'."
         )
+      CollectionChecker._bump_arena_container_gen(
+        checker, _call_receiver(node), elem_type
+      )
       return OptionalType(elem_type)
 
     if method == "clear":
       if node.arguments:
         checker.error(".clear() takes no arguments.")
+      CollectionChecker._handle_container_clear(
+        checker, _call_receiver(node), elem_type
+      )
       return PrimitiveType("none")
 
     # method == "swap"
@@ -1136,10 +1145,48 @@ class CollectionChecker:
         checker.error(
           f"Argument 'key' in .remove() must be '{k_type}', got '{k_arg_type}'."
         )
+      CollectionChecker._bump_arena_container_gen(
+        checker, _call_receiver(node), v_type
+      )
       return OptionalType(v_type)
     if method == "clear":
       if node.arguments:
         checker.error(".clear() takes no arguments.")
+      CollectionChecker._handle_container_clear(
+        checker, _call_receiver(node), v_type
+      )
       return PrimitiveType("none")
 
     return None
+
+  @staticmethod
+  def _bump_arena_container_gen(
+    checker: Any, recv_expr: ASTNode, elem_type: Type
+  ) -> None:
+    """Bumps container owner `arena_generation` when removing elements that
+    own an `Arena`, invalidating handles allocated through the container
+    (FP-17).
+    """
+    if not ArenaChecker.type_owns_arena(elem_type, checker.symbol_table):
+      return
+    root = ArenaChecker.get_root_identifier(recv_expr)
+    if root is None:
+      return
+    sym = checker.symbol_table.lookup(root.name)
+    if isinstance(sym, VariableSymbol):
+      owner = ArenaChecker._follow_arena_owner(sym)
+      owner.arena_generation += 1
+
+  @staticmethod
+  def _handle_container_clear(
+    checker: Any, recv_expr: ASTNode, elem_type: Type
+  ) -> None:
+    """Clears arena deps on direct-identifier `.clear()` (FP-8) and bumps
+    `arena_generation` if the container holds Arenas (FP-17).
+    """
+    CollectionChecker._bump_arena_container_gen(checker, recv_expr, elem_type)
+    if isinstance(recv_expr, IdentifierNode):
+      sym = checker.symbol_table.lookup(recv_expr.name)
+      if isinstance(sym, VariableSymbol) and sym.borrow_source_symbol is None:
+        ArenaChecker._merge_symbol_deps(sym, [], replace=True)
+        sym.has_param_arena_ref = False

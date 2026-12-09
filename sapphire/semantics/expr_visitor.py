@@ -482,6 +482,9 @@ class ExprVisitorMixin(_TypeCheckerBase):
       self.symbol_table.define("self", clone_self_sym)
       for stmt in node.initializer_block:
         self.visit(stmt)
+      self.context.clone_self_arena_deps[node] = list(
+        clone_self_sym.arena_dep_entries
+      )
       self.is_in_clone_init = old_clone_init
       self.symbol_table.exit_scope()
 
@@ -834,8 +837,16 @@ class ExprVisitorMixin(_TypeCheckerBase):
       node
     )
     mut_caps, read_caps = self._scan_lambda_capture_modes(node)
+    cap_types: dict[str, Type] = {}
+    for cap_name in read_caps | mut_caps:
+      cap_sym = self.symbol_table.lookup(cap_name)
+      if isinstance(cap_sym, VariableSymbol):
+        cap_types[cap_name] = cap_sym.symbol_type
     self.context.record_closure_captures(
-      node, ClosureCaptures(read=read_caps, mutated=mut_caps)
+      node,
+      ClosureCaptures(
+        read=read_caps, mutated=mut_caps, captured_types=cap_types
+      ),
     )
     return FunctionType(
       resolved_param_types,

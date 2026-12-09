@@ -240,6 +240,7 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
           root_src = self.symbol_table.lookup(lval_path[0])
           if isinstance(root_src, VariableSymbol):
             sym.borrow_source_symbol = root_src
+            sym.arena_owner_symbol = ArenaChecker._follow_arena_owner(root_src)
           sym.is_borrowed_unwrap = True
           sym.is_borrowed_local = True
           self.context.borrowed_decls.add(node)
@@ -351,22 +352,32 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
 
     mut_caps = set()
     read_caps = set()
+    cap_types: dict[str, Type] | None = None
     if isinstance(expr_node, LambdaNode):
       caps = self.context.get_closure_captures(expr_node)
       if caps is not None:
         mut_caps = set(caps.mutated)
         read_caps = set(caps.read)
+        cap_types = dict(caps.captured_types)
     elif isinstance(expr_node, (IdentifierNode, MoveNode)):
       src_sym = self.symbol_table.lookup(expr_node.name)
       if isinstance(src_sym, VariableSymbol):
         mut_caps = set(src_sym.closure_mutated_captures)
         read_caps = set(src_sym.closure_read_captures)
+        if src_sym.closure_captured_types is not None:
+          cap_types = dict(src_sym.closure_captured_types)
     if replace:
       target_sym.closure_mutated_captures = mut_caps
       target_sym.closure_read_captures = read_caps
+      target_sym.closure_captured_types = cap_types
     else:
       target_sym.closure_mutated_captures.update(mut_caps)
       target_sym.closure_read_captures.update(read_caps)
+      if cap_types is not None:
+        if target_sym.closure_captured_types is None:
+          target_sym.closure_captured_types = dict(cap_types)
+        else:
+          target_sym.closure_captured_types.update(cap_types)
 
   def _update_assignment_target(
     self,
@@ -397,9 +408,11 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
           lambda msg: self.error(msg, node=node),
           checker=self,
         )
-        # Reassigning an Arena bumps its generation, invalidating prior local
-        # deps.
-        if isinstance(target_sym.symbol_type, ArenaType):
+        # Reassigning an Arena or Arena-owning container/optional bumps its
+        # generation, invalidating prior local deps (FP-10, FP-17).
+        if ArenaChecker.type_owns_arena(
+          target_sym.symbol_type, self.symbol_table
+        ):
           target_sym.arena_generation += 1
           target_sym.is_moved = False
     elif isinstance(target, MemberAccessNode):
@@ -435,13 +448,27 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
           )
         else:
           self._init_assigned_arena_fields.add(target.member)
+      mut_field = (
+        target.member if isinstance(target.receiver, IdentifierNode) else None
+      )
       ArenaChecker.validate_container_mutation(
-        self, target.receiver, [expr_node], error_node=node
+        self,
+        target.receiver,
+        [expr_node],
+        error_node=node,
+        mutated_field=mut_field,
       )
     elif isinstance(target, IndexExprNode):
       ArenaChecker.validate_container_mutation(
         self, target.array, [expr_node], error_node=node
       )
+      if ArenaChecker.type_owns_arena(target_type, self.symbol_table):
+        idx_root = ArenaChecker.get_root_identifier(target.array)
+        if idx_root is not None:
+          idx_sym = self.symbol_table.lookup(idx_root.name)
+          if isinstance(idx_sym, VariableSymbol):
+            owner = ArenaChecker._follow_arena_owner(idx_sym)
+            owner.arena_generation += 1
 
     if self.is_in_init and isinstance(target, MemberAccessNode):
       if (

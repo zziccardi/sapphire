@@ -17,7 +17,6 @@ from sapphire.parser.ast import (
   CastExprNode,
   CloneNode,
   CopyNode,
-  ExprStmtNode,
   IdentifierNode,
   IfNode,
   IndexExprNode,
@@ -26,7 +25,6 @@ from sapphire.parser.ast import (
   MatchExprNode,
   MemberAccessNode,
   MoveNode,
-  ReturnNode,
   StructInitializerNode,
   TernaryExprNode,
   TraitMemberNode,
@@ -39,6 +37,7 @@ from sapphire.semantics.symbol_table import (
   ArrayType,
   CoroutineType,
   EnumType,
+  FunctionSymbol,
   FunctionType,
   GenericTypeParameter,
   InferredType,
@@ -257,6 +256,16 @@ class BorrowChecker:
         elif isinstance(stmt, IfNode):
           walk_match_stmt(stmt.then_block)
           walk_match_stmt(stmt.else_block)
+        elif isinstance(stmt, MatchExprNode):
+          for sub_case in stmt.cases:
+            if isinstance(sub_case.body, BlockNode):
+              walk_match_stmt(sub_case.body)
+            else:
+              out.update(
+                BorrowChecker.collect_stack_borrow_symbols(
+                  symbol_table, sub_case.body, checker
+                )
+              )
         elif isinstance(stmt, YieldNode):
           for yexpr in stmt.expressions:
             out.update(
@@ -264,19 +273,6 @@ class BorrowChecker:
                 symbol_table, yexpr, checker
               )
             )
-        elif isinstance(stmt, ReturnNode):
-          for rexpr in stmt.expressions:
-            out.update(
-              BorrowChecker.collect_stack_borrow_symbols(
-                symbol_table, rexpr, checker
-              )
-            )
-        elif isinstance(stmt, ExprStmtNode):
-          out.update(
-            BorrowChecker.collect_stack_borrow_symbols(
-              symbol_table, stmt.expr, checker
-            )
-          )
 
       for case in node.cases:
         if isinstance(case.body, BlockNode):
@@ -368,6 +364,22 @@ class BorrowChecker:
           return
 
   @staticmethod
+  def _is_stateless_function_expr(
+    symbol_table: SymbolTable, expr: ASTNode, checker: Any
+  ) -> bool:
+    """Returns True if *expr* is a stateless top-level function reference or a
+    non-capturing lambda carrying no arena/parameter-arena captures (FP-20).
+    """
+    if isinstance(expr, IdentifierNode):
+      sym = symbol_table.lookup(expr.name)
+      return isinstance(sym, FunctionSymbol)
+    if isinstance(expr, LambdaNode):
+      return not ArenaChecker._expr_may_carry_param_arena_ref(
+        symbol_table, expr, checker
+      )
+    return False
+
+  @staticmethod
   def validate_heap_box_escape(
     symbol_table: SymbolTable,
     box_name: str,
@@ -395,6 +407,12 @@ class BorrowChecker:
       return
     if checker is not None:
       arg_type = checker.node_types.get(arg_expr)
+      if isinstance(arg_type, FunctionType) and (
+        BorrowChecker._is_stateless_function_expr(
+          symbol_table, arg_expr, checker
+        )
+      ):
+        return
       if arg_type is not None and ArenaChecker.type_can_hold_arena_ref(
         arg_type,
         is_box_check=True,
@@ -472,6 +490,8 @@ class BorrowChecker:
     value_exprs: list[ASTNode],
     error_node: ASTNode | None = None,
     include_arena_args: bool = False,
+    receiver_cannot_rebind: bool = False,
+    mutated_field: str | None = None,
   ) -> None:
     """Propagates arena deps from *value_exprs* into *receiver_expr*'s root."""
     root = ArenaChecker.get_root_identifier(receiver_expr)
@@ -501,16 +521,6 @@ class BorrowChecker:
     )
 
     for val_expr in value_exprs:
-      ArenaChecker.validate_arena_escape(
-        checker.symbol_table,
-        recv_sym,
-        val_expr,
-        lambda msg, target=error_node or val_expr: checker.error(
-          msg, node=target
-        ),
-        checker=checker,
-        is_partial_mutation=True,
-      )
       BorrowChecker.validate_stack_borrow_escape(
         checker.symbol_table,
         recv_sym,
@@ -520,6 +530,44 @@ class BorrowChecker:
         ),
         checker=checker,
       )
+
+      can_transfer_arena = True
+      if include_arena_args and recv_can_hold:
+        if isinstance(val_expr, LambdaNode):
+          caps = checker.context.get_closure_captures(val_expr)
+          if caps is not None:
+            can_transfer_arena = ArenaChecker._closure_can_transfer_to_type(
+              caps.captured_types,
+              recv_sym.symbol_type,
+              receiver_cannot_rebind=receiver_cannot_rebind,
+              symbol_table=checker.symbol_table,
+              checker=checker,
+            )
+        else:
+          val_t = checker.node_types.get(val_expr)
+          if val_t is not None:
+            can_transfer_arena = ArenaChecker.types_can_transfer_arena_ref(
+              val_t,
+              recv_sym.symbol_type,
+              receiver_cannot_rebind=receiver_cannot_rebind,
+              symbol_table=checker.symbol_table,
+              checker=checker,
+            )
+
+      if not can_transfer_arena and not (recv_owns_arena and not recv_can_hold):
+        continue
+
+      if can_transfer_arena:
+        ArenaChecker.validate_arena_escape(
+          checker.symbol_table,
+          recv_sym,
+          val_expr,
+          lambda msg, target=error_node or val_expr: checker.error(
+            msg, node=target
+          ),
+          checker=checker,
+          is_partial_mutation=True,
+        )
       val_deps = ArenaChecker.collect_arena_dep_entries(
         checker.symbol_table, val_expr, checker
       )
@@ -529,7 +577,12 @@ class BorrowChecker:
           checker.symbol_table, val_expr, checker
         )
 
-      if include_arena_args and arena_arg_entries and recv_can_hold:
+      if (
+        include_arena_args
+        and can_transfer_arena
+        and arena_arg_entries
+        and recv_can_hold
+      ):
         propagated_arg_deps: list[tuple[str, int, Any]] = []
         for arena_name, dep_gen, sym_opt in arena_arg_entries:
           arena_sym = ArenaChecker.resolve_dep_symbol(
@@ -581,6 +634,16 @@ class BorrowChecker:
         )
 
       all_val_deps = _dedup_dep_entries(val_deps + arena_arg_entries)
+
+      if recv_sym.field_arena_deps is not None:
+        if mutated_field is not None and len(value_exprs) == 1:
+          recv_sym.field_arena_deps[mutated_field] = (
+            ArenaChecker._map_self_owned_entries(
+              checker.symbol_table, all_val_deps, recv_sym
+            )
+          )
+        elif mutated_field is None and can_transfer_arena:
+          recv_sym.field_arena_deps = None
 
       # If the mutable sink itself is/owns an Arena (e.g. `var dst: Arena`
       # in `clone_between(outer_a, inner_a)` or `clone_into(outer_a, g)`),
@@ -682,6 +745,7 @@ class BorrowChecker:
           arg_exprs,
           error_node=node,
           include_arena_args=True,
+          receiver_cannot_rebind=True,
         )
 
     param_muts = signature.param_mutabilities or []

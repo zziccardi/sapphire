@@ -1027,6 +1027,22 @@ class TypeResolverMixin(_TypeCheckerBase):
         local_names.update(saved)
         walk(node.else_block)
         return
+      if isinstance(node, GuardStmtNode):
+        saved_for_else = set(local_names)
+        for clause in node.clauses:
+          if clause.binding is not None:
+            walk(clause.binding.expr)
+            for n in clause.binding.let_names or [clause.binding.let_name]:
+              local_names.add(n)
+          if clause.condition is not None:
+            walk(clause.condition)
+        after_guard = set(local_names)
+        local_names.clear()
+        local_names.update(saved_for_else)
+        walk(node.else_block)
+        local_names.clear()
+        local_names.update(after_guard)
+        return
       if isinstance(node, ForNode):
         walk(node.iterable)
         saved = set(local_names)
@@ -1137,6 +1153,7 @@ class TypeResolverMixin(_TypeCheckerBase):
         walk(node.else_block)
         return
       if isinstance(node, GuardStmtNode):
+        saved_for_else = set(local_names)
         for clause in node.clauses:
           if clause.binding is not None:
             walk(clause.binding.expr)
@@ -1146,7 +1163,12 @@ class TypeResolverMixin(_TypeCheckerBase):
               local_names.add(n)
           if clause.condition is not None:
             walk(clause.condition)
+        after_guard = set(local_names)
+        local_names.clear()
+        local_names.update(saved_for_else)
         walk(node.else_block)
+        local_names.clear()
+        local_names.update(after_guard)
         return
       if isinstance(node, ForNode):
         walk(node.iterable)
