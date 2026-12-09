@@ -19,6 +19,7 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 | [Non-owning `Ref<T>` borrows in function parameters](#non-owning-reft-borrows-in-function-parameters) | Proposal (uncommitted) | Post-0.1 |
 | [Iterative mutable cursor rebinding](#iterative-mutable-cursor-rebinding) | Deferred | Ergonomics backlog |
 | [Ternary scoped `let` borrows](#ternary-scoped-let-borrows) | Deferred | Ergonomics backlog |
+| [Dynamic pairwise mutable collection access](#dynamic-pairwise-mutable-collection-access) | Proposal (uncommitted) | Ergonomics backlog |
 | [First-class `Set<T>` collection](#first-class-set-collection) | Approved | Post-0.1 |
 | [In-place mutating filter (`retain_mut`)](#in-place-mutating-filter) | Rejected as new method | Optional polish |
 | [`std.random` seedable PRNG](#seedable-random-number-generator) | Approved | `0.1.x` candidate |
@@ -137,6 +138,42 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   `const T*` natively), but requires extending `VariableSymbol` to track
   multiple borrow sources, freeze entries, and arena lineages. Defer until
   multi-source borrow tracking is designed alongside `match` expressions.
+
+### Dynamic pairwise mutable collection access
+
+* **Status**: Proposal (uncommitted, ergonomics backlog).
+* **Context**: Sapphire permits simultaneous mutable borrows of provably
+  distinct compile-time constant indices (`players[0], players[1]`,
+  `scores["a"], scores["b"]`) and provides `arr.swap(i, j)` for swapping two
+  dynamic indices. However, non-swap pairwise mutations at runtime indices
+  (such as `resolve_collision(bodies[i], bodies[j])` or `transfer(accounts[i],
+  accounts[j])`) are rejected by static call-site exclusivity because `i` and
+  `j` might be equal at runtime.
+* **Options evaluated**:
+  1. **Status quo in `0.1.0` (no new collection API)**: Use `arr.swap(i, j)`
+     for swaps, pass `(var arr, i, j)` into helper functions with an explicit
+     `if i == j` guard, or pass `copy arr[j]` when one side is read-only. Zero
+     API or compiler surface added; mildly verbose for N-body physics or
+     pairwise entity interaction loops.
+  2. **Flow-sensitive `if i != j` / `i < j` index narrowing (preferred future
+     direction)**: Track simple index inequality facts (`i != j`, `i < j`,
+     `j > i`) across `if` / `guard` branches and nested `for j in range(i + 1,
+     n)` loops (where neither index variable is mutated before the call).
+     Allows writing `resolve_collision(bodies[i], bodies[j])` naturally with
+     zero runtime overhead and zero new standard-library methods, while
+     preserving lifetime-annotation-free syntax.
+  3. **Scoped runtime-checked callback (`arr.with_pair_mut(i, j, (var a, var b)
+     -> ...)`)**: Panics if `i == j` or out of bounds, freezes `arr` during the
+     callback, and yields two mutable references without escaping. Deferred for
+     now to avoid expanding the built-in `Array` method surface unnecessarily.
+  4. **Rejected — lifetime-annotated slice splits (`split_at_mut`)**: Returning
+     disjoint mutable sub-slices requires explicit lifetime relationships
+     between the returned views and the parent array, contradicting Sapphire's
+     lifetime-annotation-free memory model.
+* **Decision**: Keep the `0.1.0` status quo (combined with constant-index
+  disjointness and `arr.swap(i, j)`) for now without adding a new `Array`
+  method. Revisit flow-sensitive `if i != j` / `range(i + 1, n)` narrowing
+  first if real-world workloads show frequent friction.
 
 ## Collections and standard library
 

@@ -25,6 +25,13 @@ export const DOC_PAGES: DocPageMeta[] = [
     summary: 'The six core ideas behind Sapphire—opt-in prototypes, lifetime-annotation-free safety, struct composition, encapsulation, and trade-offs.',
   },
   {
+    slug: 'ownership',
+    file: 'ownership.md',
+    title: 'Ownership, Borrowing & Arenas',
+    group: 'Getting Started',
+    summary: 'Progressive guide to mutability, the four ownership tiers, scope-bound exclusivity, deterministic cleanup, and lexical arenas.',
+  },
+  {
     slug: 'host-interop',
     file: 'host_interop.md',
     title: 'Host Interop & Love2D',

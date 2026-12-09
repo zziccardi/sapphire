@@ -885,6 +885,40 @@ class SapphireCLITest(unittest.TestCase):
       self.assertEqual(cm.exception.code, 0)
       self.assertTrue(os.path.exists(os.path.join(tmp, "game.lua")))
 
+  def test_explain_subcommand(self):
+    import io
+    from contextlib import redirect_stderr, redirect_stdout
+
+    # 1. Explain a known code (case-insensitive)
+    out = io.StringIO()
+    with patch.object(sys, "argv", ["sapphire", "explain", "e_frozen_lvalue"]):
+      with redirect_stdout(out), redirect_stderr(io.StringIO()):
+        with self.assertRaises(SystemExit) as cm:
+          main()
+    self.assertEqual(cm.exception.code, 0)
+    self.assertIn("E_FROZEN_LVALUE", out.getvalue())
+    self.assertIn("How to fix:", out.getvalue())
+
+    # 2. List all codes via --list
+    out_list = io.StringIO()
+    with patch.object(sys, "argv", ["sapphire", "explain", "--list"]):
+      with redirect_stdout(out_list), redirect_stderr(io.StringIO()):
+        with self.assertRaises(SystemExit) as cm:
+          main()
+    self.assertEqual(cm.exception.code, 0)
+    self.assertIn("E_USE_AFTER_MOVE", out_list.getvalue())
+    self.assertIn("E_ARENA_ESCAPE", out_list.getvalue())
+
+    # 3. Unknown code exits 1 with stderr guidance
+    err = io.StringIO()
+    with patch.object(sys, "argv", ["sapphire", "explain", "E_NO_SUCH_CODE"]):
+      with redirect_stdout(io.StringIO()), redirect_stderr(err):
+        with self.assertRaises(SystemExit) as cm:
+          main()
+    self.assertEqual(cm.exception.code, 1)
+    self.assertIn("Unknown diagnostic code", err.getvalue())
+    self.assertIn("sapphire explain --list", err.getvalue())
+
 
 if __name__ == "__main__":
   unittest.main()
