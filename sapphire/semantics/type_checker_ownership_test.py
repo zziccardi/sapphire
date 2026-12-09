@@ -2470,6 +2470,73 @@ func find(): int? {
     self.assertIn("'none'", c4.diagnostics[0].message)
     self.assertIn("null", c4.diagnostics[0].message)
 
+    # 5. if var unwrap freeze emits related spans for unwrap creation & last use.
+    c5 = _run_checker("""
+func main() {
+  var opt: int? = 10;
+  if var x ?= opt {
+    opt = 20;
+    print(String.from(x));
+  }
+}
+""")
+    self.assertEqual(len(c5.diagnostics), 1)
+    rel5 = c5.diagnostics[0].related
+    self.assertTrue(any("mutable unwrap 'x' created here" in r.message for r in rel5))
+
+    # 6. Non-movable owning-sink diagnostics name exact reason without 'move' hint.
+    non_movable_cases = [
+      (
+        "struct P { var x: int; }\n"
+        "impl P { func push_self(var dst: [P]) { dst.push(self); } }\n",
+        "Cannot move receiver 'self'",
+      ),
+      (
+        "struct P { var x: int; }\n"
+        "func f() {\n"
+        "  var a = P { x = 1 };\n"
+        "  let b = a;\n"
+        "  var dst: [P] = [];\n"
+        "  dst.push(b);\n"
+        "}\n",
+        "Cannot move borrowed local variable 'b'",
+      ),
+      (
+        "struct P { var x: int; }\n"
+        "func f() {\n"
+        "  var opt: P? = P { x = 1 };\n"
+        "  var dst: [P] = [];\n"
+        "  if var p ?= opt { dst.push(p); }\n"
+        "}\n",
+        "Cannot move borrowed unwrap binding 'p'",
+      ),
+      (
+        "struct P { var x: int; }\n"
+        "func f() {\n"
+        "  let p = P { x = 1 };\n"
+        "  var dst: [P] = [];\n"
+        "  let nums = [1];\n"
+        "  let _ = nums.map(n -> { dst.push(p); return n; });\n"
+        "}\n",
+        "Cannot move captured outer variable 'p'",
+      ),
+      (
+        "struct P { var x: int; }\n"
+        "func f() {\n"
+        "  let p = P { x = 1 };\n"
+        "  var dst: [P] = [];\n"
+        "  for _ in range(2) { dst.push(p); }\n"
+        "}\n",
+        "Cannot move outer-loop variable 'p'",
+      ),
+    ]
+    for src, expected_substr in non_movable_cases:
+      ck = _run_checker(src)
+      self.assertTrue(
+        any(expected_substr in d.message and "'copy " in d.message for d in ck.diagnostics),
+        f"Expected {expected_substr!r}, got {[d.message for d in ck.diagnostics]}",
+      )
+
 
 if __name__ == "__main__":
   unittest.main()

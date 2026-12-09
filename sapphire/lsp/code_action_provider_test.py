@@ -239,6 +239,66 @@ class TestLSPDiagnosticsAndCodeActions(unittest.TestCase):
     )
     self.assertIn("let b = copy a;", fixed_frozen)
 
+  def test_code_action_helper_edge_cases_and_multiline_struct(self):
+    from sapphire.lsp.code_action_provider import (
+      _find_enclosing_method_func,
+      _find_expr_ident_on_line,
+      _find_param_decl,
+      _find_struct_field_let,
+      _find_trait_decl_line,
+    )
+
+    # Multi-line struct field `let` -> `var` quick fix.
+    src_multi = (
+      "struct Box {\n"
+      "  var ok: int;\n"
+      "  let val: int;\n"
+      "}\n"
+      "func main() {\n"
+      "  var b = Box { ok = 1, val = 2 };\n"
+      "  b.val = 3;\n"
+      "}\n"
+    )
+    fixed = self._assert_fix_compiles_cleanly(
+      src_multi, "Change field 'let val' to 'var val'"
+    )
+    self.assertIn("  var val: int;", fixed)
+
+    # Direct helper fallback branches (not-found, already var, etc.).
+    self.assertIsNone(_find_param_decl(["func f(var x: int) {", "  x = 1;"], "x", 1))
+    self.assertIsNone(_find_param_decl(["let a = 1;"], "x", 0))
+    self.assertIsNone(_find_struct_field_let(["struct A { var x: int; }", "let y = 1;"], "A", "y"))
+    self.assertIsNone(_find_struct_field_let(["struct A {\n", "  var x: int;\n", "}\n"], "A", "y"))
+    self.assertIsNone(_find_enclosing_method_func(["  var func f() {", "    self.x = 1;"], 1))
+    self.assertIsNone(_find_enclosing_method_func(["let x = 1;"], 0))
+    self.assertIsNone(_find_trait_decl_line(["struct A {}"], "Missing"))
+    self.assertIsNone(_find_expr_ident_on_line("let a = 1;", "missing", 0))
+    self.assertEqual(_find_expr_ident_on_line("foo = 1;", "foo", 0), (0, 3))
+    self.assertEqual(_find_expr_ident_on_line("foo(1);", "foo", 5), (0, 3))
+
+    # Duplicate diagnostics on the same line deduplicate quick fixes.
+    uri = "file:///dup.sp"
+    src = "func main() {\n  let x = 1;\n  x = 2;\n}\n"
+    ls, diags = self._validate(src, uri)
+    actions = self._quick_fixes(ls, uri, diags + diags)
+    self.assertEqual(len(actions), 1)
+
+    # Unmatched diagnostic code / missing target yields empty action list.
+    unknown_diag = Diagnostic(
+      range=Range(start=Position(line=0, character=0), end=Position(line=0, character=1)),
+      message="Cannot assign to constant variable 'missing_var'.",
+      code="E_IMMUTABLE_ASSIGN",
+    )
+    self.assertEqual(self._quick_fixes(ls, uri, [unknown_diag]), [])
+
+    # External trait missing from file yields no @arena_safe action.
+    ext_trait_diag = Diagnostic(
+      range=Range(start=Position(line=0, character=0), end=Position(line=0, character=1)),
+      message="Arena-backed type 'G' cannot implement non-@arena_safe trait 'External'.",
+      code="E_ARENA_ESCAPE",
+    )
+    self.assertEqual(self._quick_fixes(ls, uri, [ext_trait_diag]), [])
+
 
 if __name__ == "__main__":
   unittest.main()
