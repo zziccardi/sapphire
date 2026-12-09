@@ -1,0 +1,126 @@
+---
+name: sapphire-compiler-feature
+description: >-
+  End-to-end checklist for adding or modifying a Sapphire language feature,
+  grammar rule, semantic check, transpiler pass, or stdlib API across Python
+  and Lua backends, tests, VS Code grammar, and documentation.
+---
+
+# Sapphire compiler feature workflow
+
+Use this checklist whenever adding or modifying Sapphire syntax, semantics,
+diagnostics, code generation, or standard library APIs.
+
+## 1. Grammar and AST
+
+When modifying `grammar/Sapphire.g4`:
+
+1. Regenerate all four ANTLR4 outputs in `sapphire/parser/gen/`
+   (`SapphireLexer.py`, `SapphireParser.py`, `SapphireListener.py`,
+   `SapphireVisitor.py`):
+
+   ```bash
+   pipenv run antlr
+   ```
+
+2. Update `sapphire/parser/ast.py` and `sapphire/parser/ast_builder.py`:
+   * Every `ASTNode` subclass uses `@dataclass(eq=False, slots=True)`.
+   * Any `init=False` `ASTNode` subclass must declare all instance fields as
+     class-body annotations and call `self._init_base_fields()` at the start
+     of `__init__`.
+   * Store parser/LSP positions in `SourceSpan` / `NamedSpan` (never ad-hoc
+     `*_line`/`*_column` or `*_info` dicts).
+   * Traverse AST nodes via `node.iter_fields()` or `dataclasses.fields(node)`
+     (never `node.__dict__` or `vars(node)`).
+
+3. Regenerate the VS Code TextMate grammar and verify no drift:
+
+   ```bash
+   python3 tools/vscode-extension/scripts/generate_grammar.py
+   pipenv run python -m unittest discover -s tools/vscode-extension/scripts -p "*_test.py"
+   ```
+
+## 2. Semantics and diagnostics
+
+* Update `sapphire/semantics/type_checker.py`, `symbol_table.py`,
+  `semantic_context.py`, and focused visitor/checker mixins.
+* Store all semantics-to-codegen metadata in `SemanticContext` (slotted
+  records: `CallResolution`, `MemberResolution`, `StructInitializerPlan`,
+  `ClosureCaptures`) rather than monkey-patching AST nodes.
+* Define stable `ErrorCode` constants in `sapphire/common/error_codes.py`
+  and core diagnostic types in `sapphire/common/diagnostics.py` (never
+  import `sapphire.cli.*` from parser or semantics modules).
+* In `TypeChecker._make_diagnostic()`, always run
+  `_infer_diagnostic_metadata()` before falling back to
+  `classify_error_code()` so fix-it hints are preserved.
+* In `TypeChecker`, `self.moved_symbols` stores `VariableSymbol` instances
+  (not string names): check `sym not in self.moved_symbols and not sym.is_moved`.
+* Update `testing/diagnostics/` golden snapshots whenever diagnostic
+  wording, error codes, or CLI formatting changes.
+
+## 3. Code generation (Python and Lua 5.1)
+
+* Update `sapphire/code_gen/base_transpiler.py` (and `base_transpiler_raii.py`
+  if RAII/layout metadata changes) plus both Python and Lua emitters:
+  * Python: `python_transpiler.py`, `python_expr_emitter.py`,
+    `python_stmt_emitter.py`, `python_stmt_lifting.py`,
+    `python_control_flow_emitter.py`.
+  * Lua 5.1: `lua_transpiler.py`, `lua_expr_emitter.py`,
+    `lua_stmt_emitter.py`, `lua_stmt_lifting.py`,
+    `lua_control_flow_emitter.py`.
+* `llvm_transpiler.py` is a frozen experimental placeholder; only update it
+  if explicitly requested or if an abstract `BaseTranspiler` method signature
+  changes.
+* Adding a new backend: decorate with
+  `@TranspilerRegistry.register(aliases=[...], display_name=..., default_extension=...)`.
+  `BaseTranspiler.__init_subclass__` enforces `@abstractmethod` completeness.
+* Keep both backends strictly in parity:
+  * Never mutate AST nodes in place during transpilation.
+  * Evaluate non-trivial receivers/indices once into temporaries.
+  * Apply `_nested_opt_wraps` inside array/map literals as well as
+    assignments and returns, and unwrap in `_sapphire_del` / `_sapphire_copy`.
+  * In Lua 5.1, use `_SP_NONE` (`_SP_RT.NONE`) instead of raw `nil` for
+    Sapphire `none` in tables/arrays/overrides, avoid `a and b or c` when `b`
+    can be `false`/`nil`, avoid Lua 5.3+ `math.type` or `//`, and add `+ 0`
+    on both branches of integer-returning helpers to normalize `-0.0`.
+
+## 4. Standard library (`sapphire/lib/std/`)
+
+* Fallible APIs returning `T?` or `bool` must return `None`/`nil`/`false` on
+  expected failure (e.g., `utf8.offset`, `fs.read_file`).
+* Non-optional APIs must fail-fast/panic consistently across both Python and
+  Lua on invalid inputs (e.g., `math.ceil`/`floor` on `NaN`/`Inf`,
+  `os.set_env` invalid keys, `time.sleep` non-finite durations).
+* Capture shadowed host builtins (e.g., `abs`) before defining stdlib
+  functions.
+
+## 5. Testing and coverage hardening
+
+* Prefer shared fixtures (`parse_source`, `parse_and_check`, `check_source`,
+  `TypeCheckerTestBase`) from `testing/test_utils.py`.
+* Add unit tests to pass- or domain-specific modules (`type_checker_*_test.py`,
+  `*_visitor_test.py`, `*_emitter_test.py`, `soundness_matrix_test.py`).
+* Use `.sp.fixture` (not `.sp`) for intentionally failing CLI fixtures so
+  `sapphire test` workspace discovery skips them.
+* Statement lifting bypasses inline expression-emitter paths (`??`, `?.`,
+  `as T?`, `clone ... { ... }`), so test new expression constructs inside
+  single-expression lambdas as well as standalone statements.
+* Add or extend `testing/e2e/*_test.sp` and register every new file in
+  `testing/e2e/_expectations.py`.
+* Add edge-value parity tests (`none`, `false`, `0`, `NaN`, negative indices,
+  Unicode) and negative compile-time tests in
+  `sapphire/code_gen/transpiler_parity_test.py`.
+
+## 6. Documentation and verification
+
+* Update `docs/SPEC.md`, `docs/compiler.md`, `docs/builtins.md`, or
+  `docs/stdlib.md` and `.agents/skills/sapphire-lang/SKILL.md` when syntax,
+  semantics, or built-ins change.
+* Run full verification:
+
+  ```bash
+  pipenv run lint && pipenv run typecheck
+  pipenv run test-fast
+  pipenv run coverage && pipenv run coverage-lua
+  pipenv run sapphire test && pipenv run sapphire test -t lua
+  ```
