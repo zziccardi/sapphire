@@ -277,10 +277,12 @@ class GenericsChecker:
       ]
       checker.context.canonical_struct_fields[cloned_decl] = canonical_fields
 
-      from sapphire.semantics.struct_layout_pass import StructLayoutPass
+      layouts_resolved = getattr(checker, "_layouts_resolved", True)
+      if layouts_resolved:
+        from sapphire.semantics.struct_layout_pass import StructLayoutPass
 
-      StructLayoutPass.check_unboxed_recursion(checker, [mono_struct_type])
-      StructLayoutPass.check_arena_field_ordering(checker, [mono_struct_type])
+        StructLayoutPass.check_unboxed_recursion(checker, [mono_struct_type])
+        StructLayoutPass.check_arena_field_ordering(checker, [mono_struct_type])
 
       # Instantiate generic impl blocks matching generic_struct_type.name
       if checker.program:
@@ -310,7 +312,8 @@ class GenericsChecker:
                 )
                 trait_type.add_implementor(mono_struct_type)
                 if (
-                  not trait_type.is_arena_safe
+                  layouts_resolved
+                  and not trait_type.is_arena_safe
                   and ArenaChecker.type_can_hold_arena_ref(
                     mono_struct_type, is_box_check=True
                   )

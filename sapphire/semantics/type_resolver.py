@@ -229,8 +229,8 @@ class TypeResolverMixin(_TypeCheckerBase):
 
   def _register_impl_methods(self, program: ProgramNode) -> None:
     """Sub-pass 2a: registers impl block methods onto target structs."""
-    for decl in program.declarations:
-      if not isinstance(decl, ImplBlockNode):
+    for decl in list(program.declarations):
+      if not isinstance(decl, ImplBlockNode) or decl.is_monomorphized:
         continue
       for member in decl.members:
         self._validate_parameter_defaults(member.func_decl.parameters)
@@ -440,8 +440,12 @@ class TypeResolverMixin(_TypeCheckerBase):
 
     Precedence: Child impl Trait > Parent impl Trait > Trait default.
     """
-    for decl in program.declarations:
-      if not isinstance(decl, ImplBlockNode) or not decl.trait_name:
+    for decl in list(program.declarations):
+      if (
+        not isinstance(decl, ImplBlockNode)
+        or not decl.trait_name
+        or decl.is_monomorphized
+      ):
         continue
       if self._get_impl_type_params(decl):
         continue

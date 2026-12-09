@@ -215,7 +215,7 @@ class StructLayoutPass:
       processed.add(node.name)
 
     prechecked_restores: list[tuple[str, Any]] = []
-    for decl in program.declarations:
+    for decl in list(program.declarations):
       if (
         isinstance(decl, StructDeclNode)
         and not decl.type_params
@@ -248,9 +248,36 @@ class StructLayoutPass:
       else:
         checker.symbol_table.current_scope.symbols[name] = prior_sym
 
+    # Backfill inherited parent fields and validate any generic structs that
+    # were monomorphized during Pass 1/2/3 before concrete layouts finished.
+    mono_types: list[StructType] = []
+    for decl in program.declarations:
+      if not (isinstance(decl, StructDeclNode) and decl.is_monomorphized):
+        continue
+      mono_st = checker.symbol_table.lookup_type(decl.name)
+      if not isinstance(mono_st, StructType):
+        continue
+      if decl.parent_names:
+        merged_fields = {}
+        for p_type in mono_st.parent_types:
+          for p_fname, p_fobj in p_type.fields.items():
+            merged_fields[p_fname] = p_fobj
+        for own_fname, own_fobj in mono_st.fields.items():
+          merged_fields[own_fname] = own_fobj
+        mono_st.fields = merged_fields
+        checker.context.canonical_struct_fields[decl] = [
+          (
+            f_name,
+            isinstance(f_obj.field_type, OptionalType)
+            and f_obj.has_explicit_default,
+          )
+          for f_name, f_obj in mono_st.fields.items()
+        ]
+      mono_types.append(mono_st)
+
     resolved_types = [
       checker.symbol_table.lookup_type(s.name) for s in structs_to_process
-    ]
+    ] + mono_types
     StructLayoutPass.check_unboxed_recursion(checker, resolved_types)
     StructLayoutPass.check_arena_field_ordering(checker, resolved_types)
 
