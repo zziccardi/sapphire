@@ -113,16 +113,18 @@ json.dumps({
 
 self.onmessage = async (event) => {
   const data = event.data;
+  const idField = data && data.id !== undefined ? { id: data.id } : {};
   try {
     if (data.type === 'init') {
       await initPyodide(data.bundleUrl);
     } else if (data.type === 'run') {
       const result = await compileAndRun(data.source);
-      self.postMessage({ type: 'result', ...result });
+      self.postMessage({ type: 'result', ...idField, ...result });
     }
   } catch (err) {
     self.postMessage({
       type: 'error',
+      ...idField,
       error: err instanceof Error ? err.message : String(err),
     });
   }

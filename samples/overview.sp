@@ -114,12 +114,17 @@ func main() {
     let damage_dealt = execute_attack(attacker = player_one,
                                       defender = active_target,
                                       is_critical = true);
+    print(f"{player_one.name} struck {active_target.name} for "
+          + f"{damage_dealt} dmg "
+          + f"({active_target.health}/{active_target.max_health} HP)");
+    // Uncomment to see Scope-Bound Exclusivity catch aliasing at compile time:
+    // execute_attack(attacker = active_target, defender = active_target);
   } else {
-    // Optional was none -- standard `else` fallback branch
+    print("No target selected");
   }
 
   // Dynamic prototypal inheritance via 'clone'
-  let prototype_enemy = Character(id = 99, name = "Goblin Minion",
+  var prototype_enemy = Character(id = 99, name = "Goblin Minion",
                                   max_hp = 30) in game_arena;
 
   // Clone creates a live reference delegation back to prototype_enemy
@@ -127,9 +132,13 @@ func main() {
     self.health = 25;  // Shadowed locally
   };
 
+  // Live delegation: updates to unshadowed base fields reflect on clones
+  prototype_enemy.max_health = 40;
+
   // Inspecting prototype chain (__proto__ is read-only and type T?)
   if let parent ?= active_clone.__proto__ {
-    let name_ref = parent.name;
+    print(f"Clone '{active_clone.name}' (from '{parent.name}'): "
+          + f"{active_clone.health}/{active_clone.max_health} HP");
   }
 
   // First-class functions and closures
@@ -157,12 +166,16 @@ func main() {
   }
 
   // Loops: for-in loop (implicitly constant loop variable)
+  var doubled_total = 0;
   for score in scores {
-    let final_score = damage_multiplier(score);
+    doubled_total = sum_func(doubled_total, damage_multiplier(score));
   }
 
   // Loops: for-in loop with var keyword (mutable loop variable)
   for var score in scores {
     score += 5;
   }
+
+  print(f"Scores: first={first_score}, doubled_total={doubled_total}, "
+        + f"mixed={mixed_result}");
 }

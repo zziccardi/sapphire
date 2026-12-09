@@ -120,4 +120,26 @@ describe('playground-worker.js', () => {
       error: 'Failed to fetch compiler bundle (404)',
     });
   });
+
+  it('echoes request id on result and error messages when provided', async () => {
+    const harness = createWorkerHarness();
+    await harness.send({ type: 'run', id: 7, source: 'func main() {}' });
+    expect(harness.messages.at(-1)).toEqual({
+      type: 'error',
+      id: 7,
+      error: 'Pyodide is not initialized yet.',
+    });
+
+    await harness.send({ type: 'init', bundleUrl: '/bundle.json' });
+    await harness.send({ type: 'run', id: 8, source: 'func main() {}' });
+    expect(harness.messages.at(-1)).toEqual({
+      type: 'result',
+      id: 8,
+      ok: true,
+      stdout: 'hello\n',
+      stderr: '',
+      pythonCode: 'print("hello")',
+      luaCode: 'print("hello")',
+    });
+  });
 });

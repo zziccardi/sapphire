@@ -153,6 +153,11 @@ export function rewriteMarkdownHref(href: string): string {
   if (isUnsafeUri(href)) {
     return '#';
   }
+  const PLAYGROUND_SITE_PREFIX = 'https://zziccardi.github.io/sapphire/playground/';
+  if (href.startsWith(PLAYGROUND_SITE_PREFIX)) {
+    const suffix = href.slice(PLAYGROUND_SITE_PREFIX.length);
+    return withBase(`/playground/${suffix}`);
+  }
   if (
     href.startsWith('http://') ||
     href.startsWith('https://') ||

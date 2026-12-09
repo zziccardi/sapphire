@@ -69,6 +69,9 @@ Three design constraints keep prototypes predictable and fast:
   arena, and directional lineage exclusivity prevents mutating a base prototype
   while borrowing one of its clones in the same call.
 
+Try it live:
+[Scoped Arenas & Live Prototypes in the playground](https://zziccardi.github.io/sapphire/playground/?sample=arena_demo).
+
 ## Lifetime-free memory safety
 
 Rust proves that compile-time ownership eliminates whole classes of memory bugs
@@ -134,6 +137,9 @@ Sapphire provides unique heap ownership (`Ref<T>`), deeply immutable
 reference-counted sharing (`SharedRef<T>`), and cycle-safe `WeakRef<T>`. Mutable
 cyclic graphs live inside lexical `Arena`s rather than runtime-checked
 `RefCell` wrappers.
+
+Try it live:
+[Deterministic RAII & `__del__` in the playground](https://zziccardi.github.io/sapphire/playground/?sample=raii_resource_demo).
 
 ## Syntactic delegation without up-casting or vtables
 
@@ -220,6 +226,9 @@ Both `struct Child: Parent1, Parent2` and `proto` / `clone` use the word
 | **Parents** | Multiple parent structs | Single live prototype instance (`__proto__`) |
 | **Live updates** | No—each instance owns its own inlined fields | Yes—edits to `base` flow live to unshadowed fields on clones (CoW on nested edits) |
 | **Allocation** | Standard owned value (no `Arena` needed) | Must live inside a scoped `Arena` (`in arena`) |
+
+Try it live:
+[Multi-Parent Structural Delegation in the playground](https://zziccardi.github.io/sapphire/playground/?sample=multi_parent_delegation_demo).
 
 ## Construction-contract encapsulation
 
@@ -315,6 +324,9 @@ func main() {
   print(describe_turn(target_hp = none, status = Status.Cooldown));
 }
 ```
+
+Try it live:
+[Pattern Matching & Enums in the playground](https://zziccardi.github.io/sapphire/playground/?sample=match_demo).
 
 ## Host interop and live iteration
 

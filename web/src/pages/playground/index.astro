@@ -65,6 +65,15 @@ const bundleUrl = withBase('/sapphire-compiler.json');
 
         <button
           type="button"
+          id="pg-share"
+          title="Copy a shareable link to the current code"
+          class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-sm font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+        >
+          <span id="pg-share-label">Share</span>
+        </button>
+
+        <button
+          type="button"
           id="pg-restart"
           title="Stop execution and restart WebAssembly runtime"
           class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-sm font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
@@ -139,7 +148,7 @@ const bundleUrl = withBase('/sapphire-compiler.json');
           aria-labelledby="pg-tab-output"
           data-out-panel="output"
           class="min-h-[30rem] flex-1 overflow-auto p-4 font-mono text-sm leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap"
-        >Loading Pyodide WebAssembly compiler. Once ready, click Run to compile &amp; execute.</pre>
+        >Loading Pyodide WebAssembly compiler. Code will run automatically once ready.</pre>
 
         <pre
           id="pg-panel-python"
@@ -170,27 +179,53 @@ const bundleUrl = withBase('/sapphire-compiler.json');
   />
 </BaseLayout>
 
-<script is:inline>
-  (() => {
-    const root = document.getElementById('playground-root');
-    const workerUrl = root?.getAttribute('data-worker-url');
-    const bundleUrl = new URL(
-      root?.getAttribute('data-bundle-url') || '/sapphire-compiler.json',
-      window.location.origin,
-    ).href;
+<script>
+  import { buildShareHash, extractCodeFromHash } from '../../lib/playground_share';
 
-    const presetsRaw = document.getElementById('playground-presets')?.textContent || '[]';
-    const presets = JSON.parse(presetsRaw);
-    const presetSelect = document.getElementById('pg-preset');
-    const editor = document.getElementById('pg-editor');
-    const runBtn = document.getElementById('pg-run');
-    const statusDot = document.getElementById('pg-status-dot');
-    const statusText = document.getElementById('pg-status-text');
-    const outOutput = document.getElementById('pg-panel-output');
-    const outPython = document.getElementById('pg-panel-python');
-    const outLua = document.getElementById('pg-panel-lua');
+  interface PlaygroundPreset {
+    slug: string;
+    title: string;
+    source: string;
+  }
 
-    // Load ?sample=<slug> if provided
+  interface WorkerMessage {
+    type: string;
+    id?: number;
+    message?: string;
+    ok?: boolean;
+    stdout?: string;
+    stderr?: string;
+    pythonCode?: string;
+    luaCode?: string;
+    error?: string;
+  }
+
+  const root = document.getElementById('playground-root');
+  const workerUrl = root?.getAttribute('data-worker-url');
+  const bundleUrl = new URL(
+    root?.getAttribute('data-bundle-url') || '/sapphire-compiler.json',
+    window.location.origin,
+  ).href;
+
+  const presetsRaw = document.getElementById('playground-presets')?.textContent || '[]';
+  const presets = JSON.parse(presetsRaw) as PlaygroundPreset[];
+  const presetSelect = document.getElementById('pg-preset') as HTMLSelectElement | null;
+  const editor = document.getElementById('pg-editor') as HTMLTextAreaElement | null;
+  const runBtn = document.getElementById('pg-run') as HTMLButtonElement | null;
+  const shareBtn = document.getElementById('pg-share') as HTMLButtonElement | null;
+  const shareLabel = document.getElementById('pg-share-label');
+  const restartBtn = document.getElementById('pg-restart') as HTMLButtonElement | null;
+  const statusDot = document.getElementById('pg-status-dot');
+  const statusText = document.getElementById('pg-status-text');
+  const outOutput = document.getElementById('pg-panel-output');
+  const outPython = document.getElementById('pg-panel-python');
+  const outLua = document.getElementById('pg-panel-lua');
+
+  // Restore #code=<base64url> first, falling back to ?sample=<slug>
+  const sharedCode = extractCodeFromHash(window.location.hash);
+  if (sharedCode !== null && editor) {
+    editor.value = sharedCode;
+  } else {
     const params = new URLSearchParams(window.location.search);
     const sampleSlug = params.get('sample');
     if (sampleSlug) {
@@ -200,144 +235,184 @@ const bundleUrl = withBase('/sapphire-compiler.json');
         presetSelect.value = match.slug;
       }
     }
+  }
 
-    presetSelect?.addEventListener('change', () => {
-      const match = presets.find((p) => p.slug === presetSelect.value);
-      if (match && editor) {
-        editor.value = match.source;
+  // Tab indentation, Escape to leave editor, and Ctrl/Cmd+Enter to run
+  editor?.addEventListener('keydown', (e) => {
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const start = editor.selectionStart;
+      const end = editor.selectionEnd;
+      editor.value = `${editor.value.slice(0, start)}  ${editor.value.slice(end)}`;
+      editor.selectionStart = editor.selectionEnd = start + 2;
+    } else if (e.key === 'Escape') {
+      editor.blur();
+    } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      if (!runBtn?.disabled) runCode();
+    }
+  });
+
+  // Output tabs
+  const tabBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('.out-tab'));
+  const tabPanels = document.querySelectorAll<HTMLElement>('[data-out-panel]');
+  const activateTab = (btn: HTMLButtonElement) => {
+    const target = btn.getAttribute('data-out-tab');
+    tabBtns.forEach((b) => {
+      const active = b.getAttribute('data-out-tab') === target;
+      b.setAttribute('aria-selected', String(active));
+      b.className = active
+        ? 'out-tab rounded-md bg-[var(--accent-glow)] px-3 py-1 text-xs font-semibold text-[var(--accent-primary)]'
+        : 'out-tab rounded-md px-3 py-1 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]';
+    });
+    tabPanels.forEach((p) => {
+      p.classList.toggle('hidden', p.getAttribute('data-out-panel') !== target);
+    });
+  };
+
+  tabBtns.forEach((btn, idx) => {
+    btn.addEventListener('click', () => activateTab(btn));
+    btn.addEventListener('keydown', (e) => {
+      let nextIdx = -1;
+      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabBtns.length;
+      else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabBtns.length) % tabBtns.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = tabBtns.length - 1;
+      if (nextIdx >= 0) {
+        e.preventDefault();
+        tabBtns[nextIdx].focus();
+        activateTab(tabBtns[nextIdx]);
       }
     });
+  });
 
-    // Tab indentation, Escape to leave editor, and Ctrl/Cmd+Enter to run
-    editor?.addEventListener('keydown', (e) => {
-      if (e.key === 'Tab') {
-        e.preventDefault();
-        const start = editor.selectionStart;
-        const end = editor.selectionEnd;
-        editor.value = `${editor.value.slice(0, start)}  ${editor.value.slice(end)}`;
-        editor.selectionStart = editor.selectionEnd = start + 2;
-      } else if (e.key === 'Escape') {
-        editor.blur();
-      } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-        e.preventDefault();
-        if (!runBtn?.disabled) runCode();
+  // Share button (#code=<base64url>)
+  let shareResetTimer: number | null = null;
+  const flashShareLabel = (text: string) => {
+    if (!shareLabel) return;
+    shareLabel.textContent = text;
+    if (shareResetTimer !== null) window.clearTimeout(shareResetTimer);
+    shareResetTimer = window.setTimeout(() => {
+      if (shareLabel) shareLabel.textContent = 'Share';
+      shareResetTimer = null;
+    }, 2000);
+  };
+
+  shareBtn?.addEventListener('click', async () => {
+    if (!editor) return;
+    const hash = buildShareHash(editor.value);
+    if (hash === null) {
+      flashShareLabel('Too large');
+      return;
+    }
+    const shareUrl = `${window.location.origin}${window.location.pathname}${hash}`;
+    window.history.replaceState(null, '', shareUrl);
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      flashShareLabel('Copied!');
+    } catch {
+      flashShareLabel('URL updated');
+    }
+  });
+
+  let worker: Worker | null = null;
+  let isWorkerReady = false;
+  let runSeq = 0;
+
+  function runCode() {
+    if (!worker || !isWorkerReady || !editor || !runBtn || !outOutput) return;
+    const seq = ++runSeq;
+    runBtn.disabled = true;
+    if (statusText) statusText.textContent = 'Compiling & running...';
+    if (statusDot) statusDot.className = 'h-2 w-2 rounded-full bg-sky-400 animate-pulse';
+    outOutput.textContent = 'Running...';
+    worker.postMessage({ type: 'run', id: seq, source: editor.value });
+  }
+
+  presetSelect?.addEventListener('change', () => {
+    const match = presets.find((p) => p.slug === presetSelect.value);
+    if (match && editor) {
+      editor.value = match.source;
+      const nextUrl = `${window.location.pathname}?sample=${encodeURIComponent(match.slug)}`;
+      window.history.replaceState(null, '', nextUrl);
+      if (isWorkerReady) {
+        runCode();
       }
-    });
+    }
+  });
 
-    // Output tabs
-    const tabBtns = Array.from(document.querySelectorAll('.out-tab'));
-    const tabPanels = document.querySelectorAll('[data-out-panel]');
-    const activateTab = (btn) => {
-      const target = btn.getAttribute('data-out-tab');
-      tabBtns.forEach((b) => {
-        const active = b.getAttribute('data-out-tab') === target;
-        b.setAttribute('aria-selected', String(active));
-        b.className = active
-          ? 'out-tab rounded-md bg-[var(--accent-glow)] px-3 py-1 text-xs font-semibold text-[var(--accent-primary)]'
-          : 'out-tab rounded-md px-3 py-1 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]';
-      });
-      tabPanels.forEach((p) => {
-        p.classList.toggle('hidden', p.getAttribute('data-out-panel') !== target);
-      });
-    };
-
-    tabBtns.forEach((btn, idx) => {
-      btn.addEventListener('click', () => activateTab(btn));
-      btn.addEventListener('keydown', (e) => {
-        let nextIdx = -1;
-        if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabBtns.length;
-        else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabBtns.length) % tabBtns.length;
-        else if (e.key === 'Home') nextIdx = 0;
-        else if (e.key === 'End') nextIdx = tabBtns.length - 1;
-        if (nextIdx >= 0) {
-          e.preventDefault();
-          tabBtns[nextIdx].focus();
-          activateTab(tabBtns[nextIdx]);
-        }
-      });
-    });
-
-    const restartBtn = document.getElementById('pg-restart');
+  function spawnWorker() {
     if (!workerUrl) return;
-    let worker = null;
-    let isWorkerReady = false;
+    if (worker) {
+      worker.terminate();
+    }
+    runSeq += 1;
+    isWorkerReady = false;
+    if (runBtn) runBtn.disabled = true;
+    if (statusText) statusText.textContent = 'Initializing WebAssembly...';
+    if (statusDot) statusDot.className = 'h-2 w-2 rounded-full bg-amber-400';
 
-    function spawnWorker() {
-      if (worker) {
-        worker.terminate();
-      }
+    const w = new Worker(workerUrl);
+    worker = w;
+
+    w.onerror = (event) => {
+      if (worker !== w) return;
       isWorkerReady = false;
       if (runBtn) runBtn.disabled = true;
-      if (statusText) statusText.textContent = 'Initializing WebAssembly...';
-      if (statusDot) statusDot.className = 'h-2 w-2 rounded-full bg-amber-400';
+      if (statusText) statusText.textContent = 'Worker crashed';
+      if (statusDot) statusDot.className = 'h-2 w-2 rounded-full bg-rose-500';
+      if (outOutput) {
+        outOutput.textContent = event?.message || 'Playground worker crashed unexpectedly.';
+      }
+    };
 
-      const w = new Worker(workerUrl);
-      worker = w;
-
-      w.onerror = (event) => {
-        if (worker !== w) return;
-        isWorkerReady = false;
-        if (runBtn) runBtn.disabled = true;
-        if (statusText) statusText.textContent = 'Worker crashed';
-        if (statusDot) statusDot.className = 'h-2 w-2 rounded-full bg-rose-500';
+    w.onmessage = (event: MessageEvent<WorkerMessage>) => {
+      if (worker !== w) return;
+      const msg = event.data;
+      if (msg.type === 'status') {
+        if (statusText && msg.message) statusText.textContent = msg.message;
+      } else if (msg.type === 'ready') {
+        isWorkerReady = true;
+        if (statusText) statusText.textContent = 'Ready (Pyodide Wasm)';
+        if (statusDot) statusDot.className = 'h-2 w-2 rounded-full bg-emerald-400';
+        if (runBtn) runBtn.disabled = false;
+        runCode();
+      } else if (msg.type === 'result') {
+        if (msg.id !== undefined && msg.id !== runSeq) return;
+        if (runBtn) runBtn.disabled = !isWorkerReady;
+        if (statusText) statusText.textContent = msg.ok ? 'Execution succeeded' : 'Compilation / runtime error';
+        if (statusDot) {
+          statusDot.className = msg.ok
+            ? 'h-2 w-2 rounded-full bg-emerald-400'
+            : 'h-2 w-2 rounded-full bg-rose-500';
+        }
         if (outOutput) {
-          outOutput.textContent = event?.message || 'Playground worker crashed unexpectedly.';
+          const combined = [msg.stdout, msg.stderr].filter(Boolean).join('\n');
+          outOutput.textContent = combined || '(Program exited with no output)';
         }
-      };
-
-      w.onmessage = (event) => {
-        if (worker !== w) return;
-        const msg = event.data;
-        if (msg.type === 'status') {
-          if (statusText) statusText.textContent = msg.message;
-        } else if (msg.type === 'ready') {
-          isWorkerReady = true;
-          if (statusText) statusText.textContent = 'Ready (Pyodide Wasm)';
-          if (statusDot) statusDot.className = 'h-2 w-2 rounded-full bg-emerald-400';
-          if (runBtn) runBtn.disabled = false;
-          if (outOutput) outOutput.textContent = 'Ready!';
-        } else if (msg.type === 'result') {
-          if (runBtn) runBtn.disabled = !isWorkerReady;
-          if (statusText) statusText.textContent = msg.ok ? 'Execution succeeded' : 'Compilation / runtime error';
-          if (statusDot) {
-            statusDot.className = msg.ok
-              ? 'h-2 w-2 rounded-full bg-emerald-400'
-              : 'h-2 w-2 rounded-full bg-rose-500';
-          }
-          if (outOutput) {
-            const combined = [msg.stdout, msg.stderr].filter(Boolean).join('\n');
-            outOutput.textContent = combined || '(Program exited with no output)';
-          }
-          if (outPython) outPython.textContent = msg.pythonCode || '// No Python output';
-          if (outLua) outLua.textContent = msg.luaCode || '-- No Lua output';
-        } else if (msg.type === 'error') {
-          if (runBtn) runBtn.disabled = !isWorkerReady;
-          if (statusText) {
-            statusText.textContent = isWorkerReady ? 'Worker error' : 'Initialization failed';
-          }
-          if (statusDot) statusDot.className = 'h-2 w-2 rounded-full bg-rose-500';
-          if (outOutput) outOutput.textContent = msg.error;
+        if (outPython) outPython.textContent = msg.pythonCode || '// No Python output';
+        if (outLua) outLua.textContent = msg.luaCode || '-- No Lua output';
+      } else if (msg.type === 'error') {
+        if (msg.id !== undefined && msg.id !== runSeq) return;
+        if (runBtn) runBtn.disabled = !isWorkerReady;
+        if (statusText) {
+          statusText.textContent = isWorkerReady ? 'Worker error' : 'Initialization failed';
         }
-      };
+        if (statusDot) statusDot.className = 'h-2 w-2 rounded-full bg-rose-500';
+        if (outOutput) outOutput.textContent = msg.error || 'Unknown worker error.';
+      }
+    };
 
-      w.postMessage({ type: 'init', bundleUrl });
-    }
+    w.postMessage({ type: 'init', bundleUrl });
+  }
 
-    function runCode() {
-      if (!worker || !isWorkerReady || !editor || !runBtn || !outOutput) return;
-      runBtn.disabled = true;
-      if (statusText) statusText.textContent = 'Compiling & running...';
-      if (statusDot) statusDot.className = 'h-2 w-2 rounded-full bg-sky-400 animate-pulse';
-      outOutput.textContent = 'Running...';
-      worker.postMessage({ type: 'run', source: editor.value });
-    }
-
-    runBtn?.addEventListener('click', runCode);
-    restartBtn?.addEventListener('click', () => {
-      if (outOutput) outOutput.textContent = 'Restarting WebAssembly runtime...';
-      spawnWorker();
-    });
-
+  runBtn?.addEventListener('click', runCode);
+  restartBtn?.addEventListener('click', () => {
+    if (outOutput) outOutput.textContent = 'Restarting WebAssembly runtime...';
     spawnWorker();
-  })();
+  });
+
+  if (workerUrl) {
+    spawnWorker();
+  }
 </script>
