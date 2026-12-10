@@ -166,6 +166,7 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_live_proto_mutation": 30,
         "test_nested_struct_cow_isolation": 409920,
         "test_proto_trait_impl_in_struct_arena_map_with_if_var_dispatch": 132020,
+        "test_proto_static_factory_and_clone": 604012,
     },
     "structs_and_methods_test.sp": {
         "test_default_fields": 0,

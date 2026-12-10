@@ -139,3 +139,31 @@ func test_proto_trait_impl_in_struct_arena_map_with_if_var_dispatch(): int {
   // 13 * 10000 + 20 * 100 + 20 = 132020
   return hp10 * 10000 + hp11 * 100 + base_hp;
 }
+
+proto FactoryMob {
+  var hp: int;
+  var max_hp: int;
+  var bonus: int;
+}
+
+impl FactoryMob {
+  static func create(var arena: Arena, max_hp: int, bonus: int = 5): FactoryMob {
+    return FactoryMob {
+      hp = max_hp,
+      max_hp = max_hp,
+      bonus = bonus,
+    } in arena;
+  }
+}
+
+@test
+func test_proto_static_factory_and_clone(): int {
+  var arena = Arena();
+  var base = FactoryMob.create(arena, max_hp = 40);
+  let elite = clone base {
+    self.hp = 60;
+  };
+  base.bonus = 12;
+  // elite.hp (60) * 10000 + elite.max_hp (40) * 100 + elite.bonus (12)
+  return elite.hp * 10000 + elite.max_hp * 100 + elite.bonus;
+}

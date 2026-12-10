@@ -41,13 +41,16 @@ proto Character: Entity {
 
 // 3. Implementation block for Character
 impl Character {
-  // Python-style initializer syntax
-  func __init__(id: int, name: String, max_hp: int = 100) {
-    self.id = id;
-    self.pos = Position(x = 0.0, y = 0.0);  // Named parameter call
-    self.health = max_hp;
-    self.max_health = max_hp;
-    self.name = name;
+  // Static factory method for arena-allocated proto creation
+  static func create(var arena: Arena, id: int, name: String,
+                     max_hp: int = 100): Character {
+    return Character {
+      id = id,
+      pos = Position(x = 0.0, y = 0.0),  // Named parameter call
+      health = max_hp,
+      max_health = max_hp,
+      name = name,
+    } in arena;
   }
 
   // Immutable method by default (cannot modify self)
@@ -100,10 +103,10 @@ func main() {
 
   // Variable declarations and type inference
   // Constant binding
-  let player_one = Character(id = 1, name = "Galahad") in game_arena;
+  let player_one = Character.create(game_arena, id = 1, name = "Galahad");
   // Mutable binding
-  var player_two = Character(id = 2, name = "Lancelot",
-                             max_hp = 120) in game_arena;
+  var player_two = Character.create(game_arena, id = 2, name = "Lancelot",
+                                    max_hp = 120);
 
   // Optionals and swift-style optional unwrapping
   var target_player: Character?;
@@ -124,8 +127,9 @@ func main() {
   }
 
   // Dynamic prototypal inheritance via 'clone'
-  var prototype_enemy = Character(id = 99, name = "Goblin Minion",
-                                  max_hp = 30) in game_arena;
+  var prototype_enemy = Character.create(game_arena, id = 99,
+                                         name = "Goblin Minion",
+                                         max_hp = 30);
 
   // Clone creates a live reference delegation back to prototype_enemy
   var active_clone = clone prototype_enemy {

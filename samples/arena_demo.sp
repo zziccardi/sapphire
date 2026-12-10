@@ -1,21 +1,20 @@
 /*
  * Sample Sapphire program demonstrating arena-based memory management as
- * defined in docs/SPEC.md (Memory architecture, arenas, & smart references).
+ * defined in docs/SPEC.md (Memory architecture, arenas, and smart references).
  *
  * Key features demonstrated:
  * 1. Explicit Arenas & RAII Destruction: Creating custom Arena instances whose
- *    lexical lifecycle automatically manages allocated objects.
- * 2. Opt-in Struct Allocation: Allocating standard structs in a targeted arena
- *    using the `in` operator.
- * 3. Proto Arena Allocation: Allocating prototypal objects in explicit arenas
- *    via the `in` operator (required for all proto allocations).
- * 4. Clone Arena Propagation: Clones inheriting their prototype's arena by
+ *    lexical lifecycle automatically manages allocated proto objects.
+ * 2. Stack Structs vs. Arena Protos: Standard structs live on the stack, while
+ *    `proto` types are always allocated in an explicit mutable `Arena` via
+ *    `Proto { ... } in arena` or `static func` arena factories.
+ * 3. Clone Arena Propagation: Clones inheriting their prototype's arena by
  *    default, or overriding it via `clone ... in arena`.
- * 5. Scoped RAII Teardown: Instantiating temporary arenas in local scopes for
- *    transient allocations that are automatically freed upon scope exit.
+ * 4. Scoped RAII Teardown: Instantiating temporary arenas in local scopes for
+ *    transient proto allocations that are automatically freed upon scope exit.
  */
 
-// 1. Standard struct (opt-in arena allocation with 'in')
+// 1. Standard structs (stack-allocated values)
 struct Point {
   var x: float;
   var y: float;
@@ -45,7 +44,7 @@ impl Particle {
   }
 }
 
-// 2. Proto structures (always arena-allocated)
+// 2. Proto structures (always arena-allocated via literals or factories)
 proto Entity {
   var name: String;
   var hp: int;
@@ -53,15 +52,18 @@ proto Entity {
 }
 
 proto Enemy: Entity {
-  var damage: int;
+  var damage: int = 10;
 }
 
 impl Enemy {
-  func __init__(name: String, hp: int, pos: Point, damage: int = 10) {
-    self.name = name;
-    self.hp = hp;
-    self.pos = copy pos;
-    self.damage = damage;
+  static func create(var arena: Arena, name: String, hp: int, pos: Point,
+                     damage: int = 10): Enemy {
+    return Enemy {
+      name = name,
+      hp = hp,
+      pos = copy pos,
+      damage = damage,
+    } in arena;
   }
 
   var func take_damage(amount: int) {
@@ -74,33 +76,25 @@ impl Enemy {
 
 // Proto structure inheriting layout from Entity
 proto Boss: Entity {
-  var phase: int;
+  var phase: int = 1;
 }
 
-impl Boss {
-  func __init__(name: String, hp: int, pos: Point, phase: int = 1) {
-    self.name = name;
-    self.hp = hp;
-    self.pos = copy pos;
-    self.phase = phase;
-  }
-}
-
-// Demonstration 1: Explicit Arenas, Struct Allocation, & Clone Propagation
+// Demonstration 1: Explicit Arenas, Proto Literals, & Clone Propagation
 func demo_explicit_arenas(): int {
   // Instantiate explicit arenas with lexical lifecycles
   var level_arena = Arena();
   var combat_arena = Arena();
 
-  // Allocate a standard struct in level_arena using 'in'
-  let spawn_point = Point(x = 100.0, y = 200.0) in level_arena;
+  // Standard struct allocated on the stack
+  let spawn_point = Point(x = 100.0, y = 200.0);
 
-  // Allocate a proto instance in level_arena via constructor call
-  let base_goblin = Enemy(
-      name = "Goblin Archer",
-      hp = 50,
-      pos = spawn_point,
-      damage = 12) in level_arena;
+  // Allocate a proto instance in level_arena via literal syntax
+  let base_goblin = Enemy {
+    name = "Goblin Archer",
+    hp = 50,
+    pos = copy spawn_point,
+    damage = 12,
+  } in level_arena;
 
   // Implicit clone arena propagation: minion inherits level_arena from base
   var minion = clone base_goblin {
@@ -127,33 +121,34 @@ func demo_scoped_raii_cleanup(): float {
     // Local arena created within a nested block
     var temp_arena = Arena();
 
-    let origin = Point(x = 5.0, y = 10.0) in temp_arena;
-    let p1 = Particle(pos = origin, lifetime = 1.5) in temp_arena;
-    let p2 = Particle(pos = origin, lifetime = 2.5) in temp_arena;
+    let origin = Point(x = 5.0, y = 10.0);
+    let p1 = Particle(pos = origin, lifetime = 1.5);
+    let p2 = Particle(pos = origin, lifetime = 2.5);
 
-    let temp_boss = Boss(
-        name = "Dungeon Boss",
-        hp = 500,
-        pos = origin,
-        phase = 1) in temp_arena;
+    let temp_boss = Boss {
+      name = "Dungeon Boss",
+      hp = 500,
+      pos = copy origin,
+      phase = 1,
+    } in temp_arena;
 
     total_lifetime = p1.lifetime + p2.lifetime;
 
-    // Leaving this scope tears down temp_arena and frees all allocated
-    // instances (origin, p1, p2, temp_boss) automatically.
+    // Leaving this scope tears down temp_arena and frees temp_boss
+    // automatically.
   }
 
   return total_lifetime;
 }
 
-// Demonstration 3: Constructor Proto Allocation with Explicit Arena
-func demo_constructor_arena_allocation(): int {
+// Demonstration 3: Static Factory Proto Allocation with Explicit Arena
+func demo_factory_arena_allocation(): int {
   var dungeon_arena = Arena();
   let default_pos = Point(x = 0.0, y = 0.0);
 
-  // Protos instantiated via constructor require explicit arena via 'in'
-  let default_enemy = Enemy(name = "Default Skeleton", hp = 100,
-                            pos = default_pos) in dungeon_arena;
+  // Static factories accept `var arena: Arena` for computed proto creation
+  let default_enemy = Enemy.create(dungeon_arena, name = "Default Skeleton",
+                                   hp = 100, pos = default_pos);
 
   // Clones of default_enemy propagate into dungeon_arena automatically
   var cloned_skeleton = clone default_enemy {
@@ -168,7 +163,7 @@ func demo_constructor_arena_allocation(): int {
 // Main demo orchestrator
 func main(): int {
   let score1 = demo_explicit_arenas();
-  let score2 = demo_constructor_arena_allocation();
+  let score2 = demo_factory_arena_allocation();
   let duration = demo_scoped_raii_cleanup();
   var result = score1 + score2;
 
