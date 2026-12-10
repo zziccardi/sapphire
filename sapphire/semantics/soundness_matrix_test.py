@@ -725,20 +725,38 @@ class TestSoundnessMatrix(unittest.TestCase):
     """
     self._assert_compiles(good)
 
-    bad = """
+    good_plain_pos = """
     struct Pos { var x: int; }
     proto Goblin { var pos: Pos; }
     func steal(var out: Pos, g: Goblin) {
       out = copy g.pos;
     }
-    func bad(): int {
+    func good(): int {
       var p = Pos { x = 0 };
       {
         var a = Arena();
-        let g = Goblin { pos = Pos { x = 5 } in a } in a;
+        let g = Goblin { pos = Pos { x = 5 } } in a;
         steal(p, g);
       }
       return p.x;
+    }
+    """
+    self._assert_compiles(good_plain_pos)
+
+    bad = """
+    proto Tag { var x: int; }
+    proto Goblin { var tag: Tag; }
+    func steal(var out: Tag?, g: Goblin) {
+      out = g.tag;
+    }
+    func bad(): int {
+      var t: Tag? = none;
+      {
+        var a = Arena();
+        let g = Goblin { tag = Tag { x = 5 } in a } in a;
+        steal(t, g);
+      }
+      return 0;
     }
     """
     self._assert_compile_error(bad, "nested arena 'a'")
@@ -915,7 +933,7 @@ class TestSoundnessMatrix(unittest.TestCase):
     self._assert_compiles(good)
 
     bad_closure_point = """
-    struct Vec2 { var x: int; }
+    proto Vec2 { var x: int; }
     func bad(): Vec2 {
       var a = Arena();
       let p = Vec2 { x = 1 } in a;
@@ -1142,26 +1160,16 @@ class TestSoundnessMatrix(unittest.TestCase):
     """
     self._assert_compile_error(bad_mut, "must be declared before")
 
-  def test_fp22_explicit_copy_plain_struct_escapes_local_arena(self):
-    good = """
+  def test_fp22_non_proto_in_arena_rejected_and_squad_copy_preserves_deps(self):
+    bad_non_proto = """
     struct Point { var x: int; }
-    func good(): Point {
+    func bad(): Point {
       var a = Arena();
       let p = Point { x = 42 } in a;
       return copy p;
     }
     """
-    self._assert_compiles(good)
-
-    bad_no_copy = """
-    struct Point { var x: int; }
-    func bad(): Point {
-      var a = Arena();
-      let p = Point { x = 42 } in a;
-      return p;
-    }
-    """
-    self._assert_compile_error(bad_no_copy, "local arena 'a'")
+    self._assert_compile_error(bad_non_proto, "cannot be allocated with 'in <arena>'")
 
     bad_squad_copy = """
     proto Target { var hp: int; }

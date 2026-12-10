@@ -196,7 +196,7 @@ class ArenaChecker:
         checker=checker,
       )
     if isinstance(type_obj, StructType):
-      if type_obj.is_prototype or not is_box_check:
+      if type_obj.is_prototype:
         return True
       seen_set = set() if seen is None else seen
       struct_key = f"struct:{type_obj.defining_module or ''}:{type_obj.name}"
@@ -460,11 +460,11 @@ class ArenaChecker:
       seen_set = set() if seen is None else seen
       s_key = f"struct:{type_obj.defining_module or ''}:{type_obj.name}"
       if s_key in seen_set:
-        return set() if fields_only else {s_key}
+        return set() if (fields_only or not type_obj.is_prototype) else {s_key}
       seen_set.add(s_key)
       try:
         keys = set()
-        if not fields_only:
+        if not fields_only and type_obj.is_prototype:
           keys.add(s_key)
           for tr_name in type_obj.implemented_traits:
             keys.add(f"trait:{tr_name}")
@@ -1088,21 +1088,6 @@ class ArenaChecker:
       return _dedup_dep_entries(deps)
 
     if isinstance(node, CopyNode):
-      if checker is not None:
-        copied_t = checker.node_types.get(node.expr) or checker.node_types.get(
-          node
-        )
-        if (
-          copied_t is not None
-          and not ArenaChecker._is_proto_type(copied_t)
-          and not ArenaChecker.type_can_hold_arena_ref(
-            copied_t,
-            is_box_check=True,
-            symbol_table=symbol_table,
-            checker=checker,
-          )
-        ):
-          return []
       return ArenaChecker.collect_arena_dep_entries(
         symbol_table, node.expr, checker
       )

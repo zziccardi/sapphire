@@ -29,7 +29,6 @@ from sapphire.semantics.arena_checker import ArenaChecker
 from sapphire.semantics.collection_checker import CollectionChecker
 from sapphire.semantics.member_access_visitor import MemberAccessVisitorMixin
 from sapphire.semantics.symbol_table import (
-  ArenaType,
   ArrayType,
   CoroutineType,
   EnumType,
@@ -440,6 +439,22 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
         )
         return callee_type, None
 
+    if callee_type.is_prototype:
+      self.error(
+        f"Proto '{callee_type.name}' cannot be instantiated with constructor "
+        f"call syntax '{callee_type.name}(...)'. Use literal syntax "
+        f"'{callee_type.name} {{ ... }} in <arena>' or a 'static func' "
+        "factory instead.",
+        node=node,
+        code="E_INVALID_PROTO",
+        hint=(
+          f"Instantiate '{callee_type.name}' with "
+          f"'{callee_type.name} {{ ... }} in <arena>' or add a "
+          "'static func' factory accepting 'var arena: Arena'."
+        ),
+      )
+      return callee_type, None
+
     self.context.get_or_create_call(node).is_struct_constructor = True
     init_method = callee_type.methods.get("__init__")
     if not init_method:
@@ -452,29 +467,18 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
     self._check_arguments(
       node.arguments, signature, is_constructor=True, call_node=node
     )
-    if callee_type.is_prototype and not node.arena_expr:
-      self.error(
-        f"Proto constructor call for '{callee_type.name}' requires an "
-        "explicit arena via 'in <arena>'."
-      )
     if node.arena_expr:
-      arena_type = self.visit(node.arena_expr)
-      if not isinstance(arena_type, ArenaType):
-        self.error("Explicit arena target must be an instance of Arena.")
-      else:
-        ArenaChecker.validate_arena_mutability(
-          self.symbol_table,
-          node.arena_expr,
-          lambda msg: self.error(msg, node=node),
-          checker=self,
-        )
-        if (
-          self.is_in_init
-          and isinstance(node.arena_expr, MemberAccessNode)
-          and isinstance(node.arena_expr.receiver, IdentifierNode)
-          and node.arena_expr.receiver.name == "self"
-        ):
-          self._init_used_arena_fields.add(node.arena_expr.member)
+      self.error(
+        f"Standard struct '{callee_type.name}' cannot be allocated with "
+        "'in <arena>'; 'in <arena>' is only permitted for 'proto' types.",
+        node=node,
+        code="E_INVALID_PROTO",
+        hint=(
+          "Remove 'in <arena>' to allocate on the stack, wrap in 'Ref(...)' "
+          "or 'SharedRef(...)' for heap allocation, or declare the type with "
+          "'proto'."
+        ),
+      )
     return callee_type, signature
 
   def _check_module_var_reentrancy(

@@ -342,7 +342,7 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
     # Arena return escaping error
     with self.assertRaises(SemanticError) as ctx:
       self._check("""
-      struct Item {}
+      proto Item {}
       func test_arena_escape(): Item {
         var a = Arena();
         return Item {} in a;

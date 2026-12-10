@@ -117,6 +117,23 @@ class StructLayoutPass:
             checker.error(
               f"Circular inheritance detected involving struct '{parent_name}'."
             )
+          elif struct_type.is_prototype != parent_type.is_prototype:
+            if struct_type.is_prototype:
+              checker.error(
+                f"Proto '{node.name}' cannot inherit from non-proto struct "
+                f"'{parent_name}'; 'proto' types may only inherit from other "
+                "'proto' types (compose plain structs as fields instead).",
+                node=node,
+                code="E_INVALID_PROTO",
+              )
+            else:
+              checker.error(
+                f"Struct '{node.name}' cannot inherit from proto "
+                f"'{parent_name}'; 'struct' types may only inherit from "
+                "other 'struct' types.",
+                node=node,
+                code="E_INVALID_PROTO",
+              )
           else:
             parent_node = next(
               (s for s in structs_to_process if s.name == parent_name), None

@@ -455,31 +455,60 @@ class TestTypeCheckerProtos(TypeCheckerTestBase, unittest.TestCase):
     proto Base {
       var x: int;
     }
-    struct SubBase: Base {
+    proto SubBase: Base {
       var y: int;
     }
-    impl Base {
-      func __init__(x: int) {
-        self.x = x;
-      }
-    }
-    impl SubBase {
-      func __init__(x: int, y: int): Base(x = x) {
-        self.y = y;
-      }
-    }
     func test() {
-      let sb = SubBase(x = 10, y = 20);
+      var a = Arena();
+      let sb = SubBase { x = 10, y = 20 } in a;
       let cloned = clone sb;
     }
     """
     self._check(code)
 
+    # Struct inheriting from proto is rejected
+    with self.assertRaises(SemanticError) as ctx1:
+      self._check("""
+      proto Base { var x: int; }
+      struct SubBase: Base { var y: int; }
+      """)
+    self.assertIn("Struct 'SubBase' cannot inherit from proto 'Base'", str(ctx1.exception))
+
+    # Proto inheriting from non-proto struct is rejected
+    with self.assertRaises(SemanticError) as ctx2:
+      self._check("""
+      struct PlainBase { var x: int; }
+      proto SubProto: PlainBase { var y: int; }
+      """)
+    self.assertIn("Proto 'SubProto' cannot inherit from non-proto struct 'PlainBase'", str(ctx2.exception))
+
+    # Generic struct/proto mixed inheritance is rejected
+    with self.assertRaises(SemanticError) as ctx3:
+      self._check("""
+      struct PlainBase { var x: int; }
+      proto GenProto<T>: PlainBase { var v: T; }
+      func test() {
+        var a = Arena();
+        let p = GenProto<int> { x = 1, v = 2 } in a;
+      }
+      """)
+    self.assertIn("cannot inherit from non-proto struct 'PlainBase'", str(ctx3.exception))
+
+    with self.assertRaises(SemanticError) as ctx4:
+      self._check("""
+      proto ProtoBase { var x: int; }
+      struct GenStruct<T>: ProtoBase { var v: T; }
+      func test() {
+        let s = GenStruct<int> { x = 1, v = 2 };
+      }
+      """)
+    self.assertIn("cannot inherit from proto 'ProtoBase'", str(ctx4.exception))
+
   def test_arena_type_checking(self):
     """Verifies semantic type checking of explicit arenas and escape analysis."""
     # 1. Valid allocation inside explicit arena
     code_valid = """
-    struct Point {
+    proto Point {
       var x: int;
     }
     func test() {
@@ -489,9 +518,22 @@ class TestTypeCheckerProtos(TypeCheckerTestBase, unittest.TestCase):
     """
     self._check(code_valid)
 
-    # 2. Invalid arena type expression in struct init
+    # 1b. Non-proto struct cannot use 'in <arena>'
+    with self.assertRaises(SemanticError) as ctx_non_proto:
+      self._check("""
+      struct Point {
+        var x: int;
+      }
+      func test() {
+        var my_arena = Arena();
+        let p = Point { x = 10 } in my_arena;
+      }
+      """)
+    self.assertIn("Standard struct 'Point' cannot be allocated with 'in <arena>'", str(ctx_non_proto.exception))
+
+    # 2. Invalid arena type expression in proto init
     code_invalid_type = """
-    struct Point {
+    proto Point {
       var x: int;
     }
     func test() {
@@ -550,7 +592,7 @@ class TestTypeCheckerProtos(TypeCheckerTestBase, unittest.TestCase):
 
     # 4. Escape check: assign local arena reference to outer variable
     code_escape_assign = """
-    struct Point {
+    proto Point {
       var x: int;
     }
     func escape() {
@@ -579,7 +621,7 @@ class TestTypeCheckerProtos(TypeCheckerTestBase, unittest.TestCase):
 
     # 6. Safe allocation in parent scope's arena inside nested scope (triggers _is_descendant_scope returning False)
     code_parent_arena = """
-    struct Point {
+    proto Point {
       var x: int;
     }
     func test() {
@@ -593,13 +635,13 @@ class TestTypeCheckerProtos(TypeCheckerTestBase, unittest.TestCase):
 
     # 7. Escape check: assign local arena reference to member of outer variable
     code_member_escape = """
-    struct Point {
+    proto Point {
       var x: int;
     }
     struct Outer {
       var pt: Point;
     }
-    func escape(out: Outer) {
+    func escape(var out: Outer) {
       {
         var local_arena = Arena();
         let p = Point { x = 10 } in local_arena;
@@ -636,8 +678,8 @@ class TestTypeCheckerProtos(TypeCheckerTestBase, unittest.TestCase):
     init_expr = StructInitializerNode("Point", [], arena_expr=IdentifierNode("local_arena"))
     node = VarDeclNode(is_mutable=False, name="escaped_var", val_type=None, expr=init_expr)
 
-    # We must define Point type so it doesn't fail on Point lookup
-    checker.symbol_table.define_type("Point", StructType("Point"))
+    # Define Point as a proto type so it tests escape analysis directly
+    checker.symbol_table.define_type("Point", StructType("Point", is_prototype=True))
 
     checker.visit(node)
     self.assertTrue(any("in outer scope cannot hold a reference to an object allocated in nested arena" in err for err in checker.errors))
@@ -677,8 +719,8 @@ class TestTypeCheckerProtos(TypeCheckerTestBase, unittest.TestCase):
       """)
     self.assertIn("Proto instantiation of 'Goblin' requires an explicit arena", str(ctx.exception))
 
-  def test_proto_constructor_requires_explicit_arena(self):
-    """Verifies that invoking a proto constructor without an arena raises a SemanticError."""
+  def test_proto_init_and_constructor_syntax_disallowed(self):
+    """Verifies that __init__ and constructor call syntax are disallowed on proto types."""
     with self.assertRaises(SemanticError) as ctx:
       self._check("""
       proto Goblin {
@@ -693,27 +735,94 @@ class TestTypeCheckerProtos(TypeCheckerTestBase, unittest.TestCase):
         let g = Goblin(hp = 50);
       }
       """)
-    self.assertIn("Proto constructor call for 'Goblin' requires an explicit arena", str(ctx.exception))
+    self.assertIn("Constructor '__init__' cannot be defined on 'proto' 'Goblin'", str(ctx.exception))
+    self.assertIn("Proto 'Goblin' cannot be instantiated with constructor call syntax 'Goblin(...)'", str(ctx.exception))
 
-  def test_proto_allocations_with_explicit_arena_succeed(self):
-    """Verifies that proto initializer and constructor calls with 'in <arena>' pass type checking."""
+    # Generic proto __init__ is also rejected
+    with self.assertRaises(SemanticError) as ctx_gen:
+      self._check("""
+      proto Box<T> {
+        var val: T;
+      }
+      impl<T> Box<T> {
+        func __init__(val: T) {
+          self.val = val;
+        }
+      }
+      """)
+    self.assertIn("Constructor '__init__' cannot be defined on 'proto' 'Box'", str(ctx_gen.exception))
+
+  def test_proto_allocations_and_static_factory_succeed(self):
+    """Verifies proto literals, clones, and static func arena factories pass and enforce escape checks."""
     self._check("""
     proto Goblin {
       var hp: int;
+      var max_hp: int;
     }
     impl Goblin {
-      func __init__(hp: int) {
-        self.hp = hp;
+      static func create(var arena: Arena, max_hp: int = 100): Goblin {
+        return Goblin { hp = max_hp, max_hp = max_hp } in arena;
       }
     }
-    func test() {
+    func test(): int {
       var a = Arena();
-      let g1 = Goblin(hp = 50) in a;
+      let g1 = Goblin.create(a, max_hp = 50);
       let g2 = clone g1 {
-        self.hp = 100;
+        self.hp = 25;
       };
+      return g1.hp + g2.hp;
     }
     """)
+
+    # Factory-returned proto cannot escape local arena
+    with self.assertRaises(SemanticError) as ctx_esc:
+      self._check("""
+      proto Goblin { var hp: int; }
+      impl Goblin {
+        static func create(var arena: Arena, hp: int): Goblin {
+          return Goblin { hp = hp } in arena;
+        }
+      }
+      func escape(): Goblin {
+        var a = Arena();
+        return Goblin.create(a, 50);
+      }
+      """)
+    self.assertIn("local arena 'a'", str(ctx_esc.exception))
+
+    # Factory-returned proto is invalidated when arena is reassigned
+    with self.assertRaises(SemanticError) as ctx_reset:
+      self._check("""
+      proto Goblin { var hp: int; }
+      impl Goblin {
+        static func create(var arena: Arena, hp: int): Goblin {
+          return Goblin { hp = hp } in arena;
+        }
+      }
+      func stale(): int {
+        var a = Arena();
+        let g = Goblin.create(a, 50);
+        a = Arena();
+        return g.hp;
+      }
+      """)
+    self.assertIn("reassigned", str(ctx_reset.exception))
+
+    # Factory-returned proto cannot be boxed in Ref
+    with self.assertRaises(SemanticError) as ctx_box:
+      self._check("""
+      proto Goblin { var hp: int; }
+      impl Goblin {
+        static func create(var arena: Arena, hp: int): Goblin {
+          return Goblin { hp = hp } in arena;
+        }
+      }
+      func bad_box() {
+        var a = Arena();
+        let r = Ref(Goblin.create(a, 50));
+      }
+      """)
+    self.assertIn("Cannot box arena-dependent value", str(ctx_box.exception))
 
   def test_function_call_with_in_arena_rejected(self):
     """Verifies that standard function calls cannot have an 'in <arena>' clause."""
