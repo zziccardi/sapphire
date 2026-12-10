@@ -595,8 +595,8 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
 
   def test_smart_ref_constructor_errors_and_edge_cases(self):
     """Verifies compile-time validation for Ref, SharedRef, and WeakRef constructors."""
-    # 1. Ref() in arena rejected
-    with self.assertRaises(SemanticError) as ctx:
+    # 1. Ref() in arena rejected at parse time (calls have no 'in <arena>' clause)
+    with self.assertRaises(SyntaxError):
       self._check("""
       struct Box { var v: int; }
       func test() {
@@ -604,7 +604,6 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         let r = Ref(Box { v = 1 }) in a;
       }
       """)
-    self.assertIn("Ref() allocations cannot specify an 'in <arena>' clause.", str(ctx.exception))
 
     # 2. Ref() wrong arity
     with self.assertRaises(SemanticError) as ctx:
@@ -625,8 +624,8 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
     checker.visit_CallNode(call_ref_mismatch)
     self.assertTrue(any("Ref<int> expected argument of type 'int', got 'String'." in e for e in checker.errors))
 
-    # 4. SharedRef() in arena rejected
-    with self.assertRaises(SemanticError) as ctx:
+    # 4. SharedRef() in arena rejected at parse time (calls have no 'in <arena>' clause)
+    with self.assertRaises(SyntaxError):
       self._check("""
       struct Box { var v: int; }
       func test() {
@@ -634,7 +633,6 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         let s = SharedRef(Box { v = 1 }) in a;
       }
       """)
-    self.assertIn("SharedRef() allocations cannot specify an 'in <arena>' clause.", str(ctx.exception))
 
     # 5. SharedRef() wrong arity
     with self.assertRaises(SemanticError) as ctx:

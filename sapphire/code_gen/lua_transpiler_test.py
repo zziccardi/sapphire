@@ -103,7 +103,6 @@ class TestLuaTranspiler(unittest.TestCase):
 
     # CallNode calling struct constructor with multiple args (named & positional)
     transpiler.visit(CallNode(IdentifierNode("Point"), [ArgumentNode("x", LiteralNode(1, "int")), ArgumentNode(None, LiteralNode(2, "int"))]))
-    transpiler.visit(CallNode(IdentifierNode("Point"), [ArgumentNode("x", LiteralNode(1, "int"))], arena_expr=IdentifierNode("my_arena")))
 
     # CallNode static method on struct name vs instance call
     transpiler.visit(CallNode(MemberAccessNode(IdentifierNode("Point"), "create", False), [ArgumentNode(None, LiteralNode(1, "int")), ArgumentNode(None, LiteralNode(2, "int"))]))
@@ -129,7 +128,6 @@ class TestLuaTranspiler(unittest.TestCase):
     self.assertIn("-- pass", output)
     self.assertIn('10 .. "items"', output)
     self.assertIn("Point.init({x = 1, [2] = 2})", output)
-    self.assertIn("my_arena:register(Point.init({x = 1}))", output)
     self.assertIn("Point.create(1, 2)", output)
     self.assertIn("pt:get_x()", output)
     self.assertIn("my_arena:register(Point.init({x = 1, [2] = 2}))", output)
@@ -444,14 +442,9 @@ class TestLuaTranspiler(unittest.TestCase):
     proto Monster {
       var hp: int;
     }
-    impl Monster {
-      func __init__(h: int) {
-        self.hp = h;
-      }
-    }
     func test_clone() {
       var arena = Arena();
-      var base = Monster(h = 100) in arena;
+      var base = Monster { hp = 100 } in arena;
       var sub = clone base {
         self.hp = 80;
       };
@@ -1092,7 +1085,7 @@ class TestLuaTranspiler(unittest.TestCase):
 
     # Arena destruction inside match return
     arena_ret = """
-    struct Item {}
+    proto Item {}
     func test_arena(): int {
       var a = Arena();
       let _item = Item {} in a;

@@ -598,9 +598,6 @@ class LuaExprMixin(_LuaTranspilerBase):
     )
     c_res = self.get_call_resolution(node)
     if (c_res is not None and c_res.is_struct_constructor) or is_local_struct:
-      if node.arena_expr:
-        self.visit(node.arena_expr)
-        self.emit(":register(")
       resolved_exprs = c_res.resolved_arguments if c_res is not None else None
       if resolved_exprs is not None:
         needs_temps = bool(
@@ -631,8 +628,6 @@ class LuaExprMixin(_LuaTranspilerBase):
             self.emit(f"[{idx + 1}] = ")
           self._emit_opt_wrapped(arg.expr)
         self.emit("})")
-      if node.arena_expr:
-        self.emit(")")
       return
 
     self._record_consumed_call_moves(node.arguments)
@@ -665,10 +660,6 @@ class LuaExprMixin(_LuaTranspilerBase):
       self.visit(node.callee.receiver)
       self.emit("))")
       return
-
-    if node.arena_expr:
-      self.visit(node.arena_expr)
-      self.emit(":register(")
 
     if isinstance(node.callee, MemberAccessNode):
       from sapphire.semantics.types import (
@@ -740,8 +731,6 @@ class LuaExprMixin(_LuaTranspilerBase):
             node, len(resolved_exprs)
           )
           self.emit(f"return _f({', '.join(temp_args)}) end)()")
-        if node.arena_expr:
-          self.emit(")")
         return
       sep = ":" if use_colon else "."
       if unwrap_smart_ref:
@@ -757,8 +746,6 @@ class LuaExprMixin(_LuaTranspilerBase):
       self.emit("; ")
       temp_args = self._format_reordered_slot_temps(node, len(resolved_exprs))
       self.emit(f"return _f({', '.join(temp_args)}) end)()")
-      if node.arena_expr:
-        self.emit(")")
       return
     else:
       self.visit(node.callee)
@@ -766,8 +753,6 @@ class LuaExprMixin(_LuaTranspilerBase):
 
     self._emit_lua_call_args_list(resolved_exprs, node)
     self.emit(")")
-    if node.arena_expr:
-      self.emit(")")
 
   def visit_MemberAccessNode(self, node: MemberAccessNode) -> None:
     if id(node) in self._lifted_short_circuits:

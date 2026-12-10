@@ -620,15 +620,6 @@ class SapphireListener(ParseTreeListener):
         pass
 
 
-    # Enter a parse tree produced by SapphireParser#CallExpr.
-    def enterCallExpr(self, ctx:SapphireParser.CallExprContext):
-        pass
-
-    # Exit a parse tree produced by SapphireParser#CallExpr.
-    def exitCallExpr(self, ctx:SapphireParser.CallExprContext):
-        pass
-
-
     # Enter a parse tree produced by SapphireParser#MoveExpr.
     def enterMoveExpr(self, ctx:SapphireParser.MoveExprContext):
         pass

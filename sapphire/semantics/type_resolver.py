@@ -1200,8 +1200,6 @@ class TypeResolverMixin(_TypeCheckerBase):
         mark_read(node.name, node)
         return
       if isinstance(node, CallNode):
-        if node.arena_expr is not None:
-          mark_write(node.arena_expr, node)
         recv_struct: str | None = None
         if isinstance(node.callee, IdentifierNode):
           callee_name = node.callee.name

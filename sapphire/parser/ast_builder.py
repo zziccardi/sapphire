@@ -1007,19 +1007,6 @@ class ASTBuilder(SapphireVisitor):
     index = self.visit(ctx.expression())
     return IndexExprNode(array, index)
 
-  def visitCallExpr(self, ctx: Any) -> CallNode:
-    callee = self.visit(ctx.postfixExpression(0))
-    type_args = (
-      self.visitTypeArgumentList(ctx.typeArgumentList())
-      if ctx.typeArgumentList()
-      else []
-    )
-    args = self.visit(ctx.argumentList()) if ctx.argumentList() else []
-    arena_expr = (
-      self.visit(ctx.postfixExpression(1)) if ctx.IN() is not None else None
-    )
-    return CallNode(callee, args, type_args=type_args, arena_expr=arena_expr)
-
   def visitArgumentList(
     self, ctx: Any
   ) -> list[ArgumentNode]:

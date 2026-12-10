@@ -968,21 +968,13 @@ class ArenaChecker:
         isinstance(node.callee, IdentifierNode) and node.callee.name == "Arena"
       ):
         return []
-      if node.arena_expr:
-        resolved = ArenaChecker._resolve_arena_target(
-          symbol_table, node.arena_expr
-        )
-        if resolved:
-          deps.append((resolved[0], resolved[2], resolved[1]))
 
       ret_type = checker.node_types.get(node) if checker is not None else None
       call_res = (
         checker.context.get_call(node) if checker is not None else None
       )
       is_stack_ctor = bool(
-        call_res is not None
-        and call_res.is_struct_constructor
-        and not node.arena_expr
+        call_res is not None and call_res.is_struct_constructor
       )
 
       def _can_transfer(src_expr: ASTNode) -> bool:
@@ -1234,12 +1226,6 @@ class ArenaChecker:
         isinstance(node.callee, IdentifierNode) and node.callee.name == "Arena"
       ):
         return []
-      if node.arena_expr:
-        resolved = ArenaChecker._resolve_arena_target(
-          symbol_table, node.arena_expr
-        )
-        if resolved:
-          return [(resolved[0], resolved[2], resolved[1])]
       if checker is not None:
         expr_type = checker.node_types.get(node)
         if ArenaChecker._is_proto_type(expr_type):

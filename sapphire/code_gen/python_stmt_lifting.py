@@ -556,9 +556,6 @@ class PythonStmtLiftingMixin(_PythonTranspilerBase):
     res_var = self._next_temp_name("_vcall")
     self.newline()
     self.emit(f"{res_var} = ")
-    if node.arena_expr:
-      self.visit(node.arena_expr)
-      self.emit(".register(")
     self.visit(node.callee)
     self.emit("(")
     for idx, (arg, p_idx) in enumerate(
@@ -574,8 +571,6 @@ class PythonStmtLiftingMixin(_PythonTranspilerBase):
         p_t = param_types[p_idx] if p_idx < len(param_types) else None
         self._emit_nested_opt_wrapped_py(arg.expr, p_t)
     self.emit(")")
-    if node.arena_expr:
-      self.emit(")")
 
     for wb in writebacks:
       kind = wb[0]

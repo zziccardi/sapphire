@@ -210,7 +210,11 @@ def rewrite_syntax_error(
     )
 
   # 4. Arrow typo `=>` instead of `->`.
-  if tok_text == "=>" or (prev_text == "=" and tok_text == ">"):
+  if (
+    tok_text == "=>"
+    or (prev_text == "=" and tok_text == ">")
+    or (tok_text == "=" and next_text == ">")
+  ):
     return (
       "Unexpected '=>'. Use '->' in Sapphire match arms and function/lambda "
       "signatures.",

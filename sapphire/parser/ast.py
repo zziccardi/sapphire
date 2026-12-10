@@ -1023,7 +1023,6 @@ class CallNode(ExprNode):
   callee: ASTNode
   arguments: list[ArgumentNode]
   type_args: list[TypeNode] = field(default_factory=list)
-  arena_expr: ASTNode | None = None
 
   def __post_init__(self) -> None:
     if self.type_args is None:

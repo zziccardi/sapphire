@@ -825,8 +825,8 @@ class TestTypeCheckerProtos(TypeCheckerTestBase, unittest.TestCase):
     self.assertIn("Cannot box arena-dependent value", str(ctx_box.exception))
 
   def test_function_call_with_in_arena_rejected(self):
-    """Verifies that standard function calls cannot have an 'in <arena>' clause."""
-    with self.assertRaises(SemanticError) as ctx:
+    """Verifies that function calls cannot have an 'in <arena>' clause (rejected by grammar)."""
+    with self.assertRaises(SyntaxError):
       self._check("""
       func compute(x: int): int {
         return x * 2;
@@ -836,7 +836,6 @@ class TestTypeCheckerProtos(TypeCheckerTestBase, unittest.TestCase):
         let r = compute(5) in a;
       }
       """)
-    self.assertIn("The 'in <arena>' clause can only be used on struct/proto instantiations and clone expressions.", str(ctx.exception))
 
   def test_proto_let_mutability_and_var_param_enforcement(self):
     """Verifies that let-bound proto instances cannot mutate fields, invoke var func, or be passed to var parameters."""

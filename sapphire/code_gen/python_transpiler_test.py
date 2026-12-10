@@ -172,17 +172,11 @@ class TestPythonTranspiler(unittest.TestCase):
     code = """
     proto Item {
       var price: int;
-      var stock: int;
-    }
-    impl Item {
-      func __init__(p: int) {
-        self.price = p;
-        self.stock = 10;
-      }
+      var stock: int = 10;
     }
     func test_delegation(): [int] {
       var a = Arena();
-      var base = Item(p = 100) in a;
+      var base = Item { price = 100 } in a;
       var promo_item = clone base {
         self.price = 80;
       };
@@ -223,19 +217,19 @@ class TestPythonTranspiler(unittest.TestCase):
     self.assertEqual(result, [6, 60])
 
   def test_proto_explicit_arena_execution(self):
-    """Verifies that proto constructor and struct initializer with explicit arenas compile and execute properly."""
+    """Verifies that proto literal and static factory with explicit arenas compile and execute properly."""
     code = """
     proto Entity {
       var hp: int;
     }
     impl Entity {
-      func __init__(hp: int) {
-        self.hp = hp;
+      static func create(var arena: Arena, hp: int): Entity {
+        return Entity { hp = hp } in arena;
       }
     }
     func run_proto_test(): int {
       var a = Arena();
-      let e1 = Entity(hp = 75) in a;
+      let e1 = Entity.create(a, hp = 75);
       let e2 = clone e1 {
         self.hp = 120;
       };
@@ -377,12 +371,6 @@ class TestPythonTranspiler(unittest.TestCase):
       var x: int;
       var y: int;
     }
-    impl Base {
-      func __init__() {
-        self.x = 1;
-        self.y = 2;
-      }
-    }
     func multiply(a: int, b: int = 2): int {
       if a > 10 {
         return a * b;
@@ -394,7 +382,7 @@ class TestPythonTranspiler(unittest.TestCase):
     }
     func test_features(): int {
       var a = Arena();
-      let b1 = Base() in a;
+      let b1 = Base { x = 1, y = 2 } in a;
       let b2 = clone b1 {
         self.x = 10;
         self.y = 20;
@@ -503,15 +491,9 @@ class TestPythonTranspiler(unittest.TestCase):
     proto Character: GameObject {
       var health: int;
     }
-    impl Character {
-      func __init__(id_val: int, hp: int) {
-        self.id = id_val;
-        self.health = hp;
-      }
-    }
     func test_inherited_cloning(): [int] {
       var a = Arena();
-      var base = Character(id_val = 1, hp = 100) in a;
+      var base = Character { id = 1, health = 100 } in a;
       var derived_clone = clone base {
         self.health = 80;
       };
@@ -537,15 +519,10 @@ class TestPythonTranspiler(unittest.TestCase):
     proto Player {
       var weapon: Weapon;
     }
-    impl Player {
-      func __init__(w: Weapon) {
-        self.weapon = w;
-      }
-    }
     func run_cow_test(): [int] {
       var a = Arena();
       var original_weapon = Weapon { damage = 10 } in a;
-      var base_player = Player(w = original_weapon) in a;
+      var base_player = Player { weapon = original_weapon } in a;
       var clone_player = clone base_player in a;
 
       // Mutating clone player's weapon damage
@@ -598,7 +575,7 @@ class TestPythonTranspiler(unittest.TestCase):
     proto Enemy {
       var hp: int;
     }
-    struct Point {
+    proto Point {
       var x: int;
     }
 
@@ -611,7 +588,7 @@ class TestPythonTranspiler(unittest.TestCase):
       // Explicit clone arena override
       let cloned_override = clone base in other_arena;
 
-      // Explicit struct allocation in arena
+      // Explicit proto allocation in arena
       let pt = Point { x = 42 } in my_arena;
 
       return [cloned.hp, pt.x, cloned_override.hp];
@@ -3263,7 +3240,7 @@ class TestPhase5PythonFixes(unittest.TestCase):
     src = """
     var base_inits: int = 0;
 
-    struct PlainBase {
+    proto PlainBase {
       var x: int = 5;
     }
 

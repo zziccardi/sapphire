@@ -355,11 +355,6 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
     box_name = "SharedRef" if is_shared else "Ref"
     box_cls = SharedRefType if is_shared else RefType
 
-    if node.arena_expr:
-      self.error(
-        f"{box_name}() allocations cannot specify an 'in <arena>' clause.",
-        node=node,
-      )
     if len(node.arguments) != 1:
       self.error(
         f"{box_name}() constructor expects 1 argument, got "
@@ -467,18 +462,6 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
     self._check_arguments(
       node.arguments, signature, is_constructor=True, call_node=node
     )
-    if node.arena_expr:
-      self.error(
-        f"Standard struct '{callee_type.name}' cannot be allocated with "
-        "'in <arena>'; 'in <arena>' is only permitted for 'proto' types.",
-        node=node,
-        code="E_INVALID_PROTO",
-        hint=(
-          "Remove 'in <arena>' to allocate on the stack, wrap in 'Ref(...)' "
-          "or 'SharedRef(...)' for heap allocation, or declare the type with "
-          "'proto'."
-        ),
-      )
     return callee_type, signature
 
   def _check_module_var_reentrancy(
@@ -820,11 +803,6 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       if not isinstance(callee_type, FunctionType):
         self.error("Target is not callable.", node=node.callee)
         return PrimitiveType("none")
-      if node.arena_expr:
-        self.error(
-          "The 'in <arena>' clause can only be used on struct/proto "
-          "instantiations and clone expressions."
-        )
       signature = callee_type
       callee_res = (
         self.context.get_member(node.callee)

@@ -227,13 +227,12 @@ class TestASTBuilder(unittest.TestCase):
 
 
   def test_arena_parsing(self):
-    """Verifies parsing of struct initializer, constructor call, and clone expressions with explicit arenas."""
+    """Verifies parsing of proto literal and clone expressions with explicit arenas and rejection of call-in-arena."""
     ast = self._get_ast("""
     let x = Point { x = 10 } in my_arena;
     let y = clone base in other_arena;
-    let z = Enemy(hp = 100) in third_arena;
     """)
-    self.assertEqual(len(ast.declarations), 3)
+    self.assertEqual(len(ast.declarations), 2)
 
     decl1 = ast.declarations[0]
     self.assertIsInstance(decl1.expr, StructInitializerNode)
@@ -243,9 +242,9 @@ class TestASTBuilder(unittest.TestCase):
     self.assertIsInstance(decl2.expr, CloneNode)
     self.assertEqual(decl2.expr.arena_expr.name, "other_arena")
 
-    decl3 = ast.declarations[2]
-    self.assertIsInstance(decl3.expr, CallNode)
-    self.assertEqual(decl3.expr.arena_expr.name, "third_arena")
+    # Call expressions do not support trailing 'in <arena>'
+    with self.assertRaises(SyntaxError):
+      self._get_ast("let z = Enemy(hp = 100) in third_arena;")
 
   def test_enum_declaration(self):
     """Verifies parsing of enum declarations with auto and explicit values and trailing commas."""
@@ -1052,25 +1051,25 @@ class TestASTBuilder(unittest.TestCase):
     """Verifies tight precedence for 'in <arena>' suffixes and 'clone' operands."""
     from sapphire.parser.ast import CloneNode, IndexExprNode, MemberAccessNode
 
-    # CallExpr in arena == none
-    ast1 = self._get_ast("let b = Enemy() in arena == none;")
+    # StructInitializer in arena == none
+    ast1 = self._get_ast("let b = Enemy {} in arena == none;")
     expr1 = ast1.declarations[0].exprs[0]
     self.assertIsInstance(expr1, BinaryOpNode)
     self.assertEqual(expr1.op, "==")
-    self.assertIsInstance(expr1.left, CallNode)
+    self.assertIsInstance(expr1.left, StructInitializerNode)
     self.assertIsInstance(expr1.left.arena_expr, IdentifierNode)
     self.assertEqual(expr1.left.arena_expr.name, "arena")
 
-    # CallExpr in self.arena + 1
-    ast2 = self._get_ast("let x = Enemy() in self.arena + 1;")
+    # StructInitializer in self.arena + 1
+    ast2 = self._get_ast("let x = Enemy {} in self.arena + 1;")
     expr2 = ast2.declarations[0].exprs[0]
     self.assertIsInstance(expr2, BinaryOpNode)
     self.assertEqual(expr2.op, "+")
-    self.assertIsInstance(expr2.left, CallNode)
+    self.assertIsInstance(expr2.left, StructInitializerNode)
     self.assertIsInstance(expr2.left.arena_expr, MemberAccessNode)
     self.assertEqual(expr2.left.arena_expr.member, "arena")
 
-    # StructInitializer in arena == none
+    # StructInitializer in arenas[0] == none
     ast3 = self._get_ast("let b = Enemy { x = 1 } in arenas[0] == none;")
     expr3 = ast3.declarations[0].exprs[0]
     self.assertIsInstance(expr3, BinaryOpNode)
