@@ -764,7 +764,7 @@ var my_arena = Arena();
 
 | Mechanism / syntax | Description |
 | :--- | :--- |
-| **Targeted allocation (`in`)** | `let p = Point { x = 1.0, y = 2.0 } in my_arena;`<br>`let e = Enemy { hp = 100 } in my_arena;`<br>`let c = clone base_goblin in my_arena;`<br>Directs object memory allocation into an explicit mutable `Arena` instance. Protos strictly require targeting an explicit `Arena`. |
+| **Targeted allocation (`in`)** | `let e = Enemy { hp = 100 } in my_arena;`<br>`let c = clone base_goblin in my_arena;`<br>Directs `proto` allocation into an explicit mutable `Arena` instance. Only `proto` literals and `clone` expressions accept `in <arena>` (standard `struct`s live on the stack or in `Ref<T>`/`SharedRef<T>`). |
 | **Scope-bound RAII teardown** | Explicit arenas have lexical lifecycles. When an `Arena` variable exits its enclosing block (or is replaced), the runtime invokes `__del__()` in reverse allocation (LIFO) order on registered destructible objects and frees all arena memory. |
 | **Clone arena propagation** | When cloning a prototype object (`clone base`), the cloned instance automatically inherits the arena of the original prototype unless explicitly overridden with `in` (where `base`'s arena must outlive the target arena). |
 
@@ -805,13 +805,13 @@ func demo_arena() {
   // Create an explicit mutable arena
   var level_arena = Arena();
 
-  // Allocate a struct inside level_arena
-  let spawn_pos = Point { x = 10.0, y = 20.0 } in level_arena;
+  // Standard structs are allocated on the stack
+  let spawn_pos = Point { x = 10.0, y = 20.0 };
 
   // Allocate a proto object inside level_arena
   let boss = Enemy {
     hp = 500,
-    pos = spawn_pos,
+    pos = copy spawn_pos,
   } in level_arena;
 
   // Clone inherits level_arena automatically
@@ -822,14 +822,15 @@ func demo_arena() {
   {
     // Local temporary arena
     var temp_arena = Arena();
-    let temp_point = Point { x = 0.0, y = 0.0 } in temp_arena;
+    let scout = Enemy {
+      hp = 40,
+      pos = Point { x = 0.0, y = 0.0 },
+    } in temp_arena;
 
-    // Leaving this block automatically tears down temp_arena and frees
-    // temp_point
+    // Leaving this block automatically tears down temp_arena and frees scout
   }
 
-  // Leaving demo_arena tears down level_arena, deallocating spawn_pos, boss,
-  // and minion
+  // Leaving demo_arena tears down level_arena, deallocating boss and minion
 }
 ```
 
@@ -1144,7 +1145,7 @@ func demo_math() {
 | **`Array`** | Collection type | `[T]`, `[T; N]` | Sequential element collections with 0-based indexing |
 | **`Map`** | Collection type | `[K: V]` | Key–value associative lookup (`K`: String, int, or enum) |
 | **`Range`** | Iteration type | `Range` (constructed via `range(...)`) | Type returned by `range()` for numeric iteration |
-| **`Arena`** | Memory manager | `Arena()`, `expr in arena` | Scope-bound RAII memory allocation & safety control |
+| **`Arena`** | Memory manager | `Arena()`, `Proto { ... } in arena`, `clone ... in arena` | Scope-bound RAII memory allocation & safety control for `proto` types |
 | **`Ref`** | Smart pointer | `Ref(T)`, `Ref<T>` | Unique move-only heap ownership |
 | **`SharedRef`** | Smart pointer | `SharedRef(T)`, `SharedRef<T>` | Reference-counted shared heap ownership |
 | **`WeakRef`** | Smart pointer | `WeakRef<T>` | Non-owning weak reference for cycle-breaking |

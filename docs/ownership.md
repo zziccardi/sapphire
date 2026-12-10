@@ -435,7 +435,10 @@ Sapphire provides **lexical `Arena`s** for this:
 
 1. Declare `var arena = Arena();`.
 2. Allocate `proto` instances inside it using `Goblin { hp = 20 } in arena` (or
-   `clone base { self.hp = 50; } in arena`).
+   `clone base { self.hp = 50; } in arena`, or a `static func` factory
+   accepting `var arena: Arena`). `in <arena>` is strictly for `proto` types—
+   standard `struct` values live on the stack or in `Ref<T>`/`SharedRef<T>`,
+   and `proto` types do not define `__init__` constructors.
 3. Every `proto` allocated in `arena` lives as long as `arena` lives and is
    freed all at once when `arena`'s scope exits.
 4. Clones delegate unmodified fields to their parent template; mutating a
@@ -459,9 +462,10 @@ the compiler prevents **arena escapes** (`E_ARENA_ESCAPE`):
 * Traits implemented by `proto` types must be annotated `@arena_safe` so the
   compiler knows trait values of that type cannot be stored into long-lived
   heap containers.
-* Deep-copying a plain non-`proto` struct allocated `in arena` via `copy p`
-  creates an independent stack value that may safely escape the arena—provided
-  its fields hold no `proto` handles.
+* Deep-copying a plain `struct` field out of a `proto` (`copy enemy.pos`)
+  yields an independent stack value that may safely escape the arena, whereas
+  copying a `struct` that holds a `proto` handle preserves that handle's arena
+  dependency.
 * Resetting a frame arena (`frame_arena = Arena();`) inside a loop is allowed
   once any outer variables holding references into it are rebound or cleared
   (for example, `items.clear()`).

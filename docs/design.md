@@ -243,7 +243,10 @@ Instead of per-member visibility keywords (`public`, `private`, `protected`,
    `Point { x = 1.0, y = 2.0 }` and mutated directly on `var` bindings. Adding
    an `__init__` constructor opts into encapsulation: external modules must
    construct instances through `StructName(...)` and mutate state through
-   explicit `var func` methods rather than writing fields directly.
+   explicit `var func` methods rather than writing fields directly. (`proto`
+   types intentionally omit `__init__`—using `Proto { ... } in arena`, `clone`,
+   or `static func` factories instead—so runtime `clone` field shadowing never
+   conflicts with constructor-enforced invariants.)
 
 ```sapphire
 // Plain data record: direct curly-brace init and direct field mutation

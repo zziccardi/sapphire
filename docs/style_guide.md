@@ -15,8 +15,8 @@ modules, samples, and Sapphire source files should adhere to these guidelines.
     or break immediately after `(` using a **4-space hanging indent** when
     aligning with `(` would exceed 80 characters. Keep the closing `)` (or
     `): ReturnType {`) on the final parameter/argument line. When an
-    `in <arena>` suffix follows a multi-line call or struct initializer, attach
-    `in <arena>;` directly after the closing `)` or `}`.
+    `in <arena>` suffix follows a multi-line `proto` literal initializer or
+    `clone` block, attach `in <arena>;` directly after the closing `}`.
   * Omit parentheses around conditions in `if`, `while`, `guard`, and `match`
     headers. When wrapping a multi-line `if` condition or `;`-delimited `?=`
     binding list, align subsequent lines under the first expression after `if `
@@ -314,8 +314,11 @@ modules, samples, and Sapphire source files should adhere to these guidelines.
     against direct mutation outside the defining module. When a plain data
     struct needs computed defaults without locking fields, expose a
     `static func create(...)` factory method on its `impl` block.
-  * **Constructors (`func __init__`)**: Define `__init__` when computing
-    derived state, initializing an owned `Arena`, or enforcing invariants.
+  * **Constructors (`func __init__`)**: Define `__init__` on `struct` types
+    when computing derived state, initializing an owned `Arena`, or enforcing
+    invariants. (`proto` types do not define `__init__`; use literal syntax
+    `Proto { ... } in arena`, `clone`, or `static func create(var arena: Arena,
+    ...)` factories.)
   * **Fallible factory functions**: Because Sapphire omits throwable exceptions
     and `__init__` cannot return `none`, expose fallible initialization via a
     `static func` or module factory returning `T?`.
@@ -324,8 +327,9 @@ modules, samples, and Sapphire source files should adhere to these guidelines.
     related tuning values rather than creating dummy singleton instances.
 * **`impl` organization & `Arena` LIFO ordering**:
   * Place a type's inherent `impl Type` block directly below its `struct` or
-    `proto` declaration (`__init__` first, `__del__` second, then methods),
-    followed by separate `impl Trait for Type` blocks—one per trait.
+    `proto` declaration (`__init__` first on `struct`s, `__del__` next, then
+    `static func` factories and instance methods), followed by separate
+    `impl Trait for Type` blocks—one per trait.
   * On structs owning an `Arena` alongside `proto` fields, declare
     `var arena: Arena;` **before** dependent `proto` fields (and declare local
     `var arena = Arena();` bindings before variables that store into them) so
