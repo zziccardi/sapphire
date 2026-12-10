@@ -2229,6 +2229,51 @@ class TestLuaTranspiler(unittest.TestCase):
         proc = subprocess.run([lua_bin, lua_path], env=env, capture_output=True, text=True, check=True)
         self.assertEqual(proc.stdout.strip(), "2,4,6,8")
 
+  def test_lua_imported_module_skips_main_while_direct_run_executes_main(self):
+    """Verifies Lua guards main() on imported modules while executing main() on direct run."""
+    import shutil
+    import subprocess
+    import tempfile
+    lib_code = """
+    export {
+      double_val,
+    }
+
+    func double_val(x: int): int {
+      return x * 2;
+    }
+
+    func main() {
+      print("LIB_MAIN_RAN");
+    }
+    """
+    app_code = """
+    import lib_mod as lm;
+
+    func main() {
+      print(f"result={lm.double_val(21)}");
+    }
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+      lib_sp = os.path.join(tmpdir, "lib_mod.sp")
+      app_sp = os.path.join(tmpdir, "app.sp")
+      lib_lua = os.path.join(tmpdir, "lib_mod.lua")
+      app_lua = os.path.join(tmpdir, "app.lua")
+      with open(lib_sp, "w", encoding="utf-8") as f:
+        f.write(lib_code)
+      with open(app_sp, "w", encoding="utf-8") as f:
+        f.write(app_code)
+      transpile_file(lib_sp, lib_lua, target="lua", quiet=True, use_runtime_module=True)
+      transpile_file(app_sp, app_lua, target="lua", quiet=True, use_runtime_module=True)
+      lua_bin = shutil.which("lua") or shutil.which("luajit") or shutil.which("lua5.1") or shutil.which("lua5.4")
+      if lua_bin:
+        env = os.environ.copy()
+        env["LUA_PATH"] = f"{tmpdir}/?.lua;;"
+        proc_direct = subprocess.run([lua_bin, lib_lua], env=env, capture_output=True, text=True, check=True)
+        self.assertEqual(proc_direct.stdout.strip(), "LIB_MAIN_RAN")
+        proc_app = subprocess.run([lua_bin, app_lua], env=env, capture_output=True, text=True, check=True)
+        self.assertEqual(proc_app.stdout.strip(), "result=42")
+
   def test_defaults_and_base_init_preserve_module_context_lua(self):
     """Verifies _make_expr_transpiler preserves imported_modules, _identifier_map, and constants in defaults/base_inits."""
     code = """
