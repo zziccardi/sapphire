@@ -227,6 +227,65 @@ _LUA_RUNTIME_REFS_AND_CORO = """  _sapphire_del = function(obj)
     end
     return res
   end
+
+  local function _sp_format_scalar(v)
+    if v == nil or v == _SP_NONE then return "None" end
+    if _type(v) == "string" then
+      return "'" .. v:gsub("\\\\", "\\\\\\\\"):gsub("'", "\\\\'") .. "'"
+    end
+    return tostring(v)
+  end
+
+  local function _sp_format_collection(val, spec, pos)
+    pos = pos or 1
+    if val == nil or val == _SP_NONE then return "None" end
+    if _type(val) == "table" then
+      local mt = _getmetatable(val)
+      if mt and mt.__is_ref then
+        val = _rawget(val, "_val")
+      elseif mt and mt.__is_shared_ref then
+        local cb = _rawget(val, "_cb")
+        val = cb and cb.val or nil
+      end
+      if val == nil or val == _SP_NONE then return "None" end
+    end
+    if _type(val) ~= "table" then return tostring(val) end
+    local kind = spec:sub(pos, pos)
+    local next_pos = pos + 1
+    local has_nested = next_pos <= #spec
+    local parts = {}
+    if kind == "a" then
+      for i = 1, #val do
+        local elem = val[i]
+        if elem == nil or elem == _SP_NONE then
+          parts[i] = "None"
+        elseif has_nested and _type(elem) == "table" then
+          parts[i] = _sp_format_collection(elem, spec, next_pos)
+        else
+          parts[i] = _sp_format_scalar(elem)
+        end
+      end
+      return "[" .. table.concat(parts, ", ") .. "]"
+    elseif kind == "m" then
+      local idx = 1
+      for k, v in pairs(val) do
+        local kf = _sp_format_scalar(k)
+        local vf
+        if v == nil or v == _SP_NONE then
+          vf = "None"
+        elseif has_nested and _type(v) == "table" then
+          vf = _sp_format_collection(v, spec, next_pos)
+        else
+          vf = _sp_format_scalar(v)
+        end
+        parts[idx] = kf .. ": " .. vf
+        idx = idx + 1
+      end
+      return "{" .. table.concat(parts, ", ") .. "}"
+    end
+    return tostring(val)
+  end
+  _SP_RT._sapphire_format_collection = _sp_format_collection
 end
 local Arena, Ref, SharedRef, WeakRef = _SP_RT.Arena, _SP_RT.Ref, _SP_RT.SharedRef, _SP_RT.WeakRef
 """

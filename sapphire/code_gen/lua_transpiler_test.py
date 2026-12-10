@@ -2274,6 +2274,55 @@ class TestLuaTranspiler(unittest.TestCase):
         proc_app = subprocess.run([lua_bin, app_lua], env=env, capture_output=True, text=True, check=True)
         self.assertEqual(proc_app.stdout.strip(), "result=42")
 
+  def test_lua_fstring_formats_arrays_and_maps(self):
+    """Verifies Lua f-strings format arrays and maps like Python instead of table: 0x..."""
+    import shutil
+    import subprocess
+    import tempfile
+    code = """
+    func main() {
+      let nums = [1, 2, 3];
+      let words = ["a", "b"];
+      let empty_arr: [int] = [];
+      let nested = [[1, 2], []];
+      let opt_arr: [int?] = [1, none, 3];
+      let empty_map: [String: int] = {};
+      let scores: [String: int] = {"alice": 10};
+      let grouped: [String: [int]] = {"k": [4, 5]};
+      print(f"{nums}");
+      print(f"{words}");
+      print(f"{empty_arr}");
+      print(f"{nested}");
+      print(f"{opt_arr}");
+      print(f"{empty_map}");
+      print(f"{scores}");
+      print(f"{grouped}");
+    }
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+      sp_path = os.path.join(tmpdir, "fmt.sp")
+      lua_path = os.path.join(tmpdir, "fmt.lua")
+      with open(sp_path, "w", encoding="utf-8") as f:
+        f.write(code)
+      transpile_file(sp_path, lua_path, target="lua", quiet=True, use_runtime_module=True)
+      lua_bin = shutil.which("lua") or shutil.which("luajit") or shutil.which("lua5.1") or shutil.which("lua5.4")
+      if lua_bin:
+        proc = subprocess.run([lua_bin, lua_path], capture_output=True, text=True, check=True)
+        lines = proc.stdout.strip().splitlines()
+        self.assertEqual(
+          lines,
+          [
+            "[1, 2, 3]",
+            "['a', 'b']",
+            "[]",
+            "[[1, 2], []]",
+            "[1, None, 3]",
+            "{}",
+            "{'alice': 10}",
+            "{'k': [4, 5]}",
+          ],
+        )
+
   def test_defaults_and_base_init_preserve_module_context_lua(self):
     """Verifies _make_expr_transpiler preserves imported_modules, _identifier_map, and constants in defaults/base_inits."""
     code = """

@@ -125,6 +125,7 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_split_basic_and_newline": "3:second",
         "test_slice_positive_and_negative": "bcd:ef",
         "test_string_compound_concat_assign": "a-b:c!",
+        "test_fstring_collections": "[1, 2, 3]|[]|[[1, 2], []]|{'a': 7}",
     },
     "arrays_test.sp": {
         "test_array_indexing": 20,
