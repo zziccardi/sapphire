@@ -124,12 +124,17 @@ class VariableSymbol(Symbol):
     "arena_dependency",
     "arena_generation",
     "arena_dep_records",
+    "arena_dep_entries",
+    "own_arena_entries",
+    "arena_owner_symbol",
+    "field_arena_deps",
     "has_param_arena_ref",
     "is_moved",
     "proto_ancestors",
     "stack_borrow_symbols",
     "closure_mutated_captures",
     "closure_read_captures",
+    "closure_captured_types",
     "is_borrowed_local",
     "is_borrowed_unwrap",
     "is_constant_expr",
@@ -156,12 +161,17 @@ class VariableSymbol(Symbol):
     self.arena_dependency: str | None = None
     self.arena_generation: int = 0
     self.arena_dep_records: list[tuple[str, int]] = []
+    self.arena_dep_entries: list[tuple[str, int, Any]] = []
+    self.own_arena_entries: list[tuple[str, int, Any]] = []
+    self.arena_owner_symbol: VariableSymbol | None = None
+    self.field_arena_deps: dict[str, list[tuple[str, int, Any]]] | None = None
     self.has_param_arena_ref: bool = False
     self.is_moved: bool = False
     self.proto_ancestors: set[str] = set()
     self.stack_borrow_symbols: set[str] = set()
     self.closure_mutated_captures: set[str] = set()
     self.closure_read_captures: set[str] = set()
+    self.closure_captured_types: dict[str, Type] | None = None
     self.is_borrowed_local: bool = False
     self.is_borrowed_unwrap: bool = False
     self.is_constant_expr: bool = False

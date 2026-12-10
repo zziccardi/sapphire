@@ -133,3 +133,26 @@ func test_local_borrow_in_place_mutation_and_implicit_move(): int {
   let view = invs[0];
   return view.gold + view.items.size();
 }
+
+func make_copied_box(): RefBox {
+  var a = Arena();
+  let b = RefBox { val = 42 } in a;
+  return copy b;
+}
+
+@test
+func test_copy_plain_struct_escapes_local_arena(): int {
+  let out = make_copied_box();
+  return out.val;
+}
+
+@test
+func test_clear_collection_before_arena_reset(): int {
+  var a = Arena();
+  var items: [Target] = [Target { hp = 10 } in a];
+  items.clear();
+  a = Arena();
+  items.push(Target { hp = 77 } in a);
+  return items.size() * 100 + items[0].hp;
+}
+

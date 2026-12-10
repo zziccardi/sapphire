@@ -456,23 +456,35 @@ class ExprVisitorMixin(_TypeCheckerBase):
       # Define self inside block as mutable
       clone_self_sym = VariableSymbol("self", expr_type, is_mutable=True)
       clone_self_deps = list(
-        ArenaChecker.collect_arena_deps(self.symbol_table, node.expr, self)
+        ArenaChecker.collect_arena_dep_entries(
+          self.symbol_table, node.expr, self
+        )
+      )
+      clone_own_deps = list(
+        ArenaChecker.collect_own_arena_entries(
+          self.symbol_table, node.expr, self
+        )
       )
       if node.arena_expr:
         resolved_arena = ArenaChecker._resolve_arena_target(
           self.symbol_table, node.arena_expr
         )
         if resolved_arena:
-          dep_rec = (resolved_arena[0], resolved_arena[2])
-          if dep_rec not in clone_self_deps:
-            clone_self_deps.append(dep_rec)
-      clone_self_sym.arena_dep_records = clone_self_deps
-      clone_self_sym.arena_dependency = (
-        clone_self_deps[0][0] if clone_self_deps else None
+          dep_entry = (resolved_arena[0], resolved_arena[2], resolved_arena[1])
+          clone_self_deps.append(dep_entry)
+          clone_own_deps = [dep_entry]
+      ArenaChecker._merge_symbol_deps(
+        clone_self_sym,
+        clone_self_deps,
+        replace=True,
+        own_entries=clone_own_deps,
       )
       self.symbol_table.define("self", clone_self_sym)
       for stmt in node.initializer_block:
         self.visit(stmt)
+      self.context.clone_self_arena_deps[node] = list(
+        clone_self_sym.arena_dep_entries
+      )
       self.is_in_clone_init = old_clone_init
       self.symbol_table.exit_scope()
 
@@ -674,6 +686,7 @@ class ExprVisitorMixin(_TypeCheckerBase):
         "Cannot capture 'self' in a closure inside destructor '__del__'.",
         node=node,
       )
+    pre_lambda_arena = self._snapshot_arena_state()
     self.symbol_table.enter_scope()
     pre_lambda_moved = set(self.moved_symbols)
     pre_lambda_uninit = set(self.uninitialized_symbols)
@@ -818,12 +831,22 @@ class ExprVisitorMixin(_TypeCheckerBase):
     self._restore_moved_symbols(pre_lambda_moved)
     self.uninitialized_symbols = pre_lambda_uninit
     self.symbol_table.exit_scope()
+    post_lambda_arena = self._snapshot_arena_state()
+    self._merge_arena_states([pre_lambda_arena, post_lambda_arena])
     self.context.stack_borrow_symbols[node] = self._scan_lambda_stack_borrows(
       node
     )
     mut_caps, read_caps = self._scan_lambda_capture_modes(node)
+    cap_types: dict[str, Type] = {}
+    for cap_name in read_caps | mut_caps:
+      cap_sym = self.symbol_table.lookup(cap_name)
+      if isinstance(cap_sym, VariableSymbol):
+        cap_types[cap_name] = cap_sym.symbol_type
     self.context.record_closure_captures(
-      node, ClosureCaptures(read=read_caps, mutated=mut_caps)
+      node,
+      ClosureCaptures(
+        read=read_caps, mutated=mut_caps, captured_types=cap_types
+      ),
     )
     return FunctionType(
       resolved_param_types,

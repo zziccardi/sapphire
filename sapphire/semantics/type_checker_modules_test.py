@@ -840,6 +840,141 @@ class TestTypeCheckerModules(TypeCheckerTestBase, unittest.TestCase):
     """
     self._check(primitive_var_global_value_ok)
 
+  def test_glob1_struct_qualified_method_call_graph(self):
+    """Verifies GLOB-1: receiver struct resolution avoids suffix collisions."""
+    # 1. Positive: helper calls State.tick() (pure), Other.tick() mutates G
+    self._check("""
+    struct State { var n: int; }
+    impl State {
+      var func tick() {
+        self.n += 1;
+      }
+    }
+    struct Other { var x: int; }
+    var G = State { n = 0 };
+    impl Other {
+      var func tick() {
+        G.n += 10;
+      }
+    }
+    func helper(var s: State) {
+      s.tick();
+    }
+    func main() {
+      helper(G);
+    }
+    """)
+
+    # 2. Positive: top-level tick(G) does not collide with Other.tick()
+    self._check("""
+    struct State { var n: int; }
+    struct Other { var x: int; }
+    var G = State { n = 0 };
+    impl Other {
+      var func tick() {
+        G.n += 10;
+      }
+    }
+    func tick(var s: State) {
+      s.n += 1;
+    }
+    func main() {
+      tick(G);
+    }
+    """)
+
+    # 3. Positive: Child overrides tick() without touching G while Parent does
+    self._check("""
+    struct Parent { var n: int; }
+    struct Child : Parent {}
+    var G_CHILD = Child { n = 0 };
+    impl Parent {
+      var func tick() {
+        G_CHILD.n += 1;
+      }
+    }
+    impl Child {
+      var func tick() {
+        self.n += 2;
+      }
+    }
+    func helper(var c: Child) {
+      c.tick();
+    }
+    func main() {
+      helper(G_CHILD);
+    }
+    """)
+
+    # 4. Negative: State.tick() genuinely mutates G -> helper(G) rejected
+    with self.assertRaises(SemanticError) as ctx_real:
+      self._check("""
+      struct State { var n: int; }
+      var G = State { n = 0 };
+      impl State {
+        var func tick() {
+          G.n += 1;
+        }
+      }
+      func helper(var s: State) {
+        s.tick();
+      }
+      func main() {
+        helper(G);
+      }
+      """)
+    self.assertIn("accesses 'G' in its call graph", str(ctx_real.exception))
+
+    # 5. Negative: inherited Parent.tick() mutates G -> helper(G_CHILD) rejected
+    with self.assertRaises(SemanticError) as ctx_inh:
+      self._check("""
+      struct Parent { var n: int; }
+      struct Child : Parent {}
+      var G_CHILD = Child { n = 0 };
+      impl Parent {
+        var func tick() {
+          G_CHILD.n += 1;
+        }
+      }
+      func helper(var c: Child) {
+        c.tick();
+      }
+      func main() {
+        helper(G_CHILD);
+      }
+      """)
+    self.assertIn(
+      "accesses 'G_CHILD' in its call graph", str(ctx_inh.exception)
+    )
+
+    # 6. Negative: trait dispatch d.tick() conservatively catches Other.tick()
+    with self.assertRaises(SemanticError) as ctx_trait:
+      self._check("""
+      trait Tickable {
+        var func tick();
+      }
+      struct State { var n: int; }
+      impl Tickable for State {
+        var func tick() {
+          self.n += 1;
+        }
+      }
+      struct Other { var x: int; }
+      var G = State { n = 0 };
+      impl Tickable for Other {
+        var func tick() {
+          G.n += 10;
+        }
+      }
+      func helper(var d: Tickable) {
+        d.tick();
+      }
+      func main() {
+        helper(G);
+      }
+      """)
+    self.assertIn("accesses 'G' in its call graph", str(ctx_trait.exception))
+
   def test_qualified_import_diagnostic(self):
     """Verifies helpful diagnostics for full package paths of imported modules."""
     # 1. Qualified call std.os.args()

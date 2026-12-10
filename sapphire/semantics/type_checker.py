@@ -99,6 +99,13 @@ class TypeChecker(
     self._init_used_arena_fields: set[str] = set()
     self._temporary_frozen_lvalues: list[FrozenLvalue] = []
     self._loop_context_stack: list[tuple[set[VariableSymbol], Any]] = []
+    self._loop_break_moved_stack: list[set[VariableSymbol]] = []
+    self._loop_arena_context_stack: list[
+      tuple[dict[VariableSymbol, Any], Any, list[ASTNode | None]]
+    ] = []
+    self._loop_break_arena_snaps_stack: list[
+      list[dict[VariableSymbol, Any]]
+    ] = []
     self._checked_import_results: dict[
       str, tuple[dict[str, Any], list[str], dict[str, tuple[int, int]], bool]
     ] = {}
@@ -188,6 +195,170 @@ class TypeChecker(
     for sym in target_moved - self.moved_symbols:
       sym.is_moved = True
     self.moved_symbols = set(target_moved)
+
+  def _snapshot_arena_state(
+    self,
+  ) -> dict[VariableSymbol, tuple[Any, ...]]:
+    """Captures arena deps, own-arena deps, param-ref flag, generation, and
+    per-field arena deps for all live variable symbols visible from the current
+    scope.
+    """
+    from sapphire.semantics.symbol_table import Scope
+
+    snap: dict[VariableSymbol, tuple[Any, ...]] = {}
+    scope = self.symbol_table.current_scope
+    while isinstance(scope, Scope):
+      for sym in scope.symbols.values():
+        if isinstance(sym, VariableSymbol) and sym not in snap:
+          fdeps = (
+            {k: list(v) for k, v in sym.field_arena_deps.items()}
+            if sym.field_arena_deps is not None
+            else None
+          )
+          snap[sym] = (
+            list(ArenaChecker.get_symbol_dep_entries(sym)),
+            list(sym.own_arena_entries),
+            sym.has_param_arena_ref,
+            sym.arena_generation,
+            fdeps,
+          )
+      scope = scope.parent
+    return snap
+
+  def _restore_arena_state(
+    self,
+    snap: dict[VariableSymbol, tuple[Any, ...]],
+  ) -> None:
+    """Restores arena tracking state for all symbols in *snap*."""
+    for sym, (dep_entries, own_entries, has_param, gen, fdeps) in snap.items():
+      ArenaChecker._merge_symbol_deps(
+        sym, list(dep_entries), replace=True, own_entries=list(own_entries)
+      )
+      sym.has_param_arena_ref = has_param
+      sym.arena_generation = gen
+      sym.field_arena_deps = (
+        {k: list(v) for k, v in fdeps.items()} if fdeps is not None else None
+      )
+
+  def _merge_arena_states(
+    self,
+    branch_snaps: list[dict[VariableSymbol, tuple[Any, ...]]],
+  ) -> None:
+    """Merges arena state across non-terminating control-flow branches.
+
+    Computes `merged_gen[a] = max(branch[a].gen)` for every live arena symbol.
+    A dependency `(a_name, dep_gen, a_sym)` that was live at the end of a
+    branch (`dep_gen == branch[a_sym].gen`) is lifted to `merged_gen[a_sym]` so
+    valid rebind patterns (such as frame-arena reset loops) remain valid after
+    the join, while any dependency that was already stale keeps its stale
+    `dep_gen` so use-after-reset remains rejected.
+    """
+    from sapphire.semantics.arena_checker import _dedup_dep_entries
+
+    if not branch_snaps:
+      return
+    if len(branch_snaps) == 1:
+      self._restore_arena_state(branch_snaps[0])
+      return
+
+    common_syms = set(branch_snaps[0].keys())
+    for snap in branch_snaps[1:]:
+      common_syms &= set(snap.keys())
+
+    merged_gen: dict[VariableSymbol, int] = {
+      sym: max(snap[sym][3] for snap in branch_snaps) for sym in common_syms
+    }
+
+    def _lift_entries(
+      entries: list[tuple[str, int, Any]],
+      snap: dict[VariableSymbol, tuple[Any, ...]],
+    ) -> list[tuple[str, int, Any]]:
+      out: list[tuple[str, int, Any]] = []
+      for a_name, dep_gen, a_sym in entries:
+        if isinstance(a_sym, VariableSymbol) and a_sym in merged_gen:
+          branch_gen = snap[a_sym][3]
+          if dep_gen == branch_gen:
+            out.append((a_name, merged_gen[a_sym], a_sym))
+          else:
+            out.append((a_name, dep_gen, a_sym))
+        else:
+          out.append((a_name, dep_gen, a_sym))
+      return out
+
+    for sym in common_syms:
+      merged_deps: list[tuple[str, int, Any]] = []
+      merged_own: list[tuple[str, int, Any]] = []
+      merged_param = False
+      all_have_fdeps = True
+      merged_fdeps: dict[str, list[tuple[str, int, Any]]] = {}
+      for snap in branch_snaps:
+        dep_entries, own_entries, has_param, _gen, fdeps = snap[sym]
+        merged_deps.extend(_lift_entries(dep_entries, snap))
+        merged_own.extend(_lift_entries(own_entries, snap))
+        if has_param:
+          merged_param = True
+        if fdeps is None:
+          all_have_fdeps = False
+        elif all_have_fdeps:
+          for fname, f_entries in fdeps.items():
+            merged_fdeps.setdefault(fname, []).extend(
+              _lift_entries(f_entries, snap)
+            )
+      ArenaChecker._merge_symbol_deps(
+        sym,
+        _dedup_dep_entries(merged_deps),
+        replace=True,
+        own_entries=_dedup_dep_entries(merged_own),
+      )
+      sym.has_param_arena_ref = merged_param
+      sym.arena_generation = merged_gen[sym]
+      if all_have_fdeps:
+        sym.field_arena_deps = {
+          k: _dedup_dep_entries(v) for k, v in merged_fdeps.items()
+        }
+      else:
+        sym.field_arena_deps = None
+
+  def _check_loop_arena_back_edge(
+    self,
+    pre_loop_arena: dict[VariableSymbol, Any],
+    loop_outer_scope: Any,
+    loop_nodes: list[ASTNode | None],
+    diag_node: ASTNode,
+  ) -> None:
+    """Rejects resetting an outer arena inside a loop when an outer variable
+    still holds a stale reference to it and is referenced in the loop.
+    """
+    for sym in pre_loop_arena:
+      if sym.scope_defined is not None and not ArenaChecker.is_descendant_scope(
+        loop_outer_scope, sym.scope_defined
+      ):
+        continue
+      for a_name, dep_gen, a_sym_opt in ArenaChecker.get_symbol_dep_entries(
+        sym
+      ):
+        a_sym = ArenaChecker.resolve_dep_symbol(
+          self.symbol_table, a_name, a_sym_opt
+        )
+        if not isinstance(a_sym, VariableSymbol) or a_sym not in pre_loop_arena:
+          continue
+        pre_gen = pre_loop_arena[a_sym][3]
+        if (
+          a_sym.arena_generation > pre_gen
+          and dep_gen != a_sym.arena_generation
+        ):
+          used_in_loop = any(
+            n is not None and self._ast_references_ident(n, sym.name)
+            for n in loop_nodes
+          )
+          if used_in_loop:
+            self.error(
+              f"Cannot reset Arena '{a_name}' inside a loop while outer "
+              f"variable '{sym.name}' still references it without re-assigning "
+              f"'{sym.name}' before the next iteration.",
+              node=diag_node,
+            )
+            break
 
   def _widen_types(self, t1: Type, t2: Type) -> Type | None:
     """Returns the common widened type for *t1* and *t2*, or None if

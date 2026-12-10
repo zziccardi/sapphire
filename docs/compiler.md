@@ -98,7 +98,8 @@ access analysis, and Pass 4 body checking):
   (`CallResolution`, `MemberResolution`, `StructInitializerPlan`,
   `ClosureCaptures`), `canonical_struct_fields`, `block_destructibles`,
   `implicit_moves`, `borrowed_decls`, `stack_borrow_symbols`,
-  `exhaustive_matches`, `string_concats`, and `coroutine_yields`.
+  `clone_self_arena_deps`, `exhaustive_matches`, `string_concats`, and
+  `coroutine_yields`.
 - **Module Resolver (`module_resolver.py`)**: Resolves `import` paths against
   project roots and the bundled `sapphire/lib/` directory.
 - **Declaration Pass (`declaration_pass.py`)**: Handles Pass 0 (imported module
@@ -106,10 +107,15 @@ access analysis, and Pass 4 body checking):
 - **Struct Layout Pass (`struct_layout_pass.py`)**: Handles Pass 3, resolving
   static composition layouts, circular inheritance checks, and field copying.
 - **Borrow Checker (`borrow_checker.py`)**: Enforces stack-borrow escape
-  analysis, container mutation freezes, and call-site mutable reference
-  exclusivity.
+  analysis (gated on type reachability for closures/coroutines), container
+  mutation freezes, call-site mutable reference exclusivity, `Arena`-argument
+  outlives validation against `var` sinks, and struct-qualified module-global
+  reentrancy analysis (Pass 3.5 in `type_resolver.py`).
 - **Arena & Lifetime Checker (`arena_checker.py`)**: Validates arena allocation
-  scope chains, reference lifetimes, and prevents nested arena escapes.
+  scope chains, host vs. element arena dependencies, symbol-identity tracking
+  across shadowing, branch-snapshotted arena resets/rebindings, type-reachable
+  call/return escapes, `copy` independence for arena-allocated non-`proto`
+  structs, and nested arena escapes.
 - **Collection, Const-Eval & Lint Checkers**: `collection_checker.py` resolves
   and validates `Array`/`Map` methods, `const_eval.py` enforces compile-time
   constant module initializers, and `lints.py` (plus equality-assertion checks

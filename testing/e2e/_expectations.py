@@ -231,6 +231,8 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_explicit_copy_ref_deep_independence": 65,
         "test_explicit_copy_preserves_proto_identity": 104,
         "test_local_borrow_in_place_mutation_and_implicit_move": 77,
+        "test_copy_plain_struct_escapes_local_arena": 42,
+        "test_clear_collection_before_arena_reset": 177,
     },
     "heap_smart_refs_test.sp": {
         "test_unique_ref": 42,

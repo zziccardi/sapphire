@@ -389,7 +389,9 @@ Because of that:
    (`E_INVALID_COROUTINE`). Wrap the resource in an inner `{ ... }` block so
    it cleans up *before* yielding.
 2. A coroutine cannot borrow a local stack variable and outlive the scope that
-   owns that variable (`E_BORROW_ESCAPE`).
+   owns that variable (`E_BORROW_ESCAPE`). (Primitive scalars such as `int`,
+   `float`, and `bool` passed to non-`var` parameters are copied by value into
+   the coroutine frame—even from a local `var`—and do not count as borrows.)
 
 ```sapphire
 struct ScopeLog {
@@ -445,9 +447,10 @@ Sapphire provides **lexical `Arena`s** for this:
 Because everything inside an `Arena` disappears the instant `arena` exits scope,
 the compiler prevents **arena escapes** (`E_ARENA_ESCAPE`):
 
-* You cannot return a `proto` allocated in a *local* arena (it would dangle as
-  soon as the function returns). Instead, pass `var arena: Arena` from the
-  caller!
+* You cannot return a `proto` allocated in a *local* arena—or pass a
+  shorter-lived inner `Arena` into a helper alongside an outer `var` sink
+  (`spawn_into(outer_list, inner_arena)`). Instead, pass `var arena: Arena`
+  from the caller!
 * You cannot clone a `proto` from a shorter-lived inner arena into a
   longer-lived outer arena (the clone's parent link would dangle when the inner
   arena closes).
@@ -456,6 +459,12 @@ the compiler prevents **arena escapes** (`E_ARENA_ESCAPE`):
 * Traits implemented by `proto` types must be annotated `@arena_safe` so the
   compiler knows trait values of that type cannot be stored into long-lived
   heap containers.
+* Deep-copying a plain non-`proto` struct allocated `in arena` via `copy p`
+  creates an independent stack value that may safely escape the arena—provided
+  its fields hold no `proto` handles.
+* Resetting a frame arena (`frame_arena = Arena();`) inside a loop is allowed
+  once any outer variables holding references into it are rebound or cleared
+  (for example, `items.clear()`).
 * If a same-scope variable has a `__del__()` destructor and holds a reference
   into an arena, declare the `Arena` **before** that variable so destructors
   run while the arena is still alive. (Plain variables without destructors can

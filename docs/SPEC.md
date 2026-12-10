@@ -845,10 +845,13 @@ func fibonacci(count: int): Coroutine<int> {
 * **Move-only handle**: `Coroutine<T>` owns an active state-machine frame and
   is strictly move-only (`var next_co = move co;`).
 * **Stack-borrow escape restriction**: A coroutine invocation borrowing
-  non-primitive reference arguments (including `self` on coroutine methods) may
-  be stepped locally within the borrowed bindings' lexical scope, but cannot be
-  returned or assigned to a target that outlives (by scope depth or LIFO
-  declaration order) any borrowed argument.
+  non-primitive reference arguments, `var` parameters, or `self` on coroutine
+  methods may be stepped locally within the borrowed bindings' lexical scope,
+  but cannot be returned or assigned to a target that outlives (by scope depth
+  or LIFO declaration order) any borrowed argument. Primitive arguments (`int`,
+  `float`, `bool`, and optional primitives) passed by value to non-`var`
+  parameters are copied into the coroutine frame—even when supplied from a
+  local `var` binding—and do not create a stack borrow.
 * **Suspension (`yield`) RAII safety**: Local bindings of move-only RAII types
   (`struct`s with `__del__()`, `Arena`, `Ref<T>`, `Coroutine<T>`) cannot remain
   live across a `yield` suspension point. Scoped RAII resources inside a
@@ -1060,6 +1063,11 @@ func make_next(t: Token): Token {
   `SharedRef<T>` (use `.share()`), `Arena`, and `Coroutine<T>`. Reference
   handles (`proto` handles, `WeakRef<T>`) nested inside copied structs or
   collections preserve their identity.
+* **Arena-allocated non-`proto` structs**: Deep-copying an arena-allocated plain
+  `struct` (`let p = Point { x = 1 } in a; return copy p;`) yields an
+  independent stack value that may safely escape the arena scope, provided the
+  struct contains no `proto` fields. Copying a struct that holds a `proto` field
+  preserves that field's arena dependency.
 
 ## Enums
 
@@ -1520,9 +1528,17 @@ The compiler enforces static scope-bound and LIFO escape rules for arenas:
   (`clone base in target_arena`), `base`'s arena must outlive `target_arena` so
   live prototype delegation never dangles.
 * **Call-site `var` sink & function-return escape**: Passing an inner-arena
-  value into a call alongside an outer-scope mutable `var` sink parameter, or
-  returning a reference or struct/collection derived from a local arena, is
-  rejected at compile time.
+  value—or a shorter-lived `Arena` (or struct owning one) itself, such as
+  `spawn_into(outer_out, inner_a)`—into a call alongside an outer-scope mutable
+  `var` sink capable of holding arena references is rejected at compile time.
+  Likewise, returning an arena-backed value derived from a local arena (or
+  returned by a helper taking a local `Arena` argument) is rejected.
+* **Branch-sensitive resets & collection clearing**: Rebinding an `Arena`
+  (`a = Arena();`) invalidates prior references into that arena; outer
+  variables must be rebound or cleared (for example, `items.clear()` on a stack
+  `Array` or `Map`) before the next arena reset or loop iteration. Arena
+  tracking is snapshotted across `if`/`else`, `guard`, and `match` branches so
+  resets or moves in one branch do not poison sibling branches.
 
 ### Concurrency & thread-isolation model
 
