@@ -353,9 +353,19 @@ class LuaTranspiler(
       for raw_name, _ in self._multi_parent_structs:
         _emit_multi_chain(raw_name)
 
-    # 4. Transpile main invocation if present
+    # 4. Transpile main invocation if present (guarded so imported modules do
+    # not execute main() at require time, matching Python's __main__ guard)
     if has_main:
+      self.emit(
+        'if (debug and debug.getinfo and debug.getinfo(3, "n") == nil) '
+        'or (not (debug and debug.getinfo) and select("#", ...) == 0) then'
+      )
+      self.newline()
+      self.indent()
       self.emit(f"{self._lua_mod_sym('main')}()")
+      self.dedent()
+      self.newline()
+      self.emit("end")
       self.newline()
 
     for cb in self.on_reload_callbacks:

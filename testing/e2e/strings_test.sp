@@ -102,3 +102,12 @@ func test_string_compound_concat_assign(): String {
   arr[0] += "!";
   return arr[0];
 }
+
+@test
+func test_fstring_collections(): String {
+  let nums = [1, 2, 3];
+  let empty_arr: [int] = [];
+  let nested = [[1, 2], []];
+  let scores: [String: int] = {"a": 7};
+  return f"{nums}|{empty_arr}|{nested}|{scores}";
+}

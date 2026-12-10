@@ -138,47 +138,53 @@ class LuaExprMixin(_LuaTranspilerBase):
     t = self.get_inferred_type(expr)
     return isinstance(t, PrimitiveType) and t.name == "String"
 
+  def _collection_format_spec(self, t: Any) -> str | None:
+    """Returns a compact recursive format spec ('a'/'m') for collections."""
+    unwrapped = _unwrap_ref_opt_type(t)
+    if isinstance(unwrapped, ArrayType):
+      inner = self._collection_format_spec(unwrapped.element_type)
+      return "a" + (inner or "")
+    if isinstance(unwrapped, MapType):
+      inner = self._collection_format_spec(unwrapped.value_type)
+      return "m" + (inner or "")
+    return None
+
+  def _emit_fstring_part(self, part: ASTNode) -> None:
+    if isinstance(part, LiteralNode) and part.lit_type == "string":
+      escaped_val = (
+        part.value.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\r", "\\r")
+        .replace("\n", "\\n")
+      )
+      self.emit(f'"{escaped_val}"')
+    elif self._is_non_opt_string_expr(part):
+      self.visit(part)
+    else:
+      spec = self._collection_format_spec(self.get_inferred_type(part))
+      if spec is not None:
+        self.emit("_SP_RT._sapphire_format_collection(")
+        self.visit(part)
+        self.emit(f', "{spec}")')
+      else:
+        self.emit("tostring(")
+        self.visit(part)
+        self.emit(")")
+
   def visit_InterpolatedStringNode(self, node: InterpolatedStringNode) -> None:
     if not node.parts:
       self.emit('""')
       return
 
     if len(node.parts) == 1:
-      part = node.parts[0]
-      if isinstance(part, LiteralNode) and part.lit_type == "string":
-        escaped_val = (
-          part.value.replace("\\", "\\\\")
-          .replace('"', '\\"')
-          .replace("\r", "\\r")
-          .replace("\n", "\\n")
-        )
-        self.emit(f'"{escaped_val}"')
-      elif self._is_non_opt_string_expr(part):
-        self.visit(part)
-      else:
-        self.emit("tostring(")
-        self.visit(part)
-        self.emit(")")
+      self._emit_fstring_part(node.parts[0])
       return
 
     self.emit("(")
     for idx, part in enumerate(node.parts):
       if idx > 0:
         self.emit(" .. ")
-      if isinstance(part, LiteralNode) and part.lit_type == "string":
-        escaped_val = (
-          part.value.replace("\\", "\\\\")
-          .replace('"', '\\"')
-          .replace("\r", "\\r")
-          .replace("\n", "\\n")
-        )
-        self.emit(f'"{escaped_val}"')
-      elif self._is_non_opt_string_expr(part):
-        self.visit(part)
-      else:
-        self.emit("tostring(")
-        self.visit(part)
-        self.emit(")")
+      self._emit_fstring_part(part)
     self.emit(")")
 
   def visit_IdentifierNode(self, node: IdentifierNode) -> None:
