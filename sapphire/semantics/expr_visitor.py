@@ -404,25 +404,12 @@ class ExprVisitorMixin(_TypeCheckerBase):
       self.error("Clone expression target must be a struct instance.")
       return PrimitiveType("none")
 
-    # Verify struct is a prototype struct (or inherits from one)
-    def check_proto(st: StructType, visited: set[str]) -> bool:
-      if st.name in visited:
-        return False
-      visited.add(st.name)
-      if st.is_prototype:
-        return True
-      for p_name in st.parent_names:
-        parent = self.symbol_table.lookup_type(p_name)
-        if isinstance(parent, StructType) and check_proto(parent, visited):
-          return True
-      return False
-
-    is_proto = check_proto(expr_type, set())
-
-    if not is_proto:
+    if not expr_type.is_prototype:
       self.error(
         f"Cannot clone instance of non-proto struct '{expr_type.name}'. "
-        "Struct must be declared using the 'proto' keyword."
+        "Struct must be declared using the 'proto' keyword.",
+        node=node,
+        code="E_INVALID_PROTO",
       )
 
     # Validate explicit arena target
@@ -1114,13 +1101,27 @@ class ExprVisitorMixin(_TypeCheckerBase):
     if struct_type.is_prototype and not node.arena_expr:
       self.error(
         f"Proto instantiation of '{node.struct_name}' requires an explicit "
-        "arena via 'in <arena>'."
+        "arena via 'in <arena>'.",
+        node=node,
+        code="E_INVALID_PROTO",
       )
     if node.arena_expr:
+      if not struct_type.is_prototype:
+        self.error(
+          f"Standard struct '{node.struct_name}' cannot be allocated with "
+          "'in <arena>'; 'in <arena>' is only permitted for 'proto' types.",
+          node=node,
+          code="E_INVALID_PROTO",
+          hint=(
+            "Remove 'in <arena>' to allocate on the stack, wrap in 'Ref(...)' "
+            "or 'SharedRef(...)' for heap allocation, or declare the type "
+            "with 'proto'."
+          ),
+        )
       arena_type = self.visit(node.arena_expr)
       if not isinstance(arena_type, ArenaType):
         self.error("Explicit arena target must be an instance of Arena.")
-      else:
+      elif struct_type.is_prototype:
         ArenaChecker.validate_arena_mutability(
           self.symbol_table,
           node.arena_expr,

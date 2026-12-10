@@ -239,6 +239,18 @@ class TypeResolverMixin(_TypeCheckerBase):
       for member in decl.members:
         self._validate_parameter_defaults(member.func_decl.parameters)
       if self._get_impl_type_params(decl):
+        generic_st = self.symbol_table.lookup_type(decl.struct_name)
+        if isinstance(generic_st, StructType) and generic_st.is_prototype:
+          for member in decl.members:
+            if member.func_decl.name == "__init__":
+              self.error(
+                f"Constructor '__init__' cannot be defined on 'proto' "
+                f"'{decl.struct_name}'; use literal syntax "
+                f"'{decl.struct_name} {{ ... }} in <arena>' or a "
+                "'static func' factory.",
+                node=member.func_decl,
+                code="E_INVALID_PROTO",
+              )
         continue
       struct_type = self.symbol_table.lookup_type(decl.struct_name)
       if not struct_type or not isinstance(struct_type, StructType):
@@ -311,6 +323,15 @@ class TypeResolverMixin(_TypeCheckerBase):
           if not self._is_void_return_list(ret_type):
             self.error("Destructor '__del__' must return void.")
         elif func_decl.name == "__init__":
+          if struct_type.is_prototype:
+            self.error(
+              f"Constructor '__init__' cannot be defined on 'proto' "
+              f"'{decl.struct_name}'; use literal syntax "
+              f"'{decl.struct_name} {{ ... }} in <arena>' or a 'static func' "
+              "factory.",
+              node=func_decl,
+              code="E_INVALID_PROTO",
+            )
           if member.modifier == "static":
             self.error(
               "Constructor '__init__' cannot be static.", node=func_decl
@@ -1179,8 +1200,6 @@ class TypeResolverMixin(_TypeCheckerBase):
         mark_read(node.name, node)
         return
       if isinstance(node, CallNode):
-        if node.arena_expr is not None:
-          mark_write(node.arena_expr, node)
         recv_struct: str | None = None
         if isinstance(node.callee, IdentifierNode):
           callee_name = node.callee.name

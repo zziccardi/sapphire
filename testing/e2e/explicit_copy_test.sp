@@ -134,10 +134,14 @@ func test_local_borrow_in_place_mutation_and_implicit_move(): int {
   return view.gold + view.items.size();
 }
 
+proto BoxHolder {
+  var box: RefBox;
+}
+
 func make_copied_box(): RefBox {
   var a = Arena();
-  let b = RefBox { val = 42 } in a;
-  return copy b;
+  let h = BoxHolder { box = RefBox { val = 42 } } in a;
+  return copy h.box;
 }
 
 @test

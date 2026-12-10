@@ -370,9 +370,6 @@ class PythonExprMixin(_PythonTranspilerBase):
     if not self._is_struct_constructor_call(node):
       self._record_consumed_call_moves(node.arguments)
 
-    if node.arena_expr:
-      self.visit(node.arena_expr)
-      self.emit(".register(")
     self.visit(node.callee)
     self.emit("(")
     args = []
@@ -409,8 +406,6 @@ class PythonExprMixin(_PythonTranspilerBase):
       p_t = param_types[p_idx] if p_idx < len(param_types) else None
       self._emit_nested_opt_wrapped_py(arg.expr, p_t)
     self.emit(")")
-    if node.arena_expr:
-      self.emit(")")
 
   def visit_MemberAccessNode(self, node: MemberAccessNode) -> None:
     m_res = self.get_member_resolution(node)

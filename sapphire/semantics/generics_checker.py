@@ -242,6 +242,25 @@ class GenericsChecker:
         for parent_name in cloned_decl.parent_names:
           p_type = checker.symbol_table.lookup_type(parent_name)
           if isinstance(p_type, StructType):
+            if mono_struct_type.is_prototype != p_type.is_prototype:
+              if mono_struct_type.is_prototype:
+                checker.error(
+                  f"Proto '{mangled_name}' cannot inherit from non-proto "
+                  f"struct '{parent_name}'; 'proto' types may only inherit "
+                  "from other 'proto' types (compose plain structs as fields "
+                  "instead).",
+                  node=cloned_decl,
+                  code="E_INVALID_PROTO",
+                )
+              else:
+                checker.error(
+                  f"Struct '{mangled_name}' cannot inherit from proto "
+                  f"'{parent_name}'; 'struct' types may only inherit from "
+                  "other 'struct' types.",
+                  node=cloned_decl,
+                  code="E_INVALID_PROTO",
+                )
+              continue
             mono_struct_type.parent_types.append(p_type)
             for p_fname, p_fobj in p_type.fields.items():
               mono_struct_type.fields[p_fname] = p_fobj
@@ -394,6 +413,15 @@ class GenericsChecker:
                 if not GenericsChecker._is_void_return(ret_t):
                   checker.error("Destructor '__del__' must return void.")
               elif func_decl.name == "__init__":
+                if mono_struct_type.is_prototype:
+                  checker.error(
+                    f"Constructor '__init__' cannot be defined on 'proto' "
+                    f"'{mono_struct_type.name}'; use literal syntax "
+                    f"'{mono_struct_type.name} {{ ... }} in <arena>' or a "
+                    "'static func' factory.",
+                    node=func_decl,
+                    code="E_INVALID_PROTO",
+                  )
                 if member.modifier == "static":
                   checker.error("Constructor '__init__' cannot be static.")
                 if not GenericsChecker._is_void_return(ret_t):

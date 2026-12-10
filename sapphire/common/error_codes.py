@@ -411,15 +411,18 @@ ERROR_EXPLANATIONS: dict[ErrorCode, ErrorExplanation] = {
   ),
   ErrorCode.E_INVALID_PROTO: ErrorExplanation(
     code="E_INVALID_PROTO",
-    title="Invalid 'proto' declaration or 'clone' expression",
+    title="Invalid 'proto' declaration, allocation, or 'clone' expression",
     why=(
-      "'proto' declarations and 'clone' expressions only work on prototype "
-      "types allocated inside an 'Arena', and cannot be mixed with plain "
-      "struct inheritance or invalid overrides."
+      "'in <arena>' allocation and 'clone' expressions only apply to 'proto' "
+      "types, 'proto' types cannot define '__init__' constructors, and "
+      "'struct' / 'proto' inheritance hierarchies cannot be mixed."
     ),
     how_to_fix=(
-      "Allocate 'proto' values with 'in <arena>' (or 'arena.alloc(...)') and "
-      "only 'clone' values of a 'proto' type."
+      "Instantiate 'proto' types with 'Proto { ... } in <arena>', 'clone', "
+      "or a 'static func' factory accepting 'var arena: Arena'. Allocate plain "
+      "'struct' values on the stack (or wrap in 'Ref<T>' / 'SharedRef<T>'), "
+      "and keep inheritance within the same kind ('struct' -> 'struct', "
+      "'proto' -> 'proto')."
     ),
     doc_ref="docs/ownership.md#lexical-arenas-and-prototypes",
   ),

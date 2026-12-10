@@ -105,17 +105,18 @@ access analysis, and Pass 4 body checking):
 - **Declaration Pass (`declaration_pass.py`)**: Handles Pass 0 (imported module
   resolution) and Pass 1 (global struct, enum, trait, and function symbols).
 - **Struct Layout Pass (`struct_layout_pass.py`)**: Handles Pass 3, resolving
-  static composition layouts, circular inheritance checks, and field copying.
+  static composition layouts, same-kind `struct`/`proto` inheritance separation,
+  circular inheritance checks, and field copying.
 - **Borrow Checker (`borrow_checker.py`)**: Enforces stack-borrow escape
   analysis (gated on type reachability for closures/coroutines), container
   mutation freezes, call-site mutable reference exclusivity, `Arena`-argument
   outlives validation against `var` sinks, and struct-qualified module-global
   reentrancy analysis (Pass 3.5 in `type_resolver.py`).
-- **Arena & Lifetime Checker (`arena_checker.py`)**: Validates arena allocation
-  scope chains, host vs. element arena dependencies, symbol-identity tracking
-  across shadowing, branch-snapshotted arena resets/rebindings, type-reachable
-  call/return escapes, `copy` independence for arena-allocated non-`proto`
-  structs, and nested arena escapes.
+- **Arena & Lifetime Checker (`arena_checker.py`)**: Validates `proto`-only
+  arena allocation scope chains, host vs. element arena dependencies,
+  symbol-identity tracking across shadowing, branch-snapshotted arena
+  resets/rebindings, type-reachable call/return escapes, and nested arena
+  escapes.
 - **Collection, Const-Eval & Lint Checkers**: `collection_checker.py` resolves
   and validates `Array`/`Map` methods, `const_eval.py` enforces compile-time
   constant module initializers, and `lints.py` (plus equality-assertion checks
@@ -127,8 +128,9 @@ access analysis, and Pass 4 body checking):
 - **Method & Constructor Safety**:
   - Verifies that methods called on immutable (`let`) objects are non-mutating
     (`func`, not `var func`).
-  - Inside the constructor `__init__`, enforces that all non-optional struct
-    fields are explicitly initialized.
+  - Restricts `__init__` constructors to `struct` types (disallowed on `proto`,
+    which uses `Proto { ... } in <arena>`, `clone`, or `static func` factories)
+    and enforces that all non-optional struct fields are explicitly initialized.
   - Verifies that mutable reference (`var`) parameters receive mutable lvalues.
 - **Conditional Bindings & Optional Safety**: Validates unwrapping
   (`let x ?= optional`) and init statements where variables are registered

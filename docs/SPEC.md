@@ -933,7 +933,7 @@ impl Weapon {
 
 ### Struct instantiation & constructor enforcement
 
-1. **Constructor instantiation (`StructName(...)`)**: When a struct defines
+1. **Constructor instantiation (`StructName(...)`)**: When a `struct` defines
    an `__init__` constructor inside its `impl` block, instantiation **must**
    use constructor call syntax matching the constructor's parameters:
    ```sapphire
@@ -941,7 +941,10 @@ impl Weapon {
    ```
    To protect class invariants and ensure required initialization logic
    executes, direct curly-brace literal syntax `Weapon { ... }` is strictly
-   disallowed for structs that define `__init__`.
+   disallowed for structs that define `__init__`. (`proto` types cannot define
+   `__init__` constructors; instantiate them via literal syntax
+   `Proto { ... } in <arena>`, `clone`, or `static func` factory methods
+   accepting `var arena: Arena`.)
 2. **Curly-brace initializers (`StructName { ... }`)**: For plain data structs
    without custom `__init__` constructors, direct curly-brace initialization
    is the standard syntax:
@@ -983,8 +986,9 @@ Sapphire omits member-level access control keywords (`public`, `private`) in
 favor of construction-contract encapsulation:
 * **Module-level encapsulation**: Visibility is defined at the file/module
   boundary using the `export { ... }` manifest block.
-* **Plain data structs**: Structs without `__init__` constructors expose their
-  fields for direct reading and mutation on `var` bindings.
+* **Plain data structs & `proto` types**: Structs without `__init__`
+  constructors and `proto` archetypes expose their fields for direct reading
+  and mutation on `var` bindings (and field shadowing inside `clone` blocks).
 * **Constructed structs**: Structs declaring `__init__` constructors restrict
   field mutations outside their defining module, requiring callers to invoke
   explicit mutating methods (`var func`).
@@ -1063,10 +1067,10 @@ func make_next(t: Token): Token {
   `SharedRef<T>` (use `.share()`), `Arena`, and `Coroutine<T>`. Reference
   handles (`proto` handles, `WeakRef<T>`) nested inside copied structs or
   collections preserve their identity.
-* **Arena-allocated non-`proto` structs**: Deep-copying an arena-allocated plain
-  `struct` (`let p = Point { x = 1 } in a; return copy p;`) yields an
-  independent stack value that may safely escape the arena scope, provided the
-  struct contains no `proto` fields. Copying a struct that holds a `proto` field
+* **Copying plain fields from a `proto`**: Deep-copying a plain `struct` field
+  out of an arena-allocated `proto` (`copy enemy.pos`) yields an independent
+  stack value that may safely escape the arena scope, provided the copied struct
+  contains no `proto` fields. Copying a struct that holds a `proto` field
   preserves that field's arena dependency.
 
 ## Enums
@@ -1150,6 +1154,9 @@ struct Player: Position, Health {
   explicit child override.
 * **Conflict prevention**: Duplicate field names across parents or between
   parent and child produce a compile-time `SemanticError`.
+* **Same-kind inheritance**: `struct` types may only inherit from other
+  `struct` types, and `proto` types may only inherit from other `proto` types
+  (compose plain `struct`s as fields inside `proto`s instead).
 * **Circular inheritance**: Circular struct delegation is strictly forbidden.
 
 #### Constructor chaining & base initializers
@@ -1401,18 +1408,18 @@ delegation, and smart references into a unified memory model.
 
 ### Explicit arena management
 
-For managed objects and dynamic lifecycles, Sapphire provides explicit lexical
-arenas instantiated via `Arena()`:
+For arena-allocated `proto` graphs and dynamic lifecycles, Sapphire provides
+explicit lexical arenas instantiated via `Arena()`:
 
 ```sapphire
 var level_arena = Arena();
-let p = Point { x = 10.0, y = 20.0 } in level_arena;
+let goblin = Enemy { damage = 10, health = 100 } in level_arena;
 ```
 
-* **Mutable `var` requirement for allocation**: Allocating an object into an
-  `Arena` (`expr in arena` or `clone base in arena`) mutates the arena's bump
-  pointer and destructor registry, and therefore requires a mutable `var`
-  arena binding (`var level_arena = Arena();`), a mutable `var a: Arena`
+* **Mutable `var` requirement for allocation**: Allocating a `proto` into an
+  `Arena` (`Proto { ... } in arena` or `clone base in arena`) mutates the
+  arena's bump pointer and destructor registry, and therefore requires a mutable
+  `var` arena binding (`var level_arena = Arena();`), a mutable `var a: Arena`
   parameter, or a `var arena: Arena;` struct field accessed on a mutable
   receiver (`__init__` or `var func`). `Arena` itself is move-only.
 * **Arena reassignment & move invalidation**: Reassigning a local `var` arena
@@ -1425,10 +1432,13 @@ let p = Point { x = 10.0, y = 20.0 } in level_arena;
   field teardown destroys dependent handles before tearing down the `Arena`.
 * **Lexical RAII & LIFO destructor teardown**: When an `Arena` binding exits
   scope (or is replaced), the runtime invokes `__del__()` in reverse allocation
-  (LIFO) order on any arena-allocated instances defining destructors before
-  releasing the underlying memory blocks.
-* **The `in` allocation suffix**: Both `struct` and `proto` allocations can be
-  targeted to an arena using the `in <arena>` suffix.
+  (LIFO) order on any arena-allocated `proto` instances defining destructors
+  before releasing the underlying memory blocks.
+* **The `in` allocation suffix (`proto`-only)**: Only `proto` literal
+  allocations (`Proto { ... } in <arena>`) and `clone` expressions
+  (`clone base in <arena>`) accept the `in <arena>` suffix. Standard `struct`
+  values are always allocated on the stack (or heap-boxed via `Ref<T>` /
+  `SharedRef<T>`).
 
 ### Prototypal state delegation (`proto` and `clone`)
 
@@ -1447,8 +1457,18 @@ proto Enemy {
   var health: int;
 }
 
+impl Enemy {
+  static func create(var arena: Arena, damage: int = 10,
+                     health: int = 100): Enemy {
+    return Enemy { damage = damage, health = health } in arena;
+  }
+}
+
 // Protos require allocation within an explicit mutable arena
 var base_goblin = Enemy { damage = 10, health = 100 } in my_arena;
+
+// Or via a static factory accepting `var arena: Arena`
+let scout = Enemy.create(my_arena, damage = 6, health = 40);
 
 // Clones delegate state live to base_goblin
 let elite_goblin = clone base_goblin {
@@ -1459,6 +1479,15 @@ print(String.from(elite_goblin.damage));  // 10 (delegated to base_goblin)
 base_goblin.damage = 15;
 print(String.from(elite_goblin.damage));  // 15 (reflected live)
 ```
+
+* **No `__init__` constructors on `proto`**: `proto` types cannot define
+  `__init__` constructors or be instantiated with `Proto(...)` call syntax (so
+  runtime `clone` field shadowing never conflicts with constructor-enforced
+  invariants). Create root instances via curly-brace literals
+  (`Proto { ... } in arena`) or `static func` factory methods accepting
+  `var arena: Arena`.
+* **Same-kind inheritance**: A `proto` may only inherit statically from other
+  `proto` types (compose plain `struct`s as fields instead).
 
 #### The `__proto__` property
 

@@ -29,7 +29,6 @@ from sapphire.semantics.arena_checker import ArenaChecker
 from sapphire.semantics.collection_checker import CollectionChecker
 from sapphire.semantics.member_access_visitor import MemberAccessVisitorMixin
 from sapphire.semantics.symbol_table import (
-  ArenaType,
   ArrayType,
   CoroutineType,
   EnumType,
@@ -356,11 +355,6 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
     box_name = "SharedRef" if is_shared else "Ref"
     box_cls = SharedRefType if is_shared else RefType
 
-    if node.arena_expr:
-      self.error(
-        f"{box_name}() allocations cannot specify an 'in <arena>' clause.",
-        node=node,
-      )
     if len(node.arguments) != 1:
       self.error(
         f"{box_name}() constructor expects 1 argument, got "
@@ -440,6 +434,22 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
         )
         return callee_type, None
 
+    if callee_type.is_prototype:
+      self.error(
+        f"Proto '{callee_type.name}' cannot be instantiated with constructor "
+        f"call syntax '{callee_type.name}(...)'. Use literal syntax "
+        f"'{callee_type.name} {{ ... }} in <arena>' or a 'static func' "
+        "factory instead.",
+        node=node,
+        code="E_INVALID_PROTO",
+        hint=(
+          f"Instantiate '{callee_type.name}' with "
+          f"'{callee_type.name} {{ ... }} in <arena>' or add a "
+          "'static func' factory accepting 'var arena: Arena'."
+        ),
+      )
+      return callee_type, None
+
     self.context.get_or_create_call(node).is_struct_constructor = True
     init_method = callee_type.methods.get("__init__")
     if not init_method:
@@ -452,29 +462,6 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
     self._check_arguments(
       node.arguments, signature, is_constructor=True, call_node=node
     )
-    if callee_type.is_prototype and not node.arena_expr:
-      self.error(
-        f"Proto constructor call for '{callee_type.name}' requires an "
-        "explicit arena via 'in <arena>'."
-      )
-    if node.arena_expr:
-      arena_type = self.visit(node.arena_expr)
-      if not isinstance(arena_type, ArenaType):
-        self.error("Explicit arena target must be an instance of Arena.")
-      else:
-        ArenaChecker.validate_arena_mutability(
-          self.symbol_table,
-          node.arena_expr,
-          lambda msg: self.error(msg, node=node),
-          checker=self,
-        )
-        if (
-          self.is_in_init
-          and isinstance(node.arena_expr, MemberAccessNode)
-          and isinstance(node.arena_expr.receiver, IdentifierNode)
-          and node.arena_expr.receiver.name == "self"
-        ):
-          self._init_used_arena_fields.add(node.arena_expr.member)
     return callee_type, signature
 
   def _check_module_var_reentrancy(
@@ -816,11 +803,6 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       if not isinstance(callee_type, FunctionType):
         self.error("Target is not callable.", node=node.callee)
         return PrimitiveType("none")
-      if node.arena_expr:
-        self.error(
-          "The 'in <arena>' clause can only be used on struct/proto "
-          "instantiations and clone expressions."
-        )
       signature = callee_type
       callee_res = (
         self.context.get_member(node.callee)

@@ -495,14 +495,9 @@ class TestTypeCheckerBasics(TypeCheckerTestBase, unittest.TestCase):
     proto Entity {
       var score: int;
     }
-    impl Entity {
-      func __init__(s: int) {
-        self.score = s;
-      }
-    }
     func test() {
       var arena = Arena();
-      var e1 = Entity(s = 10) in arena;
+      var e1 = Entity { score = 10 } in arena;
       var e2 = clone e1 {
         self.score = 20;
       };

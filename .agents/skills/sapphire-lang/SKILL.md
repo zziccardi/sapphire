@@ -324,6 +324,9 @@ func run_enemy_turn(path: [PathNode],
    - Ideal for data components or host-interop structs using factory functions
      (`static func create(...): Enemy`).
 2. **Constructed Structs (`func __init__`)**:
+   - Available on `struct` types only (`proto` types cannot define `__init__`
+     and use `Proto { ... } in arena`, `clone`, or `static func` factories
+     taking `var arena: Arena`).
    - Instantiated with parentheses: `Weapon(dmg = 10)`. Curly braces are
      disallowed.
    - **Field mutation lockout**: Fields cannot be mutated directly outside the
@@ -331,6 +334,8 @@ func run_enemy_turn(path: [PathNode],
 
 ### Static Structural Inheritance vs. Polymorphic Traits
 - `struct Child: Parent` inlines parent fields and forwards parent methods.
+  Inheritance is strictly same-kind (`struct` inherits only from `struct`;
+  `proto` inherits only from `proto`—compose plain `struct`s as fields).
 - If `Parent` defines `__init__`, `Child.__init__` must chain it via colon
   syntax: `func __init__(...): Parent(...) { ... }`.
 - **No duplicate `impl` methods & qualified ancestor dispatch**: Implementing
@@ -361,7 +366,13 @@ func run_enemy_turn(path: [PathNode],
 
 ### Prototypal Delegation (`proto` & `clone` in `Arena`)
 For runtime state delegation and archetypes (both `struct` and `proto` types
-can implement behavioral `trait`s via `impl Trait for ProtoName`):
+can implement behavioral `trait`s via `impl Trait for ProtoName`; traits
+implemented by `proto` types must carry `@arena_safe`):
+- **`proto`-only `in <arena>` & no `proto` `__init__`**: Only `proto` literal
+  initializers (`Proto { ... } in arena`) and `clone` expressions accept
+  `in <arena>`. Standard `struct`s live on the stack (or in `Ref<T>` /
+  `SharedRef<T>`). `proto` types cannot define `__init__` constructors; use
+  literal syntax, `clone`, or `static func create(var arena: Arena, ...): T`.
 - **Mutable `var` required for allocation**: Allocating via `in <arena>` mutates
   the arena; local arenas, arena parameters (`var a: Arena`), and struct-owned
   arenas (`var arena: Arena;` on a mutable receiver) **must** be declared `var`.
@@ -377,12 +388,10 @@ can implement behavioral `trait`s via `impl Trait for ProtoName`):
     Arena;` on a single-owner struct (not a struct shared across multiple
     subsystems) and construct child structs directly (`context = move ctx`)
     rather than partial-moving fields off an intermediate base struct.
-  - **Closed-world trait heap-boxing (`Ref<T>` / `SharedRef<T>`)**: Structs
-    containing closed-world `trait` fields (including host resource handle
-    traits like `graphics.Image`/`graphics.Quad` and struct-only traits) may be
-    boxed in `Ref<T>`/`SharedRef<T>` as long as no known implementor of those
-    traits is a `proto` or transitively holds an arena reference. Traits with
-    `proto` implementors and unbounded generic type parameters remain rejected.
+  - **Local `@arena_safe` trait boundary**: Traits without `@arena_safe` are
+    guaranteed heap-safe and may be boxed in `Ref<T>`/`SharedRef<T>`; traits
+    annotated `@arena_safe` allow `proto` / arena-backed implementors and
+    cannot be boxed in `Ref<T>`/`SharedRef<T>`.
 
 ```sapphire
 var arena = Arena();

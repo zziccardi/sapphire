@@ -60,11 +60,14 @@ class TestArenaChecker(unittest.TestCase):
     self.assertEqual(dep, "arena_b")
 
   def test_get_arena_dependency_call_node(self):
+    from sapphire.parser.ast import ArgumentNode
+    from sapphire.semantics.symbol_table import ArenaType
+
     st = SymbolTable()
+    st.define("arena_call", VariableSymbol("arena_call", ArenaType(), is_mutable=True))
     call_node = CallNode(
-        callee=IdentifierNode("Enemy"),
-        arguments=[],
-        arena_expr=IdentifierNode("arena_call"),
+        callee=IdentifierNode("make_enemy"),
+        arguments=[ArgumentNode(None, IdentifierNode("arena_call"))],
     )
     dep = ArenaChecker.get_arena_dependency(st, call_node)
     self.assertEqual(dep, "arena_call")

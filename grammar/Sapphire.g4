@@ -256,7 +256,6 @@ expression
 nonLambdaExpression
     : nonLambdaExpression LBRACKET expression RBRACKET                                          # IndexExpr
     | nonLambdaExpression (DOT | OPT_DOT) memberAccess                                          # MemberAccessExpr
-    | postfixExpression typeArgumentList? LPAREN argumentList? RPAREN IN postfixExpression      # CallExpr
     | (SUB | ADD | NOT) nonLambdaExpression                                                     # UnaryExpr
     | CLONE postfixExpression (LBRACE statement* RBRACE)? (IN postfixExpression)?               # CloneExpr
     | MOVE IDENTIFIER                                                                           # MoveExpr

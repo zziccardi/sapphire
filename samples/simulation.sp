@@ -56,15 +56,17 @@ proto Character: GameObject {
 }
 
 impl Character {
-  func __init__(id: int, name: String, x: float, y: float,
-                hp: int = 50, spd: float = 2.0) {
-    self.id = id;
-    self.position = Vector2D(x = x, y = y);
-    self.is_active = true;
-    self.health = hp;
-    self.max_health = hp;
-    self.speed = spd;
-    self.name = name;
+  static func create(var arena: Arena, id: int, name: String, x: float,
+                     y: float, hp: int = 50, spd: float = 2.0): Character {
+    return Character {
+      id = id,
+      position = Vector2D(x = x, y = y),
+      is_active = true,
+      health = hp,
+      max_health = hp,
+      speed = spd,
+      name = name,
+    } in arena;
   }
 }
 
@@ -114,8 +116,8 @@ func main() {
 
   // A. Create a prototype archetype (Template)
   // This base_goblin represents a general archetype blueprint.
-  var base_goblin = Character(id = 0, name = "Goblin Archer", x = 0.0,
-                              y = 0.0, hp = 30, spd = 1.5) in sim_arena;
+  var base_goblin = Character.create(sim_arena, id = 0, name = "Goblin Archer",
+                                     x = 0.0, y = 0.0, hp = 30, spd = 1.5);
 
   // B. Clone active characters from the archetype and shadow individual traits
   var goblin_1 = clone base_goblin {
@@ -129,8 +131,8 @@ func main() {
   };
 
   // Create a Hero instance from scratch
-  var hero = Character(id = 1, name = "Arthur", x = 8.0, y = 5.0, hp = 80,
-                       spd = 2.5) in sim_arena;
+  var hero = Character.create(sim_arena, id = 1, name = "Arthur", x = 8.0,
+                              y = 5.0, hp = 80, spd = 2.5);
 
   // C. Show dynamic prototypal inheritance live updates!
   // Mutating the base archetype's stats updates all clones dynamically,

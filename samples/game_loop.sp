@@ -75,14 +75,16 @@ proto Entity: GameObject {
 }
 
 impl Entity {
-  // Python-style constructor for nontrivial initialization of entity fields.
-  func __init__(id: int, name: String, x: float, y: float, hp: int = 100,
-                spd: float = 5.0) {
-    self.id = id;
-    self.position = Vector2D { x = x, y = y };
-    self.health = hp;
-    self.speed = spd;
-    self.name = name;
+  // Static factory for nontrivial initialization of arena-allocated entities.
+  static func create(var arena: Arena, id: int, name: String, x: float,
+                     y: float, hp: int = 100, spd: float = 5.0): Entity {
+    return Entity {
+      id = id,
+      position = Vector2D { x = x, y = y },
+      health = hp,
+      speed = spd,
+      name = name,
+    } in arena;
   }
 }
 
@@ -124,10 +126,10 @@ impl GameEngine {
     self.score = 0;
     self.frame_count = 0;
     self.arena = Arena();
-    self.player = Entity(id = 1, name = "Hero", x = 10.0, y = 20.0, hp = 100,
-                         spd = 12.0) in self.arena;
-    self.base_enemy = Entity(id = 0, name = "Slime", x = 100.0, y = 20.0,
-                             hp = 30, spd = -4.0) in self.arena;
+    self.player = Entity.create(self.arena, id = 1, name = "Hero", x = 10.0,
+                                y = 20.0, hp = 100, spd = 12.0);
+    self.base_enemy = Entity.create(self.arena, id = 0, name = "Slime",
+                                    x = 100.0, y = 20.0, hp = 30, spd = -4.0);
     self.active_enemy = none;
     self.game_over_timer = 0.0;
   }
