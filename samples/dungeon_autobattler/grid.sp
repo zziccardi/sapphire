@@ -10,6 +10,7 @@ export {
   DEFAULT_HEIGHT,
   UnitRef,
   SpatialGrid,
+  BattleBoard,
   create_int_grid,
   create_unit_grid,
 }
@@ -173,4 +174,53 @@ func create_unit_grid(width: int = DEFAULT_WIDTH,
                       height: int = DEFAULT_HEIGHT):
     SpatialGrid<UnitRef> {
   return SpatialGrid<UnitRef>(width, height);
+}
+
+// Concrete non-generic wrapper around SpatialGrid<UnitRef> for cross-module
+// struct fields (works around cross-module generic impl monomorphization).
+struct BattleBoard {
+  var grid: SpatialGrid<UnitRef>;
+}
+
+impl BattleBoard {
+  func __init__(width: int = DEFAULT_WIDTH, height: int = DEFAULT_HEIGHT) {
+    self.grid = SpatialGrid<UnitRef>(width, height);
+  }
+
+  func width(): int {
+    return self.grid.width;
+  }
+
+  func height(): int {
+    return self.grid.height;
+  }
+
+  func in_bounds(x: int, y: int): bool {
+    return self.grid.in_bounds(x, y);
+  }
+
+  func is_occupied(x: int, y: int): bool {
+    return self.grid.is_occupied(x, y);
+  }
+
+  func get_at(x: int, y: int): UnitRef? {
+    return self.grid.get_at(x, y);
+  }
+
+  var func set_at(x: int, y: int, val: UnitRef): bool {
+    return self.grid.set_at(x, y, val);
+  }
+
+  var func clear_at(x: int, y: int): bool {
+    return self.grid.clear_at(x, y);
+  }
+
+  var func move_entry(from_x: int, from_y: int,
+                      to_x: int, to_y: int): bool {
+    return self.grid.move_entry(from_x, from_y, to_x, to_y);
+  }
+
+  func count_occupied(): int {
+    return self.grid.count_occupied();
+  }
 }
