@@ -59,6 +59,7 @@ sapphire samples/overview.sp -t lua
 | [python_interop.sp](python_interop.sp) | Calling into Python host runtime APIs via `@extern` |
 | [gui.sp](gui.sp) | Typed UI component tree using enums and traits |
 | [web_api_client.sp](web_api_client.sp) | Typed HTTP client SDK modeling status enums and optionals |
+| [narrative_engine/](narrative_engine/README.md) | Multi-module branching narrative engine (`Ref`, `SharedRef`/`WeakRef`, `Arena`/`proto` CoW, `Coroutine`, RAII `__del__`, `std.utf8`) |
 
 ## Language comparisons
 
