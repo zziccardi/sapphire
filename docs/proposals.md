@@ -12,6 +12,7 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 | Proposal | Status | Target phase |
 | :--- | :--- | :--- |
 | [Generic trait bounds](#generic-trait-bounds) | Approved (needs RFC) | Post-0.1 |
+| [Operator overloading](#operator-overloading) | Deferred (not planned) | Post-0.1 (if revisited) |
 | [Typed tagged unions and `Result<T, E>`](#typed-tagged-unions-and-result) | Proposal (uncommitted) | Post-0.1 |
 | [Value-type struct map and set keys](#value-type-struct-map-and-set-keys) | Deferred (needs RFC) | Post-0.1 |
 | [Composite tuple map keys](#composite-tuple-map-keys) | Rejected | Never |
@@ -49,10 +50,18 @@ post-`0.1`, or the Phase 2 native AOT compiler.
     `sapphire check --json`. Unbounded `<T>` parameters remain valid for
     universal operations (passing by reference, moving, storing in structs or
     collections), while methods and operators require explicit bounds.
-  * **Built-in traits and coverage**: Specify built-in operator traits
-    (`Comparable`, `Equatable`) for primitives (`int`, `float`, `String`) and
-    check bounds consistently across generic structs, `impl` blocks, and
-    functions.
+  * **In-place bound syntax**: Declare bounds directly on type parameters in
+    generic functions, structs, traits, and `impl` blocks—using in-place
+    binding (`impl Container<T: Equatable>`) to stay consistent with Sapphire's
+    existing `impl Stack<T>` syntax rather than adopting Rust's redundant
+    leading binder (`impl<T: Equatable> Container<T>`). Combine multiple bounds
+    with `+` (for example, `func render<T: Drawable + Serializable>(item: T)`).
+  * **Minimal built-in traits**: Keep built-in generic traits focused on core
+    algorithmic contracts (`Comparable`, `Equatable`) for primitives (`int`,
+    `float`, `String`) and user structs, rather than introducing a broad
+    `std.ops` operator-trait hierarchy (see
+    [Operator overloading](#operator-overloading)). Check bounds consistently
+    across generic structs, `impl` blocks, and functions.
   * **Native LLVM backend optimization**: In the Phase 2 Rust/LLVM AOT
     compiler, monomorphized generic instantiations with identical ABI and
     machine representation (for example, helpers over distinct `Ref<T>`,
@@ -63,6 +72,36 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   facet/rewrite constraint machinery, or witness-table dynamic generic
   dispatch; dynamic vtables remain strictly isolated to `Dynamic<Trait>` at
   open native library boundaries.
+
+### Operator overloading
+
+* **Status**: Deferred (not planned for `0.1.x`; dunder-based if revisited).
+* **Context**: Vector and matrix math in games or simulations (for example,
+  `pos + vel * dt`) is the main motivation for user-defined operator
+  overloading. However, Sapphire prioritizes syntactic predictability—ensuring
+  operators like `+` or `*` do not hide unexpected allocations or side
+  effects—and explicit named methods (such as `v1.add(v2)`) already dispatch
+  statically with zero overhead.
+* **Decision**: Omit general operator overloading for now and keep explicit
+  named methods as the idiomatic pattern for struct math. Structural equality
+  (`==`) on plain value structs is tracked separately as a prerequisite for
+  [Value-type struct map and set keys](#value-type-struct-map-and-set-keys).
+* **Design direction if revisited**: If operator overloading is later added,
+  use **dunder hooks** inside `impl` blocks (`__add__`, `__sub__`, `__mul__`,
+  `__div__`, `__mod__`, `__neg__`, `__eq__`) rather than a Rust-style `std.ops`
+  trait hierarchy:
+  * **Consistency with existing hooks**: Sapphire already uses dunders for all
+    compiler lifecycle hooks (`__init__`, `__del__`, `__copy__`, `__proto__`)
+    and defines no built-in operator traits.
+  * **No extra trait machinery**: Avoids introducing built-in operator traits,
+    associated types, or mandatory stdlib imports just to support arithmetic on
+    a struct.
+  * **Clean multi-target lowering**: Maps directly to Python dunder methods,
+    Lua metatables, and static AST desugaring (`a.__add__(b)`) for native LLVM.
+* **Guardrails if revisited**: Restrict overloading to core arithmetic, unary
+  negation, and equality; strictly forbid overloading short-circuiting logic
+  (`&&`, `||`), assignment (`=`), ternary (`? :`), optional chaining (`?.`),
+  and member access (`.`).
 
 ### Typed tagged unions and `Result`
 
