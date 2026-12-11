@@ -95,9 +95,10 @@ questions are on the horizon:
   `T?` and multiple return values) rather than committing to a special-cased
   `Result<T, E>` type. See
   [Language proposals and design decisions](proposals.md).
-* **Generic trait bounds**: Evaluating optional definition-site trait
-  constraints (`func sort<T: Comparable>`) versus keeping purely
-  instantiation-site monomorphized checking.
+* **Generic trait bounds (approved, needs RFC)**: Adding definition-site
+  checked trait bounds (`func sort<T: Comparable>`) with zero-vtable
+  monomorphization and optional LLVM function-equivalence coalescing in Phase
+  2. See [Generic trait bounds](proposals.md#generic-trait-bounds).
 * **Standard library growth**: Expanding cross-backend stdlib modules (such as
   JSON/serialization, structured formatting, path utilities, and richer
   collections) alongside community host bindings.

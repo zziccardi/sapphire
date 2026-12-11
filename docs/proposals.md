@@ -39,12 +39,30 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   a result, reference algorithms and ordered containers (`bubble_sort`,
   `quick_sort`, `merge_sort`, `binary_search`, `BinarySearchTree`) currently
   use concrete `int` types or explicit comparator lambdas.
-* **Decision**: Add trait-bound syntax (`func sort<T: Comparable>(var arr:
-  [T])`) enforced during semantic analysis before monomorphization, preserving
-  zero-vtable static dispatch. Requires specifying built-in operator traits
-  (`Comparable`, `Equatable`) for primitives (`int`, `float`, `String`) and
-  checking bounds consistently across generic structs, `impl` blocks, and
-  functions.
+* **Decision**: Add **definition-site checked** trait-bound generics
+  (`func sort<T: Comparable>(var arr: [T])`), enforced once at the generic
+  declaration during semantic analysis before monomorphization while preserving
+  zero-vtable static dispatch:
+  * **Definition-site body checking**: Generic bodies are type-checked once
+    against their declared trait bounds rather than duck-typed at each
+    instantiation site, surfacing errors immediately in the LSP and
+    `sapphire check --json`. Unbounded `<T>` parameters remain valid for
+    universal operations (passing by reference, moving, storing in structs or
+    collections), while methods and operators require explicit bounds.
+  * **Built-in traits and coverage**: Specify built-in operator traits
+    (`Comparable`, `Equatable`) for primitives (`int`, `float`, `String`) and
+    check bounds consistently across generic structs, `impl` blocks, and
+    functions.
+  * **Native LLVM backend optimization**: In the Phase 2 Rust/LLVM AOT
+    compiler, monomorphized generic instantiations with identical ABI and
+    machine representation (for example, helpers over distinct `Ref<T>`,
+    `SharedRef<T>`, or `proto` handle types) may undergo LLVM
+    function-equivalence coalescing (as in Carbon) to reduce binary size and
+    compile time without affecting surface semantics.
+* **Non-goals**: Do not introduce a secondary duck-typed `template` mode,
+  facet/rewrite constraint machinery, or witness-table dynamic generic
+  dispatch; dynamic vtables remain strictly isolated to `Dynamic<Trait>` at
+  open native library boundaries.
 
 ### Typed tagged unions and `Result`
 
