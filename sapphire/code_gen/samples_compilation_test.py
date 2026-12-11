@@ -84,7 +84,8 @@ class TestSamplesCompilation(unittest.TestCase):
 
     runnable_samples = [
         s for s in sorted(_SAMPLES_DIR.glob("**/*.sp"))
-        if not s.name.startswith("love2d_") and not s.name.endswith("_test.sp")
+        if not s.name.startswith(("love2d_", "love_"))
+        and not s.name.endswith("_test.sp")
     ]
     targets = ["python"]
     if shutil.which("lua") or shutil.which("lua5.1") or shutil.which("luajit"):
@@ -103,7 +104,7 @@ class TestSamplesCompilation(unittest.TestCase):
           if target == "lua" and sample_file.name == "python_interop.sp":
             continue
           with tempfile.TemporaryDirectory() as tmp_dir:
-            out_file = os.path.join(tmp_dir, f"{sample_file.stem}{ext}")
+            out_file = os.path.join(tmp_dir, f"_sample_{sample_file.stem}{ext}")
             args = argparse.Namespace(
                 source=str(sample_file),
                 target=target,
