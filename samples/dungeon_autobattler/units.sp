@@ -94,6 +94,14 @@ impl CombatUnit {
     return true;
   }
 
+  var func reset_energy() {
+    self.energy = 0;
+  }
+
+  var func sync_hp(new_hp: int) {
+    self.stats.hp = math.min(math.max(new_hp, 0), self.stats.max_hp);
+  }
+
   var func move_to(next_pos: types.Coord) {
     self.pos = copy next_pos;
   }
