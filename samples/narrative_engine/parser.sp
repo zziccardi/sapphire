@@ -271,8 +271,8 @@ func parse_assignment(rest: String): String?, String {
   return name, rhs;
 }
 
-func parse_source(source: String): ast.StoryGraph?, [ast.Diagnostic] {
-  var graph = ast.StoryGraph();
+func parse_into_graph(source: String,
+                      var graph: ast.StoryGraph): [ast.Diagnostic] {
   var diags: [ast.Diagnostic] = [];
   var current_scene = "";
   var open_dialogue = false;
@@ -582,13 +582,22 @@ func parse_source(source: String): ast.StoryGraph?, [ast.Diagnostic] {
     diags.push(make_error(line_num, f"Unrecognized story line: '{trimmed}'"));
   }
 
-  var has_errors = false;
+  return diags;
+}
+
+func has_parse_errors(diags: [ast.Diagnostic]): bool {
   for d in diags {
     if d.severity == ast.DiagnosticSeverity.Error {
-      has_errors = true;
+      return true;
     }
   }
-  if has_errors {
+  return false;
+}
+
+func parse_source(source: String): ast.StoryGraph?, [ast.Diagnostic] {
+  var graph = ast.StoryGraph();
+  let diags = parse_into_graph(source, graph);
+  if has_parse_errors(diags) {
     return none, diags;
   }
   return graph, diags;
@@ -603,9 +612,31 @@ func parse_file(path: String): ast.StoryGraph?, [ast.Diagnostic] {
   return parse_source(content);
 }
 
+func parse_source_shared(
+    source: String): SharedRef<ast.StoryGraph>?, [ast.Diagnostic] {
+  var graph = ast.StoryGraph();
+  let diags = parse_into_graph(source, graph);
+  if has_parse_errors(diags) {
+    return none, diags;
+  }
+  return SharedRef(move graph), diags;
+}
+
+func parse_file_shared(
+    path: String): SharedRef<ast.StoryGraph>?, [ast.Diagnostic] {
+  guard let content ?= fs.read_file(path) else {
+    var diags: [ast.Diagnostic] = [];
+    diags.push(make_error(0, f"Could not read story file '{path}'"));
+    return none, diags;
+  }
+  return parse_source_shared(content);
+}
+
 export {
   parse_file,
   parse_source,
+  parse_file_shared,
+  parse_source_shared,
   parse_condition,
   parse_literal,
 }
