@@ -1043,6 +1043,57 @@ func test_spoof_stdout() {
     self.assertEqual(len(parsed), 2)
     self.assertEqual(parsed[1]["details"], ["Expected: 1", "Actual: 2"])
 
+  def test_parallel_run_tests_and_prefilter(self):
+    """Covers parallel multi-file execution (jobs=2) and non-test pre-filtering."""
+    import io
+    import json
+    from contextlib import redirect_stdout
+
+    from sapphire.cli.test_runner import (
+      _file_may_contain_tests,
+      _run_single_sp_file,
+    )
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      sp_a = os.path.join(tmp_dir, "a_test.sp")
+      sp_b = os.path.join(tmp_dir, "b_test.sp")
+      sp_lib = os.path.join(tmp_dir, "helper.sp")
+      for p, fn in ((sp_a, "test_a"), (sp_b, "test_b")):
+        with open(p, "w", encoding="utf-8") as f:
+          f.write(
+            f"import std.testing as t;\n@test\nfunc {fn}() {{ t.assert_true(true); }}\n"
+          )
+      with open(sp_lib, "w", encoding="utf-8") as f:
+        f.write("func add(a: int, b: int): int { return a + b; }\n")
+
+      self.assertTrue(_file_may_contain_tests(sp_a))
+      self.assertFalse(_file_may_contain_tests(sp_lib))
+
+      # Direct worker helper check (ensures in-process coverage of helper paths)
+      res = _run_single_sp_file((sp_a, "python", None, True, False, False))
+      self.assertEqual(res[0], 1)
+      self.assertEqual(res[1], 0)
+      res_empty = _run_single_sp_file((sp_lib, "python", None, True, False, True))
+      self.assertEqual(res_empty[0], 0)
+      self.assertIn("No tests found", res_empty[5])
+
+      # Parallel text mode
+      out_buf = io.StringIO()
+      with redirect_stdout(out_buf):
+        rc = run_tests(tmp_dir, target="python", jobs=2)
+      self.assertEqual(rc, 0)
+      self.assertIn("2 passed, 0 failed", out_buf.getvalue())
+
+      # Parallel JSON mode
+      json_buf = io.StringIO()
+      with redirect_stdout(json_buf):
+        rc_json = run_tests(tmp_dir, target="python", json_output=True, jobs=2)
+      self.assertEqual(rc_json, 0)
+      payload = json.loads(json_buf.getvalue())
+      self.assertTrue(payload["ok"])
+      self.assertEqual(payload["passed"], 2)
+      self.assertEqual(payload["failed"], 0)
+
 
 if __name__ == "__main__":
   unittest.main()

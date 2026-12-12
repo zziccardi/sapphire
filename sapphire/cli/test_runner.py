@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ProcessPoolExecutor
 from typing import Any
 
 from antlr4 import CommonTokenStream, FileStream
@@ -1347,14 +1348,124 @@ def _parse_test_output_lines(output: str, sp_file: str) -> list[dict[str, Any]]:
   return records
 
 
+def _file_may_contain_tests(sp_file: str) -> bool:
+  """Fast text pre-check to skip ANTLR parsing of non-test .sp files."""
+  try:
+    with open(sp_file, encoding="utf-8") as f:
+      content = f.read()
+  except OSError:  # pragma: no cover
+    return True
+  return "@test" in content or "test_" in content
+
+
+def _run_single_sp_file(
+  args: tuple[str, str, str | None, bool, bool, bool],
+) -> tuple[int, int, int, list[dict[str, Any]], list[dict[str, Any]], str, str]:
+  """Executes discovery and tests for one .sp file in an isolated worker."""
+  sp_file, target, filter_pattern, sourcemap, json_output, single_file = args
+  use_lua_backend = target.lower() in ("lua", "lua5.1", "love2d", "love")
+  out_buf = io.StringIO()
+  err_buf = io.StringIO()
+  file_records: list[dict[str, Any]] = []
+  file_errors: list[dict[str, Any]] = []
+
+  with (
+    contextlib.redirect_stdout(out_buf),
+    contextlib.redirect_stderr(err_buf),
+  ):
+    try:
+      ast = parse_ast(sp_file)
+      disc_warnings: list[str] = []
+      standalone_tests, suite_tests = discover_tests(
+        ast, warnings=disc_warnings
+      )
+      if not json_output:
+        for w in disc_warnings:
+          print(f"[ WARNING ] {os.path.basename(sp_file)}: {w}")
+    except Exception as e:  # pragma: no cover
+      if json_output:
+        file_errors.append({"file": sp_file, "message": str(e)})
+      else:
+        print(f"[ FAIL ] {os.path.basename(sp_file)} (parsing failed)")
+        for line in str(e).splitlines():
+          print(f"  {line}")
+      return (
+        0,
+        1,
+        0,
+        file_records,
+        file_errors,
+        out_buf.getvalue(),
+        err_buf.getvalue(),
+      )
+
+    if not standalone_tests and not suite_tests:
+      if single_file and not json_output:
+        print(f"No tests found in '{sp_file}'.")
+      return (
+        0,
+        0,
+        0,
+        file_records,
+        file_errors,
+        out_buf.getvalue(),
+        err_buf.getvalue(),
+      )
+
+    found = len(standalone_tests) + sum(len(m) for m in suite_tests.values())
+    if use_lua_backend:
+      passed, failed, errs = run_tests_lua(
+        sp_file,
+        standalone_tests,
+        suite_tests,
+        filter_pattern,
+        sourcemap,
+        records_out=file_records if json_output else None,
+      )
+    else:
+      passed, failed, errs = run_tests_python(
+        sp_file,
+        standalone_tests,
+        suite_tests,
+        filter_pattern,
+        records_out=file_records if json_output else None,
+      )
+    if json_output:
+      for err_msg in errs:
+        file_errors.append({"file": sp_file, "message": err_msg})
+      extra_err = err_buf.getvalue().strip()
+      if extra_err and extra_err not in errs:
+        file_errors.append({"file": sp_file, "message": extra_err})
+
+  return (
+    passed,
+    failed,
+    found,
+    file_records,
+    file_errors,
+    out_buf.getvalue(),
+    err_buf.getvalue(),
+  )
+
+
 def run_tests(
   path: Any,
   target: str = "python",
   filter_pattern: str | None = None,
   sourcemap: bool = True,
   json_output: bool = False,
+  jobs: int = 1,
 ) -> int:
   """Main entry point for `sapphire test` command.
+
+  Args:
+    path: File path, directory path, or list of paths to search.
+    target: Target backend (`python` or `lua`).
+    filter_pattern: Optional substring filter for test names.
+    sourcemap: Whether to emit Lua source maps.
+    json_output: Emit structured JSON summary instead of human-readable text.
+    jobs: Parallel worker process count (`1` for sequential in-process, `0` for
+      auto-detected CPU parallelism, or `> 1` for an explicit worker count).
 
   Returns:
     Exit code (0 for success, 1 for failure).
@@ -1425,81 +1536,125 @@ def run_tests(
   if not json_output:
     print(f"Running Sapphire tests in target '{target}'...\n")
 
-  for sp_file in sp_files:
-    try:
-      ast = parse_ast(sp_file)
-      disc_warnings: list[str] = []
-      standalone_tests, suite_tests = discover_tests(
-        ast, warnings=disc_warnings
+  candidate_files = (
+    [f for f in sp_files if _file_may_contain_tests(f)]
+    if len(sp_files) > 1
+    else sp_files
+  )
+  worker_count = (
+    max(1, min(os.cpu_count() or 2, 4)) if jobs == 0 else max(1, jobs)
+  )
+
+  if worker_count > 1 and len(candidate_files) > 1:
+    tasks = [
+      (
+        sp_file,
+        target,
+        filter_pattern,
+        sourcemap,
+        json_output,
+        len(sp_files) == 1,
       )
-      if not json_output:
-        for w in disc_warnings:
-          print(f"[ WARNING ] {os.path.basename(sp_file)}: {w}")
-    except Exception as e:  # pragma: no cover
-      if json_output:
-        file_errors.append({"file": sp_file, "message": str(e)})
-      else:
-        print(f"[ FAIL ] {os.path.basename(sp_file)} (parsing failed)")
-        for line in str(e).splitlines():
-          print(f"  {line}")
-      total_failed += 1
-      continue
-
-    if not standalone_tests and not suite_tests:
-      if len(sp_files) == 1 and not json_output:
-        print(f"No tests found in '{sp_file}'.")
-      continue
-
-    tests_found += len(standalone_tests) + sum(
-      len(m) for m in suite_tests.values()
-    )
-
-    if json_output:
-      out_buf = io.StringIO()
-      err_buf = io.StringIO()
-      file_records: list[dict[str, Any]] = []
-      with (
-        contextlib.redirect_stdout(out_buf),
-        contextlib.redirect_stderr(err_buf),
-      ):
-        if use_lua_backend:
-          passed, failed, errs = run_tests_lua(
-            sp_file,
-            standalone_tests,
-            suite_tests,
-            filter_pattern,
-            sourcemap,
-            records_out=file_records,
-          )
+      for sp_file in candidate_files
+    ]
+    with ProcessPoolExecutor(
+      max_workers=min(worker_count, len(candidate_files))
+    ) as pool:
+      for (
+        passed,
+        failed,
+        found,
+        file_records,
+        errs,
+        out_txt,
+        err_txt,
+      ) in pool.map(_run_single_sp_file, tasks):
+        total_passed += passed
+        total_failed += failed
+        tests_found += found
+        test_records.extend(file_records)
+        file_errors.extend(errs)
+        if not json_output:
+          if out_txt:
+            sys.stdout.write(out_txt)
+          if err_txt:
+            sys.stderr.write(err_txt)
+  else:
+    for sp_file in candidate_files:
+      try:
+        ast = parse_ast(sp_file)
+        disc_warnings: list[str] = []
+        standalone_tests, suite_tests = discover_tests(
+          ast, warnings=disc_warnings
+        )
+        if not json_output:
+          for w in disc_warnings:
+            print(f"[ WARNING ] {os.path.basename(sp_file)}: {w}")
+      except Exception as e:  # pragma: no cover
+        if json_output:
+          file_errors.append({"file": sp_file, "message": str(e)})
         else:
-          passed, failed, errs = run_tests_python(
-            sp_file,
-            standalone_tests,
-            suite_tests,
-            filter_pattern,
-            records_out=file_records,
-          )
-      total_passed += passed
-      total_failed += failed
-      test_records.extend(file_records)
-      for err_msg in errs:
-        file_errors.append({"file": sp_file, "message": err_msg})
-      extra_err = err_buf.getvalue().strip()
-      if extra_err and extra_err not in errs:
-        file_errors.append({"file": sp_file, "message": extra_err})
-    else:
-      if use_lua_backend:
-        passed, failed, _ = run_tests_lua(
-          sp_file, standalone_tests, suite_tests, filter_pattern, sourcemap
-        )
+          print(f"[ FAIL ] {os.path.basename(sp_file)} (parsing failed)")
+          for line in str(e).splitlines():
+            print(f"  {line}")
+        total_failed += 1
+        continue
+
+      if not standalone_tests and not suite_tests:
+        if len(sp_files) == 1 and not json_output:
+          print(f"No tests found in '{sp_file}'.")
+        continue
+
+      tests_found += len(standalone_tests) + sum(
+        len(m) for m in suite_tests.values()
+      )
+
+      if json_output:
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        file_records = []
+        with (
+          contextlib.redirect_stdout(out_buf),
+          contextlib.redirect_stderr(err_buf),
+        ):
+          if use_lua_backend:
+            passed, failed, errs = run_tests_lua(
+              sp_file,
+              standalone_tests,
+              suite_tests,
+              filter_pattern,
+              sourcemap,
+              records_out=file_records,
+            )
+          else:
+            passed, failed, errs = run_tests_python(
+              sp_file,
+              standalone_tests,
+              suite_tests,
+              filter_pattern,
+              records_out=file_records,
+            )
         total_passed += passed
         total_failed += failed
+        test_records.extend(file_records)
+        for err_msg in errs:
+          file_errors.append({"file": sp_file, "message": err_msg})
+        extra_err = err_buf.getvalue().strip()
+        if extra_err and extra_err not in errs:
+          file_errors.append({"file": sp_file, "message": extra_err})
       else:
-        passed, failed, _ = run_tests_python(
-          sp_file, standalone_tests, suite_tests, filter_pattern
-        )
-        total_passed += passed
-        total_failed += failed
+        if use_lua_backend:
+          passed, failed, _ = run_tests_lua(
+            sp_file, standalone_tests, suite_tests, filter_pattern, sourcemap
+          )
+          total_passed += passed
+          total_failed += failed
+        else:
+          passed, failed, _ = run_tests_python(
+            sp_file, standalone_tests, suite_tests, filter_pattern
+          )
+          total_passed += passed
+          total_failed += failed
 
   if (
     len(sp_files) > 1
