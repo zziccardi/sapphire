@@ -262,6 +262,7 @@ def _transpile_imports(
   raise_on_error: bool,
   use_runtime_module: bool,
   verbose: bool = False,
+  _parsed_cache: dict[str, tuple[Any, str, Any]] | None = None,
 ) -> None:
   """Recursively transpiles non-stdlib imported Sapphire modules."""
   from sapphire.semantics.module_resolver import resolve_module_path
@@ -308,6 +309,7 @@ def _transpile_imports(
       use_runtime_module=use_runtime_module,
       _output_root=isolated_root,
       verbose=verbose,
+      _parsed_cache=_parsed_cache,
     )
 
 
@@ -386,6 +388,7 @@ def transpile_file(
   use_runtime_module: bool | None = None,
   _output_root: str | None = None,
   verbose: bool = False,
+  _parsed_cache: dict[str, tuple[Any, str, Any]] | None = None,
 ) -> str:
   """Transpiles Sapphire source file into target language (Python or Lua 5.1).
   """
@@ -411,9 +414,14 @@ def transpile_file(
     return output_file
   visited.add(abs_input_file)
 
-  ast, src_content, semantic_context = _parse_and_check(
-    input_file, quiet, raise_on_error, verbose=verbose
-  )
+  if _parsed_cache is not None and abs_input_file in _parsed_cache:
+    ast, src_content, semantic_context = _parsed_cache[abs_input_file]
+  else:
+    ast, src_content, semantic_context = _parse_and_check(
+      input_file, quiet, raise_on_error, verbose=verbose
+    )
+    if _parsed_cache is not None:
+      _parsed_cache[abs_input_file] = (ast, src_content, semantic_context)
   resolved_use_rt = (
     use_runtime_module
     if use_runtime_module is not None
@@ -436,6 +444,7 @@ def transpile_file(
     raise_on_error,
     resolved_use_rt,
     verbose=verbose,
+    _parsed_cache=_parsed_cache,
   )
 
   sm_builder = None

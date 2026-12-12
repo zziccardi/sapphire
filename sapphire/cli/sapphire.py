@@ -721,12 +721,14 @@ def test_command(args):
   filter_pattern = getattr(args, "filter", None)
   sourcemap = not getattr(args, "no_sourcemap", False)
   json_output = getattr(args, "json", False)
+  jobs = getattr(args, "jobs", 1)
   exit_code = run_tests(
     source_paths,
     target=target,
     filter_pattern=filter_pattern,
     sourcemap=sourcemap,
     json_output=json_output,
+    jobs=jobs,
   )
   sys.exit(exit_code)
 
@@ -883,6 +885,13 @@ def main():
     "--json",
     action="store_true",
     help="Emit machine-readable JSON test summary",
+  )
+  test_parser.add_argument(
+    "-j",
+    "--jobs",
+    type=int,
+    default=1,
+    help="Parallel worker processes (default: 1; pass 0 for auto)",
   )
   test_parser.set_defaults(func=test_command)
 

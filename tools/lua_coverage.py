@@ -101,7 +101,16 @@ def _executable_lines(lua_path: str) -> Set[int]:
 
 
 _LUA_COVERAGE_COMMANDS = [
-    [sys.executable, "-m", "sapphire.cli.sapphire", "test", "-t", "lua"],
+    [
+        sys.executable,
+        "-m",
+        "sapphire.cli.sapphire",
+        "test",
+        "-t",
+        "lua",
+        "-j",
+        "0",
+    ],
     [sys.executable, "-m", "unittest", "sapphire.semantics.stdlib_test"],
     [sys.executable, "-m", "unittest", "sapphire.cli.test_runner_test"],
 ]

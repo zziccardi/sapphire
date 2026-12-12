@@ -23,6 +23,8 @@ jobs:
   build-and-release:
     name: Build, Verify, and Release
     runs-on: ubuntu-latest
+    env:
+      PIPENV_PYTHON: "3.14"
     steps:
       - name: Check out code
         uses: actions/checkout@v4
@@ -30,28 +32,49 @@ jobs:
           fetch-depth: 0
 
       - name: Set up Python
+        id: setup-python
         uses: actions/setup-python@v5
         with:
           python-version: "3.14"
+          cache: "pip"
+          cache-dependency-path: Pipfile.lock
 
       - name: Install system dependencies (Lua)
-        run: sudo apt-get update && sudo apt-get install -y lua5.1
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends lua5.1
+
+      - name: Cache ANTLR 4.13.2
+        id: antlr-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/antlr
+          key: antlr-4.13.2
 
       - name: Install ANTLR 4.13.2
         run: |
-          sudo curl -fsSL \
-            https://www.antlr.org/download/antlr-4.13.2-complete.jar \
-            -o /usr/local/lib/antlr-4.13.2-complete.jar
-          JAR=/usr/local/lib/antlr-4.13.2-complete.jar
+          mkdir -p ~/.cache/antlr
+          if [ ! -f ~/.cache/antlr/antlr-4.13.2-complete.jar ]; then
+            curl -fsSL \
+              https://www.antlr.org/download/antlr-4.13.2-complete.jar \
+              -o ~/.cache/antlr/antlr-4.13.2-complete.jar
+          fi
+          JAR="$HOME/.cache/antlr/antlr-4.13.2-complete.jar"
           printf '#!/bin/sh\n' | sudo tee /usr/local/bin/antlr > /dev/null
-          printf 'exec java -jar %s "$@"\n' "$JAR" \
+          printf 'exec java -jar "%s" "$@"\n' "$JAR" \
             | sudo tee -a /usr/local/bin/antlr > /dev/null
           sudo chmod +x /usr/local/bin/antlr
 
+      - name: Cache Pipenv virtualenv
+        id: venv-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/virtualenvs
+          key: pipenv-venv-${{ runner.os }}-${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('Pipfile', 'Pipfile.lock') }}
+
       - name: Install Pipenv and build tools
-        run: pip install --upgrade pip pipenv build twine
+        run: pip install pipenv build twine
 
       - name: Install dependencies
+        if: steps.venv-cache.outputs.cache-hit != 'true'
         run: |
           pipenv --python 3.14 install --dev --deploy || \
             pipenv --python 3.14 install --dev --skip-lock
@@ -61,23 +84,25 @@ jobs:
           pipenv run antlr
           git diff --exit-code sapphire/parser/gen
 
+      - name: Verify TextMate grammar is up-to-date
+        run: |
+          python3 tools/vscode-extension/scripts/generate_grammar.py
+          git diff --exit-code tools/vscode-extension/syntaxes/sapphire.tmLanguage.json
+
       - name: Run linter
         run: pipenv run lint
 
-      - name: Run Python unit tests
-        run: pipenv run test
+      - name: Run type checker
+        run: pipenv run typecheck
 
-      - name: Run test coverage verification
-        run: pipenv run coverage
+      - name: Run Python unit tests with coverage
+        run: pipenv run coverage-ci
 
       - name: Run Sapphire native E2E test runner (Python)
-        run: pipenv run sapphire test
+        run: pipenv run sapphire test -j 0
 
-      - name: Run Sapphire native E2E test runner (Lua)
-        run: pipenv run sapphire test -t lua
-
-      - name: Verify sample programs
-        run: pipenv run check-samples
+      - name: Run Sapphire native E2E tests (Lua) & stdlib coverage
+        run: pipenv run coverage-lua
 
       - name: Build Python sdist and wheel
         run: python -m build
@@ -105,6 +130,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "24"
+          cache: "npm"
+          cache-dependency-path: tools/vscode-extension/package-lock.json
 
       - name: Build VS Code extension
         working-directory: tools/vscode-extension

@@ -14,39 +14,55 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    name: Test (Python ${{ matrix.python-version }})
+  static-checks:
+    name: Static Checks (Grammar, Lint, Types)
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.14", "3.15"]
     env:
-      PIPENV_PYTHON: ${{ matrix.python-version }}
+      PIPENV_PYTHON: "3.14"
 
     steps:
       - name: Check out code
         uses: actions/checkout@v4
 
-      - name: Set up Python ${{ matrix.python-version }}
+      - name: Set up Python 3.14
+        id: setup-python
         uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.14"
+          cache: "pip"
+          cache-dependency-path: Pipfile.lock
 
-      - name: Install system dependencies (Lua)
-        run: sudo apt-get update && sudo apt-get install -y lua5.1
+      - name: Cache ANTLR 4.13.2
+        id: antlr-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/antlr
+          key: antlr-4.13.2
 
       - name: Install ANTLR 4.13.2
         run: |
-          sudo curl -fsSL https://www.antlr.org/download/antlr-4.13.2-complete.jar -o /usr/local/lib/antlr-4.13.2-complete.jar
-          printf '#!/bin/sh\nexec java -jar /usr/local/lib/antlr-4.13.2-complete.jar "$@"\n' | sudo tee /usr/local/bin/antlr > /dev/null
+          mkdir -p ~/.cache/antlr
+          if [ ! -f ~/.cache/antlr/antlr-4.13.2-complete.jar ]; then
+            curl -fsSL https://www.antlr.org/download/antlr-4.13.2-complete.jar \
+              -o ~/.cache/antlr/antlr-4.13.2-complete.jar
+          fi
+          printf '#!/bin/sh\nexec java -jar "%s/.cache/antlr/antlr-4.13.2-complete.jar" "$@"\n' "$HOME" \
+            | sudo tee /usr/local/bin/antlr > /dev/null
           sudo chmod +x /usr/local/bin/antlr
 
+      - name: Cache Pipenv virtualenv
+        id: venv-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/virtualenvs
+          key: pipenv-venv-${{ runner.os }}-${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('Pipfile', 'Pipfile.lock') }}
+
       - name: Install Pipenv
-        run: pip install --upgrade pip pipenv
+        run: pip install pipenv
 
       - name: Install dependencies
-        run: pipenv --python ${{ matrix.python-version }} install --dev --deploy || pipenv --python ${{ matrix.python-version }} install --dev --skip-lock
+        if: steps.venv-cache.outputs.cache-hit != 'true'
+        run: pipenv --python 3.14 install --dev --deploy || pipenv --python 3.14 install --dev --skip-lock
 
       - name: Verify ANTLR-generated parser files are up-to-date
         run: |
@@ -64,23 +80,63 @@ jobs:
       - name: Run type checker
         run: pipenv run typecheck
 
-      - name: Run Python unit tests
-        run: pipenv run test
+  test:
+    name: Test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.14", "3.15"]
+    env:
+      PIPENV_PYTHON: ${{ matrix.python-version }}
 
-      - name: Run test coverage verification
-        run: pipenv run coverage
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        id: setup-python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: "pip"
+          cache-dependency-path: Pipfile.lock
+
+      - name: Install system dependencies (Lua)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends lua5.1
+
+      - name: Cache Pipenv virtualenv
+        id: venv-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/virtualenvs
+          key: pipenv-venv-${{ runner.os }}-${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('Pipfile', 'Pipfile.lock') }}
+
+      - name: Install Pipenv
+        run: pip install pipenv
+
+      - name: Install dependencies
+        if: steps.venv-cache.outputs.cache-hit != 'true'
+        run: pipenv --python ${{ matrix.python-version }} install --dev --deploy || pipenv --python ${{ matrix.python-version }} install --dev --skip-lock
+
+      - name: Run Python unit tests with coverage
+        if: matrix.python-version == '3.14'
+        run: pipenv run coverage-ci
+
+      - name: Run Python unit tests (parallel)
+        if: matrix.python-version != '3.14'
+        run: pipenv run test-fast
 
       - name: Run Sapphire native E2E test runner (Python)
-        run: pipenv run sapphire test
+        run: pipenv run sapphire test -j 0
 
-      - name: Run Sapphire native E2E test runner (Lua)
-        run: pipenv run sapphire test -t lua
-
-      - name: Run Lua stdlib coverage report
+      - name: Run Sapphire native E2E tests (Lua) & stdlib coverage
+        if: matrix.python-version == '3.14'
         run: pipenv run coverage-lua
 
-      - name: Verify sample programs
-        run: pipenv run check-samples
+      - name: Run Sapphire native E2E test runner (Lua)
+        if: matrix.python-version != '3.14'
+        run: pipenv run sapphire test -t lua -j 0
 
   vscode-extension:
     name: Test VS Code Extension

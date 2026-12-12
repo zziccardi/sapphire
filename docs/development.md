@@ -136,10 +136,10 @@ Run the following to execute all Python compiler, LSP, and tooling unit tests
 soundness matrix, and sample compilation tests):
 
 ```bash
-# Serial unittest discovery (used by CI)
+# Serial unittest discovery
 pipenv run test
 
-# Parallel per-module runner (faster local iteration)
+# Parallel per-module runner (used by CI and fast local iteration)
 pipenv run test-fast
 
 # Static lint and type checks (ruff + pyright)
@@ -149,11 +149,12 @@ pipenv run typecheck
 
 ### Running native Sapphire E2E tests
 
-Execute the native `.sp` test suites across both Python and Lua 5.1 backends:
+Execute the native `.sp` test suites across both Python and Lua 5.1 backends
+(pass `-j 0` to run `.sp` test files in parallel across available CPU cores):
 
 ```bash
-pipenv run sapphire test
-pipenv run sapphire test -t lua
+pipenv run sapphire test -j 0
+pipenv run sapphire test -t lua -j 0
 ```
 
 ### Verifying sample programs compilation
@@ -168,12 +169,14 @@ pipenv run check-samples
 
 ## Test coverage
 
-Run the following to execute all Python unit tests with statement + branch
-coverage (enforcing the CI coverage floor and generating an HTML report in
-`htmlcov/`):
+Run the following to execute all Python unit tests in parallel with statement +
+branch coverage (enforcing the CI coverage floor and generating an HTML report
+in `htmlcov/`):
 
 ```bash
 pipenv run coverage
+# Or skip HTML report generation (used by CI):
+pipenv run coverage-ci
 ```
 
 To measure Lua 5.1 line coverage across `sapphire/lib/std/*.lua` while running
@@ -264,9 +267,11 @@ Releases adhere to [semantic versioning](https://semver.org/)
 ### Release CI automation
 
 Pushing a `v*` tag triggers `.github/workflows/release.yml`, which:
-1. Runs the complete verification suite: ANTLR generated-parser sync check,
-   `pipenv run lint`, Python unit tests, coverage verification, Sapphire native
-   E2E test suites on both Python and Lua backends, and sample compilations.
+1. Runs the complete verification suite: ANTLR generated-parser and TextMate
+   grammar sync checks, `pipenv run lint`, `pipenv run typecheck`, parallel
+   Python unit/sample tests with coverage verification (`pipenv run
+   coverage-ci`), and Sapphire native E2E test suites on both Python and Lua
+   backends (with Lua stdlib coverage).
 2. Builds the source distribution and wheel packages via `python -m build`,
    validates them with `twine check`, and smoke-tests installing and running
    the built wheel.
