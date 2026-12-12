@@ -772,16 +772,16 @@ var my_arena = Arena();
 * **Constructor**: `Arena()` instantiates an explicit, move-only arena object
   bound to the current lexical scope.
 * **Mutable `var` requirement**: Because allocating into an arena mutates its
-  internal bump pointer and destructor list, bindings, parameters, and struct
-  fields targeted with `in <arena>` must be declared with `var` (`var my_arena
-  = Arena();`, `var a: Arena`).
+  internal bump pointer, bindings, parameters, and struct fields targeted with
+  `in <arena>` must be declared with `var` (`var my_arena = Arena();`,
+  `var a: Arena`).
 
 #### Operations and capabilities
 
 | Mechanism / syntax | Description |
 | :--- | :--- |
 | **Targeted allocation (`in`)** | `let e = Enemy { hp = 100 } in my_arena;`<br>`let c = clone base_goblin in my_arena;`<br>Directs `proto` allocation into an explicit mutable `Arena` instance. Only `proto` literals and `clone` expressions accept `in <arena>` (standard `struct`s live on the stack or in `Ref<T>`/`SharedRef<T>`). |
-| **Scope-bound RAII teardown** | Explicit arenas have lexical lifecycles. When an `Arena` variable exits its enclosing block (or is replaced), the runtime invokes `__del__()` in reverse allocation (LIFO) order on registered destructible objects and frees all arena memory. |
+| **Scope-bound bulk teardown** | Explicit arenas have lexical lifecycles. When an `Arena` variable exits its enclosing block (or is replaced), the runtime bulk-frees all arena memory in O(1). (`proto` types cannot define `__del__()` destructors or hold move-only RAII fields.) |
 | **Clone arena propagation** | When cloning a prototype object (`clone base`), the cloned instance automatically inherits the arena of the original prototype unless explicitly overridden with `in` (where `base`'s arena must outlive the target arena). |
 
 #### Static-escape rules

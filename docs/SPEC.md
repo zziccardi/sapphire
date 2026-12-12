@@ -215,6 +215,10 @@ must be explicitly declared:
   var x, y = 10.0, 20.0;
   x, y = 30.0, 40.0;
   ```
+* **Definite assignment**: Uninitialized local variables of types without an
+  implicit zero-default (such as function types `var f: (int) -> int;`,
+  `struct`s, `Ref<T>`, or `Coroutine<T>`) must be definitely assigned on every
+  control-flow path before they are read.
 
 ### Value semantics, scoped local borrows & explicit copy
 
@@ -226,16 +230,19 @@ copies are always explicit while zero-copy borrows and moves stay ergonomic:
   `WeakRef<T>`, arena-backed `proto` handles (1-word pointer into an `Arena`),
   and fixed arrays (`[T; N]`) or optionals (`T?`) of implicitly copyable types
   duplicate implicitly on assignment at $O(1)$ / fixed cost.
-* **All `struct`s and dynamic collections (`[T]`, `[K: V]`)**: Never implicitly
-  copied (regardless of whether a `struct` contains only primitive fields):
+* **All `struct`s, `trait` values, and dynamic collections (`[T]`, `[K: V]`)**:
+  Never implicitly copied (regardless of whether a `struct` contains only
+  primitive fields):
   * **Scoped local borrows (`let x = lvalue;` / `var x = lvalue;`)**: Binding a
     non-primitive, non-move-only lvalue (variable, field chain, or array/map
     index) into a local `let` or `var` creates an **NLL-checked scoped borrow**
     (zero-copy; read-only for `let`, in-place mutable for `var`). The parent
     lvalue is frozen against conflicting mutations/moves until the binding's
-    last use in the block. Borrowing an immutable root as `var`, reassigning
-    the borrowed binding itself (`p = other;`), moving out of it, or returning
-    it without `copy` are compile-time errors.
+    last use in the block (mutable `var` borrows freeze both reads and writes
+    on overlapping paths, while immutable `let` borrows permit concurrent reads
+    and block writes or moves). Borrowing an immutable root as `var`,
+    reassigning the borrowed binding itself (`p = other;`), moving out of it,
+    or returning it without `copy` are compile-time errors.
   * **Implicit move at owning sinks**: Storing an owned, non-RAII,
     non-`SharedRef` local (declared at the same loop depth) into an owning sink
     (struct literal, array/map literal, `push`/`insert`, field/index write, or
@@ -665,6 +672,10 @@ func calculate_damage(attacker: Player, target: Enemy,
   evaluation order across all backends.
 * **Void functions**: Functions returning nothing omit the return type or
   specify `: void`.
+* **Definite return**: Every non-void, non-coroutine function must execute a
+  `return` statement (or diverging exit such as `panic(...)`) on every
+  reachable control-flow path; falling off the end of a non-void function is a
+  compile-time error.
 
 ### Calling conventions vs. storage semantics
 
@@ -673,10 +684,11 @@ Sapphire distinguishes clearly between **storage semantics** and
 
 * **Primitive scalars** (`int`, `float`, `bool`, `none`) are passed by
   **value** by default (when not declared with `var`).
-* **Non-primitive types** (user-defined `struct`s, `proto`s, and collections
-  `String`, `Array`, `Map`, `Arena`, `Range`) are passed by **constant
-  reference (borrow)** by default to eliminate copy overhead without pointer
-  syntax. The caller retains ownership, and the callee cannot mutate the value.
+* **Non-primitive types** (user-defined `struct`s, `proto`s, `trait`s, and
+  collections `String`, `Array`, `Map`, `Arena`, `Range`) are passed by
+  **constant reference (borrow)** by default to eliminate copy overhead without
+  pointer syntax. The caller retains ownership, and the callee cannot mutate
+  the value.
 * **Value returns with RVO**: Returning a stack struct from a function is done
   by value with compiler-enforced Return-Value Optimization (RVO) copy elision,
   constructing the instance directly in the caller's stack frame. Returning
@@ -718,8 +730,10 @@ Callers have explicit control over parameter mutability and ownership transfer:
 To guarantee reference safety and eliminate data corruption without lifetime
 annotations, the compiler enforces compile-time **reference exclusivity**:
 
-* **Reference types only**: Evaluated across all reference paths (`String`,
-  `Array`, `Map`, `Arena`, and user-defined `struct` and `proto` types).
+* **Covered paths**: Evaluated across all reference paths (`String`, `Array`,
+  `Map`, `Arena`, and user-defined `struct`, `proto`, and `trait` types) **and**
+  mutable `var` primitive `inout` parameters, with paths canonicalized through
+  local borrow chains and `if var`/`guard var` unwraps.
 * **Overlapping mutability restrictions**: Inside any single function or method
   call, a reference path (including member chains `player.pos` and collection
   subscript projections `items[i]`, `scores[key]`) cannot be passed as a
@@ -805,14 +819,17 @@ let add = (a: int, b: int) -> int {
   constant borrowed reference by default (and copy immutable implicitly
   copyable `let` values such as `int`, `float`, `bool`, `String`, `enum`, and
   `Range` by value).
-* **Escape safety**: Non-escaping closures invoked locally within their
-  defining scope (such as collection `.map()`/`.filter()` predicates) may
-  borrow surrounding stack variables freely. Closures that **escape**—returned
-  from a function, stored into an outer scope, or assigned to a variable
-  declared earlier in LIFO order than a captured stack binding—cannot capture
-  local non-copyable stack values (including unique `Ref<T>`) or local `var`
-  bindings; long-lived shared state must reside in an outliving `Arena` or
-  `SharedRef<T>`.
+* **Escape safety & `SharedRef` retention**: Non-escaping closures invoked
+  locally within their defining scope (such as collection `.map()`/`.filter()`
+  predicates) may borrow surrounding stack variables freely. Closures that
+  **escape**—returned from a function, stored into an outer scope, or assigned
+  to a variable declared earlier in LIFO order than a captured stack
+  binding—cannot capture local non-copyable stack values (including `trait`
+  values and unique `Ref<T>`) or local `var` bindings. Escaping closures
+  capturing an immutable `let` binding of type `SharedRef<T>` or
+  `SharedRef<T>?` implicitly retain (`.share()` / increment strong count) the
+  handle when the closure is created and release it when the closure is
+  dropped.
 
 ### Coroutines (`Coroutine<T>`)
 
@@ -845,14 +862,19 @@ func fibonacci(count: int): Coroutine<int> {
   routines).
 * **Move-only handle**: `Coroutine<T>` owns an active state-machine frame and
   is strictly move-only (`var next_co = move co;`).
-* **Stack-borrow escape restriction**: A coroutine invocation borrowing
-  non-primitive reference arguments, `var` parameters, or `self` on coroutine
-  methods may be stepped locally within the borrowed bindings' lexical scope,
-  but cannot be returned or assigned to a target that outlives (by scope depth
-  or LIFO declaration order) any borrowed argument. Primitive arguments (`int`,
-  `float`, `bool`, and optional primitives) passed by value to non-`var`
-  parameters are copied into the coroutine frame—even when supplied from a
-  local `var` binding—and do not create a stack borrow.
+* **Stack-borrow, arena & `SharedRef` escape rules**: A coroutine invocation
+  borrowing non-primitive reference arguments (including `trait` values and
+  `proto` handles), `var` parameters, or `self` on coroutine methods may be
+  stepped locally within the borrowed bindings' lexical scope, but cannot be
+  returned, boxed into `Ref<T>`/`SharedRef<T>`, or assigned to a target that
+  outlives (by scope depth or LIFO declaration order) any borrowed argument or
+  backing `Arena`. Arena-free copyable arguments (`int`, `float`, `bool`,
+  `String`, `enum`, `Range`, `WeakRef<T>`, and optionals thereof) passed to
+  non-`var` parameters are copied by value into the coroutine frame—even when
+  supplied from a local `var` binding—and do not create a stack borrow.
+  Non-`var` parameters of type `SharedRef<T>` or `SharedRef<T>?` are implicitly
+  retained (`.share()`) into the coroutine frame on creation and released when
+  the coroutine is dropped.
 * **Suspension (`yield`) RAII safety**: Local bindings of move-only RAII types
   (`struct`s with `__del__()`, `Arena`, `Ref<T>`, `Coroutine<T>`) cannot remain
   live across a `yield` suspension point. Scoped RAII resources inside a
@@ -962,7 +984,11 @@ Fields declared with explicit default values, optional types (`T?`), `String`
 (defaulting to `""`), or primitive scalar types (`int`, `float`, `bool`, which
 default implicitly to `0`, `0.0`, `false`) may be omitted during
 initialization. The compiler verifies that all other non-optional fields without
-defaults are initialized.
+defaults are initialized. Inside `func __init__`, reading or compound-assigning
+`self.<field>` before that field is initialized, calling an instance method on
+`self` or passing bare `self` before all required fields are initialized, and
+executing an early `return;` while any required field remains uninitialized are
+all compile-time errors.
 
 ### Finite stack layout & recursive type indirection
 
@@ -1277,7 +1303,7 @@ impl Actor for Dog {
 
 func update_actor(actor: Actor): Actor {
   actor.update();
-  return actor;
+  return copy actor;
 }
 ```
 
@@ -1286,6 +1312,11 @@ func update_actor(actor: Actor): Actor {
   struct that nominally implements the trait (including transitively across
   modules)—is implicitly assignable to targets expecting the trait type or
   `Trait?`.
+* **Ownership & copyable implementors**: Trait values are non-implicitly-
+  copyable (local bindings create NLL scoped borrows; explicit `copy` duplicates
+  trait values). Move-only structs (defining `__del__()` or containing `Ref<T>`,
+  `Arena`, or `Coroutine<T>`) cannot implement traits in `v0.1`; use generic
+  `<T>` functions for move-only types.
 * **Partial trait overrides**: A child struct (`struct Child: Parent`) may
   write an `impl Trait for Child { ... }` block containing *only* the methods
   it overrides; non-overridden methods are satisfied by inherited parent
@@ -1405,10 +1436,10 @@ let goblin = Enemy { damage = 10, health = 100 } in level_arena;
 
 * **Mutable `var` requirement for allocation**: Allocating a `proto` into an
   `Arena` (`Proto { ... } in arena` or `clone base in arena`) mutates the
-  arena's bump pointer and destructor registry, and therefore requires a mutable
-  `var` arena binding (`var level_arena = Arena();`), a mutable `var a: Arena`
-  parameter, or a `var arena: Arena;` struct field accessed on a mutable
-  receiver (`__init__` or `var func`). `Arena` itself is move-only.
+  arena's bump pointer, and therefore requires a mutable `var` arena binding
+  (`var level_arena = Arena();`), a mutable `var a: Arena` parameter, or a
+  `var arena: Arena;` struct field accessed on a mutable receiver (`__init__`
+  or `var func`). `Arena` itself is move-only.
 * **Arena reassignment & move invalidation**: Reassigning a local `var` arena
   (`a = Arena();`) tears down the previous arena and advances `a` to a fresh
   generation; moving an arena (`move a`) transfers ownership out of `a`. Any
@@ -1417,10 +1448,13 @@ let goblin = Enemy { damage = 10, health = 100 } in level_arena;
   field, reassigning `self.arena` outside `__init__` is prohibited, and the
   `arena` field must be declared before any sibling `proto` fields so LIFO
   field teardown destroys dependent handles before tearing down the `Arena`.
-* **Lexical RAII & LIFO destructor teardown**: When an `Arena` binding exits
-  scope (or is replaced), the runtime invokes `__del__()` in reverse allocation
-  (LIFO) order on any arena-allocated `proto` instances defining destructors
-  before releasing the underlying memory blocks.
+* **Lexical O(1) bulk teardown (no `proto.__del__`)**: `proto` types cannot
+  define `__del__()` destructors and cannot contain move-only RAII fields
+  (`struct`s with `__del__()`, `Ref<T>`, `Arena`, or `Coroutine<T>`). When an
+  `Arena` exits scope or is reassigned, all arena-allocated `proto` blocks are
+  released together in $O(1)$ bulk teardown without running per-proto
+  destructors; external OS handles requiring RAII cleanup belong in stack or
+  heap `struct`s.
 * **The `in` allocation suffix (`proto`-only)**: Only `proto` literal
   allocations (`Proto { ... } in <arena>`) and `clone` expressions
   (`clone base in <arena>`) accept the `in <arena>` suffix. Standard `struct`
@@ -1467,10 +1501,10 @@ base_goblin.damage = 15;
 print(String.from(elite_goblin.damage));  // 15 (reflected live)
 ```
 
-* **No `__init__` constructors on `proto`**: `proto` types cannot define
-  `__init__` constructors or be instantiated with `Proto(...)` call syntax (so
-  runtime `clone` field shadowing never conflicts with constructor-enforced
-  invariants). Create root instances via curly-brace literals
+* **No `__init__` or `__del__` on `proto`**: `proto` types cannot define
+  `__init__` constructors (or be instantiated with `Proto(...)` call syntax),
+  cannot define `__del__()` destructors, and cannot store move-only RAII
+  fields. Create root instances via curly-brace literals
   (`Proto { ... } in arena`) or `static func` factory methods accepting
   `var arena: Arena`.
 * **Same-kind inheritance**: A `proto` may only inherit statically from other
@@ -1486,7 +1520,7 @@ Every `proto` instance exposes a read-only `__proto__` property:
 * Standard `struct` instances do not possess prototype tables or a `__proto__`
   property.
 
-#### Copy-on-Write (CoW) state isolation
+#### Copy-on-Write (CoW) state isolation & handle aliasing
 
 To prevent unexpected cross-instance mutations, mutating a property or element
 along any nested reference path of a cloned `proto` instance (e.g.,
@@ -1494,6 +1528,17 @@ along any nested reference path of a cloned `proto` instance (e.g.,
 (CoW)**: the runtime lazily wraps nested reads in CoW proxies and, on mutation,
 materializes and copies each shared link along the mutated path locally on the
 clone, isolating the prototype at arbitrary nesting depth.
+
+Because `proto` handles are implicitly copyable inside their owning `Arena`
+(allowing cyclic entity graphs and ergonomic alias handles), two `proto`
+variables may refer to the same arena slot. To preserve soundness on native AOT
+backends without sacrificing `proto` ergonomics:
+* Native AOT codegen must **never** emit LLVM `noalias` attributes on
+  `proto`-typed or `proto`-containing `var` parameters.
+* Iterating over a collection stored inside a `proto` (such as
+  `for child in node.children`) pins the collection's CoW backing buffer for
+  the duration of the loop so mutations through an aliased handle cannot
+  invalidate the active iterator.
 
 ### Smart heap references (`Ref<T>`, `SharedRef<T>`, `WeakRef<T>`)
 
@@ -1564,11 +1609,15 @@ concurrency model:
   prototype shadow buffers, `Coroutine<T>` frames, and module-level `var`
   globals are strictly thread-local to a single isolate and are never shared
   directly across OS threads.
-* **Message-passing boundaries**: Concurrency across worker isolates uses
-  explicit message passing—deep-copying plain copy values or transferring
-  self-contained unique `Ref<T>` payloads across channel boundaries—eliminating
-  data races, torn multi-word fat pointers/tagged unions, and atomic
-  synchronization overhead on standard `SharedRef<T>` and `Arena` operations.
+* **Message-passing boundaries & transferability**: Concurrency across worker
+  isolates uses explicit message passing—deep-copying plain copy values or
+  transferring self-contained unique `Ref<T>` payloads across channel
+  boundaries—eliminating data races, torn multi-word fat pointers/tagged
+  unions, and atomic synchronization overhead on standard `SharedRef<T>` and
+  `Arena` operations. A value or `Ref<T>` payload is transferable across an
+  isolate boundary (`Send`-like) if and only if it transitively contains no
+  `Arena`, `proto`, `SharedRef<T>`, `WeakRef<T>`, `Coroutine<T>`, or escaping
+  closure capturing isolate-local state.
 
 ## Module system and encapsulation
 
@@ -1757,12 +1806,13 @@ Every conforming Sapphire backend must implement the following identically:
   nesting so an absent outer `none` is distinct from a present outer value
   wrapping an inner `none`.
 * **Evaluation order**: Function arguments (including reordered named
-  arguments), binary operands, and collection literals evaluate strictly
-  left-to-right.
+  arguments), binary operands, collection literals, struct initializers (in
+  source field order), multi-variable assignments (`a, b = f(), g()`), and
+  subscript assignments (`arr[i()] = val()`) evaluate strictly left-to-right.
 * **Deterministic teardown & CoW isolation**: Struct `__del__` destructors and
-  lexical `Arena`s run in reverse declaration (LIFO) order on every scope exit,
-  and nested mutations on cloned `proto` instances trigger recursive
-  path-copying CoW.
+  lexical `Arena`s run in reverse declaration (LIFO) order on every scope exit
+  (with $O(1)$ bulk arena release and no `proto.__del__()`), and nested
+  mutations on cloned `proto` instances trigger recursive path-copying CoW.
 * **Modular `@arena_safe` traits**: Traits are heap-safe by default; only
   `@arena_safe` traits may be implemented by `proto` or arena-holding structs,
   and `@arena_safe` traits cannot be boxed in `Ref<T>` / `SharedRef<T>`.
@@ -1786,6 +1836,23 @@ upon for cross-backend determinism:
   on the host VM or OS stack size.
 * **Host interop (`@extern`)**: Behavior of `@extern` declarations and native
   host objects (e.g., Love2D resources) is defined by the host runtime.
+
+### Native AOT UB-prevention guarantees
+
+To ensure safe Sapphire code never encounters C/C++-style undefined behavior
+when lowered by the planned Phase 2 native Rust/LLVM backend:
+
+* **Infinite pure loops are not UB**: Side-effect-free infinite loops (such as
+  `while true {}`) are well-defined non-termination, never undefined behavior;
+  native LLVM codegen must opt out of LLVM's `mustprogress` forward-progress
+  assumption.
+* **Deterministic stack-overflow abort**: Unbounded recursion must abort
+  deterministically via stack probes or guard pages rather than silently
+  corrupting adjacent stack memory.
+* **Explicit trusted ABI boundaries**: `@extern` native FFI declarations and
+  native `--dev` hot-reload patching constitute explicit trusted ABI boundaries
+  outside Sapphire's safe subset; native FFI and layout hot-reload tooling must
+  validate or isolate ABI contracts explicitly.
 
 ## Compiler pipeline & toolchain architecture
 
