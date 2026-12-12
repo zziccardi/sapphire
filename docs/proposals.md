@@ -14,8 +14,8 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 | [Generic trait bounds](#generic-trait-bounds) | Approved (needs RFC) | Post-0.1 |
 | [Move-only traits (`@move_only trait`)](#move-only-traits-move_only-trait) | Deferred (needs RFC) | Post-0.1 |
 | [Operator overloading](#operator-overloading) | Deferred (not planned) | Post-0.1 (if revisited) |
-| [Tagged sum types (`union`)](#tagged-sum-types-union) | Leaning approved (proposed syntax) | Post-0.1 |
-| [Leading-underscore privacy (`_field`) and `__init__`](#leading-underscore-privacy-_field-and-__init__) | Approved (needs RFC) | Post-0.1 |
+| [Tagged sum types (`union`)](#tagged-sum-types-union) | Leaning approved (needs RFC) | Post-0.1 |
+| [Leading-underscore privacy (`_field`) and `__init__`](#leading-underscore-privacy-_field-and-__init__) | Proposal (uncommitted) | Post-0.1 |
 | [Value-type struct map and set keys](#value-type-struct-map-and-set-keys) | Deferred (needs RFC) | Post-0.1 |
 | [Composite tuple map keys](#composite-tuple-map-keys) | Rejected | Never |
 | [In-place `if var` and `guard var` collection and optional borrows](#in-place-if-var-and-guard-var-collection-and-optional-borrows) | Approved (needs RFC) | Post-0.1 |
@@ -131,7 +131,7 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 
 ### Tagged sum types (`union`)
 
-* **Status**: Leaning approved (post-0.1, proposed syntax).
+* **Status**: Leaning approved (post-0.1, needs dedicated RFC).
 * **Context**: Optionals (`T?`) and multiple return values (`T?, ErrorCode`)
   handle simple fallible functions without throwable exceptions, while real
   programs frequently model closed state machines, command buffers, AST nodes,
@@ -144,14 +144,34 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   * **Keep `enum` lean and interop-friendly**: `enum` remains a lightweight
     `int`- or `String`-backed scalar type—directly hashable as `[Enum: V]` keys,
     castable via `as int`/`as String`, and 1:1 with host FFI constants.
-  * **Named-field payloads and brace-less unit variants**: Payload variants use
-    named fields (`Variant { field: Type }`) consistent with Sapphire's struct
-    literals and named arguments, while unit variants require no braces.
-  * **Exhaustive destructuring `match`**: Adding a variant to a `union` flags
-    every non-exhaustive `match` site at compile time unless `... ->` is
-    explicitly written.
-  * **Zero-overhead native lowering**: Lowers to a presized `{ _tag = ... }`
-    table in Lua 5.1, a tagged object in Python, and an inline
+  * **Unit and named-field variants only**: Payload variants always use named
+    fields (`Variant { field: Type }`, `Ok { value: T }`) consistent with
+    Sapphire's struct literals and named arguments, while unit variants require
+    no braces. Tuple/single-value shorthand (`Ok(T)`) is omitted because it
+    resembles function calls and conflicts with Sapphire's rejection of
+    anonymous tuples.
+  * **Pure data (no `impl` or `trait` initially)**: Like `enum`, `union` starts
+    as pure data dispatched via `match`/`if let`/`guard let` and free functions,
+    keeping behavior on `struct` and `proto` without introducing a third `impl`
+    target (purely additive if revisited later).
+  * **Exhaustive `match`, `if let`, `guard let`, and in-place `if var`**:
+    * Adding a variant to a `union` flags every non-exhaustive `match` site at
+      compile time unless `... ->` is explicitly written.
+    * Single-variant unwrapping works with `if let` and `guard let` (for
+      example, `guard let ConnectionState.Connected { host, latency_ms } ?=
+      state else { return; }`).
+    * In-place payload mutation uses `if var` / `guard var` at the binding
+      level (`if var ConnectionState.Connecting { attempt } ?= state { attempt
+      += 1; }`), freezing `state` against variant-tag reassignment for provably
+      memory-safe LLVM IR payload pointers while keeping `match` arms immutable.
+  * **Generic unions, RAII, and `@arena_safe`**: Generic unions (such as
+    `union Result<T, E>`) infer omitted type parameters from contextual/return
+    types (`return Result.Ok { value = 42 };`). Variants holding move-only /
+    `__del__()` types propagate move-only ownership with per-tag drop dispatch;
+    variants holding `proto`, `Arena`, or `@arena_safe` traits propagate arena
+    dependencies and forbid `Ref<T>`/`SharedRef<T>` boxing.
+  * **Zero-overhead lowering**: Lowers to a presized `{ _tag = <int>, ... }`
+    table in Lua 5.1/LuaJIT, a slotted tagged object in Python, and an inline
     `{ i8, [N x i8] }` aggregate in LLVM IR (no heap boxing or vtables).
 * **Proposed syntax** (unimplemented):
   ```sapphire
@@ -177,38 +197,58 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 
 ### Leading-underscore privacy (`_field`) and `__init__`
 
-* **Status**: Approved (post-0.1, needs dedicated RFC).
-* **Context**: Today, defining `func __init__` on a struct locks *all* fields
-  against external mutation across modules and disables `Struct { ... }` literal
-  syntax. In real applications (such as game entities and states whose public
-  fields are mutated by systems and controllers), this forces codebases to avoid
-  `__init__` entirely in favor of `static func create(...)` factories.
-* **Decision**: Decouple `__init__` from whole-struct field-locking and adopt
-  **leading-underscore module privacy** without introducing `public`/`private`/
-  `protected` keyword boilerplate:
-  * **Unprefixed members**: Readable and mutable across modules whether or not
-    the struct defines `func __init__`.
-  * **`_`-prefixed members (`_field`, `_helper()`)**: Module-private—readable,
-    writable, and callable only inside the struct's defining module (excluding
-    compiler lifecycle hooks `__init__` and `__del__`).
-  * **Struct literal invariant**: `Struct { ... }` remains disabled whenever a
-    struct defines `func __init__` or declares a `_`-prefixed field without a
-    default value, preventing external callers from bypassing invariants.
+* **Status**: Proposal (post-0.1, uncommitted / under evaluation).
+* **Context**: Construction-contract encapsulation (omitting `__init__` for open
+  plain data structs; defining `__init__` to lock fields against external
+  mutation) is one of Sapphire's signature minimal design choices. However,
+  open game entities and states that need both computed initialization defaults
+  and external field mutation currently use `static func create(...)` factories
+  rather than `func __init__`.
+* **Options under evaluation**:
+  1. **Preserve construction-contract encapsulation + style-guide convention**:
+     Keep `__init__` whole-struct write-locking intact, recommend `_` prefixes
+     in `style_guide.md` purely as a naming convention for non-exported
+     top-level helpers, and keep `static func create(...)` for open plain data
+     structs with computed defaults. Zero language churn.
+  2. **Compiler-enforced leading-underscore privacy (`_field`, `_helper()`)**:
+     Decouple `__init__` from whole-struct field-locking so unprefixed members
+     stay public across modules while `_`-prefixed members (excluding `__init__`
+     and `__del__`) are module-private, keeping `Struct { ... }` disabled when
+     `__init__` is defined or a `_` field lacks a default.
+* **Decision**: Uncommitted pending broader real-world evaluation; do not
+  replace construction-contract encapsulation unless `static func create(...)`
+  proves consistently painful across projects.
 
 ### Value-type struct map and set keys
 
 * **Status**: Deferred (needs dedicated RFC).
-* **Context**: Using small named value structs as map/set keys avoids manual
-  string formatting (`f"{a}:{b}"`) and delimiter-collision hazards.
-* **Decision**: Viable for post-0.1 exploration, but blocked on three
-  prerequisites that must be specified together:
-  1. **Structural equality (`==`) on structs**: Formalize value equality rules
-     (including `__init__`-encapsulated structs and `float`/`NaN` fields).
-  2. **Key immutability**: Restrict hashable struct keys to all-`let` keyable
-     fields (or immutable copies) so keys cannot mutate inside a map.
-  3. **Lua lowering cost**: Lua tables hash table keys by reference identity,
-     so value-struct keys require either canonical serialization or a custom
-     Lua hash-table runtime without regressing LuaJIT trace performance.
+* **Context**: Using small named value structs (such as `TileCoord { var x:
+  int; var y: int; }`) as map/set keys avoids nested 2D maps
+  (`[int: [int: bool]]`), manual string formatting (`f"{x}:{y}"`), and
+  delimiter-collision hazards.
+* **Proposed design**:
+  1. **Flat non-inherited eligibility**: Restrict implicit keyability to flat,
+     plain value `struct`s with **no inheritance** (`struct Child: Parent`), no
+     `proto`, no `trait`, and no `__del__()`. Every field must have a
+     recursively keyable type (`int`, `bool`, `String`, `enum`, or another
+     keyable `struct`). Disallow `float` fields in keys (matching Sapphire's
+     existing ban on bare `float` map keys due to `NaN`/`-0.0`), as well as
+     `Arena`, `Ref<T>`, `SharedRef<T>`, `WeakRef<T>`, `Coroutine<T>`, closures,
+     and mutable collections (`[T]`, `[K: V]`, `Set<T>`).
+  2. **Value-snapshot key immutability**: Allow `var` fields on keyable structs
+     (such as `PathNode`) rather than forcing duplicate all-`let` key structs.
+     Inserting a key stores an isolated value copy whose fields cannot be
+     mutated in place while inside the container, preserving hash stability.
+  3. **Multi-target lowering**:
+     * **Python**: Generate `__eq__` and `__hash__` (`hash((self.x, self.y))`)
+       on slotted keyable structs for native O(1) `dict`/`set` lookups.
+     * **Lua 5.1 / LuaJIT**: Use a **bucketed Lua hash table** backed by
+       compiler-generated integer `_hash(k)` and field-wise `_eq(a, b)`
+       helpers (`{ [hash] = { {k, v}, ... } }`) rather than canonical string
+       serialization—avoiding per-lookup string allocations (`SNEW` / GC
+       pressure in hot loops) and delimiter-escaping edge cases.
+     * **Native LLVM IR (Phase 2)**: Emit structural `eq` and FNV-1a/FxHash
+       `hash` functions directly over flat struct fields with zero allocations.
 
 ### Composite tuple map keys
 
