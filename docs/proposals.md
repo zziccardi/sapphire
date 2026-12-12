@@ -12,6 +12,7 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 | Proposal | Status | Target phase |
 | :--- | :--- | :--- |
 | [Generic trait bounds](#generic-trait-bounds) | Approved (needs RFC) | Post-0.1 |
+| [Move-only traits (`@move_only trait`)](#move-only-traits-move_only-trait) | Deferred (needs RFC) | Post-0.1 |
 | [Operator overloading](#operator-overloading) | Deferred (not planned) | Post-0.1 (if revisited) |
 | [Tagged sum types (`union`)](#tagged-sum-types-union) | Leaning approved (proposed syntax) | Post-0.1 |
 | [Leading-underscore privacy (`_field`) and `__init__`](#leading-underscore-privacy-_field-and-__init__) | Approved (needs RFC) | Post-0.1 |
@@ -81,6 +82,22 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   facet/rewrite constraint machinery, or witness-table dynamic generic
   dispatch; dynamic vtables remain strictly isolated to `Dynamic<Trait>` at
   open native library boundaries.
+
+### Move-only traits (`@move_only trait`)
+
+* **Status**: Deferred (post-0.1, needs dedicated RFC).
+* **Context**: In `0.1`, trait values are copyable via explicit `copy` and
+  cannot erase move-only ownership: implementing a `trait` for a move-only
+  `struct` (defining `__del__()` or holding `Ref<T>`, `Arena`, or
+  `Coroutine<T>`) is rejected at compile time so trait-typed bindings never
+  cause duplicate destruction. Callers needing polymorphism over move-only
+  types use generic `<T>` functions or compose a copyable trait-implementing
+  buffer field inside the RAII wrapper struct.
+* **Decision**: Defer opt-in move-only traits (mirroring `@arena_safe`) until
+  post-0.1 to avoid adding new trait annotations ahead of `0.1` stabilization.
+  When revisited, `@move_only trait` would allow move-only RAII implementors
+  while making values of that trait type strictly move-only (rejecting `copy`
+  and requiring explicit `move` for ownership transfer).
 
 ### Operator overloading
 
@@ -484,19 +501,34 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   `Dynamic<Trait>` wrapper in the native AOT compiler—a 2-word fat pointer
   (data pointer + static immutable vtable pointer) that auto-forwards trait
   methods across ABI/plugin boundaries without introducing implicit vtables
-  anywhere else in the language.
+  anywhere else in the language. To remain lifetime-annotation-free and
+  use-after-free-free:
+  * **Scoped borrow form (`Dynamic(local_value)`)**: Treated as a strictly
+    **non-escaping borrow** tied to `local_value`'s lexical scope and LIFO
+    lifetime (cannot be returned, stored in outer scopes, or outlive the
+    source binding).
+  * **Escaping / stored form (`Dynamic(move ref_val)` or
+    `Dynamic(shared_ref.share())`)**: Long-lived dynamic trait objects stored
+    in collections or crossing plugin boundaries must be heap-owned via unique
+    `Ref<T>` or `SharedRef<T>` so the backing allocation outlives the call
+    frame.
 
 ### Share-nothing isolate concurrency
 
 * **Status**: Deferred to Phase 2 (Native AOT backend).
 * **Context**: Parallel fan-out/fan-in patterns (`isolate.map`) are desirable
   for service workloads.
-* **Decision**: [SPEC.md](SPEC.md) and
+* **Decision**: [SPEC.md](SPEC.md#concurrency-and-thread-isolation-model) and
   [Roadmap and native backend](roadmap.md#share-nothing-isolate-concurrency)
   deliberately tie share-nothing isolates to the native AOT runtime. Shipping
   an isolate API on Python or single-threaded Lua 5.1 now would produce either
   a sequential shim or a leaky host-specific abstraction and risk locking in
-  the wrong concurrency primitive before the native runtime exists.
+  the wrong concurrency primitive before the native runtime exists. When
+  implemented in Phase 2, channel transfers must enforce the `Send`-like
+  transferability rule in [SPEC.md](SPEC.md#concurrency-and-thread-isolation-model),
+  rejecting any value or `Ref<T>` payload that transitively contains an
+  `Arena`, `proto`, `SharedRef<T>`, `WeakRef<T>`, `Coroutine<T>`, or escaping
+  closure capturing isolate-local state.
 
 ## Native interoperability
 

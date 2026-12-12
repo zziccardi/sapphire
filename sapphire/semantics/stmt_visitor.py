@@ -226,38 +226,45 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
         lval_path = ArenaChecker.get_lvalue_path(self.symbol_table, expr_node)
         if lval_path is not None:
           is_local_borrow = True
-          if node.is_mutable:
-            freeze_reason = self.get_frozen_lvalue_reason(
-              lval_path[0], lval_path[1]
+          freeze_reason = self.get_frozen_lvalue_reason(
+            lval_path[0], lval_path[1], require_write=node.is_mutable
+          )
+          if freeze_reason is not None:
+            verb = "mutably borrow" if node.is_mutable else "borrow"
+            self.error(
+              f"Cannot {verb} '{lval_path[0]}' while it is frozen "
+              f"by {freeze_reason} (mutable aliasing violation).",
+              node=node,
             )
-            if freeze_reason is not None:
-              self.error(
-                f"Cannot mutably borrow '{lval_path[0]}' while it is frozen "
-                f"by {freeze_reason} (mutable aliasing violation).",
-                node=node,
-              )
+          if node.is_mutable:
             self._check_borrow_source_mutable(expr_node, node)
+          canon_root, canon_path = self.canonicalize_lvalue_path(
+            lval_path[0], lval_path[1]
+          )
           root_src = self.symbol_table.lookup(lval_path[0])
           if isinstance(root_src, VariableSymbol):
             sym.borrow_source_symbol = root_src
+            sym.borrow_source_path = list(lval_path[1])
             sym.arena_owner_symbol = ArenaChecker._follow_arena_owner(root_src)
           sym.is_borrowed_unwrap = True
           sym.is_borrowed_local = True
           self.context.borrowed_decls.add(node)
           freeze_entry = FrozenLvalue(
-            root=lval_path[0],
-            path=lval_path[1],
+            root=canon_root,
+            path=canon_path,
             reason="active local borrow",
             kind="local_borrow",
             holder_name=name,
             bind_line=node.start_line,
             bind_node=node,
+            is_mutable=node.is_mutable,
+            holder_symbol=sym,
           )
           self.symbol_table.current_scope.frozen_lvalues.append(freeze_entry)
           if self._pending_guard_unwrap_freezes is not None:
             self._pending_guard_unwrap_freezes.append((name, freeze_entry))
 
-      if not is_local_borrow:
+      if not is_local_borrow and not sym.is_type_alias:
         self._check_value_ownership_transfer(expr_node, expr_type, node=node)
       ArenaChecker.validate_arena_escape(
         self.symbol_table,
@@ -490,6 +497,19 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
     """Type-checks single and multi-target assignments."""
     target_types = []
     for t in node.targets:
+      if (
+        self.is_in_init
+        and node.op != "="
+        and isinstance(t, MemberAccessNode)
+        and isinstance(t.receiver, IdentifierNode)
+        and t.receiver.name == "self"
+        and t.member in self._get_uninitialized_init_fields()
+      ):
+        self.error(
+          f"Cannot read field 'self.{t.member}' before it is initialized "
+          "in '__init__'.",
+          node=t,
+        )
       t_type = self._check_lvalue(t)
       self.context.record_type(t, t_type)
       target_types.append(t_type)
@@ -566,7 +586,19 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
       )
       return PrimitiveType("none")
 
-    receiver_type = self.visit(node.receiver)
+    if (
+      self.is_in_init
+      and isinstance(node.receiver, IdentifierNode)
+      and node.receiver.name == "self"
+    ):
+      old_allow = self._allow_uninit_self_receiver
+      self._allow_uninit_self_receiver = True
+      try:
+        receiver_type = self.visit(node.receiver)
+      finally:
+        self._allow_uninit_self_receiver = old_allow
+    else:
+      receiver_type = self.visit(node.receiver)
     if self.has_shared_ref_base(node.receiver):
       self.error(
         "Cannot mutate through deeply immutable 'SharedRef'.", node=node
@@ -829,6 +861,14 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
     if not self.current_function:
       self.error("Return statement outside function context.", node=node)
       return
+
+    if self.is_in_init:
+      for f_name in self._get_uninitialized_init_fields():
+        self.error(
+          "Cannot return early from '__init__' before initializing "
+          f"non-optional field '{f_name}'.",
+          node=node,
+        )
 
     expected_ret_types = self.current_function.return_types
     if expected_ret_types and any(

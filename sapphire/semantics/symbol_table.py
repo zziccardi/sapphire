@@ -87,6 +87,8 @@ class FrozenLvalue:
   last_use_line: int | None = None
   bind_node: Any | None = None
   last_use_node: Any | None = None
+  is_mutable: bool = False
+  holder_symbol: Any | None = None
 
 
 # ==========================================
@@ -146,6 +148,7 @@ class VariableSymbol(Symbol):
     "move_node",
     "loop_depth",
     "borrow_source_symbol",
+    "borrow_source_path",
   )
 
   def __init__(
@@ -183,6 +186,7 @@ class VariableSymbol(Symbol):
     self.move_node: Any | None = None
     self.loop_depth: int = 0
     self.borrow_source_symbol: VariableSymbol | None = None
+    self.borrow_source_path: list[str] = []
 
 
 class FunctionSymbol(Symbol):

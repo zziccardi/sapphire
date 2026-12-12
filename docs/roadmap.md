@@ -57,9 +57,9 @@ compiler:
 
 ### Native lexical arenas and CoW buffers
 
-* Lexical `Arena`s lower to contiguous bump-allocated memory blocks paired with
-  a compact LIFO destructor list—releasing entire entity graphs in O(1) after
-  running `__del__()` hooks, with zero tracing GC pauses.
+* Lexical `Arena`s lower to contiguous bump-allocated memory blocks—releasing
+  entire `proto` entity graphs in O(1) bulk teardown with no per-proto
+  destructor list and zero tracing GC pauses.
 * Plain collection copies (`[T]`, `[K: V]`) use native reference-counted
   copy-on-write buffers, and `proto` instances use compact shadow bitmasks/maps
   backed directly by their owning arena.

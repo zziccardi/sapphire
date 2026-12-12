@@ -303,7 +303,7 @@ class PythonExprMixin(_PythonTranspilerBase):
 
     conv_map = {
       "float": "float",
-      "int": "int",
+      "int": "_sapphire_cast_int",
       "bool": "bool",
       "String": "_sapphire_string_from",
     }

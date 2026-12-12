@@ -32,17 +32,18 @@ struct FloorMap {
 impl FloorMap {
   // Generates a seeded branching DAG of 6 to 8 rooms ending in a Boss room.
   func __init__(floor_number: int, var rng: rng_lib.Rng) {
+    // Layer 1 (2-3 rooms) and Layer 2 (2-3 rooms) yield 6 to 8 total rooms.
+    let layer1_count = rng.range_int(2, 3);
+    let layer2_count = rng.range_int(2, 3);
+
     self.floor_number = floor_number;
     self.start_id = 0;
+    self.boss_id = 1 + layer1_count + layer2_count;
     self.rooms = [];
     self.adj = {};
 
     // Layer 0: Entry combat room.
     self._push_room(0, 0, types.RoomKind.Combat, floor_number);
-
-    // Layer 1 (2-3 rooms) and Layer 2 (2-3 rooms) yield 6 to 8 total rooms.
-    let layer1_count = rng.range_int(2, 3);
-    let layer2_count = rng.range_int(2, 3);
 
     var next_id = 1;
     let layer1_ids = self._build_middle_layer(
@@ -69,7 +70,6 @@ impl FloorMap {
     self._connect_middle_layers(layer1_ids, layer2_ids, rng);
 
     // Layer 3: Final Boss room reachable from every Layer 2 node.
-    self.boss_id = next_id;
     self._push_room(self.boss_id, 3, types.RoomKind.Boss, floor_number + 2);
     for room_id in layer2_ids {
       self._add_edge(room_id, self.boss_id);

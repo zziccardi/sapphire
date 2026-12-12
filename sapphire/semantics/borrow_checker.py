@@ -423,6 +423,14 @@ class BorrowChecker:
           f"Cannot store arena-referencing type '{arg_type}' "
           f"inside '{box_name}'."
         )
+        return
+    if ArenaChecker._expr_may_carry_param_arena_ref(
+      symbol_table, arg_expr, checker
+    ):
+      error_callback(
+        f"Cannot store arena-referencing value from a borrowed parameter "
+        f"inside '{box_name}'."
+      )
 
   @staticmethod
   def check_use_validity(
@@ -960,7 +968,8 @@ class BorrowChecker:
       return
 
     root, path = res
-    borrows.append((root, path, is_mutable))
+    canon_root, canon_path = checker.canonicalize_lvalue_path(root, path)
+    borrows.append((canon_root, canon_path, is_mutable))
     if not is_mutable:
       return
 
@@ -1059,7 +1068,8 @@ class BorrowChecker:
         continue
 
       root, path = res
-      borrows.append((root, path, is_mutable))
+      canon_root, canon_path = checker.canonicalize_lvalue_path(root, path)
+      borrows.append((canon_root, canon_path, is_mutable))
       if is_mutable:
         frozen = checker.get_frozen_lvalue(root, path)
         if frozen is not None:
@@ -1109,9 +1119,11 @@ class BorrowChecker:
         mut_caps = set(sym.closure_mutated_captures)
         read_caps = set(sym.closure_read_captures)
     for name in sorted(mut_caps):
-      borrows.append((name, [], True))
+      c_root, c_path = checker.canonicalize_lvalue_path(name, [])
+      borrows.append((c_root, c_path, True))
     for name in sorted(read_caps - mut_caps):
-      borrows.append((name, [], False))
+      c_root, c_path = checker.canonicalize_lvalue_path(name, [])
+      borrows.append((c_root, c_path, False))
 
   @staticmethod
   def _check_borrow_conflicts(

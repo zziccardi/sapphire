@@ -408,6 +408,7 @@ class GenericsChecker:
 
         StructLayoutPass.check_unboxed_recursion(checker, [mono_struct_type])
         StructLayoutPass.check_arena_field_ordering(checker, [mono_struct_type])
+        StructLayoutPass.check_proto_fields(checker, [mono_struct_type])
 
       # Instantiate generic impl blocks matching generic_struct_type.name
       if checker.program:
@@ -450,6 +451,16 @@ class GenericsChecker:
                     "implementors.",
                     node=cloned_impl,
                   )
+                if layouts_resolved and mono_struct_type.is_move_only_type(
+                  checker.symbol_table
+                ):
+                  checker.error(
+                    f"Move-only type '{mono_struct_type.name}' cannot "
+                    f"implement trait '{trait_type.name}'; traits require "
+                    "copyable implementors (use generic '<T>' functions for "
+                    "move-only types).",
+                    node=cloned_impl,
+                  )
               else:
                 checker.error(
                   "Cannot implement undefined trait "
@@ -486,6 +497,15 @@ class GenericsChecker:
               )
 
               if func_decl.name == "__del__":
+                if mono_struct_type.is_prototype:
+                  checker.error(
+                    f"Destructor '__del__' cannot be defined on 'proto' "
+                    f"'{mono_struct_type.name}'; arenas perform bulk teardown "
+                    "without per-proto destructors (use a stack 'struct' for "
+                    "RAII).",
+                    node=func_decl,
+                    code="E_INVALID_PROTO",
+                  )
                 if member.modifier == "static":
                   checker.error("Destructor '__del__' cannot be static.")
                 if len(func_decl.parameters) > 0:

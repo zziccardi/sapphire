@@ -760,8 +760,11 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
             param_type if param_type is not None else a_sym.symbol_type
           )
           is_value_copyable = eff_type is not None and (
-            eff_type.is_implicitly_copyable_type(self.symbol_table)
-            or isinstance(eff_type, SharedRefType)
+            (
+              eff_type.is_implicitly_copyable_type(self.symbol_table)
+              and not ArenaChecker.type_contains_proto(eff_type)
+            )
+            or eff_type.is_shared_ref_lvalue_type()
           )
           is_borrowed = (
             param_is_var

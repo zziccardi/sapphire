@@ -291,12 +291,18 @@ _LUA_RUNTIME_COLLECTIONS = """  -- UTF-8 code-point utilities (Lua 5.1/LuaJIT sa
     if n ~= n or n == _math_huge or n == -_math_huge then
       _error("Cannot convert non-finite float (NaN or Inf) to int")
     end
+    if n < -9223372036854775808.0 or n >= 9223372036854775808.0 then
+      _error("Cannot convert out-of-range float to 64-bit int")
+    end
     if n >= 0 then return _math_floor(n) + 0 else return _math_ceil(n) + 0 end
   end
 
   _SP_RT._sapphire_trunc = function(n)
     if n ~= n or n == _math_huge or n == -_math_huge then
       _error("Cannot convert non-finite float (NaN or Inf) to int")
+    end
+    if n < -9223372036854775808.0 or n >= 9223372036854775808.0 then
+      _error("Cannot convert out-of-range float to 64-bit int")
     end
     if n >= 0 then return _math_floor(n) + 0 else return _math_ceil(n) + 0 end
   end

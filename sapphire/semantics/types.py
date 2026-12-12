@@ -112,7 +112,7 @@ class Type:
     """
     if isinstance(
       self,
-      (RefType, SharedRefType, ArenaType, CoroutineType, MapType),
+      (RefType, SharedRefType, ArenaType, CoroutineType, MapType, TraitType),
     ):
       return False
     if isinstance(self, OptionalType):

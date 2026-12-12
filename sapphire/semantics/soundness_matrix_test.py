@@ -1197,6 +1197,364 @@ class TestSoundnessMatrix(unittest.TestCase):
     """
     self._assert_compile_error(code, "cast")
 
+  # ------------------------------------------------------------------
+  # 6. TraitType ownership, RAII implementors & escape soundness
+  # ------------------------------------------------------------------
+
+  def test_move_only_struct_cannot_implement_trait(self):
+    code = """
+    trait Res { func id(): int; }
+    struct Handle { var fd: int = 1; }
+    impl Handle { func __del__() {} }
+    impl Res for Handle { func id(): int { return self.fd; } }
+    func main() {
+      let h = Handle { fd = 1 };
+      let _ = h.id();
+    }
+    """
+    self._assert_compile_error(code, "cannot implement trait")
+
+    inherited_code = """
+    trait Named { func label(): String; }
+    struct Base { var name: String; }
+    impl Named for Base { func label(): String { return self.name; } }
+    struct Child: Base { var r: Ref<int>; }
+    func main() {
+      let c = Child { name = "x", r = Ref(1) };
+      let _ = c.label();
+    }
+    """
+    self._assert_compile_error(inherited_code, "cannot implement trait")
+
+    generic_code = """
+    trait Ping { func ping(): int; }
+    struct Box<T> { var inner: T; }
+    impl Ping for Box<T> { func ping(): int { return 1; } }
+    func f(b: Box<Ref<int>>): int { return b.ping(); }
+    """
+    self._assert_compile_error(generic_code, "cannot implement trait")
+
+  def test_trait_local_binding_creates_scoped_borrow_not_alias(self):
+    code = """
+    trait T { var func bump(); func get(): int; }
+    struct S { var x: int = 0; }
+    impl T for S {
+      var func bump() { self.x += 1; }
+      func get(): int { return self.x; }
+    }
+    func f(var a: T, b: T) { a.bump(); let _ = b.get(); }
+    func main() {
+      var s: T = S { x = 1 };
+      var s2: T = s;
+      f(s, s2);
+    }
+    """
+    self._assert_compile_error(code, "frozen")
+
+  def test_trait_coroutine_and_closure_cannot_escape_stack_struct(self):
+    coro_code = """
+    trait Greeter { func hi(): int; }
+    struct S { var x: int = 1; }
+    impl Greeter for S { func hi(): int { return self.x; } }
+    func watch(g: Greeter): Coroutine<int> { yield g.hi(); }
+    func main() {
+      var escaped: Coroutine<int>? = none;
+      {
+        let s = S { x = 42 };
+        escaped = watch(s);
+      }
+    }
+    """
+    self._assert_compile_error(coro_code, "cannot escape")
+
+    closure_code = """
+    trait Greeter { func hi(): int; }
+    struct S { var x: int = 1; }
+    impl Greeter for S { func hi(): int { return self.x; } }
+    func make(): () -> int {
+      let g: Greeter = S { x = 42 };
+      return () -> g.hi();
+    }
+    """
+    self._assert_compile_error(closure_code, "cannot return closure")
+
+  # ------------------------------------------------------------------
+  # 7. Constructor (__init__) definite initialization safety
+  # ------------------------------------------------------------------
+
+  def test_init_cannot_read_or_compound_assign_uninitialized_field(self):
+    read_code = """
+    struct Bad {
+      var x: int;
+      var y: int;
+    }
+    impl Bad {
+      func __init__() {
+        self.x = self.y;
+        self.y = 1;
+      }
+    }
+    """
+    self._assert_compile_error(read_code, "before it is initialized")
+
+    self_read_code = """
+    struct BadSelf {
+      var x: int;
+    }
+    impl BadSelf {
+      func __init__() {
+        self.x = self.x + 1;
+      }
+    }
+    """
+    self._assert_compile_error(self_read_code, "before it is initialized")
+
+    compound_code = """
+    struct BadCompound {
+      var x: int;
+    }
+    impl BadCompound {
+      func __init__() {
+        self.x += 1;
+      }
+    }
+    """
+    self._assert_compile_error(compound_code, "before it is initialized")
+
+    nested_code = """
+    struct Inner { var v: int; }
+    struct Outer { var inner: Inner; }
+    impl Outer {
+      func __init__() {
+        self.inner.v = 1;
+        self.inner = Inner { v = 2 };
+      }
+    }
+    """
+    self._assert_compile_error(nested_code, "before it is initialized")
+
+  def test_init_cannot_call_method_or_pass_self_before_full_init(self):
+    method_code = """
+    struct BadMethod {
+      var x: int;
+      var y: int;
+    }
+    impl BadMethod {
+      func __init__() {
+        self.x = 1;
+        let _ = self.sum();
+        self.y = 2;
+      }
+      func sum(): int {
+        return self.x + self.y;
+      }
+    }
+    """
+    self._assert_compile_error(method_code, "cannot call method 'sum'")
+
+    pass_self_code = """
+    struct BadPass {
+      var x: int;
+      var y: int;
+    }
+    func inspect(b: BadPass): int { return b.x + b.y; }
+    impl BadPass {
+      func __init__() {
+        self.x = 1;
+        let _ = inspect(self);
+        self.y = 2;
+      }
+    }
+    """
+    self._assert_compile_error(pass_self_code, "cannot use 'self'")
+
+  def test_init_cannot_return_early_before_initializing_fields(self):
+    code = """
+    struct Early {
+      var x: int;
+    }
+    impl Early {
+      func __init__(skip: bool) {
+        if skip {
+          return;
+        }
+        self.x = 42;
+      }
+    }
+    """
+    self._assert_compile_error(code, "cannot return early from '__init__'")
+
+  def test_init_allows_post_init_reads_method_calls_and_initialized_returns(
+    self,
+  ):
+    code = """
+    struct Good {
+      var x: int;
+      var y: int;
+      var opt: int?;
+      var def_val: int = 10;
+    }
+    func inspect(g: Good): int { return g.x + g.y + g.def_val; }
+    impl Good {
+      func __init__(early: bool) {
+        self.x = 5;
+        let doubled = self.x * 2;
+        if early {
+          self.y = doubled;
+          return;
+        }
+        self.y = doubled + self.def_val;
+        let _ = self.sum();
+        let _ = inspect(self);
+      }
+      func sum(): int {
+        return self.x + self.y;
+      }
+    }
+    """
+    self._assert_compiles(code)
+
+  # ------------------------------------------------------------------
+  # 8. Coroutine/arena escapes, proto.__del__, move-only proto fields & SharedRef
+  # ------------------------------------------------------------------
+
+  def test_coroutine_capturing_proto_cannot_escape_arena_or_be_boxed(self):
+    inner_arena_escape = """
+    proto Enemy { var hp: int; }
+    func watch(e: Enemy): Coroutine<int> { yield e.hp; }
+    func main() {
+      var escaped: Coroutine<int>? = none;
+      {
+        var a = Arena();
+        let e = Enemy { hp = 10 } in a;
+        escaped = watch(e);
+      }
+    }
+    """
+    self._assert_compile_error(inner_arena_escape, "arena")
+
+    return_arena_escape = """
+    proto Enemy { var hp: int; }
+    struct Holder { var co: Coroutine<int>; }
+    func watch(e: Enemy): Coroutine<int> { yield e.hp; }
+    func make(): Holder {
+      var a = Arena();
+      let e = Enemy { hp = 10 } in a;
+      return Holder { co = watch(e) };
+    }
+    """
+    self._assert_compile_error(return_arena_escape, "arena")
+
+    ref_box_local = """
+    proto Enemy { var hp: int; }
+    func watch(e: Enemy): Coroutine<int> { yield e.hp; }
+    func make(): Ref<Coroutine<int>> {
+      var a = Arena();
+      let e = Enemy { hp = 10 } in a;
+      return Ref(watch(e));
+    }
+    """
+    self._assert_compile_error(ref_box_local, "cannot")
+
+    ref_box_param_indirect = """
+    proto Enemy { var hp: int; }
+    func id_enemy(e: Enemy): Enemy { return e; }
+    func watch(e: Enemy): Coroutine<int> { yield e.hp; }
+    func make(e: Enemy): Ref<Coroutine<int>> {
+      return Ref(watch(id_enemy(e)));
+    }
+    """
+    self._assert_compile_error(ref_box_param_indirect, "cannot")
+
+    pure_coro_box_ok = """
+    func count_up(n: int): Coroutine<int> { yield n; }
+    func make(n: int): Ref<Coroutine<int>> {
+      return Ref(count_up(n));
+    }
+    """
+    self._assert_compiles(pure_coro_box_ok)
+
+  def test_proto_cannot_define_del_or_hold_move_only_fields(self):
+    proto_del = """
+    proto Node { var id: int; }
+    impl Node {
+      func __del__() {}
+    }
+    """
+    self._assert_compile_error(
+      proto_del, "destructor '__del__' cannot be defined on 'proto'"
+    )
+
+    generic_proto_del = """
+    proto Node<T> { var val: T; }
+    impl<T> Node<T> {
+      func __del__() {}
+    }
+    """
+    self._assert_compile_error(
+      generic_proto_del, "destructor '__del__' cannot be defined on 'proto'"
+    )
+
+    proto_with_ref = """
+    proto BadRef { var h: Ref<int>; }
+    """
+    self._assert_compile_error(proto_with_ref, "cannot contain move-only field")
+
+    proto_with_raii_struct = """
+    struct Guard { var id: int; }
+    impl Guard { func __del__() {} }
+    proto BadRaii { var g: Guard; }
+    """
+    self._assert_compile_error(
+      proto_with_raii_struct, "cannot contain move-only field"
+    )
+
+    proto_with_generic_move_only = """
+    proto Slot<T> { var item: T; }
+    func main() {
+      var a = Arena();
+      let _ = Slot<Ref<int>> { item = Ref(1) } in a;
+    }
+    """
+    self._assert_compile_error(
+      proto_with_generic_move_only, "cannot contain move-only field"
+    )
+
+  def test_shared_ref_and_optional_shared_ref_escape_in_closures_and_coros(
+    self,
+  ):
+    code = """
+    struct Config { let limit: int; }
+    struct Holder { var co: Coroutine<int>; }
+    func stream_req(c: SharedRef<Config>): Coroutine<int> {
+      yield c.limit;
+    }
+    func stream_opt(c: SharedRef<Config>?): Coroutine<int> {
+      if let cfg ?= c {
+        yield cfg.limit;
+      }
+      yield 0;
+    }
+    func make_coro_req(): Holder {
+      let c = SharedRef(Config { limit = 5 });
+      return Holder { co = stream_req(c) };
+    }
+    func make_coro_opt(): Holder {
+      let c: SharedRef<Config>? = SharedRef(Config { limit = 7 });
+      return Holder { co = stream_opt(c) };
+    }
+    func make_closure_opt(): () -> int {
+      let c: SharedRef<Config>? = SharedRef(Config { limit = 9 });
+      return () -> int {
+        if let cfg ?= c {
+          return cfg.limit;
+        }
+        return 0;
+      };
+    }
+    """
+    self._assert_compiles(code)
+
 
 if __name__ == "__main__":
   unittest.main()

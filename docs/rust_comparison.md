@@ -92,9 +92,8 @@ Sapphire targets a different balance:
      prototype while borrowing one of its clones in the same call.
   3. **Mutable lexical arenas (`var a = Arena()`) & smart heap references**:
      Mutable cyclic graphs and `proto` instances reside in explicit mutable
-     arenas (`Entity { ... } in my_arena`), running LIFO `__del__()` destructors
-     and bulk-freeing upon scope exit while scope/LIFO escape checks prevent
-     dangling references
+     arenas (`Entity { ... } in my_arena`), bulk-freeing in O(1) upon scope
+     exit while scope/LIFO escape checks prevent dangling references
      ([docs/SPEC.md (Memory Architecture)](SPEC.md#memory-architecture-arenas-and-smart-references)).
      For heap lifetimes outliving lexical scopes, `Ref<T>` provides unique
      ownership and `SharedRef<T>` / `WeakRef<T>` provide deeply immutable

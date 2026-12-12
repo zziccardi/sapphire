@@ -251,6 +251,14 @@ class TypeResolverMixin(_TypeCheckerBase):
                 node=member.func_decl,
                 code="E_INVALID_PROTO",
               )
+            elif member.func_decl.name == "__del__":
+              self.error(
+                f"Destructor '__del__' cannot be defined on 'proto' "
+                f"'{decl.struct_name}'; arenas perform bulk teardown without "
+                "per-proto destructors (use a stack 'struct' for RAII).",
+                node=member.func_decl,
+                code="E_INVALID_PROTO",
+              )
         continue
       struct_type = self.symbol_table.lookup_type(decl.struct_name)
       if not struct_type or not isinstance(struct_type, StructType):
@@ -313,6 +321,14 @@ class TypeResolverMixin(_TypeCheckerBase):
 
         # Validate __del__ destructor and __init__ constructor
         if func_decl.name == "__del__":
+          if struct_type.is_prototype:
+            self.error(
+              f"Destructor '__del__' cannot be defined on 'proto' "
+              f"'{decl.struct_name}'; arenas perform bulk teardown without "
+              "per-proto destructors (use a stack 'struct' for RAII).",
+              node=func_decl,
+              code="E_INVALID_PROTO",
+            )
           if member.modifier == "static":
             self.error("Destructor '__del__' cannot be static.")
           if len(func_decl.parameters) > 0:
@@ -440,25 +456,41 @@ class TypeResolverMixin(_TypeCheckerBase):
             "'@arena_safe' to allow proto/arena implementors.",
             node=decl,
           )
+        if struct_type.is_move_only_type(self.symbol_table):
+          self.error(
+            f"Move-only type '{struct_type.name}' cannot implement trait "
+            f"'{trait_type.name}'; traits require copyable implementors "
+            "(use generic '<T>' functions for move-only types).",
+            node=decl,
+          )
     for decl in program.declarations:
       if isinstance(decl, StructDeclNode) and not decl.type_params:
         struct_type = self.symbol_table.lookup_type(decl.name)
         if not isinstance(struct_type, StructType):
           continue
-        if not ArenaChecker.type_can_hold_arena_ref(
+        is_arena_backed = ArenaChecker.type_can_hold_arena_ref(
           struct_type, is_box_check=True
-        ):
+        )
+        is_move_only = struct_type.is_move_only_type(self.symbol_table)
+        if not is_arena_backed and not is_move_only:
           continue
         for t_obj in struct_type.implemented_trait_types.values():
           key = (id(struct_type), id(t_obj))
           if key in checked:
             continue
           checked.add(key)
-          if not t_obj.is_arena_safe:
+          if is_arena_backed and not t_obj.is_arena_safe:
             self.error(
               f"Arena-backed type '{struct_type.name}' cannot implement "
               f"heap-safe trait '{t_obj.name}'; annotate the trait with "
               "'@arena_safe' to allow proto/arena implementors.",
+              node=decl,
+            )
+          if is_move_only:
+            self.error(
+              f"Move-only type '{struct_type.name}' cannot implement trait "
+              f"'{t_obj.name}'; traits require copyable implementors "
+              "(use generic '<T>' functions for move-only types).",
               node=decl,
             )
 
@@ -1369,7 +1401,7 @@ class TypeResolverMixin(_TypeCheckerBase):
               is_plain_stack = (
                 not is_copyable
                 and not sym.arena_dep_records
-                and not isinstance(sym.symbol_type, SharedRefType)
+                and not sym.symbol_type.is_shared_ref_lvalue_type()
               )
               if sym.is_mutable or is_plain_stack or sym.stack_borrow_symbols:
                 borrows.add(sym.name)

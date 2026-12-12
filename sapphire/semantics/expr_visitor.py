@@ -113,6 +113,18 @@ class ExprVisitorMixin(_TypeCheckerBase):
         self.error(f"Undefined identifier '{node.name}'.", node=node)
       return ErrorType()
     if isinstance(sym, VariableSymbol):
+      if (
+        node.name == "self"
+        and self.is_in_init
+        and not self._allow_uninit_self_receiver
+      ):
+        missing = self._get_uninitialized_init_fields()
+        if missing:
+          self.error(
+            "Cannot use 'self' in '__init__' before initializing required "
+            f"field(s): {', '.join(missing)}.",
+            node=node,
+          )
       if sym in self.uninitialized_symbols:
         self.error(f"Use of uninitialized variable '{node.name}'.", node=node)
       if sym in self.moved_symbols:

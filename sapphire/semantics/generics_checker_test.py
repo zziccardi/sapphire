@@ -194,7 +194,7 @@ class TestGenericsChecker(unittest.TestCase):
   def test_generic_function_inference_with_trait_type(self):
     self._check_code("""
     trait Speak { func say(): int; }
-    func id<T>(x: T): T { return x; }
+    func id<T>(x: T): T { return copy x; }
     func take(s: Speak) { let _ = id(s); }
     """)
 

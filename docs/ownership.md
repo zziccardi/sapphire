@@ -52,8 +52,8 @@ copy and whether it owns external resources:
 | Tier | Types | `let b = a;` | Pass to `func(x)` | Put in `arr.push(x)` |
 | :--- | :--- | :--- | :--- | :--- |
 | **1. Trivially copyable** | `int`, `float`, `bool`, `String`, `enum`, `Range` | Copies value | Copies value | Copies value |
-| **2. Copyable non-trivial** | Plain `struct`, `[T]`, `[K: V]` (no `__del__` or `Ref`) | Scoped borrow (freezes `a`) | Read-only borrow (free) | Moves local `x`; borrowed param needs `copy x` |
-| **3. Move-only resources** | Structs with `__del__()`, `Ref<T>`, `Coroutine<T>`, structs containing them | Compile error: write `move a` (or `copy a` if `__copy__` exists) | Read-only borrow (free) | Requires explicit `move x` |
+| **2. Copyable non-trivial** | Plain `struct`, `trait`, `[T]`, `[K: V]` (no `__del__` or `Ref`) | Scoped borrow (freezes `a`) | Read-only borrow (free) | Moves local `x`; borrowed param needs `copy x` |
+| **3. Move-only resources** | Structs with `__del__()`, `Ref<T>`, `Arena`, `Coroutine<T>`, structs containing them | Compile error: write `move a` (or `copy a` if `__copy__` exists) | Read-only borrow (free) | Requires explicit `move x` |
 | **4. Explicit shared / arena** | `SharedRef<T>`, `WeakRef<T>`, `proto` in `Arena` | `SharedRef`: `.share()` or `move`; `proto`: handle copy inside arena | Read-only borrow / handle | `SharedRef`: `.share()` or `move`; `proto`: stays in arena |
 
 Why four tiers instead of one rule for everything?
@@ -364,8 +364,10 @@ Sapphire enforces two straightforward rules to prevent dangling references:
   local variables freely.
 * **Escaping closures** (returned from a function or stored in a variable that
   outlives the block) can capture **Tier 1 immutable `let` values** (`int`,
-  `float`, `bool`, `String`, `enum`, `Range`) and `SharedRef<T>` by value, but
-  cannot capture `var` locals or non-copyable stack borrows (`E_BORROW_ESCAPE`).
+  `float`, `bool`, `String`, `enum`, `Range`) by value—and implicitly retain
+  (`.share()`) captured `SharedRef<T>` / `SharedRef<T>?` handles on creation
+  and release them on drop—but cannot capture `var` locals or non-copyable
+  stack borrows (`E_BORROW_ESCAPE`).
 
 ```sapphire
 func make_greeter(prefix: String): (String) -> String {
@@ -388,10 +390,14 @@ Because of that:
    across a `yield` statement—otherwise its destructor might never run
    (`E_INVALID_COROUTINE`). Wrap the resource in an inner `{ ... }` block so
    it cleans up *before* yielding.
-2. A coroutine cannot borrow a local stack variable and outlive the scope that
-   owns that variable (`E_BORROW_ESCAPE`). (Primitive scalars such as `int`,
-   `float`, and `bool` passed to non-`var` parameters are copied by value into
-   the coroutine frame—even from a local `var`—and do not count as borrows.)
+2. A coroutine cannot borrow a local stack variable or capture an arena-backed
+   `proto` and outlive the scope or `Arena` that owns it (`E_BORROW_ESCAPE` /
+   `E_ARENA_ESCAPE`), nor be boxed into `Ref<T>` / `SharedRef<T>` while holding
+   one. Arena-free copyable values (`int`, `float`, `bool`, `String`, `enum`,
+   `Range`, `WeakRef<T>`, and optionals thereof) passed to non-`var` parameters
+   are copied by value into the coroutine frame—even from a local `var`—and
+   non-`var` `SharedRef<T>` / `SharedRef<T>?` parameters are implicitly retained
+   (`.share()`) on creation and released on drop.
 
 ```sapphire
 struct ScopeLog {
@@ -438,12 +444,15 @@ Sapphire provides **lexical `Arena`s** for this:
    `clone base { self.hp = 50; } in arena`, or a `static func` factory
    accepting `var arena: Arena`). `in <arena>` is strictly for `proto` types—
    standard `struct` values live on the stack or in `Ref<T>`/`SharedRef<T>`,
-   and `proto` types do not define `__init__` constructors.
+   and `proto` types cannot define `__init__` constructors, `__del__()`
+   destructors, or move-only RAII fields (`Ref<T>`, `Arena`, `Coroutine<T>`, or
+   `struct`s with `__del__()`).
 3. Every `proto` allocated in `arena` lives as long as `arena` lives and is
-   freed all at once when `arena`'s scope exits.
+   bulk-freed all at once in O(1) when `arena`'s scope exits.
 4. Clones delegate unmodified fields to their parent template; mutating a
    nested field on a clone automatically performs **copy-on-write** so the
-   template is never corrupted.
+   template is never corrupted, and `for-in` loops over collections stored
+   inside a `proto` pin the CoW backing buffer for the duration of the loop.
 
 ### Why arenas have escape rules
 

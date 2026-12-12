@@ -85,6 +85,7 @@ class TypeChecker(
     self.is_in_del: bool = False
     self.is_in_clone_init: bool = False
     self.initialized_fields: set = set()
+    self._allow_uninit_self_receiver: bool = False
     self.expected_type: Type | None = None
     self.current_function_scope = None
     self._match_stack: list[list[Type]] = []
@@ -455,28 +456,107 @@ class TypeChecker(
       first = False
     return None
 
-  def get_frozen_lvalue(
+  def canonicalize_lvalue_path(
     self, root: str, path: list[str]
+  ) -> tuple[str, list[str]]:
+    """Resolves a borrowed binding `(root, path)` to its underlying source."""
+    sym = self.symbol_table.lookup(root)
+    cur_root = root
+    prefix_segments: list[list[str]] = []
+    seen: set[int] = set()
+    while (
+      isinstance(sym, VariableSymbol)
+      and sym.borrow_source_symbol is not None
+      and id(sym) not in seen
+    ):
+      seen.add(id(sym))
+      if sym.borrow_source_path:
+        prefix_segments.append(list(sym.borrow_source_path))
+      sym = sym.borrow_source_symbol
+      cur_root = sym.name
+    if not prefix_segments:
+      return (cur_root, list(path))
+    full_path: list[str] = []
+    for seg in reversed(prefix_segments):
+      full_path.extend(seg)
+    full_path.extend(path)
+    return (cur_root, full_path)
+
+  def _is_accessed_via_freeze_holder(
+    self, accessing_symbol: str | None, entry: FrozenLvalue
+  ) -> bool:
+    """Returns True if `accessing_symbol` is `entry`'s holder or a reborrow
+    rooted at it.
+    """
+    if accessing_symbol is None:
+      return False
+    if entry.holder_symbol is None and entry.holder_name is None:
+      return False
+    sym = self.symbol_table.lookup(accessing_symbol)
+    seen: set[int] = set()
+    while isinstance(sym, VariableSymbol) and id(sym) not in seen:
+      seen.add(id(sym))
+      if entry.holder_symbol is not None:
+        if sym is entry.holder_symbol:
+          return True
+      elif entry.holder_name is not None and sym.name == entry.holder_name:
+        return True
+      sym = sym.borrow_source_symbol
+    return False
+
+  def get_frozen_lvalue(
+    self,
+    root: str,
+    path: list[str],
+    require_write: bool = True,
+    accessing_symbol: str | None = None,
   ) -> FrozenLvalue | None:
     """Returns the FrozenLvalue entry overlapping `(root, path)`, if any."""
     from sapphire.semantics.borrow_checker import BorrowChecker
 
+    accessor = root if accessing_symbol is None else accessing_symbol
+    canon_root, canon_path = self.canonicalize_lvalue_path(root, path)
     scope = self.symbol_table.current_scope
     all_frozen = list(self._temporary_frozen_lvalues)
     while scope is not None:
       all_frozen.extend(scope.frozen_lvalues)
       scope = scope.parent
     for entry in all_frozen:
-      if entry.root == root and BorrowChecker.paths_overlap(entry.path, path):
+      if not require_write and not entry.is_mutable:
+        continue
+      if self._is_accessed_via_freeze_holder(accessor, entry):
+        continue
+      if entry.root == canon_root and BorrowChecker.paths_overlap(
+        entry.path, canon_path
+      ):
         return entry
     return None
 
   def get_frozen_lvalue_reason(
-    self, root: str, path: list[str]
+    self,
+    root: str,
+    path: list[str],
+    require_write: bool = True,
+    accessing_symbol: str | None = None,
   ) -> str | None:
     """Returns freeze reason if lvalue path overlaps with a frozen lvalue."""
-    entry = self.get_frozen_lvalue(root, path)
+    entry = self.get_frozen_lvalue(
+      root, path, require_write=require_write, accessing_symbol=accessing_symbol
+    )
     return entry.reason if entry is not None else None
+
+  def _get_uninitialized_init_fields(self) -> list[str]:
+    """Returns required non-optional fields not yet initialized in `__init__`.
+    """
+    if not self.is_in_init or self.current_struct is None:
+      return []
+    return [
+      f_name
+      for f_name, f_obj in self.current_struct.fields.items()
+      if f_name not in self.initialized_fields
+      and not isinstance(f_obj.field_type, OptionalType)
+      and not f_obj.has_explicit_default
+    ]
 
   def format_frozen_lvalue_hint(self, frozen: FrozenLvalue) -> str:
     """Returns a context-specific fix-it hint for a frozen-lvalue error."""

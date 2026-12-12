@@ -65,8 +65,8 @@ var x, y = 10.0, 20.0;
 - **Primitive Copy vs. Scoped Local Borrows, Implicit Moves & Explicit `copy`**:
   - Primitives, `enum`s, immutable `String`, `Range`, `WeakRef<T>`, `proto`
     handles, and fixed `[T; N]` of copy types copy implicitly on assignment.
-  - All regular `struct`s (even with only primitive fields) and dynamic
-    collections (`[T]`, `[K: V]`) are never implicitly copied:
+  - All regular `struct`s (even with only primitive fields), `trait` values,
+    and dynamic collections (`[T]`, `[K: V]`) are never implicitly copied:
     - Local `let x = lvalue;` / `var x = lvalue;` creates an **NLL-checked
       scoped local borrow** (zero-copy; read-only for `let`, in-place mutable
       for `var`, parent frozen until last use; no whole-variable rebinding).
@@ -95,9 +95,9 @@ let dmg, hit = do_damage(attacker = p1, defender = e1);
 
 ### Scope-Bound Reference Exclusivity & Aliasing Invariants
 Within a single function or method call, a reference path (e.g. `player` or
-`entity_store`) **cannot** be passed as a mutable `var` argument if it is
-already referenced (mutably or immutably, including as `self`) in the same
-call.
+`entity_store`) or mutable `var` primitive `inout` parameter **cannot** be
+passed as a mutable `var` argument if an overlapping canonical path is already
+referenced (mutably or immutably, including as `self`) in the same call.
 - **Subscript exclusivity**: Container projections cannot be passed to mutating
   methods on the same container (e.g. `arr.push(arr[0])` or inserting elements
   projected from the receiving collection is prohibited to prevent reallocation
@@ -126,7 +126,8 @@ call.
   by default.)
 - `int` widens implicitly to `float`.
 - Explicit infallible casts use `as`:
-  - Numeric: `(damage as float)`, `(x as int)`.
+  - Numeric: `(damage as float)`, `(x as int)` (panics on `NaN`, `±Inf`, or
+    floats outside signed 64-bit integer range `[-2^63, 2^63 - 1]`).
   - Enum to underlying primitive: `(WeaponType.SWORD as String)`.
 - **Built-in `assert` & `String.slice`**:
   - `assert(cond: bool, msg: String = "assertion failed"): void` checks runtime
@@ -335,6 +336,10 @@ func run_enemy_turn(path: [PathNode],
      taking `var arena: Arena`).
    - Instantiated with parentheses: `Weapon(dmg = 10)`. Curly braces are
      disallowed.
+   - **Definite initialization**: Inside `__init__`, reading/compound-assigning
+     an uninitialized `self.<field>`, calling `self.<method>()` or passing
+     `self` before all required fields are initialized, and early `return;`
+     with uninitialized fields are rejected at compile time.
    - **Field mutation lockout**: Fields cannot be mutated directly outside the
      defining module; external callers must use `var func` mutators.
 
@@ -359,7 +364,9 @@ func run_enemy_turn(path: [PathNode],
   `Parent` (`enemy as Character` or `[Entity]` storing `Enemy` is a compile
   error).
 - **Use Traits for Polymorphism**: Define behavioral contracts with `trait` and
-  `impl Trait for Struct`. Trait methods may declare optional default bodies
+  `impl Trait for Struct`. Move-only structs (`__del__()`, `Ref<T>`, `Arena`,
+  `Coroutine<T>`) cannot implement traits in `v0.1` (use generic `<T>`
+  functions instead). Trait methods may declare optional default bodies
   (`{ ... }`), and child structs may partially override inherited trait methods
   while inheriting the remaining methods from their parent:
   ```sapphire
@@ -374,11 +381,14 @@ func run_enemy_turn(path: [PathNode],
 For runtime state delegation and archetypes (both `struct` and `proto` types
 can implement behavioral `trait`s via `impl Trait for ProtoName`; traits
 implemented by `proto` types must carry `@arena_safe`):
-- **`proto`-only `in <arena>` & no `proto` `__init__`**: Only `proto` literal
-  initializers (`Proto { ... } in arena`) and `clone` expressions accept
-  `in <arena>`. Standard `struct`s live on the stack (or in `Ref<T>` /
-  `SharedRef<T>`). `proto` types cannot define `__init__` constructors; use
-  literal syntax, `clone`, or `static func create(var arena: Arena, ...): T`.
+- **`proto`-only `in <arena>`, no `proto` `__init__`/`__del__`, no move-only
+  fields**: Only `proto` literal initializers (`Proto { ... } in arena`) and
+  `clone` expressions accept `in <arena>`. Standard `struct`s live on the stack
+  (or in `Ref<T>` / `SharedRef<T>`). `proto` types cannot define `__init__`
+  constructors, `__del__()` destructors, or move-only RAII fields (`Ref<T>`,
+  `Arena`, `Coroutine<T>`, or structs with `__del__()`); arenas perform O(1)
+  bulk teardown. Use literal syntax, `clone`, or
+  `static func create(var arena: Arena, ...): T`.
 - **Mutable `var` required for allocation**: Allocating via `in <arena>` mutates
   the arena; local arenas, arena parameters (`var a: Arena`), and struct-owned
   arenas (`var arena: Arena;` on a mutable receiver) **must** be declared `var`.

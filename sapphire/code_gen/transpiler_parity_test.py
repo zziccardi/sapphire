@@ -13,6 +13,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -128,9 +129,17 @@ class SemanticParityTest(unittest.TestCase):
     )
     TypeChecker().check(ast_py)
     py_code = PythonTranspiler(test_mode=True).transpile(ast_py)
-    ctx = {}
-    exec(py_code, ctx)  # pylint: disable=exec-used
-    py_result = ctx[fn_name]()
+    lib_path = str(pathlib.Path(__file__).parent.parent / "lib")
+    added_lib = lib_path not in sys.path
+    if added_lib:
+      sys.path.insert(0, lib_path)
+    try:
+      ctx = {}
+      exec(py_code, ctx)  # pylint: disable=exec-used
+      py_result = ctx[fn_name]()
+    finally:
+      if added_lib and lib_path in sys.path:
+        sys.path.remove(lib_path)
 
     # 2. Lua execution
     lua_bin = (
@@ -1105,12 +1114,20 @@ class SemanticParityTest(unittest.TestCase):
     )
     TypeChecker().check(ast_py)
     py_code = PythonTranspiler(test_mode=True).transpile(ast_py)
-    ctx = {}
-    exec(py_code, ctx)  # pylint: disable=exec-used
-    with self.assertRaises(
-        expected_py_exc, msg=f"Python did not panic for {fn_name}"
-    ):
-      ctx[fn_name]()
+    lib_path = str(pathlib.Path(__file__).parent.parent / "lib")
+    added_lib = lib_path not in sys.path
+    if added_lib:
+      sys.path.insert(0, lib_path)
+    try:
+      ctx = {}
+      exec(py_code, ctx)  # pylint: disable=exec-used
+      with self.assertRaises(
+          expected_py_exc, msg=f"Python did not panic for {fn_name}"
+      ):
+        ctx[fn_name]()
+    finally:
+      if added_lib and lib_path in sys.path:
+        sys.path.remove(lib_path)
 
     lua_bin = (
         shutil.which("lua")
@@ -1127,7 +1144,6 @@ class SemanticParityTest(unittest.TestCase):
     )
     TypeChecker().check(ast_lua)
     lua_code = LuaTranspiler(test_mode=True).transpile(ast_lua)
-    lib_path = str(pathlib.Path(__file__).parent.parent / "lib")
     driver = (
         f"package.path = \"{lib_path}/?.lua;{lib_path}/?/init.lua;\" .. package.path\n"
         "local __mod = (function()\n"
@@ -1159,6 +1175,10 @@ class SemanticParityTest(unittest.TestCase):
         ("nan", "(0.0 / 0.0) as int"),
         ("pos_inf", "(1.0 / 0.0) as int"),
         ("neg_inf", "(-1.0 / 0.0) as int"),
+        ("pos_huge", "(1000000000000000.0 * 1000000000000000.0) as int"),
+        ("neg_huge", "(-1000000000000000.0 * 1000000000000000.0) as int"),
+        ("i64_max_plus_one", "9223372036854775808.0 as int"),
+        ("below_i64_min", "-9223372036854777856.0 as int"),
     ]:
       code = f"""
       func run(): int {{
@@ -1168,6 +1188,49 @@ class SemanticParityTest(unittest.TestCase):
       """
       with self.subTest(case=label):
         self._assert_both_panic(code, "run", (ValueError, OverflowError))
+
+    for label, expr in [
+        ("ceil_pos_huge", "math.ceil(1000000000000000.0 * 1000000000000000.0)"),
+        ("ceil_i64_max_plus_one", "math.ceil(9223372036854775808.0)"),
+        ("ceil_below_i64_min", "math.ceil(-9223372036854777856.0)"),
+        ("floor_neg_huge", "math.floor(-1000000000000000.0 * 1000000000000000.0)"),
+        ("floor_i64_max_plus_one", "math.floor(9223372036854775808.0)"),
+        ("floor_below_i64_min", "math.floor(-9223372036854777856.0)"),
+    ]:
+      code = f"""
+      import std.math;
+      func run(): int {{
+        return {expr};
+      }}
+      export {{ run }}
+      """
+      with self.subTest(case=label):
+        self._assert_both_panic(code, "run", (ValueError, OverflowError))
+
+    opt_code = """
+    func run(): int {
+      let x: float = 1000000000000000.0 * 1000000000000000.0;
+      let y: int? = (x as int) as int?;
+      return y ?? 0;
+    }
+    export { run }
+    """
+    self._assert_both_panic(opt_code, "run", (ValueError, OverflowError))
+
+    boundary_code = """
+    import std.math;
+    func run(): bool {
+      let a = -9223372036854775808.0 as int;
+      let b = 9223372036854774784.0 as int;
+      let c = math.ceil(-9223372036854775808.0);
+      let d = math.floor(9223372036854774784.0);
+      return a == c && b == d && a < 0 && b > 0;
+    }
+    export { run }
+    """
+    py_val, lua_val = self._execute_both(boundary_code, "run")
+    self.assertEqual(py_val, True)
+    self.assertEqual(lua_val, True)
 
   def test_deep_nested_proto_cow_isolation(self):
     code = """

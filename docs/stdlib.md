@@ -44,10 +44,11 @@ planned native Rust/LLVM compiler):
   `os.get_env`, `utf8.size`, `utf8.offset`) or `bool` (e.g. `fs.write_file`,
   `fs.remove_file`).
 * **Contract violations panic (fail-fast)**: Non-optional stdlib functions panic
-  on invalid inputs across both Python and Lua backends rather than silently
-  masking bugs—for example, `math.ceil`/`math.floor` on `NaN`/`±Inf`,
-  `os.set_env` with empty keys or keys/values containing `=` or NUL bytes, and
-  `time.sleep` with non-finite durations (`NaN`/`±Inf`).
+  on invalid inputs across all backends rather than silently masking bugs—for
+  example, `math.ceil`/`math.floor` on `NaN`, `±Inf`, or floats outside signed
+  64-bit integer range `[-2^63, 2^63 - 1]`, `os.set_env` with empty keys or
+  keys/values containing `=` or NUL bytes, and `time.sleep` with non-finite
+  durations (`NaN`/`±Inf`).
 
 ## Filesystem module (`std.fs`)
 
@@ -103,7 +104,8 @@ types (`int` and `float`), monomorphized automatically across backends.
 ### Exported functions
 
 * `func abs<T>(x: T): T`
-  Returns the absolute value of `x`.
+  Returns the absolute value of `x`. Panics on `INT64_MIN` on native 64-bit
+  signed `i64` backends.
 * `func sqrt<T>(x: T): float?`
   Computes the square root of `x`. Returns `none` if `x < 0`.
 * `func min<T>(a: T, b: T): T`
@@ -118,9 +120,11 @@ types (`int` and `float`), monomorphized automatically across backends.
 * `func pow<T>(base: T, exp: T): float`
   Computes `base` raised to the power of `exp`.
 * `func ceil<T>(x: T): int`
-  Returns the smallest integer greater than or equal to `x`.
+  Returns the smallest integer greater than or equal to `x`. Panics on `NaN`,
+  `±Inf`, or floats outside signed 64-bit integer range `[-2^63, 2^63 - 1]`.
 * `func floor<T>(x: T): int`
-  Returns the largest integer less than or equal to `x`.
+  Returns the largest integer less than or equal to `x`. Panics on `NaN`,
+  `±Inf`, or floats outside signed 64-bit integer range `[-2^63, 2^63 - 1]`.
 
 ### Usage example
 

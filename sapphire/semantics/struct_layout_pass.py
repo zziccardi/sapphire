@@ -358,6 +358,7 @@ class StructLayoutPass:
     ] + mono_types
     StructLayoutPass.check_unboxed_recursion(checker, resolved_types)
     StructLayoutPass.check_arena_field_ordering(checker, resolved_types)
+    StructLayoutPass.check_proto_fields(checker, resolved_types)
 
   @staticmethod
   def _type_contains_proto(t: Type, seen: set[str] | None = None) -> bool:
@@ -440,3 +441,18 @@ class StructLayoutPass:
             field.field_type, checker.symbol_table
           ):
             has_destructible_proto_field = True
+
+  @staticmethod
+  def check_proto_fields(checker: Any, struct_types: list[Any]) -> None:
+    """Rejects move-only / RAII fields inside `proto` declarations."""
+    for st in struct_types:
+      if not isinstance(st, StructType) or not st.is_prototype:
+        continue
+      for field_name, field in st.fields.items():
+        if field.field_type.is_move_only_type(checker.symbol_table):
+          checker.error(
+            f"Proto '{st.name}' cannot contain move-only field '{field_name}' "
+            f"of type '{field.field_type}'; arena bulk teardown does not run "
+            "per-element destructors or release unique heap ownership.",
+            code="E_INVALID_PROTO",
+          )

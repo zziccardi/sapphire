@@ -81,12 +81,18 @@ function math_mod.ceil(x)
   if x ~= x or x == _math_huge or x == -_math_huge then
     error("math.ceil: cannot convert non-finite float (NaN or Inf) to int", 2)
   end
+  if x < -9223372036854775808.0 or x >= 9223372036854775808.0 then
+    error("math.ceil: float out of signed 64-bit int range", 2)
+  end
   return _math_ceil(x) + 0
 end
 
 function math_mod.floor(x)
   if x ~= x or x == _math_huge or x == -_math_huge then
     error("math.floor: cannot convert non-finite float (NaN or Inf) to int", 2)
+  end
+  if x < -9223372036854775808.0 or x >= 9223372036854775808.0 then
+    error("math.floor: float out of signed 64-bit int range", 2)
   end
   return _math_floor(x) + 0
 end

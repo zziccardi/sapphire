@@ -192,9 +192,8 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_match_move_drop_flag": 33993,
         "test_live_var_reassignment_destroys_old": 458,
         "test_borrowed_unwrap_single_drop": 616,
-        "test_arena_lifo_proto_destructors": 752,
-        "test_arena_reassignment_destroys_old": 394,
-        "test_struct_owned_arena_and_field_teardown": 68,
+        "test_arena_bulk_teardown_and_reassignment": 2574,
+        "test_struct_owned_arena_and_field_teardown": 968,
         "test_move_into_borrowed_call_destroys_deterministically": 337,
     },
     "generics_test.sp": {
@@ -214,7 +213,8 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_nested_trait_map_literal": 73,
         "test_inherited_trait_partial_override": 70,
         "test_trait_default_method_and_override": 95,
-        "test_trait_stack_mixing_move_only_arena_and_copy_structs_with_factory": 64,
+        "test_trait_stack_mixing_arena_proto_and_copy_structs_with_factory": 64,
+        "test_trait_explicit_copy_isolation": 1012,
     },
     "feature_interactions_test.sp": {
         "test_struct_with_enum_matching_in_loop": 200,
