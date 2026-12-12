@@ -286,6 +286,7 @@ class DeclarationPass:
     mod_sym: ModuleSymbol,
     checked_results: dict[str, Any],
     active_stack: set[str],
+    module_sessions: dict[str, tuple[Any, str, Any]] | None = None,
   ) -> tuple[dict[str, Any], list[str], dict[str, tuple[int, int]], bool]:
     """Parses and type-checks *target_file*, returning exports, errors, deps,
     and
@@ -346,6 +347,8 @@ class DeclarationPass:
         )
         sub_checker._checked_import_results = checked_results
         sub_checker._active_import_stack = active_stack
+        if module_sessions is not None:
+          sub_checker._imported_module_sessions = module_sessions
 
         active_stack.add(mod_file_path)
         try:
@@ -364,8 +367,24 @@ class DeclarationPass:
         computed_exports = DeclarationPass._extract_module_exports(
           sub_checker, sub_ast, mod_sym
         )
+        if module_sessions is not None and not mod_errors:
+          module_sessions[mod_file_path] = (sub_ast, sub_code, sub_checker)
 
     return computed_exports, mod_errors, sub_deps, sub_hit_cycle
+
+  @staticmethod
+  def _exports_have_generic_struct(exports: dict[str, Any]) -> bool:
+    """Returns True if any exported symbol/type is a generic StructType."""
+    for exp in exports.values():
+      if isinstance(exp, StructType) and exp.type_params:
+        return True
+      if (
+        isinstance(exp, Symbol)
+        and isinstance(exp.symbol_type, StructType)
+        and exp.symbol_type.type_params
+      ):
+        return True
+    return False
 
   @staticmethod
   def _check_imported_file(
@@ -397,6 +416,7 @@ class DeclarationPass:
       and mtime is not None
       and fsize is not None
       and DeclarationPass._is_cache_entry_valid(cached_entry, mtime, fsize)
+      and not DeclarationPass._exports_have_generic_struct(cached_entry[2])
     ):
       mod_sym.exports.update(cached_entry[2])
       resolved_dep_stats[mod_file_path] = (mtime, fsize)
@@ -454,6 +474,7 @@ class DeclarationPass:
         mod_sym,
         checked_results,
         active_stack,
+        module_sessions=checker._imported_module_sessions,
       )
     )
 
@@ -468,8 +489,12 @@ class DeclarationPass:
     if mtime is not None and fsize is not None:
       resolved_dep_stats[mod_file_path] = (mtime, fsize)
       resolved_dep_stats.update(sub_deps)
-      # Only cache clean, cycle-free modules across compilations.
-      if not mod_errors and not sub_hit_cycle:
+      # Only cache clean, cycle-free non-generic modules across compilations.
+      if (
+        not mod_errors
+        and not sub_hit_cycle
+        and not DeclarationPass._exports_have_generic_struct(computed_exports)
+      ):
         DeclarationPass._module_cache[mod_file_path] = (
           mtime,
           fsize,

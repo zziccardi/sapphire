@@ -240,6 +240,67 @@ class StructLayoutPass:
       ):
         process_struct(decl)
       elif (
+        isinstance(decl, StructDeclNode)
+        and decl.type_params
+        and not decl.is_monomorphized
+      ):
+        struct_type = checker.symbol_table.lookup_type(decl.name)
+        if isinstance(struct_type, StructType):
+          type_param_set = set(decl.type_params)
+          for f in decl.fields:
+            if not f.is_static:
+              continue
+            if f.is_mutable:
+              checker.error(
+                f"Static field '{f.name}' in struct '{decl.name}' must be "
+                "immutable ('static let'); 'static var' is not permitted.",
+                node=f,
+              )
+              continue
+            if f.default_expr is None:
+              checker.error(
+                f"Static field '{f.name}' in struct '{decl.name}' requires a "
+                "compile-time constant initializer.",
+                node=f,
+              )
+              continue
+            is_const, const_err = is_constant_expression(
+              f.default_expr, checker.symbol_table
+            )
+            if not is_const:
+              checker.error(
+                const_err
+                or f"Static field '{f.name}' in struct '{decl.name}' must be "
+                "initialized with a compile-time constant expression.",
+                node=f,
+              )
+            ft_name = (
+              getattr(f.field_type, "name", None)
+              if f.field_type is not None
+              else None
+            )
+            if ft_name in type_param_set:
+              checker.error(
+                f"Static field '{f.name}' in generic struct '{decl.name}' "
+                f"cannot depend on type parameter '{ft_name}'.",
+                node=f,
+              )
+              continue
+            ftype = checker._resolve_field_type(f, decl.name)
+            if f.name in struct_type.static_fields:
+              checker.error(
+                f"Duplicate field '{f.name}' in struct '{decl.name}'.",
+                node=f,
+              )
+            struct_type.static_fields[f.name] = StructField(
+              f.name,
+              ftype,
+              False,
+              has_default=True,
+              has_explicit_default=True,
+              is_static=True,
+            )
+      elif (
         isinstance(decl, VarDeclNode)
         and not decl.is_mutable
         and not any(a.name == "extern" for a in decl.annotations)

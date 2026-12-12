@@ -285,6 +285,11 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
     "cross_module_test.sp": {
         "test_cross_module_inheritance_trait_and_ancestor_dispatch": 127,
     },
+    "cross_module_generics_test.sp": {
+        "test_cross_module_generic_impl_and_static_let": 39,
+        "test_cross_module_generic_field_with_local_struct": 68,
+        "test_cross_module_generic_plain_struct_literal": 99,
+    },
     "stdlib_collision_test.sp": {
         "test_stdlib_named_user_modules": 22,
     },

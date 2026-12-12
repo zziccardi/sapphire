@@ -18,6 +18,7 @@ from sapphire.parser.ast import (
 from sapphire.semantics.arena_checker import ArenaChecker
 from sapphire.semantics.symbol_table import (
   ArrayType,
+  EnumType,
   FunctionSymbol,
   FunctionType,
   MapType,
@@ -174,6 +175,88 @@ class GenericsChecker:
     existing = checker.symbol_table.lookup_type(mangled_name)
     if existing and isinstance(existing, StructType):
       return existing
+
+    # Cross-module generic struct monomorphization: delegate to the defining
+    # module's checker so its impl blocks, module imports, and constants are
+    # all in scope, then register the resulting StructType locally as well.
+    def_mod = generic_struct_type.defining_module
+    sessions = getattr(checker, "_imported_module_sessions", None)
+    if (
+      def_mod
+      and sessions is not None
+      and def_mod in sessions
+      and sessions[def_mod][2] is not checker
+    ):
+      sub_ast, _, def_checker = sessions[def_mod]
+      def_existing = def_checker.symbol_table.lookup_type(mangled_name)
+      if def_existing and isinstance(def_existing, StructType):
+        root_scope = checker.symbol_table.current_scope
+        while root_scope.parent:
+          root_scope = root_scope.parent
+        root_scope.define_type(mangled_name, def_existing)
+        root_scope.define(
+          mangled_name, StructSymbol(mangled_name, def_existing)
+        )
+        return def_existing
+
+      # Ensure concrete type arguments from the importing module (e.g. local
+      # structs) are temporarily visible in def_checker's type scope.
+      def_root = def_checker.symbol_table.current_scope
+      while def_root.parent:
+        def_root = def_root.parent
+      injected_types: list[str] = []
+      unqualified_type_args: list[TypeNode] = []
+      for t_node, t_val in zip(
+        type_arg_nodes, resolved_type_args, strict=False
+      ):
+        if isinstance(t_val, (StructType, EnumType, TraitType)):
+          if def_root.lookup_type(t_val.name) is None:
+            def_root.define_type(t_val.name, t_val)
+            injected_types.append(t_val.name)
+          unqualified_type_args.append(BasicTypeNode(name=t_val.name))
+        else:
+          unqualified_type_args.append(t_node)
+
+      prev_decl_count = len(def_checker.program.declarations)
+      prev_err_count = len(def_checker.errors)
+      try:
+        mono_type = GenericsChecker.monomorphize_struct(
+          def_checker,
+          generic_struct_type,
+          unqualified_type_args,
+          resolved_type_args,
+        )
+        # Type-check the newly appended monomorphized struct & impl blocks
+        # since def_checker has already finished its main pass.
+        new_decls = list(def_checker.program.declarations[prev_decl_count:])
+        for new_d in new_decls:
+          def_checker.visit(new_d)
+        # Export the monomorphized struct from the defining module if it uses
+        # an explicit export block.
+        if sub_ast.export_block is not None:
+          from sapphire.parser.ast import ExportSpecifierNode
+
+          already_exported = any(
+            s.symbol == mangled_name for s in sub_ast.export_block.specifiers
+          )
+          if not already_exported:
+            sub_ast.export_block.specifiers.append(
+              ExportSpecifierNode(symbol=mangled_name)
+            )
+      finally:
+        for t_name in injected_types:
+          def_root.types.pop(t_name, None)
+
+      for err in def_checker.errors[prev_err_count:]:
+        if err not in checker.errors:
+          checker.errors.append(err)
+
+      root_scope = checker.symbol_table.current_scope
+      while root_scope.parent:
+        root_scope = root_scope.parent
+      root_scope.define_type(mangled_name, mono_type)
+      root_scope.define(mangled_name, StructSymbol(mangled_name, mono_type))
+      return mono_type
 
     mono_depth = checker._mono_depth
     if mono_depth >= MAX_MONO_DEPTH:
