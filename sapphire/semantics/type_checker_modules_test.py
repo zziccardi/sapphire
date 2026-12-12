@@ -283,7 +283,7 @@ class TestTypeCheckerModules(TypeCheckerTestBase, unittest.TestCase):
     code = """
     import lib.love2d.enums;
 
-    var mode: enums.DrawMode;
+    var mode: enums.DrawMode? = none;
     let mode_val = enums.DrawMode;
     """
     checker = TypeChecker()

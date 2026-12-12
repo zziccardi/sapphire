@@ -172,7 +172,7 @@ func main() {
   let get_threat_level = (c: Character) -> c.health;
 
   // Compile local array of entities
-  let entities = [hero, goblin_1, goblin_2];
+  var entities = [hero, goblin_1, goblin_2];
 
   // Iterate and update all entities
   for var entity in entities {

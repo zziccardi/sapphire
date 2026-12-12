@@ -56,13 +56,23 @@ class TestTypeCheckerCoroutines(TypeCheckerTestBase, unittest.TestCase):
     self.assertIn("Cannot return value of type 'String' for return value #2 (expected 'int').", str(ctx.exception))
 
   def test_match_empty_and_single_yield_context(self):
-    """Verifies type checking of empty yield statements inside match."""
+    """Verifies type checking of empty and single yield statements in match."""
+    with self.assertRaises(SemanticError):
+      self._check("""
+      func test_empty_yield(x: int) {
+        let r = match x {
+          1 -> { yield; },
+          ... -> { yield; }
+        };
+      }
+      """)
     self._check("""
-    func test_empty_yield(x: int) {
+    func test_single_yield(x: int): int {
       let r = match x {
-        1 -> { yield; },
-        ... -> { yield; }
+        1 -> { yield 10; },
+        ... -> { yield 20; }
       };
+      return r;
     }
     """)
 
@@ -636,6 +646,103 @@ class TestTypeCheckerCoroutines(TypeCheckerTestBase, unittest.TestCase):
       }
       """)
     self.assertIn("borrowing local variable 's'", str(ctx_var_str.exception))
+
+
+  def test_sem12_coroutine_live_borrow_move_mutation_and_nll_unwrap(self):
+    """SEM-12: live coroutines block moving/mutating borrowed vars and keep unwrap freezes alive."""
+    # 1. NLL must NOT prematurely unfreeze `opt` while coroutine `co` borrows `r`
+    with self.assertRaises(SemanticError) as ctx_if_var:
+      self._check("""
+      struct Box { var v: int; }
+      func watch(b: Box): Coroutine<int> {
+        yield b.v;
+        yield b.v;
+      }
+      func main() {
+        var opt: Box? = Box { v = 1 };
+        if var r ?= opt {
+          var co = watch(r);
+          opt = none;
+          let v = co.step();
+        }
+      }
+      """)
+    self.assertIn("frozen", str(ctx_if_var.exception).lower())
+
+    # 2. Same for `if let r ?= opt` with live coroutine borrowing `r`
+    with self.assertRaises(SemanticError) as ctx_if_let:
+      self._check("""
+      struct Res { var id: int; }
+      impl Res { func __del__() {} }
+      func watch(r: Res): Coroutine<int> {
+        yield r.id;
+        yield r.id;
+      }
+      func main() {
+        var opt: Res? = Res { id = 1 };
+        if let r ?= opt {
+          var co = watch(r);
+          opt = none;
+          let v = co.step();
+        }
+      }
+      """)
+    self.assertIn("frozen", str(ctx_if_let.exception).lower())
+
+    # 3. Moving variable borrowed by live coroutine -> error
+    with self.assertRaises(SemanticError) as ctx_coro_move:
+      self._check("""
+      struct Box { var v: int; }
+      func watch(b: Box): Coroutine<int> {
+        yield b.v;
+        yield b.v;
+      }
+      func main() {
+        var b = Box { v = 1 };
+        var co = watch(b);
+        let b2 = move b;
+        let v = co.step();
+      }
+      """)
+    self.assertIn("live coroutine 'co'", str(ctx_coro_move.exception))
+
+    # 4. Mutating variable borrowed by live coroutine -> error
+    with self.assertRaises(SemanticError) as ctx_coro_mut:
+      self._check("""
+      struct Box { var v: int; }
+      func watch(b: Box): Coroutine<int> {
+        yield b.v;
+        yield b.v;
+      }
+      func main() {
+        var b = Box { v = 1 };
+        var co = watch(b);
+        b.v = 99;
+        let v = co.step();
+      }
+      """)
+    self.assertIn("live coroutine 'co'", str(ctx_coro_mut.exception))
+
+    # 5. Positive: mutating/moving after coroutine's last use is allowed under NLL
+    self._check("""
+    struct Box { var v: int; }
+    func watch(b: Box): Coroutine<int> {
+      yield b.v;
+    }
+    func main() {
+      var opt: Box? = Box { v = 1 };
+      if var r ?= opt {
+        var co = watch(r);
+        let v = co.step();
+        opt = none;
+      }
+      var b = Box { v = 2 };
+      var co2 = watch(b);
+      let v2 = co2.step();
+      b.v = 99;
+      let b2 = move b;
+    }
+    """)
 
 
 if __name__ == "__main__":

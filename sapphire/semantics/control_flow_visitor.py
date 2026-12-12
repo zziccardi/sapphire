@@ -6,6 +6,7 @@ from dataclasses import fields as dataclass_fields
 from typing import TYPE_CHECKING, Any
 
 from sapphire.parser.ast import (
+  AssignmentNode,
   ASTNode,
   BlockNode,
   BreakNode,
@@ -26,27 +27,36 @@ from sapphire.parser.ast import (
   MoveNode,
   ReturnNode,
   TypeNode,
+  VarDeclNode,
   WhileNode,
   YieldNode,
 )
 from sapphire.semantics.arena_checker import ArenaChecker
+from sapphire.semantics.borrow_checker import BorrowChecker
+from sapphire.semantics.collection_checker import CollectionChecker
 from sapphire.semantics.lints import (
   check_guard_contains_access,
   check_if_contains_access,
 )
 from sapphire.semantics.symbol_table import (
   ArrayType,
+  CoroutineType,
   EnumSymbol,
   EnumType,
   FrozenLvalue,
   MapType,
+  ModuleSymbol,
   MultiReturnType,
   NoneType,
   OptionalType,
   PrimitiveType,
   RangeType,
+  RefType,
+  SharedRefType,
+  StructType,
   Type,
   VariableSymbol,
+  WeakRefType,
 )
 
 if TYPE_CHECKING:
@@ -64,7 +74,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     owner_node: ASTNode,
     freeze_label: str,
     non_optional_msg: str,
-  ) -> tuple[str, FrozenLvalue] | None:
+  ) -> list[tuple[str, FrozenLvalue]]:
     """Resolves and defines a `let`/`var` or `?=` header binding for
     `if`/`guard`.
     """
@@ -93,16 +103,32 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
 
     unwrapped_type: Type = expr_type
     is_borrowed_unwrap = False
+    container_get_info = None
+    readonly_view_path: tuple[str, list[str]] | None = None
     if binding.is_unwrap:
       if not isinstance(expr_type, OptionalType):
         self.error(non_optional_msg.format(expr_t=expr_type), node=binding.expr)
         unwrapped_type = expr_type
       else:
         unwrapped_type = expr_type.base_type
-      # Borrowing an lvalue via `if let`/`if var` avoids moving the source.
-      if isinstance(
-        binding.expr, (IdentifierNode, MemberAccessNode, IndexExprNode)
-      ) and not isinstance(binding.expr, MoveNode):
+      container_get_info = self._resolve_container_get_unwrap(binding.expr)
+      if container_get_info is None:
+        readonly_view_path = self._resolve_readonly_container_view_unwrap(
+          binding.expr
+        )
+      # Borrowing an lvalue or container view via `if let`/`if var` avoids
+      # moving the source and prevents stealing move-only elements (SEM-4).
+      if (
+        (
+          isinstance(
+            binding.expr, (IdentifierNode, MemberAccessNode, IndexExprNode)
+          )
+          and not isinstance(binding.expr, MoveNode)
+        )
+        or container_get_info is not None
+        or readonly_view_path is not None
+        or CollectionChecker.is_borrowed_collection_view(self, binding.expr)
+      ):
         is_borrowed_unwrap = True
     if not binding.is_unwrap:
       unwrapped_type = expr_type
@@ -201,12 +227,14 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     src_path: tuple[str, list[str]] | None = None
     if is_borrowed_unwrap:
       src_path = ArenaChecker.get_lvalue_path(self.symbol_table, binding.expr)
-      if src_path is None:
-        c_info = self._resolve_container_get_unwrap(binding.expr)
-        if c_info is not None:
-          src_path = c_info[0]
+      if src_path is None and container_get_info is not None:
+        src_path = container_get_info[0]
+      if src_path is None and readonly_view_path is not None:
+        src_path = readonly_view_path
       if src_path is not None:
-        looked_up = self.symbol_table.lookup(src_path[0])
+        looked_up = BorrowChecker.lookup_lvalue_root_symbol(
+          self.symbol_table, src_path[0]
+        )
         if isinstance(looked_up, VariableSymbol):
           src_root_sym = looked_up
         if not binding.is_mutable:
@@ -245,7 +273,9 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         checker=self,
       )
 
-    return self._register_unwrap_binding_freeze(binding, freeze_label)
+    return self._register_unwrap_binding_freeze(
+      binding, freeze_label, names_and_types
+    )
 
   def _stmt_always_yields(self, stmt: ASTNode) -> bool:
     """Returns True if *stmt* unconditionally yields or diverges from a match
@@ -281,6 +311,56 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         return True
     return False
 
+  def _is_enum_type_ref(self, node: ASTNode) -> EnumType | None:
+    """Returns the EnumType if *node* statically refers to an enum type name
+    (e.g. `Color`, `mod.Color`, or a type alias) rather than a runtime value.
+    """
+    if isinstance(node, IdentifierNode):
+      sym = self.symbol_table.lookup(node.name)
+      if isinstance(sym, EnumSymbol) and isinstance(sym.symbol_type, EnumType):
+        return sym.symbol_type
+      if (
+        isinstance(sym, VariableSymbol)
+        and sym.is_type_alias
+        and isinstance(sym.symbol_type, EnumType)
+      ):
+        return sym.symbol_type
+      return None
+    if isinstance(node, MemberAccessNode) and isinstance(
+      node.receiver, IdentifierNode
+    ):
+      mod_sym = self.symbol_table.lookup(node.receiver.name)
+      if isinstance(mod_sym, ModuleSymbol):
+        exp = mod_sym.lookup_export(node.member)
+        if isinstance(exp, EnumType):
+          return exp
+        if isinstance(exp, EnumSymbol) and isinstance(
+          exp.symbol_type, EnumType
+        ):
+          return exp.symbol_type
+        if (
+          isinstance(exp, VariableSymbol)
+          and exp.is_type_alias
+          and isinstance(exp.symbol_type, EnumType)
+        ):
+          return exp.symbol_type
+    return None
+
+  def _resolve_static_enum_variant_pattern(
+    self, pattern: MemberAccessNode, enum_type: EnumType
+  ) -> str | None:
+    """Returns the variant name if *pattern* is a static `Enum.Variant` or
+    `mod.Enum.Variant` reference for *enum_type* (not a runtime field access).
+    """
+    recv_enum = self._is_enum_type_ref(pattern.receiver)
+    if (
+      recv_enum is not None
+      and recv_enum == enum_type
+      and pattern.member in enum_type.variants
+    ):
+      return pattern.member
+    return None
+
   def _check_match_pattern(
     self,
     pattern: Any,
@@ -298,9 +378,20 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
 
     if isinstance(subject_type, EnumType):
       if isinstance(pattern, MemberAccessNode):
+        if self._is_enum_type_ref(pattern) is not None:
+          self.error(
+            f"Pattern '{pattern}' is an enum type, not a valid variant of "
+            f"enum '{subject_type.name}'.",
+            node=pattern,
+          )
+          return
         pat_type = self.visit(pattern)
         if isinstance(pat_type, EnumType) and pat_type == subject_type:
-          seen_enum_variants.add(pattern.member)
+          static_variant = self._resolve_static_enum_variant_pattern(
+            pattern, subject_type
+          )
+          if static_variant is not None:
+            seen_enum_variants.add(static_variant)
         else:
           self.error(
             f"Pattern '{pattern}' is not a valid variant of enum "
@@ -310,10 +401,14 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         if pattern.name in subject_type.variants:
           seen_enum_variants.add(pattern.name)
         else:
-          sym = self.symbol_table.lookup(pattern.name)
-          if not (
-            isinstance(sym, EnumSymbol) and sym.name == subject_type.name
-          ):
+          if self._is_enum_type_ref(pattern) is not None:
+            self.error(
+              f"Pattern '{pattern.name}' is an enum type, not a valid variant "
+              f"of enum '{subject_type.name}'. Use '{subject_type.name}."
+              "<Variant>'.",
+              node=pattern,
+            )
+          else:
             self.error(f"Undefined identifier '{pattern.name}'.")
       else:
         pat_type = self.visit(pattern)
@@ -341,28 +436,38 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         opt_flags[0] = True  # seen_optional_none
         return
       if isinstance(subject_type.base_type, EnumType):
+        base_enum = subject_type.base_type
         if (
           isinstance(pattern, IdentifierNode)
-          and pattern.name in subject_type.base_type.variants
+          and pattern.name in base_enum.variants
         ):
           seen_enum_variants.add(pattern.name)
           opt_flags[1] = True
+          return
+        if self._is_enum_type_ref(pattern) is not None:
+          self.error(
+            f"Pattern '{pattern}' is an enum type, not a valid variant of "
+            f"enum '{base_enum.name}'. Use '{base_enum.name}.<Variant>'.",
+            node=pattern,
+          )
           return
         pat_type = self.visit(pattern)
         if isinstance(pat_type, NoneType) or (
           isinstance(pat_type, PrimitiveType) and pat_type.name == "none"
         ):
           opt_flags[0] = True
-        elif (
-          isinstance(pat_type, EnumType) and pat_type == subject_type.base_type
-        ):
+        elif isinstance(pat_type, EnumType) and pat_type == base_enum:
           if isinstance(pattern, MemberAccessNode):
-            seen_enum_variants.add(pattern.member)
+            static_variant = self._resolve_static_enum_variant_pattern(
+              pattern, base_enum
+            )
+            if static_variant is not None:
+              seen_enum_variants.add(static_variant)
           opt_flags[1] = True
         else:
           self.error(
             f"Pattern type '{pat_type}' is incompatible with optional inner "
-            f"type '{subject_type.base_type}'."
+            f"type '{base_enum}'."
           )
         return
       pat_type = self.visit(pattern)
@@ -706,9 +811,9 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     )
     if node.else_block:
       saved_frozen = list(self.symbol_table.current_scope.frozen_lvalues)
-      # `if var` unwrap only freezes the source in the `then` branch.
+      # `if var` / `if let` unwrap only freezes the source in the `then` branch.
       self.symbol_table.current_scope.frozen_lvalues = [
-        f for f in saved_frozen if f.reason != "active 'if var' unwrap"
+        f for f in saved_frozen if f.kind not in ("if_var", "if_let")
       ]
       self._restore_moved_symbols(pre_branch_moved)
       self.uninitialized_symbols = set(pre_uninit)
@@ -806,14 +911,19 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       for binding in node.bindings:
         if binding.is_unwrap:
           has_unwrap = True
-        unwrap_entry = self._bind_header_binding(
+        freeze_label = (
+          "active 'if var' unwrap"
+          if binding.is_mutable
+          else "active 'if let' unwrap"
+        )
+        unwrap_entries = self._bind_header_binding(
           binding,
           node,
-          "active 'if var' unwrap",
+          freeze_label,
           "Expression in optional unwrapping must resolve to an optional type.",
         )
-        if unwrap_entry:
-          unwrap_freezes.append(unwrap_entry)
+        if unwrap_entries:
+          unwrap_freezes.extend(unwrap_entries)
 
       if node.condition:
         cond_type = self.visit(node.condition)
@@ -955,10 +1065,12 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     break_arena_snaps: list[dict[VariableSymbol, Any]] = []
     self._loop_break_arena_snaps_stack.append(break_arena_snaps)
     body_terminates = False
+    post_cond_moved: set[VariableSymbol] = set()
     try:
       cond_type = self.visit(node.condition)
       if cond_type != PrimitiveType("bool"):
         self.error("While condition must resolve to 'bool'.")
+      post_cond_moved = set(self.moved_symbols)
       self.visit(node.block)
       body_terminates = (
         isinstance(node.block, BlockNode)
@@ -985,18 +1097,21 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       self._loop_arena_context_stack.pop()
       popped_break_moved = self._loop_break_moved_stack.pop()
       popped_break_arena_snaps = self._loop_break_arena_snaps_stack.pop()
-      if popped_break_moved:
-        self._restore_moved_symbols(
-          self.moved_symbols
-          | {
+      # If `while` condition moves a variable and evaluates to false, the body
+      # never runs to reassign it; union `post_cond_moved` into loop exit state
+      # (SEM-12).
+      exit_moved = set(self.moved_symbols)
+      for extra_set in (post_cond_moved, popped_break_moved):
+        if extra_set:
+          exit_moved |= {
             s
-            for s in popped_break_moved
+            for s in extra_set
             if s.scope_defined is None
             or ArenaChecker.is_descendant_scope(
               loop_outer_scope, s.scope_defined
             )
           }
-        )
+      self._restore_moved_symbols(exit_moved)
       post_loop_arena = self._snapshot_arena_state()
       exit_snaps = [pre_loop_arena]
       if not body_terminates:
@@ -1009,6 +1124,69 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       # guarantees.
       self.uninitialized_symbols = set(pre_loop_uninit)
       self.initialized_fields = set(pre_loop_init_fields)
+
+  def _validate_mutable_for_source(
+    self,
+    node: ForNode,
+    iter_res: tuple[str, list[str]] | None,
+  ) -> None:
+    """Enforces lvalue/mutability/SharedRef/immutable-chain rules on
+    `for var ... in src` over arrays and maps (SEM-6).
+    """
+    if self.has_shared_ref_base(node.iterable):
+      self.error(
+        "Mutable 'for var' loop cannot borrow through deeply immutable "
+        "'SharedRef'.",
+        node=node.iterable,
+      )
+      return
+    if iter_res is None:
+      immut = BorrowChecker.find_immutable_target_in_chain(self, node.iterable)
+      if immut is not None:
+        field_name, owner_label = immut
+        if field_name == "__proto__":
+          self.error(
+            "Mutable 'for var' loop cannot borrow through read-only "
+            "'__proto__'.",
+            node=node.iterable,
+          )
+        else:
+          self.error(
+            f"Mutable 'for var' loop cannot borrow through constant field "
+            f"'{field_name}' of '{owner_label}'.",
+            node=node.iterable,
+          )
+        return
+      self.error(
+        "Mutable 'for var' loop binds in-place references and requires a "
+        "mutable lvalue collection.",
+        node=node.iterable,
+      )
+      return
+    root_sym = BorrowChecker.lookup_lvalue_root_symbol(
+      self.symbol_table, iter_res[0]
+    )
+    if isinstance(root_sym, VariableSymbol) and not root_sym.is_mutable:
+      self.error(
+        f"Mutable 'for var' loop requires a mutable source collection, but "
+        f"'{iter_res[0]}' is immutable.",
+        node=node.iterable,
+      )
+      return
+    immut = BorrowChecker.find_immutable_target_in_chain(self, node.iterable)
+    if immut is not None:
+      field_name, owner_label = immut
+      if field_name == "__proto__":
+        self.error(
+          "Mutable 'for var' loop cannot borrow through read-only '__proto__'.",
+          node=node.iterable,
+        )
+      else:
+        self.error(
+          f"Mutable 'for var' loop cannot borrow through constant field "
+          f"'{field_name}' of '{owner_label}'.",
+          node=node.iterable,
+        )
 
   def visit_ForNode(self, node: ForNode) -> None:
     """Type-checks `for-in` loops and freezes the iterated collection against
@@ -1042,6 +1220,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       self.symbol_table.enter_scope()
       for_scope = self.symbol_table.current_scope
       iter_res = ArenaChecker.get_lvalue_path(self.symbol_table, node.iterable)
+      if node.is_mutable and isinstance(iter_type, (ArrayType, MapType)):
+        self._validate_mutable_for_source(node, iter_res)
       iter_src_sym: VariableSymbol | None = None
       iter_owner_sym: VariableSymbol | None = None
       for_freeze: FrozenLvalue | None = None
@@ -1055,7 +1235,9 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
             f"{iter_freeze_reason} (mutable aliasing violation).",
             node=node.iterable,
           )
-        looked_iter = self.symbol_table.lookup(iter_res[0])
+        looked_iter = BorrowChecker.lookup_lvalue_root_symbol(
+          self.symbol_table, iter_res[0]
+        )
         if isinstance(looked_iter, VariableSymbol):
           iter_src_sym = looked_iter
           iter_owner_sym = ArenaChecker._follow_arena_owner(looked_iter)
@@ -1153,15 +1335,16 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
             checker=self,
           )
         else:
-          key_sym = VariableSymbol(
-            node.key_var, iter_type.key_type, node.is_mutable
-          )
+          # Map keys are always immutable during iteration (SEM-6).
+          key_sym = VariableSymbol(node.key_var, iter_type.key_type, False)
           val_sym = VariableSymbol(
             val_var_name, iter_type.value_type, node.is_mutable
           )
           key_sym.is_borrowed_unwrap = True
           val_sym.is_borrowed_unwrap = True
           if iter_src_sym is not None and iter_res is not None:
+            key_sym.borrow_source_symbol = iter_src_sym
+            key_sym.borrow_source_path = list(iter_res[1]) + ["[]"]
             val_sym.borrow_source_symbol = iter_src_sym
             val_sym.borrow_source_path = list(iter_res[1]) + ["[]"]
           if iter_owner_sym is not None:
@@ -1371,12 +1554,13 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     return False
 
   def _visit_block_with_terminating_unfreeze(self, block: BlockNode) -> None:
-    """Temporarily unfreezes active `if var` bindings on branches that exit the
-    unwrap scope.
+    """Temporarily unfreezes active unwrap/borrow bindings on branches that exit
+    the unwrap scope.
 
     Under control-flow-aware non-lexical lifetime analysis, a terminating branch
-    that leaves the enclosing `if var` / `guard var` scope without referencing
-    the unwrapped binding cannot fall through to later uses of that binding.
+    that leaves the enclosing `if var` / `guard var` / `if let` / `guard let`
+    scope without referencing the unwrapped binding (or any live alias/coroutine
+    borrowing it) cannot fall through to later uses of that binding.
     Inner-loop `break` / `continue` only exit the loop, not an outer unwrap, so
     unfreezing inside an inner loop requires an unconditional `return`.
     """
@@ -1387,14 +1571,19 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     ):
       always_returns = self._block_always_returns(block)
       for entry in active:
-        unwrap_scope, var_name, freeze_entry, freeze_loop_depth = entry
+        unwrap_scope, alias_names, freeze_entry, freeze_loop_depth = entry
         exits_unwrap_scope = always_returns or (
           self.loop_depth == freeze_loop_depth
+        )
+        names_to_check = (
+          alias_names if isinstance(alias_names, set) else {alias_names}
         )
         if (
           exits_unwrap_scope
           and freeze_entry in unwrap_scope.frozen_lvalues
-          and not self._ast_references_ident(block, var_name)
+          and not any(
+            self._ast_references_ident(block, name) for name in names_to_check
+          )
         ):
           unwrap_scope.frozen_lvalues.remove(freeze_entry)
           temporarily_unfrozen.append((unwrap_scope, freeze_entry))
@@ -1458,12 +1647,94 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     key_expr = arg.expr
     return (recv_res, recv, key_expr, isinstance(recv_t, ArrayType))
 
-  def _register_unwrap_binding_freeze(
-    self, binding: HeaderBindingNode, freeze_label: str
-  ) -> tuple[str, FrozenLvalue] | None:
-    """Validates and registers a mutable optional-unwrap freeze on an lvalue."""
-    if not (binding.is_unwrap and binding.is_mutable):
+  def _resolve_readonly_container_view_unwrap(
+    self, expr: ASTNode
+  ) -> tuple[str, list[str]] | None:
+    """Resolves `arr.first()` / `arr.last()` on an Array lvalue for read-only
+    unwrap freezing (`if let` / `guard let`).
+    """
+    if not (
+      isinstance(expr, CallNode)
+      and isinstance(expr.callee, MemberAccessNode)
+      and expr.callee.member in ("first", "last")
+      and not expr.callee.is_optional
+      and not expr.arguments
+    ):
       return None
+    recv = expr.callee.receiver
+    recv_t = self.node_types.get(recv)
+    if not isinstance(recv_t, ArrayType):
+      return None
+    return ArenaChecker.get_lvalue_path(self.symbol_table, recv)
+
+  def _register_unwrap_binding_freeze(
+    self,
+    binding: HeaderBindingNode,
+    freeze_label: str,
+    names_and_types: list[tuple[str, Type]] | None = None,
+  ) -> list[tuple[str, FrozenLvalue]]:
+    """Validates and registers optional-unwrap freezes on source lvalues.
+
+    - For mutable unwraps (`if var` / `guard var`), enforces mutable lvalue,
+      `SharedRef`, constant-field/`__proto__`, and aliasing checks, then
+      registers a mutable freeze (`is_mutable=True`).
+    - For immutable unwraps (`if let` / `guard let`) of non-copyable types
+      borrowing an lvalue or container view (SEM-4), registers a read freeze
+      (`is_mutable=False`) so mutating/dropping the source while the unwrapped
+      reference is live is rejected.
+    """
+    if not binding.is_unwrap:
+      return []
+
+    if not binding.is_mutable:
+      bound_pairs = (
+        names_and_types
+        if names_and_types is not None
+        else [
+          (
+            binding.let_name,
+            self.node_types.get(binding, PrimitiveType("none")),
+          )
+        ]
+      )
+      non_copy_names = [
+        name
+        for name, b_type in bound_pairs
+        if not b_type.is_implicitly_copyable_type(self.symbol_table)
+      ]
+      if not non_copy_names:
+        return []
+      b_res = ArenaChecker.get_lvalue_path(self.symbol_table, binding.expr)
+      if not b_res:
+        c_info = self._resolve_container_get_unwrap(binding.expr)
+        if c_info is not None:
+          b_res = c_info[0]
+      if not b_res:
+        b_res = self._resolve_readonly_container_view_unwrap(binding.expr)
+      if not b_res:
+        return []
+      kind = "guard_let" if "guard" in freeze_label else "if_let"
+      canon_root, canon_path = self.canonicalize_lvalue_path(b_res[0], b_res[1])
+      result: list[tuple[str, FrozenLvalue]] = []
+      for name in non_copy_names:
+        holder_sym = self.symbol_table.lookup(name)
+        freeze_entry = FrozenLvalue(
+          root=canon_root,
+          path=canon_path,
+          reason=freeze_label,
+          kind=kind,
+          holder_name=name,
+          bind_line=binding.start_line,
+          bind_node=binding,
+          is_mutable=False,
+          holder_symbol=(
+            holder_sym if isinstance(holder_sym, VariableSymbol) else None
+          ),
+        )
+        self.symbol_table.current_scope.frozen_lvalues.append(freeze_entry)
+        result.append((name, freeze_entry))
+      return result
+
     b_res = ArenaChecker.get_lvalue_path(self.symbol_table, binding.expr)
     container_info = None
     target_lvalue_node = binding.expr
@@ -1473,37 +1744,66 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         b_res = container_info[0]
         target_lvalue_node = container_info[1]
     if not b_res:
+      immut = BorrowChecker.find_immutable_target_in_chain(
+        self, target_lvalue_node
+      )
+      if immut is not None:
+        field_name, owner_label = immut
+        if field_name == "__proto__":
+          self.error(
+            "Mutable optional unwrap ('if var' / 'guard var') cannot borrow "
+            "through read-only '__proto__'.",
+            node=binding.expr,
+          )
+        else:
+          self.error(
+            f"Mutable optional unwrap ('if var' / 'guard var') cannot borrow "
+            f"through constant field '{field_name}' of '{owner_label}'.",
+            node=binding.expr,
+          )
+        return []
       self.error(
         "Mutable optional unwrap ('if var' / 'guard var') binds an in-place "
         "reference and requires a mutable lvalue. Use 'if let' / 'guard let' "
         "for non-lvalue temporaries.",
         node=binding.expr,
       )
-      return None
+      return []
     if self.has_shared_ref_base(target_lvalue_node):
       self.error(
         "Mutable optional unwrap ('if var' / 'guard var') cannot borrow "
         "through deeply immutable 'SharedRef'.",
         node=binding.expr,
       )
-      return None
-    root_sym = self.symbol_table.lookup(b_res[0])
+      return []
+    root_sym = BorrowChecker.lookup_lvalue_root_symbol(
+      self.symbol_table, b_res[0]
+    )
     if isinstance(root_sym, VariableSymbol) and not root_sym.is_mutable:
       self.error(
         f"Mutable optional unwrap ('if var' / 'guard var') requires a mutable "
         f"source lvalue, but '{b_res[0]}' is immutable.",
         node=binding.expr,
       )
-      return None
-    immut = self._find_immutable_field_in_chain(target_lvalue_node)
+      return []
+    immut = BorrowChecker.find_immutable_target_in_chain(
+      self, target_lvalue_node
+    )
     if immut is not None:
-      field_name, struct_name = immut
-      self.error(
-        f"Mutable optional unwrap ('if var' / 'guard var') cannot borrow "
-        f"through constant field '{field_name}' of '{struct_name}'.",
-        node=binding.expr,
-      )
-      return None
+      field_name, owner_label = immut
+      if field_name == "__proto__":
+        self.error(
+          "Mutable optional unwrap ('if var' / 'guard var') cannot borrow "
+          "through read-only '__proto__'.",
+          node=binding.expr,
+        )
+      else:
+        self.error(
+          f"Mutable optional unwrap ('if var' / 'guard var') cannot borrow "
+          f"through constant field '{field_name}' of '{owner_label}'.",
+          node=binding.expr,
+        )
+      return []
     freeze_reason = self.get_frozen_lvalue_reason(b_res[0], b_res[1])
     if freeze_reason is not None:
       self.error(
@@ -1511,7 +1811,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         f"{freeze_reason} (mutable aliasing violation).",
         node=binding.expr,
       )
-      return None
+      return []
     if container_info:
       _, recv, key_expr, is_array = container_info
       self.context.writeback_containers[binding] = (recv, key_expr, is_array)
@@ -1532,7 +1832,84 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       ),
     )
     self.symbol_table.current_scope.frozen_lvalues.append(freeze_entry)
-    return (binding.let_name, freeze_entry)
+    return [(binding.let_name, freeze_entry)]
+
+  def _type_contains_coroutine(
+    self, type_obj: Type | None, _seen: set[int] | None = None
+  ) -> bool:
+    """Returns True if *type_obj* is or transitively contains a CoroutineType.
+    """
+    if type_obj is None:
+      return False
+    if isinstance(type_obj, CoroutineType):
+      return True
+    if isinstance(type_obj, OptionalType):
+      return self._type_contains_coroutine(type_obj.base_type, _seen)
+    if isinstance(type_obj, ArrayType):
+      return self._type_contains_coroutine(type_obj.element_type, _seen)
+    if isinstance(type_obj, MapType):
+      return self._type_contains_coroutine(
+        type_obj.key_type, _seen
+      ) or self._type_contains_coroutine(type_obj.value_type, _seen)
+    if isinstance(type_obj, (RefType, SharedRefType, WeakRefType)):
+      return self._type_contains_coroutine(type_obj.inner_type, _seen)
+    if isinstance(type_obj, StructType):
+      seen = set() if _seen is None else _seen
+      if id(type_obj) in seen:
+        return False
+      seen.add(id(type_obj))
+      try:
+        if any(
+          self._type_contains_coroutine(f.field_type, seen)
+          for f in type_obj.fields.values()
+        ):
+          return True
+        return any(
+          self._type_contains_coroutine(p, seen) for p in type_obj.parent_types
+        )
+      finally:
+        seen.remove(id(type_obj))
+    return False
+
+  def _collect_stmt_holder_symbols(self, stmt: ASTNode) -> list[VariableSymbol]:
+    """Returns variable symbols defined or mutated by *stmt* that may carry
+    stack borrows (closures or coroutines).
+    """
+    holders: list[VariableSymbol] = []
+    seen_ids: set[int] = set()
+
+    def _add_by_name(name: str) -> None:
+      sym = BorrowChecker.lookup_lvalue_root_symbol(self.symbol_table, name)
+      if isinstance(sym, VariableSymbol) and id(sym) not in seen_ids:
+        seen_ids.add(id(sym))
+        holders.append(sym)
+
+    def _add_lvalue(expr: ASTNode | None) -> None:
+      if expr is None:
+        return
+      path = ArenaChecker.get_lvalue_path(self.symbol_table, expr)
+      if path is not None:
+        _add_by_name(path[0])
+
+    if isinstance(stmt, VarDeclNode):
+      for name in stmt.names:
+        _add_by_name(name)
+    elif isinstance(stmt, GuardStmtNode):
+      for clause in stmt.clauses:
+        if clause.binding is not None:
+          b_names = clause.binding.let_names or [clause.binding.let_name]
+          for name in b_names:
+            _add_by_name(name)
+    elif isinstance(stmt, AssignmentNode):
+      for target in stmt.targets:
+        _add_lvalue(target)
+    elif isinstance(stmt, ExprStmtNode) and isinstance(stmt.expr, CallNode):
+      call = stmt.expr
+      if isinstance(call.callee, MemberAccessNode):
+        _add_lvalue(call.callee.receiver)
+      for arg in call.arguments:
+        _add_lvalue(arg.expr)
+    return holders
 
   def _visit_stmts_with_unwrap_nll(
     self,
@@ -1540,27 +1917,29 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     initial_freezes: list[tuple[str, FrozenLvalue]] | None = None,
     freeze_scope: Any = None,
   ) -> None:
-    """Visits statements with non-lexical lifetime unfreezing for `if var` and
-    `guard var`.
+    """Visits statements with non-lexical lifetime unfreezing for unwraps,
+    local borrows, and live closures/coroutines.
     """
     active_scope = freeze_scope or self.symbol_table.current_scope
     pushed_count = 0
-    tracked: list[tuple[str, FrozenLvalue, int]] = []
+    # Each tracked item is [var_name, freeze_entry, last_idx, alias_names].
+    tracked: list[list[Any]] = []
+
+    def find_last_use(name: str, start_idx: int) -> tuple[int, bool]:
+      last_idx = -1
+      for idx in range(start_idx, len(stmts)):
+        if self._ast_captures_ident_in_lambda(stmts[idx], name):
+          return (len(stmts), True)
+        if self._ast_references_ident(stmts[idx], name):
+          last_idx = idx
+      return (last_idx, False)
 
     def register_freezes(
       freezes: list[tuple[str, FrozenLvalue]], start_idx: int
     ) -> None:
       nonlocal pushed_count
       for var_name, freeze_entry in freezes:
-        last_idx = -1
-        captured_in_lambda = False
-        for s_idx in range(start_idx, len(stmts)):
-          if self._ast_captures_ident_in_lambda(stmts[s_idx], var_name):
-            captured_in_lambda = True
-            last_idx = len(stmts)
-            break
-          if self._ast_references_ident(stmts[s_idx], var_name):
-            last_idx = s_idx
+        last_idx, _captured = find_last_use(var_name, start_idx)
         if last_idx == -1:
           if freeze_entry in active_scope.frozen_lvalues:
             active_scope.frozen_lvalues.remove(freeze_entry)
@@ -1568,14 +1947,12 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
           if 0 <= last_idx < len(stmts):
             freeze_entry.last_use_line = stmts[last_idx].start_line
             freeze_entry.last_use_node = stmts[last_idx]
+          alias_names: set[str] = {var_name}
           self._active_unwrap_freezes.append(
-            (active_scope, var_name, freeze_entry, self.loop_depth)
+            (active_scope, alias_names, freeze_entry, self.loop_depth)
           )
           pushed_count += 1
-          tracked.append((var_name, freeze_entry, last_idx))
-          if captured_in_lambda:
-            # Keep freeze alive through end of block; closure may run later.
-            pass
+          tracked.append([var_name, freeze_entry, last_idx, alias_names])
 
     if initial_freezes:
       register_freezes(initial_freezes, 0)
@@ -1593,7 +1970,126 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         if new_guard_freezes:
           register_freezes(new_guard_freezes, s_idx + 1)
 
-        for _var_name, freeze_entry, last_idx in tracked:
+        # Propagate borrows from newly created/updated closures & coroutines:
+        # 1. Keep any active unwrap/borrow freeze alive while a live coroutine
+        #    or closure borrows that unwrapped binding (SEM-12).
+        # 2. Prevent moving variables captured by live closures/coroutines and
+        #    mutating variables borrowed by live coroutines (SEM-12).
+        for holder_sym in self._collect_stmt_holder_symbols(stmt):
+          borrowed_names = set(holder_sym.stack_borrow_symbols)
+          closure_caps = set(holder_sym.closure_read_captures) | set(
+            holder_sym.closure_mutated_captures
+          )
+          all_caps = (borrowed_names | closure_caps) - {holder_sym.name}
+          if not all_caps:
+            continue
+
+          holder_last_idx, _ = find_last_use(holder_sym.name, s_idx + 1)
+          body_scope = self.symbol_table.current_scope
+          if (
+            holder_sym.scope_defined is not None
+            and holder_sym.scope_defined is not body_scope
+            and holder_sym.scope_defined is not active_scope
+          ):
+            holder_last_idx = len(stmts)
+
+          for rec in tracked:
+            alias_names = rec[3]
+            if all_caps & alias_names:
+              alias_names.add(holder_sym.name)
+              if holder_last_idx > rec[2]:
+                rec[2] = holder_last_idx
+                if 0 <= holder_last_idx < len(stmts):
+                  rec[1].last_use_line = stmts[holder_last_idx].start_line
+                  rec[1].last_use_node = stmts[holder_last_idx]
+                else:
+                  rec[1].last_use_line = None
+                  rec[1].last_use_node = None
+
+          if holder_last_idx > s_idx:
+            is_coro = self._type_contains_coroutine(holder_sym.symbol_type)
+            for b_name in sorted(all_caps):
+              b_sym = self.symbol_table.lookup(b_name)
+              if not isinstance(b_sym, VariableSymbol):
+                continue
+              if (
+                b_sym.scope_defined is None
+                or b_sym.scope_defined.parent is None
+              ):
+                continue
+              b_is_copyable = b_sym.symbol_type.is_implicitly_copyable_type(
+                self.symbol_table
+              )
+              if (
+                b_is_copyable
+                and not b_sym.is_mutable
+                and b_name not in borrowed_names
+              ):
+                continue
+              canon_root, canon_path = self.canonicalize_lvalue_path(b_name, [])
+              if is_coro and b_name in borrowed_names:
+                kind = "coroutine_borrow"
+                reason = f"live coroutine '{holder_sym.name}'"
+              else:
+                kind = "stack_borrow_move_only"
+                reason = f"live closure '{holder_sym.name}'"
+              existing = None
+              for rec in tracked:
+                fe = rec[1]
+                if (
+                  fe.holder_symbol is holder_sym
+                  and fe.root == canon_root
+                  and fe.path == canon_path
+                  and fe.kind == kind
+                ):
+                  existing = rec
+                  break
+              if existing is not None:
+                if holder_last_idx > existing[2]:
+                  existing[2] = holder_last_idx
+                  if 0 <= holder_last_idx < len(stmts):
+                    existing[1].last_use_line = stmts[
+                      holder_last_idx
+                    ].start_line
+                    existing[1].last_use_node = stmts[holder_last_idx]
+                  else:
+                    existing[1].last_use_line = None
+                    existing[1].last_use_node = None
+              else:
+                freeze_entry = FrozenLvalue(
+                  root=canon_root,
+                  path=canon_path,
+                  reason=reason,
+                  kind=kind,
+                  holder_name=holder_sym.name,
+                  bind_line=stmt.start_line,
+                  bind_node=stmt,
+                  last_use_line=(
+                    stmts[holder_last_idx].start_line
+                    if 0 <= holder_last_idx < len(stmts)
+                    else None
+                  ),
+                  last_use_node=(
+                    stmts[holder_last_idx]
+                    if 0 <= holder_last_idx < len(stmts)
+                    else None
+                  ),
+                  is_mutable=False,
+                  holder_symbol=holder_sym,
+                )
+                active_scope.frozen_lvalues.append(freeze_entry)
+                alias_set: set[str] = {holder_sym.name}
+                self._active_unwrap_freezes.append(
+                  (active_scope, alias_set, freeze_entry, self.loop_depth)
+                )
+                pushed_count += 1
+                tracked.append(
+                  [holder_sym.name, freeze_entry, holder_last_idx, alias_set]
+                )
+
+        for rec in tracked:
+          freeze_entry = rec[1]
+          last_idx = rec[2]
           if last_idx == s_idx and freeze_entry in active_scope.frozen_lvalues:
             active_scope.frozen_lvalues.remove(freeze_entry)
       for s_idx, stmt in enumerate(stmts):
@@ -1614,14 +2110,19 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     guard_freezes: list[tuple[str, FrozenLvalue]] = []
     for clause in node.clauses:
       if clause.binding:
-        unwrap_entry = self._bind_header_binding(
+        freeze_label = (
+          "active 'guard var' unwrap"
+          if clause.binding.is_mutable
+          else "active 'guard let' unwrap"
+        )
+        unwrap_entries = self._bind_header_binding(
           clause.binding,
           node,
-          "active 'guard var' unwrap",
+          freeze_label,
           "Cannot unwrap non-optional type '{expr_t}' in guard clause.",
         )
-        if unwrap_entry:
-          guard_freezes.append(unwrap_entry)
+        if unwrap_entries:
+          guard_freezes.extend(unwrap_entries)
       elif clause.condition:
         cond_t = self.visit(clause.condition)
         if cond_t != PrimitiveType("bool"):

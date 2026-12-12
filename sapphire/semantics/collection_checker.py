@@ -8,12 +8,16 @@ from typing import Any
 
 from sapphire.parser.ast import (
   ASTNode,
+  BinaryOpNode,
   CallNode,
   IdentifierNode,
+  LambdaNode,
   LiteralNode,
   MemberAccessNode,
+  TernaryExprNode,
 )
 from sapphire.semantics.arena_checker import ArenaChecker
+from sapphire.semantics.borrow_checker import BorrowChecker
 from sapphire.semantics.semantic_context import TypeCheckerProtocol
 from sapphire.semantics.symbol_table import (
   ARRAY_METHODS,
@@ -35,8 +39,72 @@ def _call_receiver(node: CallNode) -> ASTNode:
   return node.callee.receiver
 
 
+def _is_non_copyable_elem(checker: Any, elem_type: Type) -> bool:
+  """Returns True if returning an element from push/insert would duplicate
+  move-only RAII or SharedRef ownership.
+  """
+  return elem_type.is_move_only_type(
+    checker.symbol_table
+  ) or elem_type.is_shared_ref_lvalue_type()
+
+
 class CollectionChecker:
   """Helper class for resolving and validating Array and Map method calls."""
+
+  @staticmethod
+  def is_borrowed_collection_view(checker: Any, expr: ASTNode) -> bool:
+    """Returns True if *expr* is a collection view call (`Array.get`/`.first`/
+    `.last` or `Map.get`) that borrows rather than transferring ownership.
+    """
+    if not (
+      isinstance(expr, CallNode) and isinstance(expr.callee, MemberAccessNode)
+    ):
+      return False
+    m_res = checker.context.get_member(expr.callee)
+    if m_res is None:
+      return False
+    if m_res.is_array_method and m_res.array_method in ("get", "first", "last"):
+      return True
+    return bool(m_res.is_map_method and m_res.map_method == "get")
+
+  @staticmethod
+  def is_move_only_borrowed_get(
+    checker: Any, expr: ASTNode | None
+  ) -> Type | None:
+    """Returns the move-only element/value Type if *expr* evaluates to a
+    borrowed `Array.get()` or `Map.get()` view of a move-only type (SEM-5).
+    """
+    if checker is None or expr is None:
+      return None
+    if isinstance(expr, TernaryExprNode):
+      return CollectionChecker.is_move_only_borrowed_get(
+        checker, expr.true_expr
+      ) or CollectionChecker.is_move_only_borrowed_get(checker, expr.false_expr)
+    if isinstance(expr, BinaryOpNode) and expr.op == "??":
+      return CollectionChecker.is_move_only_borrowed_get(
+        checker, expr.left
+      ) or CollectionChecker.is_move_only_borrowed_get(checker, expr.right)
+    if isinstance(expr, CallNode) and isinstance(expr.callee, MemberAccessNode):
+      m_res = checker.context.get_member(expr.callee)
+      if m_res is None:
+        return None
+      if (
+        m_res.is_array_method
+        and m_res.array_method == "get"
+        and isinstance(m_res.array_receiver_type, ArrayType)
+      ):
+        elem_t = m_res.array_receiver_type.element_type
+        if elem_t.is_move_only_type(checker.symbol_table):
+          return elem_t
+      if (
+        m_res.is_map_method
+        and m_res.map_method == "get"
+        and isinstance(m_res.map_receiver_type, MapType)
+      ):
+        val_t = m_res.map_receiver_type.value_type
+        if val_t.is_move_only_type(checker.symbol_table):
+          return val_t
+    return None
 
   @staticmethod
   def resolve_array_member(
@@ -166,9 +234,14 @@ class CollectionChecker:
           num_defaults=1,
         )
       elif node.member == "push":
+        ret_t: Type = (
+          PrimitiveType("none")
+          if _is_non_copyable_elem(checker, elem_t)
+          else elem_t
+        )
         return FunctionType(
           [receiver_type, elem_t],
-          elem_t,
+          ret_t,
           param_names=["self", "element"],
           has_self=True,
         )
@@ -180,9 +253,14 @@ class CollectionChecker:
           has_self=True,
         )
       elif node.member == "insert":
+        ret_t = (
+          PrimitiveType("none")
+          if _is_non_copyable_elem(checker, elem_t)
+          else elem_t
+        )
         return FunctionType(
           [receiver_type, PrimitiveType("int"), elem_t],
-          elem_t,
+          ret_t,
           param_names=["self", "index", "element"],
           has_self=True,
         )
@@ -266,16 +344,26 @@ class CollectionChecker:
           has_self=True,
         )
       elif node.member == "insert":
+        ret_t: Type = (
+          PrimitiveType("none")
+          if _is_non_copyable_elem(checker, v_type)
+          else v_type
+        )
         return FunctionType(
           [receiver_type, k_type, v_type],
-          v_type,
+          ret_t,
           param_names=["self", "key", "value"],
           has_self=True,
         )
       elif node.member == "get_or_insert":
+        ret_t = (
+          PrimitiveType("none")
+          if _is_non_copyable_elem(checker, v_type)
+          else v_type
+        )
         return FunctionType(
           [receiver_type, k_type, v_type],
-          v_type,
+          ret_t,
           param_names=["self", "key", "default"],
           has_self=True,
         )
@@ -346,7 +434,8 @@ class CollectionChecker:
     include_iteration_hint: bool = False,
   ) -> None:
     """Validates that a collection receiver is mutable and not frozen."""
-    if checker.has_shared_ref_base(receiver):
+    has_shared = checker.has_shared_ref_base(receiver)
+    if has_shared:
       checker.error(
         f"Cannot invoke {action_desc} '{method_label}' through deeply "
         "immutable 'SharedRef'."
@@ -354,14 +443,14 @@ class CollectionChecker:
     res = ArenaChecker.get_lvalue_path(checker.symbol_table, receiver)
     if res:
       r, path = res
-      sym = checker.symbol_table.lookup(r)
+      sym = BorrowChecker.lookup_lvalue_root_symbol(checker.symbol_table, r)
       if isinstance(sym, VariableSymbol) and not sym.is_mutable:
         checker.error(
           f"Cannot invoke {action_desc} '{method_label}' on constant "
           f"variable '{r}'."
         )
       else:
-        immut = checker.find_immutable_field_in_chain(receiver)
+        immut = BorrowChecker.find_immutable_target_in_chain(checker, receiver)
         if immut is not None:
           field_name, struct_name = immut
           checker.error(
@@ -388,6 +477,19 @@ class CollectionChecker:
         checker.error(
           f"Cannot invoke {action_desc} '{method_label}' on constant "
           f"variable '{receiver.name}'."
+        )
+    else:
+      immut = BorrowChecker.find_immutable_target_in_chain(checker, receiver)
+      if immut is not None:
+        field_name, owner_name = immut
+        checker.error(
+          f"Cannot invoke {action_desc} '{method_label}' through constant "
+          f"field '{field_name}' of '{owner_name}'."
+        )
+      elif not has_shared:
+        checker.error(
+          f"Cannot invoke {action_desc} '{method_label}' on non-lvalue "
+          "temporary expression."
         )
 
   @staticmethod
@@ -427,18 +529,25 @@ class CollectionChecker:
       )
     try:
       cb_type = checker.visit(callback_expr)
-      if recv_res is not None and isinstance(callback_expr, IdentifierNode):
-        cb_sym = checker.symbol_table.lookup(callback_expr.name)
-        if isinstance(cb_sym, VariableSymbol):
-          mut_roots = {
-            checker.canonicalize_lvalue_path(n, [])[0]
-            for n in cb_sym.closure_mutated_captures
-          }
-          if canon_recv_root in mut_roots:
+      if recv_res is not None and not isinstance(callback_expr, LambdaNode):
+        mut_caps, _, _ = BorrowChecker.collect_expr_closure_captures(
+          checker, callback_expr
+        )
+        mut_roots = {
+          checker.canonicalize_lvalue_path(n, [])[0] for n in mut_caps
+        }
+        if canon_recv_root in mut_roots:
+          if isinstance(callback_expr, IdentifierNode):
             checker.error(
               f"Cannot pass closure '{callback_expr.name}' that mutates "
               f"'{recv_res[0]}' into {freeze_label} (mutable aliasing "
               "violation).",
+              node=callback_expr,
+            )
+          else:
+            checker.error(
+              f"Cannot pass closure that mutates '{recv_res[0]}' into "
+              f"{freeze_label} (mutable aliasing violation).",
               node=callback_expr,
             )
       return cb_type
@@ -483,20 +592,36 @@ class CollectionChecker:
     container.
 
     Prevents reallocation use-after-free when a container mutates its buffer
-    while holding a reference into its own storage (e.g. arr.push(arr[0])).
+    while holding a reference into its own storage (e.g. arr.push(arr[0]) or
+    mat[0].push(mat[i][0])).
     """
     recv_res = ArenaChecker.get_lvalue_path(checker.symbol_table, receiver)
-    arg_res = ArenaChecker.get_lvalue_path(checker.symbol_table, arg_expr)
-    if recv_res and arg_res:
-      r1, p1 = recv_res
-      r2, p2 = arg_res
-      if r1 == r2 and (p1[: len(p2)] == p2 or p2[: len(p1)] == p1):
-        checker.error(
-          f"Aliasing conflict: cannot pass {item_label} borrowed from "
-          f"'{r1}' into mutating method '{method_name}' on the same "
-          "container.",
-          node=node,
-        )
+    if not recv_res:
+      return
+    r1, p1 = checker.canonicalize_lvalue_path(recv_res[0], recv_res[1])
+
+    def _check_expr(expr: Any) -> None:
+      if isinstance(expr, TernaryExprNode):
+        _check_expr(expr.true_expr)
+        _check_expr(expr.false_expr)
+        return
+      if isinstance(expr, BinaryOpNode) and expr.op == "??":
+        _check_expr(expr.left)
+        _check_expr(expr.right)
+        return
+      arg_res = ArenaChecker.get_lvalue_path(checker.symbol_table, expr)
+      if arg_res:
+        r2, p2 = checker.canonicalize_lvalue_path(arg_res[0], arg_res[1])
+        if r1 == r2 and BorrowChecker.paths_overlap(p1, p2):
+          checker.error(
+            f"Aliasing conflict: cannot pass {item_label} borrowed from "
+            f"'{r1}' into mutating method '{method_name}' on the same "
+            "container.",
+            node=node,
+            code="E_BORROW_ALIAS",
+          )
+
+    _check_expr(arg_expr)
 
   @staticmethod
   def _check_array_map(
@@ -551,6 +676,12 @@ class CollectionChecker:
           "In-place mapping requires closure return type to match element "
           f"type '{elem_type}', got '{ret_elem_type}'."
         )
+      ArenaChecker.validate_container_mutation(
+        checker, _call_receiver(node), [fn_arg.expr], error_node=node
+      )
+      CollectionChecker._bump_arena_container_gen(
+        checker, _call_receiver(node), elem_type
+      )
       return ArrayType(
         elem_type,
         size=receiver_type.size,
@@ -622,6 +753,9 @@ class CollectionChecker:
         checker, _call_receiver(node), ".filter()", "in-place transformation"
       )
       checker._widen_dynamic_array_sizes_for_lvalue(_call_receiver(node))
+      CollectionChecker._bump_arena_container_gen(
+        checker, _call_receiver(node), elem_type
+      )
     elif elem_type.is_move_only_type(checker.symbol_table):
       checker.error(
         f"Cannot call non-in-place '.filter()' on array of move-only type "
@@ -653,6 +787,9 @@ class CollectionChecker:
       return elem_type
 
     acc_type = checker.visit(initial_arg.expr)
+    checker.check_value_ownership_transfer(
+      initial_arg.expr, acc_type, node=node
+    )
     fn_type = CollectionChecker._visit_callback_with_frozen_receiver(
       checker,
       _call_receiver(node),
@@ -715,9 +852,14 @@ class CollectionChecker:
     )
 
     if method == "push":
+      ret_t: Type = (
+        PrimitiveType("none")
+        if _is_non_copyable_elem(checker, elem_type)
+        else elem_type
+      )
       if len(node.arguments) != 1:
         checker.error(".push() requires exactly 1 argument (element).")
-        return elem_type
+        return ret_t
       arg_expr = node.arguments[0].expr
       arg_t = checker.visit(arg_expr)
       checker.check_value_ownership_transfer(arg_expr, arg_t, node=node)
@@ -733,7 +875,7 @@ class CollectionChecker:
       ArenaChecker.validate_container_mutation(
         checker, _call_receiver(node), [arg_expr], error_node=node
       )
-      return elem_type
+      return ret_t
 
     if method == "pop":
       if node.arguments:
@@ -744,6 +886,11 @@ class CollectionChecker:
       return OptionalType(elem_type)
 
     if method == "insert":
+      ret_t = (
+        PrimitiveType("none")
+        if _is_non_copyable_elem(checker, elem_type)
+        else elem_type
+      )
       args = CollectionChecker._bind_args(
         node.arguments,
         ["index", "element"],
@@ -756,7 +903,7 @@ class CollectionChecker:
         checker.error(
           ".insert() requires mandatory 'index' and 'element' arguments."
         )
-        return elem_type
+        return ret_t
       idx_t = checker.visit(index_arg.expr)
       if not idx_t.is_compatible(PrimitiveType("int")):
         checker.error(
@@ -783,7 +930,7 @@ class CollectionChecker:
       ArenaChecker.validate_container_mutation(
         checker, _call_receiver(node), [element_arg.expr], error_node=node
       )
-      return elem_type
+      return ret_t
 
     if method == "remove":
       if len(node.arguments) != 1:
@@ -950,6 +1097,13 @@ class CollectionChecker:
     if method in ("first", "last"):
       if node.arguments:
         checker.error(f".{method}() takes no arguments.")
+      if elem_type.is_move_only_type(checker.symbol_table):
+        checker.error(
+          f"Cannot call '.{method}()' on array of move-only type "
+          f"'{elem_type}'; use direct indexing or '.pop()' to transfer "
+          "ownership.",
+          node=node,
+        )
       return OptionalType(elem_type)
     if method == "map":
       return CollectionChecker._check_array_map(checker, node, receiver_type)
@@ -1027,6 +1181,11 @@ class CollectionChecker:
   ) -> Type:
     k_type = receiver_type.key_type
     v_type = receiver_type.value_type
+    ret_t: Type = (
+      PrimitiveType("none")
+      if _is_non_copyable_elem(checker, v_type)
+      else v_type
+    )
     args = CollectionChecker._bind_args(
       node.arguments,
       ["key", value_param],
@@ -1041,7 +1200,7 @@ class CollectionChecker:
         f".{method_name}() requires mandatory 'key' and "
         f"'{value_param}' arguments."
       )
-      return v_type
+      return ret_t
 
     k_arg_type = checker.visit(key_arg.expr)
     checker.check_value_ownership_transfer(key_arg.expr, k_arg_type, node=node)
@@ -1078,7 +1237,11 @@ class CollectionChecker:
       [key_arg.expr, val_arg.expr],
       error_node=node,
     )
-    return v_type
+    if method_name == "insert":
+      CollectionChecker._bump_arena_container_gen(
+        checker, _call_receiver(node), v_type
+      )
+    return ret_t
 
   @staticmethod
   def check_map_method_call(checker: Any, node: CallNode) -> Type | None:

@@ -252,6 +252,80 @@ class TestTypeCheckerHelpers(unittest.TestCase):
     sr_member = MemberAccessNode(sr_ident, "ro", False)
     self.assertIs(checker._get_target_symbol(sr_member), sr_sym)
 
+  def test_void_calls_and_optional_chaining_return_void_type(self):
+    from sapphire.parser.ast import CallNode
+    from sapphire.semantics.symbol_table import (
+      VOID_TYPE,
+      FunctionSymbol,
+      FunctionType,
+      StructMethod,
+      is_void_type,
+    )
+
+    checker = TypeChecker()
+    noop_fn = FunctionType([], VOID_TYPE)
+    checker.symbol_table.define("noop", FunctionSymbol("noop", noop_fn))
+
+    st = StructType("Svc")
+    st.methods["ping"] = StructMethod(
+      "ping",
+      FunctionType([st], VOID_TYPE, param_names=["self"], has_self=True),
+      modifier=None,
+    )
+    checker.symbol_table.define(
+      "opt_svc", VariableSymbol("opt_svc", OptionalType(st), is_mutable=False)
+    )
+
+    direct_call = CallNode(IdentifierNode("noop"), [])
+    self.assertTrue(is_void_type(checker.visit(direct_call)))
+
+    opt_call = CallNode(
+      MemberAccessNode(IdentifierNode("opt_svc"), "ping", is_optional=True), []
+    )
+    opt_ret = checker.visit(opt_call)
+    self.assertTrue(is_void_type(opt_ret))
+    self.assertNotIsInstance(opt_ret, OptionalType)
+    self.assertEqual(checker.errors, [])
+
+  def test_calling_struct_instance_and_passing_type_name_rejected(self):
+    from sapphire.parser.ast import ArgumentNode, CallNode
+    from sapphire.semantics.symbol_table import (
+      EnumSymbol,
+      EnumType,
+      FunctionSymbol,
+      FunctionType,
+      StructMethod,
+    )
+
+    checker = TypeChecker()
+    pt = StructType("Pt")
+    pt.methods["__init__"] = StructMethod(
+      "__init__",
+      FunctionType(
+        [pt], PrimitiveType("none"), param_names=["self"], has_self=True
+      ),
+      modifier=None,
+    )
+    checker.symbol_table.define_type("Pt", pt)
+    checker.symbol_table.define("p", VariableSymbol("p", pt, is_mutable=False))
+    checker.visit(CallNode(IdentifierNode("p"), []))
+    self.assertTrue(any("not callable" in e for e in checker.errors))
+
+    checker2 = TypeChecker()
+    color_t = EnumType("Color", {"Red": 0})
+    checker2.symbol_table.define_type("Color", color_t)
+    checker2.symbol_table.define("Color", EnumSymbol("Color", color_t))
+    checker2.symbol_table.define(
+      "take",
+      FunctionSymbol("take", FunctionType([color_t], PrimitiveType("none"))),
+    )
+    checker2.visit(
+      CallNode(
+        IdentifierNode("take"), [ArgumentNode(None, IdentifierNode("Color"))]
+      )
+    )
+    self.assertTrue(any("runtime value" in e for e in checker2.errors))
+
 
 if __name__ == "__main__":
   unittest.main()

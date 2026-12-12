@@ -1555,6 +1555,768 @@ class TestSoundnessMatrix(unittest.TestCase):
     """
     self._assert_compiles(code)
 
+  # ------------------------------------------------------------------
+  # 8. Wave 3B (Part 2): Stmt, Expr, Call & Member-Access Soundness
+  # ------------------------------------------------------------------
+
+  def test_sem1_var_param_invariance_and_trait_reassignment(self):
+    # T -> var T? must be rejected
+    self._assert_compile_error(
+      """
+      func set_none(var x: int?) { x = none; }
+      func main() {
+        var y: int = 5;
+        set_none(y);
+      }
+      """,
+      "invariant",
+    )
+    # Concrete -> var Trait? must be rejected
+    self._assert_compile_error(
+      """
+      trait Shape { func area(): int; }
+      struct Rect { var w: int; }
+      impl Shape for Rect { func area(): int { return self.w; } }
+      func set_none(var s: Shape?) { s = none; }
+      func main() {
+        var r = Rect { w = 4 };
+        set_none(r);
+      }
+      """,
+      "invariant",
+    )
+    # Direct reassignment of var Trait parameter must be rejected
+    self._assert_compile_error(
+      """
+      trait Shape { func area(): int; }
+      struct Rect { var w: int; }
+      struct Circle { var r: int; }
+      impl Shape for Rect { func area(): int { return self.w; } }
+      impl Shape for Circle { func area(): int { return self.r; } }
+      func swap(var s: Shape) {
+        s = Circle { r = 9 };
+      }
+      """,
+      "Cannot reassign 'var' trait parameter 's'",
+    )
+    # Mutating trait methods via var Trait param remain valid
+    self._assert_compiles("""
+    trait Counter { var func bump(); }
+    struct Tally { var n: int; }
+    impl Counter for Tally { var func bump() { self.n += 1; } }
+    func tick(var c: Counter) { c.bump(); }
+    func main() {
+      var t = Tally { n = 0 };
+      tick(t);
+    }
+    """)
+    # Fresh optional rvalues (none / struct literal) to var T? remain valid
+    self._assert_compiles("""
+    struct Box { var x: int; }
+    func touch(var b: Box?) {
+      if var inner ?= b { inner.x += 1; }
+    }
+    func main() {
+      touch(Box { x = 1 });
+      touch(none);
+    }
+    """)
+
+  def test_sem2_void_values_rejected_across_value_positions(self):
+    base = """
+    struct S { var x: int; }
+    impl S { func noop() {} }
+    func noop() {}
+    func take_int(v: int) {}
+    """
+    cases = [
+      ("func main() { let x = noop(); }", "void"),
+      ("func main() { let x: void = noop(); }", "void"),
+      ("func main() { var x: void; }", "void"),
+      ("func main() { let x = true ? noop() : noop(); }", "void"),
+      ("func main() { let s: S? = S { x = 1 }; let v = s?.noop(); }", "void"),
+      ("func main() { let a = [noop()]; }", "void"),
+      ('func main() { let m = {"a": noop()}; }', "void"),
+      ("func main() { let r = Ref(noop()); }", "void"),
+      ("func main() { let r = SharedRef(noop()); }", "void"),
+      ("func main() { let r = Ref(none); }", "none"),
+      ("func main() { take_int(noop()); }", "void"),
+      ("func main() { let o: int? = none; let v = o ?? noop(); }", "void"),
+      ("func main() { let b = noop() == noop(); }", "void"),
+      ("func main() { let s = f\"{noop()}\"; }", "void"),
+      ("func ret_opt(): int? { return noop(); }", "void"),
+    ]
+    for snippet, expected in cases:
+      self._assert_compile_error(base + snippet, expected)
+
+    # Statement-level s?.noop() and explicit Ref<int?>(none) remain valid
+    self._assert_compiles(
+      base
+      + """
+      func main() {
+        let s: S? = S { x = 1 };
+        s?.noop();
+        let r = Ref<int?>(none);
+        let _ = move r;
+      }
+      """
+    )
+
+  def test_sem3_module_level_multi_var_arity_mismatch_reports_clean_error(self):
+    self._assert_compile_error(
+      "let a, b, c = 1, 2; func main() {}",
+      "Cannot unpack 2 value(s) into 3 variable(s)",
+    )
+    self._assert_compile_error(
+      "let a, b = 1, 2, 3; func main() {}",
+      "Cannot unpack 3 value(s) into 2 variable(s)",
+    )
+
+  def test_sem7_non_lvalue_static_let_and_imported_const_mutation_blocked(self):
+    self._assert_compile_error(
+      """
+      struct Box { var x: int; }
+      func main() {
+        let a = Box { x = 1 };
+        let b = Box { x = 2 };
+        (true ? a : b).x = 99;
+      }
+      """,
+      "non-lvalue",
+    )
+    self._assert_compile_error(
+      """
+      struct Box { var x: int; }
+      func main() {
+        let opt: Box? = Box { x = 1 };
+        let b = Box { x = 2 };
+        (opt ?? b).x = 99;
+      }
+      """,
+      "non-lvalue",
+    )
+    self._assert_compile_error(
+      """
+      struct Box { var x: int; }
+      func make(): Box { return Box { x = 1 }; }
+      func main() { make().x = 99; }
+      """,
+      "non-lvalue",
+    )
+    self._assert_compile_error(
+      """
+      func main() {
+        let a = [1, 2];
+        let b = [3, 4];
+        (true ? a : b)[0] = 99;
+      }
+      """,
+      "non-lvalue",
+    )
+    self._assert_compile_error(
+      """
+      struct Box { var x: int; }
+      struct Holder { static let SHARED: Box = Box { x = 1 }; }
+      func main() { Holder.SHARED.x = 88; }
+      """,
+      "constant field 'SHARED'",
+    )
+    # Imported module `let` constants cannot be mutated via field/index/method/var
+    from sapphire.semantics.symbol_table import (
+      ArrayType,
+      FunctionType,
+      ModuleSymbol,
+      PrimitiveType,
+      StructField,
+      StructMethod,
+      StructType,
+      VariableSymbol,
+    )
+
+    box_t = StructType("Box")
+    box_t.fields["x"] = StructField("x", PrimitiveType("int"), is_mutable=True)
+    box_t.methods["bump"] = StructMethod(
+      "bump",
+      FunctionType(
+        [box_t], PrimitiveType("none"), param_names=["self"], has_self=True
+      ),
+      modifier="var",
+    )
+    const_mod = ModuleSymbol("const_mod", "const_mod.sp")
+    const_mod.exports["CONST_BOX"] = VariableSymbol(
+      "CONST_BOX", box_t, is_mutable=False
+    )
+    const_mod.exports["CONST_ARR"] = VariableSymbol(
+      "CONST_ARR", ArrayType(PrimitiveType("int")), is_mutable=False
+    )
+    for stmt in (
+      "const_mod.CONST_BOX.x = 99;",
+      "const_mod.CONST_ARR[0] = 99;",
+      "const_mod.CONST_BOX.bump();",
+      "var b = const_mod.CONST_BOX;",
+    ):
+      code = f"func main() {{ {stmt} }}"
+      ast = ASTBuilder().visitProgram(
+        SapphireParser(CommonTokenStream(SapphireLexer(InputStream(code)))).program()
+      )
+      checker = TypeChecker()
+      checker.symbol_table.define("const_mod", const_mod)
+      with self.assertRaises(SemanticError):
+        checker.check(ast)
+
+  def test_sem8_optional_chaining_assignment_and_proto_mutation_blocked(self):
+    self._assert_compile_error(
+      """
+      struct Box { var x: int; }
+      func main() {
+        var opt: Box? = Box { x = 1 };
+        opt?.x = 42;
+      }
+      """,
+      "optional chaining",
+    )
+    self._assert_compile_error(
+      """
+      struct Inner { var x: int; }
+      struct Outer { var inner: Inner; }
+      func main() {
+        var opt: Outer? = Outer { inner = Inner { x = 1 } };
+        opt?.inner.x = 42;
+      }
+      """,
+      "optional chaining",
+    )
+    self._assert_compile_error(
+      """
+      struct Holder { var arr: [int]; }
+      func main() {
+        var opt: Holder? = Holder { arr = [1] };
+        opt?.arr[0] = 42;
+      }
+      """,
+      "optional chaining",
+    )
+    proto_base = """
+    proto Mob { var hp: int = 10; }
+    impl Mob { var func dmg(n: int) { self.hp -= n; } }
+    """
+    self._assert_compile_error(
+      proto_base
+      + """
+      func main() {
+        var a = Arena();
+        let base = Mob { hp = 10 } in a;
+        var c = clone base;
+        c.__proto__?.hp = 1;
+      }
+      """,
+      "optional chaining",
+    )
+    self._assert_compile_error(
+      proto_base
+      + """
+      func main() {
+        var a = Arena();
+        let base = Mob { hp = 10 } in a;
+        var c = clone base;
+        c.__proto__?.dmg(5);
+      }
+      """,
+      "__proto__",
+    )
+    self._assert_compile_error(
+      proto_base
+      + """
+      func main() {
+        var a = Arena();
+        let base = Mob { hp = 10 } in a;
+        var c = clone base;
+        if var p ?= c.__proto__ { p.hp = 1; }
+      }
+      """,
+      "__proto__",
+    )
+
+  def test_sem9_match_yield_active_scope_arena_and_borrow_escape(self):
+    self._assert_compile_error(
+      """
+      proto Goblin { var hp: int = 10; }
+      func escape(flag: bool): Goblin {
+        var a = Arena();
+        return match flag {
+          true -> { let g = Goblin { hp = 1 } in a; yield g; },
+          false -> { let g = Goblin { hp = 2 } in a; yield g; },
+        };
+      }
+      """,
+      "local arena 'a'",
+    )
+    self._assert_compile_error(
+      """
+      struct Box { var v: int; }
+      func escape(flag: bool): () -> int {
+        let b = Box { v = 7 };
+        return match flag {
+          true -> { let f = () -> b.v; yield f; },
+          false -> { let f = () -> b.v; yield f; },
+        };
+      }
+      """,
+      "cannot return closure",
+    )
+
+  def test_sem14_mutable_local_var_borrow_invariance(self):
+    base = """
+    trait Animal { func speak(): int; }
+    struct Dog { var bark: int; }
+    struct Cat { var purr: int; }
+    impl Animal for Dog { func speak(): int { return self.bark; } }
+    impl Animal for Cat { func speak(): int { return self.purr; } }
+    """
+    self._assert_compile_error(
+      base
+      + """
+      func main() {
+        var dogs: [Dog] = [Dog { bark = 10 }];
+        var animals: [Animal] = dogs;
+        animals.push(Cat { purr = 5 });
+      }
+      """,
+      "invariant",
+    )
+    self._assert_compile_error(
+      """
+      func main() {
+        var nums: [int] = [1, 2];
+        var opts: [int?] = nums;
+        opts.push(none);
+      }
+      """,
+      "invariant",
+    )
+    self._assert_compile_error(
+      base
+      + """
+      func main() {
+        var m: [String: Dog] = {"a": Dog { bark = 1 }};
+        var m2: [String: Animal] = m;
+        let _ = m2.size();
+      }
+      """,
+      "invariant",
+    )
+    self._assert_compile_error(
+      base
+      + """
+      func main() {
+        var fixed: [Dog; 1] = [Dog { bark = 1 }];
+        var dyn: [Dog] = fixed;
+        dyn.push(Dog { bark = 2 });
+      }
+      """,
+      "fixed-size",
+    )
+    # Read-only `let` covariance and explicit `copy` remain valid
+    self._assert_compiles(
+      base
+      + """
+      func main() {
+        var dogs: [Dog] = [Dog { bark = 10 }];
+        let animals_ro: [Animal] = dogs;
+        var animals_cp: [Animal] = copy dogs;
+        animals_cp.push(Cat { purr = 5 });
+        let _ = animals_ro.size();
+      }
+      """
+    )
+
+  def test_sem18_cross_module_init_encapsulation_all_vectors(self):
+    from sapphire.semantics.symbol_table import (
+      ArrayType,
+      CoroutineType,
+      FunctionType,
+      ModuleSymbol,
+      PrimitiveType,
+      StructField,
+      StructMethod,
+      StructSymbol,
+      StructType,
+    )
+
+    inner_t = StructType("Inner", defining_module="/tmp/encap_lib.sp")
+    inner_t.is_imported = True
+    inner_t.fields["v"] = StructField("v", PrimitiveType("int"), is_mutable=True)
+    inner_t.methods["bump"] = StructMethod(
+      "bump",
+      FunctionType(
+        [inner_t], PrimitiveType("none"), param_names=["self"], has_self=True
+      ),
+      modifier="var",
+    )
+
+    secret_t = StructType("Secret", defining_module="/tmp/encap_lib.sp")
+    secret_t.is_imported = True
+    secret_t.fields["x"] = StructField("x", PrimitiveType("int"), is_mutable=True)
+    secret_t.fields["inner"] = StructField("inner", inner_t, is_mutable=True)
+    secret_t.fields["items"] = StructField(
+      "items", ArrayType(PrimitiveType("int")), is_mutable=True
+    )
+    secret_t.fields["co"] = StructField(
+      "co", CoroutineType(PrimitiveType("int")), is_mutable=True
+    )
+    secret_t.methods["__init__"] = StructMethod(
+      "__init__",
+      FunctionType(
+        [secret_t], PrimitiveType("none"), param_names=["self"], has_self=True
+      ),
+      modifier=None,
+    )
+    secret_t.methods["bump_self"] = StructMethod(
+      "bump_self",
+      FunctionType(
+        [secret_t], PrimitiveType("none"), param_names=["self"], has_self=True
+      ),
+      modifier="var",
+    )
+
+    # Private parent with __init__, exported ChildNoInit without own __init__
+    private_parent = StructType(
+      "PrivateParent", defining_module="/tmp/encap_lib.sp"
+    )
+    private_parent.is_imported = True
+    private_parent.fields["x"] = StructField(
+      "x", PrimitiveType("int"), is_mutable=True
+    )
+    private_parent.methods["__init__"] = StructMethod(
+      "__init__",
+      FunctionType(
+        [private_parent],
+        PrimitiveType("none"),
+        param_names=["self"],
+        has_self=True,
+      ),
+      modifier=None,
+    )
+    child_no_init = StructType(
+      "ChildNoInit",
+      parent_names=["PrivateParent"],
+      defining_module="/tmp/encap_lib.sp",
+    )
+    child_no_init.is_imported = True
+    child_no_init.parent_types = [private_parent]
+    child_no_init.fields["x"] = StructField(
+      "x", PrimitiveType("int"), is_mutable=True
+    )
+    child_no_init.fields["y"] = StructField(
+      "y", PrimitiveType("int"), is_mutable=True
+    )
+
+    mod_sym = ModuleSymbol("encap_lib", "encap_lib.sp")
+    mod_sym.exports["Secret"] = StructSymbol("Secret", secret_t)
+    mod_sym.exports["ChildNoInit"] = StructSymbol("ChildNoInit", child_no_init)
+
+    def check_with_mod(src: str) -> None:
+      ast = ASTBuilder().visitProgram(
+        SapphireParser(CommonTokenStream(SapphireLexer(InputStream(src)))).program()
+      )
+      checker = TypeChecker(source_file_path="/tmp/caller.sp")
+      checker.symbol_table.define("encap_lib", mod_sym)
+      checker.check(ast)
+
+    bad_cases = [
+      "func f(var s: encap_lib.Secret) { s.x = 99; }",
+      "func f(var s: encap_lib.Secret) { s.inner.v = 99; }",
+      "func f(var s: encap_lib.Secret) { s.items[0] = 99; }",
+      "func f(var s: encap_lib.Secret) { s.items.push(42); }",
+      "func f(var s: encap_lib.Secret) { s.inner.bump(); }",
+      "func f(var s: encap_lib.Secret) { let _ = s.co.step(); }",
+      "func f(var s: encap_lib.Secret) { var b = s.inner; b.v = 100; }",
+      "func inc(var n: int) { n += 1; } func f(var s: encap_lib.Secret) { inc(s.x); }",
+      "func f() { let c = encap_lib.ChildNoInit { x = 1, y = 2 }; let _ = c.x; }",
+    ]
+    for src in bad_cases:
+      with self.assertRaises(SemanticError, msg=f"Expected failure for: {src}"):
+        check_with_mod(src)
+
+    # Calling Secret's own mutator method & read-only field reads remain valid
+    check_with_mod("""
+    func ok(var s: encap_lib.Secret): int {
+      s.bump_self();
+      let b = s.inner;
+      return b.v + s.x;
+    }
+    """)
+
+  def test_sem19_lambda_isolates_init_clone_loop_and_match_context(self):
+    # `break` inside lambda inside loop must fail
+    self._assert_compile_error(
+      """
+      func main() {
+        while true {
+          let f = () -> { break; };
+          let _ = f;
+          break;
+        }
+      }
+      """,
+      "outside of loop",
+    )
+    # `return` inside lambda inside `__init__` must succeed
+    self._assert_compiles("""
+    struct Box {
+      let x: int;
+    }
+    impl Box {
+      func __init__() {
+        let f = () -> int { return 42; };
+        self.x = f();
+      }
+    }
+    """)
+    # Mutating `let` field via lambda inside `__init__` must fail
+    self._assert_compile_error(
+      """
+      struct Box {
+        let x: int;
+      }
+      impl Box {
+        func __init__() {
+          self.x = 1;
+          let f = () -> { self.x = 99; };
+          f();
+        }
+      }
+      """,
+      "constant field 'x'",
+    )
+    # `yield` inside lambda inside `match` arm must fail
+    self._assert_compile_error(
+      """
+      func main() {
+        let _ = match true {
+          true -> {
+            let f = () -> int { yield 42; };
+            let _ = f;
+            yield 1;
+          },
+          false -> 0,
+        };
+      }
+      """,
+      "expected Coroutine",
+    )
+
+  def test_sem25_type_names_rejected_as_runtime_values(self):
+    self._assert_compile_error(
+      """
+      struct Point { var x: int; var y: int; }
+      impl Point { func __init__(x: int, y: int) { self.x = x; self.y = y; } }
+      func main() {
+        let p = Point(1, 2);
+        let q = p(3, 4);
+      }
+      """,
+      "not callable",
+    )
+    self._assert_compile_error(
+      """
+      enum Color { Red, Blue }
+      func main() { let c: Color = Color; }
+      """,
+      "runtime value",
+    )
+    self._assert_compile_error(
+      """
+      enum Color { Red, Blue }
+      func main() { var c = Color; }
+      """,
+      "runtime value",
+    )
+    self._assert_compile_error(
+      """
+      enum Color { Red, Blue }
+      func main() {
+        let c = Color.Red;
+        let d = c.Blue;
+      }
+      """,
+      "enum member 'Blue'",
+    )
+    self._assert_compile_error(
+      """
+      enum Color { Red, Blue }
+      func main() {
+        let c = Color.Red;
+        let e = c.from(0);
+      }
+      """,
+      "enum member 'from'",
+    )
+    self._assert_compile_error(
+      """
+      proto Mob { var hp: int = 10; }
+      func main() {
+        var a = Arena();
+        let _ = clone Mob in a;
+      }
+      """,
+      "Cannot clone type",
+    )
+    self._assert_compile_error(
+      """
+      proto Mob { var hp: int = 10; }
+      func main() { let _ = Mob.__proto__; }
+      """,
+      "__proto__",
+    )
+    self._assert_compile_error(
+      """
+      func main() { let _ = "hello".from(123); }
+      """,
+      "String.from",
+    )
+    self._assert_compile_error(
+      """
+      func main() { let _ = String.upper(); }
+      """,
+      "instance method 'upper' on type 'String'",
+    )
+    self._assert_compile_error(
+      """
+      trait Greeter { func hi(): int; static func kind(): int; }
+      func main() { let _ = Greeter.hi(); }
+      """,
+      "instance method 'hi' on trait type 'Greeter'",
+    )
+    self._assert_compile_error(
+      """
+      trait Greeter { func hi(): int; static func kind(): int; }
+      func f(g: Greeter) { let _ = g.kind(); }
+      """,
+      "static method 'kind' on an instance of trait 'Greeter'",
+    )
+    # Valid type alias, String.from, and @extern host namespace static func
+    self._assert_compiles("""
+    enum Color { Red, Blue }
+    let MyColor = Color;
+    trait Graphics { static func clear(); }
+    struct Engine { var graphics: Graphics; }
+    @extern
+    var love: Engine;
+    func main() {
+      let c = MyColor.Red;
+      let s = String.from(123);
+      love.graphics.clear();
+      let _ = (c == Color.Red) && (s.size() > 0);
+    }
+    """)
+
+  def test_sem26_coroutine_step_and_reset_require_mutable_receiver(self):
+    base = """
+    func gen(): Coroutine<int> { yield 1; }
+    """
+    self._assert_compile_error(
+      base + "func main() { let c = gen(); let _ = c.step(); }",
+      "constant variable 'c'",
+    )
+    self._assert_compile_error(
+      base + "func main() { let c = gen(); c.reset(); }",
+      "constant variable 'c'",
+    )
+    self._assert_compile_error(
+      base
+      + """
+      struct Holder { let co: Coroutine<int>; }
+      func main() {
+        var h = Holder { co = gen() };
+        let _ = h.co.step();
+      }
+      """,
+      "constant field 'co'",
+    )
+    self._assert_compile_error(
+      base
+      + """
+      func main() {
+        var c = gen();
+        let sr = SharedRef(move c);
+        let _ = sr.step();
+      }
+      """,
+      "SharedRef",
+    )
+    self._assert_compile_error(
+      base
+      + """
+      func main() {
+        var c = gen();
+        let sr = SharedRef(move c);
+        sr.reset();
+      }
+      """,
+      "SharedRef",
+    )
+    # Valid: var coroutine can step/reset; let coroutine can query is_done()
+    self._assert_compiles(
+      base
+      + """
+      func main() {
+        var c = gen();
+        let _ = c.step();
+        c.reset();
+        let ro = gen();
+        let _ = ro.is_done();
+      }
+      """
+    )
+
+  def test_sem27_string_enum_cast_multi_compound_assign_and_uninit_module_decl(
+    self,
+  ):
+    self._assert_compile_error(
+      """
+      enum Color { Red = "red", Green = "green" }
+      func main() { let n = Color.Red as int; let _ = n; }
+      """,
+      "string-backed enum 'Color'",
+    )
+    self._assert_compile_error(
+      """
+      func main() {
+        var a = 1;
+        var b = 2;
+        a, b += 10, 20;
+      }
+      """,
+      "Compound assignment operator '+=' cannot be used with multiple targets",
+    )
+    self._assert_compile_error(
+      """
+      struct S { var x: int; }
+      let s: S;
+      func main() { let _ = s.x; }
+      """,
+      "must be initialized",
+    )
+    self._assert_compile_error(
+      """
+      struct S { var x: int; }
+      var s: S;
+      func main() { let _ = s.x; }
+      """,
+      "requires an explicit initializer",
+    )
+    # Valid: int-backed enum as int, optional module-level var
+    self._assert_compiles("""
+    enum Code { Ok = 1, Err = 2 }
+    struct S { var x: int; }
+    var opt_s: S?;
+    func main(): int {
+      let _ = opt_s;
+      return Code.Ok as int;
+    }
+    """)
+
 
 if __name__ == "__main__":
   unittest.main()

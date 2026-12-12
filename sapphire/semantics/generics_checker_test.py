@@ -390,4 +390,213 @@ func main() {
       d2.related,
     )
 
+  def _check_file(self, path: str):
+    from antlr4 import CommonTokenStream, InputStream
+
+    from sapphire.parser.ast_builder import ASTBuilder
+    from sapphire.parser.gen.SapphireLexer import SapphireLexer
+    from sapphire.parser.gen.SapphireParser import SapphireParser
+    from sapphire.semantics.type_checker import TypeChecker
+
+    with open(path, encoding="utf-8") as f:
+      code = f.read()
+    stream = CommonTokenStream(SapphireLexer(InputStream(code)))
+    parser = SapphireParser(stream)
+    tree = parser.program()
+    self.assertEqual(parser.getNumberOfSyntaxErrors(), 0)
+    ast = ASTBuilder().visit(tree)
+    checker = TypeChecker(source_file_path=path, source_content=code)
+    checker.check(ast)
+    return checker
+
+  def test_sem22_cross_module_generic_function_private_symbols(self):
+    """Verifies cross-module generic functions resolve defining-module private symbols (SEM-22)."""
+    import os
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      lib_path = os.path.join(tmpdir, "gen_lib.sp")
+      with open(lib_path, "w", encoding="utf-8") as f:
+        f.write(
+          """
+          export { wrap_double }
+
+          let SECRET_MULT: int = 2;
+
+          func secret_helper(): int {
+            return 21;
+          }
+
+          func wrap_double<T>(x: T): T, int {
+            return copy x, secret_helper() * SECRET_MULT;
+          }
+          """
+        )
+
+      lib_b_path = os.path.join(tmpdir, "gen_lib_b.sp")
+      with open(lib_b_path, "w", encoding="utf-8") as f:
+        f.write(
+          """
+          export { wrap_double }
+
+          func private_offset(): int {
+            return 100;
+          }
+
+          func wrap_double<T>(x: T): T, int {
+            return x, private_offset();
+          }
+          """
+        )
+
+      main_path = os.path.join(tmpdir, "main.sp")
+      with open(main_path, "w", encoding="utf-8") as f:
+        f.write(
+          """
+          import gen_lib;
+          import gen_lib_b;
+
+          struct Local {
+            var n: int;
+          }
+
+          func main() {
+            let v1, d1 = gen_lib.wrap_double(10);
+            let v2, d2 = gen_lib_b.wrap_double(10);
+            let loc, d3 = gen_lib.wrap_double(Local { n = 7 });
+            let arr, d4 = gen_lib.wrap_double([Local { n = 8 }]);
+            let sum: int = v1 + d1 + v2 + d2 + loc.n + d3 + arr[0].n + d4;
+          }
+          """
+        )
+
+      checker = self._check_file(main_path)
+      self.assertEqual(checker.errors, [])
+      # Both modules' monomorphized functions were emitted in their own ASTs
+      lib_ast, _, _ = checker._imported_module_sessions[
+        os.path.abspath(lib_path)
+      ]
+      lib_b_ast, _, _ = checker._imported_module_sessions[
+        os.path.abspath(lib_b_path)
+      ]
+      self.assertTrue(
+        any(
+          getattr(d, "name", None) == "wrap_double__int"
+          for d in lib_ast.declarations
+        )
+      )
+      self.assertTrue(
+        any(
+          getattr(d, "name", None) == "wrap_double__int"
+          for d in lib_b_ast.declarations
+        )
+      )
+
+  def test_sem23_cross_module_generic_struct_compound_shadowing_and_mangling(
+    self,
+  ):
+    """Verifies compound local type args, private-type anti-shadowing, and collision-free mangling (SEM-23)."""
+    import os
+    import tempfile
+
+    from sapphire.semantics.symbol_table import StructType
+
+    # 1. Mangling disambiguates underscore splits and cross-module same-named types
+    s_ab = StructType("A_B")
+    s_c = StructType("C")
+    s_a = StructType("A")
+    s_bc = StructType("B_C")
+    m1 = GenericsChecker._mangle_generic_name("Pair", [s_ab, s_c])
+    m2 = GenericsChecker._mangle_generic_name("Pair", [s_a, s_bc])
+    self.assertNotEqual(m1, m2)
+
+    item_a = StructType("Item", defining_module="/tmp/mod_a.sp")
+    item_b = StructType("Item", defining_module="/tmp/mod_b.sp")
+    self.assertNotEqual(
+      GenericsChecker._mangle_generic_name("Box", [item_a]),
+      GenericsChecker._mangle_generic_name("Box", [item_b]),
+    )
+    self.assertNotEqual(
+      GenericsChecker.mangle_type_name(ArrayType(item_a)),
+      GenericsChecker.mangle_type_name(ArrayType(item_b)),
+    )
+
+    # 2. Compound local type args, private-type shadowing, and Box<ma.Item> vs Box<mb.Item>
+    with tempfile.TemporaryDirectory() as tmpdir:
+      mod_box_path = os.path.join(tmpdir, "mod_box.sp")
+      with open(mod_box_path, "w", encoding="utf-8") as f:
+        f.write(
+          """
+          export { Box }
+
+          struct Local {
+            var secret: String;
+          }
+
+          struct Box<T> {
+            var val: T;
+          }
+
+          impl Box<T> {
+            func unwrap(): T {
+              return copy self.val;
+            }
+          }
+          """
+        )
+
+      mod_a_path = os.path.join(tmpdir, "mod_a.sp")
+      with open(mod_a_path, "w", encoding="utf-8") as f:
+        f.write(
+          """
+          export { Item }
+          struct Item { var a_val: int; }
+          """
+        )
+
+      mod_b_path = os.path.join(tmpdir, "mod_b.sp")
+      with open(mod_b_path, "w", encoding="utf-8") as f:
+        f.write(
+          """
+          export { Item }
+          struct Item { var b_val: String; }
+          """
+        )
+
+      main_path = os.path.join(tmpdir, "main.sp")
+      with open(main_path, "w", encoding="utf-8") as f:
+        f.write(
+          """
+          import mod_box;
+          import mod_a;
+          import mod_b;
+
+          struct Local {
+            var num: int;
+          }
+
+          func main() {
+            // Anti-shadowing: caller's Local (num: int), not mod_box's private Local (secret: String)
+            let b_local = mod_box.Box<Local> { val = Local { num = 42 } };
+            let n1: int = b_local.val.num;
+
+            // Compound local type args: [Local], Local?, [String: Local]
+            let b_arr = mod_box.Box<[Local]> { val = [Local { num = 1 }] };
+            let n2: int = b_arr.val[0].num;
+            let b_opt = mod_box.Box<Local?> { val = Local { num = 2 } };
+            let b_map = mod_box.Box<[String: Local]> { val = {"k": Local { num = 3 }} };
+
+            // Same-named structs from different modules do not collide
+            let ba = mod_box.Box<mod_a.Item> { val = mod_a.Item { a_val = 9 } };
+            let bb = mod_box.Box<mod_b.Item> { val = mod_b.Item { b_val = "ok" } };
+            let av: int = ba.val.a_val;
+            let bv: String = bb.val.b_val;
+          }
+          """
+        )
+
+      checker = self._check_file(main_path)
+      self.assertEqual(checker.errors, [])
+
+
 

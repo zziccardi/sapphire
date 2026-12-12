@@ -5,32 +5,42 @@ monolithic TypeChecker.
 """
 
 import copy
+import hashlib
+import os
 from dataclasses import fields as dataclass_fields
 from typing import Any
 
 from sapphire.parser.ast import (
+  ArrayTypeNode,
   ASTNode,
   BasicTypeNode,
+  FunctionTypeNode,
   ImplBlockNode,
+  MapTypeNode,
+  OptionalTypeNode,
   TraitMemberNode,
   TypeNode,
 )
 from sapphire.semantics.arena_checker import ArenaChecker
 from sapphire.semantics.symbol_table import (
   ArrayType,
+  CoroutineType,
   EnumType,
   FunctionSymbol,
   FunctionType,
   MapType,
   NoneType,
   OptionalType,
-  PrimitiveType,
+  RefType,
+  SharedRefType,
   StructField,
   StructMethod,
   StructSymbol,
   StructType,
   TraitType,
   Type,
+  WeakRefType,
+  is_void_or_none_return,
 )
 
 MAX_MONO_DEPTH = 32
@@ -74,44 +84,270 @@ class GenericsChecker:
     return copy.deepcopy(node)
 
   @staticmethod
+  def _module_hash(defining_module: str | None) -> str | None:
+    """Returns a short deterministic hash for non-main defining modules."""
+    if not defining_module or defining_module == "__main__":
+      return None
+    norm = (
+      os.path.abspath(defining_module)
+      if (os.sep in defining_module or defining_module.endswith(".sp"))
+      else defining_module
+    )
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:8]
+
+  @staticmethod
+  def _canonical_type_key(type_obj: Type) -> str:
+    """Produces an unambiguous canonical structural key for hashing."""
+    if isinstance(type_obj, OptionalType):
+      return f"opt({GenericsChecker._canonical_type_key(type_obj.base_type)})"
+    if isinstance(type_obj, ArrayType):
+      elem_k = GenericsChecker._canonical_type_key(type_obj.element_type)
+      if type_obj.is_fixed_size and type_obj.size is not None:
+        return f"farr({type_obj.size},{elem_k})"
+      return f"arr({elem_k})"
+    if isinstance(type_obj, MapType):
+      k_k = GenericsChecker._canonical_type_key(type_obj.key_type)
+      v_k = GenericsChecker._canonical_type_key(type_obj.value_type)
+      return f"map({k_k},{v_k})"
+    if isinstance(type_obj, (RefType, SharedRefType, WeakRefType)):
+      inner_k = GenericsChecker._canonical_type_key(type_obj.inner_type)
+      return f"{type(type_obj).__name__}({inner_k})"
+    if isinstance(type_obj, CoroutineType):
+      y_k = (
+        "void"
+        if isinstance(type_obj.yield_type, NoneType)
+        else GenericsChecker._canonical_type_key(type_obj.yield_type)
+      )
+      return f"coro({y_k})"
+    if isinstance(type_obj, FunctionType):
+      muts = type_obj.param_mutabilities or [False] * len(type_obj.param_types)
+      p_keys = ",".join(
+        f"{'var:' if m else ''}{GenericsChecker._canonical_type_key(p)}"
+        for p, m in zip(type_obj.param_types, muts, strict=False)
+      )
+      r_keys = ",".join(
+        GenericsChecker._canonical_type_key(r) for r in type_obj.return_types
+      )
+      return f"fn([{p_keys}]->[{r_keys}])"
+    if isinstance(type_obj, TraitType):
+      mod_h = GenericsChecker._module_hash(type_obj.defining_module) or ""
+      args_k = ",".join(
+        GenericsChecker._canonical_type_key(a) for a in type_obj.type_args
+      )
+      return f"trait({mod_h}:{len(type_obj.name)}:{type_obj.name}<{args_k}>)"
+    if isinstance(type_obj, (StructType, EnumType)):
+      mod_h = GenericsChecker._module_hash(type_obj.defining_module) or ""
+      kind = "struct" if isinstance(type_obj, StructType) else "enum"
+      return f"{kind}({mod_h}:{len(type_obj.name)}:{type_obj.name})"
+    raw = str(type_obj)
+    return f"prim({len(raw)}:{raw})"
+
+  @staticmethod
   def mangle_type_name(type_obj: Type) -> str:
-    """Recursively converts a semantic Type into a clean, valid identifier
-    string
-    component.
+    """Recursively converts a semantic Type into a clean, collision-free
+    identifier component.
     """
     if isinstance(type_obj, OptionalType):
       return f"Opt_{GenericsChecker.mangle_type_name(type_obj.base_type)}"
-    elif isinstance(type_obj, ArrayType):
+    if isinstance(type_obj, ArrayType):
       if type_obj.is_fixed_size and type_obj.size is not None:
         elem_m = GenericsChecker.mangle_type_name(type_obj.element_type)
         return f"FixedArr_{type_obj.size}_{elem_m}"
       return f"Arr_{GenericsChecker.mangle_type_name(type_obj.element_type)}"
-    elif isinstance(type_obj, MapType):
+    if isinstance(type_obj, MapType):
       key_m = GenericsChecker.mangle_type_name(type_obj.key_type)
       val_m = GenericsChecker.mangle_type_name(type_obj.value_type)
-      return f"Map_{key_m}_{val_m}"
-    elif isinstance(type_obj, FunctionType):
+      base = f"Map_{key_m}_{val_m}"
+      if "_" in key_m or "_" in val_m:
+        h = hashlib.sha256(
+          GenericsChecker._canonical_type_key(type_obj).encode("utf-8")
+        ).hexdigest()[:8]
+        return f"{base}_h{h}"
+      return base
+    if isinstance(type_obj, RefType):
+      return f"Ref_{GenericsChecker.mangle_type_name(type_obj.inner_type)}"
+    if isinstance(type_obj, SharedRefType):
+      return (
+        f"SharedRef_{GenericsChecker.mangle_type_name(type_obj.inner_type)}"
+      )
+    if isinstance(type_obj, WeakRefType):
+      return f"WeakRef_{GenericsChecker.mangle_type_name(type_obj.inner_type)}"
+    if isinstance(type_obj, CoroutineType):
+      if isinstance(type_obj.yield_type, NoneType):
+        return "Coroutine_void"
+      return (
+        f"Coroutine_{GenericsChecker.mangle_type_name(type_obj.yield_type)}"
+      )
+    if isinstance(type_obj, FunctionType):
       muts = type_obj.param_mutabilities or [False] * len(type_obj.param_types)
-      p_str = "_".join(
+      p_parts = [
         (
           f"var_{GenericsChecker.mangle_type_name(t)}"
           if is_m
           else GenericsChecker.mangle_type_name(t)
         )
         for t, is_m in zip(type_obj.param_types, muts, strict=False)
+      ]
+      r_parts = [
+        GenericsChecker.mangle_type_name(t) for t in type_obj.return_types
+      ]
+      p_str = "_".join(p_parts)
+      r_str = "_".join(r_parts) or "void"
+      base = f"Fn_{p_str}_to_{r_str}"
+      if (len(p_parts) > 1 and any("_" in p for p in p_parts)) or (
+        len(r_parts) > 1 and any("_" in r for r in r_parts)
+      ):
+        h = hashlib.sha256(
+          GenericsChecker._canonical_type_key(type_obj).encode("utf-8")
+        ).hexdigest()[:8]
+        return f"{base}_h{h}"
+      return base
+    if isinstance(type_obj, TraitType):
+      clean = "".join(c if c.isalnum() else "_" for c in type_obj.name)
+      clean = "_".join(filter(None, clean.split("_"))) or "trait"
+      if type_obj.type_args:
+        clean = GenericsChecker._mangle_generic_name(clean, type_obj.type_args)
+      mod_h = GenericsChecker._module_hash(type_obj.defining_module)
+      return f"m{mod_h}_{clean}" if mod_h else clean
+    if isinstance(type_obj, (StructType, EnumType)):
+      clean = "".join(c if c.isalnum() else "_" for c in type_obj.name)
+      clean = "_".join(filter(None, clean.split("_"))) or "type"
+      mod_h = GenericsChecker._module_hash(type_obj.defining_module)
+      return f"m{mod_h}_{clean}" if mod_h else clean
+    raw = str(type_obj)
+    clean = "".join(c if c.isalnum() else "_" for c in raw)
+    clean = "_".join(filter(None, clean.split("_")))
+    return clean or "type"
+
+  @staticmethod
+  def _mangle_generic_name(
+    base_name: str, resolved_type_args: list[Type]
+  ) -> str:
+    """Combines a generic declaration name with mangled type arguments.
+
+    Preserves readable names like ``Pair__String_int`` when arguments contain no
+    underscores, and appends a short canonical hash whenever multiple arguments
+    could collide on underscore boundaries (e.g. ``Pair<A_B, C>`` vs
+    ``Pair<A, B_C>``).
+    """
+    arg_names = [
+      GenericsChecker.mangle_type_name(t) for t in resolved_type_args
+    ]
+    mangled = f"{base_name}__{'_'.join(arg_names)}"
+    if len(arg_names) > 1 and any("_" in a for a in arg_names):
+      sig = ",".join(
+        GenericsChecker._canonical_type_key(t) for t in resolved_type_args
       )
-      r_str = (
-        "_".join(
-          GenericsChecker.mangle_type_name(t) for t in type_obj.return_types
+      sig_hash = hashlib.sha256(sig.encode("utf-8")).hexdigest()[:8]
+      return f"{mangled}_h{sig_hash}"
+    return mangled
+
+  @staticmethod
+  def _prepare_cross_module_type_args(
+    def_root: Any, resolved_type_args: list[Type]
+  ) -> tuple[list[TypeNode], list[str]]:
+    """Builds AST TypeNodes for *resolved_type_args* in *def_root*.
+
+    Recursively injects every nominal type (including those nested inside
+    arrays, maps, optionals, refs, coroutines, functions, and generic traits)
+    under a unique non-shadowing alias in *def_root.types* whenever *def_root*
+    does not already map that exact type by name.
+    """
+    injected_types: list[str] = []
+    alias_by_type_id: dict[int, str] = {}
+
+    def _convert(t: Type) -> TypeNode:
+      if isinstance(t, OptionalType):
+        return OptionalTypeNode(_convert(t.base_type))
+      if isinstance(t, ArrayType):
+        size = t.size if t.is_fixed_size else None
+        return ArrayTypeNode(_convert(t.element_type), size=size)
+      if isinstance(t, MapType):
+        return MapTypeNode(_convert(t.key_type), _convert(t.value_type))
+      if isinstance(t, RefType):
+        return BasicTypeNode("Ref", type_args=[_convert(t.inner_type)])
+      if isinstance(t, SharedRefType):
+        return BasicTypeNode("SharedRef", type_args=[_convert(t.inner_type)])
+      if isinstance(t, WeakRefType):
+        return BasicTypeNode("WeakRef", type_args=[_convert(t.inner_type)])
+      if isinstance(t, CoroutineType):
+        yield_node: TypeNode = (
+          BasicTypeNode("void")
+          if isinstance(t.yield_type, NoneType)
+          else _convert(t.yield_type)
         )
-        or "void"
-      )
-      return f"Fn_{p_str}_to_{r_str}"
-    else:
-      raw = str(type_obj)
-      clean = "".join(c if c.isalnum() else "_" for c in raw)
-      clean = "_".join(filter(None, clean.split("_")))
-      return clean or "type"
+        return BasicTypeNode("Coroutine", type_args=[yield_node])
+      if isinstance(t, FunctionType):
+        p_nodes = [_convert(p) for p in t.param_types]
+        r_nodes: list[TypeNode] = [_convert(r) for r in t.return_types]
+        if not r_nodes:
+          r_nodes = [BasicTypeNode("void")]
+        return FunctionTypeNode(p_nodes, r_nodes)
+      if isinstance(t, (StructType, EnumType, TraitType)):
+        # If def_root already resolves this exact nominal type by its plain
+        # name (and it is not a parameterized TraitType needing alias
+        # injection), reuse its plain name directly.
+        if not (isinstance(t, TraitType) and t.type_args) and "." not in t.name:
+          existing = def_root.lookup_type(t.name)
+          if existing is t or (existing is not None and existing == t):
+            return BasicTypeNode(t.name)
+        cached = alias_by_type_id.get(id(t))
+        if cached is not None:
+          return BasicTypeNode(cached)
+        base_alias = f"__sp_xm_{GenericsChecker.mangle_type_name(t)}"
+        alias = base_alias
+        if alias in def_root.types and def_root.types[alias] != t:
+          alias = f"{base_alias}_{id(t)}"
+        if alias not in def_root.types:
+          def_root.define_type(alias, t)
+          injected_types.append(alias)
+        alias_by_type_id[id(t)] = alias
+        return BasicTypeNode(alias)
+      return BasicTypeNode(str(t))
+
+    type_nodes = [_convert(t) for t in resolved_type_args]
+    return type_nodes, injected_types
+
+  @staticmethod
+  def _find_defining_func_session(
+    checker: Any, func_sym: FunctionSymbol
+  ) -> tuple[Any, str, Any] | None:
+    """Finds the imported module session that originally defined *func_sym*."""
+    sessions = getattr(checker, "_imported_module_sessions", None)
+    if not sessions:
+      return None
+    checker_root = checker.symbol_table.current_scope
+    while checker_root.parent:
+      checker_root = checker_root.parent
+    if func_sym.scope_defined is checker_root:
+      return None
+    # Primary match: exact lexical root scope identity (handles re-exports).
+    if func_sym.scope_defined is not None:
+      for sub_ast, sub_code, def_checker in sessions.values():
+        if def_checker is checker:
+          continue
+        def_root = def_checker.symbol_table.current_scope
+        while def_root.parent:
+          def_root = def_root.parent
+        if func_sym.scope_defined is def_root:
+          return (sub_ast, sub_code, def_checker)
+    # Fallback match: AST file_uri or symbol_type.defining_module.
+    ast_uri = getattr(func_sym.ast_decl, "file_uri", None)
+    def_mod = getattr(func_sym.symbol_type, "defining_module", None)
+    if ast_uri or def_mod:
+      from sapphire.semantics.declaration_pass import from_fs_path
+
+      for mod_path, session in sessions.items():
+        if session[2] is checker:
+          continue
+        if def_mod and (
+          def_mod == mod_path
+          or os.path.abspath(def_mod) == os.path.abspath(mod_path)
+        ):
+          return session
+        if ast_uri and from_fs_path(mod_path) == ast_uri:
+          return session
+    return None
 
   @staticmethod
   def _build_impl_param_map(
@@ -139,14 +375,7 @@ class GenericsChecker:
   @staticmethod
   def _is_void_return(ret_t: list[Type]) -> bool:
     return len(ret_t) == 0 or (
-      len(ret_t) == 1
-      and (
-        isinstance(ret_t[0], NoneType)
-        or (
-          isinstance(ret_t[0], PrimitiveType)
-          and ret_t[0].name in ("none", "void")
-        )
-      )
+      len(ret_t) == 1 and is_void_or_none_return(ret_t[0])
     )
 
   @staticmethod
@@ -168,17 +397,13 @@ class GenericsChecker:
       )
       return generic_struct_type
 
-    arg_names = [
-      GenericsChecker.mangle_type_name(t) for t in resolved_type_args
-    ]
-    mangled_name = f"{generic_struct_type.name}__{'_'.join(arg_names)}"
-    existing = checker.symbol_table.lookup_type(mangled_name)
-    if existing and isinstance(existing, StructType):
-      return existing
+    mangled_name = GenericsChecker._mangle_generic_name(
+      generic_struct_type.name, resolved_type_args
+    )
 
     # Cross-module generic struct monomorphization: delegate to the defining
-    # module's checker so its impl blocks, module imports, and constants are
-    # all in scope, then register the resulting StructType locally as well.
+    # module's checker FIRST so its impl blocks, module imports, and constants
+    # are in scope and same-named generic structs across modules never collide.
     def_mod = generic_struct_type.defining_module
     sessions = getattr(checker, "_imported_module_sessions", None)
     if (
@@ -193,32 +418,30 @@ class GenericsChecker:
         root_scope = checker.symbol_table.current_scope
         while root_scope.parent:
           root_scope = root_scope.parent
-        root_scope.define_type(mangled_name, def_existing)
-        root_scope.define(
-          mangled_name, StructSymbol(mangled_name, def_existing)
-        )
+        if mangled_name not in root_scope.types:
+          root_scope.define_type(mangled_name, def_existing)
+          root_scope.define(
+            mangled_name, StructSymbol(mangled_name, def_existing)
+          )
         return def_existing
 
-      # Ensure concrete type arguments from the importing module (e.g. local
-      # structs) are temporarily visible in def_checker's type scope.
+      # Ensure concrete type arguments from the importing module (including
+      # nested compound types and types shadowed by private definitions in
+      # def_checker) are temporarily visible under unique non-shadowing aliases.
       def_root = def_checker.symbol_table.current_scope
       while def_root.parent:
         def_root = def_root.parent
-      injected_types: list[str] = []
-      unqualified_type_args: list[TypeNode] = []
-      for t_node, t_val in zip(
-        type_arg_nodes, resolved_type_args, strict=False
-      ):
-        if isinstance(t_val, (StructType, EnumType, TraitType)):
-          if def_root.lookup_type(t_val.name) is None:
-            def_root.define_type(t_val.name, t_val)
-            injected_types.append(t_val.name)
-          unqualified_type_args.append(BasicTypeNode(name=t_val.name))
-        else:
-          unqualified_type_args.append(t_node)
+      unqualified_type_args, injected_types = (
+        GenericsChecker._prepare_cross_module_type_args(
+          def_root, resolved_type_args
+        )
+      )
 
       prev_decl_count = len(def_checker.program.declarations)
       prev_err_count = len(def_checker.errors)
+      prev_diag_count = len(def_checker.diagnostics)
+      saved_def_depth = def_checker._mono_depth
+      def_checker._mono_depth = max(saved_def_depth, checker._mono_depth)
       try:
         mono_type = GenericsChecker.monomorphize_struct(
           def_checker,
@@ -243,20 +466,39 @@ class GenericsChecker:
             sub_ast.export_block.specifiers.append(
               ExportSpecifierNode(symbol=mangled_name)
             )
+        from sapphire.semantics.lowering_planner import populate_lowering_plans
+
+        populate_lowering_plans(sub_ast, def_checker.context)
       finally:
+        def_checker._mono_depth = saved_def_depth
         for t_name in injected_types:
           def_root.types.pop(t_name, None)
 
       for err in def_checker.errors[prev_err_count:]:
         if err not in checker.errors:
           checker.errors.append(err)
+      for diag in def_checker.diagnostics[prev_diag_count:]:
+        if diag not in checker.diagnostics:
+          checker.diagnostics.append(diag)
 
       root_scope = checker.symbol_table.current_scope
       while root_scope.parent:
         root_scope = root_scope.parent
-      root_scope.define_type(mangled_name, mono_type)
-      root_scope.define(mangled_name, StructSymbol(mangled_name, mono_type))
+      if mangled_name not in root_scope.types:
+        root_scope.define_type(mangled_name, mono_type)
+        root_scope.define(mangled_name, StructSymbol(mangled_name, mono_type))
       return mono_type
+
+    existing = checker.symbol_table.lookup_type(mangled_name)
+    if (
+      existing
+      and isinstance(existing, StructType)
+      and existing
+      == StructType(
+        mangled_name, defining_module=generic_struct_type.defining_module
+      )
+    ):
+      return existing
 
     mono_depth = checker._mono_depth
     if mono_depth >= MAX_MONO_DEPTH:
@@ -285,6 +527,8 @@ class GenericsChecker:
       is_prototype=cloned_decl.is_prototype,
       defining_module=generic_struct_type.defining_module,
     )
+    mono_struct_type.generic_base = generic_struct_type
+    mono_struct_type.type_args = list(resolved_type_args)
     root_scope = checker.symbol_table.current_scope
     while root_scope.parent:
       root_scope = root_scope.parent
@@ -410,8 +654,12 @@ class GenericsChecker:
         StructLayoutPass.check_arena_field_ordering(checker, [mono_struct_type])
         StructLayoutPass.check_proto_fields(checker, [mono_struct_type])
 
-      # Instantiate generic impl blocks matching generic_struct_type.name
+      # Instantiate generic impl blocks matching generic_struct_type.name in
+      # two phases (explicit methods first, then trait default methods) to
+      # match concrete struct registration precedence and record
+      # default_trait_members for codegen.
       if checker.program:
+        cloned_impl_entries: list[tuple[ImplBlockNode, TraitType | None]] = []
         for decl in list(checker.program.declarations):
           if (
             isinstance(decl, ImplBlockNode)
@@ -426,29 +674,34 @@ class GenericsChecker:
             cloned_impl.struct_type_args = []
             cloned_impl.is_monomorphized = True
 
-            trait_type = None
+            raw_trait_type: TraitType | None = None
             if cloned_impl.trait_name:
-              trait_type = checker.symbol_table.lookup_type(
+              looked_up = checker.symbol_table.lookup_type(
                 cloned_impl.trait_name
               )
-              if isinstance(trait_type, TraitType):
-                mono_struct_type.implemented_traits.add(trait_type.name)
-                mono_struct_type.implemented_trait_types[trait_type.name] = (
-                  trait_type
-                )
-                trait_type.add_implementor(mono_struct_type)
+              if isinstance(looked_up, TraitType):
+                raw_trait_type = looked_up
+                inst_trait = raw_trait_type
+                if raw_trait_type.type_params and cloned_impl.trait_type_args:
+                  inst_trait = checker._instantiate_trait_type(
+                    raw_trait_type,
+                    cloned_impl.trait_type_args,
+                    node=cloned_impl,
+                  )
+                mono_struct_type.add_implemented_trait(inst_trait)
+                raw_trait_type.add_implementor(mono_struct_type)
                 if (
                   layouts_resolved
-                  and not trait_type.is_arena_safe
+                  and not raw_trait_type.is_arena_safe
                   and ArenaChecker.type_can_hold_arena_ref(
                     mono_struct_type, is_box_check=True
                   )
                 ):
                   checker.error(
                     f"Arena-backed type '{mono_struct_type.name}' cannot "
-                    f"implement heap-safe trait '{trait_type.name}'; annotate "
-                    "the trait with '@arena_safe' to allow proto/arena "
-                    "implementors.",
+                    f"implement heap-safe trait '{raw_trait_type.name}'; "
+                    "annotate the trait with '@arena_safe' to allow "
+                    "proto/arena implementors.",
                     node=cloned_impl,
                   )
                 if layouts_resolved and mono_struct_type.is_move_only_type(
@@ -456,7 +709,7 @@ class GenericsChecker:
                 ):
                   checker.error(
                     f"Move-only type '{mono_struct_type.name}' cannot "
-                    f"implement trait '{trait_type.name}'; traits require "
+                    f"implement trait '{raw_trait_type.name}'; traits require "
                     "copyable implementors (use generic '<T>' functions for "
                     "move-only types).",
                     node=cloned_impl,
@@ -468,8 +721,11 @@ class GenericsChecker:
                 )
 
             for member in cloned_impl.members:
-              if trait_type and member.func_decl.name in trait_type.methods:
-                trait_method = trait_type.methods[member.func_decl.name]
+              if (
+                raw_trait_type
+                and member.func_decl.name in raw_trait_type.methods
+              ):
+                trait_method = raw_trait_type.methods[member.func_decl.name]
                 if (
                   member.modifier is None
                   and isinstance(trait_method.ast_decl, TraitMemberNode)
@@ -478,7 +734,11 @@ class GenericsChecker:
                   member.modifier = "static"
               func_decl = member.func_decl
               p_types = [
-                checker._resolve_type_node(p.param_type)
+                checker._reject_non_value_type(
+                  checker._resolve_type_node(p.param_type),
+                  f"the type of parameter '{p.name}'",
+                  node=p,
+                )
                 for p in func_decl.parameters
               ]
               ret_t = checker._resolve_return_types(func_decl)
@@ -563,22 +823,88 @@ class GenericsChecker:
                 sig,
                 member.modifier,
                 impl_trait_name=(
-                  trait_type.name if isinstance(trait_type, TraitType) else None
+                  raw_trait_type.name if raw_trait_type is not None else None
                 ),
               )
-            if isinstance(trait_type, TraitType):
-              for def_name, def_member in trait_type.default_methods.items():
-                if def_name not in mono_struct_type.methods:
-                  def_sig = trait_type.methods.get(def_name)
-                  if def_sig is not None:
-                    mono_struct_type.methods[def_name] = StructMethod(
-                      def_name,
-                      def_sig,
-                      def_member.modifier,
-                      impl_trait_name=trait_type.name,
-                    )
-            checker._mono_instantiation_notes[id(cloned_impl)] = inst_span
-            checker.program.declarations.append(cloned_impl)
+              if hasattr(checker, "_register_monomorphized_global_accesses"):
+                checker._register_monomorphized_global_accesses(
+                  f"{mangled_name}.{func_decl.name}",
+                  func_decl,
+                  struct_name=mangled_name,
+                )
+
+            cloned_impl_entries.append((cloned_impl, raw_trait_type))
+
+        for cloned_impl, raw_trait_type in cloned_impl_entries:
+          if (
+            isinstance(raw_trait_type, TraitType)
+            and raw_trait_type.default_methods
+          ):
+            default_members: list[Any] = []
+            checker.context.default_trait_members[cloned_impl] = default_members
+            trait_type_map: dict[str, Type] = {}
+            if raw_trait_type.type_params and cloned_impl.trait_type_args:
+              resolved_t_args = [
+                checker._resolve_type_node(t)
+                for t in cloned_impl.trait_type_args
+              ]
+              trait_type_map = dict(
+                zip(raw_trait_type.type_params, resolved_t_args, strict=False)
+              )
+            for def_name, def_member in raw_trait_type.default_methods.items():
+              own_method = mono_struct_type.methods.get(def_name)
+              if own_method is not None:
+                if own_method.impl_trait_name is None:
+                  checker.error(
+                    f"Method '{def_name}' in struct '{mangled_name}' conflicts "
+                    f"with default method of trait '{cloned_impl.trait_name}'; "
+                    f"override it inside 'impl {cloned_impl.trait_name} for "
+                    f"{mangled_name}'.",
+                    node=cloned_impl,
+                  )
+                continue
+              if (
+                mono_struct_type.get_method(def_name, checker.symbol_table)
+                is not None
+              ):
+                continue
+              def_sig = raw_trait_type.methods.get(def_name)
+              if def_sig is not None:
+                expected_sig = (
+                  checker._substitute_type_params(def_sig, trait_type_map)
+                  if trait_type_map
+                  else def_sig
+                )
+                assert isinstance(expected_sig, FunctionType)
+                mono_struct_type.methods[def_name] = StructMethod(
+                  def_name,
+                  expected_sig,
+                  def_member.modifier,
+                  is_trait_default=True,
+                  impl_trait_name=raw_trait_type.name,
+                )
+                default_members.append(
+                  (
+                    cloned_impl.trait_name,
+                    def_name,
+                    def_member.modifier,
+                    def_member,
+                  )
+                )
+                if (
+                  def_member.body is not None
+                  and hasattr(
+                    checker, "_register_monomorphized_global_accesses"
+                  )
+                ):
+                  checker._register_monomorphized_global_accesses(
+                    f"{mangled_name}.{def_name}",
+                    def_member,
+                    struct_name=mangled_name,
+                  )
+
+          checker._mono_instantiation_notes[id(cloned_impl)] = inst_span
+          checker.program.declarations.append(cloned_impl)
 
         checker.program.declarations.append(cloned_decl)
     finally:
@@ -606,12 +932,80 @@ class GenericsChecker:
       )
       return func_sym.name
 
-    arg_names = [
-      GenericsChecker.mangle_type_name(t) for t in resolved_type_args
-    ]
-    mangled_name = f"{func_sym.name}__{'_'.join(arg_names)}"
-    existing = checker.symbol_table.lookup(mangled_name)
-    if existing and isinstance(existing, FunctionSymbol):
+    mangled_name = GenericsChecker._mangle_generic_name(
+      func_sym.name, resolved_type_args
+    )
+
+    # Cross-module generic function monomorphization: delegate to the defining
+    # module's checker so private helpers, structs, constants, and imports in
+    # the defining module resolve cleanly.
+    def_session = GenericsChecker._find_defining_func_session(checker, func_sym)
+    if def_session is not None:
+      sub_ast, _, def_checker = def_session
+      def_root = def_checker.symbol_table.current_scope
+      while def_root.parent:
+        def_root = def_root.parent
+      caller_root = checker.symbol_table.current_scope
+      while caller_root.parent:
+        caller_root = caller_root.parent
+
+      def_existing = def_root.lookup(mangled_name)
+      if def_existing and isinstance(def_existing, FunctionSymbol):
+        caller_root.define(mangled_name, def_existing)
+        return mangled_name
+
+      unqualified_type_args, injected_types = (
+        GenericsChecker._prepare_cross_module_type_args(
+          def_root, resolved_type_args
+        )
+      )
+      prev_err_count = len(def_checker.errors)
+      prev_diag_count = len(def_checker.diagnostics)
+      saved_def_depth = def_checker._mono_depth
+      def_checker._mono_depth = max(saved_def_depth, checker._mono_depth)
+      try:
+        res_name = GenericsChecker.monomorphize_function(
+          def_checker, func_sym, unqualified_type_args, resolved_type_args
+        )
+        if sub_ast.export_block is not None:
+          from sapphire.parser.ast import ExportSpecifierNode
+
+          already_exported = any(
+            s.symbol == res_name for s in sub_ast.export_block.specifiers
+          )
+          if not already_exported:
+            sub_ast.export_block.specifiers.append(
+              ExportSpecifierNode(symbol=res_name)
+            )
+        from sapphire.semantics.lowering_planner import populate_lowering_plans
+
+        populate_lowering_plans(sub_ast, def_checker.context)
+      finally:
+        def_checker._mono_depth = saved_def_depth
+        for t_name in injected_types:
+          def_root.types.pop(t_name, None)
+
+      for err in def_checker.errors[prev_err_count:]:
+        if err not in checker.errors:
+          checker.errors.append(err)
+      for diag in def_checker.diagnostics[prev_diag_count:]:
+        if diag not in checker.diagnostics:
+          checker.diagnostics.append(diag)
+
+      def_mono_sym = def_root.lookup(res_name)
+      if isinstance(def_mono_sym, FunctionSymbol):
+        caller_root.define(res_name, def_mono_sym)
+      return res_name
+
+    root_scope = checker.symbol_table.current_scope
+    while root_scope.parent:
+      root_scope = root_scope.parent
+    existing = root_scope.lookup_current(mangled_name)
+    if (
+      existing
+      and isinstance(existing, FunctionSymbol)
+      and existing.scope_defined is root_scope
+    ):
       return mangled_name
 
     mono_depth = checker._mono_depth
@@ -649,10 +1043,6 @@ class GenericsChecker:
     cloned_func.type_params = []
     cloned_func.is_monomorphized = True
 
-    root_scope = checker.symbol_table.current_scope
-    while root_scope.parent:
-      root_scope = root_scope.parent
-
     old_mono = checker._in_monomorphization
     saved_scope = checker.symbol_table.current_scope
     saved_frozen = list(checker._temporary_frozen_lvalues)
@@ -685,7 +1075,12 @@ class GenericsChecker:
 
     try:
       p_types = [
-        checker._resolve_type_node(p.param_type) for p in cloned_func.parameters
+        checker._reject_non_value_type(
+          checker._resolve_type_node(p.param_type),
+          f"the type of parameter '{p.name}'",
+          node=p,
+        )
+        for p in cloned_func.parameters
       ]
       ret_t = checker._resolve_return_types(cloned_func)
       num_defaults = sum(
@@ -710,8 +1105,20 @@ class GenericsChecker:
       if checker.program:
         checker.program.declarations.append(cloned_func)
 
+      if hasattr(checker, "_register_monomorphized_global_accesses"):
+        checker._register_monomorphized_global_accesses(
+          mangled_name, cloned_func
+        )
+
       # Type check the body of the monomorphized function in clean root scope
       checker.visit_FuncDeclNode(cloned_func)
+
+      # Re-scan after body checking so any nested generic calls rewritten to
+      # mangled callee names are included in the transitive global graph.
+      if hasattr(checker, "_register_monomorphized_global_accesses"):
+        checker._register_monomorphized_global_accesses(
+          mangled_name, cloned_func
+        )
     finally:
       checker._instantiation_stack.pop()
       checker.symbol_table.current_scope = saved_scope

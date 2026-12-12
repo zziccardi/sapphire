@@ -11,7 +11,9 @@ from sapphire.semantics.types import (
   ARRAY_METHODS,
   COROUTINE_METHODS,
   MAP_METHODS,
+  NONE_TYPE,
   STRING_METHODS,
+  VOID_TYPE,
   ArenaType,
   ArrayType,
   CoroutineType,
@@ -34,14 +36,21 @@ from sapphire.semantics.types import (
   StructType,
   TraitType,
   Type,
+  VoidType,
   WeakRefType,
+  describe_invariance_mismatch,
+  is_invariant_compatible,
+  is_void_or_none_return,
+  is_void_type,
 )
 
 __all__ = [
   "ARRAY_METHODS",
   "COROUTINE_METHODS",
   "MAP_METHODS",
+  "NONE_TYPE",
   "STRING_METHODS",
+  "VOID_TYPE",
   "ArenaType",
   "ArrayType",
   "CoroutineType",
@@ -70,7 +79,12 @@ __all__ = [
   "TraitType",
   "Type",
   "VariableSymbol",
+  "VoidType",
   "WeakRefType",
+  "describe_invariance_mismatch",
+  "is_invariant_compatible",
+  "is_void_or_none_return",
+  "is_void_type",
 ]
 
 
@@ -342,8 +356,8 @@ class SymbolTable:
     self.current_scope.define_type("float", PrimitiveType("float"))
     self.current_scope.define_type("bool", PrimitiveType("bool"))
     self.current_scope.define_type("String", StringType())
-    self.current_scope.define_type("none", NoneType())
-    self.current_scope.define_type("void", NoneType())
+    self.current_scope.define_type("none", NONE_TYPE)
+    self.current_scope.define_type("void", VOID_TYPE)
     self.current_scope.define_type("Coroutine", CoroutineType(NoneType()))
     self.current_scope.define_type("Ref", RefType(NoneType()))
     self.current_scope.define_type("SharedRef", SharedRefType(NoneType()))
@@ -365,7 +379,7 @@ class SymbolTable:
       "Arena", FunctionSymbol("Arena", FunctionType([], arena_t))
     )
     self.current_scope.define(
-      "print", FunctionSymbol("print", FunctionType([StringType()], NoneType()))
+      "print", FunctionSymbol("print", FunctionType([StringType()], VOID_TYPE))
     )
     self.current_scope.define(
       "assert",
@@ -373,7 +387,7 @@ class SymbolTable:
         "assert",
         FunctionType(
           param_types=[PrimitiveType("bool"), StringType()],
-          return_type=NoneType(),
+          return_type=VOID_TYPE,
           param_names=["cond", "msg"],
           num_defaults=1,
         ),

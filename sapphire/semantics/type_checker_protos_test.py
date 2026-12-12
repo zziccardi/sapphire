@@ -324,14 +324,16 @@ class TestTypeCheckerProtos(TypeCheckerTestBase, unittest.TestCase):
     self.assertEqual(checker._resolve_type_node(None), PrimitiveType("none"))
     self.assertEqual(checker._resolve_type_node(TypeNode()), PrimitiveType("none"))
 
-    # 36. Optional property assignment
-    self._check("""
-    struct Person { var name: String; }
-    func test() {
-      var p: Person? = none;
-      p?.name = "Bob";
-    }
-    """)
+    # 36. Optional property assignment is rejected (SEM-8)
+    with self.assertRaises(SemanticError) as ctx:
+      self._check("""
+      struct Person { var name: String; }
+      func test() {
+        var p: Person? = none;
+        p?.name = "Bob";
+      }
+      """)
+    self.assertIn("optional chaining", str(ctx.exception))
 
     # 37. Expected return type mismatch
     checker = TypeChecker()

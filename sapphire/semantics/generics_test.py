@@ -242,7 +242,7 @@ class TestGenerics(unittest.TestCase):
     self.assertNotEqual(gt1, gt3)
     self.assertNotEqual(gt1, "T")
     self.assertTrue(gt1.is_compatible(gt2))
-    self.assertTrue(gt1.is_compatible(gt3))
+    self.assertFalse(gt1.is_compatible(gt3))
     self.assertEqual(repr(gt1), "T")
 
     st = StructType("Box", type_params=["T"])
@@ -548,5 +548,194 @@ class TestGenerics(unittest.TestCase):
     with self.assertRaises(SemanticError) as ctx2:
       self._check(bad_var_code)
     self.assertIn("must be immutable ('static let')", str(ctx2.exception))
+
+  def test_sem2_void_collection_transmutation_and_value_positions_rejected(self):
+    """Verifies [void]/[void: void]/void?/Ref<void>/void field/param are rejected (SEM-2)."""
+    bad_cases = [
+      """
+      func main() {
+        let nums: [int] = [1, 2, 3];
+        let erased: [void] = nums;
+        let strs: [String] = erased;
+      }
+      """,
+      """
+      func main() {
+        let m: [String: int] = {"a": 1};
+        let erased: [void: void] = m;
+        let m2: [String: String] = erased;
+      }
+      """,
+      """
+      struct BadField { var x: void; }
+      func main() {}
+      """,
+      """
+      func main() {
+        let x: void? = none;
+      }
+      """,
+      """
+      func main() {
+        let r: Ref<void>? = none;
+      }
+      """,
+      """
+      func main() {
+        let f: ((void) -> int)? = none;
+      }
+      """,
+    ]
+    for src in bad_cases:
+      with self.assertRaises(SemanticError):
+        self._check(src)
+
+  def test_sem13_generic_and_trait_global_reentrancy_and_lambda_var_alias(self):
+    """Verifies generic/trait global reentrancy tracking and lambda var alias capture (SEM-13)."""
+    # 1. Generic function mutating aliased module global
+    with self.assertRaises(SemanticError) as ctx1:
+      self._check("""
+      var g: [int] = [1, 2, 3];
+      func mutate_g<T>(var xs: [int], d: T) {
+        g.clear();
+        xs.push(42);
+      }
+      func main() {
+        mutate_g(g, 1);
+      }
+      """)
+    self.assertIn("reentrant global aliasing hazard", str(ctx1.exception))
+
+    # 2. Generic struct method mutating aliased module global
+    with self.assertRaises(SemanticError) as ctx2:
+      self._check("""
+      var g: [int] = [1, 2, 3];
+      struct Box<T> { var v: T; }
+      impl Box<T> {
+        func touch(var xs: [int]) {
+          g.clear();
+          xs.push(1);
+        }
+      }
+      func main() {
+        let b = Box<int> { v = 1 };
+        b.touch(g);
+      }
+      """)
+    self.assertIn("reentrant global aliasing hazard", str(ctx2.exception))
+
+    # 3. Trait default method mutating aliased module global
+    with self.assertRaises(SemanticError) as ctx3:
+      self._check("""
+      var g: [int] = [1, 2, 3];
+      trait Wipe {
+        func wipe(var xs: [int]) {
+          g.clear();
+          xs.push(1);
+        }
+      }
+      struct S {}
+      impl Wipe for S {}
+      func main() {
+        let s = S {};
+        s.wipe(g);
+      }
+      """)
+    self.assertIn("reentrant global aliasing hazard", str(ctx3.exception))
+
+    # 4. Lambda `var alias = outer_arr; alias.clear();` rejected in call-site aliasing
+    with self.assertRaises(SemanticError) as ctx4:
+      self._check("""
+      func run_with(xs: [int], cb: () -> void) {
+        cb();
+        let _ = xs.size();
+      }
+      func main() {
+        var outer_arr: [int] = [1, 2, 3];
+        let f = () -> void {
+          var alias = outer_arr;
+          alias.clear();
+        };
+        run_with(outer_arr, f);
+      }
+      """)
+    self.assertIn("aliasing conflict", str(ctx4.exception).lower())
+
+  def test_sem15_function_var_param_and_generic_tu_transmutation_rejected(self):
+    """Verifies var-param function contravariance and T->U cross-compatibility are rejected (SEM-15)."""
+    with self.assertRaises(SemanticError):
+      self._check("""
+      func take_opt(var x: int?) { x = none; }
+      func take_int(var x: int) { x += 1; }
+      func main() {
+        var cb = take_int;
+        cb = take_opt;
+      }
+      """)
+
+    # Distinct GenericTypeParameter instances T and U are never cross-compatible
+    self.assertFalse(
+      GenericTypeParameter("T").is_compatible(GenericTypeParameter("U"))
+    )
+    self.assertTrue(
+      GenericTypeParameter("T").is_compatible(GenericTypeParameter("T"))
+    )
+
+  def test_sem20_generic_struct_trait_default_method_emitted_both_backends(
+    self,
+  ):
+    """Verifies generic structs inherit trait default methods cleanly on Python & Lua (SEM-20)."""
+    import shutil
+    import subprocess
+    import sys
+
+    code = """
+    trait Greetable {
+      func label(): String;
+      func greet(): String {
+        return "hi " + self.label();
+      }
+    }
+    struct Box<T> {
+      var val: T;
+    }
+    impl Greetable for Box<T> {
+      func label(): String {
+        return "box";
+      }
+    }
+    func main() {
+      let b = Box<int> { val = 1 };
+      print(b.greet());
+    }
+    """
+    ast = self._check(code)
+    py_code = PythonTranspiler(ast.semantic_context).transpile(ast)
+    lua_code = LuaTranspiler(ast.semantic_context).transpile(ast)
+
+    # Verify default method binding is emitted on Python & Lua
+    self.assertIn("Box__int.greet = Greetable.greet", py_code)
+    self.assertIn("Box__int.greet = Greetable.greet", lua_code)
+
+    # Execute Python output
+    py_res = subprocess.run(
+      [sys.executable, "-c", py_code],
+      capture_output=True,
+      text=True,
+      check=True,
+    )
+    self.assertEqual(py_res.stdout.strip(), "hi box")
+
+    # Execute Lua output if luajit/lua5.1 is installed
+    lua_bin = shutil.which("luajit") or shutil.which("lua5.1") or shutil.which("lua")
+    if lua_bin:
+      lua_res = subprocess.run(
+        [lua_bin, "-e", lua_code],
+        capture_output=True,
+        text=True,
+        check=True,
+      )
+      self.assertEqual(lua_res.stdout.strip(), "hi box")
+
 
 

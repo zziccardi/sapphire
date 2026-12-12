@@ -1,11 +1,10 @@
 """Statement AST visitor methods for TypeChecker."""
 
-import os
-
 from sapphire.parser.ast import (
   AssignmentNode,
   ASTNode,
   BinaryOpNode,
+  CallNode,
   CloneNode,
   CopyNode,
   ExprStmtNode,
@@ -20,12 +19,14 @@ from sapphire.parser.ast import (
   YieldNode,
 )
 from sapphire.semantics.arena_checker import ArenaChecker
+from sapphire.semantics.borrow_checker import BorrowChecker
 from sapphire.semantics.control_flow_visitor import ControlFlowVisitorMixin
 from sapphire.semantics.declaration_pass import DeclarationPass
 from sapphire.semantics.symbol_table import (
   ArenaType,
   ArrayType,
   CoroutineType,
+  ErrorType,
   FrozenLvalue,
   MapType,
   MultiReturnType,
@@ -35,8 +36,13 @@ from sapphire.semantics.symbol_table import (
   RefType,
   StringType,
   StructType,
+  TraitType,
   Type,
   VariableSymbol,
+  describe_invariance_mismatch,
+  is_invariant_compatible,
+  is_void_or_none_return,
+  is_void_type,
 )
 
 
@@ -56,35 +62,64 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
           "initial value.",
           node=node,
         )
-        v_type: Type = PrimitiveType("none")
+        v_type: Type = ErrorType()
       else:
         v_type = self._resolve_type_node(val_type_node)
+        if is_void_type(v_type):
+          self.error(
+            f"Cannot declare variable '{name}' with type 'void'.",
+            node=node,
+          )
+          v_type = ErrorType()
+
+      if self.current_function is None and not isinstance(v_type, ErrorType):
+        if not node.is_mutable:
+          self.error(
+            f"Module-level constant '{name}' must be initialized with a value.",
+            node=node,
+          )
+        elif not self._has_implicit_default_value(v_type):
+          self.error(
+            f"Module-level variable '{name}' of type '{v_type}' requires an "
+            "explicit initializer.",
+            node=node,
+          )
+
       sym = VariableSymbol(name, v_type, node.is_mutable)
       self.symbol_table.define(name, sym)
       if (
         self.current_function is not None
         and not self._has_implicit_default_value(v_type)
-        and not (isinstance(v_type, PrimitiveType) and v_type.name == "none")
+        and not isinstance(v_type, ErrorType)
+        and not is_void_or_none_return(v_type)
       ):
         self.uninitialized_symbols.add(sym)
 
   def _is_void_call_result(self, expr_node: ASTNode, expr_type: Type) -> bool:
     """Returns True if *expr_node* is a call returning void/none."""
-    from sapphire.parser.ast import CallNode
-
     if not isinstance(expr_node, CallNode):
       return False
-    return isinstance(expr_type, NoneType) or (
-      isinstance(expr_type, PrimitiveType)
-      and expr_type.name in ("none", "void")
-    )
+    return is_void_or_none_return(expr_type)
 
   def _check_module_level_const_init(self, node: VarDeclNode) -> None:
     """Enforces compile-time constant initializers for module-level bindings."""
     from sapphire.semantics.const_eval import is_constant_expression
 
-    for i, name in enumerate(node.names):
-      expr_node = node.exprs[0] if len(node.exprs) == 1 else node.exprs[i]
+    if len(node.exprs) == 1:
+      for name in node.names:
+        is_const, err_reason = is_constant_expression(
+          node.exprs[0], self.symbol_table
+        )
+        if not is_const:
+          self.error(
+            f"Module-level variable '{name}' must be initialized with a "
+            f"compile-time constant expression. {err_reason}",
+            node=node,
+          )
+      return
+
+    for idx, expr_node in enumerate(node.exprs):
+      name = node.names[idx] if idx < len(node.names) else node.names[-1]
       is_const, err_reason = is_constant_expression(
         expr_node, self.symbol_table
       )
@@ -160,18 +195,44 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
       zip(node.names, node.val_types, rhs_types, strict=False)
     ):
       expr_node = node.exprs[0] if len(node.exprs) == 1 else node.exprs[i]
-      if not rhs_had_errors and self._is_void_call_result(expr_node, expr_type):
+      is_type_expr = self._is_type_expression(expr_node)
+      declared_val_type: Type | None = None
+      if val_type_node:
+        declared_val_type = self._resolve_type_node(val_type_node)
+
+      if declared_val_type is not None and is_void_type(declared_val_type):
         self.error(
-          f"Cannot assign void result of function call to variable '{name}'.",
+          f"Cannot declare variable '{name}' with type 'void'.",
           node=node,
         )
-        var_type: Type = (
-          self._resolve_type_node(val_type_node)
-          if val_type_node
-          else PrimitiveType("none")
+        var_type: Type = ErrorType()
+      elif is_type_expr and (node.is_mutable or val_type_node is not None):
+        self.error(
+          f"Cannot use type '{expr_type}' as a runtime value.",
+          node=expr_node,
         )
-      elif val_type_node:
-        val_type = self._resolve_type_node(val_type_node)
+        var_type = (
+          declared_val_type if declared_val_type is not None else ErrorType()
+        )
+      elif not rhs_had_errors and (
+        is_void_type(expr_type)
+        or self._is_void_call_result(expr_node, expr_type)
+      ):
+        if isinstance(expr_node, CallNode):
+          self.error(
+            f"Cannot assign void result of function call to variable '{name}'.",
+            node=node,
+          )
+        else:
+          self.error(
+            f"Cannot assign 'void' value to variable '{name}'.",
+            node=node,
+          )
+        var_type = (
+          declared_val_type if declared_val_type is not None else ErrorType()
+        )
+      elif declared_val_type is not None:
+        val_type = declared_val_type
         if not expr_type.is_compatible(val_type):
           self.error(
             f"Cannot assign expression of type '{expr_type}' to variable "
@@ -189,7 +250,9 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
             var_type.element_type, size=expr_type.size, is_fixed_size=False
           )
       else:
-        if isinstance(expr_type, NoneType):
+        if isinstance(expr_type, NoneType) or (
+          isinstance(expr_type, PrimitiveType) and expr_type.name == "none"
+        ):
           self.error(
             f"Cannot infer type of '{name}' from 'none' alone. Specify an "
             "optional type annotation.",
@@ -205,11 +268,16 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
       sym.loop_depth = self.loop_depth
       if self.current_function is None and not node.is_mutable:
         sym.is_constant_expr = True
-      if not node.is_mutable and (
-        (isinstance(prev_sym, VariableSymbol) and prev_sym.is_type_alias)
-        or self._is_struct_type_receiver(expr_node)
+      if (
+        not node.is_mutable
+        and val_type_node is None
+        and (
+          (isinstance(prev_sym, VariableSymbol) and prev_sym.is_type_alias)
+          or is_type_expr
+        )
       ):
         sym.is_type_alias = True
+        self.symbol_table.define_type(name, var_type)
       self.symbol_table.define(name, sym)
 
       self._propagate_binding_metadata(sym, expr_node, replace=False)
@@ -238,10 +306,27 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
             )
           if node.is_mutable:
             self._check_borrow_source_mutable(expr_node, node)
+            if (
+              declared_val_type is not None
+              and not is_void_type(declared_val_type)
+              and expr_type.is_compatible(declared_val_type)
+              and not is_invariant_compatible(expr_type, declared_val_type)
+            ):
+              reason = describe_invariance_mismatch(
+                expr_type, declared_val_type
+              )
+              suffix = f" ({reason})" if reason else ""
+              self.error(
+                f"Cannot mutably borrow expression of type '{expr_type}' as "
+                f"'var {name}: {declared_val_type}'{suffix}.",
+                node=node,
+              )
           canon_root, canon_path = self.canonicalize_lvalue_path(
             lval_path[0], lval_path[1]
           )
-          root_src = self.symbol_table.lookup(lval_path[0])
+          root_src = BorrowChecker.lookup_lvalue_root_symbol(
+            self.symbol_table, lval_path[0]
+          )
           if isinstance(root_src, VariableSymbol):
             sym.borrow_source_symbol = root_src
             sym.borrow_source_path = list(lval_path[1])
@@ -291,28 +376,27 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
         node=diag_node,
       )
       return
-    cur = expr_node
-    while isinstance(cur, (MemberAccessNode, IndexExprNode)):
-      if isinstance(cur, MemberAccessNode):
-        recv_type = self.node_types.get(cur.receiver)
-        if isinstance(recv_type, RefType):
-          recv_type = recv_type.inner_type
-        if isinstance(recv_type, StructType):
-          field_info = recv_type.fields.get(cur.member)
-          if field_info is not None and not field_info.is_mutable:
-            self.error(
-              f"Cannot mutably borrow immutable field '{cur.member}'.",
-              node=diag_node,
-            )
-            return
-        cur = cur.receiver
-      else:
-        cur = cur.array
-    if isinstance(cur, IdentifierNode):
-      root_sym = self.symbol_table.lookup(cur.name)
+    encap = self._find_encapsulated_field_in_chain(expr_node)
+    if encap is not None:
+      self._emit_encapsulation_error(encap[0], encap[1], diag_node)
+      return
+    immut = BorrowChecker.find_immutable_target_in_chain(self, expr_node)
+    if immut is not None:
+      immut_field, immut_owner = immut
+      self.error(
+        f"Cannot mutably borrow immutable field '{immut_field}' of "
+        f"'{immut_owner}'.",
+        node=diag_node,
+      )
+      return
+    lval = ArenaChecker.get_lvalue_path(self.symbol_table, expr_node)
+    if lval is not None:
+      root_sym = BorrowChecker.lookup_lvalue_root_symbol(
+        self.symbol_table, lval[0]
+      )
       if isinstance(root_sym, VariableSymbol) and not root_sym.is_mutable:
         self.error(
-          f"Cannot mutably borrow immutable variable '{cur.name}' into a "
+          f"Cannot mutably borrow immutable variable '{lval[0]}' into a "
           "'var' binding; use 'let' or 'copy' instead.",
           node=diag_node,
         )
@@ -495,6 +579,14 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
 
   def visit_AssignmentNode(self, node: AssignmentNode) -> None:
     """Type-checks single and multi-target assignments."""
+    if node.op != "=" and len(node.targets) > 1:
+      self.error(
+        f"Compound assignment operator '{node.op}' cannot be used with "
+        "multiple targets.",
+        node=node,
+      )
+      return
+
     target_types = []
     for t in node.targets:
       if (
@@ -549,11 +641,25 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
       zip(node.targets, target_types, rhs_types, strict=False)
     ):
       expr_node = node.exprs[0] if len(node.exprs) == 1 else node.exprs[i]
-      if not rhs_had_errors and self._is_void_call_result(expr_node, expr_type):
+      if self._is_type_expression(expr_node):
         self.error(
-          "Cannot assign void result of function call to target.",
-          node=node,
+          f"Cannot use type '{expr_type}' as a runtime value.",
+          node=expr_node,
         )
+      elif not rhs_had_errors and (
+        is_void_type(expr_type)
+        or self._is_void_call_result(expr_node, expr_type)
+      ):
+        if isinstance(expr_node, CallNode):
+          self.error(
+            "Cannot assign void result of function call to target.",
+            node=node,
+          )
+        else:
+          self.error(
+            "Cannot assign 'void' value to target.",
+            node=node,
+          )
       elif not expr_type.is_compatible(target_type):
         self.error(
           f"Cannot assign type '{expr_type}' to target of type "
@@ -576,6 +682,20 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
       self._check_value_ownership_transfer(expr_node, expr_type, node=node)
       self._update_assignment_target(target, target_type, expr_node, node)
 
+  def _has_optional_chaining(self, expr: ASTNode) -> bool:
+    """Returns True if any segment in a member/index chain uses `?.`."""
+    curr: ASTNode | None = expr
+    while curr is not None:
+      if isinstance(curr, MemberAccessNode):
+        if curr.is_optional:
+          return True
+        curr = curr.receiver
+      elif isinstance(curr, IndexExprNode):
+        curr = curr.array
+      else:
+        break
+    return False
+
   def _check_member_lvalue(self, node: MemberAccessNode) -> Type:
     """Validates mutability and encapsulation for a struct field lvalue."""
     if isinstance(node.receiver, MoveNode):
@@ -585,6 +705,14 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
         node=node,
       )
       return PrimitiveType("none")
+
+    if node.is_optional or self._has_optional_chaining(node.receiver):
+      self.error(
+        "Cannot assign through optional chaining '?.'; unwrap the optional "
+        "with 'if var' or 'guard var' first.",
+        node=node,
+      )
+      return ErrorType()
 
     if (
       self.is_in_init
@@ -604,14 +732,19 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
         "Cannot mutate through deeply immutable 'SharedRef'.", node=node
       )
       return PrimitiveType("none")
-    if node.is_optional and isinstance(receiver_type, OptionalType):
-      receiver_type = receiver_type.base_type
     if isinstance(receiver_type, RefType):
       receiver_type = receiver_type.inner_type
 
     if not isinstance(receiver_type, StructType):
       self.error("Property access target is not a struct.", node=node)
       return PrimitiveType("none")
+
+    if node.member == "__proto__":
+      self.error(
+        "Cannot assign to read-only '__proto__' property.",
+        node=node,
+      )
+      return ErrorType()
 
     if (
       receiver_type.get_static_field(node.member, self.symbol_table)
@@ -633,28 +766,11 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
       return PrimitiveType("none")
 
     # Imported structs with `__init__` enforce encapsulation outside their
-    # module.
-    if receiver_type.is_imported and "__init__" in receiver_type.methods:
-      is_same_module = False
-      if receiver_type.defining_module and self.source_file_path:
-        if os.path.abspath(receiver_type.defining_module) == os.path.abspath(
-          self.source_file_path
-        ):
-          is_same_module = True
-      if not is_same_module:
-        self.error(
-          f"Cannot mutate field '{node.member}' of encapsulated struct "
-          f"'{receiver_type.name}' outside its defining module; mutate via "
-          "methods instead.",
-          node=node,
-          code="E_ENCAPSULATED_FIELD_MUTATION",
-          hint=(
-            "Structs with '__init__' lock fields from external mutation. "
-            "Add a 'var func' mutator method or omit '__init__' and use "
-            "a plain data struct with a factory function."
-          ),
-        )
-        return field.field_type
+    # module across both direct and nested field assignments.
+    encap = self._find_encapsulated_field_in_chain(node)
+    if encap is not None:
+      self._emit_encapsulation_error(encap[0], encap[1], node)
+      return field.field_type
 
     # Inside `__init__` or `clone` blocks, `self` fields are assignable even if
     # `let`.
@@ -669,7 +785,7 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
           node=node,
         )
 
-    immut = self._find_immutable_field_in_chain(node.receiver)
+    immut = BorrowChecker.find_immutable_target_in_chain(self, node.receiver)
     if immut is not None:
       immut_field, immut_struct = immut
       self.error(
@@ -677,28 +793,37 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
         f"'{immut_field}' of '{immut_struct}'.",
         node=node,
       )
-
-    root = ArenaChecker.get_root_identifier(node.receiver)
-    if root is not None:
-      if root.name == "self":
-        self_sym = self.symbol_table.lookup("self")
-        if isinstance(self_sym, VariableSymbol) and not self_sym.is_mutable:
-          self.error(
-            f"Cannot mutate field '{node.member}' within an immutable method. "
-            "Declare the method with 'var func' to allow mutation of 'self'.",
-            node=node,
-          )
+    else:
+      lval = ArenaChecker.get_lvalue_path(self.symbol_table, node.receiver)
+      if lval is None:
+        self.error(
+          f"Cannot assign to field '{node.member}' on non-lvalue expression.",
+          node=node,
+        )
       else:
-        root_sym = self.symbol_table.lookup(root.name)
-        if isinstance(root_sym, VariableSymbol) and not root_sym.is_mutable:
-          kind = (
-            "Ref " if isinstance(root_sym.symbol_type, RefType) else "struct "
+        root_name = lval[0]
+        if root_name == "self":
+          self_sym = self.symbol_table.lookup("self")
+          if isinstance(self_sym, VariableSymbol) and not self_sym.is_mutable:
+            self.error(
+              f"Cannot mutate field '{node.member}' within an immutable "
+              "method. Declare the method with 'var func' to allow mutation "
+              "of 'self'.",
+              node=node,
+            )
+        else:
+          root_sym = BorrowChecker.lookup_lvalue_root_symbol(
+            self.symbol_table, root_name
           )
-          self.error(
-            f"Cannot mutate field '{node.member}' of constant {kind}"
-            f"variable '{root.name}'.",
-            node=node,
-          )
+          if isinstance(root_sym, VariableSymbol) and not root_sym.is_mutable:
+            kind = (
+              "Ref " if isinstance(root_sym.symbol_type, RefType) else "struct "
+            )
+            self.error(
+              f"Cannot mutate field '{node.member}' of constant {kind}"
+              f"variable '{root_name}'.",
+              node=node,
+            )
 
     return field.field_type
 
@@ -706,6 +831,14 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
     """Validates mutability and index types for an Array or Map subscript
     lvalue.
     """
+    if self._has_optional_chaining(node.array):
+      self.error(
+        "Cannot assign through optional chaining '?.'; unwrap the optional "
+        "with 'if var' or 'guard var' first.",
+        node=node,
+      )
+      return ErrorType()
+
     container_type = self.visit(node.array)
     if self.has_shared_ref_base(node.array):
       self.error(
@@ -717,7 +850,10 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
 
     if isinstance(container_type, (ArrayType, MapType)):
       is_array = isinstance(container_type, ArrayType)
-      immut = self._find_immutable_field_in_chain(node.array)
+      encap = self._find_encapsulated_field_in_chain(node.array)
+      if encap is not None:
+        self._emit_encapsulation_error(encap[0], encap[1], node)
+      immut = BorrowChecker.find_immutable_target_in_chain(self, node.array)
       if immut is not None:
         immut_field, immut_struct = immut
         noun = "index" if is_array else "key"
@@ -726,28 +862,39 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
           f"'{immut_field}' of '{immut_struct}'.",
           node=node,
         )
-      root = ArenaChecker.get_root_identifier(node.array)
-      if root is not None:
-        root_sym = self.symbol_table.lookup(root.name)
-        if isinstance(root_sym, VariableSymbol) and not root_sym.is_mutable:
-          if root.name == "self":
-            self.error(
-              "Cannot mutate collection element within an immutable method. "
-              "Declare the method with 'var func' to allow mutation of 'self'.",
-              node=node,
-            )
-          else:
-            noun = "index" if is_array else "key"
-            default_kind = "array " if is_array else "map "
-            kind = (
-              "Ref "
-              if isinstance(root_sym.symbol_type, RefType)
-              else default_kind
-            )
-            self.error(
-              f"Cannot assign to {noun} of constant {kind}'{root_sym.name}'.",
-              node=node,
-            )
+      else:
+        lval = ArenaChecker.get_lvalue_path(self.symbol_table, node.array)
+        if lval is None:
+          noun = "index" if is_array else "key"
+          self.error(
+            f"Cannot assign to {noun} of non-lvalue expression.",
+            node=node,
+          )
+        else:
+          root_name = lval[0]
+          root_sym = BorrowChecker.lookup_lvalue_root_symbol(
+            self.symbol_table, root_name
+          )
+          if isinstance(root_sym, VariableSymbol) and not root_sym.is_mutable:
+            if root_name == "self":
+              self.error(
+                "Cannot mutate collection element within an immutable method. "
+                "Declare the method with 'var func' to allow mutation of "
+                "'self'.",
+                node=node,
+              )
+            else:
+              noun = "index" if is_array else "key"
+              default_kind = "array " if is_array else "map "
+              kind = (
+                "Ref "
+                if isinstance(root_sym.symbol_type, RefType)
+                else default_kind
+              )
+              self.error(
+                f"Cannot assign to {noun} of constant {kind}'{root_name}'.",
+                node=node,
+              )
 
       index_type = self.visit(node.index)
       if is_array:
@@ -805,6 +952,13 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
         self.error(
           f"Cannot reassign borrowed local variable '{node.name}'; mutate "
           f"fields on '{node.name}' or assign to the source directly.",
+          node=node,
+        )
+        return sym.symbol_type
+      if sym.is_parameter and isinstance(sym.symbol_type, TraitType):
+        self.error(
+          f"Cannot reassign 'var' trait parameter '{node.name}' directly; "
+          "invoke mutating trait methods on it instead.",
           node=node,
         )
         return sym.symbol_type
@@ -924,16 +1078,21 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
     for idx, (act, exp) in enumerate(
       zip(actual_ret_types, expected_ret_types, strict=False)
     ):
-      if not act.is_compatible(exp):
-        self.error(
-          f"Cannot return value of type '{act}' for return value #{idx + 1} "
-          f"(expected '{exp}')."
-        )
       ret_expr_node = (
         node.expressions[0]
         if len(node.expressions) == 1
         else node.expressions[idx]
       )
+      if self._is_type_expression(ret_expr_node):
+        self.error(
+          f"Cannot return type '{act}' as a runtime value.",
+          node=ret_expr_node,
+        )
+      elif not act.is_compatible(exp):
+        self.error(
+          f"Cannot return value of type '{act}' for return value #{idx + 1} "
+          f"(expected '{exp}')."
+        )
       self._check_return_ownership_transfer(ret_expr_node, act, node=node)
 
     for ret_expr in node.expressions:
@@ -958,14 +1117,21 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
       expr_nodes = node.expressions or []
       actual_types = [self.visit(e) for e in expr_nodes]
       for e_node, a_type in zip(expr_nodes, actual_types, strict=False):
+        if self._is_type_expression(e_node):
+          self.error(
+            f"Cannot yield type '{a_type}' as a runtime value.",
+            node=e_node,
+          )
         self._check_value_ownership_transfer(e_node, a_type, node=node)
+      ArenaChecker.record_match_yield_arena_deps(self, node)
+      BorrowChecker.record_match_yield_borrows(self, node)
 
       if len(actual_types) == 1:
         self._match_stack[-1].append(actual_types[0])
       elif len(actual_types) > 1:
         self._match_stack[-1].append(MultiReturnType(actual_types))
       else:
-        self._match_stack[-1].append(PrimitiveType("none"))
+        self._match_stack[-1].append(NoneType())
       return
 
     if not self.current_function:
@@ -1020,6 +1186,11 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
     )
     actual_types = [self.visit(e) for e in expr_nodes]
     for e_node, a_type in zip(expr_nodes, actual_types, strict=False):
+      if self._is_type_expression(e_node):
+        self.error(
+          f"Cannot yield type '{a_type}' as a runtime value.",
+          node=e_node,
+        )
       self._check_value_ownership_transfer(e_node, a_type, node=node)
       ArenaChecker.validate_stack_borrow_return_escape(
         self.symbol_table,
@@ -1038,9 +1209,7 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
         )
       elif len(actual_types) == 1:
         act = actual_types[0]
-        if not isinstance(act, NoneType) and not (
-          isinstance(act, PrimitiveType) and act.name in ("none", "void")
-        ):
+        if not is_void_or_none_return(act):
           self.error(
             f"Cannot yield value of type '{act}' in Coroutine<void>; use bare "
             "'yield;'.",

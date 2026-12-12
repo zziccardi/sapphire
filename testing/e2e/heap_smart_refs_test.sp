@@ -87,7 +87,8 @@ func test_shared_ref_in_maps_with_trait_fields_and_aliases(): int {
   cache.entries["path/hero"] = move asset;
 
   if let h ?= cache.entries.get("hero") {
-    cache.entries["player"] = h.share();
+    let alias = h.share();
+    cache.entries["player"] = move alias;
   }
 
   var total = 0;

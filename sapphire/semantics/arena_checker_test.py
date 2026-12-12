@@ -800,3 +800,190 @@ class TestArenaChecker(unittest.TestCase):
       is_local_scope_fn=lambda _sc: True,
     )
     self.assertTrue(any("moved or reassigned Arena" in e for e in errs))
+
+  def _check_source(self, source: str) -> None:
+    from antlr4 import CommonTokenStream, InputStream
+
+    from sapphire.parser.ast_builder import ASTBuilder
+    from sapphire.parser.gen.SapphireLexer import SapphireLexer
+    from sapphire.parser.gen.SapphireParser import SapphireParser
+    from sapphire.semantics.type_checker import TypeChecker
+
+    stream = CommonTokenStream(SapphireLexer(InputStream(source)))
+    parser = SapphireParser(stream)
+    tree = parser.program()
+    self.assertEqual(parser.getNumberOfSyntaxErrors(), 0)
+    ast = ASTBuilder().visit(tree)
+    TypeChecker().check(ast)
+
+  def _expect_source_error(self, source: str, expected_substr: str) -> None:
+    from sapphire.semantics.type_checker import SemanticError
+
+    with self.assertRaises(SemanticError) as ctx:
+      self._check_source(source)
+    self.assertIn(expected_substr, str(ctx.exception))
+
+  def test_sem9_match_block_arm_local_bindings_and_loops_arena_escape(self):
+    self._expect_source_error(
+      """
+      proto Goblin { var hp: int = 10; }
+      func escape(flag: bool): Goblin {
+        var a = Arena();
+        return match flag {
+          true -> { let g = Goblin { hp = 1 } in a; yield g; },
+          false -> { let g = Goblin { hp = 2 } in a; yield g; },
+        };
+      }
+      """,
+      "local arena 'a'",
+    )
+
+    self._expect_source_error(
+      """
+      proto Goblin { var hp: int = 10; }
+      func escape_while(flag: bool): Goblin {
+        var a = Arena();
+        let g = Goblin { hp = 1 } in a;
+        return match flag {
+          true -> { while true { yield g; } yield g; },
+          false -> g,
+        };
+      }
+      """,
+      "local arena 'a'",
+    )
+
+    self._expect_source_error(
+      """
+      proto Goblin { var hp: int = 10; }
+      func escape_guard(flag: bool, opt: Goblin?): Goblin {
+        var a = Arena();
+        return match flag {
+          true -> {
+            let fallback = Goblin { hp = 1 } in a;
+            guard let g ?= opt else { yield fallback; }
+            yield g;
+          },
+          false -> Goblin { hp = 2 } in a,
+        };
+      }
+      """,
+      "local arena 'a'",
+    )
+
+    self._expect_source_error(
+      """
+      proto Goblin { var hp: int = 10; }
+      func escape_arm_arena(flag: bool): Goblin {
+        var outer_a = Arena();
+        let out = match flag {
+          true -> {
+            var arm_a = Arena();
+            let g = Goblin { hp = 1 } in arm_a;
+            yield g;
+          },
+          false -> Goblin { hp = 2 } in outer_a,
+        };
+        return out;
+      }
+      """,
+      "arm_a",
+    )
+
+  def test_sem10_lambda_param_arena_and_function_param_escapes(self):
+    self._expect_source_error(
+      """
+      proto Goblin { var hp: int = 10; }
+      var global_cb: (() -> int)? = none;
+      func leak(g: Goblin) {
+        global_cb = () -> g.hp;
+      }
+      """,
+      "module-level global 'global_cb'",
+    )
+
+    self._expect_source_error(
+      """
+      proto Goblin { var hp: int = 10; }
+      func leak(g: Goblin) {
+        let r = Ref(() -> g.hp);
+        let _ = r;
+      }
+      """,
+      "Ref",
+    )
+
+    self._expect_source_error(
+      """
+      var global_fn: (() -> int)? = none;
+      func stash(f: () -> int) {
+        global_fn = f;
+      }
+      """,
+      "module-level global 'global_fn'",
+    )
+
+    self._expect_source_error(
+      """
+      func stash(f: () -> int) {
+        let r = Ref(f);
+        let _ = r;
+      }
+      """,
+      "Ref",
+    )
+
+    # Stateless functions and non-capturing lambdas remain allowed in Ref
+    self._check_source(
+      """
+      func top(): int { return 42; }
+      func ok() {
+        let r1 = Ref(top);
+        let r2 = Ref(() -> 42);
+      }
+      """
+    )
+
+  def test_sem11_ternary_rvo_mixed_arena_owners_and_frozen_arena_alloc(self):
+    self._expect_source_error(
+      """
+      proto Goblin { var hp: int = 10; }
+      struct Holder { var arena: Arena; var g: Goblin? = none; }
+      func bad(cond: bool): Holder {
+        var h1 = Holder { arena = Arena() };
+        var h2 = Holder { arena = Arena() };
+        h2.g = Goblin { hp = 1 } in h1.arena;
+        return cond ? move h1 : move h2;
+      }
+      """,
+      "Arena 'h1'",
+    )
+
+    # Independent self-owned arenas on both ternary branches remain valid
+    self._check_source(
+      """
+      proto Goblin { var hp: int = 10; }
+      struct Holder { var arena: Arena; var g: Goblin? = none; }
+      func ok(cond: bool): Holder {
+        var h1 = Holder { arena = Arena() };
+        var h2 = Holder { arena = Arena() };
+        h1.g = Goblin { hp = 1 } in h1.arena;
+        h2.g = Goblin { hp = 2 } in h2.arena;
+        return cond ? move h1 : move h2;
+      }
+      """
+    )
+
+    self._expect_source_error(
+      """
+      proto Goblin { var hp: int = 10; }
+      func bad() {
+        var arenas: [Arena] = [Arena()];
+        for a in arenas {
+          let g = Goblin { hp = 1 } in arenas[0];
+          let _ = g.hp;
+        }
+      }
+      """,
+      "frozen",
+    )

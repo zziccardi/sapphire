@@ -32,6 +32,7 @@ from sapphire.semantics.semantic_context import (
   StructInitializerPlan,
 )
 from sapphire.semantics.symbol_table import (
+  VOID_TYPE,
   ArenaType,
   ArrayType,
   EnumType,
@@ -40,6 +41,7 @@ from sapphire.semantics.symbol_table import (
   FunctionType,
   InferredType,
   MapType,
+  MultiReturnType,
   NoneType,
   OptionalType,
   PrimitiveType,
@@ -49,6 +51,8 @@ from sapphire.semantics.symbol_table import (
   StructType,
   Type,
   VariableSymbol,
+  is_void_or_none_return,
+  is_void_type,
 )
 
 if TYPE_CHECKING:
@@ -75,7 +79,17 @@ class ExprVisitorMixin(_TypeCheckerBase):
   def visit_InterpolatedStringNode(self, node: InterpolatedStringNode) -> Type:
     for part in node.parts:
       t = self.visit(part)
-      if isinstance(t, StructType):
+      if self._is_type_expression(part):
+        self.error(
+          f"Cannot interpolate type '{t}' as a runtime value into string.",
+          node=part,
+        )
+      elif is_void_type(t):
+        self.error(
+          "Cannot interpolate 'void' expression into string.",
+          node=part,
+        )
+      elif isinstance(t, StructType):
         self.error(
           f"Cannot interpolate struct type '{t.name}' directly into string."
           " Call a string conversion method explicitly."
@@ -189,6 +203,18 @@ class ExprVisitorMixin(_TypeCheckerBase):
     right = self.visit(node.right)
     if isinstance(left, ErrorType) or isinstance(right, ErrorType):
       return ErrorType()
+    if self._is_type_expression(node.left):
+      self.error(
+        f"Cannot use type '{left}' as a runtime value in '{node.op}'.",
+        node=node.left,
+      )
+      return ErrorType()
+    if self._is_type_expression(node.right):
+      self.error(
+        f"Cannot use type '{right}' as a runtime value in '{node.op}'.",
+        node=node.right,
+      )
+      return ErrorType()
 
     # Coalescing operator
     if node.op == "??":
@@ -198,6 +224,12 @@ class ExprVisitorMixin(_TypeCheckerBase):
         )
         return left
       base_type = left.base_type
+      if is_void_type(right):
+        self.error(
+          "Fallback operand of '??' cannot have type 'void'.",
+          node=node.right,
+        )
+        return base_type
       if isinstance(right, NoneType) or (
         isinstance(right, PrimitiveType) and right.name == "none"
       ):
@@ -239,6 +271,12 @@ class ExprVisitorMixin(_TypeCheckerBase):
 
     # Comparison operators
     if node.op in ("==", "!="):
+      if is_void_type(left) or is_void_type(right):
+        self.error(
+          f"Cannot compare 'void' expressions using '{node.op}'.",
+          node=node,
+        )
+        return PrimitiveType("bool")
       # Sapphire allows comparing compatible types
       if not left.is_compatible(right) and not right.is_compatible(left):
         self.error(
@@ -312,7 +350,12 @@ class ExprVisitorMixin(_TypeCheckerBase):
       cond_type = self.visit(node.condition)
     finally:
       self.expected_type = old_expected
-    if cond_type != PrimitiveType("bool"):
+    if self._is_type_expression(node.condition):
+      self.error(
+        f"Cannot use type '{cond_type}' as a ternary condition.",
+        node=node.condition,
+      )
+    elif cond_type != PrimitiveType("bool"):
       self.error(
         f"Ternary condition must be of type 'bool', got '{cond_type}'."
       )
@@ -324,6 +367,26 @@ class ExprVisitorMixin(_TypeCheckerBase):
     false_type = self.visit(node.false_expr)
     false_moved = set(self.moved_symbols)
     self._restore_moved_symbols(true_moved | false_moved)
+
+    if self._is_type_expression(node.true_expr):
+      self.error(
+        f"Cannot use type '{true_type}' as a runtime value in ternary branch.",
+        node=node.true_expr,
+      )
+      return ErrorType()
+    if self._is_type_expression(node.false_expr):
+      self.error(
+        f"Cannot use type '{false_type}' as a runtime value in ternary branch.",
+        node=node.false_expr,
+      )
+      return ErrorType()
+
+    if is_void_type(true_type) or is_void_type(false_type):
+      self.error(
+        "Ternary expression branches cannot have type 'void'.",
+        node=node,
+      )
+      return VOID_TYPE
 
     widened = self._widen_types(true_type, false_type)
     if widened is not None:
@@ -337,6 +400,18 @@ class ExprVisitorMixin(_TypeCheckerBase):
 
   def visit_UnaryOpNode(self, node: UnaryOpNode) -> Type:
     expr_type = self.visit(node.expr)
+    if self._is_type_expression(node.expr):
+      self.error(
+        f"Cannot apply unary operator '{node.op}' to type '{expr_type}'.",
+        node=node.expr,
+      )
+      return ErrorType()
+    if is_void_type(expr_type):
+      self.error(
+        f"Cannot apply unary operator '{node.op}' to 'void' expression.",
+        node=node,
+      )
+      return ErrorType()
     if node.op in ("-", "+"):
       if isinstance(expr_type, PrimitiveType) and expr_type.name in (
         "int",
@@ -361,6 +436,22 @@ class ExprVisitorMixin(_TypeCheckerBase):
     expr_type = self.visit(node.expr)
     target_type = self._resolve_type_node(node.target_type)
 
+    if self._is_type_expression(node.expr):
+      self.error(
+        f"Cannot cast type '{expr_type}' as a runtime value.",
+        node=node.expr,
+        code="E_INVALID_CAST",
+      )
+      return target_type
+
+    if is_void_type(expr_type) or is_void_type(target_type):
+      self.error(
+        f"Cannot cast type '{expr_type}' to '{target_type}'.",
+        node=node,
+        code="E_INVALID_CAST",
+      )
+      return ErrorType()
+
     if expr_type.is_compatible(target_type):
       return target_type
 
@@ -375,11 +466,17 @@ class ExprVisitorMixin(_TypeCheckerBase):
     if is_expr_num and is_target_num:
       return target_type
 
-    if isinstance(expr_type, EnumType) and (
-      isinstance(target_type, StringType)
-      or (isinstance(target_type, PrimitiveType) and target_type.name == "int")
-    ):
-      return target_type
+    if isinstance(expr_type, EnumType):
+      if isinstance(target_type, StringType):
+        return target_type
+      if isinstance(target_type, PrimitiveType) and target_type.name == "int":
+        if expr_type.value_type != "int":
+          self.error(
+            f"Cannot cast string-backed enum '{expr_type.name}' to 'int'.",
+            node=node,
+            code="E_INVALID_CAST",
+          )
+        return target_type
 
     if isinstance(expr_type, StringType):
       if isinstance(target_type, PrimitiveType) and target_type.name in (
@@ -412,6 +509,12 @@ class ExprVisitorMixin(_TypeCheckerBase):
 
   def visit_CloneNode(self, node: CloneNode) -> Type:
     expr_type = self.visit(node.expr)
+    if self._is_type_expression(node.expr):
+      self.error(
+        f"Cannot clone type '{expr_type}'; 'clone' requires a proto instance.",
+        node=node,
+      )
+      return ErrorType()
     if not isinstance(expr_type, StructType):
       self.error("Clone expression target must be a struct instance.")
       return PrimitiveType("none")
@@ -571,6 +674,18 @@ class ExprVisitorMixin(_TypeCheckerBase):
 
   def visit_CopyNode(self, node: CopyNode) -> Type:
     expr_type = self.visit(node.expr)
+    if self._is_type_expression(node.expr):
+      self.error(
+        f"Cannot copy type '{expr_type}'; 'copy' requires a runtime value.",
+        node=node,
+      )
+      return ErrorType()
+    if is_void_type(expr_type):
+      self.error(
+        "Cannot copy 'void' expression.",
+        node=node,
+      )
+      return ErrorType()
     if (
       isinstance(node.expr, IdentifierNode)
       and node.expr.name == "self"
@@ -704,6 +819,12 @@ class ExprVisitorMixin(_TypeCheckerBase):
       seen_param_names.add(p.name)
       if p.param_type:
         ptype = self._resolve_type_node(p.param_type)
+        if is_void_type(ptype):
+          self.error(
+            f"Lambda parameter '{p.name}' cannot have type 'void'.",
+            node=node,
+          )
+          ptype = ErrorType()
       elif (
         expected_func
         and isinstance(expected_func, FunctionType)
@@ -725,25 +846,41 @@ class ExprVisitorMixin(_TypeCheckerBase):
     old_func = self.current_function
     old_func_scope = self.current_function_scope
     old_expected = self.expected_type
+    old_is_in_init = self.is_in_init
+    old_is_in_clone_init = self.is_in_clone_init
+    old_loop_depth = self.loop_depth
+    old_match_stack = self._match_stack
     declared_ret = (
       self._resolve_type_node(node.return_type) if node.return_type else None
     )
     expected_ret = declared_ret
-    if expected_ret is None and isinstance(expected_func, FunctionType):
+    if expected_ret is not None and is_void_or_none_return(expected_ret):
+      expected_ret = None
+    if (
+      expected_ret is None
+      and declared_ret is None
+      and isinstance(expected_func, FunctionType)
+    ):
       cand_ret = expected_func.return_type
-      if not isinstance(cand_ret, (InferredType, NoneType)) and not (
-        isinstance(cand_ret, PrimitiveType)
-        and cand_ret.name in ("none", "void")
+      if not isinstance(cand_ret, InferredType) and not is_void_or_none_return(
+        cand_ret
       ):
         expected_ret = cand_ret
 
     lambda_sym = FunctionSymbol("<lambda>", None)
-    lambda_sym.return_types = [expected_ret] if expected_ret else []
+    if isinstance(expected_ret, MultiReturnType):
+      lambda_sym.return_types = list(expected_ret.types)
+    else:
+      lambda_sym.return_types = [expected_ret] if expected_ret else []
     self.current_function = lambda_sym
     self.current_function_scope = self.symbol_table.current_scope
     self.expected_type = (
       None if isinstance(node.body, BlockNode) else expected_ret
     )
+    self.is_in_init = False
+    self.is_in_clone_init = False
+    self.loop_depth = 0
+    self._match_stack = []
 
     try:
       body_type = self.visit(node.body)
@@ -751,11 +888,8 @@ class ExprVisitorMixin(_TypeCheckerBase):
         check_ret = declared_ret or expected_ret
         if (
           check_ret is not None
-          and not isinstance(check_ret, (NoneType, InferredType))
-          and not (
-            isinstance(check_ret, PrimitiveType)
-            and check_ret.name in ("none", "void")
-          )
+          and not isinstance(check_ret, InferredType)
+          and not is_void_or_none_return(check_ret)
         ):
           from sapphire.semantics.symbol_table import CoroutineType
 
@@ -768,7 +902,12 @@ class ExprVisitorMixin(_TypeCheckerBase):
               )
       else:
         eff_ret = declared_ret if declared_ret is not None else body_type
-        if declared_ret is not None and not body_type.is_compatible(
+        if self._is_type_expression(node.body):
+          self.error(
+            f"Cannot return type '{body_type}' as a runtime value from lambda.",
+            node=node.body,
+          )
+        elif declared_ret is not None and not body_type.is_compatible(
           declared_ret
         ):
           self.error(
@@ -776,7 +915,9 @@ class ExprVisitorMixin(_TypeCheckerBase):
             f"return type '{declared_ret}'.",
             node=node,
           )
-        if not isinstance(eff_ret, (NoneType, InferredType)):
+        if not isinstance(eff_ret, InferredType) and not is_void_or_none_return(
+          eff_ret
+        ):
           self._check_return_ownership_transfer(
             node.body, eff_ret, node=node
           )
@@ -798,14 +939,18 @@ class ExprVisitorMixin(_TypeCheckerBase):
       self.expected_type = old_expected
       self.current_function = old_func
       self.current_function_scope = old_func_scope
+      self.is_in_init = old_is_in_init
+      self.is_in_clone_init = old_is_in_clone_init
+      self.loop_depth = old_loop_depth
+      self._match_stack = old_match_stack
 
     # Resolve any InferredType placeholders: if the body produced a concrete
     # return type, use it to back-fill params that remained unconstrained.
     resolved_param_types: list[Type] = []
     for p, pt in zip(node.parameters, param_types, strict=False):
       if isinstance(pt, InferredType):
-        if not isinstance(body_type, (NoneType, InferredType)) and not (
-          isinstance(body_type, PrimitiveType) and body_type.name == "none"
+        if not isinstance(body_type, InferredType) and not (
+          is_void_or_none_return(body_type)
         ):
           resolved_param_types.append(body_type)
         else:
@@ -822,7 +967,7 @@ class ExprVisitorMixin(_TypeCheckerBase):
     ret_type = (
       body_type
       if not isinstance(node.body, BlockNode)
-      else (expected_ret or PrimitiveType("none"))
+      else (expected_ret or VOID_TYPE)
     )
     if node.return_type:
       ret_type = declared_ret or self._resolve_type_node(node.return_type)
@@ -885,6 +1030,16 @@ class ExprVisitorMixin(_TypeCheckerBase):
       self.expected_type = old_expected
 
     for elem_node, etype in zip(node.elements, elem_types, strict=False):
+      if self._is_type_expression(elem_node):
+        self.error(
+          f"Cannot store type '{etype}' as a runtime value in array literal.",
+          node=elem_node,
+        )
+      elif is_void_type(etype):
+        self.error(
+          "Cannot store 'void' expression in array literal.",
+          node=elem_node,
+        )
       self._check_value_ownership_transfer(elem_node, etype, node=elem_node)
     if expected_arr is not None:
       target_elem = expected_arr.element_type
@@ -958,8 +1113,23 @@ class ExprVisitorMixin(_TypeCheckerBase):
     ):
       self._check_value_ownership_transfer(entry.key, ktype, node=entry.key)
       self._check_value_ownership_transfer(entry.value, vtype, node=entry.value)
-      if not is_valid_key_type(ktype):
+      if self._is_type_expression(entry.key):
+        self.error(
+          f"Cannot use type '{ktype}' as a map key.",
+          node=entry.key,
+        )
+      elif not is_valid_key_type(ktype):
         self.error("Map key must be a string, int, or enum.")
+      if self._is_type_expression(entry.value):
+        self.error(
+          f"Cannot store type '{vtype}' as a runtime value in map literal.",
+          node=entry.value,
+        )
+      elif is_void_type(vtype):
+        self.error(
+          "Cannot store 'void' expression as a map value.",
+          node=entry.value,
+        )
 
     if expected_map is not None:
       for ktype, vtype in zip(key_types, val_types, strict=False):
@@ -1037,9 +1207,21 @@ class ExprVisitorMixin(_TypeCheckerBase):
       )
       return PrimitiveType("none")
     container_type = self.visit(node.array)
+    if self._is_type_expression(node.array):
+      self.error(
+        f"Cannot index into type '{container_type}'.",
+        node=node.array,
+      )
+      return ErrorType()
     if isinstance(container_type, (RefType, SharedRefType)):
       container_type = container_type.inner_type
     index_type = self.visit(node.index)
+    if self._is_type_expression(node.index):
+      self.error(
+        f"Cannot use type '{index_type}' as an index expression.",
+        node=node.index,
+      )
+      return ErrorType()
 
     if isinstance(container_type, ArrayType):
       if index_type != PrimitiveType("int"):
@@ -1089,23 +1271,7 @@ class ExprVisitorMixin(_TypeCheckerBase):
         )
         return PrimitiveType("none")
 
-    def _struct_has_init(
-      st: StructType, _visited: set[int] | None = None
-    ) -> bool:
-      seen = _visited if _visited is not None else set()
-      if id(st) in seen:
-        return False
-      seen.add(id(st))
-      if "__init__" in st.methods:
-        return True
-      if st.parent_names:
-        for p_name in st.parent_names:
-          p_type = self.symbol_table.lookup_type(p_name)
-          if isinstance(p_type, StructType) and _struct_has_init(p_type, seen):
-            return True
-      return False
-
-    if _struct_has_init(struct_type):
+    if self._struct_has_init(struct_type):
       self.error(
         f"Cannot use literal initializer for struct '{raw_name}' because it "
         "defines an '__init__' constructor. Use constructor call syntax "
@@ -1193,7 +1359,13 @@ class ExprVisitorMixin(_TypeCheckerBase):
         field_arg.expr, expr_type, node=field_arg.expr
       )
 
-      if not expr_type.is_compatible(expected_type):
+      if self._is_type_expression(field_arg.expr):
+        self.error(
+          f"Cannot initialize field '{field_name}' with type '{expr_type}' as "
+          "a runtime value.",
+          node=field_arg.expr,
+        )
+      elif not expr_type.is_compatible(expected_type):
         self.error(
           f"Field '{field_name}' in struct '{node.struct_name}' initializer "
           f"has type '{expr_type}', but expected '{expected_type}'."
