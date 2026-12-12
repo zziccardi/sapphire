@@ -22,7 +22,9 @@ class TestTypeCheckerTraits(TypeCheckerTestBase, unittest.TestCase):
     """
     with self.assertRaises(SemanticError) as context:
       self._check(code)
-    self.assertIn("does not implement trait method 'resolve'", str(context.exception))
+    self.assertIn(
+      "does not implement trait method 'resolve'", str(context.exception)
+    )
 
   def test_trait_signature_mismatch(self):
     """Enforces that impl methods of a trait must match trait signatures exactly."""
@@ -108,7 +110,10 @@ class TestTypeCheckerTraits(TypeCheckerTestBase, unittest.TestCase):
     """
     with self.assertRaises(SemanticError) as ctx:
       self._check(code_invalid)
-    self.assertIn("Argument type mismatch at position 1. Expected 'trait Printable', got 'NonPrintable'.", str(ctx.exception))
+    self.assertIn(
+      "Argument type mismatch at position 1. Expected 'trait Printable', got 'NonPrintable'.",
+      str(ctx.exception),
+    )
 
     # 3. Optional trait subtyping
     code_optional = """
@@ -189,7 +194,10 @@ class TestTypeCheckerTraits(TypeCheckerTestBase, unittest.TestCase):
     """
     with self.assertRaises(SemanticError) as ctx:
       self._check(code_invalid_elem)
-    self.assertIn("Array element of type 'int' is not compatible with expected element type 'trait Describable'.", str(ctx.exception))
+    self.assertIn(
+      "Array element of type 'int' is not compatible with expected element type 'trait Describable'.",
+      str(ctx.exception),
+    )
 
   def test_impl_method_multiple_return_values(self):
     """Verifies that impl methods returning multiple values type check correctly and enforce return counts/types."""
@@ -220,7 +228,10 @@ class TestTypeCheckerTraits(TypeCheckerTestBase, unittest.TestCase):
         }
       }
       """)
-    self.assertIn("Function expected 2 return value(s), but return statement provided 1 value(s).", str(ctx.exception))
+    self.assertIn(
+      "Function expected 2 return value(s), but return statement provided 1 value(s).",
+      str(ctx.exception),
+    )
 
     # 3. Return type mismatch in impl method
     with self.assertRaises(SemanticError) as ctx:
@@ -235,7 +246,10 @@ class TestTypeCheckerTraits(TypeCheckerTestBase, unittest.TestCase):
         }
       }
       """)
-    self.assertIn("Cannot return value of type 'String' for return value #2 (expected 'int').", str(ctx.exception))
+    self.assertIn(
+      "Cannot return value of type 'String' for return value #2 (expected 'int').",
+      str(ctx.exception),
+    )
 
   def test_default_parameter_ordering_trait(self):
     """Verifies that non-default parameters following default parameters in trait methods raise a semantic error."""
@@ -245,7 +259,10 @@ class TestTypeCheckerTraits(TypeCheckerTestBase, unittest.TestCase):
         func bad_method(opt: int = 0, req: int);
       }
       """)
-    self.assertIn("Parameter without a default value 'req' cannot follow a parameter with a default value.", str(ctx.exception))
+    self.assertIn(
+      "Parameter without a default value 'req' cannot follow a parameter with a default value.",
+      str(ctx.exception),
+    )
 
   def test_nominal_trait_conformance_and_inheritance(self):
     """Verifies that trait conformance requires explicit nominal impl (or inherited parent impl)."""
@@ -271,7 +288,10 @@ class TestTypeCheckerTraits(TypeCheckerTestBase, unittest.TestCase):
         hear(d);
       }
       """)
-    self.assertIn("Argument type mismatch at position 1. Expected 'trait Speaker', got 'Duck'.", str(ctx.exception))
+    self.assertIn(
+      "Argument type mismatch at position 1. Expected 'trait Speaker', got 'Duck'.",
+      str(ctx.exception),
+    )
 
     # 2. Child struct inheriting from parent that nominally implements trait is accepted
     self._check("""
@@ -339,7 +359,9 @@ class TestTypeCheckerTraits(TypeCheckerTestBase, unittest.TestCase):
         };
       }
       """)
-    self.assertIn("Inconsistent value types in map literal.", str(ctx.exception))
+    self.assertIn(
+      "Inconsistent value types in map literal.", str(ctx.exception)
+    )
 
   def test_phase3_function_mutability_traits_aliasing_nll_and_scanners(self):
     """Verifies FunctionType param_mutabilities, trait modifiers/receivers, var primitives, closure aliasing, proto_ancestors, NLL, and scanners."""
@@ -550,7 +572,9 @@ class TestTypeCheckerTraits(TypeCheckerTestBase, unittest.TestCase):
       }
       struct C: A, B {}
       """)
-    self.assertIn("Ambiguous inherited trait method 'greet'", str(ctx.exception))
+    self.assertIn(
+      "Ambiguous inherited trait method 'greet'", str(ctx.exception)
+    )
 
     # 3. Disambiguating multi-parent conflict via override -> valid
     self._check("""
@@ -609,7 +633,10 @@ class TestTypeCheckerTraits(TypeCheckerTestBase, unittest.TestCase):
         }
       }
       """)
-    self.assertIn("Cannot invoke mutating method 'mutate' on constant variable 'self'", str(ctx.exception))
+    self.assertIn(
+      "Cannot invoke mutating method 'mutate' on constant variable 'self'",
+      str(ctx.exception),
+    )
 
     # 3. Broken default body is rejected even with ZERO implementors
     with self.assertRaises(SemanticError) as ctx2:
@@ -620,7 +647,10 @@ class TestTypeCheckerTraits(TypeCheckerTestBase, unittest.TestCase):
         }
       }
       """)
-    self.assertIn("Cannot return value of type 'String' for return value #1 (expected 'int').", str(ctx2.exception))
+    self.assertIn(
+      "Cannot return value of type 'String' for return value #1 (expected 'int').",
+      str(ctx2.exception),
+    )
 
     # 4. Overriding a trait default in inherent `impl Struct` is rejected
     with self.assertRaises(SemanticError) as ctx3:
@@ -634,7 +664,9 @@ class TestTypeCheckerTraits(TypeCheckerTestBase, unittest.TestCase):
       }
       impl Hook for State {}
       """)
-    self.assertIn("conflicts with default method of trait 'Hook'", str(ctx3.exception))
+    self.assertIn(
+      "conflicts with default method of trait 'Hook'", str(ctx3.exception)
+    )
 
     # 5. Overriding a trait default in `impl Trait for Struct` succeeds
     self._check("""
@@ -765,6 +797,80 @@ class TestTypeCheckerTraits(TypeCheckerTestBase, unittest.TestCase):
     }
     func main() {}
     """)
+
+
+class TestGenericAndTraitResolverDiagnostics(
+  TypeCheckerTestBase, unittest.TestCase
+):
+  """Exercises type-resolver diagnostics for generics and protos."""
+
+  def _fails(self, code: str, message: str) -> None:
+    """Asserts that checking `code` raises an error containing `message`."""
+    with self.assertRaises(SemanticError) as context:
+      self._check(code)
+    self.assertIn(message, str(context.exception))
+
+  def test_generic_trait_impl_arity_mismatch(self):
+    """`impl Trait<A, B>` against a one-parameter trait is rejected."""
+    self._fails(
+      """
+      trait Cont<T> { func get(): T; }
+      struct B { var v: int; }
+      impl Cont<int, int> for B { func get(): int { return 1; } }
+      """,
+      "Generic trait 'Cont' expects 1 type argument(s), got 2.",
+    )
+
+  def test_generic_trait_use_arity_mismatch(self):
+    """A trait type annotation with too many arguments is rejected."""
+    self._fails(
+      """
+      trait Cont<T> { func get(): T; }
+      func f(c: Cont<int, int>) {}
+      """,
+      "Generic trait 'Cont' expects 1 type argument(s), got 2.",
+    )
+
+  def test_generic_struct_use_arity_mismatch(self):
+    """A struct type annotation with too many arguments is rejected."""
+    self._fails(
+      """
+      struct Box<T> { var v: T; }
+      func f(b: Box<int, int>) {}
+      """,
+      "Generic struct 'Box' expects 1 type argument(s), got 2.",
+    )
+
+  def test_proto_destructor_rejected(self):
+    """Protos cannot define destructors."""
+    self._fails(
+      """
+      proto P { var x: int; }
+      impl P { func __del__() { } }
+      """,
+      "Destructor '__del__' cannot be defined on 'proto' 'P'",
+    )
+
+  def test_generic_trait_default_method(self):
+    """Default methods of generic traits are usable on implementers."""
+    self._check(
+      """
+      trait Cont<T> {
+        func get(): T;
+        func twice(): T { return self.get(); }
+      }
+      struct B { var v: int; }
+      impl Cont<int> for B { func get(): int { return self.v; } }
+      func main(): int { let b = B { v = 2 }; return b.twice(); }
+      """
+    )
+
+  def test_undefined_module_qualified_type(self):
+    """Unknown module-qualified types are reported as undefined."""
+    self._fails(
+      "func main() { let x: foo.Bar = 1; }",
+      "Undefined type 'foo.Bar'",
+    )
 
 
 if __name__ == "__main__":

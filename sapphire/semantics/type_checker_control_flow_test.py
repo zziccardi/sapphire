@@ -18,7 +18,10 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
     """
     with self.assertRaises(SemanticError) as context:
       self._check(code)
-    self.assertIn("Cannot assign expression of type 'String' to variable 'x' of type 'int'", str(context.exception))
+    self.assertIn(
+      "Cannot assign expression of type 'String' to variable 'x' of type 'int'",
+      str(context.exception),
+    )
 
   def test_optional_unwrapping_if_let(self):
     """Verifies that if let binds the unwrapped optional value in the scope."""
@@ -44,7 +47,10 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
     """
     with self.assertRaises(SemanticError) as context:
       self._check(code)
-    self.assertIn("Expression in optional unwrapping must resolve to an optional type", str(context.exception))
+    self.assertIn(
+      "Expression in optional unwrapping must resolve to an optional type",
+      str(context.exception),
+    )
 
   def test_init_statements_and_coalesce(self):
     """Verifies init-statements in if/while loops and coalesce operator type-checking."""
@@ -103,7 +109,10 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
     """
     with self.assertRaises(SemanticError) as context:
       self._check(code)
-    self.assertIn("Optional chaining '?.' requires an optional receiver", str(context.exception))
+    self.assertIn(
+      "Optional chaining '?.' requires an optional receiver",
+      str(context.exception),
+    )
 
   def test_while_condition_not_bool(self):
     """Enforces that while loop conditions must resolve to bool."""
@@ -116,7 +125,9 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
     """
     with self.assertRaises(SemanticError) as context:
       self._check(code)
-    self.assertIn("While condition must resolve to 'bool'", str(context.exception))
+    self.assertIn(
+      "While condition must resolve to 'bool'", str(context.exception)
+    )
 
   def test_range_call_type_mismatch_error(self):
     """Enforces integer arguments for range()."""
@@ -127,7 +138,10 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
     """
     with self.assertRaises(SemanticError) as context:
       self._check(code)
-    self.assertIn("Argument type mismatch at position 1. Expected 'int', got 'String'", str(context.exception))
+    self.assertIn(
+      "Argument type mismatch at position 1. Expected 'int', got 'String'",
+      str(context.exception),
+    )
 
   def test_match_expression(self):
     """Tests semantic analysis and type checking of match expressions."""
@@ -168,39 +182,58 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
     """
     with self.assertRaises(SemanticError) as ctx:
       self._check(non_exhaustive)
-    self.assertIn("Match expression for enum 'Status' is not exhaustive", str(ctx.exception))
+    self.assertIn(
+      "Match expression for enum 'Status' is not exhaustive", str(ctx.exception)
+    )
 
     # Bool exhaustiveness
-    self._check("func b(v: bool): int { return match v { true -> 1, false -> 0 }; }")
+    self._check(
+      "func b(v: bool): int { return match v { true -> 1, false -> 0 }; }"
+    )
     with self.assertRaises(SemanticError) as ctx:
       self._check("func b(v: bool) { let x = match v { true -> 1 }; }")
-    self.assertIn("Match expression for bool is not exhaustive", str(ctx.exception))
+    self.assertIn(
+      "Match expression for bool is not exhaustive", str(ctx.exception)
+    )
 
     # Optional exhaustiveness
-    self._check("func o(v: int?): int { return match v { none -> 0, ... -> 1 }; }")
+    self._check(
+      "func o(v: int?): int { return match v { none -> 0, ... -> 1 }; }"
+    )
     with self.assertRaises(SemanticError) as ctx:
       self._check("func o(v: int?) { let x = match v { none -> 0 }; }")
     self.assertIn("Match expression for optional", str(ctx.exception))
 
     # Identifier pattern error (underscore or arbitrary identifier rejected)
     with self.assertRaises(SemanticError) as ctx:
-      self._check("func i(v: int): String { return match v { _ -> \"ok\" }; }")
+      self._check('func i(v: int): String { return match v { _ -> "ok" }; }')
     self.assertIn("Undefined identifier '_'", str(ctx.exception))
 
     # Incompatible pattern type
     with self.assertRaises(SemanticError) as ctx:
-      self._check("func i(v: int) { let x = match v { \"bad\" -> 1, ... -> 0 }; }")
-    self.assertIn("Pattern type 'String' is incompatible with subject type 'int'", str(ctx.exception))
+      self._check(
+        'func i(v: int) { let x = match v { "bad" -> 1, ... -> 0 }; }'
+      )
+    self.assertIn(
+      "Pattern type 'String' is incompatible with subject type 'int'",
+      str(ctx.exception),
+    )
 
     # Incompatible yield types
     with self.assertRaises(SemanticError) as ctx:
-      self._check("func i(v: int) { let x = match v { 1 -> { yield 10; yield \"str\"; }, ... -> 0 }; }")
+      self._check(
+        'func i(v: int) { let x = match v { 1 -> { yield 10; yield "str"; }, ... -> 0 }; }'
+      )
     self.assertIn("Incompatible yield types in match case", str(ctx.exception))
 
     # Incompatible branch return types
     with self.assertRaises(SemanticError) as ctx:
-      self._check("func i(v: int) { let x = match v { 1 -> 10, ... -> \"str\" }; }")
-    self.assertIn("Incompatible return types in match branches", str(ctx.exception))
+      self._check(
+        'func i(v: int) { let x = match v { 1 -> 10, ... -> "str" }; }'
+      )
+    self.assertIn(
+      "Incompatible return types in match branches", str(ctx.exception)
+    )
 
     # Enum member access pattern
     self._check("""
@@ -263,7 +296,9 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
         };
       }
       """)
-    self.assertIn("Bool match pattern must be 'true' or 'false'", str(ctx.exception))
+    self.assertIn(
+      "Bool match pattern must be 'true' or 'false'", str(ctx.exception)
+    )
 
     # Optional pattern with value match and incompatible type
     self._check("""
@@ -285,7 +320,9 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
         };
       }
       """)
-    self.assertIn("is incompatible with optional inner type 'int'", str(ctx.exception))
+    self.assertIn(
+      "is incompatible with optional inner type 'int'", str(ctx.exception)
+    )
 
     # Struct member pattern type mismatch
     with self.assertRaises(SemanticError):
@@ -354,7 +391,10 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
         return Item {} in a;
       }
       """)
-    self.assertIn("Cannot return a reference to an object allocated in local arena", str(ctx.exception))
+    self.assertIn(
+      "Cannot return a reference to an object allocated in local arena",
+      str(ctx.exception),
+    )
 
   def test_break_and_continue_type_checking(self):
     """Verifies valid usage of break/continue in loops and error when used outside loops."""
@@ -422,7 +462,10 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
         return x;
       }
       """)
-    self.assertIn("Guard else block must terminate control flow (via return, break, or continue).", str(ctx.exception))
+    self.assertIn(
+      "Guard else block must terminate control flow (via return, break, or continue).",
+      str(ctx.exception),
+    )
 
     # 3. Guard unwrapping non-optional type
     with self.assertRaises(SemanticError) as ctx:
@@ -433,7 +476,10 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
         }
       }
       """)
-    self.assertIn("Cannot unwrap non-optional type 'int' in guard clause.", str(ctx.exception))
+    self.assertIn(
+      "Cannot unwrap non-optional type 'int' in guard clause.",
+      str(ctx.exception),
+    )
 
     # 4. Guard condition must be bool
     with self.assertRaises(SemanticError) as ctx:
@@ -444,7 +490,9 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
         }
       }
       """)
-    self.assertIn("Guard condition must be of type 'bool', got 'int'.", str(ctx.exception))
+    self.assertIn(
+      "Guard condition must be of type 'bool', got 'int'.", str(ctx.exception)
+    )
 
     # 5. Guard with non-unwrap binding, multi-variable destructuring, and nested if termination in else
     self._check("""
@@ -472,7 +520,10 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
         var x: int = "invalid_string";
       }
       """)
-    self.assertIn("Default expression of type 'String' is not compatible with field 'x' of type 'int'.", str(ctx.exception))
+    self.assertIn(
+      "Default expression of type 'String' is not compatible with field 'x' of type 'int'.",
+      str(ctx.exception),
+    )
 
   def test_optional_chaining_method_call_returns_optional(self):
     """Verifies that invoking a method via optional chaining '?.' returns an optional type."""
@@ -509,7 +560,10 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
     """
     with self.assertRaises(SemanticError) as ctx:
       self._check(code_invalid)
-    self.assertIn("Cannot assign expression of type 'String?' to variable 'name' of type 'String'.", str(ctx.exception))
+    self.assertIn(
+      "Cannot assign expression of type 'String?' to variable 'name' of type 'String'.",
+      str(ctx.exception),
+    )
 
   def test_guard_var_allows_disjoint_mutating_method(self):
     """Verifies field-disjoint var func calls succeed during guard var unwrap."""
@@ -563,8 +617,8 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
       }
       """)
     self.assertIn(
-        "Cannot invoke mutating method 'set_enemy' on 'self' while it is frozen",
-        str(ctx.exception),
+      "Cannot invoke mutating method 'set_enemy' on 'self' while it is frozen",
+      str(ctx.exception),
     )
 
     # After the last use of `e`, non-lexical lifetime unfreezes `self`.
@@ -628,7 +682,9 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
         }
       }
       """)
-    self.assertIn("while it is frozen (active 'if var' unwrap)", str(ctx2.exception))
+    self.assertIn(
+      "while it is frozen (active 'if var' unwrap)", str(ctx2.exception)
+    )
 
     with self.assertRaises(SemanticError) as ctx3:
       self._check("""
@@ -1002,7 +1058,6 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
     }
     """)
 
-
   def test_sem17_match_enum_exhaustiveness_runtime_field_and_bare_enum(self):
     """SEM-17: runtime struct fields do not cover enum variants; bare enum type rejected."""
     # 1. Runtime `h.Red` field access must NOT count as covering `Color.Red`
@@ -1204,10 +1259,7 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
       mod_path = os.path.join(tmpdir, "const_mod.sp")
       main_path = os.path.join(tmpdir, "main.sp")
       with open(mod_path, "w") as f:
-        f.write(
-          "export { CONST_ARR }\n"
-          "let CONST_ARR: [int] = [1, 2, 3];\n"
-        )
+        f.write("export { CONST_ARR }\nlet CONST_ARR: [int] = [1, 2, 3];\n")
       main_src = (
         "import const_mod;\n"
         "func main() {\n"
@@ -1288,7 +1340,9 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
     for src in bad_programs:
       with self.assertRaises(SemanticError) as ctx:
         self._check(src)
-      self.assertIn("Cannot use 'void' as the type of parameter", str(ctx.exception))
+      self.assertIn(
+        "Cannot use 'void' as the type of parameter", str(ctx.exception)
+      )
 
   def test_sem15_generic_trait_default_body_type_checked(self):
     """SEM-15: generic trait default method bodies are type-checked with generic params in scope."""
@@ -1313,7 +1367,9 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
     }
     """)
 
-  def test_sem24_base_initializer_aliasing_mutability_escape_and_missing_init(self):
+  def test_sem24_base_initializer_aliasing_mutability_escape_and_missing_init(
+    self,
+  ):
     """SEM-24: base initializers enforce aliasing/mutability/escape checks and reject missing parent __init__."""
     # 1. Passing immutable param to parent `var` param rejected
     with self.assertRaises(SemanticError) as ctx_immut:
@@ -1343,7 +1399,10 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
       struct Child: Parent { var y: int; }
       impl Child { func __init__(): Parent() { self.y = 1; } }
       """)
-    self.assertIn("Parent struct 'Parent' does not define an '__init__' constructor", str(ctx_no_init.exception))
+    self.assertIn(
+      "Parent struct 'Parent' does not define an '__init__' constructor",
+      str(ctx_no_init.exception),
+    )
 
     # 4. Stack-borrow escape into parent `var` sink in base initializer rejected
     with self.assertRaises(SemanticError) as ctx_escape:
@@ -1382,7 +1441,10 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
       @export("love.update")
       func update(var dt: float) { dt += 1.0; }
       """)
-    self.assertIn("Cannot use 'var' parameter 'dt' in '@export' function 'update'", str(ctx_fn.exception))
+    self.assertIn(
+      "Cannot use 'var' parameter 'dt' in '@export' function 'update'",
+      str(ctx_fn.exception),
+    )
 
     # 2. Bare `@export` generic function with `var` param rejected
     with self.assertRaises(SemanticError) as ctx_gen:
@@ -1390,7 +1452,10 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
       @export
       func cb<T>(var x: T) {}
       """)
-    self.assertIn("Cannot use 'var' parameter 'x' in '@export' function 'cb'", str(ctx_gen.exception))
+    self.assertIn(
+      "Cannot use 'var' parameter 'x' in '@export' function 'cb'",
+      str(ctx_gen.exception),
+    )
 
     # 3. `@export` trait method with explicit `var` param rejected
     with self.assertRaises(SemanticError) as ctx_trait:
@@ -1400,7 +1465,10 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
         func set(var x: int);
       }
       """)
-    self.assertIn("Cannot use 'var' parameter 'x' in '@export' trait method 'set'", str(ctx_trait.exception))
+    self.assertIn(
+      "Cannot use 'var' parameter 'x' in '@export' trait method 'set'",
+      str(ctx_trait.exception),
+    )
 
     # 4. `@export` impl method with explicit `var` param rejected
     with self.assertRaises(SemanticError) as ctx_impl:
@@ -1411,7 +1479,10 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
         func set(var x: int) { x += 1; }
       }
       """)
-    self.assertIn("Cannot use 'var' parameter 'x' in '@export' method 'set'", str(ctx_impl.exception))
+    self.assertIn(
+      "Cannot use 'var' parameter 'x' in '@export' method 'set'",
+      str(ctx_impl.exception),
+    )
 
     # 5. Positive: `@export` with `var func` mutable `self` receiver and non-`var` params allowed
     self._check("""
@@ -1430,6 +1501,93 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
       }
     }
     """)
+
+
+class TestControlFlowDiagnostics(TypeCheckerTestBase, unittest.TestCase):
+  """Exercises rarely hit control-flow visitor diagnostics and branches."""
+
+  def _fails(self, code: str, message: str) -> None:
+    """Asserts that checking `code` raises an error containing `message`."""
+    with self.assertRaises(SemanticError) as context:
+      self._check(code)
+    self.assertIn(message, str(context.exception))
+
+  def test_unpack_single_value_into_many(self):
+    """Unpacking a single optional value into two names is rejected."""
+    self._fails(
+      """
+      func f(): int {
+        let a: int? = 1;
+        if let x, y ?= a { return 1; }
+        return 0;
+      }
+      """,
+      "Cannot unpack single value of type 'int' into 2 variable(s).",
+    )
+
+  def test_optional_enum_match_not_exhaustive(self):
+    """An optional enum match missing the other variants is rejected."""
+    self._fails(
+      """
+      enum Color { Red, Green }
+      func f(c: Color?): int {
+        return match c { Color.Red -> 1, none -> 2 };
+      }
+      """,
+      "is not exhaustive",
+    )
+
+  def test_optional_bool_match(self):
+    """Optional bool matches require true, false, and none arms."""
+    self._check(
+      """
+      func f(c: bool?): int {
+        return match c { true -> 1, false -> 3, none -> 2 };
+      }
+      """
+    )
+    for arms in ("true -> 1, none -> 2", "d -> 1, none -> 2"):
+      self._fails(
+        f"""
+        func f(c: bool?, d: bool): int {{
+          return match c {{ {arms} }};
+        }}
+        """,
+        "Match expression for optional 'bool?' is not exhaustive.",
+      )
+
+  def test_optional_match_pattern_type_mismatch(self):
+    """A literal of the wrong type against an optional is rejected."""
+    self._fails(
+      """
+      func f(c: int?): int {
+        return match c { "a" -> 1, none -> 2 };
+      }
+      """,
+      "Pattern type 'String' is incompatible with optional inner type",
+    )
+
+  def test_enum_type_as_pattern(self):
+    """Using the enum type itself as a pattern is rejected."""
+    self._fails(
+      """
+      enum Color { Red, Green }
+      func f(c: Color): int {
+        return match c { Color -> 1, ... -> 2 };
+      }
+      """,
+      "is an enum type, not a valid variant",
+    )
+
+  def test_mutable_unwrap_through_shared_ref(self):
+    """`if var` cannot unwrap an optional behind a SharedRef."""
+    self._fails(
+      """
+      struct A { var v: int; }
+      func f(a: SharedRef<A?>) { if var x ?= a { } }
+      """,
+      "Mutable optional unwrap",
+    )
 
 
 if __name__ == "__main__":

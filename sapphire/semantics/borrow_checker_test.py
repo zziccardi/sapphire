@@ -686,6 +686,469 @@ class TestBorrowCheckerSoundness(TypeCheckerTestBase, unittest.TestCase):
       "aliasing",
     )
 
+  def test_match_arm_block_statement_walkers_track_closure_escape(self):
+    """Closure borrows flow through every statement kind in a match arm."""
+    prelude = "struct Box { var v: int; }\n"
+    arm_bodies = [
+      # Assignment to a tracked local.
+      "var g = () -> 0; g = () -> b.v; yield g;",
+      # If/else statement.
+      "let f = () -> b.v; if flag { yield f; } else { yield () -> 0; }",
+      # Guard binding.
+      "let o: (() -> int)? = () -> b.v;"
+      " guard let f ?= o else { return () -> 0; } yield f;",
+      # Collection element + for loop.
+      "var fs: [() -> int] = []; fs.push(() -> b.v);"
+      " for f in fs { yield f; } yield () -> 0;",
+      # If-let binding.
+      "let o: (() -> int)? = () -> b.v;"
+      " if let f ?= o { yield f; } yield () -> 0;",
+      # Nested match expression.
+      "yield match flag { true -> () -> b.v, false -> () -> 0 };",
+    ]
+    for body in arm_bodies:
+      code = (
+        prelude
+        + "func esc(flag: bool): () -> int {\n"
+        + "  let b = Box { v = 42 };\n"
+        + "  return match flag {\n"
+        + f"    true -> {{ {body} }},\n"
+        + "    false -> () -> 0,\n"
+        + "  };\n"
+        + "}\n"
+      )
+      with self.subTest(body=body):
+        self._expect_error(code, "capturing local variable 'b'")
+
+  def test_boxing_escape_and_arena_lifetime_errors(self):
+    """Rejects arena/stack-borrow escapes through boxes, sinks, and returns."""
+    cases = [
+      (
+        """
+        proto Node { var v: int = 0; }
+        func f() {
+          var a = Arena();
+          let n = Node { v = 1 } in a;
+          let r = Ref(n);
+        }
+        """,
+        "Cannot box arena-dependent value from 'a' inside 'Ref'",
+      ),
+      (
+        """
+        proto Node { var v: int = 0; }
+        func f() {
+          var a = Arena();
+          let n = Node { v = 1 } in a;
+          let r = SharedRef(n);
+        }
+        """,
+        "Cannot box arena-dependent value from 'a' inside 'SharedRef'",
+      ),
+      (
+        """
+        struct Box { var v: int; }
+        func f() {
+          var x = Box { v = 1 };
+          let g = () -> x.v;
+          let r = Ref(g);
+        }
+        """,
+        "capturing local stack borrow 'x' inside 'Ref'",
+      ),
+      (
+        """
+        func f() {
+          var x = 1;
+          let g = () -> x;
+          let r = SharedRef(g);
+        }
+        """,
+        "capturing local stack borrow 'x' inside 'SharedRef'",
+      ),
+      (
+        """
+        proto Node { var v: int = 0; }
+        struct Holder { var n: Node; }
+        func f() {
+          var a = Arena();
+          let n = Node { v = 1 } in a;
+          let h = Holder { n = n };
+          let r = Ref(h);
+        }
+        """,
+        "Cannot box arena-dependent value from 'a' inside 'Ref'",
+      ),
+      (
+        """
+        proto Node { var v: int = 0; }
+        func f() {
+          var outer: [Node] = [];
+          if true {
+            var a = Arena();
+            outer.push(Node { v = 1 } in a);
+          }
+        }
+        """,
+        "cannot hold a reference to an object allocated in nested arena 'a'",
+      ),
+      (
+        """
+        proto Node { var v: int = 0; }
+        func f() {
+          var outer = Arena();
+          var inner = Arena();
+          let n = Node { v = 1 } in inner;
+          let m = clone n in outer;
+        }
+        """,
+        "Cannot clone prototype from shorter-lived Arena 'inner'",
+      ),
+      (
+        """
+        proto Node { var v: int = 0; var next: Node?; }
+        func f() {
+          var a = Arena();
+          var n = Node { v = 1 } in a;
+          if true {
+            var b = Arena();
+            let m = Node { v = 2 } in b;
+            n.next = m;
+          }
+        }
+        """,
+        "cannot hold a reference to an object allocated in nested arena 'b'",
+      ),
+      (
+        """
+        proto Node { var v: int = 0; }
+        func make(var a: Arena): Node { return Node { v = 1 } in a; }
+        func f(): Node {
+          var a = Arena();
+          return make(a);
+        }
+        """,
+        "Cannot return a reference to an object allocated in local arena 'a'",
+      ),
+      (
+        """
+        proto Node { var v: int = 0; }
+        func f(): Node {
+          var a = Arena();
+          let n = Node { v = 1 } in a;
+          return n;
+        }
+        """,
+        "Cannot return a reference to an object allocated in local arena 'a'",
+      ),
+      (
+        """
+        proto Node { var v: int = 0; }
+        func f(): [Node] {
+          var a = Arena();
+          let n = Node { v = 1 } in a;
+          return [n];
+        }
+        """,
+        "Cannot return a reference to an object allocated in local arena 'a'",
+      ),
+      (
+        """
+        proto Node { var v: int = 0; }
+        func f(): Node? {
+          var a = Arena();
+          let n = Node { v = 1 } in a;
+          return match true { true -> n, false -> n };
+        }
+        """,
+        "Cannot return a reference to an object allocated in local arena 'a'",
+      ),
+      (
+        """
+        proto Node { var v: int = 0; }
+        func f(var out: [Node]) {
+          var a = Arena();
+          out.push(Node { v = 1 } in a);
+        }
+        """,
+        "cannot hold a reference to an object allocated in nested arena 'a'",
+      ),
+    ]
+    for code, message in cases:
+      with self.subTest(message=message, code=code.strip().splitlines()[1]):
+        self._expect_error(code, message)
+
+  def test_valid_arena_stores_are_accepted(self):
+    """Accepts map keys stored in outer maps and param-backed pushes."""
+    cases = [
+      """
+        proto Node { var v: int = 0; }
+        func f() {
+          var outer: [Node: int] = {};
+          if true {
+            var a = Arena();
+            let n = Node { v = 1 } in a;
+            outer[n] = 1;
+          }
+        }
+      """,
+      """
+        proto Node { var v: int = 0; }
+        func f(var out: [Node], n: Node) {
+          out.push(n);
+        }
+      """,
+      """
+        proto Node { var v: int = 0; }
+        func f(var out: [Node], var a: Arena) {
+          out.push(Node { v = 1 } in a);
+        }
+      """,
+    ]
+    for code in cases:
+      with self.subTest(code=code.strip().splitlines()[1]):
+        self._check(code)
+
+  def test_mutating_method_and_prototype_alias_conflicts(self):
+    """Rejects non-lvalue mutators and proto/clone aliasing in one call."""
+    cases = [
+      (
+        """
+        struct Counter { var n: int; }
+        impl Counter { var func bump() { self.n += 1; } }
+        func mk(): Counter { return Counter { n = 1 }; }
+        func f() {
+          mk().bump();
+        }
+        """,
+        "on non-lvalue temporary expression",
+      ),
+      (
+        """
+        proto Base { var v: int = 0; }
+        func both(var a: Base, b: Base) {}
+        func f() {
+          var a = Arena();
+          var p = Base { v = 1 } in a;
+          var c = clone p in a;
+          both(a = p, b = c);
+        }
+        """,
+        "prototype 'p' is mutably borrowed while its cloned descendant 'c'",
+      ),
+      (
+        """
+        proto Base { var v: int = 0; }
+        func both(a: Base, var b: Base) {}
+        func f() {
+          var a = Arena();
+          var p = Base { v = 1 } in a;
+          var c = clone p in a;
+          both(a = c, b = p);
+        }
+        """,
+        "prototype 'p' is mutably borrowed while its cloned descendant 'c'",
+      ),
+      (
+        """
+        proto Base { var v: int = 0; }
+        func both(var a: Base, b: Base) {}
+        func f(flag: bool) {
+          var a = Arena();
+          var p = Base { v = 1 } in a;
+          let c = flag ? clone p in a : clone p in a;
+          both(a = p, b = c);
+        }
+        """,
+        "prototype 'p' is mutably borrowed while its cloned descendant 'c'",
+      ),
+      (
+        """
+        func two(var a: [[int]], b: [int]) {}
+        func f() {
+          var xs: [[int]] = [[1], [2]];
+          two(a = xs, b = xs[1]);
+        }
+        """,
+        "Aliasing conflict: variable 'xs' (or a sub-field)",
+      ),
+    ]
+    for code, message in cases:
+      with self.subTest(message=message, code=code.strip().splitlines()[1]):
+        self._expect_error(code, message)
+    valid = [
+      """
+      struct Counter { var n: int; }
+      impl Counter { var func bump() { self.n += 1; } }
+      struct W { var c: Counter?; }
+      func f(var w: W) {
+        w.c?.bump();
+      }
+      """,
+      """
+      proto Node { var v: int = 0; var kids: [Node] = []; }
+      func f() {
+        var a = Arena();
+        var p = Node { v = 1 } in a;
+        var c = clone p in a;
+        var holder: [Node] = [clone c in a];
+        var g = [c, p];
+        var m: [int: Node] = { 1: c };
+        var o = true ? c : p;
+      }
+      """,
+      """
+      func use(var f: () -> void) {}
+      func f() {
+        var n = 0;
+        var fs: [() -> void] = [];
+        fs.push(() -> { n += 1; });
+        let t = (true ? () -> n : () -> n);
+      }
+      """,
+    ]
+    for code in valid:
+      with self.subTest(code=code.strip().splitlines()[1]):
+        self._check(code)
+
+  def test_arena_moves_clone_blocks_and_nested_allocations(self):
+    """Rejects stale/moved/shorter-lived arena references across clones and calls."""
+    cases = [
+      (
+        """
+        proto Node { var v: int = 0; }
+        func f() {
+          var a = Arena();
+          let n = Node { v = 1 } in a;
+          var b = Arena();
+          b = move a;
+          let m = clone n in b;
+        }
+        """,
+        "Cannot use 'n' because its Arena 'a' has been moved.",
+      ),
+      (
+        """
+        proto Node { var v: int = 0; }
+        struct Plain { var count: int; var n: Node; }
+        func f() {
+          var a = Arena();
+          var p = Plain { count = 1, n = Node { v = 1 } in a };
+          if true {
+            var b = Arena();
+            p = Plain { count = 2, n = Node { v = 2 } in b };
+          }
+        }
+        """,
+        "cannot hold a reference to an object allocated in nested arena 'b'",
+      ),
+      (
+        """
+        proto Node { var v: int = 0; var kids: [Node] = []; }
+        func f() {
+          var a = Arena();
+          let n = Node { v = 1 } in a;
+          if true {
+            var b = Arena();
+            let m = clone n {
+              var x = Node { v = 3 } in b;
+              self.kids.push(x);
+              if true { self.kids.push(x); }
+              for k in self.kids { self.kids.push(x); }
+            } in a;
+          }
+        }
+        """,
+        "Cannot store reference from shorter-lived Arena 'b' inside object tied to Arena 'a'",
+      ),
+      (
+        """
+        proto Node { var v: int = 0; }
+        func mk(var a: Arena): Node { return Node { v = 1 } in a; }
+        func f() {
+          var a = Arena();
+          var outer: [Node] = [];
+          if true {
+            var b = Arena();
+            outer.push(mk(b));
+          }
+        }
+        """,
+        "nested arena 'b'",
+      ),
+      (
+        """
+        proto Node { var v: int = 0; }
+        func f() {
+          var a = Arena();
+          let h = (() -> Node { return Node { v = 1 } in a; })();
+          var b = Arena();
+          var outer: [Node] = [];
+          if true {
+            var c = Arena();
+            outer.push((() -> Node { return Node { v = 1 } in c; })());
+          }
+        }
+        """,
+        "nested arena 'c'",
+      ),
+      (
+        """
+        proto Node { var v: int = 0; }
+        struct Wrap { var n: Node; }
+        func f() {
+          var outer: [Wrap] = [];
+          if true {
+            var c = Arena();
+            let w = Wrap { n = Node { v = 1 } in c };
+            outer.push(w);
+          }
+        }
+        """,
+        "nested arena 'c'",
+      ),
+      (
+        """
+        proto Node { var v: int = 0; }
+        func f() {
+          var a = Arena();
+          var x = Node { v = 1 } in a;
+          var b = move a;
+          var y = x;
+          a = Arena();
+          y = x;
+        }
+        """,
+        "Cannot use 'x' because its Arena 'a' has been moved.",
+      ),
+    ]
+    for code, message in cases:
+      with self.subTest(message=message, code=code.strip().splitlines()[1]):
+        self._expect_error(code, message)
+    valid = [
+      """
+      proto Node { var v: int = 0; var other: Node?; }
+      func f() {
+        var a = Arena();
+        var b = Arena();
+        let n = Node { v = 1 } in a;
+        b = Arena();
+        let m = clone n in b;
+      }
+      """,
+      """
+      proto Node { var v: int = 0; var other: Node?; }
+      func f() {
+        var a = Arena();
+        let n = Node { v = 1 } in a;
+        let m = clone n { self.other = n; } in a;
+      }
+      """,
+    ]
+    for code in valid:
+      with self.subTest(code=code.strip().splitlines()[1]):
+        self._check(code)
+
 
 if __name__ == "__main__":
   unittest.main()

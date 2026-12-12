@@ -46,14 +46,20 @@ class TestGenericsChecker(unittest.TestCase):
     self.assertEqual(GenericsChecker.mangle_type_name(arr_type), "Arr_float")
 
     map_type = MapType(PrimitiveType("String"), PrimitiveType("bool"))
-    self.assertEqual(GenericsChecker.mangle_type_name(map_type), "Map_String_bool")
+    self.assertEqual(
+      GenericsChecker.mangle_type_name(map_type), "Map_String_bool"
+    )
 
     fn_type = FunctionType([PrimitiveType("int")], PrimitiveType("void"))
-    self.assertEqual(GenericsChecker.mangle_type_name(fn_type), "Fn_int_to_void")
+    self.assertEqual(
+      GenericsChecker.mangle_type_name(fn_type), "Fn_int_to_void"
+    )
 
   def test_substitute_ast_none_and_non_ast(self):
     self.assertIsNone(GenericsChecker.substitute_ast(None, {}))
-    self.assertEqual(GenericsChecker.substitute_ast("literal_string", {}), "literal_string")
+    self.assertEqual(
+      GenericsChecker.substitute_ast("literal_string", {}), "literal_string"
+    )
 
   def test_mangle_fixed_array_includes_size(self):
     fixed2 = ArrayType(PrimitiveType("int"), size=2, is_fixed_size=True)
@@ -136,7 +142,9 @@ class TestGenericsChecker(unittest.TestCase):
       }
       func main() { boom<int>(1); }
       """)
-    self.assertIn("Maximum generic monomorphization recursion depth", str(ctx.exception))
+    self.assertIn(
+      "Maximum generic monomorphization recursion depth", str(ctx.exception)
+    )
 
     # 5. Generic type-arg arity mismatch
     with self.assertRaises(SemanticError) as ctx:
@@ -372,7 +380,10 @@ func main() {
     d1 = c1.diagnostics[0]
     self.assertIn("got 'Empty' and 'Empty'", d1.message)
     self.assertTrue(
-      any("while instantiating 'doubled<Empty>'" in r.message and r.line == 8 for r in d1.related),
+      any(
+        "while instantiating 'doubled<Empty>'" in r.message and r.line == 8
+        for r in d1.related
+      ),
       d1.related,
     )
 
@@ -394,7 +405,10 @@ func main() {
     d2 = c2.diagnostics[0]
     self.assertIn("got 'Empty' and 'Empty'", d2.message)
     self.assertTrue(
-      any("while instantiating 'Box<Empty>'" in r.message and r.line == 10 for r in d2.related),
+      any(
+        "while instantiating 'Box<Empty>'" in r.message and r.line == 10
+        for r in d2.related
+      ),
       d2.related,
     )
 
@@ -535,7 +549,7 @@ func main() {
       with open(mod_box_path, "w", encoding="utf-8") as f:
         f.write(
           """
-          export { Box }
+          export { Box, Holder, identity }
 
           struct Local {
             var secret: String;
@@ -543,6 +557,14 @@ func main() {
 
           struct Box<T> {
             var val: T;
+          }
+
+          struct Holder<T> {
+            var val: T;
+          }
+
+          func identity<T>(item: T): T {
+            return copy item;
           }
 
           impl Box<T> {
@@ -583,6 +605,14 @@ func main() {
             var num: int;
           }
 
+          func gen_local(): Coroutine<Local> {
+            yield Local { num = 8 };
+          }
+
+          func gen_void(): Coroutine<void> {
+            yield;
+          }
+
           func main() {
             // Anti-shadowing: caller's Local (num: int), not mod_box's private Local (secret: String)
             let b_local = mod_box.Box<Local> { val = Local { num = 42 } };
@@ -594,17 +624,80 @@ func main() {
             let b_opt = mod_box.Box<Local?> { val = Local { num = 2 } };
             let b_map = mod_box.Box<[String: Local]> { val = {"k": Local { num = 3 }} };
 
+            // Smart-ref, coroutine, and function type args across modules
+            let b_ref = mod_box.Holder<Ref<Local>> { val = Ref(Local { num = 4 }) };
+            let b_sref = mod_box.Holder<SharedRef<Local>> { val = SharedRef(Local { num = 5 }) };
+            let w_src = SharedRef(Local { num = 6 });
+            let b_wref = mod_box.Holder<WeakRef<Local>> { val = w_src.downgrade() };
+            let b_coro = mod_box.Holder<Coroutine<Local>> { val = gen_local() };
+            let b_vcoro = mod_box.Holder<Coroutine<void>> { val = gen_void() };
+            let b_fn = mod_box.Holder<(Local) -> int> { val = (x: Local) -> x.num };
+            let b_vfn = mod_box.Holder<(Local) -> void> { val = (x: Local) -> { let _ = x.num; } };
+            let _ = b_ref.val.num + b_sref.val.num + b_fn.val(Local { num = 7 });
+            b_vfn.val(Local { num = 8 });
+            let _ = b_wref;
+            let _ = b_coro.val.is_done();
+            let _ = b_vcoro.val.is_done();
+            let _ = b_opt;
+            let _ = b_map;
+
             // Same-named structs from different modules do not collide
             let ba = mod_box.Box<mod_a.Item> { val = mod_a.Item { a_val = 9 } };
             let bb = mod_box.Box<mod_b.Item> { val = mod_b.Item { b_val = "ok" } };
-            let av: int = ba.val.a_val;
+            let echoed = mod_box.identity(mod_a.Item { a_val = 11 });
+            let av: int = ba.val.a_val + echoed.a_val;
             let bv: String = bb.val.b_val;
+            let _ = n1 + n2 + av;
+            let _ = bv;
           }
           """
         )
 
       checker = self._check_file(main_path)
       self.assertEqual(checker.errors, [])
+
+  def test_generic_trait_default_method_conflict_and_override(self):
+    """Inherent method conflicting with a generic trait default method fails."""
+    with self.assertRaises(SemanticError) as ctx:
+      self._check_code(
+        """
+        trait Greeter<T> {
+          func label(): T;
+          func announce(): T { return self.label(); }
+        }
+        struct Wrapper<T> { var item: T; }
+        impl Wrapper<T> {
+          func announce(): T { return copy self.item; }
+        }
+        impl Greeter<T> for Wrapper<T> {
+          func label(): T { return copy self.item; }
+        }
+        func main() {
+          let wrapped = Wrapper<int> { item = 7 };
+          let _ = wrapped.announce();
+        }
+        """
+      )
+    self.assertIn("conflicts with default method of trait", str(ctx.exception))
+
+    # Valid: overriding the default method inside the trait impl block.
+    self._check_code(
+      """
+      trait Greeter<T> {
+        func label(): T;
+        func announce(): T { return self.label(); }
+      }
+      struct Wrapper<T> { var item: T; }
+      impl Greeter<T> for Wrapper<T> {
+        func label(): T { return copy self.item; }
+        func announce(): T { return copy self.item; }
+      }
+      func main() {
+        let wrapped = Wrapper<int> { item = 7 };
+        let _ = wrapped.announce();
+      }
+      """
+    )
 
 
 class TestCanonicalTypeKeysAndMangling(unittest.TestCase):
@@ -616,27 +709,30 @@ class TestCanonicalTypeKeysAndMangling(unittest.TestCase):
 
   def test_canonical_keys_for_reference_and_coroutine_types(self):
     key = GenericsChecker._canonical_type_key
-    self.assertNotEqual(key(RefType(self.int_t)), key(SharedRefType(self.int_t)))
-    self.assertNotEqual(key(WeakRefType(self.int_t)), key(RefType(self.int_t)))
-    self.assertEqual(key(CoroutineType()), "coro(void)")
+    self.assertEqual(key(RefType(self.int_t)), "RefType(prim(3:int))")
     self.assertEqual(
-      key(CoroutineType(self.int_t)), f"coro({key(self.int_t)})"
+      key(SharedRefType(self.int_t)), "SharedRefType(prim(3:int))"
     )
+    self.assertEqual(key(WeakRefType(self.int_t)), "WeakRefType(prim(3:int))")
+    self.assertEqual(key(CoroutineType()), "coro(void)")
+    self.assertEqual(key(CoroutineType(self.int_t)), "coro(prim(3:int))")
 
   def test_canonical_keys_for_function_and_nominal_types(self):
     key = GenericsChecker._canonical_type_key
     fn = FunctionType(
       [self.int_t, self.str_t], self.int_t, param_mutabilities=[True, False]
     )
-    self.assertIn("var:", key(fn))
-    self.assertTrue(key(fn).startswith("fn(["))
+    self.assertEqual(
+      key(fn), "fn([var:prim(3:int),prim(6:String)]->[prim(3:int)])"
+    )
     trait = TraitType("Shape", type_args=[self.int_t])
-    self.assertTrue(key(trait).startswith("trait("))
+    self.assertEqual(key(trait), "trait(:5:Shape<prim(3:int)>)")
     local_struct = StructType("Point")
     other_struct = StructType("Point", defining_module="pkg/other.sp")
-    self.assertNotEqual(key(local_struct), key(other_struct))
-    self.assertTrue(key(EnumType("Color")).startswith("enum("))
-    self.assertTrue(key(local_struct).startswith("struct("))
+    mod_h = GenericsChecker._module_hash("pkg/other.sp")
+    self.assertEqual(key(local_struct), "struct(:5:Point)")
+    self.assertEqual(key(other_struct), f"struct({mod_h}:5:Point)")
+    self.assertEqual(key(EnumType("Color")), "enum(:5:Color)")
     self.assertEqual(key(self.int_t), "prim(3:int)")
 
   def test_mangle_reference_coroutine_and_function_types(self):
@@ -650,28 +746,31 @@ class TestCanonicalTypeKeysAndMangling(unittest.TestCase):
       mangle(FunctionType([self.int_t], self.str_t)), "Fn_int_to_String"
     )
     self.assertEqual(
-      mangle(FunctionType([self.int_t], NoneType())).split("_to_")[0],
-      "Fn_int",
+      mangle(FunctionType([self.int_t], NoneType())), "Fn_int_to_void"
     )
-    mut_fn = FunctionType(
-      [self.int_t], self.int_t, param_mutabilities=[True]
-    )
-    self.assertIn("var_int", mangle(mut_fn))
+    mut_fn = FunctionType([self.int_t], self.int_t, param_mutabilities=[True])
+    self.assertEqual(mangle(mut_fn), "Fn_var_int_to_int")
     hashed = FunctionType(
       [self.int_t, MapType(self.int_t, self.str_t)], self.int_t
     )
-    self.assertRegex(mangle(hashed), r"_h[0-9a-f]{8}$")
+    self.assertRegex(
+      mangle(hashed), r"^Fn_int_Map_int_String_to_int_h[0-9a-f]{8}$"
+    )
 
   def test_mangle_nominal_types_include_module_hash(self):
     mangle = GenericsChecker.mangle_type_name
-    plain = StructType("Point")
-    imported = StructType("Point", defining_module="pkg/other.sp")
-    self.assertEqual(mangle(plain), "Point")
-    self.assertNotEqual(mangle(imported), mangle(plain))
-    self.assertEqual(mangle(TraitType("Shape")), "Shape")
-    self.assertNotEqual(
-      mangle(TraitType("Shape", defining_module="pkg/other.sp")), "Shape"
+    mod_h = GenericsChecker._module_hash("pkg/other.sp")
+    self.assertEqual(mangle(StructType("Point")), "Point")
+    self.assertEqual(
+      mangle(StructType("Point", defining_module="pkg/other.sp")),
+      f"m{mod_h}_Point",
     )
-    generic = TraitType("Box", type_args=[self.int_t])
-    self.assertIn("int", mangle(generic))
+    self.assertEqual(mangle(TraitType("Shape")), "Shape")
+    self.assertEqual(
+      mangle(TraitType("Shape", defining_module="pkg/other.sp")),
+      f"m{mod_h}_Shape",
+    )
+    self.assertEqual(
+      mangle(TraitType("Box", type_args=[self.int_t])), "Box__int"
+    )
     self.assertEqual(mangle(EnumType("Color")), "Color")

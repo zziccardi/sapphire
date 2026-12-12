@@ -31,9 +31,9 @@ class TestSoundnessMatrix(unittest.TestCase):
     with self.assertRaises((SapphireTypeError, SemanticError)) as ctx:
       checker.check(ast)
     self.assertIn(
-        expected_substr.lower(),
-        str(ctx.exception).lower(),
-        f"Expected '{expected_substr}' in error:\n{ctx.exception}",
+      expected_substr.lower(),
+      str(ctx.exception).lower(),
+      f"Expected '{expected_substr}' in error:\n{ctx.exception}",
     )
 
   def _assert_compiles(self, code: str) -> None:
@@ -255,9 +255,11 @@ class TestSoundnessMatrix(unittest.TestCase):
     """
     self._assert_compile_error(code, "cannot implement heap-safe trait")
 
-    code_arena_safe = code.replace("trait Combatant", "@arena_safe\n    trait Combatant")
+    code_arena_safe = code.replace(
+      "trait Combatant", "@arena_safe\n    trait Combatant"
+    )
     self._assert_compile_error(
-        code_arena_safe, "Cannot store arena-referencing type"
+      code_arena_safe, "Cannot store arena-referencing type"
     )
 
   def test_ref_rejects_trait_implemented_by_struct_holding_proto(self):
@@ -283,9 +285,11 @@ class TestSoundnessMatrix(unittest.TestCase):
     """
     self._assert_compile_error(code, "cannot implement heap-safe trait")
 
-    code_arena_safe = code.replace("trait Wrapper", "@arena_safe\n    trait Wrapper")
+    code_arena_safe = code.replace(
+      "trait Wrapper", "@arena_safe\n    trait Wrapper"
+    )
     self._assert_compile_error(
-        code_arena_safe, "Cannot store arena-referencing type"
+      code_arena_safe, "Cannot store arena-referencing type"
     )
 
   def test_shared_ref_rejects_trait_inherited_by_child_holding_proto(self):
@@ -314,9 +318,11 @@ class TestSoundnessMatrix(unittest.TestCase):
     """
     self._assert_compile_error(code, "cannot implement heap-safe trait")
 
-    code_arena_safe = code.replace("trait BaseTrait", "@arena_safe\n    trait BaseTrait")
+    code_arena_safe = code.replace(
+      "trait BaseTrait", "@arena_safe\n    trait BaseTrait"
+    )
     self._assert_compile_error(
-        code_arena_safe, "Cannot store arena-referencing type"
+      code_arena_safe, "Cannot store arena-referencing type"
     )
 
   def test_move_and_return_self_arena_owning_struct_allowed(self):
@@ -429,7 +435,9 @@ class TestSoundnessMatrix(unittest.TestCase):
       let c = clone base in dst;
     }
     """
-    bad = base + """
+    bad = (
+      base
+      + """
     func bad() {
       var outer_a = Arena();
       {
@@ -438,9 +446,12 @@ class TestSoundnessMatrix(unittest.TestCase):
       }
     }
     """
+    )
     self._assert_compile_error(bad, "shorter-lived Arena 'inner_a'")
 
-    bad_proto = base + """
+    bad_proto = (
+      base
+      + """
     func bad_proto() {
       var outer_a = Arena();
       {
@@ -450,9 +461,12 @@ class TestSoundnessMatrix(unittest.TestCase):
       }
     }
     """
+    )
     self._assert_compile_error(bad_proto, "shorter-lived Arena 'inner_a'")
 
-    good = base + """
+    good = (
+      base
+      + """
     func good() {
       var a1 = Arena();
       var a2 = Arena();
@@ -464,6 +478,7 @@ class TestSoundnessMatrix(unittest.TestCase):
       }
     }
     """
+    )
     self._assert_compiles(good)
 
   def test_fp1_stack_containers_hold_refs_from_multiple_arenas(self):
@@ -550,22 +565,28 @@ class TestSoundnessMatrix(unittest.TestCase):
       out.g = Goblin { hp = 7 } in a;
     }
     """
-    good = base + """
+    good = (
+      base
+      + """
     func good() {
       var a = Arena();
       var b = Bag { g = none };
       spawn_into(b, a);
     }
     """
+    )
     self._assert_compiles(good)
 
-    bad_order = base + """
+    bad_order = (
+      base
+      + """
     func bad() {
       var b = Bag { g = none };
       var a = Arena();
       spawn_into(b, a);
     }
     """
+    )
     self._assert_compile_error(bad_order, "later-declared arena 'a'")
 
   def test_fp5_frame_arena_reset_loop_and_branch_rebind(self):
@@ -1169,7 +1190,9 @@ class TestSoundnessMatrix(unittest.TestCase):
       return copy p;
     }
     """
-    self._assert_compile_error(bad_non_proto, "cannot be allocated with 'in <arena>'")
+    self._assert_compile_error(
+      bad_non_proto, "cannot be allocated with 'in <arena>'"
+    )
 
     bad_squad_copy = """
     proto Target { var hp: int; }
@@ -1643,7 +1666,7 @@ class TestSoundnessMatrix(unittest.TestCase):
       ("func main() { take_int(noop()); }", "void"),
       ("func main() { let o: int? = none; let v = o ?? noop(); }", "void"),
       ("func main() { let b = noop() == noop(); }", "void"),
-      ("func main() { let s = f\"{noop()}\"; }", "void"),
+      ('func main() { let s = f"{noop()}"; }', "void"),
       ("func ret_opt(): int? { return noop(); }", "void"),
     ]
     for snippet, expected in cases:
@@ -1757,7 +1780,9 @@ class TestSoundnessMatrix(unittest.TestCase):
     ):
       code = f"func main() {{ {stmt} }}"
       ast = ASTBuilder().visitProgram(
-        SapphireParser(CommonTokenStream(SapphireLexer(InputStream(code)))).program()
+        SapphireParser(
+          CommonTokenStream(SapphireLexer(InputStream(code)))
+        ).program()
       )
       checker = TypeChecker()
       checker.symbol_table.define("const_mod", const_mod)
@@ -1945,7 +1970,9 @@ class TestSoundnessMatrix(unittest.TestCase):
 
     inner_t = StructType("Inner", defining_module="/tmp/encap_lib.sp")
     inner_t.is_imported = True
-    inner_t.fields["v"] = StructField("v", PrimitiveType("int"), is_mutable=True)
+    inner_t.fields["v"] = StructField(
+      "v", PrimitiveType("int"), is_mutable=True
+    )
     inner_t.methods["bump"] = StructMethod(
       "bump",
       FunctionType(
@@ -1956,7 +1983,9 @@ class TestSoundnessMatrix(unittest.TestCase):
 
     secret_t = StructType("Secret", defining_module="/tmp/encap_lib.sp")
     secret_t.is_imported = True
-    secret_t.fields["x"] = StructField("x", PrimitiveType("int"), is_mutable=True)
+    secret_t.fields["x"] = StructField(
+      "x", PrimitiveType("int"), is_mutable=True
+    )
     secret_t.fields["inner"] = StructField("inner", inner_t, is_mutable=True)
     secret_t.fields["items"] = StructField(
       "items", ArrayType(PrimitiveType("int")), is_mutable=True
@@ -2017,7 +2046,9 @@ class TestSoundnessMatrix(unittest.TestCase):
 
     def check_with_mod(src: str) -> None:
       ast = ASTBuilder().visitProgram(
-        SapphireParser(CommonTokenStream(SapphireLexer(InputStream(src)))).program()
+        SapphireParser(
+          CommonTokenStream(SapphireLexer(InputStream(src)))
+        ).program()
       )
       checker = TypeChecker(source_file_path="/tmp/caller.sp")
       checker.symbol_table.define("encap_lib", mod_sym)
@@ -2316,6 +2347,707 @@ class TestSoundnessMatrix(unittest.TestCase):
       return Code.Ok as int;
     }
     """)
+
+  # ------------------------------------------------------------------
+  # 7. Move-only collection access, aliasing, and temporary var borrows
+  # ------------------------------------------------------------------
+
+  def test_move_only_get_cannot_be_stored_or_copied(self):
+    """Storing or taking ownership of a move-only `.get()` result fails."""
+    self._assert_compile_error(
+      """
+      struct Handle { var id: int; }
+      impl Handle { func __del__() {} }
+      func main() {
+        var source = {"first": Handle { id = 1 }};
+        var dest: [Handle?] = [];
+        dest.push(source.get("first"));
+      }
+      """,
+      "Cannot store move-only element of type 'Handle' from '.get()'",
+    )
+    self._assert_compile_error(
+      """
+      struct Handle { var id: int; }
+      impl Handle { func __del__() {} }
+      func main() {
+        var source = {"first": Handle { id = 1 }};
+        let taken = source.get("first");
+        let _ = taken;
+      }
+      """,
+      "Cannot copy or take ownership of move-only element of type 'Handle' "
+      "from '.get()'",
+    )
+    # Valid: borrowing via `if let` or transferring ownership via `.remove()`.
+    self._assert_compiles(
+      """
+      struct Handle { var id: int; }
+      impl Handle { func __del__() {} }
+      func main() {
+        var source = {"first": Handle { id = 1 }};
+        if let item ?= source.get("first") {
+          let _ = item.id;
+        }
+        var dest: [Handle?] = [];
+        dest.push(source.remove("first"));
+      }
+      """
+    )
+
+  def test_move_only_array_first_and_last_rejected(self):
+    """Calling `.first()` or `.last()` on a move-only array is rejected."""
+    for method in ("first", "last"):
+      with self.subTest(method=method):
+        self._assert_compile_error(
+          f"""
+          struct Handle {{ var id: int; }}
+          impl Handle {{ func __del__() {{}} }}
+          func main() {{
+            var items = [Handle {{ id = 1 }}];
+            let entry = items.{method}();
+            let _ = entry;
+          }}
+          """,
+          f"Cannot call '.{method}()' on array of move-only type 'Handle'",
+        )
+    # Valid: `.first()`/`.last()` on copyable array, `.pop()` on move-only.
+    self._assert_compiles(
+      """
+      struct Handle { var id: int; }
+      impl Handle { func __del__() {} }
+      func main() {
+        var numbers = [1, 2, 3];
+        let head = numbers.first();
+        let tail = numbers.last();
+        let _ = head;
+        let _ = tail;
+        var items = [Handle { id = 1 }];
+        if let popped ?= items.pop() {
+          let _ = popped.id;
+        }
+      }
+      """
+    )
+
+  def test_non_lvalue_temporary_passed_to_var_param_rejected(self):
+    """Temporary expressions cannot bind to mutable `var` parameters."""
+    self._assert_compile_error(
+      """
+      struct Counter { var count: int; }
+      func make_counter(): Counter { return Counter { count = 0 }; }
+      func bump(var target: Counter) { target.count += 1; }
+      func main() {
+        bump(make_counter());
+      }
+      """,
+      "Cannot pass non-lvalue temporary expression to mutable 'var' parameter.",
+    )
+    # Valid: passing a mutable lvalue variable.
+    self._assert_compiles(
+      """
+      struct Counter { var count: int; }
+      func bump(var target: Counter) { target.count += 1; }
+      func main() {
+        var counter = Counter { count = 0 };
+        bump(counter);
+      }
+      """
+    )
+
+  def test_prototype_mut_borrow_while_cloned_descendant_expr_borrowed(self):
+    """Mutably borrowing a prototype alongside a non-lvalue clone expr fails."""
+    self._assert_compile_error(
+      """
+      proto Enemy { var hp: int = 10; }
+      func clash(var base_enemy: Enemy, observer: Enemy) {
+        base_enemy.hp -= 1;
+        let _ = observer.hp;
+      }
+      func main() {
+        var pool = Arena();
+        var root = Enemy { hp = 20 } in pool;
+        let child = clone root in pool;
+        let flag = true;
+        clash(root, flag ? child : child);
+      }
+      """,
+      "Aliasing conflict: prototype 'root' is mutably borrowed while its "
+      "cloned descendant is borrowed in the same call.",
+    )
+    # Valid: immutable borrow of prototype alongside cloned descendant.
+    self._assert_compiles(
+      """
+      proto Enemy { var hp: int = 10; }
+      func inspect(base_enemy: Enemy, observer: Enemy) {
+        let _ = base_enemy.hp + observer.hp;
+      }
+      func main() {
+        var pool = Arena();
+        var root = Enemy { hp = 20 } in pool;
+        let child = clone root in pool;
+        let flag = true;
+        inspect(root, flag ? child : child);
+      }
+      """
+    )
+
+  def test_collection_mutating_method_self_borrow_and_inline_closure(self):
+    """Container methods reject self-aliasing arguments and mutating lambdas."""
+    self._assert_compile_error(
+      """
+      struct Entry { var value: int; }
+      func main() {
+        var items = [Entry { value = 1 }, Entry { value = 2 }];
+        items.push(items[0]);
+      }
+      """,
+      "Aliasing conflict: cannot pass",
+    )
+    self._assert_compile_error(
+      """
+      func main() {
+        var items = [1, 2, 3];
+        let doubled = items.map((val: int) -> int {
+          items.push(val);
+          return val * 2;
+        });
+        let _ = doubled;
+      }
+      """,
+      "while it is frozen (.map() callback)",
+    )
+    self._assert_compile_error(
+      """
+      func main() {
+        var items = [1, 2, 3];
+        let mutator = (val: int) -> int {
+          items.push(val);
+          return val * 2;
+        };
+        let flag = true;
+        let doubled = items.map(flag ? mutator : mutator);
+        let _ = doubled;
+      }
+      """,
+      "Cannot pass closure that mutates 'items' into",
+    )
+    # Valid: pushing from a separate container and read-only closure in `.map`.
+    self._assert_compiles(
+      """
+      struct Entry { var value: int; }
+      func main() {
+        var items = [Entry { value = 1 }];
+        let other = [Entry { value = 2 }];
+        items.push(copy other[0]);
+        var nums = [1, 2, 3];
+        let doubled = nums.map((val: int) -> val * 2);
+        let _ = doubled;
+      }
+      """
+    )
+
+  # ------------------------------------------------------------------
+  # 8. Mutable `for var`, `if var` / `guard var`, and assignment chains
+  # ------------------------------------------------------------------
+
+  def test_for_var_rejects_shared_ref_temporary_proto_and_const_field(self):
+    """`for var` requires a mutable lvalue chain with no SharedRef/let/proto."""
+    self._assert_compile_error(
+      """
+      struct Holder { var items: [int]; }
+      func main() {
+        let shared = SharedRef(Holder { items = [1, 2, 3] });
+        for var item in shared.items {
+          item += 1;
+        }
+      }
+      """,
+      "Mutable 'for var' loop cannot borrow through deeply immutable "
+      "'SharedRef'.",
+    )
+    self._assert_compile_error(
+      """
+      func make_list(): [int] { return [1, 2]; }
+      func main() {
+        for var item in make_list() {
+          item += 1;
+        }
+      }
+      """,
+      "Mutable 'for var' loop binds in-place references and requires a "
+      "mutable lvalue collection.",
+    )
+    self._assert_compile_error(
+      """
+      proto Bag { var items: [int] = [1, 2]; }
+      func main() {
+        var pool = Arena();
+        var base_bag = Bag {} in pool;
+        var child_bag = clone base_bag in pool;
+        if var parent ?= child_bag.__proto__ {
+          let _ = parent;
+        }
+        for var item in child_bag.__proto__?.items ?? [1] {
+          item += 1;
+        }
+      }
+      """,
+      "Mutable optional unwrap ('if var' / 'guard var') cannot borrow "
+      "through read-only '__proto__'.",
+    )
+    self._assert_compile_error(
+      """
+      struct Holder { let items: [int]; }
+      func main() {
+        var holder = Holder { items = [1, 2] };
+        for var item in holder.items {
+          item += 1;
+        }
+      }
+      """,
+      "Mutable 'for var' loop cannot borrow through constant field 'items' "
+      "of 'Holder'.",
+    )
+    self._assert_compile_error(
+      """
+      struct Holder { let items: [int]; }
+      func make_holder(): Holder { return Holder { items = [1, 2] }; }
+      func main() {
+        for var item in make_holder().items {
+          item += 1;
+        }
+      }
+      """,
+      "Mutable 'for var' loop cannot borrow through constant field 'items' "
+      "of 'Holder'.",
+    )
+    # Valid: `for var` over a mutable `var` field and read-only `for` over
+    # `SharedRef` and `let` field.
+    self._assert_compiles(
+      """
+      struct Holder { var items: [int]; let ro_items: [int]; }
+      func main() {
+        var holder = Holder { items = [1, 2], ro_items = [3, 4] };
+        for var item in holder.items {
+          item += 1;
+        }
+        for item in holder.ro_items {
+          let _ = item;
+        }
+        let shared = SharedRef(Holder { items = [1, 2], ro_items = [3] });
+        for item in shared.items {
+          let _ = item;
+        }
+      }
+      """
+    )
+
+  def test_if_var_and_guard_var_reject_const_field_and_proto(self):
+    """`if var` / `guard var` reject constant fields and `__proto__`."""
+    self._assert_compile_error(
+      """
+      struct Boxed { let maybe_val: int?; }
+      func main() {
+        var boxed = Boxed { maybe_val = 10 };
+        if var unwrapped ?= boxed.maybe_val {
+          unwrapped += 1;
+        }
+      }
+      """,
+      "Mutable optional unwrap ('if var' / 'guard var') cannot borrow "
+      "through constant field 'maybe_val' of 'Boxed'.",
+    )
+    self._assert_compile_error(
+      """
+      struct Boxed { let maybe_val: int?; }
+      func make_boxed(): Boxed { return Boxed { maybe_val = 10 }; }
+      func main() {
+        guard var unwrapped ?= make_boxed().maybe_val else { return; }
+        unwrapped += 1;
+      }
+      """,
+      "Mutable optional unwrap ('if var' / 'guard var') cannot borrow "
+      "through constant field 'maybe_val' of 'Boxed'.",
+    )
+    # Valid: `if var` / `guard var` on a mutable `var` field, `if let` on `let`.
+    self._assert_compiles(
+      """
+      struct Boxed { var maybe_val: int?; let ro_val: int?; }
+      func main() {
+        var boxed = Boxed { maybe_val = 10, ro_val = 20 };
+        if var unwrapped ?= boxed.maybe_val {
+          unwrapped += 1;
+        }
+        if let ro_unwrapped ?= boxed.ro_val {
+          let _ = ro_unwrapped;
+        }
+        guard var kept ?= boxed.maybe_val else { return; }
+        kept += 1;
+      }
+      """
+    )
+
+  def test_assignment_soundness_optional_chain_proto_temp_and_immut_method(
+    self,
+  ):
+    """Assignments reject `?.`, `__proto__`, non-lvalues, and immut methods."""
+    self._assert_compile_error(
+      """
+      struct Node { var value: int; }
+      func main() {
+        var maybe_node: Node? = Node { value = 1 };
+        maybe_node?.value = 2;
+      }
+      """,
+      "Cannot assign through optional chaining '?.'",
+    )
+    self._assert_compile_error(
+      """
+      proto Unit { var hp: int = 10; }
+      func main() {
+        var pool = Arena();
+        var base_unit = Unit {} in pool;
+        var child_unit = clone base_unit in pool;
+        child_unit.__proto__ = none;
+      }
+      """,
+      "Cannot assign to read-only '__proto__' property.",
+    )
+    self._assert_compile_error(
+      """
+      struct Node { var value: int; }
+      func make_node(): Node { return Node { value = 1 }; }
+      func main() {
+        make_node().value = 5;
+      }
+      """,
+      "Cannot assign to field 'value' on non-lvalue expression.",
+    )
+    self._assert_compile_error(
+      """
+      struct Bag { var items: [int]; }
+      impl Bag {
+        func tamper() {
+          self.items[0] = 99;
+        }
+      }
+      func main() {
+        let bag = Bag { items = [1] };
+        bag.tamper();
+      }
+      """,
+      "Cannot mutate collection element within an immutable method.",
+    )
+    # Valid: unwrap with `if var` before mutating, and use `var func` for
+    # mutating methods.
+    self._assert_compiles(
+      """
+      struct Node { var value: int; }
+      struct Bag { var items: [int]; }
+      impl Bag {
+        var func update_first(next_val: int) {
+          self.items[0] = next_val;
+        }
+      }
+      func main() {
+        var maybe_node: Node? = Node { value = 1 };
+        if var node ?= maybe_node {
+          node.value = 2;
+        }
+        var bag = Bag { items = [1] };
+        bag.update_first(99);
+      }
+      """
+    )
+
+  # ------------------------------------------------------------------
+  # 9. Type-as-value, `void` misuse, member access, and type aliases
+  # ------------------------------------------------------------------
+
+  def test_mutable_type_alias_and_void_variable_decl_rejected(self):
+    """Mutable type aliases and `void` variable declarations are rejected."""
+    self._assert_compile_error(
+      """
+      struct Widget { var size: int; }
+      var AliasWidget = Widget;
+      func main() {}
+      """,
+      "Type alias 'AliasWidget' cannot be declared mutable with 'var'; use "
+      "'let' instead.",
+    )
+    self._assert_compile_error(
+      """
+      func main() {
+        let nothing: void = 1;
+        let _ = nothing;
+      }
+      """,
+      "Cannot declare variable 'nothing' with type 'void'.",
+    )
+    self._assert_compile_error(
+      """
+      let bad_global: void = 1;
+      func main() {}
+      """,
+      "Cannot declare variable 'bad_global' with type 'void'.",
+    )
+    # Valid: immutable `let` type alias for a struct.
+    self._assert_compiles(
+      """
+      struct Widget { var size: int; }
+      let AliasWidget = Widget;
+      func main() {
+        let item = AliasWidget { size = 42 };
+        let _ = item.size;
+      }
+      """
+    )
+
+  def test_member_access_on_types_and_enum_instances_rejected(self):
+    """Static/instance member confusion on String, enums, and proto types."""
+    self._assert_compile_error(
+      """
+      func main() {
+        let text = "hi";
+        let _ = text.from(1);
+      }
+      """,
+      "Cannot call static method 'from' on a 'String' instance",
+    )
+    self._assert_compile_error(
+      """
+      enum Color { Red, Blue }
+      func main() {
+        let chosen = Color.Red;
+        let _ = chosen.Blue;
+      }
+      """,
+      "Cannot access enum member 'Blue' on an instance of 'Color'",
+    )
+    self._assert_compile_error(
+      """
+      proto Unit { var hp: int = 10; }
+      func main() {
+        let _ = Unit.__proto__;
+      }
+      """,
+      "Cannot access '__proto__' on type 'Unit'",
+    )
+    # Valid: static `String.from`, `Color.Blue`, and instance `.__proto__`.
+    self._assert_compiles(
+      """
+      enum Color { Red, Blue }
+      proto Unit { var hp: int = 10; }
+      func main() {
+        let label = String.from(1);
+        let chosen = Color.Blue;
+        var pool = Arena();
+        let unit = Unit {} in pool;
+        let _ = label;
+        let _ = chosen;
+        let _ = unit.__proto__;
+      }
+      """
+    )
+
+  def test_type_as_value_and_void_in_literals_calls_and_interpolation(self):
+    """Types and `void` expressions cannot be used as runtime values."""
+    prelude = """
+    struct Widget { var size: int; }
+    func noop() {}
+    func take_int(value: int) { let _ = value; }
+    """
+    error_cases = [
+      ('let msg = f"{Widget}";', "Cannot interpolate type 'Widget'"),
+      ('let msg = f"{noop()}";', "Cannot interpolate 'void' expression"),
+      ("let eq = noop() == noop();", "Cannot compare 'void' expressions"),
+      ("let list = [Widget];", "Cannot store type 'Widget'"),
+      ("let list = [noop()];", "Cannot store 'void' expression"),
+      ('let tbl = {"key": Widget};', "Cannot store type 'Widget'"),
+      ('let tbl = {"key": noop()};', "Cannot store 'void' expression"),
+      ("let tbl = {Widget: 1};", "Cannot use type 'Widget' as a map key."),
+      (
+        "let item = Widget { size = Widget };",
+        "Cannot initialize field 'size' with type 'Widget'",
+      ),
+      ("take_int(Widget);", "Cannot pass type 'Widget' as a runtime value"),
+      ("take_int(noop());", "Cannot pass 'void' expression as argument"),
+      (
+        "let fn_val = () -> Widget; let _ = fn_val;",
+        "Cannot return type 'Widget' as a runtime value from lambda.",
+      ),
+    ]
+    for stmt, expected in error_cases:
+      with self.subTest(stmt=stmt):
+        self._assert_compile_error(
+          f"{prelude}\nfunc main() {{ {stmt} }}",
+          expected,
+        )
+    # Valid: runtime values in all of those positions.
+    self._assert_compiles(
+      f"""
+      {prelude}
+      func main() {{
+        let item = Widget {{ size = 3 }};
+        let msg = f"{{item.size}}";
+        let list = [item.size];
+        let tbl = {{"key": item.size}};
+        take_int(item.size);
+        let fn_val = (delta: int) -> item.size + delta;
+        let _ = msg;
+        let _ = list;
+        let _ = tbl;
+        let _ = fn_val(1);
+      }}
+      """
+    )
+
+  def test_enum_type_used_as_match_pattern_rejected(self):
+    """Using an enum type name as a `match` pattern is rejected."""
+    self._assert_compile_error(
+      """
+      enum Color { Red, Blue }
+      func main() {
+        let chosen = Color.Red;
+        let _ = match chosen {
+          Color -> 1,
+          ... -> 0,
+        };
+      }
+      """,
+      "is an enum type, not a valid variant of enum 'Color'.",
+    )
+    self._assert_compile_error(
+      """
+      enum Color { Red, Blue }
+      func main() {
+        let maybe_color: Color? = Color.Red;
+        let _ = match maybe_color {
+          Color -> 1,
+          none -> 0,
+          ... -> 2,
+        };
+      }
+      """,
+      "is an enum type, not a valid variant of enum 'Color'.",
+    )
+    # Valid: qualified `Color.Red` pattern.
+    self._assert_compiles(
+      """
+      enum Color { Red, Blue }
+      func main() {
+        let chosen = Color.Red;
+        let _ = match chosen {
+          Color.Red -> 1,
+          Color.Blue -> 2,
+        };
+      }
+      """
+    )
+
+  # ------------------------------------------------------------------
+  # 10. Arena mutability, ownership, and frozen-target soundness
+  # ------------------------------------------------------------------
+
+  def test_arena_mutability_and_target_soundness(self):
+    """Arena allocation rejects SharedRef, moved, temp, const, and frozen."""
+    self._assert_compile_error(
+      """
+      proto Goblin { var hp: int = 10; }
+      struct Holder { var pool: Arena; }
+      func main() {
+        let shared = SharedRef(Holder { pool = Arena() });
+        let goblin = Goblin { hp = 5 } in shared.pool;
+        let _ = goblin.hp;
+      }
+      """,
+      "Cannot allocate into Arena through deeply immutable 'SharedRef'.",
+    )
+    self._assert_compile_error(
+      """
+      proto Goblin { var hp: int = 10; }
+      struct Holder { var pool: Arena; }
+      func consume(var holder: Holder) { let _ = holder; }
+      func main() {
+        var holder = Holder { pool = Arena() };
+        consume(move holder);
+        let goblin = Goblin { hp = 5 } in holder.pool;
+        let _ = goblin.hp;
+      }
+      """,
+      "Cannot allocate into moved Arena owner 'holder'.",
+    )
+    self._assert_compile_error(
+      """
+      proto Goblin { var hp: int = 10; }
+      struct Holder { var pool: Arena; }
+      func make_holder(): Holder { return Holder { pool = Arena() }; }
+      func main() {
+        let goblin = Goblin { hp = 5 } in make_holder().pool;
+        let _ = goblin.hp;
+      }
+      """,
+      "not a temporary expression",
+    )
+    self._assert_compile_error(
+      """
+      proto Goblin { var hp: int = 10; }
+      struct Holder { let pool: Arena; }
+      func main() {
+        var holder = Holder { pool = Arena() };
+        let goblin = Goblin { hp = 5 } in holder.pool;
+        let _ = goblin.hp;
+      }
+      """,
+      "Cannot allocate into immutable Arena field 'pool'; declare it with "
+      "'var'.",
+    )
+    self._assert_compile_error(
+      """
+      proto Goblin { var hp: int = 10; }
+      func main() {
+        var pools: [Arena] = [Arena()];
+        for pool in pools {
+          let goblin = Goblin { hp = 5 } in pools[0];
+          let _ = goblin.hp;
+        }
+      }
+      """,
+      "while it is frozen",
+    )
+    # Valid: allocating into a mutable `var` arena field of a live holder.
+    self._assert_compiles(
+      """
+      proto Goblin { var hp: int = 10; }
+      struct Holder { var pool: Arena; }
+      func main() {
+        var holder = Holder { pool = Arena() };
+        let goblin = Goblin { hp = 5 } in holder.pool;
+        let _ = goblin.hp;
+      }
+      """
+    )
+
+  def test_testing_assertion_positional_after_named_arg_rejected(self):
+    """`std.testing` assertion helpers reject positional args after named."""
+    self._assert_compile_error(
+      """
+      import std.testing;
+      func main() {
+        testing.assert_eq(expected = 1, 1);
+      }
+      """,
+      "Positional argument cannot follow a named argument.",
+    )
+    self._assert_compiles(
+      """
+      import std.testing;
+      func main() {
+        testing.assert_eq(1, 1);
+      }
+      """
+    )
 
 
 if __name__ == "__main__":
