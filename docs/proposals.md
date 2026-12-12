@@ -13,9 +13,11 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 | :--- | :--- | :--- |
 | [Generic trait bounds](#generic-trait-bounds) | Approved (needs RFC) | Post-0.1 |
 | [Operator overloading](#operator-overloading) | Deferred (not planned) | Post-0.1 (if revisited) |
-| [Typed tagged unions and `Result<T, E>`](#typed-tagged-unions-and-result) | Proposal (uncommitted) | Post-0.1 |
+| [Tagged sum types (`union`)](#tagged-sum-types-union) | Leaning approved (proposed syntax) | Post-0.1 |
+| [Leading-underscore privacy (`_field`) and `__init__`](#leading-underscore-privacy-_field-and-__init__) | Approved (needs RFC) | Post-0.1 |
 | [Value-type struct map and set keys](#value-type-struct-map-and-set-keys) | Deferred (needs RFC) | Post-0.1 |
 | [Composite tuple map keys](#composite-tuple-map-keys) | Rejected | Never |
+| [In-place `if var` / `guard var` collection and optional borrows](#in-place-if-var-guard-var-collection-and-optional-borrows) | Approved (needs RFC) | Post-0.1 |
 | [Optional ownership extraction (`opt.take()`)](#optional-ownership-extraction-opttake) | Approved (needs RFC) | Post-0.1 |
 | [Static partial field moves and move-only local borrows](#static-partial-field-moves-and-move-only-local-borrows) | Deferred (needs RFC) | Post-0.1 |
 | [Escaping closure value and move captures](#escaping-closure-value-and-move-captures) | Proposal (needs RFC) | Post-0.1 |
@@ -27,6 +29,7 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 | [In-place mutating filter (`retain_mut`)](#in-place-mutating-filter) | Rejected as new method | Optional polish |
 | [`std.random` seedable PRNG](#seedable-random-number-generator) | Approved | `0.1.x` candidate |
 | [`std.net.url` parser](#url-parser-module) | Rejected for `0.1.x` stdlib | User-space / `@extern` |
+| [Open-boundary dynamic trait objects (`Dynamic<Trait>`)](#open-boundary-dynamic-trait-objects) | Deferred | Phase 2 (Native AOT) |
 | [Share-nothing isolate concurrency](#share-nothing-isolate-concurrency) | Deferred | Phase 2 (Native AOT) |
 
 ## Type system and generics
@@ -103,18 +106,71 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   (`&&`, `||`), assignment (`=`), ternary (`? :`), optional chaining (`?.`),
   and member access (`.`).
 
-### Typed tagged unions and `Result`
+### Tagged sum types (`union`)
 
-* **Status**: Proposal (post-0.1, uncommitted).
+* **Status**: Leaning approved (post-0.1, proposed syntax).
 * **Context**: Optionals (`T?`) and multiple return values (`T?, ErrorCode`)
-  handle common fallible functions without throwable exceptions, while rich
-  error payloads motivate algebraic sum types such as `Result<T, E>`.
-* **Decision**: Neither `Result<T, E>` nor payload enums are committed yet.
-  Current design direction leans toward **general typed tagged unions** rather
-  than hard-coding only a special-cased `Result<T, E>` type. Because tagged
-  unions cut across grammar, `match`/`guard` destructuring, RAII drop flags per
-  active variant, arena escape analysis, recursive layout checks, and
-  LuaJIT-friendly lowering, they remain a post-0.1 design milestone.
+  handle simple fallible functions without throwable exceptions, while real
+  programs frequently model closed state machines, command buffers, AST nodes,
+  and rich typed error returns (`Result<T, E>` patterns). Without algebraic sum
+  types, callers fall back to flat structs full of mutually exclusive optional
+  fields or manual tag-enum + optional-payload pairs.
+* **Decision**: Lean toward committing to **general tagged sum types via a
+  separate `union` keyword**, rather than overloading `enum` into Rust-style
+  payload enums or hard-coding a special-cased `Result<T, E>` type:
+  * **Keep `enum` lean and interop-friendly**: `enum` remains a lightweight
+    `int`- or `String`-backed scalar type—directly hashable as `[Enum: V]` keys,
+    castable via `as int`/`as String`, and 1:1 with host FFI constants.
+  * **Named-field payloads and brace-less unit variants**: Payload variants use
+    named fields (`Variant { field: Type }`) consistent with Sapphire's struct
+    literals and named arguments, while unit variants require no braces.
+  * **Exhaustive destructuring `match`**: Adding a variant to a `union` flags
+    every non-exhaustive `match` site at compile time unless `... ->` is
+    explicitly written.
+  * **Zero-overhead native lowering**: Lowers to a presized `{ _tag = ... }`
+    table in Lua 5.1, a tagged object in Python, and an inline
+    `{ i8, [N x i8] }` aggregate in LLVM IR (no heap boxing or vtables).
+* **Proposed syntax** (unimplemented):
+  ```sapphire
+  union ConnectionState {
+    Disconnected,
+    Connecting { attempt: int },
+    Connected { host: String, latency_ms: int },
+    Failed { code: int, reason: String },
+  }
+
+  func describe(state: ConnectionState): String {
+    return match state {
+      ConnectionState.Disconnected -> "offline",
+      ConnectionState.Connecting { attempt } ->
+          f"connecting (try #{attempt})",
+      ConnectionState.Connected { host, latency_ms } ->
+          f"connected to {host} ({latency_ms}ms)",
+      ConnectionState.Failed { code, reason } ->
+          f"error {code}: {reason}",
+    };
+  }
+  ```
+
+### Leading-underscore privacy (`_field`) and `__init__`
+
+* **Status**: Approved (post-0.1, needs dedicated RFC).
+* **Context**: Today, defining `func __init__` on a struct locks *all* fields
+  against external mutation across modules and disables `Struct { ... }` literal
+  syntax. In real applications (such as game entities and states whose public
+  fields are mutated by systems and controllers), this forces codebases to avoid
+  `__init__` entirely in favor of `static func create(...)` factories.
+* **Decision**: Decouple `__init__` from whole-struct field-locking and adopt
+  **leading-underscore module privacy** without introducing `public`/`private`/
+  `protected` keyword boilerplate:
+  * **Unprefixed members**: Readable and mutable across modules whether or not
+    the struct defines `func __init__`.
+  * **`_`-prefixed members (`_field`, `_helper()`)**: Module-private—readable,
+    writable, and callable only inside the struct's defining module (excluding
+    compiler lifecycle hooks `__init__` and `__del__`).
+  * **Struct literal invariant**: `Struct { ... }` remains disabled whenever a
+    struct defines `func __init__` or declares a `_`-prefixed field without a
+    default value, preventing external callers from bypassing invariants.
 
 ### Value-type struct map and set keys
 
@@ -143,6 +199,27 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   named structs instead.
 
 ## Ownership, borrowing, and smart references
+
+### In-place `if var` / `guard var` collection and optional borrows
+
+* **Status**: Approved (post-0.1, needs dedicated RFC).
+* **Context**: Mutating a struct stored inside an `[T]` array, `[K: V]` map, or
+  optional struct field (`self.active_box: MenuBox?`) currently often requires
+  copying the element out, mutating it, and assigning it back.
+* **Decision**: Reuse Sapphire's existing `.get(...)` + `if var` / `guard var`
+  syntax (without adding Rust-style `_mut` method suffixes) so that unwrapping a
+  mutable lvalue (`if var p ?= players.get(i)`, `if var v ?= map.get(k)`, or
+  `if var box ?= self.active_box`) binds an **in-place mutable borrow** backed
+  by container/optional freezing:
+  * **Compile-time safety for LLVM IR**: Freezing the parent container against
+    structural mutations (`push`, `pop`, `remove`, `clear`, `insert`) and
+    overlapping borrows until the binding's last use statically prevents
+    reallocation/rehash invalidation, allowing safe zero-copy `getelementptr`
+    payload pointers in the native LLVM backend.
+  * **Cross-object patterns**: Rather than storing mutable references with
+    lifetimes across structs, cross-object state continues to use handles/IDs
+    paired with scoped `if var` borrows, arena-backed `proto` handles, or
+    `Ref<T>`/`SharedRef<T>`.
 
 ### Optional ownership extraction (`opt.take()`)
 
@@ -278,14 +355,17 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 * **Status**: Approved (post-0.1).
 * **Context**: Without a built-in set type, deduplication and membership tests
   rely on `[String: bool]` or `[int: bool]` maps, obscuring intent and omitting
-  set algebra (`union`, `intersection`, `difference`).
+  set algebra.
 * **Decision**: Add `Set<T>` with the same key constraints, `for-in` iteration
   freeze, and scope-bound exclusivity rules as `[K: V]`, lowering to Python
   `set`, Lua `{ [k] = true }`, and a contiguous hash set in the native backend.
+* **Core API**: `.add(v)`, `.remove(v)`, `.contains(v)`, `.size()`, `.empty()`,
+  `.clear()`, and concise set-algebra methods **`.union(other)`**,
+  **`.intersect(other)`**, and **`.diff(other)`**.
 * **Rejected syntax**: Do **not** add `{T}` type or literal syntax—curly braces
   are already overloaded across blocks, map literals (`{k: v}`), struct
   literals (`Point { x = 1 }`), and `export { ... }`. Use `Set<T>` with
-  explicit constructors (`Set<T>()`, `Set.from([...])`).
+  explicit constructors (`Set<T>()`, `Set([...])`).
 
 ### In-place mutating filter
 
@@ -325,6 +405,20 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   host bindings or a user-space `.sp` module.
 
 ## Concurrency and runtime
+
+### Open-boundary dynamic trait objects
+
+* **Status**: Deferred to Phase 2 (Native AOT backend).
+* **Context**: In Sapphire's closed-world model, direct trait parameters
+  monomorphize and `[Trait]` collections lower to closed tagged unions with zero
+  vtables. Crossing separate compilation units or dynamic shared libraries
+  (`.so`/`.dylib`) where the full set of implementors is unknown at compile time
+  requires an explicit opt-in dynamic dispatch boundary.
+* **Decision**: Reserve virtual method tables strictly for an explicit
+  `Dynamic<Trait>` wrapper in the native AOT compiler—a 2-word fat pointer
+  (data pointer + static immutable vtable pointer) that auto-forwards trait
+  methods across ABI/plugin boundaries without introducing implicit vtables
+  anywhere else in the language.
 
 ### Share-nothing isolate concurrency
 

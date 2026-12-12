@@ -131,7 +131,6 @@ boss.take_damage(amount = 20); // Statically resolved; zero vtable lookup
   1. **Compiler-Synthesized Tagged Unions**: An array typed as `[Renderable]` does not use boxed containers or witness tables. Instead, the native compiler inspects all concrete struct types implementing `Renderable` and synthesizes an internal closed tagged union (sum type).
   2. **Contiguous Memory & Direct Jump Tables**: Heterogeneous trait collections are stored contiguously in memory. Iteration and method calls compile into inlinable branch/jump tables that dispatch directly to concrete static functions.
   3. **No Silent Heap Boxing**: Structs stored in trait collections never trigger silent heap promotions.
-  4. **Explicit Open-Boundary Dynamic Trait Objects (`Dynamic<Trait>`, native AOT roadmap)**: While internal collections use zero-overhead `[Trait]` tagged unions, the planned native backend isolates open dynamic library boundaries to an explicit `Dynamic<Trait>` wrapper (a clean 2-word fat pointer without Swift's 3-word inline buffer or silent heap promotions) ([docs/builtins.md](builtins.md#dynamic)).
 
 ```swift
 // Swift: Existential containers with witness table overhead
@@ -168,7 +167,7 @@ for item in items {
 
 * **Sapphire's Solution**:
   Sapphire **completely omits throwable exceptions** (`try`/`catch`/`throw`) ([docs/SPEC.md (Avoiding Throwable Exceptions)](SPEC.md#avoiding-throwable-exceptions)):
-  1. **Explicit, Type-Safe Fallibility**: Functions model fallibility exclusively through optionals (`T?`), multiple return values (`T, bool`), and exhaustive `match` expressions (with algebraic payload enums planned on the post-0.1 roadmap).
+  1. **Explicit, Type-Safe Fallibility**: Functions model fallibility exclusively through optionals (`T?`), multiple return values (`T, bool`), and exhaustive `match` expressions.
   2. **Predictable CPU Branching**: Without stack unwinding machinery, control flow remains entirely local and linear, making execution predictable and easily mapped to low-level target environments.
   3. **Deterministic RAII Resource Teardown**: Clean resource management does not depend on `finally` blocks or exception unwinding. Resources are cleaned up deterministically in LIFO order via struct `__del__()` destructors on lexical scope exit ([docs/SPEC.md (Deterministic Destructors)](SPEC.md#deterministic-destructors-__del__)).
 
@@ -304,7 +303,7 @@ Sapphire makes deliberate engineering concessions to prioritize systems performa
 | **Ownership Transfers** | Swift 5.9+ `consume` keyword on `~Copyable` | Implicit owning-sink moves for owned non-RAII locals; explicit `move resource` for RAII types | Statically invalidates source variable; compile-time use-after-move prevention |
 | **Inheritance Model** | Single class inheritance + Protocol conformance | Syntactic delegation (`struct Child: Parent`) + Traits | Composition with auto-generated forwarding; zero vtables |
 | **Up-Casting** | Allowed on classes (`dog as Animal`) | **Strictly prohibited** (`Child as Parent` rejected) | Completely prevents object slicing and method-dispatch ambiguities |
-| **Dynamic Polymorphism** | Existential containers + Protocol Witness Tables | Compiler-synthesized closed tagged unions for `[Trait]`; planned opt-in `Dynamic<Trait>` (native roadmap) | Contiguous memory storage; inlinable jump tables; zero heap allocation |
+| **Dynamic Polymorphism** | Existential containers + Protocol Witness Tables | Closed-world `trait` contracts (zero implicit vtables or existential containers) | Contiguous memory model; zero witness-table or heap-boxing overhead |
 | **Prototypal Inheritance** | None | First-class opt-in `proto` and `clone` with Copy-on-Write | Rapid simulation and template-based object prototyping |
 | **Memory Hierarchy** | ARC for classes; stack/value copy for structs | Stack-first default; lexical `Arena`s; explicit `Ref<T>` | Deterministic LIFO scope destruction; zero universal retain/release overhead |
 | **Destructors & RAII** | `deinit` on classes (run on ARC deallocation) | `func __del__()` on structs (run on lexical scope exit) | Deterministic RAII with Return-Value Optimization (RVO) copy elision |

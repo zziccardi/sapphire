@@ -143,11 +143,8 @@ by default:
    dispatch, while prohibiting struct up-casting (`Child as Parent`) to prevent
    object slicing
    ([docs/SPEC.md (Static Structural Inheritance)](SPEC.md#static-structural-inheritance)).
-2. **Zero-vtable traits**: Explicit `impl Trait for Struct` contracts dispatch
-   statically via monomorphization, and heterogeneous `[Trait]` collections
-   compile to contiguous closed tagged unions with direct branch tables. Vtable
-   fat pointers are isolated to explicit `Dynamic<Trait>` at open library
-   boundaries
+2. **Zero-vtable traits**: Explicit `impl Trait for Struct` contracts are
+   checked statically at compile time with zero implicit vtable fat pointers
    ([docs/SPEC.md (Traits)](SPEC.md#traits-compile-time-contracts-and-implicit-subtyping)).
 3. **Opt-in prototypes (`proto` and `clone`)**: When live runtime template
    delegation is desired, `proto` provides typed field delegation inside a
@@ -350,7 +347,7 @@ systems-service ergonomics:
 | :--- | :--- | :--- | :--- |
 | **Built-in M:N concurrency** | First-class `go` goroutines, channels, `select`, and `sync` primitives. | Deterministic single-threaded `Coroutine<T>` plus share-nothing thread isolates. | **Trade-off:** Sapphire does not schedule thousands of preemptive I/O goroutines over shared memory. In exchange, execution is deterministic and data races are structurally impossible. |
 | **Native single-binary toolchain** | Mature native compiler with fast builds and trivial cross-compilation. | Transpiles to Python and Lua today; native AOT/LLVM backend on the roadmap. | **Trade-off:** Sapphire currently targets host runtimes and fast iteration (`--dev` hot-reload) while its native compiler matures. |
-| **Open structural interfaces** | Any type with matching methods satisfies an interface implicitly across packages. | Explicit `impl Trait for Struct`; closed `[Trait]` tagged unions by default, opt-in `Dynamic<Trait>`. | **Trade-off:** Requires explicit `impl` blocks and opts into `Dynamic<Trait>` across open library boundaries. In exchange, accidental interface satisfaction is impossible and internal trait dispatch avoids vtables. |
+| **Open structural interfaces** | Any type with matching methods satisfies an interface implicitly across packages. | Explicit `impl Trait for Struct` with closed-world `trait` contracts. | **Trade-off:** Requires explicit `impl` blocks and visibility of implementors. In exchange, accidental interface satisfaction is impossible and trait dispatch avoids implicit vtables. |
 | **Zero-effort heap escapes** | Escape analysis + tracing GC transparently heap-allocate values that outlive a scope. | Stack-first values, explicit lexical `Arena`s, and explicit `Ref<T>` / `SharedRef<T>`. | **Trade-off:** Developers choose when data lives in an `Arena` or smart heap reference. In exchange, cleanup is deterministic with no GC pauses. |
 | **Networking and cloud stdlib** | Comprehensive `net/http`, `encoding/json`, `context`, and cloud ecosystem. | Focused standard library plus `@extern`/`@export` host interop. | **Trade-off:** Sapphire relies on host interop rather than duplicating Go's backend networking ecosystem. |
 
@@ -363,7 +360,7 @@ systems-service ergonomics:
 | **Mutability** | Mutable pointers, slices, and maps; no const-ref | Const-ref default, explicit `var` and `var func` |
 | **Aliasing safety** | Unchecked at compile time | Scope-Bound Exclusivity and iteration freezes |
 | **Structural reuse** | Struct embedding (method promotion) | Syntactic delegation (`struct Child: Parent`) with no up-casting |
-| **Polymorphism** | Implicit structural interfaces (fat pointers / itables) | Explicit `trait`s; zero-vtable `[Trait]`; opt-in `Dynamic<Trait>` |
+| **Polymorphism** | Implicit structural interfaces (fat pointers / itables) | Explicit `trait`s; zero-vtable closed-world `[Trait]` |
 | **Memory and cleanup** | Tracing GC + function-scoped `defer` | Stack-first block-scoped LIFO RAII (`__del__`) and `Arena`s |
 | **Enums and matching** | `const` + `iota`, non-exhaustive `switch` | First-class `enum` and compile-time exhaustive `match` |
 | **Concurrency** | M:N goroutines, channels, shared memory (`-race`) | Deterministic `Coroutine<T>` and share-nothing isolates |

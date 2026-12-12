@@ -112,12 +112,6 @@ vulnerabilities at compile time:
      (`proto` / `clone`) delegates and shadows state only; methods remain
      statically dispatched based on concrete types
      ([docs/SPEC.md (Prototypal State Delegation)](SPEC.md#prototypal-state-delegation-proto-and-clone)).
-  5. **Explicit Open-Boundary Dynamic Trait Objects (`Dynamic<Trait>`, native
-     AOT roadmap)**: Virtual method tables are never generated implicitly. On
-     the planned native backend, crossing open dynamic library boundaries
-     (`.so` / `.dylib`) will use the explicit `Dynamic<Trait>` fat pointer
-     wrapper, isolating dynamic dispatch strictly to where an open ABI contract
-     is required ([docs/builtins.md](builtins.md#dynamic)).
 
 ### 2.4 Exception Safety and Stack Unwinding Overhead
 
@@ -134,8 +128,7 @@ vulnerabilities at compile time:
      ([docs/SPEC.md (Avoiding Throwable Exceptions)](SPEC.md#avoiding-throwable-exceptions)).
   2. **Explicit, Typed Fallibility**: Functions express failure explicitly in
      their signatures using optional return types (`T?`), multiple return
-     values (`T, bool`), or exhaustive `match` expressions (with algebraic
-     payload enums planned on the post-0.1 roadmap)
+     values (`T, bool`), or exhaustive `match` expressions
      ([docs/SPEC.md (Match Expressions)](SPEC.md#match-expressions) & [Functions](SPEC.md#functions-closures-and-coroutines)). Callers must acknowledge error
      paths explicitly.
   3. **Deterministic Scope Teardown**: Struct destructors (`func __del__()`)
@@ -219,7 +212,7 @@ To eliminate C++'s pitfalls and complexity without introducing a garbage collect
 | Dimension | C++ | Sapphire | Rationale / Concession in Sapphire |
 | :--- | :--- | :--- | :--- |
 | **Heap Memory Deallocation Granularity** | Fine-grained, per-object heap deallocation (`delete`, `free`, `std::unique_ptr`). | Stack-first allocation + bulk lexical teardown in `Arena`s. | **Trade-off:** Individual objects inside an arena cannot be freed independently prior to whole-arena teardown. In exchange, manual memory management and use-after-free bugs are eliminated. |
-| **Open vs. Closed Polymorphism** | Open dynamic polymorphism via vtables (dynamic shared libraries can introduce new subclasses without recompiling existing code). | Closed tagged unions for `[Trait]` and compile-time monomorphization by default; planned explicit `Dynamic<Trait>` across open boundaries (native AOT roadmap). | **Trade-off:** Internal trait collections synthesize closed tagged unions to eliminate vtable overhead. `Dynamic<Trait>` will explicitly opt into vtables when crossing open library boundaries. |
+| **Open vs. Closed Polymorphism** | Open dynamic polymorphism via vtables (dynamic shared libraries can introduce new subclasses without recompiling existing code). | Closed-world `trait` contracts and compile-time monomorphization by default (zero implicit vtables). | **Trade-off:** Trait collections require visibility of implementors to avoid vtable overhead. In exchange, implicit vtable headers and indirect dispatch are eliminated. |
 | **Move Semantics & Ownership Transfers** | Explicit rvalue references (`&&`), move constructors, and `std::move`. | Implicit owning-sink moves for owned non-RAII locals, explicit `move x` for move-only RAII resources, zero-copy NLL scoped local borrows, and explicit `copy x` for independent duplicates. | **Trade-off:** Eliminates C++ value-category complexity (prvalues, xvalues, lvalues) and custom move constructors while still transferring large structs and RAII resources with zero copying and compile-time use-after-move checks. |
 | **Encapsulation Granularity** | Fine-grained member access specifiers (`public`, `protected`, `private`, `friend`). | Unified module-level visibility via `export` manifests and underscore conventions. | **Trade-off:** All fields of an exported struct are technically accessible within that struct's module scope. In exchange, syntax remains uncluttered and header/implementation decoupling is simplified. |
 | **Low-Level Unrestricted Manipulation** | Arbitrary pointer arithmetic, reinterpret casts, union punning, inline assembly. | Infallible static casting (`as`), safe optionals, and strong type safety. | **Trade-off:** Low-level bit twiddling and raw memory overlays are constrained. In exchange, undefined behavior and raw pointer corruption are eliminated by the type system. |
@@ -234,7 +227,7 @@ To eliminate C++'s pitfalls and complexity without introducing a garbage collect
 | **Passing Semantics** | By value by default; explicit `&`, `const&`, `&&` | Passed by constant reference by default; explicit `var` for mutation | Clean signatures without pointer/reference punctuation |
 | **Structural Reuse** | Physical class inheritance (multiple, virtual) | Syntactic delegation (`struct Child: Parent`) with auto-forwarding | Zero-vtable code reuse; eliminates forwarding boilerplate |
 | **Up-casting** | Permitted; risk of object slicing or dispatch bugs | Strictly prohibited (`Child as Parent` rejected) | Prevents object slicing and method-dispatch ambiguities |
-| **Dynamic Dispatch** | Dynamic dispatch via vtables and `vptr` headers | Monomorphized traits or closed tagged unions; planned opt-in `Dynamic<Trait>` (native roadmap) | Eliminates vtables in application code while preserving open-boundary ABI flexibility |
+| **Dynamic Dispatch** | Dynamic dispatch via vtables and `vptr` headers | Compile-time verified `trait` contracts (zero implicit vtables) | Eliminates implicit vtable overhead in application code |
 | **Dynamic State Modification** | Hardcoded struct layouts; requires runtime maps/variants | Opt-in prototypal delegation (`proto`, `clone`, CoW) | Rapid dynamic state prototyping without losing static dispatch |
 | **Aliasing Rules** | Unrestricted pointer aliasing; potential UB with `reinterpret_cast` | Scope-bound call-site reference exclusivity | Eliminates overlapping mutable parameter bugs at call sites |
 | **Error Handling** | Unwinding exceptions (`throw`/`try`/`catch`) | Optionals (`T?`), multiple return values, pattern matching (`match`) | No hidden control flow jumps or stack-unwinding runtime cost |

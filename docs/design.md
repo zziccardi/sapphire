@@ -362,10 +362,12 @@ includes. In the initial release, Sapphire makes several explicit trade-offs:
   interoperability and fast iteration on semantics, while deferring bare-metal
   native lowering (unboxed stack layouts, RVO, closed tagged unions, and
   isolate concurrency) to the [native backend roadmap](roadmap.md).
-* **No algebraic payload enums yet**: `enum` types are currently integer- or
-  string-backed rather than tagged unions with per-variant payloads. Fallible
-  functions that need richer failure detail than `T?` return multiple values
-  (e.g. `Value?, ErrorCode`).
+* **Scalar and string-backed enums**: `enum` types are integer- or
+  string-backed rather than algebraic payload types. Fallible functions that
+  need richer failure detail than `T?` return multiple values (e.g.
+  `Value?, ErrorCode`). See
+  [Language proposals and design decisions](proposals.md) for post-`0.1`
+  sum-type proposals.
 * **Unbounded monomorphized generics**: Generic declarations (`struct Stack<T>`,
   `func id<T>`) do not use definition-site trait bounds (`<T: Trait>`); like C++
   templates or Zig comptime generics, type errors inside generic bodies are
@@ -380,8 +382,10 @@ includes. In the initial release, Sapphire makes several explicit trade-offs:
 ## Further reading
 
 * [Quickstart](quickstart.md) — Install Sapphire and run your first program.
-* [Roadmap and native backend](roadmap.md) — What ships in `0.1.0` today vs.
-  the planned native AOT compiler and post-0.1 exploration.
+* [Roadmap and native backend](roadmap.md) — High-level overview of what ships
+  in `0.1.0` today vs. the planned native AOT compiler.
+* [Language proposals and design decisions](proposals.md) — Authoritative list
+  of evaluated post-`0.1` language and stdlib proposals.
 * [Language specification](SPEC.md) — Complete formal rules for syntax, types,
   ownership, arenas, traits, and coroutines.
 * [Host interop & Love2D](host_interop.md) — Binding Lua and Python host APIs,
