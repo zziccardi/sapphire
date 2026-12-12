@@ -10,6 +10,8 @@ export {
   Rng,
 }
 
+// Deterministic linear congruential generator used for dungeon layout, loot
+// rolls, critical hits, and replay verification.
 struct Rng {
   static let MODULUS: int = 2147483647;
   static let MULTIPLIER: int = 48271;
@@ -19,6 +21,8 @@ struct Rng {
 }
 
 impl Rng {
+  // Normalizes any integer seed into the valid multiplicative group [1, M - 1]
+  // because a zero state would lock the LCG at zero forever.
   func __init__(seed: int) {
     var normalized = seed % Rng.MODULUS;
     if normalized < 0 {
@@ -30,10 +34,12 @@ impl Rng {
     self._state = normalized;
   }
 
+  // Returns the current internal PRNG state for diagnostics or tests.
   func state(): int {
     return self._state;
   }
 
+  // Advances the generator by one step and returns the next 31-bit integer.
   var func next_int(): int {
     self._state = (self._state * Rng.MULTIPLIER) % Rng.MODULUS;
     return self._state;

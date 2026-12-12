@@ -210,7 +210,10 @@ modules, samples, and Sapphire source files should adhere to these guidelines.
 
 * **Variables & fields**: All variable names, parameters, and struct/proto
   fields—including function-typed variables and callbacks (`on_click`,
-  `is_alive`)—should use `snake_case`.
+  `is_alive`)—should use `snake_case`. Avoid single-character identifiers
+  (prefer descriptive names like `val`, `text`, `event`, `hero`, `red`/`green`/
+  `blue`), except for obvious index loop variables (`i`, `j`) or `x`/`y` on
+  position structs when `col`/`row` are not clearer or more precise.
 * **Booleans & predicates**: Prefix boolean bindings, fields, and predicate
   functions/methods with `is_`, `has_`, or clear adjectival stems (e.g.,
   `is_active`, `is_open`, `has_path_to`).
@@ -298,6 +301,9 @@ modules, samples, and Sapphire source files should adhere to these guidelines.
 
 ## 4. Idiomatic patterns & API design
 
+* **Short, cohesive functions**: Keep functions and methods short, focused, and
+  easy to understand—decompose long multi-phase routines into cohesive private
+  helpers so control flow reads clearly top-to-bottom.
 * **Named vs. positional arguments at call sites**:
   * Use positional arguments for single-parameter calls and obvious mathematical
     or collection operations (`enemy.take_damage(10)`,
@@ -462,8 +468,15 @@ modules, samples, and Sapphire source files should adhere to these guidelines.
 
 ## 6. Comments
 
-* Comments on the same line as code should have two spaces before the `//`.
-* Sapphire supports both single-line and multi-line block comments:
+* **Declaration comments**: Add simple, descriptive comments above `struct`,
+  `proto`, `enum`, `trait`, and function/method declarations explaining their
+  role or contract.
+* **Explain the *why***: Add inline comments on nontrivial logic, invariants,
+  or lifetime/ordering constraints explaining *why* the code is structured that
+  way rather than restating *what* it does.
+* **Inline spacing & syntax**: Comments on the same line as code should have
+  two spaces before the `//`. Sapphire supports both single-line and multi-line
+  block comments:
 
 ```sapphire
 // This is a single-line comment
