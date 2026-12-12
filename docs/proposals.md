@@ -17,7 +17,7 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 | [Leading-underscore privacy (`_field`) and `__init__`](#leading-underscore-privacy-_field-and-__init__) | Approved (needs RFC) | Post-0.1 |
 | [Value-type struct map and set keys](#value-type-struct-map-and-set-keys) | Deferred (needs RFC) | Post-0.1 |
 | [Composite tuple map keys](#composite-tuple-map-keys) | Rejected | Never |
-| [In-place `if var` / `guard var` collection and optional borrows](#in-place-if-var-guard-var-collection-and-optional-borrows) | Approved (needs RFC) | Post-0.1 |
+| [In-place `if var` and `guard var` collection and optional borrows](#in-place-if-var-and-guard-var-collection-and-optional-borrows) | Approved (needs RFC) | Post-0.1 |
 | [Optional ownership extraction (`opt.take()`)](#optional-ownership-extraction-opttake) | Approved (needs RFC) | Post-0.1 |
 | [Static partial field moves and move-only local borrows](#static-partial-field-moves-and-move-only-local-borrows) | Deferred (needs RFC) | Post-0.1 |
 | [Escaping closure value and move captures](#escaping-closure-value-and-move-captures) | Proposal (needs RFC) | Post-0.1 |
@@ -200,7 +200,7 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 
 ## Ownership, borrowing, and smart references
 
-### In-place `if var` / `guard var` collection and optional borrows
+### In-place `if var` and `guard var` collection and optional borrows
 
 * **Status**: Approved (post-0.1, needs dedicated RFC).
 * **Context**: Mutating a struct stored inside an `[T]` array, `[K: V]` map, or
