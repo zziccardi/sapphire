@@ -324,8 +324,9 @@ The `as` operator performs infallible, compile-time guaranteed static
 conversions:
 
 * **Numeric & boolean conversions**: Widening and narrowing between `int`,
-  `float` (truncating toward zero; casting `NaN`, `+inf`, or `-inf` to `int`
-  raises a runtime panic), and `bool`.
+  `float` (truncating toward zero; casting `NaN`, `±inf`, or any finite float
+  outside signed 64-bit integer range `[-2^63, 2^63 - 1]` to `int` raises a
+  runtime panic), and `bool`.
 * **Enum conversions**: Static conversion from any enum variant to `int` or
   `String` (`Direction.North as int` or `DrawMode.Fill as String`).
 * **Compatible type widening**: Explicit widening between already-compatible
@@ -1729,11 +1730,17 @@ Every conforming Sapphire backend must implement the following identically:
 * **Integer `/` and `%`**: Both truncate toward zero so
   `(a / b) * b + (a % b) == a` holds for all signed operands. Division or
   remainder by `0` raises a runtime panic.
-* **Floating-point `/`, `%`, and `as int`**: `/` and `%` follow IEEE-754
-  (`1.0 / 0.0 -> +inf`, `-1.0 / 0.0 -> -inf`, `0.0 / 0.0 -> NaN`,
-  `x % 0.0 -> NaN`, truncated remainder matching `fmod`). Casting a non-finite
-  `float` (`NaN`, `+inf`, or `-inf`) to `int` via `as int` raises a runtime
-  panic.
+* **Signed `i64` arithmetic overflow (native AOT)**: On fixed-width 64-bit
+  signed `i64` backends, overflow on `+`, `-`, `*`, unary `-`,
+  `INT64_MIN / -1`, `INT64_MIN % -1`, and `math.abs(INT64_MIN)` raises a
+  deterministic runtime panic and is never undefined behavior.
+* **Floating-point `/`, `%`, `as int`, `math.ceil`, and `math.floor`**: `/` and
+  `%` follow IEEE-754 (`1.0 / 0.0 -> +inf`, `-1.0 / 0.0 -> -inf`,
+  `0.0 / 0.0 -> NaN`, `x % 0.0 -> NaN`, truncated remainder matching `fmod`).
+  Converting a non-finite `float` (`NaN`, `±inf`) or any finite `float` outside
+  signed 64-bit integer range `[-2^63, 2^63 - 1]` (i.e.,
+  `n < -9223372036854775808.0` or `n >= 9223372036854775808.0`) via `as int`,
+  `math.ceil`, or `math.floor` raises a runtime panic on all backends.
 * **`NaN` comparisons and sorting**: `NaN != NaN` is `true` and ordered
   comparisons (`<`, `<=`, `>`, `>=`) with `NaN` evaluate to `false`. Default
   `Array.sort()` uses a canonical total order placing `NaN` strictly after
@@ -1765,9 +1772,10 @@ Every conforming Sapphire backend must implement the following identically:
 The following properties depend on the target runtime and should not be relied
 upon for cross-backend determinism:
 
-* **Integer width and overflow**: Python uses arbitrary-precision integers;
+* **Integer width and host overflow**: Python uses arbitrary-precision integers;
   Lua 5.1 / LuaJIT stores numbers as IEEE-754 64-bit floats (exact integer
-  precision up to `2^53`); native LLVM targets 64-bit signed `i64`.
+  precision up to `2^53`); native LLVM targets 64-bit signed `i64` with checked
+  overflow panics (never UB).
 * **Map iteration order**: Iteration order over `[K: V]` maps (`for k, v in m`,
   `m.keys()`, `m.values()`) is unspecified (insertion-ordered in Python 3.7+,
   hash-bucket order in Lua 5.1 / LuaJIT).

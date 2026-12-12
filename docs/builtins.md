@@ -1043,8 +1043,8 @@ The `std.math` standard-library module provides a set of generic mathematical fu
 | `safe_div<T>(a: T, b: T): T?` | Returns `a / b`. Returns `none` if `b == 0`. |
 | `log<T>(x: T, base: float? = none): float?` | Returns the logarithm of `x` (defaults to natural log `e` if `base` is omitted). Returns `none` if `x <= 0` or `base <= 0` or `base == 1`. |
 | `pow<T>(base: T, exp: T): float` | Raises `base` to the power of `exp`. |
-| `ceil<T>(x: T): int` | Returns the smallest integer greater than or equal to `x`. |
-| `floor<T>(x: T): int` | Returns the largest integer less than or equal to `x`. |
+| `ceil<T>(x: T): int` | Returns the smallest integer greater than or equal to `x`. Panics on `NaN`, `±Inf`, or floats outside signed 64-bit integer range `[-2^63, 2^63 - 1]`. |
+| `floor<T>(x: T): int` | Returns the largest integer less than or equal to `x`. Panics on `NaN`, `±Inf`, or floats outside signed 64-bit integer range `[-2^63, 2^63 - 1]`. |
 
 #### Usage example
 

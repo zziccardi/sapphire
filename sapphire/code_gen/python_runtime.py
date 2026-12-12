@@ -67,6 +67,14 @@ def _sapphire_fmod(a, b):
     return float("nan")
   return _sp_math.fmod(a, b)
 
+def _sapphire_cast_int(v):
+  if isinstance(v, float):
+    if not _sp_math.isfinite(v):
+      raise ValueError("Cannot convert non-finite float (NaN or Inf) to int")
+    if v < -9223372036854775808.0 or v >= 9223372036854775808.0:
+      raise OverflowError("Cannot convert out-of-range float to 64-bit int")
+  return int(v)
+
 def _sapphire_assert(cond, msg="assertion failed"):
   if not cond:
     raise AssertionError(msg)

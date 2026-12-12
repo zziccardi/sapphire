@@ -82,11 +82,29 @@ def pow(base, exp):
     return float("nan")
 
 
+_I64_MIN_FLOAT = -9223372036854775808.0
+_I64_MAX_EXCL_FLOAT = 9223372036854775808.0
+
+
+def _check_i64_float(x, fn_name):
+  if isinstance(x, float):
+    if not _math.isfinite(x):
+      raise ValueError(
+        f"math.{fn_name}: cannot convert non-finite float (NaN or Inf) to int"
+      )
+    if x < _I64_MIN_FLOAT or x >= _I64_MAX_EXCL_FLOAT:
+      raise OverflowError(
+        f"math.{fn_name}: float out of signed 64-bit int range"
+      )
+
+
 def ceil(x):
+  _check_i64_float(x, "ceil")
   return _math.ceil(x)
 
 
 def floor(x):
+  _check_i64_float(x, "floor")
   return _math.floor(x)
 
 
