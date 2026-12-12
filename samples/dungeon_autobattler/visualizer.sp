@@ -3,27 +3,28 @@
  * and live balance patch logic shared between love_main.sp and headless tests.
  */
 
-import std.math as math;
-import std.utf8 as utf8;
-import samples.dungeon_autobattler.types as types;
-import samples.dungeon_autobattler.rng as rng_mod;
-import samples.dungeon_autobattler.catalog as catalog;
-import samples.dungeon_autobattler.items as items;
-import samples.dungeon_autobattler.dungeon as dungeon;
-import samples.dungeon_autobattler.units as units;
-import samples.dungeon_autobattler.combat as combat;
-import samples.dungeon_autobattler.expedition as expedition;
+import std.math;
+import std.utf8;
+
+import samples.dungeon_autobattler.catalog;
+import samples.dungeon_autobattler.combat;
+import samples.dungeon_autobattler.dungeon;
+import samples.dungeon_autobattler.expedition;
+import samples.dungeon_autobattler.items;
+import samples.dungeon_autobattler.rng as rng_lib;
+import samples.dungeon_autobattler.types;
+import samples.dungeon_autobattler.units;
 
 export {
-  RenderSurface,
-  VisualizerState,
-  typewriter_slice,
-  render_scene,
-  apply_balance_patch,
-  RELOAD_WEAPON_BONUS,
   RELOAD_ENEMY_ATK_DELTA,
+  RELOAD_WEAPON_BONUS,
+  RenderSurface,
   TICK_INTERVAL_SEC,
   TYPEWRITER_CPS,
+  VisualizerState,
+  apply_balance_patch,
+  render_scene,
+  typewriter_slice,
 }
 
 // Tunable balance constants re-applied live via @on_reload in --dev mode.
@@ -32,20 +33,28 @@ let RELOAD_ENEMY_ATK_DELTA: int = 1;
 let TICK_INTERVAL_SEC: float = 0.65;
 let TYPEWRITER_CPS: float = 48.0;
 
+// Layout constants shared across the tactical grid and unit renderer.
+let GRID_ORIGIN_X: float = 240.0;
+let GRID_ORIGIN_Y: float = 60.0;
+let GRID_CELL_SIZE: float = 76.0;
+
+// Abstract 2D drawing surface decoupling rendering from Love2D so tests can
+// verify draw calls headlessly on both Python and Lua 5.1.
 trait RenderSurface {
-  var func clear_bg(r: float, g: float, b: float);
-  var func set_color(r: float, g: float, b: float);
-  var func fill_rect(x: float, y: float, w: float, h: float);
-  var func line_rect(x: float, y: float, w: float, h: float);
-  var func fill_circle(x: float, y: float, radius: float);
-  var func draw_text(text: String, x: float, y: float);
+  var func clear_bg(red: float, green: float, blue: float);
+  var func set_color(red: float, green: float, blue: float);
+  var func fill_rect(pos_x: float, pos_y: float, width: float, height: float);
+  var func line_rect(pos_x: float, pos_y: float, width: float, height: float);
+  var func fill_circle(pos_x: float, pos_y: float, radius: float);
+  var func draw_text(text: String, pos_x: float, pos_y: float);
 }
 
+// Persistent state for an interactive single-floor Dungeon Squad encounter.
 struct VisualizerState {
   var floor_ctx: expedition.FloorContext;
   var floor_map: dungeon.FloorMap;
   var cat: catalog.Catalog;
-  var rng: rng_mod.Rng;
+  var rng: rng_lib.Rng;
   var engine: combat.BattleEngine;
   var tick_accum: float;
   var feed_chars: float;
@@ -54,34 +63,35 @@ struct VisualizerState {
 }
 
 impl VisualizerState {
+  // Initializes a playable floor arena, map, squad, and opening battle.
   static func create(seed: int = 42, floor_num: int = 1): VisualizerState {
-    var rng = rng_mod.Rng(seed);
-    let cat = catalog.Catalog.create_default();
-    var fctx = expedition.FloorContext.create(floor_num);
-    let fmap = dungeon.FloorMap(floor_num, rng);
+    var rng = rng_lib.Rng(seed);
+    let default_cat = catalog.Catalog.create_default();
+    var floor_ctx = expedition.FloorContext.create(floor_num);
+    let floor_map = dungeon.FloorMap(floor_num, rng);
     let squad = units.create_default_squad();
 
     var enemies: [units.CombatUnit] = [];
-    if let base_tpl ?= fctx.base_enemy {
-      let e1 = items.EnemyTemplate.spawn_variant(
-        base_tpl, "Raider Vanguard", 0, fctx.floor_arena
+    if let base_tpl ?= floor_ctx.base_enemy {
+      let vanguard_tpl = items.EnemyTemplate.spawn_variant(
+        base_tpl, "Raider Vanguard", 0, floor_ctx.floor_arena
       );
-      let e2 = items.EnemyTemplate.spawn_variant(
-        base_tpl, "Raider Skirmisher", -6, fctx.floor_arena
+      let skirmisher_tpl = items.EnemyTemplate.spawn_variant(
+        base_tpl, "Raider Skirmisher", -6, floor_ctx.floor_arena
       );
       enemies.push(units.create_enemy_unit(
-        101, e1, types.Coord { x = 4, y = 1 }
+        101, vanguard_tpl, types.Coord { col = 4, row = 1 }
       ));
       enemies.push(units.create_enemy_unit(
-        102, e2, types.Coord { x = 5, y = 2 }
+        102, skirmisher_tpl, types.Coord { col = 5, row = 2 }
       ));
     }
 
     var engine = combat.BattleEngine.create(squad, enemies);
     return VisualizerState {
-      floor_ctx = move fctx,
-      floor_map = fmap,
-      cat = cat,
+      floor_ctx = move floor_ctx,
+      floor_map = floor_map,
+      cat = default_cat,
       rng = rng,
       engine = move engine,
       tick_accum = 0.0,
@@ -91,6 +101,7 @@ impl VisualizerState {
     };
   }
 
+  // Advances the simulation by one combat tick and resets the typewriter feed.
   var func step_once(): bool {
     let ongoing = self.engine.step_tick(self.cat, self.rng);
     self.feed_chars = 0.0;
@@ -98,6 +109,8 @@ impl VisualizerState {
   }
 }
 
+// Slices `text` to `visible_chars` UTF-8 codepoints for typewriter reveal
+// without splitting multi-byte glyphs.
 func typewriter_slice(text: String, visible_chars: int): String {
   if visible_chars <= 0 {
     return "";
@@ -111,30 +124,40 @@ func typewriter_slice(text: String, visible_chars: int): String {
   return text;
 }
 
-func apply_balance_patch(var state: VisualizerState,
-                         weapon_bonus: int, enemy_atk_delta: int) {
-  if var bw ?= state.floor_ctx.base_weapon {
-    items.apply_shrine_blessing(bw, weapon_bonus, types.Element.Fire);
+// Patches live floor prototypes during @on_reload without resetting battle
+// progress or recreating the active FloorContext Arena.
+func apply_balance_patch(weapon_bonus: int, enemy_atk_delta: int,
+                         var state: VisualizerState) {
+  if var base_weapon ?= state.floor_ctx.base_weapon {
+    items.apply_shrine_blessing(weapon_bonus, types.Element.Fire, base_weapon);
   }
-  if var be ?= state.floor_ctx.base_enemy {
-    items.apply_shrine_curse(be, enemy_atk_delta, 0);
+  if var base_enemy ?= state.floor_ctx.base_enemy {
+    items.apply_shrine_curse(enemy_atk_delta, 0, base_enemy);
   }
   state.reload_count += 1;
 }
 
+// Draws the full Dungeon Squad frame: floor map, 6x4 board, living units with
+// HP/energy bars, and the UTF-8 typewriter combat feed.
 func render_scene(state: VisualizerState, var surface: RenderSurface) {
   surface.clear_bg(0.08, 0.1, 0.14);
+  _render_floor_map(state, surface);
+  _render_battle_grid(state, surface);
+  _render_units(state, surface);
+  _render_combat_feed(state, surface);
+}
 
-  // 1. Branching floor map panel (left).
+// Draws the left-hand floor header and color-coded DAG room nodes.
+func _render_floor_map(state: VisualizerState, var surface: RenderSurface) {
   surface.set_color(0.9, 0.9, 0.95);
   surface.draw_text(
     f"Floor {state.floor_map.floor_number} (Reloads: {state.reload_count})",
     20.0, 18.0
   );
-  for i in range(0, state.floor_map.room_count()) {
-    if let room ?= state.floor_map.get_room(i) {
-      let rx = 40.0 + (room.depth as float) * 38.0;
-      let ry = 70.0 + ((room.id % 3) as float) * 44.0;
+  for room_idx in range(state.floor_map.room_count()) {
+    if let room ?= state.floor_map.get_room(room_idx) {
+      let room_x = 40.0 + (room.depth as float) * 38.0;
+      let room_y = 70.0 + ((room.id % 3) as float) * 44.0;
       if room.kind == types.RoomKind.Boss {
         surface.set_color(0.9, 0.25, 0.25);
       } else if room.kind == types.RoomKind.Shrine {
@@ -144,69 +167,76 @@ func render_scene(state: VisualizerState, var surface: RenderSurface) {
       } else {
         surface.set_color(0.45, 0.65, 0.9);
       }
-      surface.fill_circle(rx, ry, 10.0);
+      surface.fill_circle(room_x, room_y, 10.0);
     }
   }
+}
 
-  // 2. 6x4 tactical combat grid (center).
-  let grid_x = 240.0;
-  let grid_y = 60.0;
-  let cell = 76.0;
-  for gy in range(0, state.engine.board.height()) {
-    for gx in range(0, state.engine.board.width()) {
-      let px = grid_x + (gx as float) * cell;
-      let py = grid_y + (gy as float) * cell;
+// Draws the central 6x4 tactical board tiles.
+func _render_battle_grid(state: VisualizerState, var surface: RenderSurface) {
+  for row_idx in range(state.engine.board.height()) {
+    for col_idx in range(state.engine.board.width()) {
+      let cell_x = GRID_ORIGIN_X + (col_idx as float) * GRID_CELL_SIZE;
+      let cell_y = GRID_ORIGIN_Y + (row_idx as float) * GRID_CELL_SIZE;
+      let inset_size = GRID_CELL_SIZE - 4.0;
       surface.set_color(0.16, 0.2, 0.28);
-      surface.fill_rect(px, py, cell - 4.0, cell - 4.0);
+      surface.fill_rect(cell_x, cell_y, inset_size, inset_size);
       surface.set_color(0.3, 0.36, 0.48);
-      surface.line_rect(px, py, cell - 4.0, cell - 4.0);
+      surface.line_rect(cell_x, cell_y, inset_size, inset_size);
     }
   }
+}
 
-  // 3. Heroes and enemies with HP + energy bars.
-  for i in range(0, state.engine.heroes.size()) {
-    if !state.engine.heroes[i].is_alive() {
+// Draws living heroes (HP + energy bars) and living enemies (HP bars).
+func _render_units(state: VisualizerState, var surface: RenderSurface) {
+  for hero in state.engine.heroes {
+    if !hero.is_alive() {
       continue;
     }
-    let hx = grid_x + (state.engine.heroes[i].pos.x as float) * cell + 36.0;
-    let hy = grid_y + (state.engine.heroes[i].pos.y as float) * cell + 34.0;
+    let hero_x = GRID_ORIGIN_X + (hero.pos.col as float) * GRID_CELL_SIZE +
+                 36.0;
+    let hero_y = GRID_ORIGIN_Y + (hero.pos.row as float) * GRID_CELL_SIZE +
+                 34.0;
     surface.set_color(0.25, 0.72, 0.95);
-    surface.fill_circle(hx, hy, 18.0);
+    surface.fill_circle(hero_x, hero_y, 18.0);
 
-    let hp_ratio = (state.engine.heroes[i].get_hp() as float) /
-                   (math.max(state.engine.heroes[i].stats.max_hp, 1) as float);
-    let en_ratio = (state.engine.heroes[i].energy as float) /
-                   (math.max(state.engine.heroes[i].stats.max_energy, 1)
-                    as float);
+    let hp_ratio = (hero.get_hp() as float) /
+                   (math.max(hero.stats.max_hp, 1) as float);
+    let energy_ratio = (hero.energy as float) /
+                       (math.max(hero.stats.max_energy, 1) as float);
     surface.set_color(0.2, 0.85, 0.35);
-    surface.fill_rect(hx - 24.0, hy + 22.0, 48.0 * hp_ratio, 5.0);
+    surface.fill_rect(hero_x - 24.0, hero_y + 22.0, 48.0 * hp_ratio, 5.0);
     surface.set_color(0.95, 0.78, 0.2);
-    surface.fill_rect(hx - 24.0, hy + 29.0, 48.0 * en_ratio, 4.0);
+    surface.fill_rect(hero_x - 24.0, hero_y + 29.0, 48.0 * energy_ratio, 4.0);
   }
 
-  for i in range(0, state.engine.enemies.size()) {
-    if !state.engine.enemies[i].is_alive() {
+  for enemy in state.engine.enemies {
+    if !enemy.is_alive() {
       continue;
     }
-    let ex = grid_x + (state.engine.enemies[i].pos.x as float) * cell + 36.0;
-    let ey = grid_y + (state.engine.enemies[i].pos.y as float) * cell + 34.0;
+    let enemy_x = GRID_ORIGIN_X + (enemy.pos.col as float) * GRID_CELL_SIZE +
+                  36.0;
+    let enemy_y = GRID_ORIGIN_Y + (enemy.pos.row as float) * GRID_CELL_SIZE +
+                  34.0;
     surface.set_color(0.92, 0.32, 0.32);
-    surface.fill_circle(ex, ey, 18.0);
+    surface.fill_circle(enemy_x, enemy_y, 18.0);
 
-    let hp_ratio = (state.engine.enemies[i].get_hp() as float) /
-                   (math.max(state.engine.enemies[i].stats.max_hp, 1) as float);
+    let hp_ratio = (enemy.get_hp() as float) /
+                   (math.max(enemy.stats.max_hp, 1) as float);
     surface.set_color(0.95, 0.35, 0.25);
-    surface.fill_rect(ex - 24.0, ey + 22.0, 48.0 * hp_ratio, 5.0);
+    surface.fill_rect(enemy_x - 24.0, enemy_y + 22.0, 48.0 * hp_ratio, 5.0);
   }
+}
 
-  // 4. UTF-8 typewriter combat feed (bottom).
+// Draws the bottom combat log line revealed progressively by the typewriter.
+func _render_combat_feed(state: VisualizerState, var surface: RenderSurface) {
   surface.set_color(0.95, 0.95, 0.98);
   var feed_line = "Dungeon Squad — Press SPACE to step, P to pause";
   if !state.engine.events.empty() {
     let last_idx = state.engine.events.size() - 1;
-    let ev = state.engine.events[last_idx];
-    let tag = combat.event_kind_name(ev.kind);
-    feed_line = f"[T{ev.tick} {tag}] {ev.summary}";
+    let event = state.engine.events[last_idx];
+    let tag = combat.event_kind_name(event.kind);
+    feed_line = f"[T{event.tick} {tag}] {event.summary}";
   }
   let shown = typewriter_slice(feed_line, math.floor(state.feed_chars) as int);
   surface.draw_text(shown, 20.0, 390.0);

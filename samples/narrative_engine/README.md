@@ -7,7 +7,7 @@ and Lua 5.1.
 
 ## Architecture overview
 
-The engine is organized into six focused modules plus `std.testing` suites:
+The engine is organized into eight focused modules plus `std.testing` suites:
 
 | Module | Responsibility | Key Sapphire constructs |
 | :--- | :--- | :--- |

@@ -1,23 +1,25 @@
 /*
- * Phase 3 unit tests: multi-parent Hero delegation, qualified ancestor
- * dispatch, Combatant trait defaults, and generic SpatialGrid<T>.
+ * Unit tests for multi-parent Hero delegation, qualified ancestor dispatch,
+ * Combatant trait defaults, generic SpatialGrid<T>, and BattleBoard.
  */
 
-import std.testing as testing;
-import samples.dungeon_autobattler.types as types;
-import samples.dungeon_autobattler.catalog as catalog;
-import samples.dungeon_autobattler.items as items;
-import samples.dungeon_autobattler.units as units;
-import samples.dungeon_autobattler.grid as grid_mod;
+import std.testing;
 
-struct UnitsGridTestSuite {}
+import samples.dungeon_autobattler.catalog;
+import samples.dungeon_autobattler.grid;
+import samples.dungeon_autobattler.items;
+import samples.dungeon_autobattler.types;
+import samples.dungeon_autobattler.units;
 
-impl testing.TestCase for UnitsGridTestSuite {
+// Covers Hero/CombatUnit delegation and generic/concrete spatial grids.
+struct UnitsGridTest {}
+
+impl testing.TestCase for UnitsGridTest {
   @test
   func test_multi_parent_hero_forwarding_and_ancestor_dispatch() {
     var arena = Arena();
-    let cat = catalog.Catalog.create_default();
-    let fiery = self.assert_not_none(cat.get_affix("Fiery"));
+    let default_cat = catalog.Catalog.create_default();
+    let fiery = self.assert_not_none(default_cat.get_affix("Fiery"));
 
     let base_blade = items.ItemTemplate.create_weapon("Knight Sword", 5, arena);
     let fiery_blade = items.ItemTemplate.clone_with_affix(
@@ -65,60 +67,122 @@ impl testing.TestCase for UnitsGridTestSuite {
 
   @test
   func test_spatial_grid_int_bounds_and_movement() {
-    var g = grid_mod.create_int_grid();
-    self.expect_eq(g.width, 6);
-    self.expect_eq(g.height, 4);
-    self.expect_true(g.in_bounds(0, 0));
-    self.expect_true(g.in_bounds(5, 3));
-    self.expect_false(g.in_bounds(-1, 0));
-    self.expect_false(g.in_bounds(6, 0));
-    self.expect_false(g.in_bounds(0, 4));
+    var int_grid = grid.create_int_grid();
+    self.expect_eq(int_grid.width, 6);
+    self.expect_eq(int_grid.height, 4);
+    self.expect_true(int_grid.in_bounds(0, 0));
+    self.expect_true(int_grid.in_bounds(5, 3));
+    self.expect_false(int_grid.in_bounds(-1, 0));
+    self.expect_false(int_grid.in_bounds(6, 0));
+    self.expect_false(int_grid.in_bounds(0, 4));
 
-    self.expect_true(g.set_at(1, 1, 101));
-    self.expect_true(g.set_at(4, 2, 202));
-    self.expect_false(g.set_at(9, 9, 999));
-    self.expect_eq(g.count_occupied(), 2);
+    self.expect_true(int_grid.set_at(1, 1, 101));
+    self.expect_true(int_grid.set_at(4, 2, 202));
+    self.expect_false(int_grid.set_at(9, 9, 999));
+    self.expect_eq(int_grid.count_occupied(), 2);
 
-    let v = self.assert_not_none(g.get_at(1, 1));
-    self.expect_eq(v, 101);
-    self.expect_none(g.get_at(2, 2));
+    let cell_value = self.assert_not_none(int_grid.get_at(1, 1));
+    self.expect_eq(cell_value, 101);
+    self.expect_none(int_grid.get_at(2, 2));
 
     // Collision: cannot move into an occupied tile.
-    self.expect_false(g.move_entry(1, 1, 4, 2));
+    self.expect_false(int_grid.move_entry(1, 1, 4, 2));
     // Valid move into an empty tile.
-    self.expect_true(g.move_entry(1, 1, 2, 1));
-    self.expect_false(g.is_occupied(1, 1));
-    self.expect_eq(self.assert_not_none(g.get_at(2, 1)), 101);
+    self.expect_true(int_grid.move_entry(1, 1, 2, 1));
+    self.expect_false(int_grid.is_occupied(1, 1));
+    self.expect_eq(self.assert_not_none(int_grid.get_at(2, 1)), 101);
 
     // Moving from an empty tile fails.
-    self.expect_false(g.move_entry(0, 0, 0, 1));
+    self.expect_false(int_grid.move_entry(0, 0, 0, 1));
 
     // Clearing prunes empty rows cleanly.
-    self.expect_true(g.clear_at(2, 1));
-    self.expect_eq(g.count_occupied(), 1);
+    self.expect_true(int_grid.clear_at(2, 1));
+    self.expect_eq(int_grid.count_occupied(), 1);
   }
 
   @test
   func test_spatial_grid_unit_ref_and_nearest_query() {
-    var board = grid_mod.create_unit_grid();
-    board.set_at(0, 0, grid_mod.UnitRef { unit_id = 1, team = 0 });
-    board.set_at(2, 1, grid_mod.UnitRef { unit_id = 2, team = 1 });
-    board.set_at(5, 3, grid_mod.UnitRef { unit_id = 3, team = 1 });
+    var unit_grid = grid.create_unit_grid();
+    unit_grid.set_at(0, 0, grid.UnitRef { unit_id = 1, team = 0 });
+    unit_grid.set_at(2, 1, grid.UnitRef { unit_id = 2, team = 1 });
+    unit_grid.set_at(5, 3, grid.UnitRef { unit_id = 3, team = 1 });
 
-    let origin = types.Coord { x = 0, y = 0 };
+    let origin = types.Coord { col = 0, row = 0 };
     let nearest = self.assert_not_none(
-      board.nearest_occupied(origin, exclude_x = 0, exclude_y = 0)
+      unit_grid.nearest_occupied(origin, exclude_col = 0, exclude_row = 0)
     );
-    self.expect_eq(nearest.x, 2);
-    self.expect_eq(nearest.y, 1);
+    self.expect_eq(nearest.col, 2);
+    self.expect_eq(nearest.row, 1);
 
-    let occupant = self.assert_not_none(board.get_at(2, 1));
+    let occupant = self.assert_not_none(unit_grid.get_at(2, 1));
     self.expect_eq(occupant.unit_id, 2);
     self.expect_eq(occupant.team, 1);
 
-    self.expect_true(board.move_entry(2, 1, 1, 1));
-    let moved = self.assert_not_none(board.get_at(1, 1));
+    self.expect_true(unit_grid.move_entry(2, 1, 1, 1));
+    let moved = self.assert_not_none(unit_grid.get_at(1, 1));
     self.expect_eq(moved.unit_id, 2);
-    self.expect_eq(board.occupied_coords().size(), 3);
+    self.expect_eq(unit_grid.occupied_coords().size(), 3);
+  }
+
+  @test
+  func test_combat_unit_lifecycle_clamping_and_dead_state() {
+    var squad = units.create_default_squad();
+    var hero = copy squad[0];
+
+    // Energy ignores non-positive gains, caps at max_energy, and resets.
+    hero.gain_energy(-10);
+    hero.gain_energy(0);
+    self.expect_eq(hero.energy, 0);
+    hero.gain_energy(500);
+    self.expect_eq(hero.energy, hero.stats.max_energy);
+    hero.reset_energy();
+    self.expect_eq(hero.energy, 0);
+
+    // sync_hp clamps to [0, max_hp]; heal ignores non-positive or dead units.
+    hero.sync_hp(9999);
+    self.expect_eq(hero.get_hp(), hero.stats.max_hp);
+    self.expect_eq(hero.heal(-5), 0);
+    self.expect_eq(hero.heal(0), 0);
+
+    hero.sync_hp(-50);
+    self.expect_eq(hero.get_hp(), 0);
+    self.expect_false(hero.is_alive());
+    self.expect_eq(hero.heal(50), 0);
+    self.expect_true(units.unit_summary(hero).contains("DEAD("));
+  }
+
+  @test
+  func test_battle_board_wrapper_and_grid_edge_cases() {
+    var board = grid.BattleBoard();
+    self.expect_eq(board.width(), grid.DEFAULT_WIDTH);
+    self.expect_eq(board.height(), grid.DEFAULT_HEIGHT);
+    self.expect_true(board.in_bounds(0, 0));
+    self.expect_false(board.in_bounds(6, 0));
+
+    let ref_one = grid.UnitRef { unit_id = 1, team = 0 };
+    self.expect_true(board.set_at(1, 2, ref_one));
+    self.expect_true(board.is_occupied(1, 2));
+    self.expect_eq(board.count_occupied(), 1);
+    self.expect_eq(self.assert_not_none(board.get_at(1, 2)).unit_id, 1);
+
+    // Same-tile move succeeds if occupied and fails if empty.
+    self.expect_true(board.move_entry(1, 2, 1, 2));
+    self.expect_false(board.move_entry(0, 0, 0, 0));
+    self.expect_false(board.move_entry(-1, 0, 0, 0));
+    self.expect_true(board.move_entry(1, 2, 2, 2));
+    self.expect_false(board.is_occupied(1, 2));
+    self.expect_true(board.clear_at(2, 2));
+    self.expect_false(board.clear_at(2, 2));
+    self.expect_false(board.clear_at(9, 9));
+    self.expect_eq(board.count_occupied(), 0);
+
+    // nearest_occupied returns none when only excluded cell or no cells exist.
+    var single_grid = grid.create_int_grid();
+    single_grid.set_at(2, 2, 7);
+    self.expect_none(
+      single_grid.nearest_occupied(
+        types.Coord { col = 2, row = 2 }, exclude_col = 2, exclude_row = 2
+      )
+    );
   }
 }

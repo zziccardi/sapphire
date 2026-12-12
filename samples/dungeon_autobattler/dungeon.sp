@@ -2,14 +2,15 @@
  * Seeded procedural branching dungeon floor DAG (FloorMap).
  */
 
-import samples.dungeon_autobattler.types as types;
-import samples.dungeon_autobattler.rng as rng_mod;
+import samples.dungeon_autobattler.rng as rng_lib;
+import samples.dungeon_autobattler.types;
 
 export {
-  RoomNode,
   FloorMap,
+  RoomNode,
 }
 
+// Single encounter node inside a procedural dungeon floor graph.
 struct RoomNode {
   var id: int;
   var depth: int;
@@ -18,6 +19,8 @@ struct RoomNode {
   var danger: int = 1;
 }
 
+// Four-layer directed acyclic graph of 6 to 8 rooms progressing from an entry
+// combat room (depth 0) through two branching layers into a Boss (depth 3).
 struct FloorMap {
   var floor_number: int;
   var start_id: int;
@@ -28,96 +31,55 @@ struct FloorMap {
 
 impl FloorMap {
   // Generates a seeded branching DAG of 6 to 8 rooms ending in a Boss room.
-  func __init__(floor_number: int, var rng: rng_mod.Rng) {
+  func __init__(floor_number: int, var rng: rng_lib.Rng) {
     self.floor_number = floor_number;
     self.start_id = 0;
     self.rooms = [];
     self.adj = {};
 
     // Layer 0: Entry combat room.
-    self.rooms.push(RoomNode {
-      id = 0,
-      depth = 0,
-      kind = types.RoomKind.Combat,
-      cleared = false,
-      danger = floor_number,
-    });
-    self.adj[0] = [];
+    self._push_room(0, 0, types.RoomKind.Combat, floor_number);
 
-    // Layer 1 (2-3 rooms) and Layer 2 (2-3 rooms) => 6 to 8 total rooms.
+    // Layer 1 (2-3 rooms) and Layer 2 (2-3 rooms) yield 6 to 8 total rooms.
     let layer1_count = rng.range_int(2, 3);
     let layer2_count = rng.range_int(2, 3);
 
     var next_id = 1;
-    var layer1_ids: [int] = [];
-    for i in range(0, layer1_count) {
-      let kind = FloorMap.pick_room_kind(1, i, rng);
-      self.rooms.push(RoomNode {
-        id = next_id,
-        depth = 1,
-        kind = kind,
-        cleared = false,
-        danger = floor_number,
-      });
-      self.adj[next_id] = [];
-      layer1_ids.push(next_id);
-      self._add_edge(0, next_id);
-      next_id += 1;
+    let layer1_ids = self._build_middle_layer(
+      depth = 1,
+      count = layer1_count,
+      danger = floor_number,
+      start_id = next_id,
+      rng = rng
+    );
+    next_id += layer1_count;
+    for room_id in layer1_ids {
+      self._add_edge(0, room_id);
     }
 
-    var layer2_ids: [int] = [];
-    for i in range(0, layer2_count) {
-      let kind = FloorMap.pick_room_kind(2, i, rng);
-      self.rooms.push(RoomNode {
-        id = next_id,
-        depth = 2,
-        kind = kind,
-        cleared = false,
-        danger = floor_number + 1,
-      });
-      self.adj[next_id] = [];
-      layer2_ids.push(next_id);
-      next_id += 1;
-    }
+    let layer2_ids = self._build_middle_layer(
+      depth = 2,
+      count = layer2_count,
+      danger = floor_number + 1,
+      start_id = next_id,
+      rng = rng
+    );
+    next_id += layer2_count;
 
-    // Ensure every layer 1 room has an outgoing edge and every layer 2 room
-    // has an incoming edge, plus deterministic cross-branch links.
-    for i in range(0, layer1_ids.size()) {
-      let src = layer1_ids[i];
-      let primary = layer2_ids[i % layer2_ids.size()];
-      self._add_edge(src, primary);
-      if layer2_ids.size() > 1 && rng.chance(50) {
-        let alt = layer2_ids[(i + 1) % layer2_ids.size()];
-        self._add_edge(src, alt);
-      }
-    }
-    for j in range(0, layer2_ids.size()) {
-      let dst = layer2_ids[j];
-      if !self._has_incoming(dst) {
-        let src = layer1_ids[j % layer1_ids.size()];
-        self._add_edge(src, dst);
-      }
-    }
+    self._connect_middle_layers(layer1_ids, layer2_ids, rng);
 
-    // Layer 3: Boss room.
+    // Layer 3: Final Boss room reachable from every Layer 2 node.
     self.boss_id = next_id;
-    self.rooms.push(RoomNode {
-      id = self.boss_id,
-      depth = 3,
-      kind = types.RoomKind.Boss,
-      cleared = false,
-      danger = floor_number + 2,
-    });
-    self.adj[self.boss_id] = [];
-
-    for i in range(0, layer2_ids.size()) {
-      self._add_edge(layer2_ids[i], self.boss_id);
+    self._push_room(self.boss_id, 3, types.RoomKind.Boss, floor_number + 2);
+    for room_id in layer2_ids {
+      self._add_edge(room_id, self.boss_id);
     }
   }
 
+  // Chooses a room encounter type for a middle layer, guaranteeing a Shrine on
+  // the first Layer 1 branch so every floor exercises live proto blessings.
   static func pick_room_kind(depth: int, idx: int,
-                             var rng: rng_mod.Rng): types.RoomKind {
-    // Guarantee variety on middle layers: at least one shrine/treasure chance.
+                             var rng: rng_lib.Rng): types.RoomKind {
     if depth == 1 && idx == 0 {
       return types.RoomKind.Shrine;
     }
@@ -131,6 +93,56 @@ impl FloorMap {
     return types.RoomKind.Shrine;
   }
 
+  // Appends a room node and initializes its empty adjacency list.
+  var func _push_room(room_id: int, depth: int, kind: types.RoomKind,
+                      danger: int) {
+    self.rooms.push(RoomNode {
+      id = room_id,
+      depth = depth,
+      kind = kind,
+      cleared = false,
+      danger = danger,
+    });
+    self.adj[room_id] = [];
+  }
+
+  // Creates `count` rooms at a given depth and returns their assigned room IDs.
+  var func _build_middle_layer(depth: int, count: int, danger: int,
+                               start_id: int, var rng: rng_lib.Rng): [int] {
+    var ids: [int] = [];
+    for idx in range(count) {
+      let room_id = start_id + idx;
+      let kind = FloorMap.pick_room_kind(depth, idx, rng);
+      self._push_room(room_id, depth, kind, danger);
+      ids.push(room_id);
+    }
+    return ids;
+  }
+
+  // Connects every Layer 1 room to at least one Layer 2 room (plus optional
+  // cross-branch edges) and repairs any orphaned Layer 2 room so no dead ends
+  // or unreachable nodes can appear in the generated DAG.
+  var func _connect_middle_layers(layer1_ids: [int], layer2_ids: [int],
+                                  var rng: rng_lib.Rng) {
+    for idx in range(layer1_ids.size()) {
+      let src_id = layer1_ids[idx];
+      let primary_dst = layer2_ids[idx % layer2_ids.size()];
+      self._add_edge(src_id, primary_dst);
+      if layer2_ids.size() > 1 && rng.chance(50) {
+        let alt_dst = layer2_ids[(idx + 1) % layer2_ids.size()];
+        self._add_edge(src_id, alt_dst);
+      }
+    }
+    for idx in range(layer2_ids.size()) {
+      let dst_id = layer2_ids[idx];
+      if !self._has_incoming(dst_id) {
+        let src_id = layer1_ids[idx % layer1_ids.size()];
+        self._add_edge(src_id, dst_id);
+      }
+    }
+  }
+
+  // Adds a directed edge from `from_id` to `to_id` without duplicate entries.
   var func _add_edge(from_id: int, to_id: int) {
     if var edges ?= self.adj.get(from_id) {
       if !edges.contains(to_id) {
@@ -141,10 +153,10 @@ impl FloorMap {
     }
   }
 
+  // Reports whether any room currently has a directed edge into `target_id`.
   func _has_incoming(target_id: int): bool {
-    for i in range(0, self.rooms.size()) {
-      let rid = self.rooms[i].id;
-      if let edges ?= self.adj.get(rid) {
+    for room in self.rooms {
+      if let edges ?= self.adj.get(room.id) {
         if edges.contains(target_id) {
           return true;
         }
@@ -153,10 +165,12 @@ impl FloorMap {
     return false;
   }
 
+  // Returns the total number of rooms on this floor.
   func room_count(): int {
     return self.rooms.size();
   }
 
+  // Returns a copy of the room at `room_id`, or none if out of bounds.
   func get_room(room_id: int): RoomNode? {
     if room_id < 0 || room_id >= self.rooms.size() {
       return none;
@@ -164,6 +178,7 @@ impl FloorMap {
     return copy self.rooms[room_id];
   }
 
+  // Returns the outgoing neighbor room IDs reachable from `room_id`.
   func next_rooms(room_id: int): [int] {
     guard let edges ?= self.adj.get(room_id) else {
       return [];
@@ -171,6 +186,7 @@ impl FloorMap {
     return copy edges;
   }
 
+  // Reports whether a direct transition exists from `from_id` to `to_id`.
   func can_move(from_id: int, to_id: int): bool {
     guard let edges ?= self.adj.get(from_id) else {
       return false;
@@ -178,6 +194,7 @@ impl FloorMap {
     return edges.contains(to_id);
   }
 
+  // Marks a room as cleared and returns false when `room_id` is out of bounds.
   var func mark_cleared(room_id: int): bool {
     if room_id < 0 || room_id >= self.rooms.size() {
       return false;
@@ -186,6 +203,7 @@ impl FloorMap {
     return true;
   }
 
+  // Runs a breadth-first search from `start_id` to verify Boss reachability.
   func is_boss_reachable(): bool {
     var visited: [int: bool] = {};
     var queue: [int] = [self.start_id];
@@ -201,11 +219,10 @@ impl FloorMap {
       guard let edges ?= self.adj.get(current) else {
         continue;
       }
-      for i in range(0, edges.size()) {
-        let nxt = edges[i];
-        if !visited.contains(nxt) {
-          visited[nxt] = true;
-          queue.push(nxt);
+      for next_id in edges {
+        if !visited.contains(next_id) {
+          visited[next_id] = true;
+          queue.push(next_id);
         }
       }
     }

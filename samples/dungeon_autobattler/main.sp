@@ -8,12 +8,29 @@
  *   --verify-replay   Re-run with captured DecisionLog and verify checksum
  */
 
-import std.os as os;
-import std.time as time;
-import std.utf8 as utf8;
-import samples.dungeon_autobattler.expedition as expedition;
-import samples.dungeon_autobattler.replay as replay;
+import std.os;
+import std.time;
+import std.utf8;
 
+import samples.dungeon_autobattler.expedition;
+import samples.dungeon_autobattler.replay;
+
+export {
+  CliConfig,
+  parse_cli_args,
+  truncate_utf8,
+}
+
+// Parsed command-line configuration for a headless Dungeon Squad run.
+struct CliConfig {
+  var seed: int = 42;
+  var floors: int = 2;
+  var out_path: String = "";
+  var verify_replay: bool = false;
+}
+
+// Truncates a UTF-8 string safely on codepoint boundaries with "..." when it
+// exceeds `max_chars` characters.
 func truncate_utf8(text: String, max_chars: int): String {
   if let count ?= utf8.size(text) {
     if count <= max_chars {
@@ -24,53 +41,70 @@ func truncate_utf8(text: String, max_chars: int): String {
   return text;
 }
 
-func main() {
-  let argv = os.args();
-  var seed = 42;
-  var floors = 2;
-  var out_path = "";
-  var verify_replay = false;
-
-  var i = 0;
-  while i < argv.size() {
-    let arg = argv[i];
-    if arg == "--seed" && i + 1 < argv.size() {
-      if let parsed ?= argv[i + 1].to_int() {
-        seed = parsed;
+// Parses CLI flags into a CliConfig, ignoring unknown arguments and invalid
+// numeric flag values in favor of defaults.
+func parse_cli_args(argv: [String]): CliConfig {
+  var config = CliConfig {};
+  var arg_idx = 0;
+  while arg_idx < argv.size() {
+    let arg = argv[arg_idx];
+    if arg == "--seed" && arg_idx + 1 < argv.size() {
+      if let parsed ?= argv[arg_idx + 1].to_int() {
+        config.seed = parsed;
       }
-      i += 2;
-    } else if arg == "--floors" && i + 1 < argv.size() {
-      if let parsed ?= argv[i + 1].to_int() {
-        if parsed > 0 {
-          floors = parsed;
-        }
+      arg_idx += 2;
+    } else if arg == "--floors" && arg_idx + 1 < argv.size() {
+      if let parsed ?= argv[arg_idx + 1].to_int(); parsed > 0 {
+        config.floors = parsed;
       }
-      i += 2;
-    } else if arg == "--out" && i + 1 < argv.size() {
-      out_path = argv[i + 1];
-      i += 2;
+      arg_idx += 2;
+    } else if arg == "--out" && arg_idx + 1 < argv.size() {
+      config.out_path = argv[arg_idx + 1];
+      arg_idx += 2;
     } else if arg == "--verify-replay" {
-      verify_replay = true;
-      i += 1;
+      config.verify_replay = true;
+      arg_idx += 1;
     } else {
-      i += 1;
+      arg_idx += 1;
     }
   }
+  return config;
+}
 
-  let start_t = time.now();
-  let exp = expedition.Expedition.create();
-  let summary = exp.run_expedition(seed, floors);
-  let elapsed = time.now() - start_t;
+// Re-runs the expedition using captured decisions and exits non-zero if the
+// replayed checksum or log length diverges.
+func _verify_replay(runner: expedition.Expedition, config: CliConfig,
+                    summary: expedition.ExpeditionSummary) {
+  let replayed = runner.run_expedition(
+    config.seed, config.floors, summary.decisions
+  );
+  if replayed.checksum == summary.checksum &&
+     replayed.log_lines.size() == summary.log_lines.size() {
+    print(f"Replay verified OK (checksum={replayed.checksum})");
+  } else {
+    print("Replay verification MISMATCH!");
+    os.exit(1);
+  }
+}
+
+// Entry point for headless Dungeon Squad runs on Python and Lua 5.1.
+func main() {
+  let config = parse_cli_args(os.args());
+
+  let start_time = time.now();
+  let runner = expedition.Expedition.create();
+  let summary = runner.run_expedition(config.seed, config.floors);
+  let elapsed = time.now() - start_time;
 
   // Flush deterministic replay log via RAII ReplayWriter when --out is set.
-  if out_path != "" {
-    var writer = replay.ReplayWriter(out_path);
+  if config.out_path != "" {
+    var writer = replay.ReplayWriter(config.out_path);
     writer.write_line(summary.decisions.format_header());
     writer.write_lines(summary.log_lines);
   }
 
   let banner = truncate_utf8(
-    f"Dungeon Squad — Seed {seed} | Floors {summary.floors_cleared}/" +
+    f"Dungeon Squad — Seed {config.seed} | Floors {summary.floors_cleared}/" +
     f"{summary.floors_requested} | Checksum {summary.checksum}",
     76
   );
@@ -81,14 +115,7 @@ func main() {
   );
   print(f"Elapsed: {elapsed}s");
 
-  if verify_replay {
-    let replayed = exp.run_expedition(seed, floors, summary.decisions);
-    if replayed.checksum == summary.checksum &&
-       replayed.log_lines.size() == summary.log_lines.size() {
-      print(f"Replay verified OK (checksum={replayed.checksum})");
-    } else {
-      print("Replay verification MISMATCH!");
-      os.exit(1);
-    }
+  if config.verify_replay {
+    _verify_replay(runner, config, summary);
   }
 }

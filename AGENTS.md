@@ -22,7 +22,7 @@ When authoring Sapphire code or extending the compiler, always uphold these inva
 * **Scope-bound memory safety**: Non-primitives pass by constant reference by default; mutable parameters require `var`. Call-site aliasing checks prevent data corruption without lifetime annotations.
 * **Deterministic resource management**: Structs support LIFO RAII via `__del__()` (making them move-only, with RVO). Dynamic prototypes (`proto` / `clone`) reside in lexically scoped `Arena`s with escape checking and copy-on-write on nested reference mutations.
 * **No throwable exceptions**: No `try`/`catch`/`throw` in user code; use optionals (`T?`), multiple return values, `guard`, and `match`. Unrecoverable runtime invariant violations and invalid inputs to non-optional stdlib functions (`math.ceil`/`floor` on `NaN`/`Inf`, `os.set_env` invalid keys, `time.sleep` non-finite durations) intentionally panic / fail-fast across both backends, aligned with the planned native Rust/LLVM compiler.
-* **Formatting & module rules**: Max 80 chars per line, 2-space indent, explicit semicolons (`;`) on all statements (except `export { ... }` manifest blocks), no executable procedural statements at module scope.
+* **Formatting & module rules**: Max 80 chars per line, 2-space indent, explicit semicolons (`;`) on all statements (except `export { ... }` manifest blocks, which belong near the top of the file right after grouped imports), no redundant module aliases, avoid single-character identifiers (except obvious index loop variables like `i`/`j` or `x`/`y` on position structs when `col`/`row` are not clearer), short focused functions, descriptive comments on types/traits/functions (plus "why" comments on nontrivial logic), and no executable procedural statements at module scope.
 
 For full syntax, types, and Love2D bindings, consult the `sapphire-lang` skill (`.agents/skills/sapphire-lang/SKILL.md`) and [`docs/SPEC.md`](docs/SPEC.md).
 
@@ -31,7 +31,7 @@ For full syntax, types, and Love2D bindings, consult the `sapphire-lang` skill (
 * `grammar/Sapphire.g4` — ANTLR4 grammar specification.
 * `sapphire/` — Compiler, AST, semantic analyzer, transpilers, CLI, and LSP (see `sapphire/AGENTS.md` and [`docs/compiler.md`](docs/compiler.md)).
 * `sapphire/lib/` — Sapphire standard library (`sapphire/lib/std/`) and Love2D bindings (`sapphire/lib/love2d/`).
-* `samples/` & `testing/` — Sample programs and cross-backend E2E tests.
+* `samples/` & `testing/` — Sample programs (see [`samples/AGENTS.md`](samples/AGENTS.md)) and cross-backend E2E tests.
 * `docs/` — Language docs (see [`docs/README.md`](docs/README.md), [`SPEC.md`](docs/SPEC.md), [`design.md`](docs/design.md), [`quickstart.md`](docs/quickstart.md), [`style_guide.md`](docs/style_guide.md), [`development.md`](docs/development.md), [`builtins.md`](docs/builtins.md), [`stdlib.md`](docs/stdlib.md), [`host_interop.md`](docs/host_interop.md), [`testing.md`](docs/testing.md), [`roadmap.md`](docs/roadmap.md), [`ai_agents.md`](docs/ai_agents.md), `*_comparison.md`, and [`docs/AGENTS.md`](docs/AGENTS.md)).
 * `web/` — Astro documentation & playground site ([`web/AGENTS.md`](web/AGENTS.md)).
 * `.agents/skills/` — On-demand agent skills: `sapphire-lang` (writing `.sp` code), `sapphire-compiler-feature` (end-to-end compiler/grammar/stdlib checklist), `sapphire-luajit-perf` (LuaJIT profiling and hot-path codegen invariants), `sapphire-lsp` (LSP and VS Code extension), and `sapphire-web` (Astro site and Pyodide playground).
@@ -63,6 +63,7 @@ pipenv run sapphire samples/overview.sp -t lua
 
 ## 5. General Agent Guardrails
 
+* **Test coverage before refactoring**: Before refactoring code, verify that existing tests sufficiently cover the affected behavior (and add missing unit/integration tests or pin deterministic baselines first) so refactors are validated safely.
 * **Preserve documentation & comments**: Do not delete or mangle docstrings, inline architectural comments, or existing specs. Update `docs/SPEC.md`, `docs/compiler.md`, or `docs/builtins.md` when modifying language semantics or built-ins.
 * **Markdown conventions**: Keep lines ≤ 80 characters (except links), use sentence case for headings, avoid horizontal rules (`---`), and ensure any edited complete Sapphire sample in Markdown compiles cleanly.
 * **Phased planning**: For cross-cutting compiler or specification initiatives spanning multiple subsystems, structure plans into small, independently testable phases and pause after each phase for review unless asked to run continuously.

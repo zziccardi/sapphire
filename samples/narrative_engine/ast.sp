@@ -1,11 +1,31 @@
-// Core AST types and compiled StoryGraph for the Sapphire Narrative Engine.
+/*
+ * Core AST types, recursive Ref<CondExpr> boolean trees, and compiled
+ * StoryGraph for the Sapphire Narrative & Dialogue Engine.
+ */
 
+export {
+  Choice,
+  CompareOp,
+  CondExpr,
+  CondKind,
+  Diagnostic,
+  DiagnosticSeverity,
+  DialogueStep,
+  SceneNode,
+  StepKind,
+  StoryGraph,
+  StoryValue,
+  ValueKind,
+}
+
+// Runtime type discriminator for typed story variables and literals.
 enum ValueKind {
   Int,
   Bool,
   Str,
 }
 
+// Binary comparison operator supported in leaf condition expressions.
 enum CompareOp {
   Eq,
   Ne,
@@ -15,6 +35,7 @@ enum CompareOp {
   Ge,
 }
 
+// Node kind discriminator for the recursive boolean condition AST.
 enum CondKind {
   Leaf,
   And,
@@ -22,6 +43,7 @@ enum CondKind {
   Not,
 }
 
+// Ordered execution step types contained inside a parsed scene body.
 enum StepKind {
   Say,
   LocalSet,
@@ -30,11 +52,13 @@ enum StepKind {
   Jump,
 }
 
+// String-backed severity tag printed directly in structured diagnostics.
 enum DiagnosticSeverity {
   Error = "ERROR",
   Warning = "WARN",
 }
 
+// Tagged value representing an int, bool, or String in story state and ASTs.
 struct StoryValue {
   var kind: ValueKind;
   var int_val: int = 0;
@@ -43,37 +67,44 @@ struct StoryValue {
 }
 
 impl StoryValue {
-  static func from_int(v: int): StoryValue {
-    return StoryValue { kind = ValueKind.Int, int_val = v };
+  // Constructs an integer StoryValue.
+  static func from_int(value: int): StoryValue {
+    return StoryValue { kind = ValueKind.Int, int_val = value };
   }
 
-  static func from_bool(v: bool): StoryValue {
-    return StoryValue { kind = ValueKind.Bool, bool_val = v };
+  // Constructs a boolean StoryValue.
+  static func from_bool(value: bool): StoryValue {
+    return StoryValue { kind = ValueKind.Bool, bool_val = value };
   }
 
-  static func from_str(v: String): StoryValue {
-    return StoryValue { kind = ValueKind.Str, str_val = v };
+  // Constructs a string StoryValue.
+  static func from_str(value: String): StoryValue {
+    return StoryValue { kind = ValueKind.Str, str_val = value };
   }
 
+  // Formats the stored value for `{var}` dialogue interpolation.
   func format(): String {
     return match self.kind {
-      ValueKind.Int -> String.from(self.int_val),
-      ValueKind.Bool -> String.from(self.bool_val),
-      ValueKind.Str -> self.str_val,
+      ValueKind.Int  -> f"{self.int_val}",
+      ValueKind.Bool -> f"{self.bool_val}",
+      ValueKind.Str  -> self.str_val,
     };
   }
 }
 
+// Recursive boolean expression node boxed via Ref<CondExpr> to break inline
+// struct self-containment cycles.
 struct CondExpr {
   var kind: CondKind;
   var var_name: String = "";
   var op: CompareOp = CompareOp.Eq;
   var rhs: StoryValue = StoryValue { kind = ValueKind.Int };
-  var left: Ref<CondExpr>? = none;
-  var right: Ref<CondExpr>? = none;
+  var left: Ref<CondExpr>?;
+  var right: Ref<CondExpr>?;
 }
 
 impl CondExpr {
+  // Builds a single leaf comparison comparing `name` against `rhs`.
   static func leaf(name: String, op: CompareOp,
                    rhs: StoryValue): Ref<CondExpr> {
     return Ref(CondExpr {
@@ -84,16 +115,16 @@ impl CondExpr {
     });
   }
 
-  // Deep-copies a borrowed CondExpr tree into a fresh unique Ref<CondExpr>.
-  // Needed when crossing borrowed-parameter boundaries into owning structs.
+  // Deep-copies a borrowed CondExpr tree into a fresh unique Ref<CondExpr>
+  // because move-only Ref handles cannot be implicitly moved out of borrows.
   func clone_ref(): Ref<CondExpr> {
-    var left_copy: Ref<CondExpr>? = none;
-    if let l ?= self.left {
-      left_copy = l.clone_ref();
+    var left_copy: Ref<CondExpr>?;
+    if let left_node ?= self.left {
+      left_copy = left_node.clone_ref();
     }
-    var right_copy: Ref<CondExpr>? = none;
-    if let r ?= self.right {
-      right_copy = r.clone_ref();
+    var right_copy: Ref<CondExpr>?;
+    if let right_node ?= self.right {
+      right_copy = right_node.clone_ref();
     }
     return Ref(CondExpr {
       kind = self.kind,
@@ -105,6 +136,7 @@ impl CondExpr {
     });
   }
 
+  // Appends every variable name referenced in this expression tree to `out`.
   func collect_vars(var out: [String]) {
     if self.kind == CondKind.Leaf {
       if !self.var_name.empty() {
@@ -112,22 +144,24 @@ impl CondExpr {
       }
       return;
     }
-    if let l ?= self.left {
-      l.collect_vars(out);
+    if let left_node ?= self.left {
+      left_node.collect_vars(out);
     }
-    if let r ?= self.right {
-      r.collect_vars(out);
+    if let right_node ?= self.right {
+      right_node.collect_vars(out);
     }
   }
 }
 
+// Interactive player choice presented at the end of a scene.
 struct Choice {
   var label: String;
   var target: String;
-  var condition: Ref<CondExpr>? = none;
+  var condition: Ref<CondExpr>?;
   var line: int = 0;
 }
 
+// Single parsed dialogue beat, variable assignment, or jump inside a scene.
 struct DialogueStep {
   var kind: StepKind;
   var speaker: String = "";
@@ -135,10 +169,11 @@ struct DialogueStep {
   var var_name: String = "";
   var expr_text: String = "";
   var target: String = "";
-  var condition: Ref<CondExpr>? = none;
+  var condition: Ref<CondExpr>?;
   var line: int = 0;
 }
 
+// Parsed scene containing its ordered steps and outgoing player choices.
 struct SceneNode {
   var id: String;
   var line: int = 0;
@@ -146,6 +181,7 @@ struct SceneNode {
   var choices: [Choice] = [];
 }
 
+// Line-numbered parse or static validation message.
 struct Diagnostic {
   var severity: DiagnosticSeverity;
   var line: int;
@@ -153,17 +189,18 @@ struct Diagnostic {
 }
 
 impl Diagnostic {
+  // Formats the diagnostic as `[SEVERITY] line N: message` (or omits line 0).
   func format(): String {
-    let sev = self.severity as String;
+    let severity_tag = self.severity as String;
     if self.line > 0 {
-      return f"[{sev}] line {self.line}: {self.message}";
+      return f"[{severity_tag}] line {self.line}: {self.message}";
     }
-    return f"[{sev}] {self.message}";
+    return f"[{severity_tag}] {self.message}";
   }
 }
 
 // Construction-contract story graph. External modules cannot mutate fields
-// directly; parser populates via mutators before freezing in SharedRef.
+// directly; the parser populates it via mutators before freezing in SharedRef.
 struct StoryGraph {
   var entry_scene: String;
   var init_vars: [String: StoryValue];
@@ -173,6 +210,7 @@ struct StoryGraph {
 }
 
 impl StoryGraph {
+  // Initializes an empty story graph with an optional entry scene ID.
   func __init__(entry_scene: String = "") {
     self.entry_scene = entry_scene;
     self.init_vars = {};
@@ -181,17 +219,21 @@ impl StoryGraph {
     self.scene_order = [];
   }
 
+  // Records the entry scene ID executed first when playback begins.
   var func set_entry_scene(id: String) {
     self.entry_scene = id;
   }
 
-  var func add_init_var(name: String, val: StoryValue) {
+  // Declares or updates a persistent `@init` world variable while preserving
+  // first-declaration order for deterministic iteration.
+  var func add_init_var(name: String, value: StoryValue) {
     if !self.init_vars.contains(name) {
       self.init_var_order.push(name);
     }
-    self.init_vars[name] = copy val;
+    self.init_vars[name] = copy value;
   }
 
+  // Registers a scene node by ID while recording its source declaration order.
   var func add_scene(id: String, line: int) {
     if !self.scenes.contains(id) {
       self.scene_order.push(id);
@@ -199,14 +241,15 @@ impl StoryGraph {
     self.scenes[id] = SceneNode { id = id, line = line };
   }
 
+  // Appends a DialogueStep to `scene_id`, cloning any optional condition tree.
   var func add_step(scene_id: String, kind: StepKind,
                     speaker: String = "", text: String = "",
                     var_name: String = "", expr_text: String = "",
                     target: String = "", cond: CondExpr? = none,
                     line: int = 0) {
-    var cond_ref: Ref<CondExpr>? = none;
-    if let c ?= cond {
-      cond_ref = c.clone_ref();
+    var cond_ref: Ref<CondExpr>?;
+    if let cond_expr ?= cond {
+      cond_ref = cond_expr.clone_ref();
     }
     if var scene ?= self.scenes.get(scene_id) {
       scene.steps.push(DialogueStep {
@@ -222,22 +265,25 @@ impl StoryGraph {
     }
   }
 
+  // Appends wrapped continuation text onto the most recently added dialogue
+  // beat in `scene_id` with a space (soft wrap) or newline (hard break).
   var func append_to_last_step(scene_id: String, sep: String, extra: String) {
     if var scene ?= self.scenes.get(scene_id) {
       let count = scene.steps.size();
       if count > 0 {
         if var last ?= scene.steps.get(count - 1) {
-          last.text = last.text + sep + extra;
+          last.text += sep + extra;
         }
       }
     }
   }
 
+  // Appends a player Choice to `scene_id`, cloning any gating condition tree.
   var func add_choice(scene_id: String, label: String, target: String,
                       cond: CondExpr? = none, line: int = 0) {
-    var cond_ref: Ref<CondExpr>? = none;
-    if let c ?= cond {
-      cond_ref = c.clone_ref();
+    var cond_ref: Ref<CondExpr>?;
+    if let cond_expr ?= cond {
+      cond_ref = cond_expr.clone_ref();
     }
     if var scene ?= self.scenes.get(scene_id) {
       scene.choices.push(Choice {
@@ -249,34 +295,23 @@ impl StoryGraph {
     }
   }
 
+  // Reports whether a scene with the given ID exists in the graph.
   func has_scene(id: String): bool {
     return self.scenes.contains(id);
   }
 
+  // Returns a copy of all scene IDs in declaration order.
   func scene_ids(): [String] {
     return copy self.scene_order;
   }
 
+  // Returns the number of scenes defined in the story graph.
   func scene_count(): int {
     return self.scene_order.size();
   }
 
+  // Reports whether a persistent `@init` world variable has been declared.
   func has_init_var(name: String): bool {
     return self.init_vars.contains(name);
   }
-}
-
-export {
-  ValueKind,
-  CompareOp,
-  CondKind,
-  StepKind,
-  DiagnosticSeverity,
-  StoryValue,
-  CondExpr,
-  Choice,
-  DialogueStep,
-  SceneNode,
-  Diagnostic,
-  StoryGraph,
 }

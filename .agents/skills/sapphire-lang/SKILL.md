@@ -32,7 +32,13 @@ For full specifications and formatting rules, see
 - **Semicolons**: Every statement must end with `;`, except standalone control
   flow blocks ending in `}` (`if`, `while`, `for`, statement `match`).
 - **Comments**: Two spaces before inline `//` comments. Supports `//` and
-  `/* ... */`.
+  `/* ... */`. Add simple descriptive comments above `struct`, `proto`,
+  `enum`, `trait`, and function/method declarations, and inline comments
+  explaining the *why* for nontrivial logic.
+- **Naming & clarity**: Avoid single-character identifiers except for obvious
+  index loop variables (`i`, `j`) or `x`/`y` on position structs when
+  `col`/`row` are not clearer or more precise. Keep functions short, cohesive,
+  and easy to understand (~50–60 lines max where practical).
 - **Parameter ordering**: Constant parameters precede mutable (`var`)
   parameters; parameters with default values come last.
 
@@ -410,7 +416,14 @@ var elite_goblin = clone base_goblin {
 ## 6. Modules, Host Interop & Love2D Bindings
 
 ### Exports, Imports & `@extern`
-- Single `export { ... }` block per file (everything else is module-private).
+- **Top-of-file layout**: Place `import` statements at the top (grouped
+  alphabetically: `std.*`, `lib.*`, project modules), followed immediately by a
+  single `export { ... }` manifest near the top of the file—never at the bottom
+  (everything not exported is module-private).
+- **No redundant module aliases**: Never write `import std.math as math;` or
+  `import foo.types as types;`. Only use `as <alias>` when the default module
+  name collides with a descriptive local variable, parameter, or field name
+  (e.g. `import samples.dungeon_autobattler.rng as rng_lib;`).
 - Mutable module-level `var` bindings cannot be exported (`Cannot export
   mutable module-level variable`). Keep mutable globals module-private and
   export typed getter/setter functions (`is_combat_log_enabled()`,

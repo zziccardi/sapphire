@@ -18,6 +18,17 @@ sapphire samples/overview.sp -t lua
 | [script_demo.sp](script_demo.sp) | Module entry (`func main()`) and compile-time module constants |
 | [sample_test.sp](sample_test.sp) | Native unit testing with `std.testing` (`sapphire test samples/sample_test.sp`) |
 
+## Comprehensive multi-module applications
+
+For larger, end-to-end examples of full multi-module Sapphire programs with
+native `std.testing` suites and cross-backend (Python + Lua 5.1) parity, explore
+these two flagship projects:
+
+| Application | What it demonstrates |
+| :--- | :--- |
+| [dungeon_autobattler/](dungeon_autobattler/README.md) | **Dungeon Squad** — 13-module procedural dungeon crawler and 6x4 tactical auto-battler (CLI + Love2D visualizer with `@on_reload` hot-reload, `SharedRef`/`WeakRef`, per-floor `Arena`/`proto` CoW, multi-parent delegation, `Ref` AI trees, `Coroutine` skills, RAII `__del__` replays, and 29 unit/E2E tests) |
+| [narrative_engine/](narrative_engine/README.md) | **Narrative & Dialogue Engine** — 8-module `.story` DSL parser, static graph validator, and stateful dialogue runner (`Ref` condition ASTs, `SharedRef`/`WeakRef` validation cache, scene-scoped `Arena`/`proto` CoW shadowing, `Coroutine` beat streaming, UTF-8 typewriter, RAII `__del__` transcripts, and 20 unit/E2E tests) |
+
 ## Types, collections & control flow
 
 | Sample | What it demonstrates |
@@ -52,7 +63,6 @@ sapphire samples/overview.sp -t lua
 
 | Sample | What it demonstrates |
 | :--- | :--- |
-| [dungeon_autobattler/](dungeon_autobattler/README.md) | Multi-module procedural dungeon crawler and tactical auto-battler (CLI + Love2D) |
 | [love2d_demo.sp](love2d_demo.sp) | Love2D host bindings (`@extern` / `@export`) targeting Lua 5.1 |
 | [love2d_showcase.sp](love2d_showcase.sp) | Love2D hot-reload showcase with `proto`/`clone` drones in an `Arena` and `@on_reload` toast |
 | [game_loop.sp](game_loop.sp) | Love2D-style `load` / `update` / `draw` game loop architecture |
@@ -60,7 +70,6 @@ sapphire samples/overview.sp -t lua
 | [python_interop.sp](python_interop.sp) | Calling into Python host runtime APIs via `@extern` |
 | [gui.sp](gui.sp) | Typed UI component tree using enums and traits |
 | [web_api_client.sp](web_api_client.sp) | Typed HTTP client SDK modeling status enums and optionals |
-| [narrative_engine/](narrative_engine/README.md) | Multi-module branching narrative engine (`Ref`, `SharedRef`/`WeakRef`, `Arena`/`proto` CoW, `Coroutine`, RAII `__del__`, `std.utf8`) |
 
 ## Language comparisons
 
