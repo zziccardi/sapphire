@@ -1,10 +1,12 @@
 """Member-access and module-path resolution visitors for TypeChecker."""
 
+import os
 from typing import TYPE_CHECKING, Any
 
 from sapphire.parser.ast import (
   ASTNode,
   IdentifierNode,
+  IndexExprNode,
   MemberAccessNode,
   MoveNode,
   TraitMemberNode,
@@ -13,9 +15,12 @@ from sapphire.semantics.collection_checker import CollectionChecker
 from sapphire.semantics.symbol_table import (
   COROUTINE_METHODS,
   STRING_METHODS,
+  VOID_TYPE,
   ArrayType,
   CoroutineType,
+  EnumSymbol,
   EnumType,
+  ErrorType,
   FunctionType,
   MapType,
   ModuleSymbol,
@@ -29,6 +34,7 @@ from sapphire.semantics.symbol_table import (
   StructSymbol,
   StructType,
   Symbol,
+  TraitSymbol,
   TraitType,
   Type,
   VariableSymbol,
@@ -192,9 +198,23 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
   ) -> Type | None:
     """Resolves member access on builtin, module, enum, and trait types."""
     if isinstance(receiver_type, StringType):
+      is_type_recv = self._is_type_expression(node.receiver)
       if node.member == "from":
+        if not is_type_recv:
+          self.error(
+            "Cannot call static method 'from' on a 'String' instance; "
+            "call 'String.from(...)' instead.",
+            node=node,
+          )
+          return ErrorType()
         self.context.get_or_create_member(node).is_string_from = True
         return FunctionType([StringType()], StringType())
+      if is_type_recv:
+        self.error(
+          f"Cannot access instance method '{node.member}' on type 'String'.",
+          node=node,
+        )
+        return ErrorType()
       method = STRING_METHODS.get(node.member)
       if method:
         self.context.get_or_create_member(node).is_string_method = True
@@ -203,13 +223,31 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
       return PrimitiveType("none")
 
     if isinstance(receiver_type, ArrayType):
+      if self._is_type_expression(node.receiver):
+        self.error(
+          f"Cannot access instance method '{node.member}' on array type.",
+          node=node,
+        )
+        return ErrorType()
       self._widen_array_size_on_mutation(node, receiver_type)
       return CollectionChecker.resolve_array_member(self, node, receiver_type)
 
     if isinstance(receiver_type, MapType):
+      if self._is_type_expression(node.receiver):
+        self.error(
+          f"Cannot access instance method '{node.member}' on map type.",
+          node=node,
+        )
+        return ErrorType()
       return CollectionChecker.resolve_map_member(self, node, receiver_type)
 
     if isinstance(receiver_type, CoroutineType):
+      if self._is_type_expression(node.receiver):
+        self.error(
+          f"Cannot access instance method '{node.member}' on coroutine type.",
+          node=node,
+        )
+        return ErrorType()
       if node.member in COROUTINE_METHODS:
         res = self.context.get_or_create_member(node)
         res.is_coroutine_method = True
@@ -220,22 +258,28 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
           if isinstance(y_type, OptionalType):
             res.target_name = "step_opt"
           ret_t = (
-            NoneType() if isinstance(y_type, NoneType) else OptionalType(y_type)
+            VOID_TYPE if isinstance(y_type, NoneType) else OptionalType(y_type)
           )
           return FunctionType(
-            [receiver_type], ret_t, param_names=["self"], has_self=True
+            [receiver_type],
+            ret_t,
+            param_mutabilities=[True],
+            param_names=["self"],
+            has_self=True,
           )
         if node.member == "is_done":
           return FunctionType(
             [receiver_type],
             PrimitiveType("bool"),
+            param_mutabilities=[False],
             param_names=["self"],
             has_self=True,
           )
         if node.member == "reset":
           return FunctionType(
             [receiver_type],
-            PrimitiveType("none"),
+            VOID_TYPE,
+            param_mutabilities=[True],
             param_names=["self"],
             has_self=True,
           )
@@ -257,7 +301,7 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
             or mod_path == "testing"
             or mod_path.endswith(".testing")
           ):
-            fn_t = FunctionType([], PrimitiveType("none"))
+            fn_t = FunctionType([], VOID_TYPE)
             fn_t.is_testing_assertion = True
             return fn_t
           if mod_sym.exports or mod_sym.file_path:
@@ -269,6 +313,14 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
       return PrimitiveType("none")
 
     if isinstance(receiver_type, EnumType):
+      if not self._is_type_expression(node.receiver):
+        self.error(
+          f"Cannot access enum member '{node.member}' on an instance of "
+          f"'{receiver_type.name}'; access "
+          f"'{receiver_type.name}.{node.member}' on the enum type instead.",
+          node=node,
+        )
+        return ErrorType()
       if node.member == "from":
         res = self.context.get_or_create_member(node)
         res.is_enum_from = True
@@ -280,24 +332,48 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
       return PrimitiveType("none")
 
     if isinstance(receiver_type, TraitType):
+      is_type_recv = self._is_type_expression(node.receiver)
       method = receiver_type.methods.get(node.member)
       if method:
-        res = self.context.get_or_create_member(node)
-        if method.extern_name:
-          res.target_name = method.extern_name
         is_static = (
           isinstance(method.ast_decl, TraitMemberNode)
           and method.ast_decl.modifier == "static"
         )
+        if is_type_recv and not is_static:
+          self.error(
+            f"Cannot access instance method '{node.member}' on trait type "
+            f"'{receiver_type.name}'.",
+            node=node,
+          )
+          return ErrorType()
+        if (
+          not is_type_recv
+          and is_static
+          and not self._is_extern_receiver(node.receiver)
+        ):
+          self.error(
+            f"Cannot call static method '{node.member}' on an instance of "
+            f"trait '{receiver_type.name}'; call "
+            f"'{receiver_type.name}.{node.member}(...)' instead.",
+            node=node,
+          )
+          return ErrorType()
+        res = self.context.get_or_create_member(node)
+        if method.extern_name:
+          res.target_name = method.extern_name
         res.is_static_method = is_static
         res.is_instance_method = not is_static
         return method
-      if node.member in _ASSERTION_NAMES and (
-        receiver_type is self.symbol_table.testcase_trait
-        or receiver_type.name == "TestCase"
+      if (
+        not is_type_recv
+        and node.member in _ASSERTION_NAMES
+        and (
+          receiver_type is self.symbol_table.testcase_trait
+          or receiver_type.name == "TestCase"
+        )
       ):
         self.context.get_or_create_member(node).is_instance_method = True
-        fn_t = FunctionType([], PrimitiveType("none"))
+        fn_t = FunctionType([], VOID_TYPE)
         fn_t.is_testing_assertion = True
         return fn_t
       self.error(f"Trait '{receiver_type.name}' has no member '{node.member}'.")
@@ -306,6 +382,7 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
     if (
       node.member in _ASSERTION_NAMES
       and isinstance(receiver_type, StructType)
+      and not self._is_struct_type_receiver(node.receiver)
       and (
         receiver_type.name == "TestContext"
         or receiver_type.implements_trait(
@@ -314,7 +391,7 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
       )
     ):
       self.context.get_or_create_member(node).is_instance_method = True
-      fn_t = FunctionType([], PrimitiveType("none"))
+      fn_t = FunctionType([], VOID_TYPE)
       fn_t.is_testing_assertion = True
       return fn_t
 
@@ -426,6 +503,13 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
       return PrimitiveType("none")
 
     if node.member == "__proto__":
+      if self._is_struct_type_receiver(node.receiver):
+        self.error(
+          f"Cannot access '__proto__' on type '{receiver_type.name}'; "
+          "'__proto__' is only available on instances.",
+          node=node,
+        )
+        return ErrorType()
       if not receiver_type.is_prototype:
         self.error(
           f"Cannot access '__proto__' on standard struct "
@@ -506,6 +590,120 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
 
     self.error(f"Struct '{receiver_type.name}' has no member '{node.member}'.")
     return PrimitiveType("none")
+
+  def _is_type_expression(self, expr: ASTNode) -> bool:
+    """Returns True if *expr* denotes a compile-time type (struct, enum, trait,
+    builtin type, or type alias) rather than a runtime value.
+    """
+    if isinstance(expr, IdentifierNode):
+      sym = self.symbol_table.lookup(expr.name)
+      if sym is not None:
+        return isinstance(sym, (StructSymbol, EnumSymbol, TraitSymbol)) or (
+          isinstance(sym, VariableSymbol) and sym.is_type_alias
+        )
+      return self.symbol_table.lookup_type(expr.name) is not None
+    if (
+      isinstance(expr, MemberAccessNode)
+      and isinstance(expr.receiver, IdentifierNode)
+      and not expr.is_optional
+    ):
+      mod_sym = self.symbol_table.lookup(expr.receiver.name)
+      if isinstance(mod_sym, ModuleSymbol):
+        exp_sym = mod_sym.lookup_export(expr.member)
+        return isinstance(
+          exp_sym, (StructSymbol, EnumSymbol, TraitSymbol, Type)
+        ) or (isinstance(exp_sym, VariableSymbol) and exp_sym.is_type_alias)
+    return False
+
+  def _is_extern_receiver(self, expr: ASTNode) -> bool:
+    """Returns True if *expr* is rooted at an `@extern` host variable
+    (e.g. `love.graphics` on `@extern var love: LoveEngine`).
+    """
+    curr: ASTNode | None = expr
+    while isinstance(curr, (MemberAccessNode, IndexExprNode)):
+      curr = curr.receiver if isinstance(curr, MemberAccessNode) else curr.array
+    if isinstance(curr, IdentifierNode):
+      sym = self.symbol_table.lookup(curr.name)
+      return isinstance(sym, VariableSymbol) and sym.is_extern
+    return False
+
+  def _struct_has_init(
+    self, st: StructType, _visited: set[int] | None = None
+  ) -> bool:
+    """Returns True if *st* or any ancestor struct defines `__init__`."""
+    seen = _visited if _visited is not None else set()
+    if id(st) in seen:
+      return False
+    seen.add(id(st))
+    if "__init__" in st.methods:
+      return True
+    for p_type in st.parent_types:
+      if isinstance(p_type, StructType) and self._struct_has_init(p_type, seen):
+        return True
+    if not st.parent_types and st.parent_names:
+      for p_name in st.parent_names:
+        p_type = self.symbol_table.lookup_type(p_name)
+        if isinstance(p_type, StructType) and self._struct_has_init(
+          p_type, seen
+        ):
+          return True
+    return False
+
+  def _is_externally_encapsulated_struct(self, st: StructType) -> bool:
+    """Returns True if *st* is an imported struct with `__init__` accessed
+    outside its defining module.
+    """
+    if not st.is_imported or not self._struct_has_init(st):
+      return False
+    if st.defining_module and self.source_file_path:
+      if os.path.abspath(st.defining_module) == os.path.abspath(
+        self.source_file_path
+      ):
+        return False
+    return True
+
+  def _find_encapsulated_field_in_chain(
+    self, expr: ASTNode
+  ) -> tuple[str, str] | None:
+    """Walks an lvalue chain and returns `(field_name, struct_name)` if any
+    member access traverses a field of an externally encapsulated struct.
+    """
+    curr: Any = expr
+    while curr is not None:
+      if isinstance(curr, MemberAccessNode):
+        recv_type = self.node_types.get(curr.receiver)
+        if isinstance(recv_type, OptionalType):
+          recv_type = recv_type.base_type
+        if isinstance(recv_type, RefType):
+          recv_type = recv_type.inner_type
+        if isinstance(
+          recv_type, StructType
+        ) and self._is_externally_encapsulated_struct(recv_type):
+          if curr.member in recv_type.fields:
+            return (curr.member, recv_type.name)
+        curr = curr.receiver
+      elif isinstance(curr, IndexExprNode):
+        curr = curr.array
+      else:
+        break
+    return None
+
+  def _emit_encapsulation_error(
+    self, field_name: str, struct_name: str, node: ASTNode
+  ) -> None:
+    """Emits the standardized cross-module `__init__` encapsulation error."""
+    self.error(
+      f"Cannot mutate field '{field_name}' of encapsulated struct "
+      f"'{struct_name}' outside its defining module; mutate via "
+      "methods instead.",
+      node=node,
+      code="E_ENCAPSULATED_FIELD_MUTATION",
+      hint=(
+        "Structs with '__init__' lock fields from external mutation. "
+        "Add a 'var func' mutator method or omit '__init__' and use "
+        "a plain data struct with a factory function."
+      ),
+    )
 
   def _is_struct_type_receiver(self, expr: ASTNode) -> bool:
     """Returns True if *expr* refers to a struct type rather than a value."""

@@ -659,6 +659,113 @@ class TestTypeCheckerTraits(TypeCheckerTestBase, unittest.TestCase):
     struct Child: P1, P2 {}
     """)
 
+  def test_sem21_generic_trait_type_args_and_struct_substitution(self):
+    """Verifies generic trait type args are preserved and substituted cleanly (SEM-21)."""
+    # 1. Producer<String> implementor rejected where Producer<int> is expected
+    with self.assertRaises(SemanticError):
+      self._check("""
+      trait Producer<T> {
+        func get(): T;
+      }
+      struct StrProd {}
+      impl Producer<String> for StrProd {
+        func get(): String { return "hi"; }
+      }
+      func take_int_prod(p: Producer<int>): int {
+        return p.get() + 1;
+      }
+      func main() {
+        let sp = StrProd {};
+        let _ = take_int_prod(sp);
+      }
+      """)
+
+    # 2. Valid Producer<int> implementor accepted and p.get() has concrete type int
+    self._check("""
+    trait Producer<T> {
+      func get(): T;
+    }
+    struct IntProd { var v: int; }
+    impl Producer<int> for IntProd {
+      func get(): int { return self.v; }
+    }
+    func take_int_prod(p: Producer<int>): int {
+      return p.get() + 1;
+    }
+    func main() {
+      let ip = IntProd { v = 41 };
+      let res: int = take_int_prod(ip);
+    }
+    """)
+
+    # 3. Trait method returning parameterized generic struct Box<T> substitutes cleanly
+    self._check("""
+    struct Box<T> { var val: T; }
+    trait Wrap<T> {
+      func make(x: T): Box<T>;
+    }
+    struct IntWrap {}
+    impl Wrap<int> for IntWrap {
+      func make(x: int): Box<int> {
+        return Box<int> { val = x };
+      }
+    }
+    func use_wrap(w: Wrap<int>): Box<int> {
+      return w.make(7);
+    }
+    func main() {
+      let w = IntWrap {};
+      let b: Box<int> = use_wrap(w);
+    }
+    """)
+
+    # 4. Generic struct implementing generic trait enforces type arg match
+    self._check("""
+    trait Producer<T> {
+      func get(): T;
+    }
+    struct Box<T> { var val: T; }
+    impl Producer<T> for Box<T> {
+      func get(): T { return self.val; }
+    }
+    func read_int(p: Producer<int>): int {
+      return p.get() + 1;
+    }
+    func main() {
+      let b = Box<int> { val = 10 };
+      let _ = read_int(b);
+    }
+    """)
+    with self.assertRaises(SemanticError):
+      self._check("""
+      trait Producer<T> {
+        func get(): T;
+      }
+      struct Box<T> { var val: T; }
+      impl Producer<T> for Box<T> {
+        func get(): T { return self.val; }
+      }
+      func read_int(p: Producer<int>): int {
+        return p.get() + 1;
+      }
+      func main() {
+        let b = Box<String> { val = "nope" };
+        let _ = read_int(b);
+      }
+      """)
+
+    # 5. Self-referential generic trait terminates without infinite recursion
+    self._check("""
+    trait Mergeable<T> {
+      func combine(other: Mergeable<T>): T;
+    }
+    struct Num { var v: int; }
+    impl Mergeable<int> for Num {
+      func combine(other: Mergeable<int>): int { return self.v; }
+    }
+    func main() {}
+    """)
+
 
 if __name__ == "__main__":
   unittest.main()

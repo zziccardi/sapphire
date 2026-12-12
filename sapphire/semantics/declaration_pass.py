@@ -21,7 +21,7 @@ except ImportError:
 
 
 from sapphire.code_gen.intrinsics import is_builtin_module
-from sapphire.common.diagnostics import format_diagnostic
+from sapphire.common.diagnostics import Diagnostic, format_diagnostic
 from sapphire.common.errors import SapphireSyntaxError, SemanticError
 from sapphire.parser.ast import (
   ASTNode,
@@ -113,6 +113,19 @@ class DeclarationPass:
         )
 
   @staticmethod
+  def validate_parameter_types(
+    checker: Any, parameters: list[ParameterNode], func_name: str
+  ) -> None:
+    """Validates that all non-'self' parameters declare explicit types."""
+    for p in parameters:
+      if p.param_type is None and p.name != "self":
+        checker.error(
+          f"Parameter '{p.name}' of '{func_name}' requires an explicit "
+          "type annotation.",
+          node=p,
+        )
+
+  @staticmethod
   def _is_cache_entry_valid(
     cached_entry: Any, mtime: int | None, fsize: int | None
   ) -> bool:
@@ -137,10 +150,14 @@ class DeclarationPass:
 
   @staticmethod
   def _propagate_import_errors(
-    checker: Any, imp: Any, mod_errors: list[str], reported_errors: set[str]
+    checker: Any,
+    imp: Any,
+    mod_errors: list[str],
+    reported_errors: set[str],
+    mod_diagnostics: list[Diagnostic] | None = None,
   ) -> None:
     """Propagates imported module diagnostics to the importing checker."""
-    if not mod_errors:
+    if not mod_errors and not mod_diagnostics:
       return
     if checker.lsp_errors is not None:
       reported_sites = checker._reported_lsp_import_sites
@@ -162,6 +179,29 @@ class DeclarationPass:
         reported_errors.add(err)
         checker.errors.append(err)
 
+    if mod_diagnostics:
+      existing_diag_keys = {
+        (
+          os.path.abspath(d.file_path) if d.file_path else None,
+          d.line,
+          d.column,
+          d.code,
+          d.message,
+        )
+        for d in checker.diagnostics
+      }
+      for diag in mod_diagnostics:
+        key = (
+          os.path.abspath(diag.file_path) if diag.file_path else None,
+          diag.line,
+          diag.column,
+          diag.code,
+          diag.message,
+        )
+        if key not in existing_diag_keys:
+          existing_diag_keys.add(key)
+          checker.diagnostics.append(diag)
+
   @staticmethod
   def _mark_file_uri(node: Any, mod_file_uri: str) -> None:
     """Tags AST nodes recursively with their defining file URI."""
@@ -181,101 +221,61 @@ class DeclarationPass:
   def _extract_module_exports(
     sub_checker: Any, sub_ast: Any, mod_sym: ModuleSymbol
   ) -> dict[str, Any]:
-    """Collects exported symbols and types from a checked imported module."""
+    """Collects explicitly exported symbols and types from an imported module.
+
+    Modules are strictly private-by-default: a module without an ``export``
+    manifest exports nothing. Mutable module-level ``var`` globals (other than
+    ``@extern`` bindings) are never exported or re-exported.
+    """
     computed_exports: dict[str, Any] = {}
+    if not sub_ast.export_block:
+      return computed_exports
     defining_mod = mod_sym.file_path or mod_sym.module_path
-    if sub_ast.export_block:
-      for spec in sub_ast.export_block.specifiers:
-        export_name = spec.alias or spec.symbol
-        if spec.module_prefix:
-          prefix_sym = sub_checker.symbol_table.lookup(spec.module_prefix)
-          if isinstance(prefix_sym, ModuleSymbol):
-            exp = prefix_sym.lookup_export(spec.symbol)
-            if exp:
-              computed_exports[export_name] = exp
-        else:
-          exp = sub_checker.symbol_table.lookup(
-            spec.symbol
-          ) or sub_checker.symbol_table.lookup_type(spec.symbol)
-          if exp:
-            if isinstance(exp, StructType):
-              exp.is_imported = True
-              if not exp.defining_module or exp.defining_module == "__main__":
-                exp.defining_module = defining_mod
-            elif isinstance(exp, (TraitType, EnumType)):
-              if not exp.defining_module or exp.defining_module == "__main__":
-                exp.defining_module = defining_mod
-            elif isinstance(exp, Symbol):
-              if isinstance(exp.symbol_type, StructType):
-                exp.symbol_type.is_imported = True
-                if (
-                  not exp.symbol_type.defining_module
-                  or exp.symbol_type.defining_module == "__main__"
-                ):
-                  exp.symbol_type.defining_module = defining_mod
-              elif isinstance(exp.symbol_type, (TraitType, EnumType)):
-                if (
-                  not exp.symbol_type.defining_module
-                  or exp.symbol_type.defining_module == "__main__"
-                ):
-                  exp.symbol_type.defining_module = defining_mod
+    for spec in sub_ast.export_block.specifiers:
+      export_name = spec.alias or spec.symbol
+      if spec.module_prefix:
+        prefix_sym = sub_checker.symbol_table.lookup(spec.module_prefix)
+        if isinstance(prefix_sym, ModuleSymbol):
+          exp = prefix_sym.lookup_export(spec.symbol)
+          if exp and not (
+            isinstance(exp, VariableSymbol)
+            and exp.is_mutable
+            and not exp.is_extern
+          ):
             computed_exports[export_name] = exp
-    else:
-      builtin_names = {
-        "print",
-        "assert",
-        "range",
-        "Ref",
-        "SharedRef",
-        "WeakRef",
-        "Arena",
-        "Coroutine",
-        "Range",
-        "void",
-      }
-      sub_root = sub_checker.symbol_table.current_scope
-      while sub_root.parent:
-        sub_root = sub_root.parent
-      for name, sym in sub_root.symbols.items():
-        if name in builtin_names or isinstance(sym, ModuleSymbol):
-          continue
-        if isinstance(sym.symbol_type, StructType):
-          sym.symbol_type.is_imported = True
+      else:
+        exp = sub_checker.symbol_table.lookup(
+          spec.symbol
+        ) or sub_checker.symbol_table.lookup_type(spec.symbol)
+        if exp:
           if (
-            not sym.symbol_type.defining_module
-            or sym.symbol_type.defining_module == "__main__"
+            isinstance(exp, VariableSymbol)
+            and exp.is_mutable
+            and not exp.is_extern
           ):
-            sym.symbol_type.defining_module = defining_mod
-        elif isinstance(sym.symbol_type, (TraitType, EnumType)):
-          if (
-            not sym.symbol_type.defining_module
-            or sym.symbol_type.defining_module == "__main__"
-          ):
-            sym.symbol_type.defining_module = defining_mod
-        computed_exports[name] = sym
-      for name, t in sub_root.types.items():
-        if name not in (
-          "int",
-          "float",
-          "bool",
-          "String",
-          "none",
-          "void",
-          "Arena",
-          "Ref",
-          "SharedRef",
-          "WeakRef",
-          "Coroutine",
-          "Range",
-        ):
-          if isinstance(t, StructType):
-            t.is_imported = True
-            if not t.defining_module or t.defining_module == "__main__":
-              t.defining_module = defining_mod
-          elif isinstance(t, (TraitType, EnumType)):
-            if not t.defining_module or t.defining_module == "__main__":
-              t.defining_module = defining_mod
-          computed_exports[name] = t
+            continue
+          if isinstance(exp, StructType):
+            exp.is_imported = True
+            if not exp.defining_module or exp.defining_module == "__main__":
+              exp.defining_module = defining_mod
+          elif isinstance(exp, (TraitType, EnumType)):
+            if not exp.defining_module or exp.defining_module == "__main__":
+              exp.defining_module = defining_mod
+          elif isinstance(exp, Symbol):
+            if isinstance(exp.symbol_type, StructType):
+              exp.symbol_type.is_imported = True
+              if (
+                not exp.symbol_type.defining_module
+                or exp.symbol_type.defining_module == "__main__"
+              ):
+                exp.symbol_type.defining_module = defining_mod
+            elif isinstance(exp.symbol_type, (TraitType, EnumType)):
+              if (
+                not exp.symbol_type.defining_module
+                or exp.symbol_type.defining_module == "__main__"
+              ):
+                exp.symbol_type.defining_module = defining_mod
+          computed_exports[export_name] = exp
     return computed_exports
 
   @staticmethod
@@ -287,6 +287,7 @@ class DeclarationPass:
     checked_results: dict[str, Any],
     active_stack: set[str],
     module_sessions: dict[str, tuple[Any, str, Any]] | None = None,
+    checked_diagnostics: dict[str, list[Diagnostic]] | None = None,
   ) -> tuple[dict[str, Any], list[str], dict[str, tuple[int, int]], bool]:
     """Parses and type-checks *target_file*, returning exports, errors, deps,
     and
@@ -304,6 +305,9 @@ class DeclarationPass:
     sub_tree = sub_parser.program()
 
     mod_errors: list[str] = list(err_listener.error_messages)
+    mod_diagnostics: list[Diagnostic] = [
+      d for d in err_listener.diagnostics if d.severity != "warning"
+    ]
     computed_exports: dict[str, Any] = {}
     sub_deps: dict[str, tuple[int, int]] = {}
     sub_hit_cycle = False
@@ -324,6 +328,16 @@ class DeclarationPass:
         err_col = (
           syn_err.column if isinstance(syn_err, SapphireSyntaxError) else None
         )
+        mod_diagnostics.append(
+          Diagnostic(
+            severity="error",
+            code="E_SYNTAX",
+            message=err_msg,
+            file_path=target_file,
+            line=err_line,
+            column=err_col,
+          )
+        )
         mod_errors.append(
           format_diagnostic(
             error_type="Syntax Error",
@@ -342,11 +356,13 @@ class DeclarationPass:
 
         from sapphire.semantics.type_checker import TypeChecker
 
-        sub_checker = TypeChecker(
+        sub_checker: Any = TypeChecker(
           source_file_path=target_file, source_content=sub_code
         )
         sub_checker._checked_import_results = checked_results
         sub_checker._active_import_stack = active_stack
+        if checked_diagnostics is not None:
+          sub_checker._checked_import_diagnostics = checked_diagnostics
         if module_sessions is not None:
           sub_checker._imported_module_sessions = module_sessions
 
@@ -362,6 +378,9 @@ class DeclarationPass:
         for err in sub_checker.errors:
           if err not in mod_errors:
             mod_errors.append(err)
+        for diag in sub_checker.diagnostics:
+          if diag.severity != "warning":
+            mod_diagnostics.append(diag)
         sub_deps = dict(sub_checker._resolved_dep_stats)
         sub_hit_cycle = bool(sub_checker._hit_import_cycle)
         computed_exports = DeclarationPass._extract_module_exports(
@@ -369,6 +388,9 @@ class DeclarationPass:
         )
         if module_sessions is not None and not mod_errors:
           module_sessions[mod_file_path] = (sub_ast, sub_code, sub_checker)
+
+    if checked_diagnostics is not None:
+      checked_diagnostics[mod_file_path] = mod_diagnostics
 
     return computed_exports, mod_errors, sub_deps, sub_hit_cycle
 
@@ -397,10 +419,38 @@ class DeclarationPass:
     active_stack: set[str],
     reported_errors: set[str],
     resolved_dep_stats: dict[str, tuple[int, int]],
+    checked_diagnostics: dict[str, list[Diagnostic]] | None = None,
   ) -> None:
     """Parses, typechecks, caches, and extracts exports for *target_file*."""
     mod_file_path = os.path.abspath(target_file)
     mod_sym.file_path = mod_file_path
+    is_std_testing = imp.path == "std.testing" or imp.path.startswith(
+      "std.testing"
+    )
+
+    # 1. Detect and break recursive/self import cycles before cache lookups.
+    if mod_file_path in active_stack:
+      checker._hit_import_cycle = True
+      abs_src = (
+        os.path.abspath(checker.source_file_path)
+        if checker.source_file_path
+        else None
+      )
+      if abs_src and mod_file_path == abs_src:
+        cycle_msg = (
+          f"Circular import detected: module '{imp.path}' cannot import itself."
+        )
+      else:
+        cycle_msg = f"Circular import detected involving module '{imp.path}'."
+      checker.error(
+        cycle_msg,
+        node=imp,
+        code="E_INVALID_MODULE",
+      )
+      if is_std_testing:
+        mod_sym.exports["TestCase"] = checker.symbol_table.testcase_trait
+      return
+
     try:
       stat_res = os.stat(mod_file_path)
       mtime: int | None = stat_res.st_mtime_ns
@@ -409,7 +459,7 @@ class DeclarationPass:
       mtime = None
       fsize = None
 
-    # 1. Reuse global cross-file module cache when mtime/size and deps match.
+    # 2. Reuse global cross-file module cache when mtime/size and deps match.
     cached_entry = DeclarationPass._module_cache.get(mod_file_path)
     if (
       cached_entry is not None
@@ -422,16 +472,13 @@ class DeclarationPass:
       resolved_dep_stats[mod_file_path] = (mtime, fsize)
       if len(cached_entry) > 3:
         resolved_dep_stats.update(cached_entry[3])
-      if imp.path == "std.testing" or imp.path.startswith("std.testing"):
+      if is_std_testing:
         mod_sym.exports["TestCase"] = checker.symbol_table.testcase_trait
       return
     if cached_entry is not None:
       DeclarationPass._module_cache.pop(mod_file_path, None)
 
-    # 2. Reuse per-compilation result if already checked in this session.
-    is_std_testing = imp.path == "std.testing" or imp.path.startswith(
-      "std.testing"
-    )
+    # 3. Reuse per-compilation result if already checked in this session.
     if mod_file_path in checked_results:
       cached_exports, mod_errors, sub_deps, sub_cycle = checked_results[
         mod_file_path
@@ -445,15 +492,16 @@ class DeclarationPass:
       if sub_cycle:
         checker._hit_import_cycle = True
       DeclarationPass._propagate_import_errors(
-        checker, imp, mod_errors, reported_errors
+        checker,
+        imp,
+        mod_errors,
+        reported_errors,
+        mod_diagnostics=(
+          checked_diagnostics.get(mod_file_path)
+          if checked_diagnostics is not None
+          else None
+        ),
       )
-      return
-
-    # 3. Break recursive import cycles without caching partial exports.
-    if mod_file_path in active_stack:
-      checker._hit_import_cycle = True
-      if is_std_testing:
-        mod_sym.exports["TestCase"] = checker.symbol_table.testcase_trait
       return
 
     try:
@@ -475,6 +523,7 @@ class DeclarationPass:
         checked_results,
         active_stack,
         module_sessions=checker._imported_module_sessions,
+        checked_diagnostics=checked_diagnostics,
       )
     )
 
@@ -506,13 +555,27 @@ class DeclarationPass:
     if is_std_testing:
       mod_sym.exports["TestCase"] = checker.symbol_table.testcase_trait
     DeclarationPass._propagate_import_errors(
-      checker, imp, mod_errors, reported_errors
+      checker,
+      imp,
+      mod_errors,
+      reported_errors,
+      mod_diagnostics=(
+        checked_diagnostics.get(mod_file_path)
+        if checked_diagnostics is not None
+        else None
+      ),
     )
 
   @staticmethod
   def declare_imports(checker: Any, program: ProgramNode) -> None:
     """Pass 0: Register imported module symbols."""
     checked_results = checker._checked_import_results
+    checked_diagnostics: dict[str, list[Diagnostic]] | None = getattr(
+      checker, "_checked_import_diagnostics", None
+    )
+    if checked_diagnostics is None:
+      checked_diagnostics = {}
+      checker._checked_import_diagnostics = checked_diagnostics
     active_stack = checker._active_import_stack
     reported_errors = checker._reported_import_errors
     resolved_dep_stats = checker._resolved_dep_stats
@@ -585,6 +648,7 @@ class DeclarationPass:
             active_stack,
             reported_errors,
             resolved_dep_stats,
+            checked_diagnostics=checked_diagnostics,
           )
     finally:
       if added_self and abs_src_path:
@@ -686,6 +750,9 @@ class DeclarationPass:
         )
         continue
       DeclarationPass.validate_parameter_defaults(checker, member.parameters)
+      DeclarationPass.validate_parameter_types(
+        checker, member.parameters, member.name
+      )
       p_types = []
       for p in member.parameters:
         if p.name == "self" and p.param_type is None:
@@ -785,9 +852,16 @@ class DeclarationPass:
               val_t = exp
               is_type_alias = True
         if val_t:
+          if is_type_alias and decl.is_mutable:
+            checker.error(
+              f"Type alias '{name}' cannot be declared mutable with 'var'; "
+              "use 'let' instead.",
+              node=decl,
+            )
+            continue
           sym = VariableSymbol(name, val_t, decl.is_mutable)
           sym.from_declare_globals = True
-          if is_type_alias and not decl.is_mutable:
+          if is_type_alias:
             sym.is_type_alias = True
             checker.symbol_table.define_type(name, val_t)
           checker.symbol_table.define(name, sym)
@@ -798,6 +872,9 @@ class DeclarationPass:
       checker.error(f"Redefinition of identifier '{decl.name}'.")
       return
     DeclarationPass.validate_parameter_defaults(checker, decl.parameters)
+    DeclarationPass.validate_parameter_types(
+      checker, decl.parameters, decl.name
+    )
     if decl.type_params:
       checker.symbol_table.enter_scope()
       for tp in decl.type_params:
@@ -882,9 +959,15 @@ class DeclarationPass:
       if isinstance(decl, TraitDeclNode):
         DeclarationPass._declare_trait_global(checker, decl)
 
-    # Pass 1c: Register module variables and function signatures.
+    # Pass 1c: Register module variables, function signatures, and validate
+    # impl method parameter types.
     for decl in valid_decls:
       if isinstance(decl, VarDeclNode):
         DeclarationPass._declare_var_global(checker, decl)
       elif isinstance(decl, FuncDeclNode):
         DeclarationPass._declare_func_global(checker, decl)
+      elif isinstance(decl, ImplBlockNode):
+        for member in decl.members:
+          DeclarationPass.validate_parameter_types(
+            checker, member.func_decl.parameters, member.func_decl.name
+          )

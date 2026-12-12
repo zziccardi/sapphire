@@ -6,10 +6,18 @@ from sapphire.parser.ast import BasicTypeNode
 from sapphire.semantics.generics_checker import GenericsChecker
 from sapphire.semantics.symbol_table import (
   ArrayType,
+  CoroutineType,
+  EnumType,
   FunctionType,
   MapType,
+  NoneType,
   OptionalType,
   PrimitiveType,
+  RefType,
+  SharedRefType,
+  StructType,
+  TraitType,
+  WeakRefType,
 )
 from sapphire.semantics.type_checker import SemanticError
 
@@ -390,4 +398,280 @@ func main() {
       d2.related,
     )
 
+  def _check_file(self, path: str):
+    from antlr4 import CommonTokenStream, InputStream
 
+    from sapphire.parser.ast_builder import ASTBuilder
+    from sapphire.parser.gen.SapphireLexer import SapphireLexer
+    from sapphire.parser.gen.SapphireParser import SapphireParser
+    from sapphire.semantics.type_checker import TypeChecker
+
+    with open(path, encoding="utf-8") as f:
+      code = f.read()
+    stream = CommonTokenStream(SapphireLexer(InputStream(code)))
+    parser = SapphireParser(stream)
+    tree = parser.program()
+    self.assertEqual(parser.getNumberOfSyntaxErrors(), 0)
+    ast = ASTBuilder().visit(tree)
+    checker = TypeChecker(source_file_path=path, source_content=code)
+    checker.check(ast)
+    return checker
+
+  def test_sem22_cross_module_generic_function_private_symbols(self):
+    """Verifies cross-module generic functions resolve defining-module private symbols (SEM-22)."""
+    import os
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      lib_path = os.path.join(tmpdir, "gen_lib.sp")
+      with open(lib_path, "w", encoding="utf-8") as f:
+        f.write(
+          """
+          export { wrap_double }
+
+          let SECRET_MULT: int = 2;
+
+          func secret_helper(): int {
+            return 21;
+          }
+
+          func wrap_double<T>(x: T): T, int {
+            return copy x, secret_helper() * SECRET_MULT;
+          }
+          """
+        )
+
+      lib_b_path = os.path.join(tmpdir, "gen_lib_b.sp")
+      with open(lib_b_path, "w", encoding="utf-8") as f:
+        f.write(
+          """
+          export { wrap_double }
+
+          func private_offset(): int {
+            return 100;
+          }
+
+          func wrap_double<T>(x: T): T, int {
+            return x, private_offset();
+          }
+          """
+        )
+
+      main_path = os.path.join(tmpdir, "main.sp")
+      with open(main_path, "w", encoding="utf-8") as f:
+        f.write(
+          """
+          import gen_lib;
+          import gen_lib_b;
+
+          struct Local {
+            var n: int;
+          }
+
+          func main() {
+            let v1, d1 = gen_lib.wrap_double(10);
+            let v2, d2 = gen_lib_b.wrap_double(10);
+            let loc, d3 = gen_lib.wrap_double(Local { n = 7 });
+            let arr, d4 = gen_lib.wrap_double([Local { n = 8 }]);
+            let sum: int = v1 + d1 + v2 + d2 + loc.n + d3 + arr[0].n + d4;
+          }
+          """
+        )
+
+      checker = self._check_file(main_path)
+      self.assertEqual(checker.errors, [])
+      # Both modules' monomorphized functions were emitted in their own ASTs
+      lib_ast, _, _ = checker._imported_module_sessions[
+        os.path.abspath(lib_path)
+      ]
+      lib_b_ast, _, _ = checker._imported_module_sessions[
+        os.path.abspath(lib_b_path)
+      ]
+      self.assertTrue(
+        any(
+          getattr(d, "name", None) == "wrap_double__int"
+          for d in lib_ast.declarations
+        )
+      )
+      self.assertTrue(
+        any(
+          getattr(d, "name", None) == "wrap_double__int"
+          for d in lib_b_ast.declarations
+        )
+      )
+
+  def test_sem23_cross_module_generic_struct_compound_shadowing_and_mangling(
+    self,
+  ):
+    """Verifies compound local type args, private-type anti-shadowing, and collision-free mangling (SEM-23)."""
+    import os
+    import tempfile
+
+    from sapphire.semantics.symbol_table import StructType
+
+    # 1. Mangling disambiguates underscore splits and cross-module same-named types
+    s_ab = StructType("A_B")
+    s_c = StructType("C")
+    s_a = StructType("A")
+    s_bc = StructType("B_C")
+    m1 = GenericsChecker._mangle_generic_name("Pair", [s_ab, s_c])
+    m2 = GenericsChecker._mangle_generic_name("Pair", [s_a, s_bc])
+    self.assertNotEqual(m1, m2)
+
+    item_a = StructType("Item", defining_module="/tmp/mod_a.sp")
+    item_b = StructType("Item", defining_module="/tmp/mod_b.sp")
+    self.assertNotEqual(
+      GenericsChecker._mangle_generic_name("Box", [item_a]),
+      GenericsChecker._mangle_generic_name("Box", [item_b]),
+    )
+    self.assertNotEqual(
+      GenericsChecker.mangle_type_name(ArrayType(item_a)),
+      GenericsChecker.mangle_type_name(ArrayType(item_b)),
+    )
+
+    # 2. Compound local type args, private-type shadowing, and Box<ma.Item> vs Box<mb.Item>
+    with tempfile.TemporaryDirectory() as tmpdir:
+      mod_box_path = os.path.join(tmpdir, "mod_box.sp")
+      with open(mod_box_path, "w", encoding="utf-8") as f:
+        f.write(
+          """
+          export { Box }
+
+          struct Local {
+            var secret: String;
+          }
+
+          struct Box<T> {
+            var val: T;
+          }
+
+          impl Box<T> {
+            func unwrap(): T {
+              return copy self.val;
+            }
+          }
+          """
+        )
+
+      mod_a_path = os.path.join(tmpdir, "mod_a.sp")
+      with open(mod_a_path, "w", encoding="utf-8") as f:
+        f.write(
+          """
+          export { Item }
+          struct Item { var a_val: int; }
+          """
+        )
+
+      mod_b_path = os.path.join(tmpdir, "mod_b.sp")
+      with open(mod_b_path, "w", encoding="utf-8") as f:
+        f.write(
+          """
+          export { Item }
+          struct Item { var b_val: String; }
+          """
+        )
+
+      main_path = os.path.join(tmpdir, "main.sp")
+      with open(main_path, "w", encoding="utf-8") as f:
+        f.write(
+          """
+          import mod_box;
+          import mod_a;
+          import mod_b;
+
+          struct Local {
+            var num: int;
+          }
+
+          func main() {
+            // Anti-shadowing: caller's Local (num: int), not mod_box's private Local (secret: String)
+            let b_local = mod_box.Box<Local> { val = Local { num = 42 } };
+            let n1: int = b_local.val.num;
+
+            // Compound local type args: [Local], Local?, [String: Local]
+            let b_arr = mod_box.Box<[Local]> { val = [Local { num = 1 }] };
+            let n2: int = b_arr.val[0].num;
+            let b_opt = mod_box.Box<Local?> { val = Local { num = 2 } };
+            let b_map = mod_box.Box<[String: Local]> { val = {"k": Local { num = 3 }} };
+
+            // Same-named structs from different modules do not collide
+            let ba = mod_box.Box<mod_a.Item> { val = mod_a.Item { a_val = 9 } };
+            let bb = mod_box.Box<mod_b.Item> { val = mod_b.Item { b_val = "ok" } };
+            let av: int = ba.val.a_val;
+            let bv: String = bb.val.b_val;
+          }
+          """
+        )
+
+      checker = self._check_file(main_path)
+      self.assertEqual(checker.errors, [])
+
+
+class TestCanonicalTypeKeysAndMangling(unittest.TestCase):
+  """Covers canonical key and mangled-name generation for every type kind."""
+
+  def setUp(self):
+    self.int_t = PrimitiveType("int")
+    self.str_t = PrimitiveType("String")
+
+  def test_canonical_keys_for_reference_and_coroutine_types(self):
+    key = GenericsChecker._canonical_type_key
+    self.assertNotEqual(key(RefType(self.int_t)), key(SharedRefType(self.int_t)))
+    self.assertNotEqual(key(WeakRefType(self.int_t)), key(RefType(self.int_t)))
+    self.assertEqual(key(CoroutineType()), "coro(void)")
+    self.assertEqual(
+      key(CoroutineType(self.int_t)), f"coro({key(self.int_t)})"
+    )
+
+  def test_canonical_keys_for_function_and_nominal_types(self):
+    key = GenericsChecker._canonical_type_key
+    fn = FunctionType(
+      [self.int_t, self.str_t], self.int_t, param_mutabilities=[True, False]
+    )
+    self.assertIn("var:", key(fn))
+    self.assertTrue(key(fn).startswith("fn(["))
+    trait = TraitType("Shape", type_args=[self.int_t])
+    self.assertTrue(key(trait).startswith("trait("))
+    local_struct = StructType("Point")
+    other_struct = StructType("Point", defining_module="pkg/other.sp")
+    self.assertNotEqual(key(local_struct), key(other_struct))
+    self.assertTrue(key(EnumType("Color")).startswith("enum("))
+    self.assertTrue(key(local_struct).startswith("struct("))
+    self.assertEqual(key(self.int_t), "prim(3:int)")
+
+  def test_mangle_reference_coroutine_and_function_types(self):
+    mangle = GenericsChecker.mangle_type_name
+    self.assertEqual(mangle(RefType(self.int_t)), "Ref_int")
+    self.assertEqual(mangle(SharedRefType(self.int_t)), "SharedRef_int")
+    self.assertEqual(mangle(WeakRefType(self.int_t)), "WeakRef_int")
+    self.assertEqual(mangle(CoroutineType()), "Coroutine_void")
+    self.assertEqual(mangle(CoroutineType(self.int_t)), "Coroutine_int")
+    self.assertEqual(
+      mangle(FunctionType([self.int_t], self.str_t)), "Fn_int_to_String"
+    )
+    self.assertEqual(
+      mangle(FunctionType([self.int_t], NoneType())).split("_to_")[0],
+      "Fn_int",
+    )
+    mut_fn = FunctionType(
+      [self.int_t], self.int_t, param_mutabilities=[True]
+    )
+    self.assertIn("var_int", mangle(mut_fn))
+    hashed = FunctionType(
+      [self.int_t, MapType(self.int_t, self.str_t)], self.int_t
+    )
+    self.assertRegex(mangle(hashed), r"_h[0-9a-f]{8}$")
+
+  def test_mangle_nominal_types_include_module_hash(self):
+    mangle = GenericsChecker.mangle_type_name
+    plain = StructType("Point")
+    imported = StructType("Point", defining_module="pkg/other.sp")
+    self.assertEqual(mangle(plain), "Point")
+    self.assertNotEqual(mangle(imported), mangle(plain))
+    self.assertEqual(mangle(TraitType("Shape")), "Shape")
+    self.assertNotEqual(
+      mangle(TraitType("Shape", defining_module="pkg/other.sp")), "Shape"
+    )
+    generic = TraitType("Box", type_args=[self.int_t])
+    self.assertIn("int", mangle(generic))
+    self.assertEqual(mangle(EnumType("Color")), "Color")

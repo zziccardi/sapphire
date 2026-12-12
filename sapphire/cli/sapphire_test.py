@@ -944,6 +944,135 @@ class SapphireCLITest(unittest.TestCase):
     self.assertIn("Unknown diagnostic code", err.getvalue())
     self.assertIn("sapphire explain --list", err.getvalue())
 
+  def test_build_and_run_love2d_with_readonly_lib_dir(self):
+    """Verifies CLI `build -t love2d`, `run -t love2d`, and `run -t lua` never write into read-only sapphire/lib/."""
+    import shutil
+
+    from sapphire.semantics.module_resolver import find_sapphire_lib_dir
+
+    real_lib = find_sapphire_lib_dir()
+    self.assertIsNotNone(real_lib)
+
+    with tempfile.TemporaryDirectory() as root:
+      ro_lib = os.path.join(root, "ro_lib")
+      shutil.copytree(
+          real_lib,
+          ro_lib,
+          ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+      )
+      ro_love2d = os.path.join(ro_lib, "love2d")
+      for fname in os.listdir(ro_love2d):
+        if fname.endswith((".lua", ".map")) or (
+            fname.endswith(".py") and fname != "__init__.py"
+        ):
+          os.remove(os.path.join(ro_love2d, fname))
+      for walk_root, dirs, files in os.walk(ro_lib, topdown=False):
+        for fname in files:
+          os.chmod(os.path.join(walk_root, fname), 0o444)
+        for dname in dirs:
+          os.chmod(os.path.join(walk_root, dname), 0o555)
+      os.chmod(ro_lib, 0o555)
+
+      try:
+        proj_dir = os.path.join(root, "game_proj")
+        out_dir = os.path.join(proj_dir, "out")
+        os.makedirs(out_dir)
+        game_sp = os.path.join(proj_dir, "game.sp")
+        with open(game_sp, "w", encoding="utf-8") as f:
+          f.write(
+              "import lib.love2d.enums;\n"
+              "import lib.love2d.love2d;\n"
+              "@extern\n"
+              "var love: love2d.LoveEngine;\n"
+              '@export("love.load")\n'
+              "func load() {\n"
+              "  let _m = enums.DrawMode.Fill;\n"
+              "}\n"
+          )
+
+        # 1. `sapphire build -t love2d game.sp -o out/main.lua`
+        out_main = os.path.join(out_dir, "main.lua")
+        with patch(
+            "sapphire.semantics.module_resolver.find_sapphire_lib_dir",
+            return_value=ro_lib,
+        ):
+          with patch.object(
+              sys, "argv", ["sapphire", "build", "-t", "love2d", game_sp, "-o", out_main]
+          ):
+            with suppress_output():
+              main()
+
+        self.assertTrue(os.path.isfile(out_main))
+        self.assertTrue(
+            os.path.isfile(os.path.join(out_dir, "lib", "love2d", "love2d.lua"))
+        )
+        self.assertTrue(
+            os.path.isfile(os.path.join(out_dir, "lib", "love2d", "enums.lua"))
+        )
+        self.assertEqual(
+            [f for f in os.listdir(ro_love2d) if f.endswith((".lua", ".map"))],
+            [],
+        )
+
+        # 2. `sapphire run -t love2d game.sp -o out/main.lua` prepends out_dir to LUA_PATH
+        captured_env: dict[str, str] = {}
+
+        def fake_love_run(cmd, env=None, **kwargs):
+          captured_env.update(env or {})
+          return subprocess.CompletedProcess(cmd, 0)
+
+        with patch(
+            "sapphire.semantics.module_resolver.find_sapphire_lib_dir",
+            return_value=ro_lib,
+        ):
+          with patch(
+              "sapphire.cli.sapphire._find_love_binary", return_value="/usr/bin/love"
+          ):
+            with patch("subprocess.run", side_effect=fake_love_run):
+              with patch.object(
+                  sys,
+                  "argv",
+                  ["sapphire", "run", "-t", "love2d", game_sp, "-o", out_main],
+              ):
+                with self.assertRaises(SystemExit) as cm:
+                  with suppress_output():
+                    main()
+        self.assertEqual(cm.exception.code, 0)
+        expected_prefix = (
+            f"{os.path.abspath(out_dir)}/?.lua;{os.path.abspath(out_dir)}/?/init.lua;"
+        )
+        self.assertTrue(captured_env["LUA_PATH"].startswith(expected_prefix))
+
+        # 3. `sapphire run -t lua game.sp` runs via temp dir and leaves ro_lib & proj_dir clean
+        with patch(
+            "sapphire.semantics.module_resolver.find_sapphire_lib_dir",
+            return_value=ro_lib,
+        ):
+          with patch(
+              "sapphire.cli.sapphire._find_lua_binary", return_value="/usr/bin/lua"
+          ):
+            with patch("subprocess.run") as mock_lua_run:
+              mock_lua_run.return_value.returncode = 0
+              with patch.object(
+                  sys, "argv", ["sapphire", "run", "-t", "lua", game_sp]
+              ):
+                with self.assertRaises(SystemExit) as cm:
+                  with suppress_output():
+                    main()
+        self.assertEqual(cm.exception.code, 0)
+        self.assertEqual(
+            [f for f in os.listdir(ro_love2d) if f.endswith((".lua", ".map"))],
+            [],
+        )
+        self.assertFalse(os.path.exists(os.path.join(proj_dir, "lib")))
+      finally:
+        for walk_root, dirs, files in os.walk(ro_lib):
+          os.chmod(walk_root, 0o755)
+          for dname in dirs:
+            os.chmod(os.path.join(walk_root, dname), 0o755)
+          for fname in files:
+            os.chmod(os.path.join(walk_root, fname), 0o644)
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -43,7 +43,7 @@ func test_optional_chaining_none(): int {
 
 @test
 func test_coroutine_exhaustion(): int {
-  let c = gen();
+  var c = gen();
   let first = c.step();
   let second = c.step();
   if first == 1 && second == none && c.is_done() {

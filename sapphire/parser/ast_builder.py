@@ -826,10 +826,12 @@ class ASTBuilder(SapphireVisitor):
     bindings = ctx.varBindingList().varBinding()
     let_names = [b.IDENTIFIER().getText() for b in bindings]
     let_name = let_names[0]
+    type_nodes: list[TypeNode | None] = []
     binding_spans: list[NamedSpan] = []
     for b in bindings:
       tok = b.IDENTIFIER().getSymbol()
-      b_type = self.visit(b.type_()) if b.type_() else None
+      b_type: TypeNode | None = self.visit(b.type_()) if b.type_() else None
+      type_nodes.append(b_type)
       binding_spans.append(
         NamedSpan(
           name=tok.text,
@@ -839,11 +841,17 @@ class ASTBuilder(SapphireVisitor):
           val_type=b_type,
         )
       )
-    type_node = binding_spans[0].val_type
+    type_node = type_nodes[0]
     first_token = bindings[0].IDENTIFIER().getSymbol()
 
     node = HeaderBindingNode(
-      is_mutable, let_name, type_node, expr, is_unwrap, let_names=let_names
+      is_mutable,
+      let_name,
+      type_node,
+      expr,
+      is_unwrap,
+      let_names=let_names,
+      type_nodes=type_nodes,
     )
     node.let_name_span = SourceSpan(
       start_line=first_token.line,

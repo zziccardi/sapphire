@@ -111,6 +111,10 @@ def _run_dev_watcher(
   )
 
   exec_env = _prepare_exec_env()
+  if target in ("lua", "lua5.1", "love2d", "love"):
+    out_dir = os.path.dirname(os.path.abspath(output_file)) or "."
+    out_lua = f"{out_dir}/?.lua;{out_dir}/?/init.lua"
+    exec_env["LUA_PATH"] = f"{out_lua};{exec_env.get('LUA_PATH', ';;')}"
   proc = subprocess.Popen(cmd, env=exec_env)
   watch_files = _collect_sp_watch_files(source_file)
 
@@ -261,7 +265,7 @@ def run_command(args):
       sys.exit(1)
 
     exec_env = _prepare_exec_env()
-    if target in ("lua", "lua5.1"):
+    if target in ("lua", "lua5.1", "love2d", "love"):
       out_dir = os.path.dirname(os.path.abspath(out_path)) or "."
       out_lua = f"{out_dir}/?.lua;{out_dir}/?/init.lua"
       exec_env["LUA_PATH"] = f"{out_lua};{exec_env.get('LUA_PATH', ';;')}"

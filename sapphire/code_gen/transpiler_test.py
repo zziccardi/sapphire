@@ -304,6 +304,266 @@ class TranspilerHygieneTest(unittest.TestCase):
         )
       self.assertEqual(buf_quiet.getvalue(), "")
 
+  def _make_readonly_lib_copy(self, dest_lib: str) -> None:
+    """Copies Sapphire's bundled `lib/` to `dest_lib` and marks it read-only."""
+    import shutil
+
+    real_lib = find_sapphire_lib_dir()
+    self.assertIsNotNone(real_lib)
+    shutil.copytree(
+        real_lib,
+        dest_lib,
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
+    # Match wheel layout: `lib/love2d/` ships only `.sp` bindings and `__init__.py`.
+    love2d_copy = os.path.join(dest_lib, "love2d")
+    if os.path.isdir(love2d_copy):
+      for fname in os.listdir(love2d_copy):
+        if fname.endswith((".lua", ".map")) or (
+            fname.endswith(".py") and fname != "__init__.py"
+        ):
+          os.remove(os.path.join(love2d_copy, fname))
+    for walk_root, dirs, files in os.walk(dest_lib, topdown=False):
+      for fname in files:
+        os.chmod(os.path.join(walk_root, fname), 0o444)
+      for dname in dirs:
+        os.chmod(os.path.join(walk_root, dname), 0o555)
+    os.chmod(dest_lib, 0o555)
+
+  def _restore_writable_tree(self, root_dir: str) -> None:
+    """Restores write permissions on a tree so TemporaryDirectory can clean up."""
+    if not os.path.exists(root_dir):
+      return
+    for walk_root, dirs, files in os.walk(root_dir):
+      os.chmod(walk_root, 0o755)
+      for dname in dirs:
+        os.chmod(os.path.join(walk_root, dname), 0o755)
+      for fname in files:
+        os.chmod(os.path.join(walk_root, fname), 0o644)
+
+  def test_readonly_lib_in_place_love2d_build_emits_under_out_dir(self):
+    """Verifies in-place Love2D builds never write into read-only sapphire/lib/."""
+    import shutil
+    import subprocess
+
+    with tempfile.TemporaryDirectory() as root:
+      ro_lib = os.path.join(root, "ro_lib")
+      project_dir = os.path.join(root, "project")
+      sub_dir = os.path.join(project_dir, "sub")
+      os.makedirs(sub_dir)
+      self._make_readonly_lib_copy(ro_lib)
+      try:
+        helper_sp = os.path.join(project_dir, "helper.sp")
+        with open(helper_sp, "w", encoding="utf-8") as f:
+          f.write("export { OFFSET }\nlet OFFSET: int = 10;\n")
+
+        # Nested user module importing lib.love2d.graphics should still emit
+        # lib/love2d/* at the top-level build output root (`project_dir/lib/`).
+        render_sp = os.path.join(sub_dir, "render.sp")
+        with open(render_sp, "w", encoding="utf-8") as f:
+          f.write(
+              "import lib.love2d.graphics;\n"
+              "export { make_color }\n"
+              "func make_color(): graphics.Color {\n"
+              "  return graphics.Color { r = 1.0, g = 0.5, b = 0.25 };\n"
+              "}\n"
+          )
+
+        game_sp = os.path.join(project_dir, "game.sp")
+        with open(game_sp, "w", encoding="utf-8") as f:
+          f.write(
+              "import helper;\n"
+              "import lib.love2d.enums;\n"
+              "import lib.love2d.love2d;\n"
+              "import sub.render;\n"
+              "@extern\n"
+              "var love: love2d.LoveEngine;\n"
+              "export { compute }\n"
+              "func compute(): int {\n"
+              "  let mode = enums.DrawMode.Fill;\n"
+              "  let c = render.make_color();\n"
+              "  if mode == enums.DrawMode.Fill {\n"
+              "    return helper.OFFSET + (c.r * 100.0) as int;\n"
+              "  }\n"
+              "  return 0;\n"
+              "}\n"
+          )
+
+        main_lua = os.path.join(project_dir, "main.lua")
+        with patch(
+            "sapphire.semantics.module_resolver.find_sapphire_lib_dir",
+            return_value=ro_lib,
+        ):
+          transpile_file(game_sp, output_file=main_lua, target="love2d", quiet=True)
+
+        self.assertTrue(os.path.isfile(main_lua))
+        self.assertTrue(
+            os.path.isfile(os.path.join(project_dir, "_sapphire_runtime.lua"))
+        )
+        self.assertTrue(os.path.isfile(os.path.join(project_dir, "helper.lua")))
+        self.assertTrue(os.path.isfile(os.path.join(sub_dir, "render.lua")))
+        self.assertFalse(os.path.exists(os.path.join(sub_dir, "lib")))
+
+        for mod_name in (
+            "love2d",
+            "enums",
+            "event",
+            "graphics",
+            "joystick",
+            "keyboard",
+            "mouse",
+            "timer",
+        ):
+          self.assertTrue(
+              os.path.isfile(
+                  os.path.join(project_dir, "lib", "love2d", f"{mod_name}.lua")
+              ),
+              f"Expected {mod_name}.lua under output lib/love2d/",
+          )
+        self.assertTrue(
+            os.path.isfile(
+                os.path.join(
+                    project_dir, "lib", "love2d", "_sapphire_runtime.lua"
+                )
+            )
+        )
+
+        # Read-only lib/love2d must contain zero generated artifacts.
+        ro_love2d = os.path.join(ro_lib, "love2d")
+        self.assertEqual(
+            [f for f in os.listdir(ro_love2d) if f.endswith((".lua", ".map"))],
+            [],
+        )
+
+        # Verify standalone Lua resolves everything solely from project_dir.
+        lua_bin = (
+            shutil.which("luajit")
+            or shutil.which("lua5.1")
+            or shutil.which("lua")
+        )
+        if lua_bin:
+          driver = (
+              f'package.path = "{project_dir}/?.lua;{project_dir}/?/init.lua"\n'
+              'local m = require("main")\n'
+              "print(tostring(m.compute()))\n"
+          )
+          driver_lua = os.path.join(project_dir, "driver.lua")
+          with open(driver_lua, "w", encoding="utf-8") as f:
+            f.write(driver)
+          proc = subprocess.run(
+              [lua_bin, driver_lua], capture_output=True, text=True, timeout=10
+          )
+          self.assertEqual(proc.returncode, 0, proc.stderr)
+          self.assertEqual(int(float(proc.stdout.strip())), 110)
+      finally:
+        self._restore_writable_tree(ro_lib)
+
+  def test_subdirectory_output_isolates_user_and_readonly_lib_modules(self):
+    """Verifies `-o out/main.lua` under input dir isolates all outputs into `out/`."""
+    with tempfile.TemporaryDirectory() as root:
+      ro_lib = os.path.join(root, "ro_lib")
+      project_dir = os.path.join(root, "project")
+      out_dir = os.path.join(project_dir, "out")
+      os.makedirs(out_dir)
+      self._make_readonly_lib_copy(ro_lib)
+      try:
+        helper_sp = os.path.join(project_dir, "helper.sp")
+        with open(helper_sp, "w", encoding="utf-8") as f:
+          f.write("export { VAL }\nlet VAL: int = 7;\n")
+
+        game_sp = os.path.join(project_dir, "game.sp")
+        with open(game_sp, "w", encoding="utf-8") as f:
+          f.write(
+              "import helper;\n"
+              "import lib.love2d.enums;\n"
+              "func main(): int {\n"
+              "  let _k = enums.KeyCode.Escape;\n"
+              "  return helper.VAL;\n"
+              "}\n"
+          )
+
+        out_lua = os.path.join(out_dir, "main.lua")
+        with patch(
+            "sapphire.semantics.module_resolver.find_sapphire_lib_dir",
+            return_value=ro_lib,
+        ):
+          transpile_file(game_sp, output_file=out_lua, target="love2d", quiet=True)
+
+        self.assertTrue(os.path.isfile(out_lua))
+        self.assertTrue(os.path.isfile(os.path.join(out_dir, "helper.lua")))
+        self.assertTrue(
+            os.path.isfile(os.path.join(out_dir, "lib", "love2d", "enums.lua"))
+        )
+        # Source directory and read-only lib directory stay completely clean.
+        self.assertFalse(os.path.exists(os.path.join(project_dir, "helper.lua")))
+        self.assertFalse(os.path.exists(os.path.join(project_dir, "lib")))
+        ro_love2d = os.path.join(ro_lib, "love2d")
+        self.assertEqual(
+            [f for f in os.listdir(ro_love2d) if f.endswith((".lua", ".map"))],
+            [],
+        )
+      finally:
+        self._restore_writable_tree(ro_lib)
+
+  def test_readonly_lib_in_place_python_build_emits_under_out_dir(self):
+    """Verifies in-place Python builds emit lib.love2d.* under out_dir without touching lib/."""
+    import subprocess
+    import sys
+
+    with tempfile.TemporaryDirectory() as root:
+      ro_lib = os.path.join(root, "ro_lib")
+      project_dir = os.path.join(root, "project")
+      os.makedirs(project_dir)
+      self._make_readonly_lib_copy(ro_lib)
+      try:
+        main_sp = os.path.join(project_dir, "main.sp")
+        with open(main_sp, "w", encoding="utf-8") as f:
+          f.write(
+              "import lib.love2d.enums;\n"
+              "func main() {\n"
+              "  if enums.DrawMode.Fill == enums.DrawMode.Fill {\n"
+              '    print("ok");\n'
+              "  }\n"
+              "}\n"
+          )
+        main_py = os.path.join(project_dir, "main.py")
+        with patch(
+            "sapphire.semantics.module_resolver.find_sapphire_lib_dir",
+            return_value=ro_lib,
+        ):
+          transpile_file(main_sp, output_file=main_py, target="python", quiet=True)
+
+        self.assertTrue(os.path.isfile(main_py))
+        self.assertTrue(
+            os.path.isfile(os.path.join(project_dir, "lib", "__init__.py"))
+        )
+        self.assertTrue(
+            os.path.isfile(
+                os.path.join(project_dir, "lib", "love2d", "__init__.py")
+            )
+        )
+        self.assertTrue(
+            os.path.isfile(os.path.join(project_dir, "lib", "love2d", "enums.py"))
+        )
+        ro_love2d = os.path.join(ro_lib, "love2d")
+        self.assertEqual(
+            [
+                f
+                for f in os.listdir(ro_love2d)
+                if f.endswith(".py") and f != "__init__.py"
+            ],
+            [],
+        )
+
+        # Standalone Python execution works without touching ro_lib.
+        proc = subprocess.run(
+            [sys.executable, main_py], capture_output=True, text=True, timeout=10
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "ok")
+      finally:
+        self._restore_writable_tree(ro_lib)
+
 
 if __name__ == "__main__":
   unittest.main()

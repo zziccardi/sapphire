@@ -160,7 +160,7 @@ func main() {
   let mixed_result = coord_x + positive_adjustment;
 
   // Array literals & collection indexing
-  let scores = [10, 20, 30];
+  var scores = [10, 20, 30];
   let first_score = scores[0];  // Array indexing
 
   // Loops: while loop (no parentheses around condition)

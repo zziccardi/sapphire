@@ -41,6 +41,8 @@ class Type:
     """Returns True if self is compatible with other (e.g. for assignment)."""
     if isinstance(other, ErrorType):
       return True
+    if is_void_type(self) or is_void_type(other):
+      return is_void_type(self) and is_void_type(other)
     if isinstance(self, NoneType) and isinstance(other, OptionalType):
       return True
     if isinstance(self, OptionalType) and isinstance(other, OptionalType):
@@ -58,6 +60,10 @@ class Type:
     if isinstance(other, TraitType) and isinstance(self, StructType):
       return self.implements_trait(other)
     return self == other
+
+  def is_invariant_compatible(self, other: "Type") -> bool:
+    """Returns True if self is mutably (invariantly) compatible with other."""
+    return is_invariant_compatible(self, other)
 
   def __eq__(self, other: object) -> bool:
     if not isinstance(other, Type):
@@ -281,7 +287,9 @@ class PrimitiveType(Type):
     self.name = name
 
   def __eq__(self, other: object) -> bool:
-    if isinstance(other, NoneType) and self.name in ("none", "void"):
+    if self.name == "void":
+      return is_void_type(other)
+    if isinstance(other, NoneType) and self.name == "none":
       return True
     if not isinstance(other, PrimitiveType):
       return False
@@ -289,6 +297,32 @@ class PrimitiveType(Type):
 
   def __repr__(self) -> str:
     return self.name
+
+
+class VoidType(PrimitiveType):
+  """Represents the non-value 'void' return/unit marker type.
+
+  Distinct from ``NoneType`` (the type of the ``none`` literal and empty
+  collection wildcard) so ``void`` cannot coerce to/from ``none`` or ``T?``.
+  Subclasses ``PrimitiveType`` with ``name == 'void'`` for seamless
+  compatibility with value-category checks across semantic passes and codegen.
+  """
+
+  __slots__ = ()
+
+  def __init__(self) -> None:
+    super().__init__("void")
+
+  def is_compatible(self, other: "Type") -> bool:
+    if isinstance(other, ErrorType):
+      return True
+    return is_void_type(other)
+
+  def __eq__(self, other: object) -> bool:
+    return is_void_type(other)
+
+  def __repr__(self) -> str:
+    return "void"
 
 
 class OptionalType(Type):
@@ -388,34 +422,39 @@ class FunctionType(Type):
   def return_types(self) -> list[Type]:
     if isinstance(self.return_type, MultiReturnType):
       return self.return_type.types
-    elif isinstance(self.return_type, NoneType) or (
-      isinstance(self.return_type, PrimitiveType)
-      and self.return_type.name in ("none", "void")
-    ):
+    elif is_void_or_none_return(self.return_type):
       return []
     else:
       return [self.return_type]
 
   def is_compatible(self, other: "Type") -> bool:
+    if isinstance(other, ErrorType):
+      return True
     if isinstance(other, OptionalType):
       return self.is_compatible(other.base_type)
     if not isinstance(other, FunctionType):
       return False
     if len(self.param_types) != len(other.param_types):
       return False
-    for p1, p2 in zip(self.param_types, other.param_types, strict=False):
-      if not p2.is_compatible(p1):
-        return False
     if self.param_mutabilities != other.param_mutabilities:
       return False
+    for p1, p2, is_mut in zip(
+      self.param_types,
+      other.param_types,
+      self.param_mutabilities,
+      strict=False,
+    ):
+      if is_mut:
+        # Mutable `var` parameters are both read and written, so they must be
+        # invariant (neither covariant nor contravariant).
+        if not is_invariant_compatible(p1, p2):
+          return False
+      elif not p2.is_compatible(p1):
+        return False
     ret1 = self.return_type
     ret2 = other.return_type
-    is_void1 = isinstance(ret1, (NoneType, InferredType)) or (
-      isinstance(ret1, PrimitiveType) and ret1.name in ("none", "void")
-    )
-    is_void2 = isinstance(ret2, (NoneType, InferredType)) or (
-      isinstance(ret2, PrimitiveType) and ret2.name in ("none", "void")
-    )
+    is_void1 = isinstance(ret1, InferredType) or is_void_or_none_return(ret1)
+    is_void2 = isinstance(ret2, InferredType) or is_void_or_none_return(ret2)
     if is_void1 and is_void2:
       return True
     return ret1.is_compatible(ret2)
@@ -425,12 +464,8 @@ class FunctionType(Type):
       return False
     ret1 = self.return_type
     ret2 = other.return_type
-    is_void1 = isinstance(ret1, (NoneType, InferredType)) or (
-      isinstance(ret1, PrimitiveType) and ret1.name in ("none", "void")
-    )
-    is_void2 = isinstance(ret2, (NoneType, InferredType)) or (
-      isinstance(ret2, PrimitiveType) and ret2.name in ("none", "void")
-    )
+    is_void1 = isinstance(ret1, InferredType) or is_void_or_none_return(ret1)
+    is_void2 = isinstance(ret2, InferredType) or is_void_or_none_return(ret2)
     ret_eq = (is_void1 and is_void2) or (ret1 == ret2)
     return (
       self.param_types == other.param_types
@@ -446,11 +481,7 @@ class FunctionType(Type):
       else:
         params_reprs.append(repr(t))
     params_str = ", ".join(params_reprs)
-    if isinstance(
-      self.return_type, PrimitiveType
-    ) and self.return_type.name in ("none", "void"):
-      ret_str = "()"
-    elif isinstance(self.return_type, NoneType):
+    if is_void_or_none_return(self.return_type):
       ret_str = "()"
     else:
       ret_str = str(self.return_type)
@@ -527,7 +558,11 @@ class GenericTypeParameter(Type):
     self.name = name
 
   def is_compatible(self, other: "Type") -> bool:
-    return self == other or isinstance(other, GenericTypeParameter)
+    if isinstance(other, ErrorType):
+      return True
+    if isinstance(other, OptionalType):
+      return self.is_compatible(other.base_type)
+    return self == other
 
   def __eq__(self, other: object) -> bool:
     if not isinstance(other, GenericTypeParameter):
@@ -549,9 +584,12 @@ class StructType(Type):
     "methods",
     "implemented_traits",
     "implemented_trait_types",
+    "implemented_trait_instances",
     "is_cloned",
     "is_prototype",
     "type_params",
+    "type_args",
+    "generic_base",
     "parent_names",
   )
 
@@ -581,13 +619,25 @@ class StructType(Type):
     self.methods: dict[str, StructMethod] = {}
     self.implemented_traits: set[str] = set()
     self.implemented_trait_types: dict[str, TraitType] = {}
+    self.implemented_trait_instances: list[TraitType] = []
     self.is_cloned = False  # Set during clone-tracking analysis
     self.is_prototype = is_prototype
     self.comments = comments or ""
     self.type_params = type_params or []
+    self.type_args: list[Type] = []
+    self.generic_base: StructType | None = None
     self.ast_decl = ast_decl
     self.defining_module = defining_module
     self.is_imported = is_imported
+
+  def add_implemented_trait(self, trait: "TraitType") -> None:
+    """Records a trait implementation (preserving generic type arguments)."""
+    self.implemented_traits.add(trait.name)
+    self.implemented_trait_types[trait.name] = trait
+    for existing in self.implemented_trait_instances:
+      if existing == trait:
+        return
+    self.implemented_trait_instances.append(trait)
 
   def get_static_field(
     self,
@@ -761,7 +811,11 @@ class StructType(Type):
     if id(self) in seen:
       return False
     seen.add(id(self))
-    if trait.name in self.implemented_traits:
+    if self.implemented_trait_instances:
+      for impl_trait in self.implemented_trait_instances:
+        if impl_trait == trait:
+          return True
+    elif trait.name in self.implemented_traits:
       impl_trait = self.implemented_trait_types.get(trait.name)
       if impl_trait is None or impl_trait == trait:
         return True
@@ -783,12 +837,20 @@ class StructType(Type):
   def __eq__(self, other: object) -> bool:
     if not isinstance(other, StructType):
       return False
-    # Struct types are compared by name and defining module (nominal typing)
-    return self.name == other.name and _modules_match(
+    # Struct types are compared by name and defining module (nominal typing).
+    if self.name != other.name or not _modules_match(
       self.defining_module, other.defining_module
-    )
+    ):
+      return False
+    if (self.generic_base is not None and self.type_params) or (
+      other.generic_base is not None and other.type_params
+    ):
+      return self.type_args == other.type_args
+    return True
 
   def __repr__(self) -> str:
+    if self.type_params and self.type_args:
+      return f"{self.name}<{', '.join(str(a) for a in self.type_args)}>"
     if self.type_params:
       return f"{self.name}<{', '.join(self.type_params)}>"
     return self.name
@@ -802,6 +864,8 @@ class TraitType(Type):
     "methods",
     "default_methods",
     "type_params",
+    "type_args",
+    "generic_base",
     "implementors",
     "is_arena_safe",
   )
@@ -814,6 +878,8 @@ class TraitType(Type):
     ast_decl: Any | None = None,
     defining_module: str | None = None,
     is_arena_safe: bool = False,
+    type_args: list[Type] | None = None,
+    generic_base: Optional["TraitType"] = None,
   ):
     super().__init__()
     self.name = name
@@ -821,6 +887,8 @@ class TraitType(Type):
     self.default_methods: dict[str, Any] = {}
     self.comments = comments or ""
     self.type_params = type_params or []
+    self.type_args: list[Type] = list(type_args) if type_args else []
+    self.generic_base: TraitType | None = generic_base
     self.ast_decl = ast_decl
     self.defining_module = defining_module
     self.is_imported: bool = False
@@ -837,11 +905,15 @@ class TraitType(Type):
   def __eq__(self, other: object) -> bool:
     if not isinstance(other, TraitType):
       return False
-    return self.name == other.name and _modules_match(
+    if self.name != other.name or not _modules_match(
       self.defining_module, other.defining_module
-    )
+    ):
+      return False
+    return self.type_args == other.type_args
 
   def __repr__(self) -> str:
+    if self.type_args:
+      return f"trait {self.name}<{', '.join(str(a) for a in self.type_args)}>"
     if self.type_params:
       return f"trait {self.name}<{', '.join(self.type_params)}>"
     return f"trait {self.name}"
@@ -919,14 +991,16 @@ class NoneType(Type):
   def __eq__(self, other: object) -> bool:
     if isinstance(other, NoneType):
       return True
-    if isinstance(other, PrimitiveType) and other.name in ("none", "void"):
+    if isinstance(other, PrimitiveType) and other.name == "none":
       return True
     return False
 
   def is_compatible(self, other: "Type") -> bool:
+    if isinstance(other, ErrorType):
+      return True
     if isinstance(other, NoneType):
       return True
-    if isinstance(other, PrimitiveType) and other.name in ("none", "void"):
+    if isinstance(other, PrimitiveType) and other.name == "none":
       return True
     return super().is_compatible(other)
 
@@ -973,14 +1047,18 @@ class ArrayType(Type):
     )
 
   def is_compatible(self, other: "Type") -> bool:
+    if isinstance(other, ErrorType):
+      return True
     if isinstance(other, ArrayType):
       if other.is_fixed_size:
         if not self.is_fixed_size or self.size != other.size:
           return False
-      if isinstance(self.element_type, NoneType) or isinstance(
-        other.element_type, NoneType
-      ):
-        return True
+      # Only an untyped empty array literal (`self`) may wildcard into a
+      # non-void target array type; never allow `[int] -> [none]/[void]`.
+      if isinstance(self.element_type, NoneType):
+        return not is_void_type(other.element_type)
+      if isinstance(other.element_type, NoneType):
+        return False
       return self.element_type.is_compatible(other.element_type)
     if isinstance(other, OptionalType):
       return self.is_compatible(other.base_type)
@@ -1046,18 +1124,24 @@ class MapType(Type):
     self.value_type = value_type
 
   def is_compatible(self, other: "Type") -> bool:
+    if isinstance(other, ErrorType):
+      return True
     if isinstance(other, MapType):
-      key_ok = (
-        isinstance(self.key_type, NoneType)
-        or isinstance(other.key_type, NoneType)
-        or self.key_type.is_compatible(other.key_type)
-      )
-      val_ok = (
-        isinstance(self.value_type, NoneType)
-        or isinstance(other.value_type, NoneType)
-        or self.value_type.is_compatible(other.value_type)
-      )
-      return key_ok and val_ok
+      # Only an untyped empty map literal (`self`) may wildcard into a
+      # non-void target map type; never allow `[K: V] -> [none: none]/[void]`.
+      if isinstance(self.key_type, NoneType) and isinstance(
+        self.value_type, NoneType
+      ):
+        return not is_void_type(other.key_type) and not is_void_type(
+          other.value_type
+        )
+      if isinstance(other.key_type, NoneType) or isinstance(
+        other.value_type, NoneType
+      ):
+        return False
+      return self.key_type.is_compatible(
+        other.key_type
+      ) and self.value_type.is_compatible(other.value_type)
     if isinstance(other, OptionalType):
       return self.is_compatible(other.base_type)
     return super().is_compatible(other)
@@ -1080,9 +1164,14 @@ class CoroutineType(Type):
 
   def __init__(self, yield_type: Type | None = None):
     super().__init__()
-    self.yield_type = yield_type if yield_type is not None else NoneType()
+    if yield_type is None or is_void_type(yield_type):
+      self.yield_type: Type = NoneType()
+    else:
+      self.yield_type = yield_type
 
   def is_compatible(self, other: "Type") -> bool:
+    if isinstance(other, ErrorType):
+      return True
     if isinstance(other, CoroutineType):
       if isinstance(self.yield_type, NoneType) and isinstance(
         other.yield_type, NoneType
@@ -1119,6 +1208,8 @@ class RefType(Type):
     self.is_move_only = True
 
   def is_compatible(self, other: "Type") -> bool:
+    if isinstance(other, ErrorType):
+      return True
     if isinstance(other, RefType):
       return self.inner_type.is_compatible(other.inner_type)
     if isinstance(other, OptionalType):
@@ -1144,6 +1235,8 @@ class SharedRefType(Type):
     self.inner_type = inner_type
 
   def is_compatible(self, other: "Type") -> bool:
+    if isinstance(other, ErrorType):
+      return True
     if isinstance(other, SharedRefType):
       return self.inner_type.is_compatible(other.inner_type)
     if isinstance(other, OptionalType):
@@ -1169,6 +1262,8 @@ class WeakRefType(Type):
     self.inner_type = inner_type
 
   def is_compatible(self, other: "Type") -> bool:
+    if isinstance(other, ErrorType):
+      return True
     if isinstance(other, WeakRefType):
       return self.inner_type.is_compatible(other.inner_type)
     if isinstance(other, OptionalType):
@@ -1182,6 +1277,120 @@ class WeakRefType(Type):
 
   def __repr__(self) -> str:
     return f"WeakRef<{self.inner_type}>"
+
+
+VOID_TYPE = VoidType()
+NONE_TYPE = NoneType()
+
+
+def is_void_type(t: Any) -> bool:
+  """Returns True if *t* represents the non-value ``void`` type."""
+  return isinstance(t, VoidType) or (
+    isinstance(t, PrimitiveType) and t.name == "void"
+  )
+
+
+def is_void_or_none_return(t: Any) -> bool:
+  """Returns True if *t* represents an empty/void function return type."""
+  return isinstance(t, (VoidType, NoneType)) or (
+    isinstance(t, PrimitiveType) and t.name in ("none", "void")
+  )
+
+
+def is_invariant_compatible(src: Type, dst: Type) -> bool:
+  """Returns True if *src* is mutably (invariantly) compatible with *dst*.
+
+  Used for ``var`` parameters, mutable local ``var`` borrows, and ``var``
+  parameter slots in ``FunctionType`` to prevent covariant aliasing
+  (``[Dog] -> var [Animal]``, ``[int] -> var [int?]``, ``int -> var int?``,
+  ``Rect -> var Shape``) and fixed-to-dynamic array widening
+  (``[T; N] -> var [T]``).
+  """
+  if isinstance(src, (ErrorType, InferredType)) or isinstance(
+    dst, (ErrorType, InferredType)
+  ):
+    return True
+  if is_void_type(src) or is_void_type(dst):
+    return is_void_type(src) and is_void_type(dst)
+  if isinstance(src, OptionalType) or isinstance(dst, OptionalType):
+    if not (isinstance(src, OptionalType) and isinstance(dst, OptionalType)):
+      return False
+    return is_invariant_compatible(src.base_type, dst.base_type)
+  if isinstance(src, ArrayType) or isinstance(dst, ArrayType):
+    if not (isinstance(src, ArrayType) and isinstance(dst, ArrayType)):
+      return False
+    if isinstance(src.element_type, NoneType):
+      return not is_void_type(dst.element_type) and (
+        not dst.is_fixed_size or dst.size == 0
+      )
+    if isinstance(dst.element_type, NoneType):
+      return False
+    if src.is_fixed_size != dst.is_fixed_size:
+      return False
+    if src.is_fixed_size and src.size != dst.size:
+      return False
+    return is_invariant_compatible(src.element_type, dst.element_type)
+  if isinstance(src, MapType) or isinstance(dst, MapType):
+    if not (isinstance(src, MapType) and isinstance(dst, MapType)):
+      return False
+    if isinstance(src.key_type, NoneType) and isinstance(
+      src.value_type, NoneType
+    ):
+      return not is_void_type(dst.key_type) and not is_void_type(dst.value_type)
+    if isinstance(dst.key_type, NoneType) or isinstance(
+      dst.value_type, NoneType
+    ):
+      return False
+    return is_invariant_compatible(
+      src.key_type, dst.key_type
+    ) and is_invariant_compatible(src.value_type, dst.value_type)
+  if isinstance(src, (RefType, SharedRefType, WeakRefType)) or isinstance(
+    dst, (RefType, SharedRefType, WeakRefType)
+  ):
+    if type(src) is not type(dst):
+      return False
+    assert isinstance(src, (RefType, SharedRefType, WeakRefType))
+    assert isinstance(dst, (RefType, SharedRefType, WeakRefType))
+    return is_invariant_compatible(src.inner_type, dst.inner_type)
+  if isinstance(src, CoroutineType) or isinstance(dst, CoroutineType):
+    if not (isinstance(src, CoroutineType) and isinstance(dst, CoroutineType)):
+      return False
+    src_void = isinstance(src.yield_type, NoneType)
+    dst_void = isinstance(dst.yield_type, NoneType)
+    if src_void != dst_void:
+      return False
+    if src_void:
+      return True
+    return is_invariant_compatible(src.yield_type, dst.yield_type)
+  return src.is_compatible(dst) and dst.is_compatible(src)
+
+
+def describe_invariance_mismatch(src: Type, dst: Type) -> str | None:
+  """Returns a concise reason when *src* violates invariance for *dst*.
+
+  Returns ``None`` if *src* and *dst* are invariantly compatible.
+  """
+  if is_invariant_compatible(src, dst):
+    return None
+  if isinstance(src, ArrayType) and isinstance(dst, ArrayType):
+    if src.is_fixed_size != dst.is_fixed_size:
+      return (
+        "cannot mutably bind fixed-size array to dynamic 'var' array or "
+        "vice versa"
+      )
+    return "mutable 'var' arrays are invariant in their element type"
+  if isinstance(src, MapType) and isinstance(dst, MapType):
+    return "mutable 'var' maps are invariant in their key/value types"
+  if isinstance(dst, OptionalType) and not isinstance(src, OptionalType):
+    return "mutable 'var' optional bindings require an exact invariant type"
+  if isinstance(dst, TraitType) and isinstance(src, StructType):
+    return (
+      "mutable 'var' trait bindings require an exact trait type (cannot bind "
+      f"concrete struct '{src}' to 'var {dst}')"
+    )
+  if isinstance(src, PrimitiveType) and isinstance(dst, PrimitiveType):
+    return "mutable 'var' primitive bindings require an exact invariant type"
+  return "mutable 'var' bindings require an exact invariant type"
 
 
 COROUTINE_METHODS: set[str] = {

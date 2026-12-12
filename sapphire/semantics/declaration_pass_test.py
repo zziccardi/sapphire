@@ -118,7 +118,7 @@ class TestDeclarationPass(unittest.TestCase):
       self.assertNotIn(os.path.abspath(right_sp), DeclarationPass._module_cache)
 
   def test_circular_import_terminates_without_caching(self):
-    """Verifies mutually importing modules do not recurse infinitely or enter cache."""
+    """Verifies mutually importing modules report E_INVALID_MODULE without caching."""
     with tempfile.TemporaryDirectory() as tmpdir:
       a_sp = os.path.join(tmpdir, "mod_a.sp")
       b_sp = os.path.join(tmpdir, "mod_b.sp")
@@ -130,9 +130,219 @@ class TestDeclarationPass(unittest.TestCase):
 
       main_code = "import mod_a;\n"
       checker = TypeChecker(source_file_path=main_sp, source_content=main_code)
-      checker.check(_parse_program(main_code))
+      with self.assertRaises(SemanticError) as ctx:
+        checker.check(_parse_program(main_code))
+      self.assertIn("E_INVALID_MODULE", str(ctx.exception))
+      self.assertIn("Circular import detected", str(ctx.exception))
+      self.assertTrue(
+        any(
+          d.code == "E_INVALID_MODULE" and "Circular import detected" in d.message
+          for d in checker.diagnostics
+        )
+      )
       self.assertNotIn(os.path.abspath(a_sp), DeclarationPass._module_cache)
       self.assertNotIn(os.path.abspath(b_sp), DeclarationPass._module_cache)
+
+  def test_self_import_and_three_way_cycle_rejected(self):
+    """Verifies self-imports and 3-way circular import chains emit E_INVALID_MODULE."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+      self_sp = os.path.join(tmpdir, "self_mod.sp")
+      self_code = "import self_mod;\nfunc main() {}\n"
+      with open(self_sp, "w", encoding="utf-8") as f:
+        f.write(self_code)
+
+      checker_self = TypeChecker(
+        source_file_path=self_sp, source_content=self_code
+      )
+      with self.assertRaises(SemanticError) as ctx_self:
+        checker_self.check(_parse_program(self_code))
+      self.assertIn("E_INVALID_MODULE", str(ctx_self.exception))
+      self.assertIn("cannot import itself", str(ctx_self.exception))
+      self.assertNotIn(os.path.abspath(self_sp), DeclarationPass._module_cache)
+
+      # Importing a self-importing module also fails and does not cache it.
+      entry_sp = os.path.join(tmpdir, "entry.sp")
+      entry_code = "import self_mod;\nfunc main() {}\n"
+      checker_entry = TypeChecker(
+        source_file_path=entry_sp, source_content=entry_code
+      )
+      with self.assertRaises(SemanticError) as ctx_entry:
+        checker_entry.check(_parse_program(entry_code))
+      self.assertIn("E_INVALID_MODULE", str(ctx_entry.exception))
+      self.assertIn("cannot import itself", str(ctx_entry.exception))
+      self.assertNotIn(os.path.abspath(self_sp), DeclarationPass._module_cache)
+
+      # 3-way circular import chain: cycle_a -> cycle_b -> cycle_c -> cycle_a.
+      a_sp = os.path.join(tmpdir, "cycle_a.sp")
+      b_sp = os.path.join(tmpdir, "cycle_b.sp")
+      c_sp = os.path.join(tmpdir, "cycle_c.sp")
+      with open(a_sp, "w", encoding="utf-8") as f:
+        f.write(
+          "import cycle_b;\nexport { fa }\nfunc fa(): int { return cycle_b.fb(); }\n"
+        )
+      with open(b_sp, "w", encoding="utf-8") as f:
+        f.write(
+          "import cycle_c;\nexport { fb }\nfunc fb(): int { return cycle_c.fc(); }\n"
+        )
+      with open(c_sp, "w", encoding="utf-8") as f:
+        f.write(
+          "import cycle_a;\nexport { fc }\nfunc fc(): int { return 1; }\n"
+        )
+
+      root_sp = os.path.join(tmpdir, "root.sp")
+      root_code = "import cycle_a;\nfunc main() {}\n"
+      checker_3 = TypeChecker(
+        source_file_path=root_sp, source_content=root_code
+      )
+      with self.assertRaises(SemanticError) as ctx_3:
+        checker_3.check(_parse_program(root_code))
+      self.assertIn("E_INVALID_MODULE", str(ctx_3.exception))
+      self.assertIn(
+        "Circular import detected involving module 'cycle_a'.",
+        str(ctx_3.exception),
+      )
+      for path in (a_sp, b_sp, c_sp):
+        self.assertNotIn(os.path.abspath(path), DeclarationPass._module_cache)
+
+  def test_mutable_var_type_alias_rejected(self):
+    """Verifies PG-1: mutable `var` cannot alias a struct, enum, or trait type."""
+    local_struct_code = """
+    struct Foo { var x: int = 1; }
+    var a = Foo;
+    func main() {}
+    """
+    with self.assertRaises(SemanticError) as ctx1:
+      TypeChecker().check(_parse_program(local_struct_code))
+    self.assertIn(
+      "Type alias 'a' cannot be declared mutable with 'var'",
+      str(ctx1.exception),
+    )
+
+    local_enum_code = """
+    enum Color { Red, Blue }
+    var c = Color;
+    func main() {}
+    """
+    with self.assertRaises(SemanticError) as ctx2:
+      TypeChecker().check(_parse_program(local_enum_code))
+    self.assertIn(
+      "Type alias 'c' cannot be declared mutable with 'var'",
+      str(ctx2.exception),
+    )
+
+    local_trait_code = """
+    trait Greeter { func hi(): String; }
+    var g = Greeter;
+    func main() {}
+    """
+    with self.assertRaises(SemanticError) as ctx3:
+      TypeChecker().check(_parse_program(local_trait_code))
+    self.assertIn(
+      "Type alias 'g' cannot be declared mutable with 'var'",
+      str(ctx3.exception),
+    )
+
+    # Immutable `let` type alias remains valid.
+    valid_let_alias = """
+    struct Foo { var x: int = 1; }
+    let Alias = Foo;
+    func main() {
+      let inst = Alias { x = 2 };
+    }
+    """
+    TypeChecker().check(_parse_program(valid_let_alias))
+
+    # Imported struct/value distinction: `var a = dep.Foo` fails,
+    # while `var v = dep.VALUE` succeeds.
+    with tempfile.TemporaryDirectory() as tmpdir:
+      dep_sp = os.path.join(tmpdir, "dep.sp")
+      with open(dep_sp, "w", encoding="utf-8") as f:
+        f.write(
+          "export { Foo, VALUE }\n"
+          "struct Foo { var x: int = 1; }\n"
+          "let VALUE: int = 42;\n"
+        )
+      main_sp = os.path.join(tmpdir, "main.sp")
+      bad_imported = "import dep;\nvar a = dep.Foo;\nfunc main() {}\n"
+      with self.assertRaises(SemanticError) as ctx4:
+        TypeChecker(
+          source_file_path=main_sp, source_content=bad_imported
+        ).check(_parse_program(bad_imported))
+      self.assertIn(
+        "Type alias 'a' cannot be declared mutable with 'var'",
+        str(ctx4.exception),
+      )
+
+      ok_imported = (
+        "import dep;\n"
+        "let Alias = dep.Foo;\n"
+        "var v = dep.VALUE;\n"
+        "func main() { v = 10; let f = Alias { x = v }; }\n"
+      )
+      TypeChecker(source_file_path=main_sp, source_content=ok_imported).check(
+        _parse_program(ok_imported)
+      )
+
+  def test_omitted_parameter_type_rejected(self):
+    """Verifies PG-7: named functions, trait methods, and impl methods require parameter types."""
+    invalid_cases = [
+      ("func foo(x) {}\nfunc main() {}\n", "x", "foo"),
+      ("func foo(x = 5) {}\nfunc main() {}\n", "x", "foo"),
+      ("func id<T>(x) {}\nfunc main() {}\n", "x", "id"),
+      ("trait T { func bar(x); }\nfunc main() {}\n", "x", "bar"),
+      ("trait T { func bar(x) {} }\nfunc main() {}\n", "x", "bar"),
+      (
+        "struct S {}\nimpl S { func baz(x) {} }\nfunc main() {}\n",
+        "x",
+        "baz",
+      ),
+      (
+        "struct S {}\nimpl S { var func mut_baz(var x) {} }\nfunc main() {}\n",
+        "x",
+        "mut_baz",
+      ),
+      (
+        "struct S {}\nimpl S { static func make(x) {} }\nfunc main() {}\n",
+        "x",
+        "make",
+      ),
+      (
+        "struct S { var v: int; }\n"
+        "impl S { func __init__(x) { self.v = 1; } }\n"
+        "func main() {}\n",
+        "x",
+        "__init__",
+      ),
+      (
+        "trait T { func run(x: int); }\n"
+        "struct S {}\n"
+        "impl T for S { func run(x) {} }\n"
+        "func main() {}\n",
+        "x",
+        "run",
+      ),
+    ]
+    for code, param_name, fn_name in invalid_cases:
+      with self.subTest(code=code):
+        with self.assertRaises(SemanticError) as ctx:
+          TypeChecker().check(_parse_program(code))
+        self.assertIn(
+          f"Parameter '{param_name}' of '{fn_name}' requires an explicit type annotation.",
+          str(ctx.exception),
+        )
+
+    # Untyped lambda parameters must continue to work via contextual inference.
+    valid_lambda = """
+    func apply(f: (int) -> int, v: int): int {
+      return f(v);
+    }
+    func main() {
+      let doubled = apply(x -> x * 2, 21);
+      let f: (int) -> int = (n) -> n + 1;
+      let res = f(doubled);
+    }
+    """
+    TypeChecker().check(_parse_program(valid_lambda))
 
   def test_broken_module_not_cached_and_transitive_edit_invalidates_mid(self):
     """Verifies broken modules skip cache and transitive dependency edits invalidate mid cache."""

@@ -4,8 +4,9 @@ verify_ssl = true
 name = "pip_conf_index_global"
 
 [packages]
-antlr4-python3-runtime = "*"
-pygls = "*"
+antlr4-python3-runtime = ">=4.13.0,<4.14.0"
+pygls = ">=2.0.0,<3.0.0"
+lsprotocol = ">=2025.0.0"
 llvmlite = "*"
 
 [dev-packages]

@@ -24,16 +24,21 @@ from sapphire.parser.ast import (
   UnaryOpNode,
   VarDeclNode,
 )
+from sapphire.semantics.arena_checker import ArenaChecker
 from sapphire.semantics.declaration_pass import DeclarationPass
 from sapphire.semantics.symbol_table import (
   CoroutineType,
+  ErrorType,
   FunctionType,
+  GenericTypeParameter,
   ModuleSymbol,
+  NoneType,
   StructMethod,
   StructType,
   TraitType,
   Type,
   VariableSymbol,
+  is_void_type,
 )
 
 if TYPE_CHECKING:
@@ -244,12 +249,70 @@ class DeclVisitorMixin(_TypeCheckerBase):
         )
       seen.add(p.name)
 
+  def _check_non_void_params(
+    self,
+    parameters: list[ParameterNode],
+    resolved_types: list[Type],
+  ) -> list[Type]:
+    """Rejects 'void' (and bare 'none') parameter types on functions, methods,
+    and trait methods (SEM-2).
+    """
+    out: list[Type] = []
+    for p, ptype in zip(parameters, resolved_types, strict=False):
+      if p.name != "self" and (
+        is_void_type(ptype) or isinstance(ptype, NoneType)
+      ):
+        self.error(
+          f"Cannot use '{ptype}' as the type of parameter '{p.name}'.",
+          node=p,
+        )
+        out.append(ErrorType())
+      else:
+        out.append(ptype)
+    return out
+
+  def _check_export_var_params(
+    self,
+    decl: FuncDeclNode | TraitMemberNode,
+    kind_label: str = "function",
+  ) -> None:
+    """Rejects explicit 'var' parameters on '@export' functions and methods
+    (LUA-12).
+
+    Host callbacks invoke exported functions directly without Sapphire's boxed
+    'var' reference ABI. Mutable 'self' receivers ('var func') remain permitted.
+    """
+    if not any(a.name == "export" for a in decl.annotations):
+      return
+    for p in decl.parameters:
+      if p.name != "self" and p.is_mutable:
+        self.error(
+          f"Cannot use 'var' parameter '{p.name}' in '@export' {kind_label} "
+          f"'{decl.name}': host callbacks cannot accept Sapphire 'var' "
+          "reference-box parameters.",
+          node=p,
+        )
+
   def visit_ImplBlockNode(self, node: ImplBlockNode) -> None:
     for member in node.members:
       self._check_no_explicit_self(
         member.func_decl.parameters, member.func_decl
       )
-    if self._get_impl_type_params(node):
+      self._check_export_var_params(member.func_decl, kind_label="method")
+    impl_tps = self._get_impl_type_params(node)
+    if impl_tps:
+      self.symbol_table.enter_scope()
+      try:
+        for tp in impl_tps:
+          self.symbol_table.define_type(tp, GenericTypeParameter(tp))
+        for member in node.members:
+          non_self = [
+            p for p in member.func_decl.parameters if p.name != "self"
+          ]
+          resolved = [self._resolve_type_node(p.param_type) for p in non_self]
+          self._check_non_void_params(non_self, resolved)
+      finally:
+        self.symbol_table.exit_scope()
       return
     struct_type = self.symbol_table.lookup_type(node.struct_name)
     if not struct_type or not isinstance(struct_type, StructType):
@@ -447,14 +510,34 @@ class DeclVisitorMixin(_TypeCheckerBase):
     self.current_function_scope = self.symbol_table.current_scope
     old_current_function = self.current_function
 
-    resolved_params: list[Type] = [
-      (
-        struct_type
-        if p.name == "self" and p.param_type is None and struct_type is not None
-        else self._resolve_type_node(p.param_type)
-      )
-      for p in func_decl.parameters
-    ]
+    existing_method = (
+      struct_type.methods.get(func_decl.name)
+      if struct_type is not None
+      else None
+    )
+    existing_params = (
+      existing_method.method_type.param_types
+      if existing_method is not None
+      else []
+    )
+    resolved_params: list[Type] = []
+    for idx, p in enumerate(func_decl.parameters):
+      if p.name == "self" and p.param_type is None and struct_type is not None:
+        resolved_params.append(struct_type)
+      else:
+        ptype = self._resolve_type_node(p.param_type)
+        if is_void_type(ptype) or isinstance(ptype, NoneType):
+          already_reported = idx < len(existing_params) and isinstance(
+            existing_params[idx], ErrorType
+          )
+          if not already_reported:
+            self.error(
+              f"Cannot use '{ptype}' as the type of parameter '{p.name}'.",
+              node=p,
+            )
+          resolved_params.append(ErrorType())
+        else:
+          resolved_params.append(ptype)
     self._check_parameter_defaults(func_decl.parameters, resolved_params)
 
     # Define parameters in scope before evaluating base initializers
@@ -537,16 +620,30 @@ class DeclVisitorMixin(_TypeCheckerBase):
                     is_constructor=True,
                     call_node=base_init,
                   )
-              elif base_init.arguments:
+                  self._check_aliasing(
+                    base_init, init_method.method_type, is_constructor=True
+                  )
+                  ArenaChecker.check_call_var_sink_escape(
+                    self,
+                    base_init,
+                    init_method.method_type,
+                    is_constructor=True,
+                  )
+                  self._check_module_var_reentrancy(
+                    base_init,
+                    signature=init_method.method_type,
+                    is_constructor=True,
+                  )
+
+                # Mark parent fields as initialized
+                for f_name in parent_type.fields:
+                  self.initialized_fields.add(f_name)
+              else:
                 self.error(
                   f"Parent struct '{parent_name}' does not define an "
                   "'__init__' constructor.",
                   node=base_init,
                 )
-
-              # Mark parent fields as initialized
-              for f_name in parent_type.fields:
-                self.initialized_fields.add(f_name)
 
       # Enforce all parents with __init__ are initialized
       if struct_type and struct_type.parent_names:
@@ -619,57 +716,68 @@ class DeclVisitorMixin(_TypeCheckerBase):
     for member in node.members:
       self._check_no_explicit_self(member.parameters, member)
       self._check_duplicate_params(member.parameters, member)
-    if node.type_params:
-      return
+      self._check_export_var_params(member, kind_label="trait method")
     trait_type = self.symbol_table.lookup_type(node.name)
     if not isinstance(trait_type, TraitType):
       return
-    for member in node.members:
-      fn_type = trait_type.methods.get(member.name)
-      if fn_type is None:
-        continue
-      self._check_parameter_defaults(member.parameters, fn_type.param_types)
-      if member.body is None:
-        continue
-      # Type-check default trait method body once at the trait definition
-      # with `self` typed as the trait itself.
+    if node.type_params:
       self.symbol_table.enter_scope()
-      old_moved_symbols = set(self.moved_symbols)
-      old_uninit_symbols = set(self.uninitialized_symbols)
-      self._restore_moved_symbols(set())
-      self.uninitialized_symbols = set()
-      old_function_scope = self.current_function_scope
-      self.current_function_scope = self.symbol_table.current_scope
-      old_current_function = self.current_function
-      old_current_struct = self.current_struct
-      self.current_struct = None
-      try:
-        if member.modifier != "static":
-          is_self_mut = member.modifier == "var"
-          self.symbol_table.define(
-            "self",
-            VariableSymbol(
-              "self", trait_type, is_mutable=is_self_mut, is_parameter=True
-            ),
-          )
-        for p, ptype in zip(
-          member.parameters, fn_type.param_types, strict=False
-        ):
-          if p.name != "self":
+      for tp in node.type_params:
+        self.symbol_table.define_type(tp, GenericTypeParameter(tp))
+    try:
+      for member in node.members:
+        fn_type = trait_type.methods.get(member.name)
+        if fn_type is None:
+          continue
+        checked_param_types = self._check_non_void_params(
+          member.parameters, fn_type.param_types
+        )
+        self._check_parameter_defaults(member.parameters, checked_param_types)
+        if member.body is None:
+          continue
+        # Type-check default trait method body once at the trait definition
+        # with `self` typed as the trait itself (and generic type params in
+        # scope when the trait is parameterized, SEM-15).
+        self.symbol_table.enter_scope()
+        old_moved_symbols = set(self.moved_symbols)
+        old_uninit_symbols = set(self.uninitialized_symbols)
+        self._restore_moved_symbols(set())
+        self.uninitialized_symbols = set()
+        old_function_scope = self.current_function_scope
+        self.current_function_scope = self.symbol_table.current_scope
+        old_current_function = self.current_function
+        old_current_struct = self.current_struct
+        self.current_struct = None
+        try:
+          if member.modifier != "static":
+            is_self_mut = member.modifier == "var"
             self.symbol_table.define(
-              p.name,
-              VariableSymbol(p.name, ptype, p.is_mutable, is_parameter=True),
+              "self",
+              VariableSymbol(
+                "self", trait_type, is_mutable=is_self_mut, is_parameter=True
+              ),
             )
-        self._on_parameters_defined(member.parameters, fn_type.param_types)
-        self.current_function = fn_type
-        self.visit(member.body)
-        self._check_missing_return(member, fn_type)
-      finally:
-        self.current_struct = old_current_struct
-        self.current_function = old_current_function
-        self.current_function_scope = old_function_scope
-        self._restore_moved_symbols(old_moved_symbols)
-        self.uninitialized_symbols = old_uninit_symbols
+          for p, ptype in zip(
+            member.parameters, checked_param_types, strict=False
+          ):
+            if p.name != "self":
+              self.symbol_table.define(
+                p.name,
+                VariableSymbol(p.name, ptype, p.is_mutable, is_parameter=True),
+              )
+          self._on_parameters_defined(member.parameters, checked_param_types)
+          self.current_function = fn_type
+          self.visit(member.body)
+          self._check_missing_return(member, fn_type)
+        finally:
+          self.current_struct = old_current_struct
+          self.current_function = old_current_function
+          self.current_function_scope = old_function_scope
+          self._restore_moved_symbols(old_moved_symbols)
+          self.uninitialized_symbols = old_uninit_symbols
+          self.symbol_table.exit_scope()
+    finally:
+      if node.type_params:
         self.symbol_table.exit_scope()
 
   def _on_parameters_defined(
@@ -685,12 +793,23 @@ class DeclVisitorMixin(_TypeCheckerBase):
     self._check_duplicate_params(node.parameters, node)
     if node.annotations:
       DeclarationPass.validate_annotations(self, node.annotations, node=node)
+    self._check_export_var_params(node, kind_label="function")
     if node.base_initializers:
       self.error(
         "Base initializers are only permitted on constructor '__init__'.",
         node=node,
       )
     if node.type_params:
+      self.symbol_table.enter_scope()
+      try:
+        for tp in node.type_params:
+          self.symbol_table.define_type(tp, GenericTypeParameter(tp))
+        resolved_generic_params = [
+          self._resolve_type_node(p.param_type) for p in node.parameters
+        ]
+        self._check_non_void_params(node.parameters, resolved_generic_params)
+      finally:
+        self.symbol_table.exit_scope()
       return
     # Register parameters and check body
     self.symbol_table.enter_scope()
@@ -702,9 +821,10 @@ class DeclVisitorMixin(_TypeCheckerBase):
     self.current_function_scope = self.symbol_table.current_scope
     old_current_function = self.current_function
 
-    resolved_params = [
-      self._resolve_type_node(p.param_type) for p in node.parameters
-    ]
+    resolved_params = self._check_non_void_params(
+      node.parameters,
+      [self._resolve_type_node(p.param_type) for p in node.parameters],
+    )
     self._check_parameter_defaults(node.parameters, resolved_params)
 
     for p, ptype in zip(node.parameters, resolved_params, strict=False):

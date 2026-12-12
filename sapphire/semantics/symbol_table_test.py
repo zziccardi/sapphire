@@ -256,14 +256,14 @@ class TestSymbolTable(unittest.TestCase):
     self.assertEqual(repr(m1), "[String: int]")
 
     self.assertTrue(m1.is_compatible(m2))
-    self.assertTrue(m1.is_compatible(m_none))
+    self.assertFalse(m1.is_compatible(m_none))
     self.assertTrue(m_none.is_compatible(m1))
     self.assertTrue(m1.is_compatible(OptionalType(m2)))
     self.assertFalse(m1.is_compatible(PrimitiveType("int")))
 
     arr_int = ArrayType(PrimitiveType("int"))
     arr_none = ArrayType(NoneType())
-    self.assertTrue(arr_int.is_compatible(arr_none))
+    self.assertFalse(arr_int.is_compatible(arr_none))
     self.assertTrue(arr_none.is_compatible(arr_int))
 
   def test_struct_implements_trait(self):
@@ -436,6 +436,179 @@ class TestSymbolTable(unittest.TestCase):
     st = StructType("Hero")
     with self.assertRaises(AttributeError):
       st.undeclared_attr = 2  # type: ignore[attr-defined]
+
+  def test_void_type_separation_and_collection_wildcards(self):
+    """Verifies VoidType is distinct from NoneType and collections never widen to void/none (SEM-2)."""
+    from sapphire.semantics.symbol_table import (
+      NONE_TYPE,
+      VOID_TYPE,
+      ErrorType,
+      MapType,
+      VoidType,
+      is_void_or_none_return,
+      is_void_type,
+    )
+
+    sym_tab = SymbolTable()
+    void_t = sym_tab.lookup_type("void")
+    none_t = sym_tab.lookup_type("none")
+    self.assertIsInstance(void_t, VoidType)
+    self.assertIsInstance(none_t, NoneType)
+    self.assertNotEqual(void_t, none_t)
+    self.assertEqual(void_t, VOID_TYPE)
+    self.assertEqual(none_t, NONE_TYPE)
+    self.assertTrue(is_void_type(void_t))
+    self.assertTrue(is_void_type(PrimitiveType("void")))
+    self.assertFalse(is_void_type(none_t))
+    self.assertTrue(is_void_or_none_return(void_t))
+    self.assertTrue(is_void_or_none_return(none_t))
+
+    # void cannot coerce to/from none or optional types
+    self.assertFalse(VOID_TYPE.is_compatible(NONE_TYPE))
+    self.assertFalse(NONE_TYPE.is_compatible(VOID_TYPE))
+    self.assertFalse(VOID_TYPE.is_compatible(OptionalType(self.int_type)))
+    self.assertFalse(VOID_TYPE.is_compatible(OptionalType(VOID_TYPE)))
+    self.assertTrue(VOID_TYPE.is_compatible(VOID_TYPE))
+    self.assertTrue(VOID_TYPE.is_compatible(ErrorType()))
+
+    # [int] -> [void] -> [String] transmutation is blocked
+    arr_int = ArrayType(self.int_type)
+    arr_void = ArrayType(VOID_TYPE)
+    arr_str = ArrayType(self.string_type)
+    arr_empty = ArrayType(NONE_TYPE)
+    self.assertFalse(arr_int.is_compatible(arr_void))
+    self.assertFalse(arr_void.is_compatible(arr_str))
+    self.assertFalse(arr_empty.is_compatible(arr_void))
+    self.assertTrue(arr_empty.is_compatible(arr_str))
+    self.assertFalse(arr_int.is_compatible(arr_empty))
+
+    # [String: int] -> [void: void] -> [String: String] transmutation is blocked
+    map_si = MapType(self.string_type, self.int_type)
+    map_vv = MapType(VOID_TYPE, VOID_TYPE)
+    map_ss = MapType(self.string_type, self.string_type)
+    map_empty = MapType(NONE_TYPE, NONE_TYPE)
+    self.assertFalse(map_si.is_compatible(map_vv))
+    self.assertFalse(map_vv.is_compatible(map_ss))
+    self.assertFalse(map_empty.is_compatible(map_vv))
+    self.assertTrue(map_empty.is_compatible(map_ss))
+    self.assertFalse(map_si.is_compatible(map_empty))
+
+    # Coroutine<void> normalizes VoidType to void coroutine
+    coro_v = CoroutineType(VOID_TYPE)
+    self.assertEqual(repr(coro_v), "Coroutine<void>")
+    self.assertEqual(coro_v, CoroutineType())
+
+    # void-returning functions remain compatible with omitted-return functions
+    fn_void = FunctionType([], VOID_TYPE)
+    fn_none = FunctionType([], PrimitiveType("none"))
+    self.assertEqual(fn_void, fn_none)
+    self.assertTrue(fn_void.is_compatible(fn_none))
+    self.assertEqual(fn_void.return_types, [])
+
+  def test_invariance_helpers(self):
+    """Verifies is_invariant_compatible and describe_invariance_mismatch (SEM-14)."""
+    from sapphire.semantics.symbol_table import (
+      MapType,
+      RefType,
+      TraitType,
+      describe_invariance_mismatch,
+      is_invariant_compatible,
+    )
+
+    animal = TraitType("Animal")
+    dog = StructType("Dog")
+    dog.add_implemented_trait(animal)
+
+    # Covariant array/map aliasing rejected
+    self.assertFalse(
+      is_invariant_compatible(ArrayType(dog), ArrayType(animal))
+    )
+    self.assertIsNotNone(
+      describe_invariance_mismatch(ArrayType(dog), ArrayType(animal))
+    )
+    self.assertFalse(
+      is_invariant_compatible(
+        ArrayType(self.int_type), ArrayType(OptionalType(self.int_type))
+      )
+    )
+    self.assertFalse(
+      is_invariant_compatible(
+        ArrayType(ArrayType(dog)), ArrayType(ArrayType(animal))
+      )
+    )
+    self.assertFalse(
+      is_invariant_compatible(
+        MapType(self.string_type, dog), MapType(self.string_type, animal)
+      )
+    )
+    # Fixed-to-dynamic array widening rejected
+    self.assertFalse(
+      is_invariant_compatible(
+        ArrayType(dog, size=1, is_fixed_size=True),
+        ArrayType(dog, is_fixed_size=False),
+      )
+    )
+    # Dynamic array with literal inferred size matches unsized dynamic array
+    self.assertTrue(
+      is_invariant_compatible(
+        ArrayType(self.int_type, size=3, is_fixed_size=False),
+        ArrayType(self.int_type, size=None, is_fixed_size=False),
+      )
+    )
+    # Optional, Trait, Primitive, and Ref invariance
+    self.assertFalse(
+      is_invariant_compatible(self.int_type, OptionalType(self.int_type))
+    )
+    self.assertFalse(is_invariant_compatible(dog, animal))
+    self.assertFalse(is_invariant_compatible(self.int_type, self.float_type))
+    self.assertFalse(is_invariant_compatible(RefType(dog), RefType(animal)))
+    self.assertTrue(is_invariant_compatible(animal, animal))
+    self.assertTrue(
+      is_invariant_compatible(
+        OptionalType(self.int_type), OptionalType(self.int_type)
+      )
+    )
+    self.assertIsNone(
+      describe_invariance_mismatch(self.int_type, self.int_type)
+    )
+
+  def test_function_var_param_and_generic_param_soundness(self):
+    """Verifies FunctionType var-param invariance & GenericTypeParameter identity (SEM-15)."""
+    from sapphire.semantics.symbol_table import (
+      VOID_TYPE,
+      ErrorType,
+      GenericTypeParameter,
+    )
+
+    take_int = FunctionType(
+      [self.int_type], VOID_TYPE, param_mutabilities=[True]
+    )
+    take_opt = FunctionType(
+      [OptionalType(self.int_type)], VOID_TYPE, param_mutabilities=[True]
+    )
+    # var parameters are invariant: neither direction is compatible
+    self.assertFalse(take_opt.is_compatible(take_int))
+    self.assertFalse(take_int.is_compatible(take_opt))
+    self.assertTrue(take_int.is_compatible(take_int))
+
+    # Read-only parameters remain contravariant
+    read_int = FunctionType(
+      [self.int_type], VOID_TYPE, param_mutabilities=[False]
+    )
+    read_opt = FunctionType(
+      [OptionalType(self.int_type)], VOID_TYPE, param_mutabilities=[False]
+    )
+    self.assertTrue(read_opt.is_compatible(read_int))
+    self.assertFalse(read_int.is_compatible(read_opt))
+
+    # Distinct generic type parameters T and U are not compatible
+    t_param = GenericTypeParameter("T")
+    u_param = GenericTypeParameter("U")
+    self.assertTrue(t_param.is_compatible(GenericTypeParameter("T")))
+    self.assertTrue(t_param.is_compatible(OptionalType(t_param)))
+    self.assertFalse(t_param.is_compatible(u_param))
+    self.assertFalse(t_param.is_compatible(OptionalType(u_param)))
+    self.assertTrue(t_param.is_compatible(ErrorType()))
 
 
 if __name__ == "__main__":

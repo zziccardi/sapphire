@@ -312,15 +312,21 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
       }
       """)
 
-    # Enum identifier pattern matching enum type name
+    # Bare enum type name pattern is rejected (SEM-17); bare variant names work
+    with self.assertRaises(SemanticError) as ctx_bare_enum:
+      self._check("""
+      enum Status { Active, Inactive }
+      func test_enum_name(s: Status): int {
+        return match s {
+          Status -> 1,
+          ... -> 0
+        };
+      }
+      """)
+    self.assertIn("is an enum type", str(ctx_bare_enum.exception))
+
     self._check("""
     enum Status { Active, Inactive }
-    func test_enum_name(s: Status): int {
-      return match s {
-        Status -> 1,
-        ... -> 0
-      };
-    }
     func test_enum_bare(s: Status): int {
       return match s {
         Active -> 1,
@@ -862,6 +868,566 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
         2 -> 10,
         ... -> 0,
       };
+    }
+    """)
+
+  def test_header_binding_type_annotations(self):
+    """Verifies type annotations on single and multi-binding if/guard let."""
+    # 1. Matching annotations on multi-binding `if let`
+    self._check("""
+    func get_pair(): int, String { return 1, "ok"; }
+    func f(): int {
+      if let a: int, b: String = get_pair(); a > 0 {
+        let s: String = b;
+        return a;
+      }
+      return 0;
+    }
+    """)
+
+    # 2. Mismatched 2nd binding type on `if let` (PG-2 repro)
+    with self.assertRaises(SemanticError) as ctx:
+      self._check("""
+      func get_pair(): int, int { return 1, 2; }
+      func f() {
+        if let a: int, b: String = get_pair(); a > 0 {
+          print(b);
+        }
+      }
+      """)
+    self.assertIn(
+      "Cannot assign expression of type 'int' to variable 'b' of type 'String'",
+      str(ctx.exception),
+    )
+
+    # 3. Mixed annotated/unannotated multi-binding (valid)
+    self._check("""
+    func get_triple(): int, String, bool { return 1, "ok", true; }
+    func f(): int {
+      if let a, b: String, c = get_triple(); c {
+        let s: String = b;
+        return a;
+      }
+      return 0;
+    }
+    """)
+
+    # 4. Mixed annotated/unannotated multi-binding with mismatched 3rd binding
+    with self.assertRaises(SemanticError) as ctx:
+      self._check("""
+      func get_triple(): int, String, int { return 1, "ok", 3; }
+      func f() {
+        if let a, b: String, c: bool = get_triple(); a > 0 {
+          let flag: bool = c;
+        }
+      }
+      """)
+    self.assertIn(
+      "Cannot assign expression of type 'int' to variable 'c' of type 'bool'",
+      str(ctx.exception),
+    )
+
+    # 5. Matching and mismatched multi-binding on `guard let`
+    self._check("""
+    func get_pair(): int, String { return 1, "ok"; }
+    func f(): String {
+      guard let a: int, b: String = get_pair(); a > 0 else {
+        return "";
+      }
+      return b;
+    }
+    """)
+    with self.assertRaises(SemanticError) as ctx:
+      self._check("""
+      func get_pair(): int, int { return 1, 2; }
+      func f() {
+        guard let a: int, b: String = get_pair(); a > 0 else {
+          return;
+        }
+        print(b);
+      }
+      """)
+    self.assertIn(
+      "Cannot assign expression of type 'int' to variable 'b' of type 'String'",
+      str(ctx.exception),
+    )
+
+    # 6. Optional unwrapping (`?=`) single and multi-binding annotations
+    self._check("""
+    func f(opt: int?, opt_arr: [int]?): int {
+      if let x: int ?= opt {
+        return x;
+      }
+      guard let a: int, b: int ?= opt_arr else {
+        return 0;
+      }
+      return a + b;
+    }
+    """)
+    with self.assertRaises(SemanticError) as ctx:
+      self._check("""
+      func f(opt: int?) {
+        if let x: String ?= opt {
+          print(x);
+        }
+      }
+      """)
+    self.assertIn(
+      "Cannot assign expression of type 'int' to variable 'x' of type 'String'",
+      str(ctx.exception),
+    )
+    with self.assertRaises(SemanticError) as ctx:
+      self._check("""
+      func f(opt_arr: [int]?) {
+        guard let a: int, b: String ?= opt_arr else {
+          return;
+        }
+        print(b);
+      }
+      """)
+    self.assertIn(
+      "Cannot assign expression of type 'int' to variable 'b' of type 'String'",
+      str(ctx.exception),
+    )
+
+    # 7. Expected-type propagation on single annotated non-unwrap binding
+    self._check("""
+    func f(): int {
+      if let opt: int? = none; opt == none {
+        if let xs: [int] = []; xs.size() == 0 {
+          return 1;
+        }
+      }
+      return 0;
+    }
+    """)
+
+
+  def test_sem17_match_enum_exhaustiveness_runtime_field_and_bare_enum(self):
+    """SEM-17: runtime struct fields do not cover enum variants; bare enum type rejected."""
+    # 1. Runtime `h.Red` field access must NOT count as covering `Color.Red`
+    with self.assertRaises(SemanticError) as ctx_field:
+      self._check("""
+      enum Color { Red, Green }
+      struct Holder { var Red: Color; }
+      func f(c: Color, h: Holder): int {
+        return match c {
+          h.Red -> 1,
+          Color.Green -> 2,
+        };
+      }
+      """)
+    self.assertIn("Missing case: 'Red'", str(ctx_field.exception))
+
+    # 2. Same for Optional<Enum> (`Color?`)
+    with self.assertRaises(SemanticError) as ctx_opt_field:
+      self._check("""
+      enum Color { Red, Green }
+      struct Holder { var Red: Color; }
+      func f(c: Color?, h: Holder): int {
+        return match c {
+          h.Red -> 1,
+          Color.Green -> 2,
+          none -> 3,
+        };
+      }
+      """)
+    self.assertIn("not exhaustive", str(ctx_opt_field.exception))
+
+    # 3. Runtime `h.Red` WITH wildcard `...` is valid
+    self._check("""
+    enum Color { Red, Green }
+    struct Holder { var Red: Color; }
+    func f(c: Color, h: Holder): int {
+      return match c {
+        h.Red -> 1,
+        ... -> 2,
+      };
+    }
+    """)
+
+    # 4. Bare enum type name in `Color?` match is rejected
+    with self.assertRaises(SemanticError) as ctx_opt_bare:
+      self._check("""
+      enum Color { Red, Green }
+      func f(c: Color?): int {
+        return match c {
+          Color -> 1,
+          none -> 2,
+          ... -> 3,
+        };
+      }
+      """)
+    self.assertIn("is an enum type", str(ctx_opt_bare.exception))
+
+    # 5. Type alias `let C = Color; C.Red` IS static and exhaustive, while bare `C` is rejected
+    self._check("""
+    enum Color { Red, Green }
+    func f(c: Color): int {
+      let C = Color;
+      return match c {
+        C.Red -> 1,
+        C.Green -> 2,
+      };
+    }
+    """)
+    with self.assertRaises(SemanticError) as ctx_alias_bare:
+      self._check("""
+      enum Color { Red, Green }
+      func f(c: Color): int {
+        let C = Color;
+        return match c {
+          C -> 1,
+          ... -> 2,
+        };
+      }
+      """)
+    self.assertIn("is an enum type", str(ctx_alias_bare.exception))
+
+  def test_sem6_for_var_mutability_and_lvalue_checks(self):
+    """SEM-6: `for var` enforces mutability, lvalue, SharedRef, constant-field, and immutable map key."""
+    # 1. Immutable `let` array rejected
+    with self.assertRaises(SemanticError) as ctx_let_arr:
+      self._check("""
+      struct Box { var v: int; }
+      func main() {
+        let arr: [Box] = [Box { v = 1 }];
+        for var item in arr { item.v = 999; }
+      }
+      """)
+    self.assertIn("is immutable", str(ctx_let_arr.exception))
+
+    # 2. Constant `let` field rejected
+    with self.assertRaises(SemanticError) as ctx_let_field:
+      self._check("""
+      struct Box { var v: int; }
+      struct Wrap { let arr: [Box]; }
+      func main() {
+        var w = Wrap { arr = [Box { v = 1 }] };
+        for var item in w.arr { item.v = 999; }
+      }
+      """)
+    self.assertIn("constant field 'arr'", str(ctx_let_field.exception))
+
+    # 3. SharedRef rejected
+    with self.assertRaises(SemanticError) as ctx_sr:
+      self._check("""
+      struct Box { var v: int; }
+      struct Wrap { var arr: [Box]; }
+      func main() {
+        let sr = SharedRef(Wrap { arr = [Box { v = 1 }] });
+        for var item in sr.arr { item.v = 999; }
+      }
+      """)
+    self.assertIn("SharedRef", str(ctx_sr.exception))
+
+    # 4. Rvalue array literal / call result rejected
+    with self.assertRaises(SemanticError) as ctx_rval:
+      self._check("""
+      struct Box { var v: int; }
+      func main() {
+        for var item in [Box { v = 1 }] { item.v = 999; }
+      }
+      """)
+    self.assertIn("mutable lvalue collection", str(ctx_rval.exception))
+
+    # 5. `static let` collection rejected
+    with self.assertRaises(SemanticError) as ctx_static:
+      self._check("""
+      struct Box { var v: int; }
+      struct Holder {
+        static let ITEMS: [Box] = [Box { v = 1 }];
+      }
+      func main() {
+        for var item in Holder.ITEMS { item.v = 999; }
+      }
+      """)
+    self.assertIn("constant field 'ITEMS'", str(ctx_static.exception))
+
+    # 6. Immutable `let` map rejected
+    with self.assertRaises(SemanticError) as ctx_let_map:
+      self._check("""
+      func main() {
+        let mp: [String: int] = {"a": 1};
+        for var k, v in mp { v += 1; }
+      }
+      """)
+    self.assertIn("is immutable", str(ctx_let_map.exception))
+
+    # 7. Map key remains immutable in `for var k, v in mp` while value is mutable
+    self._check("""
+    func main() {
+      var mp: [String: int] = {"a": 1};
+      for var k, v in mp {
+        v += 1;
+      }
+    }
+    """)
+    with self.assertRaises(SemanticError) as ctx_key_mut:
+      self._check("""
+      func main() {
+        var mp: [String: int] = {"a": 1};
+        for var k, v in mp {
+          k = "b";
+        }
+      }
+      """)
+    self.assertIn("constant variable 'k'", str(ctx_key_mut.exception))
+
+    # 8. Prototype `__proto__` field rejected in `for var`
+    with self.assertRaises(SemanticError) as ctx_proto:
+      self._check("""
+      proto Mob { var items: [int] = [1, 2]; }
+      func main() {
+        var a = Arena();
+        let base = Mob {} in a;
+        var child = clone base in a;
+        if let p ?= child.__proto__ {
+          for var x in p.items { x += 1; }
+        }
+      }
+      """)
+    self.assertIn("is immutable", str(ctx_proto.exception))
+
+    # 9. Imported module `let` collection rejected in `for var`
+    import os
+    import tempfile
+
+    from antlr4 import CommonTokenStream, InputStream
+
+    from sapphire.parser.ast_builder import ASTBuilder
+    from sapphire.parser.gen.SapphireLexer import SapphireLexer
+    from sapphire.parser.gen.SapphireParser import SapphireParser
+    from sapphire.semantics.type_checker import TypeChecker
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      mod_path = os.path.join(tmpdir, "const_mod.sp")
+      main_path = os.path.join(tmpdir, "main.sp")
+      with open(mod_path, "w") as f:
+        f.write(
+          "export { CONST_ARR }\n"
+          "let CONST_ARR: [int] = [1, 2, 3];\n"
+        )
+      main_src = (
+        "import const_mod;\n"
+        "func main() {\n"
+        "  for var x in const_mod.CONST_ARR { x += 1; }\n"
+        "}\n"
+      )
+      with open(main_path, "w") as f:
+        f.write(main_src)
+      tree = SapphireParser(
+        CommonTokenStream(SapphireLexer(InputStream(main_src)))
+      ).program()
+      ast = ASTBuilder().visit(tree)
+      checker = TypeChecker(source_file_path=main_path, source_content=main_src)
+      with self.assertRaises(SemanticError) as ctx_imp:
+        checker.check(ast)
+      self.assertIn("is immutable", str(ctx_imp.exception))
+
+  def test_sem8_if_var_guard_var_proto_and_static_let_rejected(self):
+    """SEM-8: `if var`/`guard var` reject read-only `__proto__` and `static let`."""
+    with self.assertRaises(SemanticError) as ctx_if_proto:
+      self._check("""
+      proto Mob { var hp: int = 10; }
+      func main() {
+        var a = Arena();
+        let base = Mob {} in a;
+        var child = clone base in a;
+        if var p ?= child.__proto__ {
+          p.hp = 1;
+        }
+      }
+      """)
+    self.assertIn("__proto__", str(ctx_if_proto.exception))
+
+    with self.assertRaises(SemanticError) as ctx_guard_proto:
+      self._check("""
+      proto Mob { var hp: int = 10; }
+      func main() {
+        var a = Arena();
+        let base = Mob {} in a;
+        var child = clone base in a;
+        guard var p ?= child.__proto__ else { return; }
+        p.hp = 1;
+      }
+      """)
+    self.assertIn("__proto__", str(ctx_guard_proto.exception))
+
+    with self.assertRaises(SemanticError) as ctx_static_opt:
+      self._check("""
+      struct Holder {
+        static let OPT: int? = 5;
+      }
+      func main() {
+        if var v ?= Holder.OPT {
+          v = 10;
+        }
+      }
+      """)
+    self.assertIn("constant field 'OPT'", str(ctx_static_opt.exception))
+
+  def test_sem2_void_param_rejected_on_funcs_methods_traits(self):
+    """SEM-2: `void` parameters are rejected on functions, methods, and traits while void returns remain valid."""
+    self._check("""
+    trait Runner { func run(): void; }
+    struct S {}
+    impl Runner for S { func run(): void {} }
+    func noop(): void {}
+    func main() { noop(); }
+    """)
+
+    bad_programs = [
+      "func take_void(x: void) {}",
+      "func take_gen_void<T>(x: void, y: T) {}",
+      "struct S {}\nimpl S { func m(x: void) {} }",
+      "struct Box<T> { var v: T; }\nimpl Box<T> { func m(x: void) {} }",
+      "trait Bad { func m(x: void); }",
+      "trait BadGen<T> { func m(x: void, y: T); }",
+    ]
+    for src in bad_programs:
+      with self.assertRaises(SemanticError) as ctx:
+        self._check(src)
+      self.assertIn("Cannot use 'void' as the type of parameter", str(ctx.exception))
+
+  def test_sem15_generic_trait_default_body_type_checked(self):
+    """SEM-15: generic trait default method bodies are type-checked with generic params in scope."""
+    with self.assertRaises(SemanticError) as ctx:
+      self._check("""
+      trait Bad<T, U> {
+        func transmute(x: T): U {
+          return x;
+        }
+      }
+      """)
+    self.assertIn("Cannot return value of type 'T'", str(ctx.exception))
+
+    self._check("""
+    trait Good<T> {
+      func id(x: T): T {
+        return x;
+      }
+      func wrap(x: T): T {
+        return self.id(x);
+      }
+    }
+    """)
+
+  def test_sem24_base_initializer_aliasing_mutability_escape_and_missing_init(self):
+    """SEM-24: base initializers enforce aliasing/mutability/escape checks and reject missing parent __init__."""
+    # 1. Passing immutable param to parent `var` param rejected
+    with self.assertRaises(SemanticError) as ctx_immut:
+      self._check("""
+      struct Parent { var x: int; }
+      impl Parent { func __init__(var v: int) { v += 1; self.x = v; } }
+      struct Child: Parent { var y: int; }
+      impl Child { func __init__(v: int): Parent(v) { self.y = 0; } }
+      """)
+    self.assertIn("constant variable 'v'", str(ctx_immut.exception))
+
+    # 2. Aliasing conflict in base initializer rejected
+    with self.assertRaises(SemanticError) as ctx_alias:
+      self._check("""
+      struct Box { var n: int; }
+      struct Parent { var x: int; }
+      impl Parent { func __init__(var a: Box, b: Box) { a.n += b.n; self.x = a.n; } }
+      struct Child: Parent { var y: int; }
+      impl Child { func __init__(var b: Box): Parent(b, b) { self.y = 0; } }
+      """)
+    self.assertIn("Aliasing conflict", str(ctx_alias.exception))
+
+    # 3. `: Parent()` with 0 args when `Parent` defines NO `__init__` rejected
+    with self.assertRaises(SemanticError) as ctx_no_init:
+      self._check("""
+      struct Parent { var x: int; }
+      struct Child: Parent { var y: int; }
+      impl Child { func __init__(): Parent() { self.y = 1; } }
+      """)
+    self.assertIn("Parent struct 'Parent' does not define an '__init__' constructor", str(ctx_no_init.exception))
+
+    # 4. Stack-borrow escape into parent `var` sink in base initializer rejected
+    with self.assertRaises(SemanticError) as ctx_escape:
+      self._check("""
+      struct Box { var v: int; }
+      struct Parent { var x: int; }
+      impl Parent {
+        func __init__(var out: [() -> int], cb: () -> int) {
+          out.push(cb);
+          self.x = 0;
+        }
+      }
+      struct Child: Parent { var y: int; }
+      impl Child {
+        func __init__(var out: [() -> int], b: Box): Parent(out, () -> b.v) {
+          self.y = 0;
+        }
+      }
+      """)
+    self.assertIn("cannot escape", str(ctx_escape.exception))
+
+    # 5. Valid mutable forwarding to parent `__init__` succeeds
+    self._check("""
+    struct Box { var n: int; }
+    struct Parent { var x: int; }
+    impl Parent { func __init__(var a: Box) { a.n += 1; self.x = a.n; } }
+    struct Child: Parent { var y: int; }
+    impl Child { func __init__(var b: Box): Parent(b) { self.y = 1; } }
+    """)
+
+  def test_lua12_export_var_params_rejected_and_var_self_allowed(self):
+    """LUA-12: `@export` rejects explicit `var` params while allowing `var func` mutable self."""
+    # 1. `@export` top-level function with `var` param rejected
+    with self.assertRaises(SemanticError) as ctx_fn:
+      self._check("""
+      @export("love.update")
+      func update(var dt: float) { dt += 1.0; }
+      """)
+    self.assertIn("Cannot use 'var' parameter 'dt' in '@export' function 'update'", str(ctx_fn.exception))
+
+    # 2. Bare `@export` generic function with `var` param rejected
+    with self.assertRaises(SemanticError) as ctx_gen:
+      self._check("""
+      @export
+      func cb<T>(var x: T) {}
+      """)
+    self.assertIn("Cannot use 'var' parameter 'x' in '@export' function 'cb'", str(ctx_gen.exception))
+
+    # 3. `@export` trait method with explicit `var` param rejected
+    with self.assertRaises(SemanticError) as ctx_trait:
+      self._check("""
+      trait Host {
+        @export("set")
+        func set(var x: int);
+      }
+      """)
+    self.assertIn("Cannot use 'var' parameter 'x' in '@export' trait method 'set'", str(ctx_trait.exception))
+
+    # 4. `@export` impl method with explicit `var` param rejected
+    with self.assertRaises(SemanticError) as ctx_impl:
+      self._check("""
+      struct S {}
+      impl S {
+        @export("set")
+        func set(var x: int) { x += 1; }
+      }
+      """)
+    self.assertIn("Cannot use 'var' parameter 'x' in '@export' method 'set'", str(ctx_impl.exception))
+
+    # 5. Positive: `@export` with `var func` mutable `self` receiver and non-`var` params allowed
+    self._check("""
+    @export("love.update")
+    func update(dt: float) {}
+
+    trait Host {
+      @export("mutate")
+      var func mutate(x: int);
+    }
+    struct S { var v: int; }
+    impl Host for S {
+      @export("mutate")
+      var func mutate(x: int) {
+        self.v += x;
+      }
     }
     """)
 

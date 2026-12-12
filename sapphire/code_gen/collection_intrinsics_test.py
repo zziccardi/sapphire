@@ -108,7 +108,7 @@ class TestPhase4CodegenAndCollectionIntrinsics(unittest.TestCase):
     self._run_py("""
     func main() {
       let make = () -> Coroutine<int> { yield 10; yield 20; };
-      let c = make();
+      var c = make();
       assert((c.step() ?? 0) == 10);
       assert((c.step() ?? 0) == 20);
     }

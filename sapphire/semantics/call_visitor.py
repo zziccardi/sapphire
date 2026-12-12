@@ -11,6 +11,8 @@ from sapphire.parser.ast import (
   BinaryOpNode,
   CallNode,
   CastExprNode,
+  CloneNode,
+  CopyNode,
   FunctionTypeNode,
   IdentifierNode,
   IndexExprNode,
@@ -21,7 +23,9 @@ from sapphire.parser.ast import (
   MemberAccessNode,
   MoveNode,
   OptionalTypeNode,
+  StructInitializerNode,
   TernaryExprNode,
+  TraitMemberNode,
   TypeNode,
   UnaryOpNode,
 )
@@ -29,9 +33,11 @@ from sapphire.semantics.arena_checker import ArenaChecker
 from sapphire.semantics.collection_checker import CollectionChecker
 from sapphire.semantics.member_access_visitor import MemberAccessVisitorMixin
 from sapphire.semantics.symbol_table import (
+  VOID_TYPE,
   ArrayType,
   CoroutineType,
   EnumType,
+  ErrorType,
   FunctionSymbol,
   FunctionType,
   GenericTypeParameter,
@@ -52,6 +58,10 @@ from sapphire.semantics.symbol_table import (
   Type,
   VariableSymbol,
   WeakRefType,
+  describe_invariance_mismatch,
+  is_invariant_compatible,
+  is_void_or_none_return,
+  is_void_type,
 )
 
 
@@ -259,6 +269,13 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           )
           return
         inf_t = inferred_map[p_name]
+        if is_void_type(inf_t):
+          self.error(
+            f"Cannot infer generic type parameter '{p_name}' for '{sym.name}' "
+            "as 'void'.",
+            node=node,
+          )
+          return
         resolved_type_args.append(inf_t)
         type_arg_nodes.append(self._type_to_type_node(inf_t))
 
@@ -274,6 +291,38 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       if mono_sym:
         mod_sym.exports[mangled_name] = mono_sym
 
+  def _is_mutating_collection_call(
+    self, node: CallNode, member_res: Any
+  ) -> bool:
+    """Returns True if an array or map builtin method call mutates its
+    receiver.
+    """
+    if not isinstance(node.callee, MemberAccessNode):
+      return False
+    member = node.callee.member
+    if member_res.is_array_method:
+      if member in ("push", "pop", "insert", "remove", "clear", "swap"):
+        return True
+      in_place_pos = {"reverse": 0, "map": 1, "filter": 1, "sort": 2}.get(
+        member
+      )
+      if in_place_pos is not None:
+        in_place_arg = next(
+          (a for a in node.arguments if a.name == "in_place"),
+          node.arguments[in_place_pos]
+          if len(node.arguments) > in_place_pos
+          and node.arguments[in_place_pos].name is None
+          else None,
+        )
+        if in_place_arg is not None and not (
+          isinstance(in_place_arg.expr, LiteralNode)
+          and in_place_arg.expr.value is False
+        ):
+          return True
+    elif member_res.is_map_method:
+      return member in ("insert", "get_or_insert", "remove", "clear")
+    return False
+
   def _try_check_builtin_call(self, node: CallNode) -> Type | None:
     """Handles special-cased builtin calls (String.from, Enum.from, Ref, etc.).
     """
@@ -286,7 +335,14 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       if len(node.arguments) != 1:
         self.error("String.from() requires exactly 1 argument.")
         return StringType()
-      arg_t = self.visit(node.arguments[0].expr)
+      arg_expr = node.arguments[0].expr
+      arg_t = self.visit(arg_expr)
+      if self._is_type_expression(arg_expr):
+        self.error(
+          f"Cannot pass type '{arg_t}' as a runtime value to String.from().",
+          node=arg_expr,
+        )
+        return StringType()
       is_valid = (
         isinstance(arg_t, StringType)
         or (
@@ -307,7 +363,15 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       if len(node.arguments) != 1:
         self.error(f"{enum_name}.from() requires exactly 1 argument.")
         return OptionalType(enum_t)
-      arg_t = self.visit(node.arguments[0].expr)
+      arg_expr = node.arguments[0].expr
+      arg_t = self.visit(arg_expr)
+      if self._is_type_expression(arg_expr):
+        self.error(
+          f"Cannot pass type '{arg_t}' as a runtime value to "
+          f"{enum_name}.from().",
+          node=arg_expr,
+        )
+        return OptionalType(enum_t)
       is_valid = isinstance(arg_t, StringType) or (
         isinstance(arg_t, PrimitiveType) and arg_t.name == "int"
       )
@@ -319,11 +383,25 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       return OptionalType(enum_t)
 
     if member_res is not None and member_res.is_array_method:
+      if (
+        isinstance(node.callee, MemberAccessNode)
+        and self._is_mutating_collection_call(node, member_res)
+      ):
+        encap = self._find_encapsulated_field_in_chain(node.callee.receiver)
+        if encap is not None:
+          self._emit_encapsulation_error(encap[0], encap[1], node)
       res = CollectionChecker.check_array_method_call(self, node)
       if res is not None:
         return res
 
     if member_res is not None and member_res.is_map_method:
+      if (
+        isinstance(node.callee, MemberAccessNode)
+        and self._is_mutating_collection_call(node, member_res)
+      ):
+        encap = self._find_encapsulated_field_in_chain(node.callee.receiver)
+        if encap is not None:
+          self._emit_encapsulation_error(encap[0], encap[1], node)
       res = CollectionChecker.check_map_method_call(self, node)
       if res is not None:
         return res
@@ -361,10 +439,33 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
         f"{len(node.arguments)}.",
         node=node,
       )
-      return box_cls(PrimitiveType("none"))
+      return box_cls(ErrorType())
 
     arg_expr = node.arguments[0].expr
     arg_type = self.visit(arg_expr)
+    if self._is_type_expression(arg_expr):
+      self.error(
+        f"Cannot box type '{arg_type}' as a runtime value in '{box_name}()'.",
+        node=arg_expr,
+      )
+      return box_cls(ErrorType())
+    if is_void_type(arg_type):
+      self.error(
+        f"Cannot box 'void' expression in '{box_name}()'.",
+        node=node,
+      )
+      return box_cls(ErrorType())
+    if (
+      isinstance(arg_type, NoneType)
+      or (isinstance(arg_type, PrimitiveType) and arg_type.name == "none")
+    ) and not node.type_args:
+      self.error(
+        f"Cannot infer type for '{box_name}()' from 'none' alone; specify an "
+        f"explicit optional type argument (e.g. '{box_name}<T?>(none)').",
+        node=node,
+      )
+      return box_cls(ErrorType())
+
     self._check_value_ownership_transfer(arg_expr, arg_type, node=node)
     ArenaChecker.validate_heap_box_escape(
       self.symbol_table,
@@ -385,6 +486,12 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
 
     if node.type_args:
       expected_inner = self._resolve_type_node(node.type_args[0])
+      if is_void_type(expected_inner):
+        self.error(
+          f"Cannot instantiate '{box_name}' with 'void' type.",
+          node=node,
+        )
+        return box_cls(ErrorType())
       if ArenaChecker.type_can_hold_arena_ref(
         expected_inner,
         is_box_check=True,
@@ -633,6 +740,8 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
                 is_mut_recv = m_obj.modifier == "var"
             elif isinstance(recv_t, (ArrayType, MapType, StringType)):
               is_mut_recv = node.callee.member in self._mutating_method_names
+            elif isinstance(recv_t, CoroutineType):
+              is_mut_recv = node.callee.member in ("step", "reset")
             if has_dynamic_callee:
               self.error(
                 f"Cannot invoke method '{node.callee.member}' on mutable "
@@ -784,6 +893,34 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       )
     self.context.stack_borrow_symbols[node] = coro_borrows
 
+  def _is_mutating_method_call(self, node: CallNode) -> bool:
+    """Returns True if *node* invokes a mutating (`var`) method on a struct,
+    trait, or coroutine receiver.
+    """
+    if not isinstance(node.callee, MemberAccessNode):
+      return False
+    callee_res = self.context.get_member(node.callee)
+    if callee_res is not None and callee_res.is_qualified_ancestor_call:
+      return False
+    recv_t = self.node_types.get(node.callee.receiver)
+    if isinstance(recv_t, OptionalType):
+      recv_t = recv_t.base_type
+    if isinstance(recv_t, (RefType, SharedRefType)):
+      recv_t = recv_t.inner_type
+    if isinstance(recv_t, StructType):
+      method = recv_t.get_method(node.callee.member, self.symbol_table)
+      return bool(method and method.modifier == "var")
+    if isinstance(recv_t, TraitType):
+      trait_fn = recv_t.methods.get(node.callee.member)
+      return bool(
+        trait_fn
+        and isinstance(trait_fn.ast_decl, TraitMemberNode)
+        and trait_fn.ast_decl.modifier == "var"
+      )
+    if isinstance(recv_t, CoroutineType):
+      return node.callee.member in ("step", "reset")
+    return False
+
   def visit_CallNode(self, node: CallNode) -> Type:
     """Type-checks function, method, constructor, and builtin calls."""
     self._try_monomorphize_generic_call(node)
@@ -795,6 +932,8 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
 
     builtin_res = self._try_check_builtin_call(node)
     if builtin_res is not None:
+      if is_void_or_none_return(builtin_res):
+        return VOID_TYPE
       if isinstance(node.callee, MemberAccessNode) and node.callee.is_optional:
         if not isinstance(builtin_res, OptionalType):
           builtin_res = OptionalType(builtin_res)
@@ -805,14 +944,23 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
 
     testing_ret_type: Type | None = None
     if isinstance(callee_type, StructType):
+      if not self._is_struct_type_receiver(node.callee):
+        self.error(
+          f"Cannot call instance of struct '{callee_type.name}'; target is "
+          "not callable.",
+          node=node.callee,
+        )
+        return ErrorType()
       is_constructor = True
       callee_type, signature = self._check_constructor_call(node, callee_type)
       if signature is None:
         return callee_type
     else:
+      if isinstance(callee_type, ErrorType):
+        return ErrorType()
       if not isinstance(callee_type, FunctionType):
         self.error("Target is not callable.", node=node.callee)
-        return PrimitiveType("none")
+        return ErrorType()
       signature = callee_type
       callee_res = (
         self.context.get_member(node.callee)
@@ -842,7 +990,7 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           rets = callee_type.return_types
           if len(rets) > 1:
             return MultiReturnType(rets)
-          return rets[0] if rets else PrimitiveType("none")
+          return rets[0] if rets else VOID_TYPE
       if signature.is_testing_assertion:
         testing_ret_type = self._check_testing_assertion_call(
           node.arguments,
@@ -857,6 +1005,15 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           call_node=node,
         )
 
+    if (
+      not is_constructor
+      and isinstance(node.callee, MemberAccessNode)
+      and self._is_mutating_method_call(node)
+    ):
+      encap = self._find_encapsulated_field_in_chain(node.callee.receiver)
+      if encap is not None:
+        self._emit_encapsulation_error(encap[0], encap[1], node)
+
     if signature:
       self._check_aliasing(node, signature, is_constructor)
       ArenaChecker.check_call_var_sink_escape(
@@ -870,11 +1027,14 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
     if is_constructor:
       return callee_type
 
-    ret_type = (
-      testing_ret_type
-      if testing_ret_type is not None
-      else signature.return_type
-    )
+    if testing_ret_type is not None:
+      ret_type = testing_ret_type
+    elif not signature.return_types:
+      ret_type = VOID_TYPE
+    else:
+      ret_type = signature.return_type
+    if is_void_type(ret_type):
+      return VOID_TYPE
     if isinstance(node.callee, MemberAccessNode) and node.callee.is_optional:
       if not isinstance(ret_type, OptionalType):
         ret_type = OptionalType(ret_type)
@@ -953,6 +1113,21 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       else False
     )
 
+    if self._is_type_expression(arg.expr):
+      self.error(
+        f"Cannot pass type '{arg_type}' as a runtime value at argument "
+        f"position {idx + 1}.",
+        node=arg,
+      )
+      return
+
+    if is_void_type(arg_type):
+      self.error(
+        f"Cannot pass 'void' expression as argument at position {idx + 1}.",
+        node=arg,
+      )
+      return
+
     effective_arg_type = arg_type
     unwrapped_param = (
       param_type.base_type
@@ -1013,67 +1188,45 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
         node=arg,
       )
     elif param_is_var:
-      if (
-        isinstance(effective_arg_type, ArrayType)
-        and isinstance(param_type, ArrayType)
-        and effective_arg_type.is_fixed_size != param_type.is_fixed_size
-      ):
-        self.error(
-          f"Argument type mismatch at position {idx + 1}. "
-          f"Expected '{param_type}', got '{arg_type}' "
-          "(cannot pass fixed-size array to dynamic 'var' array parameter "
-          "or vice versa).",
-          node=arg,
+      is_fresh_opt_rvalue = (
+        isinstance(param_type, OptionalType)
+        and self._get_lvalue_path(arg.expr) is None
+        and isinstance(
+          arg.expr,
+          (
+            LiteralNode,
+            StructInitializerNode,
+            ArrayLiteralNode,
+            MapLiteralNode,
+            CopyNode,
+            CloneNode,
+          ),
         )
-      elif (
-        isinstance(effective_arg_type, ArrayType)
-        and isinstance(param_type, ArrayType)
-        and not isinstance(effective_arg_type.element_type, NoneType)
-        and not isinstance(param_type.element_type, NoneType)
-        and not param_type.element_type.is_compatible(
-          effective_arg_type.element_type
-        )
-      ):
-        self.error(
-          f"Argument type mismatch at position {idx + 1}. "
-          f"Expected '{param_type}', got '{arg_type}' "
-          "(mutable 'var' array parameters are invariant in their element "
-          "type).",
-          node=arg,
-        )
-      elif (
-        isinstance(effective_arg_type, MapType)
-        and isinstance(param_type, MapType)
-        and not isinstance(effective_arg_type.value_type, NoneType)
-        and not isinstance(param_type.value_type, NoneType)
         and (
-          not param_type.key_type.is_compatible(effective_arg_type.key_type)
-          or not param_type.value_type.is_compatible(
-            effective_arg_type.value_type
-          )
+          isinstance(effective_arg_type, NoneType)
+          or is_invariant_compatible(effective_arg_type, param_type.base_type)
         )
+      )
+      is_var_trait_borrow = isinstance(param_type, TraitType) and isinstance(
+        effective_arg_type, StructType
+      )
+      if (
+        not is_fresh_opt_rvalue
+        and not is_var_trait_borrow
+        and not is_invariant_compatible(effective_arg_type, param_type)
       ):
+        reason = describe_invariance_mismatch(effective_arg_type, param_type)
+        suffix = f" ({reason})" if reason else ""
         self.error(
           f"Argument type mismatch at position {idx + 1}. "
-          f"Expected '{param_type}', got '{arg_type}' "
-          "(mutable 'var' map parameters are invariant in their key/value "
-          "types).",
-          node=arg,
-        )
-      elif (
-        isinstance(effective_arg_type, PrimitiveType)
-        and isinstance(param_type, PrimitiveType)
-        and effective_arg_type != param_type
-      ):
-        self.error(
-          f"Argument type mismatch at position {idx + 1}. "
-          f"Expected '{param_type}', got '{arg_type}' "
-          "(mutable 'var' primitive parameters require an exact invariant "
-          "type).",
+          f"Expected '{param_type}', got '{arg_type}'{suffix}.",
           node=arg,
         )
 
     if param_is_var:
+      encap = self._find_encapsulated_field_in_chain(arg.expr)
+      if encap is not None:
+        self._emit_encapsulation_error(encap[0], encap[1], arg)
       self._widen_dynamic_array_sizes_for_lvalue(arg.expr)
 
   def _check_range_arguments(
@@ -1247,10 +1400,20 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           node=arg,
         )
       arg_type = self._visit_call_arg_expr(arg.expr, None)
+      if self._is_type_expression(arg.expr):
+        self.error(
+          f"Cannot pass type '{arg_type}' as a runtime value.",
+          node=arg,
+        )
+      elif is_void_type(arg_type):
+        self.error(
+          "Cannot pass 'void' expression as argument.",
+          node=arg,
+        )
       visited.append((arg, arg_type))
 
     if not isinstance(callee_node, MemberAccessNode):
-      return PrimitiveType("none")
+      return VOID_TYPE
 
     member = callee_node.member
 
@@ -1269,7 +1432,7 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           f"'{member}' requires an optional argument.",
           node=call_node,
         )
-        return PrimitiveType("none")
+        return VOID_TYPE
       opt_arg, opt_type = opt_entry
       is_none_type = isinstance(opt_type, NoneType) or (
         isinstance(opt_type, PrimitiveType) and opt_type.name == "none"
@@ -1279,10 +1442,10 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           f"'{member}' expects an optional argument (T?), got '{opt_type}'.",
           node=opt_arg.expr,
         )
-        return PrimitiveType("none")
+        return VOID_TYPE
       if member == "assert_not_none" and isinstance(opt_type, OptionalType):
         return opt_type.base_type
-      return PrimitiveType("none")
+      return VOID_TYPE
 
     if member in ("assert_true", "assert_false", "expect_true", "expect_false"):
       cond_entry = next(
@@ -1323,7 +1486,7 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           ),
         )
 
-    return PrimitiveType("none")
+    return VOID_TYPE
 
   def _check_arguments(
     self,

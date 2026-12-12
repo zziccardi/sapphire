@@ -2536,6 +2536,223 @@ func main() {
       )
 
 
+  def test_sem4_if_let_guard_let_read_freezes_and_container_get_borrowed(self):
+    """SEM-4: if/guard let read-freezes non-copy sources and treats .get() as borrowed."""
+    # 1. Reassigning opt while `if let` borrow of RAII struct is live -> error
+    with self.assertRaises(SemanticError) as ctx_if:
+      self._check("""
+      struct Res { var id: int; }
+      impl Res { func __del__() {} }
+      func main() {
+        var opt: Res? = Res { id = 5 };
+        if let r ?= opt {
+          opt = none;
+          let x = r.id;
+        }
+      }
+      """)
+    self.assertIn("frozen", str(ctx_if.exception).lower())
+
+    # 2. Reassigning opt while `guard let` borrow of RAII struct is live -> error
+    with self.assertRaises(SemanticError) as ctx_guard:
+      self._check("""
+      struct Res { var id: int; }
+      impl Res { func __del__() {} }
+      func main() {
+        var opt: Res? = Res { id = 5 };
+        guard let r ?= opt else { return; }
+        opt = none;
+        let x = r.id;
+      }
+      """)
+    self.assertIn("frozen", str(ctx_guard.exception).lower())
+
+    # 3. NLL post-last-use mutation, copyable primitive, multiple `if let`, and
+    #    terminating early-return branch unfreeze all remain allowed
+    self._check("""
+    struct Res { var id: int; }
+    impl Res { func __del__() {} }
+    func main(flag: bool) {
+      var opt: Res? = Res { id = 5 };
+      if let r ?= opt {
+        let id = r.id;
+        opt = none;
+      }
+      var opt2: Res? = Res { id = 7 };
+      if let r1 ?= opt2 {
+        if let r2 ?= opt2 {
+          let sum = r1.id + r2.id;
+        }
+      }
+      var opt3: Res? = Res { id = 9 };
+      if let r3 ?= opt3 {
+        if flag {
+          opt3 = none;
+          return;
+        }
+        let id3 = r3.id;
+      }
+      var nopt: int? = 42;
+      if let n ?= nopt {
+        nopt = none;
+        let y = n + 1;
+      }
+    }
+    """)
+
+    # 4. `if let r ?= m.get("a") { let stolen = move r; }` must be rejected
+    with self.assertRaises(SemanticError) as ctx_move_get:
+      self._check("""
+      struct Res { var id: int; }
+      impl Res { func __del__() {} }
+      func main() {
+        var m: [String: Res] = {"a": Res { id = 4 }};
+        if let r ?= m.get("a") {
+          let stolen = move r;
+        }
+      }
+      """)
+    self.assertIn("Cannot move out of borrowed unwrap binding 'r'", str(ctx_move_get.exception))
+
+    # 5. Simultaneous `if var b ?= m.get("a")` + `if let b2 ?= m.get("a")` -> error
+    with self.assertRaises(SemanticError) as ctx_alias_get:
+      self._check("""
+      struct Box { var v: int; }
+      func main() {
+        var m: [String: Box] = {"a": Box { v = 1 }};
+        if var b ?= m.get("a") {
+          if let b2 ?= m.get("a") {
+            b.v = 2;
+            let x = b2.v;
+          }
+        }
+      }
+      """)
+    self.assertIn("frozen", str(ctx_alias_get.exception).lower())
+
+    # 6. Clearing map while `if let r ?= m.get("a")` borrow is live -> error
+    with self.assertRaises(SemanticError) as ctx_clear_get:
+      self._check("""
+      struct Res { var id: int; }
+      impl Res { func __del__() {} }
+      func main() {
+        var m: [String: Res] = {"a": Res { id = 4 }};
+        if let r ?= m.get("a") {
+          m.clear();
+          let x = r.id;
+        }
+      }
+      """)
+    self.assertIn("frozen", str(ctx_clear_get.exception).lower())
+
+    # 7. Using move-only `m.get("a")` in an owning literal/sink -> error
+    with self.assertRaises(SemanticError) as ctx_arr_get:
+      self._check("""
+      struct Res { var id: int; }
+      impl Res { func __del__() {} }
+      func main() {
+        var m: [String: Res] = {"a": Res { id = 4 }};
+        let xs: [Res?] = [m.get("a")];
+      }
+      """)
+    self.assertIn(".get()", str(ctx_arr_get.exception))
+
+    with self.assertRaises(SemanticError) as ctx_struct_get:
+      self._check("""
+      struct Res { var id: int; }
+      impl Res { func __del__() {} }
+      struct Box { var opt: Res?; }
+      func main() {
+        var m: [String: Res] = {"a": Res { id = 4 }};
+        let b = Box { opt = m.get("a") };
+      }
+      """)
+    self.assertIn(".get()", str(ctx_struct_get.exception))
+
+  def test_sem12_while_cond_move_and_live_closure_move_rejected(self):
+    """SEM-12: while-condition moves survive false exit; live closures block moving captures."""
+    # 1. Move in `while` condition masked by reassignment in body -> use-after-move
+    with self.assertRaises(SemanticError) as ctx_while:
+      self._check("""
+      struct Res { var id: int; }
+      impl Res { func __del__() {} }
+      func check_res(r: Res): bool { return false; }
+      func main() {
+        var r = Res { id = 1 };
+        while check_res(move r) {
+          r = Res { id = 2 };
+        }
+        let x = r.id;
+      }
+      """)
+    self.assertIn("Use of moved variable 'r'", str(ctx_while.exception))
+
+    # 2. Explicit move of RAII variable captured by live closure -> error
+    with self.assertRaises(SemanticError) as ctx_clos_move:
+      self._check("""
+      struct Res { var id: int; }
+      impl Res { func __del__() {} }
+      func consume(r: Res) {}
+      func main() {
+        var r = Res { id = 1 };
+        let f = () -> r.id;
+        consume(move r);
+        let x = f();
+      }
+      """)
+    self.assertIn("live closure 'f'", str(ctx_clos_move.exception))
+
+    # 3. Implicit move of non-trivial struct captured by live closure -> error
+    with self.assertRaises(SemanticError) as ctx_imp_move:
+      self._check("""
+      struct Box { var v: int; }
+      func sink(var dst: [Box], b: Box) { dst.push(copy b); }
+      func main() {
+        var b = Box { v = 1 };
+        var dst: [Box] = [];
+        let f = () -> b.v;
+        dst.push(b);
+        let x = f();
+      }
+      """)
+    self.assertIn("live closure 'f'", str(ctx_imp_move.exception))
+
+    # 4. Closure pushed into array still blocks moving captured variable while array live
+    with self.assertRaises(SemanticError) as ctx_arr_clos:
+      self._check("""
+      struct Res { var id: int; }
+      impl Res { func __del__() {} }
+      func consume(r: Res) {}
+      func main() {
+        var cbs: [() -> int] = [];
+        var r = Res { id = 1 };
+        cbs.push(() -> r.id);
+        consume(move r);
+        let x = cbs[0]();
+      }
+      """)
+    self.assertIn("live closure 'cbs'", str(ctx_arr_clos.exception))
+
+    # 5. Positive: moving after closure's last use and mutating captured `var`
+    #    without moving remain allowed under NLL
+    self._check("""
+    struct Res { var id: int; }
+    impl Res { func __del__() {} }
+    func consume(r: Res) {}
+    func main() {
+      var r = Res { id = 1 };
+      let f = () -> r.id;
+      let a = f();
+      consume(move r);
+
+      var count = 0;
+      let read = () -> count;
+      count = 5;
+      let b = read();
+    }
+    """)
+
+
 if __name__ == "__main__":
   unittest.main()
 

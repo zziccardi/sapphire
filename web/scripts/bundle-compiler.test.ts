@@ -15,4 +15,30 @@ describe('Pyodide compiler bundle', () => {
     expect(bundle.files['sapphire/semantics/type_checker_basics_test.py']).toBeUndefined();
     expect(Object.keys(bundle.files).some((k) => k.startsWith('sapphire/lsp/'))).toBe(false);
   });
+
+  it('includes stdlib (.py/.sp) and love2d (.sp) library modules', () => {
+    const repoRoot = path.resolve(process.cwd(), '..');
+    const bundle = buildCompilerBundle(repoRoot);
+
+    expect(bundle.files['sapphire/lib/__init__.py']).toBeDefined();
+    expect(bundle.files['sapphire/lib/std/__init__.py']).toBeDefined();
+    for (const mod of ['fs', 'math', 'os', 'testing', 'time', 'utf8']) {
+      expect(bundle.files[`sapphire/lib/std/${mod}.py`]).toBeDefined();
+      expect(bundle.files[`sapphire/lib/std/${mod}.sp`]).toBeDefined();
+    }
+
+    expect(bundle.files['sapphire/lib/love2d/__init__.py']).toBeDefined();
+    for (const mod of [
+      'enums',
+      'event',
+      'graphics',
+      'joystick',
+      'keyboard',
+      'love2d',
+      'mouse',
+      'timer',
+    ]) {
+      expect(bundle.files[`sapphire/lib/love2d/${mod}.sp`]).toBeDefined();
+    }
+  });
 });

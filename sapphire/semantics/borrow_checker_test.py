@@ -351,6 +351,341 @@ class TestBorrowCheckerSoundness(TypeCheckerTestBase, unittest.TestCase):
       """
     )
 
+  def test_sem7_static_let_imported_const_and_non_lvalue_mutations_rejected(
+    self,
+  ):
+    self._expect_error(
+      """
+      struct Box { var x: int = 1; }
+      impl Box { var func bump() { self.x += 1; } }
+      struct Holder { static let SHARED: Box = Box { x = 1 }; }
+      func bad() { Holder.SHARED.bump(); }
+      """,
+      "constant field 'SHARED' of 'Holder'",
+    )
+
+    self._expect_error(
+      """
+      struct Box { var x: int = 1; }
+      func mutate(var b: Box) { b.x = 99; }
+      struct Holder { static let SHARED: Box = Box { x = 1 }; }
+      func bad() { mutate(Holder.SHARED); }
+      """,
+      "constant field 'SHARED' of 'Holder'",
+    )
+
+    self._expect_error(
+      """
+      struct Box { var x: int = 1; }
+      impl Box { var func bump() { self.x += 1; } }
+      func bad(flag: bool) {
+        let a = Box { x = 1 };
+        let b = Box { x = 2 };
+        (flag ? a : b).bump();
+      }
+      """,
+      "non-lvalue",
+    )
+
+    self._expect_error(
+      """
+      struct Box { var x: int = 1; }
+      func mutate(var b: Box) { b.x = 99; }
+      func bad(flag: bool) {
+        let a = Box { x = 1 };
+        let b = Box { x = 2 };
+        mutate(flag ? a : b);
+      }
+      """,
+      "non-lvalue",
+    )
+
+    # Imported module `let` export cannot be mutated via method, push, or var
+    import os
+    import tempfile
+
+    from antlr4 import CommonTokenStream, InputStream
+
+    from sapphire.parser.ast_builder import ASTBuilder
+    from sapphire.parser.gen.SapphireLexer import SapphireLexer
+    from sapphire.parser.gen.SapphireParser import SapphireParser
+    from sapphire.semantics.type_checker import SemanticError, TypeChecker
+
+    with tempfile.TemporaryDirectory() as tmp:
+      mod_path = os.path.join(tmp, "const_mod.sp")
+      with open(mod_path, "w") as f:
+        f.write(
+          """
+          export { Box, CONST_BOX, CONST_ARR }
+          struct Box { var x: int = 1; }
+          impl Box { var func bump() { self.x += 1; } }
+          let CONST_BOX: Box = Box { x = 1 };
+          let CONST_ARR: [int] = [1, 2];
+          """
+        )
+      main_path = os.path.join(tmp, "main.sp")
+      for bad_stmt, expected in (
+        ("const_mod.CONST_BOX.bump();", "constant variable"),
+        ("const_mod.CONST_ARR.push(99);", "constant variable"),
+        ("mutate(const_mod.CONST_BOX);", "constant variable"),
+      ):
+        src = f"""
+        import const_mod;
+        func mutate(var b: const_mod.Box) {{ b.x = 99; }}
+        func main() {{ {bad_stmt} }}
+        """
+        stream = CommonTokenStream(SapphireLexer(InputStream(src)))
+        parser = SapphireParser(stream)
+        tree = parser.program()
+        self.assertEqual(parser.getNumberOfSyntaxErrors(), 0)
+        ast = ASTBuilder().visit(tree)
+        checker = TypeChecker(source_file_path=main_path)
+        with self.assertRaises(SemanticError) as ctx:
+          checker.check(ast)
+        self.assertIn(expected, str(ctx.exception).lower())
+
+  def test_sem26_coroutine_step_and_reset_mutability_checks(self):
+    coro_def = """
+    func gen(): Coroutine<int> { yield 1; }
+    """
+    self._expect_error(
+      coro_def + "func bad() { let c = gen(); let _ = c.step(); }",
+      "constant variable 'c'",
+    )
+    self._expect_error(
+      coro_def + "func bad() { let c = gen(); c.reset(); }",
+      "constant variable 'c'",
+    )
+    self._expect_error(
+      coro_def
+      + """
+      struct Wrap { let co: Coroutine<int>; }
+      func bad() { var w = Wrap { co = gen() }; let _ = w.co.step(); }
+      """,
+      "constant field 'co' of 'Wrap'",
+    )
+    self._expect_error(
+      coro_def
+      + """
+      func bad() {
+        var c = gen();
+        let sr = SharedRef(move c);
+        let _ = sr.step();
+      }
+      """,
+      "SharedRef",
+    )
+    self._expect_error(
+      coro_def
+      + """
+      func bad() {
+        var c = gen();
+        let sr = SharedRef(move c);
+        sr.reset();
+      }
+      """,
+      "SharedRef",
+    )
+    # Mutable var coroutine + read-only is_done() on let remain valid
+    self._check(
+      coro_def
+      + """
+      func ok() {
+        var c = gen();
+        let _ = c.step();
+        c.reset();
+        let c2 = gen();
+        let _ = c2.is_done();
+      }
+      """
+    )
+
+  def test_sem9_match_block_arm_closure_stack_borrow_escape(self):
+    self._expect_error(
+      """
+      struct Box { var v: int; }
+      func escape(flag: bool): () -> int {
+        let b = Box { v = 42 };
+        return match flag {
+          true -> { let f = () -> b.v; yield f; },
+          false -> () -> 0,
+        };
+      }
+      """,
+      "capturing local variable 'b'",
+    )
+
+    self._expect_error(
+      """
+      struct Box { var v: int; }
+      func escape_while(flag: bool): () -> int {
+        let b = Box { v = 42 };
+        return match flag {
+          true -> { while true { let f = () -> b.v; yield f; } yield () -> 0; },
+          false -> () -> 0,
+        };
+      }
+      """,
+      "capturing local variable 'b'",
+    )
+
+  def test_sem10_closure_factory_callee_and_var_param_sink_escape(self):
+    self._expect_error(
+      """
+      func escape(): () -> int {
+        var x = 42;
+        let make = () -> () -> int { return () -> x; };
+        return make();
+      }
+      """,
+      "capturing local variable 'x'",
+    )
+
+    self._expect_error(
+      """
+      struct Box { var v: int; }
+      func leak(b: Box, var out: [() -> int]) {
+        out.push(() -> b.v);
+      }
+      """,
+      "cannot escape",
+    )
+
+  def test_sem13_stored_closure_and_proto_clone_aliasing(self):
+    self._expect_error(
+      """
+      struct Box { var v: int; }
+      struct Holder { var cb: (Box) -> void; }
+      func bad() {
+        var b = Box { v = 1 };
+        let h = Holder { cb = (x: Box) -> void { b.v = 99; } };
+        h.cb(b);
+      }
+      """,
+      "aliasing",
+    )
+
+    self._expect_error(
+      """
+      struct Box { var v: int; }
+      func bad() {
+        var b = Box { v = 1 };
+        let cbs = [(x: Box) -> void { b.v = 99; }];
+        cbs[0](b);
+      }
+      """,
+      "aliasing",
+    )
+
+    self._expect_error(
+      """
+      proto Goblin { var hp: int = 10; }
+      struct Holder { var g: Goblin; }
+      func collide(var a: Goblin, h: Holder) { a.hp = 1; }
+      func bad() {
+        var a = Arena();
+        var base = Goblin { hp = 10 } in a;
+        let child = clone base in a;
+        let holder = Holder { g = child };
+        collide(base, holder);
+      }
+      """,
+      "aliasing",
+    )
+
+    self._expect_error(
+      """
+      proto Goblin { var hp: int = 10; }
+      func collide(var a: Goblin, b: Goblin) { a.hp = 1; }
+      func bad() {
+        var a = Arena();
+        var base = Goblin { hp = 10 } in a;
+        let child = clone base in a;
+        let clones = [child];
+        collide(base, clones[0]);
+      }
+      """,
+      "aliasing",
+    )
+
+    self._expect_error(
+      """
+      proto Goblin { var hp: int = 10; }
+      struct Holder { var g: Goblin; }
+      func collide(var a: Goblin, h: Holder) { a.hp = 1; }
+      func bad() {
+        var a = Arena();
+        var base = Goblin { hp = 10 } in a;
+        let child = clone base in a;
+        collide(base, Holder { g = child });
+      }
+      """,
+      "aliasing",
+    )
+
+  def test_projected_self_field_receiver_borrows_disjoint_vs_overlapping(self):
+    # Disjoint self-field mutation while passing a `guard let` borrow from
+    # another field of `self` is allowed.
+    self._check(
+      """
+      struct Scene { var title: String; }
+      struct Engine {
+        var scenes: [String: Scene];
+        var count: int = 0;
+      }
+      impl Engine {
+        var func _record(s: Scene) {
+          self.count += 1;
+        }
+        var func run(id: String) {
+          guard let scene ?= self.scenes.get(id) else { return; }
+          self._record(scene);
+        }
+      }
+      """
+    )
+
+    # Overlapping self-field mutation while passing a `guard let` borrow from
+    # the same field is rejected.
+    self._expect_error(
+      """
+      struct Scene { var title: String; }
+      struct Engine {
+        var scenes: [String: Scene];
+        var count: int = 0;
+      }
+      impl Engine {
+        var func _clear_scenes(s: Scene) {
+          self.scenes.clear();
+          self.count += 1;
+        }
+        var func run(id: String) {
+          guard let scene ?= self.scenes.get(id) else { return; }
+          self._clear_scenes(scene);
+        }
+      }
+      """,
+      "aliasing",
+    )
+
+    # Direct field-vs-method overlap still emits field aliasing conflict.
+    self._expect_error(
+      """
+      struct Box { var v: int; }
+      struct Pair { var a: Box; var b: Box; }
+      impl Pair {
+        var func touch_both(other: Box) {
+          self.a.v += other.v;
+          self.b.v += 1;
+        }
+        var func bad() {
+          self.touch_both(self.a);
+        }
+      }
+      """,
+      "aliasing",
+    )
+
 
 if __name__ == "__main__":
   unittest.main()

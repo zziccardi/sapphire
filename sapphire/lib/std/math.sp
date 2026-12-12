@@ -3,6 +3,18 @@
  * Provides generic mathematical functions for numeric types (int and float).
  */
 
+export {
+  abs,
+  sqrt,
+  min,
+  max,
+  safe_div,
+  log,
+  pow,
+  ceil,
+  floor,
+}
+
 func abs<T>(x: T): T {
   if x < 0 {
     return -x;

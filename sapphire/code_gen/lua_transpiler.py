@@ -415,6 +415,9 @@ class LuaTranspiler(
           self.emit(f'_M["{sym}"] = {sym_ref}')
       self.newline()
       self.emit("return _M")
+    elif not self.dev_mode:
+      self.newline()
+      self.emit('if select("#", ...) > 0 then return {} end')
 
     return self.get_output()
 

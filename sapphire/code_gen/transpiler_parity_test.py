@@ -887,7 +887,7 @@ class SemanticParityTest(unittest.TestCase):
       s += "there";
       let s2 = f"sum={1 + 2}:{false}";
 
-      let h = Holder {
+      var h = Holder {
         cb = (x: int) -> x * 3,
         co = gen(10),
         opt_val = 5

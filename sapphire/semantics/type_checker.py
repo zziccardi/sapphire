@@ -46,7 +46,6 @@ from sapphire.semantics.symbol_table import (
   NoneType,
   OptionalType,
   PrimitiveType,
-  RefType,
   SharedRefType,
   StructType,
   SymbolTable,
@@ -430,31 +429,15 @@ class TypeChecker(
     node: ASTNode,
     skip_outermost: bool = False,
   ) -> tuple[str, str] | None:
-    """Walks an lvalue chain and returns `(field_name, struct_name)` for any
-    `let`
-    field.
+    """Walks an lvalue chain and returns `(field_name, owner_label)` for any
+    immutable field, `static let` field, non-mutable imported module export, or
+    read-only `__proto__`.
     """
-    curr: Any = node
-    first = True
-    while curr is not None:
-      if isinstance(curr, MemberAccessNode):
-        if not (first and skip_outermost):
-          recv_type = self.node_types.get(curr.receiver)
-          if isinstance(recv_type, OptionalType):
-            recv_type = recv_type.base_type
-          if isinstance(recv_type, RefType):
-            recv_type = recv_type.inner_type
-          if isinstance(recv_type, StructType):
-            field = recv_type.fields.get(curr.member)
-            if field and not field.is_mutable:
-              return (curr.member, recv_type.name)
-        curr = curr.receiver
-      elif isinstance(curr, IndexExprNode):
-        curr = curr.array
-      else:
-        break
-      first = False
-    return None
+    from sapphire.semantics.borrow_checker import BorrowChecker
+
+    return BorrowChecker.find_immutable_target_in_chain(
+      self, node, skip_outermost=skip_outermost
+    )
 
   def canonicalize_lvalue_path(
     self, root: str, path: list[str]
@@ -510,10 +493,12 @@ class TypeChecker(
     path: list[str],
     require_write: bool = True,
     accessing_symbol: str | None = None,
+    for_move: bool = False,
   ) -> FrozenLvalue | None:
     """Returns the FrozenLvalue entry overlapping `(root, path)`, if any."""
     from sapphire.semantics.borrow_checker import BorrowChecker
 
+    is_move_check = for_move or isinstance(self._current_node, MoveNode)
     accessor = root if accessing_symbol is None else accessing_symbol
     canon_root, canon_path = self.canonicalize_lvalue_path(root, path)
     scope = self.symbol_table.current_scope
@@ -522,6 +507,8 @@ class TypeChecker(
       all_frozen.extend(scope.frozen_lvalues)
       scope = scope.parent
     for entry in all_frozen:
+      if entry.kind == "stack_borrow_move_only" and not is_move_check:
+        continue
       if not require_write and not entry.is_mutable:
         continue
       if self._is_accessed_via_freeze_holder(accessor, entry):
@@ -538,10 +525,15 @@ class TypeChecker(
     path: list[str],
     require_write: bool = True,
     accessing_symbol: str | None = None,
+    for_move: bool = False,
   ) -> str | None:
     """Returns freeze reason if lvalue path overlaps with a frozen lvalue."""
     entry = self.get_frozen_lvalue(
-      root, path, require_write=require_write, accessing_symbol=accessing_symbol
+      root,
+      path,
+      require_write=require_write,
+      accessing_symbol=accessing_symbol,
+      for_move=for_move,
     )
     return entry.reason if entry is not None else None
 
@@ -584,6 +576,14 @@ class TypeChecker(
         f"'{frozen.root}.filter(fn, in_place = true)'. To spawn or insert "
         "elements, stage them in a separate array and append after the loop."
       )
+    if frozen.kind == "coroutine_borrow":
+      holder = (
+        f"'{frozen.holder_name}'" if frozen.holder_name else "a coroutine"
+      )
+      return (
+        f"Coroutine {holder} holds a live borrow of '{frozen.root}'. "
+        f"Finish stepping {holder} before mutating or moving '{frozen.root}'."
+      )
     holder_desc = (
       f"'{frozen.holder_name}'"
       if frozen.holder_name
@@ -625,15 +625,32 @@ class TypeChecker(
       )
       if last_span is not None:
         spans.append(last_span)
-    elif frozen.kind in ("if_var", "guard_var"):
+    elif frozen.kind in ("if_var", "guard_var", "if_let", "guard_let"):
       holder = f"'{frozen.holder_name}'" if frozen.holder_name else "unwrap"
+      label = (
+        "mutable unwrap"
+        if frozen.kind in ("if_var", "guard_var")
+        else "unwrap"
+      )
       bind_span = self.make_related_span(
-        f"mutable unwrap {holder} created here", frozen.bind_node
+        f"{label} {holder} created here", frozen.bind_node
       )
       if bind_span is not None:
         spans.append(bind_span)
       last_span = self.make_related_span(
-        f"mutable unwrap {holder} last used here", frozen.last_use_node
+        f"{label} {holder} last used here", frozen.last_use_node
+      )
+      if last_span is not None:
+        spans.append(last_span)
+    elif frozen.kind == "coroutine_borrow":
+      holder = f"'{frozen.holder_name}'" if frozen.holder_name else "coroutine"
+      bind_span = self.make_related_span(
+        f"coroutine {holder} borrowed '{frozen.root}' here", frozen.bind_node
+      )
+      if bind_span is not None:
+        spans.append(bind_span)
+      last_span = self.make_related_span(
+        f"coroutine {holder} last used here", frozen.last_use_node
       )
       if last_span is not None:
         spans.append(last_span)
@@ -793,6 +810,19 @@ class TypeChecker(
             "of a field or collection index.",
             node=diag_node,
           )
+      else:
+        from sapphire.semantics.collection_checker import CollectionChecker
+
+        mo_get_type = CollectionChecker.is_move_only_borrowed_get(
+          self, expr_node
+        )
+        if mo_get_type is not None:
+          self.error(
+            f"Cannot copy or take ownership of move-only element of type "
+            f"'{mo_get_type}' from '.get()'; use 'if let' / 'if var' to "
+            "borrow or '.pop()' / '.remove()' to transfer ownership.",
+            node=diag_node,
+          )
     elif expr_type.is_shared_ref_lvalue_type():
       if isinstance(expr_node, IdentifierNode) and not isinstance(
         expr_node, MoveNode
@@ -851,6 +881,11 @@ class TypeChecker(
       return "borrowed unwrap binding"
     if sym.scope_defined is None or sym.scope_defined.parent is None:
       return "module-level global"
+    freeze_reason = self.get_frozen_lvalue_reason(
+      expr_node.name, [], for_move=True
+    )
+    if freeze_reason is not None:
+      return f"frozen variable ({freeze_reason})"
     if (
       isinstance(self.current_function, FunctionSymbol)
       and self.current_function.name == "<lambda>"
@@ -880,7 +915,10 @@ class TypeChecker(
       return False
     if sym.scope_defined is None or sym.scope_defined.parent is None:
       return False
-    if self.get_frozen_lvalue_reason(expr_node.name, []) is not None:
+    if (
+      self.get_frozen_lvalue_reason(expr_node.name, [], for_move=True)
+      is not None
+    ):
       return False
     if (
       isinstance(self.current_function, FunctionSymbol)

@@ -22,6 +22,7 @@ from sapphire.parser.ast import (
   ExprStmtNode,
   ForNode,
   GuardStmtNode,
+  HeaderBindingNode,
   IdentifierNode,
   IfNode,
   IndexExprNode,
@@ -36,6 +37,7 @@ from sapphire.parser.ast import (
   TernaryExprNode,
   UnaryOpNode,
   VarDeclNode,
+  WhileNode,
   YieldNode,
 )
 from sapphire.semantics.symbol_table import (
@@ -52,6 +54,7 @@ from sapphire.semantics.symbol_table import (
   PrimitiveType,
   RangeType,
   RefType,
+  Scope,
   SharedRefType,
   StringType,
   StructType,
@@ -137,17 +140,6 @@ class ArenaChecker:
     if isinstance(type_obj, TraitType):
       return type_obj.is_arena_safe
     if isinstance(type_obj, FunctionType):
-      if is_box_check:
-        return any(
-          ArenaChecker.type_can_hold_arena_ref(
-            rt,
-            seen,
-            is_box_check=True,
-            symbol_table=symbol_table,
-            checker=checker,
-          )
-          for rt in type_obj.return_types
-        )
       return True
     if isinstance(type_obj, OptionalType):
       return ArenaChecker.type_can_hold_arena_ref(
@@ -616,13 +608,47 @@ class ArenaChecker:
     return []
 
   @staticmethod
+  def _check_arena_frozen(
+    symbol_table: SymbolTable,
+    arena_expr: ASTNode,
+    error_callback: Callable[[str], None],
+    checker: Any,
+  ) -> bool:
+    """Rejects allocating into an Arena whose root/path is currently frozen."""
+    if checker is None or not hasattr(checker, "get_frozen_lvalue"):
+      return False
+    lval_path = ArenaChecker.get_lvalue_path(symbol_table, arena_expr)
+    if lval_path is None:
+      return False
+    f_root, f_path = lval_path
+    frozen = checker.get_frozen_lvalue(f_root, f_path)
+    if frozen is None:
+      return False
+    msg = (
+      f"Cannot allocate into Arena '{f_root}' while it is frozen "
+      f"({frozen.reason})."
+    )
+    if hasattr(checker, "error"):
+      checker.error(
+        msg,
+        node=arena_expr,
+        code="E_FROZEN_LVALUE",
+        hint=checker.format_frozen_lvalue_hint(frozen),
+        related=checker.build_frozen_lvalue_related(frozen),
+      )
+    else:
+      error_callback(msg)
+    return True
+
+  @staticmethod
   def validate_arena_mutability(
     symbol_table: SymbolTable,
     arena_expr: ASTNode,
     error_callback: Callable[[str], None],
     checker: Any = None,
   ) -> None:
-    """Enforces that `in <arena>` targets a mutable, non-moved Arena."""
+    """Enforces that `in <arena>` targets a mutable, non-moved, unfrozen Arena.
+    """
     if isinstance(arena_expr, MoveNode):
       error_callback(f"Cannot allocate into moved Arena '{arena_expr.name}'.")
       return
@@ -636,11 +662,16 @@ class ArenaChecker:
       if isinstance(sym, VariableSymbol):
         if sym.is_moved:
           error_callback(f"Cannot allocate into moved Arena '{sym.name}'.")
-        elif not sym.is_mutable:
+          return
+        if not sym.is_mutable:
           error_callback(
             f"Cannot allocate into immutable Arena '{sym.name}'; "
             f"declare it with 'var'."
           )
+          return
+      ArenaChecker._check_arena_frozen(
+        symbol_table, arena_expr, error_callback, checker
+      )
       return
     if isinstance(arena_expr, (MemberAccessNode, IndexExprNode)):
       root = ArenaChecker.get_root_identifier(arena_expr)
@@ -667,6 +698,21 @@ class ArenaChecker:
         curr: Any = arena_expr
         while curr is not None:
           if isinstance(curr, MemberAccessNode):
+            if isinstance(curr.receiver, IdentifierNode):
+              from sapphire.semantics.symbol_table import ModuleSymbol
+
+              mod_sym = symbol_table.lookup(curr.receiver.name)
+              if isinstance(mod_sym, ModuleSymbol):
+                exp_sym = mod_sym.lookup_export(curr.member)
+                if (
+                  isinstance(exp_sym, VariableSymbol)
+                  and not exp_sym.is_mutable
+                ):
+                  error_callback(
+                    f"Cannot allocate into immutable Arena '{curr.member}' "
+                    f"from module '{mod_sym.name}'; declare it with 'var'."
+                  )
+                  return
             recv_type = checker.node_types.get(curr.receiver)
             if isinstance(recv_type, OptionalType):
               recv_type = recv_type.base_type
@@ -680,11 +726,21 @@ class ArenaChecker:
                   f"'{curr.member}'; declare it with 'var'."
                 )
                 return
+              s_field = recv_type.get_static_field(curr.member, symbol_table)
+              if s_field and not s_field.is_mutable:
+                error_callback(
+                  f"Cannot allocate into immutable Arena field "
+                  f"'{curr.member}'; declare it with 'var'."
+                )
+                return
             curr = curr.receiver
           elif isinstance(curr, IndexExprNode):
             curr = curr.array
           else:
             break
+      ArenaChecker._check_arena_frozen(
+        symbol_table, arena_expr, error_callback, checker
+      )
       return
     error_callback(
       "Arena allocation target must be a mutable 'var' Arena variable, "
@@ -693,11 +749,33 @@ class ArenaChecker:
 
   @staticmethod
   def _collect_lambda_capture_dep_entries(
-    symbol_table: SymbolTable, lambda_node: LambdaNode
+    symbol_table: SymbolTable,
+    lambda_node: LambdaNode,
+    *,
+    local_deps: dict[str, list[tuple[str, int, Any]]] | None = None,
+    local_arena_syms: dict[str, VariableSymbol] | None = None,
   ) -> list[tuple[str, int, Any]]:
     """Collects arena dep entries for outer variables captured in a lambda."""
     local_names: set[str] = {p.name for p in lambda_node.parameters}
     deps: list[tuple[str, int, Any]] = []
+
+    def _record_arena_expr(arena_expr: ASTNode | None) -> None:
+      if arena_expr is None:
+        return
+      root = ArenaChecker.get_root_identifier(arena_expr)
+      if root is not None and root.name in local_names:
+        return
+      if (
+        root is not None
+        and local_arena_syms is not None
+        and root.name in local_arena_syms
+      ):
+        a_sym = local_arena_syms[root.name]
+        deps.append((a_sym.name, a_sym.arena_generation, a_sym))
+        return
+      resolved = ArenaChecker._resolve_arena_target(symbol_table, arena_expr)
+      if resolved is not None:
+        deps.append((resolved[0], resolved[2], resolved[1]))
 
     def walk(node: Any) -> None:
       if node is None:
@@ -757,11 +835,31 @@ class ArenaChecker:
         for name in node.names:
           local_names.add(name)
         return
+      if isinstance(node, StructInitializerNode):
+        _record_arena_expr(node.arena_expr)
+        for arg in node.fields:
+          walk(arg.expr)
+        return
+      if isinstance(node, CloneNode):
+        _record_arena_expr(node.arena_expr)
+        walk(node.expr)
+        walk(node.initializer_block)
+        return
       if isinstance(node, (IdentifierNode, MoveNode)):
         if node.name not in local_names:
+          if local_deps is not None and node.name in local_deps:
+            deps.extend(local_deps[node.name])
+            return
+          if local_arena_syms is not None and node.name in local_arena_syms:
+            a_sym = local_arena_syms[node.name]
+            deps.append((a_sym.name, a_sym.arena_generation, a_sym))
+            return
           sym = symbol_table.lookup(node.name)
           if isinstance(sym, VariableSymbol):
             deps.extend(ArenaChecker.get_symbol_dep_entries(sym))
+            if ArenaChecker.type_owns_arena(sym.symbol_type, symbol_table):
+              owner = ArenaChecker._follow_arena_owner(sym)
+              deps.append((owner.name, owner.arena_generation, owner))
         return
       if isinstance(node, LambdaNode):
         # Nested lambda: check its captures avoiding its own params
@@ -815,46 +913,344 @@ class ArenaChecker:
     return _dedup_dep_entries(out)
 
   @staticmethod
-  def _collect_match_arena_dep_entries(
-    symbol_table: SymbolTable, node: MatchExprNode, checker: Any
-  ) -> list[tuple[str, int, Any]]:
-    """Collects arena dep entries across value-producing branches of `match`."""
+  def record_match_yield_arena_deps(
+    checker: Any, yield_node: YieldNode
+  ) -> None:
+    """Records arena deps for a `match` arm `YieldNode` while in its active
+    scope so downstream checks retain arm-local binding dependencies (SEM-9).
+    """
     deps: list[tuple[str, int, Any]] = []
+    for yexpr in yield_node.expressions or []:
+      deps.extend(
+        ArenaChecker.collect_arena_dep_entries(
+          checker.symbol_table, yexpr, checker
+        )
+      )
+    store = getattr(checker.context, "yield_arena_deps", None)
+    if store is None:
+      store = {}
+      checker.context.yield_arena_deps = store
+    store[yield_node] = _dedup_dep_entries(deps)
 
-    def walk_stmt(stmt: Any) -> None:
+  @staticmethod
+  def _collect_match_arena_dep_entries(
+    symbol_table: SymbolTable,
+    node: MatchExprNode,
+    checker: Any,
+    *,
+    outer_local_deps: dict[str, list[tuple[str, int, Any]]] | None = None,
+    outer_local_arenas: dict[str, VariableSymbol] | None = None,
+  ) -> list[tuple[str, int, Any]]:
+    """Collects arena dep entries across value-producing branches of `match`,
+    preserving arm-local bindings, arm-local arenas, and `while`/`for`/`guard`
+    yields.
+    """
+    deps: list[tuple[str, int, Any]] = []
+    recorded_yields: dict[ASTNode, list[tuple[str, int, Any]]] = (
+      getattr(checker.context, "yield_arena_deps", {})
+      if checker is not None
+      else {}
+    )
+
+    def _is_arena_expr(expr: Any) -> bool:
+      if (
+        isinstance(expr, CallNode)
+        and isinstance(expr.callee, IdentifierNode)
+        and expr.callee.name == "Arena"
+      ):
+        return True
+      if checker is not None:
+        expr_t = checker.node_types.get(expr)
+        if expr_t is not None and ArenaChecker.type_owns_arena(
+          expr_t, symbol_table
+        ):
+          return True
+      return False
+
+    def _resolve_expr_deps(
+      expr: Any,
+      local_deps: dict[str, list[tuple[str, int, Any]]],
+      local_arenas: dict[str, VariableSymbol],
+    ) -> list[tuple[str, int, Any]]:
+      if expr is None:
+        return []
+      if isinstance(expr, (IdentifierNode, MoveNode)):
+        if expr.name in local_deps:
+          entries = list(local_deps[expr.name])
+          if isinstance(expr, MoveNode) and expr.name in local_arenas:
+            a_sym = local_arenas[expr.name]
+            out: list[tuple[str, int, Any]] = []
+            for n, g, s in entries:
+              if s is a_sym and g == a_sym.arena_generation:
+                out.append((_SELF_OWNED_SENTINEL, 0, None))
+              else:
+                out.append((n, g, s))
+            return _dedup_dep_entries(out)
+          return entries
+        if expr.name in local_arenas:
+          return []
+        return ArenaChecker.collect_arena_dep_entries(
+          symbol_table, expr, checker
+        )
+      if isinstance(expr, StructInitializerNode):
+        res: list[tuple[str, int, Any]] = []
+        if expr.arena_expr is not None:
+          root = ArenaChecker.get_root_identifier(expr.arena_expr)
+          if root is not None and root.name in local_arenas:
+            a_sym = local_arenas[root.name]
+            res.append((a_sym.name, a_sym.arena_generation, a_sym))
+          else:
+            resolved = ArenaChecker._resolve_arena_target(
+              symbol_table, expr.arena_expr
+            )
+            if resolved is not None:
+              res.append((resolved[0], resolved[2], resolved[1]))
+        for arg in expr.fields:
+          res.extend(_resolve_expr_deps(arg.expr, local_deps, local_arenas))
+        return _dedup_dep_entries(res)
+      if isinstance(expr, CloneNode):
+        res = _resolve_expr_deps(expr.expr, local_deps, local_arenas)
+        if expr.arena_expr is not None:
+          root = ArenaChecker.get_root_identifier(expr.arena_expr)
+          if root is not None and root.name in local_arenas:
+            a_sym = local_arenas[root.name]
+            res.append((a_sym.name, a_sym.arena_generation, a_sym))
+          else:
+            resolved = ArenaChecker._resolve_arena_target(
+              symbol_table, expr.arena_expr
+            )
+            if resolved is not None:
+              res.append((resolved[0], resolved[2], resolved[1]))
+        if expr.initializer_block:
+          res.extend(
+            ArenaChecker._collect_clone_init_dep_entries(
+              symbol_table, expr.initializer_block, checker
+            )
+          )
+        return _dedup_dep_entries(res)
+      if isinstance(expr, LambdaNode):
+        return ArenaChecker._collect_lambda_capture_dep_entries(
+          symbol_table,
+          expr,
+          local_deps=local_deps,
+          local_arena_syms=local_arenas,
+        )
+      if isinstance(expr, MemberAccessNode):
+        return _resolve_expr_deps(expr.receiver, local_deps, local_arenas)
+      if isinstance(expr, IndexExprNode):
+        return _resolve_expr_deps(expr.array, local_deps, local_arenas)
+      if isinstance(expr, ArrayLiteralNode):
+        res = []
+        for elem in expr.elements:
+          res.extend(_resolve_expr_deps(elem, local_deps, local_arenas))
+        return _dedup_dep_entries(res)
+      if isinstance(expr, MapLiteralNode):
+        res = []
+        for entry in expr.entries:
+          res.extend(_resolve_expr_deps(entry.key, local_deps, local_arenas))
+          res.extend(_resolve_expr_deps(entry.value, local_deps, local_arenas))
+        return _dedup_dep_entries(res)
+      if isinstance(expr, TernaryExprNode):
+        return _dedup_dep_entries(
+          _resolve_expr_deps(expr.true_expr, local_deps, local_arenas)
+          + _resolve_expr_deps(expr.false_expr, local_deps, local_arenas)
+        )
+      if isinstance(expr, BinaryOpNode):
+        if expr.op == "??":
+          return _dedup_dep_entries(
+            _resolve_expr_deps(expr.left, local_deps, local_arenas)
+            + _resolve_expr_deps(expr.right, local_deps, local_arenas)
+          )
+        return []
+      if isinstance(expr, (CopyNode, UnaryOpNode, CastExprNode)):
+        return _resolve_expr_deps(expr.expr, local_deps, local_arenas)
+      if isinstance(expr, MatchExprNode):
+        return ArenaChecker._collect_match_arena_dep_entries(
+          symbol_table,
+          expr,
+          checker,
+          outer_local_deps=local_deps,
+          outer_local_arenas=local_arenas,
+        )
+      if isinstance(expr, CallNode):
+        if (
+          isinstance(expr.callee, IdentifierNode)
+          and expr.callee.name == "Arena"
+        ):
+          return []
+        res = ArenaChecker.collect_arena_dep_entries(
+          symbol_table, expr, checker
+        )
+        if isinstance(expr.callee, MemberAccessNode):
+          res.extend(
+            _resolve_expr_deps(expr.callee.receiver, local_deps, local_arenas)
+          )
+          recv_root = ArenaChecker.get_root_identifier(expr.callee.receiver)
+          if recv_root is not None and recv_root.name in local_arenas:
+            a_sym = local_arenas[recv_root.name]
+            res.append((a_sym.name, a_sym.arena_generation, a_sym))
+        else:
+          res.extend(_resolve_expr_deps(expr.callee, local_deps, local_arenas))
+        for arg in expr.arguments:
+          res.extend(_resolve_expr_deps(arg.expr, local_deps, local_arenas))
+          arg_root = ArenaChecker.get_root_identifier(arg.expr)
+          if (
+            arg_root is not None
+            and not isinstance(arg.expr, MoveNode)
+            and arg_root.name in local_arenas
+          ):
+            a_sym = local_arenas[arg_root.name]
+            res.append((a_sym.name, a_sym.arena_generation, a_sym))
+        return _dedup_dep_entries(res)
+      return ArenaChecker.collect_arena_dep_entries(symbol_table, expr, checker)
+
+    def walk_stmt(
+      stmt: Any,
+      local_deps: dict[str, list[tuple[str, int, Any]]],
+      local_arenas: dict[str, VariableSymbol],
+      arm_scope: Scope,
+    ) -> None:
       if stmt is None:
         return
       if isinstance(stmt, BlockNode):
+        block_deps = {k: list(v) for k, v in local_deps.items()}
+        block_arenas = dict(local_arenas)
+        child_scope = Scope(parent=arm_scope)
         for s in stmt.statements:
-          walk_stmt(s)
-      elif isinstance(stmt, IfNode):
-        walk_stmt(stmt.then_block)
-        walk_stmt(stmt.else_block)
-      elif isinstance(stmt, MatchExprNode):
-        for sub_case in stmt.cases:
-          if isinstance(sub_case.body, BlockNode):
-            walk_stmt(sub_case.body)
-          else:
-            deps.extend(
-              ArenaChecker.collect_arena_dep_entries(
-                symbol_table, sub_case.body, checker
-              )
-            )
-      elif isinstance(stmt, YieldNode):
-        for yexpr in stmt.expressions:
-          deps.extend(
-            ArenaChecker.collect_arena_dep_entries(symbol_table, yexpr, checker)
+          walk_stmt(s, block_deps, block_arenas, child_scope)
+        return
+      if isinstance(stmt, VarDeclNode):
+        for i, name in enumerate(stmt.names):
+          init_expr = (
+            stmt.exprs[0]
+            if len(stmt.exprs) == 1
+            else (stmt.exprs[i] if i < len(stmt.exprs) else None)
           )
-
-    for case in node.cases:
-      if isinstance(case.body, BlockNode):
-        walk_stmt(case.body)
-      else:
+          if init_expr is not None:
+            local_deps[name] = _resolve_expr_deps(
+              init_expr, local_deps, local_arenas
+            )
+            if _is_arena_expr(init_expr):
+              synth = VariableSymbol(name, ArenaType(), is_mutable=True)
+              synth.scope_defined = arm_scope
+              local_arenas[name] = synth
+          else:
+            local_deps[name] = []
+        return
+      if isinstance(stmt, AssignmentNode):
+        for i, target in enumerate(stmt.targets):
+          rhs = (
+            stmt.exprs[0]
+            if len(stmt.exprs) == 1
+            else (stmt.exprs[i] if i < len(stmt.exprs) else None)
+          )
+          if rhs is None:
+            continue
+          rhs_deps = _resolve_expr_deps(rhs, local_deps, local_arenas)
+          if isinstance(target, IdentifierNode):
+            if target.name in local_deps:
+              local_deps[target.name] = rhs_deps
+          else:
+            t_root = ArenaChecker.get_root_identifier(target)
+            if t_root is not None and t_root.name in local_deps:
+              local_deps[t_root.name] = _dedup_dep_entries(
+                local_deps[t_root.name] + rhs_deps
+              )
+        return
+      if isinstance(stmt, ExprStmtNode):
+        if isinstance(stmt.expr, CallNode) and isinstance(
+          stmt.expr.callee, MemberAccessNode
+        ):
+          r_root = ArenaChecker.get_root_identifier(stmt.expr.callee.receiver)
+          if r_root is not None and r_root.name in local_deps:
+            added: list[tuple[str, int, Any]] = []
+            for arg in stmt.expr.arguments:
+              added.extend(
+                _resolve_expr_deps(arg.expr, local_deps, local_arenas)
+              )
+            if added:
+              local_deps[r_root.name] = _dedup_dep_entries(
+                local_deps[r_root.name] + added
+              )
+        return
+      if isinstance(stmt, IfNode):
+        then_deps = {k: list(v) for k, v in local_deps.items()}
+        then_arenas = dict(local_arenas)
+        then_scope = Scope(parent=arm_scope)
+        for b in stmt.bindings:
+          b_deps = _resolve_expr_deps(b.expr, then_deps, then_arenas)
+          for n in b.let_names or [b.let_name]:
+            then_deps[n] = list(b_deps)
+            if _is_arena_expr(b.expr):
+              synth = VariableSymbol(n, ArenaType(), is_mutable=b.is_mutable)
+              synth.scope_defined = then_scope
+              then_arenas[n] = synth
+        walk_stmt(stmt.then_block, then_deps, then_arenas, then_scope)
+        walk_stmt(stmt.else_block, local_deps, local_arenas, arm_scope)
+        return
+      if isinstance(stmt, GuardStmtNode):
+        else_deps = {k: list(v) for k, v in local_deps.items()}
+        else_arenas = dict(local_arenas)
+        for c in stmt.clauses:
+          if c.binding is not None:
+            b = c.binding
+            b_deps = _resolve_expr_deps(b.expr, local_deps, local_arenas)
+            for n in b.let_names or [b.let_name]:
+              local_deps[n] = list(b_deps)
+              if _is_arena_expr(b.expr):
+                synth = VariableSymbol(n, ArenaType(), is_mutable=b.is_mutable)
+                synth.scope_defined = arm_scope
+                local_arenas[n] = synth
+        walk_stmt(
+          stmt.else_block, else_deps, else_arenas, Scope(parent=arm_scope)
+        )
+        return
+      if isinstance(stmt, WhileNode):
+        walk_stmt(stmt.block, local_deps, local_arenas, Scope(parent=arm_scope))
+        return
+      if isinstance(stmt, ForNode):
+        loop_deps = {k: list(v) for k, v in local_deps.items()}
+        loop_arenas = dict(local_arenas)
+        iter_deps = _resolve_expr_deps(stmt.iterable, local_deps, local_arenas)
+        if stmt.key_var:
+          loop_deps[stmt.key_var] = list(iter_deps)
+        if stmt.val_var:
+          loop_deps[stmt.val_var] = list(iter_deps)
+        walk_stmt(stmt.block, loop_deps, loop_arenas, Scope(parent=arm_scope))
+        return
+      if isinstance(stmt, MatchExprNode):
         deps.extend(
-          ArenaChecker.collect_arena_dep_entries(
-            symbol_table, case.body, checker
+          ArenaChecker._collect_match_arena_dep_entries(
+            symbol_table,
+            stmt,
+            checker,
+            outer_local_deps=local_deps,
+            outer_local_arenas=local_arenas,
           )
         )
+        return
+      if isinstance(stmt, YieldNode):
+        if stmt in recorded_yields:
+          deps.extend(recorded_yields[stmt])
+        for yexpr in stmt.expressions:
+          deps.extend(_resolve_expr_deps(yexpr, local_deps, local_arenas))
+
+    base_deps = (
+      {k: list(v) for k, v in outer_local_deps.items()}
+      if outer_local_deps
+      else {}
+    )
+    base_arenas = dict(outer_local_arenas) if outer_local_arenas else {}
+    for case in node.cases:
+      if isinstance(case.body, BlockNode):
+        walk_stmt(
+          case.body,
+          {k: list(v) for k, v in base_deps.items()},
+          dict(base_arenas),
+          Scope(parent=symbol_table.current_scope),
+        )
+      else:
+        deps.extend(_resolve_expr_deps(case.body, base_deps, base_arenas))
     return _dedup_dep_entries(deps)
 
   @staticmethod
@@ -1321,7 +1717,10 @@ class ArenaChecker:
 
   @staticmethod
   def symbol_outlives(
-    target_sym: VariableSymbol, arena_sym: VariableSymbol
+    target_sym: VariableSymbol,
+    arena_sym: VariableSymbol,
+    *,
+    var_sink_outlives_param: bool = False,
   ) -> bool:
     """Returns True if *target_sym* will be destroyed AFTER *arena_sym*."""
     if not target_sym.scope_defined or not arena_sym.scope_defined:
@@ -1330,6 +1729,10 @@ class ArenaChecker:
       target_is_input = target_sym.is_parameter or target_sym.name == "self"
       arena_is_input = arena_sym.is_parameter or arena_sym.name == "self"
       if target_is_input and arena_is_input:
+        if target_sym.is_mutable and not arena_sym.is_mutable:
+          return True
+        if var_sink_outlives_param and target_sym.is_mutable:
+          return True
         return False
       return 0 < target_sym.decl_order < arena_sym.decl_order
     return ArenaChecker.is_descendant_scope(
@@ -1369,8 +1772,143 @@ class ArenaChecker:
         )
 
   @staticmethod
+  def _sym_carries_param_arena_ref(
+    symbol_table: SymbolTable, sym: Any
+  ) -> bool:
+    """Returns True if *sym* is or holds a caller-stack arena/closure param."""
+    if not isinstance(sym, VariableSymbol):
+      return False
+    if sym.has_param_arena_ref:
+      return True
+    if sym.is_parameter or sym.name == "self":
+      if ArenaChecker.type_can_hold_arena_ref(
+        sym.symbol_type, is_box_check=True
+      ):
+        return True
+      if ArenaChecker.type_owns_arena(sym.symbol_type, symbol_table):
+        return True
+    return False
+
+  @staticmethod
+  def _lambda_may_carry_param_arena_ref(
+    symbol_table: SymbolTable,
+    lambda_node: LambdaNode,
+    checker: Any = None,
+    local_tainted: set[str] | None = None,
+  ) -> bool:
+    """Returns True if *lambda_node* captures any param-arena-tainted symbol."""
+    if checker is not None:
+      caps = checker.context.get_closure_captures(lambda_node)
+      if caps is not None:
+        for cap_name in caps.read | caps.mutated:
+          if local_tainted is not None and cap_name in local_tainted:
+            return True
+          if ArenaChecker._sym_carries_param_arena_ref(
+            symbol_table, symbol_table.lookup(cap_name)
+          ):
+            return True
+        return False
+
+    local_names: set[str] = {p.name for p in lambda_node.parameters}
+
+    def walk(node: Any) -> bool:
+      if node is None:
+        return False
+      if isinstance(node, list):
+        return any(walk(item) for item in node)
+      if isinstance(node, BlockNode):
+        saved = set(local_names)
+        try:
+          return walk(node.statements)
+        finally:
+          local_names.clear()
+          local_names.update(saved)
+      if isinstance(node, IfNode):
+        saved = set(local_names)
+        try:
+          for b in node.bindings:
+            if walk(b.expr):
+              return True
+            for n in b.let_names or [b.let_name]:
+              local_names.add(n)
+          if walk(node.condition) or walk(node.then_block):
+            return True
+        finally:
+          local_names.clear()
+          local_names.update(saved)
+        return walk(node.else_block)
+      if isinstance(node, GuardStmtNode):
+        saved_for_else = set(local_names)
+        for c in node.clauses:
+          if c.binding:
+            if walk(c.binding.expr):
+              return True
+            for n in c.binding.let_names or [c.binding.let_name]:
+              local_names.add(n)
+          elif c.condition and walk(c.condition):
+            return True
+        after_guard = set(local_names)
+        local_names.clear()
+        local_names.update(saved_for_else)
+        try:
+          if walk(node.else_block):
+            return True
+        finally:
+          local_names.clear()
+          local_names.update(after_guard)
+        return False
+      if isinstance(node, ForNode):
+        if walk(node.iterable):
+          return True
+        saved = set(local_names)
+        if node.key_var:
+          local_names.add(node.key_var)
+        if node.val_var:
+          local_names.add(node.val_var)
+        try:
+          return walk(node.block)
+        finally:
+          local_names.clear()
+          local_names.update(saved)
+      if isinstance(node, VarDeclNode):
+        if any(walk(e) for e in node.exprs):
+          return True
+        for name in node.names:
+          local_names.add(name)
+        return False
+      if isinstance(node, (IdentifierNode, MoveNode)):
+        if node.name not in local_names:
+          if local_tainted is not None and node.name in local_tainted:
+            return True
+          return ArenaChecker._sym_carries_param_arena_ref(
+            symbol_table, symbol_table.lookup(node.name)
+          )
+        return False
+      if isinstance(node, LambdaNode):
+        saved = set(local_names)
+        for p in node.parameters:
+          local_names.add(p.name)
+        try:
+          return walk(node.body)
+        finally:
+          local_names.clear()
+          local_names.update(saved)
+      if isinstance(node, ASTNode):
+        for f in dataclass_fields(node):
+          v = getattr(node, f.name)
+          if isinstance(v, (ASTNode, list)) and walk(v):
+            return True
+      return False
+
+    return walk(lambda_node.body)
+
+  @staticmethod
   def _expr_may_carry_param_arena_ref(
-    symbol_table: SymbolTable, node: Any, checker: Any = None
+    symbol_table: SymbolTable,
+    node: Any,
+    checker: Any = None,
+    *,
+    _local_tainted: set[str] | None = None,
   ) -> bool:
     """Returns True if *node* may carry a caller-stack arena ref from a param.
     """
@@ -1386,7 +1924,14 @@ class ArenaChecker:
       ):
         return False
 
+    if isinstance(node, LambdaNode):
+      return ArenaChecker._lambda_may_carry_param_arena_ref(
+        symbol_table, node, checker, local_tainted=_local_tainted
+      )
+
     if isinstance(node, (IdentifierNode, MoveNode)):
+      if _local_tainted is not None and node.name in _local_tainted:
+        return True
       sym = symbol_table.lookup(node.name)
       if isinstance(sym, VariableSymbol):
         if sym.has_param_arena_ref:
@@ -1400,7 +1945,7 @@ class ArenaChecker:
     if isinstance(node, StructInitializerNode):
       return any(
         ArenaChecker._expr_may_carry_param_arena_ref(
-          symbol_table, arg.expr, checker
+          symbol_table, arg.expr, checker, _local_tainted=_local_tainted
         )
         for arg in node.fields
       )
@@ -1412,39 +1957,42 @@ class ArenaChecker:
         return False
       if isinstance(node.callee, MemberAccessNode):
         if ArenaChecker._expr_may_carry_param_arena_ref(
-          symbol_table, node.callee.receiver, checker
+          symbol_table,
+          node.callee.receiver,
+          checker,
+          _local_tainted=_local_tainted,
         ):
           return True
       elif ArenaChecker._expr_may_carry_param_arena_ref(
-        symbol_table, node.callee, checker
+        symbol_table, node.callee, checker, _local_tainted=_local_tainted
       ):
         return True
       return any(
         ArenaChecker._expr_may_carry_param_arena_ref(
-          symbol_table, arg.expr, checker
+          symbol_table, arg.expr, checker, _local_tainted=_local_tainted
         )
         for arg in node.arguments
       )
 
     if isinstance(node, (CloneNode, CopyNode)):
       return ArenaChecker._expr_may_carry_param_arena_ref(
-        symbol_table, node.expr, checker
+        symbol_table, node.expr, checker, _local_tainted=_local_tainted
       )
 
     if isinstance(node, MemberAccessNode):
       return ArenaChecker._expr_may_carry_param_arena_ref(
-        symbol_table, node.receiver, checker
+        symbol_table, node.receiver, checker, _local_tainted=_local_tainted
       )
 
     if isinstance(node, IndexExprNode):
       return ArenaChecker._expr_may_carry_param_arena_ref(
-        symbol_table, node.array, checker
+        symbol_table, node.array, checker, _local_tainted=_local_tainted
       )
 
     if isinstance(node, ArrayLiteralNode):
       return any(
         ArenaChecker._expr_may_carry_param_arena_ref(
-          symbol_table, elem, checker
+          symbol_table, elem, checker, _local_tainted=_local_tainted
         )
         for elem in node.elements
       )
@@ -1452,62 +2000,150 @@ class ArenaChecker:
     if isinstance(node, MapLiteralNode):
       return any(
         ArenaChecker._expr_may_carry_param_arena_ref(
-          symbol_table, entry.key, checker
+          symbol_table, entry.key, checker, _local_tainted=_local_tainted
         )
         or ArenaChecker._expr_may_carry_param_arena_ref(
-          symbol_table, entry.value, checker
+          symbol_table, entry.value, checker, _local_tainted=_local_tainted
         )
         for entry in node.entries
       )
 
     if isinstance(node, TernaryExprNode):
       return ArenaChecker._expr_may_carry_param_arena_ref(
-        symbol_table, node.true_expr, checker
+        symbol_table, node.true_expr, checker, _local_tainted=_local_tainted
       ) or ArenaChecker._expr_may_carry_param_arena_ref(
-        symbol_table, node.false_expr, checker
+        symbol_table, node.false_expr, checker, _local_tainted=_local_tainted
       )
 
     if isinstance(node, BinaryOpNode):
       if node.op == "??":
         return ArenaChecker._expr_may_carry_param_arena_ref(
-          symbol_table, node.left, checker
+          symbol_table, node.left, checker, _local_tainted=_local_tainted
         ) or ArenaChecker._expr_may_carry_param_arena_ref(
-          symbol_table, node.right, checker
+          symbol_table, node.right, checker, _local_tainted=_local_tainted
         )
       return False
 
     if isinstance(node, (UnaryOpNode, CastExprNode)):
       return ArenaChecker._expr_may_carry_param_arena_ref(
-        symbol_table, node.expr, checker
+        symbol_table, node.expr, checker, _local_tainted=_local_tainted
       )
 
     if isinstance(node, MatchExprNode):
+      base_tainted = set(_local_tainted) if _local_tainted else set()
+
+      def walk_match(stmt: Any, tainted: set[str]) -> bool:
+        if stmt is None:
+          return False
+        if isinstance(stmt, BlockNode):
+          blk_tainted = set(tainted)
+          return any(walk_match(s, blk_tainted) for s in stmt.statements)
+        if isinstance(stmt, VarDeclNode):
+          for i, name in enumerate(stmt.names):
+            init_e = (
+              stmt.exprs[0]
+              if len(stmt.exprs) == 1
+              else (stmt.exprs[i] if i < len(stmt.exprs) else None)
+            )
+            if init_e is not None and (
+              ArenaChecker._expr_may_carry_param_arena_ref(
+                symbol_table, init_e, checker, _local_tainted=tainted
+              )
+            ):
+              tainted.add(name)
+            else:
+              tainted.discard(name)
+          return False
+        if isinstance(stmt, AssignmentNode):
+          for i, target in enumerate(stmt.targets):
+            rhs = (
+              stmt.exprs[0]
+              if len(stmt.exprs) == 1
+              else (stmt.exprs[i] if i < len(stmt.exprs) else None)
+            )
+            if rhs is None:
+              continue
+            rhs_t = ArenaChecker._expr_may_carry_param_arena_ref(
+              symbol_table, rhs, checker, _local_tainted=tainted
+            )
+            t_root = ArenaChecker.get_root_identifier(target)
+            if t_root is not None:
+              if rhs_t:
+                tainted.add(t_root.name)
+              elif isinstance(target, IdentifierNode):
+                tainted.discard(t_root.name)
+          return False
+        if isinstance(stmt, IfNode):
+          then_t = set(tainted)
+          for b in stmt.bindings:
+            b_t = ArenaChecker._expr_may_carry_param_arena_ref(
+              symbol_table, b.expr, checker, _local_tainted=then_t
+            )
+            for n in b.let_names or [b.let_name]:
+              if b_t:
+                then_t.add(n)
+              else:
+                then_t.discard(n)
+          return walk_match(stmt.then_block, then_t) or walk_match(
+            stmt.else_block, set(tainted)
+          )
+        if isinstance(stmt, GuardStmtNode):
+          else_t = set(tainted)
+          for c in stmt.clauses:
+            if c.binding is not None:
+              b_t = ArenaChecker._expr_may_carry_param_arena_ref(
+                symbol_table, c.binding.expr, checker, _local_tainted=tainted
+              )
+              for n in c.binding.let_names or [c.binding.let_name]:
+                if b_t:
+                  tainted.add(n)
+                else:
+                  tainted.discard(n)
+          return walk_match(stmt.else_block, else_t)
+        if isinstance(stmt, WhileNode):
+          return walk_match(stmt.block, set(tainted))
+        if isinstance(stmt, ForNode):
+          loop_t = set(tainted)
+          iter_t = ArenaChecker._expr_may_carry_param_arena_ref(
+            symbol_table, stmt.iterable, checker, _local_tainted=tainted
+          )
+          for n in (stmt.key_var, stmt.val_var):
+            if n:
+              if iter_t:
+                loop_t.add(n)
+              else:
+                loop_t.discard(n)
+          return walk_match(stmt.block, loop_t)
+        if isinstance(stmt, MatchExprNode):
+          return ArenaChecker._expr_may_carry_param_arena_ref(
+            symbol_table, stmt, checker, _local_tainted=tainted
+          )
+        if isinstance(stmt, YieldNode):
+          return any(
+            ArenaChecker._expr_may_carry_param_arena_ref(
+              symbol_table, ye, checker, _local_tainted=tainted
+            )
+            for ye in stmt.expressions
+          )
+        if isinstance(stmt, ReturnNode):
+          return any(
+            ArenaChecker._expr_may_carry_param_arena_ref(
+              symbol_table, re, checker, _local_tainted=tainted
+            )
+            for re in stmt.expressions
+          )
+        if isinstance(stmt, ExprStmtNode):
+          return ArenaChecker._expr_may_carry_param_arena_ref(
+            symbol_table, stmt.expr, checker, _local_tainted=tainted
+          )
+        return False
+
       for case in node.cases:
         if isinstance(case.body, BlockNode):
-          for stmt in case.body.statements:
-            if isinstance(stmt, YieldNode):
-              if any(
-                ArenaChecker._expr_may_carry_param_arena_ref(
-                  symbol_table, ye, checker
-                )
-                for ye in stmt.expressions
-              ):
-                return True
-            elif isinstance(stmt, ReturnNode):
-              if any(
-                ArenaChecker._expr_may_carry_param_arena_ref(
-                  symbol_table, re, checker
-                )
-                for re in stmt.expressions
-              ):
-                return True
-            elif isinstance(stmt, ExprStmtNode):
-              if ArenaChecker._expr_may_carry_param_arena_ref(
-                symbol_table, stmt.expr, checker
-              ):
-                return True
+          if walk_match(case.body, set(base_tainted)):
+            return True
         elif ArenaChecker._expr_may_carry_param_arena_ref(
-          symbol_table, case.body, checker
+          symbol_table, case.body, checker, _local_tainted=base_tainted
         ):
           return True
       return False
@@ -1664,6 +2300,26 @@ class ArenaChecker:
   ) -> None:
     """Checks for arena escape when binding/assigning expr_node into target_sym.
     """
+    if checker is not None:
+      from sapphire.semantics.collection_checker import CollectionChecker
+
+      mo_get_type = CollectionChecker.is_move_only_borrowed_get(
+        checker, expr_node
+      )
+      if mo_get_type is not None:
+        is_unwrap_borrow = (
+          isinstance(target_sym.ast_decl, HeaderBindingNode)
+          and target_sym.ast_decl.is_unwrap
+          and target_sym.ast_decl.expr is expr_node
+        )
+        if not is_unwrap_borrow:
+          error_callback(
+            f"Cannot bind or assign move-only element of type '{mo_get_type}' "
+            "from '.get()'; use 'if let' / 'if var' to borrow or '.pop()' / "
+            "'.remove()' to transfer ownership."
+          )
+          return
+
     if not ArenaChecker.type_can_hold_arena_ref(target_sym.symbol_type):
       if not is_partial_mutation:
         ArenaChecker._merge_symbol_deps(
@@ -1853,6 +2509,14 @@ class ArenaChecker:
     elif has_param_ref:
       target_sym.has_param_arena_ref = True
 
+    from sapphire.semantics.borrow_checker import BorrowChecker
+
+    expr_ancestors = BorrowChecker.collect_expr_proto_ancestors(
+      symbol_table, expr_node
+    )
+    if expr_ancestors:
+      target_sym.proto_ancestors.update(expr_ancestors)
+
   @staticmethod
   def validate_return_escape(
     symbol_table: SymbolTable,
@@ -1864,11 +2528,63 @@ class ArenaChecker:
   ) -> None:
     """Checks for arena escape when returning expr_node from a function."""
     if checker is not None:
+      from sapphire.semantics.collection_checker import CollectionChecker
+
+      mo_get_type = CollectionChecker.is_move_only_borrowed_get(
+        checker, expr_node
+      )
+      if mo_get_type is not None:
+        error_callback(
+          f"Cannot return move-only element of type '{mo_get_type}' from "
+          "'.get()'; use '.pop()' / '.remove()' to transfer ownership.",
+          expr_node,
+        )
+        return
       expr_type = checker.node_types.get(expr_node)
       if expr_type is not None and not ArenaChecker.type_can_hold_arena_ref(
         expr_type
       ):
         return
+
+    # Validate ternary and nil-coalescing branches independently so an RVO
+    # move of `h1` on one branch does not mask `h2` depending on `h1`'s arena
+    # on the other branch (SEM-11).
+    if isinstance(expr_node, TernaryExprNode):
+      ArenaChecker.validate_return_escape(
+        symbol_table,
+        func_scope,
+        expr_node.true_expr,
+        error_callback,
+        is_local_scope_fn=is_local_scope_fn,
+        checker=checker,
+      )
+      ArenaChecker.validate_return_escape(
+        symbol_table,
+        func_scope,
+        expr_node.false_expr,
+        error_callback,
+        is_local_scope_fn=is_local_scope_fn,
+        checker=checker,
+      )
+      return
+    if isinstance(expr_node, BinaryOpNode) and expr_node.op == "??":
+      ArenaChecker.validate_return_escape(
+        symbol_table,
+        func_scope,
+        expr_node.left,
+        error_callback,
+        is_local_scope_fn=is_local_scope_fn,
+        checker=checker,
+      )
+      ArenaChecker.validate_return_escape(
+        symbol_table,
+        func_scope,
+        expr_node.right,
+        error_callback,
+        is_local_scope_fn=is_local_scope_fn,
+        checker=checker,
+      )
+      return
 
     dep_entries = ArenaChecker.collect_arena_dep_entries(
       symbol_table, expr_node, checker
@@ -1889,12 +2605,6 @@ class ArenaChecker:
           and looked.name != "self"
         ):
           moved_self_syms.add(looked)
-      elif isinstance(n, TernaryExprNode):
-        _collect_rvo_syms(n.true_expr)
-        _collect_rvo_syms(n.false_expr)
-      elif isinstance(n, BinaryOpNode) and n.op == "??":
-        _collect_rvo_syms(n.left)
-        _collect_rvo_syms(n.right)
 
     _collect_rvo_syms(expr_node)
     for arena_name, dep_gen, sym_opt in dep_entries:

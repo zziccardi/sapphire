@@ -3,6 +3,12 @@
  * Provides character-aware UTF-8 string length, byte offsets, and slicing.
  */
 
+export {
+  size,
+  offset,
+  sub,
+}
+
 func size(s: String): int? {
   return 0;
 }

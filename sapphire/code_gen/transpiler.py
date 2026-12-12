@@ -86,12 +86,22 @@ def emit_runtime_module(output_dir: str, target: str = "python") -> str:
 
 def _is_path_under(path: str, parent_dir: str) -> bool:
   """Returns True if path is equal to or nested inside parent_dir."""
-  abs_path = os.path.abspath(path)
-  abs_parent = os.path.abspath(parent_dir)
+  abs_path = os.path.realpath(path)
+  abs_parent = os.path.realpath(parent_dir)
   try:
     return os.path.commonpath([abs_parent, abs_path]) == abs_parent
   except ValueError:
     return False
+
+
+def _is_under_sapphire_lib(resolved_path: str) -> bool:
+  """Returns True if resolved_path lives under Sapphire's bundled lib/ dir."""
+  from sapphire.semantics.module_resolver import find_sapphire_lib_dir
+
+  lib_dir = find_sapphire_lib_dir()
+  if not lib_dir:
+    return False
+  return _is_path_under(resolved_path, lib_dir)
 
 
 def is_stdlib_stub(
@@ -118,10 +128,7 @@ def _is_prebuilt_lib_module(resolved_path: str, ext: str) -> bool:
   """Returns True if resolved_path is under Sapphire lib/ with a fresh prebuilt
   output.
   """
-  from sapphire.semantics.module_resolver import find_sapphire_lib_dir
-
-  lib_dir = find_sapphire_lib_dir()
-  if not lib_dir or not _is_path_under(resolved_path, lib_dir):
+  if not _is_under_sapphire_lib(resolved_path):
     return False
   abs_src = os.path.abspath(resolved_path)
   prebuilt_path = os.path.splitext(abs_src)[0] + ext
@@ -261,6 +268,7 @@ def _transpile_imports(
   target: str,
   ext: str,
   isolated_root: str | None,
+  build_root: str,
   visited: set,
   sourcemap: bool,
   test_mode: bool,
@@ -278,20 +286,28 @@ def _transpile_imports(
     sub_source = resolve_module_path(imp.path, source_file_path=input_file)
     if is_stdlib_stub(imp.path, sub_source) or not sub_source:
       continue
-    if isolated_root is not None:
-      if _is_prebuilt_lib_module(sub_source, ext):
-        continue
+    # Never write generated files into Sapphire's installed `sapphire/lib/`
+    # directory (which may be read-only in site-packages and breaks standalone
+    # output directories such as `love <out_dir>`). Always emit bundled lib
+    # modules under the build output root preserving their import subpath.
+    is_lib_module = _is_under_sapphire_lib(sub_source)
+    if isolated_root is not None or is_lib_module:
+      emit_root = isolated_root if isolated_root is not None else build_root
       parts = imp.path.split(".")
       if (
         ext == ".py"
+        and not is_lib_module
         and not imp.path.startswith(("std.", "lib."))
         and parts[-1] in sys.stdlib_module_names
       ):
         parts[-1] = f"_sp_mod_{parts[-1]}"
-      sub_output = os.path.join(isolated_root, *parts) + ext
+      sub_output = os.path.join(emit_root, *parts) + ext
       os.makedirs(os.path.dirname(sub_output), exist_ok=True)
-      if ext == ".py" and imp.path.startswith(("std.", "lib.")):
-        _ensure_isolated_python_packages(isolated_root, sub_output)
+      if ext == ".py" and (
+        is_lib_module or imp.path.startswith(("std.", "lib."))
+      ):
+        _ensure_isolated_python_packages(emit_root, sub_output)
+      sub_output_root: str | None = emit_root
     else:
       src_stem = os.path.splitext(os.path.basename(sub_source))[0]
       if (
@@ -303,6 +319,7 @@ def _transpile_imports(
         sub_output = os.path.join(src_dir, f"_sp_mod_{src_stem}{ext}")
       else:
         sub_output = os.path.splitext(sub_source)[0] + ext
+      sub_output_root = None
     transpile_file(
       sub_source,
       sub_output,
@@ -314,7 +331,8 @@ def _transpile_imports(
       quiet=quiet,
       raise_on_error=raise_on_error,
       use_runtime_module=use_runtime_module,
-      _output_root=isolated_root,
+      _output_root=sub_output_root,
+      _build_root=build_root,
       verbose=verbose,
       _parsed_cache=_parsed_cache,
     )
@@ -366,17 +384,13 @@ def _instantiate_transpiler(
   return inst
 
 
-def _has_local_sp_imports(
-  ast: Any, input_file: str, ext: str, isolated_root: str | None
-) -> bool:
-  """Returns True if *ast* imports at least one non-stdlib local `.sp` file."""
+def _has_local_sp_imports(ast: Any, input_file: str) -> bool:
+  """Returns True if *ast* imports at least one non-stdlib `.sp` file."""
   from sapphire.semantics.module_resolver import resolve_module_path
 
   for imp in ast.imports:
     sub_source = resolve_module_path(imp.path, source_file_path=input_file)
     if is_stdlib_stub(imp.path, sub_source) or not sub_source:
-      continue
-    if isolated_root is not None and _is_prebuilt_lib_module(sub_source, ext):
       continue
     return True
   return False
@@ -394,6 +408,7 @@ def transpile_file(
   raise_on_error: bool = True,
   use_runtime_module: bool | None = None,
   _output_root: str | None = None,
+  _build_root: str | None = None,
   verbose: bool = False,
   _parsed_cache: dict[str, tuple[Any, str, Any]] | None = None,
 ) -> str:
@@ -407,17 +422,26 @@ def transpile_file(
   target_info = TranspilerRegistry.get(target)
   ext = target_info.default_extension
 
-  # Isolate build outputs when writing outside the input file's directory tree.
+  # Isolate build outputs whenever writing to a different directory than the
+  # input file (including nested build directories such as `-o out/main.lua`).
   abs_input_file = os.path.abspath(input_file)
-  isolated_root = _output_root
-  if isolated_root is None and output_file is not None:
-    input_dir = os.path.dirname(abs_input_file)
-    output_dir = os.path.dirname(os.path.abspath(output_file))
-    if not _is_path_under(output_dir, input_dir):
-      isolated_root = output_dir
-
   if not output_file:
     output_file = os.path.splitext(input_file)[0] + ext
+  output_dir = os.path.dirname(os.path.abspath(output_file)) or "."
+
+  isolated_root = _output_root
+  if isolated_root is None:
+    input_dir = os.path.dirname(abs_input_file)
+    if os.path.normcase(os.path.realpath(output_dir)) != os.path.normcase(
+      os.path.realpath(input_dir)
+    ):
+      isolated_root = output_dir
+
+  build_root = (
+    _build_root
+    if _build_root is not None
+    else (isolated_root if isolated_root is not None else output_dir)
+  )
 
   if abs_input_file in visited:
     return output_file
@@ -439,7 +463,7 @@ def transpile_file(
     if use_runtime_module is not None
     else (
       target_info.name in ("python", "lua", "love2d", "love")
-      and _has_local_sp_imports(ast, input_file, ext, isolated_root)
+      and _has_local_sp_imports(ast, input_file)
     )
   )
   _transpile_imports(
@@ -448,6 +472,7 @@ def transpile_file(
     target,
     ext,
     isolated_root,
+    build_root,
     visited,
     sourcemap,
     test_mode,

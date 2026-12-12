@@ -793,19 +793,18 @@ class ContinueNode(StmtNode):
   pass
 
 
-@dataclass(eq=False, slots=True)
+@dataclass(eq=False, init=False, slots=True)
 class HeaderBindingNode(ASTNode):
   """Represents a variable binding inside control-flow headers (e.g. let x ?= y
-  or
-  let x, y ?= pair).
+  or let x, y ?= pair).
   """
 
   is_mutable: bool
   let_name: str
-  type_node: ASTNode | None
+  type_nodes: list[TypeNode | None]
   expr: ASTNode
   is_unwrap: bool
-  let_names: list[str] | None = None
+  let_names: list[str]
   let_name_span: SourceSpan | None = field(
     default=None, init=False, repr=False
   )
@@ -816,9 +815,42 @@ class HeaderBindingNode(ASTNode):
     default_factory=dict, init=False, repr=False
   )
 
-  def __post_init__(self) -> None:
-    if self.let_names is None:
-      self.let_names = [self.let_name]
+  def __init__(
+    self,
+    is_mutable: bool,
+    let_name: str,
+    type_node: TypeNode | None,
+    expr: ASTNode,
+    is_unwrap: bool,
+    let_names: list[str] | None = None,
+    type_nodes: list[TypeNode | None] | None = None,
+  ) -> None:
+    self._init_base_fields()
+    self.is_mutable = is_mutable
+    self.let_name = let_name
+    self.let_names = list(let_names) if let_names is not None else [let_name]
+    if type_nodes is not None:
+      self.type_nodes = list(type_nodes)
+    else:
+      self.type_nodes = [type_node]
+    if len(self.type_nodes) < len(self.let_names):
+      self.type_nodes.extend(
+        [None] * (len(self.let_names) - len(self.type_nodes))
+      )
+    self.expr = expr
+    self.is_unwrap = is_unwrap
+    self.let_name_span = None
+    self.binding_spans = []
+    self.binding_types = {}
+
+  @property
+  def type_node(self) -> TypeNode | None:
+    return self.type_nodes[0] if self.type_nodes else None
+
+  def to_dict(self) -> dict[str, Any]:
+    res = ASTNode.to_dict(self)
+    res["type_node"] = self.type_node.to_dict() if self.type_node else None
+    return res
 
 
 @dataclass(eq=False, slots=True)

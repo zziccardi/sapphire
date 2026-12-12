@@ -28,6 +28,7 @@ from sapphire.parser.ast import (
   StructDeclNode,
   StructFieldNode,
   StructInitializerNode,
+  TraitDeclNode,
   TraitMemberNode,
   TypeNode,
   VarDeclNode,
@@ -36,6 +37,7 @@ from sapphire.semantics.arena_checker import ArenaChecker
 from sapphire.semantics.symbol_table import (
   ArrayType,
   CoroutineType,
+  ErrorType,
   FunctionSymbol,
   FunctionType,
   GenericTypeParameter,
@@ -55,6 +57,8 @@ from sapphire.semantics.symbol_table import (
   Type,
   VariableSymbol,
   WeakRefType,
+  is_void_or_none_return,
+  is_void_type,
 )
 
 if TYPE_CHECKING:
@@ -66,12 +70,25 @@ else:
 class TypeResolverMixin(_TypeCheckerBase):
   """Provides type-node resolution and global/lambda static analysis helpers."""
 
+  def _reject_non_value_type(
+    self, t: Type, context_desc: str, node: ASTNode | None = None
+  ) -> Type:
+    """Reports an error if *t* is ``void`` or ``none`` in a value position."""
+    if is_void_type(t) or isinstance(t, NoneType):
+      self.error(f"Cannot use '{t}' as {context_desc}.", node=node)
+      return ErrorType()
+    return t
+
   def _resolve_field_type(self, f: StructFieldNode, struct_name: str) -> Type:
     """Resolves struct field type from explicit annotation or infers it from
     default expression.
     """
     if f.field_type:
-      ftype = self._resolve_type_node(f.field_type)
+      ftype = self._reject_non_value_type(
+        self._resolve_type_node(f.field_type),
+        f"the type of struct field '{f.name}'",
+        node=f,
+      )
       if f.default_expr:
         old_expected = self.expected_type
         self.expected_type = ftype
@@ -88,9 +105,9 @@ class TypeResolverMixin(_TypeCheckerBase):
       return ftype
     elif f.default_expr:
       ftype = self.visit(f.default_expr)
-      if isinstance(ftype, NoneType):
+      if isinstance(ftype, NoneType) or is_void_type(ftype):
         self.error(
-          f"Cannot infer type of struct field '{f.name}' from 'none' alone. "
+          f"Cannot infer type of struct field '{f.name}' from '{ftype}' alone. "
           "Specify an explicit type annotation.",
           node=f,
         )
@@ -175,6 +192,198 @@ class TypeResolverMixin(_TypeCheckerBase):
     decl.type_params = type_params
     return type_params
 
+  @staticmethod
+  def _contains_generic_type_param(t: Type) -> bool:
+    """Returns True if *t* recursively contains any GenericTypeParameter."""
+    if isinstance(t, GenericTypeParameter):
+      return True
+    if isinstance(t, OptionalType):
+      return TypeResolverMixin._contains_generic_type_param(t.base_type)
+    if isinstance(t, ArrayType):
+      return TypeResolverMixin._contains_generic_type_param(t.element_type)
+    if isinstance(t, MapType):
+      return TypeResolverMixin._contains_generic_type_param(
+        t.key_type
+      ) or TypeResolverMixin._contains_generic_type_param(t.value_type)
+    if isinstance(t, (RefType, SharedRefType, WeakRefType)):
+      return TypeResolverMixin._contains_generic_type_param(t.inner_type)
+    if isinstance(t, CoroutineType):
+      return TypeResolverMixin._contains_generic_type_param(t.yield_type)
+    if isinstance(t, MultiReturnType):
+      return any(
+        TypeResolverMixin._contains_generic_type_param(sub) for sub in t.types
+      )
+    if isinstance(t, FunctionType):
+      return any(
+        TypeResolverMixin._contains_generic_type_param(p) for p in t.param_types
+      ) or TypeResolverMixin._contains_generic_type_param(t.return_type)
+    if isinstance(t, StructType) and t.type_args:
+      return any(
+        TypeResolverMixin._contains_generic_type_param(a) for a in t.type_args
+      )
+    if isinstance(t, TraitType) and t.type_args:
+      return any(
+        TypeResolverMixin._contains_generic_type_param(a) for a in t.type_args
+      )
+    return False
+
+  @staticmethod
+  def _make_parameterized_struct(
+    base_struct: StructType, resolved_type_args: list[Type]
+  ) -> StructType:
+    """Creates an unmonomorphized parameterized StructType placeholder."""
+    param_st = StructType(
+      base_struct.name,
+      parent_names=base_struct.parent_names,
+      is_prototype=base_struct.is_prototype,
+      comments=base_struct.comments,
+      type_params=list(base_struct.type_params),
+      ast_decl=base_struct.ast_decl,
+      defining_module=base_struct.defining_module,
+      is_imported=base_struct.is_imported,
+    )
+    param_st.generic_base = base_struct
+    param_st.type_args = list(resolved_type_args)
+    return param_st
+
+  @staticmethod
+  def _trait_arg_cache_key(t: Type) -> Any:
+    """Builds a hashable structural key for trait instantiation memoization."""
+    if isinstance(t, OptionalType):
+      return ("opt", TypeResolverMixin._trait_arg_cache_key(t.base_type))
+    if isinstance(t, ArrayType):
+      return (
+        "arr",
+        t.is_fixed_size,
+        t.size if t.is_fixed_size else None,
+        TypeResolverMixin._trait_arg_cache_key(t.element_type),
+      )
+    if isinstance(t, MapType):
+      return (
+        "map",
+        TypeResolverMixin._trait_arg_cache_key(t.key_type),
+        TypeResolverMixin._trait_arg_cache_key(t.value_type),
+      )
+    if isinstance(t, (RefType, SharedRefType, WeakRefType)):
+      return (
+        type(t).__name__,
+        TypeResolverMixin._trait_arg_cache_key(t.inner_type),
+      )
+    if isinstance(t, CoroutineType):
+      return ("coro", TypeResolverMixin._trait_arg_cache_key(t.yield_type))
+    if isinstance(t, FunctionType):
+      return (
+        "fn",
+        tuple(
+          TypeResolverMixin._trait_arg_cache_key(p) for p in t.param_types
+        ),
+        tuple(t.param_mutabilities),
+        TypeResolverMixin._trait_arg_cache_key(t.return_type),
+      )
+    if isinstance(t, StructType):
+      return (
+        "struct",
+        t.defining_module,
+        t.name,
+        tuple(TypeResolverMixin._trait_arg_cache_key(a) for a in t.type_args)
+        if (t.generic_base is not None and t.type_params)
+        else (),
+      )
+    if isinstance(t, TraitType):
+      return (
+        "trait",
+        t.defining_module,
+        t.name,
+        tuple(TypeResolverMixin._trait_arg_cache_key(a) for a in t.type_args),
+      )
+    return (type(t).__name__, repr(t), getattr(t, "defining_module", None))
+
+  def _instantiate_trait_type(
+    self,
+    base_trait: TraitType,
+    type_arg_nodes: list[TypeNode],
+    resolved_type_args: list[Type] | None = None,
+    node: ASTNode | None = None,
+  ) -> TraitType:
+    """Instantiates a generic TraitType with concrete/substituted type args."""
+    template = base_trait.generic_base or base_trait
+    if resolved_type_args is None:
+      if len(type_arg_nodes) != len(template.type_params):
+        self.error(
+          f"Generic trait '{template.name}' expects "
+          f"{len(template.type_params)} type argument(s), got "
+          f"{len(type_arg_nodes)}.",
+          node=node,
+        )
+        return template
+      resolved_args = [self._resolve_type_node(t) for t in type_arg_nodes]
+    else:
+      if len(resolved_type_args) != len(template.type_params):
+        self.error(
+          f"Generic trait '{template.name}' expects "
+          f"{len(template.type_params)} type argument(s), got "
+          f"{len(resolved_type_args)}.",
+          node=node,
+        )
+        return template
+      resolved_args = list(resolved_type_args)
+
+    cache: dict[tuple[int, tuple[Any, ...]], TraitType] | None = getattr(
+      self, "_trait_instantiations", None
+    )
+    if cache is None:
+      cache = {}
+      self._trait_instantiations = cache
+    cache_key = (
+      id(template),
+      tuple(self._trait_arg_cache_key(a) for a in resolved_args),
+    )
+    cached = cache.get(cache_key)
+    if cached is not None:
+      return cached
+
+    inst = TraitType(
+      template.name,
+      comments=template.comments,
+      type_params=[],
+      ast_decl=template.ast_decl,
+      defining_module=template.defining_module,
+      is_arena_safe=template.is_arena_safe,
+      type_args=resolved_args,
+      generic_base=template,
+    )
+    inst.is_imported = template.is_imported
+    inst.implementors = template.implementors
+    inst.default_methods = template.default_methods
+    # Register in cache before substituting method signatures so
+    # self-referential generic traits terminate cleanly.
+    cache[cache_key] = inst
+
+    type_map = dict(zip(template.type_params, resolved_args, strict=False))
+    for m_name, m_sig in template.methods.items():
+      sub_sig = self._substitute_type_params(m_sig, type_map)
+      if isinstance(sub_sig, FunctionType):
+        if (
+          sub_sig.has_self
+          and sub_sig.param_types
+          and sub_sig.param_types[0] is template
+        ):
+          sub_sig = FunctionType(
+            [inst, *sub_sig.param_types[1:]],
+            sub_sig.return_type,
+            param_mutabilities=sub_sig.param_mutabilities,
+            param_names=(
+              sub_sig.param_names if sub_sig.has_named_params else None
+            ),
+            has_self=sub_sig.has_self,
+            extern_name=sub_sig.extern_name,
+            num_defaults=sub_sig.num_defaults,
+            param_defaults=sub_sig.param_defaults,
+            ast_decl=sub_sig.ast_decl,
+          )
+        inst.methods[m_name] = sub_sig
+    return inst
+
   def _substitute_type_params(self, t: Type, type_map: dict[str, Type]) -> Type:
     if isinstance(t, GenericTypeParameter) and t.name in type_map:
       return type_map[t.name]
@@ -203,6 +412,37 @@ class TypeResolverMixin(_TypeCheckerBase):
       return MultiReturnType(
         [self._substitute_type_params(sub, type_map) for sub in t.types]
       )
+    if isinstance(t, StructType):
+      if t.generic_base is not None and t.type_args:
+        new_args = [
+          self._substitute_type_params(a, type_map) for a in t.type_args
+        ]
+        if not any(self._contains_generic_type_param(a) for a in new_args):
+          arg_nodes = [self._type_to_type_node(a) for a in new_args]
+          return self._monomorphize_struct(t.generic_base, arg_nodes, new_args)
+        return self._make_parameterized_struct(t.generic_base, new_args)
+      if t.type_params and all(tp in type_map for tp in t.type_params):
+        new_args = [type_map[tp] for tp in t.type_params]
+        if not any(self._contains_generic_type_param(a) for a in new_args):
+          arg_nodes = [self._type_to_type_node(a) for a in new_args]
+          return self._monomorphize_struct(t, arg_nodes, new_args)
+        return self._make_parameterized_struct(t, new_args)
+      return t
+    if isinstance(t, TraitType):
+      if t.type_args:
+        base = t.generic_base or t
+        new_args = [
+          self._substitute_type_params(a, type_map) for a in t.type_args
+        ]
+        if new_args != t.type_args:
+          return self._instantiate_trait_type(
+            base, [], resolved_type_args=new_args
+          )
+        return t
+      if t.type_params and all(tp in type_map for tp in t.type_params):
+        new_args = [type_map[tp] for tp in t.type_params]
+        return self._instantiate_trait_type(t, [], resolved_type_args=new_args)
+      return t
     if isinstance(t, FunctionType):
       return FunctionType(
         [self._substitute_type_params(p, type_map) for p in t.param_types],
@@ -221,14 +461,7 @@ class TypeResolverMixin(_TypeCheckerBase):
   def _is_void_return_list(ret_type: Any) -> bool:
     """Returns True if a resolved return-type list represents void/none."""
     return len(ret_type) == 0 or (
-      len(ret_type) == 1
-      and (
-        isinstance(ret_type[0], NoneType)
-        or (
-          isinstance(ret_type[0], PrimitiveType)
-          and ret_type[0].name in ("none", "void")
-        )
-      )
+      len(ret_type) == 1 and is_void_or_none_return(ret_type[0])
     )
 
   def _register_impl_methods(self, program: ProgramNode) -> None:
@@ -274,8 +507,12 @@ class TypeResolverMixin(_TypeCheckerBase):
         if not trait_type or not isinstance(trait_type, TraitType):
           self.error(f"Cannot implement undefined trait '{decl.trait_name}'.")
           continue
-        struct_type.implemented_traits.add(trait_type.name)
-        struct_type.implemented_trait_types[trait_type.name] = trait_type
+        inst_trait = trait_type
+        if trait_type.type_params and decl.trait_type_args:
+          inst_trait = self._instantiate_trait_type(
+            trait_type, decl.trait_type_args, node=decl
+          )
+        struct_type.add_implemented_trait(inst_trait)
         trait_type.add_implementor(struct_type)
 
       for member in decl.members:
@@ -292,9 +529,13 @@ class TypeResolverMixin(_TypeCheckerBase):
         param_mutabilities = []
         for p in func_decl.parameters:
           if p.name == "self" and p.param_type is None:
-            ptype = trait_type if trait_type else struct_type
+            ptype: Type = trait_type if trait_type else struct_type
           else:
-            ptype = self._resolve_type_node(p.param_type)
+            ptype = self._reject_non_value_type(
+              self._resolve_type_node(p.param_type),
+              f"the type of parameter '{p.name}'",
+              node=p,
+            )
           param_types.append(ptype)
           param_mutabilities.append(p.is_mutable)
         ret_type = self._resolve_return_types(func_decl)
@@ -411,8 +652,13 @@ class TypeResolverMixin(_TypeCheckerBase):
           continue
         visited_ids.add(id(p_type))
         child_type.implemented_traits.update(p_type.implemented_traits)
-        for t_name, t_obj in p_type.implemented_trait_types.items():
-          child_type.implemented_trait_types.setdefault(t_name, t_obj)
+        parent_traits = (
+          p_type.implemented_trait_instances
+          if p_type.implemented_trait_instances
+          else list(p_type.implemented_trait_types.values())
+        )
+        for t_obj in parent_traits:
+          child_type.add_implemented_trait(t_obj)
           t_obj.add_implementor(child_type)
         if p_type.parent_types:
           stack.extend(p_type.parent_types)
@@ -474,8 +720,14 @@ class TypeResolverMixin(_TypeCheckerBase):
         is_move_only = struct_type.is_move_only_type(self.symbol_table)
         if not is_arena_backed and not is_move_only:
           continue
-        for t_obj in struct_type.implemented_trait_types.values():
-          key = (id(struct_type), id(t_obj))
+        trait_list = (
+          struct_type.implemented_trait_instances
+          if struct_type.implemented_trait_instances
+          else list(struct_type.implemented_trait_types.values())
+        )
+        for t_obj in trait_list:
+          base_t = t_obj.generic_base or t_obj
+          key = (id(struct_type), id(base_t))
           if key in checked:
             continue
           checked.add(key)
@@ -585,32 +837,88 @@ class TypeResolverMixin(_TypeCheckerBase):
       self.context.record_type(node, res)
     return res
 
+  def _resolve_generic_nominal_type(
+    self, resolved: Type, node: BasicTypeNode
+  ) -> Type:
+    """Applies generic type arguments on a resolved StructType or TraitType."""
+    if not node.type_args:
+      return resolved
+    if isinstance(resolved, StructType) and resolved.type_params:
+      resolved_type_args = [
+        self._resolve_type_node(t) for t in node.type_args
+      ]
+      if not any(
+        self._contains_generic_type_param(t) for t in resolved_type_args
+      ):
+        return self._monomorphize_struct(
+          resolved, node.type_args, resolved_type_args
+        )
+      if len(resolved_type_args) != len(resolved.type_params):
+        self.error(
+          f"Generic struct '{resolved.name}' expects "
+          f"{len(resolved.type_params)} type argument(s), got "
+          f"{len(resolved_type_args)}.",
+          node=node,
+        )
+        return resolved
+      return self._make_parameterized_struct(resolved, resolved_type_args)
+    if isinstance(resolved, TraitType) and resolved.type_params:
+      return self._instantiate_trait_type(resolved, node.type_args, node=node)
+    return resolved
+
   def _do_resolve_type_node(self, node: TypeNode | None) -> Type:
     if not node:
       return PrimitiveType("none")
     if isinstance(node, BasicTypeNode):
       if node.name == "Array" and node.type_args:
-        return ArrayType(self._resolve_type_node(node.type_args[0]))
-      if node.name == "Map" and len(node.type_args) >= 2:
-        return MapType(
+        elem = self._reject_non_value_type(
           self._resolve_type_node(node.type_args[0]),
-          self._resolve_type_node(node.type_args[1]),
+          "an array element type",
+          node=node,
         )
+        return ArrayType(elem)
+      if node.name == "Map" and len(node.type_args) >= 2:
+        k_t = self._reject_non_value_type(
+          self._resolve_type_node(node.type_args[0]),
+          "a map key type",
+          node=node,
+        )
+        v_t = self._reject_non_value_type(
+          self._resolve_type_node(node.type_args[1]),
+          "a map value type",
+          node=node,
+        )
+        return MapType(k_t, v_t)
       if node.name == "Coroutine":
         if node.type_args:
           return CoroutineType(self._resolve_type_node(node.type_args[0]))
         return CoroutineType(NoneType())
       if node.name == "Ref":
         if node.type_args:
-          return RefType(self._resolve_type_node(node.type_args[0]))
+          inner = self._reject_non_value_type(
+            self._resolve_type_node(node.type_args[0]),
+            "a Ref inner type",
+            node=node,
+          )
+          return RefType(inner)
         return RefType(NoneType())
       if node.name == "SharedRef":
         if node.type_args:
-          return SharedRefType(self._resolve_type_node(node.type_args[0]))
+          inner = self._reject_non_value_type(
+            self._resolve_type_node(node.type_args[0]),
+            "a SharedRef inner type",
+            node=node,
+          )
+          return SharedRefType(inner)
         return SharedRefType(NoneType())
       if node.name == "WeakRef":
         if node.type_args:
-          return WeakRefType(self._resolve_type_node(node.type_args[0]))
+          inner = self._reject_non_value_type(
+            self._resolve_type_node(node.type_args[0]),
+            "a WeakRef inner type",
+            node=node,
+          )
+          return WeakRefType(inner)
         return WeakRefType(NoneType())
       if "." in node.name:
         parts = node.name.split(".")
@@ -621,21 +929,7 @@ class TypeResolverMixin(_TypeCheckerBase):
             resolved = (
               exp_sym.symbol_type if isinstance(exp_sym, Symbol) else exp_sym
             )
-            if (
-              node.type_args
-              and isinstance(resolved, StructType)
-              and resolved.type_params
-            ):
-              resolved_type_args = [
-                self._resolve_type_node(t) for t in node.type_args
-              ]
-              if not any(
-                isinstance(t, GenericTypeParameter) for t in resolved_type_args
-              ):
-                return self._monomorphize_struct(
-                  resolved, node.type_args, resolved_type_args
-                )
-            return resolved
+            return self._resolve_generic_nominal_type(resolved, node)
           self.error(
             f"Module '{parts[0]}' does not export type '{parts[1]}'.", node=node
           )
@@ -646,35 +940,44 @@ class TypeResolverMixin(_TypeCheckerBase):
       if not resolved:
         self.error(f"Undefined type '{node.name}'.", node=node)
         return PrimitiveType("none")
-      if (
-        node.type_args
-        and isinstance(resolved, StructType)
-        and resolved.type_params
-      ):
-        resolved_type_args = [
-          self._resolve_type_node(t) for t in node.type_args
-        ]
-        if not any(
-          isinstance(t, GenericTypeParameter) for t in resolved_type_args
-        ):
-          return self._monomorphize_struct(
-            resolved, node.type_args, resolved_type_args
-          )
-      return resolved
+      return self._resolve_generic_nominal_type(resolved, node)
     if isinstance(node, OptionalTypeNode):
-      return OptionalType(self._resolve_type_node(node.base_type))
+      base_t = self._reject_non_value_type(
+        self._resolve_type_node(node.base_type),
+        "an optional base type",
+        node=node,
+      )
+      return OptionalType(base_t)
     if isinstance(node, ArrayTypeNode):
-      elem_type = self._resolve_type_node(node.element_type)
+      elem_type = self._reject_non_value_type(
+        self._resolve_type_node(node.element_type),
+        "an array element type",
+        node=node,
+      )
       if node.size is not None:
         return ArrayType(elem_type, size=node.size, is_fixed_size=True)
       return ArrayType(elem_type)
     if isinstance(node, MapTypeNode):
-      return MapType(
+      k_t = self._reject_non_value_type(
         self._resolve_type_node(node.key_type),
-        self._resolve_type_node(node.val_type),
+        "a map key type",
+        node=node,
       )
+      v_t = self._reject_non_value_type(
+        self._resolve_type_node(node.val_type),
+        "a map value type",
+        node=node,
+      )
+      return MapType(k_t, v_t)
     if isinstance(node, FunctionTypeNode):
-      param_types = [self._resolve_type_node(t) for t in node.param_types]
+      param_types = [
+        self._reject_non_value_type(
+          self._resolve_type_node(t),
+          "a function parameter type",
+          node=t,
+        )
+        for t in node.param_types
+      ]
       ret_types = self._resolve_return_types(node)
       return FunctionType(param_types, ret_types)
     return PrimitiveType("none")
@@ -726,6 +1029,10 @@ class TypeResolverMixin(_TypeCheckerBase):
             member.func_decl, FuncDeclNode
           ):
             self._mutating_method_names.add(member.func_decl.name)
+      elif isinstance(decl, TraitDeclNode):
+        for t_member in decl.members:
+          if t_member.modifier == "var":
+            self._mutating_method_names.add(t_member.name)
 
     self._module_var_struct_types: dict[str, str] = {}
     for decl in program.declarations:
@@ -746,6 +1053,13 @@ class TypeResolverMixin(_TypeCheckerBase):
     for decl in program.declarations:
       if isinstance(decl, FuncDeclNode):
         self._scan_func_global_accesses(decl.name, decl)
+      elif isinstance(decl, TraitDeclNode):
+        for t_member in decl.members:
+          if t_member.body is not None:
+            func_id = f"{decl.name}.{t_member.name}"
+            self._scan_func_global_accesses(
+              func_id, t_member, struct_name=decl.name
+            )
       elif isinstance(decl, ImplBlockNode):
         for member in decl.members:
           fdecl = member.func_decl
@@ -754,7 +1068,19 @@ class TypeResolverMixin(_TypeCheckerBase):
             self._scan_func_global_accesses(
               func_id, fdecl, struct_name=decl.struct_name
             )
+        for _trait_ref, m_name, _modifier, t_member in (
+          self.context.default_trait_members.get(decl, [])
+        ):
+          if t_member.body is not None:
+            func_id = f"{decl.struct_name}.{m_name}"
+            self._scan_func_global_accesses(
+              func_id, t_member, struct_name=decl.struct_name
+            )
 
+    self._propagate_transitive_global_accesses()
+
+  def _propagate_transitive_global_accesses(self) -> None:
+    """Computes transitive global reads/writes and dynamic calls."""
     self.func_transitive_globals = {
       k: set(v) for k, v in self.func_direct_globals.items()
     }
@@ -793,6 +1119,18 @@ class TypeResolverMixin(_TypeCheckerBase):
             ):
               self.func_transitive_dynamic.add(f_id)
               changed = True
+
+  def _register_monomorphized_global_accesses(
+    self,
+    func_id: str,
+    decl: Any,
+    struct_name: str | None = None,
+  ) -> None:
+    """Scans a monomorphized function/method and updates global summaries."""
+    if not hasattr(self, "func_direct_globals"):
+      return
+    self._scan_func_global_accesses(func_id, decl, struct_name=struct_name)
+    self._propagate_transitive_global_accesses()
 
   def _analyze_method_self_fields(self, program: ProgramNode) -> None:
     """Computes bounded self.<field> access sets for struct methods."""
@@ -1014,7 +1352,7 @@ class TypeResolverMixin(_TypeCheckerBase):
   def _scan_func_global_accesses(
     self,
     func_id: str,
-    decl: FuncDeclNode,
+    decl: FuncDeclNode | TraitMemberNode,
     struct_name: str | None = None,
   ) -> None:
     direct_globals: set[str] = set()
@@ -1171,6 +1509,8 @@ class TypeResolverMixin(_TypeCheckerBase):
         local_var_types.update(post_guard_types)
         return
       if isinstance(node, ForNode):
+        if node.is_mutable:
+          mark_write(node.iterable, node)
         walk(node.iterable)
         saved = set(local_names)
         saved_types = dict(local_var_types)
@@ -1290,7 +1630,7 @@ class TypeResolverMixin(_TypeCheckerBase):
                 is_mut_method = m_info.modifier == "var"
           if is_mut_method is None:
             is_mut_method = m_name in self._mutating_method_names or (
-              m_name == "filter"
+              m_name in ("filter", "map")
               and any(a.name == "in_place" for a in node.arguments)
             )
           if is_mut_method:
@@ -1491,6 +1831,8 @@ class TypeResolverMixin(_TypeCheckerBase):
         return
       if isinstance(node, ForNode):
         walk(node.iterable)
+        if node.is_mutable:
+          record_mutated(node.iterable)
         saved = set(local_names)
         if node.key_var:
           local_names.add(node.key_var)
@@ -1502,6 +1844,8 @@ class TypeResolverMixin(_TypeCheckerBase):
         return
       if isinstance(node, VarDeclNode):
         for e in node.exprs:
+          if node.is_mutable:
+            record_mutated(e)
           walk(e)
         for n in node.names:
           local_names.add(n)

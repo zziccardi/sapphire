@@ -1107,8 +1107,10 @@ class TestTypeCheckerCollections(TypeCheckerTestBase, unittest.TestCase):
         MemberAccessNode(IdentifierNode("fixed"), "swap", is_optional=False),
         [ArgumentNode(None, LiteralNode(0, "int")), ArgumentNode(None, LiteralNode(2, "int"))],
     )
+    from sapphire.semantics.symbol_table import VOID_TYPE
+
     res_t = checker.visit(call_node)
-    self.assertEqual(res_t, PrimitiveType("none"))
+    self.assertEqual(res_t, VOID_TYPE)
     self.assertEqual(checker.errors, [])
 
     # 3. Valid swap on array of move-only structs

@@ -1928,14 +1928,14 @@ class TestPythonTranspiler(unittest.TestCase):
     }
 
     func test_coroutine_runner(): int {
-      let c1 = zero_param_coro();
+      var c1 = zero_param_coro();
       c1.step();
 
       let holder = GenHolder { val = 100 };
-      let c2 = holder.inst_gen();
+      var c2 = holder.inst_gen();
       let val2 = c2.step();
 
-      let c3 = GenHolder.stat_gen();
+      var c3 = GenHolder.stat_gen();
       let val3 = c3.step();
 
       return (val2 ?? 0) + (val3 ?? 0);
