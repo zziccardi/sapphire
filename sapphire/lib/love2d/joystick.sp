@@ -11,6 +11,6 @@ trait Joystick {
 }
 
 trait JoystickModule {
-  func getJoysticks(): [Joystick];
-  func getJoystickCount(): int;
+  static func getJoysticks(): [Joystick];
+  static func getJoystickCount(): int;
 }

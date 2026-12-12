@@ -33,8 +33,13 @@ async function initPyodide(bundleUrl) {
 
       await pyodide.runPythonAsync(`
 import os, sys
-if '/sapphire' not in sys.path:
-    sys.path.insert(0, '/sapphire')
+# Mirror sapphire/cli/sapphire.py:_prepare_exec_env(): expose /sapphire
+# (compiler), /sapphire/sapphire (lib.*), and /sapphire/sapphire/lib (std.*).
+# Never add /sapphire/sapphire/lib/std directly so Python's math/os/time are
+# not shadowed.
+for _p in ('/sapphire/sapphire/lib', '/sapphire/sapphire', '/sapphire'):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 os.chdir('/sapphire')
 from sapphire.code_gen.transpiler import transpile_file
 `);
@@ -55,7 +60,7 @@ async function compileAndRun(source) {
   }
   pyodide.globals.set('_sapphire_source', source);
   const rawJson = await pyodide.runPythonAsync(`
-import contextlib, io, json, os, sys, traceback
+import contextlib, importlib, io, json, os, sys, traceback
 from sapphire.code_gen.transpiler import transpile_file
 
 with open('/sapphire/playground.sp', 'w', encoding='utf-8') as f:
@@ -84,6 +89,10 @@ except Exception as exc:
         stderr_buf.write(f"Lua Transpilation Warning:\\n{exc}\\n")
 
 if ok and python_code:
+    importlib.invalidate_caches()
+    _testing_mod = sys.modules.get('std.testing')
+    if _testing_mod is not None and hasattr(_testing_mod, '_active_context'):
+        _testing_mod._active_context = None
     exec_ns = {'__name__': '__main__', '__file__': '/sapphire/out.py'}
     with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
         try:

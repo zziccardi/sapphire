@@ -8,12 +8,12 @@ on:
     inputs:
       tag:
         description: "Release tag (e.g. v0.1.0)"
-        required: false
+        required: true
         type: string
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -38,6 +38,75 @@ jobs:
           python-version: "3.14"
           cache: "pip"
           cache-dependency-path: Pipfile.lock
+
+      - name: Validate release tag and version metadata
+        id: validate_tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          python - <<'PY'
+          import ast
+          import json
+          import os
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          event_name = os.environ["EVENT_NAME"]
+          input_tag = os.environ.get("INPUT_TAG", "").strip()
+          ref_name = os.environ.get("REF_NAME", "").strip()
+
+          if event_name == "workflow_dispatch":
+            if not input_tag:
+              sys.exit("Error: workflow_dispatch requires a non-empty 'tag' input (e.g. v0.1.0).")
+            tag = input_tag
+          else:
+            tag = ref_name
+
+          if not tag.startswith("v"):
+            sys.exit(f"Error: release tag '{tag}' must start with 'v' (e.g. v0.1.0).")
+
+          with open("pyproject.toml", "rb") as fh:
+            pyproject_version = tomllib.load(fh)["project"]["version"]
+          expected_tag = f"v{pyproject_version}"
+          if tag != expected_tag:
+            sys.exit(
+              f"Error: release tag '{tag}' does not match pyproject.toml version '{pyproject_version}' "
+              f"(expected '{expected_tag}')."
+            )
+
+          vscode_pkg = json.loads(Path("tools/vscode-extension/package.json").read_text(encoding="utf-8"))
+          if vscode_pkg["version"] != pyproject_version:
+            sys.exit(
+              f"Error: tools/vscode-extension/package.json version '{vscode_pkg['version']}' "
+              f"does not match pyproject.toml version '{pyproject_version}'."
+            )
+
+          cli_tree = ast.parse(Path("sapphire/cli/sapphire.py").read_text(encoding="utf-8"))
+          cli_fallback = None
+          for node in cli_tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name == "_get_cli_version":
+              for sub in ast.walk(node):
+                if isinstance(sub, ast.ExceptHandler):
+                  for stmt in sub.body:
+                    if (
+                      isinstance(stmt, ast.Return)
+                      and isinstance(stmt.value, ast.Constant)
+                      and isinstance(stmt.value.value, str)
+                    ):
+                      cli_fallback = stmt.value.value
+          if cli_fallback != pyproject_version:
+            sys.exit(
+              f"Error: sapphire/cli/sapphire.py fallback version '{cli_fallback}' "
+              f"does not match pyproject.toml version '{pyproject_version}'."
+            )
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+            out.write(f"tag={tag}\n")
+          print(f"Validated release tag {tag} against pyproject.toml, CLI fallback, and VS Code extension.")
+          PY
 
       - name: Install system dependencies (Lua)
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends lua5.1
@@ -122,22 +191,76 @@ jobs:
           out_lua="$(/tmp/wheel-smoke/bin/sapphire /tmp/wheel_hello.sp -t lua)"
           printf '%s\n' "$out_lua" | grep -qx "42"
 
-      - name: Publish package distributions to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
-        if: startsWith(github.ref, 'refs/tags/v')
-
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "24"
           cache: "npm"
-          cache-dependency-path: tools/vscode-extension/package-lock.json
+          cache-dependency-path: |
+            tools/vscode-extension/package-lock.json
+            web/package-lock.json
 
-      - name: Build VS Code extension
+      - name: Test and package VS Code extension
         working-directory: tools/vscode-extension
         run: |
           npm ci
-          npx @vscode/vsce package --no-dependencies
+          npm test
+          npx --yes @vscode/vsce package
+
+      - name: Smoke-test packaged VS Code extension (.vsix)
+        run: |
+          rm -rf /tmp/vsix-smoke
+          mkdir -p /tmp/vsix-smoke
+          VSIX_PATH="$(ls tools/vscode-extension/*.vsix | head -n 1)"
+          test -n "$VSIX_PATH"
+          unzip -q "$VSIX_PATH" -d /tmp/vsix-smoke
+          node - <<'JS'
+          const fs = require("fs");
+          const path = require("path");
+          const Module = require("module");
+
+          const root = "/tmp/vsix-smoke/extension";
+          const extEntry = path.join(root, "out", "extension.js");
+          const lcPkg = path.join(root, "node_modules", "vscode-languageclient", "package.json");
+          if (!fs.existsSync(lcPkg)) {
+            throw new Error("vscode-languageclient is missing from packaged .vsix archive");
+          }
+
+          const extRequire = Module.createRequire(extEntry);
+          const resolved = extRequire.resolve("vscode-languageclient/node");
+          if (!resolved.startsWith(path.join(root, "node_modules") + path.sep)) {
+            throw new Error("vscode-languageclient/node resolved outside unpacked .vsix: " + resolved);
+          }
+
+          const origLoad = Module._load;
+          const vscodeStub = new Proxy({}, {
+            get(_target, prop) {
+              if (prop === "__esModule") return true;
+              return class {};
+            }
+          });
+          Module._load = function (request, parent, isMain) {
+            if (request === "vscode") return vscodeStub;
+            return origLoad.apply(this, arguments);
+          };
+
+          const ext = extRequire(extEntry);
+          if (typeof ext.activate !== "function" || typeof ext.deactivate !== "function") {
+            throw new Error("Packaged out/extension.js missing activate/deactivate exports");
+          }
+          console.log("VSIX smoke check passed:", resolved);
+          JS
+
+      - name: Test and build website
+        working-directory: web
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Publish package distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        if: startsWith(github.ref, 'refs/tags/v')
 
       - name: Resolve curated release notes
         id: release_notes
@@ -145,10 +268,8 @@ jobs:
           startsWith(github.ref, 'refs/tags/v') ||
           github.event_name == 'workflow_dispatch'
         env:
-          INPUT_TAG: ${{ inputs.tag }}
-          REF_NAME: ${{ github.ref_name }}
+          TAG: ${{ steps.validate_tag.outputs.tag }}
         run: |
-          TAG="${INPUT_TAG:-$REF_NAME}"
           NOTES_PATH="docs/releases/${TAG}.md"
           if [ -f "$NOTES_PATH" ]; then
             echo "body_path=$NOTES_PATH" >> "$GITHUB_OUTPUT"
@@ -164,10 +285,10 @@ jobs:
           startsWith(github.ref, 'refs/tags/v') ||
           github.event_name == 'workflow_dispatch'
         with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
-          name: Release ${{ inputs.tag || github.ref_name }}
+          tag_name: ${{ steps.validate_tag.outputs.tag }}
+          name: Release ${{ steps.validate_tag.outputs.tag }}
           draft: false
-          prerelease: ${{ contains(inputs.tag || github.ref_name, '-') || startsWith(inputs.tag || github.ref_name, 'v0.') }}
+          prerelease: ${{ contains(steps.validate_tag.outputs.tag, '-') || startsWith(steps.validate_tag.outputs.tag, 'v0.') }}
           body_path: ${{ steps.release_notes.outputs.body_path }}
           generate_release_notes: ${{ steps.release_notes.outputs.generate == 'true' }}
           files: |

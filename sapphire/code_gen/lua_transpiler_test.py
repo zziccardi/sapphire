@@ -2570,6 +2570,37 @@ class TestLuaTranspiler(unittest.TestCase):
     self.assertIn("love.graphics.newFont(16)", lua_code)
     self.assertIn("love.graphics.newFont(8, enums.HintingMode.Mono)", lua_code)
 
+  def test_love2d_joystick_module_static_dot_calls_lua(self):
+    """Verifies love.joystick module methods emit Lua dot-calls while Joystick methods use colon-calls."""
+    code = """
+    import lib.love2d.joystick;
+    import lib.love2d.love2d;
+
+    @extern
+    var love: love2d.LoveEngine;
+
+    func inspect_joysticks(): int {
+      let count = love.joystick.getJoystickCount();
+      let sticks = love.joystick.getJoysticks();
+      if count > 0 {
+        let first = sticks[0];
+        let name = first.getName();
+        let pad = first.isGamepad();
+        if pad && name != "" {
+          return count;
+        }
+      }
+      return 0;
+    }
+    """
+    lua_code = self._transpile(code)
+    self.assertIn("love.joystick.getJoystickCount()", lua_code)
+    self.assertIn("love.joystick.getJoysticks()", lua_code)
+    self.assertNotIn("love.joystick:getJoystickCount()", lua_code)
+    self.assertNotIn("love.joystick:getJoysticks()", lua_code)
+    self.assertIn(":getName()", lua_code)
+    self.assertIn(":isGamepad()", lua_code)
+
   def test_reordered_named_args_preserve_left_to_right_eval_order_lua(self):
     """Verifies left-to-right side effects across expr, multi-return, and stmt calls."""
     out = self._run_lua_project({
