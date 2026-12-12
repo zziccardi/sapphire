@@ -1278,6 +1278,142 @@ class TestSoundnessMatrix(unittest.TestCase):
     """
     self._assert_compile_error(closure_code, "cannot return closure")
 
+  # ------------------------------------------------------------------
+  # 7. Constructor (__init__) definite initialization safety
+  # ------------------------------------------------------------------
+
+  def test_init_cannot_read_or_compound_assign_uninitialized_field(self):
+    read_code = """
+    struct Bad {
+      var x: int;
+      var y: int;
+    }
+    impl Bad {
+      func __init__() {
+        self.x = self.y;
+        self.y = 1;
+      }
+    }
+    """
+    self._assert_compile_error(read_code, "before it is initialized")
+
+    self_read_code = """
+    struct BadSelf {
+      var x: int;
+    }
+    impl BadSelf {
+      func __init__() {
+        self.x = self.x + 1;
+      }
+    }
+    """
+    self._assert_compile_error(self_read_code, "before it is initialized")
+
+    compound_code = """
+    struct BadCompound {
+      var x: int;
+    }
+    impl BadCompound {
+      func __init__() {
+        self.x += 1;
+      }
+    }
+    """
+    self._assert_compile_error(compound_code, "before it is initialized")
+
+    nested_code = """
+    struct Inner { var v: int; }
+    struct Outer { var inner: Inner; }
+    impl Outer {
+      func __init__() {
+        self.inner.v = 1;
+        self.inner = Inner { v = 2 };
+      }
+    }
+    """
+    self._assert_compile_error(nested_code, "before it is initialized")
+
+  def test_init_cannot_call_method_or_pass_self_before_full_init(self):
+    method_code = """
+    struct BadMethod {
+      var x: int;
+      var y: int;
+    }
+    impl BadMethod {
+      func __init__() {
+        self.x = 1;
+        let _ = self.sum();
+        self.y = 2;
+      }
+      func sum(): int {
+        return self.x + self.y;
+      }
+    }
+    """
+    self._assert_compile_error(method_code, "cannot call method 'sum'")
+
+    pass_self_code = """
+    struct BadPass {
+      var x: int;
+      var y: int;
+    }
+    func inspect(b: BadPass): int { return b.x + b.y; }
+    impl BadPass {
+      func __init__() {
+        self.x = 1;
+        let _ = inspect(self);
+        self.y = 2;
+      }
+    }
+    """
+    self._assert_compile_error(pass_self_code, "cannot use 'self'")
+
+  def test_init_cannot_return_early_before_initializing_fields(self):
+    code = """
+    struct Early {
+      var x: int;
+    }
+    impl Early {
+      func __init__(skip: bool) {
+        if skip {
+          return;
+        }
+        self.x = 42;
+      }
+    }
+    """
+    self._assert_compile_error(code, "cannot return early from '__init__'")
+
+  def test_init_allows_post_init_reads_method_calls_and_initialized_returns(
+    self,
+  ):
+    code = """
+    struct Good {
+      var x: int;
+      var y: int;
+      var opt: int?;
+      var def_val: int = 10;
+    }
+    func inspect(g: Good): int { return g.x + g.y + g.def_val; }
+    impl Good {
+      func __init__(early: bool) {
+        self.x = 5;
+        let doubled = self.x * 2;
+        if early {
+          self.y = doubled;
+          return;
+        }
+        self.y = doubled + self.def_val;
+        let _ = self.sum();
+        let _ = inspect(self);
+      }
+      func sum(): int {
+        return self.x + self.y;
+      }
+    }
+    """
+    self._assert_compiles(code)
+
 
 if __name__ == "__main__":
   unittest.main()

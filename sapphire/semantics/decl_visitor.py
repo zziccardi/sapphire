@@ -29,7 +29,6 @@ from sapphire.semantics.symbol_table import (
   CoroutineType,
   FunctionType,
   ModuleSymbol,
-  OptionalType,
   StructMethod,
   StructType,
   TraitType,
@@ -591,18 +590,17 @@ class DeclVisitorMixin(_TypeCheckerBase):
     self.visit(func_decl.body)
     self._check_missing_return(func_decl, self.current_function)
 
-    # Verify constructor initializes all non-optional fields
-    if func_decl.name == "__init__" and struct_type:
-      for f_name, f_obj in struct_type.fields.items():
-        if (
-          f_name not in self.initialized_fields
-          and not isinstance(f_obj.field_type, OptionalType)
-          and not f_obj.has_explicit_default
-        ):
-          self.error(
-            "Constructor '__init__' failed to initialize non-optional field "
-            f"'{f_name}'."
-          )
+    # Verify constructor initializes all non-optional fields on fallthrough
+    if (
+      func_decl.name == "__init__"
+      and struct_type
+      and not self._block_terminates(func_decl.body)
+    ):
+      for f_name in self._get_uninitialized_init_fields():
+        self.error(
+          "Constructor '__init__' failed to initialize non-optional field "
+          f"'{f_name}'."
+        )
 
     # Restore constructor / destructor contexts
     self.is_in_init = old_in_init

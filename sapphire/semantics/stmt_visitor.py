@@ -497,6 +497,19 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
     """Type-checks single and multi-target assignments."""
     target_types = []
     for t in node.targets:
+      if (
+        self.is_in_init
+        and node.op != "="
+        and isinstance(t, MemberAccessNode)
+        and isinstance(t.receiver, IdentifierNode)
+        and t.receiver.name == "self"
+        and t.member in self._get_uninitialized_init_fields()
+      ):
+        self.error(
+          f"Cannot read field 'self.{t.member}' before it is initialized "
+          "in '__init__'.",
+          node=t,
+        )
       t_type = self._check_lvalue(t)
       self.context.record_type(t, t_type)
       target_types.append(t_type)
@@ -573,7 +586,19 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
       )
       return PrimitiveType("none")
 
-    receiver_type = self.visit(node.receiver)
+    if (
+      self.is_in_init
+      and isinstance(node.receiver, IdentifierNode)
+      and node.receiver.name == "self"
+    ):
+      old_allow = self._allow_uninit_self_receiver
+      self._allow_uninit_self_receiver = True
+      try:
+        receiver_type = self.visit(node.receiver)
+      finally:
+        self._allow_uninit_self_receiver = old_allow
+    else:
+      receiver_type = self.visit(node.receiver)
     if self.has_shared_ref_base(node.receiver):
       self.error(
         "Cannot mutate through deeply immutable 'SharedRef'.", node=node
@@ -836,6 +861,14 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
     if not self.current_function:
       self.error("Return statement outside function context.", node=node)
       return
+
+    if self.is_in_init:
+      for f_name in self._get_uninitialized_init_fields():
+        self.error(
+          "Cannot return early from '__init__' before initializing "
+          f"non-optional field '{f_name}'.",
+          node=node,
+        )
 
     expected_ret_types = self.current_function.return_types
     if expected_ret_types and any(

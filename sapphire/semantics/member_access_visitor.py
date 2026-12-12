@@ -338,7 +338,20 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
     if diagnosed_type is not None:
       return diagnosed_type
 
-    receiver_type = self.visit(node.receiver)
+    is_self_recv = (
+      self.is_in_init
+      and isinstance(node.receiver, IdentifierNode)
+      and node.receiver.name == "self"
+    )
+    if is_self_recv:
+      old_allow = self._allow_uninit_self_receiver
+      self._allow_uninit_self_receiver = True
+      try:
+        receiver_type = self.visit(node.receiver)
+      finally:
+        self._allow_uninit_self_receiver = old_allow
+    else:
+      receiver_type = self.visit(node.receiver)
 
     # Validate optional chaining against OptionalType receivers.
     if node.is_optional:
@@ -438,6 +451,17 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
 
     field = receiver_type.fields.get(node.member)
     if field:
+      if (
+        is_self_recv
+        and node.member not in self.initialized_fields
+        and not isinstance(field.field_type, OptionalType)
+        and not field.has_explicit_default
+      ):
+        self.error(
+          f"Cannot read field 'self.{node.member}' before it is initialized "
+          "in '__init__'.",
+          node=node,
+        )
       # Flatten T?? -> T? when optional chaining accesses an optional field.
       if node.is_optional:
         if isinstance(field.field_type, OptionalType):
@@ -467,6 +491,14 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
           node=node,
         )
         return method.method_type
+      if is_self_recv:
+        missing = self._get_uninitialized_init_fields()
+        if missing:
+          self.error(
+            f"Cannot call method '{node.member}' on 'self' in '__init__' "
+            f"before initializing required field(s): {', '.join(missing)}.",
+            node=node,
+          )
       res = self.context.get_or_create_member(node)
       res.is_static_method = False
       res.is_instance_method = True

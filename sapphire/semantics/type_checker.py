@@ -85,6 +85,7 @@ class TypeChecker(
     self.is_in_del: bool = False
     self.is_in_clone_init: bool = False
     self.initialized_fields: set = set()
+    self._allow_uninit_self_receiver: bool = False
     self.expected_type: Type | None = None
     self.current_function_scope = None
     self._match_stack: list[list[Type]] = []
@@ -543,6 +544,19 @@ class TypeChecker(
       root, path, require_write=require_write, accessing_symbol=accessing_symbol
     )
     return entry.reason if entry is not None else None
+
+  def _get_uninitialized_init_fields(self) -> list[str]:
+    """Returns required non-optional fields not yet initialized in `__init__`.
+    """
+    if not self.is_in_init or self.current_struct is None:
+      return []
+    return [
+      f_name
+      for f_name, f_obj in self.current_struct.fields.items()
+      if f_name not in self.initialized_fields
+      and not isinstance(f_obj.field_type, OptionalType)
+      and not f_obj.has_explicit_default
+    ]
 
   def format_frozen_lvalue_hint(self, frozen: FrozenLvalue) -> str:
     """Returns a context-specific fix-it hint for a frozen-lvalue error."""
