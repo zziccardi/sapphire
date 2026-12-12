@@ -36,6 +36,7 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 | [CLI argument passthrough in `sapphire run`](#cli-argument-passthrough-in-sapphire-run) | Proposal (uncommitted) | Post-0.1 |
 | [Open-boundary dynamic trait objects (`Dynamic<Trait>`)](#open-boundary-dynamic-trait-objects) | Deferred | Phase 2 (Native AOT) |
 | [Share-nothing isolate concurrency](#share-nothing-isolate-concurrency) | Deferred | Phase 2 (Native AOT) |
+| [Native C ABI interoperability](#native-c-abi-interoperability) | Proposal (needs RFC) | Phase 2 (Native AOT) |
 
 ## Type system and generics
 
@@ -496,3 +497,80 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   an isolate API on Python or single-threaded Lua 5.1 now would produce either
   a sequential shim or a leaky host-specific abstraction and risk locking in
   the wrong concurrency primitive before the native runtime exists.
+
+## Native interoperability
+
+### Native C ABI interoperability
+
+* **Status**: Proposal (Phase 2, needs dedicated RFC once the native AOT
+  compiler is built).
+* **Context**: Today's `@extern` and `@export` annotations
+  ([Host interop & Love2D](host_interop.md),
+  [SPEC.md](SPEC.md#host-runtime-interoperability-and-annotations)) target
+  dynamic host runtimes (Lua globals and Python modules): `@extern` attaches to
+  typed variable declarations (`@extern var love: LoveEngine;`), `@export`
+  renames exported callbacks or trait methods, and top-level `func`
+  declarations require a body. The Phase 2 native backend
+  ([Roadmap and native backend](roadmap.md#c-abi-interoperability-and-standalone-targets))
+  aims to bind directly to C libraries (such as SDL3, Vulkan, GLFW, SQLite,
+  FMOD Core, or C shims over C++ engines and middleware like Godot GDExtension,
+  `joltc`, and `cimgui`) without glue layers.
+* **What already translates cleanly**:
+  * **`@export("symbol")` on top-level functions**: Maps directly to emitting
+    unmangled `extern "C"` symbols for native engine callbacks and plugin entry
+    points.
+  * **Trait namespaces and `@export("c_name")` aliasing**: Group C library
+    functions under a Sapphire namespace, expose typed overloads over one C
+    symbol, and model opaque C handles (`SDL_Window*`, `sqlite3*`).
+  * **Parameter conventions**: Default const-ref parameters map naturally to
+    `const T*`, and `var` parameters map to mutable `T*` out-parameters or
+    in-place struct pointers.
+* **Required language and compiler changes** (to design in a Phase 2 RFC):
+  1. **Bodyless `@extern` function and library declarations**: Extend the
+     grammar to allow bodyless external C declarations (either module-level
+     `@extern("SDL_Init") func sdl_init(flags: u32): i32;` or an
+     `@extern("SDL3")` trait/namespace whose bodyless `static func` members
+     bind directly to linker symbols), alongside calling-convention metadata
+     (such as `"C"`) and library link configuration in `sapphire.toml`.
+  2. **Fixed-width C scalar types and string bridging**: Today
+     [SPEC.md](SPEC.md#primitive-scalar-types) defines only 64-bit `int`
+     (`int64`) and `float` (`float64`) plus immutable UTF-8 `String`. Native C
+     interop requires fixed-width numeric types (`i8`/`i16`/`i32`/`i64`,
+     `u8`/`u16`/`u32`/`u64`, `f32`/`f64`, `usize`/`isize`, or C ABI aliases
+     such as `c_int`/`c_char`) and explicit conversion between `String` and
+     null-terminated C strings (`CStr`).
+  3. **Raw and opaque pointer types**: Add explicit non-owning pointer types
+     (such as `RawPtr<T>`, `ConstRawPtr<T>`, and `OpaquePtr`, nullable via
+     `?`) for C pointers, byte buffers, and opaque handles without overloading
+     owned `Ref<T>` or lexical `Arena` handles.
+  4. **Guaranteed C struct layout (`@repr("C")`)**: Because the native backend
+     may reorder ordinary struct fields to minimize alignment padding
+     ([Roadmap and native backend](roadmap.md#unboxed-stack-layout-and-guaranteed-rvo)),
+     structs crossing the C ABI require an opt-in layout annotation
+     (`@repr("C")`, and optionally `@packed` or explicit alignment) preserving
+     C field order and ABI padding.
+  5. **Non-capturing C function pointers**: Support passing stateless,
+     non-capturing Sapphire functions as plain C function pointers (with C
+     calling convention) for callback APIs (`qsort`, timer/audio hooks,
+     custom allocators), distinct from capturing Sapphire closures.
+  6. **Explicit FFI safety boundary**: Foreign C calls can violate nullability,
+     scope-bound exclusivity, immutability, and arena-escape invariants.
+     Establish a clear trust boundary—either explicit `unsafe` blocks/functions
+     or restricting raw FFI calls to dedicated `@extern` binding modules—so
+     application code stays memory-safe and wraps C resources behind RAII
+     `__del__()` structs.
+  7. **C-specific edge cases**: Decide how to handle C variadic functions
+     (e.g. `printf`, `ioctl`—likely restricted to `@extern` declarations or
+     fixed-arity wrappers) and C preprocessor macros/constants (typically
+     surfaced via generated bindings or small companion headers).
+* **Non-goal — direct C++ ABI interoperability**: Do **not** attempt direct
+  C++ ABI binding (templates, header-only inline methods, platform-specific
+  name mangling, overloads, virtual/multiple inheritance layouts, C++
+  copy/move constructors, or unwinding C++ exceptions across FFI frames), which
+  effectively requires embedding a C++ compiler frontend such as Clang.
+  Interoperate with C++ libraries and engines through flat C APIs or thin
+  `extern "C"` shims.
+* **Decision**: Keep `@extern` and `@export` scoped to Lua and Python host
+  interoperability during `0.1.x`, and revisit these extensions in a dedicated
+  Phase 2 RFC once the native Rust/LLVM compiler architecture and project
+  manifest (`sapphire.toml`) are established.
