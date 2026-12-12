@@ -125,6 +125,8 @@ Sapphire provides standard methods on `String` instances. Methods that do not fi
 | `strip(chars: String? = none): String` | Returns a copy with leading & trailing whitespace (or characters in `chars`) removed. |
 | `split(sep: String? = none): [String]`  | Splits the string by `sep` delimiter into an array of substrings. |
 | `contains(sub: String): bool` | Returns `true` if `sub` is present within the string. |
+| `starts_with(prefix: String): bool` | Returns `true` if the string starts with `prefix`. |
+| `ends_with(suffix: String): bool` | Returns `true` if the string ends with `suffix`. |
 | `find(sub: String, start: int = 0, reverse: bool = false): int?` | Searches for `sub` and returns its index, or `none` if not found. |
 | `slice(start: int, end: int? = none): String` | Returns a 0-indexed half-open substring `[start, end)`, supporting negative indices. |
 | `to_int(radix: int = 10): int?` | Parses the string as an integer with optional `radix`. Returns `none` if parsing fails. |
@@ -264,6 +266,20 @@ let unknown = LogLevel.from("DEBUG");  // none
   Returns `true` if `sub` exists as a substring anywhere within the string. An empty `sub` (`""`) always returns `true`.
   ```sapphire
   let has_word = "hello world".contains("world");  // true
+  ```
+
+* **`starts_with(prefix: String): bool`**
+
+  Returns `true` if the string begins with `prefix`. An empty `prefix` (`""`) always returns `true`.
+  ```sapphire
+  let is_cmd = "@init gold = 10".starts_with("@init ");  // true
+  ```
+
+* **`ends_with(suffix: String): bool`**
+
+  Returns `true` if the string ends with `suffix`. An empty `suffix` (`""`) always returns `true`.
+  ```sapphire
+  let is_story = "tavern.story".ends_with(".story");  // true
   ```
 
 * **`find(sub: String, start: int = 0, reverse: bool = false): int?`**

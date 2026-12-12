@@ -1236,6 +1236,18 @@ STRING_METHODS: dict[str, FunctionType] = {
     param_names=["self", "sub"],
     has_self=True,
   ),
+  "starts_with": FunctionType(
+    [StringType(), StringType()],
+    PrimitiveType("bool"),
+    param_names=["self", "prefix"],
+    has_self=True,
+  ),
+  "ends_with": FunctionType(
+    [StringType(), StringType()],
+    PrimitiveType("bool"),
+    param_names=["self", "suffix"],
+    has_self=True,
+  ),
   "find": FunctionType(
     [
       StringType(),
