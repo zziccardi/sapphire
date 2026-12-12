@@ -260,6 +260,97 @@ class TestBorrowCheckerSoundness(TypeCheckerTestBase, unittest.TestCase):
       "aliasing",
     )
 
+  def test_local_borrow_aliased_with_source_in_call_rejected(self):
+    self._expect_error(
+      """
+      struct Box { var v: int = 1; }
+      func mutate_and_read(var a: Box, b: Box) { a.v += b.v; }
+      func main() {
+        var s = Box { v = 1 };
+        var r = s;
+        mutate_and_read(r, s);
+      }
+      """,
+      "aliasing",
+    )
+
+  def test_let_borrow_while_var_local_borrow_live_rejected(self):
+    self._expect_error(
+      """
+      struct Box { var v: int = 1; }
+      func mutate_and_read(var a: Box, b: Box) { a.v += b.v; }
+      func main() {
+        var s = Box { v = 1 };
+        var r1 = s;
+        let r2 = s;
+        mutate_and_read(r1, r2);
+      }
+      """,
+      "frozen",
+    )
+
+  def test_for_in_while_var_local_borrow_live_rejected(self):
+    self._expect_error(
+      """
+      func main() {
+        var arr = [1, 2, 3];
+        var r = arr;
+        for x in arr {
+          r.push(x);
+        }
+      }
+      """,
+      "frozen",
+    )
+
+  def test_if_var_unwrap_aliased_with_source_in_call_rejected(self):
+    self._expect_error(
+      """
+      struct Box { var v: int = 1; }
+      func mutate_and_read(var a: Box, b: Box?) { a.v += 1; }
+      func main() {
+        var opt: Box? = Box { v = 1 };
+        if var inner ?= opt {
+          mutate_and_read(inner, opt);
+        }
+      }
+      """,
+      "aliasing",
+    )
+
+  def test_const_index_local_borrow_aliased_with_same_index_rejected(self):
+    self._expect_error(
+      """
+      struct Box { var v: int = 1; }
+      func read_and_mut(b: Box, var a: Box) { a.v += b.v; }
+      func main() {
+        var arr = [Box { v = 1 }, Box { v = 2 }];
+        var b0 = arr[0];
+        read_and_mut(arr[0], b0);
+      }
+      """,
+      "aliasing",
+    )
+
+  def test_const_index_local_borrow_disjoint_index_and_multiple_let_allowed(
+    self,
+  ):
+    self._check(
+      """
+      struct Box { var v: int = 1; }
+      func read_both(a: Box, b: Box): int { return a.v + b.v; }
+      func main() {
+        var arr = [Box { v = 1 }, Box { v = 2 }];
+        var b0 = arr[0];
+        arr[1].v = 99;
+        b0.v = 10;
+        let r1 = arr[0];
+        let r2 = arr[0];
+        let _ = read_both(r1, r2);
+      }
+      """
+    )
+
 
 if __name__ == "__main__":
   unittest.main()

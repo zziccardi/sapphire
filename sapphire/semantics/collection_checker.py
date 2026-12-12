@@ -408,31 +408,39 @@ class CollectionChecker:
     old_expected = checker.expected_type
     checker.expected_type = expected_fn_type
     recv_res = ArenaChecker.get_lvalue_path(checker.symbol_table, receiver)
+    canon_recv_root: str | None = None
     if recv_res:
+      c_root, c_path = checker.canonicalize_lvalue_path(
+        recv_res[0], recv_res[1]
+      )
+      canon_recv_root = c_root
       checker.temporary_frozen_lvalues.append(
         FrozenLvalue(
-          root=recv_res[0],
-          path=recv_res[1],
+          root=c_root,
+          path=c_path,
           reason=freeze_label,
           kind="callback",
           bind_line=getattr(receiver, "start_line", None),
           bind_node=receiver,
+          is_mutable=False,
         )
       )
     try:
       cb_type = checker.visit(callback_expr)
       if recv_res is not None and isinstance(callback_expr, IdentifierNode):
         cb_sym = checker.symbol_table.lookup(callback_expr.name)
-        if (
-          isinstance(cb_sym, VariableSymbol)
-          and recv_res[0] in cb_sym.closure_mutated_captures
-        ):
-          checker.error(
-            f"Cannot pass closure '{callback_expr.name}' that mutates "
-            f"'{recv_res[0]}' into {freeze_label} (mutable aliasing "
-            "violation).",
-            node=callback_expr,
-          )
+        if isinstance(cb_sym, VariableSymbol):
+          mut_roots = {
+            checker.canonicalize_lvalue_path(n, [])[0]
+            for n in cb_sym.closure_mutated_captures
+          }
+          if canon_recv_root in mut_roots:
+            checker.error(
+              f"Cannot pass closure '{callback_expr.name}' that mutates "
+              f"'{recv_res[0]}' into {freeze_label} (mutable aliasing "
+              "violation).",
+              node=callback_expr,
+            )
       return cb_type
     finally:
       if recv_res:

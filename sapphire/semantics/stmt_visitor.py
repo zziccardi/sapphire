@@ -226,32 +226,39 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
         lval_path = ArenaChecker.get_lvalue_path(self.symbol_table, expr_node)
         if lval_path is not None:
           is_local_borrow = True
-          if node.is_mutable:
-            freeze_reason = self.get_frozen_lvalue_reason(
-              lval_path[0], lval_path[1]
+          freeze_reason = self.get_frozen_lvalue_reason(
+            lval_path[0], lval_path[1], require_write=node.is_mutable
+          )
+          if freeze_reason is not None:
+            verb = "mutably borrow" if node.is_mutable else "borrow"
+            self.error(
+              f"Cannot {verb} '{lval_path[0]}' while it is frozen "
+              f"by {freeze_reason} (mutable aliasing violation).",
+              node=node,
             )
-            if freeze_reason is not None:
-              self.error(
-                f"Cannot mutably borrow '{lval_path[0]}' while it is frozen "
-                f"by {freeze_reason} (mutable aliasing violation).",
-                node=node,
-              )
+          if node.is_mutable:
             self._check_borrow_source_mutable(expr_node, node)
+          canon_root, canon_path = self.canonicalize_lvalue_path(
+            lval_path[0], lval_path[1]
+          )
           root_src = self.symbol_table.lookup(lval_path[0])
           if isinstance(root_src, VariableSymbol):
             sym.borrow_source_symbol = root_src
+            sym.borrow_source_path = list(lval_path[1])
             sym.arena_owner_symbol = ArenaChecker._follow_arena_owner(root_src)
           sym.is_borrowed_unwrap = True
           sym.is_borrowed_local = True
           self.context.borrowed_decls.add(node)
           freeze_entry = FrozenLvalue(
-            root=lval_path[0],
-            path=lval_path[1],
+            root=canon_root,
+            path=canon_path,
             reason="active local borrow",
             kind="local_borrow",
             holder_name=name,
             bind_line=node.start_line,
             bind_node=node,
+            is_mutable=node.is_mutable,
+            holder_symbol=sym,
           )
           self.symbol_table.current_scope.frozen_lvalues.append(freeze_entry)
           if self._pending_guard_unwrap_freezes is not None:

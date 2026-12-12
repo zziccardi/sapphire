@@ -132,6 +132,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     bound_names = [name for name, _ in names_and_types]
     self.context.bound_names[binding] = bound_names
     src_root_sym: VariableSymbol | None = None
+    src_path: tuple[str, list[str]] | None = None
     if is_borrowed_unwrap:
       src_path = ArenaChecker.get_lvalue_path(self.symbol_table, binding.expr)
       if src_path is None:
@@ -142,11 +143,22 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         looked_up = self.symbol_table.lookup(src_path[0])
         if isinstance(looked_up, VariableSymbol):
           src_root_sym = looked_up
+        if not binding.is_mutable:
+          freeze_reason = self.get_frozen_lvalue_reason(
+            src_path[0], src_path[1], require_write=False
+          )
+          if freeze_reason is not None:
+            self.error(
+              f"Cannot borrow '{src_path[0]}' while it is frozen by "
+              f"{freeze_reason} (mutable aliasing violation).",
+              node=binding.expr,
+            )
     for name, b_type in names_and_types:
       sym = VariableSymbol(name, b_type, is_mutable=binding.is_mutable)
       sym.is_borrowed_unwrap = is_borrowed_unwrap
-      if src_root_sym is not None:
+      if src_root_sym is not None and src_path is not None:
         sym.borrow_source_symbol = src_root_sym
+        sym.borrow_source_path = list(src_path[1])
         sym.arena_owner_symbol = ArenaChecker._follow_arena_owner(src_root_sym)
       sym.ast_decl = binding
       self.symbol_table.define(name, sym)
@@ -962,23 +974,36 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       self.symbol_table.enter_scope()
       for_scope = self.symbol_table.current_scope
       iter_res = ArenaChecker.get_lvalue_path(self.symbol_table, node.iterable)
-      if iter_res:
-        self.symbol_table.current_scope.frozen_lvalues.append(
-          FrozenLvalue(
-            root=iter_res[0],
-            path=iter_res[1],
-            reason="for-in loop iteration",
-            kind="for_in",
-            bind_line=node.start_line,
-            bind_node=node,
-          )
-        )
-
+      iter_src_sym: VariableSymbol | None = None
       iter_owner_sym: VariableSymbol | None = None
+      for_freeze: FrozenLvalue | None = None
       if iter_res:
+        iter_freeze_reason = self.get_frozen_lvalue_reason(
+          iter_res[0], iter_res[1], require_write=node.is_mutable
+        )
+        if iter_freeze_reason is not None:
+          self.error(
+            f"Cannot iterate over '{iter_res[0]}' while it is frozen by "
+            f"{iter_freeze_reason} (mutable aliasing violation).",
+            node=node.iterable,
+          )
         looked_iter = self.symbol_table.lookup(iter_res[0])
         if isinstance(looked_iter, VariableSymbol):
+          iter_src_sym = looked_iter
           iter_owner_sym = ArenaChecker._follow_arena_owner(looked_iter)
+        canon_iter_root, canon_iter_path = self.canonicalize_lvalue_path(
+          iter_res[0], iter_res[1]
+        )
+        for_freeze = FrozenLvalue(
+          root=canon_iter_root,
+          path=canon_iter_path,
+          reason="for-in loop iteration",
+          kind="for_in",
+          bind_line=node.start_line,
+          bind_node=node,
+          is_mutable=node.is_mutable,
+        )
+        self.symbol_table.current_scope.frozen_lvalues.append(for_freeze)
 
       val_var_name = node.val_var or node.loop_var
       if isinstance(iter_type, ArrayType):
@@ -991,8 +1016,14 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         self.node_types[node] = elem_type
         val_sym = VariableSymbol(val_var_name, elem_type, node.is_mutable)
         val_sym.is_borrowed_unwrap = True
+        if iter_src_sym is not None and iter_res is not None:
+          val_sym.borrow_source_symbol = iter_src_sym
+          val_sym.borrow_source_path = list(iter_res[1]) + ["[]"]
         if iter_owner_sym is not None:
           val_sym.arena_owner_symbol = iter_owner_sym
+        if for_freeze is not None:
+          for_freeze.holder_name = val_var_name
+          for_freeze.holder_symbol = val_sym
         self.symbol_table.define(val_var_name, val_sym)
         ArenaChecker.validate_arena_escape(
           self.symbol_table,
@@ -1030,8 +1061,14 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
             val_var_name, iter_type.value_type, node.is_mutable
           )
           val_sym.is_borrowed_unwrap = True
+          if iter_src_sym is not None and iter_res is not None:
+            val_sym.borrow_source_symbol = iter_src_sym
+            val_sym.borrow_source_path = list(iter_res[1]) + ["[]"]
           if iter_owner_sym is not None:
             val_sym.arena_owner_symbol = iter_owner_sym
+          if for_freeze is not None:
+            for_freeze.holder_name = val_var_name
+            for_freeze.holder_symbol = val_sym
           self.symbol_table.define(val_var_name, val_sym)
           ArenaChecker.validate_arena_escape(
             self.symbol_table,
@@ -1056,9 +1093,15 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
           )
           key_sym.is_borrowed_unwrap = True
           val_sym.is_borrowed_unwrap = True
+          if iter_src_sym is not None and iter_res is not None:
+            val_sym.borrow_source_symbol = iter_src_sym
+            val_sym.borrow_source_path = list(iter_res[1]) + ["[]"]
           if iter_owner_sym is not None:
             key_sym.arena_owner_symbol = iter_owner_sym
             val_sym.arena_owner_symbol = iter_owner_sym
+          if for_freeze is not None:
+            for_freeze.holder_name = val_var_name
+            for_freeze.holder_symbol = val_sym
           self.symbol_table.define(node.key_var, key_sym)
           self.symbol_table.define(val_var_name, val_sym)
           for sym in (key_sym, val_sym):
@@ -1405,14 +1448,20 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       _, recv, key_expr, is_array = container_info
       self.context.writeback_containers[binding] = (recv, key_expr, is_array)
     kind = "guard_var" if "guard" in freeze_label else "if_var"
+    canon_root, canon_path = self.canonicalize_lvalue_path(b_res[0], b_res[1])
+    holder_sym = self.symbol_table.lookup(binding.let_name)
     freeze_entry = FrozenLvalue(
-      root=b_res[0],
-      path=b_res[1],
+      root=canon_root,
+      path=canon_path,
       reason=freeze_label,
       kind=kind,
       holder_name=binding.let_name,
       bind_line=binding.start_line,
       bind_node=binding,
+      is_mutable=True,
+      holder_symbol=(
+        holder_sym if isinstance(holder_sym, VariableSymbol) else None
+      ),
     )
     self.symbol_table.current_scope.frozen_lvalues.append(freeze_entry)
     return (binding.let_name, freeze_entry)
