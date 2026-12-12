@@ -78,8 +78,23 @@ class BaseTranspilerRaiiMixin(
 ):
   """Provides RAII tracking, struct metadata collection, and copy analysis."""
 
+  def _is_local_struct_type(self, st: Any) -> bool:
+    """Returns True if *st* is a StructType declared in the current module."""
+    from sapphire.semantics.types import StructType
+
+    if not isinstance(st, StructType):
+      return False
+    local_decl = self._struct_decl_map.get(st.name)
+    if local_decl is None:
+      return False
+    if self.semantic_context is not None:
+      local_st = self.semantic_context.node_types.get(local_decl)
+      if local_st is not None:
+        return local_st is st
+    return True
+
   def _type_needs_destructor(
-    self, type_obj: Any, _seen: set[str] | None = None
+    self, type_obj: Any, _seen: set[int] | None = None
   ) -> str | None:
     """Returns the destructible type name if *type_obj* requires deterministic
     teardown.
@@ -105,14 +120,18 @@ class BaseTranspilerRaiiMixin(
     if isinstance(type_obj, StructType):
       if type_obj.is_prototype:
         return None
-      if type_obj.name in self.structs_with_destructor:
+      if type_obj.name in self.structs_with_destructor and (
+        type_obj.name not in self._struct_decl_map
+        or self._is_local_struct_type(type_obj)
+      ):
         return type_obj.name
       if type_obj.has_any_destructor():
         return type_obj.name
       seen = set() if _seen is None else set(_seen)
-      if type_obj.name in seen:
+      obj_id = id(type_obj)
+      if obj_id in seen:
         return None
-      seen.add(type_obj.name)
+      seen.add(obj_id)
       for field in type_obj.fields.values():
         if self._type_needs_destructor(field.field_type, seen):
           return type_obj.name
@@ -276,7 +295,7 @@ class BaseTranspilerRaiiMixin(
     if isinstance(t, (ArenaType, RefType, SharedRefType)):
       return True
     if isinstance(t, StructType):
-      return t.name in self.structs_with_destructor
+      return self._type_needs_destructor(t) is not None
     return False
 
   def _record_move(self, m_name: str) -> None:
@@ -508,9 +527,12 @@ class BaseTranspilerRaiiMixin(
               if isinstance(p_st, StructType) and self._type_needs_destructor(
                 p_st
               ):
-                self.structs_with_destructor.add(p_st.name)
+                if p_st.name not in self._struct_decl_map:
+                  self.structs_with_destructor.add(p_st.name)
                 for p_name in decl.parent_names or []:
-                  if p_name == p_st.name or p_name.endswith(f".{p_st.name}"):
+                  if (
+                    p_name == p_st.name or p_name.endswith(f".{p_st.name}")
+                  ) and p_name not in self._struct_decl_map:
                     self.structs_with_destructor.add(p_name)
             for f_node in decl.fields:
               if f_node.is_static:
@@ -520,7 +542,7 @@ class BaseTranspilerRaiiMixin(
                 f_obj.field_type
               ):
                 t_name = extract_type_name(f_node.field_type)
-                if t_name:
+                if t_name and t_name not in self._struct_decl_map:
                   self.structs_with_destructor.add(t_name)
 
     changed = True
@@ -528,19 +550,44 @@ class BaseTranspilerRaiiMixin(
       changed = False
       for decl in program.declarations:
         if isinstance(decl, StructDeclNode) and not decl.is_prototype:
-          destructible_fields = [
-            f.name
-            for f in decl.fields
-            if not f.is_static
-            and extract_type_name(f.field_type) in self.structs_with_destructor
-          ]
+          st = (
+            self.semantic_context.node_types.get(decl)
+            if self.semantic_context is not None
+            else None
+          )
+          destructible_fields: list[str] = []
+          for f in decl.fields:
+            if f.is_static:
+              continue
+            f_obj = (
+              st.fields.get(f.name)
+              if st is not None and hasattr(st, "fields")
+              else None
+            )
+            if f_obj is not None:
+              is_destr = (
+                self._type_needs_destructor(f_obj.field_type) is not None
+              )
+            else:
+              is_destr = (
+                extract_type_name(f.field_type) in self.structs_with_destructor
+              )
+            if is_destr:
+              destructible_fields.append(f.name)
           self.struct_destructible_fields[decl.name] = destructible_fields
-          if decl.name not in self.structs_with_destructor and (
-            destructible_fields
-            or any(
+          has_destr_parent = (
+            any(
+              self._type_needs_destructor(p_st) is not None
+              for p_st in st.parent_types
+            )
+            if st is not None and hasattr(st, "parent_types")
+            else any(
               p in self.structs_with_destructor
               for p in (decl.parent_names or [])
             )
+          )
+          if decl.name not in self.structs_with_destructor and (
+            destructible_fields or has_destr_parent
           ):
             self.structs_with_destructor.add(decl.name)
             changed = True
@@ -590,9 +637,20 @@ class BaseTranspilerRaiiMixin(
         and decl.name not in self.structs_with_custom_copy
       ):
         flat_fields, all_local = self._get_flattened_struct_fields(decl)
-        if all_local and all(
-          _is_flat_field_type_node(f.field_type) for f in flat_fields
-        ):
+        st = (
+          self.semantic_context.node_types.get(decl)
+          if self.semantic_context is not None
+          else None
+        )
+
+        def _field_is_flat(f_node: StructFieldNode, _st: Any = st) -> bool:
+          if _st is not None and hasattr(_st, "fields"):
+            f_obj = _st.fields.get(f_node.name)
+            if f_obj is not None:
+              return self._is_immutable_value_type(f_obj.field_type)
+          return _is_flat_field_type_node(f_node.field_type)
+
+        if all_local and all(_field_is_flat(f) for f in flat_fields):
           self._flat_value_structs.add(decl.name)
 
   def _is_immutable_value_type(self, typ: Any) -> bool:
@@ -614,7 +672,7 @@ class BaseTranspilerRaiiMixin(
 
     if typ is None:
       return False
-    if isinstance(typ, OptionalType):
+    while isinstance(typ, OptionalType):
       typ = typ.base_type
     if isinstance(
       typ,
@@ -666,12 +724,18 @@ class BaseTranspilerRaiiMixin(
         CopyNode,
         CloneNode,
         LambdaNode,
-        BinaryOpNode,
         UnaryOpNode,
-        CastExprNode,
       ),
     ):
       return "NONE", None
+    if isinstance(expr, BinaryOpNode) and expr.op != "??":
+      return "NONE", None
+    if isinstance(expr, CastExprNode):
+      cast_t = self.get_inferred_type(expr)
+      while isinstance(cast_t, OptionalType):
+        cast_t = cast_t.base_type
+      if not (isinstance(cast_t, ArrayType) and bool(cast_t.is_fixed_size)):
+        return "NONE", None
     if isinstance(expr, CallNode):
       m_res = self.get_member_resolution(expr.callee)
       if not (
@@ -705,7 +769,11 @@ class BaseTranspilerRaiiMixin(
         return "NONE", t
       if self._type_needs_destructor(t):
         return "NONE", t
-      if not is_opt and t.name in self._flat_value_structs:
+      if (
+        not is_opt
+        and t.name in self._flat_value_structs
+        and self._is_local_struct_type(t)
+      ):
         return "FLAT_STRUCT", t
       return "DEEP", t
     return "NONE", None

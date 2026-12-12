@@ -121,6 +121,16 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
     self.newline()
     self.emit(f"local {subj_var} = ")
     self.visit(node.subject)
+    self._drain_pending_null_vars("nil")
+
+    from sapphire.code_gen.base_transpiler import optional_depth
+    from sapphire.code_gen.lua_expr_emitter import _unwrap_ref_opt_type
+    from sapphire.semantics.types import ArrayType, MapType
+
+    raw_subj_t = self.get_inferred_type(node.subject)
+    subj_t = _unwrap_ref_opt_type(raw_subj_t)
+    subj_is_nested_opt = optional_depth(raw_subj_t) >= 2
+    match_res_t = self.get_inferred_type(node)
 
     done_flag: str | None = None
     if target_var and any(
@@ -161,8 +171,34 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
             if isinstance(pat, EllipsisPatternNode):
               self.emit("true")
             else:
-              self.emit(f"{subj_var} == ")
-              self.visit(pat)
+              raw_pat_t = self.get_inferred_type(pat)
+              pat_t = _unwrap_ref_opt_type(raw_pat_t)
+              is_nested_opt_cmp = (
+                subj_is_nested_opt or optional_depth(raw_pat_t) >= 2
+              )
+              if (
+                is_nested_opt_cmp
+                or isinstance(subj_t, (ArrayType, MapType))
+                or isinstance(pat_t, (ArrayType, MapType))
+              ):
+                eq_fn = (
+                  "_SP_RT._sapphire_array_eq"
+                  if not is_nested_opt_cmp
+                  and isinstance(subj_t, ArrayType)
+                  and isinstance(pat_t, ArrayType)
+                  else "_SP_RT._sapphire_eq"
+                )
+                p_wraps = self._nested_opt_wraps(pat, raw_subj_t)
+                self.emit(f"{eq_fn}({subj_var}, ")
+                if p_wraps > 0:
+                  self.emit("_SP_RT._some(" * p_wraps)
+                self.visit(pat)
+                if p_wraps > 0:
+                  self.emit(")" * p_wraps)
+                self.emit(")")
+              else:
+                self.emit(f"{subj_var} == ")
+                self.visit(pat)
           self.emit(" then")
 
         self.indent()
@@ -175,7 +211,9 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
             self.newline()
             if target_var:
               self.emit(f"{target_var} = ")
-              self.visit(case.body)
+              self._emit_nested_opt_wrapped_lua(
+                case.body, match_res_t, copy_fixed_array=True
+              )
             else:
               self.visit(case.body)  # pragma: no cover
           self._drain_pending_null_vars("nil")
@@ -194,12 +232,24 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
     return target_var or ""
 
   def visit_YieldNode(self, node: YieldNode) -> None:
+    from sapphire.semantics.types import CoroutineType, MultiReturnType
+
     exprs = node.expressions
     self._lift_match_expressions(exprs)
     target = self._current_match_target
     done_flag = self._current_match_done_flag
     self.newline()
     if target:
+      match_node = self._current_match_node
+      match_t = (
+        self.get_inferred_type(match_node) if match_node is not None else None
+      )
+      if isinstance(match_t, MultiReturnType):
+        yield_types: list[Any] = list(match_t.types)
+      elif match_t is not None:
+        yield_types = [match_t]
+      else:
+        yield_types = []
       self.emit(f"{target} = ")
       if not exprs:
         self.emit("nil")
@@ -207,7 +257,8 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
         for idx, expr in enumerate(exprs):
           if idx > 0:
             self.emit(", ")
-          self.visit(expr)
+          y_t = yield_types[idx] if idx < len(yield_types) else None
+          self._emit_nested_opt_wrapped_lua(expr, y_t, copy_fixed_array=True)
       if done_flag:
         self.newline()
         self.emit(f"{done_flag} = true")
@@ -219,14 +270,24 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
             self.newline()
           self.emit("break")
     else:
+      coro_yield_t: Any = None
+      if self._current_return_types:
+        ret_t = self._current_return_types[0]
+        resolved_ret = (
+          self.get_inferred_type(ret_t) if isinstance(ret_t, ASTNode) else ret_t
+        )
+        if isinstance(resolved_ret, CoroutineType):
+          coro_yield_t = resolved_ret.yield_type
       if not exprs:
-        self.emit("coroutine.yield()")
+        self.emit("_SP_RT._co_yield()")
       elif len(exprs) == 1:
-        self.emit("coroutine.yield(")
-        self.visit(exprs[0])
+        self.emit("_SP_RT._co_yield(")
+        self._emit_nested_opt_wrapped_lua(
+          exprs[0], coro_yield_t, copy_fixed_array=True
+        )
         self.emit(")")
       else:
-        self.emit("coroutine.yield(")
+        self.emit("_SP_RT._co_yield(")
         for idx, expr in enumerate(exprs):
           if idx > 0:
             self.emit(", ")
@@ -241,14 +302,30 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
   def visit_EllipsisPatternNode(self, node: EllipsisPatternNode) -> None:
     pass
 
+  def _eval_cond_with_move_drain(self, cond: Any) -> str:
+    """Evaluates *cond* into a Lua expression, draining any moved-var destroys
+    queued during condition evaluation right after the header (PYG-5).
+    """
+    cond_code = self.capture_expr(cond) if cond is not None else ""
+    if (
+      self._pending_destroy_moved_vars
+      or self._pending_null_vars
+      or self._pending_unconditional_null_vars
+    ):
+      cond_tmp = self._next_temp_name("_cond")
+      self.newline()
+      self.emit(f"local {cond_tmp} = {cond_code}")
+      self._drain_pending_null_vars("nil")
+      return cond_tmp
+    return cond_code
+
   def _emit_simple_if(self, node: IfNode) -> None:
     """Emits a standard `if cond then ... else ... end` statement."""
     if node.condition:
       self._lift_match_expressions(node.condition)
+    cond_code = self._eval_cond_with_move_drain(node.condition)
     self.newline()
-    self.emit("if ")
-    self.visit(node.condition)
-    self.emit(" then")
+    self.emit(f"if {cond_code} then")
     self.indent()
     self._visit_in_branch(node.then_block)
     self.dedent()
@@ -285,6 +362,7 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
     if binding.is_unwrap:
       val_var = self._next_temp_name(f"_val_{self._mangle_name(let_name)}")
       wb_entry = self._emit_binding_rhs_and_writeback(binding, val_var)
+      self._drain_pending_null_vars("nil")
       self.newline()
 
       from sapphire.code_gen.base_transpiler import optional_depth
@@ -312,15 +390,18 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
       self.indent()
       self.newline()
       mangled_names: list[str] = []
+      renamed_map: dict[str, str | None] = {}
       if len(let_names) > 1:
         for idx, name in enumerate(let_names):
-          m_n = self._mangle_name(name)
+          m_n, was_renamed = self._plan_local_name(name)
+          renamed_map[name] = m_n if was_renamed else None
           mangled_names.append(m_n)
           self.emit(f"local {m_n} = {val_var}[{idx + 1}]")
           if idx < len(let_names) - 1:
             self.newline()
       else:
-        m_n = self._mangle_name(let_name)
+        m_n, was_renamed = self._plan_local_name(let_name)
+        renamed_map[let_name] = m_n if was_renamed else None
         mangled_names.append(m_n)
         self.emit(f"local {m_n} = {val_var}{unbox}")
 
@@ -332,8 +413,11 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
 
       prev_wb = self._unwrap_writebacks.copy()
       prev_id_map = self._identifier_map.copy()
-      for name in let_names:
-        self._identifier_map.pop(name, None)
+      for name, r_name in renamed_map.items():
+        if r_name is not None:
+          self._identifier_map[name] = r_name
+        else:
+          self._identifier_map.pop(name, None)
       if wb_entry and len(mangled_names) == 1:
         self._unwrap_writebacks[mangled_names[0]] = wb_entry
       self._branch_depth += 1
@@ -347,20 +431,23 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
         self._identifier_map = prev_id_map
       self.dedent()
     else:
-      m_n = self._mangle_name(let_name)
+      m_n, was_renamed = self._plan_local_name(let_name)
       self.emit(f"local {m_n} = ")
       self._emit_value_expr(binding.expr)
-      self.newline()
+      self._drain_pending_null_vars("nil")
       extra_destructibles = []
       if st_name:
         self.variable_types[m_n] = st_name
         extra_destructibles.append(m_n)
       prev_id_map = self._identifier_map.copy()
-      self._identifier_map.pop(let_name, None)
+      if was_renamed:
+        self._identifier_map[let_name] = m_n
+      else:
+        self._identifier_map.pop(let_name, None)
       try:
-        self.emit("if ")
-        self.visit(node.condition)
-        self.emit(" then")
+        cond_code = self._eval_cond_with_move_drain(node.condition)
+        self.newline()
+        self.emit(f"if {cond_code} then")
         self.indent()
         self._branch_depth += 1
         try:
@@ -411,14 +498,17 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
           val_var = self._next_temp_name(f"_val_{self._mangle_name(let_name)}")
           self.newline()
           wb_entry = self._emit_binding_rhs_and_writeback(b, val_var)
+          self._drain_pending_null_vars("nil")
           self.newline()
           self.emit(f"if {val_var} ~= nil then")
           self.indent()
           self.newline()
           mangled_names: list[str] = []
+          renamed_map: dict[str, str | None] = {}
           if len(let_names) > 1:
             for n_idx, name in enumerate(let_names):
-              m_n = self._mangle_name(name)
+              m_n, was_renamed = self._plan_local_name(name)
+              renamed_map[name] = m_n if was_renamed else None
               mangled_names.append(m_n)
               self.emit(f"local {m_n} = {val_var}[{n_idx + 1}]")
               if n_idx < len(let_names) - 1:
@@ -431,7 +521,8 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
               if optional_depth(self.get_inferred_type(b.expr)) >= 2
               else ""
             )
-            m_n = self._mangle_name(let_name)
+            m_n, was_renamed = self._plan_local_name(let_name)
+            renamed_map[let_name] = m_n if was_renamed else None
             mangled_names.append(m_n)
             self.emit(f"local {m_n} = {val_var}{unbox}")
 
@@ -446,8 +537,11 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
             next_wbs[mangled_names[0]] = wb_entry
 
           prev_id_map = self._identifier_map.copy()
-          for name in let_names:
-            self._identifier_map.pop(name, None)
+          for name, r_name in renamed_map.items():
+            if r_name is not None:
+              self._identifier_map[name] = r_name
+            else:
+              self._identifier_map.pop(name, None)
           try:
             emit_binding_level(idx + 1, current_destructibles, next_wbs)
           finally:
@@ -465,15 +559,19 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
           self.emit("end")
         else:
           self.newline()
-          m_n = self._mangle_name(let_name)
+          m_n, was_renamed = self._plan_local_name(let_name)
           self.emit(f"local {m_n} = ")
           self._emit_value_expr(b.expr)
+          self._drain_pending_null_vars("nil")
           current_destructibles = list(prior_destructibles)
           if is_owned and st_name is not None:
             self.variable_types[m_n] = st_name
             current_destructibles.append(m_n)
           prev_id_map = self._identifier_map.copy()
-          self._identifier_map.pop(let_name, None)
+          if was_renamed:
+            self._identifier_map[let_name] = m_n
+          else:
+            self._identifier_map.pop(let_name, None)
           try:
             emit_binding_level(idx + 1, current_destructibles, wb_entries)
           finally:
@@ -485,10 +583,9 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
         try:
           if node.condition:
             self._lift_match_expressions(node.condition)
+            cond_code = self._eval_cond_with_move_drain(node.condition)
             self.newline()
-            self.emit("if ")
-            self.visit(node.condition)
-            self.emit(" then")
+            self.emit(f"if {cond_code} then")
             self.indent()
             self.newline()
             self.emit(f"{cond_flag} = true")
@@ -578,10 +675,9 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
         self.emit("while true do")
         self.indent()
         self._lift_match_expressions(node.condition)
+        cond_code = self._eval_cond_with_move_drain(node.condition)
         self.newline()
-        self.emit("if not (")
-        self.visit(node.condition)
-        self.emit(") then break end")
+        self.emit(f"if not ({cond_code}) then break end")
         self._visit_loop_body(node.block, has_continue)
         self.dedent()
         self.newline()
@@ -613,10 +709,11 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
 
       self._lift_match_expressions(node.iterable)
       raw_val_var = node.val_var or node.loop_var
-      val_var = self._mangle_name(raw_val_var)
-      key_var = (
-        self._mangle_name(node.key_var) if node.key_var is not None else None
-      )
+      val_var, val_renamed = self._plan_local_name(raw_val_var)
+      if node.key_var is not None:
+        key_var, key_renamed = self._plan_local_name(node.key_var)
+      else:
+        key_var, key_renamed = None, False
       self._plain_local_containers.discard(raw_val_var)
       if node.key_var is not None:
         self._plain_local_containers.discard(node.key_var)
@@ -659,11 +756,12 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
           self.emit(f"local {map_tmp} = {unwrap_fn}(")
           self.visit(node.iterable)
           self.emit(")")
+          self._drain_pending_null_vars("nil")
           self.newline()
-          self.emit(f'if type({map_tmp}) == "table" then')
+          self.emit(f'if _SP_RT._type({map_tmp}) == "table" then')
           self.indent()
           self.newline()
-          self.emit(f"for {key_var}, {val_var} in pairs({map_tmp}) do")
+          self.emit(f"for {key_var}, {val_var} in _SP_RT._pairs({map_tmp}) do")
           if is_mut:
             self._unwrap_writebacks[val_var] = (
               "direct_map_index",
@@ -675,8 +773,10 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
         elif is_mut:
           iter_tmp = self._next_temp_name("_for_iter")
           self.newline()
-          self.emit(f"local {iter_tmp} = ")
+          self.emit(f"local {iter_tmp} = _SP_RT._unwrap_write(")
           self.visit(node.iterable)
+          self.emit(")")
+          self._drain_pending_null_vars("nil")
           self.newline()
           self.emit(
             f"for {key_var}, {val_var} in "
@@ -759,8 +859,9 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
         self.emit(f"local {arr_tmp} = _SP_RT._unwrap_write(")
         self.visit(node.iterable)
         self.emit(")")
+        self._drain_pending_null_vars("nil")
         self.newline()
-        self.emit(f'if type({arr_tmp}) == "table" then')
+        self.emit(f'if _SP_RT._type({arr_tmp}) == "table" then')
         self.indent()
         self.newline()
         self.emit(f"for {idx_tmp} = 1, #{arr_tmp} do")
@@ -784,8 +885,9 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
         self.emit(f"local {arr_tmp} = _SP_RT._unwrap_read(")
         self.visit(node.iterable)
         self.emit(")")
+        self._drain_pending_null_vars("nil")
         self.newline()
-        self.emit(f'if type({arr_tmp}) == "table" then')
+        self.emit(f'if _SP_RT._type({arr_tmp}) == "table" then')
         self.indent()
         self.newline()
         self.emit(f"for {idx_tmp} = 1, #{arr_tmp} do")
@@ -801,9 +903,15 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
         self.newline()
         self.emit(array_elem_binding)
       prev_id_map = self._identifier_map.copy()
-      self._identifier_map.pop(raw_val_var, None)
+      if val_renamed:
+        self._identifier_map[raw_val_var] = val_var
+      else:
+        self._identifier_map.pop(raw_val_var, None)
       if node.key_var is not None:
-        self._identifier_map.pop(node.key_var, None)
+        if key_renamed and key_var is not None:
+          self._identifier_map[node.key_var] = key_var
+        else:
+          self._identifier_map.pop(node.key_var, None)
       try:
         self._visit_loop_body(node.block, has_continue)
       finally:
@@ -858,6 +966,7 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
 
         self.newline()
         wb_entry = self._emit_binding_rhs_and_writeback(binding, tmp_var)
+        self._drain_pending_null_vars("nil")
         self.newline()
 
         if binding.is_unwrap:
@@ -872,8 +981,11 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
         mangled_names: list[str] = []
         if len(let_names) > 1:
           for idx, name in enumerate(let_names):
-            self._identifier_map.pop(name, None)
-            m_n = self._mangle_name(name)
+            m_n, was_renamed = self._plan_local_name(name)
+            if was_renamed:
+              self._identifier_map[name] = m_n
+            else:
+              self._identifier_map.pop(name, None)
             mangled_names.append(m_n)
             self.emit(f"local {m_n} = {tmp_var}[{idx + 1}]")
             if idx < len(let_names) - 1:
@@ -887,8 +999,11 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
             and optional_depth(self.get_inferred_type(binding.expr)) >= 2
             else ""
           )
-          self._identifier_map.pop(binding.let_name, None)
-          m_n = self._mangle_name(binding.let_name)
+          m_n, was_renamed = self._plan_local_name(binding.let_name)
+          if was_renamed:
+            self._identifier_map[binding.let_name] = m_n
+          else:
+            self._identifier_map.pop(binding.let_name, None)
           mangled_names.append(m_n)
           self.emit(f"local {m_n} = {tmp_var}{unbox}")
 
@@ -906,10 +1021,9 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
           self._unwrap_writebacks[mangled_names[0]] = wb_entry
       elif clause.condition:
         self._lift_match_expressions(clause.condition)
+        cond_code = self._eval_cond_with_move_drain(clause.condition)
         self.newline()
-        self.emit("if not (")
-        self.visit(clause.condition)
-        self.emit(") then")
+        self.emit(f"if not ({cond_code}) then")
         self.indent()
         self._emit_guard_else_block(node.else_block)
         self.dedent()

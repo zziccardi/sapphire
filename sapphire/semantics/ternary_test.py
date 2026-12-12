@@ -135,7 +135,7 @@ class TernaryOperatorTest(unittest.TestCase):
     ast, checker = parse_and_check(code)
     lua_transpiler = LuaTranspiler()
     output = lua_transpiler.transpile(ast)
-    self.assertIn('if (age >= 18) then\n  _sc_1 = "Adult"\nelse\n  _sc_1 = "Minor"\nend', output)
+    self.assertIn('if (age >= 18) then\n    _sc_1 = "Adult"\n  else\n    _sc_1 = "Minor"\n  end', output)
     self.assertNotIn("((function()", output)
 
 

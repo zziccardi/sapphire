@@ -27,7 +27,24 @@ from sapphire.code_gen.lua_runtime_collections import (
 )
 from sapphire.code_gen.lua_runtime_core import _LUA_RUNTIME_CORE
 
-_LUA_RUNTIME_REFS_AND_CORO = """  _sapphire_del = function(obj)
+_LUA_RUNTIME_REFS_AND_CORO = """  local function _sapphire_del_proto_val(v, seen)
+    if _type(v) ~= "table" or v == _SP_NONE then return end
+    if seen[v] then return end
+    seen[v] = true
+    local vmt = _getmetatable(v)
+    if vmt then
+      if vmt == Arena or vmt.__is_proto or vmt.__is_cow then return end
+      _sapphire_del(v)
+      return
+    end
+    for _, elem in _pairs(v) do
+      if _type(elem) == "table" then
+        _sapphire_del_proto_val(elem, seen)
+      end
+    end
+  end
+
+  _sapphire_del = function(obj)
     if obj == nil then return end
     local t = _type(obj)
     if t == "table" then
@@ -36,8 +53,31 @@ _LUA_RUNTIME_REFS_AND_CORO = """  _sapphire_del = function(obj)
         _sapphire_del(obj.v)
         return
       end
+      if mt and mt.__is_cow then
+        return
+      end
       if mt == Arena then
         obj:destroy()
+      elseif mt and mt.__is_proto then
+        if _rawget(obj, "_sapphire_disposed_") then return end
+        _rawset(obj, "_sapphire_disposed_", true)
+        local seen = {}
+        if _rawget(obj, _K_PROTO) ~= nil then
+          local shadow = _rawget(obj, _K_SHADOW)
+          if shadow then
+            for _, v in _pairs(shadow) do
+              if _type(v) == "table" then
+                _sapphire_del_proto_val(v, seen)
+              end
+            end
+          end
+        else
+          for k, v in _pairs(obj) do
+            if k ~= _K_CLASS and k ~= _K_PROTO and k ~= _K_SHADOW and _type(v) == "table" then
+              _sapphire_del_proto_val(v, seen)
+            end
+          end
+        end
       elseif mt and mt.__is_ref then
         if _rawget(obj, "_sapphire_disposed_") then return end
         _rawset(obj, "_sapphire_disposed_", true)
@@ -216,7 +256,7 @@ _LUA_RUNTIME_REFS_AND_CORO = """  _sapphire_del = function(obj)
     end
     if not chunk then
       if load_err then
-        error(load_err, 2)
+        _error(load_err, 2)
       end
       return require(mod_path)
     end
@@ -229,27 +269,25 @@ _LUA_RUNTIME_REFS_AND_CORO = """  _sapphire_del = function(obj)
   end
 
   local function _sp_format_scalar(v)
+    v = _unwrap_read(v)
+    while _type(v) == "table" and _getmetatable(v) == _SOME_MT do
+      v = _unwrap_read(v.v)
+    end
     if v == nil or v == _SP_NONE then return "None" end
     if _type(v) == "string" then
       return "'" .. v:gsub("\\\\", "\\\\\\\\"):gsub("'", "\\\\'") .. "'"
     end
-    return tostring(v)
+    return _tostring(v)
   end
 
   local function _sp_format_collection(val, spec, pos)
     pos = pos or 1
-    if val == nil or val == _SP_NONE then return "None" end
-    if _type(val) == "table" then
-      local mt = _getmetatable(val)
-      if mt and mt.__is_ref then
-        val = _rawget(val, "_val")
-      elseif mt and mt.__is_shared_ref then
-        local cb = _rawget(val, "_cb")
-        val = cb and cb.val or nil
-      end
-      if val == nil or val == _SP_NONE then return "None" end
+    val = _unwrap_read(val)
+    while _type(val) == "table" and _getmetatable(val) == _SOME_MT do
+      val = _unwrap_read(val.v)
     end
-    if _type(val) ~= "table" then return tostring(val) end
+    if val == nil or val == _SP_NONE then return "None" end
+    if _type(val) ~= "table" then return _tostring(val) end
     local kind = spec:sub(pos, pos)
     local next_pos = pos + 1
     local has_nested = next_pos <= #spec
@@ -265,10 +303,10 @@ _LUA_RUNTIME_REFS_AND_CORO = """  _sapphire_del = function(obj)
           parts[i] = _sp_format_scalar(elem)
         end
       end
-      return "[" .. table.concat(parts, ", ") .. "]"
+      return "[" .. _tbl_concat(parts, ", ") .. "]"
     elseif kind == "m" then
       local idx = 1
-      for k, v in pairs(val) do
+      for k, v in _pairs(val) do
         local kf = _sp_format_scalar(k)
         local vf
         if v == nil or v == _SP_NONE then
@@ -281,9 +319,9 @@ _LUA_RUNTIME_REFS_AND_CORO = """  _sapphire_del = function(obj)
         parts[idx] = kf .. ": " .. vf
         idx = idx + 1
       end
-      return "{" .. table.concat(parts, ", ") .. "}"
+      return "{" .. _tbl_concat(parts, ", ") .. "}"
     end
-    return tostring(val)
+    return _tostring(val)
   end
   _SP_RT._sapphire_format_collection = _sp_format_collection
 end
@@ -296,21 +334,29 @@ LUA_RUNTIME_PREAMBLE = (
 
 
 LUA_SOURCEMAP_DEMANGLER = """-- Sapphire Lua Runtime Source Map Demangler & Love2D Error Handler Hook
+local _sp_rt = _SP_RT
+local _sp_tostring = (_sp_rt and _sp_rt._tostring) or tostring
+local _sp_tonumber = (_sp_rt and _sp_rt._tonumber) or tonumber
+local _sp_debug = (_sp_rt and _sp_rt._debug) or debug
+local _sp_debug_getinfo = (_sp_rt and _sp_rt._debug_getinfo) or (_sp_debug and _sp_debug.getinfo)
+local _sp_string = (_sp_rt and _sp_rt._string) or string
+local _sp_table = (_sp_rt and _sp_rt._table) or table
+local _sp_print = (_sp_rt and _sp_rt._print) or print
 local _sp_maps = _G._SP_LINE_MAPS
 if not _sp_maps then
   _sp_maps = {}
   _G._SP_LINE_MAPS = _sp_maps
 end
 if _SP_LINE_MAP then
-  local _info = debug and debug.getinfo and debug.getinfo(1, "S")
+  local _info = _sp_debug_getinfo and _sp_debug_getinfo(1, "S")
   local _src = _info and _info.source and _info.source:match("([^/\\\\]+%.lua)$")
   if _src then
     _sp_maps[_src] = _SP_LINE_MAP
   end
 end
 local function _sapphire_demangle_traceback(msg)
-  local err_msg = tostring(msg or "Runtime Error")
-  local traceback = debug.traceback("", 2)
+  local err_msg = _sp_tostring(msg or "Runtime Error")
+  local traceback = _sp_debug and _sp_debug.traceback("", 2) or ""
   local demangled_lines = {}
   local full_text = err_msg .. "\\n" .. traceback
 
@@ -321,12 +367,12 @@ local function _sapphire_demangle_traceback(msg)
       lua_file, line_num = cur_line:match("([^:%s]+):(%d+):")
     end
     if line_num then
-      local n = tonumber(line_num)
+      local n = _sp_tonumber(line_num)
       local base_file = lua_file and lua_file:match("([^/\\\\]+%.lua)$") or lua_file
       local lmap = (base_file and _sp_maps[base_file]) or _SP_LINE_MAP
       if lmap and lmap[n] then
         local info = lmap[n]
-        local sp_info = string.format("%s:%d: (at %s:%d)", info.file, info.line, lua_file or "lua", n)
+        local sp_info = _sp_string.format("%s:%d: (at %s:%d)", info.file, info.line, lua_file or "lua", n)
         if info.text and info.text ~= "" then
           sp_info = sp_info .. " -> `" .. info.text .. "`"
         end
@@ -334,9 +380,9 @@ local function _sapphire_demangle_traceback(msg)
         cur_line = cur_line:gsub("([^:%s]+%.?l?u?a?):" .. line_num .. ":", safe_sp_info)
       end
     end
-    table.insert(demangled_lines, cur_line)
+    _sp_table.insert(demangled_lines, cur_line)
   end
-  return table.concat(demangled_lines, "\\n")
+  return _sp_table.concat(demangled_lines, "\\n")
 end
 
 if love and love.errorhandler and not _G._SP_ERRORHANDLER_INSTALLED then
@@ -344,10 +390,10 @@ if love and love.errorhandler and not _G._SP_ERRORHANDLER_INSTALLED then
   local original_errorhandler = love.errorhandler
   love.errorhandler = function(msg)
     local demangled = _sapphire_demangle_traceback(msg)
-    print("========================================")
-    print("SAPPHIRE RUNTIME ERROR (Love2D)")
-    print(demangled)
-    print("========================================")
+    _sp_print("========================================")
+    _sp_print("SAPPHIRE RUNTIME ERROR (Love2D)")
+    _sp_print(demangled)
+    _sp_print("========================================")
     return original_errorhandler(demangled)
   end
 end

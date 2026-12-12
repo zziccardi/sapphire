@@ -98,7 +98,7 @@ class PythonExprMixin(_PythonTranspilerBase):
       elif self._is_non_opt_string_expr(part):
         self.visit(part)
       elif not self._needs_string_from(part):
-        self.emit("str(")
+        self.emit("_sp_builtins.str(")
         self.visit(part)
         self.emit(")")
       else:
@@ -150,7 +150,7 @@ class PythonExprMixin(_PythonTranspilerBase):
       elif self._is_non_opt_string_expr(part):
         self.visit(part)
       elif not self._needs_string_from(part):
-        self.emit("str(")
+        self.emit("_sp_builtins.str(")
         self.visit(part)
         self.emit(")")
       else:
@@ -208,17 +208,18 @@ class PythonExprMixin(_PythonTranspilerBase):
       unbox = (
         ".v" if optional_depth(self.get_inferred_type(node.left)) >= 2 else ""
       )
+      res_t = self.get_inferred_type(node)
       if isinstance(node.left, IdentifierNode):
         lhs_name = self._resolve_var_name(node.left.name)
         self.emit(f"({lhs_name}{unbox} if {lhs_name} is not None else ")
-        self.visit(node.right)
+        self._emit_nested_opt_wrapped_py(node.right, res_t)
         self.emit(")")
       else:
         v_tmp = self._next_temp_name("_v")
         self.emit(f"({v_tmp}{unbox} if ({v_tmp} := ")
         self.visit(node.left)
         self.emit(") is not None else ")
-        self.visit(node.right)
+        self._emit_nested_opt_wrapped_py(node.right, res_t)
         self.emit(")")
       return
 
@@ -255,12 +256,13 @@ class PythonExprMixin(_PythonTranspilerBase):
     if id(node) in self._lifted_short_circuits:
       self.emit(self._lifted_short_circuits[id(node)])
       return
+    res_t = self.get_inferred_type(node)
     self.emit("(")
-    self.visit(node.true_expr)
+    self._emit_nested_opt_wrapped_py(node.true_expr, res_t)
     self.emit(" if ")
     self.visit(node.condition)
     self.emit(" else ")
-    self.visit(node.false_expr)
+    self._emit_nested_opt_wrapped_py(node.false_expr, res_t)
     self.emit(")")
 
   def visit_UnaryOpNode(self, node: UnaryOpNode) -> None:
@@ -273,43 +275,44 @@ class PythonExprMixin(_PythonTranspilerBase):
   def visit_CastExprNode(self, node: CastExprNode) -> None:
     from sapphire.semantics.types import OptionalType, PrimitiveType
 
-    if isinstance(node.target_type, OptionalTypeNode):
-      is_opt = True
-      inner_type = node.target_type.base_type
-    else:
-      is_opt = False
-      inner_type = node.target_type
+    if isinstance(node.expr, LiteralNode) and node.expr.lit_type == "none":
+      self.emit("None")
+      return
+
+    target_opt_depth = 0
+    inner_type: Any = node.target_type
+    while isinstance(inner_type, OptionalTypeNode):
+      target_opt_depth += 1
+      inner_type = inner_type.base_type
     target = (
       inner_type.name
       if isinstance(inner_type, BasicTypeNode)
       else str(inner_type)
     )
-    src_t = self.get_inferred_type(node.expr)
-    if (
-      not is_opt
-      and isinstance(src_t, PrimitiveType)
-      and src_t.name == target
-    ):
-      self.visit(node.expr)
-      return
-    if (
-      is_opt
-      and isinstance(src_t, OptionalType)
-      and isinstance(src_t.base_type, PrimitiveType)
-      and src_t.base_type.name == target
-    ):
-      self.visit(node.expr)
-      return
 
+    src_t = self.get_inferred_type(node.expr)
+    src_opt_depth = 0
+    src_base = src_t
+    while isinstance(src_base, OptionalType):
+      src_opt_depth += 1
+      src_base = src_base.base_type
+
+    dst_t = self.get_inferred_type(node)
+    wraps = self._nested_opt_wraps(node.expr, dst_t, node.target_type)
+
+    same_prim = isinstance(src_base, PrimitiveType) and src_base.name == target
     conv_map = {
-      "float": "float",
+      "float": "_sp_builtins.float",
       "int": "_sapphire_cast_int",
-      "bool": "bool",
+      "bool": "_sp_builtins.bool",
       "String": "_sapphire_string_from",
     }
-    conv = conv_map.get(target)
+    conv = None if same_prim else conv_map.get(target)
+
+    if wraps > 0:
+      self.emit("_SapphireSome(" * wraps)
     if conv:
-      if is_opt:
+      if target_opt_depth >= 1 and (src_opt_depth >= 1 or src_t is None):
         if isinstance(node.expr, IdentifierNode):
           var_name = self._resolve_var_name(node.expr.name)
           self.emit(
@@ -326,6 +329,31 @@ class PythonExprMixin(_PythonTranspilerBase):
         self.emit(")")
     else:
       self.visit(node.expr)
+    if wraps > 0:
+      self.emit(")" * wraps)
+
+  def _get_call_param_signature(
+    self, node: CallNode
+  ) -> tuple[list[Any], list[str]]:
+    """Returns `(param_types, param_names)` for a `CallNode` (excluding `self`
+    on method calls).
+    """
+    from sapphire.semantics.types import FunctionType
+
+    callee_t = self.get_inferred_type(node.callee)
+    param_types: list[Any] = []
+    param_names: list[str] = []
+    if isinstance(callee_t, FunctionType):
+      param_types = list(callee_t.param_types)
+      param_names = list(callee_t.param_names or [])
+      if (
+        callee_t.has_self
+        and isinstance(node.callee, MemberAccessNode)
+        and not self._is_struct_constructor_call(node)
+      ):
+        param_types = param_types[1:]
+        param_names = param_names[1:] if param_names else []
+    return param_types, param_names
 
   def visit_CallNode(self, node: CallNode) -> None:
     if id(node) in self._lifted_short_circuits:
@@ -334,6 +362,8 @@ class PythonExprMixin(_PythonTranspilerBase):
 
     if IntrinsicRegistry.try_emit("python", self, node):
       return
+
+    param_types, param_names = self._get_call_param_signature(node)
 
     if isinstance(node.callee, MemberAccessNode) and node.callee.is_optional:
       self._record_consumed_call_moves(node.arguments)
@@ -351,7 +381,11 @@ class PythonExprMixin(_PythonTranspilerBase):
             self.emit(", ")
           if arg.name:
             self.emit(f"{self._mangle_name(arg.name)}=")
-          self.visit(arg.expr)
+          p_idx = idx
+          if arg.name and param_names and arg.name in param_names:
+            p_idx = param_names.index(arg.name)
+          p_t = param_types[p_idx] if p_idx < len(param_types) else None
+          self._emit_nested_opt_wrapped_py(arg.expr, p_t)
         self.emit(f") if {r_name} is not None else None)")
       else:
         r_tmp = self._next_temp_name("_r")
@@ -361,7 +395,11 @@ class PythonExprMixin(_PythonTranspilerBase):
             self.emit(", ")
           if arg.name:
             self.emit(f"{self._mangle_name(arg.name)}=")
-          self.visit(arg.expr)
+          p_idx = idx
+          if arg.name and param_names and arg.name in param_names:
+            p_idx = param_names.index(arg.name)
+          p_t = param_types[p_idx] if p_idx < len(param_types) else None
+          self._emit_nested_opt_wrapped_py(arg.expr, p_t)
         self.emit(f") if ({r_tmp} := ")
         self.visit(node.callee.receiver)
         self.emit(") is not None else None)")
@@ -372,34 +410,11 @@ class PythonExprMixin(_PythonTranspilerBase):
 
     self.visit(node.callee)
     self.emit("(")
-    args = []
-    for arg in node.arguments:
-      if arg.name:
-        args.append(f"{self._mangle_name(arg.name)}=")
-      else:
-        args.append("")
-
-    from sapphire.semantics.types import FunctionType
-
-    callee_t = self.get_inferred_type(node.callee)
-    param_types: list[Any] = []
-    param_names: list[str] = []
-    if isinstance(callee_t, FunctionType):
-      param_types = list(callee_t.param_types)
-      param_names = list(callee_t.param_names or [])
-      if (
-        callee_t.has_self
-        and isinstance(node.callee, MemberAccessNode)
-        and not self._is_struct_constructor_call(node)
-      ):
-        param_types = param_types[1:]
-        param_names = param_names[1:] if param_names else []
-
     for idx, arg in enumerate(node.arguments):
       if idx > 0:
         self.emit(", ")
-      if args[idx]:
-        self.emit(args[idx])
+      if arg.name:
+        self.emit(f"{self._mangle_name(arg.name)}=")
       p_idx = idx
       if arg.name and param_names and arg.name in param_names:
         p_idx = param_names.index(arg.name)
@@ -454,7 +469,8 @@ class PythonExprMixin(_PythonTranspilerBase):
           if idx > 0:
             self.emit(", ")
           self.emit(
-            f"setattr(self, '{self._mangle_name(assign.target.member)}', "
+            "_sp_builtins.setattr("
+            f"self, '{self._mangle_name(assign.target.member)}', "
           )
           self.visit(assign.expr)
           self.emit(")")
@@ -483,6 +499,7 @@ class PythonExprMixin(_PythonTranspilerBase):
     if not is_opt and isinstance(unwrapped, StructType):
       if unwrapped.has_custom_copy or (
         unwrapped.name in self.structs_with_custom_copy
+        and self._is_local_struct_type(unwrapped)
       ):
         if self._is_plain_local_var(node.expr):
           self.visit(node.expr)
@@ -506,7 +523,11 @@ class PythonExprMixin(_PythonTranspilerBase):
         self.emit("_sapphire_unwrap_read(")
         self.visit(node.expr)
         self.emit(").copy()")
-    elif kind == "FLAT_STRUCT" and kind_t is not None:
+    elif (
+      kind == "FLAT_STRUCT"
+      and kind_t is not None
+      and self._is_local_struct_type(kind_t)
+    ):
       cls_name = self._mangle_dotted(kind_t.name)
       if self._is_plain_local_var(node.expr):
         self.emit(f"{cls_name}._sp_copy(")
@@ -538,6 +559,8 @@ class PythonExprMixin(_PythonTranspilerBase):
     params = [self._mangle_name(p.name) for p in node.parameters]
     param_raw_names = {p.name for p in node.parameters}
     caps = self._find_captured_loop_vars(node.body, param_raw_names)
+    ret_types = self._resolve_func_return_types(node)
+    ret_t = ret_types[0] if ret_types else None
 
     with self.bind_var_param_boxes(
       node.parameters, "[0]", inherit_outer=True
@@ -545,23 +568,45 @@ class PythonExprMixin(_PythonTranspilerBase):
       if caps:
         cap_str = ", ".join(caps)
         self.emit(f"((lambda {cap_str}: (lambda {', '.join(params)}: ")
-        self.visit(node.body)
+        self._emit_nested_opt_wrapped_py(
+          node.body, ret_t, copy_fixed_array=True
+        )
         self.emit(f"))({cap_str}))")
       else:
         self.emit(f"(lambda {', '.join(params)}: ")
-        self.visit(node.body)
+        self._emit_nested_opt_wrapped_py(
+          node.body, ret_t, copy_fixed_array=True
+        )
         self.emit(")")
 
+  def _is_fixed_array_expr(self, expr: Any) -> bool:
+    """Returns True if *expr*'s inferred type is a fixed-size array `[T; N]`
+    (possibly wrapped in OptionalType).
+    """
+    from sapphire.semantics.types import ArrayType, OptionalType
+
+    t = self.get_inferred_type(expr)
+    while isinstance(t, OptionalType):
+      t = t.base_type
+    return isinstance(t, ArrayType) and bool(t.is_fixed_size)
+
   def _emit_nested_opt_wrapped_py(
-    self, expr: ASTNode, target_type: Any
+    self,
+    expr: ASTNode,
+    target_type: Any,
+    type_node: Any = None,
+    *,
+    copy_fixed_array: bool = False,
   ) -> None:
-    wraps = self._nested_opt_wraps(expr, target_type)
+    wraps = self._nested_opt_wraps(expr, target_type, type_node)
     if wraps > 0:
       self.emit("_SapphireSome(" * wraps)
-      self.visit(expr)
-      self.emit(")" * wraps)
+    if copy_fixed_array and self._is_fixed_array_expr(expr):
+      self._emit_value_expr(expr)
     else:
       self.visit(expr)
+    if wraps > 0:
+      self.emit(")" * wraps)
 
   def visit_ArrayLiteralNode(self, node: ArrayLiteralNode) -> None:
     from sapphire.semantics.types import ArrayType
@@ -572,7 +617,7 @@ class PythonExprMixin(_PythonTranspilerBase):
     for idx, elem in enumerate(node.elements):
       if idx > 0:
         self.emit(", ")
-      self._emit_nested_opt_wrapped_py(elem, elem_t)
+      self._emit_nested_opt_wrapped_py(elem, elem_t, copy_fixed_array=True)
     self.emit("]")
 
   def visit_MapLiteralNode(self, node: MapLiteralNode) -> None:
@@ -587,7 +632,9 @@ class PythonExprMixin(_PythonTranspilerBase):
         self.emit(", ")
       self._emit_nested_opt_wrapped_py(entry.key, key_t)
       self.emit(": ")
-      self._emit_nested_opt_wrapped_py(entry.value, val_t)
+      self._emit_nested_opt_wrapped_py(
+        entry.value, val_t, copy_fixed_array=True
+      )
     self.emit("}")
 
   def visit_IndexExprNode(self, node: IndexExprNode) -> None:
@@ -654,7 +701,7 @@ class PythonExprMixin(_PythonTranspilerBase):
             if idx < len(field_names_by_idx)
             else None
           )
-          self._emit_nested_opt_wrapped_py(expr, f_t)
+          self._emit_nested_opt_wrapped_py(expr, f_t, copy_fixed_array=True)
     else:
       for idx, arg in enumerate(node.fields):
         if idx > 0:
@@ -663,7 +710,7 @@ class PythonExprMixin(_PythonTranspilerBase):
           self.emit(f"{self._mangle_name(arg.name)}=")
         f_obj = st_fields.get(arg.name) if arg.name else None
         f_t = f_obj.field_type if f_obj is not None else None
-        self._emit_nested_opt_wrapped_py(arg.expr, f_t)
+        self._emit_nested_opt_wrapped_py(arg.expr, f_t, copy_fixed_array=True)
     self.emit(")")
     if node.arena_expr:
       self.emit(")")

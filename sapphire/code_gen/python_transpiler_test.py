@@ -643,7 +643,7 @@ class TestPythonTranspiler(unittest.TestCase):
     ast = builder.visit(tree)
     transpiler = Transpiler()
     py_code = transpiler.transpile(ast)
-    self.assertIn("class Empty(IntEnum):", py_code)
+    self.assertIn("class Empty(_SpIntEnum):", py_code)
     self.assertIn("pass", py_code)
 
   def test_top_level_script_transpilation_without_main(self):
@@ -980,7 +980,7 @@ class TestPythonTranspiler(unittest.TestCase):
     }
     """
     py_code = self._transpile(code)
-    self.assertIn("class Mode(str, Enum):", py_code)
+    self.assertIn("class Mode(_sp_builtins.str, _SpEnum):", py_code)
     self.assertIn('Fill = "fill"', py_code)
     self.assertIn('Line = "line"', py_code)
     self.assertIn('Default = "Default"', py_code)
@@ -1716,7 +1716,7 @@ class TestPythonTranspiler(unittest.TestCase):
     }
     """
     py_code = self._transpile(code)
-    self.assertIn("for i in range(0, 10, 2):", py_code)
+    self.assertIn("for i in _sp_builtins.range(0, 10, 2):", py_code)
     res = self._transpile_and_run(code, "test_range()")
     self.assertEqual(res, 0 + 2 + 4 + 6 + 8)
 
@@ -1732,7 +1732,7 @@ class TestPythonTranspiler(unittest.TestCase):
     }
     """
     py_code = self._transpile(code)
-    self.assertIn("for i in range(0, 10, 2):", py_code)
+    self.assertIn("for i in _sp_builtins.range(0, 10, 2):", py_code)
     res = self._transpile_and_run(code, "test_range_kw()")
     self.assertEqual(res, 0 + 2 + 4 + 6 + 8)
 
@@ -2481,6 +2481,518 @@ class TestPythonTranspiler(unittest.TestCase):
         "run_test()",
     )
     self.assertEqual(result, "27,1,5,27")
+
+  def test_pyg1_var_param_struct_init_and_base_chaining(self):
+    """PYG-1: var params in inlined struct __init__ and : Base(...) chaining."""
+    result = self._transpile_and_run(
+      """
+      struct Acc { var val: int; }
+      impl Acc {
+        func __init__(var c: int) {
+          c += 10;
+          self.val = c;
+        }
+      }
+
+      struct Base { var x: int; }
+      impl Base {
+        func __init__(var n: int) {
+          n += 1;
+          self.x = n;
+        }
+      }
+
+      struct Sub: Base { var y: int; }
+      impl Sub {
+        func __init__(var v: int) : Base(v) {
+          self.y = v;
+        }
+      }
+
+      func run_test(): String {
+        var x = 5;
+        let a = Acc(x);
+        var n = 5;
+        let s = Sub(n);
+        return f"{a.val},{x},{s.x},{s.y},{n}";
+      }
+      """,
+      "run_test()",
+    )
+    self.assertEqual(result, "15,15,6,6,6")
+
+  def test_pyg2_optional_chaining_var_args(self):
+    """PYG-2: Optional-chaining method calls (?.) with var arguments."""
+    result = self._transpile_and_run(
+      """
+      struct Adder { var delta: int; }
+      impl Adder {
+        func apply(var out: int): int {
+          out += self.delta;
+          return out;
+        }
+        func apply2(k: int, var out: int): int {
+          out += self.delta + k;
+          return out;
+        }
+      }
+
+      func run_test(): String {
+        var opt: Adder? = none;
+        var total = 10;
+        let r1 = opt?.apply(total);
+        var opt2: Adder? = Adder { delta = 5 };
+        let r2 = opt2?.apply2(match total { 10 -> 1, ... -> 2 }, total);
+        return f"{r1 ?? -1},{r2 ?? -1},{total}";
+      }
+      """,
+      "run_test()",
+    )
+    self.assertEqual(result, "-1,16,16")
+
+  def test_pyg3_global_nonlocal_var_param_and_unwrap_writeback(self):
+    """PYG-3: global/nonlocal declarations for var-param and if var writebacks."""
+    result = self._transpile_and_run(
+      """
+      var g_count = 1;
+      var g_opt: int? = 10;
+
+      func bump(var x: int) {
+        x += 5;
+      }
+
+      func run_test(): String {
+        bump(g_count);
+        if var v ?= g_opt {
+          v = 99;
+        }
+        var lx = 1;
+        var lopt: int? = 2;
+        let f = () -> {
+          bump(lx);
+          if var lv ?= lopt {
+            lv = 77;
+          }
+        };
+        f();
+        return f"{g_count},{g_opt ?? -1},{lx},{lopt ?? -1}";
+      }
+      """,
+      "run_test()",
+    )
+    self.assertEqual(result, "6,99,6,77")
+
+  def test_pyg4_proto_cow_shared_ref_and_custom_copy(self):
+    """PYG-4: proto CoW shares SharedRef control blocks and invokes __copy__."""
+    result = self._transpile_and_run(
+      """
+      var dels = 0;
+
+      struct Res { let id: int; }
+      impl Res {
+        func __del__() { dels += 1; }
+      }
+
+      struct Special { var x: int; }
+      impl Special {
+        func __copy__(): Special {
+          return Special { x = self.x + 100 };
+        }
+      }
+
+      struct Wrap {
+        var sr: SharedRef<Res>;
+        var sp: Special;
+        var tag: int;
+      }
+
+      proto P { var w: Wrap; }
+
+      func helper(): String {
+        var a = Arena();
+        let p1 = P {
+          w = Wrap {
+            sr = SharedRef(Res { id = 1 }),
+            sp = Special { x = 2 },
+            tag = 1,
+          }
+        } in a;
+        var p2 = clone p1;
+        p2.w.tag = 2;
+        return f"{p1.w.tag},{p2.w.tag},{p1.w.sp.x},{p2.w.sp.x}";
+      }
+
+      func run_test(): String {
+        let s = helper();
+        return f"{s},{dels}";
+      }
+      """,
+      "run_test()",
+    )
+    self.assertEqual(result, "1,2,2,102,1")
+
+  def test_lua4_cow_proxy_indexed_var_arg_no_cycle(self):
+    """LUA-4: Passing cloned proto indexed elements to var params avoids CoW cycles."""
+    result = self._transpile_and_run(
+      """
+      struct Item { var v: int; }
+      proto Bag {
+        var items: [Item];
+        var m: [String: Item];
+      }
+
+      func touch(var it: Item) {
+        it.v += 10;
+      }
+
+      func run_test(): String {
+        var a = Arena();
+        let b1 = Bag {
+          items = [Item { v = 1 }],
+          m = {"k": Item { v = 2 }},
+        } in a;
+        var b2 = clone b1;
+        touch(b2.items[0]);
+        touch(b2.m["k"]);
+        return f"{b1.items[0].v},{b2.items[0].v},{b1.m["k"].v},{b2.m["k"].v}";
+      }
+      """,
+      "run_test()",
+    )
+    self.assertEqual(result, "1,11,2,12")
+
+  def test_pyg5_raii_control_flow_headers_and_match_early_yield(self):
+    """PYG-5: RAII teardown after control-flow headers and match early yield."""
+    result = self._transpile_and_run(
+      """
+      var log: [String] = [];
+
+      struct Res { let id: int; }
+      impl Res {
+        func __del__() { log.push(f"del:{self.id}"); }
+      }
+
+      func check_res(r: Res): bool {
+        return false;
+      }
+
+      func test_header() {
+        let r = Res { id = 1 };
+        if check_res(move r) {
+          log.push("then");
+        }
+        log.push("after_if");
+      }
+
+      func test_match_yield(k: int, early: bool): int {
+        let v = match k {
+          1 -> {
+            let r1 = Res { id = 10 };
+            if early {
+              yield 100;
+            }
+            let r2 = Res { id = 20 };
+            yield 200;
+          },
+          ... -> 0,
+        };
+        return v;
+      }
+
+      func run_test(): String {
+        log.clear();
+        test_header();
+        let v1 = test_match_yield(1, true);
+        let v2 = test_match_yield(1, false);
+        return f"{v1},{v2}|" + log.join(",");
+      }
+      """,
+      "run_test()",
+    )
+    self.assertEqual(result, "100,200|del:1,after_if,del:10,del:20,del:10")
+
+  def test_pyg6_raii_field_and_index_reassignment(self):
+    """PYG-6: Reassigning a destructible struct field or array slot destroys old value."""
+    result = self._transpile_and_run(
+      """
+      var log: [String] = [];
+
+      struct Res { let id: int; }
+      impl Res {
+        func __del__() { log.push(f"del:{self.id}"); }
+      }
+
+      struct Holder { var r: Res; }
+
+      func run_test(): String {
+        log.clear();
+        {
+          var h = Holder { r = Res { id = 1 } };
+          log.push("before");
+          h.r = Res { id = 2 };
+          log.push("after");
+        }
+        return log.join(",");
+      }
+      """,
+      "run_test()",
+    )
+    self.assertEqual(result, "before,del:1,after,del:2")
+
+  def test_pyg7_and_lua14_nested_optionals(self):
+    """PYG-7 & LUA-14: Nested optional wrapping, unwrapping, writebacks, and match."""
+    result = self._transpile_and_run(
+      """
+      struct Box {}
+      impl Box {
+        func make_some_none(): int?? {
+          let n: int? = none;
+          return n;
+        }
+      }
+
+      func run_test(): String {
+        var arr: [int?] = [5, none];
+        if var x ?= arr.get(0) {
+          x = 99;
+        }
+        var opt: int?? = 7;
+        if var inner ?= opt {
+          inner = none;
+        }
+        let b = Box {};
+        let from_m: int?? = b.make_some_none();
+        let inner_none: int? = none;
+        let outer_none: int?? = none;
+        let tern: int?? = true ? inner_none : outer_none;
+        let m1 = match opt {
+          none -> "outer_none",
+          ... -> "some",
+        };
+        let five: int?? = 5;
+        let m2 = match five {
+          5 -> "five",
+          none -> "none",
+          ... -> "other",
+        };
+        let lam = () -> int?? {
+          return inner_none;
+        };
+        let lres: int?? = lam();
+        return (
+          f"{arr[0] ?? -1},{opt != none},{from_m != none},"
+          + f"{tern != none},{lres != none},{m1},{m2},{five}"
+        );
+      }
+      """,
+      "run_test()",
+    )
+    self.assertEqual(result, "99,true,true,true,true,some,five,5")
+
+  def test_pyg8_fixed_array_value_copy_semantics(self):
+    """PYG-8: Fixed arrays [T; N] copy on ??, literals, struct init, and return."""
+    result = self._transpile_and_run(
+      """
+      struct W { var a: [int; 2]; }
+
+      func get_copy(a: [int; 2]): [int; 2] {
+        return a;
+      }
+
+      func run_test(): String {
+        var orig: [int; 2] = [1, 2];
+        let opt: [int; 2]? = none;
+        var b = opt ?? orig;
+        b[0] = 99;
+        var w = W { a = orig };
+        orig[1] = 77;
+        var c = get_copy(w.a);
+        c[0] = 55;
+        return f"{orig[0]},{w.a[1]},{w.a[0]}";
+      }
+      """,
+      "run_test()",
+    )
+    self.assertEqual(result, "1,2,1")
+
+  def test_pyg9_stmt_lifting_eval_order(self):
+    """PYG-9: Statement lifting preserves left-to-right operand evaluation order."""
+    result = self._transpile_and_run(
+      """
+      var log: [String] = [];
+
+      func first(): int {
+        log.push("first");
+        return 10;
+      }
+
+      func second(var k: int): int {
+        log.push("second");
+        k += 1;
+        return k;
+      }
+
+      func run_test(): String {
+        log.clear();
+        var k = 5;
+        let t1 = first() + second(k);
+        let t2 = first() + match k {
+          6 -> { log.push("match"); yield 20; },
+          ... -> 0,
+        };
+        return f"{t1},{t2}|" + log.join(",");
+      }
+      """,
+      "run_test()",
+    )
+    self.assertEqual(result, "16,30|first,second,first,match")
+
+  def test_pyg11_shadowing_python_builtins(self):
+    """PYG-11: User identifiers shadowing Python builtins do not crash runtime."""
+    result = self._transpile_and_run(
+      """
+      enum Color { Red = 1, Blue = 2 }
+
+      func run_test(): String {
+        let len = 5;
+        let str = "hi";
+        let enumerate = 10;
+        let object = 1;
+        let type = 2;
+        var arr = [10, 20];
+        for var x in arr {
+          x += 1;
+        }
+        let n = 42;
+        return f"{len},{str},{enumerate},{object},{type},{arr[0]},{arr[1]},{n},{Color.Red}";
+      }
+      """,
+      "run_test()",
+    )
+    self.assertEqual(result, "5,hi,10,1,2,11,21,42,1")
+
+  def test_pyg12_coroutine_lambda_without_yield(self):
+    """PYG-12: Coroutine lambdas without yield return none and finish cleanly."""
+    result = self._transpile_and_run(
+      """
+      func run_test(): String {
+        let mk = () -> Coroutine<int> {
+          let x = 1;
+        };
+        var c = mk();
+        let s = c.step();
+        return f"{s ?? -1},{c.is_done()}";
+      }
+      """,
+      "run_test()",
+    )
+    self.assertEqual(result, "-1,true")
+
+  def test_pyg13_wrapper_slot_name_collision(self):
+    """PYG-13: User fields named _name/_parent/_value/_cb do not collide with wrappers."""
+    result = self._transpile_and_run(
+      """
+      struct Meta { var _name: String; var _parent: int; }
+      proto Entity { var meta: Meta; }
+      struct Box { var _value: int; var _cb: int; }
+
+      func run_test(): String {
+        var a = Arena();
+        let base = Entity { meta = Meta { _name = "hero", _parent = 7 } } in a;
+        var d = clone base;
+        let n1 = d.meta._name;
+        d.meta._name = "villain";
+        let r = Ref(Box { _value = 123, _cb = 456 });
+        let sr = SharedRef(Box { _value = 789, _cb = 321 });
+        return f"{n1},{base.meta._name},{d.meta._name},{r._value},{r._cb},{sr._value},{sr._cb}";
+      }
+      """,
+      "run_test()",
+    )
+    self.assertEqual(result, "hero,hero,villain,123,456,789,321")
+
+  def test_pyg14_closure_mutating_loop_local_var(self):
+    """PYG-14: Closure mutating loop-local var shares per-iteration cell with loop."""
+    result = self._transpile_and_run(
+      """
+      func run_test(): String {
+        var out: [int] = [];
+        for i in range(2) {
+          var c = i * 10;
+          let inc = () -> { c += 1; };
+          let get = () -> int { c += 2; return c; };
+          inc();
+          out.push(c);
+          out.push(get());
+        }
+        return f"{out[0]},{out[1]},{out[2]},{out[3]}";
+      }
+      """,
+      "run_test()",
+    )
+    self.assertEqual(result, "1,3,11,13")
+
+  def test_lua9_cow_get_first_last_isolation(self):
+    """LUA-9: Mutating elements returned by .get on cloned proto triggers CoW."""
+    result = self._transpile_and_run(
+      """
+      struct Cell { var v: int; }
+      proto State {
+        var arr: [Cell];
+        var m: [String: Cell];
+      }
+
+      func run_test(): String {
+        var a = Arena();
+        let orig = State {
+          arr = [Cell { v = 10 }, Cell { v = 20 }],
+          m = {"a": Cell { v = 30 }},
+        } in a;
+        var c = clone orig;
+        if var e ?= c.arr.get(0) {
+          e.v = 100;
+        }
+        if var e ?= c.m.get("a") {
+          e.v = 300;
+        }
+        let f_orig = orig.arr.first()?.v ?? -1;
+        let f_clone = c.arr.first()?.v ?? -1;
+        return f"{f_orig},{f_clone},{orig.m["a"].v},{c.m["a"].v}";
+      }
+      """,
+      "run_test()",
+    )
+    self.assertEqual(result, "10,100,30,300")
+
+  def test_lua11_same_scope_guard_raii_shadowing(self):
+    """LUA-11: Same-scope guard shadowing a destructible local destroys both."""
+    result = self._transpile_and_run(
+      """
+      var log: [String] = [];
+
+      struct Res { let name: String; }
+      impl Res {
+        func __del__() { log.push(self.name); }
+      }
+
+      func make_opt(name: String): Res? {
+        return Res { name = name };
+      }
+
+      func helper() {
+        let r = Res { name = "outer" };
+        guard let r ?= make_opt("inner") else { return; }
+      }
+
+      func run_test(): String {
+        log.clear();
+        helper();
+        return log.join(",");
+      }
+      """,
+      "run_test()",
+    )
+    self.assertEqual(result, "inner,outer")
 
 
 # ---------------------------------------------------------------------------

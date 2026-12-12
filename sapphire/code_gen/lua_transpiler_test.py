@@ -132,7 +132,7 @@ class TestLuaTranspiler(unittest.TestCase):
     self.assertIn("pt:get_x()", output)
     self.assertIn("my_arena:register(Point.init({x = 1, [2] = 2}))", output)
     self.assertIn("(10)", output)
-    self.assertIn('"Val: " .. tostring(get_val())', output)
+    self.assertIn('"Val: " .. _SP_RT._tostring(get_val())', output)
     self.assertIn('"Res: " .. (-5)', output)
     self.assertIn("a.b.c()", output)
 
@@ -227,7 +227,10 @@ class TestLuaTranspiler(unittest.TestCase):
     }
     """
     lua_code3 = self._transpile(code3)
-    self.assertIn("local _sc_1 = opt_val\n  if _sc_1 == nil then\n    _sc_1 = 99\n  end\n  local val = _sc_1", lua_code3)
+    self.assertIn(
+      "local val\n  do\n    local _sc_1 = opt_val\n    if _sc_1 == nil then\n      _sc_1 = 99\n    end\n    val = _sc_1\n  end",
+      lua_code3,
+    )
     self.assertNotIn("((function()", lua_code3)
 
     # 4. standard if let (no unwrap)
@@ -412,7 +415,10 @@ class TestLuaTranspiler(unittest.TestCase):
     }
     """
     lua_code = self._transpile(code)
-    self.assertIn("local _opt_r_1 = t\n  local _opt_res_1 = nil\n  if _opt_r_1 ~= nil then\n    _opt_res_1 = _opt_r_1.hp\n  end\n  local hp_val = _opt_res_1", lua_code)
+    self.assertIn(
+      "local hp_val\n  do\n    local _opt_r_1 = t\n    local _opt_res_1 = nil\n    if _opt_r_1 ~= nil then\n      _opt_res_1 = _opt_r_1.hp\n    end\n    hp_val = _opt_res_1\n  end",
+      lua_code,
+    )
     self.assertNotIn("((function(_r)", lua_code)
     self.assertIn("while (count > 0) do", lua_code)
 
@@ -433,7 +439,10 @@ class TestLuaTranspiler(unittest.TestCase):
     }
     """
     lua_code = self._transpile(code)
-    self.assertIn("local _opt_r_1 = t\n  local _opt_res_1 = nil\n  if _opt_r_1 ~= nil then\n    _opt_res_1 = _opt_r_1:get_hp()\n  end\n  local val = _opt_res_1", lua_code)
+    self.assertIn(
+      "local val\n  do\n    local _opt_r_1 = t\n    local _opt_res_1 = nil\n    if _opt_r_1 ~= nil then\n      _opt_res_1 = _opt_r_1:get_hp()\n    end\n    val = _opt_res_1\n  end",
+      lua_code,
+    )
     self.assertNotIn("((function(_r)", lua_code)
 
   def test_prototypal_inheritance_and_clone_variations(self):
@@ -1169,7 +1178,7 @@ class TestLuaTranspiler(unittest.TestCase):
     """
     lua_out = self._transpile(code)
     self.assertIn("local _for_map_1 = _SP_RT._unwrap_read(m)", lua_out)
-    self.assertIn("for k, v in pairs(_for_map_1) do", lua_out)
+    self.assertIn("for k, v in _SP_RT._pairs(_for_map_1) do", lua_out)
 
 
   def test_lua_string_methods(self):
@@ -1194,9 +1203,9 @@ class TestLuaTranspiler(unittest.TestCase):
     self.assertIn("local emp = (#s == 0)", lua_out)
     self.assertIn("local clean = _SP_RT._sapphire_string_strip(s)", lua_out)
     self.assertIn('local slashed = _SP_RT._sapphire_string_strip("///path///", "/")', lua_out)
-    self.assertIn("local low = string.lower(clean)", lua_out)
-    self.assertIn("local up = string.upper(clean)", lua_out)
-    self.assertIn('local has = (string.find(clean, "world", 1, true) ~= nil)', lua_out)
+    self.assertIn("local low = _SP_RT._str_lower(clean)", lua_out)
+    self.assertIn("local up = _SP_RT._str_upper(clean)", lua_out)
+    self.assertIn('local has = (_SP_RT._str_find(clean, "world", 1, true) ~= nil)', lua_out)
     self.assertIn('local pos_fwd = _SP_RT._sapphire_string_find(clean, "o")', lua_out)
     self.assertIn('local pos = _SP_RT._sapphire_string_find(clean, "o", nil, true)', lua_out)
     self.assertIn('local parts = _SP_RT._sapphire_string_split(clean, ",")', lua_out)
@@ -1214,8 +1223,8 @@ class TestLuaTranspiler(unittest.TestCase):
     lua_out = self._transpile(code)
     self.assertIn("_SP_RT._sapphire_string_slice(s, 0, 5)", lua_out)
     self.assertIn("_SP_RT._sapphire_string_slice(s, 6)", lua_out)
-    self.assertIn('assert((a == "hello"), "assertion failed")', lua_out)
-    self.assertIn('assert((b == "world"), "expected world")', lua_out)
+    self.assertIn('_SP_RT._assert((a == "hello"), "assertion failed")', lua_out)
+    self.assertIn('_SP_RT._assert((b == "world"), "expected world")', lua_out)
 
   def test_transpile_with_explicit_args(self):
     """Verifies passing source_file and source_map_builder directly to transpile method."""
@@ -1403,10 +1412,13 @@ class TestLuaTranspiler(unittest.TestCase):
     }
     """
     lua = self._transpile(code)
-    self.assertIn('("Hello " .. tostring(name) .. ", count: " .. tostring(count) .. "!")', lua)
+    self.assertIn(
+      '("Hello " .. _SP_RT._tostring(name) .. ", count: " .. _SP_RT._tostring(count) .. "!")',
+      lua,
+    )
     self.assertIn('local empty_str = ""', lua)
     self.assertIn('local single_lit = "just text"', lua)
-    self.assertIn('local single_expr = tostring(count)', lua)
+    self.assertIn("local single_expr = _SP_RT._tostring(count)", lua)
 
   def test_interpolated_string_enum_and_nested_quotes_lua(self):
     """Verifies Lua transpilation of enum and nested unescaped quotes in f-strings."""
@@ -1421,8 +1433,11 @@ class TestLuaTranspiler(unittest.TestCase):
     }
     """
     lua = self._transpile(code)
-    self.assertIn('("Direction: " .. tostring(d))', lua)
-    self.assertIn('("Has key: " .. tostring(_SP_RT._sapphire_map_contains(m, "key")))', lua)
+    self.assertIn('("Direction: " .. _SP_RT._tostring(d))', lua)
+    self.assertIn(
+      '("Has key: " .. _SP_RT._tostring(_SP_RT._sapphire_map_contains(m, "key")))',
+      lua,
+    )
 
   def test_nested_match_expression_transpilation_lua(self):
     """Verifies Lua transpilation of match expressions used inline within sub-expressions."""
@@ -1434,7 +1449,8 @@ class TestLuaTranspiler(unittest.TestCase):
     """
     lua = self._transpile(code)
     self.assertIn("local _match_res_1 = nil", lua)
-    self.assertIn("local x = (_match_res_1 + 5)", lua)
+    self.assertIn("local x", lua)
+    self.assertIn("x = (_match_res_1 + 5)", lua)
 
   def test_generic_struct_optional_mangling_lua(self):
     """Verifies that generic structs instantiated with optional types generate valid mangled Lua identifiers."""
@@ -1678,7 +1694,7 @@ class TestLuaTranspiler(unittest.TestCase):
     output = self._transpile(code)
     self.assertIn("function zero_param_coro()", output)
     self.assertIn("return _SP_RT._Coroutine.create(function()", output)
-    self.assertIn("coroutine.yield()", output)
+    self.assertIn("_SP_RT._co_yield()", output)
     self.assertIn("function GenHolder:inst_gen()", output)
     self.assertIn("return _SP_RT._Coroutine.create(function(self)", output)
     self.assertIn("end, self)", output)
@@ -1689,7 +1705,7 @@ class TestLuaTranspiler(unittest.TestCase):
     transpiler = LuaTranspiler()
     multi_yield = YieldNode(exprs=[LiteralNode(1, "int"), LiteralNode(2, "int")])
     transpiler.visit(multi_yield)
-    self.assertIn("coroutine.yield(1, 2)", transpiler.get_output())
+    self.assertIn("_SP_RT._co_yield(1, 2)", transpiler.get_output())
 
   def test_lua_export_default_explicit(self):
     """Verifies that an explicit 'as default' export emits the primary symbol directly with attached exports."""
@@ -1748,7 +1764,7 @@ class TestLuaTranspiler(unittest.TestCase):
     """
     output = self._transpile(code)
     self.assertIn("function Combat.init(...)", output)
-    self.assertIn("local _n_args = select(\"#\", ...)", output)
+    self.assertIn('local _n_args = _SP_RT._select("#", ...)', output)
     self.assertIn("if _n_args > 1 then", output)
     self.assertIn("Combat._init_sapphire(self, ...)", output)
     self.assertIn("elseif _n_args == 1 then", output)
@@ -2169,9 +2185,9 @@ class TestLuaTranspiler(unittest.TestCase):
     }
     """
     lua_code = self._transpile(code)
-    self.assertIn("coroutine.yield(10)", lua_code)
-    self.assertIn("coroutine.yield(20)", lua_code)
-    self.assertIn("coroutine.yield(30)", lua_code)
+    self.assertIn("_SP_RT._co_yield(10)", lua_code)
+    self.assertIn("_SP_RT._co_yield(20)", lua_code)
+    self.assertIn("_SP_RT._co_yield(30)", lua_code)
 
   def test_transpile_file_with_shared_runtime_module_lua(self):
     """Verifies that transpile_file(use_runtime_module=True) emits _sapphire_runtime.lua and executes cleanly."""
@@ -3767,6 +3783,459 @@ class TestSharedFixtures(unittest.TestCase):
     for _fixture_file in sorted(_FIXTURES_DIR.glob("*_test.sp")):
       _name = f"test_fixture_{_fixture_file.stem}"
       locals()[_name] = _make_fixture_test(_fixture_file.name)
+
+
+class TestLuaPreReleaseBugFixes(unittest.TestCase):
+  """Runtime regression tests for Phase 4 Wave 4A Lua codegen & runtime fixes."""
+
+  def _run_sp(self, code: str) -> str:
+    lua_bin = (
+      shutil.which("lua")
+      or shutil.which("luajit")
+      or shutil.which("lua5.1")
+      or shutil.which("lua5.4")
+    )
+    if not lua_bin:
+      self.skipTest("Lua interpreter not found on PATH")
+    lexer = SapphireLexer(InputStream(code))
+    stream = CommonTokenStream(lexer)
+    parser = SapphireParser(stream)
+    tree = parser.program()
+    ast = ASTBuilder().visit(tree)
+    checker = TypeChecker()
+    checker.check(ast)
+    self.assertFalse(checker.errors, f"Semantic errors: {checker.errors}")
+    transpiler = LuaTranspiler(semantic_context=checker.context)
+    lua_code = transpiler.transpile(ast)
+    with tempfile.NamedTemporaryFile(
+      suffix=".lua", mode="w", delete=False, encoding="utf-8"
+    ) as tmp:
+      tmp.write(lua_code)
+      tmp_path = tmp.name
+    try:
+      proc = subprocess.run(
+        [lua_bin, tmp_path],
+        capture_output=True,
+        text=True,
+        timeout=10,
+      )
+      if proc.returncode != 0:
+        self.fail(
+          f"Lua execution failed:\n{proc.stderr}\n"
+          f"Tail:\n{lua_code[-1500:]}"
+        )
+      return proc.stdout.strip()
+    finally:
+      os.unlink(tmp_path)
+
+  def test_lua_1_shadowed_stdlib_globals(self):
+    """LUA-1: User identifiers shadowing Lua stdlib globals must not crash."""
+    code = """
+    func gen(): Coroutine<int> {
+      let coroutine = 99;
+      yield coroutine;
+    }
+    func main() {
+      let type = "enemy";
+      let pairs = 10;
+      let tostring = 20;
+      let select = 30;
+      var arr = [1, 2, 3];
+      var sum = 0;
+      for x in arr { sum += x; }
+      var m = {"a": 4, "b": 5};
+      for k, v in m { sum += v; }
+      var c = gen();
+      let g = c.step() ?? 0;
+      print(f"{type}:{sum}:{pairs}:{tostring}:{select}:{g}");
+    }
+    """
+    self.assertEqual(self._run_sp(code), "enemy:15:10:20:30:99")
+
+  def test_lua_2_coroutine_lambdas(self):
+    """LUA-2 & PYG-12: Yielding and yieldless coroutine lambdas work in Lua."""
+    code = """
+    func main() {
+      let mk = (start: int) -> Coroutine<int> {
+        yield start;
+        yield start + 1;
+      };
+      var c = mk(10);
+      let a = c.step() ?? -1;
+      let b = c.step() ?? -1;
+      let d = c.step() ?? -1;
+
+      let empty_co = () -> Coroutine<int> {
+        let unused = 1;
+      };
+      var c2 = empty_co();
+      let e = c2.step() ?? -9;
+      print(f"{a},{b},{d},{e}");
+    }
+    """
+    self.assertEqual(self._run_sp(code), "10,11,-1,-9")
+
+  def test_lua_3_optional_chaining_var_args(self):
+    """LUA-3: Optional chaining with var arguments boxes and writes back."""
+    code = """
+    struct Adder {
+      var delta: int;
+    }
+    impl Adder {
+      func apply(var target: int): int {
+        target += self.delta;
+        return target;
+      }
+      func apply2(extra: int, var target: int): int {
+        target += self.delta + extra;
+        return target;
+      }
+    }
+    func main() {
+      let opt: Adder? = Adder { delta = 5 };
+      let missing: Adder? = none;
+      var total = 10;
+      let r1 = opt?.apply(total) ?? -1;
+      let r2 = missing?.apply(total) ?? -1;
+      let r3 = opt?.apply2(match total { 15 -> 3, ... -> 0 }, total) ?? -1;
+      print(f"{r1},{r2},{r3},{total}");
+    }
+    """
+    self.assertEqual(self._run_sp(code), "15,-1,23,23")
+
+  def test_lua_4_cow_proto_indexed_var_arg(self):
+    """LUA-4: Passing cloned proto indexed container elements to var params."""
+    code = """
+    struct Item {
+      var val: int;
+    }
+    proto Bag {
+      var items: [Item];
+      var table_m: [String: Item];
+    }
+    func bump(var it: Item) {
+      it.val += 10;
+    }
+    func main() {
+      var arena = Arena();
+      var orig = Bag {
+        items = [Item { val = 1 }],
+        table_m = {"k": Item { val = 2 }},
+      } in arena;
+      var c = clone orig;
+      bump(c.items[0]);
+      bump(c.table_m["k"]);
+      print(f"{orig.items[0].val},{c.items[0].val},{orig.table_m["k"].val},{c.table_m["k"].val}");
+    }
+    """
+    self.assertEqual(self._run_sp(code), "1,11,2,12")
+
+  def test_lua_6_nested_optionals(self):
+    """LUA-5 & LUA-6: Nested optionals preserve Some(none) across all sinks."""
+    code = """
+    struct Box {
+      var v: int??;
+    }
+    func ret_some_none(): int?? {
+      let inner: int? = none;
+      return inner;
+    }
+    func describe(x: int??): String {
+      if let inner ?= x {
+        return f"some({inner ?? -1})";
+      }
+      return "none";
+    }
+    func main() {
+      let inner_none: int? = none;
+      var arr: [int??] = [inner_none, none, 7];
+      let s_lit = describe(arr[0]);
+      let s_none = describe(arr[1]);
+      let s_val = describe(arr[2]);
+      let s_ret = describe(ret_some_none());
+      let bx = Box { v = inner_none };
+      let s_st = describe(bx.v);
+      var opt_arr: [int?] = [none, 5];
+      var got = "miss";
+      if var x ?= opt_arr.get(0) {
+        got = f"got({x ?? -1})";
+        x = 99;
+      }
+      print(f"{s_lit}|{s_none}|{s_val}|{s_ret}|{s_st}|{got}|{opt_arr[0] ?? -1}");
+    }
+    """
+    self.assertEqual(
+      self._run_sp(code),
+      "some(-1)|none|some(7)|some(-1)|some(-1)|got(-1)|99",
+    )
+
+  def test_pyg_1_base_init_var_param(self):
+    """PYG-1: Base initializer forwarding/boxing var param in Lua."""
+    code = """
+    struct Base {
+      var x: int;
+    }
+    impl Base {
+      func __init__(var v: int) {
+        v += 10;
+        self.x = v;
+      }
+    }
+    struct Child : Base {
+      var y: int;
+    }
+    impl Child {
+      func __init__(var v: int) : Base(v) {
+        self.y = v * 2;
+      }
+    }
+    func main() {
+      var n = 5;
+      let c = Child(n);
+      print(f"{n},{c.x},{c.y}");
+    }
+    """
+    self.assertEqual(self._run_sp(code), "15,15,30")
+
+  def test_pyg_4_cow_shared_ref_and_custom_copy(self):
+    """PYG-4: CoW cloning shares SharedRef and dispatches custom __copy__."""
+    code = """
+    var dels = 0;
+    struct Res {
+      var id: int;
+    }
+    impl Res {
+      func __del__() { dels += 1; }
+    }
+    struct Custom {
+      var n: int;
+      var tag: int;
+    }
+    impl Custom {
+      func __copy__(): Custom {
+        return Custom { n = self.n + 100, tag = self.tag };
+      }
+    }
+    proto Holder {
+      var sr: SharedRef<Res>;
+      var cu: Custom;
+    }
+    func run_scope() {
+      var arena = Arena();
+      var orig = Holder {
+        sr = SharedRef(Res { id = 1 }),
+        cu = Custom { n = 1, tag = 0 },
+      } in arena;
+      var c = clone orig;
+      c.cu.tag = 2;
+      print(f"{orig.cu.n},{c.cu.n},{c.cu.tag}");
+    }
+    func main() {
+      run_scope();
+      print(f"dels={dels}");
+    }
+    """
+    self.assertEqual(self._run_sp(code), "1,101,2\ndels=1")
+
+  def test_pyg_5_and_pyg_6_raii_header_move_and_field_reassign(self):
+    """PYG-5 & PYG-6: Header moves destroy right after header; field reassign destroys old."""
+    code = """
+    var log: [String] = [];
+    struct Res {
+      var id: int;
+    }
+    impl Res {
+      func __del__() { log.push(f"del:{self.id}"); }
+    }
+    struct Holder {
+      var r: Res;
+    }
+    func check_res(r: Res): bool {
+      log.push(f"chk:{r.id}");
+      return false;
+    }
+    func main() {
+      var r = Res { id = 1 };
+      if check_res(move r) {
+        log.push("then");
+      }
+      log.push("after_if");
+      var h = Holder { r = Res { id = 2 } };
+      h.r = Res { id = 3 };
+      log.push("after_reassign");
+      print(log.join(","));
+    }
+    """
+    self.assertEqual(
+      self._run_sp(code),
+      "chk:1,del:1,after_if,del:2,after_reassign",
+    )
+
+  def test_pyg_8_fixed_array_value_copy(self):
+    """PYG-8: Fixed arrays copy by value across ??, literals, struct init, and returns."""
+    code = """
+    struct Wrap {
+      var arr: [int; 2];
+    }
+    func ret_arr(a: [int; 2]): [int; 2] {
+      return a;
+    }
+    func main() {
+      var orig: [int; 2] = [1, 2];
+      let opt_none: [int; 2]? = none;
+      var c1 = opt_none ?? orig;
+      c1[0] = 99;
+      let w = Wrap { arr = orig };
+      var c2 = ret_arr(orig);
+      c2[1] = 77;
+      print(f"{orig[0]},{orig[1]},{w.arr[0]},{w.arr[1]}");
+    }
+    """
+    self.assertEqual(self._run_sp(code), "1,2,1,2")
+
+  def test_pyg_9_ltr_eval_order_lifting(self):
+    """PYG-9: Left-to-right evaluation order preserved across statement lifting."""
+    code = """
+    var trace: [String] = [];
+    func first(): int {
+      trace.push("first");
+      return 1;
+    }
+    func second(): int {
+      trace.push("second");
+      return 2;
+    }
+    func main() {
+      let x = first() + (match second() { 2 -> 20, ... -> 0 });
+      print(f"{trace.join(",")}:{x}");
+    }
+    """
+    self.assertEqual(self._run_sp(code), "first,second:21")
+
+  def test_lua_7_plain_local_containers_block_scope(self):
+    """LUA-7: Inner block plain containers do not corrupt outer CoW proxy size/empty."""
+    code = """
+    proto Box {
+      var arr: [int];
+    }
+    func main() {
+      var arena = Arena();
+      var orig = Box { arr = [10, 20, 30] } in arena;
+      var c = clone orig;
+      var arr = c.arr;
+      if true {
+        var arr = [1];
+        let inner_sz = arr.size();
+      }
+      print(f"{arr.size()},{arr.empty()}");
+    }
+    """
+    self.assertEqual(self._run_sp(code), "3,false")
+
+  def test_lua_8_utf8_string_strip(self):
+    """LUA-8: String.strip strips multi-byte UTF-8 characters by code point."""
+    code = """
+    func main() {
+      let s = "éàé".strip("é");
+      print(s);
+    }
+    """
+    self.assertEqual(self._run_sp(code), "à")
+
+  def test_lua_9_cow_for_var_optional_map(self):
+    """LUA-9: for var k, v in c.map isolates mutations on Map<K, Struct?>."""
+    code = """
+    struct Point {
+      var x: int;
+    }
+    proto Bag {
+      var m: [String: Point?];
+    }
+    func main() {
+      var arena = Arena();
+      var orig = Bag { m = {"a": Point { x = 1 }} } in arena;
+      var c = clone orig;
+      for var k, v in c.m {
+        if var p ?= v {
+          p.x = 99;
+        }
+      }
+      let ox = orig.m["a"]?.x ?? -1;
+      let cx = c.m["a"]?.x ?? -1;
+      print(f"{ox},{cx}");
+    }
+    """
+    self.assertEqual(self._run_sp(code), "1,99")
+
+  def test_lua_10_format_cloned_proto_collections(self):
+    """LUA-10: Formatting cloned proto collections unwraps CoW proxies."""
+    code = """
+    proto Bag {
+      var arr: [int];
+      var m: [String: int];
+    }
+    func main() {
+      var arena = Arena();
+      var orig = Bag { arr = [1, 2], m = {"k": 3} } in arena;
+      var c = clone orig;
+      print(f"{c.arr}|{c.m}");
+    }
+    """
+    self.assertEqual(self._run_sp(code), "[1, 2]|{'k': 3}")
+
+  def test_lua_11_raii_shadowed_locals_and_guard(self):
+    """LUA-11: Shadowed destructible locals in blocks & guard run all destructors."""
+    code = """
+    var log: [String] = [];
+    struct Res {
+      var tag: String;
+    }
+    impl Res {
+      func __del__() { log.push(self.tag); }
+    }
+    func make_opt(t: String): Res? {
+      return Res { tag = t };
+    }
+    func run_test() {
+      let r = Res { tag = "outer" };
+      if true {
+        let r = Res { tag = "inner_blk" };
+      }
+      guard let r ?= make_opt("inner_guard") else {
+        return;
+      }
+    }
+    func main() {
+      run_test();
+      print(log.join(","));
+    }
+    """
+    self.assertEqual(self._run_sp(code), "inner_blk,inner_guard,outer")
+
+  def test_lua_13_statement_lifting_200_local_limit(self):
+    """LUA-13: 110+ lifted statements in one function stay under Lua 5.1 200-local limit."""
+    lines = ["func main() {", "  var total = 0;", "  let o: int? = 1;"]
+    for i in range(110):
+      lines.append(f"  total += (o ?? {i});")
+    lines.append('  print(f"{total}");')
+    lines.append("}")
+    self.assertEqual(self._run_sp("\n".join(lines)), "110")
+
+  def test_lua_14_match_array_map_nested_opt(self):
+    """LUA-14: match compares Array, Map, and T?? structurally in Lua."""
+    code = """
+    func main() {
+      let a = [1, 2];
+      let r1 = match a { [1, 2] -> "hit", ... -> "miss" };
+      let m = {"k": 3};
+      let r2 = match m { {"k": 3} -> "hit", ... -> "miss" };
+      let inner_none: int? = none;
+      let nn: int?? = inner_none;
+      let r3 = match nn { none -> "outer_none", inner_none -> "some_none", ... -> "other" };
+      print(f"{r1}|{r2}|{r3}");
+    }
+    """
+    self.assertEqual(self._run_sp(code), "hit|hit|some_none")
 
 
 if __name__ == "__main__":

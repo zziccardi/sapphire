@@ -315,4 +315,16 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_same_scope_destructorless_arena_order": 77,
         "test_stored_coroutine_with_immutable_string_param": "Nova:25|Nova:done",
     },
+    "codegen_parity_test.sp": {
+        "test_struct_init_var_param_and_base_chain": 111616,
+        "test_optional_chaining_method_with_var_arg": 1717,
+        "test_proto_cow_shared_ref_and_custom_copy": 121041,
+        "test_raii_field_reassignment_destroys_old": 12,
+        "test_nested_optional_collections_and_unwrap": 727,
+        "test_fixed_array_value_copy_semantics": 5,
+        "test_contains_left_to_right_eval_order": 11,
+        "test_builtin_and_lua_global_shadowing": 33,
+        "test_yieldless_coroutine_lambda": 42,
+        "test_utf8_strip_and_match_structural_eq": 105,
+    },
 }

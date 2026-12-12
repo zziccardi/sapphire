@@ -27,6 +27,7 @@ from sapphire.parser.ast import (
   AssignmentNode,
   ASTNode,
   BlockNode,
+  CallNode,
   EnumDeclNode,
   ExportStmtNode,
   ForNode,
@@ -37,9 +38,11 @@ from sapphire.parser.ast import (
   ImplBlockNode,
   ImplMemberNode,
   ImportStmtNode,
+  IndexExprNode,
   LambdaNode,
   LiteralNode,
   MatchExprNode,
+  MemberAccessNode,
   ProgramNode,
   ReturnNode,
   StmtNode,
@@ -50,6 +53,30 @@ from sapphire.parser.ast import (
   VarDeclNode,
   WhileNode,
   YieldNode,
+)
+
+_PYTHON_RESERVED_INTERNAL_STEMS = frozenset(
+  {
+    "_sapphire_proxy_parent",
+    "_sapphire_proxy_name",
+    "_sapphire_proxy_target",
+    "_sapphire_ref_value",
+    "_sapphire_sref_cb",
+    "_sapphire_wref_cb",
+    "_sapphire_disposed",
+    "_sapphire_destroyed_classes",
+    "_sapphire_get_parent",
+    "_sapphire_get_active",
+    "_sapphire_ensure_cow",
+    "_sp_builtins",
+    "_SpEnum",
+    "_SpIntEnum",
+    "_sp_copy",
+    "_sp_math",
+    "_sp_os",
+    "_sp_sys",
+    "_sp_types",
+  }
 )
 
 
@@ -63,8 +90,15 @@ class PythonTranspiler(
 ):
   """AST visitor to transpile Sapphire code to Python."""
 
+  def visit(self, node: ASTNode | None) -> Any:
+    if node is not None and id(node) in self._lifted_short_circuits:
+      self.emit(self._lifted_short_circuits[id(node)])
+      return None
+    return super().visit(node)
+
   def _mangle_name(self, name: str) -> str:
-    """Mangles Sapphire identifiers that collide with Python reserved keywords.
+    """Mangles Sapphire identifiers that collide with Python reserved keywords
+    or internal runtime wrapper slots/aliases.
 
     Uses a strict bijection (`pass` -> `pass_`, `pass_` -> `pass__`, ...) so
     user identifiers ending in `_` never collide with mangled reserved words.
@@ -74,7 +108,10 @@ class PythonTranspiler(
     if name in ("self", "__init__", "__del__", "main"):
       return name
     stripped = name.rstrip("_")
-    if stripped in PYTHON_RESERVED_WORDS:
+    if (
+      stripped in PYTHON_RESERVED_WORDS
+      or stripped in _PYTHON_RESERVED_INTERNAL_STEMS
+    ):
       return f"{name}_"
     return name
 
@@ -98,14 +135,13 @@ class PythonTranspiler(
 
   def _declare_local_var(self, raw_name: str) -> str:
     """Declares a local variable in the current lexical scope, alpha-renaming if
-    shadowed.
+    shadowed (including same-scope `guard` shadowing so outer RAII handles are
+    never overwritten).
     """
     mangled = self._mangle_name(raw_name)
     if not self._lexical_scopes:
       return mangled
-    enclosing_has = any(
-      raw_name in scope for scope in self._lexical_scopes[:-1]
-    )
+    enclosing_has = any(raw_name in scope for scope in self._lexical_scopes)
     clashes_func_global = mangled in self._current_func_globals
     if enclosing_has or clashes_func_global:
       py_name = self._next_temp_name(f"_{mangled}_s")
@@ -141,6 +177,9 @@ class PythonTranspiler(
     self._lexical_scopes: list[set[str]] = []
     self._current_func_globals: set[str] = set()
     self._loop_vars_stack: list[list[str]] = []
+    self._closure_boxed_decls: set[tuple[int, int]] = set()
+    self._current_return_types: list[Any] = []
+    self._current_coro_yield_type: Any = None
     self._lifted_lambdas: dict[int, str] = {}
     self._lifted_clones: dict[int, str] = {}
     self.extern_vars: dict[str, str] = {}
@@ -149,6 +188,64 @@ class PythonTranspiler(
     # Source line map: Python output line -> Sapphire source line
     self._py_lineno = 1
     self._line_map: dict[int, int] = {}
+
+  def _is_local_struct_type(self, st: Any) -> bool:
+    """Returns True if *st* is a StructType declared in the current module."""
+    from sapphire.semantics.types import StructType
+
+    if not isinstance(st, StructType):
+      return False
+    local_decl = self._struct_decl_map.get(st.name)
+    if local_decl is None:
+      return False
+    if self.semantic_context is not None:
+      local_st = self.semantic_context.node_types.get(local_decl)
+      if local_st is not None:
+        return local_st is st
+    return True
+
+  def _has_external_ancestor(
+    self, struct_name: str, _seen: set[str] | None = None
+  ) -> bool:
+    """Returns True if *struct_name* is external or transitively inherits an
+    external struct (which may define `__slots__`).
+    """
+    if struct_name not in self._struct_decl_map:
+      return True
+    seen = set() if _seen is None else _seen
+    if struct_name in seen:
+      return False
+    seen.add(struct_name)
+    for p in self.struct_parent_names.get(struct_name, []):
+      if self._has_external_ancestor(p, seen):
+        return True
+    return False
+
+  def _resolve_func_return_types(self, func: Any) -> list[Any]:
+    """Resolves semantic return types (falling back to AST TypeNodes)."""
+    from sapphire.semantics.types import FunctionType
+
+    inferred = self.get_inferred_type(func)
+    if isinstance(inferred, FunctionType) and inferred.return_types:
+      return list(inferred.return_types)
+    raw = getattr(func, "return_types", None)
+    if raw:
+      return [self.get_inferred_type(rt) or rt for rt in raw]
+    ret_single = getattr(func, "return_type", None)
+    if ret_single is not None:
+      return [self.get_inferred_type(ret_single) or ret_single]
+    return []
+
+  def _resolve_coro_yield_type(self, func: Any) -> Any:
+    """Resolves the yield element type for a coroutine function/lambda."""
+    from sapphire.semantics.types import CoroutineType
+
+    ret_types = self._resolve_func_return_types(func)
+    if ret_types:
+      rt0 = ret_types[0]
+      if isinstance(rt0, CoroutineType):
+        return rt0.yield_type
+    return None
 
   def newline(self) -> None:
     """Starts a new line with the current level of indentation."""
@@ -181,6 +278,9 @@ class PythonTranspiler(
       if getattr(p, "is_mutable", False) and p.name != "self":
         return f"{pname}=_SP_UNSET"
       if self._is_const_default_expr(p.default_expr):
+        p_t = self.get_inferred_type(p.param_type) if p.param_type else None
+        if self._nested_opt_wraps(p.default_expr, p_t, p.param_type) > 0:
+          return f"{pname}=_SP_UNSET"
         return f"{pname}={self.capture_expr(p.default_expr)}"
       return f"{pname}=_SP_UNSET"
     return pname
@@ -193,7 +293,13 @@ class PythonTranspiler(
       if p.name == "self" or not p.default_expr:
         continue
       is_var_param = bool(getattr(p, "is_mutable", False))
-      if not is_var_param and self._is_const_default_expr(p.default_expr):
+      p_t = self.get_inferred_type(p.param_type) if p.param_type else None
+      wraps = self._nested_opt_wraps(p.default_expr, p_t, p.param_type)
+      if (
+        not is_var_param
+        and wraps == 0
+        and self._is_const_default_expr(p.default_expr)
+      ):
         continue
       pname = self._mangle_name(p.name)
       self.newline()
@@ -203,11 +309,19 @@ class PythonTranspiler(
       self.newline()
       if is_var_param:
         self.emit(f"{pname} = [")
+        if wraps > 0:
+          self.emit("_SapphireSome(" * wraps)
         self._emit_value_expr(p.default_expr)
+        if wraps > 0:
+          self.emit(")" * wraps)
         self.emit("]")
       else:
         self.emit(f"{pname} = ")
+        if wraps > 0:
+          self.emit("_SapphireSome(" * wraps)
         self._emit_value_expr(p.default_expr)
+        if wraps > 0:
+          self.emit(")" * wraps)
       self._drain_pending_null_vars("None")
       self.dedent()
 
@@ -227,6 +341,9 @@ class PythonTranspiler(
     self._identifier_map = {}
     self._current_func_globals = set()
     self._loop_vars_stack = []
+    self._closure_boxed_decls = set()
+    self._current_return_types = []
+    self._current_coro_yield_type = None
     self._mono_fn_bodies = {}
 
     # 1. Output runtime preamble or shared runtime module import
@@ -319,7 +436,8 @@ class PythonTranspiler(
         self.newline()
         if modifier == "static":
           self.emit(
-            f"{m_struct}.{m_method} = staticmethod({m_trait}.{m_method})"
+            f"{m_struct}.{m_method} = "
+            f"_sp_builtins.staticmethod({m_trait}.{m_method})"
           )
         else:
           self.emit(f"{m_struct}.{m_method} = {m_trait}.{m_method}")
@@ -367,7 +485,7 @@ class PythonTranspiler(
   def visit_EnumDeclNode(self, node: EnumDeclNode) -> None:
     self.newline()
     is_string_enum = any(isinstance(m.value, str) for m in node.members)
-    base_class = "str, Enum" if is_string_enum else "IntEnum"
+    base_class = "_sp_builtins.str, _SpEnum" if is_string_enum else "_SpIntEnum"
     self.emit(f"class {self._mangle_name(node.name)}({base_class}):")
     self.indent()
     if not node.members:
@@ -402,7 +520,7 @@ class PythonTranspiler(
     else:
       self.emit(
         f'{alias} = _sapphire_import_local("{node.path}", '
-        '__file__ if "__file__" in globals() else None)'
+        '__file__ if "__file__" in _sp_builtins.globals() else None)'
       )
     self.newline()
 
@@ -465,6 +583,218 @@ class PythonTranspiler(
         self._struct_slot_names[decl.name] = ancestor_slots | own_slots
         changed = True
 
+  def _resolve_base_init_signature(
+    self, base_init: CallNode
+  ) -> tuple[set[int], list[Any], list[str]]:
+    """Returns `(var_param_slots, param_types, param_names)` for a `: Base(...)`
+    initializer call.
+    """
+    from sapphire.semantics.types import FunctionType, StructType
+
+    assert isinstance(base_init.callee, IdentifierNode)
+    parent_name = base_init.callee.name
+    call_res = self.get_call_resolution(base_init)
+    var_slots: set[int] = (
+      set(call_res.var_param_slots)
+      if call_res and call_res.var_param_slots
+      else set()
+    )
+    param_types: list[Any] = []
+    param_names: list[str] = []
+
+    if self.semantic_context is not None:
+      parent_type = self.semantic_context.symbol_table.lookup_type(parent_name)
+      if isinstance(parent_type, StructType):
+        init_method = parent_type.methods.get("__init__")
+        if init_method and isinstance(init_method.method_type, FunctionType):
+          sig = init_method.method_type
+          param_types = list(sig.param_types)
+          param_names = list(sig.param_names or [])
+          if sig.has_self:
+            param_types = param_types[1:]
+            param_names = param_names[1:] if param_names else []
+          if not var_slots and sig.param_mutabilities:
+            muts = (
+              sig.param_mutabilities[1:]
+              if sig.has_self
+              else sig.param_mutabilities
+            )
+            for idx, is_mut in enumerate(muts):
+              if is_mut:
+                var_slots.add(idx)
+
+    if not param_names:
+      for m in self.struct_methods.get(parent_name, []):
+        if m.func_decl.name == "__init__":
+          init_ps = [p for p in m.func_decl.parameters if p.name != "self"]
+          param_names = [p.name for p in init_ps]
+          if not param_types:
+            param_types = [
+              self.get_inferred_type(p.param_type) or p.param_type
+              for p in init_ps
+            ]
+          if not var_slots:
+            for idx, p in enumerate(init_ps):
+              if getattr(p, "is_mutable", False):
+                var_slots.add(idx)
+          break
+
+    return var_slots, param_types, param_names
+
+  def _emit_base_initializers(self, base_initializers: list[CallNode]) -> None:
+    """Emits `: Base(...)` initializer calls with proper `var` boxing/forwarding
+    and nested-optional wrapping.
+    """
+    from sapphire.semantics.types import (
+      ArrayType,
+      OptionalType,
+      RefType,
+      SharedRefType,
+    )
+
+    for base_init in base_initializers:
+      assert isinstance(base_init.callee, IdentifierNode)
+      base_name = self._mangle_dotted(base_init.callee.name)
+      var_slots, param_types, param_names = self._resolve_base_init_signature(
+        base_init
+      )
+      arg_slots: list[int] = []
+      for idx, arg in enumerate(base_init.arguments):
+        p_idx = idx
+        if arg.name and param_names and arg.name in param_names:
+          p_idx = param_names.index(arg.name)
+        arg_slots.append(p_idx)
+
+      last_special = -1
+      for idx, (arg, p_idx) in enumerate(
+        zip(base_init.arguments, arg_slots, strict=False)
+      ):
+        if p_idx in var_slots or self._contains_liftable_expr(arg.expr):
+          last_special = idx
+
+      var_boxes: dict[int, str] = {}
+      writebacks: list[tuple[Any, ...]] = []
+      for idx, (arg, p_idx) in enumerate(
+        zip(base_init.arguments, arg_slots, strict=False)
+      ):
+        expr = arg.expr
+        if p_idx in var_slots:
+          if isinstance(expr, MemberAccessNode):
+            self._lift_match_expressions(expr.receiver)
+          elif isinstance(expr, IndexExprNode):
+            self._lift_match_expressions(expr.array)
+            self._lift_match_expressions(expr.index)
+          elif not isinstance(expr, IdentifierNode):
+            self._lift_match_expressions(expr)
+
+          if (
+            isinstance(expr, IdentifierNode)
+            and expr.name in self._var_param_boxes
+          ):
+            var_boxes[idx] = self._var_param_boxes[expr.name]
+          elif isinstance(expr, IdentifierNode):
+            box = self._next_temp_name("_vb")
+            target_name = self._resolve_var_name(expr.name)
+            self.newline()
+            self.emit(f"{box} = [{target_name}]")
+            var_boxes[idx] = box
+            writebacks.append(("ident", expr, target_name, box))
+          elif isinstance(expr, MemberAccessNode):
+            obj_tmp = self._next_temp_name("_vobj")
+            self.newline()
+            self.emit(f"{obj_tmp} = ")
+            self.visit(expr.receiver)
+            member = self._mangle_name(expr.member)
+            init_tmp = self._next_temp_name("_vinit")
+            self.newline()
+            self.emit(f"{init_tmp} = {obj_tmp}.{member}")
+            box = self._next_temp_name("_vb")
+            self.newline()
+            self.emit(f"{box} = [{init_tmp}]")
+            var_boxes[idx] = box
+            writebacks.append(("member", obj_tmp, member, box, init_tmp))
+          elif isinstance(expr, IndexExprNode):
+            c_tmp = self._next_temp_name("_vc")
+            i_tmp = self._next_temp_name("_vi")
+            self.newline()
+            self.emit(f"{c_tmp} = ")
+            self.visit(expr.array)
+            arr_t = self.get_inferred_type(expr.array)
+            while isinstance(arr_t, (OptionalType, RefType, SharedRefType)):
+              arr_t = (
+                arr_t.base_type
+                if isinstance(arr_t, OptionalType)
+                else arr_t.inner_type
+              )
+            self.newline()
+            self.emit(f"{i_tmp} = ")
+            if isinstance(arr_t, ArrayType):
+              self.emit("_sapphire_array_idx(")
+              self.visit(expr.index)
+              self.emit(")")
+            else:
+              self.visit(expr.index)
+            init_tmp = self._next_temp_name("_vinit")
+            self.newline()
+            self.emit(f"{init_tmp} = {c_tmp}[{i_tmp}]")
+            box = self._next_temp_name("_vb")
+            self.newline()
+            self.emit(f"{box} = [{init_tmp}]")
+            var_boxes[idx] = box
+            writebacks.append(("index", c_tmp, i_tmp, box, init_tmp))
+          else:
+            box = self._next_temp_name("_vb")
+            self.newline()
+            self.emit(f"{box} = [")
+            p_t = param_types[p_idx] if p_idx < len(param_types) else None
+            self._emit_nested_opt_wrapped_py(expr, p_t)
+            self.emit("]")
+            var_boxes[idx] = box
+        else:
+          self._lift_match_expressions(expr)
+          if idx < last_special and not self._is_eval_order_trivial(expr):
+            self._hoist_expr_to_temp(expr)
+
+      self.newline()
+      self.emit(f"{base_name}._init_sapphire(self")
+      for idx, (arg, p_idx) in enumerate(
+        zip(base_init.arguments, arg_slots, strict=False)
+      ):
+        self.emit(", ")
+        if arg.name:
+          self.emit(f"{self._mangle_name(arg.name)}=")
+        if idx in var_boxes:
+          self.emit(var_boxes[idx])
+        else:
+          p_t = param_types[p_idx] if p_idx < len(param_types) else None
+          self._emit_nested_opt_wrapped_py(arg.expr, p_t)
+      self.emit(")")
+
+      for wb in writebacks:
+        kind = wb[0]
+        if kind == "ident":
+          _, expr, target_name, box = wb
+          self.newline()
+          self.emit(f"{target_name} = {box}[0]")
+          self._emit_writebacks([expr])
+        elif kind == "member":
+          _, obj_tmp, member, box, init_tmp = wb
+          self.newline()
+          self.emit(f"if {box}[0] is not {init_tmp}:")
+          self.indent()
+          self.newline()
+          self.emit(f"{obj_tmp}.{member} = {box}[0]")
+          self.dedent()
+        elif kind == "index":
+          _, c_tmp, i_tmp, box, init_tmp = wb
+          self.newline()
+          self.emit(f"if {box}[0] is not {init_tmp}:")
+          self.indent()
+          self.newline()
+          self.emit(f"{c_tmp}[{i_tmp}] = {box}[0]")
+          self.dedent()
+      self._drain_pending_null_vars("None")
+
   def _emit_struct_init_body(
     self,
     node: StructDeclNode,
@@ -482,17 +812,26 @@ class PythonTranspiler(
 
     prev_scopes = self._lexical_scopes
     prev_id_map = self._identifier_map
+    prev_var_boxes = self._var_param_boxes
     prev_func_globals = self._current_func_globals
     prev_loop_vars = self._loop_vars_stack
     prev_plain = self._plain_local_containers
+    prev_ret_types = self._current_return_types
     assigned_globals = self._find_assigned_globals(
-      func.body, local_params=set(raw_params)
+      [func.base_initializers, func.body], local_params=set(raw_params)
     )
     self._lexical_scopes = [set(param_raw_names)]
     self._identifier_map = {}
+    self._var_param_boxes = {}
+    for p in init_params:
+      if getattr(p, "is_mutable", False):
+        mangled_p = self._mangle_name(p.name)
+        self._var_param_boxes[p.name] = mangled_p
+        self._identifier_map[p.name] = f"{mangled_p}[0]"
     self._current_func_globals = set(assigned_globals)
     self._loop_vars_stack = []
     self._plain_local_containers = set()
+    self._current_return_types = []
     try:
       self.emit(f"def __init__({', '.join(params)}):")
       self.indent()
@@ -520,7 +859,8 @@ class PythonTranspiler(
           p_m = self._mangle_dotted(p)
           self.newline()
           self.emit(
-            f"{p_m}._init_fields(self) if hasattr({p_m}, '_init_fields') "
+            f"{p_m}._init_fields(self) if "
+            f"_sp_builtins.hasattr({p_m}, '_init_fields') "
             f"else {p_m}.__init__(self)"
           )
         for f in instance_fields:
@@ -534,26 +874,17 @@ class PythonTranspiler(
             )
       self._emit_deferred_default_inits(func.parameters)
       if func.base_initializers:
-        for base_init in func.base_initializers:
-          self.newline()
-          args_list = ["self"]
-          for arg in base_init.arguments:
-            val = self.capture_expr(arg.expr)
-            if arg.name:
-              args_list.append(f"{self._mangle_name(arg.name)}={val}")
-            else:
-              args_list.append(val)
-          assert isinstance(base_init.callee, IdentifierNode)
-          base_name = self._mangle_dotted(base_init.callee.name)
-          self.emit(f"{base_name}._init_sapphire({', '.join(args_list)})")
+        self._emit_base_initializers(func.base_initializers)
       self.visit(func.body)
       self.dedent()
     finally:
       self._lexical_scopes = prev_scopes
       self._identifier_map = prev_id_map
+      self._var_param_boxes = prev_var_boxes
       self._current_func_globals = prev_func_globals
       self._loop_vars_stack = prev_loop_vars
       self._plain_local_containers = prev_plain
+      self._current_return_types = prev_ret_types
 
   def visit_StructDeclNode(self, node: StructDeclNode) -> None:
     from sapphire.semantics.types import StructType
@@ -565,9 +896,11 @@ class PythonTranspiler(
     cls_name = self._mangle_name(node.name)
 
     raw_parents = list(node.parent_names or [])
-    ext_parents = [p for p in raw_parents if p not in self._struct_decl_map]
+    ext_ancestor_parents = [
+      p for p in raw_parents if self._has_external_ancestor(p)
+    ]
     defer_multi_parents: list[str] = []
-    if len(raw_parents) > 1 and len(ext_parents) >= 2:
+    if len(raw_parents) > 1 and len(ext_ancestor_parents) >= 2:
       parents = [self._mangle_dotted(raw_parents[0])]
       defer_multi_parents = [self._mangle_dotted(p) for p in raw_parents[1:]]
     else:
@@ -580,7 +913,7 @@ class PythonTranspiler(
     parent_class = (
       ", ".join(parents)
       if parents
-      else ("SapphireObject" if is_proto else "object")
+      else ("SapphireObject" if is_proto else "_sp_builtins.object")
     )
 
     self.newline()
@@ -676,7 +1009,8 @@ class PythonTranspiler(
             p_m = self._mangle_dotted(p)
             self.newline()
             self.emit(
-              f"{p_m}._init_fields(self) if hasattr({p_m}, '_init_fields') "
+              f"{p_m}._init_fields(self) if "
+              f"_sp_builtins.hasattr({p_m}, '_init_fields') "
               f"else {p_m}.__init__(self)"
             )
           for f in instance_fields:
@@ -701,7 +1035,8 @@ class PythonTranspiler(
           p_m = self._mangle_dotted(p)
           self.newline()
           self.emit(
-            f"{p_m}._init_fields(self) if hasattr({p_m}, '_init_fields') "
+            f"{p_m}._init_fields(self) if "
+            f"_sp_builtins.hasattr({p_m}, '_init_fields') "
             f"else {p_m}.__init__(self)"
           )
           emitted_if = True
@@ -843,13 +1178,13 @@ class PythonTranspiler(
         self.emit("for k, v in kwargs.items():")
         self.indent()
         self.newline()
-        self.emit("setattr(self, k, v)")
+        self.emit("_sp_builtins.setattr(self, k, v)")
         self.dedent()
         self.dedent()
 
     if node.name in self._flat_value_structs:
       self.newline()
-      self.emit("@staticmethod")
+      self.emit("@_sp_builtins.staticmethod")
       self.newline()
       self.emit("def _sp_copy(v):")
       self.indent()
@@ -920,13 +1255,14 @@ class PythonTranspiler(
     """Emits per-class destruction tracking for diamond-destructible structs."""
     self.newline()
     self.emit(
-      "_sp_destroyed = getattr(self, '_sapphire_destroyed_classes_', None)"
+      "_sp_destroyed = _sp_builtins.getattr("
+      "self, '_sapphire_destroyed_classes_', None)"
     )
     self.newline()
     self.emit("if _sp_destroyed is None:")
     self.indent()
     self.newline()
-    self.emit("_sp_destroyed = set()")
+    self.emit("_sp_destroyed = _sp_builtins.set()")
     self.newline()
     self.emit("self._sapphire_destroyed_classes_ = _sp_destroyed")
     self.dedent()
@@ -953,7 +1289,7 @@ class PythonTranspiler(
     )
     self.newline()
     if needs_type_check:
-      self.emit(f"if type(self) is {cls_name}:")
+      self.emit(f"if _sp_builtins.type(self) is {cls_name}:")
       self.indent()
       self.newline()
       self.emit("self._sapphire_disposed_ = True")
@@ -1007,7 +1343,8 @@ class PythonTranspiler(
     ):
       self.newline()
       self.emit(
-        f"_sapphire_del(getattr(self, '{self._mangle_name(f_name)}', None))"
+        "_sapphire_del(_sp_builtins.getattr("
+        f"self, '{self._mangle_name(f_name)}', None))"
       )
       emitted = True
     if call_parents:
@@ -1059,8 +1396,10 @@ class PythonTranspiler(
     prev_func_globals = self._current_func_globals
     prev_loop_vars = self._loop_vars_stack
     prev_plain = self._plain_local_containers
+    prev_ret_types = self._current_return_types
+    prev_coro_yield_t = self._current_coro_yield_type
     assigned_globals = self._find_assigned_globals(
-      func.body, local_params=set(raw_params)
+      [func.base_initializers, func.body], local_params=set(raw_params)
     )
     self._lexical_scopes = [set(param_raw_names)]
     self._identifier_map = {}
@@ -1073,6 +1412,8 @@ class PythonTranspiler(
     self._current_func_globals = set(assigned_globals)
     self._loop_vars_stack = []
     self._plain_local_containers = set()
+    self._current_return_types = self._resolve_func_return_types(func)
+    self._current_coro_yield_type = self._resolve_coro_yield_type(func)
     try:
       cur_struct = self._current_struct_name
       cur_cls = self._mangle_name(cur_struct) if cur_struct else ""
@@ -1082,7 +1423,7 @@ class PythonTranspiler(
           gen_name = f"_sp_gen_{func_name}"
           self.newline()
           if node.modifier == "static":
-            self.emit("@staticmethod")
+            self.emit("@_sp_builtins.staticmethod")
             self.newline()
           self.emit(f"def {gen_name}({', '.join(raw_params)}):")
           self.indent()
@@ -1096,7 +1437,7 @@ class PythonTranspiler(
           self.dedent()
           self.newline()
           if node.modifier == "static":
-            self.emit("@staticmethod")
+            self.emit("@_sp_builtins.staticmethod")
             self.newline()
           self.emit(f"def {func_name}({', '.join(params)}):")
           self.indent()
@@ -1113,7 +1454,7 @@ class PythonTranspiler(
         else:
           self.newline()
           if node.modifier == "static":
-            self.emit("@staticmethod")
+            self.emit("@_sp_builtins.staticmethod")
             self.newline()
           self.emit(f"def {func_name}({', '.join(params)}):")
           self.indent()
@@ -1141,7 +1482,7 @@ class PythonTranspiler(
       else:
         self.newline()
         if node.modifier == "static":
-          self.emit("@staticmethod")
+          self.emit("@_sp_builtins.staticmethod")
           self.newline()
         self.emit(f"def {func_name}({', '.join(params)}):")
         self.indent()
@@ -1154,19 +1495,7 @@ class PythonTranspiler(
           self.emit(f"global {', '.join(sorted(assigned_globals))}")
         self._emit_deferred_default_inits(func.parameters)
         if func.name == "__init__" and func.base_initializers:
-          for base_init in func.base_initializers:
-            self.newline()
-            args_list = ["self"]
-            for arg in base_init.arguments:
-              val = self.capture_expr(arg.expr)
-              if arg.name:
-                args_list.append(f"{self._mangle_name(arg.name)}={val}")
-              else:
-                args_list.append(val)
-            assert isinstance(base_init.callee, IdentifierNode)
-            base_name = self._mangle_dotted(base_init.callee.name)
-            args_str = ", ".join(args_list)
-            self.emit(f"{base_name}._init_sapphire({args_str})")
+          self._emit_base_initializers(func.base_initializers)
         has_auto_teardown = (
           func.name == "__del__"
           and cur_struct
@@ -1208,6 +1537,8 @@ class PythonTranspiler(
       self._current_func_globals = prev_func_globals
       self._loop_vars_stack = prev_loop_vars
       self._plain_local_containers = prev_plain
+      self._current_return_types = prev_ret_types
+      self._current_coro_yield_type = prev_coro_yield_t
 
     export_ann = next(
       (a for a in func.annotations if a.name == "export"),
@@ -1219,11 +1550,43 @@ class PythonTranspiler(
         self.newline()
         self.emit(f"{alias_name} = {func_name}")
 
+  def _get_call_var_slot_args(self, node: CallNode) -> list[ASTNode]:
+    """Returns argument expressions passed into `var` parameter slots of
+    *node*.
+    """
+    from sapphire.semantics.types import FunctionType
+
+    call_res = self.get_call_resolution(node)
+    if not call_res or not call_res.var_param_slots:
+      return []
+    callee_t = self.get_inferred_type(node.callee)
+    param_names: list[str] = []
+    if isinstance(callee_t, FunctionType):
+      param_names = list(callee_t.param_names or [])
+      if (
+        callee_t.has_self
+        and isinstance(node.callee, MemberAccessNode)
+        and not self._is_struct_constructor_call(node)
+      ):
+        param_names = param_names[1:] if param_names else []
+    elif isinstance(node.callee, IdentifierNode):
+      _, _, param_names = self._resolve_base_init_signature(node)
+
+    res: list[ASTNode] = []
+    for idx, arg in enumerate(node.arguments):
+      p_idx = idx
+      if arg.name and param_names and arg.name in param_names:
+        p_idx = param_names.index(arg.name)
+      if p_idx in call_res.var_param_slots:
+        res.append(arg.expr)
+    return res
+
   def _find_assigned_globals(
     self, node: Any, local_params: set[str] | None = None
   ) -> set[str]:
     """Finds all global variables assigned within *node* without lexical local
-    shadowing.
+    shadowing (including implicit writebacks from `var` arguments and mutable
+    `if var`/`guard var` unwraps).
     """
     if not self.global_vars:
       return set()
@@ -1231,10 +1594,23 @@ class PythonTranspiler(
     local_vars = set(local_params) if local_params else set()
     assigned: set[str] = set()
 
+    def _mark_global(raw_name: str, current_locals: set[str]) -> None:
+      m_name = self._mangle_name(raw_name)
+      if (
+        m_name in self.global_vars
+        and m_name not in current_locals
+        and raw_name not in current_locals
+      ):
+        assigned.add(m_name)
+
     def _collect_locals_and_assignments(
       n: Any, current_locals: set[str]
     ) -> None:
       if n is None:
+        return
+      if isinstance(n, list):
+        for item in n:
+          _collect_locals_and_assignments(item, current_locals)
         return
       if isinstance(n, (FuncDeclNode, LambdaNode)):
         return
@@ -1249,6 +1625,12 @@ class PythonTranspiler(
         branch_locals = set(current_locals)
         for b in n.bindings:
           _collect_locals_and_assignments(b.expr, branch_locals)
+          if (
+            b.is_unwrap
+            and b.is_mutable
+            and isinstance(b.expr, IdentifierNode)
+          ):
+            _mark_global(b.expr.name, branch_locals)
           for name in b.let_names or [b.let_name]:
             if name:
               branch_locals.add(name)
@@ -1289,6 +1671,12 @@ class PythonTranspiler(
         for clause in n.clauses:
           if clause.binding:
             _collect_locals_and_assignments(clause.binding.expr, current_locals)
+            if (
+              clause.binding.is_unwrap
+              and clause.binding.is_mutable
+              and isinstance(clause.binding.expr, IdentifierNode)
+            ):
+              _mark_global(clause.binding.expr.name, current_locals)
             for name in clause.binding.let_names or [clause.binding.let_name]:
               if name:
                 current_locals.add(name)
@@ -1299,16 +1687,13 @@ class PythonTranspiler(
         return
 
       if isinstance(n, AssignmentNode):
-        targets = n.targets
-        for t in targets:
+        for t in n.targets:
           if isinstance(t, IdentifierNode):
-            m_name = self._mangle_name(t.name)
-            if (
-              m_name in self.global_vars
-              and m_name not in current_locals
-              and t.name not in current_locals
-            ):
-              assigned.add(m_name)
+            _mark_global(t.name, current_locals)
+      elif isinstance(n, CallNode):
+        for var_arg in self._get_call_var_slot_args(n):
+          if isinstance(var_arg, IdentifierNode):
+            _mark_global(var_arg.name, current_locals)
 
       if isinstance(n, ASTNode):
         for k, v in n.iter_fields():
@@ -1369,6 +1754,8 @@ class PythonTranspiler(
     prev_func_globals = self._current_func_globals
     prev_loop_vars = self._loop_vars_stack
     prev_plain = self._plain_local_containers
+    prev_ret_types = self._current_return_types
+    prev_coro_yield_t = self._current_coro_yield_type
     assigned_globals = self._find_assigned_globals(
       node.body, local_params=set(raw_params)
     )
@@ -1387,6 +1774,8 @@ class PythonTranspiler(
     self._current_func_globals = set(assigned_globals)
     self._loop_vars_stack = []
     self._plain_local_containers = set()
+    self._current_return_types = self._resolve_func_return_types(node)
+    self._current_coro_yield_type = self._resolve_coro_yield_type(node)
     try:
       if is_coroutine_func(node):
         gen_name = f"_sp_gen_{fn_name}"
@@ -1444,12 +1833,7 @@ class PythonTranspiler(
           self.newline()
           self.emit(f"global {', '.join(sorted(assigned_globals))}")
         self._emit_deferred_default_inits(node.parameters)
-        prev_ret_types = getattr(self, "_current_return_types", [])
-        self._current_return_types = list(node.return_types or [])
-        try:
-          self.visit(node.body)
-        finally:
-          self._current_return_types = prev_ret_types
+        self.visit(node.body)
         self.dedent()
     finally:
       self._lexical_scopes = prev_scopes
@@ -1458,6 +1842,8 @@ class PythonTranspiler(
       self._current_func_globals = prev_func_globals
       self._loop_vars_stack = prev_loop_vars
       self._plain_local_containers = prev_plain
+      self._current_return_types = prev_ret_types
+      self._current_coro_yield_type = prev_coro_yield_t
     if export_ann:
       target_path = export_ann.arg if export_ann.arg else fn_name
       if "." in target_path:
@@ -1468,7 +1854,9 @@ class PythonTranspiler(
         self.emit(f"{target_path} = {fn_name}")
         self.dedent()
         self.newline()
-        self.emit("except (NameError, AttributeError):")
+        self.emit(
+          "except (_sp_builtins.NameError, _sp_builtins.AttributeError):"
+        )
         self.indent()
         self.newline()
         self.emit("pass")
@@ -1477,24 +1865,45 @@ class PythonTranspiler(
         self.newline()
         self.emit(f"{target_path} = {fn_name}")
 
-  def _visit_statements(self, statements: list[StmtNode]) -> None:
+  def _visit_statements(self, statements: list[StmtNode]) -> bool:
+    """Emits *statements*, guarding post-yield tails inside `match` arms.
+
+    Returns True if any `if not _match_done:` tail guard was opened (meaning
+    a trailing `ReturnNode` is conditional rather than unconditional).
+    """
     done_flag = self._current_match_done_flag
     guarded_depth = 0
-    for idx, stmt in enumerate(statements):
-      self.visit(stmt)
-      if not isinstance(stmt, ReturnNode):
-        self._drain_pending_null_vars("None")
-      if (
-        done_flag
-        and idx < len(statements) - 1
-        and self._stmt_contains_match_yield(stmt)
-      ):
-        self.newline()
-        self.emit(f"if not {done_flag}:")
-        self.indent()
-        guarded_depth += 1
-    for _ in range(guarded_depth):
-      self.dedent()
+    try:
+      for idx, stmt in enumerate(statements):
+        self.visit(stmt)
+        if not isinstance(stmt, ReturnNode):
+          self._drain_pending_null_vars("None")
+        if (
+          done_flag
+          and idx < len(statements) - 1
+          and self._stmt_contains_match_yield(stmt)
+        ):
+          self.newline()
+          self.emit(f"if not {done_flag}:")
+          self.indent()
+          self._branch_depth += 1
+          self.destructor_stack.append([])
+          guarded_depth += 1
+    finally:
+      has_returned = bool(statements and isinstance(statements[-1], ReturnNode))
+      for _ in range(guarded_depth):
+        tail_destructors = self.destructor_stack.pop()
+        if not has_returned:
+          for var_name in reversed(tail_destructors):
+            if var_name not in self.moved_vars:
+              self.newline()
+              self.emit(f"_sapphire_del({var_name})")
+        for var_name in tail_destructors:
+          self.moved_vars.discard(var_name)
+          self._var_branch_depth.pop(var_name, None)
+        self._branch_depth -= 1
+        self.dedent()
+    return guarded_depth > 0
 
 
 Transpiler = PythonTranspiler

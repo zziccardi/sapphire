@@ -52,8 +52,50 @@ else:
 class LuaExprMixin(_LuaTranspilerBase):
   """Provides expression, call, and literal AST emission for Lua 5.1."""
 
+  def _is_fixed_array_type(self, t: Any) -> bool:
+    """Returns True if *t* (unwrapping optionals) is a fixed-size `[T; N]`."""
+    from sapphire.semantics.types import OptionalType
+
+    while isinstance(t, OptionalType):
+      t = t.base_type
+    return isinstance(t, ArrayType) and bool(t.is_fixed_size)
+
+  def _emit_fixed_array_value(self, expr: ASTNode) -> None:
+    """Emits *expr*, value-copying if it is a fixed-size array (`[T; N]`)."""
+    if self._is_fixed_array_type(self.get_inferred_type(expr)):
+      self._emit_value_expr(expr)
+    else:
+      self.visit(expr)
+
+  def _emit_nested_opt_wrapped_lua(
+    self,
+    expr: ASTNode,
+    target_type: Any,
+    type_node: Any = None,
+    *,
+    value_copy: bool = False,
+    copy_fixed_array: bool = False,
+  ) -> None:
+    """Emits *expr* wrapped in `_SP_RT._some(...)` layers when targeting `T??`.
+    """
+    wraps = self._nested_opt_wraps(expr, target_type, type_node)
+    if wraps > 0:
+      self.emit("_SP_RT._some(" * wraps)
+    if value_copy:
+      self._emit_value_expr(expr)
+    elif copy_fixed_array:
+      self._emit_fixed_array_value(expr)
+    else:
+      self.visit(expr)
+    if wraps > 0:
+      self.emit(")" * wraps)
+
   def _emit_opt_wrapped(
-    self, expr: ASTNode, is_optional_slot: bool = False
+    self,
+    expr: ASTNode,
+    is_optional_slot: bool = False,
+    *,
+    copy_fixed_array: bool = False,
   ) -> None:
     """Emits *expr*, preserving explicit/runtime `none` via `_SP_NONE` when
     needed.
@@ -66,10 +108,16 @@ class LuaExprMixin(_LuaTranspilerBase):
     inferred = self.get_inferred_type(expr)
     if is_optional_slot or isinstance(inferred, OptionalType):
       self.emit("_SP_RT._wrap_opt(")
-      self.visit(expr)
+      if copy_fixed_array:
+        self._emit_fixed_array_value(expr)
+      else:
+        self.visit(expr)
       self.emit(")")
       return
-    self.visit(expr)
+    if copy_fixed_array:
+      self._emit_fixed_array_value(expr)
+    else:
+      self.visit(expr)
 
   def _is_runtime_method_call(self, member_node: MemberAccessNode) -> bool:
     """Returns True if *member_node* invokes a Lua runtime method needing `:`.
@@ -167,7 +215,7 @@ class LuaExprMixin(_LuaTranspilerBase):
         self.visit(part)
         self.emit(f', "{spec}")')
       else:
-        self.emit("tostring(")
+        self.emit("_SP_RT._tostring(")
         self.visit(part)
         self.emit(")")
 
@@ -207,11 +255,13 @@ class LuaExprMixin(_LuaTranspilerBase):
       )
       v_tmp = self._next_temp_name("_v")
       self.emit(f"((function() local {v_tmp} = ")
-      self.visit(node.left)
+      self._emit_fixed_array_value(node.left)
       self.emit(
         f"; if {v_tmp} ~= nil then return {v_tmp}{unbox} else return "
       )
-      self.visit(node.right)
+      self._emit_nested_opt_wrapped_lua(
+        node.right, self.get_inferred_type(node), copy_fixed_array=True
+      )
       self.emit(" end end)())")
       return
 
@@ -365,7 +415,7 @@ class LuaExprMixin(_LuaTranspilerBase):
     ):
       self.visit(expr)
     else:
-      self.emit("tostring(")
+      self.emit("_SP_RT._tostring(")
       self.visit(expr)
       self.emit(")")
 
@@ -373,12 +423,17 @@ class LuaExprMixin(_LuaTranspilerBase):
     if id(node) in self._lifted_short_circuits:
       self.emit(self._lifted_short_circuits[id(node)])
       return
+    res_t = self.get_inferred_type(node)
     self.emit("((function() if ")
     self.visit(node.condition)
     self.emit(" then return ")
-    self.visit(node.true_expr)
+    self._emit_nested_opt_wrapped_lua(
+      node.true_expr, res_t, copy_fixed_array=True
+    )
     self.emit(" else return ")
-    self.visit(node.false_expr)
+    self._emit_nested_opt_wrapped_lua(
+      node.false_expr, res_t, copy_fixed_array=True
+    )
     self.emit(" end end)())")
 
   def visit_UnaryOpNode(self, node: UnaryOpNode) -> None:
@@ -399,28 +454,38 @@ class LuaExprMixin(_LuaTranspilerBase):
     if id(node) in self._lifted_short_circuits:
       self.emit(self._lifted_short_circuits[id(node)])
       return
-    if isinstance(node.target_type, OptionalTypeNode):
-      is_opt_target = True
-      inner_type = node.target_type.base_type
-    else:
-      is_opt_target = False
-      inner_type = node.target_type
+    dst_t = self.get_inferred_type(node)
+    wraps = self._nested_opt_wraps(node.expr, dst_t, node.target_type)
+    is_opt_target = isinstance(node.target_type, OptionalTypeNode)
+    inner_type: Any = node.target_type
+    while isinstance(inner_type, OptionalTypeNode):
+      inner_type = inner_type.base_type
     target = (
       inner_type.name
       if isinstance(inner_type, BasicTypeNode)
       else str(inner_type)
     )
     src_t = self.get_inferred_type(node.expr)
+    src_base = src_t
+    while isinstance(src_base, OptionalType):
+      src_base = src_base.base_type
+
+    if wraps > 0:
+      self.emit("_SP_RT._some(" * wraps)
+
     if not is_opt_target and isinstance(src_t, PrimitiveType):
       if src_t.name == target or (src_t.name == "int" and target == "float"):
         self.visit(node.expr)
+        if wraps > 0:
+          self.emit(")" * wraps)
         return
       if src_t.name == "float" and target == "int":
         self.emit("_SP_RT._sapphire_trunc(")
         self.visit(node.expr)
         self.emit(")")
+        if wraps > 0:
+          self.emit(")" * wraps)
         return
-    src_base = src_t.base_type if isinstance(src_t, OptionalType) else src_t
     if (
       is_opt_target
       and isinstance(src_base, PrimitiveType)
@@ -430,6 +495,8 @@ class LuaExprMixin(_LuaTranspilerBase):
       )
     ):
       self.visit(node.expr)
+      if wraps > 0:
+        self.emit(")" * wraps)
       return
     if (
       not is_opt_target
@@ -440,24 +507,27 @@ class LuaExprMixin(_LuaTranspilerBase):
       self.emit(
         f"({expr_code} ~= false and {expr_code} ~= nil and {expr_code} ~= 0)"
       )
+      if wraps > 0:
+        self.emit(")" * wraps)
       return
 
     cast_fn_map = {
       "float": "_SP_RT._sapphire_cast_float",
       "int": "_SP_RT._sapphire_cast_int",
       "bool": "_SP_RT._sapphire_cast_bool",
-      "String": "tostring",
+      "String": "_SP_RT._tostring",
     }
     cast_fn = cast_fn_map.get(target)
     if not cast_fn:
       self.visit(node.expr)
+      if wraps > 0:
+        self.emit(")" * wraps)
       return
     if is_opt_target:
       if (
         target == "int"
-        and isinstance(src_t, OptionalType)
-        and isinstance(src_t.base_type, PrimitiveType)
-        and src_t.base_type.name == "float"
+        and isinstance(src_base, PrimitiveType)
+        and src_base.name == "float"
       ):
         cast_fn = "_SP_RT._sapphire_trunc"
       c_tmp = self._next_temp_name("_c")
@@ -467,10 +537,39 @@ class LuaExprMixin(_LuaTranspilerBase):
       )
       self.visit(node.expr)
       self.emit("))")
+      if wraps > 0:
+        self.emit(")" * wraps)
       return
     self.emit(f"{cast_fn}(")
     self.visit(node.expr)
     self.emit(")")
+    if wraps > 0:
+      self.emit(")" * wraps)
+
+  def _get_callee_param_types(self, node: CallNode | None) -> list[Any]:
+    """Returns parameter semantic types (excluding `self`) for *node*'s callee.
+    """
+    from sapphire.semantics.types import FunctionType, StructType
+
+    if node is None:
+      return []
+    callee_t = self.get_inferred_type(node.callee)
+    if isinstance(callee_t, FunctionType):
+      if (
+        callee_t.has_self
+        and isinstance(node.callee, MemberAccessNode)
+        and not self._is_struct_constructor_call(node)
+      ):
+        return list(callee_t.param_types[1:])
+      return list(callee_t.param_types)
+    if isinstance(callee_t, StructType):
+      init_m = callee_t.methods.get("__init__")
+      if init_m is not None:
+        sig = init_m.method_type
+        if sig.has_self and sig.param_names and sig.param_names[0] == "self":
+          return list(sig.param_types[1:])
+        return list(sig.param_types)
+    return []
 
   def _get_callee_opt_default_slots(self, node: CallNode | None) -> set[int]:
     """Returns parameter indices that are optional with a non-`none` default."""
@@ -525,6 +624,7 @@ class LuaExprMixin(_LuaTranspilerBase):
     c_res = self.get_call_resolution(node)
     omitted_slots = c_res.omitted_arg_slots if c_res is not None else set()
     opt_def_slots = self._get_callee_opt_default_slots(node)
+    param_types = self._get_callee_param_types(node)
     active_var = getattr(self, "_active_var_call_boxes", None)
     var_boxes: dict[int, str] = (
       active_var[1] if active_var and active_var[0] == id(node) else {}
@@ -543,7 +643,8 @@ class LuaExprMixin(_LuaTranspilerBase):
         if idx in omitted_slots and idx in opt_def_slots:
           self.emit("_SP_RT._SP_UNSET")
         else:
-          self.visit(exprs[idx])
+          p_t = param_types[idx] if idx < len(param_types) else None
+          self._emit_nested_opt_wrapped_lua(exprs[idx], p_t)
       elif idx in opt_def_slots:
         self.emit("_SP_RT._SP_UNSET")
       else:
@@ -555,6 +656,7 @@ class LuaExprMixin(_LuaTranspilerBase):
     """Binds side-effecting call args in source order and returns slot list."""
     c_res = self.get_call_resolution(node)
     eval_slots = c_res.eval_order_slots if c_res is not None else []
+    param_types = self._get_callee_param_types(node)
     active_var = getattr(self, "_active_var_call_boxes", None)
     var_boxes: dict[int, str] = (
       active_var[1] if active_var and active_var[0] == id(node) else {}
@@ -565,7 +667,8 @@ class LuaExprMixin(_LuaTranspilerBase):
       if slot in var_boxes:
         self.emit(var_boxes[slot])
       else:
-        self.visit(arg.expr)
+        p_t = param_types[slot] if slot < len(param_types) else None
+        self._emit_nested_opt_wrapped_lua(arg.expr, p_t)
       self.emit("; ")
     slot_to_temp = {
       slot: f"_a{arg_idx}" for arg_idx, slot in enumerate(eval_slots)
@@ -588,7 +691,7 @@ class LuaExprMixin(_LuaTranspilerBase):
   def visit_CallNode(self, node: CallNode) -> None:
     if id(node) in self._lifted_multi_calls:
       tbl_var, count = self._lifted_multi_calls[id(node)]
-      self.emit(f"(unpack or table.unpack)({tbl_var}, 1, {count})")
+      self.emit(f"_SP_RT._unpack({tbl_var}, 1, {count})")
       return
     if id(node) in self._lifted_short_circuits:
       self.emit(self._lifted_short_circuits[id(node)])
@@ -623,6 +726,7 @@ class LuaExprMixin(_LuaTranspilerBase):
           self._emit_lua_call_args_list(resolved_exprs, node)
           self.emit(")")
       else:
+        param_types = self._get_callee_param_types(node)
         self.visit(node.callee)
         self.emit(".init({")
         for idx, arg in enumerate(node.arguments):
@@ -632,7 +736,14 @@ class LuaExprMixin(_LuaTranspilerBase):
             self.emit(f"{self._mangle_name(arg.name)} = ")
           else:
             self.emit(f"[{idx + 1}] = ")
-          self._emit_opt_wrapped(arg.expr)
+          p_t = param_types[idx] if idx < len(param_types) else None
+          wraps = self._nested_opt_wraps(arg.expr, p_t)
+          if wraps > 0:
+            self.emit("_SP_RT._some(" * wraps)
+            self.visit(arg.expr)
+            self.emit(")" * wraps)
+          else:
+            self._emit_opt_wrapped(arg.expr)
         self.emit("})")
       return
 
@@ -851,21 +962,69 @@ class LuaExprMixin(_LuaTranspilerBase):
       self.emit(", nil, true)")
 
   def visit_LambdaNode(self, node: LambdaNode) -> None:
+    from sapphire.code_gen.base_transpiler import is_coroutine_func
+    from sapphire.semantics.types import (
+      CoroutineType,
+      FunctionType,
+      MultiReturnType,
+    )
+
     params = [self._mangle_name(p.name) for p in node.parameters]
+    lam_t = self.get_inferred_type(node)
+    is_coro = is_coroutine_func(node) or (
+      isinstance(lam_t, FunctionType)
+      and isinstance(lam_t.return_type, CoroutineType)
+    )
+    lam_ret_types: list[Any] = []
+    if node.return_type is not None:
+      lam_ret_types = [node.return_type]
+    elif isinstance(lam_t, FunctionType):
+      if isinstance(lam_t.return_type, MultiReturnType):
+        lam_ret_types = list(lam_t.return_type.types)
+      elif lam_t.return_type is not None:
+        lam_ret_types = [lam_t.return_type]
+
     self.emit(f"(function({', '.join(params)})")
     self.indent()
     with (
       self.scoped_function_state(),
       self.bind_var_param_boxes(node.parameters, "[1]", inherit_outer=True),
     ):
-      if isinstance(node.body, BlockNode):
+      self._current_return_types = lam_ret_types
+      if is_coro:
+        self.newline()
+        if params:
+          self.emit(
+            f"return _SP_RT._Coroutine.create(function({', '.join(params)})"
+          )
+        else:
+          self.emit("return _SP_RT._Coroutine.create(function()")
+        self.indent()
+        if isinstance(node.body, BlockNode):
+          self.visit(node.body)
+        else:
+          if self._contains_liftable_expr(node.body, include_moves=True):
+            self._lift_match_expressions(node.body)
+          self.newline()
+          self.emit("return ")
+          self.visit(node.body)
+        self.dedent()
+        self.newline()
+        if params:
+          self.emit(f"end, {', '.join(params)})")
+        else:
+          self.emit("end)")
+      elif isinstance(node.body, BlockNode):
         self.visit(node.body)
       else:
         if self._contains_liftable_expr(node.body, include_moves=True):
           self._lift_match_expressions(node.body)
         self.newline()
         self.emit("return ")
-        self.visit(node.body)
+        ret_t = lam_ret_types[0] if lam_ret_types else None
+        self._emit_nested_opt_wrapped_lua(
+          node.body, ret_t, copy_fixed_array=True
+        )
     self.dedent()
     self.newline()
     self.emit("end)")
@@ -883,10 +1042,12 @@ class LuaExprMixin(_LuaTranspilerBase):
       wraps = self._nested_opt_wraps(elem, elem_t)
       if wraps > 0:
         self.emit("_SP_RT._some(" * wraps)
-        self._emit_opt_wrapped(elem, is_optional_slot=False)
+        self._emit_fixed_array_value(elem)
         self.emit(")" * wraps)
       else:
-        self._emit_opt_wrapped(elem, is_optional_slot=is_opt_arr)
+        self._emit_opt_wrapped(
+          elem, is_optional_slot=is_opt_arr, copy_fixed_array=True
+        )
     self.emit("}")
 
   def visit_MapLiteralNode(self, node: MapLiteralNode) -> None:
@@ -905,10 +1066,12 @@ class LuaExprMixin(_LuaTranspilerBase):
       wraps = self._nested_opt_wraps(entry.value, val_t)
       if wraps > 0:
         self.emit("_SP_RT._some(" * wraps)
-        self._emit_opt_wrapped(entry.value, is_optional_slot=False)
+        self._emit_fixed_array_value(entry.value)
         self.emit(")" * wraps)
       else:
-        self._emit_opt_wrapped(entry.value, is_optional_slot=is_opt_map)
+        self._emit_opt_wrapped(
+          entry.value, is_optional_slot=is_opt_map, copy_fixed_array=True
+        )
     self.emit("}")
 
   def visit_IndexExprNode(self, node: IndexExprNode) -> None:
@@ -936,6 +1099,11 @@ class LuaExprMixin(_LuaTranspilerBase):
     self.emit(")")
 
   def visit_StructInitializerNode(self, node: StructInitializerNode) -> None:
+    from sapphire.semantics.types import StructType
+
+    st_t = self.get_inferred_type(node)
+    st_fields = st_t.fields if isinstance(st_t, StructType) else {}
+    field_names_by_idx = list(st_fields.keys())
     if node.arena_expr:
       self.visit(node.arena_expr)
       self.emit(":register(")
@@ -953,8 +1121,20 @@ class LuaExprMixin(_LuaTranspilerBase):
       if plan.requires_eval_order_temps:
         self.emit("(function() ")
         for f_idx, f_arg in enumerate(node.fields):
+          slot = (
+            plan.eval_order_slots[f_idx]
+            if f_idx < len(plan.eval_order_slots)
+            else f_idx
+          )
+          f_t = (
+            st_fields[field_names_by_idx[slot]].field_type
+            if slot < len(field_names_by_idx)
+            else None
+          )
           self.emit(f"local _a{f_idx} = ")
-          self.visit(f_arg.expr)
+          self._emit_nested_opt_wrapped_lua(
+            f_arg.expr, f_t, copy_fixed_array=True
+          )
           self.emit("; ")
         slot_to_temp = {
           slot: f"_a{f_idx}"
@@ -976,7 +1156,12 @@ class LuaExprMixin(_LuaTranspilerBase):
             self.emit(", ")
           expr = resolved_exprs[idx]
           if expr is not None:
-            self.visit(expr)
+            f_t = (
+              st_fields[field_names_by_idx[idx]].field_type
+              if idx < len(field_names_by_idx)
+              else None
+            )
+            self._emit_nested_opt_wrapped_lua(expr, f_t, copy_fixed_array=True)
           elif idx in opt_explicit_defaults:
             self.emit("_SP_RT._SP_UNSET")
           else:
@@ -989,9 +1174,22 @@ class LuaExprMixin(_LuaTranspilerBase):
           self.emit(", ")
         if arg.name:
           self.emit(f"{self._mangle_name(arg.name)} = ")
+          f_obj = st_fields.get(arg.name)
+          f_t = f_obj.field_type if f_obj is not None else None
         else:
           self.emit(f"[{idx + 1}] = ")
-        self._emit_opt_wrapped(arg.expr)
+          f_t = (
+            st_fields[field_names_by_idx[idx]].field_type
+            if idx < len(field_names_by_idx)
+            else None
+          )
+        wraps = self._nested_opt_wraps(arg.expr, f_t)
+        if wraps > 0:
+          self.emit("_SP_RT._some(" * wraps)
+          self._emit_fixed_array_value(arg.expr)
+          self.emit(")" * wraps)
+        else:
+          self._emit_opt_wrapped(arg.expr, copy_fixed_array=True)
       self.emit("})")
 
     if node.arena_expr:

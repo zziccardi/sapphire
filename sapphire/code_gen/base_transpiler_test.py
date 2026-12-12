@@ -410,6 +410,62 @@ class TestBaseTranspilerHelpers(unittest.TestCase):
     self.assertIn("extra_hook", str(ctx2.exception))
     self.assertTrue(issubclass(AbstractHelperB, BaseTranspiler))
 
+  def test_cross_module_same_name_struct_identity_in_raii_and_copy(self):
+    """PYG-10: External struct sharing bare name with local struct does not collide."""
+    from sapphire.code_gen.lua_transpiler import LuaTranspiler
+    from sapphire.code_gen.python_transpiler import PythonTranspiler
+    from sapphire.parser.ast import IdentifierNode, StructDeclNode
+    from sapphire.semantics.semantic_context import SemanticContext
+    from sapphire.semantics.types import StructType
+
+    local_decl = StructDeclNode("Box", [], [])
+    local_st = StructType("Box")
+    external_st = StructType("Box")
+    expr = IdentifierNode("ext_box")
+
+    ctx = SemanticContext()
+    ctx.record_type(local_decl, local_st)
+    ctx.record_type(expr, external_st)
+
+    for transpiler_cls in (PythonTranspiler, LuaTranspiler):
+      t = transpiler_cls(semantic_context=ctx)
+      t._struct_decl_map["Box"] = local_decl
+      t._flat_value_structs.add("Box")
+      t.structs_with_destructor.add("Box")
+
+      # Local struct is destructible and local; external same-name struct is not.
+      self.assertEqual(t._type_needs_destructor(local_st), "Box")
+      self.assertIsNone(t._type_needs_destructor(external_st))
+
+      # Copy classification must fall back to DEEP (not local FLAT_STRUCT) for external Box.
+      t.structs_with_destructor.discard("Box")
+      kind, _ = t._classify_value_copy(expr)
+      self.assertEqual(kind, "DEEP")
+
+      local_expr = IdentifierNode("loc_box")
+      ctx.record_type(local_expr, local_st)
+      kind_local, _ = t._classify_value_copy(local_expr)
+      self.assertEqual(kind_local, "FLAT_STRUCT")
+
+  def test_classify_value_copy_fixed_array_null_coalesce(self):
+    """PYG-8: BinaryOpNode('??') on fixed arrays classifies as SHALLOW_ARRAY."""
+    from sapphire.code_gen.python_transpiler import PythonTranspiler
+    from sapphire.parser.ast import BinaryOpNode, IdentifierNode
+    from sapphire.semantics.semantic_context import SemanticContext
+    from sapphire.semantics.types import ArrayType, PrimitiveType
+
+    ctx = SemanticContext()
+    coalesce = BinaryOpNode(
+        IdentifierNode("opt_a"), "??", IdentifierNode("fallback")
+    )
+    fixed_arr = ArrayType(PrimitiveType("int"), size=2)
+    ctx.record_type(coalesce, fixed_arr)
+
+    t = PythonTranspiler(semantic_context=ctx)
+    kind, kind_t = t._classify_value_copy(coalesce)
+    self.assertEqual(kind, "SHALLOW_ARRAY")
+    self.assertIs(kind_t, fixed_arr)
+
 
 if __name__ == "__main__":
   unittest.main()

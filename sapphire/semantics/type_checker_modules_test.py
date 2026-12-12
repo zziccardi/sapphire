@@ -505,7 +505,7 @@ class TestTypeCheckerModules(TypeCheckerTestBase, unittest.TestCase):
       with open(no_exp, encoding="utf-8") as f:
         no_exp_ast = _parse(f.read())
       lua_out = LuaTranspiler().transpile(no_exp_ast)
-      self.assertIn('if select("#", ...) > 0 then return {} end', lua_out)
+      self.assertIn('if _SP_RT._select("#", ...) > 0 then return {} end', lua_out)
 
       # 5. Re-exporting a mutable var even when sub-module attempts export { s }
       # is rejected and never exposed in exports.

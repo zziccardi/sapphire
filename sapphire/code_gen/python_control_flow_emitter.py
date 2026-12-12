@@ -64,9 +64,12 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
         self.emit(f"{target_var} = None")
 
     subj_var = self._next_temp_name("_match_subj")
+    subj_t = self.get_inferred_type(node.subject)
+    match_t = self.get_inferred_type(node)
     self.newline()
     self.emit(f"{subj_var} = ")
     self.visit(node.subject)
+    self._drain_pending_null_vars("None")
 
     if done_flag:
       self.newline()
@@ -75,9 +78,11 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
     prev_target = self._current_match_target
     prev_done = self._current_match_done_flag
     prev_loop_depth = self._match_loop_depth
+    prev_match_node = self._current_match_node
     self._current_match_target = target_var
     self._current_match_done_flag = done_flag
     self._match_loop_depth = 0
+    self._current_match_node = node
 
     try:
       for c_idx, case in enumerate(node.cases):
@@ -102,7 +107,7 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
             for p_idx, pat in enumerate(case.patterns):
               if p_idx > 0:
                 self.emit(", ")
-              self.visit(pat)
+              self._emit_nested_opt_wrapped_py(pat, subj_t)
             self.emit("):")
           else:
             self.emit(f"{kw} ")
@@ -113,7 +118,7 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
                 self.emit(f"({subj_var} is None)")
               else:
                 self.emit(f"({subj_var} == ")
-                self.visit(pat)
+                self._emit_nested_opt_wrapped_py(pat, subj_t)
                 self.emit(")")
             self.emit(":")
 
@@ -131,7 +136,9 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
             self.newline()
             if target_var:
               self.emit(f"{target_var} = ")
-              self.visit(case.body)
+              self._emit_nested_opt_wrapped_py(
+                case.body, match_t, copy_fixed_array=True
+              )
             else:
               self.visit(case.body)
           self._drain_pending_null_vars("None")
@@ -142,6 +149,7 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
       self._current_match_target = prev_target
       self._current_match_done_flag = prev_done
       self._match_loop_depth = prev_loop_depth
+      self._current_match_node = prev_match_node
 
     return target_var or ""
 
@@ -152,11 +160,18 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
     done_flag = self._current_match_done_flag
     self.newline()
     if target:
+      match_t = (
+        self.get_inferred_type(self._current_match_node)
+        if self._current_match_node is not None
+        else None
+      )
       self.emit(f"{target} = ")
       if not exprs:
         self.emit("None")
       elif len(exprs) == 1:
-        self.visit(exprs[0])
+        self._emit_nested_opt_wrapped_py(
+          exprs[0], match_t, copy_fixed_array=True
+        )
       else:
         for idx, expr in enumerate(exprs):
           if idx > 0:
@@ -166,12 +181,15 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
         self.newline()
         self.emit(f"{done_flag} = True")
     else:
+      yield_t = getattr(self, "_current_coro_yield_type", None)
       self.emit("yield")
       if not exprs:
         self.emit(" None")
       elif len(exprs) == 1:
         self.emit(" ")
-        self.visit(exprs[0])
+        self._emit_nested_opt_wrapped_py(
+          exprs[0], yield_t, copy_fixed_array=True
+        )
       else:
         self.emit(" ")
         for idx, expr in enumerate(exprs):
@@ -189,12 +207,24 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
 
   def _emit_simple_if(self, node: IfNode) -> None:
     """Emits a standard `if cond: ... else: ...` statement."""
-    if node.condition:
+    if node.condition and self._contains_liftable_expr(
+      node.condition, include_moves=True
+    ):
       self._lift_match_expressions(node.condition)
-    self.newline()
-    self.emit("if ")
-    self.visit(node.condition)
-    self.emit(":")
+      cond_tmp = self._next_temp_name("_if_cond")
+      self.newline()
+      self.emit(f"{cond_tmp} = ")
+      self.visit(node.condition)
+      self._drain_pending_null_vars("None")
+      self.newline()
+      self.emit(f"if {cond_tmp}:")
+    else:
+      if node.condition:
+        self._lift_match_expressions(node.condition)
+      self.newline()
+      self.emit("if ")
+      self.visit(node.condition)
+      self.emit(":")
     self.indent()
     self._visit_in_branch(node.then_block)
     self.dedent()
@@ -231,6 +261,7 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
     if binding.is_unwrap:
       val_var = self._next_temp_name(f"_val_{self._mangle_name(let_name)}")
       wb_entry = self._emit_binding_rhs_and_writeback(binding, val_var)
+      self._drain_pending_null_vars("None")
       self.newline()
 
       # Map unwrapped identifier(s) to the temporary during condition eval.
@@ -307,6 +338,7 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
         py_n = self._declare_local_var(let_name)
         self.emit(f"{py_n} = ")
         self._emit_value_expr(binding.expr)
+        self._drain_pending_null_vars("None")
         if st_name:
           self.variable_types[py_n] = st_name
           extra_destructibles.append(py_n)
@@ -366,6 +398,7 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
           val_var = self._next_temp_name(f"_val_{self._mangle_name(let_name)}")
           self.newline()
           wb_entry = self._emit_binding_rhs_and_writeback(b, val_var)
+          self._drain_pending_null_vars("None")
           self.newline()
           self.emit(f"if {val_var} is not None:")
           self.indent()
@@ -431,6 +464,7 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
             py_n = self._declare_local_var(let_name)
             self.emit(f"{py_n} = ")
             self._emit_value_expr(b.expr)
+            self._drain_pending_null_vars("None")
             current_destructibles = list(prior_destructibles)
             if is_owned and st_name is not None:
               self.variable_types[py_n] = st_name
@@ -447,10 +481,21 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
         try:
           if node.condition:
             self._lift_match_expressions(node.condition)
-            self.newline()
-            self.emit("if ")
-            self.visit(node.condition)
-            self.emit(":")
+            if self._contains_liftable_expr(
+              node.condition, include_moves=True
+            ):
+              cond_tmp = self._next_temp_name("_if_cond")
+              self.newline()
+              self.emit(f"{cond_tmp} = ")
+              self.visit(node.condition)
+              self._drain_pending_null_vars("None")
+              self.newline()
+              self.emit(f"if {cond_tmp}:")
+            else:
+              self.newline()
+              self.emit("if ")
+              self.visit(node.condition)
+              self.emit(":")
             self.indent()
             if cond_flag:
               self.newline()
@@ -507,6 +552,7 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
     self.loop_destructor_depth.append(len(self.destructor_stack))
     self._loop_vars_stack.append([])
     self._match_loop_depth += 1
+    self._mark_closure_boxed_loop_decls(node.block)
     try:
       cond_liftable = bool(
         node.condition
@@ -517,10 +563,13 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
         self.emit("while True:")
         self.indent()
         self._lift_match_expressions(node.condition)
+        cond_tmp = self._next_temp_name("_while_cond")
         self.newline()
-        self.emit("if not (")
+        self.emit(f"{cond_tmp} = ")
         self.visit(node.condition)
-        self.emit("):")
+        self._drain_pending_null_vars("None")
+        self.newline()
+        self.emit(f"if not ({cond_tmp}):")
         self.indent()
         self.newline()
         self.emit("break")
@@ -567,6 +616,7 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
     if pushed_scope:
       self._lexical_scopes.append(set())
     self._loop_vars_stack.append([])
+    self._mark_closure_boxed_loop_decls(node.block)
     try:
       self._lift_match_expressions(node.iterable)
       is_mut = node.is_mutable
@@ -609,7 +659,7 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
           self.newline()
           self.emit(
             f"for {idx_tmp}, {v_py} in "
-            f"enumerate(_sapphire_unwrap_write({iter_tmp})):"
+            f"_sp_builtins.enumerate(_sapphire_unwrap_write({iter_tmp})):"
           )
           self._unwrap_writebacks[v_py] = ("index", iter_tmp, idx_tmp)
         else:
@@ -680,6 +730,7 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
           tmp_var = self._next_temp_name("_guard_val")
           self.newline()
           wb_entry = self._emit_binding_rhs_and_writeback(binding, tmp_var)
+          self._drain_pending_null_vars("None")
           if binding.is_unwrap:
             self.newline()
             self.emit(f"if {tmp_var} is None:")
@@ -716,10 +767,21 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
             self._unwrap_writebacks[py_let_names[0]] = wb_entry
         elif clause.condition:
           self._lift_match_expressions(clause.condition)
-          self.newline()
-          self.emit("if not (")
-          self.visit(clause.condition)
-          self.emit("):")
+          if self._contains_liftable_expr(
+            clause.condition, include_moves=True
+          ):
+            cond_tmp = self._next_temp_name("_guard_cond")
+            self.newline()
+            self.emit(f"{cond_tmp} = ")
+            self.visit(clause.condition)
+            self._drain_pending_null_vars("None")
+            self.newline()
+            self.emit(f"if not ({cond_tmp}):")
+          else:
+            self.newline()
+            self.emit("if not (")
+            self.visit(clause.condition)
+            self.emit("):")
           self.indent()
           self.newline()
           self.emit(f"{guard_ok} = False")
@@ -757,6 +819,7 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
 
         self.newline()
         wb_entry = self._emit_binding_rhs_and_writeback(binding, tmp_var)
+        self._drain_pending_null_vars("None")
         self.newline()
 
         if binding.is_unwrap:
@@ -806,10 +869,19 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
           self._unwrap_writebacks[py_let_names[0]] = wb_entry
       elif clause.condition:
         self._lift_match_expressions(clause.condition)
-        self.newline()
-        self.emit("if not (")
-        self.visit(clause.condition)
-        self.emit("):")
+        if self._contains_liftable_expr(clause.condition, include_moves=True):
+          cond_tmp = self._next_temp_name("_guard_cond")
+          self.newline()
+          self.emit(f"{cond_tmp} = ")
+          self.visit(clause.condition)
+          self._drain_pending_null_vars("None")
+          self.newline()
+          self.emit(f"if not ({cond_tmp}):")
+        else:
+          self.newline()
+          self.emit("if not (")
+          self.visit(clause.condition)
+          self.emit("):")
         self.indent()
         saved_id_map = self._identifier_map
         self._identifier_map = pre_guard_id_map

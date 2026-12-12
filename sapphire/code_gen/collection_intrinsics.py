@@ -9,6 +9,45 @@ from sapphire.code_gen.intrinsics import (
 )
 from sapphire.parser.ast import CallNode, IdentifierNode, LiteralNode
 
+
+def _array_element_type(transpiler: Any, node: CallNode) -> Any:
+  """Returns the element type of an Array receiver, or None."""
+  from sapphire.semantics.types import (
+    ArrayType,
+    OptionalType,
+    RefType,
+    SharedRefType,
+  )
+
+  recv_t = transpiler.get_inferred_type(_member_receiver(node))
+  while isinstance(recv_t, (OptionalType, RefType, SharedRefType)):
+    recv_t = (
+      recv_t.base_type
+      if isinstance(recv_t, OptionalType)
+      else recv_t.inner_type
+    )
+  return recv_t.element_type if isinstance(recv_t, ArrayType) else None
+
+
+def _map_value_type(transpiler: Any, node: CallNode) -> Any:
+  """Returns the value type of a Map receiver, or None."""
+  from sapphire.semantics.types import (
+    MapType,
+    OptionalType,
+    RefType,
+    SharedRefType,
+  )
+
+  recv_t = transpiler.get_inferred_type(_member_receiver(node))
+  while isinstance(recv_t, (OptionalType, RefType, SharedRefType)):
+    recv_t = (
+      recv_t.base_type
+      if isinstance(recv_t, OptionalType)
+      else recv_t.inner_type
+    )
+  return recv_t.value_type if isinstance(recv_t, MapType) else None
+
+
 # ==============================================================================
 # Array Methods (Python & Lua)
 # ==============================================================================
@@ -16,7 +55,7 @@ from sapphire.parser.ast import CallNode, IdentifierNode, LiteralNode
 
 @IntrinsicRegistry.register("Array", "size", "python")
 def _emit_arr_size_py(transpiler: Any, node: CallNode) -> None:
-  transpiler.emit("len(")
+  transpiler.emit("_sp_builtins.len(")
   transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
@@ -34,7 +73,7 @@ def _emit_arr_size_lua(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("Array", "empty", "python")
 def _emit_arr_empty_py(transpiler: Any, node: CallNode) -> None:
-  transpiler.emit("(len(")
+  transpiler.emit("(_sp_builtins.len(")
   transpiler.visit(_member_receiver(node))
   transpiler.emit(") == 0)")
 
@@ -300,19 +339,21 @@ def _emit_arr_reduce_lua(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("Array", "contains", "python")
 def _emit_arr_contains_py(transpiler: Any, node: CallNode) -> None:
+  elem_t = _array_element_type(transpiler, node)
   transpiler.emit("_sapphire_array_contains(")
   transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
-  transpiler.visit(node.arguments[0].expr)
+  transpiler._emit_nested_opt_wrapped_py(node.arguments[0].expr, elem_t)
   transpiler.emit(")")
 
 
 @IntrinsicRegistry.register("Array", "contains", "lua")
 def _emit_arr_contains_lua(transpiler: Any, node: CallNode) -> None:
+  elem_t = _array_element_type(transpiler, node)
   transpiler.emit("_SP_RT._sapphire_array_contains(")
   transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
-  transpiler.visit(node.arguments[0].expr)
+  transpiler._emit_nested_opt_wrapped_lua(node.arguments[0].expr, elem_t)
   transpiler.emit(")")
 
 
@@ -475,15 +516,19 @@ def _emit_arr_join_lua(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("Array", "push", "python")
 def _emit_arr_push_py(transpiler: Any, node: CallNode) -> None:
+  elem_t = _array_element_type(transpiler, node)
   transpiler.emit("_sapphire_array_push(")
   transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
-  transpiler.visit(node.arguments[0].expr)
+  transpiler._emit_nested_opt_wrapped_py(
+    node.arguments[0].expr, elem_t, copy_fixed_array=True
+  )
   transpiler.emit(")")
 
 
 @IntrinsicRegistry.register("Array", "push", "lua")
 def _emit_arr_push_lua(transpiler: Any, node: CallNode) -> None:
+  elem_t = _array_element_type(transpiler, node)
   push_fn = (
     "_SP_RT._sapphire_array_push_val"
     if transpiler._is_non_opt_array_expr(_member_receiver(node))
@@ -492,7 +537,9 @@ def _emit_arr_push_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit(f"{push_fn}(")
   transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
-  transpiler.visit(node.arguments[0].expr)
+  transpiler._emit_nested_opt_wrapped_lua(
+    node.arguments[0].expr, elem_t, copy_fixed_array=True
+  )
   transpiler.emit(")")
 
 
@@ -526,6 +573,7 @@ def _emit_arr_pop_lua(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("Array", "insert", "python")
 def _emit_arr_insert_py(transpiler: Any, node: CallNode) -> None:
+  elem_t = _array_element_type(transpiler, node)
   index_expr = None
   element_expr = None
   for idx, arg in enumerate(node.arguments):
@@ -540,7 +588,9 @@ def _emit_arr_insert_py(transpiler: Any, node: CallNode) -> None:
     transpiler.emit(", ")
     transpiler.visit(exprs[0])
     transpiler.emit(", ")
-    transpiler.visit(exprs[1])
+    transpiler._emit_nested_opt_wrapped_py(
+      exprs[1], elem_t, copy_fixed_array=True
+    )
     transpiler.emit(")")
 
   emit_in_call_order(
@@ -550,6 +600,7 @@ def _emit_arr_insert_py(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("Array", "insert", "lua")
 def _emit_arr_insert_lua(transpiler: Any, node: CallNode) -> None:
+  elem_t = _array_element_type(transpiler, node)
   index_expr = None
   element_expr = None
   for idx, arg in enumerate(node.arguments):
@@ -564,7 +615,9 @@ def _emit_arr_insert_lua(transpiler: Any, node: CallNode) -> None:
     transpiler.emit(", ")
     transpiler.visit(exprs[0])
     transpiler.emit(", ")
-    transpiler.visit(exprs[1])
+    transpiler._emit_nested_opt_wrapped_lua(
+      exprs[1], elem_t, copy_fixed_array=True
+    )
     transpiler.emit(")")
 
   emit_in_call_order("lua", transpiler, node, [index_expr, element_expr], _emit)
@@ -667,7 +720,7 @@ def _emit_arr_swap_lua(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("Map", "size", "python")
 def _emit_map_size_py(transpiler: Any, node: CallNode) -> None:
-  transpiler.emit("len(")
+  transpiler.emit("_sp_builtins.len(")
   transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
@@ -681,7 +734,7 @@ def _emit_map_size_lua(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("Map", "empty", "python")
 def _emit_map_empty_py(transpiler: Any, node: CallNode) -> None:
-  transpiler.emit("(len(")
+  transpiler.emit("(_sp_builtins.len(")
   transpiler.visit(_member_receiver(node))
   transpiler.emit(") == 0)")
 
@@ -697,8 +750,12 @@ def _emit_map_empty_lua(transpiler: Any, node: CallNode) -> None:
 def _emit_map_contains_py(transpiler: Any, node: CallNode) -> None:
   recv = _member_receiver(node)
   arg_expr = node.arguments[0].expr
-  if isinstance(recv, (IdentifierNode, LiteralNode)) or isinstance(
-    arg_expr, LiteralNode
+  if (
+    isinstance(recv, LiteralNode)
+    or isinstance(arg_expr, LiteralNode)
+    or (
+      isinstance(recv, IdentifierNode) and isinstance(arg_expr, IdentifierNode)
+    )
   ):
     transpiler.emit("(")
     transpiler.visit(arg_expr)
@@ -784,6 +841,7 @@ def _emit_map_values_lua(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("Map", "insert", "python")
 def _emit_map_insert_py(transpiler: Any, node: CallNode) -> None:
+  val_t = _map_value_type(transpiler, node)
   key_expr = None
   val_expr = None
   for idx, arg in enumerate(node.arguments):
@@ -798,7 +856,9 @@ def _emit_map_insert_py(transpiler: Any, node: CallNode) -> None:
     transpiler.emit(", ")
     transpiler.visit(exprs[0])
     transpiler.emit(", ")
-    transpiler.visit(exprs[1])
+    transpiler._emit_nested_opt_wrapped_py(
+      exprs[1], val_t, copy_fixed_array=True
+    )
     transpiler.emit(")")
 
   emit_in_call_order("python", transpiler, node, [key_expr, val_expr], _emit)
@@ -806,6 +866,7 @@ def _emit_map_insert_py(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("Map", "insert", "lua")
 def _emit_map_insert_lua(transpiler: Any, node: CallNode) -> None:
+  val_t = _map_value_type(transpiler, node)
   key_expr = None
   val_expr = None
   for idx, arg in enumerate(node.arguments):
@@ -820,7 +881,9 @@ def _emit_map_insert_lua(transpiler: Any, node: CallNode) -> None:
     transpiler.emit(", ")
     transpiler.visit(exprs[0])
     transpiler.emit(", ")
-    transpiler.visit(exprs[1])
+    transpiler._emit_nested_opt_wrapped_lua(
+      exprs[1], val_t, copy_fixed_array=True
+    )
     transpiler.emit(")")
 
   emit_in_call_order("lua", transpiler, node, [key_expr, val_expr], _emit)
@@ -828,6 +891,7 @@ def _emit_map_insert_lua(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("Map", "get_or_insert", "python")
 def _emit_map_get_or_insert_py(transpiler: Any, node: CallNode) -> None:
+  val_t = _map_value_type(transpiler, node)
   key_expr = None
   default_expr = None
   for idx, arg in enumerate(node.arguments):
@@ -842,7 +906,9 @@ def _emit_map_get_or_insert_py(transpiler: Any, node: CallNode) -> None:
     transpiler.emit(", ")
     transpiler.visit(exprs[0])
     transpiler.emit(", ")
-    transpiler.visit(exprs[1])
+    transpiler._emit_nested_opt_wrapped_py(
+      exprs[1], val_t, copy_fixed_array=True
+    )
     transpiler.emit(")")
 
   emit_in_call_order(
@@ -852,6 +918,7 @@ def _emit_map_get_or_insert_py(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("Map", "get_or_insert", "lua")
 def _emit_map_get_or_insert_lua(transpiler: Any, node: CallNode) -> None:
+  val_t = _map_value_type(transpiler, node)
   key_expr = None
   default_expr = None
   for idx, arg in enumerate(node.arguments):
@@ -866,7 +933,9 @@ def _emit_map_get_or_insert_lua(transpiler: Any, node: CallNode) -> None:
     transpiler.emit(", ")
     transpiler.visit(exprs[0])
     transpiler.emit(", ")
-    transpiler.visit(exprs[1])
+    transpiler._emit_nested_opt_wrapped_lua(
+      exprs[1], val_t, copy_fixed_array=True
+    )
     transpiler.emit(")")
 
   emit_in_call_order("lua", transpiler, node, [key_expr, default_expr], _emit)
