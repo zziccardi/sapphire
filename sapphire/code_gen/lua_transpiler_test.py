@@ -3390,6 +3390,7 @@ class TestSharedFixtures(unittest.TestCase):
     checker.check(ast)
     if checker.errors:
       raise AssertionError(f"Type errors in fixture:\n{source}\nErrors: {checker.errors}")
+    self._last_imported_sessions = checker._imported_module_sessions
     return LuaTranspiler(
         test_mode=True, semantic_context=checker.context
     ).transpile(ast)
@@ -3663,10 +3664,18 @@ class TestSharedFixtures(unittest.TestCase):
           sp_resolved = _resolve_mod(mod_path, source_file_path=str(fixture_path))
           if sp_resolved and os.path.isfile(sp_resolved):
             sp_path = pathlib.Path(sp_resolved)
-            dep_lua = self._transpile_fixture(
-                sp_path.read_text(encoding="utf-8"),
-                source_file_path=str(sp_path),
-            )
+            sessions = getattr(self, "_last_imported_sessions", {})
+            session = sessions.get(os.path.abspath(sp_resolved))
+            if session is not None:
+              dep_ast, _, dep_checker = session
+              dep_lua = LuaTranspiler(
+                  test_mode=True, semantic_context=dep_checker.context
+              ).transpile(dep_ast)
+            else:
+              dep_lua = self._transpile_fixture(
+                  sp_path.read_text(encoding="utf-8"),
+                  source_file_path=str(sp_path),
+              )
             out_file = dep_root.joinpath(*mod_path.split(".")).with_suffix(".lua")
             out_file.parent.mkdir(parents=True, exist_ok=True)
             out_file.write_text(dep_lua, encoding="utf-8")
