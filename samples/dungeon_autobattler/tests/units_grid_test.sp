@@ -1,6 +1,6 @@
 /*
  * Unit tests for multi-parent Hero delegation, qualified ancestor dispatch,
- * Combatant trait defaults, generic SpatialGrid<T>, and BattleBoard.
+ * Combatant trait defaults, and cross-module generic SpatialGrid<T>.
  */
 
 import std.testing;
@@ -11,7 +11,7 @@ import samples.dungeon_autobattler.items;
 import samples.dungeon_autobattler.types;
 import samples.dungeon_autobattler.units;
 
-// Covers Hero/CombatUnit delegation and generic/concrete spatial grids.
+// Covers Hero/CombatUnit delegation and cross-module generic SpatialGrid<T>.
 struct UnitsGridTest {}
 
 impl testing.TestCase for UnitsGridTest {
@@ -67,7 +67,7 @@ impl testing.TestCase for UnitsGridTest {
 
   @test
   func test_spatial_grid_int_bounds_and_movement() {
-    var int_grid = grid.create_int_grid();
+    var int_grid = grid.SpatialGrid<int>();
     self.expect_eq(int_grid.width, 6);
     self.expect_eq(int_grid.height, 4);
     self.expect_true(int_grid.in_bounds(0, 0));
@@ -102,7 +102,7 @@ impl testing.TestCase for UnitsGridTest {
 
   @test
   func test_spatial_grid_unit_ref_and_nearest_query() {
-    var unit_grid = grid.create_unit_grid();
+    var unit_grid = grid.SpatialGrid<grid.UnitRef>();
     unit_grid.set_at(0, 0, grid.UnitRef { unit_id = 1, team = 0 });
     unit_grid.set_at(2, 1, grid.UnitRef { unit_id = 2, team = 1 });
     unit_grid.set_at(5, 3, grid.UnitRef { unit_id = 3, team = 1 });
@@ -152,10 +152,10 @@ impl testing.TestCase for UnitsGridTest {
   }
 
   @test
-  func test_battle_board_wrapper_and_grid_edge_cases() {
-    var board = grid.BattleBoard();
-    self.expect_eq(board.width(), grid.DEFAULT_WIDTH);
-    self.expect_eq(board.height(), grid.DEFAULT_HEIGHT);
+  func test_spatial_grid_defaults_and_edge_cases() {
+    var board = grid.SpatialGrid<grid.UnitRef>();
+    self.expect_eq(board.width, grid.SpatialGrid.DEFAULT_WIDTH);
+    self.expect_eq(board.height, grid.SpatialGrid.DEFAULT_HEIGHT);
     self.expect_true(board.in_bounds(0, 0));
     self.expect_false(board.in_bounds(6, 0));
 
@@ -177,7 +177,7 @@ impl testing.TestCase for UnitsGridTest {
     self.expect_eq(board.count_occupied(), 0);
 
     // nearest_occupied returns none when only excluded cell or no cells exist.
-    var single_grid = grid.create_int_grid();
+    var single_grid = grid.SpatialGrid<int>();
     single_grid.set_at(2, 2, 7);
     self.expect_none(
       single_grid.nearest_occupied(

@@ -101,7 +101,7 @@ struct TurnSlot {
 struct BattleEngine {
   var heroes: [units.Hero];
   var enemies: [units.CombatUnit];
-  var board: grid.BattleBoard;
+  var board: grid.SpatialGrid<grid.UnitRef>;
   var active_casts: [ActiveCast];
   var events: [CombatEvent];
   var ai_tree: Ref<BehaviorNode>;
@@ -111,10 +111,10 @@ struct BattleEngine {
 
 impl BattleEngine {
   // Initializes a fresh encounter by placing copies of the squad and enemies
-  // onto a 6x4 BattleBoard so persistent expedition rosters stay isolated.
+  // onto a 6x4 SpatialGrid so persistent expedition rosters stay isolated.
   static func create(heroes_in: [units.Hero],
                      enemies_in: [units.CombatUnit]): BattleEngine {
-    var board = grid.BattleBoard();
+    var board = grid.SpatialGrid<grid.UnitRef>();
     var copied_heroes: [units.Hero] = [];
     for idx in range(heroes_in.size()) {
       let hero = copy heroes_in[idx];
@@ -449,8 +449,7 @@ impl BattleEngine {
       }
     }
     self._record_event(
-      event.kind, event.actor_id, event.target_id, event.value,
-      f"{skill_name}: {event.summary}"
+      event.kind, event.actor_id, event.target_id, event.value, event.summary
     );
   }
 
@@ -501,13 +500,14 @@ impl BattleEngine {
                                bonus_attack: int) {
     let skill_power = ability.base_power + bonus_attack;
     let stream = run_skill_sequence(
-      actor_id, target_id, skill_power, ability.windup_ticks, ability.knockback
+      actor_id, target_id, ability.name, skill_power,
+      ability.windup_ticks, ability.knockback
     );
     self.active_casts.push(ActiveCast {
       actor_id = actor_id,
       target_id = target_id,
       actor_team = actor_team,
-      skill_name = f"{ability.name}",
+      skill_name = ability.name,
       element = ability.element,
       stream = move stream,
     });
@@ -759,16 +759,17 @@ func event_kind_name(kind: EventKind): String {
 
 // Stackless coroutine yielding Windup -> Strike -> optional Knockback events
 // purely as value data so no borrows or RAII resources cross yield points.
-func run_skill_sequence(actor_id: int, target_id: int, base_power: int,
-                        windup_ticks: int,
+func run_skill_sequence(actor_id: int, target_id: int, skill_name: String,
+                        base_power: int, windup_ticks: int,
                         knockback: int): Coroutine<CombatEvent> {
   for step_idx in range(windup_ticks) {
+    let step_num = step_idx + 1;
     yield CombatEvent {
       kind = EventKind.SkillWindup,
       actor_id = actor_id,
       target_id = target_id,
-      value = step_idx + 1,
-      summary = f"channels skill ({step_idx + 1}/{windup_ticks})",
+      value = step_num,
+      summary = f"{skill_name}: channels skill ({step_num}/{windup_ticks})",
     };
   }
 
@@ -777,7 +778,7 @@ func run_skill_sequence(actor_id: int, target_id: int, base_power: int,
     actor_id = actor_id,
     target_id = target_id,
     value = base_power,
-    summary = "unleashes skill",
+    summary = f"{skill_name}: unleashes skill",
   };
 
   if knockback > 0 {
@@ -786,7 +787,7 @@ func run_skill_sequence(actor_id: int, target_id: int, base_power: int,
       actor_id = actor_id,
       target_id = target_id,
       value = knockback,
-      summary = f"knocks target back {knockback} tile",
+      summary = f"{skill_name}: knocks target back {knockback} tile",
     };
   }
 }

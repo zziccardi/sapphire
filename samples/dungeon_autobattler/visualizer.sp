@@ -174,8 +174,8 @@ func _render_floor_map(state: VisualizerState, var surface: RenderSurface) {
 
 // Draws the central 6x4 tactical board tiles.
 func _render_battle_grid(state: VisualizerState, var surface: RenderSurface) {
-  for row_idx in range(state.engine.board.height()) {
-    for col_idx in range(state.engine.board.width()) {
+  for row_idx in range(state.engine.board.height) {
+    for col_idx in range(state.engine.board.width) {
       let cell_x = GRID_ORIGIN_X + (col_idx as float) * GRID_CELL_SIZE;
       let cell_y = GRID_ORIGIN_Y + (row_idx as float) * GRID_CELL_SIZE;
       let inset_size = GRID_CELL_SIZE - 4.0;
