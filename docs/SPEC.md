@@ -1309,30 +1309,16 @@ func update_actor(actor: Actor): Actor {
 
 ### Trait dispatch models & compilation strategies
 
-Sapphire provides a tiered model for trait polymorphism:
+In the current multi-target transpiler toolchain (Python and Lua), trait
+implementations are verified statically at compile time and erased at runtime:
+functions accepting trait types (`func render(a: Actor)`) and heterogeneous
+trait collections (`[Trait]`) enforce method presence statically and emit direct
+calls on underlying instances without runtime boxing or vtable overhead.
+Explicit `<T>` generic functions and structs monomorphize at compile time.
 
-1. **Compile-time trait contracts & runtime erasure (current toolchain)**:
-   In the multi-target transpiler toolchain (Python, Lua), trait implementations
-   are checked statically at compile time. Functions accepting trait types
-   enforce method presence, and calls are emitted directly on underlying
-   instances without runtime boxing or vtable overhead.
-2. **Static monomorphization via direct trait parameters (native AOT roadmap)**:
-   In the current transpilers, only explicit `<T>` generics monomorphize;
-   direct trait parameters use compile-time checking + runtime erasure (item 1).
-   In the planned native backend, direct trait parameters (`func render(a:
-   Actor)`) specialize direct-call code for each concrete implementing struct,
-   enabling inlining and eliminating fat pointers.
-3. **Closed-world tagged unions & dynamic trait objects (native AOT roadmap)**:
-   In the planned native backend, heterogeneous trait collections (`[Trait]`)
-   lower to closed tagged unions over contiguous memory with direct jump tables.
-   For open dynamic library (`.so`/`.dylib`) boundaries, explicit dynamic trait
-   objects (`Dynamic<Trait>`, planned for the native AOT roadmap and not yet
-   implemented in the transpiler) will provide 2-word fat pointers with
-   immutable static vtables:
-   ```sapphire
-   // Planned native AOT roadmap syntax (not yet implemented)
-   let plugin = Dynamic<PluginHook>(my_hook);
-   ```
+For native AOT lowering strategies (such as direct trait monomorphization and
+contiguous closed-world trait collections), see
+[Roadmap and native backend](roadmap.md).
 
 ### Explicit composition (data-oriented design)
 
@@ -1533,9 +1519,8 @@ that must outlive lexical scopes, Sapphire provides first-class smart pointers:
   in `Ref<T>` / `SharedRef<T>` without annotation, and cannot be implemented by
   a `proto` or arena-holding struct. To allow `proto` or arena-backed
   implementors, annotate the trait with `@arena_safe`; `@arena_safe` traits
-  cannot be boxed in `Ref<T>` / `SharedRef<T>` or escape an arena scope. Open
-  `Dynamic<Trait>` objects and unbounded generic type parameters remain
-  rejected.
+  cannot be boxed in `Ref<T>` / `SharedRef<T>` or escape an arena scope.
+  Unbounded generic type parameters remain rejected.
 * **Weak observer (`WeakRef<T>`)**: Non-owning reference created via
   `s.downgrade()`. Prevents cycles. Safely upgraded to `SharedRef<T>?` via
   `if let active ?= w.upgrade() { ... }`.
@@ -1822,15 +1807,8 @@ Sapphire avoids vtables in standard operations:
   compile-time syntactic delegation (composition + forwarding).
 * **Compile-time trait contracts**: Behavioral polymorphism is statically
   verified at compile time and erased at runtime in the multi-target transpiler.
-* **Closed-world tagged unions (native roadmap)**: Heterogeneous trait
-  collections (`[Trait]`) are planned to compile into contiguous tagged unions
-  with direct jump tables in the native backend.
 * **Data-only prototypal delegation**: Dynamic delegation (`clone`) delegates
   data fields in an `Arena`. Methods remain statically dispatched.
-* **Explicit opt-in vtables (`Dynamic<Trait>`, native roadmap)**: Virtual
-  method tables are never generated implicitly. In the native compilation
-  architecture, they are reserved strictly for explicit open dynamic library
-  or plugin boundaries via `Dynamic<Trait>`.
 
 ### Avoiding physical inheritance layouts
 
@@ -1911,14 +1889,8 @@ rejects this dual-entry pattern:
   with constant expressions cannot be exported across modules, preventing
   spooky action-at-a-distance and data races across compilation units.
 
-### Future considerations & exploratory directions
+### Post-0.1 language proposals
 
-* **Call-site mutability markers**: Mandatory call-site markers (such as
-  `modify(var target)`) are under evaluation to alert code reviewers to mutating
-  arguments.
-* **Typed tagged unions / `Result<T, E>` (uncommitted proposal)**: While
-  optionals (`T?`) and multi-value returns handle common failure states,
-  post-`0.1` exploration is evaluating general typed tagged unions (which could
-  subsume `Result<T, E>`-style error payloads without special-casing a single
-  sum type). See [Language proposals and design decisions](proposals.md) for
-  current verdicts and rationale.
+This specification documents only implemented `0.1.x` semantics. For evaluated
+post-`0.1` language proposals and unimplemented features, see
+[Language proposals and design decisions](proposals.md).

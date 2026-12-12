@@ -147,9 +147,7 @@ polymorphism**, and **opt-in dynamic prototypes** into explicit constructs:
    with zero vtables and no struct up-casting or object slicing
    ([docs/SPEC.md (Static Structural Inheritance)](SPEC.md#static-structural-inheritance)).
 2. **Compile-time traits**: `trait Serializable` enforces contracts at compile
-   time and dispatches statically via monomorphization or closed tagged unions
-   for `[Trait]` collections, isolating vtables to explicit `Dynamic<Trait>`
-   boundaries
+   time with zero implicit vtables
    ([docs/SPEC.md (Traits)](SPEC.md#traits-compile-time-contracts-and-implicit-subtyping)).
 3. **Opt-in prototypes (`proto` and `clone`)**: When you want dynamic template
    delegation, `proto` provides typed field delegation inside a lexical `Arena`

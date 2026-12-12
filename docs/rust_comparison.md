@@ -145,12 +145,6 @@ Sapphire targets a different balance:
   3. **Data-only dynamic delegation**: Methods on `proto` objects are
      dispatched statically based on concrete type; only state delegation is
      dynamic.
-  4. **Explicit open-boundary dynamic trait objects (`Dynamic<Trait>`, native
-     AOT roadmap)**: Unlike Rust where `dyn Trait` is often reached for inside
-     crates, Sapphire's planned native backend isolates dynamic vtables to
-     explicit `Dynamic<Trait>` wrappers used solely when crossing open dynamic
-     library boundaries where whole-program closed tagged-union analysis cannot
-     be performed ([docs/builtins.md](builtins.md#dynamic)).
 
 ### 2.5 Compilation speed and iteration loops
 
@@ -218,7 +212,7 @@ where Rust chooses absolute fine-grained control:
 | **Shared-memory concurrency** | Multi-threaded shared state via `Send`/`Sync` and `Arc<Mutex<T>>`. | Planned share-nothing thread-local isolates with message passing (native AOT roadmap). | **Trade-off:** Arenas, `SharedRef<T>`, and globals will not be shared directly across OS threads. In exchange, data races are impossible and standard refcounts avoid atomic overhead. |
 | **Interior reference returns** | Can return references to struct fields using matching lifetimes (`fn get<'a>(&'a self) -> &'a Field`). | Statically forbidden. Structs must be returned by value (via RVO) or copied. | **Trade-off:** Prevents returning zero-copy sub-field references from local stack allocations. In exchange, eliminates dangling references and lifetime parameters. |
 | **Dynamic proto indirection** | Flat memory layouts; all layout known statically. | Standard `struct`s are flat; `proto` types use lookup and shadow tables. | **Trade-off:** Cloned `proto` property lookups carry minor pointer-chasing overhead. In exchange, grants dynamic live state delegation. |
-| **Closed vs. open polymorphism** | Trait objects (`dyn Trait`) can be extended across crates without recompilation (open set). | Closed tagged unions for `[Trait]` within modules; planned explicit `Dynamic<Trait>` for open boundaries (native AOT roadmap). | **Trade-off:** Internal collections require whole-program or module visibility of implementors for zero-vtable optimization. `Dynamic<Trait>` will explicitly opt into vtables when crossing open library boundaries. |
+| **Closed vs. open polymorphism** | Trait objects (`dyn Trait`) can be extended across crates without recompilation (open set). | Closed-world `trait` contracts with zero implicit vtables. | **Trade-off:** Internal collections require whole-program or module visibility of implementors for zero-vtable optimization. |
 | **Toolchain & native target** | Mature LLVM native compiler producing optimized machine code. | Transpiles to Python / Lua 5.1; experimental LLVM generator in progress. | **Trade-off:** Sapphire prioritizes fast prototyping, host engine integration (e.g. Love2D), and syntax stabilization before finalizing its native Rust/LLVM compiler. |
 
 ## 4. Feature-by-feature comparison matrix
@@ -231,7 +225,7 @@ where Rust chooses absolute fine-grained control:
 | **Cyclic / graph data** | Requires `Rc<RefCell<T>>`, unsafe, or index generational arenas | Mutable `proto` in `var` `Arena`; read-only `SharedRef<T>` / `WeakRef<T>` | Direct state delegation in arenas without `RefCell` runtime panics |
 | **Structural reuse** | Composition only; manual forwarding boilerplate | Syntactic delegation (`struct Child: Parent`) with auto-forwarding | Zero-vtable code reuse without forwarding boilerplate |
 | **Up-casting** | Not allowed on structs; allowed via `dyn Trait` | Strictly forbidden (`Child as Parent` rejected) | Eliminates object slicing and method override ambiguity |
-| **Dynamic dispatch** | Vtables via `dyn Trait` fat pointers | Zero vtables by default; monomorphized traits and closed tagged unions; planned opt-in `Dynamic<Trait>` (native roadmap) | Eliminates vtables in application code while preserving open-boundary ABI flexibility |
+| **Dynamic dispatch** | Vtables via `dyn Trait` fat pointers | Zero implicit vtables; compile-time checked closed-world `trait` contracts | Eliminates vtable overhead in application code |
 | **Iteration & dev loops** | Full native recompile; no hot reload | Live hot-reloading (`--dev`) with in-place metatable patching | Instant game/simulation tweaking without state loss |
 | **Optional unwrapping** | `if let Some(x) = opt`, `match`, `?` | `if let x ?= opt`, `guard let x ?= opt else`, `??`, `?.` | Swift-style readability; un-indented guard promotion |
 | **Destructors & RAII** | `Drop::drop` | Move-only `__del__()` (with RVO & drop flags) and lexical `{ ... }` blocks | Deterministic LIFO scope destruction without exception overhead |

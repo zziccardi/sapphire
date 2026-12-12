@@ -43,7 +43,7 @@ compiler:
 * Compiler-controlled field ordering can minimize alignment padding without
   breaking source-level syntactic delegation.
 
-### Zero-vtable heterogeneous traits and `Dynamic<Trait>`
+### Zero-vtable heterogeneous traits and plugin boundaries
 
 * In the current transpilers, traits are statically verified and erased at
   runtime.
@@ -51,9 +51,9 @@ compiler:
   implementor, while heterogeneous trait collections (`[Trait]`) lower to
   compiler-synthesized **closed-world tagged unions** over contiguous memory
   with direct jump tables.
-* Explicit dynamic trait objects (`Dynamic<Trait>`) will introduce 2-word fat
-  pointers with immutable static vtables strictly at open dynamic library
-  (`.so`/`.dylib`) or plugin boundaries.
+* Open dynamic library (`.so`/`.dylib`) and plugin boundaries are tracked as a
+  Phase 2 proposal in
+  [Language proposals and design decisions](proposals.md#open-boundary-dynamic-trait-objects).
 
 ### Native lexical arenas and CoW buffers
 
@@ -87,21 +87,17 @@ compiler:
 
 ## Language and ecosystem exploration (post-0.1)
 
-Before locking down a `1.0` specification, several open language and ecosystem
-questions are on the horizon:
+Before locking down a `1.0` specification, post-`0.1` work focuses on four
+high-level themes:
 
-* **Typed tagged unions (uncommitted proposal)**: Evaluating general typed
-  tagged unions (which could also express `Result<T, E>` patterns alongside
-  `T?` and multiple return values) rather than committing to a special-cased
-  `Result<T, E>` type. See
-  [Language proposals and design decisions](proposals.md).
-* **Generic trait bounds (approved, needs RFC)**: Adding definition-site
-  checked trait bounds (`func sort<T: Comparable>`) with zero-vtable
-  monomorphization and optional LLVM function-equivalence coalescing in Phase
-  2. See [Generic trait bounds](proposals.md#generic-trait-bounds).
+* **Language evolution**: Evaluating and specifying post-`0.1` language
+  additions (such as tagged sum types, generic trait bounds, ownership
+  ergonomics, and first-class collections). See
+  [Language proposals and design decisions](proposals.md) for the authoritative
+  status and proposed designs of all unimplemented features.
 * **Standard library growth**: Expanding cross-backend stdlib modules (such as
-  JSON/serialization, structured formatting, path utilities, and richer
-  collections) alongside community host bindings.
+  seedable randomness, JSON/serialization, structured formatting, path
+  utilities, and richer collections) alongside community host bindings.
 * **Project manifest and packages**: Introducing a declarative project manifest
   (e.g. `sapphire.toml`) for multi-package workspaces, build targets, and
   dependency management.
