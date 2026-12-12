@@ -25,6 +25,7 @@ from sapphire.parser.ast import (
   MemberAccessNode,
   MoveNode,
   ReturnNode,
+  TypeNode,
   WhileNode,
   YieldNode,
 )
@@ -67,7 +68,29 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     """Resolves and defines a `let`/`var` or `?=` header binding for
     `if`/`guard`.
     """
-    expr_type = self.visit(binding.expr)
+    let_names = binding.let_names or [binding.let_name]
+    raw_type_nodes = getattr(binding, "type_nodes", None)
+    if isinstance(raw_type_nodes, list):
+      type_nodes: list[TypeNode | None] = raw_type_nodes
+    else:
+      single_tn = getattr(binding, "type_node", None)
+      type_nodes = [single_tn if isinstance(single_tn, TypeNode) else None]
+
+    resolved_first_type: Type | None = None
+    old_expected = self.expected_type
+    if (
+      len(let_names) == 1
+      and not binding.is_unwrap
+      and type_nodes
+      and type_nodes[0] is not None
+    ):
+      resolved_first_type = self._resolve_type_node(type_nodes[0])
+      self.expected_type = resolved_first_type
+    try:
+      expr_type = self.visit(binding.expr)
+    finally:
+      self.expected_type = old_expected
+
     unwrapped_type: Type = expr_type
     is_borrowed_unwrap = False
     if binding.is_unwrap:
@@ -81,7 +104,6 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         binding.expr, (IdentifierNode, MemberAccessNode, IndexExprNode)
       ) and not isinstance(binding.expr, MoveNode):
         is_borrowed_unwrap = True
-    let_names = binding.let_names or [binding.let_name]
     if not binding.is_unwrap:
       unwrapped_type = expr_type
       transfer_type = (
@@ -94,6 +116,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       )
 
     self.node_types[binding] = unwrapped_type
+    unpack_failed = False
+    unpacked_count: int | None = None
     if len(let_names) > 1:
       if isinstance(unwrapped_type, MultiReturnType):
         if len(unwrapped_type.types) != len(let_names):
@@ -102,6 +126,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
             f"{len(let_names)} variable(s).",
             node=binding,
           )
+          unpacked_count = len(unwrapped_type.types)
           names_and_types = [
             (
               name,
@@ -125,9 +150,50 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
           f"{len(let_names)} variable(s).",
           node=binding,
         )
+        unpack_failed = True
         names_and_types = [(name, unwrapped_type) for name in let_names]
     else:
       names_and_types = [(binding.let_name, unwrapped_type)]
+
+    validated_names_and_types: list[tuple[str, Type]] = []
+    for i, (name, b_type) in enumerate(names_and_types):
+      t_node = type_nodes[i] if i < len(type_nodes) else None
+      if t_node is not None:
+        if i == 0 and resolved_first_type is not None:
+          declared_type = resolved_first_type
+        else:
+          declared_type = self._resolve_type_node(t_node)
+        has_valid_inferred = not unpack_failed and (
+          unpacked_count is None or i < unpacked_count
+        )
+        if has_valid_inferred and not b_type.is_compatible(declared_type):
+          err_node: ASTNode = (
+            t_node if isinstance(t_node.start_line, int) else binding
+          )
+          self.error(
+            f"Cannot assign expression of type '{b_type}' to variable "
+            f"'{name}' of type '{declared_type}'.",
+            node=err_node,
+            code="E_TYPE_MISMATCH",
+          )
+        resolved_type = declared_type
+        if (
+          isinstance(resolved_type, ArrayType)
+          and isinstance(b_type, ArrayType)
+          and b_type.size is not None
+          and resolved_type.size is None
+        ):
+          resolved_type = ArrayType(
+            resolved_type.element_type,
+            size=b_type.size,
+            is_fixed_size=False,
+          )
+        validated_names_and_types.append((name, resolved_type))
+      else:
+        validated_names_and_types.append((name, b_type))
+    names_and_types = validated_names_and_types
+    if len(names_and_types) == 1:
+      self.node_types[binding] = names_and_types[0][1]
 
     bound_names = [name for name, _ in names_and_types]
     self.context.bound_names[binding] = bound_names
@@ -162,6 +228,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         sym.arena_owner_symbol = ArenaChecker._follow_arena_owner(src_root_sym)
       sym.ast_decl = binding
       self.symbol_table.define(name, sym)
+      if isinstance(binding.binding_types, dict):
+        binding.binding_types[name] = b_type
       ArenaChecker.validate_arena_escape(
         self.symbol_table,
         sym,

@@ -865,6 +865,137 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
     }
     """)
 
+  def test_header_binding_type_annotations(self):
+    """Verifies type annotations on single and multi-binding if/guard let."""
+    # 1. Matching annotations on multi-binding `if let`
+    self._check("""
+    func get_pair(): int, String { return 1, "ok"; }
+    func f(): int {
+      if let a: int, b: String = get_pair(); a > 0 {
+        let s: String = b;
+        return a;
+      }
+      return 0;
+    }
+    """)
+
+    # 2. Mismatched 2nd binding type on `if let` (PG-2 repro)
+    with self.assertRaises(SemanticError) as ctx:
+      self._check("""
+      func get_pair(): int, int { return 1, 2; }
+      func f() {
+        if let a: int, b: String = get_pair(); a > 0 {
+          print(b);
+        }
+      }
+      """)
+    self.assertIn(
+      "Cannot assign expression of type 'int' to variable 'b' of type 'String'",
+      str(ctx.exception),
+    )
+
+    # 3. Mixed annotated/unannotated multi-binding (valid)
+    self._check("""
+    func get_triple(): int, String, bool { return 1, "ok", true; }
+    func f(): int {
+      if let a, b: String, c = get_triple(); c {
+        let s: String = b;
+        return a;
+      }
+      return 0;
+    }
+    """)
+
+    # 4. Mixed annotated/unannotated multi-binding with mismatched 3rd binding
+    with self.assertRaises(SemanticError) as ctx:
+      self._check("""
+      func get_triple(): int, String, int { return 1, "ok", 3; }
+      func f() {
+        if let a, b: String, c: bool = get_triple(); a > 0 {
+          let flag: bool = c;
+        }
+      }
+      """)
+    self.assertIn(
+      "Cannot assign expression of type 'int' to variable 'c' of type 'bool'",
+      str(ctx.exception),
+    )
+
+    # 5. Matching and mismatched multi-binding on `guard let`
+    self._check("""
+    func get_pair(): int, String { return 1, "ok"; }
+    func f(): String {
+      guard let a: int, b: String = get_pair(); a > 0 else {
+        return "";
+      }
+      return b;
+    }
+    """)
+    with self.assertRaises(SemanticError) as ctx:
+      self._check("""
+      func get_pair(): int, int { return 1, 2; }
+      func f() {
+        guard let a: int, b: String = get_pair(); a > 0 else {
+          return;
+        }
+        print(b);
+      }
+      """)
+    self.assertIn(
+      "Cannot assign expression of type 'int' to variable 'b' of type 'String'",
+      str(ctx.exception),
+    )
+
+    # 6. Optional unwrapping (`?=`) single and multi-binding annotations
+    self._check("""
+    func f(opt: int?, opt_arr: [int]?): int {
+      if let x: int ?= opt {
+        return x;
+      }
+      guard let a: int, b: int ?= opt_arr else {
+        return 0;
+      }
+      return a + b;
+    }
+    """)
+    with self.assertRaises(SemanticError) as ctx:
+      self._check("""
+      func f(opt: int?) {
+        if let x: String ?= opt {
+          print(x);
+        }
+      }
+      """)
+    self.assertIn(
+      "Cannot assign expression of type 'int' to variable 'x' of type 'String'",
+      str(ctx.exception),
+    )
+    with self.assertRaises(SemanticError) as ctx:
+      self._check("""
+      func f(opt_arr: [int]?) {
+        guard let a: int, b: String ?= opt_arr else {
+          return;
+        }
+        print(b);
+      }
+      """)
+    self.assertIn(
+      "Cannot assign expression of type 'int' to variable 'b' of type 'String'",
+      str(ctx.exception),
+    )
+
+    # 7. Expected-type propagation on single annotated non-unwrap binding
+    self._check("""
+    func f(): int {
+      if let opt: int? = none; opt == none {
+        if let xs: [int] = []; xs.size() == 0 {
+          return 1;
+        }
+      }
+      return 0;
+    }
+    """)
+
 
 if __name__ == "__main__":
   unittest.main()

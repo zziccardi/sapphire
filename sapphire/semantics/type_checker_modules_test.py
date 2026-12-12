@@ -447,24 +447,78 @@ class TestTypeCheckerModules(TypeCheckerTestBase, unittest.TestCase):
       self.assertIn("Syntax Error [E_SYNTAX]:", str(ctx2.exception))
 
   def test_import_module_without_export_block(self):
-    """Verifies importing a module without explicit export manifest exports all top-level types and symbols."""
+    """Verifies PG-3 strict private-by-default: modules without export { ... } export nothing."""
     import os
     import tempfile
+
+    from sapphire.code_gen.lua_transpiler import LuaTranspiler
+
     with tempfile.TemporaryDirectory() as tmpdir:
       no_exp = os.path.join(tmpdir, "no_exp.sp")
-      with open(no_exp, "w") as f:
-        f.write("struct CustomItem {}\n")
+      with open(no_exp, "w", encoding="utf-8") as f:
+        f.write(
+          "struct CustomItem {}\n"
+          "var mutable_state: int = 99;\n"
+          "func private_fn(): int { return mutable_state; }\n"
+        )
 
-      code = "import no_exp;\nvar item: no_exp.CustomItem;\n"
-      input_stream = InputStream(code)
-      lexer = SapphireLexer(input_stream)
-      stream = CommonTokenStream(lexer)
-      parser = SapphireParser(stream)
-      tree = parser.program()
-      ast = ASTBuilder().visit(tree)
+      def _parse(src: str):
+        lex = SapphireLexer(InputStream(src))
+        return ASTBuilder().visit(SapphireParser(CommonTokenStream(lex)).program())
 
-      checker = TypeChecker(source_file_path=os.path.join(tmpdir, "main.sp"))
-      checker.check(ast)
+      # 1. Accessing an unexported struct type must fail.
+      code_type = "import no_exp;\nvar item: no_exp.CustomItem;\n"
+      checker_t = TypeChecker(source_file_path=os.path.join(tmpdir, "main.sp"))
+      with self.assertRaises(SemanticError) as ctx_t:
+        checker_t.check(_parse(code_type))
+      self.assertIn("Module 'no_exp' does not export type 'CustomItem'.", str(ctx_t.exception))
+
+      # 2. Accessing an unexported mutable var or private function must fail.
+      code_var = "import no_exp;\nfunc main() { let x = no_exp.mutable_state; }\n"
+      checker_v = TypeChecker(source_file_path=os.path.join(tmpdir, "main.sp"))
+      with self.assertRaises(SemanticError) as ctx_v:
+        checker_v.check(_parse(code_var))
+      self.assertIn("Module 'no_exp' has no exported member 'mutable_state'.", str(ctx_v.exception))
+
+      code_fn = "import no_exp;\nfunc main() { let x = no_exp.private_fn(); }\n"
+      checker_f = TypeChecker(source_file_path=os.path.join(tmpdir, "main.sp"))
+      with self.assertRaises(SemanticError) as ctx_f:
+        checker_f.check(_parse(code_fn))
+      self.assertIn("Module 'no_exp' has no exported member 'private_fn'.", str(ctx_f.exception))
+
+      # 3. Re-exporting a mutable var from a module without export block fails.
+      code_reexp = "import no_exp;\nexport { no_exp.mutable_state }\n"
+      checker_r = TypeChecker(source_file_path=os.path.join(tmpdir, "reexp.sp"))
+      with self.assertRaises(SemanticError) as ctx_r:
+        checker_r.check(_parse(code_reexp))
+      self.assertIn("Module 'no_exp' does not export symbol 'mutable_state'.", str(ctx_r.exception))
+
+      # 4. Importing without accessing private members succeeds, and Lua
+      # transpiles the private module to return `{}` when required.
+      code_empty = "import no_exp;\nfunc main() {}\n"
+      checker_ok = TypeChecker(source_file_path=os.path.join(tmpdir, "ok.sp"))
+      checker_ok.check(_parse(code_empty))
+      no_exp_sym = checker_ok.symbol_table.lookup("no_exp")
+      self.assertIsNotNone(no_exp_sym)
+      self.assertEqual(no_exp_sym.exports, {})
+
+      with open(no_exp, encoding="utf-8") as f:
+        no_exp_ast = _parse(f.read())
+      lua_out = LuaTranspiler().transpile(no_exp_ast)
+      self.assertIn('if select("#", ...) > 0 then return {} end', lua_out)
+
+      # 5. Re-exporting a mutable var even when sub-module attempts export { s }
+      # is rejected and never exposed in exports.
+      bad_sub = os.path.join(tmpdir, "bad_sub.sp")
+      with open(bad_sub, "w", encoding="utf-8") as f:
+        f.write("export { s }\nvar s: int = 1;\n")
+      code_reexp_bad = "import bad_sub;\nexport { bad_sub.s }\n"
+      checker_rb = TypeChecker(source_file_path=os.path.join(tmpdir, "reexp_bad.sp"))
+      with self.assertRaises(SemanticError) as ctx_rb:
+        checker_rb.check(_parse(code_reexp_bad))
+      self.assertIn("Cannot export mutable module-level variable 's'", str(ctx_rb.exception))
+      bad_sub_sym = checker_rb.symbol_table.lookup("bad_sub")
+      self.assertNotIn("s", bad_sub_sym.exports)
 
   def test_global_variable_omitted_type_inference(self):
     """Verifies type inference for variables declared outside functions."""

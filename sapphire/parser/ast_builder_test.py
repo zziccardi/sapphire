@@ -1257,6 +1257,66 @@ class TestASTBuilder(unittest.TestCase):
     self.assertIsNotNone(outer_opt.base_type.start_line)
     self.assertIsNotNone(outer_opt.base_type.end_column)
 
+  def test_header_binding_multi_type_nodes(self):
+    """Verifies HeaderBindingNode stores per-binding type_nodes for if/guard."""
+    from sapphire.parser.ast import GuardStmtNode
+
+    code = """
+    func test() {
+      if let a: int, b: String = get_pair(); a > 0 {
+        let x = 1;
+      }
+      if let p, q: String, r = get_triple(); p > 0 {
+        let y = 2;
+      }
+      guard let u: int, v: bool ?= opt_arr else {
+        return;
+      }
+    }
+    """
+    ast = self._get_ast(code)
+    stmts = ast.declarations[0].body.statements
+
+    # 1. Both bindings annotated on `if let`
+    if1 = stmts[0]
+    self.assertIsInstance(if1, IfNode)
+    b1 = if1.bindings[0]
+    self.assertEqual(b1.let_names, ["a", "b"])
+    self.assertEqual(len(b1.type_nodes), 2)
+    self.assertIsInstance(b1.type_nodes[0], BasicTypeNode)
+    self.assertEqual(b1.type_nodes[0].name, "int")
+    self.assertIsInstance(b1.type_nodes[1], BasicTypeNode)
+    self.assertEqual(b1.type_nodes[1].name, "String")
+    self.assertIs(b1.type_node, b1.type_nodes[0])
+    d1 = b1.to_dict()
+    self.assertEqual(len(d1["type_nodes"]), 2)
+    self.assertEqual(d1["type_node"]["name"], "int")
+
+    # 2. Mixed annotated/unannotated bindings preserve None slots
+    if2 = stmts[1]
+    self.assertIsInstance(if2, IfNode)
+    b2 = if2.bindings[0]
+    self.assertEqual(b2.let_names, ["p", "q", "r"])
+    self.assertEqual(len(b2.type_nodes), 3)
+    self.assertIsNone(b2.type_nodes[0])
+    self.assertIsInstance(b2.type_nodes[1], BasicTypeNode)
+    self.assertEqual(b2.type_nodes[1].name, "String")
+    self.assertIsNone(b2.type_nodes[2])
+    self.assertIsNone(b2.type_node)
+
+    # 3. Multi-binding optional unwrap on `guard let`
+    guard_stmt = stmts[2]
+    self.assertIsInstance(guard_stmt, GuardStmtNode)
+    b3 = guard_stmt.bindings[0]
+    self.assertTrue(b3.is_unwrap)
+    self.assertEqual(b3.let_names, ["u", "v"])
+    self.assertEqual(len(b3.type_nodes), 2)
+    self.assertIsInstance(b3.type_nodes[0], BasicTypeNode)
+    self.assertEqual(b3.type_nodes[0].name, "int")
+    self.assertIsInstance(b3.type_nodes[1], BasicTypeNode)
+    self.assertEqual(b3.type_nodes[1].name, "bool")
+    self.assertIs(b3.type_node, b3.type_nodes[0])
+
 
 if __name__ == "__main__":
   unittest.main()
