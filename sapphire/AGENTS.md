@@ -107,10 +107,21 @@ For detailed task checklists, load the relevant skill on demand:
   and register new `testing/e2e/*_test.sp` files in `testing/e2e/_expectations.py`.
   Test lifted expression constructs inside single-expression lambdas as well as
   statements, and keep harnesses stdlib-only for CI portability.
+* **Parallel runner & multi-target compilation invariants**:
+  * Keep `run_tests(..., jobs=1)` as the default so in-process
+    `unittest.mock.patch` tests remain valid; pass `-j 0` for parallel `.sp`
+    execution.
+  * Register new slow integration/matrix `*_test.py` modules in
+    `_HEAVY_TEST_MODULES` (`tools/parallel_test.py`) so LPT scheduling avoids
+    multi-core straggler tails.
+  * In multi-target compilation tests (e.g. `samples_compilation_test.py`),
+    share a per-target temp root, `visited` set, and
+    `transpile_file(..., _parsed_cache=...)`, and mirror `_sp_mod_<name>.py`
+    mangling for stems in `sys.stdlib_module_names`.
 * **Verification commands**:
   ```bash
   pipenv run lint && pipenv run typecheck
-  pipenv run test-fast
-  pipenv run coverage && pipenv run coverage-lua
-  pipenv run sapphire test && pipenv run sapphire test -t lua
+  pipenv run coverage-ci        # parallel unit/sample tests + >=93% coverage
+  pipenv run sapphire test -j 0
+  pipenv run coverage-lua       # runs `sapphire test -t lua -j 0` + >=85% Lua cov
   ```
