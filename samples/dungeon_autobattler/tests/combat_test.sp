@@ -42,6 +42,7 @@ impl testing.TestCase for CombatTest {
     var stream = combat.run_skill_sequence(
       actor_id = 1,
       target_id = 10,
+      skill_name = "Shield Bash",
       base_power = 28,
       windup_ticks = 2,
       knockback = 1
@@ -51,6 +52,7 @@ impl testing.TestCase for CombatTest {
     let windup_one = self.assert_not_none(stream.step());
     self.expect_eq(windup_one.kind, combat.EventKind.SkillWindup);
     self.expect_eq(windup_one.value, 1);
+    self.expect_true(windup_one.summary.starts_with("Shield Bash:"));
 
     let windup_two = self.assert_not_none(stream.step());
     self.expect_eq(windup_two.kind, combat.EventKind.SkillWindup);
@@ -59,10 +61,12 @@ impl testing.TestCase for CombatTest {
     let strike = self.assert_not_none(stream.step());
     self.expect_eq(strike.kind, combat.EventKind.SkillStrike);
     self.expect_eq(strike.value, 28);
+    self.expect_true(strike.summary.starts_with("Shield Bash:"));
 
     let push = self.assert_not_none(stream.step());
     self.expect_eq(push.kind, combat.EventKind.Knockback);
     self.expect_eq(push.value, 1);
+    self.expect_true(push.summary.starts_with("Shield Bash:"));
 
     // Next step completes the coroutine.
     self.expect_none(stream.step());
@@ -119,6 +123,7 @@ impl testing.TestCase for CombatTest {
     var stream = combat.run_skill_sequence(
       actor_id = 3,
       target_id = 9,
+      skill_name = "Quick Strike",
       base_power = 15,
       windup_ticks = 0,
       knockback = 0
@@ -126,6 +131,7 @@ impl testing.TestCase for CombatTest {
     let strike = self.assert_not_none(stream.step());
     self.expect_eq(strike.kind, combat.EventKind.SkillStrike);
     self.expect_eq(strike.value, 15);
+    self.expect_eq(strike.summary, "Quick Strike: unleashes skill");
     self.expect_none(stream.step());
     self.expect_true(stream.is_done());
 

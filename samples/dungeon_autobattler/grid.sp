@@ -6,19 +6,12 @@
 import samples.dungeon_autobattler.types;
 
 export {
-  BattleBoard,
-  DEFAULT_HEIGHT,
-  DEFAULT_WIDTH,
   SpatialGrid,
   UnitRef,
-  create_int_grid,
-  create_unit_grid,
 }
 
-let DEFAULT_WIDTH: int = 6;
-let DEFAULT_HEIGHT: int = 4;
-
-// Lightweight occupant token stored in BattleBoard cells to identify units.
+// Lightweight occupant token stored in SpatialGrid<UnitRef> cells to identify
+// units on the tactical combat board.
 struct UnitRef {
   var unit_id: int;
   var team: int;
@@ -27,6 +20,9 @@ struct UnitRef {
 // Sparse 2D grid parameterized over occupant type T, storing only non-empty
 // rows to minimize allocation and keep lookups deterministic.
 struct SpatialGrid<T> {
+  static let DEFAULT_WIDTH: int = 6;
+  static let DEFAULT_HEIGHT: int = 4;
+
   var width: int;
   var height: int;
   var rows: [int: [int: T]];
@@ -34,8 +30,8 @@ struct SpatialGrid<T> {
 
 impl SpatialGrid<T> {
   // Creates an empty spatial grid with the given dimensions.
-  func __init__(width: int = DEFAULT_WIDTH,
-                height: int = DEFAULT_HEIGHT) {
+  func __init__(width: int = SpatialGrid.DEFAULT_WIDTH,
+                height: int = SpatialGrid.DEFAULT_HEIGHT) {
     self.width = width;
     self.height = height;
     self.rows = {};
@@ -176,75 +172,4 @@ impl SpatialGrid<T> {
     }
     return best_coord;
   }
-}
-
-// Concrete non-generic wrapper around SpatialGrid<UnitRef> so other modules can
-// embed a tactical board as a struct field without cross-module generics.
-struct BattleBoard {
-  var grid: SpatialGrid<UnitRef>;
-}
-
-impl BattleBoard {
-  // Initializes a BattleBoard with the given dimensions (default 6x4).
-  func __init__(width: int = DEFAULT_WIDTH, height: int = DEFAULT_HEIGHT) {
-    self.grid = SpatialGrid<UnitRef>(width, height);
-  }
-
-  // Returns the board width in columns.
-  func width(): int {
-    return self.grid.width;
-  }
-
-  // Returns the board height in rows.
-  func height(): int {
-    return self.grid.height;
-  }
-
-  // Reports whether (col, row) is inside the board bounds.
-  func in_bounds(col: int, row: int): bool {
-    return self.grid.in_bounds(col, row);
-  }
-
-  // Reports whether a unit currently occupies (col, row).
-  func is_occupied(col: int, row: int): bool {
-    return self.grid.is_occupied(col, row);
-  }
-
-  // Returns the UnitRef at (col, row), or none if empty.
-  func get_at(col: int, row: int): UnitRef? {
-    return self.grid.get_at(col, row);
-  }
-
-  // Places a UnitRef onto (col, row).
-  var func set_at(col: int, row: int, value: UnitRef): bool {
-    return self.grid.set_at(col, row, value);
-  }
-
-  // Clears the occupant at (col, row).
-  var func clear_at(col: int, row: int): bool {
-    return self.grid.clear_at(col, row);
-  }
-
-  // Moves a UnitRef from (from_col, from_row) to an empty destination cell.
-  var func move_entry(from_col: int, from_row: int,
-                      to_col: int, to_row: int): bool {
-    return self.grid.move_entry(from_col, from_row, to_col, to_row);
-  }
-
-  // Returns the total count of occupied board tiles.
-  func count_occupied(): int {
-    return self.grid.count_occupied();
-  }
-}
-
-// Factory helper creating a SpatialGrid<int> for generic tests and overlays.
-func create_int_grid(width: int = DEFAULT_WIDTH,
-                     height: int = DEFAULT_HEIGHT): SpatialGrid<int> {
-  return SpatialGrid<int>(width, height);
-}
-
-// Factory helper creating a SpatialGrid<UnitRef> directly.
-func create_unit_grid(width: int = DEFAULT_WIDTH,
-                      height: int = DEFAULT_HEIGHT): SpatialGrid<UnitRef> {
-  return SpatialGrid<UnitRef>(width, height);
 }

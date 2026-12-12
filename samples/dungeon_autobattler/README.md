@@ -97,7 +97,7 @@ Sapphire's memory model:
 | [items.sp](items.sp) | `@arena_safe trait Inspectable`, `proto ItemTemplate` / `EnemyTemplate`, CoW affixes, shrines |
 | [dungeon.sp](dungeon.sp) | Constructed `FloorMap` generating seeded 6-8 room branching DAGs ending in a Boss |
 | [units.sp](units.sp) | Multi-parent `Hero: CombatUnit, EquipmentSlots`, ancestor dispatch, `trait Combatant` |
-| [grid.sp](grid.sp) | Generic `SpatialGrid<T>`, `UnitRef`, and concrete `BattleBoard` 6x4 wrapper |
+| [grid.sp](grid.sp) | Generic `SpatialGrid<T>` (`static let` defaults) and `UnitRef` 6x4 board |
 | [combat.sp](combat.sp) | `BattleEngine`, `Ref<BehaviorNode>` AI tree, and `Coroutine<CombatEvent>` skills |
 | [replay.sp](replay.sp) | Move-only `ReplayWriter` (`__del__` `std.fs` flush), `DecisionLog`, 31-bit checksum |
 | [expedition.sp](expedition.sp) | Multi-floor `Expedition` orchestrator and per-floor `FloorContext` `Arena` lifecycle |

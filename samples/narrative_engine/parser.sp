@@ -37,8 +37,8 @@ func parse_literal(raw: String): ast.StoryValue? {
   if trimmed.empty() {
     return none;
   }
-  if trimmed.size() >= 2 && _starts_with(trimmed, "\"") &&
-     _ends_with(trimmed, "\"") {
+  if trimmed.size() >= 2 && trimmed.starts_with("\"") &&
+     trimmed.ends_with("\"") {
     return ast.StoryValue.from_str(trimmed.slice(1, trimmed.size() - 1));
   }
   if let bool_val ?= trimmed.to_bool() {
@@ -71,7 +71,7 @@ func parse_condition(raw: String): Ref<ast.CondExpr>?, String? {
     return _parse_binary_condition(expr_text, pos, "&&", ast.CondKind.And);
   }
 
-  if _starts_with(expr_text, "!") {
+  if expr_text.starts_with("!") {
     let inner_text = expr_text.slice(1).strip();
     let inner_opt, inner_err = parse_condition(inner_text);
     if let err ?= inner_err {
@@ -132,24 +132,6 @@ func parse_file_shared(
   return parse_source_shared(content);
 }
 
-// Reports whether `text` begins with `prefix`.
-func _starts_with(text: String, prefix: String): bool {
-  let prefix_len = prefix.size();
-  if text.size() < prefix_len {
-    return false;
-  }
-  return text.slice(0, prefix_len) == prefix;
-}
-
-// Reports whether `text` ends with `suffix`.
-func _ends_with(text: String, suffix: String): bool {
-  let suffix_len = suffix.size();
-  if text.size() < suffix_len {
-    return false;
-  }
-  return text.slice(text.size() - suffix_len) == suffix;
-}
-
 // Reports whether a 1-byte string is an ASCII identifier character.
 func _is_ident_char(ch: String): bool {
   let allowed =
@@ -204,7 +186,7 @@ func _find_top_level_op(text: String, op: String): int? {
 // Reports whether the whole expression is wrapped in one matching `(...)` pair
 // (returning false for `(a) && (b)` where depth hits 0 before the final char).
 func _is_wrapped_in_parens(text: String): bool {
-  if text.size() < 2 || !_starts_with(text, "(") || !_ends_with(text, ")") {
+  if text.size() < 2 || !text.starts_with("(") || !text.ends_with(")") {
     return false;
   }
   var depth = 0;
@@ -321,7 +303,7 @@ func _split_speaker_line(trimmed: String): String?, String {
 
 // Strips a trailing hard-break backslash and reports whether one was present.
 func _extract_hard_break(text: String): String, bool {
-  if _ends_with(text, "\\") {
+  if text.ends_with("\\") {
     return text.slice(0, text.size() - 1).strip(), true;
   }
   return text, false;
@@ -345,7 +327,7 @@ func _parse_scene_header(trimmed: String, line_num: int,
                          var state: ParseState, var graph: ast.StoryGraph,
                          var diags: [ast.Diagnostic]) {
   state.close_dialogue();
-  if !_ends_with(trimmed, "===") || trimmed.size() < 6 {
+  if !trimmed.ends_with("===") || trimmed.size() < 6 {
     diags.push(_make_error(line_num, "Malformed scene header"));
     return;
   }
@@ -452,7 +434,7 @@ func _parse_conditional_line(trimmed: String, line_num: int,
   }
   let cond_str = rest.slice(open_bracket + 1, close_bracket);
   let after_bracket = rest.slice(close_bracket + 1).strip();
-  if !_starts_with(after_bracket, "->") {
+  if !after_bracket.starts_with("->") {
     diags.push(_make_error(line_num, "Expected '->' after condition"));
     return;
   }
@@ -495,7 +477,7 @@ func _parse_choice_directive(trimmed: String, line_num: int,
     return;
   }
   let rest = trimmed.slice(1).strip();
-  if !_starts_with(rest, "\"") {
+  if !rest.starts_with("\"") {
     diags.push(_make_error(line_num, "Expected quoted label after '*'"));
     return;
   }
@@ -507,7 +489,7 @@ func _parse_choice_directive(trimmed: String, line_num: int,
   var after_label = rest.slice(end_quote + 1).strip();
   var cond_ref: Ref<ast.CondExpr>?;
 
-  if _starts_with(after_label, "[") {
+  if after_label.starts_with("[") {
     guard let close_bracket ?= after_label.find("]", 1) else {
       diags.push(_make_error(line_num, "Unterminated choice condition"));
       return;
@@ -524,7 +506,7 @@ func _parse_choice_directive(trimmed: String, line_num: int,
     after_label = after_label.slice(close_bracket + 1).strip();
   }
 
-  if !_starts_with(after_label, "->") {
+  if !after_label.starts_with("->") {
     diags.push(_make_error(line_num, "Expected '->' in choice directive"));
     return;
   }
@@ -569,7 +551,7 @@ func _parse_dialogue_or_continuation(raw: String, trimmed: String,
                                      var diags: [ast.Diagnostic]) {
   // Check 2-space indentation before Speaker detection so wrapped narration
   // containing a literal colon (e.g. "time: 12:00") stays part of the beat.
-  if state.open_dialogue && _starts_with(raw, "  ") {
+  if state.open_dialogue && raw.starts_with("  ") {
     _append_continuation(trimmed, state, graph);
     return;
   }
@@ -612,36 +594,36 @@ func _parse_into_graph(source: String,
   for idx in range(lines.size()) {
     let line_num = idx + 1;
     var raw = lines[idx];
-    if _ends_with(raw, "\r") {
+    if raw.ends_with("\r") {
       raw = raw.slice(0, raw.size() - 1);
     }
     let trimmed = raw.strip();
 
     // Blank lines and comments both terminate any open dialogue beat.
-    if trimmed.empty() || _starts_with(trimmed, "#") {
+    if trimmed.empty() || trimmed.starts_with("#") {
       state.close_dialogue();
       continue;
     }
 
-    if _starts_with(trimmed, "===") {
+    if trimmed.starts_with("===") {
       _parse_scene_header(trimmed, line_num, state, graph, diags);
-    } else if _starts_with(trimmed, "@init ") {
+    } else if trimmed.starts_with("@init ") {
       _parse_init_directive(trimmed, line_num, state, graph, diags);
-    } else if _starts_with(trimmed, "@local ") {
+    } else if trimmed.starts_with("@local ") {
       _parse_var_directive(
         trimmed, "@local", 7, ast.StepKind.LocalSet, line_num,
         state, graph, diags
       );
-    } else if _starts_with(trimmed, "@set ") {
+    } else if trimmed.starts_with("@set ") {
       _parse_var_directive(
         trimmed, "@set", 5, ast.StepKind.WorldSet, line_num,
         state, graph, diags
       );
-    } else if _starts_with(trimmed, "->") {
+    } else if trimmed.starts_with("->") {
       _parse_jump_directive(trimmed, line_num, state, graph, diags);
-    } else if _starts_with(trimmed, "?") {
+    } else if trimmed.starts_with("?") {
       _parse_conditional_line(trimmed, line_num, state, graph, diags);
-    } else if _starts_with(trimmed, "*") {
+    } else if trimmed.starts_with("*") {
       _parse_choice_directive(trimmed, line_num, state, graph, diags);
     } else {
       _parse_dialogue_or_continuation(
