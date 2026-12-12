@@ -19,16 +19,21 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 | [Composite tuple map keys](#composite-tuple-map-keys) | Rejected | Never |
 | [In-place `if var` and `guard var` collection and optional borrows](#in-place-if-var-and-guard-var-collection-and-optional-borrows) | Approved (needs RFC) | Post-0.1 |
 | [Optional ownership extraction (`opt.take()`)](#optional-ownership-extraction-opttake) | Approved (needs RFC) | Post-0.1 |
+| [Consuming parameters and consuming optional unwraps](#consuming-parameters-and-consuming-optional-unwraps) | Approved (needs RFC) | Post-0.1 |
 | [Static partial field moves and move-only local borrows](#static-partial-field-moves-and-move-only-local-borrows) | Deferred (needs RFC) | Post-0.1 |
 | [Escaping closure value and move captures](#escaping-closure-value-and-move-captures) | Proposal (needs RFC) | Post-0.1 |
 | [Non-owning `Ref<T>` borrows in function parameters](#non-owning-reft-borrows-in-function-parameters) | Proposal (uncommitted) | Post-0.1 |
 | [Iterative mutable cursor rebinding](#iterative-mutable-cursor-rebinding) | Deferred | Ergonomics backlog |
 | [Ternary scoped `let` borrows](#ternary-scoped-let-borrows) | Deferred | Ergonomics backlog |
 | [Dynamic pairwise mutable collection access](#dynamic-pairwise-mutable-collection-access) | Proposal (uncommitted) | Ergonomics backlog |
+| [Trailing commas in call argument lists](#trailing-commas-in-call-argument-lists) | Rejected | Never |
+| [F-string format specifiers](#f-string-format-specifiers) | Rejected (not planned) | Never |
 | [First-class `Set<T>` collection](#first-class-set-collection) | Approved | Post-0.1 |
 | [In-place mutating filter (`retain_mut`)](#in-place-mutating-filter) | Rejected as new method | Optional polish |
 | [`std.random` seedable PRNG](#seedable-random-number-generator) | Approved | `0.1.x` candidate |
+| [Sub-second `std.time.now()` on Lua 5.1](#sub-second-stdtimenow-on-lua-51) | Proposal (uncommitted) | Post-0.1 |
 | [`std.net.url` parser](#url-parser-module) | Rejected for `0.1.x` stdlib | User-space / `@extern` |
+| [CLI argument passthrough in `sapphire run`](#cli-argument-passthrough-in-sapphire-run) | Proposal (uncommitted) | Post-0.1 |
 | [Open-boundary dynamic trait objects (`Dynamic<Trait>`)](#open-boundary-dynamic-trait-objects) | Deferred | Phase 2 (Native AOT) |
 | [Share-nothing isolate concurrency](#share-nothing-isolate-concurrency) | Deferred | Phase 2 (Native AOT) |
 
@@ -239,6 +244,25 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   invariants without partially moved states while unlocking idiomatic
   `Ref<T>`-owned recursive data structures.
 
+### Consuming parameters and consuming optional unwraps
+
+* **Status**: Approved (post-0.1, needs dedicated RFC).
+* **Context**: In `0.1`, all non-primitive parameters are borrowed (`p: T` or
+  `var p: T`) and `if let` / `guard let` optional unwraps always produce
+  borrowed bindings. As a result, helper constructors building recursive
+  `Ref<T>` trees cannot move parameters into new nodes, and callers unwrapping
+  a move-only `T?` via `guard let x ?= opt else { return; }` cannot move `x`
+  into `SharedRef(move x)` or another owning sink without extra factory
+  helpers or explicit deep copies.
+* **Decision**: Design both features in a post-0.1 RFC:
+  * **Consuming / owning parameters**: Explicit parameter-level ownership
+    transfer (for example, `move` or `take` parameters) so factories and
+    `__init__` constructors can accept owned `Ref<T>` or RAII values directly
+    with zero copies while keeping default parameters borrowed.
+  * **Consuming optional unwraps**: Explicit ownership-transferring unwrap
+    syntax (for example, `guard move x ?= opt else { ... }` or `if move x ?=
+    opt`) that consumes an owned optional local and binds `x` as an owned value.
+
 ### Static partial field moves and move-only local borrows
 
 * **Status**: Deferred (post-0.1, needs dedicated RFC).
@@ -403,6 +427,47 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   RFC 3986 / WHATWG URL parsing is edge-case-heavy and out of scope before core
   primitives such as JSON/serialization and path utilities land. Use `@extern`
   host bindings or a user-space `.sp` module.
+
+### Sub-second `std.time.now()` on Lua 5.1
+
+* **Status**: Proposal (post-0.1, uncommitted).
+* **Context**: Under plain Lua 5.1 (outside Love2D), `std.time.now()` falls
+  back to `os.time()`, which has 1-second resolution, whereas Python's
+  `time.time()` reports sub-millisecond timestamps.
+* **Decision**: Evaluate optional high-resolution clock fallbacks (such as
+  LuaJIT FFI `clock_gettime` or a dedicated monotonic timer helper) post-0.1
+  while keeping standard Lua 5.1 compatibility intact.
+
+## Syntax, formatting, and tooling
+
+### Trailing commas in call argument lists
+
+* **Status**: **Rejected**.
+* **Context**: Struct literals (`Point { x = 1, }`) and collection literals
+  (`[1, 2,]`) permit trailing commas, whereas function and method call argument
+  lists (`foo(a = 1, b = 2)`) do not.
+* **Decision**: Intentionally omit trailing commas in function and method call
+  argument lists to keep call-site grammar unambiguous and visually distinct
+  from data literals.
+
+### F-string format specifiers
+
+* **Status**: **Rejected** (not planned).
+* **Context**: Formatting floating-point values in f-strings (for example,
+  `f"{elapsed:.2f}ms"`) is common in Python.
+* **Decision**: Keep f-strings simple (`{expr}` interpolation only) with no
+  embedded formatting mini-language, avoiding cross-backend format-specifier
+  divergence across Python, Lua 5.1, and native AOT.
+
+### CLI argument passthrough in `sapphire run`
+
+* **Status**: Proposal (post-0.1, uncommitted).
+* **Context**: `sapphire run file.sp` currently accepts only compiler/runner
+  options and cannot forward script arguments after `--` into `std.os.args()`,
+  requiring `sapphire build` plus manual `python3`/`lua` invocation to test
+  CLI flags.
+* **Decision**: Evaluate adding `sapphire run file.sp -- <script args...>`
+  passthrough in a post-0.1 CLI release.
 
 ## Concurrency and runtime
 
