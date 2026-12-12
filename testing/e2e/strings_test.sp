@@ -111,3 +111,16 @@ func test_fstring_collections(): String {
   let scores: [String: int] = {"a": 7};
   return f"{nums}|{empty_arr}|{nested}|{scores}";
 }
+
+@test
+func test_starts_with_and_ends_with(): String {
+  let a = "hello.story".starts_with("hello");
+  let b = "hello.story".ends_with(".story");
+  let c = "hi".starts_with("longer");
+  let d = "hi".ends_with("longer");
+  let e = "".starts_with("") && "".ends_with("");
+  let f = "%d[a.b]".starts_with("%d[") && "%d[a.b]".ends_with(".b]");
+  let g = "Café—日本語".starts_with("Café") && "Café—日本語".ends_with("日本語");
+  return f"{a},{b},{c},{d},{e},{f},{g}";
+}
+

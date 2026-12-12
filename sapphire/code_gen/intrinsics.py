@@ -565,6 +565,40 @@ def _emit_str_contains_lua(transpiler: Any, node: CallNode) -> None:
   transpiler.emit(", 1, true) ~= nil)")
 
 
+@IntrinsicRegistry.register("String", "starts_with", "python")
+def _emit_str_starts_with_py(transpiler: Any, node: CallNode) -> None:
+  transpiler.visit(_member_receiver(node))
+  transpiler.emit(".startswith(")
+  transpiler.visit(node.arguments[0].expr)
+  transpiler.emit(")")
+
+
+@IntrinsicRegistry.register("String", "starts_with", "lua")
+def _emit_str_starts_with_lua(transpiler: Any, node: CallNode) -> None:
+  transpiler.emit("_SP_RT._sapphire_string_starts_with(")
+  transpiler.visit(_member_receiver(node))
+  transpiler.emit(", ")
+  transpiler.visit(node.arguments[0].expr)
+  transpiler.emit(")")
+
+
+@IntrinsicRegistry.register("String", "ends_with", "python")
+def _emit_str_ends_with_py(transpiler: Any, node: CallNode) -> None:
+  transpiler.visit(_member_receiver(node))
+  transpiler.emit(".endswith(")
+  transpiler.visit(node.arguments[0].expr)
+  transpiler.emit(")")
+
+
+@IntrinsicRegistry.register("String", "ends_with", "lua")
+def _emit_str_ends_with_lua(transpiler: Any, node: CallNode) -> None:
+  transpiler.emit("_SP_RT._sapphire_string_ends_with(")
+  transpiler.visit(_member_receiver(node))
+  transpiler.emit(", ")
+  transpiler.visit(node.arguments[0].expr)
+  transpiler.emit(")")
+
+
 @IntrinsicRegistry.register("String", "find", "python")
 def _emit_str_find_py(transpiler: Any, node: CallNode) -> None:
   transpiler.emit("_sapphire_string_find(")

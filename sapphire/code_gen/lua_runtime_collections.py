@@ -108,6 +108,23 @@ _LUA_RUNTIME_COLLECTIONS = """  -- UTF-8 code-point utilities (Lua 5.1/LuaJIT sa
     return _str_sub(s, offsets[i + 1], offsets[j + 1] - 1)
   end
 
+  _SP_RT._sapphire_string_starts_with = function(s, prefix)
+    if s == nil or prefix == nil then return false end
+    local plen = #prefix
+    if plen == 0 then return true end
+    if plen > #s then return false end
+    return _str_sub(s, 1, plen) == prefix
+  end
+
+  _SP_RT._sapphire_string_ends_with = function(s, suffix)
+    if s == nil or suffix == nil then return false end
+    local slen = #suffix
+    if slen == 0 then return true end
+    local len = #s
+    if slen > len then return false end
+    return _str_sub(s, len - slen + 1) == suffix
+  end
+
   _SP_RT._sapphire_string_split = function(s, sep)
     if s == nil then return {} end
     local res = {}
