@@ -1260,6 +1260,112 @@ class SemanticParityTest(unittest.TestCase):
     self.assertEqual(py_val, lua_val)
     self.assertEqual(py_val, "10,30|true,true,true|true,true,42,true,true")
 
+  def test_string_starts_with_ends_with_parity(self):
+    """Verifies String.starts_with and ends_with across edge cases and lambdas."""
+    code = """
+    func test_prefix_suffix(): String {
+      let s = "Café—%d[x].story";
+      let a = s.starts_with(prefix = "Café");
+      let b = s.ends_with(suffix = ".story");
+      let c = s.starts_with("nope");
+      let d = s.ends_with("nope");
+      let e = "".starts_with("") && "".ends_with("");
+      let f = "ab".starts_with("abc") || "ab".ends_with("abc");
+      let opt_s: String? = "hello";
+      let opt_none: String? = none;
+      let g = opt_s?.starts_with("he") ?? false;
+      let h = opt_none?.ends_with("lo") ?? false;
+      let fn_check = (x: String) -> x.starts_with("p_") && x.ends_with("_s");
+      let i = fn_check("p_mid_s");
+      let j = ("ab" + "cd").starts_with("ab") && ("ab" + "cd").ends_with("cd");
+      return f"{a},{b},{c},{d},{e},{f},{g},{h},{i},{j}";
+    }
+
+    export { test_prefix_suffix }
+    """
+    py_val, lua_val = self._execute_both(code, "test_prefix_suffix")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(
+      py_val, "true,true,false,false,true,false,true,false,true,true"
+    )
+
+  def test_imported_composite_raii_destructor_parity(self):
+    """Verifies composite structs holding or inheriting imported RAII structs run __del__."""
+    import os
+    import subprocess
+    import sys
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as td:
+      res_sp = os.path.join(td, "raii_dep.sp")
+      main_sp = os.path.join(td, "raii_main.sp")
+      with open(res_sp, "w", encoding="utf-8") as f:
+        f.write(
+          """
+struct Resource {
+  var tag: String;
+}
+impl Resource {
+  func __init__(tag: String) {
+    self.tag = tag;
+  }
+  func __del__() {
+    print("DEL:" + self.tag);
+  }
+}
+export { Resource }
+"""
+        )
+      with open(main_sp, "w", encoding="utf-8") as f:
+        f.write(
+          """
+import raii_dep;
+
+struct Wrapper {
+  var res: raii_dep.Resource;
+}
+impl Wrapper {
+  func __init__(tag: String) {
+    self.res = raii_dep.Resource(tag);
+  }
+}
+
+struct Child: raii_dep.Resource {}
+impl Child {
+  func __init__(tag: String): raii_dep.Resource(tag) {}
+}
+
+func main() {
+  {
+    let w = Wrapper("wrapped");
+    let c = Child("child");
+    print("INSIDE");
+  }
+  print("AFTER");
+}
+"""
+        )
+      outputs: dict[str, str] = {}
+      for target in ("python", "lua"):
+        proc = subprocess.run(
+          [
+            sys.executable,
+            "-m",
+            "sapphire.cli.sapphire",
+            "run",
+            main_sp,
+            "-t",
+            target,
+          ],
+          capture_output=True,
+          text=True,
+          check=True,
+        )
+        outputs[target] = proc.stdout.strip()
+      expected = "INSIDE\nDEL:child\nDEL:wrapped\nAFTER"
+      self.assertEqual(outputs["python"], expected)
+      self.assertEqual(outputs["lua"], expected)
+
 
 if __name__ == "__main__":
   unittest.main()

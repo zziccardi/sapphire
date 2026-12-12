@@ -124,6 +124,8 @@ class DeclVisitorMixin(_TypeCheckerBase):
 
   def visit_StructDeclNode(self, node: StructDeclNode) -> None:
     struct_type = self.symbol_table.lookup_type(node.name)
+    if isinstance(struct_type, StructType):
+      self.node_types[node] = struct_type
     if (
       not isinstance(struct_type, StructType)
       or len(struct_type.parent_types) <= 1
