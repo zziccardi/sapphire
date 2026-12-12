@@ -1600,7 +1600,7 @@ The compiler enforces static scope-bound and LIFO escape rules for arenas:
   tracking is snapshotted across `if`/`else`, `guard`, and `match` branches so
   resets or moves in one branch do not poison sibling branches.
 
-### Concurrency & thread-isolation model
+### Concurrency and thread-isolation model
 
 Sapphire enforces race-free native execution through a **share-nothing isolate**
 concurrency model:
