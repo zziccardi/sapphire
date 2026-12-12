@@ -138,6 +138,7 @@ def _parse_and_check(
   quiet: bool,
   raise_on_error: bool,
   verbose: bool = False,
+  _parsed_cache: dict[str, tuple[Any, str, Any]] | None = None,
 ) -> tuple[Any, str, Any]:
   """Lexes, parses, builds AST, and runs semantic analysis on *input_file*."""
   if verbose and not quiet:
@@ -216,6 +217,12 @@ def _parse_and_check(
     if not quiet:  # pragma: no cover
       print(f"\nSemantic Analysis failed with errors:\n{e}", file=sys.stderr)
     sys.exit(1)
+
+  if _parsed_cache is not None:
+    for mod_path, (sub_ast, sub_code, sub_checker) in (
+      checker._imported_module_sessions.items()
+    ):
+      _parsed_cache[mod_path] = (sub_ast, sub_code, sub_checker.context)
 
   return ast, src_content, checker.context
 
@@ -394,6 +401,8 @@ def transpile_file(
   """
   if visited is None:
     visited = set()
+  if _parsed_cache is None:
+    _parsed_cache = {}
 
   target_info = TranspilerRegistry.get(target)
   ext = target_info.default_extension
@@ -414,14 +423,17 @@ def transpile_file(
     return output_file
   visited.add(abs_input_file)
 
-  if _parsed_cache is not None and abs_input_file in _parsed_cache:
+  if abs_input_file in _parsed_cache:
     ast, src_content, semantic_context = _parsed_cache[abs_input_file]
   else:
     ast, src_content, semantic_context = _parse_and_check(
-      input_file, quiet, raise_on_error, verbose=verbose
+      input_file,
+      quiet,
+      raise_on_error,
+      verbose=verbose,
+      _parsed_cache=_parsed_cache,
     )
-    if _parsed_cache is not None:
-      _parsed_cache[abs_input_file] = (ast, src_content, semantic_context)
+    _parsed_cache[abs_input_file] = (ast, src_content, semantic_context)
   resolved_use_rt = (
     use_runtime_module
     if use_runtime_module is not None

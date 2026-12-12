@@ -1065,7 +1065,11 @@ class ExprVisitorMixin(_TypeCheckerBase):
         struct_type = self._monomorphize_struct(
           struct_type, node.type_args, resolved_type_args
         )
-        node.struct_name = struct_type.name
+        if "." in raw_name:
+          mod_prefix = raw_name.rsplit(".", 1)[0]
+          node.struct_name = f"{mod_prefix}.{struct_type.name}"
+        else:
+          node.struct_name = struct_type.name
       else:
         self.error(
           f"Generic struct '{node.struct_name}' requires explicit type "

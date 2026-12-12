@@ -77,3 +77,34 @@ func test_same_scope_destructorless_arena_order(): int {
   }
   return 0;
 }
+
+func skill_banner(label: String, power: int): Coroutine<String> {
+  yield f"{label}:{power}";
+  yield f"{label}:done";
+}
+
+struct CastSlot {
+  var stream: Coroutine<String>?;
+}
+
+impl CastSlot {
+  var func begin(raw_name: String, power: int) {
+    let label = f"{raw_name}";
+    let co = skill_banner(label, power);
+    self.stream = move co;
+  }
+}
+
+@test
+func test_stored_coroutine_with_immutable_string_param(): String {
+  var slot = CastSlot {};
+  var name = "Nova";
+  slot.begin(name, 25);
+  name = "Mutated";
+  if var co ?= slot.stream {
+    let first = co.step() ?? "";
+    let second = co.step() ?? "";
+    return f"{first}|{second}";
+  }
+  return "";
+}

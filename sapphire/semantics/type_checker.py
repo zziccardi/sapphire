@@ -130,6 +130,7 @@ class TypeChecker(
     self._method_self_field_accesses: dict[Any, Any] = {}
     self._pending_guard_unwrap_freezes: list[Any] | None = None
     self._active_unwrap_freezes: list[Any] = []
+    self._imported_module_sessions: dict[str, tuple[Any, str, Any]] = {}
     self.lsp_errors: list[dict[str, Any]] | None = None
 
   @property

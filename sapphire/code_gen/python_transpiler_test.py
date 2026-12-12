@@ -2596,13 +2596,21 @@ class TestSharedFixtures(unittest.TestCase):
         parts = mod_path.split(".")
         sp_path = repo_root.joinpath(*parts).with_suffix(".sp")
         if sp_path.exists():
-          dep_src = sp_path.read_text(encoding="utf-8")
-          dep_lexer = _Lexer(InputStream(dep_src))
-          dep_parser = _Parser(CommonTokenStream(dep_lexer))
-          dep_ast = _Builder().visit(dep_parser.program())
-          dep_checker = _Checker()
-          dep_checker.check(dep_ast)
-          dep_py = Transpiler(test_mode=True).transpile(dep_ast)
+          session = checker._imported_module_sessions.get(
+            os.path.abspath(str(sp_path))
+          )
+          if session is not None:
+            dep_ast, _, dep_checker = session
+          else:
+            dep_src = sp_path.read_text(encoding="utf-8")
+            dep_lexer = _Lexer(InputStream(dep_src))
+            dep_parser = _Parser(CommonTokenStream(dep_lexer))
+            dep_ast = _Builder().visit(dep_parser.program())
+            dep_checker = _Checker()
+            dep_checker.check(dep_ast)
+          dep_py = Transpiler(
+            test_mode=True, semantic_context=dep_checker.context
+          ).transpile(dep_ast)
           dep_mod = _types.ModuleType(mod_path)
           exec(dep_py, dep_mod.__dict__)  # pylint: disable=exec-used
           sys.modules[mod_path] = dep_mod

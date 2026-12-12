@@ -142,6 +142,15 @@ sapphire build samples/love2d_demo.sp -t lua -o main.lua --no_sourcemap
 > `love.graphics.draw`. Use `drawImageAt` / `drawCanvasAt` when drawing without
 > a `Quad`, and `drawImage` / `drawCanvas` only when passing a valid `Quad`.
 
+> **Note on headless testing with `@export("love.*")`**: In Lua 5.1,
+> `@export("love.load")` emits a fail-fast top-level `function love.load(...)`
+> binding at module load time, which errors if the module is imported under
+> standalone headless `lua5.1` where global `love` is `nil`. Keep simulation
+> and trait-abstracted rendering logic in separate modules (e.g.
+> `visualizer.sp`) and isolate `@export("love.*")` callbacks in a thin host
+> shell (e.g. `love_main.sp`) so headless tests run cleanly on both Python and
+> Lua 5.1.
+
 ## Live hot-reloading (`--dev` and `@on_reload`)
 
 When iterating on interactive apps or games, launch with `--dev` to watch

@@ -265,10 +265,15 @@ class PythonTranspiler(
         for name in decl.names:
           self.global_vars.add(self._mangle_name(name))
 
+    generic_static_structs: list[StructDeclNode] = []
     for decl in program.declarations:
+      if isinstance(decl, StructDeclNode) and decl.type_params:
+        if any(f.is_static for f in decl.fields):
+          generic_static_structs.append(decl)
+        continue
       if (
         isinstance(
-          decl, (StructDeclNode, FuncDeclNode, ImplBlockNode, TraitDeclNode)
+          decl, (FuncDeclNode, ImplBlockNode, TraitDeclNode)
         )
         and decl.type_params
       ):
@@ -283,6 +288,21 @@ class PythonTranspiler(
         decl, (StructDeclNode, EnumDeclNode, TraitDeclNode, VarDeclNode)
       ):
         top_level_decls.append(decl)
+
+    # Emit static-constant holder classes for generic structs declaring
+    # `static let` fields (e.g. `SpatialGrid.DEFAULT_WIDTH`).
+    for gdecl in generic_static_structs:
+      m_name = self._mangle_name(gdecl.name)
+      self.emit(f"class {m_name}:")
+      self.indent_level += 1
+      for f in gdecl.fields:
+        if f.is_static and f.default_expr is not None:
+          self.newline()
+          self.emit(f"{self._mangle_name(f.name)} = ")
+          self.visit(f.default_expr)
+      self.indent_level -= 1
+      self.newline()
+      self.newline()
 
     # 3. Transpile all top-level declarations (types, functions, global
     # variables)

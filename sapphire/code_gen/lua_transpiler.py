@@ -253,10 +253,15 @@ class LuaTranspiler(
     func_decls = []
     has_main = False
 
+    generic_static_structs: list[StructDeclNode] = []
     for decl in program.declarations:
+      if isinstance(decl, StructDeclNode) and decl.type_params:
+        if any(f.is_static for f in decl.fields):
+          generic_static_structs.append(decl)
+        continue
       if (
         isinstance(
-          decl, (StructDeclNode, FuncDeclNode, ImplBlockNode, TraitDeclNode)
+          decl, (FuncDeclNode, ImplBlockNode, TraitDeclNode)
         )
         and decl.type_params
       ):
@@ -275,6 +280,8 @@ class LuaTranspiler(
     forward_raw_names: list[str] = []
     extra_top_raw_names: list[str] = []
     if not self.dev_mode:
+      for gdecl in generic_static_structs:
+        forward_raw_names.append(gdecl.name)
       for decl in struct_decls:
         if isinstance(decl, StructDeclNode):
           forward_raw_names.append(decl.name)
@@ -309,6 +316,18 @@ class LuaTranspiler(
 
     top_level_decls = struct_decls + func_decls
     self._multi_parent_structs: list[tuple[str, list[str]]] = []
+
+    # Emit static-constant holder tables for generic structs declaring
+    # `static let` fields (e.g. `SpatialGrid.DEFAULT_WIDTH`).
+    for gdecl in generic_static_structs:
+      m_name = self._lua_mod_sym(gdecl.name)
+      self.emit(f"{m_name} = {{}}")
+      self.newline()
+      for f in gdecl.fields:
+        if f.is_static and f.default_expr is not None:
+          self.emit(f"{m_name}.{self._mangle_name(f.name)} = ")
+          self.visit(f.default_expr)
+          self.newline()
 
     # 3. Transpile all top-level declarations (types, functions, global
     # variables)

@@ -350,6 +350,31 @@ class SapphireCLITest(unittest.TestCase):
       with patch("os.path.isfile", return_value=False):
         self.assertIsNone(_find_lua_binary())
 
+  def test_run_stdlib_named_file_prefixes_temp_output(self):
+    """Verifies `sapphire run types.sp` prefixes temp output to avoid Python
+    stdlib module shadowing on sys.path[0].
+    """
+    types_sp = os.path.join(self.temp_dir.name, "types.sp")
+    with open(types_sp, "w", encoding="utf-8") as f:
+      f.write("enum Kind { A, B }\nfunc main() { let k = Kind.A; }\n")
+    recorded_cmds: list[list[str]] = []
+    orig_run = subprocess.run
+
+    def capture_run(cmd, *args, **kwargs):
+      recorded_cmds.append(list(cmd))
+      return orig_run(cmd, *args, **kwargs)
+
+    with patch("subprocess.run", side_effect=capture_run):
+      with patch.object(sys, "argv", ["sapphire", "run", types_sp]):
+        with self.assertRaises(SystemExit) as cm:
+          with suppress_output():
+            main()
+    self.assertEqual(cm.exception.code, 0)
+    self.assertEqual(len(recorded_cmds), 1)
+    self.assertTrue(
+      os.path.basename(recorded_cmds[0][1]).startswith("_sp_run_types")
+    )
+
   def test_parse_subcommand_success(self):
     test_args = ["sapphire", "parse", self.sp_file]
     with patch.object(sys, "argv", test_args):

@@ -244,7 +244,7 @@ def run_command(args):
   else:
     tmp_dir_obj = tempfile.TemporaryDirectory(prefix="sapphire_run_")
     base_stem = os.path.splitext(os.path.basename(source_file))[0]
-    output_file = os.path.join(tmp_dir_obj.name, base_stem + ext)
+    output_file = os.path.join(tmp_dir_obj.name, f"_sp_run_{base_stem}{ext}")
 
   try:
     try:

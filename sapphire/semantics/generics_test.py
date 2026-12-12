@@ -507,3 +507,46 @@ class TestGenerics(unittest.TestCase):
     """
     self._check(inherit_code)
 
+  def test_generic_struct_static_let_constants(self):
+    """Verifies static let constants on generic struct templates."""
+    ok_code = """
+    struct Grid<T> {
+      static let DEFAULT_W: int = 6;
+      static let DEFAULT_H: int = 4;
+      var value: T;
+    }
+
+    impl Grid<T> {
+      func area(w: int = Grid.DEFAULT_W, h: int = Grid.DEFAULT_H): int {
+        return w * h;
+      }
+    }
+
+    func main(): int {
+      let g = Grid<int> { value = 1 };
+      return Grid.DEFAULT_W + g.area();
+    }
+    """
+    self._check(ok_code)
+
+    bad_type_param_code = """
+    struct BadGrid<T> {
+      static let DEFAULT_VAL: T = 0;
+      var value: T;
+    }
+    """
+    with self.assertRaises(SemanticError) as ctx:
+      self._check(bad_type_param_code)
+    self.assertIn("cannot depend on type parameter 'T'", str(ctx.exception))
+
+    bad_var_code = """
+    struct MutGrid<T> {
+      static var COUNT: int = 0;
+      var value: T;
+    }
+    """
+    with self.assertRaises(SemanticError) as ctx2:
+      self._check(bad_var_code)
+    self.assertIn("must be immutable ('static let')", str(ctx2.exception))
+
+
