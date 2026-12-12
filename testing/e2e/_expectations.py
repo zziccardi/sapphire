@@ -313,5 +313,6 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_escaping_closure_copyable_captures": "go:0",
         "test_readonly_global_and_method_with_hof": 160,
         "test_same_scope_destructorless_arena_order": 77,
+        "test_stored_coroutine_with_immutable_string_param": "Nova:25|Nova:done",
     },
 }

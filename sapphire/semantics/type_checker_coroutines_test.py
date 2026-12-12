@@ -586,6 +586,57 @@ class TestTypeCheckerCoroutines(TypeCheckerTestBase, unittest.TestCase):
       """)
     self.assertIn("borrowing local variable 'a'", str(ctx_self.exception))
 
+  def test_coroutine_immutable_string_allowed_and_var_string_rejected(self):
+    """Immutable String args (and SharedRef String fields) do not borrow the
+    caller's local variable, while `var String` parameters still do.
+    """
+    # 1. Positive: local let/var String and SharedRef<T>.name passed to
+    #    non-var String coroutine param can escape / be stored in self.
+    self._check("""
+    struct SkillDef {
+      let name: String;
+    }
+    struct Runner {
+      var active: Coroutine<String>?;
+    }
+    func run_skill(label: String): Coroutine<String> {
+      yield f"cast:{label}";
+    }
+    impl Runner {
+      var func start(def: SharedRef<SkillDef>) {
+        let local_label = f"{def.name}";
+        let co = run_skill(local_label);
+        self.active = move co;
+      }
+      var func start_from_field(def: SharedRef<SkillDef>) {
+        let co = run_skill(def.name);
+        self.active = move co;
+      }
+    }
+    struct Holder {
+      var co: Coroutine<String>;
+    }
+    func make_coro(): Holder {
+      var s = "Fireball";
+      return Holder { co = run_skill(s) };
+    }
+    """)
+
+    # 2. Negative: `var String` parameter still borrows the caller's local var.
+    with self.assertRaises(SemanticError) as ctx_var_str:
+      self._check("""
+      struct Holder { var co: Coroutine<int>; }
+      func mutate_str(var label: String): Coroutine<int> {
+        label = "changed";
+        yield 1;
+      }
+      func make_bad(): Holder {
+        var s = "init";
+        return Holder { co = mutate_str(s) };
+      }
+      """)
+    self.assertIn("borrowing local variable 's'", str(ctx_var_str.exception))
+
 
 if __name__ == "__main__":
   unittest.main()
