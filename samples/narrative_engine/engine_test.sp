@@ -137,8 +137,8 @@ impl testing.TestCase for EngineTest {
       let shared = SharedRef(move graph);
 
       var runner = engine.NarrativeRunner(shared);
-      var writer = transcript.TranscriptWriter(out_path);
-      let err = runner.play_scripted([3], writer);
+      var writer = transcript.TranscriptWriter.create(out_path);
+      let err = runner.play_scripted([3], writer.sink);
       self.expect_none(err);
       self.expect_true(writer.line_count() > 0);
       // Exiting this block triggers __del__() -> fs.write_file.
@@ -214,10 +214,10 @@ impl testing.TestCase for EngineTest {
     self.expect_true(typewriter.is_complete());
 
     // Empty path disables file write on __del__().
-    var recorder = transcript.TranscriptWriter("");
+    var recorder = transcript.TranscriptWriter.create("");
     self.expect_eq(recorder.format(), "");
     recorder.record_choice(0, "Inspect");
-    recorder.on_error("boom");
+    recorder.sink.on_error("boom");
     self.expect_eq(recorder.line_count(), 2);
     self.expect_true(recorder.format().contains("> [0] Inspect"));
     self.expect_true(recorder.format().contains("[ERROR] boom"));

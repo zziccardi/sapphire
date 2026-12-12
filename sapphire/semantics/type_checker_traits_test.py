@@ -77,7 +77,7 @@ class TestTypeCheckerTraits(TypeCheckerTestBase, unittest.TestCase):
 
     func display(p: Printable) : Printable {
       p.print_self();
-      return p;
+      return copy p;
     }
 
     func main() {
@@ -125,7 +125,7 @@ class TestTypeCheckerTraits(TypeCheckerTestBase, unittest.TestCase):
     }
 
     func process(item: Describable?) : Describable? {
-      return item;
+      return copy item;
     }
 
     func main() {

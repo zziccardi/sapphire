@@ -450,6 +450,16 @@ class GenericsChecker:
                     "implementors.",
                     node=cloned_impl,
                   )
+                if layouts_resolved and mono_struct_type.is_move_only_type(
+                  checker.symbol_table
+                ):
+                  checker.error(
+                    f"Move-only type '{mono_struct_type.name}' cannot "
+                    f"implement trait '{trait_type.name}'; traits require "
+                    "copyable implementors (use generic '<T>' functions for "
+                    "move-only types).",
+                    node=cloned_impl,
+                  )
               else:
                 checker.error(
                   "Cannot implement undefined trait "

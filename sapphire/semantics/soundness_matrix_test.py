@@ -1197,6 +1197,87 @@ class TestSoundnessMatrix(unittest.TestCase):
     """
     self._assert_compile_error(code, "cast")
 
+  # ------------------------------------------------------------------
+  # 6. TraitType ownership, RAII implementors & escape soundness
+  # ------------------------------------------------------------------
+
+  def test_move_only_struct_cannot_implement_trait(self):
+    code = """
+    trait Res { func id(): int; }
+    struct Handle { var fd: int = 1; }
+    impl Handle { func __del__() {} }
+    impl Res for Handle { func id(): int { return self.fd; } }
+    func main() {
+      let h = Handle { fd = 1 };
+      let _ = h.id();
+    }
+    """
+    self._assert_compile_error(code, "cannot implement trait")
+
+    inherited_code = """
+    trait Named { func label(): String; }
+    struct Base { var name: String; }
+    impl Named for Base { func label(): String { return self.name; } }
+    struct Child: Base { var r: Ref<int>; }
+    func main() {
+      let c = Child { name = "x", r = Ref(1) };
+      let _ = c.label();
+    }
+    """
+    self._assert_compile_error(inherited_code, "cannot implement trait")
+
+    generic_code = """
+    trait Ping { func ping(): int; }
+    struct Box<T> { var inner: T; }
+    impl Ping for Box<T> { func ping(): int { return 1; } }
+    func f(b: Box<Ref<int>>): int { return b.ping(); }
+    """
+    self._assert_compile_error(generic_code, "cannot implement trait")
+
+  def test_trait_local_binding_creates_scoped_borrow_not_alias(self):
+    code = """
+    trait T { var func bump(); func get(): int; }
+    struct S { var x: int = 0; }
+    impl T for S {
+      var func bump() { self.x += 1; }
+      func get(): int { return self.x; }
+    }
+    func f(var a: T, b: T) { a.bump(); let _ = b.get(); }
+    func main() {
+      var s: T = S { x = 1 };
+      var s2: T = s;
+      f(s, s2);
+    }
+    """
+    self._assert_compile_error(code, "frozen")
+
+  def test_trait_coroutine_and_closure_cannot_escape_stack_struct(self):
+    coro_code = """
+    trait Greeter { func hi(): int; }
+    struct S { var x: int = 1; }
+    impl Greeter for S { func hi(): int { return self.x; } }
+    func watch(g: Greeter): Coroutine<int> { yield g.hi(); }
+    func main() {
+      var escaped: Coroutine<int>? = none;
+      {
+        let s = S { x = 42 };
+        escaped = watch(s);
+      }
+    }
+    """
+    self._assert_compile_error(coro_code, "cannot escape")
+
+    closure_code = """
+    trait Greeter { func hi(): int; }
+    struct S { var x: int = 1; }
+    impl Greeter for S { func hi(): int { return self.x; } }
+    func make(): () -> int {
+      let g: Greeter = S { x = 42 };
+      return () -> g.hi();
+    }
+    """
+    self._assert_compile_error(closure_code, "cannot return closure")
+
 
 if __name__ == "__main__":
   unittest.main()

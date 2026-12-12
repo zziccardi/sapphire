@@ -12,6 +12,7 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 | Proposal | Status | Target phase |
 | :--- | :--- | :--- |
 | [Generic trait bounds](#generic-trait-bounds) | Approved (needs RFC) | Post-0.1 |
+| [Move-only traits (`@move_only trait`)](#move-only-traits-move_only-trait) | Deferred (needs RFC) | Post-0.1 |
 | [Operator overloading](#operator-overloading) | Deferred (not planned) | Post-0.1 (if revisited) |
 | [Tagged sum types (`union`)](#tagged-sum-types-union) | Leaning approved (proposed syntax) | Post-0.1 |
 | [Leading-underscore privacy (`_field`) and `__init__`](#leading-underscore-privacy-_field-and-__init__) | Approved (needs RFC) | Post-0.1 |
@@ -81,6 +82,22 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   facet/rewrite constraint machinery, or witness-table dynamic generic
   dispatch; dynamic vtables remain strictly isolated to `Dynamic<Trait>` at
   open native library boundaries.
+
+### Move-only traits (`@move_only trait`)
+
+* **Status**: Deferred (post-0.1, needs dedicated RFC).
+* **Context**: In `0.1`, trait values are copyable via explicit `copy` and
+  cannot erase move-only ownership: implementing a `trait` for a move-only
+  `struct` (defining `__del__()` or holding `Ref<T>`, `Arena`, or
+  `Coroutine<T>`) is rejected at compile time so trait-typed bindings never
+  cause duplicate destruction. Callers needing polymorphism over move-only
+  types use generic `<T>` functions or compose a copyable trait-implementing
+  buffer field inside the RAII wrapper struct.
+* **Decision**: Defer opt-in move-only traits (mirroring `@arena_safe`) until
+  post-0.1 to avoid adding new trait annotations ahead of `0.1` stabilization.
+  When revisited, `@move_only trait` would allow move-only RAII implementors
+  while making values of that trait type strictly move-only (rejecting `copy`
+  and requiring explicit `move` for ownership transfer).
 
 ### Operator overloading
 

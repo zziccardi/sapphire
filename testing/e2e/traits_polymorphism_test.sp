@@ -244,7 +244,6 @@ proto MapTag {
 }
 
 struct ArenaMapState {
-  var arena: Arena;
   var tag: MapTag? = none;
   var ticks: int = 0;
 }
@@ -275,42 +274,41 @@ impl StackGameState for CopyMenuState {
 }
 
 trait StackStateFactory {
-  func create_state(): StackGameState;
+  func create_state(var arena: Arena): StackGameState;
 }
 
 struct MapStateFactory {}
 
 impl StackStateFactory for MapStateFactory {
-  func create_state(): StackGameState {
-    var st = ArenaMapState {
-      arena = Arena(),
-    };
-    st.tag = MapTag { bonus = 12 } in st.arena;
-    return move st;
+  func create_state(var arena: Arena): StackGameState {
+    var st = ArenaMapState {};
+    st.tag = MapTag { bonus = 12 } in arena;
+    return st;
   }
 }
 
 struct MenuStateFactory {}
 
 impl StackStateFactory for MenuStateFactory {
-  func create_state(): StackGameState {
+  func create_state(var arena: Arena): StackGameState {
     return CopyMenuState { selected = 7 };
   }
 }
 
 @test
-func test_trait_stack_mixing_move_only_arena_and_copy_structs_with_factory(): int {
+func test_trait_stack_mixing_arena_proto_and_copy_structs_with_factory(): int {
   let camera = ViewCamera { zoom = 2 };
+  var state_arena = Arena();
   var factories: [StackStateKey: StackStateFactory] = {};
   factories[StackStateKey.MAP] = MapStateFactory {};
   factories[StackStateKey.MENU] = MenuStateFactory {};
 
   var stack: [StackGameState] = [];
   if let mf ?= factories.get(StackStateKey.MAP) {
-    stack.push(mf.create_state());
+    stack.push(mf.create_state(state_arena));
   }
   if let menuf ?= factories.get(StackStateKey.MENU) {
-    stack.push(menuf.create_state());
+    stack.push(menuf.create_state(state_arena));
   }
 
   var total = 0;
@@ -332,4 +330,13 @@ func test_trait_stack_mixing_move_only_arena_and_copy_structs_with_factory(): in
   total += stack[0].draw(camera);
   // 38 + 26 = 64
   return total;
+}
+
+@test
+func test_trait_explicit_copy_isolation(): int {
+  var orig: Counter = StepCounter { count = 10 };
+  var cloned: Counter = copy orig;
+  cloned.bump(1);
+  cloned.bump(1);
+  return orig.value() * 100 + cloned.value();
 }

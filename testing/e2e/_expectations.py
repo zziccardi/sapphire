@@ -214,7 +214,8 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_nested_trait_map_literal": 73,
         "test_inherited_trait_partial_override": 70,
         "test_trait_default_method_and_override": 95,
-        "test_trait_stack_mixing_move_only_arena_and_copy_structs_with_factory": 64,
+        "test_trait_stack_mixing_arena_proto_and_copy_structs_with_factory": 64,
+        "test_trait_explicit_copy_isolation": 1012,
     },
     "feature_interactions_test.sp": {
         "test_struct_with_enum_matching_in_loop": 200,

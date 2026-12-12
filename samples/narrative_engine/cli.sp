@@ -207,11 +207,11 @@ func _run_playback(shared: SharedRef<ast.StoryGraph>,
     var succeeded = true;
     {
       var runner = engine.NarrativeRunner(shared);
-      var writer = transcript.TranscriptWriter(
+      var writer = transcript.TranscriptWriter.create(
         opts.transcript_path,
         echo_stdout = true
       );
-      if let err ?= runner.play_scripted(opts.choices, writer) {
+      if let err ?= runner.play_scripted(opts.choices, writer.sink) {
         print(f"Playback aborted: {err}");
         succeeded = false;
       }

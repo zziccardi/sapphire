@@ -64,7 +64,7 @@ func describe_item(item: Describable?): Describable? {
   if let unwrapped ?= item {
     print(unwrapped.get_description());
   }
-  return item;
+  return copy item;
 }
 
 func main() {

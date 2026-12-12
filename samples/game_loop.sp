@@ -133,17 +133,6 @@ impl GameEngine {
     self.active_enemy = none;
     self.game_over_timer = 0.0;
   }
-}
-
-// 5. Core love2d-style engine callbacks
-@arena_safe
-trait Love2D {
-  var func load();
-  var func update(dt: float);
-  func draw();
-}
-
-impl Love2D for GameEngine {
   // Initializes game state, entities, and parameters.
   // This is called once at the start of the game loop.
   // Simulates `love.load()` in love2d.
