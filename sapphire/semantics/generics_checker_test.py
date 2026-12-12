@@ -6,10 +6,18 @@ from sapphire.parser.ast import BasicTypeNode
 from sapphire.semantics.generics_checker import GenericsChecker
 from sapphire.semantics.symbol_table import (
   ArrayType,
+  CoroutineType,
+  EnumType,
   FunctionType,
   MapType,
+  NoneType,
   OptionalType,
   PrimitiveType,
+  RefType,
+  SharedRefType,
+  StructType,
+  TraitType,
+  WeakRefType,
 )
 from sapphire.semantics.type_checker import SemanticError
 
@@ -599,4 +607,71 @@ func main() {
       self.assertEqual(checker.errors, [])
 
 
+class TestCanonicalTypeKeysAndMangling(unittest.TestCase):
+  """Covers canonical key and mangled-name generation for every type kind."""
 
+  def setUp(self):
+    self.int_t = PrimitiveType("int")
+    self.str_t = PrimitiveType("String")
+
+  def test_canonical_keys_for_reference_and_coroutine_types(self):
+    key = GenericsChecker._canonical_type_key
+    self.assertNotEqual(key(RefType(self.int_t)), key(SharedRefType(self.int_t)))
+    self.assertNotEqual(key(WeakRefType(self.int_t)), key(RefType(self.int_t)))
+    self.assertEqual(key(CoroutineType()), "coro(void)")
+    self.assertEqual(
+      key(CoroutineType(self.int_t)), f"coro({key(self.int_t)})"
+    )
+
+  def test_canonical_keys_for_function_and_nominal_types(self):
+    key = GenericsChecker._canonical_type_key
+    fn = FunctionType(
+      [self.int_t, self.str_t], self.int_t, param_mutabilities=[True, False]
+    )
+    self.assertIn("var:", key(fn))
+    self.assertTrue(key(fn).startswith("fn(["))
+    trait = TraitType("Shape", type_args=[self.int_t])
+    self.assertTrue(key(trait).startswith("trait("))
+    local_struct = StructType("Point")
+    other_struct = StructType("Point", defining_module="pkg/other.sp")
+    self.assertNotEqual(key(local_struct), key(other_struct))
+    self.assertTrue(key(EnumType("Color")).startswith("enum("))
+    self.assertTrue(key(local_struct).startswith("struct("))
+    self.assertEqual(key(self.int_t), "prim(3:int)")
+
+  def test_mangle_reference_coroutine_and_function_types(self):
+    mangle = GenericsChecker.mangle_type_name
+    self.assertEqual(mangle(RefType(self.int_t)), "Ref_int")
+    self.assertEqual(mangle(SharedRefType(self.int_t)), "SharedRef_int")
+    self.assertEqual(mangle(WeakRefType(self.int_t)), "WeakRef_int")
+    self.assertEqual(mangle(CoroutineType()), "Coroutine_void")
+    self.assertEqual(mangle(CoroutineType(self.int_t)), "Coroutine_int")
+    self.assertEqual(
+      mangle(FunctionType([self.int_t], self.str_t)), "Fn_int_to_String"
+    )
+    self.assertEqual(
+      mangle(FunctionType([self.int_t], NoneType())).split("_to_")[0],
+      "Fn_int",
+    )
+    mut_fn = FunctionType(
+      [self.int_t], self.int_t, param_mutabilities=[True]
+    )
+    self.assertIn("var_int", mangle(mut_fn))
+    hashed = FunctionType(
+      [self.int_t, MapType(self.int_t, self.str_t)], self.int_t
+    )
+    self.assertRegex(mangle(hashed), r"_h[0-9a-f]{8}$")
+
+  def test_mangle_nominal_types_include_module_hash(self):
+    mangle = GenericsChecker.mangle_type_name
+    plain = StructType("Point")
+    imported = StructType("Point", defining_module="pkg/other.sp")
+    self.assertEqual(mangle(plain), "Point")
+    self.assertNotEqual(mangle(imported), mangle(plain))
+    self.assertEqual(mangle(TraitType("Shape")), "Shape")
+    self.assertNotEqual(
+      mangle(TraitType("Shape", defining_module="pkg/other.sp")), "Shape"
+    )
+    generic = TraitType("Box", type_args=[self.int_t])
+    self.assertIn("int", mangle(generic))
+    self.assertEqual(mangle(EnumType("Color")), "Color")
