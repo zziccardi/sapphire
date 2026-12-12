@@ -120,7 +120,7 @@ When modifying `grammar/Sapphire.g4`:
 
   ```bash
   pipenv run lint && pipenv run typecheck
-  pipenv run test-fast
-  pipenv run coverage && pipenv run coverage-lua
-  pipenv run sapphire test && pipenv run sapphire test -t lua
+  pipenv run coverage-ci
+  pipenv run sapphire test -j 0
+  pipenv run coverage-lua
   ```

@@ -39,19 +39,22 @@ For full syntax, types, and Love2D bindings, consult the `sapphire-lang` skill (
 ## 4. Essential Commands
 
 ```bash
-# Run Python compiler/LSP unit tests (serial or parallel)
-pipenv run test
+# Run Python compiler/LSP unit tests (parallel or serial)
 pipenv run test-fast
+pipenv run test
 
 # Lint, typecheck & coverage (Python statement+branch gate and Lua stdlib report)
 pipenv run lint
 pipenv run typecheck
-pipenv run coverage
+pipenv run coverage      # parallel unit tests + >=93% coverage + HTML report
+pipenv run coverage-ci   # same without HTML generation (used by CI)
 pipenv run coverage-lua
+# Note: invoke raw coverage CLI via `pipenv run python -m coverage ...`
+# (`pipenv run coverage` executes the Pipfile script above).
 
-# Run native Sapphire tests (Python & Lua 5.1)
-pipenv run sapphire test
-pipenv run sapphire test -t lua
+# Run native Sapphire tests in parallel (Python & Lua 5.1)
+pipenv run sapphire test -j 0
+pipenv run sapphire test -t lua -j 0
 
 # Type-check a Sapphire file and transitive imports
 pipenv run sapphire check samples/overview.sp -t lua --json
@@ -72,9 +75,16 @@ pipenv run sapphire samples/overview.sp -t lua
   * Update golden snapshots in `testing/diagnostics/` whenever diagnostic wording, error codes, or CLI diagnostic formatting changes.
   * Run or extend benchmarks in `testing/perf/` when modifying hot codegen paths or runtime helpers.
   * Unit tests in `sapphire/` alone are sufficient when a change is strictly internal to CLI/driver/filesystem behavior (e.g., temporary output paths) with no `.sp` runtime impact.
+* **Keep CI and release workflows in sync**: When updating verification steps,
+  test scripts, or dependency caching in `.github/workflows/ci.yml`, apply the
+  corresponding changes to `.github/workflows/release.yml` (and keep `Pipfile`
+  scripts and `docs/development.md` aligned). Keep Pipenv virtualenvs outside
+  the repository root (`~/.local/share/virtualenvs`, never `.venv`) so
+  `sapphire test` workspace scans do not traverse installed packages, and key
+  virtualenv caches on OS, exact Python version, and `Pipfile` + `Pipfile.lock`.
 * **Pre-Completion Checklist**:
   * [ ] `pipenv run lint` and `pipenv run typecheck` pass with zero errors (or run `pipenv run check-all` for Python + Web + VS Code together).
-  * [ ] `pipenv run test` passes with zero failures, zero errors, and no unexpected skipped tests.
+  * [ ] `pipenv run test-fast` (or `pipenv run coverage-ci` when verifying coverage) passes with zero failures, zero errors, and no unexpected skipped tests.
   * [ ] Affected e2e/integration tests pass across all relevant backends.
   * [ ] Any edited complete Sapphire sample code in Markdown files compiles correctly.
   * [ ] Newly created files adhere to repository naming and layout conventions.
