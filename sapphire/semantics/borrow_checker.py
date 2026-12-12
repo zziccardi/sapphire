@@ -423,6 +423,14 @@ class BorrowChecker:
           f"Cannot store arena-referencing type '{arg_type}' "
           f"inside '{box_name}'."
         )
+        return
+    if ArenaChecker._expr_may_carry_param_arena_ref(
+      symbol_table, arg_expr, checker
+    ):
+      error_callback(
+        f"Cannot store arena-referencing value from a borrowed parameter "
+        f"inside '{box_name}'."
+      )
 
   @staticmethod
   def check_use_validity(

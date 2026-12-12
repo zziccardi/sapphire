@@ -192,9 +192,8 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_match_move_drop_flag": 33993,
         "test_live_var_reassignment_destroys_old": 458,
         "test_borrowed_unwrap_single_drop": 616,
-        "test_arena_lifo_proto_destructors": 752,
-        "test_arena_reassignment_destroys_old": 394,
-        "test_struct_owned_arena_and_field_teardown": 68,
+        "test_arena_bulk_teardown_and_reassignment": 2574,
+        "test_struct_owned_arena_and_field_teardown": 968,
         "test_move_into_borrowed_call_destroys_deterministically": 337,
     },
     "generics_test.sp": {

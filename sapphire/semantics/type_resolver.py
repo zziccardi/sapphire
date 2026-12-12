@@ -251,6 +251,14 @@ class TypeResolverMixin(_TypeCheckerBase):
                 node=member.func_decl,
                 code="E_INVALID_PROTO",
               )
+            elif member.func_decl.name == "__del__":
+              self.error(
+                f"Destructor '__del__' cannot be defined on 'proto' "
+                f"'{decl.struct_name}'; arenas perform bulk teardown without "
+                "per-proto destructors (use a stack 'struct' for RAII).",
+                node=member.func_decl,
+                code="E_INVALID_PROTO",
+              )
         continue
       struct_type = self.symbol_table.lookup_type(decl.struct_name)
       if not struct_type or not isinstance(struct_type, StructType):
@@ -313,6 +321,14 @@ class TypeResolverMixin(_TypeCheckerBase):
 
         # Validate __del__ destructor and __init__ constructor
         if func_decl.name == "__del__":
+          if struct_type.is_prototype:
+            self.error(
+              f"Destructor '__del__' cannot be defined on 'proto' "
+              f"'{decl.struct_name}'; arenas perform bulk teardown without "
+              "per-proto destructors (use a stack 'struct' for RAII).",
+              node=func_decl,
+              code="E_INVALID_PROTO",
+            )
           if member.modifier == "static":
             self.error("Destructor '__del__' cannot be static.")
           if len(func_decl.parameters) > 0:
@@ -1385,7 +1401,7 @@ class TypeResolverMixin(_TypeCheckerBase):
               is_plain_stack = (
                 not is_copyable
                 and not sym.arena_dep_records
-                and not isinstance(sym.symbol_type, SharedRefType)
+                and not sym.symbol_type.is_shared_ref_lvalue_type()
               )
               if sym.is_mutable or is_plain_stack or sym.stack_borrow_symbols:
                 borrows.add(sym.name)

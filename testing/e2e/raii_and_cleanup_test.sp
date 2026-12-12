@@ -115,29 +115,25 @@ proto ArenaNode {
   var id: int;
 }
 
-impl ArenaNode {
-  func __del__() {
-    DROP_SUM = DROP_SUM * 10 + self.id;
-  }
-}
-
 struct ArenaHolder {
+  var before: Tracer;
   var arena: Arena;
   var node: ArenaNode?;
-  var res: Tracer;
+  var after: Tracer;
 }
 
 impl ArenaHolder {
   func __init__() {
+    self.before = Tracer { id = 8, slot = 1 };
     self.arena = Arena();
-    self.node = ArenaNode { id = 8 } in self.arena;
-    self.res = Tracer { id = 6, slot = 0 };
+    self.node = ArenaNode { id = 9 } in self.arena;
+    self.after = Tracer { id = 6, slot = 0 };
   }
 }
 
 @test
-func test_arena_lifo_proto_destructors(): int {
-  DROP_SUM = 0;
+func test_arena_bulk_teardown_and_reassignment(): int {
+  var total = 0;
   {
     var a = Arena();
     let n1 = ArenaNode { id = 2 } in a;
@@ -145,21 +141,12 @@ func test_arena_lifo_proto_destructors(): int {
       self.id = 5;
     };
     let n3 = ArenaNode { id = 7 } in a;
-  }
-  return DROP_SUM;
-}
-
-@test
-func test_arena_reassignment_destroys_old(): int {
-  DROP_SUM = 0;
-  {
-    var a = Arena();
-    let n1 = ArenaNode { id = 3 } in a;
+    total += n1.id * 100 + n2.id * 10 + n3.id;
     a = Arena();
-    DROP_SUM = DROP_SUM * 10 + 9;
-    let n2 = ArenaNode { id = 4 } in a;
+    let n4 = ArenaNode { id = 4 } in a;
+    total = total * 10 + n4.id;
   }
-  return DROP_SUM;
+  return total;
 }
 
 @test
@@ -167,6 +154,9 @@ func test_struct_owned_arena_and_field_teardown(): int {
   DROP_SUM = 0;
   {
     let holder = ArenaHolder();
+    if let n ?= holder.node {
+      DROP_SUM = n.id;
+    }
   }
   return DROP_SUM;
 }

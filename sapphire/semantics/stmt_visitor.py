@@ -264,7 +264,7 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
           if self._pending_guard_unwrap_freezes is not None:
             self._pending_guard_unwrap_freezes.append((name, freeze_entry))
 
-      if not is_local_borrow:
+      if not is_local_borrow and not sym.is_type_alias:
         self._check_value_ownership_transfer(expr_node, expr_type, node=node)
       ArenaChecker.validate_arena_escape(
         self.symbol_table,

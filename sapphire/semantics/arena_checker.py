@@ -180,13 +180,15 @@ class ArenaChecker:
         checker=checker,
       )
     if isinstance(type_obj, CoroutineType):
-      return ArenaChecker.type_can_hold_arena_ref(
-        type_obj.yield_type,
-        seen,
-        is_box_check=is_box_check,
-        symbol_table=symbol_table,
-        checker=checker,
-      )
+      if is_box_check:
+        return ArenaChecker.type_can_hold_arena_ref(
+          type_obj.yield_type,
+          seen,
+          is_box_check=True,
+          symbol_table=symbol_table,
+          checker=checker,
+        )
+      return True
     if isinstance(type_obj, (RefType, SharedRefType, WeakRefType)):
       return ArenaChecker.type_can_hold_arena_ref(
         type_obj.inner_type,
@@ -531,7 +533,12 @@ class ArenaChecker:
     )
     if src_keys is not None and not src_keys:
       return False
-    if src_keys is None or dst_keys is None:
+    if (
+      src_keys is None
+      or dst_keys is None
+      or "__CORO__" in dst_keys
+      or "__FUNC__" in dst_keys
+    ):
       return True
     return bool(src_keys & dst_keys)
 
@@ -1375,7 +1382,7 @@ class ArenaChecker:
     ):
       expr_type = checker.node_types.get(node)
       if expr_type is not None and not ArenaChecker.type_can_hold_arena_ref(
-        expr_type, is_box_check=True
+        expr_type
       ):
         return False
 

@@ -1414,6 +1414,147 @@ class TestSoundnessMatrix(unittest.TestCase):
     """
     self._assert_compiles(code)
 
+  # ------------------------------------------------------------------
+  # 8. Coroutine/arena escapes, proto.__del__, move-only proto fields & SharedRef
+  # ------------------------------------------------------------------
+
+  def test_coroutine_capturing_proto_cannot_escape_arena_or_be_boxed(self):
+    inner_arena_escape = """
+    proto Enemy { var hp: int; }
+    func watch(e: Enemy): Coroutine<int> { yield e.hp; }
+    func main() {
+      var escaped: Coroutine<int>? = none;
+      {
+        var a = Arena();
+        let e = Enemy { hp = 10 } in a;
+        escaped = watch(e);
+      }
+    }
+    """
+    self._assert_compile_error(inner_arena_escape, "arena")
+
+    return_arena_escape = """
+    proto Enemy { var hp: int; }
+    struct Holder { var co: Coroutine<int>; }
+    func watch(e: Enemy): Coroutine<int> { yield e.hp; }
+    func make(): Holder {
+      var a = Arena();
+      let e = Enemy { hp = 10 } in a;
+      return Holder { co = watch(e) };
+    }
+    """
+    self._assert_compile_error(return_arena_escape, "arena")
+
+    ref_box_local = """
+    proto Enemy { var hp: int; }
+    func watch(e: Enemy): Coroutine<int> { yield e.hp; }
+    func make(): Ref<Coroutine<int>> {
+      var a = Arena();
+      let e = Enemy { hp = 10 } in a;
+      return Ref(watch(e));
+    }
+    """
+    self._assert_compile_error(ref_box_local, "cannot")
+
+    ref_box_param_indirect = """
+    proto Enemy { var hp: int; }
+    func id_enemy(e: Enemy): Enemy { return e; }
+    func watch(e: Enemy): Coroutine<int> { yield e.hp; }
+    func make(e: Enemy): Ref<Coroutine<int>> {
+      return Ref(watch(id_enemy(e)));
+    }
+    """
+    self._assert_compile_error(ref_box_param_indirect, "cannot")
+
+    pure_coro_box_ok = """
+    func count_up(n: int): Coroutine<int> { yield n; }
+    func make(n: int): Ref<Coroutine<int>> {
+      return Ref(count_up(n));
+    }
+    """
+    self._assert_compiles(pure_coro_box_ok)
+
+  def test_proto_cannot_define_del_or_hold_move_only_fields(self):
+    proto_del = """
+    proto Node { var id: int; }
+    impl Node {
+      func __del__() {}
+    }
+    """
+    self._assert_compile_error(
+      proto_del, "destructor '__del__' cannot be defined on 'proto'"
+    )
+
+    generic_proto_del = """
+    proto Node<T> { var val: T; }
+    impl<T> Node<T> {
+      func __del__() {}
+    }
+    """
+    self._assert_compile_error(
+      generic_proto_del, "destructor '__del__' cannot be defined on 'proto'"
+    )
+
+    proto_with_ref = """
+    proto BadRef { var h: Ref<int>; }
+    """
+    self._assert_compile_error(proto_with_ref, "cannot contain move-only field")
+
+    proto_with_raii_struct = """
+    struct Guard { var id: int; }
+    impl Guard { func __del__() {} }
+    proto BadRaii { var g: Guard; }
+    """
+    self._assert_compile_error(
+      proto_with_raii_struct, "cannot contain move-only field"
+    )
+
+    proto_with_generic_move_only = """
+    proto Slot<T> { var item: T; }
+    func main() {
+      var a = Arena();
+      let _ = Slot<Ref<int>> { item = Ref(1) } in a;
+    }
+    """
+    self._assert_compile_error(
+      proto_with_generic_move_only, "cannot contain move-only field"
+    )
+
+  def test_shared_ref_and_optional_shared_ref_escape_in_closures_and_coros(
+    self,
+  ):
+    code = """
+    struct Config { let limit: int; }
+    struct Holder { var co: Coroutine<int>; }
+    func stream_req(c: SharedRef<Config>): Coroutine<int> {
+      yield c.limit;
+    }
+    func stream_opt(c: SharedRef<Config>?): Coroutine<int> {
+      if let cfg ?= c {
+        yield cfg.limit;
+      }
+      yield 0;
+    }
+    func make_coro_req(): Holder {
+      let c = SharedRef(Config { limit = 5 });
+      return Holder { co = stream_req(c) };
+    }
+    func make_coro_opt(): Holder {
+      let c: SharedRef<Config>? = SharedRef(Config { limit = 7 });
+      return Holder { co = stream_opt(c) };
+    }
+    func make_closure_opt(): () -> int {
+      let c: SharedRef<Config>? = SharedRef(Config { limit = 9 });
+      return () -> int {
+        if let cfg ?= c {
+          return cfg.limit;
+        }
+        return 0;
+      };
+    }
+    """
+    self._assert_compiles(code)
+
 
 if __name__ == "__main__":
   unittest.main()
