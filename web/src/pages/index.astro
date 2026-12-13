@@ -1,13 +1,12 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
-import SapphireLogo from '../components/SapphireLogo.astro';
 import { highlightCode } from '../lib/highlight';
 import { withBase } from '../lib/url';
 
 const showcaseTabs = [
   {
     id: 'traits',
-    label: 'Structs & Traits',
+    label: 'Structs & traits',
     summary:
       'Combine fields and methods from multiple structs, pass trait values without &mut/dyn boilerplate, and use named and default arguments—all checked at compile time with no runtime lookup overhead.',
     code: `struct Position {
@@ -55,7 +54,7 @@ func main() {
   },
   {
     id: 'optionals',
-    label: 'Optionals & Guard',
+    label: 'Optionals & guard',
     summary:
       'No throwable exceptions or surprise nil crashes. guard unwraps optional values safely and keeps them available in the outer scope.',
     code: `struct Player {
@@ -74,7 +73,7 @@ func heal(var target_opt: Player?, amount: int): bool {
   },
   {
     id: 'interop',
-    label: 'Host Interop & Hot-Reload',
+    label: 'Host interop & hot-reload',
     summary:
       'Bind Lua and Python host APIs directly with @extern and @export, and update running code in place with @on_reload.',
     code: `trait StrEncoder {
@@ -97,9 +96,9 @@ func handle_reload() {
   },
   {
     id: 'proto',
-    label: 'Prototypes & Arenas',
+    label: 'Prototypes & arenas',
     summary:
-      'Opt-in live prototypes inside scoped Arenas: clones inherit live updates from a base template while isolating their own changes.',
+      'Opt-in live prototypes inside scoped arenas: clones inherit live updates from a base template while isolating their own changes.',
     code: `proto Goblin {
   var health: int = 50;
   var speed: float = 4.0;
@@ -118,7 +117,7 @@ func spawn_wave() {
   },
   {
     id: 'raii',
-    label: 'Cleanup & Coroutines',
+    label: 'Cleanup & coroutines',
     summary:
       'Deterministic scope-exit cleanup via __del__, paired with statically typed Coroutine<T> generators for step-by-step logic.',
     code: `struct ScopedTimer {
@@ -220,7 +219,7 @@ sapphire test`,
 ]);
 ---
 
-<BaseLayout title="Sapphire Programming Language">
+<BaseLayout title="Sapphire programming language">
   <!-- Hero -->
   <section class="relative overflow-hidden border-b border-[var(--border-subtle)]">
     <div
@@ -231,7 +230,6 @@ sapphire test`,
         <div
           class="mb-6 inline-flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-1 text-xs font-medium text-[var(--text-secondary)] shadow-sm"
         >
-          <SapphireLogo size={16} />
           <span>Compiles to Python &amp; Lua &middot; Host interop &amp; hot-reload &middot; Native compiler on roadmap</span>
         </div>
 
@@ -256,20 +254,20 @@ sapphire test`,
             href={withBase('/playground')}
             class="inline-flex items-center gap-2 rounded-xl bg-[var(--accent-solid)] px-5 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[var(--accent-solid-hover)]"
           >
-            Try in Playground
+            Try in playground
             <span aria-hidden="true">&rarr;</span>
           </a>
           <a
             href={withBase('/docs/quickstart')}
             class="inline-flex items-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-5 py-3 text-sm font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-secondary)]"
           >
-            Quickstart Guide
+            Quick start guide
           </a>
           <a
             href={withBase('/docs/spec')}
-            class="inline-flex items-center gap-2 rounded-xl border border-transparent px-4 py-3 text-sm font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+            class="inline-flex items-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-5 py-3 text-sm font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-secondary)]"
           >
-            Read the Spec
+            Read the spec
           </a>
         </div>
       </div>
@@ -281,9 +279,9 @@ sapphire test`,
     <div class="grid gap-6 md:grid-cols-2 lg:grid-cols-4">
       <div class="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6">
         <div class="text-xs font-semibold uppercase tracking-wider text-[var(--accent-primary)]">
-          01 / Interfaces &amp; Reuse
+          01 / Interfaces &amp; reuse
         </div>
-        <h2 class="mt-2 text-lg font-bold">Fast Composition, No Class Hierarchies</h2>
+        <h2 class="mt-2 text-lg font-bold">Fast composition without class hierarchies</h2>
         <p class="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
           Compose structs directly and share behavior across types with traits—without
           deep inheritance trees, fragile up-casting, or runtime lookup overhead.
@@ -292,11 +290,11 @@ sapphire test`,
 
       <div class="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6">
         <div class="text-xs font-semibold uppercase tracking-wider text-[var(--accent-primary)]">
-          02 / Memory Safety
+          02 / Memory safety
         </div>
-        <h2 class="mt-2 text-lg font-bold">Scope-Bound Exclusivity, No Lifetimes</h2>
+        <h2 class="mt-2 text-lg font-bold">Scope-bound exclusivity without lifetimes</h2>
         <p class="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
-          Values pass read-only by default, mutations are explicitly marked with{' '}
+          Values pass read-only by default. Mutations are explicitly marked with{' '}
           <code>var</code>, and compile-time scope-bound exclusivity catches
           conflicting mutations without lifetime annotations.
         </p>
@@ -304,9 +302,9 @@ sapphire test`,
 
       <div class="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6">
         <div class="text-xs font-semibold uppercase tracking-wider text-[var(--accent-primary)]">
-          03 / Resources &amp; Iteration
+          03 / Resources &amp; iteration
         </div>
-        <h2 class="mt-2 text-lg font-bold">Automatic Cleanup &amp; Live Prototypes</h2>
+        <h2 class="mt-2 text-lg font-bold">Automatic cleanup &amp; live prototypes</h2>
         <p class="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
           Resources clean up deterministically the moment they leave scope
           (<code>__del__</code>). When you want dynamic flexibility, opt into
@@ -317,9 +315,9 @@ sapphire test`,
 
       <div class="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6">
         <div class="text-xs font-semibold uppercase tracking-wider text-[var(--accent-primary)]">
-          04 / Host Environments
+          04 / Host environments
         </div>
-        <h2 class="mt-2 text-lg font-bold">Seamless Host Interop &amp; Hot-Reload</h2>
+        <h2 class="mt-2 text-lg font-bold">Seamless host interop &amp; hot-reload</h2>
         <p class="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
           Call Lua and Python host APIs directly with <code>@extern</code> /{' '}
           <code>@export</code> (including built-in Love2D bindings), iterate
@@ -335,7 +333,7 @@ sapphire test`,
     <div class="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8">
       <div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
         <div>
-          <h2 class="text-2xl font-bold tracking-tight sm:text-3xl">Sapphire at a Glance</h2>
+          <h2 class="text-2xl font-bold tracking-tight sm:text-3xl">Sapphire at a glance</h2>
           <p class="mt-1 text-sm text-[var(--text-secondary)]">
             Explore core language constructs with static type checking and deterministic cleanup.
           </p>
@@ -393,14 +391,14 @@ sapphire test`,
 
   <!-- Built for Host Environments Spotlight -->
   <section class="border-b border-[var(--border-subtle)] py-16">
-    <div class="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
+    <div class="mx-auto max-w-[86rem] px-4 sm:px-6 lg:px-8">
       <div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
         <div class="max-w-2xl">
           <div class="text-xs font-semibold uppercase tracking-wider text-[var(--accent-primary)]">
-            Zero-Overhead Host Interop
+            Zero-overhead host interop
           </div>
           <h2 class="mt-2 text-2xl font-bold tracking-tight sm:text-3xl">
-            Built for Host Environments
+            Built for host environments
           </h2>
           <p class="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
             Model external Lua or Python APIs directly with traits,{' '}
@@ -414,7 +412,7 @@ sapphire test`,
             href={withBase('/docs/host-interop')}
             class="text-sm font-semibold text-[var(--accent-primary)] hover:underline"
           >
-            Host Interop &amp; Love2D Guide &rarr;
+            Host interop &amp; Love2D guide &rarr;
           </a>
         </div>
       </div>
@@ -427,7 +425,7 @@ sapphire test`,
               Typed Sapphire
             </span>
           </div>
-          <div class="flex-1 overflow-x-auto [&>pre]:!my-0 [&>pre]:!rounded-none [&>pre]:!border-0" set:html={hostSapphireHtml} />
+          <div class="flex flex-1 flex-col overflow-x-auto bg-[var(--bg-code)] [&>pre]:!my-0 [&>pre]:flex-1 [&>pre]:!rounded-none [&>pre]:!border-0 [&>pre]:!px-4" set:html={hostSapphireHtml} />
         </div>
 
         <div class="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
@@ -437,14 +435,14 @@ sapphire test`,
               Generated Lua
             </span>
           </div>
-          <div class="flex-1 overflow-x-auto [&>pre]:!my-0 [&>pre]:!rounded-none [&>pre]:!border-0" set:html={hostLuaHtml} />
+          <div class="flex flex-1 flex-col overflow-x-auto bg-[var(--bg-code)] [&>pre]:!my-0 [&>pre]:flex-1 [&>pre]:!rounded-none [&>pre]:!border-0 [&>pre]:!px-4" set:html={hostLuaHtml} />
         </div>
       </div>
 
       <div class="mt-6 grid gap-4 md:grid-cols-3">
         <div class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
           <h3 class="text-sm font-bold text-[var(--text-primary)]">
-            Modular <code>lib.love2d</code> Bindings
+            Modular <code>lib.love2d</code> bindings
           </h3>
           <p class="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
             Typed graphics, input, timer, and string enums catch API typos at compile
@@ -455,7 +453,7 @@ sapphire test`,
 
         <div class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
           <h3 class="text-sm font-bold text-[var(--text-primary)]">
-            In-Place <code>--dev</code> Hot-Reload
+            In-place <code>--dev</code> hot-reload
           </h3>
           <p class="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
             Watches <code>.sp</code> files, updates functions and types in place
@@ -466,7 +464,7 @@ sapphire test`,
 
         <div class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
           <h3 class="text-sm font-bold text-[var(--text-primary)]">
-            Source Maps &amp; Crash Demangling
+            Source maps &amp; crash demangling
           </h3>
           <p class="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
             Emits Source Map v3 (<code>.lua.map</code>) and hooks Love2D's error
@@ -479,8 +477,8 @@ sapphire test`,
   </section>
 
   <!-- Quickstart & Comparisons CTA -->
-  <section class="mx-auto max-w-6xl px-4 py-16 sm:px-6 lg:px-8">
-    <div class="grid gap-10 lg:grid-cols-2 lg:items-center">
+  <section class="mx-auto max-w-[86rem] px-4 py-16 sm:px-6 lg:px-8">
+    <div class="grid gap-8 lg:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)] lg:items-center">
       <div class="min-w-0">
         <h2 class="text-2xl font-bold tracking-tight sm:text-3xl">
           Built for rapid iteration today
@@ -496,37 +494,37 @@ sapphire test`,
             href={withBase('/compare/cpp')}
             class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-sm font-medium hover:border-[var(--border-strong)]"
           >
-            Sapphire vs C++
+            Sapphire vs. C++
           </a>
           <a
             href={withBase('/compare/go')}
             class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-sm font-medium hover:border-[var(--border-strong)]"
           >
-            Sapphire vs Go
+            Sapphire vs. Go
           </a>
           <a
             href={withBase('/compare/lua')}
             class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-sm font-medium hover:border-[var(--border-strong)]"
           >
-            Sapphire vs Lua
+            Sapphire vs. Lua
           </a>
           <a
             href={withBase('/compare/python')}
             class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-sm font-medium hover:border-[var(--border-strong)]"
           >
-            Sapphire vs Python
+            Sapphire vs. Python
           </a>
           <a
             href={withBase('/compare/rust')}
             class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-sm font-medium hover:border-[var(--border-strong)]"
           >
-            Sapphire vs Rust
+            Sapphire vs. Rust
           </a>
           <a
             href={withBase('/compare/swift')}
             class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-sm font-medium hover:border-[var(--border-strong)]"
           >
-            Sapphire vs Swift
+            Sapphire vs. Swift
           </a>
         </div>
       </div>
