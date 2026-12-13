@@ -146,6 +146,21 @@ class TestEmitterStateAndBuffers(unittest.TestCase):
       self.assertEqual(pt._identifier_map, {"b": "_MOD.b"})
     self.assertEqual(pt._identifier_map, {"a": "_MOD.a", "b": "_MOD.b"})
 
+  def test_function_frame_isolates_pending_destroy_and_match_node(self):
+    pt = PythonTranspiler()
+    sentinel = object()
+    pt.state.pending_destroy_moved_vars = ["r"]
+    pt.state.current_match_node = sentinel
+
+    with pt.scoped_function_state():
+      self.assertEqual(pt.state.pending_destroy_moved_vars, [])
+      self.assertIsNone(pt.state.current_match_node)
+      pt.state.pending_destroy_moved_vars = ["inner_r"]
+      pt.state.current_match_node = object()
+
+    self.assertEqual(pt.state.pending_destroy_moved_vars, ["r"])
+    self.assertIs(pt.state.current_match_node, sentinel)
+
 
 if __name__ == "__main__":
   unittest.main()

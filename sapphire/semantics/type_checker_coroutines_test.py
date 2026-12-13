@@ -744,6 +744,22 @@ class TestTypeCheckerCoroutines(TypeCheckerTestBase, unittest.TestCase):
     }
     """)
 
+  def test_pyg19_reject_var_params_on_coroutines(self):
+    """PYG-19: var params on Coroutine<T>-returning callables are rejected."""
+    snippets = [
+      "func gen(var x: int): Coroutine<int> { x += 1; yield x; }",
+      "func gen<T>(var x: T): Coroutine<T> { yield x; }",
+      (
+        "struct S { var v: int; }\n"
+        "impl S { func gen(var x: int): Coroutine<int> { yield x; } }"
+      ),
+      "trait Gen { func gen(var x: int): Coroutine<int>; }",
+    ]
+    for code in snippets:
+      with self.assertRaises(SemanticError, msg=code) as ctx:
+        self._check(code)
+      self.assertIn("cannot be declared 'var'", str(ctx.exception))
+
 
 if __name__ == "__main__":
   unittest.main()

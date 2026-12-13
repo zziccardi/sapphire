@@ -129,8 +129,10 @@ class FunctionFrame:
   var_branch_depth: dict[str, int]
   pending_null_vars: list[str]
   pending_unconditional_null_vars: list[str]
+  pending_destroy_moved_vars: list[str]
   branch_depth: int
   current_match_target: str | None
+  current_match_node: Any
   current_match_done_flag: str | None
   match_loop_depth: int
   unwrap_writebacks: dict[str, Any]
@@ -150,8 +152,10 @@ class FunctionFrame:
       var_branch_depth=state.var_branch_depth,
       pending_null_vars=state.pending_null_vars,
       pending_unconditional_null_vars=state.pending_unconditional_null_vars,
+      pending_destroy_moved_vars=state.pending_destroy_moved_vars,
       branch_depth=state.branch_depth,
       current_match_target=state.current_match_target,
+      current_match_node=state.current_match_node,
       current_match_done_flag=state.current_match_done_flag,
       match_loop_depth=state.match_loop_depth,
       unwrap_writebacks=state.unwrap_writebacks,
@@ -170,8 +174,10 @@ class FunctionFrame:
     state.var_branch_depth = {}
     state.pending_null_vars = []
     state.pending_unconditional_null_vars = []
+    state.pending_destroy_moved_vars = []
     state.branch_depth = 0
     state.current_match_target = None
+    state.current_match_node = None
     state.current_match_done_flag = None
     state.match_loop_depth = 0
     state.unwrap_writebacks = {}
@@ -186,8 +192,10 @@ class FunctionFrame:
     state.pending_unconditional_null_vars = (
       self.pending_unconditional_null_vars
     )
+    state.pending_destroy_moved_vars = self.pending_destroy_moved_vars
     state.branch_depth = self.branch_depth
     state.current_match_target = self.current_match_target
+    state.current_match_node = self.current_match_node
     state.current_match_done_flag = self.current_match_done_flag
     state.match_loop_depth = self.match_loop_depth
     state.unwrap_writebacks = self.unwrap_writebacks
