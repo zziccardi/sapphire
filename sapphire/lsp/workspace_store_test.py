@@ -64,6 +64,22 @@ class WorkspaceStoreTest(unittest.TestCase):
     self.assertNotIn(open_uri, store.node_types_cache)
     self.assertNotIn(open_uri, store.symbol_table_cache)
 
+  def test_percent_encoded_uri_normalization(self):
+    raw_uri = "file:///tmp/my folder/a.sp"
+    enc_uri = "file:///tmp/my%20folder/a.sp"
+    ws = FakeWorkspace({raw_uri: "func main() {}"})
+    store = WorkspaceStore(lambda: ws)
+
+    self.assertTrue(store.is_open(raw_uri))
+    self.assertTrue(store.is_open(enc_uri))
+
+    ast = ProgramNode([], [], [])
+    store.update_analysis(enc_uri, ast, {}, object(), mtime_key=(1, 10))
+    self.assertIn(raw_uri, store.ast_cache)
+    self.assertIs(store.ast_cache.get(raw_uri), ast)
+    store.evict(raw_uri)
+    self.assertNotIn(enc_uri, store.ast_cache)
+
 
 if __name__ == "__main__":
   unittest.main()

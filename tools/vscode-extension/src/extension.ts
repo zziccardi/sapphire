@@ -8,6 +8,8 @@ import {
 } from 'vscode-languageclient/node';
 
 let client: LanguageClient | undefined;
+let disposed = false;
+let lifecycleQueue: Promise<void> = Promise.resolve();
 
 function resolveServerCwd(): string | undefined {
   const workspaceFolders = vscode.workspace.workspaceFolders;
@@ -21,10 +23,22 @@ function resolveServerCwd(): string | undefined {
   return undefined;
 }
 
+function stopCurrentClient(): Promise<void> {
+  const activeClient = client;
+  client = undefined;
+  if (!activeClient) {
+    return Promise.resolve();
+  }
+  return Promise.resolve(activeClient.stop()).catch(() => undefined);
+}
+
 function startClient(
   watcher: vscode.FileSystemWatcher,
   outputChannel: vscode.OutputChannel
 ): void {
+  if (disposed) {
+    return;
+  }
   const config = vscode.workspace.getConfiguration('sapphire');
   const lspPath = config.get<string>('lsp.path', 'sapphire');
   const cwd = resolveServerCwd();
@@ -71,20 +85,21 @@ function startClient(
 }
 
 export function activate(context: vscode.ExtensionContext) {
+  disposed = false;
+  lifecycleQueue = Promise.resolve();
   const watcher = vscode.workspace.createFileSystemWatcher('**/*.sp');
   const outputChannel = vscode.window.createOutputChannel(
     'Sapphire Language Server'
   );
   const configDisposable = vscode.workspace.onDidChangeConfiguration((e) => {
     if (e.affectsConfiguration('sapphire.lsp.path')) {
-      const prev = client;
-      client = undefined;
-      const restart = () => startClient(watcher, outputChannel);
-      if (prev) {
-        Promise.resolve(prev.stop()).finally(restart);
-      } else {
-        restart();
-      }
+      lifecycleQueue = lifecycleQueue
+        .then(() => stopCurrentClient())
+        .then(() => {
+          if (!disposed) {
+            startClient(watcher, outputChannel);
+          }
+        });
     }
   });
 
@@ -96,10 +111,10 @@ export function activate(context: vscode.ExtensionContext) {
 }
 
 export function deactivate(): Thenable<void> | undefined {
+  disposed = true;
   if (!client) {
     return undefined;
   }
-  const activeClient = client;
-  client = undefined;
-  return activeClient.stop();
+  lifecycleQueue = lifecycleQueue.then(() => stopCurrentClient());
+  return lifecycleQueue;
 }

@@ -299,6 +299,82 @@ class TestLSPDiagnosticsAndCodeActions(unittest.TestCase):
     )
     self.assertEqual(self._quick_fixes(ls, uri, [ext_trait_diag]), [])
 
+  def test_quick_fix_scoping_generics_comments_and_multiline_params(self):
+    # 1. Cross-function `let x` must NOT be edited when diagnosing param `x`
+    src_param = (
+      "func other() {\n"
+      "  let x = 1;\n"
+      "  print(String.from(x));\n"
+      "}\n"
+      "func bump(x: int) {\n"
+      "  x = 2;\n"
+      "}\n"
+    )
+    fixed_param = self._assert_fix_compiles_cleanly(
+      src_param, "Make parameter 'x' mutable"
+    )
+    self.assertIn("  let x = 1;\n", fixed_param)
+    self.assertIn("func bump(var x: int)", fixed_param)
+
+    # 2. Generic method `func set<T>` must be edited, not preceding `func helper()`
+    src_gen = (
+      "struct Box { var v: int; }\n"
+      "impl Box {\n"
+      "  func helper(): int { return self.v; }\n"
+      "  func set<T>(x: int) {\n"
+      "    self.v = x;\n"
+      "  }\n"
+      "}\n"
+    )
+    fixed_gen = self._assert_fix_compiles_cleanly(
+      src_gen, "Make method mutable"
+    )
+    self.assertIn("  func helper(): int", fixed_gen)
+    self.assertIn("  var func set<T>(x: int)", fixed_gen)
+
+    # 3. Comment containing `= b` must NOT receive `move ` insertion
+    src_comment = (
+      "struct Res { var id: int; }\n"
+      "impl Res { func __del__() {} }\n"
+      "func main() {\n"
+      "  var arr: [Res] = [];\n"
+      "  let b = Res { id = 1 };\n"
+      "  arr.push(b); // x = b\n"
+      "}\n"
+    )
+    fixed_comment = self._assert_fix_compiles_cleanly(
+      src_comment, "Insert 'move ' before 'b'"
+    )
+    self.assertIn("arr.push(move b); // x = b", fixed_comment)
+
+    # 4. Multi-line parameters and multi-var `let a, b` declarations
+    src_multi = (
+      "func pair(): int, int { return 1, 2; }\n"
+      "func f(\n"
+      "  a: int,\n"
+      "  b: int\n"
+      ") {\n"
+      "  b = 5;\n"
+      "}\n"
+    )
+    fixed_multi = self._assert_fix_compiles_cleanly(
+      src_multi, "Make parameter 'b' mutable"
+    )
+    self.assertIn("  var b: int\n", fixed_multi)
+
+    src_mvar = (
+      "func pair(): int, int { return 1, 2; }\n"
+      "func main() {\n"
+      "  let a, b = pair();\n"
+      "  b = 3;\n"
+      "  print(String.from(a + b));\n"
+      "}\n"
+    )
+    fixed_mvar = self._assert_fix_compiles_cleanly(
+      src_mvar, "Change 'let b' to 'var b'"
+    )
+    self.assertIn("  var a, b = pair();", fixed_mvar)
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -532,6 +532,116 @@ class TestDefinitionProvider(unittest.TestCase):
         DefinitionProvider._locate_in_ast_cache(mock_ls, SimpleNamespace())
     )
 
+  def test_local_param_shadows_top_level_var_decl(self):
+    import tempfile
+    from pathlib import Path
+
+    from testing.test_utils import FakeWorkspace
+
+    src = (
+      "let x: int = 1;\n"
+      "struct Player { let hp: int; }\n"
+      "func hit(x: Player): int {\n"
+      "  return x.hp;\n"
+      "}\n"
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+      uri = Path(tmp, "shadow.sp").as_uri()
+      ws = FakeWorkspace({uri: src})
+      ls = SapphireLanguageServer("test-lsp", "0.1.0", workspace=ws)
+      ls.text_document_publish_diagnostics = MagicMock()
+      validate_source(ls, uri, src)
+
+      params = DefinitionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=3, character=9),
+      )
+      loc = DefinitionProvider.provide_definition(ls, params)
+      self.assertIsNotNone(loc)
+      assert loc is not None
+      self.assertEqual(loc.range.start.line, 2)
+
+  def test_reexported_symbol_preserves_original_file_uri(self):
+    import tempfile
+    from pathlib import Path
+
+    from testing.test_utils import FakeWorkspace
+
+    with tempfile.TemporaryDirectory() as tmp:
+      a_path = Path(tmp, "a.sp")
+      b_path = Path(tmp, "b.sp")
+      c_path = Path(tmp, "c.sp")
+      a_src = "export { bar }\nfunc bar(): int {\n  return 42;\n}\n"
+      b_src = "import a;\nexport { a.bar }\n"
+      c_src = "import b;\nfunc main(): int {\n  return b.bar();\n}\n"
+      a_path.write_text(a_src, encoding="utf-8")
+      b_path.write_text(b_src, encoding="utf-8")
+      c_path.write_text(c_src, encoding="utf-8")
+
+      c_uri = c_path.as_uri()
+      ws = FakeWorkspace({c_uri: c_src})
+      ls = SapphireLanguageServer("test-lsp", "0.1.0", workspace=ws)
+      ls.text_document_publish_diagnostics = MagicMock()
+      validate_source(ls, c_uri, c_src)
+
+      params = DefinitionParams(
+        text_document=TextDocumentIdentifier(uri=c_uri),
+        position=Position(line=2, character=11),
+      )
+      loc = DefinitionProvider.provide_definition(ls, params)
+      self.assertIsNotNone(loc)
+      assert loc is not None
+      self.assertEqual(loc.uri, a_path.as_uri())
+      self.assertEqual(loc.range.start.line, 1)
+
+  def test_unsaved_open_buffer_updates_dependent_diagnostics(self):
+    import tempfile
+    from pathlib import Path
+
+    from lsprotocol.types import (
+      DidChangeTextDocumentParams,
+      VersionedTextDocumentIdentifier,
+    )
+
+    from sapphire.lsp.server import did_change
+    from testing.test_utils import FakeWorkspace
+
+    with tempfile.TemporaryDirectory() as tmp:
+      a_path = Path(tmp, "a.sp")
+      d_path = Path(tmp, "d.sp")
+      a_disk = "export { foo }\nfunc foo(): int { return 1; }\n"
+      d_src = "import a;\nfunc main(): int { return a.bar(); }\n"
+      a_path.write_text(a_disk, encoding="utf-8")
+      d_path.write_text(d_src, encoding="utf-8")
+
+      a_uri = a_path.as_uri()
+      d_uri = d_path.as_uri()
+      ws = FakeWorkspace({a_uri: a_disk, d_uri: d_src})
+      ls = SapphireLanguageServer("test-lsp", "0.1.0", workspace=ws)
+      published: dict[str, list] = {}
+      ls.text_document_publish_diagnostics = MagicMock(
+        side_effect=lambda p: published.__setitem__(p.uri, p.diagnostics)
+      )
+
+      validate_source(ls, d_uri, d_src)
+      self.assertTrue(published[d_uri], "Expected missing 'bar' error initially")
+
+      # Update a.sp in memory ONLY (disk still lacks bar())
+      a_edited = (
+        "export { foo, bar }\n"
+        "func foo(): int { return 1; }\n"
+        "func bar(): int { return 2; }\n"
+      )
+      ws.text_documents[a_uri].source = a_edited
+      did_change(
+        ls,
+        DidChangeTextDocumentParams(
+          text_document=VersionedTextDocumentIdentifier(uri=a_uri, version=2),
+          content_changes=[],
+        ),
+      )
+      self.assertEqual(published[d_uri], [])
+
 
 if __name__ == "__main__":
   unittest.main()

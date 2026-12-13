@@ -202,6 +202,7 @@ def _find_decl_in_stmts(
 def find_local_decl(ast: Any, name: str, line: int) -> ASTNode | None:
   """Finds local variable or parameter declaration in AST containing line."""
   declarations = ast.declarations if isinstance(ast, ProgramNode) else []
+  top_level_match: ASTNode | None = None
   for decl in declarations:
     if isinstance(decl, FuncDeclNode):
       s_start = decl.start_line
@@ -239,9 +240,9 @@ def find_local_decl(ast: Any, name: str, line: int) -> ASTNode | None:
               if p.name == name:
                 return p  # pragma: no cover
     elif isinstance(decl, VarDeclNode):
-      if decl.name == name or name in decl.names:
-        return decl  # pragma: no cover
-  return None
+      if top_level_match is None and (decl.name == name or name in decl.names):
+        top_level_match = decl  # pragma: no cover
+  return top_level_match
 
 
 def _decl_name(node: ASTNode) -> str | None:
@@ -303,7 +304,7 @@ class DefinitionProvider:
           member_name
         ) or sub_sym_table.lookup_type(member_name)
         target_ast = cls._extract_decl_ast(exp_sym)
-      if target_ast is not None:
+      if target_ast is not None and not getattr(target_ast, "file_uri", None):
         target_ast.file_uri = mod_uri
     return target_ast
 

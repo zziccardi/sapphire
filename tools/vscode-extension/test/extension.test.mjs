@@ -119,4 +119,20 @@ describe('extension.ts', () => {
     assert.equal(mockState.stopCalled, true);
     assert.equal(deactivate(), undefined);
   });
+
+  it('should not spawn an orphaned client if deactivate runs during config restart', async () => {
+    mockState.workspaceFolders = [{ uri: { fsPath: '/mock/workspace' } }];
+    activate({ subscriptions: [] });
+    mockState.config['lsp.path'] = '/later/sapphire';
+    for (const listener of mockState.configListeners) {
+      listener({ affectsConfiguration: (k) => k === 'sapphire.lsp.path' });
+    }
+    const stopPromise = deactivate();
+    if (stopPromise) {
+      await stopPromise;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    assert.equal(mockState.clientInstance.serverOptions.run.command, 'sapphire');
+    assert.equal(deactivate(), undefined);
+  });
 });

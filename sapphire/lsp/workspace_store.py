@@ -3,9 +3,58 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from typing import Any
+from typing import Any, TypeVar
+from urllib.parse import unquote
+
+from pygls.uris import from_fs_path, to_fs_path
 
 from sapphire.parser.ast import ProgramNode
+
+_V = TypeVar("_V")
+
+
+def normalize_uri(uri: str) -> str:
+  """Normalizes file:// URIs so percent-encoded and unquoted forms match."""
+  if not isinstance(uri, str) or not uri:
+    return uri
+  if uri.startswith("file://"):
+    fs_path = to_fs_path(uri)
+    if fs_path:
+      # Normalize Windows drive letters (e.g. c:\ -> C:\) and path separators.
+      if len(fs_path) >= 2 and fs_path[1] == ":" and fs_path[0].isalpha():
+        fs_path = fs_path[0].upper() + fs_path[1:]
+      canonical = from_fs_path(fs_path)
+      if canonical:
+        return canonical
+    return unquote(uri)
+  return uri
+
+
+class NormalizedUriDict(dict[str, _V]):
+  """Dictionary keyed by canonicalized document URIs."""
+
+  def __getitem__(self, key: str) -> _V:
+    return super().__getitem__(normalize_uri(key))
+
+  def __setitem__(self, key: str, value: _V) -> None:
+    super().__setitem__(normalize_uri(key), value)
+
+  def __delitem__(self, key: str) -> None:
+    super().__delitem__(normalize_uri(key))
+
+  def __contains__(self, key: object) -> bool:
+    if isinstance(key, str):
+      return super().__contains__(normalize_uri(key))
+    return False
+
+  def get(self, key: str, default: Any = None) -> Any:
+    return super().get(normalize_uri(key), default)
+
+  def pop(self, key: str, *args: Any) -> Any:
+    return super().pop(normalize_uri(key), *args)
+
+  def setdefault(self, key: str, default: Any = None) -> Any:
+    return super().setdefault(normalize_uri(key), default)
 
 
 class WorkspaceStore:
@@ -13,11 +62,11 @@ class WorkspaceStore:
 
   def __init__(self, workspace_getter: Callable[[], Any]) -> None:
     self._get_workspace = workspace_getter
-    self.tokens_cache: dict[str, list[int]] = {}
-    self.ast_cache: dict[str, ProgramNode] = {}
-    self.node_types_cache: dict[str, dict[Any, Any]] = {}
-    self.symbol_table_cache: dict[str, Any] = {}
-    self.mtime_cache: dict[str, tuple[int, int]] = {}
+    self.tokens_cache: dict[str, list[int]] = NormalizedUriDict()
+    self.ast_cache: dict[str, ProgramNode] = NormalizedUriDict()
+    self.node_types_cache: dict[str, dict[Any, Any]] = NormalizedUriDict()
+    self.symbol_table_cache: dict[str, Any] = NormalizedUriDict()
+    self.mtime_cache: dict[str, tuple[int, int]] = NormalizedUriDict()
 
   def is_open(self, uri: str) -> bool:
     """Returns True when *uri* is currently open in the editor workspace."""
@@ -25,7 +74,16 @@ class WorkspaceStore:
     if workspace is None:
       return False
     open_docs = getattr(workspace, "text_documents", None)
-    return isinstance(open_docs, dict) and uri in open_docs
+    if not isinstance(open_docs, dict):
+      return False
+    if uri in open_docs:
+      return True
+    target = normalize_uri(uri)
+    return any(
+      normalize_uri(doc_key) == target
+      or normalize_uri(getattr(doc, "uri", "")) == target
+      for doc_key, doc in open_docs.items()
+    )
 
   def invalidate_mtime(self, uri: str) -> None:
     """Clears the on-disk stat cache entry for *uri*."""
