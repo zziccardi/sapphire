@@ -1429,6 +1429,541 @@ func main() {
       self.assertEqual(outputs["python"], expected)
       self.assertEqual(outputs["lua"], expected)
 
+  def test_base_init_var_lvalue_forms_parity(self):
+    code = """
+    var g_count: int = 10;
+
+    struct Holder {
+      var v: int;
+    }
+
+    struct Base {
+      var snapped: int;
+    }
+    impl Base {
+      func __init__(var target: int, delta: int = 5) {
+        target = target + delta;
+        self.snapped = target;
+      }
+    }
+
+    struct ChildGlobal: Base {
+      var tag: int;
+    }
+    impl ChildGlobal {
+      func __init__() : Base(g_count) {
+        self.tag = 1;
+      }
+    }
+
+    struct ChildMember: Base {
+      var tag: int;
+    }
+    impl ChildMember {
+      func __init__(var h: Holder) : Base(delta = 7, target = h.v) {
+        self.tag = 2;
+      }
+    }
+
+    struct ChildIndex: Base {
+      var tag: int;
+    }
+    impl ChildIndex {
+      func __init__(var arr: [int], idx: int) : Base(arr[idx], 3) {
+        self.tag = 3;
+      }
+    }
+
+    struct ChildMap: Base {
+      var tag: int;
+    }
+    impl ChildMap {
+      func __init__(var m: [String: int], k: String) : Base(m[k], 4) {
+        self.tag = 4;
+      }
+    }
+
+    struct OptBase {
+      var had: bool;
+    }
+    impl OptBase {
+      func __init__(var opt: int?) {
+        self.had = opt != none;
+        opt = 99;
+      }
+    }
+
+    struct ChildOptRval: OptBase {
+      var ok: bool;
+    }
+    impl ChildOptRval {
+      func __init__() : OptBase(none) {
+        self.ok = true;
+      }
+    }
+
+    func run_test(): String {
+      let cg = ChildGlobal();
+      var h = Holder { v = 20 };
+      let cm = ChildMember(h);
+      var arr = [100, 200];
+      let ci = ChildIndex(arr, 1);
+      var m: [String: int] = {"k": 50};
+      let cmap = ChildMap(m, "k");
+      let co = ChildOptRval();
+      return f"{g_count},{cg.snapped}|{h.v},{cm.snapped}|{arr[1]},{ci.snapped}|{m[\"k\"]},{cmap.snapped}|{co.had},{co.ok}";
+    }
+
+    export { run_test }
+    """
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(py_val, "15,15|27,27|203,203|54,54|false,true")
+
+  def test_coroutine_methods_and_early_return_del_parity(self):
+    code = """
+    var del_log: [String] = [];
+
+    struct Inner {
+      var label: String;
+    }
+    impl Inner {
+      func __del__() {
+        del_log.push(self.label);
+      }
+    }
+
+    struct Outer {
+      var skip: bool;
+      var inner: Inner;
+    }
+    impl Outer {
+      func __del__() {
+        if self.skip {
+          del_log.push("early");
+          return;
+        }
+        del_log.push("full");
+      }
+
+      static func gen_nums(n: int = 2): Coroutine<int> {
+        var i = 0;
+        while i < n {
+          yield i + 1;
+          i += 1;
+        }
+      }
+
+      func gen_empty(): Coroutine<int> {
+        if false {
+          return;
+        }
+      }
+    }
+
+    func run_test(): String {
+      var c1 = Outer.gen_nums();
+      let a = c1.step() ?? -1;
+      let b = c1.step() ?? -1;
+      {
+        let o1 = Outer { skip = true, inner = Inner { label = "i1" } };
+        var c2 = o1.gen_empty();
+        let e = c2.step() ?? -9;
+        del_log.push(f"e:{e}");
+      }
+      {
+        let o2 = Outer { skip = false, inner = Inner { label = "i2" } };
+        del_log.push(f"o2:{o2.skip}");
+      }
+      return f"{a},{b}|" + del_log.join(",");
+    }
+
+    export { run_test }
+    """
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(py_val, "1,2|e:-9,early,i1,o2:false,full,i2")
+
+  def test_fstring_join_clone_opt_chain_and_lifting_parity(self):
+    code = """
+    proto Item {
+      var name: String;
+      var score: int;
+    }
+
+    struct Service {
+      var mult: int;
+    }
+    impl Service {
+      func combine(a: int, b: int): int {
+        return a * self.mult + b;
+      }
+    }
+
+    var order: [String] = [];
+
+    func side(tag: String, val: int): int {
+      order.push(tag);
+      return val;
+    }
+
+    func run_test(): String {
+      var arena = Arena();
+      let base = Item { name = "raw", score = 10 } in arena;
+      let cloned = clone base { self.score = 42; } in arena;
+
+      // f-string with backslash / nested quotes forces "".join([...]) path in Python
+      let opt_v: int? = 7;
+      let q = f"val=\\"{cloned.name}\\"|{cloned.score}|{opt_v}";
+
+      // Optional chaining with reordered named args & field access
+      let svc: Service? = Service { mult = 10 };
+      let nil_svc: Service? = none;
+      let r1 = svc?.combine(b = side("b", 3), a = side("a", 2)) ?? -1;
+      let r2 = nil_svc?.combine(b = 1, a = 2) ?? -1;
+      let m1 = svc?.mult ?? -1;
+      let m2 = nil_svc?.mult ?? -1;
+
+      // Eval-order hoisting with lifted match + non-trivial sibling
+      let sum_ord = side("lhs", 10) + match 1 { 1 -> side("rhs", 5), ... -> 0 };
+
+      // Loop-local var mutated by closures across iterations
+      var results: [int] = [];
+      for i in range(3) {
+        var acc = i * 10;
+        let bump = () -> int {
+          acc += 1;
+          return acc;
+        };
+        acc += 2;
+        results.push(bump());
+      }
+      let c_out = f"{results[0]},{results[1]},{results[2]}";
+
+      return f"{q}|{r1},{r2},{m1},{m2}|{sum_ord}|{order.join(\",\")}|{c_out}";
+    }
+
+    export { run_test }
+    """
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(
+      py_val,
+      'val="raw"|42|7|23,-1,10,-1|15|b,a,lhs,rhs|3,13,23',
+    )
+
+  def test_loop_closure_control_flow_boxing_and_copy_forms_parity(self):
+    code = """
+    struct FlatPt {
+      var x: int;
+      var y: int;
+    }
+
+    struct Calc {
+      var base: int;
+    }
+    impl Calc {
+      func add_pair(a: int, b: int): int {
+        return self.base + a * 10 + b;
+      }
+    }
+
+    func inc_var(var v: int) {
+      v += 5;
+    }
+
+    func run_test(): String {
+      var out: [int] = [];
+      let m: [String: int] = {"a": 1, "b": 2};
+      for i in range(2) {
+        var opt: int? = i + 1;
+        var cnt: int = i * 10;
+        let run_iter = () -> int {
+          if var v ?= opt {
+            v += 10;
+          } else {
+            return -1;
+          }
+          guard var g ?= opt; g > 0 else {
+            return -2;
+          }
+          var sum = 0;
+          for k, val in m {
+            sum += val;
+          }
+          inc_var(cnt);
+          return g + cnt + sum;
+        };
+        out.push(run_iter());
+      }
+
+      // Simple inline optional-chaining call (not lifted) with reordered named args
+      let c_opt: Calc? = Calc { base = 1 };
+      let c_nil: Calc? = none;
+      let r_ok = c_opt?.add_pair(b = 3, a = 2) ?? -1;
+      let r_nil = c_nil?.add_pair(b = 3, a = 2) ?? -1;
+
+      // Backslash inside f-string interpolation forces Python "".join([...]) fallback
+      let multiline = "a\\nb\\nc";
+      let joined = f"lines={multiline.split(\"\\n\").size()}|s={\"ok\"}|o={c_opt?.base ?? 0}";
+
+      // Explicit copy forms (flat array, flat map, flat struct, optional array)
+      let arr = [1, 2];
+      var arr_cp = copy arr;
+      arr_cp.push(3);
+      let mp: [String: int] = {"x": 9};
+      var mp_cp = copy mp;
+      mp_cp["y"] = 8;
+      let pt = FlatPt { x = 4, y = 5 };
+      var pt_cp = copy pt;
+      pt_cp.x = 99;
+      let opt_arr: [int]? = [7];
+      let opt_cp = copy opt_arr;
+      let opt_sz = opt_cp?.size() ?? 0;
+
+      return f"{out[0]},{out[1]}|{r_ok},{r_nil}|{joined}|{arr.size()},{arr_cp.size()}|{mp.size()},{mp_cp.size()}|{pt.x},{pt_cp.x}|{opt_sz}";
+    }
+
+    export { run_test }
+    """
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(
+      py_val,
+      "19,30|24,-1|lines=3|s=ok|o=1|2,3|1,2|4,99|1",
+    )
+
+  def test_optional_cast_move_lift_and_cross_module_init_parity(self):
+    code = """
+    struct Token {
+      var id: int;
+    }
+    impl Token {
+      func __del__() {}
+    }
+
+    func consume_and_add(t: Token, bonus: int): int {
+      return t.id + bonus;
+    }
+
+    func run_test(): String {
+      let i_none: int? = none as int?;
+      let i_nested_none: int?? = none as int??;
+      let i_from_int: int? = 7 as int?;
+      let f_from_int: float? = 7 as float?;
+      let trunc_pos: int = 3.9 as int;
+      let trunc_neg: int = -2.7 as int;
+      let nested_is_none = i_nested_none == none;
+
+      let tok = Token { id = 10 };
+      let total = consume_and_add(
+        move tok,
+        match 2 { 2 -> 5, ... -> 0 }
+      );
+      let f_val = (f_from_int ?? 0.0) + 0.5;
+      let out = (
+        f"{i_none ?? -99},{i_from_int ?? -99},{f_val},"
+        + f"{trunc_pos},{trunc_neg}"
+      );
+      return f"{out}|{nested_is_none}|{total}";
+    }
+
+    export { run_test }
+    """
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(py_val, "-99,7,7.5,3,-2|true|15")
+
+    # Cross-module struct inheritance with custom __init__
+    with tempfile.TemporaryDirectory() as tmp:
+      base_sp = os.path.join(tmp, "base_mod.sp")
+      child_sp = os.path.join(tmp, "child_main.sp")
+      with open(base_sp, "w", encoding="utf-8") as fh:
+        fh.write(
+          "export { Base }\n"
+          "struct Base {\n"
+          "  var x: int = 10;\n"
+          "}\n"
+          "impl Base {\n"
+          "  func __init__(start: int = 10) {\n"
+          "    self.x = start;\n"
+          "  }\n"
+          "}\n"
+        )
+      with open(child_sp, "w", encoding="utf-8") as fh:
+        fh.write(
+          "import base_mod;\n"
+          "struct Child: base_mod.Base {\n"
+          "  var y: int = 20;\n"
+          "}\n"
+          "impl Child {\n"
+          "  func __init__(a: int, b: int) : base_mod.Base(a) {\n"
+          "    self.y = b;\n"
+          "  }\n"
+          "}\n"
+          "func main() {\n"
+          "  let c = Child(7, 8);\n"
+          '  print(f"{c.x},{c.y}");\n'
+          "}\n"
+        )
+      from sapphire.code_gen.transpiler import transpile_file
+
+      outputs: dict[str, str] = {}
+      for target in ("python", "lua"):
+        transpile_file(child_sp, target=target)
+        proc = subprocess.run(
+          [
+            sys.executable,
+            "-m",
+            "sapphire.cli.sapphire",
+            "run",
+            child_sp,
+            "-t",
+            target,
+          ],
+          capture_output=True,
+          text=True,
+          check=True,
+        )
+        outputs[target] = proc.stdout.strip()
+      self.assertEqual(outputs["python"], "7,8")
+      self.assertEqual(outputs["lua"], "7,8")
+
+  def test_emitter_value_copy_lambda_expr_and_static_coro_parity(self):
+    """Covers f-string join fallback, lambdas with ??/ternary/optional-chain,
+    reordered constructor eval order, ?? value-copy semantics, uninitialized
+    module var, and static coroutine methods across Python and Lua.
+    """
+    code = r"""
+    var SEQ: int = 0;
+    var MOD_UNINIT: int;
+
+    func next_seq(): int {
+      SEQ += 1;
+      return SEQ;
+    }
+
+    func tag(label: String, n: int): String {
+      return f"{label}:{n}";
+    }
+
+    struct Pair {
+      var a: int = 0;
+      var b: int = 0;
+    }
+
+    impl Pair {
+      func __init__(a: int, b: int) {
+        self.a = a;
+        self.b = b;
+      }
+
+      func combine(first: int, second: int): int {
+        return self.a * 100 + self.b * 10 + first * 2 + second;
+      }
+
+      static func ticks(start: int): Coroutine<int> {
+        SEQ += start;
+        yield SEQ;
+        SEQ += 1;
+        yield SEQ;
+      }
+
+      static func empty_coro(): Coroutine<int> {
+        if false {
+          yield 0;
+        }
+      }
+    }
+
+    struct Outer {
+      var arr: [int] = [1, 2];
+    }
+
+    func run_test(): String {
+      // 1. Reordered named constructor args preserve LTR eval order
+      let p = Pair(b = next_seq(), a = next_seq());
+
+      // 2. Lambdas with ??, ternary, and optional chaining
+      let l_coal = (v: int?) -> int { return v ?? 99; };
+      let l_coal2 = (v: int??) -> int? { return v ?? 55; };
+      let l_tern = (c: bool) -> int { return c ? 11 : 22; };
+      let l_opt = (bp: Pair?) -> int? {
+        return bp?.combine(second = next_seq(), first = next_seq());
+      };
+      let l_opt_simple = (bp: Pair?) -> int? {
+        return bp?.combine(1, 2);
+      };
+
+      let opt_p: Pair? = Pair(1, 2);
+      let nil_p: Pair? = none;
+      let r_opt1 = l_opt(opt_p) ?? -1;
+      let r_opt2 = l_opt(nil_p) ?? -1;
+      let r_opt3 = l_opt_simple(opt_p) ?? -1;
+      let r_c1 = l_coal(none);
+      let r_c2 = l_coal2(none) ?? -1;
+      let r_t1 = l_tern(true);
+      let r_t2 = l_tern(false);
+
+      // 3. ?? value-copy semantics for arrays, maps, flat & nested structs
+      var base_arr: [int] = [1, 2];
+      var base_nested: [[int]] = [[3]];
+      var base_map: Map<String, int> = {"k": 5};
+      var base_nested_map: Map<String, [int]> = {"m": [6]};
+      var base_pair = Pair(4, 5);
+      var base_outer = Outer { arr = [8] };
+
+      let opt_arr: [int]? = none;
+      let opt_nested: [[int]]? = none;
+      let opt_map: Map<String, int>? = none;
+      let opt_nested_map: Map<String, [int]>? = none;
+      let opt_pair: Pair? = none;
+      let opt_outer: Outer? = none;
+
+      var c_arr = opt_arr ?? copy base_arr;
+      c_arr.push(9);
+      var c_nested = opt_nested ?? copy base_nested;
+      c_nested[0].push(9);
+      var c_map = opt_map ?? copy base_map;
+      c_map["k"] = 99;
+      var c_nmap = opt_nested_map ?? copy base_nested_map;
+      c_nmap["m"].push(9);
+      var c_pair = opt_pair ?? copy base_pair;
+      c_pair.a = 99;
+      var c_outer = opt_outer ?? copy base_outer;
+      c_outer.arr.push(9);
+
+      // 4. f-string with double-quoted call inside interpolation (join path)
+      let opt_num: int? = 7;
+      let plain_str: String = "ok";
+      let joined = f"hdr {tag("x", 1)} {plain_str} {123} {opt_num}";
+
+      // 5. Static coroutines (with args + global mutation, and empty coro)
+      var t_coro = Pair.ticks(10);
+      let t1 = t_coro.step() ?? -1;
+      let t2 = t_coro.step() ?? -1;
+      var e_coro = Pair.empty_coro();
+      let e1 = e_coro.step() ?? -1;
+
+      let part1 = f"{p.a},{p.b}|{MOD_UNINIT}";
+      let part2 = f"{r_opt1},{r_opt2},{r_opt3}|{r_c1},{r_c2},{r_t1},{r_t2}";
+      let part3 = (
+        f"{base_arr.size()},{base_nested[0].size()},{base_map["k"]},"
+        + f"{base_nested_map["m"].size()},{base_pair.a},"
+        + f"{base_outer.arr.size()}"
+      );
+      return f"{part1}|{part2}|{part3}|{joined}|{t1},{t2},{e1}";
+    }
+
+    export { run_test }
+    """
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(
+      py_val,
+      "2,1|0|131,-1,124|99,55,11,22|2,1,5,1,4,1|hdr x:1 ok 123 7|14,15,-1",
+    )
+
 
 if __name__ == "__main__":
   unittest.main()

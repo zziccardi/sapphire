@@ -375,6 +375,29 @@ class TestLSPDiagnosticsAndCodeActions(unittest.TestCase):
     )
     self.assertIn("  var a, b = pair();", fixed_mvar)
 
+  def test_mask_comments_strings_and_fallback_finders(self):
+    from sapphire.lsp.code_action_provider import (
+      _find_enclosing_method_func,
+      _find_let_decl_line,
+      _find_param_decl,
+      _mask_comments_and_strings,
+    )
+
+    masked = _mask_comments_and_strings('let s = "a \\"x\\""; /* x = 1 */ x = 2; // x')
+    self.assertEqual(len(masked), len('let s = "a \\"x\\""; /* x = 1 */ x = 2; // x'))
+    self.assertIn("x = 2;", masked)
+    self.assertNotIn("/* x = 1 */", masked)
+    self.assertNotIn("// x", masked)
+
+    # AST-less fallback for multi-line params, multi-var let, and generic method
+    lines_ml = ["func f(", "  a: int,", "  b: int", ") {", "  b = 1;", "}"]
+    self.assertEqual(_find_param_decl(lines_ml, "b", 4), (2, 2))
+    self.assertEqual(_find_let_decl_line(["  let a, b = pair();", "  b = 1;"], "b", 1), (0, 2))
+    self.assertEqual(
+      _find_enclosing_method_func(["  func set<T>(x: int) {", "    self.v = x;"], 1),
+      (0, 2),
+    )
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -77,8 +77,19 @@ class WorkspaceStoreTest(unittest.TestCase):
     store.update_analysis(enc_uri, ast, {}, object(), mtime_key=(1, 10))
     self.assertIn(raw_uri, store.ast_cache)
     self.assertIs(store.ast_cache.get(raw_uri), ast)
-    store.evict(raw_uri)
+    self.assertNotIn(123, store.ast_cache)  # type: ignore[operator]
+    self.assertIs(store.ast_cache.setdefault(raw_uri, ProgramNode([], [], [])), ast)
+    del store.ast_cache[raw_uri]
     self.assertNotIn(enc_uri, store.ast_cache)
+
+    from sapphire.lsp.workspace_store import normalize_uri
+
+    self.assertEqual(normalize_uri(""), "")
+    self.assertEqual(normalize_uri("untitled:Untitled-1"), "untitled:Untitled-1")
+    self.assertEqual(
+      normalize_uri("file:///c:/proj/a%20b.sp"),
+      normalize_uri("file:///C:/proj/a b.sp"),
+    )
 
 
 if __name__ == "__main__":
