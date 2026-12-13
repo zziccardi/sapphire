@@ -30,13 +30,26 @@ class TestDiscoveryError(SapphireError):
   pass
 
 
+IGNORED_WALK_DIRS = frozenset({
+  ".git",
+  ".venv",
+  "venv",
+  "node_modules",
+  "__pycache__",
+  "build",
+  "dist",
+  ".pytest_cache",
+})
+
+
 def find_sp_files(path: str) -> list[str]:
   """Finds all .sp files in a path (file or directory)."""
   if os.path.isfile(path):
     return [path]
   elif os.path.isdir(path):
     results = []
-    for root, _, files in os.walk(path):
+    for root, dirs, files in os.walk(path):
+      dirs[:] = [d for d in dirs if d not in IGNORED_WALK_DIRS]
       for f in files:
         if f.endswith(".sp"):
           results.append(os.path.join(root, f))

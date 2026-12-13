@@ -1177,8 +1177,23 @@ func test_spoof_stdout() {
           rc = run_tests(eq_sp, target=target)
         self.assertEqual(rc, 0, f"Failed on {target}:\n{buf.getvalue()}")
 
+  def test_find_sp_files_prunes_ignored_dirs(self):
+    """Verifies find_sp_files skips .git, .venv, node_modules, build, dist."""
+    from sapphire.cli.test_runner import find_sp_files
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      good = os.path.join(tmp_dir, "src", "ok_test.sp")
+      os.makedirs(os.path.dirname(good), exist_ok=True)
+      with open(good, "w", encoding="utf-8") as fh:
+        fh.write("func main() {}\n")
+      for ignored in (".git", ".venv", "node_modules", "build", "dist"):
+        bad = os.path.join(tmp_dir, ignored, "ignored_test.sp")
+        os.makedirs(os.path.dirname(bad), exist_ok=True)
+        with open(bad, "w", encoding="utf-8") as fh:
+          fh.write("func main() {}\n")
+      found = find_sp_files(tmp_dir)
+      self.assertEqual(found, [good])
+
 
 if __name__ == "__main__":
   unittest.main()
-
-

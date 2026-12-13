@@ -49,8 +49,11 @@ def _collect_sp_watch_files(root_path: str) -> dict[str, float]:
     os.path.dirname(os.path.abspath(root_path)) or ".",
     os.getcwd(),
   }
+  from sapphire.cli.test_runner import IGNORED_WALK_DIRS
+
   for dir_path in paths_to_check:
-    for root, _, files in os.walk(dir_path):
+    for root, dirs, files in os.walk(dir_path):
+      dirs[:] = [d for d in dirs if d not in IGNORED_WALK_DIRS]
       for f in files:
         if f.endswith(".sp"):
           p = os.path.join(root, f)

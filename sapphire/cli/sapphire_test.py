@@ -1073,6 +1073,28 @@ class SapphireCLITest(unittest.TestCase):
           for fname in files:
             os.chmod(os.path.join(walk_root, fname), 0o644)
 
+  def test_collect_sp_watch_files_prunes_ignored_dirs(self):
+    """Verifies --dev watcher skips .git, .venv, node_modules, build, dist."""
+    from sapphire.cli.sapphire import _collect_sp_watch_files
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      good = os.path.join(tmp_dir, "app.sp")
+      with open(good, "w", encoding="utf-8") as fh:
+        fh.write("func main() {}\n")
+      for ignored in (".git", ".venv", "node_modules", "build", "dist"):
+        bad = os.path.join(tmp_dir, ignored, "skip.sp")
+        os.makedirs(os.path.dirname(bad), exist_ok=True)
+        with open(bad, "w", encoding="utf-8") as fh:
+          fh.write("func main() {}\n")
+      with patch("os.getcwd", return_value=tmp_dir):
+        watched = _collect_sp_watch_files(good)
+      self.assertIn(os.path.abspath(good), watched)
+      for ignored in (".git", ".venv", "node_modules", "build", "dist"):
+        self.assertNotIn(
+          os.path.abspath(os.path.join(tmp_dir, ignored, "skip.sp")),
+          watched,
+        )
+
 
 if __name__ == "__main__":
   unittest.main()
