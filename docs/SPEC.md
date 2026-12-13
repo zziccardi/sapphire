@@ -673,7 +673,7 @@ func calculate_damage(attacker: Player, target: Enemy,
 * **Void functions**: Functions returning nothing omit the return type or
   specify `: void`.
 * **Definite return**: Every non-void, non-coroutine function must execute a
-  `return` statement (or diverging exit such as `panic(...)`) on every
+  `return` statement (or diverging exit such as `assert(false, ...)`) on every
   reachable control-flow path; falling off the end of a non-void function is a
   compile-time error.
 
