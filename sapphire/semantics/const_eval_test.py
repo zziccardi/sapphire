@@ -318,6 +318,59 @@ class TestConstEval(unittest.TestCase):
     )
     self.assertTrue(ok_const)
 
+  def test_sem32_folded_zero_inf_cast_imported_defaults_and_static_method(self):
+    """SEM-32: folded div/mod by zero, Inf->int cast, imported private default, and Struct.static_func."""
+    import os
+    import tempfile
+
+    from antlr4 import CommonTokenStream, InputStream
+
+    from sapphire.parser.ast_builder import ASTBuilder
+    from sapphire.parser.gen.SapphireLexer import SapphireLexer
+    from sapphire.parser.gen.SapphireParser import SapphireParser
+    from sapphire.semantics.type_checker import SemanticError, TypeChecker
+
+    def _check(src: str, path: str | None = None) -> None:
+      ast = ASTBuilder().visit(
+        SapphireParser(CommonTokenStream(SapphireLexer(InputStream(src)))).program()
+      )
+      TypeChecker(source_file_path=path).check(ast)
+
+    # 1. Folded div/mod by zero via constant identifier or expression
+    for bad in (
+      "let ZERO = 0;\nlet BAD = 1 / ZERO;\n",
+      "let BAD = 1 % (2 - 2);\n",
+      "let ONE = 1.0;\nlet BAD = (1.0 / (ONE - 1.0)) as int;\n",
+    ):
+      with self.assertRaises(SemanticError, msg=bad):
+        _check(bad)
+
+    # 2. Struct.static_func rejected while Struct.STATIC_LET accepted
+    with self.assertRaises(SemanticError):
+      _check(
+        "struct Helper {}\n"
+        "impl Helper { static func make(): int { return 1; } }\n"
+        "let FN = Helper.make;\n"
+      )
+    _check(
+      "struct Helper { static let VAL: int = 42; }\n"
+      "let X = Helper.VAL;\n"
+    )
+
+    # 3. Imported struct with private constant default succeeds
+    with tempfile.TemporaryDirectory() as d:
+      with open(os.path.join(d, "cfg.sp"), "w", encoding="utf-8") as fh:
+        fh.write(
+          "export { Config }\n"
+          "let DEFAULT_PORT = 8080;\n"
+          "struct Config { var port: int = DEFAULT_PORT; }\n"
+        )
+      main_p = os.path.join(d, "main.sp")
+      main_src = "import cfg;\nlet C = cfg.Config {};\n"
+      with open(main_p, "w", encoding="utf-8") as fh:
+        fh.write(main_src)
+      _check(main_src, path=main_p)
+
 
 if __name__ == "__main__":
   unittest.main()
