@@ -123,7 +123,7 @@ class SignatureProvider:
 
   @staticmethod
   def _is_balanced_type_arg_open(text: str, start_idx: int) -> bool:
-    """Returns True if `<` at *start_idx* opens a balanced type-argument list."""
+    """Returns True if `<` at *start_idx* opens a balanced type-arg list."""
     depth = 1
     j = start_idx + 1
     n = len(text)
@@ -142,7 +142,9 @@ class SignatureProvider:
     return False
 
   @classmethod
-  def _parse_active_call(cls, text_before_cursor: str) -> tuple[str, int] | None:
+  def _parse_active_call(
+    cls, text_before_cursor: str
+  ) -> tuple[str, int] | None:
     """Scans forward to cursor to find active `(callee_name, active_param_idx)`.
     """
     stack: list = []  # Each entry: [open_char, index, comma_count]
