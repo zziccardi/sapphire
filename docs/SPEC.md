@@ -229,7 +229,7 @@ copies are always explicit while zero-copy borrows and moves stay ergonomic:
   `bool`, `none`), `enum` variants, immutable `String` and `Range`,
   `WeakRef<T>`, arena-backed `proto` handles (1-word pointer into an `Arena`),
   and fixed arrays (`[T; N]`) or optionals (`T?`) of implicitly copyable types
-  duplicate implicitly on assignment at $O(1)$ / fixed cost.
+  duplicate implicitly on assignment at O(1) / fixed cost.
 * **All `struct`s, `trait` values, and dynamic collections (`[T]`, `[K: V]`)**:
   Never implicitly copied (regardless of whether a `struct` contains only
   primitive fields):
@@ -1452,7 +1452,7 @@ let goblin = Enemy { damage = 10, health = 100 } in level_arena;
   define `__del__()` destructors and cannot contain move-only RAII fields
   (`struct`s with `__del__()`, `Ref<T>`, `Arena`, or `Coroutine<T>`). When an
   `Arena` exits scope or is reassigned, all arena-allocated `proto` blocks are
-  released together in $O(1)$ bulk teardown without running per-proto
+  released together in O(1) bulk teardown without running per-proto
   destructors; external OS handles requiring RAII cleanup belong in stack or
   heap `struct`s.
 * **The `in` allocation suffix (`proto`-only)**: Only `proto` literal
@@ -1811,7 +1811,7 @@ Every conforming Sapphire backend must implement the following identically:
   subscript assignments (`arr[i()] = val()`) evaluate strictly left-to-right.
 * **Deterministic teardown & CoW isolation**: Struct `__del__` destructors and
   lexical `Arena`s run in reverse declaration (LIFO) order on every scope exit
-  (with $O(1)$ bulk arena release and no `proto.__del__()`), and nested
+  (with O(1) bulk arena release and no `proto.__del__()`), and nested
   mutations on cloned `proto` instances trigger recursive path-copying CoW.
 * **Modular `@arena_safe` traits**: Traits are heap-safe by default; only
   `@arena_safe` traits may be implemented by `proto` or arena-holding structs,

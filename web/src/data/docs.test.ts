@@ -173,5 +173,13 @@ describe('documentation registry', () => {
       brokenGithubAnchors,
       'anchors must match both Astro and GitHub heading slugs (avoid & or extra punctuation in linked headings)',
     ).toEqual([]);
+
+    const rawLatex: string[] = [];
+    for (const { html, file } of renderedByRoute.values()) {
+      if (/\$O\([^)]+\)\$/.test(html)) {
+        rawLatex.push(file);
+      }
+    }
+    expect(rawLatex).toEqual([]);
   }, 30000);
 });
