@@ -730,6 +730,26 @@ def _sapphire_string_to_bool(s):
     return False
   return None
 
+def _sapphire_format_collection_elem(val):
+  while _sp_builtins.isinstance(val, _SapphireSome):
+    val = val.v
+  val = _sapphire_unwrap_read(val)
+  while _sp_builtins.isinstance(val, _SapphireSome):
+    val = val.v
+  if val is True:
+    return "true"
+  if val is False:
+    return "false"
+  if val is None:
+    return "None"
+  if _sp_builtins.isinstance(val, _SpEnum):
+    return _sp_builtins.repr(val.value) if _sp_builtins.isinstance(val.value, _sp_builtins.str) else _sp_builtins.str(val.value)
+  if _sp_builtins.isinstance(val, _sp_builtins.list):
+    return "[" + ", ".join(_sapphire_format_collection_elem(x) for x in val) + "]"
+  if _sp_builtins.isinstance(val, _sp_builtins.dict):
+    return "{" + ", ".join(f"{_sapphire_format_collection_elem(k)}: {_sapphire_format_collection_elem(v)}" for k, v in val.items()) + "}"
+  return _sp_builtins.repr(val)
+
 def _sapphire_string_from(val):
   while _sp_builtins.isinstance(val, _SapphireSome):
     val = val.v
@@ -742,6 +762,8 @@ def _sapphire_string_from(val):
     return "false"
   if _sp_builtins.isinstance(val, _SpEnum):
     return _sp_builtins.str(val.value)
+  if _sp_builtins.isinstance(val, (_sp_builtins.list, _sp_builtins.dict)):
+    return _sapphire_format_collection_elem(val)
   return _sp_builtins.str(val)
 
 def _sapphire_enum_from(enum_cls, val):

@@ -2190,6 +2190,23 @@ func main() {
     self.assertEqual(py_val, lua_val)
     self.assertTrue(py_val.startswith("false,false,true,true|true,true,false,false|"))
 
+  def test_string_formatting_parity(self):
+    """f\"{opt}\", f\"{ref}\", Array.join, and f\"{[bool]}\" match across backends (LUA-15)."""
+    code = """
+    func run_test(): String {
+      let opt_none: int? = none;
+      let r = Ref(42);
+      let sr = SharedRef(99);
+      let arr: [int?] = [1, none, 3];
+      let bools = [true, false];
+      return f"{opt_none}|{r}|{sr}|{arr.join(",")}|{bools}";
+    }
+    export { run_test }
+    """
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(py_val, "None|42|99|1,None,3|[true, false]")
+
 
 if __name__ == "__main__":
   unittest.main()

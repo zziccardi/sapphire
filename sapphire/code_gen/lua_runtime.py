@@ -268,6 +268,17 @@ _LUA_RUNTIME_REFS_AND_CORO = """  local function _sapphire_del_proto_val(v, seen
     return res
   end
 
+  local function _sapphire_string_from(v)
+    v = _unwrap_read(v)
+    while _type(v) == "table" and _getmetatable(v) == _SOME_MT do
+      v = _unwrap_read(v.v)
+    end
+    if v == nil or v == _SP_NONE then return "None" end
+    return _tostring(v)
+  end
+  _SP_RT._sapphire_string_from = _sapphire_string_from
+  _SP_RT._tostring = _sapphire_string_from
+
   local function _sp_format_scalar(v)
     v = _unwrap_read(v)
     while _type(v) == "table" and _getmetatable(v) == _SOME_MT do

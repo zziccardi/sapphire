@@ -727,7 +727,7 @@ _LUA_RUNTIME_COLLECTIONS = """  -- UTF-8 code-point utilities (Lua 5.1/LuaJIT sa
     local str_arr = {}
     for i = 1, #arr do
       local v = _unwrap_opt(arr[i])
-      str_arr[i] = _type(v) == "string" and v or _tostring(v)
+      str_arr[i] = _type(v) == "string" and v or _SP_RT._sapphire_string_from(v)
     end
     return _tbl_concat(str_arr, delimiter)
   end
