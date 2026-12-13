@@ -35,7 +35,24 @@ class CheckAllTest(unittest.TestCase):
           full=True, skip_web=True, skip_vscode=True, repo_root=tmp
         )
         full_names = [s.name for s in full_steps]
-        self.assertIn("Lua stdlib coverage", full_names)
+        self.assertIn(
+          "Lua stdlib coverage (includes Sapphire native Lua tests)",
+          full_names,
+        )
+        self.assertNotIn("Sapphire native tests (Lua)", full_names)
+
+  def test_resolve_tool_falls_back_to_venv_sibling(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      fake_py = os.path.join(tmp, "python")
+      fake_ruff = os.path.join(tmp, "ruff")
+      with open(fake_ruff, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\n")
+      os.chmod(fake_ruff, 0o755)
+      with (
+        patch.object(check_all.shutil, "which", return_value=None),
+        patch.object(check_all.sys, "executable", fake_py),
+      ):
+        self.assertEqual(check_all._resolve_tool("ruff"), fake_ruff)
 
   def test_run_steps_stops_on_failure(self):
     class FakeProc:
