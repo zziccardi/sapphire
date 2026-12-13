@@ -777,12 +777,28 @@ class DeclarationPass:
     checker.symbol_table.define(decl.name, EnumSymbol(decl.name, enum_type))
 
   @staticmethod
+  def _validate_unique_type_params(
+    checker: Any, type_params: list[str], node: ASTNode
+  ) -> None:
+    """Rejects duplicate type parameter names in generic declarations."""
+    seen: set[str] = set()
+    for tp in type_params:
+      if tp in seen:
+        checker.error(
+          f"Duplicate type parameter '{tp}'.",
+          node=node,
+          code="E_DUPLICATE_SYMBOL",
+        )
+      seen.add(tp)
+
+  @staticmethod
   def _declare_trait_global(checker: Any, decl: TraitDeclNode) -> None:
     if checker.symbol_table.lookup_current_scope(
       decl.name
     ) or checker.symbol_table.lookup_type(decl.name):
-      checker.error(f"Redefinition of identifier '{decl.name}'.")
+      checker.error(f"Redefinition of identifier '{decl.name}'.", node=decl)
       return
+    DeclarationPass._validate_unique_type_params(checker, decl.type_params, decl)
     is_arena_safe = any(a.name == "arena_safe" for a in decl.annotations)
     trait_type = TraitType(
       decl.name,
@@ -935,8 +951,9 @@ class DeclarationPass:
   @staticmethod
   def _declare_func_global(checker: Any, decl: FuncDeclNode) -> None:
     if checker.symbol_table.lookup_current_scope(decl.name):
-      checker.error(f"Redefinition of identifier '{decl.name}'.")
+      checker.error(f"Redefinition of identifier '{decl.name}'.", node=decl)
       return
+    DeclarationPass._validate_unique_type_params(checker, decl.type_params, decl)
     DeclarationPass.validate_parameter_defaults(checker, decl.parameters)
     DeclarationPass.validate_parameter_types(
       checker, decl.parameters, decl.name
@@ -1002,8 +1019,11 @@ class DeclarationPass:
         if checker.symbol_table.lookup_current_scope(
           decl.name
         ) or checker.symbol_table.lookup_type(decl.name):
-          checker.error(f"Redefinition of identifier '{decl.name}'.")
+          checker.error(f"Redefinition of identifier '{decl.name}'.", node=decl)
           continue
+        DeclarationPass._validate_unique_type_params(
+          checker, decl.type_params, decl
+        )
         struct_type = StructType(
           decl.name,
           parent_names=decl.parent_names,
@@ -1033,7 +1053,13 @@ class DeclarationPass:
       elif isinstance(decl, FuncDeclNode):
         DeclarationPass._declare_func_global(checker, decl)
       elif isinstance(decl, ImplBlockNode):
+        DeclarationPass._validate_unique_type_params(
+          checker, decl.type_params, decl
+        )
         for member in decl.members:
+          DeclarationPass._validate_unique_type_params(
+            checker, member.func_decl.type_params, member.func_decl
+          )
           DeclarationPass.validate_parameter_types(
             checker, member.func_decl.parameters, member.func_decl.name
           )
