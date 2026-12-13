@@ -32,6 +32,12 @@ When modifying `grammar/Sapphire.g4`:
      `*_line`/`*_column` or `*_info` dicts).
    * Traverse AST nodes via `node.iter_fields()` or `dataclasses.fields(node)`
      (never `node.__dict__` or `vars(node)`).
+   * Keep `ASTBuilder` resilient to ANTLR error-recovered parse trees (guard
+     `tree is None`, optional tokens before `.getSymbol()`, and token lists
+     before `[0]` indexing) because the LSP runs it on incomplete code.
+   * Keep escape decoding (`\n`, `\t`, `\r`, `\0`, `\xNN`, `\uXXXX`, and
+     preserved unknown escapes) consistent between `"..."` and `f"..."` across
+     both backends.
 
 3. Regenerate the VS Code TextMate grammar and verify no drift:
 
@@ -53,6 +59,12 @@ When modifying `grammar/Sapphire.g4`:
 * In `TypeChecker._make_diagnostic()`, always run
   `_infer_diagnostic_metadata()` before falling back to
   `classify_error_code()` so fix-it hints are preserved.
+* Pass `node=` on every `checker.error(...)` call (including declaration and
+  struct-layout passes) so CLI snippets and LSP squiggles always have spans.
+* In module resolution (`module_resolver.py`), prioritize `lib_dir` for
+  `std.*` / `lib.std.*` so local `std/` directories cannot shadow stdlib, but
+  keep `lib.love2d.*` resolvable from project-local directories for custom
+  engine overrides.
 * In `TypeChecker`, `self.moved_symbols` stores `VariableSymbol` instances
   (not string names): check `sym not in self.moved_symbols and not sym.is_moved`.
 * Update `testing/diagnostics/` golden snapshots whenever diagnostic
@@ -113,9 +125,10 @@ When modifying `grammar/Sapphire.g4`:
 
 ## 6. Documentation and verification
 
-* Update `docs/SPEC.md`, `docs/compiler.md`, `docs/builtins.md`, or
-  `docs/stdlib.md` and `.agents/skills/sapphire-lang/SKILL.md` when syntax,
-  semantics, or built-ins change.
+* Update `docs/SPEC.md`, `docs/compiler.md`, `docs/builtins.md`,
+  `docs/stdlib.md`, `docs/proposals.md` (for deferred/rejected features), and
+  `.agents/skills/sapphire-lang/SKILL.md` when syntax, semantics, or built-ins
+  change.
 * Run full verification:
 
   ```bash

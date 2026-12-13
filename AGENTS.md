@@ -67,9 +67,20 @@ pipenv run sapphire samples/overview.sp -t lua
 ## 5. General Agent Guardrails
 
 * **Test coverage before refactoring**: Before refactoring code, verify that existing tests sufficiently cover the affected behavior (and add missing unit/integration tests or pin deterministic baselines first) so refactors are validated safely.
-* **Preserve documentation & comments**: Do not delete or mangle docstrings, inline architectural comments, or existing specs. Update `docs/SPEC.md`, `docs/compiler.md`, or `docs/builtins.md` when modifying language semantics or built-ins.
-* **Markdown conventions**: Keep lines ≤ 80 characters (except links), use sentence case for headings, avoid horizontal rules (`---`), and ensure any edited complete Sapphire sample in Markdown compiles cleanly.
-* **Phased planning**: For cross-cutting compiler or specification initiatives spanning multiple subsystems, structure plans into small, independently testable phases and pause after each phase for review unless asked to run continuously.
+* **Preserve documentation & comments**: Do not delete or mangle docstrings,
+  inline architectural comments, or existing specs. Update `docs/SPEC.md`,
+  `docs/compiler.md`, or `docs/builtins.md` when modifying language semantics
+  or built-ins, and record deferred or rejected language features in
+  `docs/proposals.md` (summary table + dedicated subsection).
+* **Markdown conventions**: Keep lines ≤ 80 characters (except links), use
+  sentence case for headings, avoid horizontal rules (`---`), and ensure any
+  edited complete Sapphire sample in Markdown compiles cleanly.
+* **Phased planning**: For cross-cutting compiler or specification initiatives
+  spanning multiple subsystems, structure plans into small, independently
+  testable phases and pause after each phase for review unless asked to run
+  continuously. Prefer sequential single-agent execution (1 branch/PR per
+  phase, 1 commit per fix) for coupled compiler, semantics, and codegen phases;
+  only parallelize truly disjoint surfaces (e.g., `web/` vs. `sapphire/lsp/`).
 * **When to update `testing/`**:
   * Add or extend fixtures in `testing/e2e/` (registered in `testing/e2e/_expectations.py`) whenever fixing a compiler/transpiler bug, changing language semantics, or adding a language/stdlib feature that affects `.sp` runtime behavior or cross-backend parity (Python vs. Lua).
   * Update golden snapshots in `testing/diagnostics/` whenever diagnostic wording, error codes, or CLI diagnostic formatting changes.
