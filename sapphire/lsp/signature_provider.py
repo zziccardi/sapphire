@@ -122,7 +122,27 @@ class SignatureProvider:
   """Resolves active call signatures and parameter hints for Sapphire code."""
 
   @staticmethod
-  def _parse_active_call(text_before_cursor: str) -> tuple[str, int] | None:
+  def _is_balanced_type_arg_open(text: str, start_idx: int) -> bool:
+    """Returns True if `<` at *start_idx* opens a balanced type-argument list."""
+    depth = 1
+    j = start_idx + 1
+    n = len(text)
+    while j < n and depth > 0:
+      c = text[j]
+      if c == "<":
+        depth += 1
+      elif c == ">":
+        depth -= 1
+        if depth == 0:
+          rest = text[j + 1 :].lstrip(" \t")
+          return not rest or rest[0] in ("(", ",", ")", ">", "?", "]")
+      elif not (c.isalnum() or c in "_ \t,?[]:;."):
+        return False
+      j += 1
+    return False
+
+  @classmethod
+  def _parse_active_call(cls, text_before_cursor: str) -> tuple[str, int] | None:
     """Scans forward to cursor to find active `(callee_name, active_param_idx)`.
     """
     stack: list = []  # Each entry: [open_char, index, comma_count]
@@ -203,8 +223,11 @@ class SignatureProvider:
 
       if ch == "<":
         # Track likely generic type-argument lists (e.g. Map<int, String>)
+        # without letting `<` comparison operators suppress comma counting.
         prev_ch = text_before_cursor[i - 1] if i > 0 else ""
-        if prev_ch.isalnum() or prev_ch in ("_", ">", "]"):
+        if (prev_ch.isalnum() or prev_ch in ("_", ">", "]")) and (
+          cls._is_balanced_type_arg_open(text_before_cursor, i)
+        ):
           angle_depth += 1
       elif ch == ">" and angle_depth > 0:
         angle_depth -= 1

@@ -619,6 +619,19 @@ class TestSignatureProvider(unittest.TestCase):
     self.assertIn("b: String", res_sig.signatures[0].label)
     self.assertEqual(res_sig.active_parameter, 1)
 
+  def test_signature_help_comparison_lt_does_not_break_param_index(self):
+    self.assertEqual(SignatureProvider._parse_active_call("foo(a < b, "), ("foo", 1))
+    self.assertEqual(SignatureProvider._parse_active_call("foo(a<b, "), ("foo", 1))
+    self.assertEqual(SignatureProvider._parse_active_call("foo(a <= b, "), ("foo", 1))
+    self.assertEqual(
+      SignatureProvider._parse_active_call("foo(a<b, c>d, "),
+      ("foo", 2),
+    )
+    self.assertEqual(
+      SignatureProvider._parse_active_call("foo<Map<String, int>>(x, "),
+      ("foo", 1),
+    )
+
 
 if __name__ == "__main__":
   unittest.main()
