@@ -27,7 +27,7 @@ _OPTIONAL_CAST_FN_MAP = {
   "float": "_SP_RT._sapphire_cast_float",
   "int": "_SP_RT._sapphire_cast_int",
   "bool": "_SP_RT._sapphire_cast_bool",
-  "String": "tostring",
+  "String": "_SP_RT._tostring",
 }
 
 
@@ -35,7 +35,9 @@ def _get_optional_cast_fn(node: CastExprNode) -> str | None:
   """Returns the Lua cast helper for an optional primitive cast, or None."""
   if not isinstance(node.target_type, OptionalTypeNode):
     return None
-  inner = node.target_type.base_type
+  inner: Any = node.target_type
+  while isinstance(inner, OptionalTypeNode):
+    inner = inner.base_type
   target = inner.name if isinstance(inner, BasicTypeNode) else str(inner)
   return _OPTIONAL_CAST_FN_MAP.get(target)
 
@@ -49,6 +51,29 @@ else:
 
 class LuaStmtLiftingMixin(_LuaTranspilerBase):
   """Statement lifting, optional casts, and writeback mixin for Lua."""
+
+  def _expr_has_move(self, node: Any) -> bool:
+    """Returns True if *node* contains an unlifted `MoveNode`."""
+    if node is None:
+      return False
+    if (
+      id(node) in self._lifted_short_circuits
+      or id(node) in self._lifted_matches
+    ):
+      return False
+    if isinstance(node, MoveNode):
+      return True
+    if isinstance(node, (LambdaNode, FuncDeclNode)):
+      return False
+    if isinstance(node, list):
+      return any(self._expr_has_move(item) for item in node)
+    if isinstance(node, ASTNode):
+      for k, v in node.iter_fields():
+        if k.startswith("_"):
+          continue
+        if isinstance(v, (ASTNode, list)) and self._expr_has_move(v):
+          return True
+    return False
 
   def _contains_liftable_expr(
     self, node: Any, include_moves: bool = False
@@ -142,6 +167,103 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
         return True
     return False
 
+  def _hoist_expr_temp(self, expr: Any) -> None:
+    """Hoists *expr* into a temporary local to preserve left-to-right order."""
+    from sapphire.parser.ast import LiteralNode
+    from sapphire.semantics.types import MultiReturnType
+
+    if expr is None or isinstance(expr, (LiteralNode, LambdaNode, MoveNode)):
+      return
+    if (
+      id(expr) in self._lifted_short_circuits
+      or id(expr) in self._lifted_matches
+      or id(expr) in self._lifted_multi_calls
+    ):
+      return
+    inferred = self.get_inferred_type(expr)
+    if isinstance(inferred, MultiReturnType):
+      return
+    ev_tmp = self._next_temp_name("_ev")
+    self.newline()
+    self.emit(f"local {ev_tmp} = ")
+    self.visit(expr)
+    self._drain_pending_null_vars("nil")
+    self._lifted_short_circuits[id(expr)] = ev_tmp
+
+  def _lift_sequence_ltr(self, items: list[Any]) -> None:
+    """Lifts *items* left-to-right, hoisting preceding operands before lifts."""
+    last_liftable = -1
+    for idx, item in enumerate(items):
+      if self._contains_liftable_expr(item, include_moves=False):
+        last_liftable = idx
+    if last_liftable <= 0:
+      for item in items:
+        self._lift_match_expressions(item)
+      return
+    for idx, item in enumerate(items):
+      self._lift_match_expressions(item)
+      if idx < last_liftable:
+        self._hoist_expr_temp(item)
+
+  def _can_hoist_member_receiver(self, member_node: MemberAccessNode) -> bool:
+    """Returns True if *member_node.receiver* is a runtime value safe to hoist.
+    """
+    from sapphire.parser.ast import LiteralNode
+    from sapphire.semantics.symbol_table import ModuleType
+    from sapphire.semantics.types import EnumType
+
+    recv = member_node.receiver
+    if isinstance(recv, LiteralNode):
+      return False
+    m_res = self.get_member_resolution(member_node)
+    if m_res is not None and m_res.is_static_method:
+      return False
+    if isinstance(recv, IdentifierNode):
+      mangled = self._mangle_name(recv.name)
+      if (
+        recv.name in self.known_structs
+        or recv.name in self.imported_modules
+        or mangled in self.imported_modules
+        or recv.name in self._known_enums
+        or recv.name in ("String", "Arena", "Ref", "SharedRef", "WeakRef")
+      ):
+        return False
+    recv_t = self.get_inferred_type(recv)
+    if isinstance(recv_t, (ModuleType, EnumType)):
+      return False
+    return True
+
+  def _can_hoist_call_callee(self, node: CallNode) -> bool:
+    """Returns True if a non-member call's callee can be hoisted into a temp."""
+    from sapphire.parser.ast import LiteralNode
+
+    callee = node.callee
+    if isinstance(callee, (LiteralNode, MemberAccessNode)):
+      return False
+    if self._is_struct_constructor_call(node):
+      return False
+    if isinstance(callee, IdentifierNode) and callee.name in (
+      "print",
+      "range",
+      "assert",
+      "Arena",
+      "Ref",
+      "SharedRef",
+      "WeakRef",
+      "String",
+    ):
+      return False
+    return True
+
+  def _lift_target_subexprs(self, targets: list[Any]) -> None:
+    """Lifts sub-expressions inside assignment targets without hoisting lvalues.
+    """
+    for t in targets:
+      if isinstance(t, MemberAccessNode):
+        self._lift_match_expressions(t.receiver)
+      elif isinstance(t, IndexExprNode):
+        self._lift_sequence_ltr([t.array, t.index])
+
   def _emit_lifted_var_call(self, node: CallNode) -> None:
     """Lifts a `CallNode` with boxed `var` arguments into box-wrap + call +
     writeback statements.
@@ -156,29 +278,29 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
     if not call_res or not call_res.var_param_slots:
       return
     resolved_args = call_res.resolved_arguments or []
+    eval_slots = call_res.eval_order_slots or []
 
-    # Lift callee and argument sub-expressions (excluding outer var lvalue).
-    self._lift_match_expressions(node.callee)
-    for slot_idx, arg_expr in enumerate(resolved_args):
-      if slot_idx in call_res.omitted_arg_slots:
-        continue
-      if slot_idx in call_res.var_param_slots:
-        if isinstance(arg_expr, MemberAccessNode):
-          self._lift_match_expressions(arg_expr.receiver)
-        elif isinstance(arg_expr, IndexExprNode):
-          self._lift_match_expressions(arg_expr.array)
-          self._lift_match_expressions(arg_expr.index)
-        elif not isinstance(arg_expr, IdentifierNode):
-          self._lift_match_expressions(arg_expr)
-      else:
-        self._lift_match_expressions(arg_expr)
+    # Lift & hoist callee/receiver before evaluating args in source order.
+    if isinstance(node.callee, MemberAccessNode):
+      self._lift_match_expressions(node.callee.receiver)
+      if self._can_hoist_member_receiver(node.callee):
+        self._hoist_expr_temp(node.callee.receiver)
+    else:
+      self._lift_match_expressions(node.callee)
+      if self._can_hoist_call_callee(node):
+        self._hoist_expr_temp(node.callee)
 
     var_boxes: dict[int, str] = {}
     writebacks: list[tuple[Any, ...]] = []
-    for slot_idx in sorted(call_res.var_param_slots):
-      if slot_idx >= len(resolved_args):
-        continue
-      expr = resolved_args[slot_idx]
+
+    def _box_var_slot(slot_idx: int, expr: ASTNode) -> None:
+      if isinstance(expr, MemberAccessNode):
+        self._lift_match_expressions(expr.receiver)
+      elif isinstance(expr, IndexExprNode):
+        self._lift_sequence_ltr([expr.array, expr.index])
+      elif not isinstance(expr, IdentifierNode):
+        self._lift_match_expressions(expr)
+
       if (
         isinstance(expr, IdentifierNode) and expr.name in self._var_param_boxes
       ):
@@ -233,11 +355,14 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
             else "_SP_RT._sapphire_array_set"
           )
         )
+        init_tmp = self._next_temp_name("_vinit")
+        self.newline()
+        self.emit(f"local {init_tmp} = {getter}({c_tmp}, {i_tmp})")
         box = self._next_temp_name("_vb")
         self.newline()
-        self.emit(f"local {box} = {{{getter}({c_tmp}, {i_tmp})}}")
+        self.emit(f"local {box} = {{{init_tmp}}}")
         var_boxes[slot_idx] = box
-        writebacks.append(("index", setter, c_tmp, i_tmp, box))
+        writebacks.append(("index", setter, c_tmp, i_tmp, box, init_tmp))
       else:
         box = self._next_temp_name("_vb")
         self.newline()
@@ -245,6 +370,35 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
         self.visit(expr)
         self.emit("}")
         var_boxes[slot_idx] = box
+
+    # Evaluate arguments strictly in source order so side effects before a
+    # `var` arg run before the `var` box captures its initial value.
+    last_active_idx = -1
+    for arg_idx, arg in enumerate(node.arguments):
+      slot_idx = eval_slots[arg_idx] if arg_idx < len(eval_slots) else arg_idx
+      if slot_idx in call_res.var_param_slots or self._contains_liftable_expr(
+        arg.expr, include_moves=True
+      ):
+        last_active_idx = arg_idx
+
+    handled_slots: set[int] = set()
+    for arg_idx, arg in enumerate(node.arguments):
+      slot_idx = eval_slots[arg_idx] if arg_idx < len(eval_slots) else arg_idx
+      handled_slots.add(slot_idx)
+      if slot_idx in call_res.var_param_slots:
+        _box_var_slot(slot_idx, arg.expr)
+      else:
+        self._lift_match_expressions(arg.expr)
+        if arg_idx < last_active_idx:
+          self._hoist_expr_temp(arg.expr)
+
+    # Box any remaining var slots (e.g. omitted default var params).
+    for slot_idx in sorted(call_res.var_param_slots):
+      if slot_idx in handled_slots or slot_idx >= len(resolved_args):
+        continue
+      if slot_idx in call_res.omitted_arg_slots:
+        continue
+      _box_var_slot(slot_idx, resolved_args[slot_idx])
 
     call_t = self.get_inferred_type(node)
     is_multi = isinstance(call_t, MultiReturnType) and len(call_t.types) > 1
@@ -277,9 +431,12 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
           f"if {box}[1] ~= {init_tmp} then {obj_tmp}.{member} = {box}[1] end"
         )
       elif kind == "index":
-        _, setter, c_tmp, i_tmp, box = wb
+        _, setter, c_tmp, i_tmp, box, init_tmp = wb
         self.newline()
-        self.emit(f"{setter}({c_tmp}, {i_tmp}, {box}[1])")
+        self.emit(
+          f"if {box}[1] ~= {init_tmp} then "
+          f"{setter}({c_tmp}, {i_tmp}, {box}[1]) end"
+        )
 
     if is_multi:
       assert isinstance(call_t, MultiReturnType)
@@ -289,12 +446,20 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
 
   def _lift_match_expressions(self, node: Any) -> None:
     """Lifts MatchExprNode and IIFE-prone short-circuit/optional expressions."""
+    from sapphire.parser.ast import (
+      ArrayLiteralNode,
+      InterpolatedStringNode,
+      MapLiteralNode,
+      StructInitializerNode,
+    )
+
     if node is None:
       return
 
     if isinstance(node, TernaryExprNode):
       if id(node) not in self._lifted_short_circuits:
         self._lift_match_expressions(node.condition)
+        res_t = self.get_inferred_type(node)
         res_var = self._next_temp_name("_sc")
         self.newline()
         self.emit(f"local {res_var}")
@@ -308,7 +473,9 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
           self._lift_match_expressions(node.true_expr)
           self.newline()
           self.emit(f"{res_var} = ")
-          self.visit(node.true_expr)
+          self._emit_nested_opt_wrapped_lua(
+            node.true_expr, res_t, copy_fixed_array=True
+          )
           self._drain_pending_null_vars("nil")
         finally:
           self._branch_depth -= 1
@@ -321,7 +488,9 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
           self._lift_match_expressions(node.false_expr)
           self.newline()
           self.emit(f"{res_var} = ")
-          self.visit(node.false_expr)
+          self._emit_nested_opt_wrapped_lua(
+            node.false_expr, res_t, copy_fixed_array=True
+          )
           self._drain_pending_null_vars("nil")
         finally:
           self._branch_depth -= 1
@@ -337,10 +506,14 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
       ):
         if id(node) not in self._lifted_short_circuits:
           self._lift_match_expressions(node.left)
+          res_t = self.get_inferred_type(node)
           res_var = self._next_temp_name("_sc")
           self.newline()
           self.emit(f"local {res_var} = ")
-          self.visit(node.left)
+          if node.op == "??":
+            self._emit_fixed_array_value(node.left)
+          else:
+            self.visit(node.left)
           self.newline()
           if node.op == "??":
             from sapphire.code_gen.base_transpiler import optional_depth
@@ -361,7 +534,12 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
             self._lift_match_expressions(node.right)
             self.newline()
             self.emit(f"{res_var} = ")
-            self.visit(node.right)
+            if node.op == "??":
+              self._emit_nested_opt_wrapped_lua(
+                node.right, res_t, copy_fixed_array=True
+              )
+            else:
+              self.visit(node.right)
             self._drain_pending_null_vars("nil")
           finally:
             self._branch_depth -= 1
@@ -379,6 +557,10 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
         return
       self._lift_match_expressions(node.left)
       self._lift_match_expressions(node.right)
+      return
+
+    if isinstance(node, BinaryOpNode):
+      self._lift_sequence_ltr([node.left, node.right])
       return
 
     if (
@@ -402,17 +584,23 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
         orig_recv = node.callee.receiver
         orig_opt = node.callee.is_optional
         try:
-          for arg in node.arguments:
-            self._lift_match_expressions(arg.expr)
           recv_id = IdentifierNode(recv_tmp)
           orig_t = self.get_inferred_type(orig_recv)
           if orig_t is not None and self.semantic_context is not None:
             self.semantic_context.record_type(recv_id, orig_t)
           node.callee.receiver = recv_id
           node.callee.is_optional = False
-          self.newline()
-          self.emit(f"{res_var} = ")
-          self.visit(node)
+          if self._call_has_var_param_slots(node):
+            self._emit_lifted_var_call(node)
+            var_res = self._lifted_short_circuits.pop(id(node), None)
+            if var_res is not None:
+              self.newline()
+              self.emit(f"{res_var} = {var_res}")
+          else:
+            self._lift_sequence_ltr([arg.expr for arg in node.arguments])
+            self.newline()
+            self.emit(f"{res_var} = ")
+            self.visit(node)
           self._drain_pending_null_vars("nil")
         finally:
           node.callee.receiver = orig_recv
@@ -430,6 +618,22 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
         and id(node) not in self._lifted_multi_calls
       ):
         self._emit_lifted_var_call(node)
+      return
+
+    if isinstance(node, CallNode):
+      any_arg_liftable = any(
+        self._contains_liftable_expr(arg.expr, include_moves=False)
+        for arg in node.arguments
+      )
+      if isinstance(node.callee, MemberAccessNode):
+        self._lift_match_expressions(node.callee.receiver)
+        if any_arg_liftable and self._can_hoist_member_receiver(node.callee):
+          self._hoist_expr_temp(node.callee.receiver)
+      else:
+        self._lift_match_expressions(node.callee)
+        if any_arg_liftable and self._can_hoist_call_callee(node):
+          self._hoist_expr_temp(node.callee)
+      self._lift_sequence_ltr([arg.expr for arg in node.arguments])
       return
 
     if isinstance(node, MemberAccessNode) and node.is_optional:
@@ -465,9 +669,12 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
         from sapphire.semantics.types import OptionalType, PrimitiveType
 
         src_t = self.get_inferred_type(node.expr)
-        src_base = src_t.base_type if isinstance(src_t, OptionalType) else src_t
-        assert isinstance(node.target_type, OptionalTypeNode)
-        inner = node.target_type.base_type
+        src_base = src_t
+        while isinstance(src_base, OptionalType):
+          src_base = src_base.base_type
+        inner: Any = node.target_type
+        while isinstance(inner, OptionalTypeNode):
+          inner = inner.base_type
         target = inner.name if isinstance(inner, BasicTypeNode) else str(inner)
         if isinstance(src_base, PrimitiveType) and (
           src_base.name == target
@@ -477,11 +684,13 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
           return
         if (
           target == "int"
-          and isinstance(src_t, OptionalType)
-          and isinstance(src_t.base_type, PrimitiveType)
-          and src_t.base_type.name == "float"
+          and isinstance(src_base, PrimitiveType)
+          and src_base.name == "float"
         ):
           cast_fn = "_SP_RT._sapphire_trunc"
+        wraps = self._nested_opt_wraps(
+          node.expr, self.get_inferred_type(node), node.target_type
+        )
         if id(node) not in self._lifted_short_circuits:
           self._lift_match_expressions(node.expr)
           res_var = self._next_temp_name("_sc")
@@ -496,6 +705,11 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
           self.dedent()
           self.newline()
           self.emit("end")
+          if wraps > 0:
+            self.newline()
+            self.emit(
+              f"{res_var} = {'_SP_RT._some(' * wraps}{res_var}{')' * wraps}"
+            )
           self._lifted_short_circuits[id(node)] = res_var
         return
 
@@ -503,9 +717,8 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
       return
 
     if isinstance(node, CloneNode):
-      self._lift_match_expressions(node.expr)
-      if node.arena_expr:
-        self._lift_match_expressions(node.arena_expr)
+      items = [node.expr] + ([node.arena_expr] if node.arena_expr else [])
+      self._lift_sequence_ltr(items)
       if (
         node.initializer_block
         and id(node) not in self._lifted_short_circuits
@@ -544,9 +757,35 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
         self._lifted_matches[id(node)] = self._emit_match_statement(node)
       return
 
+    if isinstance(node, IndexExprNode):
+      self._lift_sequence_ltr([node.array, node.index])
+      return
+
+    if isinstance(node, ArrayLiteralNode):
+      self._lift_sequence_ltr(node.elements)
+      return
+
+    if isinstance(node, MapLiteralNode):
+      flat: list[Any] = []
+      for entry in node.entries:
+        flat.append(entry.key)
+        flat.append(entry.value)
+      self._lift_sequence_ltr(flat)
+      return
+
+    if isinstance(node, InterpolatedStringNode):
+      self._lift_sequence_ltr(node.parts)
+      return
+
+    if isinstance(node, StructInitializerNode):
+      items = [f.expr for f in node.fields]
+      if node.arena_expr:
+        items.append(node.arena_expr)
+      self._lift_sequence_ltr(items)
+      return
+
     if isinstance(node, list):
-      for item in node:
-        self._lift_match_expressions(item)
+      self._lift_sequence_ltr(node)
       return
 
     if isinstance(node, ASTNode):
@@ -582,28 +821,36 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
         else:
           self.emit(f"{wb_arr}[{wb_idx}] = {m_name}")
       elif kind == "direct_map_index":
-        _, wb_map, wb_key, is_opt_val = entry
+        _, wb_map_var, wb_key, is_opt_val = entry
         self.newline()
         if is_opt_val:
-          self.emit(f"{wb_map}[{wb_key}] = _SP_RT._wrap_opt({m_name})")
+          self.emit(f"{wb_map_var}[{wb_key}] = _SP_RT._wrap_opt({m_name})")
         else:
-          self.emit(f"{wb_map}[{wb_key}] = {m_name}")
+          self.emit(f"{wb_map_var}[{wb_key}] = {m_name}")
       elif kind == "arr_index":
-        _, wb_recv, wb_key = entry
+        wb_recv, wb_key = entry[1], entry[2]
+        wrap_some = bool(entry[3]) if len(entry) > 3 else False
+        rhs = f"_SP_RT._some({m_name})" if wrap_some else m_name
         self.newline()
-        self.emit(f"_SP_RT._sapphire_array_set({wb_recv}, {wb_key}, {m_name})")
+        self.emit(f"_SP_RT._sapphire_array_set({wb_recv}, {wb_key}, {rhs})")
       elif kind == "map_index":
-        _, wb_recv, wb_key = entry
+        wb_recv, wb_key = entry[1], entry[2]
+        wrap_some = bool(entry[3]) if len(entry) > 3 else False
+        rhs = f"_SP_RT._some({m_name})" if wrap_some else m_name
         self.newline()
-        self.emit(f"_SP_RT._sapphire_map_set({wb_recv}, {wb_key}, {m_name})")
+        self.emit(f"_SP_RT._sapphire_map_set({wb_recv}, {wb_key}, {rhs})")
       elif kind == "attr":
-        _, wb_recv, attr_name = entry
+        wb_recv, attr_name = entry[1], entry[2]
+        wrap_some = bool(entry[3]) if len(entry) > 3 else False
+        rhs = f"_SP_RT._some({m_name})" if wrap_some else m_name
         self.newline()
-        self.emit(f"{wb_recv}.{attr_name} = {m_name}")
+        self.emit(f"{wb_recv}.{attr_name} = {rhs}")
       elif kind == "var":
-        _, target_var = entry
+        target_var = entry[1]
+        wrap_some = bool(entry[2]) if len(entry) > 2 else False
+        rhs = f"_SP_RT._some({m_name})" if wrap_some else m_name
         self.newline()
-        self.emit(f"{target_var} = {m_name}")
+        self.emit(f"{target_var} = {rhs}")
 
   def _emit_binding_rhs_and_writeback(
     self, binding: Any, val_var: str
@@ -611,6 +858,9 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
     """Emits evaluation of a header/guard binding into `val_var` and returns
     writeback metadata.
     """
+    from sapphire.code_gen.base_transpiler import optional_depth
+
+    bind_depth = optional_depth(self.get_inferred_type(binding.expr))
     wb_container = self.get_writeback_container(binding)
     if wb_container is not None:
       recv_expr, key_expr, is_arr = wb_container
@@ -622,22 +872,30 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
       self.emit(f"local {wb_key} = ")
       self.visit(key_expr)
       self.newline()
-      slot_expr = (
-        f"_SP_RT._sapphire_array_get({wb_recv}, {wb_key})"
-        if is_arr
-        else f"_SP_RT._sapphire_map_get({wb_recv}, {wb_key})"
-      )
+      if bind_depth >= 2:
+        slot_expr = (
+          f"_SP_RT._sapphire_array_get_opt({wb_recv}, {wb_key})"
+          if is_arr
+          else f"_SP_RT._sapphire_map_get_opt({wb_recv}, {wb_key})"
+        )
+      else:
+        slot_expr = (
+          f"_SP_RT._sapphire_array_get({wb_recv}, {wb_key})"
+          if is_arr
+          else f"_SP_RT._sapphire_map_get({wb_recv}, {wb_key})"
+        )
       self.emit(f"local {val_var} = {slot_expr}")
-      return ("arr_index" if is_arr else "map_index", wb_recv, wb_key)
+      return ("arr_index" if is_arr else "map_index", wb_recv, wb_key, False)
 
     if binding.is_unwrap and binding.is_mutable:
+      needs_some_wb = bind_depth >= 2
       expr = binding.expr
       if isinstance(expr, IdentifierNode):
         target_var = self._identifier_map.get(
           expr.name, self._mangle_name(expr.name)
         )
         self.emit(f"local {val_var} = {target_var}")
-        return ("var", target_var)
+        return ("var", target_var, needs_some_wb)
       if isinstance(expr, MemberAccessNode) and not expr.is_optional:
         wb_recv = self._next_temp_name("_wb_recv")
         m_res = self.get_member_resolution(expr)
@@ -650,7 +908,7 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
         self.visit(expr.receiver)
         self.newline()
         self.emit(f"local {val_var} = {wb_recv}.{member_name}")
-        return ("attr", wb_recv, member_name)
+        return ("attr", wb_recv, member_name, needs_some_wb)
       if isinstance(expr, IndexExprNode):
         wb_recv = self._next_temp_name("_wb_recv")
         wb_key = self._next_temp_name("_wb_key")
@@ -667,7 +925,12 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
           else f"_SP_RT._sapphire_array_at({wb_recv}, {wb_key})"
         )
         self.emit(f"local {val_var} = {slot_expr}")
-        return ("map_index" if is_map else "arr_index", wb_recv, wb_key)
+        return (
+          "map_index" if is_map else "arr_index",
+          wb_recv,
+          wb_key,
+          needs_some_wb,
+        )
 
     self.emit(f"local {val_var} = ")
     self.visit(binding.expr)

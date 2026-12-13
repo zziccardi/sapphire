@@ -124,8 +124,9 @@ class TestStdlibModules(unittest.TestCase):
     self.assertGreaterEqual(t2, t1)
     # Test zero sleep branch
     py_time.sleep(0.0)
-    # NaN sleep must return immediately
-    py_time.sleep(float("nan"))
+    # Non-finite sleep must fail-fast (matching Lua std.time.sleep)
+    with self.assertRaises(ValueError):
+      py_time.sleep(float("nan"))
 
   def _run_lua(self, script: str) -> str:
     import shutil
@@ -575,3 +576,132 @@ class TestStdlibModules(unittest.TestCase):
       print("OK")
     """)
     self.assertEqual(out, "OK")
+
+  def test_time_sleep_non_finite_raises(self):
+    import std.time as py_time
+
+    for bad in (float("nan"), float("inf"), float("-inf")):
+      with self.assertRaises(ValueError):
+        py_time.sleep(bad)
+    # Non-positive finite durations remain a no-op
+    py_time.sleep(0.0)
+    py_time.sleep(-1.0)
+
+  def test_fs_lua_safety_and_parity(self):
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      bad_utf8 = os.path.join(tmp_dir, "bad_utf8.bin")
+      with open(bad_utf8, "wb") as fh:
+        fh.write(b"\xff\xfe\x80")
+      dir000 = os.path.join(tmp_dir, "dir000")
+      os.mkdir(dir000)
+      os.chmod(dir000, 0)
+      try:
+        out = self._run_lua(f"""
+          local fs = require("std.fs")
+          assert(fs.exists({tmp_dir!r} .. "\\0nonexistent") == false)
+          assert(fs.read_file({tmp_dir!r} .. "\\0nonexistent") == nil)
+          assert(fs.write_file({tmp_dir!r} .. "\\0bad.txt", "hi") == false)
+          assert(fs.remove_file({tmp_dir!r} .. "\\0bad.txt") == false)
+          assert(fs.read_file({bad_utf8!r}) == nil)
+          assert(fs.exists({dir000!r}) == true)
+          assert(fs.remove_file({dir000!r}) == false)
+          print("OK")
+        """)
+        self.assertEqual(out, "OK")
+        self.assertTrue(os.path.isdir(dir000))
+      finally:
+        os.chmod(dir000, 0o700)
+
+  def test_std_testing_structural_eq_in_process(self):
+    import std.testing as py_testing
+
+    class SlottedPoint:
+      __slots__ = ("x", "y", "_sapphire_disposed_")
+
+      def __init__(self, x: int, y: int):
+        self.x = x
+        self.y = y
+        self._sapphire_disposed_ = False
+
+    class DictBox:
+      def __init__(self, val):
+        self.val = val
+        self._sapphire_internal = 1
+
+    class ProtoNode:
+      def __init__(self, proto=None, **fields):
+        self.__dict__["__proto__"] = proto
+        for k, v in fields.items():
+          self.__dict__[k] = v
+
+    class ProxyWrap:
+      def __init__(self, target):
+        self._sapphire_proxy_target_ = target
+
+    class _SapphireSome:
+      def __init__(self, v):
+        self.v = v
+
+    class CustomEq:
+      def __init__(self, v: int):
+        self.v = v
+
+      def __eq__(self, other: object) -> bool:
+        return isinstance(other, CustomEq) and self.v == other.v
+
+    ctx = py_testing.TestContext()
+    py_testing.set_active_context(ctx)
+    try:
+      # Slotted structs, dict structs, proto chains, CoW proxy unwrap
+      p1, p2, p3 = SlottedPoint(1, 2), SlottedPoint(1, 2), SlottedPoint(1, 3)
+      py_testing.assert_eq(p1, p2)
+      py_testing.assert_ne(p1, p3)
+      py_testing.expect_eq(DictBox([p1]), DictBox([p2]))
+      py_testing.expect_ne(DictBox([p1]), DictBox([p3]))
+
+      base = ProtoNode(None, hp=10, atk=3, _sapphire_disposed_=False)
+      c1 = ProtoNode(base, hp=20)
+      c2 = ProtoNode(base, hp=20)
+      c3 = ProtoNode(base, hp=25)
+      py_testing.assert_eq(c1, c2)
+      py_testing.assert_ne(c1, c3)
+      py_testing.assert_eq(ProxyWrap(c1), c2)
+
+      # Cyclic proto/struct graph terminates via seen set
+      cyc1 = DictBox(None)
+      cyc1.val = cyc1
+      cyc2 = DictBox(None)
+      cyc2.val = cyc2
+      py_testing.assert_eq(cyc1, cyc2)
+
+      # Containers (list, tuple, dict), _SapphireSome, NaN, custom __eq__
+      py_testing.assert_eq((1, p1), (1, p2))
+      py_testing.assert_ne((1, 2), (1,))
+      py_testing.assert_ne([1, 2], [1])
+      py_testing.assert_eq({"a": p1}, {"a": p2})
+      py_testing.assert_ne({"a": 1}, {"a": 1, "b": 2})
+      py_testing.assert_ne({"a": 1}, {"b": 1})
+      py_testing.assert_eq(_SapphireSome(p1), _SapphireSome(p2))
+      py_testing.assert_ne(_SapphireSome(p1), p1)
+      nan = float("nan")
+      py_testing.assert_ne(nan, nan)
+      py_testing.assert_eq(CustomEq(7), CustomEq(7))
+      py_testing.assert_ne(CustomEq(7), CustomEq(8))
+
+      # Different field sets on same class
+      d_extra = DictBox(1)
+      d_extra.extra = 2  # type: ignore[attr-defined]
+      py_testing.assert_ne(DictBox(1), d_extra)
+
+      # Failure recording paths (expect_eq / expect_ne non-fatal, assert_eq/ne fatal)
+      py_testing.expect_eq(p1, p3)
+      py_testing.expect_ne(p1, p2)
+      self.assertEqual(len(ctx.failures), 2)
+      with self.assertRaises(py_testing.TestFailure):
+        py_testing.assert_eq(p1, p3)
+      with self.assertRaises(py_testing.TestFailure):
+        py_testing.assert_ne(p1, p2)
+    finally:
+      py_testing.set_active_context(None)
+
+

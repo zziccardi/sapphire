@@ -135,7 +135,7 @@ func main() {
   let root = math.sqrt(64.0) ?? 0.0;
   let clamped = math.min(100, math.max(10, 50));
   let quotient = math.safe_div(100, 4) ?? 0;
-  print("Root: " + root + ", Clamped: " + clamped + ", Div: " + quotient);
+  print(f"Root: {root}, Clamped: {clamped}, Div: {quotient}");
 }
 ```
 

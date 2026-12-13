@@ -74,6 +74,7 @@ proto Entity {
   let name: String;
 }
 
+@arena_safe
 trait Damageable {
   // Functions that mutate `self` must be marked `var`
   var func take_damage(amount: int);

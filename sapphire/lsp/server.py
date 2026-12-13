@@ -237,7 +237,9 @@ def _preload_module_dependencies(
             if sub_ast:
               _mark_file_uri(sub_ast, mod_uri)
               sub_checker = SemanticTokensTypeChecker(
-                sub_code, source_file_path=mod_path_fs
+                sub_code,
+                source_file_path=mod_path_fs,
+                source_overrides=_collect_open_source_overrides(ls),
               )
               try:
                 sub_checker.check(sub_ast)
@@ -253,6 +255,53 @@ def _preload_module_dependencies(
               _preload_module_dependencies(ls, mod_uri, sub_ast, ws_root)
           except Exception:  # pragma: no cover
             pass
+
+
+def _collect_open_source_overrides(
+  ls: SapphireLanguageServer,
+) -> dict[str, str]:
+  """Builds a map of realpath -> unsaved source for all open workspace docs."""
+  from pygls.uris import to_fs_path
+
+  workspace = ls.workspace
+  if workspace is None:
+    return {}
+  open_docs = getattr(workspace, "text_documents", None)
+  if not isinstance(open_docs, dict):
+    return {}
+  overrides: dict[str, str] = {}
+  for key, doc in open_docs.items():
+    doc_uri = getattr(doc, "uri", None) or key
+    source = getattr(doc, "source", None)
+    if not isinstance(doc_uri, str) or not isinstance(source, str):
+      continue
+    fs_path = to_fs_path(doc_uri) if doc_uri.startswith("file://") else None
+    if fs_path:
+      overrides[os.path.realpath(fs_path)] = source
+  return overrides
+
+
+def _revalidate_open_dependents(
+  ls: SapphireLanguageServer, changed_uris: list[str]
+) -> None:
+  """Re-validates open workspace buffers that may depend on *changed_uris*."""
+  from sapphire.lsp.workspace_store import normalize_uri
+
+  workspace = ls.workspace
+  if workspace is None:
+    return
+  open_docs = getattr(workspace, "text_documents", None)
+  if not isinstance(open_docs, dict):
+    return
+  changed_norm = {normalize_uri(u) for u in changed_uris if u}
+  for key, doc in list(open_docs.items()):
+    doc_uri = getattr(doc, "uri", None) or key
+    source = getattr(doc, "source", None)
+    if not isinstance(doc_uri, str) or not isinstance(source, str):
+      continue
+    if normalize_uri(doc_uri) in changed_norm:
+      continue
+    validate_source(ls, doc_uri, source)
 
 
 def validate_source(
@@ -281,7 +330,14 @@ def validate_source(
   doc_fs_path = (
     to_fs_path(doc_uri) if doc_uri.startswith("file://") else doc_uri
   )
-  checker = SemanticTokensTypeChecker(doc_text, source_file_path=doc_fs_path)
+  source_overrides = _collect_open_source_overrides(ls)
+  if doc_fs_path and doc_uri.startswith("file://"):
+    source_overrides[os.path.realpath(doc_fs_path)] = doc_text
+  checker = SemanticTokensTypeChecker(
+    doc_text,
+    source_file_path=doc_fs_path,
+    source_overrides=source_overrides or None,
+  )
   try:
     builder = ASTBuilder()
     ast = builder.visit(tree)
@@ -448,6 +504,7 @@ def did_change(ls: SapphireLanguageServer, params):
   doc = ls.workspace.get_text_document(params.text_document.uri)
   ls.store.invalidate_mtime(doc.uri)
   validate_source(ls, doc.uri, doc.source)
+  _revalidate_open_dependents(ls, [doc.uri])
 
 
 def did_close(ls: SapphireLanguageServer, params):
@@ -464,14 +521,16 @@ def did_save(ls: SapphireLanguageServer, params):
   doc = ls.workspace.get_text_document(params.text_document.uri)
   ls.store.invalidate_mtime(doc.uri)
   validate_source(ls, doc.uri, doc.source)
+  _revalidate_open_dependents(ls, [doc.uri])
 
 
 def did_change_watched_files(ls: SapphireLanguageServer, params):
   """Invalidates cached dependency metadata when watched .sp files change."""
   changes = getattr(params, "changes", None) or []
-  ls.store.invalidate_watched_files(
-    getattr(change, "uri", "") for change in changes
-  )
+  changed_uris = [getattr(change, "uri", "") for change in changes]
+  ls.store.invalidate_watched_files(changed_uris)
+  if any(changed_uris):
+    _revalidate_open_dependents(ls, changed_uris)
 
 
 def semantic_tokens_full(

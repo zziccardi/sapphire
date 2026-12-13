@@ -288,6 +288,7 @@ class DeclarationPass:
     active_stack: set[str],
     module_sessions: dict[str, tuple[Any, str, Any]] | None = None,
     checked_diagnostics: dict[str, list[Diagnostic]] | None = None,
+    source_overrides: dict[str, str] | None = None,
   ) -> tuple[dict[str, Any], list[str], dict[str, tuple[int, int]], bool]:
     """Parses and type-checks *target_file*, returning exports, errors, deps,
     and
@@ -357,7 +358,9 @@ class DeclarationPass:
         from sapphire.semantics.type_checker import TypeChecker
 
         sub_checker: Any = TypeChecker(
-          source_file_path=target_file, source_content=sub_code
+          source_file_path=target_file,
+          source_content=sub_code,
+          source_overrides=source_overrides,
         )
         sub_checker._checked_import_results = checked_results
         sub_checker._active_import_stack = active_stack
@@ -451,6 +454,16 @@ class DeclarationPass:
         mod_sym.exports["TestCase"] = checker.symbol_table.testcase_trait
       return
 
+    source_overrides: dict[str, str] | None = getattr(
+      checker, "source_overrides", None
+    )
+    override_code = (
+      source_overrides.get(mod_file_path)
+      if isinstance(source_overrides, dict)
+      else None
+    )
+    has_overrides = bool(source_overrides)
+
     try:
       stat_res = os.stat(mod_file_path)
       mtime: int | None = stat_res.st_mtime_ns
@@ -459,10 +472,20 @@ class DeclarationPass:
       mtime = None
       fsize = None
 
-    # 2. Reuse global cross-file module cache when mtime/size and deps match.
+    # 2. Reuse global cross-file module cache when mtime/size and deps match
+    # and neither the module nor its transitive deps have open-buffer overrides.
     cached_entry = DeclarationPass._module_cache.get(mod_file_path)
+    cache_blocked_by_override = False
+    if cached_entry is not None and has_overrides and source_overrides:
+      if mod_file_path in source_overrides:
+        cache_blocked_by_override = True
+      elif len(cached_entry) > 3 and any(
+        dep_path in source_overrides for dep_path in cached_entry[3]
+      ):
+        cache_blocked_by_override = True
     if (
       cached_entry is not None
+      and not cache_blocked_by_override
       and mtime is not None
       and fsize is not None
       and DeclarationPass._is_cache_entry_valid(cached_entry, mtime, fsize)
@@ -475,7 +498,7 @@ class DeclarationPass:
       if is_std_testing:
         mod_sym.exports["TestCase"] = checker.symbol_table.testcase_trait
       return
-    if cached_entry is not None:
+    if cached_entry is not None and not cache_blocked_by_override:
       DeclarationPass._module_cache.pop(mod_file_path, None)
 
     # 3. Reuse per-compilation result if already checked in this session.
@@ -504,15 +527,18 @@ class DeclarationPass:
       )
       return
 
-    try:
-      with open(target_file, encoding="utf-8") as f:
-        sub_code = f.read()
-    except OSError as os_err:
-      checker.error(
-        f"Failed to read imported module '{imp.path}': {os_err}",
-        node=imp,
-      )
-      return
+    if override_code is not None:
+      sub_code = override_code
+    else:
+      try:
+        with open(target_file, encoding="utf-8") as f:
+          sub_code = f.read()
+      except OSError as os_err:
+        checker.error(
+          f"Failed to read imported module '{imp.path}': {os_err}",
+          node=imp,
+        )
+        return
 
     computed_exports, mod_errors, sub_deps, sub_hit_cycle = (
       DeclarationPass._parse_and_check_imported_module(
@@ -524,6 +550,7 @@ class DeclarationPass:
         active_stack,
         module_sessions=checker._imported_module_sessions,
         checked_diagnostics=checked_diagnostics,
+        source_overrides=source_overrides,
       )
     )
 
@@ -538,9 +565,17 @@ class DeclarationPass:
     if mtime is not None and fsize is not None:
       resolved_dep_stats[mod_file_path] = (mtime, fsize)
       resolved_dep_stats.update(sub_deps)
-      # Only cache clean, cycle-free non-generic modules across compilations.
+      used_override = bool(
+        source_overrides
+        and (
+          mod_file_path in source_overrides
+          or any(dep_path in source_overrides for dep_path in sub_deps)
+        )
+      )
+      # Only cache clean, cycle-free non-generic on-disk modules.
       if (
-        not mod_errors
+        not used_override
+        and not mod_errors
         and not sub_hit_cycle
         and not DeclarationPass._exports_have_generic_struct(computed_exports)
       ):

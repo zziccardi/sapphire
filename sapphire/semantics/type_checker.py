@@ -69,6 +69,7 @@ class TypeChecker(
     self,
     source_file_path: str | None = None,
     source_content: Any | None = None,
+    source_overrides: dict[str, str] | None = None,
   ):
     self.symbol_table = SymbolTable()
     self.context = SemanticContext(symbol_table=self.symbol_table)
@@ -78,6 +79,7 @@ class TypeChecker(
     self.diagnostics: list[Diagnostic] = self.context.diagnostics
     self.source_file_path: str | None = source_file_path
     self.source_content: Any | None = source_content
+    self.source_overrides: dict[str, str] | None = source_overrides
     self.current_function: Any | None = None
     self.current_struct: StructType | None = None
     self.is_in_init: bool = False

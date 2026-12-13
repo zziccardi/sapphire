@@ -14,6 +14,7 @@ from sapphire.code_gen.lua_control_flow_emitter import (
 )
 from sapphire.code_gen.lua_stmt_lifting import LuaStmtLiftingMixin
 from sapphire.parser.ast import (
+  ArrayLiteralNode,
   AssignmentNode,
   BlockNode,
   BreakNode,
@@ -24,6 +25,7 @@ from sapphire.parser.ast import (
   IndexExprNode,
   InterpolatedStringNode,
   LiteralNode,
+  MapLiteralNode,
   MatchExprNode,
   MemberAccessNode,
   MoveNode,
@@ -54,7 +56,52 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
 
   def _emit_value_expr(self, expr: Any) -> None:
     """Emits *expr*, choosing the fastest type-directed value copy helper."""
+    from sapphire.parser.ast import BinaryOpNode
+    from sapphire.semantics.types import (
+      ArrayType,
+      OptionalType,
+      StructType,
+    )
+
     kind, unwrapped_t = self._classify_value_copy(expr)
+    if (
+      kind == "NONE"
+      and isinstance(expr, BinaryOpNode)
+      and expr.op == "??"
+      and not self.is_implicit_move(expr)
+    ):
+      inferred = self.get_inferred_type(expr)
+      if inferred is not None:
+        is_opt = isinstance(inferred, OptionalType)
+        t = inferred
+        while isinstance(t, OptionalType):
+          t = t.base_type
+        if isinstance(t, ArrayType):
+          kind = (
+            "DEEP"
+            if is_opt or not self._is_immutable_value_type(t.element_type)
+            else "SHALLOW_ARRAY"
+          )
+          unwrapped_t = t
+        elif isinstance(t, MapType):
+          kind = (
+            "DEEP"
+            if is_opt or not self._is_immutable_value_type(t.value_type)
+            else "SHALLOW_MAP"
+          )
+          unwrapped_t = t
+        elif (
+          isinstance(t, StructType)
+          and not t.is_prototype
+          and not self._type_needs_destructor(t)
+        ):
+          kind = (
+            "FLAT_STRUCT"
+            if not is_opt and t.name in self._flat_value_structs
+            else "DEEP"
+          )
+          unwrapped_t = t
+
     if kind == "NONE":
       self.visit(expr)
     elif kind == "SHALLOW_ARRAY":
@@ -66,9 +113,16 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
       self.visit(expr)
       self.emit(")")
     elif kind == "FLAT_STRUCT" and unwrapped_t is not None:
-      self.emit(f"{self._mangle_dotted(unwrapped_t.name)}._copy(")
-      self.visit(expr)
-      self.emit(")")
+      from sapphire.semantics.types import StructType
+
+      if isinstance(unwrapped_t, StructType):
+        self.emit(f"{self._mangle_dotted(unwrapped_t.name)}._copy(")
+        self.visit(expr)
+        self.emit(")")
+      else:
+        self.emit("_SP_RT._sapphire_copy(")
+        self.visit(expr)
+        self.emit(")")
     else:
       self.emit("_SP_RT._sapphire_copy(")
       self.visit(expr)
@@ -98,6 +152,18 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
       isinstance(t, PrimitiveType) and t.name == "String"
     )
 
+  def _plan_local_name(self, raw_name: str) -> tuple[str, bool]:
+    """Computes the Lua local identifier for *raw_name*, renaming if it would
+    shadow an active RAII variable (LUA-11). Returns `(emit_name, was_renamed)`.
+    """
+    m_name = self._mangle_name(raw_name)
+    cur_resolved = self._identifier_map.get(raw_name, m_name)
+    if self._is_active_destructible_var(
+      m_name
+    ) or self._is_active_destructible_var(cur_resolved):
+      return self._next_temp_name(f"_sh_{m_name}"), True
+    return m_name, False
+
   def _visit_block(
     self,
     node: BlockNode | None,
@@ -108,12 +174,13 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
     if node is None:
       return
     prev_wb = self._unwrap_writebacks.copy()
+    prev_plain = set(self._plain_local_containers)
+    prev_id_map = self._identifier_map.copy()
     self._unwrap_writebacks = dict(prev_wb)
     self.destructor_stack.append([])
     for d_var in extra_destructibles or []:
       self.destructor_stack[-1].append(d_var)
       self._var_branch_depth[d_var] = self._branch_depth
-    prev_id_map = self._identifier_map.copy() if self._module_ns_names else None
     block_destructibles = self._block_destructibles.get(node)
     if block_destructibles:
       for d_var in block_destructibles:
@@ -134,6 +201,8 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
           self.newline()
           self.emit(f"if not {done_flag} then")
           self.indent()
+          self._branch_depth += 1
+          self.destructor_stack.append([])
           guarded_indent += 1
           can_have_yielded = False
         self.visit(stmt)
@@ -146,6 +215,16 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
           can_have_yielded = True
 
     while guarded_indent > 0:
+      guarded_destructors = self.destructor_stack.pop()
+      if not terminated:
+        for var_name in reversed(guarded_destructors):
+          if var_name not in self.moved_vars:
+            self.newline()
+            self._emit_destructor_call(var_name)
+      for var_name in guarded_destructors:
+        self.moved_vars.discard(var_name)
+        self._var_branch_depth.pop(var_name, None)
+      self._branch_depth -= 1
       self.dedent()
       self.newline()
       self.emit("end")
@@ -160,8 +239,8 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
     for var_name in current_destructors:
       self.moved_vars.discard(var_name)
       self._var_branch_depth.pop(var_name, None)
-    if prev_id_map is not None:
-      self._identifier_map = prev_id_map
+    self._identifier_map = prev_id_map
+    self._plain_local_containers = prev_plain & self._plain_local_containers
     self._unwrap_writebacks = prev_wb
 
   def visit_BlockNode(self, node: BlockNode) -> None:
@@ -171,66 +250,112 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
     if any(a.name == "extern" for a in node.annotations):
       return
 
-    self._lift_match_expressions(node.exprs)
-
-    self.newline()
     is_mod_ns_top = bool(
       self._module_ns_names and self.indent_level == 0 and not self.dev_mode
     )
-    if is_mod_ns_top:
-      names_str = ", ".join(
-        self._lua_mod_sym(n) for n in node.names
-      )
-    else:
-      names_str = ", ".join([self._mangle_name(n) for n in node.names])
-    if (
+    is_dev_top = bool(
       self.dev_mode
       and self.indent_level == 0
       and len(node.names) == 1
       and node.exprs
-    ):
-      name = self._mangle_name(node.names[0])
+    )
+    has_lifts = bool(
+      node.exprs
+      and self._contains_liftable_expr(node.exprs, include_moves=False)
+    )
+
+    if is_mod_ns_top:
+      emit_names = [self._lua_mod_sym(n) for n in node.names]
+      renamed_flags = [False for _ in node.names]
+    elif is_dev_top:
+      emit_names = [self._mangle_name(n) for n in node.names]
+      renamed_flags = [False for _ in node.names]
+    else:
+      planned = [self._plan_local_name(n) for n in node.names]
+      emit_names = [p[0] for p in planned]
+      renamed_flags = [p[1] for p in planned]
+
+    names_str = ", ".join(emit_names)
+
+    def _emit_decl_exprs() -> None:
+      for idx, expr in enumerate(node.exprs):
+        if idx > 0:
+          self.emit(", ")
+        val_t = node.val_types[idx] if idx < len(node.val_types) else None
+        dst_t = self.get_inferred_type(val_t) if val_t is not None else None
+        self._emit_nested_opt_wrapped_lua(
+          expr,
+          dst_t,
+          val_t,
+          value_copy=not self.is_borrowed_decl(node),
+        )
+
+    if is_dev_top:
+      self._lift_match_expressions(node.exprs)
+      self.newline()
+      name = emit_names[0]
       self.emit(f"if {name} == nil then {name} = ")
-      self._emit_value_expr(node.exprs[0])
+      val_t = node.val_types[0] if node.val_types else None
+      dst_t = self.get_inferred_type(val_t) if val_t is not None else None
+      self._emit_nested_opt_wrapped_lua(
+        node.exprs[0],
+        dst_t,
+        val_t,
+        value_copy=not self.is_borrowed_decl(node),
+      )
       self.emit(" end")
     elif is_mod_ns_top:
-      self.emit(f"{names_str} = ")
-      if node.exprs:
-        for idx, expr in enumerate(node.exprs):
-          if idx > 0:
-            self.emit(", ")
-          if self.is_borrowed_decl(node):
-            self.visit(expr)
-          else:
-            self._emit_value_expr(expr)
+      if has_lifts:
+        self.newline()
+        self.emit("do")
+        self.indent()
+        self._lift_match_expressions(node.exprs)
+        self.newline()
+        self.emit(f"{names_str} = ")
+        _emit_decl_exprs()
+        self.dedent()
+        self.newline()
+        self.emit("end")
       else:
-        defaults = []
-        for idx, _name in enumerate(node.names):
-          val_type = node.val_types[idx] if idx < len(node.val_types) else None
-          default_expr = get_default_value_for_type_node(val_type)
-          if default_expr:
-            defaults.append(self.capture_expr(default_expr))
-          else:
-            defaults.append("nil")
-        self.emit(", ".join(defaults))
+        self._lift_match_expressions(node.exprs)
+        self.newline()
+        self.emit(f"{names_str} = ")
+        if node.exprs:
+          _emit_decl_exprs()
+        else:
+          defaults = []
+          for idx, _name in enumerate(node.names):
+            val_type = (
+              node.val_types[idx] if idx < len(node.val_types) else None
+            )
+            default_expr = get_default_value_for_type_node(val_type)
+            if default_expr:
+              defaults.append(self.capture_expr(default_expr))
+            else:
+              defaults.append("nil")
+          self.emit(", ".join(defaults))
+    elif has_lifts:
+      # Declare locals in outer scope, then run lifted temps inside `do ... end`
+      # so statement-lifting temps release their Lua 5.1 local slots (LUA-13).
+      self.newline()
+      self.emit(f"local {names_str}")
+      self.newline()
+      self.emit("do")
+      self.indent()
+      self._lift_match_expressions(node.exprs)
+      self.newline()
+      self.emit(f"{names_str} = ")
+      _emit_decl_exprs()
+      self.dedent()
+      self.newline()
+      self.emit("end")
     else:
+      self._lift_match_expressions(node.exprs)
+      self.newline()
       self.emit(f"local {names_str}")
       if node.exprs:
         self.emit(" = ")
-        for idx, expr in enumerate(node.exprs):
-          if idx > 0:
-            self.emit(", ")
-          val_t = node.val_types[idx] if idx < len(node.val_types) else None
-          dst_t = self.get_inferred_type(val_t) if val_t is not None else None
-          wraps = self._nested_opt_wraps(expr, dst_t, val_t)
-          if wraps > 0:
-            self.emit("_SP_RT._some(" * wraps)
-          if self.is_borrowed_decl(node):
-            self.visit(expr)
-          else:
-            self._emit_value_expr(expr)
-          if wraps > 0:
-            self.emit(")" * wraps)
+        _emit_decl_exprs()
       else:
         defaults = []
         has_non_nil = False
@@ -250,7 +375,10 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
           self.emit(" = " + ", ".join(defaults))
 
     for idx, name in enumerate(node.names):
-      if self._module_ns_names and self.indent_level > 0:
+      emit_name = emit_names[idx]
+      if renamed_flags[idx]:
+        self._identifier_map[name] = emit_name
+      elif not is_mod_ns_top and self.indent_level > 0:
         self._identifier_map.pop(name, None)
       val_type = node.val_types[idx] if idx < len(node.val_types) else None
       type_name = extract_type_name(val_type) if val_type else None
@@ -272,16 +400,21 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
         st_name = self._expr_destructible_struct(node.expr, return_index=idx)
 
       if st_name and not self.is_borrowed_decl(node):
-        m_name = self._mangle_name(name)
-        self.variable_types[m_name] = st_name
+        self.variable_types[emit_name] = st_name
         if self.destructor_stack:
-          self.destructor_stack[-1].append(m_name)
-          self._var_branch_depth[m_name] = self._branch_depth
+          self.destructor_stack[-1].append(emit_name)
+          self._var_branch_depth[emit_name] = self._branch_depth
       if (
         self.indent_level > 0
         and node.exprs
         and len(node.exprs) == len(node.names)
-        and self._is_fresh_plain_container_expr(node.exprs[idx])
+        and (
+          isinstance(node.exprs[idx], (ArrayLiteralNode, MapLiteralNode))
+          or (
+            not self.is_borrowed_decl(node)
+            and self._is_fresh_plain_container_expr(node.exprs[idx])
+          )
+        )
       ):
         self._plain_local_containers.add(name)
       else:
@@ -344,26 +477,101 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
       self.emit(f"{lhs_code} {raw_op} ")
       self.visit(node.expr)
 
+  def _is_destructible_slot_target(self, target: Any) -> bool:
+    """Returns True if a MemberAccessNode/IndexExprNode target holds an RAII
+    value that must be destroyed on reassignment (PYG-6).
+    """
+    if not isinstance(target, (MemberAccessNode, IndexExprNode)):
+      return False
+    return bool(self._type_needs_destructor(self.get_inferred_type(target)))
+
   def visit_AssignmentNode(self, node: AssignmentNode) -> None:
-    self._lift_match_expressions(node.targets)
+    has_lifts = self._contains_liftable_expr(
+      node.targets, include_moves=False
+    ) or self._contains_liftable_expr(node.exprs, include_moves=False)
+    is_destructible_assign = node.op == "=" and any(
+      (
+        isinstance(t, IdentifierNode)
+        and (
+          self._is_active_destructible_var(self._resolve_var_name(t.name))
+          or self._is_destructible_var_param(t)
+        )
+        and self._resolve_var_name(t.name) not in self.moved_vars
+      )
+      or self._is_destructible_slot_target(t)
+      for t in node.targets
+    )
+    is_compound_temp = node.op != "=" and isinstance(
+      node.target, (MemberAccessNode, IndexExprNode)
+    )
+    wrap_do = has_lifts or is_destructible_assign or is_compound_temp
+
+    if wrap_do:
+      self.newline()
+      self.emit("do")
+      self.indent()
+    try:
+      self._emit_assignment_body(node)
+    finally:
+      if wrap_do:
+        self.dedent()
+        self.newline()
+        self.emit("end")
+
+  def _emit_assignment_body(self, node: AssignmentNode) -> None:
+    self._lift_target_subexprs(node.targets)
     self._lift_match_expressions(node.exprs)
 
     if node.op == "=":
       has_index_target = any(isinstance(t, IndexExprNode) for t in node.targets)
 
-      live_destructible_targets = [
+      live_destructible_ids: list[str] = [
         self._resolve_var_name(t.name)
         for t in node.targets
         if isinstance(t, IdentifierNode)
         and (
-          self._is_active_destructible_var(self._mangle_name(t.name))
+          self._is_active_destructible_var(self._resolve_var_name(t.name))
           or self._is_destructible_var_param(t)
         )
-        and self._mangle_name(t.name) not in self.moved_vars
+        and self._resolve_var_name(t.name) not in self.moved_vars
       ]
-      if live_destructible_targets or (
-        has_index_target and len(node.targets) > 1
+      destructible_slot_indices = {
+        idx
+        for idx, t in enumerate(node.targets)
+        if self._is_destructible_slot_target(t)
+      }
+      if (
+        live_destructible_ids
+        or destructible_slot_indices
+        or (has_index_target and len(node.targets) > 1)
       ):
+        slot_temps: dict[int, tuple[Any, ...]] = {}
+        for idx in sorted(destructible_slot_indices):
+          t = node.targets[idx]
+          if isinstance(t, MemberAccessNode):
+            obj_tmp = self._next_temp_name("_dt_obj")
+            m_res = self.get_member_resolution(t)
+            member_name = (
+              m_res.target_name
+              if m_res is not None and m_res.target_name
+              else self._mangle_name(t.member)
+            )
+            self.newline()
+            self.emit(f"local {obj_tmp} = ")
+            self.visit(t.receiver)
+            slot_temps[idx] = ("member", obj_tmp, member_name)
+          elif isinstance(t, IndexExprNode):
+            c_tmp = self._next_temp_name("_dt_c")
+            i_tmp = self._next_temp_name("_dt_i")
+            is_map = self._is_map_expr(t.array)
+            self.newline()
+            self.emit(f"local {c_tmp} = ")
+            self.visit(t.array)
+            self.newline()
+            self.emit(f"local {i_tmp} = ")
+            self.visit(t.index)
+            slot_temps[idx] = ("index", c_tmp, i_tmp, is_map)
+
         tmp_base = self._next_temp_name("_reassign")
         tmp_names = [f"{tmp_base}_{i + 1}" for i in range(len(node.targets))]
         self.newline()
@@ -371,8 +579,14 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
         for idx, expr in enumerate(node.exprs):
           if idx > 0:
             self.emit(", ")
-          self._emit_value_expr(expr)
-        for m_t in live_destructible_targets:
+          dst_t = (
+            self.get_inferred_type(node.targets[idx])
+            if idx < len(node.targets)
+            else None
+          )
+          self._emit_nested_opt_wrapped_lua(expr, dst_t, value_copy=True)
+
+        for m_t in live_destructible_ids:
           if (
             m_t not in self.moved_vars
             and m_t not in self._pending_null_vars
@@ -380,21 +594,66 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
           ):
             self.newline()
             self._emit_destructor_call(m_t)
+
+        for idx in sorted(destructible_slot_indices):
+          info = slot_temps[idx]
+          old_tmp = self._next_temp_name("_dt_old")
+          if info[0] == "member":
+            _, obj_tmp, member_name = info
+            self.newline()
+            self.emit(f"local {old_tmp} = {obj_tmp}.{member_name}")
+          else:
+            _, c_tmp, i_tmp, is_map = info
+            getter = (
+              "_SP_RT._sapphire_map_get"
+              if is_map
+              else "_SP_RT._sapphire_array_at"
+            )
+            self.newline()
+            self.emit(f"local {old_tmp} = {getter}({c_tmp}, {i_tmp})")
+          self.newline()
+          self.emit(
+            f"if {old_tmp} ~= {tmp_names[idx]} then "
+            f"_SP_RT._sapphire_del({old_tmp}) end"
+          )
+
         assigned_id_names = {
-          self._mangle_name(t.name)
+          self._resolve_var_name(t.name)
           for t in node.targets
           if isinstance(t, IdentifierNode)
         }
         self._drain_pending_null_vars("nil", exclude=assigned_id_names)
         for idx, target in enumerate(node.targets):
           if isinstance(target, IdentifierNode):
-            self.moved_vars.discard(self._mangle_name(target.name))
+            self.moved_vars.discard(self._resolve_var_name(target.name))
           self.newline()
-          if isinstance(target, IndexExprNode):
+          if idx in slot_temps:
+            info = slot_temps[idx]
+            if info[0] == "member":
+              _, obj_tmp, member_name = info
+              self.emit(f"{obj_tmp}.{member_name} = {tmp_names[idx]}")
+            else:
+              _, c_tmp, i_tmp, is_map = info
+              assert isinstance(target, IndexExprNode)
+              setter = (
+                "_SP_RT._sapphire_map_set"
+                if is_map
+                else (
+                  "_SP_RT._sapphire_array_set_val"
+                  if self._is_non_opt_array_expr(target.array)
+                  else "_SP_RT._sapphire_array_set"
+                )
+              )
+              self.emit(f"{setter}({c_tmp}, {i_tmp}, {tmp_names[idx]})")
+          elif isinstance(target, IndexExprNode):
             setter = (
               "_SP_RT._sapphire_map_set"
               if self._is_map_expr(target.array)
-              else "_SP_RT._sapphire_array_set"
+              else (
+                "_SP_RT._sapphire_array_set_val"
+                if self._is_non_opt_array_expr(target.array)
+                else "_SP_RT._sapphire_array_set"
+              )
             )
             self.emit(f"{setter}(")
             self.visit(target.array)
@@ -422,14 +681,17 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
         self.emit(", ")
         self.visit(target.index)
         self.emit(", ")
-        self._emit_value_expr(node.exprs[0])
+        dst_t = self.get_inferred_type(target)
+        self._emit_nested_opt_wrapped_lua(
+          node.exprs[0], dst_t, value_copy=True
+        )
         self.emit(")")
         return
 
       self.newline()
       for idx, target in enumerate(node.targets):
         if isinstance(target, IdentifierNode):
-          self.moved_vars.discard(self._mangle_name(target.name))
+          self.moved_vars.discard(self._resolve_var_name(target.name))
           if len(node.exprs) == len(node.targets) and (
             self._is_fresh_plain_container_expr(node.exprs[idx])
           ):
@@ -448,12 +710,7 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
           if idx < len(node.targets)
           else None
         )
-        wraps = self._nested_opt_wraps(expr, dst_t)
-        if wraps > 0:
-          self.emit("_SP_RT._some(" * wraps)
-        self._emit_value_expr(expr)
-        if wraps > 0:
-          self.emit(")" * wraps)
+        self._emit_nested_opt_wrapped_lua(expr, dst_t, value_copy=True)
       self._emit_writebacks(node.targets)
       return
 
@@ -514,23 +771,40 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
 
   def visit_ExprStmtNode(self, node: ExprStmtNode) -> None:
     if isinstance(node.expr, MatchExprNode):
+      self.newline()
+      self.emit("do")
+      self.indent()
       self._emit_match_statement(node.expr, target_var=None)
+      self.dedent()
+      self.newline()
+      self.emit("end")
       return
-    self._lift_match_expressions(node.expr)
-    self.newline()
-    if (
-      isinstance(node.expr, CallNode)
-      and id(node.expr) not in self._lifted_short_circuits
-    ):
-      expr_out = self.capture_expr(node.expr)
-      if expr_out.startswith("(") or not expr_out.endswith(")"):
-        self.emit(f"do local _ = {expr_out} end")
+    has_lifts = self._contains_liftable_expr(node.expr, include_moves=False)
+    if has_lifts:
+      self.newline()
+      self.emit("do")
+      self.indent()
+    try:
+      self._lift_match_expressions(node.expr)
+      self.newline()
+      if (
+        isinstance(node.expr, CallNode)
+        and id(node.expr) not in self._lifted_short_circuits
+      ):
+        expr_out = self.capture_expr(node.expr)
+        if expr_out.startswith("(") or not expr_out.endswith(")"):
+          self.emit(f"do local _ = {expr_out} end")
+        else:
+          self.emit(expr_out)
       else:
-        self.emit(expr_out)
-    else:
-      self.emit("do local _ = ")
-      self.visit(node.expr)
-      self.emit(" end")
+        self.emit("do local _ = ")
+        self.visit(node.expr)
+        self.emit(" end")
+    finally:
+      if has_lifts:
+        self.dedent()
+        self.newline()
+        self.emit("end")
 
   def visit_ReturnNode(self, node: ReturnNode) -> None:
     all_active_destructors = [
@@ -553,6 +827,8 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
       and d not in self._pending_null_vars
       and d not in self._pending_unconditional_null_vars
     ]
+
+    ret_types = self._current_return_types
 
     # If return expressions exist alongside destructors, evaluate expressions
     # first
@@ -595,9 +871,10 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
       for idx, expr in enumerate(node.expressions):
         tmp_name = f"_ret_val_{idx + 1}"
         ret_tmps.append(tmp_name)
+        ret_t = ret_types[idx] if idx < len(ret_types) else None
         self.newline()
         self.emit(f"local {tmp_name} = ")
-        self.visit(expr)
+        self._emit_nested_opt_wrapped_lua(expr, ret_t, copy_fixed_array=True)
 
       self._drain_pending_destroy_moved_vars()
       for var_name in destructors_to_run:
@@ -631,7 +908,8 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
       for idx, expr in enumerate(node.expressions):
         if idx > 0:
           self.emit(", ")
-        self.visit(expr)
+        ret_t = ret_types[idx] if idx < len(ret_types) else None
+        self._emit_nested_opt_wrapped_lua(expr, ret_t, copy_fixed_array=True)
     elif self._in_del_repeat:
       self.emit("break")
     else:

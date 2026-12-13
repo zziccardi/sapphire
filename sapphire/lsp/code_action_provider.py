@@ -53,34 +53,165 @@ def _cp_range(
   )
 
 
-def _find_let_decl_line(
-  lines: list[str], var_name: str, before_line: int
-) -> tuple[int, int] | None:
-  """Searches upward from *before_line* for `let <var_name>` and returns
-  `(line_idx, let_start_cp)`.
+def _mask_comments_and_strings(line_text: str) -> str:
+  """Masks string literals and // or /* */ comments with spaces, preserving
+  exact character indices for safe Quick Fix range calculations.
   """
-  pattern = re.compile(rf"\blet\b(?=[ \t]+{re.escape(var_name)}\b)")
-  for idx in range(min(before_line, len(lines) - 1), -1, -1):
-    m = pattern.search(lines[idx])
+  chars = list(line_text)
+  n = len(chars)
+  i = 0
+  in_str = False
+  while i < n:
+    ch = chars[i]
+    if in_str:
+      if ch == "\\" and i + 1 < n:
+        chars[i] = " "
+        chars[i + 1] = " "
+        i += 2
+        continue
+      if ch == '"':
+        in_str = False
+      chars[i] = " "
+      i += 1
+      continue
+    if ch == '"':
+      in_str = True
+      chars[i] = " "
+      i += 1
+      continue
+    if ch == "/" and i + 1 < n and chars[i + 1] == "/":
+      for j in range(i, n):
+        chars[j] = " "
+      break
+    if ch == "/" and i + 1 < n and chars[i + 1] == "*":
+      chars[i] = " "
+      chars[i + 1] = " "
+      i += 2
+      while i < n:
+        if chars[i] == "*" and i + 1 < n and chars[i + 1] == "/":
+          chars[i] = " "
+          chars[i + 1] = " "
+          i += 2
+          break
+        chars[i] = " "
+        i += 1
+      continue
+    i += 1
+  return "".join(chars)
+
+
+def _find_enclosing_func_node(ast: Any, line_1based: int) -> Any | None:
+  """Returns the enclosing FuncDeclNode (top-level or impl method) at line."""
+  from sapphire.parser.ast import FuncDeclNode, ImplBlockNode, ProgramNode
+
+  if not isinstance(ast, ProgramNode):
+    return None
+  for decl in ast.declarations:
+    if isinstance(decl, FuncDeclNode):
+      if (
+        decl.start_line is not None
+        and decl.start_line <= line_1based
+        and (decl.end_line is None or line_1based <= decl.end_line)
+      ):
+        return decl
+    elif isinstance(decl, ImplBlockNode):
+      for member in decl.members:
+        fn = member.func_decl
+        if (
+          fn is not None
+          and fn.start_line is not None
+          and fn.start_line <= line_1based
+          and (fn.end_line is None or line_1based <= fn.end_line)
+        ):
+          return fn
+  return None
+
+
+def _find_let_decl_line(
+  lines: list[str],
+  var_name: str,
+  before_line: int,
+  *,
+  min_line: int = 0,
+  ast: Any | None = None,
+) -> tuple[int, int] | None:
+  """Finds `let ... <var_name>` for *var_name* in the enclosing scope and
+  returns `(line_idx, let_start_cp)`.
+  """
+  from sapphire.lsp.definition_provider import find_local_decl
+  from sapphire.parser.ast import ParameterNode, VarDeclNode
+
+  if ast is not None:
+    decl = find_local_decl(ast, var_name, before_line + 1)
+    if isinstance(decl, ParameterNode):
+      return None
+    if isinstance(decl, VarDeclNode) and decl.start_line is not None:
+      idx = decl.start_line - 1
+      if 0 <= idx < len(lines):
+        masked = _mask_comments_and_strings(lines[idx])
+        m = re.search(r"\blet\b", masked)
+        if m is not None:
+          return idx, m.start()
+      return None
+
+  pattern = re.compile(
+    rf"\blet\b(?=[ \t]+(?:[A-Za-z_][A-Za-z0-9_]*[ \t]*(?::[^=,;]+)?,[ \t]*)*"
+    rf"{re.escape(var_name)}\b)"
+  )
+  lower = max(0, min_line)
+  for idx in range(min(before_line, len(lines) - 1), lower - 1, -1):
+    masked = _mask_comments_and_strings(lines[idx])
+    m = pattern.search(masked)
     if m is not None:
       return idx, m.start()
   return None
 
 
 def _find_param_decl(
-  lines: list[str], param_name: str, before_line: int
+  lines: list[str],
+  param_name: str,
+  before_line: int,
+  *,
+  ast: Any | None = None,
 ) -> tuple[int, int] | None:
-  """Searches upward for an enclosing `func ...(<param_name>: ...)` header."""
-  param_pat = re.compile(
-    rf"[(,][ \t]*(var[ \t]+)?({re.escape(param_name)})\b[ \t]*:"
-  )
+  """Finds an immutable parameter `<param_name>: ...` in the enclosing func."""
+  from sapphire.lsp.definition_provider import find_local_decl
+  from sapphire.parser.ast import ParameterNode
+
+  if ast is not None:
+    decl = find_local_decl(ast, param_name, before_line + 1)
+    if isinstance(decl, ParameterNode) and not decl.is_mutable:
+      if decl.start_line is not None:
+        idx = decl.start_line - 1
+        if 0 <= idx < len(lines):
+          masked = _mask_comments_and_strings(lines[idx])
+          pat = re.compile(rf"\b({re.escape(param_name)})\b[ \t]*:")
+          m = pat.search(masked)
+          if m is not None:
+            return idx, m.start(1)
+      return None
+
+  # Fallback: locate enclosing func header (supports multi-line params).
   func_pat = re.compile(r"\bfunc\b")
+  func_line = None
   for idx in range(min(before_line, len(lines) - 1), -1, -1):
-    line = lines[idx]
-    if func_pat.search(line):
-      m = param_pat.search(line)
-      if m is not None and not m.group(1):
+    if func_pat.search(_mask_comments_and_strings(lines[idx])):
+      func_line = idx
+      break
+  if func_line is None:
+    return None
+
+  param_pat = re.compile(
+    rf"(?:^|[(,])[ \t]*(var[ \t]+)?({re.escape(param_name)})\b[ \t]*:"
+  )
+  for idx in range(func_line, min(before_line + 1, len(lines))):
+    masked = _mask_comments_and_strings(lines[idx])
+    m = param_pat.search(masked)
+    if m is not None:
+      if not m.group(1):
         return idx, m.start(2)
+      return None
+    if "{" in masked:
       break
   return None
 
@@ -96,40 +227,56 @@ def _find_struct_field_let(
   in_block = False
   brace_depth = 0
   for idx, line in enumerate(lines):
+    masked = _mask_comments_and_strings(line)
     if not in_block:
-      hm = header_pat.search(line)
+      hm = header_pat.search(masked)
       if hm is None:
         continue
       in_block = True
-      brace_depth = line.count("{") - line.count("}")
-      m = field_pat.search(line, hm.end())
+      brace_depth = masked.count("{") - masked.count("}")
+      m = field_pat.search(masked, hm.end())
       if m is not None:
         return idx, m.start()
-      if brace_depth <= 0 and "{" in line:
+      if brace_depth <= 0 and "{" in masked:
         in_block = False
       continue
-    m = field_pat.search(line)
+    m = field_pat.search(masked)
     if m is not None:
       return idx, m.start()
-    brace_depth += line.count("{") - line.count("}")
+    brace_depth += masked.count("{") - masked.count("}")
     if brace_depth <= 0:
       in_block = False
   return None
 
 
 def _find_enclosing_method_func(
-  lines: list[str], before_line: int
+  lines: list[str], before_line: int, *, ast: Any | None = None
 ) -> tuple[int, int] | None:
-  """Finds the nearest enclosing immutable `func <name>(` above *before_line*.
+  """Finds the nearest enclosing immutable `func <name>[<T>](` above
+  *before_line*.
   """
+  if ast is not None:
+    fn = _find_enclosing_func_node(ast, before_line + 1)
+    if fn is not None and fn.start_line is not None:
+      idx = fn.start_line - 1
+      if 0 <= idx < len(lines):
+        masked = _mask_comments_and_strings(lines[idx])
+        if re.search(r"\bvar[ \t]+func\b", masked):
+          return None
+        m = re.search(r"\bfunc\b", masked)
+        if m is not None:
+          return idx, m.start()
+      return None
+
   func_pat = re.compile(
-    r"(?<!\bvar[ \t])\bfunc\b[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*\("
+    r"(?<!\bvar[ \t])\bfunc\b[ \t]+[A-Za-z_][A-Za-z0-9_]*"
+    r"[ \t]*(?:<[^>]*>)?[ \t]*\("
   )
   for idx in range(min(before_line, len(lines) - 1), -1, -1):
-    line = lines[idx]
-    if re.search(r"\bvar[ \t]+func\b", line):
+    masked = _mask_comments_and_strings(lines[idx])
+    if re.search(r"\bvar[ \t]+func\b", masked):
       return None
-    m = func_pat.search(line)
+    m = func_pat.search(masked)
     if m is not None:
       return idx, m.start()
   return None
@@ -141,7 +288,7 @@ def _find_trait_decl_line(
   """Finds `trait <trait_name>` and returns `(line_idx, leading_indent)`."""
   pat = re.compile(rf"^([ \t]*)trait[ \t]+{re.escape(trait_name)}\b")
   for idx, line in enumerate(lines):
-    m = pat.match(line)
+    m = pat.match(_mask_comments_and_strings(line))
     if m is not None:
       return idx, m.group(1)
   return None
@@ -150,13 +297,16 @@ def _find_trait_decl_line(
 def _find_expr_ident_on_line(
   line_text: str, ident: str, start_cp_hint: int
 ) -> tuple[int, int] | None:
-  """Finds *ident* on *line_text* closest to or after *start_cp_hint*."""
+  """Finds *ident* in code (ignoring comments/strings) on *line_text* closest
+  to or after *start_cp_hint*.
+  """
+  masked = _mask_comments_and_strings(line_text)
   pat = re.compile(rf"\b{re.escape(ident)}\b")
-  matches = list(pat.finditer(line_text))
+  matches = list(pat.finditer(masked))
   if not matches:
     return None
   # Prefer matches on the RHS of '=' or at/after start_cp_hint.
-  eq_pos = line_text.find("=", max(0, start_cp_hint))
+  eq_pos = masked.find("=", max(0, start_cp_hint))
   search_after = eq_pos + 1 if eq_pos != -1 else max(0, start_cp_hint)
   for m in matches:
     if m.start() >= search_after:
@@ -181,11 +331,13 @@ class CodeActionProvider:
     except Exception:  # pragma: no cover
       return []
     lines = source.splitlines()
+    ast_cache = getattr(ls, "ast_cache", None)
+    ast = ast_cache.get(uri) if isinstance(ast_cache, dict) else None
     actions: list[CodeAction] = []
     seen_titles: set[tuple[str, int]] = set()
 
     for diag in params.context.diagnostics:
-      for act in cls._actions_for_diagnostic(uri, lines, diag):
+      for act in cls._actions_for_diagnostic(uri, lines, diag, ast=ast):
         key = (act.title, diag.range.start.line)
         if key not in seen_titles:
           seen_titles.add(key)
@@ -194,7 +346,12 @@ class CodeActionProvider:
 
   @classmethod
   def _actions_for_diagnostic(
-    cls, uri: str, lines: list[str], diag: Diagnostic
+    cls,
+    uri: str,
+    lines: list[str],
+    diag: Diagnostic,
+    *,
+    ast: Any | None = None,
   ) -> list[CodeAction]:
     actions: list[CodeAction] = []
     msg = diag.message or ""
@@ -220,7 +377,19 @@ class CodeActionProvider:
       or "mutable ('var')" in first_line_msg
     ):
       var_name = var_match.group(1)
-      let_loc = _find_let_decl_line(lines, var_name, diag_line)
+      enclosing_fn = (
+        _find_enclosing_func_node(ast, diag_line + 1)
+        if ast is not None
+        else None
+      )
+      min_line = (
+        max(0, enclosing_fn.start_line - 1)
+        if enclosing_fn is not None and enclosing_fn.start_line is not None
+        else 0
+      )
+      let_loc = _find_let_decl_line(
+        lines, var_name, diag_line, min_line=min_line, ast=ast
+      )
       if let_loc is not None:
         l_idx, cp_start = let_loc
         actions.append(
@@ -234,7 +403,7 @@ class CodeActionProvider:
           )
         )
       else:
-        param_loc = _find_param_decl(lines, var_name, diag_line)
+        param_loc = _find_param_decl(lines, var_name, diag_line, ast=ast)
         if param_loc is not None:
           l_idx, cp_start = param_loc
           u16 = codepoint_to_utf16(lines[l_idx], cp_start)
@@ -280,7 +449,7 @@ class CodeActionProvider:
       or "Cannot assign to field of immutable 'self'" in first_line_msg
       or "Cannot mutate 'self' in non-'var' method" in first_line_msg
     ):
-      meth_loc = _find_enclosing_method_func(lines, diag_line)
+      meth_loc = _find_enclosing_method_func(lines, diag_line, ast=ast)
       if meth_loc is not None:
         l_idx, cp_start = meth_loc
         u16 = codepoint_to_utf16(lines[l_idx], cp_start)

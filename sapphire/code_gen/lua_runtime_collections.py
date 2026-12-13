@@ -67,9 +67,27 @@ _LUA_RUNTIME_COLLECTIONS = """  -- UTF-8 code-point utilities (Lua 5.1/LuaJIT sa
     if chars == "" then
       return s
     end
-    local escaped = chars:gsub("(%W)", "%%%1")
-    local pattern = "^[" .. escaped .. "]*(.-)[" .. escaped .. "]*$"
-    return s:match(pattern) or ""
+    if _is_ascii(chars) then
+      local escaped = chars:gsub("(%W)", "%%%1")
+      local pattern = "^[" .. escaped .. "]*(.-)[" .. escaped .. "]*$"
+      return s:match(pattern) or ""
+    end
+    local c_off, c_len = _utf8_offsets(chars)
+    local char_set = {}
+    for i = 1, c_len do
+      char_set[_str_sub(chars, c_off[i], c_off[i + 1] - 1)] = true
+    end
+    local s_off, s_len = _utf8_offsets(s)
+    local lo = 1
+    while lo <= s_len and char_set[_str_sub(s, s_off[lo], s_off[lo + 1] - 1)] do
+      lo = lo + 1
+    end
+    local hi = s_len
+    while hi >= lo and char_set[_str_sub(s, s_off[hi], s_off[hi + 1] - 1)] do
+      hi = hi - 1
+    end
+    if lo > hi then return "" end
+    return _str_sub(s, s_off[lo], s_off[hi + 1] - 1)
   end
 
   _SP_RT._sapphire_string_slice = function(s, start_idx, end_idx)
@@ -394,6 +412,7 @@ _LUA_RUNTIME_COLLECTIONS = """  -- UTF-8 code-point utilities (Lua 5.1/LuaJIT sa
 
   _SP_RT._sapphire_array_set = function(arr, index, val)
     arr = _unwrap_write(arr)
+    val = _unwrap_cow(val)
     local len = #arr
     local idx_1 = index + 1
     if idx_1 < 1 or idx_1 > len then
@@ -405,6 +424,7 @@ _LUA_RUNTIME_COLLECTIONS = """  -- UTF-8 code-point utilities (Lua 5.1/LuaJIT sa
 
   _SP_RT._sapphire_array_set_val = function(arr, index, val)
     arr = _unwrap_write(arr)
+    val = _unwrap_cow(val)
     local len = #arr
     local idx_1 = index + 1
     if idx_1 < 1 or idx_1 > len then
@@ -426,6 +446,7 @@ _LUA_RUNTIME_COLLECTIONS = """  -- UTF-8 code-point utilities (Lua 5.1/LuaJIT sa
 
   _SP_RT._sapphire_array_push_val = function(arr, element)
     arr = _unwrap_write(arr)
+    element = _unwrap_cow(element)
     arr[#arr + 1] = element
     return element
   end
@@ -644,6 +665,7 @@ _LUA_RUNTIME_COLLECTIONS = """  -- UTF-8 code-point utilities (Lua 5.1/LuaJIT sa
 
   _SP_RT._sapphire_array_push = function(arr, element)
     arr = _unwrap_write(arr)
+    element = _unwrap_cow(element)
     arr[#arr + 1] = _wrap_opt(element)
     return element
   end
@@ -659,6 +681,7 @@ _LUA_RUNTIME_COLLECTIONS = """  -- UTF-8 code-point utilities (Lua 5.1/LuaJIT sa
 
   _SP_RT._sapphire_array_insert = function(arr, index, element)
     arr = _unwrap_write(arr)
+    element = _unwrap_cow(element)
     local len = #arr
     local idx_1 = index < 0 and (len + index + 1) or (index + 1)
     if idx_1 < 1 then idx_1 = 1 end
@@ -818,6 +841,7 @@ _LUA_RUNTIME_COLLECTIONS = """  -- UTF-8 code-point utilities (Lua 5.1/LuaJIT sa
 
   _SP_RT._sapphire_map_set = function(m, k, v)
     m = _unwrap_write(m)
+    v = _unwrap_cow(v)
     m[k] = _wrap_opt(v)
     return v
   end
@@ -862,6 +886,7 @@ _LUA_RUNTIME_COLLECTIONS = """  -- UTF-8 code-point utilities (Lua 5.1/LuaJIT sa
 
   _SP_RT._sapphire_map_insert = function(m, k, v)
     m = _unwrap_write(m)
+    v = _unwrap_cow(v)
     m[k] = _wrap_opt(v)
     return v
   end
@@ -872,6 +897,7 @@ _LUA_RUNTIME_COLLECTIONS = """  -- UTF-8 code-point utilities (Lua 5.1/LuaJIT sa
     if existing ~= nil then
       return _unwrap_opt(existing)
     end
+    default_val = _unwrap_cow(default_val)
     m[k] = _wrap_opt(default_val)
     return default_val
   end

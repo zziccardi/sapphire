@@ -151,6 +151,47 @@ class TestPhase4CodegenAndCollectionIntrinsics(unittest.TestCase):
     }
     """)
 
+  def _run_lua(self, source: str) -> None:
+    import shutil
+    import subprocess
+    import tempfile
+
+    from sapphire.code_gen.lua_transpiler import LuaTranspiler
+
+    lua_bin = (
+      shutil.which("lua5.1") or shutil.which("luajit") or shutil.which("lua")
+    )
+    if lua_bin is None:
+      self.skipTest("No Lua 5.1 / LuaJIT interpreter available")
+
+    ast = parse_source(source)
+    checker = TypeChecker(source_content=source)
+    checker.check(ast)
+    lua_code = LuaTranspiler(semantic_context=checker.context).transpile(ast)
+    with tempfile.NamedTemporaryFile("w", suffix=".lua", delete=False) as tf:
+      tf.write(lua_code)
+      lua_path = tf.name
+    try:
+      res = subprocess.run(
+        [lua_bin, lua_path],
+        capture_output=True,
+        text=True,
+        check=False,
+      )
+      self.assertEqual(
+        res.returncode,
+        0,
+        f"Lua execution failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}",
+      )
+    finally:
+      import os
+
+      os.unlink(lua_path)
+
+  def _run_both(self, source: str) -> None:
+    self._run_py(source)
+    self._run_lua(source)
+
   def test_source_map_filters_non_positive_gen_lines(self):
     builder = SourceMapBuilder("main.sp")
     builder.add_mapping(0, 0, "main.sp", 1, 0)
@@ -160,6 +201,125 @@ class TestPhase4CodegenAndCollectionIntrinsics(unittest.TestCase):
     self.assertNotIn("[0]", tbl)
     self.assertNotIn("[-1]", tbl)
     self.assertIn("[2]", tbl)
+
+  def test_builtin_and_lua_global_shadowing_with_intrinsics(self):
+    """PYG-11 & LUA-1: Shadowing Python builtins / Lua globals does not break intrinsics."""
+    self._run_both("""
+    func main() {
+      let len = 5;
+      let string = 42;
+      let tostring = 7;
+      var arr = [1, 2, 3];
+      assert(arr.size() == 3);
+      assert(!arr.empty());
+      var m = {"a": 1};
+      assert(m.size() == 1);
+      assert(!m.empty());
+      let s = "Hello";
+      assert(s.size() == 5);
+      assert(!s.empty());
+      assert(s.lower() == "hello");
+      assert(s.upper() == "HELLO");
+      assert(s.contains("ell"));
+      assert(String.from(len + string + tostring) == "54");
+      var total = 0;
+      for i in range(3) {
+        total += i;
+      }
+      assert(total == 3);
+    }
+    """)
+
+  def test_string_and_map_contains_ident_recv_mutating_arg_eval_order(self):
+    """PYG-9: s.contains(mutate_s()) and m.contains(mutate_m()) evaluate recv first."""
+    self._run_both("""
+    var s = "hello";
+    func mutate_s(): String {
+      s = "world";
+      return "hello";
+    }
+    var m = {"a": 1};
+    func mutate_m(): String {
+      m = {"b": 2};
+      return "a";
+    }
+    func main() {
+      assert(s.contains(mutate_s()));
+      assert(m.contains(mutate_m()));
+    }
+    """)
+
+  def test_fixed_array_value_copy_on_collection_push_insert_and_coalesce(self):
+    """PYG-8: Fixed arrays copy by value on push/insert/get_or_insert and ??."""
+    self._run_both("""
+    func main() {
+      var a: [int; 2] = [1, 2];
+      var arr: [[int; 2]] = [];
+      arr.push(a);
+      arr.insert(0, a);
+      var m: [String: [int; 2]] = {};
+      m.insert("k1", a);
+      let _ = m.get_or_insert("k2", a);
+      let opt_a: [int; 2]? = none;
+      let b: [int; 2] = opt_a ?? a;
+      a[0] = 99;
+      assert(arr[0][0] == 1);
+      assert(arr[1][0] == 1);
+      if let v1 ?= m.get("k1") { assert(v1[0] == 1); } else { assert(false); }
+      if let v2 ?= m.get("k2") { assert(v2[0] == 1); } else { assert(false); }
+      assert(b[0] == 1);
+    }
+    """)
+
+  def test_nested_optional_collection_push_insert_get_or_insert_contains(self):
+    """PYG-7 & LUA-6: T?? preserves Some(none) across push/insert/get_or_insert/contains."""
+    self._run_both("""
+    func main() {
+      var inner_none: int? = none;
+      var inner_val: int? = 42;
+      var arr: [int??] = [];
+      arr.push(inner_none);
+      arr.insert(0, inner_val);
+      arr.push(none);
+      if let x ?= arr[0] {
+        assert((x ?? -1) == 42);
+      } else {
+        assert(false);
+      }
+      if let x ?= arr[1] {
+        assert(x == none);
+      } else {
+        assert(false);
+      }
+      assert(arr[2] == none);
+      assert(arr.contains(inner_none));
+      assert(arr.contains(inner_val));
+
+      var m: [String: int??] = {};
+      m.insert("some_none", inner_none);
+      m.insert("outer_none", none);
+      let g = m.get_or_insert("ins_none", inner_none);
+      if let x ?= g {
+        assert(x == none);
+      } else {
+        assert(false);
+      }
+      if let slot ?= m.get("some_none") {
+        if let inner ?= slot {
+          assert(inner == none);
+        } else {
+          assert(false);
+        }
+      } else {
+        assert(false);
+      }
+      if let slot ?= m.get("outer_none") {
+        assert(slot == none);
+      } else {
+        assert(false);
+      }
+    }
+    """)
 
 
 if __name__ == "__main__":

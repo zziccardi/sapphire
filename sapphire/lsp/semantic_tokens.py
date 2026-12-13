@@ -167,9 +167,16 @@ class SemanticTokensTypeChecker(TypeChecker):
   """Subclass of TypeChecker that extracts semantic tokens during analysis."""
 
   def __init__(
-    self, doc_text: str | None = None, source_file_path: str | None = None
+    self,
+    doc_text: str | None = None,
+    source_file_path: str | None = None,
+    source_overrides: dict[str, str] | None = None,
   ):
-    super().__init__(source_content=doc_text, source_file_path=source_file_path)
+    super().__init__(
+      source_content=doc_text,
+      source_file_path=source_file_path,
+      source_overrides=source_overrides,
+    )
     self.doc_text = doc_text
     # List of raw tokens: (line, column, length, token_type, modifier_bitmask)
     self.raw_tokens: list[tuple[int, int, int, str, int]] = []

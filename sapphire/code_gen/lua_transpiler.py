@@ -158,6 +158,7 @@ class LuaTranspiler(
     self._module_ns_names: set[str] = set()
     self._lifted_short_circuits: dict[int, str] = {}
     self._multi_parent_structs: list[tuple[str, list[str]]] = []
+    self._current_return_types: list[Any] = []
 
   def scoped_function_state(self):
     """Snapshots/restores shared emitter state plus Lua loop/container sets."""
@@ -167,14 +168,17 @@ class LuaTranspiler(
     def _ctx():
       saved_loop_stack = self._loop_stack
       saved_plain = self._plain_local_containers
+      saved_ret_types = self._current_return_types
       self._loop_stack = []
       self._plain_local_containers = set()
+      self._current_return_types = []
       try:
         with BaseTranspiler.scoped_function_state(self):
           yield
       finally:
         self._loop_stack = saved_loop_stack
         self._plain_local_containers = saved_plain
+        self._current_return_types = saved_ret_types
 
     return _ctx()
 
@@ -376,8 +380,8 @@ class LuaTranspiler(
     # not execute main() at require time, matching Python's __main__ guard)
     if has_main:
       self.emit(
-        'if (debug and debug.getinfo and debug.getinfo(3, "n") == nil) '
-        'or (not (debug and debug.getinfo) and select("#", ...) == 0) then'
+        'if (_SP_RT._debug_getinfo and _SP_RT._debug_getinfo(3, "n") == nil) '
+        'or (not _SP_RT._debug_getinfo and _SP_RT._select("#", ...) == 0) then'
       )
       self.newline()
       self.indent()
@@ -417,7 +421,7 @@ class LuaTranspiler(
       self.emit("return _M")
     elif not self.dev_mode:
       self.newline()
-      self.emit('if select("#", ...) > 0 then return {} end')
+      self.emit('if _SP_RT._select("#", ...) > 0 then return {} end')
 
     return self.get_output()
 
@@ -428,6 +432,9 @@ class LuaTranspiler(
   def visit(self, node: ASTNode | None) -> None:
     """Visit an AST node and emit its corresponding Lua code."""
     if node is None:
+      return
+    if id(node) in self._lifted_short_circuits:
+      self.emit(self._lifted_short_circuits[id(node)])
       return
     if self.source_map_builder and node.start_line is not None:
       src = self.source_file
@@ -594,11 +601,15 @@ class LuaTranspiler(
           self._lift_match_expressions(default_expr)
           self.newline()
           self.emit(f"self.{self._mangle_name(f.name)} = ")
-          self.visit(default_expr)
+          self._emit_nested_opt_wrapped_lua(
+            default_expr, f.field_type, copy_fixed_array=True
+          )
         else:
           self.newline()
-          default_code = self.capture_expr(default_expr)
-          self.emit(f"self.{self._mangle_name(f.name)} = {default_code}")
+          self.emit(f"self.{self._mangle_name(f.name)} = ")
+          self._emit_nested_opt_wrapped_lua(
+            default_expr, f.field_type, copy_fixed_array=True
+          )
     self.dedent()
     self.newline()
     self.emit("end")
@@ -615,14 +626,15 @@ class LuaTranspiler(
     self.emit(f"function {struct_name}.init(...)")
     self.indent()
     self.newline()
-    self.emit('local _n_args = select("#", ...)')
+    self.emit('local _n_args = _SP_RT._select("#", ...)')
     self.newline()
     self.emit("local self")
     self.newline()
     if is_proto:
       self.emit(
-        'local proto = (_n_args == 2 and type(select(2, ...)) == "table") '
-        "and select(2, ...) or nil"
+        'local proto = (_n_args == 2 and '
+        '_SP_RT._type(_SP_RT._select(2, ...)) == "table") '
+        "and _SP_RT._select(2, ...) or nil"
       )
       self.newline()
       self.emit(f"self = _SP_RT._create_proto_object(proto, {struct_name})")
@@ -635,7 +647,7 @@ class LuaTranspiler(
       self.newline()
       self.emit("end")
     else:
-      self.emit(f"self = setmetatable({{}}, {struct_name})")
+      self.emit(f"self = _SP_RT._setmetatable({{}}, {struct_name})")
       self.newline()
       self.emit(f"{struct_name}._init_fields(self)")
 
@@ -696,8 +708,8 @@ class LuaTranspiler(
           f"_arg1[{idx + 1}] ~= nil" for idx in range(len(init_params))
         )
         self.emit(
-          f'if type(_arg1) == "table" and '
-          f"({param_checks} or {pos_checks} or next(_arg1) == nil) then"
+          f'if _SP_RT._type(_arg1) == "table" and '
+          f"({param_checks} or {pos_checks} or _SP_RT._next(_arg1) == nil) then"
         )
         self.indent()
         call_args = ["self"]
@@ -761,14 +773,15 @@ class LuaTranspiler(
       self.newline()
       self.emit("local _arg1 = ...")
       self.newline()
-      self.emit('if type(_arg1) == "table" then')
+      self.emit('if _SP_RT._type(_arg1) == "table" then')
       self.indent()
       self.newline()
-      self.emit("for k, v in pairs(_arg1) do")
+      self.emit("for k, v in _SP_RT._pairs(_arg1) do")
       self.indent()
       self.newline()
       self.emit(
-        'if type(k) == "string" then self[k] = _SP_RT._unwrap_opt(v) end'
+        'if _SP_RT._type(k) == "string" then '
+        "self[k] = _SP_RT._unwrap_opt(v) end"
       )
       self.dedent()
       self.newline()
@@ -838,9 +851,12 @@ class LuaTranspiler(
           if d_expr is not None and not (
             isinstance(d_expr, LiteralNode) and d_expr.lit_type == "none"
           ):
-            entries.append(
-              f"{self._mangle_name(f.name)} = {self.capture_expr(d_expr)}"
-            )
+            with self.scoped_buffer() as buf:
+              self._emit_nested_opt_wrapped_lua(
+                d_expr, f.field_type, copy_fixed_array=True
+              )
+              d_code = buf.get_output()
+            entries.append(f"{self._mangle_name(f.name)} = {d_code}")
         tbl_lit = "{ " + ", ".join(entries) + " }" if entries else "{}"
         if is_proto:
           self.emit(
@@ -848,14 +864,16 @@ class LuaTranspiler(
             f"{tbl_lit})"
           )
         else:
-          self.emit(f"local self = setmetatable({tbl_lit}, {struct_name})")
+          self.emit(
+            f"local self = _SP_RT._setmetatable({tbl_lit}, {struct_name})"
+          )
       else:
         if is_proto:
           self.emit(
             f"local self = _SP_RT._create_proto_object(nil, {struct_name})"
           )
         else:
-          self.emit(f"local self = setmetatable({{}}, {struct_name})")
+          self.emit(f"local self = _SP_RT._setmetatable({{}}, {struct_name})")
         self.newline()
         self.emit(f"{struct_name}._init_fields(self)")
       self.newline()
@@ -880,7 +898,11 @@ class LuaTranspiler(
       for f, m_f in zip(flat_fields, param_names, strict=True):
         if isinstance(f.field_type, OptionalTypeNode):
           if f.default_expr is not None:
-            d_code = self.capture_expr(f.default_expr)
+            with self.scoped_buffer() as buf:
+              self._emit_nested_opt_wrapped_lua(
+                f.default_expr, f.field_type, copy_fixed_array=True
+              )
+              d_code = buf.get_output()
             self.newline()
             self.emit(f"if {m_f} == _SP_RT._SP_UNSET then {m_f} = {d_code} end")
         else:
@@ -888,7 +910,11 @@ class LuaTranspiler(
             f.field_type
           )
           if d_expr is not None:
-            d_code = self.capture_expr(d_expr)
+            with self.scoped_buffer() as buf:
+              self._emit_nested_opt_wrapped_lua(
+                d_expr, f.field_type, copy_fixed_array=True
+              )
+              d_code = buf.get_output()
             self.newline()
             self.emit(f"if {m_f} == nil then {m_f} = {d_code} end")
       entries = [f"{m_f} = {m_f}" for m_f in param_names]
@@ -899,7 +925,7 @@ class LuaTranspiler(
           f"return _SP_RT._create_proto_object(nil, {struct_name}, {tbl_lit})"
         )
       else:
-        self.emit(f"return setmetatable({tbl_lit}, {struct_name})")
+        self.emit(f"return _SP_RT._setmetatable({tbl_lit}, {struct_name})")
       self.dedent()
       self.newline()
       self.emit("end")
@@ -928,7 +954,7 @@ class LuaTranspiler(
           f"local self = _SP_RT._create_proto_object(nil, {struct_name})"
         )
       else:
-        self.emit(f"local self = setmetatable({{}}, {struct_name})")
+        self.emit(f"local self = _SP_RT._setmetatable({{}}, {struct_name})")
       self.newline()
       self.emit(f"{struct_name}._init_fields(self)")
       for (_fn, is_opt_default), m_f in zip(
@@ -956,11 +982,13 @@ class LuaTranspiler(
     """Emits per-class destruction tracking so diamond bases run `__del__` once.
     """
     self.newline()
-    self.emit('local _sp_d = rawget(self, "_sapphire_destroyed_classes_")')
+    self.emit(
+      'local _sp_d = _SP_RT._rawget(self, "_sapphire_destroyed_classes_")'
+    )
     self.newline()
     self.emit(
       "if not _sp_d then _sp_d = {}; "
-      'rawset(self, "_sapphire_destroyed_classes_", _sp_d) end'
+      '_SP_RT._rawset(self, "_sapphire_destroyed_classes_", _sp_d) end'
     )
     self.newline()
     self.emit(f'if _sp_d["{raw_struct_name}"] then return end')
@@ -991,7 +1019,8 @@ class LuaTranspiler(
       mangled_parents = [self._mangle_dotted(p) for p in node.parent_names]
       if len(mangled_parents) == 1:
         self.emit(
-          f"setmetatable({struct_name}, {{ __index = {mangled_parents[0]} }})"
+          f"_SP_RT._setmetatable({struct_name}, "
+          f"{{ __index = {mangled_parents[0]} }})"
         )
         self.newline()
       else:
@@ -999,7 +1028,11 @@ class LuaTranspiler(
 
     for f in node.fields:
       if f.is_static and f.default_expr is not None:
-        default_code = self.capture_expr(f.default_expr)
+        with self.scoped_buffer() as buf:
+          self._emit_nested_opt_wrapped_lua(
+            f.default_expr, f.field_type, copy_fixed_array=True
+          )
+          default_code = buf.get_output()
         self.emit(
           f"{struct_name}.{self._mangle_name(f.name)} = {default_code}"
         )
@@ -1022,7 +1055,7 @@ class LuaTranspiler(
       self.newline()
       self.emit("v = _SP_RT._unwrap_read(v)")
       self.newline()
-      self.emit(f"return setmetatable({tbl_lit}, {struct_name})")
+      self.emit(f"return _SP_RT._setmetatable({tbl_lit}, {struct_name})")
       self.dedent()
       self.newline()
       self.emit("end")
@@ -1133,7 +1166,7 @@ class LuaTranspiler(
     """
     if use_varargs:
       self.newline()
-      self.emit('local _n_args = select("#", ...)')
+      self.emit('local _n_args = _SP_RT._select("#", ...)')
       if params:
         pnames = ", ".join(self._mangle_name(p.name) for p in params)
         self.newline()
@@ -1174,17 +1207,19 @@ class LuaTranspiler(
         self.newline()
         if is_var_param:
           self.emit(f"{pname} = {{")
-          self.visit(p.default_expr)
+          self._emit_nested_opt_wrapped_lua(p.default_expr, p.param_type)
           self.emit("}")
         else:
           self.emit(f"{pname} = ")
-          self.visit(p.default_expr)
+          self._emit_nested_opt_wrapped_lua(p.default_expr, p.param_type)
         self.dedent()
         self.newline()
         self.emit("end")
       else:
         self.newline()
-        default_code = self.capture_expr(p.default_expr)
+        with self.scoped_buffer() as buf:
+          self._emit_nested_opt_wrapped_lua(p.default_expr, p.param_type)
+          default_code = buf.get_output()
         if is_var_param:
           self.emit(f"if {cond} then {pname} = {{{default_code}}} end")
         else:
@@ -1222,10 +1257,12 @@ class LuaTranspiler(
 
     self.indent()
     prev_plain = self._plain_local_containers
+    prev_ret_types = self._current_return_types
     prev_id_map = (
       self._identifier_map.copy() if self._module_ns_names else None
     )
     self._plain_local_containers = set()
+    self._current_return_types = list(func.return_types or [])
     if prev_id_map is not None:
       for p in non_self_params:
         self._identifier_map.pop(p.name, None)
@@ -1237,6 +1274,7 @@ class LuaTranspiler(
         self._emit_impl_member_body(node, func, struct_name, params)
     finally:
       self._plain_local_containers = prev_plain
+      self._current_return_types = prev_ret_types
       if prev_id_map is not None:
         self._identifier_map = prev_id_map
     self.dedent()
@@ -1248,6 +1286,271 @@ class LuaTranspiler(
         self.newline()
         self.emit(f"{m_struct}.{alias_name} = {m_struct}.{func_name}")
     self.newline()
+
+  def _emit_base_initializers(self, func: FuncDeclNode) -> None:
+    """Emits `: Base(...)` initializer calls with `var` param boxing/forwarding
+    (PYG-1) and nested-optional wrapping (LUA-6).
+    """
+    from sapphire.parser.ast import IndexExprNode, MemberAccessNode
+    from sapphire.semantics.types import StructType
+
+    for base_init in func.base_initializers:
+      assert isinstance(base_init.callee, IdentifierNode)
+      raw_parent = base_init.callee.name
+      parent_name = self._mangle_dotted(raw_parent)
+      bi_res = self.get_call_resolution(base_init)
+      resolved = bi_res.resolved_arguments if bi_res is not None else None
+      omitted_slots = bi_res.omitted_arg_slots if bi_res is not None else set()
+      p_members = self.struct_methods.get(raw_parent, [])
+      p_init = next(
+        (m for m in p_members if m.func_decl.name == "__init__"),
+        None,
+      )
+      p_init_params = (
+        [p for p in p_init.func_decl.parameters if p.name != "self"]
+        if p_init
+        else []
+      )
+      p_param_types: list[Any] = [p.param_type for p in p_init_params]
+      if not p_param_types and self.semantic_context is not None:
+        p_st = self.semantic_context.symbol_table.lookup_type(raw_parent)
+        if isinstance(p_st, StructType):
+          p_im = p_st.methods.get("__init__")
+          if p_im is not None:
+            sig = p_im.method_type
+            if (
+              sig.has_self
+              and sig.param_names
+              and sig.param_names[0] == "self"
+            ):
+              p_param_types = list(sig.param_types[1:])
+            else:
+              p_param_types = list(sig.param_types)
+      p_opt_def_slots = {
+        i
+        for i, p in enumerate(p_init_params)
+        if self._is_opt_non_none_default(p)
+      }
+      var_slots: set[int] = (
+        set(bi_res.var_param_slots)
+        if bi_res is not None and bi_res.var_param_slots
+        else {
+          i
+          for i, p in enumerate(p_init_params)
+          if getattr(p, "is_mutable", False)
+        }
+      )
+
+      def _prepare_var_slots(
+        slot_exprs: dict[int, ASTNode],
+        _var_slots: set[int] = var_slots,
+        _omitted_slots: set[int] = omitted_slots,
+      ) -> tuple[dict[int, str], list[tuple[Any, ...]]]:
+        boxes: dict[int, str] = {}
+        wbs: list[tuple[Any, ...]] = []
+        for s_idx in sorted(_var_slots):
+          if s_idx in _omitted_slots or s_idx not in slot_exprs:
+            continue
+          expr = slot_exprs[s_idx]
+          if (
+            isinstance(expr, IdentifierNode)
+            and expr.name in self._var_param_boxes
+          ):
+            boxes[s_idx] = self._var_param_boxes[expr.name]
+          elif isinstance(expr, IdentifierNode):
+            box = self._next_temp_name("_vb")
+            t_name = self._resolve_var_name(expr.name)
+            self.newline()
+            self.emit(f"local {box} = {{{t_name}}}")
+            boxes[s_idx] = box
+            wbs.append(("ident", expr, t_name, box))
+          elif isinstance(expr, MemberAccessNode):
+            obj_tmp = self._next_temp_name("_vobj")
+            self.newline()
+            self.emit(f"local {obj_tmp} = ")
+            self.visit(expr.receiver)
+            member = self._mangle_name(expr.member)
+            init_tmp = self._next_temp_name("_vinit")
+            self.newline()
+            self.emit(f"local {init_tmp} = {obj_tmp}.{member}")
+            box = self._next_temp_name("_vb")
+            self.newline()
+            self.emit(f"local {box} = {{{init_tmp}}}")
+            boxes[s_idx] = box
+            wbs.append(("member", obj_tmp, member, box, init_tmp))
+          elif isinstance(expr, IndexExprNode):
+            c_tmp = self._next_temp_name("_vc")
+            i_tmp = self._next_temp_name("_vi")
+            self.newline()
+            self.emit(f"local {c_tmp} = ")
+            self.visit(expr.array)
+            self.newline()
+            self.emit(f"local {i_tmp} = ")
+            self.visit(expr.index)
+            is_map = self._is_map_expr(expr.array)
+            is_non_opt = not is_map and self._is_non_opt_array_expr(expr.array)
+            getter = (
+              "_SP_RT._sapphire_map_at"
+              if is_map
+              else (
+                "_SP_RT._sapphire_array_at_val"
+                if is_non_opt
+                else "_SP_RT._sapphire_array_at"
+              )
+            )
+            setter = (
+              "_SP_RT._sapphire_map_set"
+              if is_map
+              else (
+                "_SP_RT._sapphire_array_set_val"
+                if is_non_opt
+                else "_SP_RT._sapphire_array_set"
+              )
+            )
+            init_tmp = self._next_temp_name("_vinit")
+            self.newline()
+            self.emit(f"local {init_tmp} = {getter}({c_tmp}, {i_tmp})")
+            box = self._next_temp_name("_vb")
+            self.newline()
+            self.emit(f"local {box} = {{{init_tmp}}}")
+            boxes[s_idx] = box
+            wbs.append(("index", setter, c_tmp, i_tmp, box, init_tmp))
+          else:
+            box = self._next_temp_name("_vb")
+            self.newline()
+            self.emit(f"local {box} = {{")
+            self.visit(expr)
+            self.emit("}")
+            boxes[s_idx] = box
+        return boxes, wbs
+
+      def _emit_var_wbs(wbs: list[tuple[Any, ...]]) -> None:
+        for wb in wbs:
+          kind = wb[0]
+          if kind == "ident":
+            _, expr, t_name, box = wb
+            self.newline()
+            self.emit(f"{t_name} = {box}[1]")
+            self._emit_writebacks([expr])
+          elif kind == "member":
+            _, obj_tmp, member, box, init_tmp = wb
+            self.newline()
+            self.emit(
+              f"if {box}[1] ~= {init_tmp} then "
+              f"{obj_tmp}.{member} = {box}[1] end"
+            )
+          elif kind == "index":
+            _, setter, c_tmp, i_tmp, box, init_tmp = wb
+            self.newline()
+            self.emit(
+              f"if {box}[1] ~= {init_tmp} then "
+              f"{setter}({c_tmp}, {i_tmp}, {box}[1]) end"
+            )
+
+      def _capture_arg(
+        expr: ASTNode,
+        slot_idx: int,
+        _param_types: list[Any] = p_param_types,
+      ) -> str:
+        p_t = _param_types[slot_idx] if slot_idx < len(_param_types) else None
+        with self.scoped_buffer() as buf:
+          self._emit_nested_opt_wrapped_lua(expr, p_t)
+          return buf.get_output()
+
+      if resolved is not None:
+        total_base_slots = len(resolved)
+        if p_opt_def_slots and max(p_opt_def_slots) + 1 > total_base_slots:
+          total_base_slots = max(p_opt_def_slots) + 1
+        slot_exprs = {
+          idx: expr
+          for idx, expr in enumerate(resolved)
+          if idx not in omitted_slots
+        }
+        for s_idx, expr in slot_exprs.items():
+          if s_idx not in var_slots:
+            self._lift_match_expressions(expr)
+        var_boxes, var_wbs = _prepare_var_slots(slot_exprs)
+        if bi_res is not None and bi_res.requires_eval_order_temps:
+          temp_binds = []
+          for arg_idx, arg in enumerate(base_init.arguments):
+            slot = (
+              bi_res.eval_order_slots[arg_idx]
+              if arg_idx < len(bi_res.eval_order_slots)
+              else arg_idx
+            )
+            if slot in var_boxes:
+              temp_binds.append(f"local _a{arg_idx} = {var_boxes[slot]}")
+            else:
+              val = _capture_arg(arg.expr, slot)
+              temp_binds.append(f"local _a{arg_idx} = {val}")
+          slot_to_temp = {
+            slot: f"_a{arg_idx}"
+            for arg_idx, slot in enumerate(bi_res.eval_order_slots)
+          }
+          call_args = ["self"]
+          for i in range(total_base_slots):
+            if i in slot_to_temp:
+              call_args.append(slot_to_temp[i])
+            elif i in p_opt_def_slots:
+              call_args.append("_SP_RT._SP_UNSET")
+            else:
+              call_args.append("nil")
+          self.newline()
+          self.emit(
+            f"do {'; '.join(temp_binds)}; "
+            f"{parent_name}._init_sapphire({', '.join(call_args)}) end"
+          )
+        else:
+          args_strs = ["self"]
+          for idx in range(total_base_slots):
+            if idx in var_boxes:
+              args_strs.append(var_boxes[idx])
+            elif idx < len(resolved):
+              if idx in omitted_slots and idx in p_opt_def_slots:
+                args_strs.append("_SP_RT._SP_UNSET")
+              else:
+                args_strs.append(_capture_arg(resolved[idx], idx))
+            elif idx in p_opt_def_slots:
+              args_strs.append("_SP_RT._SP_UNSET")
+            else:
+              args_strs.append("nil")
+          self.newline()
+          self.emit(f"{parent_name}._init_sapphire({', '.join(args_strs)})")
+        _emit_var_wbs(var_wbs)
+        continue
+
+      param_names = [p.name for p in p_init_params]
+      slot_exprs_fb: dict[int, ASTNode] = {}
+      if param_names:
+        for idx, arg in enumerate(base_init.arguments):
+          if arg.name and arg.name in param_names:
+            slot_exprs_fb[param_names.index(arg.name)] = arg.expr
+          elif idx < len(param_names):
+            slot_exprs_fb[idx] = arg.expr
+      else:
+        for idx, arg in enumerate(base_init.arguments):
+          slot_exprs_fb[idx] = arg.expr
+      var_boxes, var_wbs = _prepare_var_slots(slot_exprs_fb)
+      args_strs = ["self"]
+      if param_names:
+        for idx in range(len(param_names)):
+          if idx in var_boxes:
+            args_strs.append(var_boxes[idx])
+          elif idx in slot_exprs_fb:
+            args_strs.append(_capture_arg(slot_exprs_fb[idx], idx))
+          elif idx in p_opt_def_slots:
+            args_strs.append("_SP_RT._SP_UNSET")
+          else:
+            args_strs.append("nil")
+      else:
+        for idx, arg in enumerate(base_init.arguments):
+          if idx in var_boxes:
+            args_strs.append(var_boxes[idx])
+          else:
+            args_strs.append(_capture_arg(arg.expr, idx))
+      self.newline()
+      self.emit(f"{parent_name}._init_sapphire({', '.join(args_strs)})")
+      _emit_var_wbs(var_wbs)
 
   def _emit_impl_member_body(
     self,
@@ -1278,96 +1581,7 @@ class LuaTranspiler(
         self.emit("end)")
     else:
       if func.name == "__init__" and func.base_initializers:
-        for base_init in func.base_initializers:
-          assert isinstance(base_init.callee, IdentifierNode)
-          raw_parent = base_init.callee.name
-          parent_name = self._mangle_dotted(raw_parent)
-          bi_res = self.get_call_resolution(base_init)
-          resolved = bi_res.resolved_arguments if bi_res is not None else None
-          omitted_slots = (
-            bi_res.omitted_arg_slots if bi_res is not None else set()
-          )
-          p_members = self.struct_methods.get(raw_parent, [])
-          p_init = next(
-            (m for m in p_members if m.func_decl.name == "__init__"),
-            None,
-          )
-          p_init_params = (
-            [p for p in p_init.func_decl.parameters if p.name != "self"]
-            if p_init
-            else []
-          )
-          p_opt_def_slots = {
-            i
-            for i, p in enumerate(p_init_params)
-            if self._is_opt_non_none_default(p)
-          }
-          if resolved is not None:
-            total_base_slots = len(resolved)
-            if p_opt_def_slots and max(p_opt_def_slots) + 1 > total_base_slots:
-              total_base_slots = max(p_opt_def_slots) + 1
-            if bi_res is not None and bi_res.requires_eval_order_temps:
-              temp_binds = []
-              for arg_idx, arg in enumerate(base_init.arguments):
-                val = self.capture_expr(arg.expr)
-                temp_binds.append(f"local _a{arg_idx} = {val}")
-              slot_to_temp = {
-                slot: f"_a{arg_idx}"
-                for arg_idx, slot in enumerate(bi_res.eval_order_slots)
-              }
-              call_args = ["self"]
-              for i in range(total_base_slots):
-                if i in slot_to_temp:
-                  call_args.append(slot_to_temp[i])
-                elif i in p_opt_def_slots:
-                  call_args.append("_SP_RT._SP_UNSET")
-                else:
-                  call_args.append("nil")
-              self.newline()
-              self.emit(
-                f"do {'; '.join(temp_binds)}; "
-                f"{parent_name}._init_sapphire({', '.join(call_args)}) end"
-              )
-            else:
-              args_strs = ["self"]
-              for idx in range(total_base_slots):
-                if idx < len(resolved):
-                  if idx in omitted_slots and idx in p_opt_def_slots:
-                    args_strs.append("_SP_RT._SP_UNSET")
-                  else:
-                    args_strs.append(self.capture_expr(resolved[idx]))
-                elif idx in p_opt_def_slots:
-                  args_strs.append("_SP_RT._SP_UNSET")
-                else:
-                  args_strs.append("nil")
-              self.newline()
-              self.emit(f"{parent_name}._init_sapphire({', '.join(args_strs)})")
-            continue
-
-          param_names = [p.name for p in p_init_params]
-
-          args_strs = ["self"]
-          if param_names:
-            args_by_name = {}
-            for idx, arg in enumerate(base_init.arguments):
-              val = self.capture_expr(arg.expr)
-              if arg.name:
-                args_by_name[arg.name] = val
-              elif idx < len(param_names):
-                args_by_name[param_names[idx]] = val
-            for idx, p_name in enumerate(param_names):
-              if p_name in args_by_name:
-                args_strs.append(args_by_name[p_name])
-              elif idx in p_opt_def_slots:
-                args_strs.append("_SP_RT._SP_UNSET")
-              else:
-                args_strs.append("nil")
-          else:
-            for arg in base_init.arguments:
-              args_strs.append(self.capture_expr(arg.expr))
-
-          self.newline()
-          self.emit(f"{parent_name}._init_sapphire({', '.join(args_strs)})")
+        self._emit_base_initializers(func)
 
       if func.name == "__del__" and (
         struct_name in self._diamond_destructible_structs
@@ -1495,10 +1709,12 @@ class LuaTranspiler(
 
     self.indent()
     prev_plain = self._plain_local_containers
+    prev_ret_types = self._current_return_types
     prev_id_map = (
       self._identifier_map.copy() if self._module_ns_names else None
     )
     self._plain_local_containers = set()
+    self._current_return_types = list(node.return_types or [])
     if prev_id_map is not None:
       for p in node.parameters:
         self._identifier_map.pop(p.name, None)
@@ -1536,6 +1752,7 @@ class LuaTranspiler(
           self.visit(node.body)
     finally:
       self._plain_local_containers = prev_plain
+      self._current_return_types = prev_ret_types
       if prev_id_map is not None:
         self._identifier_map = prev_id_map
     self.dedent()

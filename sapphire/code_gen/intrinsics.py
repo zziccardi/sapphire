@@ -78,28 +78,46 @@ def emit_in_call_order(
 
   params: list[str] = []
   source_vals: list[Any] = []
+  temp_type_nodes: list[IdentifierNode] = []
   callee = node.callee if isinstance(node.callee, MemberAccessNode) else None
   orig_recv = callee.receiver if callee is not None else None
+  sem_ctx = getattr(transpiler, "semantic_context", None)
 
   if callee is not None:
     recv_tmp = transpiler._next_temp_name("_ir")
+    recv_tmp_node = IdentifierNode(recv_tmp)
+    if sem_ctx is not None:
+      recv_t = transpiler.get_inferred_type(orig_recv)
+      if recv_t is not None:
+        sem_ctx.node_types[recv_tmp_node] = recv_t
+        temp_type_nodes.append(recv_tmp_node)
     params.append(recv_tmp)
     source_vals.append(orig_recv)
+  else:
+    recv_tmp_node = None
 
   expr_map: dict[int, IdentifierNode] = {}
   for _idx, expr in enumerate(source_exprs):
+    if isinstance(expr, LiteralNode):
+      continue
     arg_tmp = transpiler._next_temp_name("_ia")
+    arg_tmp_node = IdentifierNode(arg_tmp)
+    if sem_ctx is not None:
+      expr_t = transpiler.get_inferred_type(expr)
+      if expr_t is not None:
+        sem_ctx.node_types[arg_tmp_node] = expr_t
+        temp_type_nodes.append(arg_tmp_node)
     params.append(arg_tmp)
     source_vals.append(expr)
-    expr_map[id(expr)] = IdentifierNode(arg_tmp)
+    expr_map[id(expr)] = arg_tmp_node
 
   rewritten = [
     expr_map[id(e)] if (e is not None and id(e) in expr_map) else e
     for e in canonical_exprs
   ]
 
-  if callee is not None:
-    callee.receiver = IdentifierNode(params[0])
+  if callee is not None and recv_tmp_node is not None:
+    callee.receiver = recv_tmp_node
   try:
     if target == "python":
       transpiler.emit(f"((lambda {', '.join(params)}: ")
@@ -124,6 +142,9 @@ def emit_in_call_order(
   finally:
     if callee is not None and orig_recv is not None:
       callee.receiver = orig_recv
+    if sem_ctx is not None:
+      for tmp_node in temp_type_nodes:
+        sem_ctx.node_types.pop(tmp_node, None)
 
 
 class IntrinsicRegistry:
@@ -271,7 +292,7 @@ def _emit_range_py(transpiler: Any, node: CallNode) -> None:
   args = _resolve_range_args(node)
 
   def _emit(exprs: list[Any]) -> None:
-    transpiler.emit("range(")
+    transpiler.emit("_sp_builtins.range(")
     for idx, expr in enumerate(exprs):
       if idx > 0:
         transpiler.emit(", ")
@@ -332,7 +353,7 @@ def _emit_assert_lua(transpiler: Any, node: CallNode) -> None:
   cond_expr, msg_expr = _resolve_assert_args(node)
 
   def _emit(exprs: list[Any]) -> None:
-    transpiler.emit("assert(")
+    transpiler.emit("_SP_RT._assert(")
     transpiler.visit(exprs[0])
     transpiler.emit(", ")
     if exprs[1] is not None:
@@ -358,7 +379,7 @@ def _emit_string_from_py(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("String", "from", "lua")
 def _emit_string_from_lua(transpiler: Any, node: CallNode) -> None:
-  transpiler.emit("tostring(")
+  transpiler.emit("_SP_RT._tostring(")
   transpiler.visit(node.arguments[0].expr)
   transpiler.emit(")")
 
@@ -388,7 +409,7 @@ def _emit_enum_from_lua(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("String", "size", "python")
 def _emit_str_size_py(transpiler: Any, node: CallNode) -> None:
-  transpiler.emit("len(")
+  transpiler.emit("_sp_builtins.len(")
   transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
@@ -402,7 +423,7 @@ def _emit_str_size_lua(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("String", "empty", "python")
 def _emit_str_empty_py(transpiler: Any, node: CallNode) -> None:
-  transpiler.emit("(len(")
+  transpiler.emit("(_sp_builtins.len(")
   transpiler.visit(_member_receiver(node))
   transpiler.emit(") == 0)")
 
@@ -422,7 +443,7 @@ def _emit_str_lower_py(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("String", "lower", "lua")
 def _emit_str_lower_lua(transpiler: Any, node: CallNode) -> None:
-  transpiler.emit("string.lower(")
+  transpiler.emit("_SP_RT._str_lower(")
   transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
@@ -435,7 +456,7 @@ def _emit_str_upper_py(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("String", "upper", "lua")
 def _emit_str_upper_lua(transpiler: Any, node: CallNode) -> None:
-  transpiler.emit("string.upper(")
+  transpiler.emit("_SP_RT._str_upper(")
   transpiler.visit(_member_receiver(node))
   transpiler.emit(")")
 
@@ -540,8 +561,12 @@ def _emit_str_split_lua(transpiler: Any, node: CallNode) -> None:
 def _emit_str_contains_py(transpiler: Any, node: CallNode) -> None:
   recv = _member_receiver(node)
   arg_expr = node.arguments[0].expr
-  if isinstance(recv, (IdentifierNode, LiteralNode)) or isinstance(
-    arg_expr, LiteralNode
+  if (
+    isinstance(recv, LiteralNode)
+    or isinstance(arg_expr, LiteralNode)
+    or (
+      isinstance(recv, IdentifierNode) and isinstance(arg_expr, IdentifierNode)
+    )
   ):
     transpiler.emit("(")
     transpiler.visit(arg_expr)
@@ -558,7 +583,7 @@ def _emit_str_contains_py(transpiler: Any, node: CallNode) -> None:
 
 @IntrinsicRegistry.register("String", "contains", "lua")
 def _emit_str_contains_lua(transpiler: Any, node: CallNode) -> None:
-  transpiler.emit("(string.find(")
+  transpiler.emit("(_SP_RT._str_find(")
   transpiler.visit(_member_receiver(node))
   transpiler.emit(", ")
   transpiler.visit(node.arguments[0].expr)

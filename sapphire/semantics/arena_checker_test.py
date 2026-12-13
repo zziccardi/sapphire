@@ -854,19 +854,23 @@ class TestArenaChecker(unittest.TestCase):
     )
     self.assertTrue(any("moved or reassigned Arena" in e for e in errs))
 
-  def _check_source(self, source: str) -> None:
+  def _parse(self, source: str):
     from antlr4 import CommonTokenStream, InputStream
 
     from sapphire.parser.ast_builder import ASTBuilder
     from sapphire.parser.gen.SapphireLexer import SapphireLexer
     from sapphire.parser.gen.SapphireParser import SapphireParser
-    from sapphire.semantics.type_checker import TypeChecker
 
     stream = CommonTokenStream(SapphireLexer(InputStream(source)))
     parser = SapphireParser(stream)
     tree = parser.program()
     self.assertEqual(parser.getNumberOfSyntaxErrors(), 0)
-    ast = ASTBuilder().visit(tree)
+    return ASTBuilder().visit(tree)
+
+  def _check_source(self, source: str) -> None:
+    from sapphire.semantics.type_checker import TypeChecker
+
+    ast = self._parse(source)
     TypeChecker().check(ast)
 
   def _expect_source_error(self, source: str, expected_substr: str) -> None:
@@ -1241,3 +1245,167 @@ class TestArenaChecker(unittest.TestCase):
       }
       """
     )
+
+  def test_lambda_param_arena_escape_across_control_flow(self):
+    # Lambdas capturing an arena-backed param through nested blocks, if/else,
+    # guard, for, local var, and nested lambda must be rejected when returned.
+    escape_bodies = [
+      """
+      let opt: int? = 1;
+      if let v ?= opt; v > 0 {
+        return incoming.hp;
+      } else {
+        return 0;
+      }
+      """,
+      """
+      let opt: int? = 1;
+      guard let v ?= opt; v > 0 else {
+        return 0;
+      }
+      return incoming.hp + v;
+      """,
+      """
+      var total = 0;
+      let m: [String: int] = {"a": 1};
+      for k, v in m {
+        total += v + incoming.hp;
+      }
+      return total;
+      """,
+      """
+      let inner = (x: int) -> int {
+        let local_copy = x;
+        return incoming.hp + local_copy;
+      };
+      return inner(1);
+      """,
+    ]
+    for idx, body in enumerate(escape_bodies):
+      with self.subTest(case=idx):
+        self._expect_source_error(
+          f"""
+          proto Goblin {{ var hp: int = 10; }}
+          func bad(incoming: Goblin) {{
+            let boxed = Ref(() -> int {{
+              {body}
+            }});
+            let _ = boxed;
+          }}
+          """,
+          "Ref",
+        )
+
+    # Shadowing parameter name inside lambda control flow does not capture param
+    self._check_source(
+      """
+      proto Goblin { var hp: int = 10; }
+      func ok(incoming: Goblin) {
+        let boxed = Ref(() -> int {
+          let incoming = 42;
+          let opt: int? = 1;
+          if let x ?= opt {
+            return incoming + x;
+          } else {
+            return incoming;
+          }
+        });
+        let _ = move boxed;
+      }
+      """
+    )
+
+    # Also verify AST-walk fallback (checker=None) across all control-flow forms
+    from sapphire.parser.ast import LambdaNode, VarDeclNode
+    from sapphire.semantics.arena_checker import ArenaChecker
+    from sapphire.semantics.type_checker import TypeChecker
+
+    def _find_first_lambda(node):
+      if isinstance(node, LambdaNode):
+        return node
+      if isinstance(node, list):
+        for item in node:
+          res = _find_first_lambda(item)
+          if res is not None:
+            return res
+      elif hasattr(node, "__dataclass_fields__"):
+        for fname in node.__dataclass_fields__:
+          res = _find_first_lambda(getattr(node, fname))
+          if res is not None:
+            return res
+      return None
+
+    for idx, body in enumerate(escape_bodies):
+      with self.subTest(fallback_case=idx):
+        src = f"""
+        proto Goblin {{ var hp: int = 10; }}
+        func f(incoming: Goblin) {{
+          let cb = () -> int {{
+            {body}
+          }};
+          let _ = cb();
+        }}
+        """
+        ast = self._parse(src)
+        checker = TypeChecker()
+        checker.check(ast)
+        lam = _find_first_lambda(ast)
+        self.assertIsNotNone(lam)
+        assert lam is not None
+        # Bind incoming in root scope as a param symbol so lookup finds it
+        fn_decl = ast.declarations[1]
+        param_sym = VariableSymbol(
+          "incoming",
+          checker.symbol_table.lookup_type("Goblin"),
+          is_mutable=False,
+          is_parameter=True,
+        )
+        checker.symbol_table.define("incoming", param_sym)
+        self.assertTrue(
+          ArenaChecker._lambda_may_carry_param_arena_ref(
+            checker.symbol_table, lam, checker=None
+          )
+        )
+        self.assertTrue(
+          ArenaChecker._lambda_may_carry_param_arena_ref(
+            checker.symbol_table,
+            lam,
+            checker=None,
+            local_tainted={"incoming"},
+          )
+        )
+        _ = fn_decl
+
+    # Shadowed param returns False in AST-walk fallback
+    shadow_src = """
+    proto Goblin { var hp: int = 10; }
+    func f(incoming: Goblin) {
+      let cb = (incoming: int) -> int {
+        let local_v = incoming;
+        return local_v;
+      };
+      let _ = cb(1);
+    }
+    """
+    ast_sh = self._parse(shadow_src)
+    checker_sh = TypeChecker()
+    checker_sh.check(ast_sh)
+    lam_sh = _find_first_lambda(ast_sh)
+    assert lam_sh is not None
+    checker_sh.symbol_table.define(
+      "incoming",
+      VariableSymbol(
+        "incoming",
+        checker_sh.symbol_table.lookup_type("Goblin"),
+        is_mutable=False,
+        is_parameter=True,
+      ),
+    )
+    self.assertFalse(
+      ArenaChecker._lambda_may_carry_param_arena_ref(
+        checker_sh.symbol_table, lam_sh, checker=None
+      )
+    )
+    _ = VarDeclNode
+
+

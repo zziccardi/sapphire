@@ -234,12 +234,26 @@ func normal_helper() {}
     self.assertEqual(passed, 0)
     self.assertGreater(failed, 0)
 
+  def _make_lua_mock(self, returncode: int, stdout: str, passed: int, failed: int):
+    import json
+
+    def _side_effect(args, **_kwargs):
+      runner_path = args[1]
+      res_path = runner_path.replace(".runner.lua", ".result.json")
+      with open(res_path, "w", encoding="utf-8") as fh:
+        json.dump({"passed": passed, "failed": failed, "tests": []}, fh)
+      return subprocess.CompletedProcess(
+        args=args, returncode=returncode, stdout=stdout, stderr=""
+      )
+
+    return _side_effect
+
   def test_run_tests_lua_full(self):
     ast = parse_ast(self.sample_sp)
     standalone, suites = discover_tests(ast)
 
-    mock_proc = subprocess.CompletedProcess(args=[], returncode=0, stdout="[ PASS ] test_pass", stderr="")
-    with patch("shutil.which", return_value="lua"), patch("subprocess.run", return_value=mock_proc):
+    mock_fn = self._make_lua_mock(0, "[ PASS ] test_pass", passed=1, failed=0)
+    with patch("shutil.which", return_value="lua"), patch("subprocess.run", side_effect=mock_fn):
       with suppress_output():
         # Test passing filter (exercises line 407 filter skip)
         passed, failed, _ = run_tests_lua(
@@ -268,13 +282,13 @@ func normal_helper() {}
       self.assertEqual(res_syntax, 1)
 
       # Test Lua target run with mocks
-      mock_proc = subprocess.CompletedProcess(args=[], returncode=0, stdout="[ PASS ] test_pass", stderr="")
-      with patch("shutil.which", return_value="lua"), patch("subprocess.run", return_value=mock_proc):
+      mock_pass = self._make_lua_mock(0, "[ PASS ] test_pass", passed=1, failed=0)
+      with patch("shutil.which", return_value="lua"), patch("subprocess.run", side_effect=mock_pass):
         res_lua_pass = run_tests(self.sample_sp, target="lua", filter_pattern="pass")
         self.assertEqual(res_lua_pass, 0)
 
-        mock_proc_fail = subprocess.CompletedProcess(args=[], returncode=1, stdout="[ FAIL ] test_fail", stderr="")
-        with patch("subprocess.run", return_value=mock_proc_fail):
+        mock_fail = self._make_lua_mock(1, "[ FAIL ] test_fail", passed=0, failed=1)
+        with patch("subprocess.run", side_effect=mock_fail):
           res_lua_fail = run_tests(self.sample_sp, target="lua")
           self.assertEqual(res_lua_fail, 1)
 
@@ -1094,7 +1108,77 @@ func test_spoof_stdout() {
       self.assertEqual(payload["passed"], 2)
       self.assertEqual(payload["failed"], 0)
 
+  def test_lua_json_control_chars_and_premature_exit(self):
+    import io
+    import json
+    from contextlib import redirect_stdout
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      # TEST-1: control characters in failing assertion messages must escape cleanly
+      ctrl_sp = os.path.join(tmp_dir, "ctrl_test.sp")
+      with open(ctrl_sp, "w", encoding="utf-8") as f:
+        f.write(
+          "import std.testing as t;\n"
+          "@test\n"
+          'func test_ctrl() { t.assert_eq("a\\x07b", "ok"); }\n'
+        )
+      buf = io.StringIO()
+      with redirect_stdout(buf):
+        rc = run_tests(ctrl_sp, target="lua", json_output=True)
+      self.assertEqual(rc, 1)
+      payload = json.loads(buf.getvalue())
+      self.assertFalse(payload["ok"])
+      self.assertEqual(payload["failed"], 1)
+
+      # TEST-2: os.exit(0) inside a Lua test must fail instead of silently passing
+      exit_sp = os.path.join(tmp_dir, "exit_test.sp")
+      with open(exit_sp, "w", encoding="utf-8") as f:
+        f.write(
+          "import std.os as os;\n"
+          "@test\n"
+          "func test_early_exit() { os.exit(0); }\n"
+        )
+      buf2 = io.StringIO()
+      with redirect_stdout(buf2):
+        rc2 = run_tests(exit_sp, target="lua", json_output=True)
+      self.assertEqual(rc2, 1)
+      payload2 = json.loads(buf2.getvalue())
+      self.assertFalse(payload2["ok"])
+      self.assertEqual(payload2["failed"], 1)
+
+  def test_struct_and_proto_assert_eq_parity(self):
+    import io
+    from contextlib import redirect_stdout
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      eq_sp = os.path.join(tmp_dir, "eq_parity_test.sp")
+      with open(eq_sp, "w", encoding="utf-8") as f:
+        f.write(
+          "import std.testing as t;\n"
+          "struct Point { let x: int; let y: int; }\n"
+          "proto Unit { var hp: int; let atk: int; }\n"
+          "@test\n"
+          "func test_struct_and_proto_eq() {\n"
+          "  t.assert_eq(Point { x = 1, y = 2 }, Point { x = 1, y = 2 });\n"
+          "  t.assert_ne(Point { x = 1, y = 2 }, Point { x = 1, y = 3 });\n"
+          "  t.expect_eq(Point { x = 4, y = 5 }, Point { x = 4, y = 5 });\n"
+          "  var a = Arena();\n"
+          "  let base = Unit { hp = 10, atk = 3 } in a;\n"
+          "  let c1 = clone base { self.hp = 20; } in a;\n"
+          "  let c2 = clone base { self.hp = 20; } in a;\n"
+          "  let c3 = clone base { self.hp = 25; } in a;\n"
+          "  t.assert_eq(c1, c2);\n"
+          "  t.assert_ne(c1, c3);\n"
+          "}\n"
+        )
+      for target in ("python", "lua"):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+          rc = run_tests(eq_sp, target=target)
+        self.assertEqual(rc, 0, f"Failed on {target}:\n{buf.getvalue()}")
+
 
 if __name__ == "__main__":
   unittest.main()
+
 

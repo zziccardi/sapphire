@@ -13,6 +13,7 @@ from sapphire.code_gen.python_stmt_lifting import PythonStmtLiftingMixin
 from sapphire.parser.ast import (
   AssignmentNode,
   ASTNode,
+  BinaryOpNode,
   BlockNode,
   CallNode,
   ExprStmtNode,
@@ -34,7 +35,16 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
     """Emits *expr*, choosing the fastest type-directed value copy."""
     kind, unwrapped_t = self._classify_value_copy(expr)
     if kind == "NONE":
-      self.visit(expr)
+      if (
+        isinstance(expr, BinaryOpNode)
+        and expr.op == "??"
+        and self._is_fixed_array_expr(expr)
+      ):
+        self.emit("_sapphire_copy(")
+        self.visit(expr)
+        self.emit(")")
+      else:
+        self.visit(expr)
     elif kind in ("SHALLOW_ARRAY", "SHALLOW_MAP"):
       if self._is_plain_local_var(expr):
         self.visit(expr)
@@ -43,7 +53,11 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
         self.emit("_sapphire_unwrap_read(")
         self.visit(expr)
         self.emit(").copy()")
-    elif kind == "FLAT_STRUCT" and unwrapped_t is not None:
+    elif (
+      kind == "FLAT_STRUCT"
+      and unwrapped_t is not None
+      and self._is_local_struct_type(unwrapped_t)
+    ):
       cls_name = self._mangle_dotted(unwrapped_t.name)
       if self._is_plain_local_var(expr):
         self.emit(f"{cls_name}._sp_copy(")
@@ -70,6 +84,7 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
     prev_wb = self._unwrap_writebacks.copy()
     self._unwrap_writebacks = dict(prev_wb)
     prev_id_map = self._identifier_map.copy()
+    prev_var_boxes = self._var_param_boxes.copy()
     prev_plain = set(self._plain_local_containers)
     pushed_scope = bool(self._lexical_scopes)
     if pushed_scope:
@@ -90,14 +105,17 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
           self._var_branch_depth[d_var] = self._branch_depth
 
     try:
+      opened_guard = False
       if not node.statements:
         self.newline()
         self.emit("pass")
       else:
-        self._visit_statements(node.statements)
+        opened_guard = self._visit_statements(node.statements)
       current_destructors = self.destructor_stack.pop()
       has_returned = bool(
-        node.statements and isinstance(node.statements[-1], ReturnNode)
+        not opened_guard
+        and node.statements
+        and isinstance(node.statements[-1], ReturnNode)
       )
       if not has_returned:
         for var_name in reversed(current_destructors):
@@ -113,6 +131,7 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
       if loop_frame_len is not None and self._loop_vars_stack:
         del self._loop_vars_stack[-1][loop_frame_len:]
       self._identifier_map = prev_id_map
+      self._var_param_boxes = prev_var_boxes
       self._unwrap_writebacks = prev_wb
       self._plain_local_containers = prev_plain
 
@@ -139,7 +158,7 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
           self.emit(f"import {extern_ann.arg} as {m_name}")
           self.dedent()
           self.newline()
-          self.emit("except ImportError:")
+          self.emit("except _sp_builtins.ImportError:")
           self.indent()
           self.newline()
           self.emit("pass")
@@ -158,9 +177,7 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
     for idx, name in enumerate(node.names):
       mangled = self._mangle_name(name)
       if self._lexical_scopes:
-        enclosing_has = any(
-          name in scope for scope in self._lexical_scopes[:-1]
-        )
+        enclosing_has = any(name in scope for scope in self._lexical_scopes)
         clashes_global = mangled in self._current_func_globals
         if enclosing_has or clashes_global:
           py_name = self._next_temp_name(f"_{mangled}_s")
@@ -170,12 +187,19 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
         py_name = mangled
       planned_decls.append((idx, name, py_name))
 
+    boxed_indices = {
+      idx
+      for idx in range(len(node.names))
+      if (id(node), idx) in self._closure_boxed_decls
+    }
+    single_boxed = len(node.names) == 1 and 0 in boxed_indices
+
     self.newline()
     self.record_line(node.start_line)
     names_str = ", ".join(py_name for _, _, py_name in planned_decls)
     self.emit(f"{names_str}")
     if node.exprs:
-      self.emit(" = ")
+      self.emit(" = [" if single_boxed else " = ")
       for idx, expr in enumerate(node.exprs):
         if idx > 0:
           self.emit(", ")
@@ -190,6 +214,8 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
           self._emit_value_expr(expr)
         if wraps > 0:
           self.emit(")" * wraps)
+      if single_boxed:
+        self.emit("]")
     else:
       defaults = []
       for idx, _name in enumerate(node.names):
@@ -199,16 +225,31 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
           defaults.append(self.capture_expr(default_expr))
         else:
           defaults.append("None")
-      self.emit(" = " + ", ".join(defaults))
+      if single_boxed:
+        self.emit(" = [" + defaults[0] + "]")
+      else:
+        self.emit(" = " + ", ".join(defaults))
+
+    if boxed_indices and not single_boxed:
+      for idx, _name, py_name in planned_decls:
+        if idx in boxed_indices:
+          self.newline()
+          self.emit(f"{py_name} = [{py_name}]")
 
     # Now commit the newly declared names into lexical scope, shadowing map, and
     # destructor_stack.
     for idx, name, py_name in planned_decls:
+      is_boxed = idx in boxed_indices
       if self._lexical_scopes:
         self._lexical_scopes[-1].add(name)
-        if py_name != self._mangle_name(name):
+        if is_boxed:
+          self._var_param_boxes[name] = py_name
+          self._identifier_map[name] = f"{py_name}[0]"
+        elif py_name != self._mangle_name(name):
+          self._var_param_boxes.pop(name, None)
           self._identifier_map[name] = py_name
         else:
+          self._var_param_boxes.pop(name, None)
           self._identifier_map.pop(name, None)
         if self._loop_vars_stack and py_name not in self._loop_vars_stack[-1]:
           self._loop_vars_stack[-1].append(py_name)
@@ -233,12 +274,14 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
         st_name = self._expr_destructible_struct(node.expr, return_index=idx)
 
       if st_name and not self.is_borrowed_decl(node):
-        self.variable_types[py_name] = st_name
+        del_target = f"{py_name}[0]" if is_boxed else py_name
+        self.variable_types[del_target] = st_name
         if self.destructor_stack:
-          self.destructor_stack[-1].append(py_name)
-          self._var_branch_depth[py_name] = self._branch_depth
+          self.destructor_stack[-1].append(del_target)
+          self._var_branch_depth[del_target] = self._branch_depth
       if (
-        self._lexical_scopes
+        not is_boxed
+        and self._lexical_scopes
         and node.exprs
         and len(node.exprs) == len(node.names)
         and self._is_fresh_plain_container_expr(node.exprs[idx])
@@ -281,16 +324,64 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
     self._lift_match_expressions(node.exprs)
 
     if node.op == "=":
-      live_destructible_targets = [
-        self._resolve_var_name(t.name)
-        for t in node.targets
-        if isinstance(t, IdentifierNode)
-        and (
-          self._is_active_destructible_var(self._resolve_var_name(t.name))
-          or self._is_destructible_var_param(t)
-        )
-        and self._resolve_var_name(t.name) not in self.moved_vars
-      ]
+      from sapphire.semantics.types import (
+        ArrayType,
+        OptionalType,
+        RefType,
+        SharedRefType,
+      )
+
+      live_destructible_targets: list[tuple[Any, ...]] = []
+      slot_target_overrides: dict[int, tuple[Any, ...]] = {}
+      for idx, t in enumerate(node.targets):
+        if isinstance(t, IdentifierNode):
+          py_t = self._resolve_var_name(t.name)
+          if (
+            self._is_active_destructible_var(py_t)
+            or self._is_destructible_var_param(t)
+          ) and py_t not in self.moved_vars:
+            live_destructible_targets.append(("ident", py_t))
+        elif isinstance(t, MemberAccessNode):
+          t_type = self.get_inferred_type(t)
+          if t_type is not None and self._type_needs_destructor(t_type):
+            obj_tmp = self._next_temp_name("_raii_obj")
+            m_res = self.get_member_resolution(t)
+            member_name = (
+              m_res.target_name
+              if m_res is not None and m_res.target_name
+              else self._mangle_name(t.member)
+            )
+            self.newline()
+            self.emit(f"{obj_tmp} = ")
+            self.visit(t.receiver)
+            live_destructible_targets.append(("attr", obj_tmp, member_name))
+            slot_target_overrides[idx] = ("attr", obj_tmp, member_name)
+        elif isinstance(t, IndexExprNode):
+          t_type = self.get_inferred_type(t)
+          if t_type is not None and self._type_needs_destructor(t_type):
+            c_tmp = self._next_temp_name("_raii_c")
+            i_tmp = self._next_temp_name("_raii_i")
+            self.newline()
+            self.emit(f"{c_tmp} = ")
+            self.visit(t.array)
+            arr_t = self.get_inferred_type(t.array)
+            while isinstance(arr_t, (OptionalType, RefType, SharedRefType)):
+              arr_t = (
+                arr_t.base_type
+                if isinstance(arr_t, OptionalType)
+                else arr_t.inner_type
+              )
+            self.newline()
+            self.emit(f"{i_tmp} = ")
+            if isinstance(arr_t, ArrayType):
+              self.emit("_sapphire_array_idx(")
+              self.visit(t.index)
+              self.emit(")")
+            else:
+              self.visit(t.index)
+            live_destructible_targets.append(("index", c_tmp, i_tmp))
+            slot_target_overrides[idx] = ("index", c_tmp, i_tmp)
+
       if live_destructible_targets:
         tmp_base = self._next_temp_name("_reassign")
         tmp_names = [f"{tmp_base}_{i + 1}" for i in range(len(node.targets))]
@@ -316,14 +407,25 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
             self.emit(")" * wraps)
           else:
             self._emit_value_expr(expr)
-        for py_t in live_destructible_targets:
-          if (
-            py_t not in self.moved_vars
-            and py_t not in self._pending_null_vars
-            and py_t not in self._pending_unconditional_null_vars
-          ):
+        for entry in live_destructible_targets:
+          kind = entry[0]
+          if kind == "ident":
+            py_t = entry[1]
+            if (
+              py_t not in self.moved_vars
+              and py_t not in self._pending_null_vars
+              and py_t not in self._pending_unconditional_null_vars
+            ):
+              self.newline()
+              self.emit(f"_sapphire_del({py_t})")
+          elif kind == "attr":
+            _, obj_tmp, member_name = entry
             self.newline()
-            self.emit(f"_sapphire_del({py_t})")
+            self.emit(f"_sapphire_del_attr({obj_tmp}, {member_name!r})")
+          elif kind == "index":
+            _, c_tmp, i_tmp = entry
+            self.newline()
+            self.emit(f"_sapphire_del_item({c_tmp}, {i_tmp})")
         assigned_id_names = {
           self._resolve_var_name(t.name)
           for t in node.targets
@@ -337,7 +439,13 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
             self._plain_local_containers.discard(target.name)
           if idx > 0:
             self.emit(", ")
-          if (
+          if idx in slot_target_overrides:
+            ov = slot_target_overrides[idx]
+            if ov[0] == "attr":
+              self.emit(f"{ov[1]}.{ov[2]}")
+            else:
+              self.emit(f"{ov[1]}[{ov[2]}]")
+          elif (
             isinstance(target, IdentifierNode)
             and target.name in self.extern_vars
           ):
@@ -497,9 +605,15 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
     is_arr = m_res is not None and m_res.is_array_method
     is_map = m_res is not None and m_res.is_map_method
     if is_arr and callee.member == "push" and len(expr.arguments) == 1:
+      from sapphire.semantics.types import ArrayType
+
+      recv_t = self.get_inferred_type(callee.receiver)
+      elem_t = recv_t.element_type if isinstance(recv_t, ArrayType) else None
       self.visit(callee.receiver)
       self.emit(".append(")
-      self.visit(expr.arguments[0].expr)
+      self._emit_nested_opt_wrapped_py(
+        expr.arguments[0].expr, elem_t, copy_fixed_array=True
+      )
       self.emit(")")
       return True
     if (is_arr or is_map) and callee.member == "clear" and not expr.arguments:
@@ -513,6 +627,8 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
       and len(expr.arguments) == 2
       and not (c_res is not None and c_res.requires_eval_order_temps)
     ):
+      from sapphire.semantics.types import MapType
+
       key_expr = None
       val_expr = None
       for idx, arg in enumerate(expr.arguments):
@@ -521,11 +637,15 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
         elif arg.name == "value" or (idx == 1 and not arg.name):
           val_expr = arg.expr
       if key_expr is not None and val_expr is not None:
+        recv_t = self.get_inferred_type(callee.receiver)
+        val_t = recv_t.value_type if isinstance(recv_t, MapType) else None
         self.visit(callee.receiver)
         self.emit("[")
         self.visit(key_expr)
         self.emit("] = ")
-        self.visit(val_expr)
+        self._emit_nested_opt_wrapped_py(
+          val_expr, val_t, copy_fixed_array=True
+        )
         return True
     return False
 
@@ -556,12 +676,12 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
     if msg_expr is not None:
       self._lift_match_expressions(msg_expr)
       self.newline()
-      self.emit("raise AssertionError(")
+      self.emit("raise _sp_builtins.AssertionError(")
       self.visit(msg_expr)
       self.emit(")")
     else:
       self.newline()
-      self.emit('raise AssertionError("assertion failed")')
+      self.emit('raise _sp_builtins.AssertionError("assertion failed")')
     self.dedent()
     return True
 
@@ -609,7 +729,9 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
         self.newline()
         self.emit(f"{tmp_name} = ")
         ret_t = ret_types[idx] if idx < len(ret_types) else None
-        self._emit_nested_opt_wrapped_py(expr, ret_t)
+        self._emit_nested_opt_wrapped_py(
+          expr, ret_t, copy_fixed_array=True
+        )
 
       self._drain_pending_destroy_moved_vars()
       for var_name in destructors_to_run:
@@ -646,7 +768,9 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
         if idx > 0:
           self.emit(", ")
         ret_t = ret_types[idx] if idx < len(ret_types) else None
-        self._emit_nested_opt_wrapped_py(expr, ret_t)
+        self._emit_nested_opt_wrapped_py(
+          expr, ret_t, copy_fixed_array=True
+        )
     self._pending_null_vars.clear()
     self._pending_unconditional_null_vars.clear()
     self._pending_destroy_moved_vars.clear()

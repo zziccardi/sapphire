@@ -66,27 +66,65 @@ do
   local _rawget = rawget
   local _rawset = rawset
   local _pairs = pairs
+  local _ipairs = ipairs
   local _next = next
   local _select = select
   local _tostring = tostring
   local _tonumber = tonumber
   local _error = error
+  local _pcall = pcall
+  local _assert = assert
+  local _print = print
+  local _math = math
   local _math_floor = math.floor
   local _math_ceil = math.ceil
   local _math_fmod = math.fmod
   local _math_huge = math.huge
+  local _string = string
   local _str_byte = string.byte
   local _str_find = string.find
   local _str_sub = string.sub
+  local _str_lower = string.lower
+  local _str_upper = string.upper
+  local _table = table
   local _tbl_concat = table.concat
   local _tbl_sort = table.sort
   local _tbl_remove = table.remove
   local _tbl_insert = table.insert
   local _unpack = table.unpack or unpack
+  local _coroutine = coroutine
   local _co_create = coroutine.create
   local _co_resume = coroutine.resume
   local _co_status = coroutine.status
+  local _co_yield = coroutine.yield
+  local _debug = debug
+  local _debug_getinfo = debug and debug.getinfo or nil
+  _SP_RT._type = _type
+  _SP_RT._getmetatable = _getmetatable
+  _SP_RT._setmetatable = _setmetatable
+  _SP_RT._rawget = _rawget
+  _SP_RT._rawset = _rawset
+  _SP_RT._pairs = _pairs
+  _SP_RT._ipairs = _ipairs
+  _SP_RT._next = _next
+  _SP_RT._select = _select
+  _SP_RT._tostring = _tostring
+  _SP_RT._tonumber = _tonumber
+  _SP_RT._error = _error
+  _SP_RT._pcall = _pcall
+  _SP_RT._assert = _assert
+  _SP_RT._print = _print
+  _SP_RT._math = _math
+  _SP_RT._string = _string
+  _SP_RT._str_lower = _str_lower
+  _SP_RT._str_upper = _str_upper
+  _SP_RT._str_find = _str_find
+  _SP_RT._table = _table
   _SP_RT._unpack = _unpack
+  _SP_RT._coroutine = _coroutine
+  _SP_RT._co_yield = _co_yield
+  _SP_RT._debug = _debug
+  _SP_RT._debug_getinfo = _debug_getinfo
 
   _G._SP_NONE = _G._SP_NONE or {}
   _G._SP_UNSET = _G._SP_UNSET or {}
@@ -117,6 +155,26 @@ do
   end
   _SP_RT._wrap_opt = _wrap_opt
   _SP_RT._unwrap_opt = _unwrap_opt
+
+  local function _unwrap_cow_slow(obj)
+    while _type(obj) == "table" do
+      local mt = _getmetatable(obj)
+      if mt and mt.__get_active then
+        obj = mt.__get_active(obj)
+      else
+        return obj
+      end
+    end
+    return obj
+  end
+
+  local function _unwrap_cow(obj)
+    if _type(obj) ~= "table" then return obj end
+    local mt = _getmetatable(obj)
+    if not mt or not mt.__get_active then return obj end
+    return _unwrap_cow_slow(obj)
+  end
+  _SP_RT._unwrap_cow = _unwrap_cow
 
   local function _unwrap_read_slow(obj)
     while _type(obj) == "table" do
@@ -386,7 +444,7 @@ do
     end,
     __newindex = function(tbl, sub_key, value)
       local mat = _cow_ensure_cow(tbl)
-      mat[sub_key] = value
+      mat[sub_key] = _unwrap_cow(value)
     end,
   }
 
@@ -444,6 +502,7 @@ do
     end,
     __newindex = function(tbl, key, val)
       if key == "__proto__" or key == "__shadow__" then return end
+      val = _unwrap_cow(val)
       if _rawget(tbl, _K_PROTO) ~= nil then
         local shadow = _rawget(tbl, _K_SHADOW)
         if not shadow then
@@ -505,16 +564,31 @@ do
 
   local function _copy_plain_table(obj, seen)
     if _type(obj) ~= "table" then return obj end
+    if obj == _SP_NONE or obj == _SP_UNSET then return obj end
     local meta = _getmetatable(obj)
     if meta and meta.__get_active then
       obj = meta.__get_active(obj)
+      if _type(obj) ~= "table" then return obj end
       meta = _getmetatable(obj)
     end
     if seen and seen[obj] then return seen[obj] end
-    if obj.clone and _type(obj.clone) == "function" then
-      return obj:clone()
-    elseif meta and meta.__is_proto then
-      return _create_proto_object(obj, _rawget(obj, _K_CLASS))
+    if meta then
+      if meta.__is_proto then
+        return _create_proto_object(obj, _rawget(obj, _K_CLASS))
+      elseif meta.__is_shared_ref then
+        return obj:share()
+      elseif meta.__is_weak_ref then
+        local cb = _rawget(obj, "_cb")
+        if cb then cb.weak = cb.weak + 1 end
+        return _SP_RT._WeakRef.create(cb)
+      elseif meta.__is_arena or meta.__is_coroutine or meta.__is_ref then
+        return obj
+      elseif meta == _SOME_MT then
+        return _some(_copy_plain_table(obj.v, seen))
+      end
+    end
+    if _type(obj.__copy__) == "function" then
+      return obj:__copy__()
     end
     seen = seen or {}
     local copy = {}
@@ -541,9 +615,7 @@ do
         obj = meta.__get_active(obj)
         meta = _getmetatable(obj)
       end
-      if obj.clone and _type(obj.clone) == "function" then
-        clone_obj = obj:clone()
-      elseif meta and meta.__is_proto then
+      if meta and meta.__is_proto then
         clone_obj = _create_proto_object(obj, _rawget(obj, _K_CLASS))
       else
         clone_obj = _copy_plain_table(obj, nil)
