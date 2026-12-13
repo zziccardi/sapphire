@@ -331,6 +331,8 @@ class Scope:
           return exp
         elif isinstance(exp, (StructSymbol, TraitSymbol, EnumSymbol)):
           return exp.symbol_type
+        elif isinstance(exp, VariableSymbol) and exp.is_type_alias:
+          return exp.symbol_type
     if name in self.types:
       return self.types[name]
     if name in self.symbols:

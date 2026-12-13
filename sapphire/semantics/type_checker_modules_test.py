@@ -1349,6 +1349,44 @@ class TestTypeCheckerModules(TypeCheckerTestBase, unittest.TestCase):
     checker_b.symbol_table.define("combat", combat_mod)
     checker_b.check(ast_b)
 
+  def test_sem30_non_type_export_rejected_and_cross_module_type_alias_works(
+    self,
+  ):
+    """SEM-30: non-type exports are rejected as types; exported type aliases work."""
+    import os
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+      with open(os.path.join(d, "mod_a.sp"), "w", encoding="utf-8") as fh:
+        fh.write("export { val_a }\nlet val_a: int = 10;\n")
+      with open(os.path.join(d, "alias_mod.sp"), "w", encoding="utf-8") as fh:
+        fh.write(
+          "export { BaseAlias }\n"
+          "struct Base { var x: int; }\n"
+          "let BaseAlias = Base;\n"
+        )
+
+      bad_path = os.path.join(d, "bad.sp")
+      bad_src = "import mod_a;\nfunc main() { let y: mod_a.val_a = 42; }\n"
+      with open(bad_path, "w", encoding="utf-8") as fh:
+        fh.write(bad_src)
+      with self.assertRaises(SemanticError) as ctx:
+        self._check(bad_src, source_file_path=bad_path)
+      self.assertIn("is not a type", str(ctx.exception))
+
+      good_path = os.path.join(d, "good.sp")
+      good_src = """
+      import alias_mod;
+      struct Child: alias_mod.BaseAlias {}
+      func main() {
+        let b: alias_mod.BaseAlias = alias_mod.BaseAlias { x = 1 };
+        let c = Child { x = 2 };
+      }
+      """
+      with open(good_path, "w", encoding="utf-8") as fh:
+        fh.write(good_src)
+      self._check(good_src, source_file_path=good_path)
+
 
 if __name__ == "__main__":
   unittest.main()

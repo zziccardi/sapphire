@@ -77,6 +77,16 @@ class ExprVisitorMixin(_TypeCheckerBase):
     return NoneType()
 
   def visit_InterpolatedStringNode(self, node: InterpolatedStringNode) -> Type:
+    from sapphire.semantics.symbol_table import (
+      ArenaType,
+      CoroutineType,
+      ModuleType,
+      OptionalType,
+      RefType,
+      SharedRefType,
+      WeakRefType,
+    )
+
     for part in node.parts:
       t = self.visit(part)
       if self._is_type_expression(part):
@@ -89,11 +99,28 @@ class ExprVisitorMixin(_TypeCheckerBase):
           "Cannot interpolate 'void' expression into string.",
           node=part,
         )
-      elif isinstance(t, StructType):
-        self.error(
-          f"Cannot interpolate struct type '{t.name}' directly into string."
-          " Call a string conversion method explicitly."
-        )
+      else:
+        unwrapped = t
+        while isinstance(unwrapped, (OptionalType, RefType, SharedRefType)):
+          unwrapped = (
+            unwrapped.base_type
+            if isinstance(unwrapped, OptionalType)
+            else unwrapped.inner_type
+          )
+        if isinstance(unwrapped, StructType):
+          self.error(
+            f"Cannot interpolate struct type '{unwrapped.name}' directly into "
+            "string. Call a string conversion method explicitly.",
+            node=part,
+          )
+        elif isinstance(
+          unwrapped,
+          (ArenaType, CoroutineType, WeakRefType, FunctionType, ModuleType),
+        ):
+          self.error(
+            f"Cannot interpolate value of type '{t}' directly into string.",
+            node=part,
+          )
     return StringType()
 
   def visit_IdentifierNode(self, node: IdentifierNode) -> Type:
@@ -554,7 +581,9 @@ class ExprVisitorMixin(_TypeCheckerBase):
     if node.initializer_block:
       self.symbol_table.enter_scope()
       old_clone_init = self.is_in_clone_init
+      old_loop_depth = self.loop_depth
       self.is_in_clone_init = True
+      self.loop_depth = 0
       # Define self inside block as mutable
       clone_self_sym = VariableSymbol("self", expr_type, is_mutable=True)
       clone_self_deps = list(
@@ -588,6 +617,7 @@ class ExprVisitorMixin(_TypeCheckerBase):
         clone_self_sym.arena_dep_entries
       )
       self.is_in_clone_init = old_clone_init
+      self.loop_depth = old_loop_depth
       self.symbol_table.exit_scope()
 
     return expr_type
@@ -727,8 +757,13 @@ class ExprVisitorMixin(_TypeCheckerBase):
         right_is_param = references_param(node.right)
 
         if node.op in ARITHMETIC_OPS and (left_is_param or right_is_param):
-          # The other operand tells us whether this is float or int.
+          # The other operand tells us whether this is String, float, or int.
           other = node.right if left_is_param else node.left
+          if node.op == "+" and (
+            isinstance(other, InterpolatedStringNode)
+            or (isinstance(other, LiteralNode) and other.lit_type == "string")
+          ):
+            return StringType()
           if isinstance(other, LiteralNode) and other.lit_type == "float":
             return PrimitiveType("float")
           return PrimitiveType("int")
@@ -754,6 +789,8 @@ class ExprVisitorMixin(_TypeCheckerBase):
         return scan(node.left) or scan(node.right)
 
       if isinstance(node, UnaryOpNode):
+        if node.op == "!" and references_param(node.expr):
+          return PrimitiveType("bool")
         if node.op in ("-", "+") and references_param(node.expr):
           return PrimitiveType("int")
         return scan(node.expr)
@@ -946,22 +983,16 @@ class ExprVisitorMixin(_TypeCheckerBase):
       self.loop_depth = old_loop_depth
       self._match_stack = old_match_stack
 
-    # Resolve any InferredType placeholders: if the body produced a concrete
-    # return type, use it to back-fill params that remained unconstrained.
+    # Diagnose any lambda parameters that remained unconstrained.
     resolved_param_types: list[Type] = []
     for p, pt in zip(node.parameters, param_types, strict=False):
       if isinstance(pt, InferredType):
-        if not isinstance(body_type, InferredType) and not (
-          is_void_or_none_return(body_type)
-        ):
-          resolved_param_types.append(body_type)
-        else:
-          self.error(
-            f"Cannot infer type for lambda parameter '{p.name}'; "
-            "add an explicit type annotation.",
-            node=node,
-          )
-          resolved_param_types.append(PrimitiveType("none"))
+        self.error(
+          f"Cannot infer type for lambda parameter '{p.name}'; "
+          "add an explicit type annotation.",
+          node=node,
+        )
+        resolved_param_types.append(PrimitiveType("none"))
       else:
         resolved_param_types.append(pt)
 
@@ -1194,6 +1225,8 @@ class ExprVisitorMixin(_TypeCheckerBase):
     if isinstance(node.array, MapLiteralNode) and isinstance(
       node.index, LiteralNode
     ):
+      if any(not isinstance(e.key, LiteralNode) for e in node.array.entries):
+        return
       key_val = str(node.index.value)
       for entry in node.array.entries:
         if (
@@ -1272,6 +1305,12 @@ class ExprVisitorMixin(_TypeCheckerBase):
           "arguments."
         )
         return PrimitiveType("none")
+    elif node.type_args:
+      self.error(
+        f"Struct '{node.struct_name}' is not generic and does not accept "
+        "type arguments.",
+        node=node,
+      )
 
     if self._struct_has_init(struct_type):
       self.error(

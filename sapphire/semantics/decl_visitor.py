@@ -4,9 +4,8 @@ from typing import TYPE_CHECKING
 
 from sapphire.parser.ast import (
   ASTNode,
-  BinaryOpNode,
+  BasicTypeNode,
   BlockNode,
-  CallNode,
   EnumDeclNode,
   ExportStmtNode,
   FuncDeclNode,
@@ -14,14 +13,11 @@ from sapphire.parser.ast import (
   ImplBlockNode,
   ImplMemberNode,
   ImportStmtNode,
-  MemberAccessNode,
   ParameterNode,
   ProgramNode,
   StructDeclNode,
-  TernaryExprNode,
   TraitDeclNode,
   TraitMemberNode,
-  UnaryOpNode,
   VarDeclNode,
 )
 from sapphire.semantics.arena_checker import ArenaChecker
@@ -136,13 +132,16 @@ class DeclVisitorMixin(_TypeCheckerBase):
     ):
       return
     checked_trait_methods: set[str] = set()
-    for trait_name in sorted(struct_type.implemented_traits):
-      trait_type = struct_type.implemented_trait_types.get(trait_name)
-      if not isinstance(trait_type, TraitType):
-        t_lookup = self.symbol_table.lookup_type(trait_name)
-        trait_type = t_lookup if isinstance(t_lookup, TraitType) else None
-      if not isinstance(trait_type, TraitType):
-        continue
+    trait_list: list[TraitType] = list(struct_type.implemented_trait_instances)
+    if not trait_list:
+      for trait_name in sorted(struct_type.implemented_traits):
+        t_type = struct_type.implemented_trait_types.get(trait_name)
+        if not isinstance(t_type, TraitType):
+          t_lookup = self.symbol_table.lookup_type(trait_name)
+          t_type = t_lookup if isinstance(t_lookup, TraitType) else None
+        if isinstance(t_type, TraitType):
+          trait_list.append(t_type)
+    for trait_type in trait_list:
       for m_name in trait_type.methods:
         checked_trait_methods.add(m_name)
         if m_name in struct_type.methods:
@@ -163,10 +162,10 @@ class DeclVisitorMixin(_TypeCheckerBase):
             if other_method is not first_method and not same_default:
               self.error(
                 f"Ambiguous inherited trait method '{m_name}' from trait "
-                f"'{trait_name}' in struct '{node.name}' (inherited from "
+                f"'{trait_type.name}' in struct '{node.name}' (inherited from "
                 f"'{first_parent.name}' and '{other_parent.name}'). "
-                f"Override '{m_name}' in 'impl {trait_name} for {node.name}' "
-                "to disambiguate.",
+                f"Override '{m_name}' in 'impl {trait_type.name} for "
+                f"{node.name}' to disambiguate.",
                 node=node,
               )
               break
@@ -300,6 +299,28 @@ class DeclVisitorMixin(_TypeCheckerBase):
       )
       self._check_export_var_params(member.func_decl, kind_label="method")
     impl_tps = self._get_impl_type_params(node)
+    struct_type = self.symbol_table.lookup_type(node.struct_name)
+    if (
+      isinstance(struct_type, StructType)
+      and struct_type.type_params
+      and node.struct_type_args
+    ):
+      has_concrete_arg = False
+      for arg in node.struct_type_args:
+        if not (isinstance(arg, BasicTypeNode) and arg.name in impl_tps):
+          has_concrete_arg = True
+          self.error(
+            "Concrete type arguments in 'impl' header for generic struct "
+            f"'{node.struct_name}' are not supported in v0.1.",
+            node=arg,
+            hint=(
+              "Use generic type parameters matching "
+              f"'struct {node.struct_name}<"
+              f"{', '.join(struct_type.type_params)}>'."
+            ),
+          )
+      if has_concrete_arg:
+        return
     if impl_tps:
       self.symbol_table.enter_scope()
       try:
@@ -314,7 +335,6 @@ class DeclVisitorMixin(_TypeCheckerBase):
       finally:
         self.symbol_table.exit_scope()
       return
-    struct_type = self.symbol_table.lookup_type(node.struct_name)
     if not struct_type or not isinstance(struct_type, StructType):
       return
 
@@ -420,26 +440,14 @@ class DeclVisitorMixin(_TypeCheckerBase):
       return False
     if isinstance(expr, IdentifierNode) and expr.name == "self":
       return True
-    if isinstance(expr, MemberAccessNode):
-      return self._expr_references_self(expr.receiver)
-    if isinstance(expr, CallNode):
-      if self._expr_references_self(expr.callee):
-        return True
-      for a in expr.arguments:
-        if self._expr_references_self(a.expr):
+    for _, attr_val in expr.iter_fields():
+      if isinstance(attr_val, ASTNode):
+        if self._expr_references_self(attr_val):
           return True
-    if isinstance(expr, BinaryOpNode):
-      return self._expr_references_self(
-        expr.left
-      ) or self._expr_references_self(expr.right)
-    if isinstance(expr, UnaryOpNode):
-      return self._expr_references_self(expr.expr)
-    if isinstance(expr, TernaryExprNode):
-      return (
-        self._expr_references_self(expr.condition)
-        or self._expr_references_self(expr.true_expr)
-        or self._expr_references_self(expr.false_expr)
-      )
+      elif isinstance(attr_val, list):
+        for item in attr_val:
+          if isinstance(item, ASTNode) and self._expr_references_self(item):
+            return True
     return False
 
   def _check_parameter_defaults(
@@ -481,7 +489,7 @@ class DeclVisitorMixin(_TypeCheckerBase):
     ret_types = func_type.return_types
     if not ret_types:
       return
-    if any(isinstance(t, CoroutineType) for t in ret_types):
+    if len(ret_types) == 1 and isinstance(ret_types[0], CoroutineType):
       return
     if not self._block_always_returns(func_decl.body):
       ret_desc = (
@@ -501,7 +509,7 @@ class DeclVisitorMixin(_TypeCheckerBase):
     ret_types: list[Type],
   ) -> None:
     """Rejects mutable 'var' parameters on Coroutine<T>-returning callables."""
-    if not any(isinstance(t, CoroutineType) for t in ret_types):
+    if not (len(ret_types) == 1 and isinstance(ret_types[0], CoroutineType)):
       return
     for p in parameters:
       if getattr(p, "is_mutable", False) and p.name != "self":

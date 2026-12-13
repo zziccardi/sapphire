@@ -356,6 +356,28 @@ class TestLintsIntegration(unittest.TestCase):
     self.assertEqual(len(checker.errors), 0)
     self.assertEqual(checker.warnings, [])
 
+  def test_sem39_mutated_key_var_param_and_ref_coroutine_step(self):
+    """SEM-39: mutated k suppresses lint, var-param suggests if var, Ref<Coroutine>.step() silent."""
+    code = """
+    func bump(var x: int) { x += 1; }
+    func gen(): Coroutine<int> { yield 1; }
+    func demo(var m: [String: int], var k: String) {
+      if m.contains(k) {
+        k = "other";
+        let v = m[k];
+      }
+      if m.contains(k) {
+        bump(m[k]);
+      }
+      var cr = Ref(gen());
+      cr.step();
+    }
+    """
+    checker = _check_code(code)
+    self.assertEqual(checker.errors, [])
+    self.assertEqual(len(checker.warnings), 1)
+    self.assertIn("if var", checker.warnings[0])
+
 
 if __name__ == "__main__":
   unittest.main()

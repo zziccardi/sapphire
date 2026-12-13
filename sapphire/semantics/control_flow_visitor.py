@@ -1081,17 +1081,16 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         self._check_loop_arena_back_edge(
           pre_loop_arena, loop_outer_scope, loop_nodes, node
         )
-
-      for sym in self.moved_symbols - pre_loop_moved:
-        self.error(
-          f"Cannot move variable '{sym.name}' inside a loop without "
-          "re-assigning it before the next iteration.",
-          node=sym.move_node or node,
-          hint=(
-            f"Reassign '{sym.name}' before the next iteration, or pass "
-            f"'copy {sym.name}' if you need to reuse it across iterations."
-          ),
-        )
+        for sym in self.moved_symbols - pre_loop_moved:
+          self.error(
+            f"Cannot move variable '{sym.name}' inside a loop without "
+            "re-assigning it before the next iteration.",
+            node=sym.move_node or node,
+            hint=(
+              f"Reassign '{sym.name}' before the next iteration, or pass "
+              f"'copy {sym.name}' if you need to reuse it across iterations."
+            ),
+          )
     finally:
       self._loop_context_stack.pop()
       self._loop_arena_context_stack.pop()
@@ -1211,6 +1210,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     body_terminates = False
     try:
       iter_type = self.visit(node.iterable)
+      pre_loop_moved = set(self.moved_symbols)
+      self._loop_context_stack[-1] = (pre_loop_moved, loop_outer_scope)
       pre_loop_arena = self._snapshot_arena_state()
       self._loop_arena_context_stack[-1] = (
         pre_loop_arena,

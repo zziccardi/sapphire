@@ -85,6 +85,8 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
             node=node,
           )
 
+      if name == "_":
+        continue
       sym = VariableSymbol(name, v_type, node.is_mutable)
       self.symbol_table.define(name, sym)
       if (
@@ -261,6 +263,15 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
           var_type = OptionalType(PrimitiveType("none"))
         else:
           var_type = expr_type
+
+      if name == "_":
+        if (
+          expr_type.is_move_only_type(self.symbol_table)
+          or isinstance(expr_node, MoveNode)
+          or ArenaChecker.get_lvalue_path(self.symbol_table, expr_node) is None
+        ):
+          self._check_value_ownership_transfer(expr_node, expr_type, node=node)
+        continue
 
       prev_sym = self.symbol_table.lookup_current_scope(name)
       sym = VariableSymbol(name, var_type, node.is_mutable)
@@ -1012,6 +1023,11 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
   def visit_ReturnNode(self, node: ReturnNode) -> None:
     """Type-checks `return` statements, ownership transfers, and escape rules.
     """
+    if self.is_in_clone_init:
+      self.error(
+        "Cannot use 'return' inside a 'clone' initializer block.", node=node
+      )
+      return
     if not self.current_function:
       self.error("Return statement outside function context.", node=node)
       return
@@ -1025,8 +1041,8 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
         )
 
     expected_ret_types = self.current_function.return_types
-    if expected_ret_types and any(
-      isinstance(t, CoroutineType) for t in expected_ret_types
+    if len(expected_ret_types) == 1 and isinstance(
+      expected_ret_types[0], CoroutineType
     ):
       if node.expressions:
         self.error(
@@ -1113,6 +1129,11 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
 
   def visit_YieldNode(self, node: YieldNode) -> None:
     """Type-checks `yield` inside `match` blocks or `Coroutine<T>` functions."""
+    if self.is_in_clone_init and not self._match_stack:
+      self.error(
+        "Cannot use 'yield' inside a 'clone' initializer block.", node=node
+      )
+      return
     if self._match_stack:
       expr_nodes = node.expressions or []
       actual_types = [self.visit(e) for e in expr_nodes]
@@ -1141,8 +1162,11 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
       return
 
     expected_ret_types = self.current_function.return_types
-    coro_type = next(
-      (t for t in expected_ret_types if isinstance(t, CoroutineType)), None
+    coro_type = (
+      expected_ret_types[0]
+      if len(expected_ret_types) == 1
+      and isinstance(expected_ret_types[0], CoroutineType)
+      else None
     )
     if not coro_type:
       ret_desc = expected_ret_types[0] if expected_ret_types else "void"
@@ -1162,6 +1186,7 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
           isinstance(sym, VariableSymbol)
           and not sym.is_moved
           and sym not in self.moved_symbols
+          and sym not in self.uninitialized_symbols
         ):
           if sym.symbol_type and sym.symbol_type.is_move_only_type(
             self.symbol_table

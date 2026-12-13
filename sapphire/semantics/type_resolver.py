@@ -37,6 +37,7 @@ from sapphire.semantics.arena_checker import ArenaChecker
 from sapphire.semantics.symbol_table import (
   ArrayType,
   CoroutineType,
+  EnumSymbol,
   ErrorType,
   FunctionSymbol,
   FunctionType,
@@ -51,8 +52,10 @@ from sapphire.semantics.symbol_table import (
   SharedRefType,
   StringType,
   StructMethod,
+  StructSymbol,
   StructType,
   Symbol,
+  TraitSymbol,
   TraitType,
   Type,
   VariableSymbol,
@@ -164,12 +167,17 @@ class TypeResolverMixin(_TypeCheckerBase):
       "Arena",
       "Range",
     }
+    struct_tparams = (
+      set(struct_type.type_params)
+      if isinstance(struct_type, StructType) and struct_type.type_params
+      else set()
+    )
     if struct_is_generic:
       for arg in decl.struct_type_args + decl.trait_type_args:
         if (
           isinstance(arg, BasicTypeNode) and arg.name not in builtin_type_names
         ):
-          if (
+          if arg.name in struct_tparams or (
             "." not in arg.name
             and self.symbol_table.lookup_type(arg.name) is None
           ):
@@ -842,6 +850,12 @@ class TypeResolverMixin(_TypeCheckerBase):
   ) -> Type:
     """Applies generic type arguments on a resolved StructType or TraitType."""
     if not node.type_args:
+      if isinstance(resolved, StructType) and resolved.type_params:
+        self.error(
+          f"Generic struct '{resolved.name}' requires "
+          f"{len(resolved.type_params)} type argument(s).",
+          node=node,
+        )
       return resolved
     if isinstance(resolved, StructType) and resolved.type_params:
       resolved_type_args = [
@@ -864,20 +878,38 @@ class TypeResolverMixin(_TypeCheckerBase):
       return self._make_parameterized_struct(resolved, resolved_type_args)
     if isinstance(resolved, TraitType) and resolved.type_params:
       return self._instantiate_trait_type(resolved, node.type_args, node=node)
+    self.error(
+      f"Type '{node.name}' does not accept type arguments.",
+      node=node,
+    )
     return resolved
 
   def _do_resolve_type_node(self, node: TypeNode | None) -> Type:
     if not node:
       return PrimitiveType("none")
     if isinstance(node, BasicTypeNode):
-      if node.name == "Array" and node.type_args:
+      if node.name == "Array":
+        if len(node.type_args) != 1:
+          self.error(
+            f"'Array' expects 1 type argument, got {len(node.type_args)}.",
+            node=node,
+          )
+          if not node.type_args:
+            return ArrayType(ErrorType())
         elem = self._reject_non_value_type(
           self._resolve_type_node(node.type_args[0]),
           "an array element type",
           node=node,
         )
         return ArrayType(elem)
-      if node.name == "Map" and len(node.type_args) >= 2:
+      if node.name == "Map":
+        if len(node.type_args) != 2:
+          self.error(
+            f"'Map' expects 2 type arguments, got {len(node.type_args)}.",
+            node=node,
+          )
+          if len(node.type_args) < 2:
+            return MapType(ErrorType(), ErrorType())
         k_t = self._reject_non_value_type(
           self._resolve_type_node(node.type_args[0]),
           "a map key type",
@@ -890,52 +922,69 @@ class TypeResolverMixin(_TypeCheckerBase):
         )
         return MapType(k_t, v_t)
       if node.name == "Coroutine":
+        if len(node.type_args) > 1:
+          self.error(
+            "'Coroutine' expects at most 1 type argument, "
+            f"got {len(node.type_args)}.",
+            node=node,
+          )
         if node.type_args:
           return CoroutineType(self._resolve_type_node(node.type_args[0]))
         return CoroutineType(NoneType())
-      if node.name == "Ref":
-        if node.type_args:
-          inner = self._reject_non_value_type(
-            self._resolve_type_node(node.type_args[0]),
-            "a Ref inner type",
+      if node.name in ("Ref", "SharedRef", "WeakRef"):
+        ref_cls_map: dict[str, type[RefType | SharedRefType | WeakRefType]] = {
+          "Ref": RefType,
+          "SharedRef": SharedRefType,
+          "WeakRef": WeakRefType,
+        }
+        ref_cls = ref_cls_map[node.name]
+        if len(node.type_args) != 1:
+          self.error(
+            f"'{node.name}' expects 1 type argument, "
+            f"got {len(node.type_args)}.",
             node=node,
           )
-          return RefType(inner)
-        return RefType(NoneType())
-      if node.name == "SharedRef":
-        if node.type_args:
-          inner = self._reject_non_value_type(
-            self._resolve_type_node(node.type_args[0]),
-            "a SharedRef inner type",
-            node=node,
-          )
-          return SharedRefType(inner)
-        return SharedRefType(NoneType())
-      if node.name == "WeakRef":
-        if node.type_args:
-          inner = self._reject_non_value_type(
-            self._resolve_type_node(node.type_args[0]),
-            "a WeakRef inner type",
-            node=node,
-          )
-          return WeakRefType(inner)
-        return WeakRefType(NoneType())
+          if not node.type_args:
+            return ref_cls(NoneType())
+        inner = self._reject_non_value_type(
+          self._resolve_type_node(node.type_args[0]),
+          f"a {node.name} inner type",
+          node=node,
+        )
+        return ref_cls(inner)
       if "." in node.name:
         parts = node.name.split(".")
         mod_sym = self.symbol_table.lookup(parts[0])
         if isinstance(mod_sym, ModuleSymbol):
           exp_sym = mod_sym.lookup_export(parts[1])
           if exp_sym:
-            resolved = (
-              exp_sym.symbol_type if isinstance(exp_sym, Symbol) else exp_sym
+            is_type_alias = (
+              isinstance(exp_sym, VariableSymbol) and exp_sym.is_type_alias
             )
-            return self._resolve_generic_nominal_type(resolved, node)
+            if (
+              isinstance(exp_sym, (Type, StructSymbol, TraitSymbol, EnumSymbol))
+              or is_type_alias
+            ):
+              resolved = (
+                exp_sym.symbol_type if isinstance(exp_sym, Symbol) else exp_sym
+              )
+              return self._resolve_generic_nominal_type(resolved, node)
+            self.error(
+              f"Module '{parts[0]}' export '{parts[1]}' is not a type.",
+              node=node,
+            )
+            return PrimitiveType("none")
           self.error(
             f"Module '{parts[0]}' does not export type '{parts[1]}'.", node=node
           )
           return PrimitiveType("none")
       resolved = self.symbol_table.lookup_type(node.name)
       if isinstance(resolved, GenericTypeParameter):
+        if node.type_args:
+          self.error(
+            f"Type parameter '{node.name}' does not accept type arguments.",
+            node=node,
+          )
         return resolved
       if not resolved:
         self.error(f"Undefined type '{node.name}'.", node=node)
@@ -1135,12 +1184,15 @@ class TypeResolverMixin(_TypeCheckerBase):
   def _analyze_method_self_fields(self, program: ProgramNode) -> None:
     """Computes bounded self.<field> access sets for struct methods."""
     self._method_self_field_accesses: dict[
-      tuple[str, str], set[str] | None
+      tuple[str | None, str, str], set[str] | None
     ] = {}
-    direct_calls: dict[tuple[str, str], set[str]] = {}
+    direct_calls: dict[tuple[str | None, str, str], set[str]] = {}
+    default_mod = self.source_file_path or "__main__"
 
-    def _scan_method(struct_name: str, fdecl: FuncDeclNode) -> None:
-      key = (struct_name, fdecl.name)
+    def _scan_method(
+      def_mod: str | None, struct_name: str, fdecl: FuncDeclNode
+    ) -> None:
+      key = (def_mod, struct_name, fdecl.name)
       if fdecl.body is None:
         self._method_self_field_accesses[key] = None
         return
@@ -1184,10 +1236,14 @@ class TypeResolverMixin(_TypeCheckerBase):
 
     for decl in program.declarations:
       if isinstance(decl, ImplBlockNode):
+        st = self.symbol_table.lookup_type(decl.struct_name)
+        def_mod = (
+          st.defining_module if isinstance(st, StructType) else default_mod
+        )
         for member in decl.members:
           fdecl = member.func_decl
           if isinstance(fdecl, FuncDeclNode):
-            _scan_method(decl.struct_name, fdecl)
+            _scan_method(def_mod, decl.struct_name, fdecl)
 
     changed = True
     while changed:
@@ -1196,9 +1252,9 @@ class TypeResolverMixin(_TypeCheckerBase):
         cur = self._method_self_field_accesses.get(key)
         if cur is None:
           continue
-        struct_name, _ = key
+        def_mod, struct_name, _ = key
         for callee_name in called_names:
-          callee_key = (struct_name, callee_name)
+          callee_key = (def_mod, struct_name, callee_name)
           if callee_key not in self._method_self_field_accesses:
             self._method_self_field_accesses[key] = None
             changed = True
