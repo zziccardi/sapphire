@@ -36,7 +36,7 @@ export const DOC_PAGES: DocPageMeta[] = [
     file: 'host_interop.md',
     title: 'Host interop & Love2D',
     group: 'Getting started',
-    summary: 'Bind Lua and Python host APIs with @extern/@export, use lib.love2d, live hot-reload, and source maps.',
+    summary: 'Bind Lua and Python host APIs with `@extern`/`@export`, use `lib.love2d`, live hot-reload, and source maps.',
   },
   {
     slug: 'style-guide',
@@ -64,14 +64,21 @@ export const DOC_PAGES: DocPageMeta[] = [
     file: 'builtins.md',
     title: 'Built-in types & functions',
     group: 'Language reference',
-    summary: 'Core primitives, String, Array, Map, Range, Arena, Ref<T>, and SharedRef<T>.',
+    summary: 'Core primitives, `String`, `Array`, `Map`, `Range`, `Arena`, `Ref<T>`, and `SharedRef<T>`.',
   },
   {
     slug: 'stdlib',
     file: 'stdlib.md',
     title: 'Standard library',
     group: 'Language reference',
-    summary: 'Standard modules (fs, math, os, testing, time, utf8) and built-in Love2D bindings (lib.love2d).',
+    summary: 'Standard modules (`fs`, `math`, `os`, `testing`, `time`, `utf8`) and built-in Love2D bindings (`lib.love2d`).',
+  },
+  {
+    slug: 'testing',
+    file: 'testing.md',
+    title: 'Testing framework',
+    group: 'Language reference',
+    summary: 'Writing `@test` functions and running suites with `sapphire test`.',
   },
   {
     slug: 'compiler',
@@ -85,7 +92,7 @@ export const DOC_PAGES: DocPageMeta[] = [
     file: 'roadmap.md',
     title: 'Roadmap & native backend',
     group: 'Compiler & contributing',
-    summary: 'What ships in 0.1.0 today, the planned native AOT/LLVM compiler, and post-0.1 exploration.',
+    summary: 'What ships in `0.1.0` today, the planned native AOT/LLVM compiler, and post-0.1 exploration.',
   },
   {
     slug: 'proposals',
@@ -95,20 +102,33 @@ export const DOC_PAGES: DocPageMeta[] = [
     summary: 'Evaluated post-0.1 language and stdlib proposals with approved, deferred, and rejected verdicts.',
   },
   {
-    slug: 'testing',
-    file: 'testing.md',
-    title: 'Testing framework',
-    group: 'Compiler & contributing',
-    summary: 'Writing @test functions and running suites with sapphire test.',
-  },
-  {
     slug: 'development',
     file: 'development.md',
     title: 'Contributor setup & CLI',
     group: 'Compiler & contributing',
-    summary: 'Contributor environment setup, pipenv commands, ANTLR regeneration, and packaging.',
+    summary: 'Contributor environment setup, `pipenv` commands, ANTLR regeneration, and packaging.',
   },
 ];
+
+export interface SummarySegment {
+  text: string;
+  code: boolean;
+}
+
+export function splitInlineCode(text: string): SummarySegment[] {
+  return text
+    .split(/(`[^`]+`)/)
+    .filter((part) => part.length > 0)
+    .map((part) =>
+      part.startsWith('`') && part.endsWith('`')
+        ? { text: part.slice(1, -1), code: true }
+        : { text: part, code: false },
+    );
+}
+
+export function stripInlineCode(text: string): string {
+  return text.replace(/`([^`]+)`/g, '$1');
+}
 
 export function docFileExists(fileName: string): boolean {
   const docsDir = fs.existsSync(path.resolve(process.cwd(), '../docs'))

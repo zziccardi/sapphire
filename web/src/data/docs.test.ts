@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { renderDocFile, stripHtmlTags } from '../lib/markdown';
-import { DOC_PAGES, docFileExists } from './docs';
+import { DOC_PAGES, docFileExists, splitInlineCode, stripInlineCode } from './docs';
 
 const ALL_SITE_DOCS: Array<{ route: string; file: string }> = [
   ...DOC_PAGES.map((d) => ({ route: `/docs/${d.slug}`, file: d.file })),
@@ -91,6 +91,24 @@ describe('documentation registry', () => {
   it('uses unique slugs', () => {
     const slugs = DOC_PAGES.map((d) => d.slug);
     expect(new Set(slugs).size).toBe(slugs.length);
+  });
+
+  it('places testing framework under Language reference', () => {
+    const testingDoc = DOC_PAGES.find((d) => d.slug === 'testing');
+    expect(testingDoc?.group).toBe('Language reference');
+  });
+
+  it('parses and strips inline code spans in doc summaries', () => {
+    expect(splitInlineCode('Use `Ref<T>` and `SharedRef<T>`.')).toEqual([
+      { text: 'Use ', code: false },
+      { text: 'Ref<T>', code: true },
+      { text: ' and ', code: false },
+      { text: 'SharedRef<T>', code: true },
+      { text: '.', code: false },
+    ]);
+    expect(stripInlineCode('Use `Ref<T>` and `SharedRef<T>`.')).toBe(
+      'Use Ref<T> and SharedRef<T>.',
+    );
   });
 
   it('renders all site docs with valid internal anchors, rewritten repo links, and supported fences', async () => {

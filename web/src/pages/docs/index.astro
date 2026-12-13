@@ -1,7 +1,7 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
 import SearchBox from '../../components/SearchBox.astro';
-import { DOC_PAGES } from '../../data/docs';
+import { DOC_PAGES, splitInlineCode } from '../../data/docs';
 import { withBase } from '../../lib/url';
 
 const groups = ['Getting started', 'Language reference', 'Compiler & contributing'] as const;
@@ -40,7 +40,17 @@ const groups = ['Getting started', 'Language reference', 'Compiler & contributin
                       {doc.title}
                     </a>
                   </h3>
-                  <p class="mt-2 text-sm text-[var(--text-secondary)]">{doc.summary}</p>
+                  <p class="mt-2 text-sm text-[var(--text-secondary)]">
+                    {splitInlineCode(doc.summary).map((seg) =>
+                      seg.code ? (
+                        <code class="rounded bg-[var(--bg-secondary)] px-1 py-0.5 text-[0.85em] text-[var(--text-primary)]">
+                          {seg.text}
+                        </code>
+                      ) : (
+                        seg.text
+                      ),
+                    )}
+                  </p>
                   <div class="mt-auto pt-4 text-xs font-medium text-[var(--text-muted)]">
                     docs/{doc.file}
                   </div>
