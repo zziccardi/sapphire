@@ -981,22 +981,16 @@ class ExprVisitorMixin(_TypeCheckerBase):
       self.loop_depth = old_loop_depth
       self._match_stack = old_match_stack
 
-    # Resolve any InferredType placeholders: if the body produced a concrete
-    # return type, use it to back-fill params that remained unconstrained.
+    # Diagnose any lambda parameters that remained unconstrained.
     resolved_param_types: list[Type] = []
     for p, pt in zip(node.parameters, param_types, strict=False):
       if isinstance(pt, InferredType):
-        if not isinstance(body_type, InferredType) and not (
-          is_void_or_none_return(body_type)
-        ):
-          resolved_param_types.append(body_type)
-        else:
-          self.error(
-            f"Cannot infer type for lambda parameter '{p.name}'; "
-            "add an explicit type annotation.",
-            node=node,
-          )
-          resolved_param_types.append(PrimitiveType("none"))
+        self.error(
+          f"Cannot infer type for lambda parameter '{p.name}'; "
+          "add an explicit type annotation.",
+          node=node,
+        )
+        resolved_param_types.append(PrimitiveType("none"))
       else:
         resolved_param_types.append(pt)
 

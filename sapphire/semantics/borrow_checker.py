@@ -1264,7 +1264,7 @@ class BorrowChecker:
     canon_root, canon_path = checker.canonicalize_lvalue_path(root, path)
     method_fields = (
       checker._method_self_field_accesses.get(
-        (receiver_type.name, node.callee.member)
+        (receiver_type.defining_module, receiver_type.name, node.callee.member)
       )
       if isinstance(receiver_type, StructType)
       else None

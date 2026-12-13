@@ -958,9 +958,13 @@ class TypeResolverMixin(_TypeCheckerBase):
         if isinstance(mod_sym, ModuleSymbol):
           exp_sym = mod_sym.lookup_export(parts[1])
           if exp_sym:
-            if isinstance(
-              exp_sym, (Type, StructSymbol, TraitSymbol, EnumSymbol)
-            ) or (isinstance(exp_sym, VariableSymbol) and exp_sym.is_type_alias):
+            is_type_alias = (
+              isinstance(exp_sym, VariableSymbol) and exp_sym.is_type_alias
+            )
+            if (
+              isinstance(exp_sym, (Type, StructSymbol, TraitSymbol, EnumSymbol))
+              or is_type_alias
+            ):
               resolved = (
                 exp_sym.symbol_type if isinstance(exp_sym, Symbol) else exp_sym
               )
@@ -1180,12 +1184,15 @@ class TypeResolverMixin(_TypeCheckerBase):
   def _analyze_method_self_fields(self, program: ProgramNode) -> None:
     """Computes bounded self.<field> access sets for struct methods."""
     self._method_self_field_accesses: dict[
-      tuple[str, str], set[str] | None
+      tuple[str | None, str, str], set[str] | None
     ] = {}
-    direct_calls: dict[tuple[str, str], set[str]] = {}
+    direct_calls: dict[tuple[str | None, str, str], set[str]] = {}
+    default_mod = self.source_file_path or "__main__"
 
-    def _scan_method(struct_name: str, fdecl: FuncDeclNode) -> None:
-      key = (struct_name, fdecl.name)
+    def _scan_method(
+      def_mod: str | None, struct_name: str, fdecl: FuncDeclNode
+    ) -> None:
+      key = (def_mod, struct_name, fdecl.name)
       if fdecl.body is None:
         self._method_self_field_accesses[key] = None
         return
@@ -1229,10 +1236,14 @@ class TypeResolverMixin(_TypeCheckerBase):
 
     for decl in program.declarations:
       if isinstance(decl, ImplBlockNode):
+        st = self.symbol_table.lookup_type(decl.struct_name)
+        def_mod = (
+          st.defining_module if isinstance(st, StructType) else default_mod
+        )
         for member in decl.members:
           fdecl = member.func_decl
           if isinstance(fdecl, FuncDeclNode):
-            _scan_method(decl.struct_name, fdecl)
+            _scan_method(def_mod, decl.struct_name, fdecl)
 
     changed = True
     while changed:
@@ -1241,9 +1252,9 @@ class TypeResolverMixin(_TypeCheckerBase):
         cur = self._method_self_field_accesses.get(key)
         if cur is None:
           continue
-        struct_name, _ = key
+        def_mod, struct_name, _ = key
         for callee_name in called_names:
-          callee_key = (struct_name, callee_name)
+          callee_key = (def_mod, struct_name, callee_name)
           if callee_key not in self._method_self_field_accesses:
             self._method_self_field_accesses[key] = None
             changed = True

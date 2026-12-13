@@ -3244,7 +3244,8 @@ class TestSoundnessMatrix(unittest.TestCase):
         "does not accept type arguments",
       ),
       (
-        "struct Plain { var x: int; func __init__(x: int) { self.x = x; } }\n"
+        "struct Plain { var x: int; }\n"
+        "impl Plain { func __init__(x: int) { self.x = x; } }\n"
         "func main() { let p = Plain<int>(1); }",
         "does not accept type arguments",
       ),
@@ -3282,6 +3283,64 @@ class TestSoundnessMatrix(unittest.TestCase):
     ]
     for src, expected_err in cases:
       self._assert_compile_error(src, expected_err)
+
+  def test_sem41_minor_semantic_edge_cases(self):
+    """SEM-41: Covers all minor semantic edge cases."""
+    # 1. Ref<Box?> optional chaining and Ref<Ref<Box>> multi-level auto-deref
+    self._assert_compiles(
+      """
+      struct Box { var x: int = 1; }
+      func main() {
+        let opt_b: Box? = Box { x = 7 };
+        let r: Ref<Box?> = Ref(opt_b);
+        let v: int? = r?.x;
+        let r2: Ref<Ref<Box>> = Ref(Ref(Box { x = 9 }));
+        let w: int = r2.x;
+      }
+      """
+    )
+    # 4. Uninitialized RAII binding before coroutine yield is allowed
+    self._assert_compiles(
+      """
+      func g(): Coroutine<int> {
+        var r: Ref<int>;
+        yield 1;
+        r = Ref(42);
+      }
+      """
+    )
+    # 2. Unknown named args in String.from / Enum.from
+    self._assert_compile_error(
+      "func main() { let s = String.from(bogus = 123); }",
+      "Unknown named argument 'bogus' in String.from()",
+    )
+    self._assert_compile_error(
+      "enum Color { Red, Blue }\n"
+      "func main() { let c = Color.from(bogus = 1); }",
+      "Unknown named argument 'bogus' in Color.from()",
+    )
+    # 3. Discard binding '_' cannot be read
+    self._assert_compile_error(
+      "func main() { let _ = 42; let s = String.from(_); }",
+      "Undefined identifier '_'",
+    )
+    # 5. _expr_references_self catches f-strings, collections, and index exprs
+    self._assert_compile_error(
+      """
+      struct Base { var msg: String; }
+      impl Base { func __init__(msg: String) { self.msg = msg; } }
+      struct Child : Base {}
+      impl Child {
+        func __init__() : Base(f"{self}") {}
+      }
+      """,
+      "self",
+    )
+    # 6. Unconstrained lambda parameter is diagnosed instead of back-filled
+    self._assert_compile_error(
+      "func main() { let f = x -> 42; }",
+      "Cannot infer type for lambda parameter 'x'",
+    )
 
 
 if __name__ == "__main__":

@@ -397,6 +397,46 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
 
     return None
 
+  def _resolve_shared_ref_method(
+    self, node: MemberAccessNode, receiver_type: SharedRefType
+  ) -> FunctionType | None:
+    """Resolves `.share()` and `.downgrade()` on a `SharedRef<T>` receiver."""
+    if node.member == "share":
+      res = self.context.get_or_create_member(node)
+      res.is_shared_ref_share = True
+      res.is_instance_method = True
+      return FunctionType(
+        [receiver_type], receiver_type, param_names=["self"], has_self=True
+      )
+    if node.member == "downgrade":
+      res = self.context.get_or_create_member(node)
+      res.is_shared_ref_downgrade = True
+      res.is_instance_method = True
+      return FunctionType(
+        [receiver_type],
+        WeakRefType(receiver_type.inner_type),
+        param_names=["self"],
+        has_self=True,
+      )
+    return None
+
+  def _unwrap_ref_layers(
+    self,
+    node: MemberAccessNode,
+    receiver_type: Type,
+    *,
+    allow_shared_methods: bool,
+  ) -> tuple[Type, FunctionType | None]:
+    """Peels nested Ref/SharedRef wrappers, returning early on SharedRef ops."""
+    while isinstance(receiver_type, (RefType, SharedRefType)):
+      if allow_shared_methods and isinstance(receiver_type, SharedRefType):
+        shared_method = self._resolve_shared_ref_method(node, receiver_type)
+        if shared_method is not None:
+          return receiver_type, shared_method
+      receiver_type = receiver_type.inner_type
+      self.context.get_or_create_member(node).is_auto_deref = True
+    return receiver_type, None
+
   def visit_MemberAccessNode(self, node: MemberAccessNode) -> Type:
     """Resolves field, method, enum variant, and module member accesses."""
     if isinstance(node.receiver, MoveNode):
@@ -430,6 +470,14 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
     else:
       receiver_type = self.visit(node.receiver)
 
+    # Peel nested Ref/SharedRef layers before optional chaining so
+    # `Ref<Box?>` (`r?.x`) and `Ref<Ref<Box>>` (`r2.x`) work seamlessly.
+    receiver_type, shared_method = self._unwrap_ref_layers(
+      node, receiver_type, allow_shared_methods=not node.is_optional
+    )
+    if shared_method is not None:
+      return shared_method
+
     # Validate optional chaining against OptionalType receivers.
     if node.is_optional:
       if not isinstance(receiver_type, OptionalType):
@@ -447,32 +495,14 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
     if builtin_res is not None:
       return builtin_res
 
-    # Handle smart-pointer methods (.share, .downgrade, .upgrade) and
-    # auto-deref.
-    if isinstance(receiver_type, SharedRefType):
-      if node.member == "share":
-        res = self.context.get_or_create_member(node)
-        res.is_shared_ref_share = True
-        res.is_instance_method = True
-        return FunctionType(
-          [receiver_type], receiver_type, param_names=["self"], has_self=True
-        )
-      if node.member == "downgrade":
-        res = self.context.get_or_create_member(node)
-        res.is_shared_ref_downgrade = True
-        res.is_instance_method = True
-        return FunctionType(
-          [receiver_type],
-          WeakRefType(receiver_type.inner_type),
-          param_names=["self"],
-          has_self=True,
-        )
-      receiver_type = receiver_type.inner_type
-      self.context.get_or_create_member(node).is_auto_deref = True
-    elif isinstance(receiver_type, RefType):
-      receiver_type = receiver_type.inner_type
-      self.context.get_or_create_member(node).is_auto_deref = True
-    elif isinstance(receiver_type, WeakRefType):
+    # Handle smart-pointer methods and auto-deref after optional unwrapping.
+    receiver_type, shared_method = self._unwrap_ref_layers(
+      node, receiver_type, allow_shared_methods=True
+    )
+    if shared_method is not None:
+      return shared_method
+
+    if isinstance(receiver_type, WeakRefType):
       if node.member == "upgrade":
         res = self.context.get_or_create_member(node)
         res.is_weak_ref_upgrade = True

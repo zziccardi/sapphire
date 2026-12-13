@@ -368,14 +368,14 @@ class TestTypeCheckerBasics(TypeCheckerTestBase, unittest.TestCase):
     }
     """)
 
-    # 5. Comparison with non-literal RHS (no type inferred \u2014 falls back to
-    #    unconstrained, InferredType resolves to none \u2014 no error expected).
-    self._check("""
-    func test() {
-      var limit = 10;
-      let f = x -> x > limit;
-    }
-    """)
+    # 5. Comparison with non-literal RHS leaves x unconstrained (SEM-41).
+    with self.assertRaises(SemanticError):
+      self._check("""
+      func test() {
+        var limit = 10;
+        let f = x -> x > limit;
+      }
+      """)
 
     # 6. Unary negation on param.
     self._check("""
@@ -384,13 +384,15 @@ class TestTypeCheckerBasics(TypeCheckerTestBase, unittest.TestCase):
     }
     """)
 
-    # 7. Unary op on a non-param sub-expression (recursion through UnaryOpNode).
-    self._check("""
-    func test() {
-      let offset = 1;
-      let f = x -> -offset;
-    }
-    """)
+    # 7. Unary op on a non-param sub-expression (recursion through UnaryOpNode);
+    #    x is unused so an explicit annotation is required (SEM-41).
+    with self.assertRaises(SemanticError):
+      self._check("""
+      func test() {
+        let offset = 1;
+        let f = x -> -offset;
+      }
+      """)
 
     # 8. BinaryOp recursion: param is nested inside the left subtree
     #    (the BinaryOp recursion branch in scan()).
@@ -407,14 +409,14 @@ class TestTypeCheckerBasics(TypeCheckerTestBase, unittest.TestCase):
     }
     """)
 
-    # 10. Unary op on the param nested inside an arithmetic expression
-    #     (triggers UnaryOpNode.expr recursion path).
-    self._check("""
-    func test() {
-      let n = 3;
-      let f = x -> -n;
-    }
-    """)
+    # 10. Unary op on non-param identifier leaves x unconstrained (SEM-41).
+    with self.assertRaises(SemanticError):
+      self._check("""
+      func test() {
+        let n = 3;
+        let f = x -> -n;
+      }
+      """)
 
     # 11. InferredType direct API.
     from sapphire.semantics.symbol_table import InferredType

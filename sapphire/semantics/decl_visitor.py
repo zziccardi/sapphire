@@ -5,9 +5,7 @@ from typing import TYPE_CHECKING
 from sapphire.parser.ast import (
   ASTNode,
   BasicTypeNode,
-  BinaryOpNode,
   BlockNode,
-  CallNode,
   EnumDeclNode,
   ExportStmtNode,
   FuncDeclNode,
@@ -15,14 +13,11 @@ from sapphire.parser.ast import (
   ImplBlockNode,
   ImplMemberNode,
   ImportStmtNode,
-  MemberAccessNode,
   ParameterNode,
   ProgramNode,
   StructDeclNode,
-  TernaryExprNode,
   TraitDeclNode,
   TraitMemberNode,
-  UnaryOpNode,
   VarDeclNode,
 )
 from sapphire.semantics.arena_checker import ArenaChecker
@@ -445,26 +440,14 @@ class DeclVisitorMixin(_TypeCheckerBase):
       return False
     if isinstance(expr, IdentifierNode) and expr.name == "self":
       return True
-    if isinstance(expr, MemberAccessNode):
-      return self._expr_references_self(expr.receiver)
-    if isinstance(expr, CallNode):
-      if self._expr_references_self(expr.callee):
-        return True
-      for a in expr.arguments:
-        if self._expr_references_self(a.expr):
+    for _, attr_val in expr.iter_fields():
+      if isinstance(attr_val, ASTNode):
+        if self._expr_references_self(attr_val):
           return True
-    if isinstance(expr, BinaryOpNode):
-      return self._expr_references_self(
-        expr.left
-      ) or self._expr_references_self(expr.right)
-    if isinstance(expr, UnaryOpNode):
-      return self._expr_references_self(expr.expr)
-    if isinstance(expr, TernaryExprNode):
-      return (
-        self._expr_references_self(expr.condition)
-        or self._expr_references_self(expr.true_expr)
-        or self._expr_references_self(expr.false_expr)
-      )
+      elif isinstance(attr_val, list):
+        for item in attr_val:
+          if isinstance(item, ASTNode) and self._expr_references_self(item):
+            return True
     return False
 
   def _check_parameter_defaults(

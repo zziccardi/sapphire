@@ -371,6 +371,135 @@ class TestConstEval(unittest.TestCase):
         fh.write(main_src)
       _check(main_src, path=main_p)
 
+  def test_eval_const_number_coverage(self):
+    """Covers eval_const_number arithmetic, casts, identifiers, and edge cases."""
+    import math
+
+    from sapphire.parser.ast import BasicTypeNode, CastExprNode, VarDeclNode
+    from sapphire.semantics.const_eval import eval_const_number
+
+    # Unary +, -, and non-numeric child
+    self.assertEqual(
+      eval_const_number(UnaryOpNode("+", LiteralNode(5, "int")), self.table), 5
+    )
+    self.assertEqual(
+      eval_const_number(UnaryOpNode("-", LiteralNode(5, "int")), self.table), -5
+    )
+    self.assertIsNone(
+      eval_const_number(
+        UnaryOpNode("-", LiteralNode("s", "string")), self.table
+      )
+    )
+    # Binary +, -, *, /, % (int and float) and zero division
+    self.assertEqual(
+      eval_const_number(
+        BinaryOpNode(LiteralNode(2, "int"), "+", LiteralNode(3, "int")),
+        self.table,
+      ),
+      5,
+    )
+    self.assertEqual(
+      eval_const_number(
+        BinaryOpNode(LiteralNode(7, "int"), "*", LiteralNode(3, "int")),
+        self.table,
+      ),
+      21,
+    )
+    self.assertEqual(
+      eval_const_number(
+        BinaryOpNode(LiteralNode(7, "int"), "/", LiteralNode(2, "int")),
+        self.table,
+      ),
+      3,
+    )
+    self.assertEqual(
+      eval_const_number(
+        BinaryOpNode(LiteralNode(7.0, "float"), "/", LiteralNode(2.0, "float")),
+        self.table,
+      ),
+      3.5,
+    )
+    self.assertEqual(
+      eval_const_number(
+        BinaryOpNode(LiteralNode(7, "int"), "%", LiteralNode(2, "int")),
+        self.table,
+      ),
+      1,
+    )
+    self.assertEqual(
+      eval_const_number(
+        BinaryOpNode(LiteralNode(7.5, "float"), "%", LiteralNode(2.0, "float")),
+        self.table,
+      ),
+      1.5,
+    )
+    self.assertTrue(
+      math.isnan(
+        eval_const_number(
+          BinaryOpNode(
+            LiteralNode(0.0, "float"), "/", LiteralNode(0.0, "float")
+          ),
+          self.table,
+        )
+      )
+    )
+    self.assertEqual(
+      eval_const_number(
+        BinaryOpNode(
+          LiteralNode(-1.0, "float"), "/", LiteralNode(0.0, "float")
+        ),
+        self.table,
+      ),
+      float("-inf"),
+    )
+    self.assertIsNone(
+      eval_const_number(
+        BinaryOpNode(LiteralNode(1, "int"), "/", LiteralNode(0, "int")),
+        self.table,
+      )
+    )
+    self.assertIsNone(
+      eval_const_number(
+        BinaryOpNode(LiteralNode("a", "string"), "+", LiteralNode(1, "int")),
+        self.table,
+      )
+    )
+    # CastExprNode to float, int, and non-finite float -> int
+    self.assertEqual(
+      eval_const_number(
+        CastExprNode(LiteralNode(3, "int"), BasicTypeNode("float")), self.table
+      ),
+      3.0,
+    )
+    self.assertEqual(
+      eval_const_number(
+        CastExprNode(LiteralNode(3.9, "float"), BasicTypeNode("int")),
+        self.table,
+      ),
+      3,
+    )
+    self.assertIsNone(
+      eval_const_number(
+        CastExprNode(LiteralNode("a", "string"), BasicTypeNode("int")),
+        self.table,
+      )
+    )
+    self.assertIsNone(
+      eval_const_number(
+        CastExprNode(LiteralNode(1, "int"), BasicTypeNode("String")), self.table
+      )
+    )
+    # Identifier with cycle guard and single-expr decl
+    cyc_sym = VariableSymbol("CYC", PrimitiveType("int"), is_mutable=False)
+    cyc_sym.ast_decl = VarDeclNode(
+      names=["CYC"],
+      val_types=[None],
+      exprs=[IdentifierNode("CYC")],
+      is_mutable=False,
+    )
+    self.table.define("CYC", cyc_sym)
+    self.assertIsNone(eval_const_number(IdentifierNode("CYC"), self.table))
+
 
 if __name__ == "__main__":
   unittest.main()

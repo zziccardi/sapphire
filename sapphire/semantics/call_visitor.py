@@ -372,7 +372,13 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       if len(node.arguments) != 1:
         self.error("String.from() requires exactly 1 argument.")
         return StringType()
-      arg_expr = node.arguments[0].expr
+      arg_node = node.arguments[0]
+      if arg_node.name is not None:
+        self.error(
+          f"Unknown named argument '{arg_node.name}' in String.from().",
+          node=node,
+        )
+      arg_expr = arg_node.expr
       arg_t = self.visit(arg_expr)
       if self._is_type_expression(arg_expr):
         self.error(
@@ -400,7 +406,13 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       if len(node.arguments) != 1:
         self.error(f"{enum_name}.from() requires exactly 1 argument.")
         return OptionalType(enum_t)
-      arg_expr = node.arguments[0].expr
+      arg_node = node.arguments[0]
+      if arg_node.name is not None:
+        self.error(
+          f"Unknown named argument '{arg_node.name}' in {enum_name}.from().",
+          node=node,
+        )
+      arg_expr = arg_node.expr
       arg_t = self.visit(arg_expr)
       if self._is_type_expression(arg_expr):
         self.error(

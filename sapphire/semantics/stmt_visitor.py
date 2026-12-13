@@ -85,6 +85,8 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
             node=node,
           )
 
+      if name == "_":
+        continue
       sym = VariableSymbol(name, v_type, node.is_mutable)
       self.symbol_table.define(name, sym)
       if (
@@ -261,6 +263,15 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
           var_type = OptionalType(PrimitiveType("none"))
         else:
           var_type = expr_type
+
+      if name == "_":
+        if (
+          expr_type.is_move_only_type(self.symbol_table)
+          or isinstance(expr_node, MoveNode)
+          or ArenaChecker.get_lvalue_path(self.symbol_table, expr_node) is None
+        ):
+          self._check_value_ownership_transfer(expr_node, expr_type, node=node)
+        continue
 
       prev_sym = self.symbol_table.lookup_current_scope(name)
       sym = VariableSymbol(name, var_type, node.is_mutable)
@@ -1175,6 +1186,7 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
           isinstance(sym, VariableSymbol)
           and not sym.is_moved
           and sym not in self.moved_symbols
+          and sym not in self.uninitialized_symbols
         ):
           if sym.symbol_type and sym.symbol_type.is_move_only_type(
             self.symbol_table
