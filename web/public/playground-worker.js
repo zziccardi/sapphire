@@ -15,7 +15,7 @@ async function initPyodide(bundleUrl) {
       self.postMessage({ type: 'status', message: 'Installing antlr4-python3-runtime...' });
       await pyodide.loadPackage('micropip');
       const micropip = pyodide.pyimport('micropip');
-      await micropip.install('antlr4-python3-runtime');
+      await micropip.install('antlr4-python3-runtime>=4.13.0,<4.14.0');
 
       self.postMessage({ type: 'status', message: 'Mounting Sapphire compiler...' });
       const resp = await fetch(bundleUrl);
