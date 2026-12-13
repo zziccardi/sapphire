@@ -37,6 +37,7 @@ from sapphire.semantics.arena_checker import ArenaChecker
 from sapphire.semantics.symbol_table import (
   ArrayType,
   CoroutineType,
+  EnumSymbol,
   ErrorType,
   FunctionSymbol,
   FunctionType,
@@ -51,8 +52,10 @@ from sapphire.semantics.symbol_table import (
   SharedRefType,
   StringType,
   StructMethod,
+  StructSymbol,
   StructType,
   Symbol,
+  TraitSymbol,
   TraitType,
   Type,
   VariableSymbol,
@@ -931,10 +934,18 @@ class TypeResolverMixin(_TypeCheckerBase):
         if isinstance(mod_sym, ModuleSymbol):
           exp_sym = mod_sym.lookup_export(parts[1])
           if exp_sym:
-            resolved = (
-              exp_sym.symbol_type if isinstance(exp_sym, Symbol) else exp_sym
+            if isinstance(
+              exp_sym, (Type, StructSymbol, TraitSymbol, EnumSymbol)
+            ) or (isinstance(exp_sym, VariableSymbol) and exp_sym.is_type_alias):
+              resolved = (
+                exp_sym.symbol_type if isinstance(exp_sym, Symbol) else exp_sym
+              )
+              return self._resolve_generic_nominal_type(resolved, node)
+            self.error(
+              f"Module '{parts[0]}' export '{parts[1]}' is not a type.",
+              node=node,
             )
-            return self._resolve_generic_nominal_type(resolved, node)
+            return PrimitiveType("none")
           self.error(
             f"Module '{parts[0]}' does not export type '{parts[1]}'.", node=node
           )
