@@ -1229,6 +1229,8 @@ class ExprVisitorMixin(_TypeCheckerBase):
     if isinstance(node.array, MapLiteralNode) and isinstance(
       node.index, LiteralNode
     ):
+      if any(not isinstance(e.key, LiteralNode) for e in node.array.entries):
+        return
       key_val = str(node.index.value)
       for entry in node.array.entries:
         if (

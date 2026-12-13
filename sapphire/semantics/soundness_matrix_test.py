@@ -3198,6 +3198,28 @@ class TestSoundnessMatrix(unittest.TestCase):
       "outside of loop",
     )
 
+  def test_sem37_collection_method_args_and_dynamic_map_keys(self):
+    """SEM-37: .join(none) and dynamic-key map indexing work; unknown named args fail."""
+    self._assert_compiles(
+      """
+      func main() {
+        let a = [1, 2];
+        let s = a.join(none);
+        let k = "foo";
+        let v = { k: 42 }["foo"];
+      }
+      """
+    )
+    for bad in (
+      "func main() { var a = [1, 2]; a.push(bogus = 3); }",
+      'func main() { let a = [1, 2]; let s = a.join(bogus = ","); }',
+      "func main() { var a = [1, 2]; let _ = a.remove(bogus = 0); }",
+      "func main() { let a = [1, 2]; let _ = a.contains(bogus = 1); }",
+      'func main() { let m = {"a": 1}; let _ = m.contains(bogus = "a"); }',
+      'func main() { var m = {"a": 1}; let _ = m.remove(bogus = "a"); }',
+    ):
+      self._assert_compile_error(bad, "Unknown named argument")
+
 
 if __name__ == "__main__":
   unittest.main()

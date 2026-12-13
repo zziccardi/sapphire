@@ -860,7 +860,13 @@ class CollectionChecker:
       if len(node.arguments) != 1:
         checker.error(".push() requires exactly 1 argument (element).")
         return ret_t
-      arg_expr = node.arguments[0].expr
+      args = CollectionChecker._bind_args(
+        node.arguments, ["element"], checker=checker, method_name="push"
+      )
+      elem_arg = args.get("element")
+      if elem_arg is None:
+        return ret_t
+      arg_expr = elem_arg.expr
       arg_t = checker.visit(arg_expr)
       checker.check_value_ownership_transfer(arg_expr, arg_t, node=node)
       if not arg_t.is_compatible(elem_type):
@@ -936,7 +942,13 @@ class CollectionChecker:
       if len(node.arguments) != 1:
         checker.error(".remove() requires exactly 1 argument (index).")
         return OptionalType(elem_type)
-      idx_t = checker.visit(node.arguments[0].expr)
+      args = CollectionChecker._bind_args(
+        node.arguments, ["index"], checker=checker, method_name="remove"
+      )
+      idx_arg = args.get("index")
+      if idx_arg is None:
+        return OptionalType(elem_type)
+      idx_t = checker.visit(idx_arg.expr)
       if not idx_t.is_compatible(PrimitiveType("int")):
         checker.error(
           f"Argument 'index' in .remove() must be 'int', got '{idx_t}'."
@@ -1119,7 +1131,13 @@ class CollectionChecker:
       if len(node.arguments) != 1:
         checker.error(".contains() requires exactly 1 argument (element).")
         return PrimitiveType("bool")
-      arg_t = checker.visit(node.arguments[0].expr)
+      args = CollectionChecker._bind_args(
+        node.arguments, ["element"], checker=checker, method_name="contains"
+      )
+      elem_arg = args.get("element")
+      if elem_arg is None:
+        return PrimitiveType("bool")
+      arg_t = checker.visit(elem_arg.expr)
       if not arg_t.is_compatible(elem_type):
         checker.error(
           "Argument type mismatch in .contains(). "
@@ -1162,11 +1180,16 @@ class CollectionChecker:
       if len(node.arguments) > 1:
         checker.error(".join() takes at most 1 argument (sep).")
       elif len(node.arguments) == 1:
-        sep_t = checker.visit(node.arguments[0].expr)
-        if not sep_t.is_compatible(StringType()):
-          checker.error(
-            f"Delimiter 'sep' in .join() must be 'String', got '{sep_t}'."
-          )
+        args = CollectionChecker._bind_args(
+          node.arguments, ["sep"], checker=checker, method_name="join"
+        )
+        sep_arg = args.get("sep")
+        if sep_arg is not None:
+          sep_t = checker.visit(sep_arg.expr)
+          if not sep_t.is_compatible(OptionalType(StringType())):
+            checker.error(
+              f"Delimiter 'sep' in .join() must be 'String?', got '{sep_t}'."
+            )
       return StringType()
 
     return None
@@ -1271,7 +1294,13 @@ class CollectionChecker:
       if len(node.arguments) != 1:
         checker.error(".contains() requires exactly 1 argument (key).")
         return PrimitiveType("bool")
-      key_arg_type = checker.visit(node.arguments[0].expr)
+      args = CollectionChecker._bind_args(
+        node.arguments, ["key"], checker=checker, method_name="contains"
+      )
+      key_arg = args.get("key")
+      if key_arg is None:
+        return PrimitiveType("bool")
+      key_arg_type = checker.visit(key_arg.expr)
       if not key_arg_type.is_compatible(k_type):
         checker.error(
           f"Argument type mismatch in .contains(). Expected '{k_type}', got "
@@ -1311,7 +1340,13 @@ class CollectionChecker:
       if len(node.arguments) != 1:
         checker.error(".remove() requires exactly 1 argument (key).")
         return OptionalType(v_type)
-      k_arg_type = checker.visit(node.arguments[0].expr)
+      args = CollectionChecker._bind_args(
+        node.arguments, ["key"], checker=checker, method_name="remove"
+      )
+      key_arg = args.get("key")
+      if key_arg is None:
+        return OptionalType(v_type)
+      k_arg_type = checker.visit(key_arg.expr)
       if not k_arg_type.is_compatible(k_type):
         checker.error(
           f"Argument 'key' in .remove() must be '{k_type}', got '{k_arg_type}'."

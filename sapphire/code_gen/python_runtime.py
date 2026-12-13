@@ -831,6 +831,8 @@ def _sapphire_array_sort(arr, by=None, reverse=False, in_place=False):
 
 def _sapphire_array_join(arr, sep=", "):
   arr = _sapphire_unwrap_read(arr)
+  if sep is None:
+    sep = ", "
   return sep.join([x if _sp_builtins.type(x) is _sp_builtins.str else _sapphire_string_from(x) for x in arr])
 
 def _sapphire_array_push(arr, element):
