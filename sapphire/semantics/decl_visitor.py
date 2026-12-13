@@ -136,13 +136,16 @@ class DeclVisitorMixin(_TypeCheckerBase):
     ):
       return
     checked_trait_methods: set[str] = set()
-    for trait_name in sorted(struct_type.implemented_traits):
-      trait_type = struct_type.implemented_trait_types.get(trait_name)
-      if not isinstance(trait_type, TraitType):
-        t_lookup = self.symbol_table.lookup_type(trait_name)
-        trait_type = t_lookup if isinstance(t_lookup, TraitType) else None
-      if not isinstance(trait_type, TraitType):
-        continue
+    trait_list: list[TraitType] = list(struct_type.implemented_trait_instances)
+    if not trait_list:
+      for trait_name in sorted(struct_type.implemented_traits):
+        t_type = struct_type.implemented_trait_types.get(trait_name)
+        if not isinstance(t_type, TraitType):
+          t_lookup = self.symbol_table.lookup_type(trait_name)
+          t_type = t_lookup if isinstance(t_lookup, TraitType) else None
+        if isinstance(t_type, TraitType):
+          trait_list.append(t_type)
+    for trait_type in trait_list:
       for m_name in trait_type.methods:
         checked_trait_methods.add(m_name)
         if m_name in struct_type.methods:
@@ -163,10 +166,10 @@ class DeclVisitorMixin(_TypeCheckerBase):
             if other_method is not first_method and not same_default:
               self.error(
                 f"Ambiguous inherited trait method '{m_name}' from trait "
-                f"'{trait_name}' in struct '{node.name}' (inherited from "
+                f"'{trait_type.name}' in struct '{node.name}' (inherited from "
                 f"'{first_parent.name}' and '{other_parent.name}'). "
-                f"Override '{m_name}' in 'impl {trait_name} for {node.name}' "
-                "to disambiguate.",
+                f"Override '{m_name}' in 'impl {trait_type.name} for "
+                f"{node.name}' to disambiguate.",
                 node=node,
               )
               break

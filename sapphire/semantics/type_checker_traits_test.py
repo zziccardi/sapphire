@@ -872,6 +872,35 @@ class TestGenericAndTraitResolverDiagnostics(
       "Undefined type 'foo.Bar'",
     )
 
+  def test_sem28_same_named_traits_from_two_modules(self):
+    """SEM-28: a struct can implement same-named traits from distinct modules."""
+    import os
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+      with open(os.path.join(d, "trait_a.sp"), "w", encoding="utf-8") as fh:
+        fh.write("export { Greeter }\ntrait Greeter { func hi(): String; }\n")
+      with open(os.path.join(d, "trait_b.sp"), "w", encoding="utf-8") as fh:
+        fh.write("export { Greeter }\ntrait Greeter { func bye(): String; }\n")
+      main_path = os.path.join(d, "main.sp")
+      main_src = """
+      import trait_a;
+      import trait_b;
+      struct Person {}
+      impl trait_a.Greeter for Person { func hi(): String { return "hi"; } }
+      impl trait_b.Greeter for Person { func bye(): String { return "bye"; } }
+      func use_a(g: trait_a.Greeter): String { return g.hi(); }
+      func use_b(g: trait_b.Greeter): String { return g.bye(); }
+      func main() {
+        let p = Person {};
+        let a = use_a(p);
+        let b = use_b(p);
+      }
+      """
+      with open(main_path, "w", encoding="utf-8") as fh:
+        fh.write(main_src)
+      self._check(main_src, source_file_path=main_path)
+
 
 if __name__ == "__main__":
   unittest.main()
