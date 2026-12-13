@@ -61,6 +61,20 @@ def resolve_module_path(
 ) -> str | None:
   """Resolves a Sapphire module import path to an absolute path on disk."""
   rel_path = import_path.replace(".", "/") + ".sp"
+  lib_dir = find_sapphire_lib_dir()
+
+  # Prioritize built-in stdlib so local `std/` directories cannot shadow
+  # built-in `std.*` modules (PG-17), while allowing project-local
+  # `lib/love2d/` overrides.
+  if lib_dir and import_path.startswith(("std.", "lib.std.")):
+    builtin_rel = (
+      import_path[4:].replace(".", "/") + ".sp"
+      if import_path.startswith("lib.")
+      else rel_path
+    )
+    builtin_candidate = os.path.join(lib_dir, builtin_rel)
+    if os.path.isfile(builtin_candidate):
+      return os.path.abspath(builtin_candidate)
 
   search_dirs = []
 

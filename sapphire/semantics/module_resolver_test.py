@@ -193,6 +193,30 @@ class ModuleResolverTest(unittest.TestCase):
           resolve_module_path("enums", source_file_path=self.main_file)
       )
 
+  def test_pg17_local_std_does_not_shadow_builtin_and_testing_boundary(self):
+    """PG-17: Local std/ does not shadow std.math, and std.testing_custom gets no TestCase."""
+    from sapphire.semantics.type_checker import TypeChecker
+    from testing.test_utils import parse_source
+
+    local_std = os.path.join(os.path.dirname(self.main_file), "std")
+    os.makedirs(local_std, exist_ok=True)
+    local_math = os.path.join(local_std, "math.sp")
+    with open(local_math, "w", encoding="utf-8") as f:
+      f.write("export { secret_local }\nfunc secret_local(): int { return 1; }\n")
+    resolved = resolve_module_path("std.math", source_file_path=self.main_file)
+    self.assertIsNotNone(resolved)
+    self.assertNotEqual(os.path.abspath(resolved), os.path.abspath(local_math))
+
+    custom_test = os.path.join(local_std, "testing_custom.sp")
+    with open(custom_test, "w", encoding="utf-8") as f:
+      f.write("export { ok }\nfunc ok(): int { return 1; }\n")
+    src = "import std.testing_custom;\nfunc main() { let x = testing_custom.ok(); }\n"
+    checker = TypeChecker(source_file_path=self.main_file, source_content=src)
+    checker.check(parse_source(src))
+    mod_sym = checker.symbol_table.lookup("testing_custom")
+    self.assertIsNotNone(mod_sym)
+    self.assertIsNone(mod_sym.lookup_export("TestCase"))
+
 
 if __name__ == "__main__":
   unittest.main()

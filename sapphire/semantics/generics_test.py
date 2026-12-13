@@ -742,5 +742,17 @@ class TestGenerics(unittest.TestCase):
       )
       self.assertEqual(lua_res.stdout.strip(), "hi box")
 
-
-
+  def test_pg15_duplicate_type_params_rejected(self):
+    """PG-15: Duplicate type parameters (<T, T>) are rejected."""
+    cases = [
+      "struct Box<T, T> { var x: T; }\nfunc main() {}",
+      "trait Foo<T, T> { func get(): T; }\nfunc main() {}",
+      "func id<T, T>(x: T): T { return x; }\nfunc main() {}",
+      "struct Box<A, B> { var a: A; var b: B; }\n"
+      "impl<T, T> Box<T, T> {}\nfunc main() {}",
+    ]
+    for src in cases:
+      with self.subTest(src=src):
+        with self.assertRaises(SemanticError) as ctx:
+          self._check(src)
+        self.assertIn("Duplicate type parameter 'T'", str(ctx.exception))

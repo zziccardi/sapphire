@@ -581,6 +581,57 @@ class TestStructLayoutPass(unittest.TestCase):
       """
     )
 
+  def test_pg19_forward_inherited_parent_with_intervening_let_const(self):
+    """PG-19: Forward-inherited parent sees let constants declared before it."""
+    self._check(
+      """
+      struct Child: Parent {}
+      let K = 10;
+      struct Parent {
+        static let LIMIT: int = K;
+        var x: int = K;
+      }
+      func main() {
+        let c = Child {};
+        let _ = c.x;
+      }
+      """
+    )
+    # Child declared BEFORE K still cannot reference K in its own field default
+    self._assert_error(
+      """
+      struct Child: Parent { var y: int = K; }
+      let K = 10;
+      struct Parent { var x: int = K; }
+      func main() { let c = Child {}; }
+      """,
+      "Undefined identifier 'K'",
+    )
+
+  def test_pg21_duplicate_field_vs_shadow_and_diagnostic_spans(self):
+    """PG-21: Duplicate own fields vs shadowed parent fields have accurate spans."""
+    from sapphire.semantics.type_checker import SemanticError, TypeChecker
+    from testing.test_utils import parse_source
+
+    src = (
+      "struct S { var x: int = 1; var x: int = 2; }\n"
+      "struct A {}\n"
+      "struct A {}\n"
+      "enum E { Red, Red }\n"
+      "func main() {}\n"
+    )
+    checker = TypeChecker(source_content=src)
+    with self.assertRaises(SemanticError):
+      checker.check(parse_source(src))
+    self.assertTrue(len(checker.diagnostics) >= 3)
+    for diag in checker.diagnostics:
+      self.assertIsNotNone(diag.line, msg=f"Missing line on {diag}")
+      self.assertIsNotNone(diag.column, msg=f"Missing column on {diag}")
+    dup_diag = next(
+      d for d in checker.diagnostics if "Duplicate field 'x'" in d.message
+    )
+    self.assertEqual(dup_diag.code, "E_DUPLICATE_SYMBOL")
+
 
 if __name__ == "__main__":
   unittest.main()

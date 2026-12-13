@@ -530,6 +530,21 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       case_types.append(NoneType())
       return arm_diverges, False
 
+    if isinstance(case.body, BlockNode) and not case.body.statements:
+      exp = self.expected_type
+      if isinstance(exp, OptionalType):
+        exp = exp.base_type
+      if isinstance(exp, MapType):
+        from sapphire.parser.ast import MapLiteralNode
+
+        empty_map = MapLiteralNode([])
+        empty_map.start_line = case.body.start_line
+        empty_map.start_column = case.body.start_column
+        empty_map.end_line = case.body.end_line
+        empty_map.end_column = case.body.end_column
+        empty_map.length = case.body.length
+        case.body = empty_map
+
     self._match_stack.append([])
     if isinstance(case.body, BlockNode):
       self.visit(case.body)

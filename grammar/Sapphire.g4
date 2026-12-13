@@ -49,7 +49,7 @@ enumDeclaration
     ;
 
 enumMember
-    : IDENTIFIER (ASSIGN (INT_LIT | STRING_LIT))?
+    : IDENTIFIER (ASSIGN (SUB? INT_LIT | STRING_LIT))?
     ;
 
 typeParamList
@@ -123,7 +123,7 @@ type
     ;
 
 collectionType
-    : LBRACKET keyType=type (COLON valType=type | SEMICOLON size=INT_LIT)? RBRACKET
+    : LBRACKET keyType=type (COLON valType=type | SEMICOLON (size=INT_LIT | sizePath=identifierPath))? RBRACKET
     ;
 
 baseType
@@ -255,6 +255,7 @@ expression
 
 nonLambdaExpression
     : nonLambdaExpression LBRACKET expression RBRACKET                                          # IndexExpr
+    | nonLambdaExpression typeArgumentList? LPAREN argumentList? RPAREN                         # CallExpr
     | nonLambdaExpression (DOT | OPT_DOT) memberAccess                                          # MemberAccessExpr
     | (SUB | ADD | NOT) nonLambdaExpression                                                     # UnaryExpr
     | CLONE postfixExpression (LBRACE statement* RBRACE)? (IN postfixExpression)?               # CloneExpr
@@ -454,7 +455,7 @@ INTERPOLATED_STRING_LIT
     ;
 
 fragment FSTRING_INTERP
-    : '{' ( 'f"' ( '{{' | '}}' | '\\' . | FSTRING_INTERP | ~["\\{] )* '"' | '"' (~["\\] | '\\' .)* '"' | '\\' . | FSTRING_INTERP | ~["\\{}] )* '}'
+    : '{' ( '/*' .*? '*/' | '//' ~[\r\n]* | 'f"' ( '{{' | '}}' | '\\' . | FSTRING_INTERP | ~["\\{] )* '"' | '"' (~["\\] | '\\' .)* '"' | '\\' . | FSTRING_INTERP | ~["\\{}] )* '}'
     ;
 
 // Whitespace and Comments

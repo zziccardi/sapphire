@@ -233,6 +233,8 @@ class DeclarationPass:
     defining_mod = mod_sym.file_path or mod_sym.module_path
     for spec in sub_ast.export_block.specifiers:
       export_name = spec.alias or spec.symbol
+      if export_name in computed_exports:
+        continue
       if spec.module_prefix:
         prefix_sym = sub_checker.symbol_table.lookup(spec.module_prefix)
         if isinstance(prefix_sym, ModuleSymbol):
@@ -248,6 +250,8 @@ class DeclarationPass:
           spec.symbol
         ) or sub_checker.symbol_table.lookup_type(spec.symbol)
         if exp:
+          if isinstance(exp, ModuleSymbol):
+            continue
           if (
             isinstance(exp, VariableSymbol)
             and exp.is_mutable
@@ -347,6 +351,7 @@ class DeclarationPass:
             line=err_line,
             column=err_col,
             source_content=sub_code,
+            code="E_SYNTAX",
           )
         )
 
@@ -448,9 +453,10 @@ class DeclarationPass:
     """Parses, typechecks, caches, and extracts exports for *target_file*."""
     mod_file_path = os.path.abspath(target_file)
     mod_sym.file_path = mod_file_path
-    is_std_testing = imp.path == "std.testing" or imp.path.startswith(
-      "std.testing"
-    )
+    is_std_testing = imp.path in (
+      "std.testing",
+      "lib.std.testing",
+    ) or imp.path.startswith(("std.testing.", "lib.std.testing."))
 
     # 1. Detect and break recursive/self import cycles before cache lookups.
     if mod_file_path in active_stack:
@@ -674,10 +680,19 @@ class DeclarationPass:
         seen_import_names[module_name] = imp.path
 
         existing = checker.symbol_table.lookup_current_scope(module_name)
+        existing_type = checker.symbol_table.lookup_type(module_name)
         is_predefined = existing is not None and isinstance(
           existing, ModuleSymbol
         )
         if not is_predefined:
+          if existing is not None or existing_type is not None:
+            checker.error(
+              f"Redefinition of identifier '{module_name}': conflicts with "
+              "existing symbol or built-in type.",
+              node=imp,
+              code="E_DUPLICATE_SYMBOL",
+            )
+            continue
           mod_sym = ModuleSymbol(module_name, imp.path)
           checker.symbol_table.define(module_name, mod_sym)
           checker.symbol_table.define_type(module_name, ModuleType(imp.path))
@@ -685,7 +700,10 @@ class DeclarationPass:
           assert isinstance(existing, ModuleSymbol)
           mod_sym = existing
 
-        if imp.path == "std.testing" or imp.path.startswith("std.testing"):
+        if imp.path in (
+          "std.testing",
+          "lib.std.testing",
+        ) or imp.path.startswith(("std.testing.", "lib.std.testing.")):
           mod_sym.exports["TestCase"] = checker.symbol_table.testcase_trait
 
         if not target_file and not is_builtin and not is_predefined:
@@ -740,7 +758,7 @@ class DeclarationPass:
     if checker.symbol_table.lookup_current_scope(
       decl.name
     ) or checker.symbol_table.lookup_type(decl.name):
-      checker.error(f"Redefinition of identifier '{decl.name}'.")
+      checker.error(f"Redefinition of identifier '{decl.name}'.", node=decl)
       return
     has_int_val = any(isinstance(m.value, int) for m in decl.members)
     has_str_val = any(isinstance(m.value, str) for m in decl.members)
@@ -756,7 +774,8 @@ class DeclarationPass:
     for member in decl.members:
       if member.name in seen_members:
         checker.error(
-          f"Duplicate member '{member.name}' in enum '{decl.name}'."
+          f"Duplicate member '{member.name}' in enum '{decl.name}'.",
+          node=member,
         )
         continue
       seen_members.add(member.name)
@@ -777,12 +796,30 @@ class DeclarationPass:
     checker.symbol_table.define(decl.name, EnumSymbol(decl.name, enum_type))
 
   @staticmethod
+  def _validate_unique_type_params(
+    checker: Any, type_params: list[str], node: ASTNode
+  ) -> None:
+    """Rejects duplicate type parameter names in generic declarations."""
+    seen: set[str] = set()
+    for tp in type_params:
+      if tp in seen:
+        checker.error(
+          f"Duplicate type parameter '{tp}'.",
+          node=node,
+          code="E_DUPLICATE_SYMBOL",
+        )
+      seen.add(tp)
+
+  @staticmethod
   def _declare_trait_global(checker: Any, decl: TraitDeclNode) -> None:
     if checker.symbol_table.lookup_current_scope(
       decl.name
     ) or checker.symbol_table.lookup_type(decl.name):
-      checker.error(f"Redefinition of identifier '{decl.name}'.")
+      checker.error(f"Redefinition of identifier '{decl.name}'.", node=decl)
       return
+    DeclarationPass._validate_unique_type_params(
+      checker, decl.type_params, decl
+    )
     is_arena_safe = any(a.name == "arena_safe" for a in decl.annotations)
     trait_type = TraitType(
       decl.name,
@@ -801,6 +838,14 @@ class DeclarationPass:
       for tp in decl.type_params:
         checker.symbol_table.define_type(tp, GenericTypeParameter(tp))
     for member in decl.members:
+      if member.type_params:
+        checker.error(
+          f"Generic trait method '{member.name}' in trait '{decl.name}' is "
+          "not yet supported; parameterize the trait itself instead.",
+          node=member,
+          code="E_INVALID_TRAIT_IMPL",
+        )
+        continue
       if member.name in trait_type.methods:
         checker.error(
           f"Duplicate method '{member.name}' in trait '{decl.name}'.",
@@ -850,8 +895,14 @@ class DeclarationPass:
   def _declare_var_global(checker: Any, decl: VarDeclNode) -> None:
     """Pre-registers @extern globals and type-alias module bindings."""
     for i, name in enumerate(decl.names):
-      if checker.symbol_table.lookup_current_scope(name):
-        checker.error(f"Redefinition of identifier '{name}'.", node=decl)
+      if checker.symbol_table.lookup_current_scope(
+        name
+      ) or checker.symbol_table.lookup_type(name):
+        checker.error(
+          f"Redefinition of identifier '{name}'.",
+          node=decl,
+          code="E_DUPLICATE_SYMBOL",
+        )
         continue
       if any(a.name == "extern" for a in decl.annotations):
         if decl.exprs:
@@ -926,9 +977,18 @@ class DeclarationPass:
 
   @staticmethod
   def _declare_func_global(checker: Any, decl: FuncDeclNode) -> None:
-    if checker.symbol_table.lookup_current_scope(decl.name):
-      checker.error(f"Redefinition of identifier '{decl.name}'.")
+    if checker.symbol_table.lookup_current_scope(
+      decl.name
+    ) or checker.symbol_table.lookup_type(decl.name):
+      checker.error(
+        f"Redefinition of identifier '{decl.name}'.",
+        node=decl,
+        code="E_DUPLICATE_SYMBOL",
+      )
       return
+    DeclarationPass._validate_unique_type_params(
+      checker, decl.type_params, decl
+    )
     DeclarationPass.validate_parameter_defaults(checker, decl.parameters)
     DeclarationPass.validate_parameter_types(
       checker, decl.parameters, decl.name
@@ -994,8 +1054,11 @@ class DeclarationPass:
         if checker.symbol_table.lookup_current_scope(
           decl.name
         ) or checker.symbol_table.lookup_type(decl.name):
-          checker.error(f"Redefinition of identifier '{decl.name}'.")
+          checker.error(f"Redefinition of identifier '{decl.name}'.", node=decl)
           continue
+        DeclarationPass._validate_unique_type_params(
+          checker, decl.type_params, decl
+        )
         struct_type = StructType(
           decl.name,
           parent_names=decl.parent_names,
@@ -1012,20 +1075,104 @@ class DeclarationPass:
       elif isinstance(decl, EnumDeclNode):
         DeclarationPass._declare_enum_global(checker, decl)
 
-    # Pass 1b: Register traits (now able to reference all structs/enums).
+    # Pass 1a.5: Pre-register module-level type aliases (`let Alias = Type;`)
+    # in a fixed-point loop so traits, forward functions, and chained aliases
+    # (`let B = A; let A = Foo;`) all resolve cleanly (PG-20).
+    registered_var_slots: set[tuple[int, int]] = set()
+    alias_progress = True
+    while alias_progress:
+      alias_progress = False
+      for decl in valid_decls:
+        if not isinstance(decl, VarDeclNode):
+          continue
+        if any(a.name == "extern" for a in decl.annotations):
+          continue
+        if not decl.exprs:
+          continue
+        for i, name in enumerate(decl.names):
+          slot = (id(decl), i)
+          if slot in registered_var_slots or i >= len(decl.exprs):
+            continue
+          expr_node = decl.exprs[i]
+          val_t = None
+          if isinstance(expr_node, MemberAccessNode) and isinstance(
+            expr_node.receiver, IdentifierNode
+          ):
+            mod_sym = checker.symbol_table.lookup(expr_node.receiver.name)
+            if isinstance(mod_sym, ModuleSymbol):
+              exp = mod_sym.lookup_export(expr_node.member)
+              if isinstance(exp, Type):
+                val_t = exp
+              elif isinstance(
+                exp, (StructSymbol, EnumSymbol, TraitSymbol)
+              ) or (isinstance(exp, VariableSymbol) and exp.is_type_alias):
+                val_t = exp.symbol_type
+          elif isinstance(expr_node, IdentifierNode):
+            exp_sym = checker.symbol_table.lookup(expr_node.name)
+            if isinstance(
+              exp_sym, (StructSymbol, EnumSymbol, TraitSymbol)
+            ) or (
+              isinstance(exp_sym, VariableSymbol) and exp_sym.is_type_alias
+            ):
+              val_t = exp_sym.symbol_type
+            else:
+              exp_t = checker.symbol_table.lookup_type(expr_node.name)
+              if isinstance(exp_t, Type):
+                val_t = exp_t
+          if val_t is not None:
+            registered_var_slots.add(slot)
+            if checker.symbol_table.lookup_current_scope(
+              name
+            ) or checker.symbol_table.lookup_type(name):
+              checker.error(
+                f"Redefinition of identifier '{name}'.",
+                node=decl,
+                code="E_DUPLICATE_SYMBOL",
+              )
+              continue
+            if decl.is_mutable:
+              checker.error(
+                f"Type alias '{name}' cannot be declared mutable with 'var'; "
+                "use 'let' instead.",
+                node=decl,
+              )
+              continue
+            sym = VariableSymbol(name, val_t, False)
+            sym.from_declare_globals = True
+            sym.is_type_alias = True
+            sym.is_constant_expr = True
+            checker.symbol_table.define_type(name, val_t)
+            checker.symbol_table.define(name, sym)
+            alias_progress = True
+
+    # Pass 1b: Register traits (now able to reference structs/enums/aliases).
     for decl in valid_decls:
       if isinstance(decl, TraitDeclNode):
         DeclarationPass._declare_trait_global(checker, decl)
 
-    # Pass 1c: Register module variables, function signatures, and validate
-    # impl method parameter types.
+    # Pass 1b.5: Register remaining module variables (including @extern globals
+    # and aliases to traits declared in Pass 1b) before function signatures.
     for decl in valid_decls:
       if isinstance(decl, VarDeclNode):
+        if all(
+          (id(decl), idx) in registered_var_slots
+          for idx in range(len(decl.names))
+        ):
+          continue
         DeclarationPass._declare_var_global(checker, decl)
-      elif isinstance(decl, FuncDeclNode):
+
+    # Pass 1c: Register function signatures and validate impl method parameters.
+    for decl in valid_decls:
+      if isinstance(decl, FuncDeclNode):
         DeclarationPass._declare_func_global(checker, decl)
       elif isinstance(decl, ImplBlockNode):
+        DeclarationPass._validate_unique_type_params(
+          checker, decl.type_params, decl
+        )
         for member in decl.members:
+          DeclarationPass._validate_unique_type_params(
+            checker, member.func_decl.type_params, member.func_decl
+          )
           DeclarationPass.validate_parameter_types(
             checker, member.func_decl.parameters, member.func_decl.name
           )

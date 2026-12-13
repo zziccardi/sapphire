@@ -1349,6 +1349,24 @@ class TestTypeCheckerModules(TypeCheckerTestBase, unittest.TestCase):
     checker_b.symbol_table.define("combat", combat_mod)
     checker_b.check(ast_b)
 
+  def test_pg18_duplicate_and_module_exports_rejected(self):
+    """PG-18: Reject duplicate export names/aliases and bare module exports."""
+    with self.assertRaises(SemanticError) as ctx1:
+      self._check(
+        "export { a as foo, b as foo }\n"
+        "func a(): int { return 1; }\n"
+        'func b(): String { return "hi"; }\n'
+      )
+    self.assertIn("Duplicate export name 'foo'", str(ctx1.exception))
+
+    with self.assertRaises(SemanticError) as ctx2:
+      self._check("export { a, a }\nfunc a(): int { return 1; }\n")
+    self.assertIn("Duplicate export name 'a'", str(ctx2.exception))
+
+    with self.assertRaises(SemanticError) as ctx3:
+      self._check("import std.math;\nexport { math }\nfunc main() {}\n")
+    self.assertIn("Cannot export module 'math' directly", str(ctx3.exception))
+
   def test_sem30_non_type_export_rejected_and_cross_module_type_alias_works(
     self,
   ):

@@ -909,6 +909,19 @@ class ExprVisitorMixin(_TypeCheckerBase):
       lambda_sym.return_types = list(expected_ret.types)
     else:
       lambda_sym.return_types = [expected_ret] if expected_ret else []
+    if isinstance(node.body, BlockNode) and not node.body.statements:
+      ret_exp = declared_ret or expected_ret
+      if isinstance(ret_exp, OptionalType):
+        ret_exp = ret_exp.base_type
+      if isinstance(ret_exp, MapType):
+        empty_map = MapLiteralNode([])
+        empty_map.start_line = node.body.start_line
+        empty_map.start_column = node.body.start_column
+        empty_map.end_line = node.body.end_line
+        empty_map.end_column = node.body.end_column
+        empty_map.length = node.body.length
+        node.body = empty_map
+
     self.current_function = lambda_sym
     self.current_function_scope = self.symbol_table.current_scope
     self.expected_type = (

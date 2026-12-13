@@ -12,6 +12,7 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 | Proposal | Status | Target phase |
 | :--- | :--- | :--- |
 | [Generic trait bounds](#generic-trait-bounds) | Approved (needs RFC) | Post-0.1 |
+| [Generic trait methods](#generic-trait-methods) | Deferred (needs RFC) | Post-0.1 |
 | [Concrete `impl` specialization (`impl Box<int>`)](#concrete-impl-specialization-impl-boxint) | Deferred (needs RFC) | Post-0.1 |
 | [Move-only traits (`@move_only trait`)](#move-only-traits-move_only-trait) | Deferred (needs RFC) | Post-0.1 |
 | [Operator overloading](#operator-overloading) | Deferred (not planned) | Post-0.1 (if revisited) |
@@ -83,6 +84,20 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   facet/rewrite constraint machinery, or witness-table dynamic generic
   dispatch; dynamic vtables remain strictly isolated to `Dynamic<Trait>` at
   open native library boundaries.
+
+### Generic trait methods
+
+* **Status**: Deferred (post-0.1, needs dedicated RFC).
+* **Context**: Generic traits (`trait Container<T>`) are supported in `0.1`,
+  but per-method type parameters on trait members
+  (`trait Mapper { func map<U>(x: U): U; }`) are explicitly rejected at compile
+  time (`E_INVALID_TRAIT_IMPL`).
+* **Decision**: Defer generic trait methods until post-0.1 alongside generic
+  trait bounds and object-safety rules for `Dynamic<Trait>`. Full support
+  requires method-level type parameter scoping during trait declaration, impl
+  conformance checking, call-site monomorphization across trait dispatch, and
+  explicit object-safety rejection for `Dynamic<Trait>`. In `0.1`, parameterize
+  the trait itself instead (`trait Mapper<U> { func map(x: U): U; }`).
 
 ### Concrete `impl` specialization (`impl Box<int>`)
 

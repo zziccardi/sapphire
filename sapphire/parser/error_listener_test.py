@@ -280,3 +280,34 @@ class TestErrorListener(unittest.TestCase):
       any("Missing ':' before return type 'int'" in d.message for d in d_ret),
       [d.message for d in d_ret],
     )
+
+  def test_pg23_no_false_positive_rewrites_and_imported_syntax_code(self):
+    """PG-23: fn in exprs and spaced '= >' are not rewritten; imported AST errors carry E_SYNTAX."""
+    import os
+    import tempfile
+
+    from sapphire.semantics.type_checker import SemanticError, TypeChecker
+    from testing.test_utils import parse_source
+
+    d_fn = self._parse_diagnostics("func main() { let fn = 1; let y = fn x; }\n")
+    self.assertTrue(len(d_fn) > 0)
+    self.assertFalse(any("Use 'func'" in d.message for d in d_fn))
+
+    d_eq = self._parse_diagnostics("func main() { let x = > 1; }\n")
+    self.assertTrue(len(d_eq) > 0)
+    self.assertFalse(any("Unexpected '=>'" in d.message for d in d_eq))
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      bad_mod = os.path.join(tmpdir, "bad_mod.sp")
+      with open(bad_mod, "w", encoding="utf-8") as f:
+        f.write('export { S }\nlet S = f"lone }";\n')
+      main_p = os.path.join(tmpdir, "main.sp")
+      main_src = "import bad_mod;\nfunc main() {}\n"
+      with open(main_p, "w", encoding="utf-8") as f:
+        f.write(main_src)
+      checker = TypeChecker(source_file_path=main_p, source_content=main_src)
+      with self.assertRaises(SemanticError) as ctx:
+        checker.check(parse_source(main_src))
+      self.assertIn("[E_SYNTAX]", str(ctx.exception))
+      self.assertTrue(any(d.code == "E_SYNTAX" for d in checker.diagnostics))
+

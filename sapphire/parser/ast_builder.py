@@ -89,6 +89,8 @@ class ASTBuilder(SapphireVisitor):
     # This override is only needed for the language server to track token
     # locations.
     # It does not affect compilation/transpilation.
+    if tree is None:
+      return None
     node = super().visit(tree)
     if isinstance(node, ASTNode) and isinstance(tree, ParserRuleContext):
       if tree.start is not None:
@@ -281,6 +283,8 @@ class ASTBuilder(SapphireVisitor):
     val = None
     if ctx.INT_LIT():
       val = int(ctx.INT_LIT().getText())
+      if ctx.SUB():
+        val = -val
     elif ctx.STRING_LIT():
       raw_str = ctx.STRING_LIT().getText()
       val = raw_str[1:-1]
@@ -501,16 +505,17 @@ class ASTBuilder(SapphireVisitor):
       base_initializers=base_initializers,
     )
     # Positioning for Language Server:
-    name_token = (
-      ctx.functionName().IDENTIFIER().getSymbol()
-      if ctx.functionName().IDENTIFIER()
-      else ctx.functionName().INIT().getSymbol()
+    fn_name_ctx = ctx.functionName()
+    name_tok_node = (
+      (fn_name_ctx.IDENTIFIER() or fn_name_ctx.INIT()) if fn_name_ctx else None
     )
-    node.name_span = SourceSpan(
-      start_line=name_token.line,
-      start_column=name_token.column,
-      length=len(name_token.text),
-    )
+    if name_tok_node is not None:
+      name_token = name_tok_node.getSymbol()
+      node.name_span = SourceSpan(
+        start_line=name_token.line,
+        start_column=name_token.column,
+        length=len(name_token.text),
+      )
     return node
 
   def visitBaseInitializerList(
@@ -624,6 +629,8 @@ class ASTBuilder(SapphireVisitor):
       return MapTypeNode(key_type, val_type)
     elif ctx.size:
       return ArrayTypeNode(key_type, size=int(ctx.size.text))
+    elif ctx.sizePath:
+      return ArrayTypeNode(key_type, size_expr=ctx.sizePath.getText())
     else:
       return ArrayTypeNode(key_type)
 
@@ -866,18 +873,24 @@ class ASTBuilder(SapphireVisitor):
   ) -> ForNode:
     is_mutable = ctx.VAR() is not None
     id_nodes = ctx.IDENTIFIER()
-    if len(id_nodes) == 2:
+    if len(id_nodes) >= 2:
       key_token = id_nodes[0].getSymbol()
       val_token = id_nodes[1].getSymbol()
       key_var = key_token.text
       val_var = val_token.text
       loop_var = key_var
-    else:
+    elif len(id_nodes) == 1:
       key_token = None
       val_token = id_nodes[0].getSymbol()
       key_var = None
       val_var = val_token.text
       loop_var = val_var
+    else:
+      key_token = None
+      val_token = None
+      key_var = None
+      val_var = ""
+      loop_var = ""
 
     iterable = self.visit(ctx.expression())
     block = self.visit(ctx.block())
@@ -898,11 +911,12 @@ class ASTBuilder(SapphireVisitor):
       )
 
     var_token = key_token or val_token
-    node.loop_var_span = SourceSpan(
-      start_line=var_token.line,
-      start_column=var_token.column,
-      length=len(var_token.text),
-    )
+    if var_token:
+      node.loop_var_span = SourceSpan(
+        start_line=var_token.line,
+        start_column=var_token.column,
+        length=len(var_token.text),
+      )
     return node
 
   # ==========================================
@@ -1049,6 +1063,16 @@ class ASTBuilder(SapphireVisitor):
       length=len(member_token.text),
     )
     return node
+
+  def visitCallExpr(self, ctx: Any) -> CallNode:
+    callee = self.visit(ctx.nonLambdaExpression())
+    type_args = (
+      self.visitTypeArgumentList(ctx.typeArgumentList())
+      if ctx.typeArgumentList()
+      else []
+    )
+    args = self.visit(ctx.argumentList()) if ctx.argumentList() else []
+    return CallNode(callee, args, type_args=type_args)
 
   def visitMemberAccessExpr(self, ctx: Any) -> MemberAccessNode:
     return self._build_member_access(self.visit(ctx.nonLambdaExpression()), ctx)
@@ -1289,6 +1313,17 @@ class ASTBuilder(SapphireVisitor):
             if c == "\\":
               i += 2
               continue
+            if c == "/" and i + 1 < n and raw_text[i + 1] == "*":
+              end_comment = raw_text.find("*/", i + 2)
+              if end_comment == -1:
+                i = n
+                break
+              i = end_comment + 2
+              continue
+            if c == "/" and i + 1 < n and raw_text[i + 1] == "/":
+              end_line = raw_text.find("\n", i + 2)
+              i = n if end_line == -1 else end_line + 1
+              continue
             if (
               c == "f"
               and i + 1 < n
@@ -1390,23 +1425,48 @@ class ASTBuilder(SapphireVisitor):
           current_lit.append("}")
           i += 2
           continue
-        else:
-          current_lit.append(ch)
-          i += 1
+        raise SapphireSyntaxError(
+          "Unescaped '}' in interpolated string; use '}}' for a literal '}'.",
+          line=base_line,
+          column=base_column + i,
+        )
       elif ch == "\\":
         if i + 1 < n:
           next_ch = raw_text[i + 1]
           if next_ch == "n":
             current_lit.append("\n")
+            i += 2
           elif next_ch == "t":
             current_lit.append("\t")
+            i += 2
           elif next_ch == "r":
             current_lit.append("\r")
+            i += 2
+          elif next_ch == "0":
+            current_lit.append("\x00")
+            i += 2
+          elif next_ch == "x" and i + 3 < n:
+            hex_digits = raw_text[i + 2 : i + 4]
+            try:
+              current_lit.append(chr(int(hex_digits, 16)))
+              i += 4
+            except ValueError:
+              current_lit.append("\\" + next_ch)
+              i += 2
+          elif next_ch == "u" and i + 5 < n:
+            hex_digits = raw_text[i + 2 : i + 6]
+            try:
+              current_lit.append(chr(int(hex_digits, 16)))
+              i += 6
+            except ValueError:
+              current_lit.append("\\" + next_ch)
+              i += 2
           elif next_ch in ('"', "\\", "{", "}"):
             current_lit.append(next_ch)
+            i += 2
           else:
             current_lit.append("\\" + next_ch)
-          i += 2
+            i += 2
         else:
           current_lit.append(ch)
           i += 1

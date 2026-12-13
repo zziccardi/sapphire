@@ -176,7 +176,19 @@ def rewrite_syntax_error(
     )
 
   # 3. Cross-language keyword mistakes (`fn`/`def` -> `func`, `class`).
-  if tok_text in ("fn", "def") and next_text and next_text.isidentifier():
+  _decl_start_prev = (None, ";", "{", "}", "static", "var")
+  prev2_tok = (
+    _find_prev_visible_token(stream, prev_idx)
+    if stream is not None and prev_idx >= 0
+    else None
+  )
+  prev2_text = prev2_tok.text if prev2_tok is not None else None
+  if (
+    prev_text in _decl_start_prev
+    and tok_text in ("fn", "def")
+    and next_text
+    and next_text.isidentifier()
+  ):
     return (
       f"Unexpected '{tok_text}'. Use 'func' to declare functions in Sapphire "
       f"(e.g. 'func {next_text}(...)').",
@@ -184,7 +196,12 @@ def rewrite_syntax_error(
       column,
       len(tok_text),
     )
-  if prev_text in ("fn", "def") and tok_text and tok_text.isidentifier():
+  if (
+    prev2_text in _decl_start_prev
+    and prev_text in ("fn", "def")
+    and tok_text
+    and tok_text.isidentifier()
+  ):
     return (
       f"Unexpected '{prev_text}'. Use 'func' to declare functions in Sapphire "
       f"(e.g. 'func {tok_text}(...)').",
@@ -192,7 +209,12 @@ def rewrite_syntax_error(
       prev_tok_obj.column if prev_tok_obj else column,
       len(prev_text),
     )
-  if tok_text == "class" and next_text and next_text.isidentifier():
+  if (
+    prev_text in _decl_start_prev
+    and tok_text == "class"
+    and next_text
+    and next_text.isidentifier()
+  ):
     return (
       f"Unexpected 'class'. Use 'struct' (or 'proto') to declare types in "
       f"Sapphire (e.g. 'struct {next_text} {{ ... }}').",
@@ -200,7 +222,12 @@ def rewrite_syntax_error(
       column,
       len(tok_text),
     )
-  if prev_text == "class" and tok_text and tok_text.isidentifier():
+  if (
+    prev2_text in _decl_start_prev
+    and prev_text == "class"
+    and tok_text
+    and tok_text.isidentifier()
+  ):
     return (
       f"Unexpected 'class'. Use 'struct' (or 'proto') to declare types in "
       f"Sapphire (e.g. 'struct {tok_text} {{ ... }}').",
@@ -209,11 +236,28 @@ def rewrite_syntax_error(
       len(prev_text),
     )
 
-  # 4. Arrow typo `=>` instead of `->`.
+  # 4. Arrow typo `=>` instead of `->` (require adjacent tokens when split).
+  def _adjacent(first_tok: Any, second_tok: Any) -> bool:
+    return (
+      isinstance(first_tok, Token)
+      and isinstance(second_tok, Token)
+      and first_tok.stop is not None
+      and second_tok.start is not None
+      and first_tok.stop + 1 == second_tok.start
+    )
+
   if (
     tok_text == "=>"
-    or (prev_text == "=" and tok_text == ">")
-    or (tok_text == "=" and next_text == ">")
+    or (
+      prev_text == "="
+      and tok_text == ">"
+      and _adjacent(prev_tok_obj, offendingSymbol)
+    )
+    or (
+      tok_text == "="
+      and next_text == ">"
+      and _adjacent(offendingSymbol, next_tok_obj)
+    )
   ):
     return (
       "Unexpected '=>'. Use '->' in Sapphire match arms and function/lambda "

@@ -90,7 +90,7 @@ class TestDeclarationPass(unittest.TestCase):
       checker = TypeChecker(source_file_path=main_sp, source_content=main_code)
       with self.assertRaises(SemanticError) as ctx:
         checker.check(_parse_program(main_code))
-      self.assertIn("Syntax Error:", str(ctx.exception))
+      self.assertIn("Syntax Error [E_SYNTAX]:", str(ctx.exception))
       self.assertIn("Only a single export block is allowed", str(ctx.exception))
 
   def test_diamond_import_deduplicates_errors(self):
@@ -371,6 +371,35 @@ class TestDeclarationPass(unittest.TestCase):
       self.assertIn("leaf.sp", str(ctx.exception))
       self.assertNotIn(os.path.abspath(leaf_sp), DeclarationPass._module_cache)
       self.assertNotIn(os.path.abspath(mid_sp), DeclarationPass._module_cache)
+
+  def test_pg16_builtin_shadowing_rejected(self):
+    """PG-16: Import aliases, lets, and funcs cannot shadow built-in types/funcs."""
+    cases = [
+      'import std.math as String;\nfunc main() { let s: String = "hi"; }',
+      'import std.math as print;\nfunc main() { print("hi"); }',
+      "let String = 1;\nfunc main() {}",
+      "func Arena() {}\nfunc main() {}",
+    ]
+    for src in cases:
+      with self.subTest(src=src):
+        with self.assertRaises(SemanticError) as ctx:
+          TypeChecker(source_content=src).check(_parse_program(src))
+        self.assertIn("E_DUPLICATE_SYMBOL", str(ctx.exception))
+
+  def test_pg20_type_aliases_in_traits_and_forward_funcs(self):
+    """PG-20: Module type aliases resolve in traits, forward funcs, and chains."""
+    src = """
+    func use_forward(a: ChainedAlias): int { return a.x; }
+    trait Consumer { func take(a: Alias): int; }
+    struct Foo { var x: int = 1; }
+    let ChainedAlias = Alias;
+    let Alias = Foo;
+    func main() {
+      let f = ChainedAlias { x = 42 };
+      let _ = use_forward(f);
+    }
+    """
+    TypeChecker(source_content=src).check(_parse_program(src))
 
 
 if __name__ == "__main__":

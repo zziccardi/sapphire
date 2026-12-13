@@ -617,10 +617,21 @@ class TestASTBuilder(unittest.TestCase):
     parts = ast_esc.declarations[0].exprs[0].parts
     self.assertEqual(parts[0].value, "a\nb\tc\rd\"e\\f{g}h\\x")
 
-    # Unescaped single closing brace & nested brace in expression
-    ast_brace = self._get_ast('let s = f"a}b { {1: 2}[1] }";')
+    # Escaped closing brace & nested brace in expression
+    ast_brace = self._get_ast('let s = f"a}}b { {1: 2}[1] }";')
     parts2 = ast_brace.declarations[0].exprs[0].parts
     self.assertEqual(parts2[0].value, "a}b ")
+
+    # PG-22: Lone '}' rejected, /* } */ comment inside interpolation works,
+    # and \xNN / \uXXXX escapes match regular strings
+    from sapphire.common.errors import SapphireSyntaxError
+
+    with self.assertRaises(SapphireSyntaxError):
+      self._get_ast('let s = f"lone }";')
+    ast_comment = self._get_ast('let b = f"{1 /* } */}";')
+    self.assertEqual(len(ast_comment.declarations[0].exprs[0].parts), 1)
+    ast_hex = self._get_ast(r'let h = f"\x41\u0042\0";')
+    self.assertEqual(ast_hex.declarations[0].exprs[0].parts[0].value, "AB\x00")
 
     # Escaped backslash inside expression quotes
     ast_expr_esc = self._get_ast('let s = f" { "\\"hello\\" "} ";')
@@ -1316,6 +1327,181 @@ class TestASTBuilder(unittest.TestCase):
     self.assertIsInstance(b3.type_nodes[1], BasicTypeNode)
     self.assertEqual(b3.type_nodes[1].name, "bool")
     self.assertIs(b3.type_node, b3.type_nodes[0])
+
+  def test_pg8_malformed_parse_trees_do_not_crash(self):
+    """PG-8: Malformed mid-typing parse trees do not crash ASTBuilder."""
+    snippets = [
+      "func (",
+      "impl for {",
+      "func foo(a: ) {}",
+      "func main() { let x: = 1; }",
+      "func main() { guard else { return; } }",
+      "func main() { let a = copy ; }",
+      "func main() { for in arr {} }",
+      "func main() { let x = clone ; }",
+    ]
+    for src in snippets:
+      with self.subTest(src=src):
+        stream = CommonTokenStream(SapphireLexer(InputStream(src)))
+        parser = SapphireParser(stream)
+        parser.removeErrorListeners()
+        tree = parser.program()
+        ASTBuilder().visit(tree)
+
+  def test_pg10_clone_method_chaining(self):
+    """PG-10: Method call chaining on clone expressions parses cleanly."""
+    from sapphire.parser.ast import MemberAccessNode
+
+    ast = self._get_ast(
+      "proto P { var x: int = 1; }\n"
+      "impl P { func get_x(): int { return self.x; } }\n"
+      "func main() {\n"
+      "  var a = Arena();\n"
+      "  let p = P {} in a;\n"
+      "  let v = clone p { self.x = 2; }.get_x();\n"
+      "}\n"
+    )
+    main_fn = ast.declarations[2]
+    call_expr = main_fn.body.statements[2].exprs[0]
+    self.assertIsInstance(call_expr, CallNode)
+    self.assertIsInstance(call_expr.callee, MemberAccessNode)
+    self.assertEqual(call_expr.callee.member, "get_x")
+
+  def test_pg12_negative_enum_values(self):
+    """PG-12: Negative integer enum values parse and auto-increment cleanly."""
+    import subprocess
+    import sys
+
+    from sapphire.cli.test_runner import find_lua_binary
+    from sapphire.code_gen.lua_transpiler import LuaTranspiler
+    from sapphire.code_gen.python_transpiler import PythonTranspiler
+    from sapphire.semantics.type_checker import TypeChecker
+
+    src = (
+      "enum Err { Fail = -2, Warn, Ok }\n"
+      "func main() {\n"
+      "  let a = Err.Fail as int;\n"
+      "  let b = Err.Warn as int;\n"
+      "  let c = Err.Ok as int;\n"
+      "  let found = Err.from(-2);\n"
+      '  print(f"{a},{b},{c},{found != none}");\n'
+      "}\n"
+    )
+    ast = self._get_ast(src)
+    members = ast.declarations[0].members
+    self.assertEqual(members[0].value, -2)
+    self.assertIsNone(members[1].value)
+
+    checker = TypeChecker(source_content=src)
+    checker.check(ast)
+    py_code = PythonTranspiler(semantic_context=checker.context).transpile(ast)
+    py_res = subprocess.run(
+      [sys.executable, "-c", py_code],
+      capture_output=True,
+      text=True,
+      check=True,
+    )
+    self.assertEqual(py_res.stdout.strip(), "-2,-1,0,true")
+    lua_bin = find_lua_binary()
+    if lua_bin:
+      lua_code = LuaTranspiler(semantic_context=checker.context).transpile(ast)
+      lua_res = subprocess.run(
+        [lua_bin, "-e", lua_code],
+        capture_output=True,
+        text=True,
+        check=True,
+      )
+      self.assertEqual(lua_res.stdout.strip(), "-2,-1,0,true")
+
+  def test_pg13_const_array_sizes(self):
+    """PG-13: Fixed-size array [T; N] accepts compile-time let constants."""
+    import os
+    import tempfile
+
+    from sapphire.semantics.type_checker import SemanticError, TypeChecker
+
+    # Local let constant and arithmetic constant
+    ok_src = (
+      "let N = 3;\n"
+      "let M = N + 1;\n"
+      "func main() {\n"
+      "  let arr: [int; N] = [1, 2, 3];\n"
+      "  let arr2: [int; M] = [1, 2, 3, 4];\n"
+      "}\n"
+    )
+    checker = TypeChecker(source_content=ok_src)
+    checker.check(self._get_ast(ok_src))
+
+    # Imported module constant
+    with tempfile.TemporaryDirectory() as tmpdir:
+      with open(os.path.join(tmpdir, "consts.sp"), "w", encoding="utf-8") as f:
+        f.write("export { LEN }\nlet LEN = 2;\n")
+      main_path = os.path.join(tmpdir, "main.sp")
+      main_src = (
+        "import consts;\n"
+        "func main() {\n"
+        "  let a: [int; consts.LEN] = [10, 20];\n"
+        "}\n"
+      )
+      with open(main_path, "w", encoding="utf-8") as f:
+        f.write(main_src)
+      imp_checker = TypeChecker(
+        source_file_path=main_path, source_content=main_src
+      )
+      imp_checker.check(self._get_ast(main_src))
+
+    # Reject mutable var, negative, non-int, wrong element count, undefined
+    for bad in (
+      "var N = 3;\nfunc main() { let a: [int; N] = [1, 2, 3]; }",
+      "let N = -1;\nfunc main() { let a: [int; N] = []; }",
+      'let N = "3";\nfunc main() { let a: [int; N] = [1, 2, 3]; }',
+      "let N = 3;\nfunc main() { let a: [int; N] = [1, 2]; }",
+      "func main() { let a: [int; MISSING] = [1]; }",
+    ):
+      with self.subTest(bad=bad), self.assertRaises(SemanticError):
+        c = TypeChecker(source_content=bad)
+        c.check(self._get_ast(bad))
+
+  def test_pg11_empty_map_in_match_and_lambda(self):
+    """PG-11: Empty {} reinterprets as empty map in map-expected match/lambda."""
+    import subprocess
+    import sys
+
+    from sapphire.cli.test_runner import find_lua_binary
+    from sapphire.code_gen.lua_transpiler import LuaTranspiler
+    from sapphire.code_gen.python_transpiler import PythonTranspiler
+    from sapphire.semantics.type_checker import TypeChecker
+
+    src = (
+      "struct Point { var x: int = 7; }\n"
+      "func main() {\n"
+      '  let m: [String: int] = match true { true -> {}, false -> {"a": 1}, };\n'
+      "  let make_empty: () -> [String: int] = () -> {};\n"
+      "  let mk_pt = (n: int) -> (Point { x = n });\n"
+      '  print(f"{m.size()},{make_empty().size()},{mk_pt(9).x}");\n'
+      "}\n"
+    )
+    ast = self._get_ast(src)
+    checker = TypeChecker(source_content=src)
+    checker.check(ast)
+    py_code = PythonTranspiler(semantic_context=checker.context).transpile(ast)
+    py_res = subprocess.run(
+      [sys.executable, "-c", py_code],
+      capture_output=True,
+      text=True,
+      check=True,
+    )
+    self.assertEqual(py_res.stdout.strip(), "0,0,9")
+    lua_bin = find_lua_binary()
+    if lua_bin:
+      lua_code = LuaTranspiler(semantic_context=checker.context).transpile(ast)
+      lua_res = subprocess.run(
+        [lua_bin, "-e", lua_code],
+        capture_output=True,
+        text=True,
+        check=True,
+      )
+      self.assertEqual(lua_res.stdout.strip(), "0,0,9")
 
 
 if __name__ == "__main__":
