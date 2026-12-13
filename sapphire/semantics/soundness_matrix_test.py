@@ -3154,6 +3154,50 @@ class TestSoundnessMatrix(unittest.TestCase):
       """
     )
 
+  def test_sem38_testing_assertions_and_clone_control_flow(self):
+    """SEM-38: std.testing assertions validate arity/types; clone blocks reject return/break/continue/yield."""
+    self._assert_compile_error(
+      'import std.testing;\n@test func bad() { testing.assert_eq(1, "hi"); }',
+      "cannot compare incompatible types",
+    )
+    self._assert_compile_error(
+      "import std.testing;\n@test func bad() { testing.assert_eq(); }",
+      "expects 2 to 3 arguments",
+    )
+    self._assert_compile_error(
+      "import std.testing;\n@test func bad() { testing.assert_true(123); }",
+      "expects 'bool'",
+    )
+    self._assert_compile_error(
+      "import std.testing;\n@test func bad() { testing.fail(999); }",
+      "message argument expects 'String?'",
+    )
+    self._assert_compile_error(
+      """
+      proto P { var x: int = 1; }
+      func f(): int {
+        var a = Arena();
+        let b = P {} in a;
+        let c = clone b { return 99; };
+        return c.x;
+      }
+      """,
+      "Cannot use 'return' inside a 'clone' initializer block.",
+    )
+    self._assert_compile_error(
+      """
+      proto P { var x: int = 1; }
+      func f() {
+        var a = Arena();
+        let b = P {} in a;
+        for i in range(2) {
+          let c = clone b { break; };
+        }
+      }
+      """,
+      "outside of loop",
+    )
+
 
 if __name__ == "__main__":
   unittest.main()

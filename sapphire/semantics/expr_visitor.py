@@ -581,7 +581,9 @@ class ExprVisitorMixin(_TypeCheckerBase):
     if node.initializer_block:
       self.symbol_table.enter_scope()
       old_clone_init = self.is_in_clone_init
+      old_loop_depth = self.loop_depth
       self.is_in_clone_init = True
+      self.loop_depth = 0
       # Define self inside block as mutable
       clone_self_sym = VariableSymbol("self", expr_type, is_mutable=True)
       clone_self_deps = list(
@@ -615,6 +617,7 @@ class ExprVisitorMixin(_TypeCheckerBase):
         clone_self_sym.arena_dep_entries
       )
       self.is_in_clone_init = old_clone_init
+      self.loop_depth = old_loop_depth
       self.symbol_table.exit_scope()
 
     return expr_type

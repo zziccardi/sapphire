@@ -1012,6 +1012,11 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
   def visit_ReturnNode(self, node: ReturnNode) -> None:
     """Type-checks `return` statements, ownership transfers, and escape rules.
     """
+    if self.is_in_clone_init:
+      self.error(
+        "Cannot use 'return' inside a 'clone' initializer block.", node=node
+      )
+      return
     if not self.current_function:
       self.error("Return statement outside function context.", node=node)
       return
@@ -1113,6 +1118,11 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
 
   def visit_YieldNode(self, node: YieldNode) -> None:
     """Type-checks `yield` inside `match` blocks or `Coroutine<T>` functions."""
+    if self.is_in_clone_init and not self._match_stack:
+      self.error(
+        "Cannot use 'yield' inside a 'clone' initializer block.", node=node
+      )
+      return
     if self._match_stack:
       expr_nodes = node.expressions or []
       actual_types = [self.visit(e) for e in expr_nodes]
