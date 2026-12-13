@@ -2151,6 +2151,45 @@ func main() {
     self.assertEqual(py_val, lua_val)
     self.assertEqual(py_val, "true,false|false,true")
 
+  def test_array_bool_sort_and_stability_parity(self):
+    """Array<bool>.sort() works and sort(by=...) is stable across Python and Lua (LUA-16)."""
+    code = """
+    struct Pair { var k: int; var id: int; }
+    func run_test(): String {
+      var b = [true, false, true, false];
+      b.sort(in_place = true);
+      let b_asc = f"{b[0]},{b[1]},{b[2]},{b[3]}";
+      b.sort(reverse = true, in_place = true);
+      let b_desc = f"{b[0]},{b[1]},{b[2]},{b[3]}";
+
+      var items: [Pair] = [];
+      for i in range(1, 21) {
+        items.push(Pair { k = i % 3, id = i });
+      }
+      items.sort(by = (x, y) -> x.k - y.k, in_place = true);
+      var out_asc: [String] = [];
+      for p in items {
+        out_asc.push(f"{p.k}:{p.id}");
+      }
+
+      var items2: [Pair] = [];
+      for i in range(1, 9) {
+        items2.push(Pair { k = i % 2, id = i });
+      }
+      items2.sort(by = (x, y) -> x.k - y.k, reverse = true, in_place = true);
+      var out_desc: [String] = [];
+      for p in items2 {
+        out_desc.push(f"{p.k}:{p.id}");
+      }
+
+      return f"{b_asc}|{b_desc}|{out_asc.join(",")}|{out_desc.join(",")}";
+    }
+    export { run_test }
+    """
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    self.assertTrue(py_val.startswith("false,false,true,true|true,true,false,false|"))
+
 
 if __name__ == "__main__":
   unittest.main()

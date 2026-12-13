@@ -590,6 +590,71 @@ _LUA_RUNTIME_COLLECTIONS = """  -- UTF-8 code-point utilities (Lua 5.1/LuaJIT sa
     return _unwrap_opt(a) > _unwrap_opt(b)
   end
 
+  local function _sort_bool_asc(a, b)
+    return (not a) and (b == true)
+  end
+
+  local function _sort_bool_desc(a, b)
+    return (a == true) and (not b)
+  end
+
+  local function _stable_sort(t, less)
+    local n = #t
+    if n <= 1 then return end
+    local RUN = 16
+    for left = 1, n, RUN do
+      local right = left + RUN - 1
+      if right > n then right = n end
+      for i = left + 1, right do
+        local key = t[i]
+        local j = i - 1
+        while j >= left and less(key, t[j]) do
+          t[j + 1] = t[j]
+          j = j - 1
+        end
+        t[j + 1] = key
+      end
+    end
+    if n <= RUN then return end
+    local aux = {}
+    local width = RUN
+    while width < n do
+      local i = 1
+      while i <= n do
+        local mid = i + width - 1
+        if mid >= n then break end
+        local right = i + 2 * width - 1
+        if right > n then right = n end
+        local l, r, k = i, mid + 1, i
+        while l <= mid and r <= right do
+          if less(t[r], t[l]) then
+            aux[k] = t[r]
+            r = r + 1
+          else
+            aux[k] = t[l]
+            l = l + 1
+          end
+          k = k + 1
+        end
+        while l <= mid do
+          aux[k] = t[l]
+          l = l + 1
+          k = k + 1
+        end
+        while r <= right do
+          aux[k] = t[r]
+          r = r + 1
+          k = k + 1
+        end
+        for m = i, right do
+          t[m] = aux[m]
+        end
+        i = i + 2 * width
+      end
+      width = width * 2
+    end
+  end
+
   _SP_RT._sapphire_array_sort = function(arr, by, reverse, in_place)
     arr = in_place and _unwrap_write(arr) or _unwrap_read(arr)
     local target = arr
@@ -600,6 +665,10 @@ _LUA_RUNTIME_COLLECTIONS = """  -- UTF-8 code-point utilities (Lua 5.1/LuaJIT sa
       end
     end
     if by == nil then
+      if #target > 0 and _type(_unwrap_opt(target[1])) == "boolean" then
+        _stable_sort(target, reverse and _sort_bool_desc or _sort_bool_asc)
+        return target
+      end
       local has_nan = false
       for i = 1, #target do
         local v = target[i]
@@ -640,11 +709,11 @@ _LUA_RUNTIME_COLLECTIONS = """  -- UTF-8 code-point utilities (Lua 5.1/LuaJIT sa
         end
       end
     elseif reverse then
-      _tbl_sort(target, function(a, b)
+      _stable_sort(target, function(a, b)
         return by(_unwrap_opt(a), _unwrap_opt(b)) > 0
       end)
     else
-      _tbl_sort(target, function(a, b)
+      _stable_sort(target, function(a, b)
         return by(_unwrap_opt(a), _unwrap_opt(b)) < 0
       end)
     end
