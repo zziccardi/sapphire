@@ -1060,6 +1060,16 @@ class ASTBuilder(SapphireVisitor):
     )
     return node
 
+  def visitCallExpr(self, ctx: Any) -> CallNode:
+    callee = self.visit(ctx.nonLambdaExpression())
+    type_args = (
+      self.visitTypeArgumentList(ctx.typeArgumentList())
+      if ctx.typeArgumentList()
+      else []
+    )
+    args = self.visit(ctx.argumentList()) if ctx.argumentList() else []
+    return CallNode(callee, args, type_args=type_args)
+
   def visitMemberAccessExpr(self, ctx: Any) -> MemberAccessNode:
     return self._build_member_access(self.visit(ctx.nonLambdaExpression()), ctx)
 

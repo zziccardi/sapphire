@@ -1337,6 +1337,25 @@ class TestASTBuilder(unittest.TestCase):
         tree = parser.program()
         ASTBuilder().visit(tree)
 
+  def test_pg10_clone_method_chaining(self):
+    """PG-10: Method call chaining on clone expressions parses cleanly."""
+    from sapphire.parser.ast import MemberAccessNode
+
+    ast = self._get_ast(
+      "proto P { var x: int = 1; }\n"
+      "impl P { func get_x(): int { return self.x; } }\n"
+      "func main() {\n"
+      "  var a = Arena();\n"
+      "  let p = P {} in a;\n"
+      "  let v = clone p { self.x = 2; }.get_x();\n"
+      "}\n"
+    )
+    main_fn = ast.declarations[2]
+    call_expr = main_fn.body.statements[2].exprs[0]
+    self.assertIsInstance(call_expr, CallNode)
+    self.assertIsInstance(call_expr.callee, MemberAccessNode)
+    self.assertEqual(call_expr.callee.member, "get_x")
+
 
 if __name__ == "__main__":
   unittest.main()
