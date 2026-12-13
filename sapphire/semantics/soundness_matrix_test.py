@@ -3111,6 +3111,32 @@ class TestSoundnessMatrix(unittest.TestCase):
       "Cannot pass non-lvalue",
     )
 
+  def test_sem40_fstring_interpolation_type_validation(self):
+    """SEM-40: f-strings reject wrapped structs, Arena, Coroutine, WeakRef, Function, void."""
+    for bad in (
+      'struct Pt { var x: int = 1; }\nfunc main() { let s = f"{Ref(Pt {})}"; }',
+      'struct Pt { var x: int = 1; }\nfunc main() { let p: Pt? = Pt {}; let s = f"{p}"; }',
+      'func noop() {}\nfunc main() { let s = f"{noop()}"; }',
+      'func main() { var a = Arena(); let s = f"{a}"; }',
+      'func gen(): Coroutine<int> { yield 1; }\nfunc main() { let c = gen(); let s = f"{c}"; }',
+      'func main() { let sr = SharedRef(1); let w = sr.downgrade(); let s = f"{w}"; }',
+      'func f(): int { return 1; }\nfunc main() { let s = f"{f}"; }',
+    ):
+      self._assert_compile_error(bad, "Cannot interpolate")
+
+    # Positive: Ref<int>, SharedRef<int>, int?, [int] remain valid
+    self._assert_compiles(
+      """
+      func main() {
+        let r = Ref(42);
+        let sr = SharedRef(99);
+        let opt: int? = none;
+        let arr = [1, 2];
+        let s = f"{r} {sr} {opt} {arr}";
+      }
+      """
+    )
+
 
 if __name__ == "__main__":
   unittest.main()

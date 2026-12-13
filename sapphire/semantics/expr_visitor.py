@@ -77,6 +77,16 @@ class ExprVisitorMixin(_TypeCheckerBase):
     return NoneType()
 
   def visit_InterpolatedStringNode(self, node: InterpolatedStringNode) -> Type:
+    from sapphire.semantics.symbol_table import (
+      ArenaType,
+      CoroutineType,
+      ModuleType,
+      OptionalType,
+      RefType,
+      SharedRefType,
+      WeakRefType,
+    )
+
     for part in node.parts:
       t = self.visit(part)
       if self._is_type_expression(part):
@@ -89,11 +99,28 @@ class ExprVisitorMixin(_TypeCheckerBase):
           "Cannot interpolate 'void' expression into string.",
           node=part,
         )
-      elif isinstance(t, StructType):
-        self.error(
-          f"Cannot interpolate struct type '{t.name}' directly into string."
-          " Call a string conversion method explicitly."
-        )
+      else:
+        unwrapped = t
+        while isinstance(unwrapped, (OptionalType, RefType, SharedRefType)):
+          unwrapped = (
+            unwrapped.base_type
+            if isinstance(unwrapped, OptionalType)
+            else unwrapped.inner_type
+          )
+        if isinstance(unwrapped, StructType):
+          self.error(
+            f"Cannot interpolate struct type '{unwrapped.name}' directly into "
+            "string. Call a string conversion method explicitly.",
+            node=part,
+          )
+        elif isinstance(
+          unwrapped,
+          (ArenaType, CoroutineType, WeakRefType, FunctionType, ModuleType),
+        ):
+          self.error(
+            f"Cannot interpolate value of type '{t}' directly into string.",
+            node=part,
+          )
     return StringType()
 
   def visit_IdentifierNode(self, node: IdentifierNode) -> Type:
