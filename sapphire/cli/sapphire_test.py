@@ -1128,6 +1128,39 @@ class SapphireCLITest(unittest.TestCase):
     ):
       self.assertEqual(_find_lua_binary(), "/usr/bin/lua5.1")
 
+  def test_no_sourcemap_hyphen_flag_and_dev_exec_env(self):
+    """Verifies --no-sourcemap alias and --dev exec_env propagation (CLI-2)."""
+    from sapphire.cli.sapphire import _run_dev_watcher
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      sp = os.path.join(tmp_dir, "demo.sp")
+      out = os.path.join(tmp_dir, "demo.lua")
+      with open(sp, "w", encoding="utf-8") as fh:
+        fh.write("func main() {}\n")
+      with patch.object(
+        sys,
+        "argv",
+        ["sapphire", "build", sp, "-t", "lua", "-o", out, "--no-sourcemap"],
+      ):
+        with suppress_output():
+          main()
+      self.assertTrue(os.path.isfile(out))
+      self.assertFalse(os.path.exists(out + ".map"))
+
+      custom_env = {"LUA_PATH": "/custom/out/?.lua;;"}
+      with (
+        patch("subprocess.Popen") as mock_popen,
+        patch("time.sleep", side_effect=KeyboardInterrupt),
+      ):
+        mock_popen.return_value.poll.return_value = None
+        with self.assertRaises(SystemExit) as cm:
+          with suppress_output():
+            _run_dev_watcher(
+              sp, out, "lua", False, ["lua", out], exec_env=custom_env
+            )
+        self.assertEqual(cm.exception.code, 0)
+        mock_popen.assert_called_once_with(["lua", out], env=custom_env)
+
 
 if __name__ == "__main__":
   unittest.main()

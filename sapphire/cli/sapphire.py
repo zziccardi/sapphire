@@ -103,6 +103,7 @@ def _run_dev_watcher(
   sourcemap: bool,
   cmd: list[str],
   verbose: bool = False,
+  exec_env: dict[str, str] | None = None,
 ):
   """Spawns process and watches source files for live hot-reloading."""
   print(
@@ -113,11 +114,12 @@ def _run_dev_watcher(
     "[Sapphire Dev Mode] Watching for file changes... (Press Ctrl+C to stop)"
   )
 
-  exec_env = _prepare_exec_env()
-  if target in ("lua", "lua5.1", "love2d", "love"):
-    out_dir = os.path.dirname(os.path.abspath(output_file)) or "."
-    out_lua = f"{out_dir}/?.lua;{out_dir}/?/init.lua"
-    exec_env["LUA_PATH"] = f"{out_lua};{exec_env.get('LUA_PATH', ';;')}"
+  if exec_env is None:
+    exec_env = _prepare_exec_env()
+    if target in ("lua", "lua5.1", "love2d", "love"):
+      out_dir = os.path.dirname(os.path.abspath(output_file)) or "."
+      out_lua = f"{out_dir}/?.lua;{out_dir}/?/init.lua"
+      exec_env["LUA_PATH"] = f"{out_lua};{exec_env.get('LUA_PATH', ';;')}"
   proc = subprocess.Popen(cmd, env=exec_env)
   watch_files = _collect_sp_watch_files(source_file)
 
@@ -271,7 +273,13 @@ def run_command(args):
       cmd = [love_bin, run_dir]
       if dev_mode:
         _run_dev_watcher(
-          source_file, output_file, target, sourcemap, cmd, verbose=verbose
+          source_file,
+          output_file,
+          target,
+          sourcemap,
+          cmd,
+          verbose=verbose,
+          exec_env=exec_env,
         )
         return
       if verbose:
@@ -296,7 +304,13 @@ def run_command(args):
 
     if dev_mode:
       _run_dev_watcher(
-        source_file, output_file, target, sourcemap, cmd, verbose=verbose
+        source_file,
+        output_file,
+        target,
+        sourcemap,
+        cmd,
+        verbose=verbose,
+        exec_env=exec_env,
       )
     else:
       result = subprocess.run(cmd, env=exec_env)
@@ -803,7 +817,9 @@ def main():
     help="Enable development mode with in-place hot-reloading",
   )
   build_parser.add_argument(
+    "--no-sourcemap",
     "--no_sourcemap",
+    dest="no_sourcemap",
     action="store_true",
     help="Disable source map generation (.lua.map) for Lua targets",
   )
@@ -836,7 +852,9 @@ def main():
     help="Enable development mode with file watching and live hot-reloading",
   )
   run_parser.add_argument(
+    "--no-sourcemap",
     "--no_sourcemap",
+    dest="no_sourcemap",
     action="store_true",
     help="Disable source map generation (.lua.map) for Lua targets",
   )
@@ -869,7 +887,9 @@ def main():
     "--filter", help="Filter tests by substring matching test name"
   )
   test_parser.add_argument(
+    "--no-sourcemap",
     "--no_sourcemap",
+    dest="no_sourcemap",
     action="store_true",
     help="Disable source map generation (.lua.map) for Lua targets",
   )
