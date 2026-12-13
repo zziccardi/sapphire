@@ -332,7 +332,11 @@ class HoverProvider:
     ast_decl = node_type.ast_decl
     if not ast_decl and isinstance(node, (FuncDeclNode, TraitMemberNode)):
       ast_decl = node
-    if not ast_decl and uri in ls.symbol_table_cache:
+    if (
+      not ast_decl
+      and category in ("function", "exported function")
+      and uri in ls.symbol_table_cache
+    ):
       target_sym = ls.symbol_table_cache[uri].lookup(node_name)
       if target_sym is not None:
         ast_decl = target_sym.ast_decl

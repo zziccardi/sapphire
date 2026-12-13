@@ -228,6 +228,34 @@ class TestHoverProvider(unittest.TestCase):
     self.assertIn("@arena_safe", res.contents.value)
     self.assertIn("proto", res.contents.value)
 
+  def test_method_hover_does_not_leak_toplevel_function_defaults(self):
+    from unittest.mock import MagicMock
+
+    from sapphire.lsp.server import SapphireLanguageServer, validate_source
+    from testing.test_utils import FakeWorkspace
+
+    ls = SapphireLanguageServer("test-lsp", "0.1.0", workspace=FakeWorkspace())
+    ls.text_document_publish_diagnostics = MagicMock()
+    doc_uri = "file:///split_hover.sp"
+    code = (
+      "func split(a: int = 111, b: int = 999): int { return a + b; }\n"
+      'func main() { let parts = "a,b".split(","); }\n'
+    )
+    ls.workspace.put_document(doc_uri, code)
+    validate_source(ls, doc_uri, code)
+    col = code.splitlines()[1].index(".split") + 1
+    res = HoverProvider.provide_hover(
+      ls,
+      HoverParams(
+        text_document=TextDocumentIdentifier(uri=doc_uri),
+        position=Position(line=1, character=col),
+      ),
+    )
+    self.assertIsNotNone(res)
+    assert res is not None
+    self.assertNotIn("999", res.contents.value)
+    self.assertNotIn("111", res.contents.value)
+
 
 if __name__ == "__main__":
   unittest.main()
