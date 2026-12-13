@@ -154,7 +154,7 @@ class HoverProvider:
           else method_obj
         )
 
-    if not node_type and isinstance(node, VarDeclNode):
+    if not node_type and isinstance(node, (VarDeclNode, HeaderBindingNode)):
       matched_name = cls._match_binding_name(node, line, col)
       if matched_name and matched_name in node.binding_types:
         node_type = node.binding_types[matched_name]

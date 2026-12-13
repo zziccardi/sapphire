@@ -256,6 +256,48 @@ class TestHoverProvider(unittest.TestCase):
     self.assertNotIn("999", res.contents.value)
     self.assertNotIn("111", res.contents.value)
 
+  def test_multi_binding_if_header_hover(self):
+    from unittest.mock import MagicMock
+
+    from sapphire.lsp.server import SapphireLanguageServer, validate_source
+    from testing.test_utils import FakeWorkspace
+
+    ls = SapphireLanguageServer("test-lsp", "0.1.0", workspace=FakeWorkspace())
+    ls.text_document_publish_diagnostics = MagicMock()
+    doc_uri = "file:///header_bind_hover.sp"
+    code = (
+      "struct Foo { var id: int = 1; }\n"
+      "func pair(): int?, Foo? { return 1, Foo {}; }\n"
+      "func main() {\n"
+      "  if let a, b = pair(); a != none {\n"
+      "    let x = b?.id;\n"
+      "  }\n"
+      "}\n"
+    )
+    ls.workspace.put_document(doc_uri, code)
+    validate_source(ls, doc_uri, code)
+    line3 = code.splitlines()[3]
+    res_a = HoverProvider.provide_hover(
+      ls,
+      HoverParams(
+        text_document=TextDocumentIdentifier(uri=doc_uri),
+        position=Position(line=3, character=line3.index("a,")),
+      ),
+    )
+    res_b = HoverProvider.provide_hover(
+      ls,
+      HoverParams(
+        text_document=TextDocumentIdentifier(uri=doc_uri),
+        position=Position(line=3, character=line3.index("b =")),
+      ),
+    )
+    self.assertIsNotNone(res_a)
+    self.assertIsNotNone(res_b)
+    assert res_a is not None and res_b is not None
+    self.assertIn("`int?`", res_a.contents.value)
+    self.assertNotIn("Foo", res_a.contents.value)
+    self.assertIn("`Foo?`", res_b.contents.value)
+
 
 if __name__ == "__main__":
   unittest.main()
