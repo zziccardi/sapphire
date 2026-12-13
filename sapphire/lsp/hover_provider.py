@@ -448,6 +448,12 @@ class HoverProvider:
           "Exposes a function to the host runtime environment under the name "
           "given as the argument."
         )
+      elif ann_name == "arena_safe":
+        markdown_text = (
+          f"**(annotation)** `{ann_display}`\n\n"
+          "Marks a trait as safe for implementation by arena-allocated `proto` "
+          "types or structs holding arena references."
+        )
       else:
         markdown_text = f"**(annotation)** `{ann_display}`"
       return Hover(

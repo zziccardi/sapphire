@@ -496,6 +496,27 @@ class TestSignatureProvider(unittest.TestCase):
     _, _, ok_m_miss = resolve_member_chain(None, mod, ["missing"], st_tbl)
     self.assertFalse(ok_m_miss)
 
+  def test_annotation_completion_text_edit_and_arena_safe(self):
+    uri = "file:///ann_test.sp"
+    code = "@a\ntrait Drawable {}\n"
+    ls = _make_ls(uri, code)
+    res = CompletionProvider.provide_completion(
+      ls,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=0, character=2),
+      ),
+    )
+    by_label = {item.label: item for item in res.items}
+    self.assertIn("@arena_safe", by_label)
+    self.assertIn("@extern", by_label)
+    edit = by_label["@arena_safe"].text_edit
+    self.assertIsNotNone(edit)
+    assert edit is not None
+    self.assertEqual(edit.range.start.character, 0)
+    self.assertEqual(edit.range.end.character, 2)
+    self.assertEqual(edit.new_text, "@arena_safe")
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -4,13 +4,23 @@ import re
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from lsprotocol.types import CompletionItem, CompletionList, CompletionParams
+from lsprotocol.types import (
+  CompletionItem,
+  CompletionList,
+  CompletionParams,
+  Position,
+  Range,
+  TextEdit,
+)
 
 from sapphire.lsp.definition_provider import (
   _line_in_node_span,
   find_local_decl,
 )
-from sapphire.lsp.semantic_tokens import utf16_to_codepoint
+from sapphire.lsp.semantic_tokens import (
+  codepoint_span_to_utf16,
+  utf16_to_codepoint,
+)
 from sapphire.parser.ast import (
   ASTNode,
   BlockNode,
@@ -326,8 +336,8 @@ def get_scope_completion_items(
   # 3. Sapphire Keywords & Annotations
   for kw in _KEYWORDS:
     add_item(kw, 14, f"(keyword) {kw}")
-  add_item("@extern", 15, "(annotation) @extern")
-  add_item("@export", 15, "(annotation) @export")
+  for ann in ("@extern", "@export", "@arena_safe", "@test", "@on_reload"):
+    add_item(ann, 15, f"(annotation) {ann}")
 
   # 4. Document Text Word Extraction Fallback
   try:
@@ -580,6 +590,27 @@ class CompletionProvider:
       TypeError,
     ):  # pragma: no cover
       pass
+
+    ann_match = re.search(r"@([a-zA-Z0-9_]*)$", line_text[:col])
+    if ann_match:
+      at_cp = ann_match.start()
+      at_u16, span_u16 = codepoint_span_to_utf16(
+        line_text, at_cp, col - at_cp
+      )
+      edit_range = Range(
+        start=Position(line=line - 1, character=at_u16),
+        end=Position(line=line - 1, character=at_u16 + span_u16),
+      )
+      ann_items = [
+        CompletionItem(
+          label=ann,
+          kind=15,
+          detail=f"(annotation) {ann}",
+          text_edit=TextEdit(range=edit_range, new_text=ann),
+        )
+        for ann in ("@extern", "@export", "@arena_safe", "@test", "@on_reload")
+      ]
+      return CompletionList(is_incomplete=False, items=ann_items)
 
     dot_match = re.search(
       r"([a-zA-Z_][a-zA-Z0-9_]*(?:\s*\.\s*[a-zA-Z_][a-zA-Z0-9_]*)*)"

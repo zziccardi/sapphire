@@ -204,6 +204,30 @@ class TestHoverProvider(unittest.TestCase):
     self.assertIn("`msg`", res_mv.contents.value)
     self.assertIn("`String`", res_mv.contents.value)
 
+  def test_arena_safe_annotation_hover(self):
+    from unittest.mock import MagicMock
+
+    from sapphire.lsp.server import SapphireLanguageServer, validate_source
+    from testing.test_utils import FakeWorkspace
+
+    ls = SapphireLanguageServer("test-lsp", "0.1.0", workspace=FakeWorkspace())
+    ls.text_document_publish_diagnostics = MagicMock()
+    doc_uri = "file:///arena_safe_hover.sp"
+    code = "@arena_safe\ntrait Renderable {\n  func draw();\n}\n"
+    ls.workspace.put_document(doc_uri, code)
+    validate_source(ls, doc_uri, code)
+    res = HoverProvider.provide_hover(
+      ls,
+      HoverParams(
+        text_document=TextDocumentIdentifier(uri=doc_uri),
+        position=Position(line=0, character=3),
+      ),
+    )
+    self.assertIsNotNone(res)
+    assert res is not None
+    self.assertIn("@arena_safe", res.contents.value)
+    self.assertIn("proto", res.contents.value)
+
 
 if __name__ == "__main__":
   unittest.main()
