@@ -1194,6 +1194,74 @@ func test_spoof_stdout() {
       found = find_sp_files(tmp_dir)
       self.assertEqual(found, [good])
 
+  def test_json_records_emitted_on_runner_crash_and_missing_lua(self):
+    """Verifies --json emits failure records on Python crash and missing Lua."""
+    import io
+    import json
+    from contextlib import redirect_stderr, redirect_stdout
+    from unittest.mock import MagicMock, patch
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      exit_sp = os.path.join(tmp_dir, "early_exit_test.sp")
+      with open(exit_sp, "w", encoding="utf-8") as fh:
+        fh.write(
+          "import std.os as os;\n"
+          "@test\n"
+          "func test_exit() { os.exit(0); }\n"
+        )
+      buf = io.StringIO()
+      with redirect_stdout(buf):
+        rc = run_tests(exit_sp, target="python", json_output=True)
+      self.assertEqual(rc, 1)
+      payload = json.loads(buf.getvalue())
+      self.assertEqual(payload["failed"], 1)
+      self.assertEqual(len(payload["tests"]), 1)
+      self.assertEqual(payload["tests"][0]["status"], "fail")
+
+      # Non-zero exit code after writing passing result_json
+      ok_sp = os.path.join(tmp_dir, "ok_test.sp")
+      with open(ok_sp, "w", encoding="utf-8") as fh:
+        fh.write("@test\nfunc test_ok() {}\n")
+      real_run = subprocess.run
+
+      def _fake_nonzero_run(cmd, *args, **kwargs):
+        res = real_run(cmd, *args, **kwargs)
+        fake = MagicMock(
+          returncode=2, stdout=res.stdout, stderr="boom after pass"
+        )
+        return fake
+
+      buf2 = io.StringIO()
+      err2 = io.StringIO()
+      with (
+        patch("sapphire.cli.test_runner.subprocess.run", _fake_nonzero_run),
+        redirect_stdout(buf2),
+        redirect_stderr(err2),
+      ):
+        rc2 = run_tests(ok_sp, target="python", json_output=True)
+      self.assertEqual(rc2, 1)
+      payload2 = json.loads(buf2.getvalue())
+      self.assertEqual(payload2["failed"], 1)
+      self.assertTrue(
+        any(t["status"] == "fail" for t in payload2["tests"]),
+        payload2["tests"],
+      )
+
+      # Missing Lua binary
+      buf3 = io.StringIO()
+      err3 = io.StringIO()
+      with (
+        patch("sapphire.cli.test_runner.find_lua_binary", return_value=None),
+        redirect_stdout(buf3),
+        redirect_stderr(err3),
+      ):
+        rc3 = run_tests(ok_sp, target="lua", json_output=True)
+      self.assertEqual(rc3, 1)
+      payload3 = json.loads(buf3.getvalue())
+      self.assertEqual(payload3["failed"], 1)
+      self.assertEqual(len(payload3["tests"]), 1)
+      self.assertEqual(payload3["tests"][0]["status"], "fail")
+
 
 if __name__ == "__main__":
   unittest.main()

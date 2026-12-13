@@ -702,13 +702,22 @@ def run_tests_python(
     if stderr_text:  # pragma: no cover
       print(stderr_text, file=sys.stderr)
 
-    if not os.path.isfile(result_json):  # pragma: no cover
+    if not os.path.isfile(result_json):
       msg = (
         stderr_text or f"Python test runner exited with code {res.returncode}"
       )
       print(f"[ FAIL ] {os.path.basename(sp_file)} (failed to load module)")
       for line in msg.splitlines():
         print(f"  {line}")
+      if records_out is not None:
+        records_out.append(
+          {
+            "status": "fail",
+            "name": f"{os.path.basename(sp_file)} (failed to load module)",
+            "file": sp_file,
+            "details": [ln.strip() for ln in msg.splitlines() if ln.strip()],
+          }
+        )
       return 0, 1, [f"Failed to execute transpiled test module: {msg}"]
 
     with open(result_json, encoding="utf-8") as f:
@@ -717,13 +726,22 @@ def run_tests_python(
     passed, failed, logs = _report_python_test_results(
       sp_file, payload, records_out=records_out
     )
-    if res.returncode != 0 and failed == 0:  # pragma: no cover
+    if res.returncode != 0 and failed == 0:
       failed = 1
       crash_msg = (
         f"Python test runner exited unexpectedly with code {res.returncode}"
         + (f": {stderr_text}" if stderr_text else "")
       )
       print(f"[ FAIL ] {os.path.basename(sp_file)} ({crash_msg})")
+      if records_out is not None:
+        records_out.append(
+          {
+            "status": "fail",
+            "name": f"{os.path.basename(sp_file)} (runner crashed)",
+            "file": sp_file,
+            "details": [crash_msg],
+          }
+        )
       logs.append(crash_msg)
     return passed, failed, logs
 
@@ -1257,7 +1275,7 @@ def run_tests_lua(
       return 0, 1, [f"Transpilation failed: {e}"]
 
     lua_bin = find_lua_binary()
-    if not lua_bin:  # pragma: no cover
+    if not lua_bin:
       print(
         "Error: Lua interpreter ('lua', 'luajit', or 'lua5.1') not found in"
         " PATH.",
@@ -1267,6 +1285,20 @@ def run_tests_lua(
         f"[ FAIL ] {os.path.basename(sp_file)} (Lua interpreter not found in"
         f" PATH)"
       )
+      if records_out is not None:
+        records_out.append(
+          {
+            "status": "fail",
+            "name": (
+              f"{os.path.basename(sp_file)} (Lua interpreter not found)"
+            ),
+            "file": sp_file,
+            "details": [
+              "Lua interpreter ('lua', 'luajit', or 'lua5.1') not found in"
+              " PATH."
+            ],
+          }
+        )
       return 0, 1, ["Lua interpreter not found"]
 
     result_json = os.path.join(tmp_dir, f"{stem}.result.json")
