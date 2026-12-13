@@ -6,6 +6,7 @@ format required
 by the Language Server Protocol.
 """
 
+import os
 from dataclasses import fields as dataclass_fields
 from typing import Any
 
@@ -188,6 +189,7 @@ class SemanticTokensTypeChecker(TypeChecker):
     self.current_trait: TraitType | None = None
     self.current_enum: EnumType | None = None
     self._in_monomorphization: bool = False
+    self._related_file_lines_cache: dict[str, list[str] | None] = {}
 
   def visit(self, node: ASTNode | None) -> Any:
     old_node = self.current_node
@@ -225,6 +227,33 @@ class SemanticTokensTypeChecker(TypeChecker):
     if node and res:
       self.node_types[node] = res
     return res
+
+  def _lines_for_related_file(
+    self, rel_file_path: str | None, doc_lines: list[str] | None
+  ) -> list[str] | None:
+    if rel_file_path is None:
+      return doc_lines
+    norm_rel = os.path.normcase(os.path.abspath(rel_file_path))
+    if self.source_file_path is not None and norm_rel == os.path.normcase(
+      os.path.abspath(self.source_file_path)
+    ):
+      return doc_lines
+    if norm_rel in self._related_file_lines_cache:
+      return self._related_file_lines_cache[norm_rel]
+    overrides = getattr(self, "source_overrides", None)
+    if isinstance(overrides, dict):
+      for path_key, text in overrides.items():
+        if os.path.normcase(os.path.abspath(path_key)) == norm_rel:
+          lines = text.splitlines()
+          self._related_file_lines_cache[norm_rel] = lines
+          return lines
+    try:
+      with open(rel_file_path, encoding="utf-8") as fh:
+        lines = fh.read().splitlines()
+    except OSError:
+      lines = None
+    self._related_file_lines_cache[norm_rel] = lines
+    return lines
 
   def _span_to_lsp_range(
     self,
@@ -279,11 +308,7 @@ class SemanticTokensTypeChecker(TypeChecker):
     if related:
       rel_entries: list[dict[str, Any]] = []
       for rel in related:
-        rel_lines = (
-          doc_lines
-          if (rel.file_path is None or rel.file_path == self.source_file_path)
-          else None
-        )
+        rel_lines = self._lines_for_related_file(rel.file_path, doc_lines)
         rel_entries.append(
           {
             "message": rel.message,

@@ -795,6 +795,76 @@ class TestSemanticTokens(unittest.TestCase):
     )
     self.assertEqual(encoded, [0, 2, 4, 7, 0])
 
+  def test_lsp17_cross_file_related_span_utf16(self):
+    """Cross-file diagnostic related spans convert codepoints to UTF-16."""
+    from sapphire.common.diagnostics import RelatedSpan
+
+    other_line = 'let icon = "🚀"; let target = 1;'
+    cp_col = other_line.index("target")
+    expected_u16 = len(other_line[:cp_col].encode("utf-16-le")) // 2
+    self.assertGreater(expected_u16, cp_col)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      main_path = os.path.join(tmpdir, "main.sp")
+      other_path = os.path.join(tmpdir, "other.sp")
+      override_path = os.path.join(tmpdir, "override.sp")
+      missing_path = os.path.join(tmpdir, "missing.sp")
+      with open(other_path, "w", encoding="utf-8") as fh:
+        fh.write(other_line + "\n")
+
+      checker = SemanticTokensTypeChecker(
+        doc_text=other_line + "\n",
+        source_file_path=main_path,
+        source_overrides={override_path: other_line + "\n"},
+      )
+      non_norm_main = os.path.join(tmpdir, ".", "main.sp")
+      checker.error(
+        "boom",
+        related=[
+          RelatedSpan(
+            message="disk file",
+            file_path=other_path,
+            line=1,
+            column=cp_col,
+            length=6,
+          ),
+          RelatedSpan(
+            message="disk file cached",
+            file_path=other_path,
+            line=1,
+            column=cp_col,
+            length=6,
+          ),
+          RelatedSpan(
+            message="override file",
+            file_path=override_path,
+            line=1,
+            column=cp_col,
+            length=6,
+          ),
+          RelatedSpan(
+            message="same file non-normalized",
+            file_path=non_norm_main,
+            line=1,
+            column=cp_col,
+            length=6,
+          ),
+          RelatedSpan(
+            message="missing file",
+            file_path=missing_path,
+            line=1,
+            column=cp_col,
+            length=6,
+          ),
+        ],
+      )
+      related = checker.lsp_errors[-1]["related"]
+      self.assertEqual(related[0]["range"]["start"]["character"], expected_u16)
+      self.assertEqual(related[1]["range"]["start"]["character"], expected_u16)
+      self.assertEqual(related[2]["range"]["start"]["character"], expected_u16)
+      self.assertEqual(related[3]["range"]["start"]["character"], expected_u16)
+      self.assertEqual(related[4]["range"]["start"]["character"], cp_col)
+
 
 
 
