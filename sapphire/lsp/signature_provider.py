@@ -308,29 +308,32 @@ class SignatureProvider:
     method_name = parts[-1]
     ast = ls.ast_cache.get(uri)
 
-    # Check imported module exports first (`math.sqrt(`, `mod.Struct(`).
-    mod_sym = sym_table.lookup(root_name)
+    receiver_type = None
+    local_decl = (
+      _find_local_decl(ast, root_name, line)
+      if ast is not None and root_name != "self"
+      else None
+    )
+    if root_name == "self":
+      receiver_type = _find_enclosing_impl_struct(ast, sym_table, line)
+    elif local_decl is not None:
+      if (
+        isinstance(local_decl, (VarDeclNode, HeaderBindingNode))
+        and root_name in local_decl.binding_types
+      ):
+        receiver_type = local_decl.binding_types[root_name]
+      else:
+        receiver_type = node_types.get(local_decl)
+
+    # Check imported module exports when no local binding shadows root_name.
+    mod_sym = sym_table.lookup(root_name) if local_decl is None else None
     if isinstance(mod_sym, ModuleSymbol) and not hops:
       func_type = cls._resolve_module_export_callable(mod_sym, method_name)
       return func_type, method_name
 
-    receiver_type = None
     active_mod_sym: ModuleSymbol | None = (
       mod_sym if isinstance(mod_sym, ModuleSymbol) else None
     )
-    if root_name == "self":
-      receiver_type = _find_enclosing_impl_struct(ast, sym_table, line)
-
-    if receiver_type is None and ast is not None:
-      decl_node = _find_local_decl(ast, root_name, line)
-      if decl_node is not None:
-        if (
-          isinstance(decl_node, (VarDeclNode, HeaderBindingNode))
-          and root_name in decl_node.binding_types
-        ):
-          receiver_type = decl_node.binding_types[root_name]
-        else:
-          receiver_type = node_types.get(decl_node)
 
     if receiver_type is None and node_types:
       min_dist = float("inf")

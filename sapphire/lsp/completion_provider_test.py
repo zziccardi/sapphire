@@ -739,6 +739,65 @@ class TestSignatureProvider(unittest.TestCase):
     )
     self.assertIn("p", [i.label for i in comp_lam.items])
 
+  def test_local_var_shadowing_imported_module(self):
+    from lsprotocol.types import DefinitionParams
+
+    from sapphire.lsp.definition_provider import DefinitionProvider
+
+    uri = "file:///shadow_mod.sp"
+    base_code = (
+      "import std.math;\n"
+      "struct Sub { var v: int = 1; }\n"
+      "struct MyCalc { var sub: Sub = Sub {}; }\n"
+      "impl MyCalc {\n"
+      "  func add(a: int, b: int): int { return a + b; }\n"
+      "}\n"
+      "func demo(): int {\n"
+      "  let math = MyCalc {};\n"
+      "  let x = math.sub.v;\n"
+      "  return math.add(1, 2);\n"
+      "}\n"
+    )
+    ls = _make_ls(uri, base_code)
+    lines = base_code.splitlines()
+
+    # Definition on `math.add` jumps to MyCalc.add (line 4), not std.math
+    def_add = DefinitionProvider.provide_definition(
+      ls,
+      DefinitionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=9, character=lines[9].index("add")),
+      ),
+    )
+    self.assertIsNotNone(def_add)
+    assert def_add is not None
+    self.assertEqual(def_add.range.start.line, 4)
+
+    # Dot-completion on `math.sub.` returns `v`
+    _edit_doc(ls, uri, base_code.replace("math.sub.v", "math.sub."))
+    comp = CompletionProvider.provide_completion(
+      ls,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=8, character=19),
+      ),
+    )
+    self.assertIn("v", [i.label for i in comp.items])
+
+    # Signature help on `math.add(1, ` resolves MyCalc.add
+    _edit_doc(ls, uri, base_code.replace("math.add(1, 2)", "math.add(1, "))
+    sig = SignatureProvider.provide_signature_help(
+      ls,
+      SignatureHelpParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=9, character=21),
+      ),
+    )
+    self.assertIsNotNone(sig)
+    assert sig is not None
+    self.assertIn("b: int", sig.signatures[0].label)
+    self.assertEqual(sig.active_parameter, 1)
+
 
 if __name__ == "__main__":
   unittest.main()

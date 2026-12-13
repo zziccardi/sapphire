@@ -626,7 +626,8 @@ class CompletionProvider:
 
     active_mod_sym: ModuleSymbol | None = (
       sym_table.lookup(root_name)
-      if sym_table is not None
+      if (receiver_type is None or isinstance(receiver_type, ModuleType))
+      and sym_table is not None
       and isinstance(sym_table.lookup(root_name), ModuleSymbol)
       else None
     )

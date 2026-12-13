@@ -58,6 +58,7 @@ from sapphire.semantics.module_resolver import (
 from sapphire.semantics.symbol_table import (
   EnumType,
   ModuleSymbol,
+  ModuleType,
   OptionalType,
   RefType,
   SharedRefType,
@@ -372,12 +373,13 @@ class DefinitionProvider:
     enum).
     """
     target_ast: ASTNode | None = None
-    if isinstance(node.receiver, IdentifierNode):
+    receiver_type = node_types.get(node.receiver)
+    if isinstance(node.receiver, IdentifierNode) and (
+      receiver_type is None or isinstance(receiver_type, ModuleType)
+    ):
       sym = sym_table.lookup(node.receiver.name)
       if isinstance(sym, ModuleSymbol):
         target_ast = cls._resolve_module_export_ast(ls, sym, node.member)
-
-    receiver_type = node_types.get(node.receiver)
     if (
       not target_ast
       and not receiver_type
