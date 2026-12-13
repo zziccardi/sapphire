@@ -744,6 +744,22 @@ class TestTypeCheckerCoroutines(TypeCheckerTestBase, unittest.TestCase):
     }
     """)
 
+  def test_sem36_multi_return_coroutine_not_treated_as_generator(self):
+    """SEM-36: multi-return (int, Coroutine<int>) requires explicit return and rejects yield."""
+    with self.assertRaises(SemanticError) as ctx_miss:
+      self._check("func make_pair(): int, Coroutine<int> {}")
+    self.assertIn("does not return a value", str(ctx_miss.exception))
+
+    with self.assertRaises(SemanticError) as ctx_yield:
+      self._check("func make_pair(): int, Coroutine<int> { yield 1; }")
+    self.assertIn("Cannot yield", str(ctx_yield.exception))
+
+    # Valid multi-return returning a coroutine handle
+    self._check("""
+    func gen(): Coroutine<int> { yield 1; }
+    func make_pair(): int, Coroutine<int> { return 1, gen(); }
+    """)
+
 
 if __name__ == "__main__":
   unittest.main()

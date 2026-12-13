@@ -121,7 +121,8 @@ def is_coroutine_func(node: ASTNode | None) -> bool:
     return False
   func_node = node.func_decl if isinstance(node, ImplMemberNode) else node
   if isinstance(func_node, (FuncDeclNode, TraitMemberNode, FunctionTypeNode)):
-    for t in func_node.return_types:
+    if len(func_node.return_types) == 1:
+      t = func_node.return_types[0]
       if isinstance(t, BasicTypeNode) and t.name == "Coroutine":
         return True
   elif isinstance(func_node, LambdaNode):

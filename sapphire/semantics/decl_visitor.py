@@ -481,7 +481,7 @@ class DeclVisitorMixin(_TypeCheckerBase):
     ret_types = func_type.return_types
     if not ret_types:
       return
-    if any(isinstance(t, CoroutineType) for t in ret_types):
+    if len(ret_types) == 1 and isinstance(ret_types[0], CoroutineType):
       return
     if not self._block_always_returns(func_decl.body):
       ret_desc = (

@@ -1025,8 +1025,8 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
         )
 
     expected_ret_types = self.current_function.return_types
-    if expected_ret_types and any(
-      isinstance(t, CoroutineType) for t in expected_ret_types
+    if len(expected_ret_types) == 1 and isinstance(
+      expected_ret_types[0], CoroutineType
     ):
       if node.expressions:
         self.error(
@@ -1141,8 +1141,11 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
       return
 
     expected_ret_types = self.current_function.return_types
-    coro_type = next(
-      (t for t in expected_ret_types if isinstance(t, CoroutineType)), None
+    coro_type = (
+      expected_ret_types[0]
+      if len(expected_ret_types) == 1
+      and isinstance(expected_ret_types[0], CoroutineType)
+      else None
     )
     if not coro_type:
       ret_desc = expected_ret_types[0] if expected_ret_types else "void"
