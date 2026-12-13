@@ -817,7 +817,9 @@ class DeclarationPass:
     ) or checker.symbol_table.lookup_type(decl.name):
       checker.error(f"Redefinition of identifier '{decl.name}'.", node=decl)
       return
-    DeclarationPass._validate_unique_type_params(checker, decl.type_params, decl)
+    DeclarationPass._validate_unique_type_params(
+      checker, decl.type_params, decl
+    )
     is_arena_safe = any(a.name == "arena_safe" for a in decl.annotations)
     trait_type = TraitType(
       decl.name,
@@ -984,7 +986,9 @@ class DeclarationPass:
         code="E_DUPLICATE_SYMBOL",
       )
       return
-    DeclarationPass._validate_unique_type_params(checker, decl.type_params, decl)
+    DeclarationPass._validate_unique_type_params(
+      checker, decl.type_params, decl
+    )
     DeclarationPass.validate_parameter_defaults(checker, decl.parameters)
     DeclarationPass.validate_parameter_types(
       checker, decl.parameters, decl.name
@@ -1141,7 +1145,7 @@ class DeclarationPass:
             checker.symbol_table.define(name, sym)
             alias_progress = True
 
-    # Pass 1b: Register traits (now able to reference all structs/enums/aliases).
+    # Pass 1b: Register traits (now able to reference structs/enums/aliases).
     for decl in valid_decls:
       if isinstance(decl, TraitDeclNode):
         DeclarationPass._declare_trait_global(checker, decl)

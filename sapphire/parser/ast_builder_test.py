@@ -1372,9 +1372,9 @@ class TestASTBuilder(unittest.TestCase):
     import subprocess
     import sys
 
+    from sapphire.cli.test_runner import find_lua_binary
     from sapphire.code_gen.lua_transpiler import LuaTranspiler
     from sapphire.code_gen.python_transpiler import PythonTranspiler
-    from sapphire.cli.test_runner import find_lua_binary
     from sapphire.semantics.type_checker import TypeChecker
 
     src = (

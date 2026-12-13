@@ -677,8 +677,11 @@ _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
   ),
 )
 
-_COMPILED_CLASSIFICATION_RULES: tuple[tuple[re.Pattern[str], ErrorCode], ...] = (
-  tuple((_compile_rule_pattern(needles), code) for needles, code in _CLASSIFICATION_RULES)
+_COMPILED_CLASSIFICATION_RULES: tuple[
+  tuple[re.Pattern[str], ErrorCode], ...
+] = tuple(
+  (_compile_rule_pattern(needles), code)
+  for needles, code in _CLASSIFICATION_RULES
 )
 
 
