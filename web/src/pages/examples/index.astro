@@ -105,6 +105,47 @@ const renderedExamples = await Promise.all(
                 >
                   Source
                 </a>
+                <button
+                  type="button"
+                  data-expand-btn={ex.slug}
+                  aria-expanded="false"
+                  aria-label={`Expand ${ex.title} code`}
+                  title="Expand code"
+                  class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-subtle)] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                >
+                  <svg
+                    data-expand-icon
+                    class="h-4 w-4"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <polyline points="15 3 21 3 21 9" />
+                    <polyline points="9 21 3 21 3 15" />
+                    <line x1="21" y1="3" x2="14" y2="10" />
+                    <line x1="3" y1="21" x2="10" y2="14" />
+                  </svg>
+                  <svg
+                    data-collapse-icon
+                    class="hidden h-4 w-4"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <polyline points="4 14 10 14 10 20" />
+                    <polyline points="20 10 14 10 14 4" />
+                    <line x1="14" y1="10" x2="21" y2="3" />
+                    <line x1="3" y1="21" x2="10" y2="14" />
+                  </svg>
+                </button>
               </div>
             </div>
 
@@ -151,6 +192,7 @@ const renderedExamples = await Promise.all(
                   id={`ex-panel-${ex.slug}-source`}
                   aria-labelledby={`ex-tab-${ex.slug}-source`}
                   data-ex-tab-panel="source"
+                  data-example-code
                   class="max-h-[28rem] overflow-y-auto rounded-xl"
                 >
                   <div set:html={ex.html} />
@@ -161,13 +203,14 @@ const renderedExamples = await Promise.all(
                   id={`ex-panel-${ex.slug}-generated`}
                   aria-labelledby={`ex-tab-${ex.slug}-generated`}
                   data-ex-tab-panel="generated"
+                  data-example-code
                   class="hidden max-h-[28rem] overflow-y-auto rounded-xl"
                 >
                   <div set:html={ex.previewHtml} />
                 </div>
               </div>
             ) : (
-              <div class="mt-4 max-h-[28rem] overflow-y-auto rounded-xl">
+              <div data-example-code class="mt-4 max-h-[28rem] overflow-y-auto rounded-xl">
                 <div set:html={ex.html} />
               </div>
             )}
@@ -196,6 +239,34 @@ const renderedExamples = await Promise.all(
           const cat = card.getAttribute('data-example-category');
           const visible = selected === 'All' || cat === selected;
           card.classList.toggle('hidden', !visible);
+        });
+      });
+    });
+
+    const expandBtns = document.querySelectorAll('[data-expand-btn]');
+    expandBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const card = btn.closest('article');
+        if (!card) return;
+        const expanded = btn.getAttribute('aria-expanded') === 'true';
+        const nextExpanded = !expanded;
+        btn.setAttribute('aria-expanded', String(nextExpanded));
+        const baseLabel = btn.getAttribute('aria-label') || '';
+        btn.setAttribute(
+          'aria-label',
+          nextExpanded
+            ? baseLabel.replace(/^Expand /, 'Collapse ')
+            : baseLabel.replace(/^Collapse /, 'Expand '),
+        );
+        btn.setAttribute('title', nextExpanded ? 'Collapse code' : 'Expand code');
+        const expandIcon = btn.querySelector('[data-expand-icon]');
+        const collapseIcon = btn.querySelector('[data-collapse-icon]');
+        expandIcon?.classList.toggle('hidden', nextExpanded);
+        collapseIcon?.classList.toggle('hidden', !nextExpanded);
+        const codeContainers = card.querySelectorAll('[data-example-code]');
+        codeContainers.forEach((container) => {
+          container.classList.toggle('max-h-[28rem]', !nextExpanded);
+          container.classList.toggle('overflow-y-auto', !nextExpanded);
         });
       });
     });
