@@ -106,7 +106,18 @@ For detailed task checklists, load the relevant skill on demand:
   `*_test.py` modules, use `.sp.fixture` for intentionally failing CLI fixtures,
   and register new `testing/e2e/*_test.sp` files in `testing/e2e/_expectations.py`.
   Test lifted expression constructs inside single-expression lambdas as well as
-  statements, and keep harnesses stdlib-only for CI portability.
+  statements, and keep harnesses stdlib-only for CI portability. Never hardcode
+  `"luajit"` in Python tests (CI installs `lua5.1`); resolve the runtime via
+  `shutil.which("lua5.1") or shutil.which("luajit") or shutil.which("lua")` and
+  only `skipTest` when none is on `PATH`.
+* **High-value in-process coverage**: When raising coverage or adding compiler,
+  stdlib, or LSP fixes, prioritize high-value behavioral and cross-backend
+  parity tests—never pad with trivial or no-op tests. Invoke `TypeChecker`,
+  `transpile_file`, transpilers, or stdlib helpers in-process when testing
+  `sapphire/` Python code (subprocess `sapphire run` calls do not record Python
+  coverage). Run `pipenv run coverage-ci` before pushing PRs with substantial
+  `sapphire/` changes and inspect `coverage report --precision=2` so Python 3.14
+  CI clears the `93%` gate with margin.
 * **Parallel runner & multi-target compilation invariants**:
   * Keep `run_tests(..., jobs=1)` as the default so in-process
     `unittest.mock.patch` tests remain valid; pass `-j 0` for parallel `.sp`
