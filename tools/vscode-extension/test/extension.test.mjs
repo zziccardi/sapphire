@@ -71,6 +71,10 @@ describe('extension.ts', () => {
       mockState.clientInstance.clientOptions.synchronize.fileEvents
     );
     assert.equal(context.subscriptions[1], mockState.outputChannel);
+    assert.equal(
+      mockState.clientInstance.clientOptions.outputChannel,
+      mockState.outputChannel
+    );
     assert.deepEqual(mockState.outputLines, [
       'Sapphire Language Support extension is now active!'
     ]);
@@ -101,6 +105,7 @@ describe('extension.ts', () => {
   it('should restart client when sapphire.lsp.path configuration changes', async () => {
     mockState.workspaceFolders = [{ uri: { fsPath: '/mock/workspace' } }];
     activate({ subscriptions: [] });
+    const initialChannel = mockState.outputChannel;
     mockState.config['lsp.path'] = '/custom/sapphire';
     for (const listener of mockState.configListeners) {
       listener({ affectsConfiguration: (k) => k === 'sapphire.lsp.path' });
@@ -108,6 +113,7 @@ describe('extension.ts', () => {
     await new Promise((resolve) => setTimeout(resolve, 15));
     assert.equal(mockState.stopCalled, true);
     assert.equal(mockState.clientInstance.serverOptions.run.command, '/custom/sapphire');
+    assert.equal(mockState.clientInstance.clientOptions.outputChannel, initialChannel);
   });
 
   it('should handle deactivate with active client', async () => {

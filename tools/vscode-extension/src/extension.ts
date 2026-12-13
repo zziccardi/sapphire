@@ -34,7 +34,7 @@ function stopCurrentClient(): Promise<void> {
 
 function startClient(
   watcher: vscode.FileSystemWatcher,
-  outputChannel: vscode.OutputChannel
+  outputChannel: vscode.LogOutputChannel
 ): void {
   if (disposed) {
     return;
@@ -56,6 +56,7 @@ function startClient(
 
   const clientOptions: LanguageClientOptions = {
     documentSelector: [{ scheme: 'file', language: 'sapphire' }],
+    outputChannel,
     synchronize: {
       fileEvents: watcher
     }
@@ -89,7 +90,8 @@ export function activate(context: vscode.ExtensionContext) {
   lifecycleQueue = Promise.resolve();
   const watcher = vscode.workspace.createFileSystemWatcher('**/*.sp');
   const outputChannel = vscode.window.createOutputChannel(
-    'Sapphire Language Server'
+    'Sapphire Language Server',
+    { log: true }
   );
   const configDisposable = vscode.workspace.onDidChangeConfiguration((e) => {
     if (e.affectsConfiguration('sapphire.lsp.path')) {
