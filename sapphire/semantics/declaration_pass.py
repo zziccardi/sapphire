@@ -351,6 +351,7 @@ class DeclarationPass:
             line=err_line,
             column=err_col,
             source_content=sub_code,
+            code="E_SYNTAX",
           )
         )
 

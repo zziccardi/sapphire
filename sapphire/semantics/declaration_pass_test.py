@@ -90,7 +90,7 @@ class TestDeclarationPass(unittest.TestCase):
       checker = TypeChecker(source_file_path=main_sp, source_content=main_code)
       with self.assertRaises(SemanticError) as ctx:
         checker.check(_parse_program(main_code))
-      self.assertIn("Syntax Error:", str(ctx.exception))
+      self.assertIn("Syntax Error [E_SYNTAX]:", str(ctx.exception))
       self.assertIn("Only a single export block is allowed", str(ctx.exception))
 
   def test_diamond_import_deduplicates_errors(self):
