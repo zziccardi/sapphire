@@ -448,9 +448,10 @@ class DeclarationPass:
     """Parses, typechecks, caches, and extracts exports for *target_file*."""
     mod_file_path = os.path.abspath(target_file)
     mod_sym.file_path = mod_file_path
-    is_std_testing = imp.path == "std.testing" or imp.path.startswith(
-      "std.testing"
-    )
+    is_std_testing = imp.path in (
+      "std.testing",
+      "lib.std.testing",
+    ) or imp.path.startswith(("std.testing.", "lib.std.testing."))
 
     # 1. Detect and break recursive/self import cycles before cache lookups.
     if mod_file_path in active_stack:
@@ -694,7 +695,10 @@ class DeclarationPass:
           assert isinstance(existing, ModuleSymbol)
           mod_sym = existing
 
-        if imp.path == "std.testing" or imp.path.startswith("std.testing"):
+        if imp.path in (
+          "std.testing",
+          "lib.std.testing",
+        ) or imp.path.startswith(("std.testing.", "lib.std.testing.")):
           mod_sym.exports["TestCase"] = checker.symbol_table.testcase_trait
 
         if not target_file and not is_builtin and not is_predefined:
