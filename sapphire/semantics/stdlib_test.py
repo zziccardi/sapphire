@@ -124,8 +124,9 @@ class TestStdlibModules(unittest.TestCase):
     self.assertGreaterEqual(t2, t1)
     # Test zero sleep branch
     py_time.sleep(0.0)
-    # NaN sleep must return immediately
-    py_time.sleep(float("nan"))
+    # Non-finite sleep must fail-fast (matching Lua std.time.sleep)
+    with self.assertRaises(ValueError):
+      py_time.sleep(float("nan"))
 
   def _run_lua(self, script: str) -> str:
     import shutil
@@ -575,3 +576,39 @@ class TestStdlibModules(unittest.TestCase):
       print("OK")
     """)
     self.assertEqual(out, "OK")
+
+  def test_time_sleep_non_finite_raises(self):
+    import std.time as py_time
+
+    for bad in (float("nan"), float("inf"), float("-inf")):
+      with self.assertRaises(ValueError):
+        py_time.sleep(bad)
+    # Non-positive finite durations remain a no-op
+    py_time.sleep(0.0)
+    py_time.sleep(-1.0)
+
+  def test_fs_lua_safety_and_parity(self):
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      bad_utf8 = os.path.join(tmp_dir, "bad_utf8.bin")
+      with open(bad_utf8, "wb") as fh:
+        fh.write(b"\xff\xfe\x80")
+      dir000 = os.path.join(tmp_dir, "dir000")
+      os.mkdir(dir000)
+      os.chmod(dir000, 0)
+      try:
+        out = self._run_lua(f"""
+          local fs = require("std.fs")
+          assert(fs.exists({tmp_dir!r} .. "\\0nonexistent") == false)
+          assert(fs.read_file({tmp_dir!r} .. "\\0nonexistent") == nil)
+          assert(fs.write_file({tmp_dir!r} .. "\\0bad.txt", "hi") == false)
+          assert(fs.remove_file({tmp_dir!r} .. "\\0bad.txt") == false)
+          assert(fs.read_file({bad_utf8!r}) == nil)
+          assert(fs.exists({dir000!r}) == true)
+          assert(fs.remove_file({dir000!r}) == false)
+          print("OK")
+        """)
+        self.assertEqual(out, "OK")
+        self.assertTrue(os.path.isdir(dir000))
+      finally:
+        os.chmod(dir000, 0o700)
+

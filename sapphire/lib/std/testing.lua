@@ -120,11 +120,37 @@ local function unwrap_active(v)
     local mt = getmetatable(v)
     if mt and mt.__get_active then
       v = mt.__get_active()
+    elseif mt and mt.__is_cow_proxy and mt.__unwrap_read then
+      v = mt.__unwrap_read(v)
     else
       break
     end
   end
   return v
+end
+
+local function _collect_proto_keys(obj, keys, visited)
+  if type(obj) ~= "table" or visited[obj] then
+    return
+  end
+  visited[obj] = true
+  local proto = obj.__proto__
+  if proto ~= nil then
+    _collect_proto_keys(proto, keys, visited)
+  end
+  for k, _ in pairs(obj) do
+    if type(k) == "string" and k ~= "__proto__" and k ~= "__shadow__" and k ~= "__arena__" and k ~= "_sapphire_disposed_" then
+      keys[k] = true
+    end
+  end
+  local shadow = obj.__shadow__
+  if type(shadow) == "table" then
+    for k, _ in pairs(shadow) do
+      if type(k) == "string" and k ~= "__proto__" and k ~= "__shadow__" and k ~= "__arena__" and k ~= "_sapphire_disposed_" then
+        keys[k] = true
+      end
+    end
+  end
 end
 
 local function deep_eq(a, b, seen)
@@ -136,7 +162,9 @@ local function deep_eq(a, b, seen)
   if type(a) ~= "table" or type(b) ~= "table" then
     return false
   end
-  if getmetatable(a) ~= getmetatable(b) then
+  local mta = getmetatable(a)
+  local mtb = getmetatable(b)
+  if mta ~= mtb then
     return false
   end
   seen = seen or {}
@@ -144,6 +172,19 @@ local function deep_eq(a, b, seen)
     return true
   end
   seen[a] = b
+  if mta and mta.__is_proto then
+    local keys = {}
+    _collect_proto_keys(a, keys, {})
+    _collect_proto_keys(b, keys, {})
+    for k, _ in pairs(keys) do
+      local va = a[k]
+      local vb = b[k]
+      if not deep_eq(va, vb, seen) then
+        return false
+      end
+    end
+    return true
+  end
   local count_a = 0
   for k, va in pairs(a) do
     count_a = count_a + 1

@@ -191,9 +191,122 @@ def assert_false(cond: bool, msg: str = "", _caller=None):
     ctx.passed_assertions += 1
 
 
+_INTERNAL_ATTRS = frozenset(
+  {
+    "__proto__",
+    "__arena__",
+    "_sapphire_disposed_",
+    "__weakref__",
+    "__dict__",
+  }
+)
+
+
+def _unwrap_testing_val(val):
+  while True:
+    target = getattr(val, "_sapphire_proxy_target_", None)
+    if target is not None:
+      val = target
+      continue
+    break
+  return val
+
+
+def _collect_struct_fields(obj) -> dict[str, object] | None:
+  cls = type(obj)
+  if cls.__eq__ is not object.__eq__:
+    return None
+  obj_dict = getattr(obj, "__dict__", None)
+  if isinstance(obj_dict, dict) and "__proto__" in obj_dict:
+    # Walk prototype chain so cloned protos compare by effective fields.
+    chain: list[dict[str, object]] = []
+    cur = obj
+    visited_ids: set[int] = set()
+    while cur is not None and id(cur) not in visited_ids:
+      visited_ids.add(id(cur))
+      cur_dict = getattr(cur, "__dict__", None)
+      if not isinstance(cur_dict, dict):
+        break
+      chain.append(cur_dict)
+      cur = cur_dict.get("__proto__")
+    fields: dict[str, object] = {}
+    for layer in reversed(chain):
+      for k, v in layer.items():
+        if k in _INTERNAL_ATTRS or k.startswith("_sapphire_"):
+          continue
+        fields[k] = v
+    return fields
+
+  # Standard struct (slots and/or __dict__).
+  slot_names: list[str] = []
+  for base in cls.__mro__:
+    slots = getattr(base, "__slots__", ())
+    if isinstance(slots, str):
+      slots = (slots,)
+    for s in slots:
+      if s in _INTERNAL_ATTRS or s.startswith("_sapphire_"):
+        continue
+      slot_names.append(s)
+  if not slot_names and not isinstance(obj_dict, dict):
+    return None
+  fields = {}
+  for s in slot_names:
+    if hasattr(obj, s):
+      fields[s] = getattr(obj, s)
+  if isinstance(obj_dict, dict):
+    for k, v in obj_dict.items():
+      if k in _INTERNAL_ATTRS or k.startswith("_sapphire_"):
+        continue
+      fields[k] = v
+  return fields
+
+
+def _structural_eq(a, b, seen: set[tuple[int, int]] | None = None) -> bool:
+  a = _unwrap_testing_val(a)
+  b = _unwrap_testing_val(b)
+  if a is b:
+    # Preserve IEEE-754 NaN != NaN semantics.
+    return not (isinstance(a, float) and a != a)
+  if type(a).__name__ == "_SapphireSome" or type(b).__name__ == "_SapphireSome":
+    if type(a) is not type(b):
+      return False
+    return _structural_eq(a.v, b.v, seen)
+  if isinstance(a, list) and isinstance(b, list):
+    if len(a) != len(b):
+      return False
+    return all(_structural_eq(x, y, seen) for x, y in zip(a, b, strict=True))
+  if isinstance(a, tuple) and isinstance(b, tuple):
+    if len(a) != len(b):
+      return False
+    return all(_structural_eq(x, y, seen) for x, y in zip(a, b, strict=True))
+  if isinstance(a, dict) and isinstance(b, dict):
+    if len(a) != len(b):
+      return False
+    for k, va in a.items():
+      if k not in b or not _structural_eq(va, b[k], seen):
+        return False
+    return True
+  if type(a) is type(b) and type(a).__eq__ is object.__eq__:
+    fields_a = _collect_struct_fields(a)
+    fields_b = _collect_struct_fields(b)
+    if fields_a is not None and fields_b is not None:
+      if seen is None:
+        seen = set()
+      pair = (id(a), id(b))
+      if pair in seen:
+        return True
+      seen.add(pair)
+      if fields_a.keys() != fields_b.keys():
+        return False
+      return all(
+        _structural_eq(fields_a[k], fields_b[k], seen) for k in fields_a
+      )
+  return bool(a == b)
+
+
 def assert_eq(actual, expected, msg: str = "", _caller=None):
   ctx = get_active_context()
-  if actual != expected:
+  if not _structural_eq(actual, expected):
     ctx.record_failure(
       _format_msg(f"Expected {expected!r}, got {actual!r}", msg),
       fatal=True,
@@ -209,7 +322,7 @@ def assert_eq(actual, expected, msg: str = "", _caller=None):
 
 def assert_ne(actual, expected, msg: str = "", _caller=None):
   ctx = get_active_context()
-  if actual == expected:
+  if _structural_eq(actual, expected):
     ctx.record_failure(
       _format_msg(f"Expected value to not equal {expected!r}", msg),
       fatal=True,
@@ -319,7 +432,7 @@ def expect_false(cond: bool, msg: str = "", _caller=None):
 
 def expect_eq(actual, expected, msg: str = "", _caller=None):
   ctx = get_active_context()
-  if actual != expected:
+  if not _structural_eq(actual, expected):
     ctx.record_failure(
       _format_msg(f"Expected {expected!r}, got {actual!r}", msg),
       fatal=False,
@@ -335,7 +448,7 @@ def expect_eq(actual, expected, msg: str = "", _caller=None):
 
 def expect_ne(actual, expected, msg: str = "", _caller=None):
   ctx = get_active_context()
-  if actual == expected:
+  if _structural_eq(actual, expected):
     ctx.record_failure(
       _format_msg(f"Expected value to not equal {expected!r}", msg),
       fatal=False,

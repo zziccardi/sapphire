@@ -839,6 +839,9 @@ local function _json_esc(s)
   s = s:gsub("\\n", "\\\\n")
   s = s:gsub("\\r", "\\\\r")
   s = s:gsub("\\t", "\\\\t")
+  s = s:gsub("[%z\\1-\\31]", function(c)
+    return string.format("\\\\u%04x", string.byte(c))
+  end)
   return '"' .. s .. '"'
 end
 
@@ -1275,7 +1278,8 @@ def run_tests_lua(
 
     passed = 0
     failed = 0
-    if os.path.isfile(result_json):
+    has_result_json = os.path.isfile(result_json)
+    if has_result_json:
       with open(result_json, encoding="utf-8") as f:
         payload = json.load(f)
       passed = int(payload.get("passed", 0))
@@ -1302,12 +1306,18 @@ def run_tests_lua(
     errs: list[str] = []
     if stderr_text:
       errs.append(stderr_text)
-    if res.returncode != 0 and failed == 0:
+    if (res.returncode != 0 or not has_result_json) and failed == 0:
       failed = 1
-      crash_msg = (
-        f"Lua test runner exited unexpectedly with code {res.returncode}"
-        + (f": {stderr_text}" if stderr_text else "")
-      )
+      if res.returncode != 0:
+        crash_msg = (
+          f"Lua test runner exited unexpectedly with code {res.returncode}"
+          + (f": {stderr_text}" if stderr_text else "")
+        )
+      else:
+        crash_msg = (
+          "Lua test runner exited prematurely without writing test results "
+          "(exit code 0)" + (f": {stderr_text}" if stderr_text else "")
+        )
       print(f"[ FAIL ] {os.path.basename(sp_file)} ({crash_msg})")
       if records_out is not None:
         records_out.append(
