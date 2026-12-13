@@ -158,4 +158,14 @@ describe('extension.ts', () => {
       { scheme: 'untitled', language: 'sapphire' }
     ]);
   });
+
+  it('language-configuration.json omits single-quote pairs and guards double quotes', () => {
+    const langCfg = require('../language-configuration.json');
+    const autoOpens = langCfg.autoClosingPairs.map((p) => p.open);
+    assert.ok(!autoOpens.includes("'"));
+    const quotePair = langCfg.autoClosingPairs.find((p) => p.open === '"');
+    assert.deepEqual(quotePair.notIn, ['string', 'comment']);
+    const surroundOpens = langCfg.surroundingPairs.map((p) => p[0]);
+    assert.ok(!surroundOpens.includes("'"));
+  });
 });
