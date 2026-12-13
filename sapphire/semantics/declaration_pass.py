@@ -801,6 +801,14 @@ class DeclarationPass:
       for tp in decl.type_params:
         checker.symbol_table.define_type(tp, GenericTypeParameter(tp))
     for member in decl.members:
+      if member.type_params:
+        checker.error(
+          f"Generic trait method '{member.name}' in trait '{decl.name}' is "
+          "not yet supported; parameterize the trait itself instead.",
+          node=member,
+          code="E_INVALID_TRAIT_IMPL",
+        )
+        continue
       if member.name in trait_type.methods:
         checker.error(
           f"Duplicate method '{member.name}' in trait '{decl.name}'.",

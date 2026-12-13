@@ -1350,6 +1350,11 @@ func update_actor(actor: Actor): Actor {
   with zero runtime vtable overhead.
 * **Interface erasure**: Values viewed through a trait type can only access
   methods defined on that trait.
+* **Generic traits vs. generic trait methods**: Traits themselves may declare
+  type parameters (`trait Container<T>`), but individual trait methods cannot
+  declare method-level type parameters (`func map<U>(x: U): U;`) in `0.1`;
+  parameterize the trait instead (see
+  [Generic trait methods](proposals.md#generic-trait-methods)).
 
 ### Trait dispatch models & compilation strategies
 

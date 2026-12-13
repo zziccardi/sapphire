@@ -872,6 +872,18 @@ class TestGenericAndTraitResolverDiagnostics(
       "Undefined type 'foo.Bar'",
     )
 
+  def test_pg14_generic_trait_method_rejected(self):
+    """PG-14: Generic trait methods emit a clear unsupported diagnostic."""
+    self._fails(
+      """
+      trait Mapper {
+        func map<U>(x: U): U;
+      }
+      func main() {}
+      """,
+      "Generic trait method 'map' in trait 'Mapper' is not yet supported",
+    )
+
 
 if __name__ == "__main__":
   unittest.main()
