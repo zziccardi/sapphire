@@ -6,6 +6,8 @@ _builtins_abs = abs
 
 
 def abs(x):
+  if x == 0:
+    return 0.0 if isinstance(x, float) else 0
   return -x if x < 0 else x
 
 
@@ -82,6 +84,8 @@ def pow(base, exp):
     return float("nan")
 
 
+_I64_MIN_INT = -(1 << 63)
+_I64_MAX_INT = (1 << 63) - 1
 _I64_MIN_FLOAT = -9223372036854775808.0
 _I64_MAX_EXCL_FLOAT = 9223372036854775808.0
 
@@ -95,6 +99,11 @@ def _check_i64_float(x, fn_name):
     if x < _I64_MIN_FLOAT or x >= _I64_MAX_EXCL_FLOAT:
       raise OverflowError(
         f"math.{fn_name}: float out of signed 64-bit int range"
+      )
+  elif isinstance(x, int) and not isinstance(x, bool):
+    if x < _I64_MIN_INT or x > _I64_MAX_INT:
+      raise OverflowError(
+        f"math.{fn_name}: integer out of signed 64-bit int range"
       )
 
 

@@ -729,4 +729,25 @@ class TestStdlibModules(unittest.TestCase):
     finally:
       py_testing.set_active_context(None)
 
+  def test_math_abs_neg_zero_and_i64_int_bounds(self):
+    import math as py_stdlib_math
+    import sapphire.lib.std.math as sp_math
 
+    res_f = sp_math.abs(-0.0)
+    self.assertIsInstance(res_f, float)
+    self.assertGreater(py_stdlib_math.copysign(1.0, res_f), 0.0)
+    self.assertEqual(sp_math.abs(0), 0)
+    self.assertIsInstance(sp_math.abs(0), int)
+
+    with self.assertRaises(OverflowError):
+      sp_math.ceil(1 << 63)
+    with self.assertRaises(OverflowError):
+      sp_math.floor(-(1 << 63) - 1)
+    self.assertEqual(sp_math.ceil((1 << 63) - 1), (1 << 63) - 1)
+
+    out = self._run_lua("""
+      local m = require("std.math")
+      assert(1.0 / m.abs(-0.0) == math.huge)
+      print("OK")
+    """)
+    self.assertEqual(out, "OK")
