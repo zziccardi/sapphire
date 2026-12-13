@@ -170,8 +170,12 @@ class LuaExprMixin(_LuaTranspilerBase):
     elif node.lit_type == "none":
       self.emit("nil")
     elif node.lit_type == "string":
-      val = str(node.value).replace("\r", "\\r").replace("\n", "\\n")
-      self.emit(f'"{val}"')
+      from sapphire.common.string_escapes import (
+        decode_sapphire_string,
+        encode_lua_string,
+      )
+
+      self.emit(encode_lua_string(decode_sapphire_string(str(node.value))))
     else:
       self.emit(str(node.value))
 

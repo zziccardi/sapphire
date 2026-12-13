@@ -1982,6 +1982,24 @@ func main() {
     self.assertEqual(py_val, lua_val)
     self.assertEqual(py_val, '7|say "hi" \\ end|Implicit')
 
+  def test_string_literal_escapes_parity(self):
+    r"""String escapes (\uXXXX, \xNN, \010) match across backends (LUA-20)."""
+    code = r'''
+    func run_test(): String {
+      let nul_digits = "\010";
+      let hex_a = "\x41";
+      let uni_a = "\u0041";
+      let uni_e = "\u00e9";
+      let unknown_esc = "\q";
+      let is_nl = nul_digits == "\n";
+      return f"{nul_digits.size()}|{is_nl}|{hex_a}|{uni_a}|{uni_e}|{unknown_esc}";
+    }
+    export { run_test }
+    '''
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(py_val, "3|false|A|A|é|\\q")
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -47,8 +47,12 @@ class PythonExprMixin(_PythonTranspilerBase):
     elif node.lit_type == "none":
       self.emit("None")
     elif node.lit_type == "string":
-      val = str(node.value).replace("\r", "\\r").replace("\n", "\\n")
-      self.emit(f'"{val}"')
+      from sapphire.common.string_escapes import (
+        decode_sapphire_string,
+        encode_python_string,
+      )
+
+      self.emit(encode_python_string(decode_sapphire_string(str(node.value))))
     else:
       self.emit(str(node.value))
 
