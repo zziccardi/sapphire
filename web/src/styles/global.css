@@ -47,6 +47,16 @@ html {
   scroll-behavior: smooth;
 }
 
+@layer base {
+  a[href],
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  [role="tab"],
+  select:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
 :where(a, button, summary, input, select, textarea, [tabindex]):focus-visible {
   outline: 2px solid var(--accent-primary);
   outline-offset: 2px;

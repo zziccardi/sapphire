@@ -14,7 +14,7 @@ export function getStaticPaths() {
 
 const { doc } = Astro.props;
 const rendered = await renderDocFile(doc.file);
-const groups = ['Getting Started', 'Language Reference', 'Compiler & Contributing'] as const;
+const groups = ['Getting started', 'Language reference', 'Compiler & contributing'] as const;
 const currentIndex = DOC_PAGES.findIndex((d) => d.slug === doc.slug);
 const prevDoc = currentIndex > 0 ? DOC_PAGES[currentIndex - 1] : null;
 const nextDoc =
@@ -24,7 +24,7 @@ const nextDoc =
 const hasMermaid = rendered.html.includes('class="mermaid"');
 ---
 
-<BaseLayout title={`${doc.title} | Sapphire Docs`} description={doc.summary}>
+<BaseLayout title={`${doc.title} | Sapphire docs`} description={doc.summary}>
   <div class="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
     <div class="mb-8 flex flex-col justify-between gap-4 border-b border-[var(--border-subtle)] pb-6 sm:flex-row sm:items-center">
       <nav aria-label="Breadcrumb" class="flex items-center gap-2 text-sm text-[var(--text-secondary)]">
@@ -38,7 +38,7 @@ const hasMermaid = rendered.html.includes('class="mermaid"');
     <!-- Mobile Docs Nav -->
     <details class="mb-6 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] lg:hidden" data-pagefind-ignore>
       <summary class="cursor-pointer px-4 py-3 text-sm font-semibold text-[var(--text-primary)]">
-        Browse Documentation ({doc.title})
+        Browse documentation ({doc.title})
       </summary>
       <nav aria-label="Mobile documentation" class="space-y-4 border-t border-[var(--border-subtle)] px-4 py-3">
         {
