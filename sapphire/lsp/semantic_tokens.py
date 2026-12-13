@@ -11,6 +11,7 @@ from typing import Any
 
 from sapphire.parser.ast import ASTNode, DeclNode, SourceSpan
 from sapphire.semantics.symbol_table import (
+  EnumSymbol,
   EnumType,
   FunctionSymbol,
   FunctionType,
@@ -444,6 +445,8 @@ class SemanticTokensTypeChecker(TypeChecker):
         self.node_types[node] = field.field_type
 
   def visit_TraitDeclNode(self, node) -> None:
+    for ann in node.annotations:
+      self.visit(ann)
     # Trait name declaration
     self._add_span_token(node.name_span, "interface", 1)
 
@@ -551,6 +554,12 @@ class SemanticTokensTypeChecker(TypeChecker):
             sym.symbol_type.comments = comments
         self.node_types[node] = sym.symbol_type
         sym.ast_decl = node
+
+  def visit_ImplBlockNode(self, node) -> None:
+    if node.trait_name:
+      self._add_span_token(node.trait_name_span, "interface")
+    self._add_span_token(node.struct_name_span, "struct")
+    super().visit_ImplBlockNode(node)
 
   def visit_ImplMemberNode(self, node) -> None:
     # Method declaration
@@ -683,6 +692,8 @@ class SemanticTokensTypeChecker(TypeChecker):
         self._add_span_token(node.name_span, "struct")
       elif isinstance(sym, TraitSymbol):
         self._add_span_token(node.name_span, "interface")
+      elif isinstance(sym, EnumSymbol):
+        self._add_span_token(node.name_span, "enum")
       elif isinstance(sym, FunctionSymbol):
         self._add_span_token(node.name_span, "function")
       elif isinstance(sym, VariableSymbol):
@@ -707,6 +718,13 @@ class SemanticTokensTypeChecker(TypeChecker):
       token_type = "method"
     elif isinstance(unwrapped_recv, ModuleType) and isinstance(res, StructType):
       token_type = "struct"
+    elif isinstance(unwrapped_recv, ModuleType) and isinstance(
+      res, FunctionType
+    ):
+      token_type = "function"
+    elif isinstance(unwrapped_recv, EnumType):
+      token_type = "enumMember"
+      mods |= 4
     elif isinstance(unwrapped_recv, StructType):
       if node.member in unwrapped_recv.methods:
         token_type = "method"
@@ -749,10 +767,12 @@ class SemanticTokensTypeChecker(TypeChecker):
 
   def visit_BasicTypeNode(self, node):
     # Type reference
-    if node.name not in ("int", "float", "bool", "none", "void"):
+    if node.name not in ("int", "float", "bool", "none", "void", "String"):
       resolved = self.symbol_table.lookup_type(node.name)
       if isinstance(resolved, TraitType):
         self._add_span_token(node.name_span, "interface")
+      elif isinstance(resolved, EnumType):
+        self._add_span_token(node.name_span, "enum")
       elif isinstance(resolved, GenericTypeParameter):
         self._add_span_token(node.name_span, "type")
       else:
@@ -777,7 +797,12 @@ def encode_semantic_tokens(
   valid_tokens = []
   for line, col, length, type_str, mods in raw_tokens:
     if (
-      line is not None and col is not None and length is not None and length > 0
+      line is not None
+      and line > 0
+      and col is not None
+      and col >= 0
+      and length is not None
+      and length > 0
     ):
       lsp_line = line - 1
       lsp_col = col

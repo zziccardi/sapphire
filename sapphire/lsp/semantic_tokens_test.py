@@ -733,6 +733,68 @@ class TestSemanticTokens(unittest.TestCase):
     validate_source(ls, good_uri, "func ok(): int { return ; }\n")
     self.assertEqual(ls.tokens_cache[good_uri], valid_tokens)
 
+  def test_lsp13_semantic_token_classifications(self):
+    """Covers module funcs, enum refs/members/types, String, impl headers, trait annotations, and line=0 guard."""
+    code = (
+      "import std.math;\n"
+      "enum Color { Red, Blue }\n"
+      "@arena_safe\n"
+      "trait Named { func label(): String; }\n"
+      "struct Item { let name: String; }\n"
+      "impl Named for Item {\n"
+      "  func label(): String { return self.name; }\n"
+      "}\n"
+      "func demo(c: Color): float? {\n"
+      "  let picked = Color.Red;\n"
+      "  let r = math.sqrt(4.0);\n"
+      "  return r;\n"
+      "}\n"
+    )
+    parser = SapphireParser(CommonTokenStream(SapphireLexer(InputStream(code))))
+    ast = ASTBuilder().visit(parser.program())
+    checker = SemanticTokensTypeChecker(doc_text=code)
+    checker.check(ast)
+
+    tokens = checker.raw_tokens
+    lines = code.splitlines()
+
+    # 1. @arena_safe decorator on trait (line 3)
+    self.assertTrue(
+      any(t[0] == 3 and t[3] == "decorator" for t in tokens), tokens
+    )
+
+    # 2. String classified as "type" (line 5)
+    str_col = lines[4].index("String")
+    self.assertIn((5, str_col, 6, "type", 0), tokens)
+
+    # 3. impl Named for Item header tokens (line 6)
+    named_col = lines[5].index("Named")
+    item_col = lines[5].index("Item")
+    self.assertIn((6, named_col, 5, "interface", 0), tokens)
+    self.assertIn((6, item_col, 4, "struct", 0), tokens)
+
+    # 4. Enum type annotation (line 9), enum identifier & member (line 10)
+    param_enum_col = lines[8].index("Color")
+    self.assertIn((9, param_enum_col, 5, "enum", 0), tokens)
+    ref_enum_col = lines[9].index("Color")
+    red_col = lines[9].index("Red")
+    self.assertIn((10, ref_enum_col, 5, "enum", 0), tokens)
+    self.assertIn((10, red_col, 3, "enumMember", 4), tokens)
+
+    # 5. Module function math.sqrt (line 11)
+    sqrt_col = lines[10].index("sqrt")
+    self.assertIn((11, sqrt_col, 4, "function", 0), tokens)
+
+    # 6. encode_semantic_tokens drops line <= 0 and col < 0
+    encoded = encode_semantic_tokens(
+      [
+        (0, 0, 3, "variable", 0),
+        (1, -1, 3, "variable", 0),
+        (1, 2, 4, "function", 0),
+      ]
+    )
+    self.assertEqual(encoded, [0, 2, 4, 7, 0])
+
 
 
 
