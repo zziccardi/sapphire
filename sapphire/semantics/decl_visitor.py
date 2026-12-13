@@ -504,7 +504,7 @@ class DeclVisitorMixin(_TypeCheckerBase):
     if not any(isinstance(t, CoroutineType) for t in ret_types):
       return
     for p in parameters:
-      if p.is_mutable and p.name != "self":
+      if getattr(p, "is_mutable", False) and p.name != "self":
         self.error(
           f"Coroutine parameter '{p.name}' cannot be declared 'var' because "
           "mutations inside a suspended coroutine cannot write back to the "
