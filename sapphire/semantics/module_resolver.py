@@ -63,9 +63,10 @@ def resolve_module_path(
   rel_path = import_path.replace(".", "/") + ".sp"
   lib_dir = find_sapphire_lib_dir()
 
-  # Prioritize built-in stdlib / Love2D bindings so local `std/` directories
-  # cannot shadow built-in `std.*` modules (PG-17).
-  if lib_dir and import_path.startswith(("std.", "lib.std.", "lib.love2d.")):
+  # Prioritize built-in stdlib so local `std/` directories cannot shadow
+  # built-in `std.*` modules (PG-17), while allowing project-local
+  # `lib/love2d/` overrides.
+  if lib_dir and import_path.startswith(("std.", "lib.std.")):
     builtin_rel = (
       import_path[4:].replace(".", "/") + ".sp"
       if import_path.startswith("lib.")
