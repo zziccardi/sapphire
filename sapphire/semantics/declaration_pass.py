@@ -412,6 +412,27 @@ class DeclarationPass:
     return False
 
   @staticmethod
+  def _lookup_source_override(
+    source_overrides: dict[str, str] | None, path: str
+  ) -> str | None:
+    """Looks up an open-buffer source override by abspath or realpath."""
+    if not isinstance(source_overrides, dict) or not source_overrides:
+      return None
+    if path in source_overrides:
+      return source_overrides[path]
+    return source_overrides.get(os.path.realpath(path))
+
+  @staticmethod
+  def _has_source_override(
+    source_overrides: dict[str, str] | None, path: str
+  ) -> bool:
+    """Returns True if *path* (or its realpath) has an open-buffer override."""
+    return (
+      DeclarationPass._lookup_source_override(source_overrides, path)
+      is not None
+    )
+
+  @staticmethod
   def _check_imported_file(
     checker: Any,
     imp: Any,
@@ -457,10 +478,8 @@ class DeclarationPass:
     source_overrides: dict[str, str] | None = getattr(
       checker, "source_overrides", None
     )
-    override_code = (
-      source_overrides.get(mod_file_path)
-      if isinstance(source_overrides, dict)
-      else None
+    override_code = DeclarationPass._lookup_source_override(
+      source_overrides, mod_file_path
     )
     has_overrides = bool(source_overrides)
 
@@ -477,10 +496,11 @@ class DeclarationPass:
     cached_entry = DeclarationPass._module_cache.get(mod_file_path)
     cache_blocked_by_override = False
     if cached_entry is not None and has_overrides and source_overrides:
-      if mod_file_path in source_overrides:
+      if DeclarationPass._has_source_override(source_overrides, mod_file_path):
         cache_blocked_by_override = True
       elif len(cached_entry) > 3 and any(
-        dep_path in source_overrides for dep_path in cached_entry[3]
+        DeclarationPass._has_source_override(source_overrides, dep_path)
+        for dep_path in cached_entry[3]
       ):
         cache_blocked_by_override = True
     if (
@@ -568,8 +588,11 @@ class DeclarationPass:
       used_override = bool(
         source_overrides
         and (
-          mod_file_path in source_overrides
-          or any(dep_path in source_overrides for dep_path in sub_deps)
+          DeclarationPass._has_source_override(source_overrides, mod_file_path)
+          or any(
+            DeclarationPass._has_source_override(source_overrides, dep_path)
+            for dep_path in sub_deps
+          )
         )
       )
       # Only cache clean, cycle-free non-generic on-disk modules.
