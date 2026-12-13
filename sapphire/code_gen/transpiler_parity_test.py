@@ -2111,6 +2111,24 @@ func main() {
     self.assertEqual(py_val, lua_val)
     self.assertEqual(py_val, "15|arr,key,val")
 
+  def test_lazy_assert_message_parity(self):
+    """assert(true, side_eff()) does not evaluate msg on Python or Lua (LUA-18)."""
+    code = """
+    var ran = false;
+    func side_eff(): String {
+      ran = true;
+      return "boom";
+    }
+    func run_test(): String {
+      assert(true, side_eff());
+      return f"ran={ran}";
+    }
+    export { run_test }
+    """
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(py_val, "ran=false")
+
 
 if __name__ == "__main__":
   unittest.main()
