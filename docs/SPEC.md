@@ -830,6 +830,18 @@ let add = (a: int, b: int) -> int {
   `SharedRef<T>?` implicitly retain (`.share()` / increment strong count) the
   handle when the closure is created and release it when the closure is
   dropped.
+* **Syntax disambiguation**:
+  * An expression-body lambda returning a struct literal must parenthesize the
+    struct literal (`(n: int) -> (Point {})`); without parentheses,
+    `-> Point {}` parses as an explicit return type `Point` with an empty
+    block body `{}`.
+  * An empty `{}` in a value-producing `match` arm or lambda body is
+    interpreted as an empty map literal when the expected type is a map
+    (`[K: V]` or `[K: V]?`).
+  * When comparison expressions containing `<` and `>` appear in adjacent call
+    arguments before a parenthesized expression (e.g., `f((a < b), c > (d))`),
+    parenthesize the first comparison so `< ... >(` is not parsed as a generic
+    type-argument list.
 
 ### Coroutines (`Coroutine<T>`)
 

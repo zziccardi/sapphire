@@ -1462,6 +1462,47 @@ class TestASTBuilder(unittest.TestCase):
         c = TypeChecker(source_content=bad)
         c.check(self._get_ast(bad))
 
+  def test_pg11_empty_map_in_match_and_lambda(self):
+    """PG-11: Empty {} reinterprets as empty map in map-expected match/lambda."""
+    import subprocess
+    import sys
+
+    from sapphire.cli.test_runner import find_lua_binary
+    from sapphire.code_gen.lua_transpiler import LuaTranspiler
+    from sapphire.code_gen.python_transpiler import PythonTranspiler
+    from sapphire.semantics.type_checker import TypeChecker
+
+    src = (
+      "struct Point { var x: int = 7; }\n"
+      "func main() {\n"
+      '  let m: [String: int] = match true { true -> {}, false -> {"a": 1}, };\n'
+      "  let make_empty: () -> [String: int] = () -> {};\n"
+      "  let mk_pt = (n: int) -> (Point { x = n });\n"
+      '  print(f"{m.size()},{make_empty().size()},{mk_pt(9).x}");\n'
+      "}\n"
+    )
+    ast = self._get_ast(src)
+    checker = TypeChecker(source_content=src)
+    checker.check(ast)
+    py_code = PythonTranspiler(semantic_context=checker.context).transpile(ast)
+    py_res = subprocess.run(
+      [sys.executable, "-c", py_code],
+      capture_output=True,
+      text=True,
+      check=True,
+    )
+    self.assertEqual(py_res.stdout.strip(), "0,0,9")
+    lua_bin = find_lua_binary()
+    if lua_bin:
+      lua_code = LuaTranspiler(semantic_context=checker.context).transpile(ast)
+      lua_res = subprocess.run(
+        [lua_bin, "-e", lua_code],
+        capture_output=True,
+        text=True,
+        check=True,
+      )
+      self.assertEqual(lua_res.stdout.strip(), "0,0,9")
+
 
 if __name__ == "__main__":
   unittest.main()
