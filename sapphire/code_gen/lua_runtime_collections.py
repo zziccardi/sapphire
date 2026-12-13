@@ -968,6 +968,9 @@ _LUA_RUNTIME_COLLECTIONS = """  -- UTF-8 code-point utilities (Lua 5.1/LuaJIT sa
       stop = b
       step = c
     end
+    if step == 0 then
+      _error("range() step argument must not be zero")
+    end
     local curr = start - step
     return function()
       curr = curr + step

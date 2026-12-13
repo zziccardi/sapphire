@@ -2033,6 +2033,66 @@ func main() {
     self.assertEqual(py_val, lua_val)
     self.assertEqual(py_val, "10,15|99,15|50")
 
+  def test_range_zero_step_panics_parity(self):
+    """range(..., 0) panics on both Python and Lua for constant and dynamic step (LUA-17)."""
+    lua_bin = (
+      shutil.which("lua") or shutil.which("luajit") or shutil.which("lua5.1")
+    )
+    if not lua_bin:
+      self.skipTest("Lua interpreter not found in PATH.")
+
+    for code in (
+      """
+      func run_test(): int {
+        var c = 0;
+        for i in range(0, 10, 0) { c += 1; }
+        return c;
+      }
+      export { run_test }
+      """,
+      """
+      func run_test(): int {
+        let r = range(0, 10, 0);
+        var c = 0;
+        for i in r { c += 1; }
+        return c;
+      }
+      export { run_test }
+      """,
+    ):
+      ast_py = ASTBuilder().visit(
+        SapphireParser(
+          CommonTokenStream(SapphireLexer(InputStream(code)))
+        ).program()
+      )
+      TypeChecker().check(ast_py)
+      py_code = PythonTranspiler(test_mode=True).transpile(ast_py)
+      ctx: dict = {}
+      exec(py_code, ctx)  # pylint: disable=exec-used
+      with self.assertRaises(ValueError):
+        ctx["run_test"]()
+
+      ast_lua = ASTBuilder().visit(
+        SapphireParser(
+          CommonTokenStream(SapphireLexer(InputStream(code)))
+        ).program()
+      )
+      TypeChecker().check(ast_lua)
+      lua_code = LuaTranspiler(test_mode=True).transpile(ast_lua)
+      driver = (
+        f"local __mod = (function()\n{lua_code}\nend)()\n"
+        "local fn = (__mod and __mod.run_test) or run_test\n"
+        "fn()\n"
+      )
+      res = subprocess.run(
+        [lua_bin, "-e", driver],
+        capture_output=True,
+        text=True,
+        check=False,
+      )
+      self.assertNotEqual(res.returncode, 0)
+      self.assertIn("must not be zero", res.stderr)
+
 
 if __name__ == "__main__":
   unittest.main()
