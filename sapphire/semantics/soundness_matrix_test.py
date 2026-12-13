@@ -3089,6 +3089,28 @@ class TestSoundnessMatrix(unittest.TestCase):
       "Cannot move variable 'r' inside a loop",
     )
 
+  def test_sem35_var_ref_param_inout_borrow(self):
+    """SEM-35: var Ref<T> param accepts mutable lvalue without move and rejects move."""
+    self._assert_compiles(
+      """
+      func rebind(var r: Ref<int>) { r = Ref(20); }
+      func main() {
+        var x = Ref(10);
+        rebind(x);
+      }
+      """
+    )
+    self._assert_compile_error(
+      """
+      func rebind(var r: Ref<int>) { r = Ref(20); }
+      func main() {
+        var x = Ref(10);
+        rebind(move x);
+      }
+      """,
+      "Cannot pass non-lvalue",
+    )
+
 
 if __name__ == "__main__":
   unittest.main()

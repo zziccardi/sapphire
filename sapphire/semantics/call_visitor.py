@@ -1155,7 +1155,11 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
     if is_auto_borrow:
       self.context.auto_borrow_args.add(arg)
 
-    if isinstance(unwrapped_param, RefType) and not is_auto_borrow:
+    if (
+      isinstance(unwrapped_param, RefType)
+      and not is_auto_borrow
+      and not param_is_var
+    ):
 
       def _check_ref_arg_move(expr: ASTNode) -> None:
         if isinstance(expr, TernaryExprNode):
