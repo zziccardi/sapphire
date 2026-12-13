@@ -364,6 +364,7 @@ def validate_source(
         ),
         message=f"Syntax Error: {syn_err.message}",
         severity=DiagnosticSeverity.Error,
+        code="E_SYNTAX",
         source="sapphire-parser",
       )
     )
