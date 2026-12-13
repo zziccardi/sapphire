@@ -518,7 +518,7 @@ class CompletionProvider:
     receiver_type = None
     best_node = None
 
-    parts = [p.strip() for p in receiver_name.split(".") if p.strip()]
+    parts = [p.strip() for p in re.split(r"\??\.", receiver_name) if p.strip()]
     if not parts:
       return None
     root_name = parts[0]
@@ -756,8 +756,8 @@ class CompletionProvider:
       return CompletionList(is_incomplete=False, items=ann_items)
 
     dot_match = re.search(
-      r"([a-zA-Z_][a-zA-Z0-9_]*(?:\s*\.\s*[a-zA-Z_][a-zA-Z0-9_]*)*)"
-      r"\.([a-zA-Z0-9_]*)$",
+      r"([a-zA-Z_][a-zA-Z0-9_]*(?:\s*\??\.\s*[a-zA-Z_][a-zA-Z0-9_]*)*)"
+      r"\??\.([a-zA-Z0-9_]*)$",
       line_text[:col],
     )
     if dot_match:

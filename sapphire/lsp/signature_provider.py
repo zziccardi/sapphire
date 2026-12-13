@@ -232,12 +232,12 @@ class SignatureProvider:
 
     callee_text = _strip_trailing_type_args(text_before_cursor[:call_end_index])
     match = re.search(
-      r"([a-zA-Z_][a-zA-Z0-9_]*(?:[ \t]*\.[ \t]*[a-zA-Z_][a-zA-Z0-9_]*)*)$",
+      r"([a-zA-Z_][a-zA-Z0-9_]*(?:[ \t]*\??\.[ \t]*[a-zA-Z_][a-zA-Z0-9_]*)*)$",
       callee_text,
     )
     if not match:
       return None
-    callee_name = re.sub(r"[ \t]*\.[ \t]*", ".", match.group(1))
+    callee_name = re.sub(r"[ \t]*\??\.[ \t]*", ".", match.group(1))
     return callee_name, commas
 
   @staticmethod

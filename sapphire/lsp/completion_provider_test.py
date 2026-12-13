@@ -574,6 +574,51 @@ class TestSignatureProvider(unittest.TestCase):
     )
     self.assertIn("hp", [i.label for i in r_fstr.items])
 
+  def test_optional_chaining_dot_completion_and_signature_help(self):
+    self.assertEqual(
+      SignatureProvider._parse_active_call("opt?.method(1, "),
+      ("opt.method", 1),
+    )
+    self.assertEqual(
+      SignatureProvider._parse_active_call("a?.b?.run("),
+      ("a.b.run", 0),
+    )
+    uri = "file:///opt_chain.sp"
+    base_code = (
+      "struct Inner { var tag: String = \"ok\"; }\n"
+      "struct Config { var inner: Inner? = none; }\n"
+      "impl Config {\n"
+      "  func check(a: int, b: String): bool { return true; }\n"
+      "}\n"
+      "func demo(c: Config?) {\n"
+      "  let t = c?.inner?.tag;\n"
+      "  let r = c?.check(1, \"x\");\n"
+      "}\n"
+    )
+    ls = _make_ls(uri, base_code)
+    _edit_doc(ls, uri, base_code.replace("c?.inner?.tag", "c?.inner?."))
+    res_dot = CompletionProvider.provide_completion(
+      ls,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=6, character=20),
+      ),
+    )
+    self.assertIn("tag", [i.label for i in res_dot.items])
+
+    _edit_doc(ls, uri, base_code.replace('c?.check(1, "x")', "c?.check(1, "))
+    res_sig = SignatureProvider.provide_signature_help(
+      ls,
+      SignatureHelpParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=7, character=22),
+      ),
+    )
+    self.assertIsNotNone(res_sig)
+    assert res_sig is not None
+    self.assertIn("b: String", res_sig.signatures[0].label)
+    self.assertEqual(res_sig.active_parameter, 1)
+
 
 if __name__ == "__main__":
   unittest.main()
