@@ -141,4 +141,21 @@ describe('extension.ts', () => {
     assert.equal(mockState.clientInstance.serverOptions.run.command, 'sapphire');
     assert.equal(deactivate(), undefined);
   });
+
+  it('should fall back to sapphire on empty/whitespace lsp.path, support untitled buffers, and honor lsp.args', () => {
+    mockState.workspaceFolders = [{ uri: { fsPath: '/mock/workspace' } }];
+    mockState.config['lsp.path'] = '   ';
+    mockState.config['lsp.args'] = ['run', 'sapphire', 'lsp'];
+    activate({ subscriptions: [] });
+    assert.equal(mockState.clientInstance.serverOptions.run.command, 'sapphire');
+    assert.deepEqual(mockState.clientInstance.serverOptions.run.args, [
+      'run',
+      'sapphire',
+      'lsp'
+    ]);
+    assert.deepEqual(mockState.clientInstance.clientOptions.documentSelector, [
+      { scheme: 'file', language: 'sapphire' },
+      { scheme: 'untitled', language: 'sapphire' }
+    ]);
+  });
 });
