@@ -581,6 +581,33 @@ class TestStructLayoutPass(unittest.TestCase):
       """
     )
 
+  def test_pg19_forward_inherited_parent_with_intervening_let_const(self):
+    """PG-19: Forward-inherited parent sees let constants declared before it."""
+    self._check(
+      """
+      struct Child: Parent {}
+      let K = 10;
+      struct Parent {
+        static let LIMIT: int = K;
+        var x: int = K;
+      }
+      func main() {
+        let c = Child {};
+        let _ = c.x;
+      }
+      """
+    )
+    # Child declared BEFORE K still cannot reference K in its own field default
+    self._assert_error(
+      """
+      struct Child: Parent { var y: int = K; }
+      let K = 10;
+      struct Parent { var x: int = K; }
+      func main() { let c = Child {}; }
+      """,
+      "Undefined identifier 'K'",
+    )
+
 
 if __name__ == "__main__":
   unittest.main()
