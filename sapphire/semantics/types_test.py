@@ -1,9 +1,8 @@
-"""Gap-filling tests for control-flow, resolver, and declaration passes."""
+"""Unit tests for semantic type representation and invariance helpers."""
 
 import unittest
 
 from sapphire.semantics.symbol_table import SymbolTable
-from sapphire.semantics.type_checker import SemanticError
 from sapphire.semantics.types import (
   ArenaType,
   ArrayType,
@@ -26,101 +25,12 @@ from sapphire.semantics.types import (
   is_invariant_compatible,
   strip_dynamic_array_sizes,
 )
-from testing.test_utils import TypeCheckerTestBase
-
-
-class TestControlFlowGaps(TypeCheckerTestBase, unittest.TestCase):
-  """Exercises rarely hit control-flow visitor diagnostics and branches."""
-
-  def _fails(self, code: str, message: str) -> None:
-    """Asserts that checking `code` raises an error containing `message`."""
-    with self.assertRaises(SemanticError) as context:
-      self._check(code)
-    self.assertIn(message, str(context.exception))
-
-  def test_unpack_single_value_into_many(self):
-    """Unpacking a single optional value into two names is rejected."""
-    self._fails(
-      """
-      func f(): int {
-        let a: int? = 1;
-        if let x, y ?= a { return 1; }
-        return 0;
-      }
-      """,
-      "Cannot unpack single value of type 'int' into 2 variable(s).",
-    )
-
-  def test_optional_enum_match_not_exhaustive(self):
-    """An optional enum match missing the other variants is rejected."""
-    self._fails(
-      """
-      enum Color { Red, Green }
-      func f(c: Color?): int {
-        return match c { Color.Red -> 1, none -> 2 };
-      }
-      """,
-      "is not exhaustive",
-    )
-
-  def test_optional_bool_match(self):
-    """Optional bool matches require true, false, and none arms."""
-    self._check(
-      """
-      func f(c: bool?): int {
-        return match c { true -> 1, false -> 3, none -> 2 };
-      }
-      """
-    )
-    for arms in ("true -> 1, none -> 2", "d -> 1, none -> 2"):
-      self._fails(
-        f"""
-        func f(c: bool?, d: bool): int {{
-          return match c {{ {arms} }};
-        }}
-        """,
-        "Match expression for optional 'bool?' is not exhaustive.",
-      )
-
-  def test_optional_match_pattern_type_mismatch(self):
-    """A literal of the wrong type against an optional is rejected."""
-    self._fails(
-      """
-      func f(c: int?): int {
-        return match c { "a" -> 1, none -> 2 };
-      }
-      """,
-      "Pattern type 'String' is incompatible with optional inner type",
-    )
-
-  def test_enum_type_as_pattern(self):
-    """Using the enum type itself as a pattern is rejected."""
-    self._fails(
-      """
-      enum Color { Red, Green }
-      func f(c: Color): int {
-        return match c { Color -> 1, ... -> 2 };
-      }
-      """,
-      "is an enum type, not a valid variant",
-    )
-
-  def test_mutable_unwrap_through_shared_ref(self):
-    """`if var` cannot unwrap an optional behind a SharedRef."""
-    self._fails(
-      """
-      struct A { var v: int; }
-      func f(a: SharedRef<A?>) { if var x ?= a { } }
-      """,
-      "Mutable optional unwrap",
-    )
-
 
 INT = PrimitiveType("int")
 STR_ARRAY = ArrayType(PrimitiveType("String"))
 
 
-class TestTypeGaps(unittest.TestCase):
+class TestTypes(unittest.TestCase):
   """Directly exercises helper logic in `types.py`."""
 
   def test_modules_match_main_vs_path(self):
@@ -282,73 +192,5 @@ class TestTypeGaps(unittest.TestCase):
     self.assertEqual(EnumType("E"), EnumType("E"))
 
 
-class TestResolverGaps(TypeCheckerTestBase, unittest.TestCase):
-  """Exercises type-resolver diagnostics for generics and protos."""
-
-  def _fails(self, code: str, message: str) -> None:
-    """Asserts that checking `code` raises an error containing `message`."""
-    with self.assertRaises(SemanticError) as context:
-      self._check(code)
-    self.assertIn(message, str(context.exception))
-
-  def test_generic_trait_impl_arity_mismatch(self):
-    """`impl Trait<A, B>` against a one-parameter trait is rejected."""
-    self._fails(
-      """
-      trait Cont<T> { func get(): T; }
-      struct B { var v: int; }
-      impl Cont<int, int> for B { func get(): int { return 1; } }
-      """,
-      "Generic trait 'Cont' expects 1 type argument(s), got 2.",
-    )
-
-  def test_generic_trait_use_arity_mismatch(self):
-    """A trait type annotation with too many arguments is rejected."""
-    self._fails(
-      """
-      trait Cont<T> { func get(): T; }
-      func f(c: Cont<int, int>) {}
-      """,
-      "Generic trait 'Cont' expects 1 type argument(s), got 2.",
-    )
-
-  def test_generic_struct_use_arity_mismatch(self):
-    """A struct type annotation with too many arguments is rejected."""
-    self._fails(
-      """
-      struct Box<T> { var v: T; }
-      func f(b: Box<int, int>) {}
-      """,
-      "Generic struct 'Box' expects 1 type argument(s), got 2.",
-    )
-
-  def test_proto_destructor_rejected(self):
-    """Protos cannot define destructors."""
-    self._fails(
-      """
-      proto P { var x: int; }
-      impl P { func __del__() { } }
-      """,
-      "Destructor '__del__' cannot be defined on 'proto' 'P'",
-    )
-
-  def test_generic_trait_default_method(self):
-    """Default methods of generic traits are usable on implementers."""
-    self._check(
-      """
-      trait Cont<T> {
-        func get(): T;
-        func twice(): T { return self.get(); }
-      }
-      struct B { var v: int; }
-      impl Cont<int> for B { func get(): int { return self.v; } }
-      func main(): int { let b = B { v = 2 }; return b.twice(); }
-      """
-    )
-
-  def test_undefined_module_qualified_type(self):
-    """Unknown module-qualified types are reported as undefined."""
-    self._fails(
-      "func main() { let x: foo.Bar = 1; }",
-      "Undefined type 'foo.Bar'",
-    )
+if __name__ == "__main__":
+  unittest.main()

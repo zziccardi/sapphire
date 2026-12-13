@@ -52,9 +52,9 @@ class TestArenaChecker(unittest.TestCase):
   def test_get_arena_dependency_struct_initializer(self):
     st = SymbolTable()
     init_node = StructInitializerNode(
-        struct_name="Vector",
-        fields=[],
-        arena_expr=IdentifierNode("arena_b"),
+      struct_name="Vector",
+      fields=[],
+      arena_expr=IdentifierNode("arena_b"),
     )
     dep = ArenaChecker.get_arena_dependency(st, init_node)
     self.assertEqual(dep, "arena_b")
@@ -64,10 +64,12 @@ class TestArenaChecker(unittest.TestCase):
     from sapphire.semantics.symbol_table import ArenaType
 
     st = SymbolTable()
-    st.define("arena_call", VariableSymbol("arena_call", ArenaType(), is_mutable=True))
+    st.define(
+      "arena_call", VariableSymbol("arena_call", ArenaType(), is_mutable=True)
+    )
     call_node = CallNode(
-        callee=IdentifierNode("make_enemy"),
-        arguments=[ArgumentNode(None, IdentifierNode("arena_call"))],
+      callee=IdentifierNode("make_enemy"),
+      arguments=[ArgumentNode(None, IdentifierNode("arena_call"))],
     )
     dep = ArenaChecker.get_arena_dependency(st, call_node)
     self.assertEqual(dep, "arena_call")
@@ -75,8 +77,8 @@ class TestArenaChecker(unittest.TestCase):
   def test_get_arena_dependency_clone_node(self):
     st = SymbolTable()
     clone_node = CloneNode(
-        expr=IdentifierNode("my_var"),
-        arena_expr=IdentifierNode("arena_c"),
+      expr=IdentifierNode("my_var"),
+      arena_expr=IdentifierNode("arena_c"),
     )
     dep = ArenaChecker.get_arena_dependency(st, clone_node)
     self.assertEqual(dep, "arena_c")
@@ -88,7 +90,9 @@ class TestArenaChecker(unittest.TestCase):
     child_scope = st.current_scope
 
     self.assertTrue(ArenaChecker.is_descendant_scope(child_scope, parent_scope))
-    self.assertFalse(ArenaChecker.is_descendant_scope(parent_scope, child_scope))
+    self.assertFalse(
+      ArenaChecker.is_descendant_scope(parent_scope, child_scope)
+    )
 
   def test_validate_arena_escape(self):
     st = SymbolTable()
@@ -107,9 +111,14 @@ class TestArenaChecker(unittest.TestCase):
     target_sym.scope_defined = parent_scope
 
     errors = []
-    ArenaChecker.validate_arena_escape(st, target_sym, IdentifierNode("val"), errors.append)
+    ArenaChecker.validate_arena_escape(
+      st, target_sym, IdentifierNode("val"), errors.append
+    )
     self.assertEqual(len(errors), 1)
-    self.assertIn("cannot hold a reference to an object allocated in nested arena", errors[0])
+    self.assertIn(
+      "cannot hold a reference to an object allocated in nested arena",
+      errors[0],
+    )
 
   def test_validate_arena_escape_no_dep_and_missing_sym(self):
     st = SymbolTable()
@@ -120,7 +129,9 @@ class TestArenaChecker(unittest.TestCase):
     # 1. No arena dependency on expression node
     sym_nodep = VariableSymbol("nodep", proto_t, is_mutable=False)
     st.define("nodep", sym_nodep)
-    ArenaChecker.validate_arena_escape(st, target_sym, IdentifierNode("nodep"), errors.append)
+    ArenaChecker.validate_arena_escape(
+      st, target_sym, IdentifierNode("nodep"), errors.append
+    )
     self.assertEqual(len(errors), 0)
 
     # 2. Arena dependency references missing symbol in symbol table
@@ -129,7 +140,9 @@ class TestArenaChecker(unittest.TestCase):
     val_sym.arena_dependency = "nonexistent_arena"
     st.define("val", val_sym)
 
-    ArenaChecker.validate_arena_escape(st, target_sym, IdentifierNode("val"), errors.append)
+    ArenaChecker.validate_arena_escape(
+      st, target_sym, IdentifierNode("val"), errors.append
+    )
     self.assertEqual(len(errors), 0)
 
   def test_same_scope_lifo_and_mutability_checks(self):
@@ -176,7 +189,9 @@ class TestArenaChecker(unittest.TestCase):
     immut_arena = VariableSymbol("immut_a", ArenaType(), is_mutable=False)
     st.define("immut_a", immut_arena)
     mut_errors = []
-    ArenaChecker.validate_arena_mutability(st, IdentifierNode("immut_a"), mut_errors.append)
+    ArenaChecker.validate_arena_mutability(
+      st, IdentifierNode("immut_a"), mut_errors.append
+    )
     self.assertEqual(len(mut_errors), 1)
     self.assertIn("immutable Arena 'immut_a'", mut_errors[0])
 
@@ -184,7 +199,9 @@ class TestArenaChecker(unittest.TestCase):
     int_sym = VariableSymbol("count", PrimitiveType("int"), is_mutable=False)
     st.define("count", int_sym)
     int_errors = []
-    ArenaChecker.validate_arena_escape(st, int_sym, IdentifierNode("val"), int_errors.append)
+    ArenaChecker.validate_arena_escape(
+      st, int_sym, IdentifierNode("val"), int_errors.append
+    )
     self.assertEqual(len(int_errors), 0)
     self.assertEqual(int_sym.arena_dep_records, [])
 
@@ -200,13 +217,15 @@ class TestArenaChecker(unittest.TestCase):
     moved_a.is_moved = True
     st.define("moved_a", moved_a)
     errs = []
-    ArenaChecker.validate_arena_mutability(st, IdentifierNode("moved_a"), errs.append)
+    ArenaChecker.validate_arena_mutability(
+      st, IdentifierNode("moved_a"), errs.append
+    )
     self.assertIn("moved Arena", errs[0])
 
     # MemberAccessNode without root identifier
     errs = []
     ArenaChecker.validate_arena_mutability(
-        st, MemberAccessNode(LiteralNode(1, "int"), "arena", False), errs.append
+      st, MemberAccessNode(LiteralNode(1, "int"), "arena", False), errs.append
     )
     self.assertIn("not a temporary expression", errs[0])
 
@@ -216,7 +235,9 @@ class TestArenaChecker(unittest.TestCase):
     st.define("holder", holder)
     errs = []
     ArenaChecker.validate_arena_mutability(
-        st, MemberAccessNode(IdentifierNode("holder"), "arena", False), errs.append
+      st,
+      MemberAccessNode(IdentifierNode("holder"), "arena", False),
+      errs.append,
     )
     self.assertIn("moved Arena owner", errs[0])
 
@@ -225,30 +246,42 @@ class TestArenaChecker(unittest.TestCase):
     st.define("immut_h", immut_holder)
     errs = []
     ArenaChecker.validate_arena_mutability(
-        st, MemberAccessNode(IdentifierNode("immut_h"), "arena", False), errs.append
+      st,
+      MemberAccessNode(IdentifierNode("immut_h"), "arena", False),
+      errs.append,
     )
     self.assertIn("immutable binding", errs[0])
 
     # MemberAccessNode with immutable Arena field on mutable root
     box_t = StructType("Box")
-    box_t.fields["arena"] = VariableSymbol("arena", ArenaType(), is_mutable=False)
+    box_t.fields["arena"] = VariableSymbol(
+      "arena", ArenaType(), is_mutable=False
+    )
     mut_box = VariableSymbol("mut_box", box_t, is_mutable=True)
     st.define("mut_box", mut_box)
     recv = IdentifierNode("mut_box")
     fake_checker = type(
-        "C",
-        (),
-        {"node_types": {recv: box_t}, "has_shared_ref_base": lambda self, n: False},
+      "C",
+      (),
+      {
+        "node_types": {recv: box_t},
+        "has_shared_ref_base": lambda self, n: False,
+      },
     )()
     errs = []
     ArenaChecker.validate_arena_mutability(
-        st, MemberAccessNode(recv, "arena", False), errs.append, checker=fake_checker
+      st,
+      MemberAccessNode(recv, "arena", False),
+      errs.append,
+      checker=fake_checker,
     )
     self.assertIn("immutable Arena field", errs[0])
 
     # Temporary expression
     errs = []
-    ArenaChecker.validate_arena_mutability(st, LiteralNode(1, "int"), errs.append)
+    ArenaChecker.validate_arena_mutability(
+      st, LiteralNode(1, "int"), errs.append
+    )
     self.assertIn("not a temporary expression", errs[0])
 
   def test_collect_arena_deps_compound_and_lambda_expressions(self):
@@ -263,69 +296,73 @@ class TestArenaChecker(unittest.TestCase):
     st.define("v2", v2)
 
     # MapLiteralNode, TernaryExprNode, BinaryOpNode(??), UnaryOpNode, CastExprNode
-    m = MapLiteralNode([MapEntryNode(IdentifierNode("v1"), IdentifierNode("v2"))])
+    m = MapLiteralNode(
+      [MapEntryNode(IdentifierNode("v1"), IdentifierNode("v2"))]
+    )
     self.assertEqual(
-        ArenaChecker.collect_arena_deps(st, m), [("a1", 0), ("a2", 0)]
+      ArenaChecker.collect_arena_deps(st, m), [("a1", 0), ("a2", 0)]
     )
     tern = TernaryExprNode(
-        LiteralNode(True, "bool"), IdentifierNode("v1"), IdentifierNode("v2")
+      LiteralNode(True, "bool"), IdentifierNode("v1"), IdentifierNode("v2")
     )
     self.assertEqual(
-        ArenaChecker.collect_arena_deps(st, tern), [("a1", 0), ("a2", 0)]
+      ArenaChecker.collect_arena_deps(st, tern), [("a1", 0), ("a2", 0)]
     )
     coal = BinaryOpNode(IdentifierNode("v1"), "??", IdentifierNode("v2"))
     self.assertEqual(
-        ArenaChecker.collect_arena_deps(st, coal), [("a1", 0), ("a2", 0)]
+      ArenaChecker.collect_arena_deps(st, coal), [("a1", 0), ("a2", 0)]
     )
-    cast = CastExprNode(UnaryOpNode("-", IdentifierNode("v1")), PrimitiveType("int"))
+    cast = CastExprNode(
+      UnaryOpNode("-", IdentifierNode("v1")), PrimitiveType("int")
+    )
     self.assertEqual(ArenaChecker.collect_arena_deps(st, cast), [("a1", 0)])
 
     # MatchExprNode with BlockNode cases: discarded ReturnNode/ExprStmtNode
     # do not yield values from the match expression (FP-14).
     match_discarded = MatchExprNode(
-        LiteralNode(1, "int"),
-        [
-            MatchCaseNode(
-                LiteralNode(1, "int"),
-                BlockNode([ReturnNode([IdentifierNode("v1")])]),
-            ),
-            MatchCaseNode(
-                LiteralNode(2, "int"),
-                BlockNode([ExprStmtNode(IdentifierNode("v2"))]),
-            ),
-        ],
+      LiteralNode(1, "int"),
+      [
+        MatchCaseNode(
+          LiteralNode(1, "int"),
+          BlockNode([ReturnNode([IdentifierNode("v1")])]),
+        ),
+        MatchCaseNode(
+          LiteralNode(2, "int"),
+          BlockNode([ExprStmtNode(IdentifierNode("v2"))]),
+        ),
+      ],
     )
-    self.assertEqual(
-        ArenaChecker.collect_arena_deps(st, match_discarded), []
-    )
+    self.assertEqual(ArenaChecker.collect_arena_deps(st, match_discarded), [])
     match_expr = MatchExprNode(
-        LiteralNode(1, "int"),
-        [
-            MatchCaseNode(LiteralNode(1, "int"), IdentifierNode("v1")),
-            MatchCaseNode(LiteralNode(2, "int"), IdentifierNode("v2")),
-        ],
+      LiteralNode(1, "int"),
+      [
+        MatchCaseNode(LiteralNode(1, "int"), IdentifierNode("v1")),
+        MatchCaseNode(LiteralNode(2, "int"), IdentifierNode("v2")),
+      ],
     )
     self.assertEqual(
-        ArenaChecker.collect_arena_deps(st, match_expr), [("a1", 0), ("a2", 0)]
+      ArenaChecker.collect_arena_deps(st, match_expr), [("a1", 0), ("a2", 0)]
     )
 
     # Lambda capturing IdentifierNode, MoveNode, VarDeclNode, and nested LambdaNode
     lam = LambdaNode(
-        [LambdaParamNode("p")],
-        None,
-        BlockNode([
-            VarDeclNode(False, ["local_v"], exprs=IdentifierNode("v1")),
-            ExprStmtNode(
-                LambdaNode(
-                    [LambdaParamNode("inner_p")],
-                    None,
-                    MoveNode("v2"),
-                )
-            ),
-        ]),
+      [LambdaParamNode("p")],
+      None,
+      BlockNode(
+        [
+          VarDeclNode(False, ["local_v"], exprs=IdentifierNode("v1")),
+          ExprStmtNode(
+            LambdaNode(
+              [LambdaParamNode("inner_p")],
+              None,
+              MoveNode("v2"),
+            )
+          ),
+        ]
+      ),
     )
     self.assertEqual(
-        ArenaChecker.collect_arena_deps(st, lam), [("a1", 0), ("a2", 0)]
+      ArenaChecker.collect_arena_deps(st, lam), [("a1", 0), ("a2", 0)]
     )
 
   def test_phase3_arena_and_stack_borrow_edge_cases(self):
@@ -341,16 +378,16 @@ class TestArenaChecker(unittest.TestCase):
 
     # 1. MatchExprNode with YieldNode inside block arm
     match_yield = MatchExprNode(
-        LiteralNode(1, "int"),
-        [
-            MatchCaseNode(
-                LiteralNode(1, "int"),
-                BlockNode([YieldNode([IdentifierNode("v1")])]),
-            )
-        ],
+      LiteralNode(1, "int"),
+      [
+        MatchCaseNode(
+          LiteralNode(1, "int"),
+          BlockNode([YieldNode([IdentifierNode("v1")])]),
+        )
+      ],
     )
     self.assertEqual(
-        ArenaChecker.collect_arena_deps(st, match_yield), [("a1", 0)]
+      ArenaChecker.collect_arena_deps(st, match_yield), [("a1", 0)]
     )
 
     # 2. MatchExprNode stack borrow collection
@@ -358,32 +395,34 @@ class TestArenaChecker(unittest.TestCase):
     cb.stack_borrow_symbols = {"local_x"}
     st.define("cb", cb)
     match_sb = MatchExprNode(
-        LiteralNode(1, "int"),
-        [
-            MatchCaseNode(
-                LiteralNode(1, "int"),
-                BlockNode([YieldNode([IdentifierNode("cb")])]),
-            )
-        ],
+      LiteralNode(1, "int"),
+      [
+        MatchCaseNode(
+          LiteralNode(1, "int"),
+          BlockNode([YieldNode([IdentifierNode("cb")])]),
+        )
+      ],
     )
     self.assertEqual(
-        BorrowChecker.collect_stack_borrow_symbols(st, match_sb), {"local_x"}
+      BorrowChecker.collect_stack_borrow_symbols(st, match_sb), {"local_x"}
     )
 
     # 3. Multi-var VarDeclNode in lambda captures second expr
     lam_multi = LambdaNode(
-        [],
-        None,
-        BlockNode([
-            VarDeclNode(
-                False,
-                ["x", "y"],
-                exprs=[LiteralNode(1, "int"), IdentifierNode("v1")],
-            )
-        ]),
+      [],
+      None,
+      BlockNode(
+        [
+          VarDeclNode(
+            False,
+            ["x", "y"],
+            exprs=[LiteralNode(1, "int"), IdentifierNode("v1")],
+          )
+        ]
+      ),
     )
     self.assertEqual(
-        ArenaChecker.collect_arena_deps(st, lam_multi), [("a1", 0)]
+      ArenaChecker.collect_arena_deps(st, lam_multi), [("a1", 0)]
     )
 
     # 4. CallNode with callable variable callee carrying arena dep
@@ -391,31 +430,37 @@ class TestArenaChecker(unittest.TestCase):
     fn_var.arena_dep_records = [("a1", 0)]
     st.define("get_v1", fn_var)
     self.assertEqual(
-        ArenaChecker.collect_arena_deps(st, CallNode(IdentifierNode("get_v1"), [])),
-        [("a1", 0)],
+      ArenaChecker.collect_arena_deps(
+        st, CallNode(IdentifierNode("get_v1"), [])
+      ),
+      [("a1", 0)],
     )
 
     # 5. Intermediate immutable field in arena chain
     inner_t = StructType("Inner")
-    inner_t.fields["arena"] = VariableSymbol("arena", ArenaType(), is_mutable=True)
+    inner_t.fields["arena"] = VariableSymbol(
+      "arena", ArenaType(), is_mutable=True
+    )
     outer_t = StructType("Outer")
-    outer_t.fields["const_inner"] = VariableSymbol("const_inner", inner_t, is_mutable=False)
+    outer_t.fields["const_inner"] = VariableSymbol(
+      "const_inner", inner_t, is_mutable=False
+    )
     outer_sym = VariableSymbol("o", outer_t, is_mutable=True)
     st.define("o", outer_sym)
     o_id = IdentifierNode("o")
     o_inner = MemberAccessNode(o_id, "const_inner", False)
     o_arena = MemberAccessNode(o_inner, "arena", False)
     fake_checker = type(
-        "C",
-        (),
-        {
-            "node_types": {o_id: outer_t, o_inner: inner_t},
-            "has_shared_ref_base": lambda self, n: False,
-        },
+      "C",
+      (),
+      {
+        "node_types": {o_id: outer_t, o_inner: inner_t},
+        "has_shared_ref_base": lambda self, n: False,
+      },
     )()
     errs = []
     ArenaChecker.validate_arena_mutability(
-        st, o_arena, errs.append, checker=fake_checker
+      st, o_arena, errs.append, checker=fake_checker
     )
     self.assertTrue(errs)
     self.assertIn("immutable Arena field 'const_inner'", errs[0])
@@ -425,11 +470,11 @@ class TestArenaChecker(unittest.TestCase):
     st.define("sr", sr_sym)
     sr_arena = MemberAccessNode(IdentifierNode("sr"), "arena", False)
     fake_sr_checker = type(
-        "C", (), {"node_types": {}, "has_shared_ref_base": lambda self, n: True}
+      "C", (), {"node_types": {}, "has_shared_ref_base": lambda self, n: True}
     )()
     errs = []
     ArenaChecker.validate_arena_mutability(
-        st, sr_arena, errs.append, checker=fake_sr_checker
+      st, sr_arena, errs.append, checker=fake_sr_checker
     )
     self.assertTrue(errs)
     self.assertIn("SharedRef", errs[0])
@@ -442,59 +487,63 @@ class TestArenaChecker(unittest.TestCase):
 
     # Normal traits are heap-safe locally without closed-world context
     self.assertFalse(
-        ArenaChecker.type_can_hold_arena_ref(host_trait, is_box_check=True)
+      ArenaChecker.type_can_hold_arena_ref(host_trait, is_box_check=True)
     )
     self.assertFalse(
-        ArenaChecker.type_can_hold_arena_ref(struct_trait, is_box_check=True)
+      ArenaChecker.type_can_hold_arena_ref(struct_trait, is_box_check=True)
     )
     self.assertFalse(
-        ArenaChecker.type_can_hold_arena_ref(struct_trait, is_box_check=False)
+      ArenaChecker.type_can_hold_arena_ref(struct_trait, is_box_check=False)
     )
     # @arena_safe traits may hold arena refs and cannot be heap-boxed
     self.assertTrue(
-        ArenaChecker.type_can_hold_arena_ref(arena_trait, is_box_check=True)
+      ArenaChecker.type_can_hold_arena_ref(arena_trait, is_box_check=True)
     )
     self.assertTrue(
-        ArenaChecker.type_can_hold_arena_ref(arena_trait, is_box_check=False)
+      ArenaChecker.type_can_hold_arena_ref(arena_trait, is_box_check=False)
     )
 
   def test_phase1_helpers_own_arena_params_and_stack_borrow_types(self):
     """Covers type_owns_arena, symbol_outlives param pair, and stack borrow types."""
     from sapphire.semantics.borrow_checker import BorrowChecker
     from sapphire.semantics.symbol_table import (
-        CoroutineType,
-        FunctionType,
-        StructField,
+      CoroutineType,
+      FunctionType,
+      StructField,
     )
 
     # 1. type_owns_arena
     self.assertTrue(ArenaChecker.type_owns_arena(ArenaType()))
     self.assertTrue(ArenaChecker.type_owns_arena(OptionalType(ArenaType())))
     holder_t = StructType("World")
-    holder_t.fields["arena"] = StructField("arena", ArenaType(), is_mutable=True)
+    holder_t.fields["arena"] = StructField(
+      "arena", ArenaType(), is_mutable=True
+    )
     self.assertTrue(ArenaChecker.type_owns_arena(holder_t))
     plain_t = StructType("Stats")
     plain_t.fields["total"] = StructField(
-        "total", PrimitiveType("int"), is_mutable=True
+      "total", PrimitiveType("int"), is_mutable=True
     )
     self.assertFalse(ArenaChecker.type_owns_arena(plain_t))
 
     # 2. BorrowChecker.type_can_hold_stack_borrow
-    self.assertFalse(BorrowChecker.type_can_hold_stack_borrow(PrimitiveType("int")))
+    self.assertFalse(
+      BorrowChecker.type_can_hold_stack_borrow(PrimitiveType("int"))
+    )
     self.assertFalse(BorrowChecker.type_can_hold_stack_borrow(plain_t))
     self.assertTrue(
-        BorrowChecker.type_can_hold_stack_borrow(
-            FunctionType([], PrimitiveType("int"))
-        )
+      BorrowChecker.type_can_hold_stack_borrow(
+        FunctionType([], PrimitiveType("int"))
+      )
     )
     self.assertTrue(
-        BorrowChecker.type_can_hold_stack_borrow(
-            CoroutineType(PrimitiveType("int"))
-        )
+      BorrowChecker.type_can_hold_stack_borrow(
+        CoroutineType(PrimitiveType("int"))
+      )
     )
     cb_holder = StructType("CbHolder")
     cb_holder.fields["cb"] = StructField(
-        "cb", FunctionType([], PrimitiveType("int")), is_mutable=True
+      "cb", FunctionType([], PrimitiveType("int")), is_mutable=True
     )
     self.assertTrue(BorrowChecker.type_can_hold_stack_borrow(cb_holder))
 
@@ -551,9 +600,7 @@ class TestArenaChecker(unittest.TestCase):
     self.assertFalse(ArenaChecker.type_contains_proto(None))
     self.assertFalse(ArenaChecker.type_contains_proto(InferredType()))
     self.assertFalse(ArenaChecker.type_contains_proto(PrimitiveType("int")))
-    self.assertTrue(
-      ArenaChecker.type_contains_proto(FunctionType([], proto_t))
-    )
+    self.assertTrue(ArenaChecker.type_contains_proto(FunctionType([], proto_t)))
     self.assertFalse(
       ArenaChecker.type_contains_proto(FunctionType([], PrimitiveType("int")))
     )
@@ -611,41 +658,47 @@ class TestArenaChecker(unittest.TestCase):
     st.define("a", a_sym)
     st.define("g", g_sym)
     stmts = [
-      BlockNode([
-        IfNode(
-          LiteralNode(True, "bool"),
-          BlockNode([
-            AssignmentNode(
-              [MemberAccessNode(IdentifierNode("self"), "ally", False)],
-              "=",
-              [IdentifierNode("g")],
-            )
-          ]),
-          None,
-        ),
-        ForNode(
-          False,
-          "i",
-          ArrayLiteralNode([]),
-          BlockNode([
-            ExprStmtNode(
-              CallNode(
-                MemberAccessNode(IdentifierNode("self"), "attach", False),
-                [ArgumentNode(None, IdentifierNode("g"))],
-              )
+      BlockNode(
+        [
+          IfNode(
+            LiteralNode(True, "bool"),
+            BlockNode(
+              [
+                AssignmentNode(
+                  [MemberAccessNode(IdentifierNode("self"), "ally", False)],
+                  "=",
+                  [IdentifierNode("g")],
+                )
+              ]
             ),
-            ExprStmtNode(
-              CallNode(
-                IdentifierNode("helper"),
-                [
-                  ArgumentNode(None, IdentifierNode("self")),
-                  ArgumentNode(None, IdentifierNode("g")),
-                ],
-              )
+            None,
+          ),
+          ForNode(
+            False,
+            "i",
+            ArrayLiteralNode([]),
+            BlockNode(
+              [
+                ExprStmtNode(
+                  CallNode(
+                    MemberAccessNode(IdentifierNode("self"), "attach", False),
+                    [ArgumentNode(None, IdentifierNode("g"))],
+                  )
+                ),
+                ExprStmtNode(
+                  CallNode(
+                    IdentifierNode("helper"),
+                    [
+                      ArgumentNode(None, IdentifierNode("self")),
+                      ArgumentNode(None, IdentifierNode("g")),
+                    ],
+                  )
+                ),
+              ]
             ),
-          ]),
-        ),
-      ])
+          ),
+        ]
+      )
     ]
     clone_deps = ArenaChecker._collect_clone_init_dep_entries(st, stmts, None)
     self.assertTrue(any(d[0] == "a" for d in clone_deps))
@@ -742,9 +795,9 @@ class TestArenaChecker(unittest.TestCase):
     self.assertFalse(
       ArenaChecker._expr_may_contain_proto_value(
         st,
-        MapLiteralNode([
-          MapEntryNode(LiteralNode("k", "String"), LiteralNode(None, "none"))
-        ]),
+        MapLiteralNode(
+          [MapEntryNode(LiteralNode("k", "String"), LiteralNode(None, "none"))]
+        ),
       )
     )
     self.assertTrue(
@@ -986,4 +1039,205 @@ class TestArenaChecker(unittest.TestCase):
       }
       """,
       "frozen",
+    )
+
+  def test_match_arm_local_arena_escapes_across_expr_and_stmt_forms(self):
+    """Arm-local arenas cannot escape `match` through expressions or control flow."""
+    prelude = """
+    proto Goblin { var hp: int = 10; }
+    struct Squad { var lead: Goblin; }
+    func pick_first(items: [Goblin]): Goblin { return items[0]; }
+    """
+    escape_arms = [
+      # Direct struct-wrapped, cloned, ternary, coalesce, array, map, call
+      """
+      var local_pool = Arena();
+      let local_goblin = Goblin { hp = 1 } in local_pool;
+      yield clone local_goblin in local_pool;
+      """,
+      """
+      var local_pool = Arena();
+      let local_goblin = Goblin { hp = 1 } in local_pool;
+      let flag = true;
+      yield flag ? local_goblin : outer_goblin;
+      """,
+      """
+      var local_pool = Arena();
+      let maybe_goblin: Goblin? = Goblin { hp = 1 } in local_pool;
+      yield maybe_goblin ?? outer_goblin;
+      """,
+      """
+      var local_pool = Arena();
+      let local_goblin = Goblin { hp = 1 } in local_pool;
+      yield pick_first([local_goblin]);
+      """,
+      # Reassignment and container push inside match arm
+      """
+      var local_pool = Arena();
+      var chosen = outer_goblin;
+      chosen = Goblin { hp = 1 } in local_pool;
+      yield chosen;
+      """,
+      """
+      var local_pool = Arena();
+      var roster: [Goblin] = [];
+      roster.push(Goblin { hp = 1 } in local_pool);
+      yield roster[0];
+      """,
+      # Control flow inside match arm: if-let, guard-let, while, for, nested match
+      """
+      var local_pool = Arena();
+      let maybe_goblin: Goblin? = Goblin { hp = 1 } in local_pool;
+      if let found ?= maybe_goblin {
+        yield found;
+      }
+      yield outer_goblin;
+      """,
+      """
+      var local_pool = Arena();
+      let maybe_goblin: Goblin? = Goblin { hp = 1 } in local_pool;
+      guard let found ?= maybe_goblin else { yield outer_goblin; }
+      yield found;
+      """,
+      """
+      var local_pool = Arena();
+      let local_goblin = Goblin { hp = 1 } in local_pool;
+      var step = 0;
+      while step < 1 {
+        step += 1;
+        yield local_goblin;
+      }
+      yield outer_goblin;
+      """,
+      """
+      var local_pool = Arena();
+      let wave = [Goblin { hp = 1 } in local_pool];
+      for unit in wave {
+        yield unit;
+      }
+      yield outer_goblin;
+      """,
+      """
+      var local_pool = Arena();
+      let local_goblin = Goblin { hp = 1 } in local_pool;
+      let inner = match 1 {
+        1 -> { yield local_goblin; },
+        ... -> { yield outer_goblin; },
+      };
+      yield inner;
+      """,
+    ]
+    for idx, arm_body in enumerate(escape_arms):
+      with self.subTest(case=idx):
+        self._expect_source_error(
+          f"""
+          {prelude}
+          func bad(tag: int) {{
+            var outer_pool = Arena();
+            let outer_goblin = Goblin {{ hp = 5 }} in outer_pool;
+            let escaped = match tag {{
+              1 -> {{ {arm_body} }},
+              ... -> {{ yield outer_goblin; }},
+            }};
+            let _ = escaped.hp;
+          }}
+          """,
+          "local_pool",
+        )
+
+    # Valid: arm yields a prototype allocated in the outer arena.
+    self._check_source(
+      f"""
+      {prelude}
+      func ok(tag: int) {{
+        var outer_pool = Arena();
+        let outer_goblin = Goblin {{ hp = 5 }} in outer_pool;
+        let kept = match tag {{
+          1 -> {{
+            let cloned = clone outer_goblin in outer_pool;
+            yield cloned;
+          }},
+          ... -> {{ yield outer_goblin; }},
+        }};
+        let _ = kept.hp;
+      }}
+      """
+    )
+
+  def test_param_arena_ref_taint_escapes_via_match_arms_rejected(self):
+    """Param-tainted prototypes yielded from `match` cannot be boxed in `Ref`."""
+    taint_arms = [
+      """
+      let alias = incoming;
+      yield alias;
+      """,
+      """
+      var slot = fallback;
+      slot = incoming;
+      yield slot;
+      """,
+      """
+      let maybe_in: Goblin? = incoming;
+      if let found ?= maybe_in {
+        yield found;
+      }
+      yield fallback;
+      """,
+      """
+      let maybe_in: Goblin? = incoming;
+      guard let found ?= maybe_in else { yield fallback; }
+      yield found;
+      """,
+      """
+      var count = 0;
+      while count < 1 {
+        count += 1;
+        yield incoming;
+      }
+      yield fallback;
+      """,
+      """
+      for unit in [incoming] {
+        yield unit;
+      }
+      yield fallback;
+      """,
+      """
+      let nested = match 1 {
+        1 -> { yield incoming; },
+        ... -> { yield fallback; },
+      };
+      yield nested;
+      """,
+    ]
+    for idx, arm_body in enumerate(taint_arms):
+      with self.subTest(case=idx):
+        self._expect_source_error(
+          f"""
+          proto Goblin {{ var hp: int = 10; }}
+          func bad(tag: int, incoming: Goblin, fallback: Goblin) {{
+            let picked = match tag {{
+              1 -> {{ {arm_body} }},
+              ... -> {{ yield fallback; }},
+            }};
+            let boxed = Ref(picked);
+            let _ = boxed;
+          }}
+          """,
+          "Ref",
+        )
+
+    # Valid: boxing a plain non-arena struct yielded from a match expression.
+    self._check_source(
+      """
+      struct Plain { var hp: int; }
+      func ok(tag: int, incoming: Plain, fallback: Plain) {
+        let picked = match tag {
+          1 -> { yield copy incoming; },
+          ... -> { yield copy fallback; },
+        };
+        let boxed = Ref(picked);
+        let _ = boxed.hp;
+      }
+      """
     )
