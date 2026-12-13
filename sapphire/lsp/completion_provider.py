@@ -87,7 +87,6 @@ _KEYWORDS = [
   "clone",
   "copy",
   "move",
-  "arena",
   "import",
   "export",
   "as",
@@ -118,7 +117,9 @@ def resolve_member_chain(
       else:
         return None, None, False
     elif isinstance(receiver_type, StructType):
-      fld = receiver_type.fields.get(hop)
+      fld = receiver_type.fields.get(hop) or receiver_type.static_fields.get(
+        hop
+      )
       if fld is None and sym_table is not None:
         seen_p: set[str] = set()
         q_p = list(receiver_type.parent_names)
@@ -129,7 +130,7 @@ def resolve_member_chain(
           seen_p.add(p_name)
           p_type = sym_table.lookup_type(p_name)
           if isinstance(p_type, StructType):
-            fld = p_type.fields.get(hop)
+            fld = p_type.fields.get(hop) or p_type.static_fields.get(hop)
             q_p.extend(p_type.parent_names)
       if fld is None:
         return None, None, False
@@ -324,6 +325,8 @@ def get_scope_completion_items(
           add_item(sym_name, 13, f"(enum) {sym_name}")
         elif isinstance(sym, TraitSymbol):
           add_item(sym_name, 8, f"(trait) {sym_name}")
+        elif isinstance(sym, ModuleSymbol):
+          add_item(sym_name, 9, f"(module) {sym_name}")
 
       for type_name in scope.types:
         if type_name in ("int", "float", "bool", "String", "none", "Arena"):
@@ -666,6 +669,20 @@ class CompletionProvider:
                 label=field_name,
                 kind=10,
                 detail=f"(property) {field_name}: {str(field.field_type)}",
+                insert_text=field_name,
+              )
+            )
+          for field_name, field in cur_type.static_fields.items():
+            if field_name in seen_fields:
+              continue
+            seen_fields.add(field_name)
+            items.append(
+              CompletionItem(
+                label=field_name,
+                kind=21,
+                detail=(
+                  f"(static property) {field_name}: {str(field.field_type)}"
+                ),
                 insert_text=field_name,
               )
             )

@@ -632,6 +632,45 @@ class TestSignatureProvider(unittest.TestCase):
       ("foo", 1),
     )
 
+  def test_static_fields_module_kind_and_keywords(self):
+    from sapphire.lsp.completion_provider import _KEYWORDS
+
+    self.assertNotIn("arena", _KEYWORDS)
+    uri = "file:///static_mod.sp"
+    base_code = (
+      "import std.math;\n"
+      "struct Config {\n"
+      "  static let MAX: int = 10;\n"
+      "  var cur: int = 0;\n"
+      "}\n"
+      "func demo() {\n"
+      "  let m = Config.MAX;\n"
+      "}\n"
+    )
+    ls = _make_ls(uri, base_code)
+    _edit_doc(ls, uri, base_code.replace("Config.MAX", "Config."))
+    res_dot = CompletionProvider.provide_completion(
+      ls,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=6, character=17),
+      ),
+    )
+    labels = [i.label for i in res_dot.items]
+    self.assertIn("MAX", labels)
+    self.assertIn("cur", labels)
+
+    res_scope = CompletionProvider.provide_completion(
+      ls,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=6, character=2),
+      ),
+    )
+    by_label = {i.label: i for i in res_scope.items}
+    self.assertIn("math", by_label)
+    self.assertEqual(by_label["math"].kind, 9)
+
 
 if __name__ == "__main__":
   unittest.main()
