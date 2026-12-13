@@ -495,6 +495,24 @@ class DeclVisitorMixin(_TypeCheckerBase):
         node=func_decl,
       )
 
+  def _check_coroutine_var_params(
+    self,
+    parameters: list[ParameterNode],
+    ret_types: list[Type],
+  ) -> None:
+    """Rejects mutable 'var' parameters on Coroutine<T>-returning callables."""
+    if not any(isinstance(t, CoroutineType) for t in ret_types):
+      return
+    for p in parameters:
+      if p.is_mutable and p.name != "self":
+        self.error(
+          f"Coroutine parameter '{p.name}' cannot be declared 'var' because "
+          "mutations inside a suspended coroutine cannot write back to the "
+          "caller's stack variable.",
+          node=p,
+          hint="Pass a 'Ref<T>' or mutable struct handle instead.",
+        )
+
   def visit_ImplMemberNode(self, node: ImplMemberNode) -> None:
     func_decl = node.func_decl
     struct_type = self.current_struct
@@ -669,6 +687,7 @@ class DeclVisitorMixin(_TypeCheckerBase):
     # Save function signature context
     param_mutabilities = [p.is_mutable for p in func_decl.parameters]
     ret_types = self._resolve_return_types(func_decl)
+    self._check_coroutine_var_params(func_decl.parameters, ret_types)
     num_defaults = sum(
       1 for p in func_decl.parameters if p.default_expr is not None
     )
@@ -733,6 +752,7 @@ class DeclVisitorMixin(_TypeCheckerBase):
           member.parameters, fn_type.param_types
         )
         self._check_parameter_defaults(member.parameters, checked_param_types)
+        self._check_coroutine_var_params(member.parameters, fn_type.return_types)
         if member.body is None:
           continue
         # Type-check default trait method body once at the trait definition
@@ -808,6 +828,9 @@ class DeclVisitorMixin(_TypeCheckerBase):
           self._resolve_type_node(p.param_type) for p in node.parameters
         ]
         self._check_non_void_params(node.parameters, resolved_generic_params)
+        self._check_coroutine_var_params(
+          node.parameters, self._resolve_return_types(node)
+        )
       finally:
         self.symbol_table.exit_scope()
       return
@@ -835,6 +858,7 @@ class DeclVisitorMixin(_TypeCheckerBase):
 
     param_mutabilities = [p.is_mutable for p in node.parameters]
     ret_types = self._resolve_return_types(node)
+    self._check_coroutine_var_params(node.parameters, ret_types)
     num_defaults = sum(1 for p in node.parameters if p.default_expr is not None)
     param_defaults = [p.default_expr for p in node.parameters]
     self.current_function = FunctionType(
