@@ -1289,7 +1289,10 @@ class PythonTranspiler(
     )
     self.newline()
     if needs_type_check:
-      self.emit(f"if _sp_builtins.type(self) is {cls_name}:")
+      self.emit(
+        f"if _sp_builtins.type(self)._sapphire_destroy "
+        f"is {cls_name}._sapphire_destroy:"
+      )
       self.indent()
       self.newline()
       self.emit("self._sapphire_disposed_ = True")

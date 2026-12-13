@@ -4172,6 +4172,33 @@ class TestPhase5PythonFixes(unittest.TestCase):
       with open(out_lua, encoding="utf-8") as f:
         self.assertIn("_sp_load_runtime", f.read())
 
+  def test_inherited_raii_destructor_marks_child_disposed(self):
+    """Inherited __del__ marks child disposed so repeated _sapphire_del is idempotent (PYG-18)."""
+    from sapphire.semantics.type_checker import TypeChecker
+
+    code = """
+    var calls = 0;
+    struct Parent { var id: int; }
+    impl Parent { func __del__() { calls += 1; } }
+    struct Child: Parent { var tag: int = 0; }
+    func make_child(): Child { return Child { id = 1 }; }
+    """
+    ast = ASTBuilder().visit(
+      SapphireParser(CommonTokenStream(SapphireLexer(InputStream(code)))).program()
+    )
+    tc = TypeChecker()
+    tc.check(ast)
+    py_code = PythonTranspiler(semantic_context=tc.context).transpile(ast)
+    ns: dict = {}
+    exec(py_code, ns)  # pylint: disable=exec-used
+    c = ns["make_child"]()
+    ns["_sapphire_del"](c)
+    self.assertTrue(c._sapphire_disposed_)
+    self.assertEqual(ns["calls"], 1)
+    # Second _sapphire_del must be an idempotent no-op
+    ns["_sapphire_del"](c)
+    self.assertEqual(ns["calls"], 1)
+
 
 if __name__ == "__main__":
   unittest.main()
