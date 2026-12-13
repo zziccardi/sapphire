@@ -20,12 +20,12 @@
 </p>
 
 <p align="center">
-  <a href="https://zziccardi.github.io/sapphire/">Website</a> ·
-  <a href="https://zziccardi.github.io/sapphire/playground/">Playground</a> ·
-  <a href="https://zziccardi.github.io/sapphire/docs/design">Design ideas</a> ·
-  <a href="https://zziccardi.github.io/sapphire/docs/quickstart">Quickstart</a> ·
-  <a href="https://zziccardi.github.io/sapphire/docs/spec">Language spec</a> ·
-  <a href="https://zziccardi.github.io/sapphire/docs/roadmap">Roadmap</a> ·
+  <a href="https://sapphire-lang.org/">Website</a> ·
+  <a href="https://sapphire-lang.org/playground/">Playground</a> ·
+  <a href="https://sapphire-lang.org/docs/design">Design ideas</a> ·
+  <a href="https://sapphire-lang.org/docs/quickstart">Quickstart</a> ·
+  <a href="https://sapphire-lang.org/docs/spec">Language spec</a> ·
+  <a href="https://sapphire-lang.org/docs/roadmap">Roadmap</a> ·
   <a href="https://github.com/zziccardi/sapphire/blob/main/samples/README.md">Examples</a> ·
   <a href="https://github.com/zziccardi/sapphire/blob/main/CONTRIBUTING.md">Contributing</a>
 </p>
@@ -37,9 +37,9 @@ RAII, and lexical arenas without lifetime annotations) with the
 delegation, named arguments, and live hot-reloading).
 
 Try Sapphire in your browser right now in the
-[interactive playground](https://zziccardi.github.io/sapphire/playground/),
+[interactive playground](https://sapphire-lang.org/playground/),
 read the [core design ideas](docs/design.md), or browse the
-[documentation site](https://zziccardi.github.io/sapphire/docs/).
+[documentation site](https://sapphire-lang.org/docs/).
 
 Today's `0.1.x` toolchain compiles `.sp` files to readable **Python** and
 **Lua** (including LuaJIT and host environments such as Love2D), shipping with
@@ -318,4 +318,4 @@ sapphire lsp
 * `tools/`: Development tools including the
   [VS Code extension](tools/vscode-extension/).
 * `web/`: Astro documentation website and browser playground deployed at
-  [zziccardi.github.io/sapphire](https://zziccardi.github.io/sapphire/).
+  [sapphire-lang.org](https://sapphire-lang.org/).

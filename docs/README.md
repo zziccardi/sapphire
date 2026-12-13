@@ -2,7 +2,7 @@
 
 A guided map of the documentation in this directory. You can also browse the
 rendered docs and try code in the browser at
-[zziccardi.github.io/sapphire](https://zziccardi.github.io/sapphire/).
+[sapphire-lang.org](https://sapphire-lang.org/).
 
 ## Learning Sapphire
 

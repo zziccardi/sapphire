@@ -70,7 +70,7 @@ Three design constraints keep prototypes predictable and fast:
   while borrowing one of its clones in the same call.
 
 Try it live:
-[Scoped Arenas & Live Prototypes in the playground](https://zziccardi.github.io/sapphire/playground/?sample=arena_demo).
+[Scoped Arenas & Live Prototypes in the playground](https://sapphire-lang.org/playground/?sample=arena_demo).
 
 ## Lifetime-free memory safety
 
@@ -139,7 +139,7 @@ cyclic graphs live inside lexical `Arena`s rather than runtime-checked
 `RefCell` wrappers.
 
 Try it live:
-[Deterministic RAII & `__del__` in the playground](https://zziccardi.github.io/sapphire/playground/?sample=raii_resource_demo).
+[Deterministic RAII & `__del__` in the playground](https://sapphire-lang.org/playground/?sample=raii_resource_demo).
 
 ## Syntactic delegation without up-casting or vtables
 
@@ -228,7 +228,7 @@ Both `struct Child: Parent1, Parent2` and `proto` / `clone` use the word
 | **Allocation** | Standard owned value (no `Arena` needed) | Must live inside a scoped `Arena` (`in arena`) |
 
 Try it live:
-[Multi-Parent Structural Delegation in the playground](https://zziccardi.github.io/sapphire/playground/?sample=multi_parent_delegation_demo).
+[Multi-Parent Structural Delegation in the playground](https://sapphire-lang.org/playground/?sample=multi_parent_delegation_demo).
 
 ## Construction-contract encapsulation
 
@@ -329,7 +329,7 @@ func main() {
 ```
 
 Try it live:
-[Pattern Matching & Enums in the playground](https://zziccardi.github.io/sapphire/playground/?sample=match_demo).
+[Pattern Matching & Enums in the playground](https://sapphire-lang.org/playground/?sample=match_demo).
 
 ## Host interop and live iteration
 

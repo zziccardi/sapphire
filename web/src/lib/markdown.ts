@@ -154,10 +154,15 @@ export function rewriteMarkdownHref(href: string): string {
   if (isUnsafeUri(href)) {
     return '#';
   }
-  const PLAYGROUND_SITE_PREFIX = 'https://zziccardi.github.io/sapphire/playground/';
-  if (href.startsWith(PLAYGROUND_SITE_PREFIX)) {
-    const suffix = href.slice(PLAYGROUND_SITE_PREFIX.length);
-    return withBase(`/playground/${suffix}`);
+  const PLAYGROUND_SITE_PREFIXES = [
+    'https://sapphire-lang.org/playground/',
+    'https://zziccardi.github.io/sapphire/playground/',
+  ];
+  for (const prefix of PLAYGROUND_SITE_PREFIXES) {
+    if (href.startsWith(prefix)) {
+      const suffix = href.slice(prefix.length);
+      return withBase(`/playground/${suffix}`);
+    }
   }
   if (
     href.startsWith('http://') ||
