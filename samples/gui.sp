@@ -23,13 +23,13 @@ trait Widget {
   func handle_click();
 }
 
-// 4. GUI Button Component Struct
-struct Button {
+// 4. GUI Button Component Prototype (arena-allocated for parent links)
+proto Button {
   let id: String;
   var label: String;
   var state = WidgetState.Default;
   var theme: ComponentTheme;
-  var parent: SharedRef<Button>?;  // Optional shared parent widget handle
+  var parent: Button? = none;  // Optional parent widget handle in same Arena
   var on_click: ((String) -> void)?;  // Optional click listener callback
 }
 
@@ -93,14 +93,23 @@ func main() {
     self.text_color = "#FFFFFF";
   };
 
-  // Construct a GUI Button component using named struct initializer
+  // Root container button in the same arena
+  let toolbar_btn = Button {
+    id = "btn_toolbar",
+    label = "Form Actions",
+    theme = light_theme,
+    parent = none,
+    on_click = none,
+  } in theme_arena;
+
+  // Child button linked to its parent widget
   var submit_btn = Button {
     id = "btn_submit",
     label = "Submit Form",
     theme = primary_button_theme,
-    parent = none,
+    parent = toolbar_btn,
     on_click = button_id -> print(f"Button clicked: {button_id}"),
-  };
+  } in theme_arena;
 
   // Render and interact safely
   // Output: Rendering Button [btn_submit] ... bg: #3B82F6
@@ -110,7 +119,7 @@ func main() {
 
   // Optional unwrapping demo
   if let parent_widget ?= submit_btn.parent {
-    print("Has parent widget");
+    print(f"Parent widget: [{parent_widget.id}] '{parent_widget.label}'");
   } else {
     print("Root widget (no parent)");
   }
