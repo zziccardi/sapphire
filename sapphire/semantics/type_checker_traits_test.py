@@ -901,6 +901,29 @@ class TestGenericAndTraitResolverDiagnostics(
         fh.write(main_src)
       self._check(main_src, source_file_path=main_path)
 
+  def test_sem29_generic_impl_specialization_and_shadowing(self):
+    """SEM-29: impl Box<int> is rejected; impl Box<Key> works when struct Key exists."""
+    self._fails(
+      """
+      struct Box<T> { var v: T; }
+      impl Box<int> { func tag(): String { return "int"; } }
+      func main() { let b = Box<String> { v = "hi" }; }
+      """,
+      "Concrete type arguments in 'impl' header for generic struct 'Box'",
+    )
+
+    self._check(
+      """
+      struct Key {}
+      struct Box<Key> { var v: Key; }
+      impl Box<Key> { func get(): Key { return self.v; } }
+      func main(): int {
+        let b = Box<int> { v = 42 };
+        return b.get();
+      }
+      """
+    )
+
 
 if __name__ == "__main__":
   unittest.main()

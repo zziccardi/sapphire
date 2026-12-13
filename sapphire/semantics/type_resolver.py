@@ -164,12 +164,17 @@ class TypeResolverMixin(_TypeCheckerBase):
       "Arena",
       "Range",
     }
+    struct_tparams = (
+      set(struct_type.type_params)
+      if isinstance(struct_type, StructType) and struct_type.type_params
+      else set()
+    )
     if struct_is_generic:
       for arg in decl.struct_type_args + decl.trait_type_args:
         if (
           isinstance(arg, BasicTypeNode) and arg.name not in builtin_type_names
         ):
-          if (
+          if arg.name in struct_tparams or (
             "." not in arg.name
             and self.symbol_table.lookup_type(arg.name) is None
           ):

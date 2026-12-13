@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 from sapphire.parser.ast import (
   ASTNode,
+  BasicTypeNode,
   BinaryOpNode,
   BlockNode,
   CallNode,
@@ -303,6 +304,28 @@ class DeclVisitorMixin(_TypeCheckerBase):
       )
       self._check_export_var_params(member.func_decl, kind_label="method")
     impl_tps = self._get_impl_type_params(node)
+    struct_type = self.symbol_table.lookup_type(node.struct_name)
+    if (
+      isinstance(struct_type, StructType)
+      and struct_type.type_params
+      and node.struct_type_args
+    ):
+      has_concrete_arg = False
+      for arg in node.struct_type_args:
+        if not (isinstance(arg, BasicTypeNode) and arg.name in impl_tps):
+          has_concrete_arg = True
+          self.error(
+            "Concrete type arguments in 'impl' header for generic struct "
+            f"'{node.struct_name}' are not supported in v0.1.",
+            node=arg,
+            hint=(
+              "Use generic type parameters matching "
+              f"'struct {node.struct_name}<"
+              f"{', '.join(struct_type.type_params)}>'."
+            ),
+          )
+      if has_concrete_arg:
+        return
     if impl_tps:
       self.symbol_table.enter_scope()
       try:
@@ -317,7 +340,6 @@ class DeclVisitorMixin(_TypeCheckerBase):
       finally:
         self.symbol_table.exit_scope()
       return
-    struct_type = self.symbol_table.lookup_type(node.struct_name)
     if not struct_type or not isinstance(struct_type, StructType):
       return
 

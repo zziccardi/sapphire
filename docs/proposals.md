@@ -12,6 +12,7 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 | Proposal | Status | Target phase |
 | :--- | :--- | :--- |
 | [Generic trait bounds](#generic-trait-bounds) | Approved (needs RFC) | Post-0.1 |
+| [Concrete `impl` specialization (`impl Box<int>`)](#concrete-impl-specialization-impl-boxint) | Deferred (needs RFC) | Post-0.1 |
 | [Move-only traits (`@move_only trait`)](#move-only-traits-move_only-trait) | Deferred (needs RFC) | Post-0.1 |
 | [Operator overloading](#operator-overloading) | Deferred (not planned) | Post-0.1 (if revisited) |
 | [Tagged sum types (`union`)](#tagged-sum-types-union) | Leaning approved (needs RFC) | Post-0.1 |
@@ -82,6 +83,19 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   facet/rewrite constraint machinery, or witness-table dynamic generic
   dispatch; dynamic vtables remain strictly isolated to `Dynamic<Trait>` at
   open native library boundaries.
+
+### Concrete `impl` specialization (`impl Box<int>`)
+
+* **Status**: Deferred (post-0.1, needs dedicated RFC).
+* **Context**: In `0.1`, `impl` blocks for generic structs must be parametric
+  over the struct's type parameters (for example, `impl Box<T>`). Writing a
+  specialized block with concrete type arguments such as `impl Box<int>` is
+  explicitly rejected at compile time rather than leaking specialized methods
+  onto unrelated instantiations like `Box<String>`.
+* **Decision**: Defer concrete inherent and trait `impl` specialization until
+  post-0.1 alongside [Generic trait bounds](#generic-trait-bounds), so overlap
+  rules, coherence checks, and method-resolution precedence between generic and
+  specialized `impl` blocks can be specified cleanly in one RFC.
 
 ### Move-only traits (`@move_only trait`)
 
