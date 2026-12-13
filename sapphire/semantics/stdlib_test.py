@@ -63,6 +63,15 @@ class TestStdlibModules(unittest.TestCase):
     py_os.set_env("SP_UNIT_KEY", "unit_val")
     self.assertEqual(py_os.get_env("SP_UNIT_KEY"), "unit_val")
     self.assertIsNone(py_os.get_env("SP_NONEXISTENT_KEY_XYZ"))
+    self.assertIsNone(py_os.get_env("PATH\0foo"))
+    self.assertIsNone(py_os.get_env(""))
+    out = self._run_lua("""
+      local os_mod = require("std.os")
+      assert(os_mod.get_env("PATH\\0foo") == nil)
+      assert(os_mod.get_env("") == nil)
+      print("OK")
+    """)
+    self.assertEqual(out, "OK")
     with self.assertRaises(SystemExit):
       py_os.exit(42)
 
@@ -317,7 +326,23 @@ class TestStdlibModules(unittest.TestCase):
 
     # Empty string sub
     self.assertEqual(py_utf8.sub("", 0, 1), "")
+    self.assertEqual(py_utf8.sub("\ud800", 0, 1), "")
     self.assertEqual(py_utf8.sub("café", 1, 4), "afé")
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      decoy = os.path.join(tmp_dir, "utf8.lua")
+      with open(decoy, "w", encoding="utf-8") as fh:
+        fh.write(
+          "return { len = function() return 999999 end,"
+          " offset = function() return 1 end }\n"
+        )
+      out = self._run_lua(f"""
+        package.path = {tmp_dir!r} .. "/?.lua;" .. package.path
+        local u = require("std.utf8")
+        assert(u.size("hello") == 5)
+        assert(u._pure_utf8.offset("\\255\\254", 1, 1) == nil)
+        print("OK")
+      """)
+      self.assertEqual(out, "OK")
 
   def _check_with_checker(self, code: str) -> TypeChecker:
     input_stream = InputStream(code)
@@ -704,4 +729,44 @@ class TestStdlibModules(unittest.TestCase):
     finally:
       py_testing.set_active_context(None)
 
+  def test_math_abs_neg_zero_and_i64_int_bounds(self):
+    import math as py_stdlib_math
 
+    import sapphire.lib.std.math as sp_math
+
+    res_f = sp_math.abs(-0.0)
+    self.assertIsInstance(res_f, float)
+    self.assertGreater(py_stdlib_math.copysign(1.0, res_f), 0.0)
+    self.assertEqual(sp_math.abs(0), 0)
+    self.assertIsInstance(sp_math.abs(0), int)
+
+    with self.assertRaises(OverflowError):
+      sp_math.ceil(1 << 63)
+    with self.assertRaises(OverflowError):
+      sp_math.floor(-(1 << 63) - 1)
+    self.assertEqual(sp_math.ceil((1 << 63) - 1), (1 << 63) - 1)
+
+    out = self._run_lua("""
+      local m = require("std.math")
+      assert(1.0 / m.abs(-0.0) == math.huge)
+      print("OK")
+    """)
+    self.assertEqual(out, "OK")
+
+  def test_love2d_mouse_set_cursor_optional(self):
+    code = """
+    import lib.love2d.love2d;
+    @extern var love: love2d.LoveEngine;
+
+    func demo() {
+      let cur = love.mouse.newCursor("arrow.png");
+      love.mouse.setCursor(cur);
+      love.mouse.setCursor(none);
+      love.mouse.setCursor();
+    }
+    """
+    ast = self._parse_and_check(code)
+    lua_code = LuaTranspiler().transpile(ast)
+    self.assertIn("love.mouse.setCursor(cur)", lua_code)
+    self.assertIn("love.mouse.setCursor(nil)", lua_code)
+    self.assertIn("love.mouse.setCursor()", lua_code)

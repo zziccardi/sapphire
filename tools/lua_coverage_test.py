@@ -78,6 +78,21 @@ local e = 5
         self.assertEqual(lua_coverage.run_lua_coverage(fail_under=50.0), 0)
         self.assertEqual(lua_coverage.run_lua_coverage(fail_under=80.0), 1)
 
+  def test_collect_hits_merges_per_worker_logs(self):
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      with open(
+        os.path.join(tmp_dir, "cov_hits_a_1.log"), "w", encoding="utf-8"
+      ) as fh:
+        fh.write("/repo/sapphire/lib/std/math.lua:10\n")
+      with open(
+        os.path.join(tmp_dir, "cov_hits_b_2.log"), "w", encoding="utf-8"
+      ) as fh:
+        fh.write("/repo/sapphire/lib/std/math.lua:20\n")
+        fh.write("/repo/sapphire/lib/std/os.lua:5\n")
+      merged = lua_coverage._collect_hits_from_dir(tmp_dir)
+      self.assertEqual(merged["math.lua"], {10, 20})
+      self.assertEqual(merged["os.lua"], {5})
+
 
 if __name__ == "__main__":
   unittest.main()

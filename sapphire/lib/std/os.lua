@@ -30,6 +30,9 @@ function os_mod.args()
 end
 
 function os_mod.get_env(name)
+  if type(name) ~= "string" or name == "" or name:find("\0", 1, true) then
+    return nil
+  end
   if _env_overrides[name] ~= nil then
     return _env_overrides[name]
   end

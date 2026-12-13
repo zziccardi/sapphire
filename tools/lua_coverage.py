@@ -18,7 +18,13 @@ _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 _STD_DIR = os.path.join(_REPO_ROOT, "sapphire", "lib", "std")
 
 _LUA_HOOK_TEMPLATE = r"""
+local _cov_dir = os.getenv("SAPPHIRE_LUA_COV_DIR")
 local _cov_out = os.getenv("SAPPHIRE_LUA_COV_LOG")
+if _cov_dir and _cov_dir ~= "" then
+  local _tag = tostring({}):gsub("[^%w]", "")
+  local _clk = tostring(os.clock()):gsub("[^%d]", "")
+  _cov_out = _cov_dir .. "/cov_hits_" .. _tag .. "_" .. _clk .. ".log"
+end
 if _cov_out and _cov_out ~= "" then
   local _seen = {}
   local _fh = io.open(_cov_out, "a")
@@ -42,10 +48,6 @@ if _cov_out and _cov_out ~= "" then
   end
 end
 """
-
-_NON_EXEC_RE = re.compile(
-    r"^\s*(?:--.*|end|else|\}|\)|\]|\},|\),|local\s+function\s+\w+.*|function\s+.*|return\s+\w+\s*)?$"
-)
 
 
 def _executable_lines(lua_path: str) -> Set[int]:
@@ -116,6 +118,29 @@ _LUA_COVERAGE_COMMANDS = [
 ]
 
 
+def _collect_hits_from_dir(log_dir: str) -> Dict[str, Set[int]]:
+  """Merges line hits across all per-worker coverage logs in *log_dir*."""
+  hits_by_file: Dict[str, Set[int]] = {}
+  for entry in sorted(os.listdir(log_dir)):
+    if not (entry.startswith("cov_hits") and entry.endswith(".log")):
+      continue
+    full_path = os.path.join(log_dir, entry)
+    if not os.path.isfile(full_path):
+      continue
+    with open(full_path, "r", encoding="utf-8") as f:
+      for raw in f:
+        raw = raw.strip()
+        if ":" not in raw:
+          continue
+        path_part, line_str = raw.rsplit(":", 1)
+        base = os.path.basename(path_part)
+        try:
+          hits_by_file.setdefault(base, set()).add(int(line_str))
+        except ValueError:
+          pass
+  return hits_by_file
+
+
 def run_lua_coverage(fail_under: float = 0.0) -> int:
   """Runs Lua-exercising test suites with line-hook collection and reports."""
   with tempfile.TemporaryDirectory() as tmp_dir:
@@ -126,6 +151,7 @@ def run_lua_coverage(fail_under: float = 0.0) -> int:
 
     env = os.environ.copy()
     env["LUA_INIT"] = f"@{hook_path}"
+    env["SAPPHIRE_LUA_COV_DIR"] = tmp_dir
     env["SAPPHIRE_LUA_COV_LOG"] = log_path
     env["PYTHONPATH"] = _REPO_ROOT + (
         os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
@@ -144,19 +170,7 @@ def run_lua_coverage(fail_under: float = 0.0) -> int:
         sys.stderr.write(proc.stderr)
         return proc.returncode
 
-    hits_by_file: Dict[str, Set[int]] = {}
-    if os.path.isfile(log_path):
-      with open(log_path, "r", encoding="utf-8") as f:
-        for raw in f:
-          raw = raw.strip()
-          if ":" not in raw:
-            continue
-          path_part, line_str = raw.rsplit(":", 1)
-          base = os.path.basename(path_part)
-          try:
-            hits_by_file.setdefault(base, set()).add(int(line_str))
-          except ValueError:
-            pass
+    hits_by_file = _collect_hits_from_dir(tmp_dir)
 
   lua_files = sorted(
       f for f in os.listdir(_STD_DIR) if f.endswith(".lua")

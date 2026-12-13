@@ -8,6 +8,9 @@ local _math_log = math.log
 local _math_huge = math.huge
 
 function math_mod.abs(x)
+  if x == 0 then
+    return 0
+  end
   if x < 0 then
     return -x
   end

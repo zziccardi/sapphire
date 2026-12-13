@@ -57,4 +57,8 @@ def offset(s: str, n: int, i: int | None = None) -> int | None:
 def sub(s: str, start_char: int, end_char: int | None = None) -> str:
   if not s:
     return ""
+  try:
+    s.encode("utf-8")
+  except UnicodeEncodeError:
+    return ""
   return s[start_char:end_char]

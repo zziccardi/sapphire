@@ -181,8 +181,10 @@ def main(argv: list[str] | None = None) -> int:
     cov_tmp = tempfile.TemporaryDirectory(prefix="sapphire_cov_")
     cov_data_file = os.path.join(cov_tmp.name, ".coverage")
 
+  workers = (os.cpu_count() or 1) if args.jobs <= 0 else args.jobs
+
   try:
-    with ProcessPoolExecutor(max_workers=args.jobs) as pool:
+    with ProcessPoolExecutor(max_workers=workers) as pool:
       futures = {
         pool.submit(_run_test_file, tf, cov_data_file): tf for tf in test_files
       }

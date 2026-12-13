@@ -1073,6 +1073,94 @@ class SapphireCLITest(unittest.TestCase):
           for fname in files:
             os.chmod(os.path.join(walk_root, fname), 0o644)
 
+  def test_collect_sp_watch_files_prunes_ignored_dirs(self):
+    """Verifies --dev watcher skips .git, .venv, node_modules, build, dist."""
+    from sapphire.cli.sapphire import _collect_sp_watch_files
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      good = os.path.join(tmp_dir, "app.sp")
+      with open(good, "w", encoding="utf-8") as fh:
+        fh.write("func main() {}\n")
+      for ignored in (".git", ".venv", "node_modules", "build", "dist"):
+        bad = os.path.join(tmp_dir, ignored, "skip.sp")
+        os.makedirs(os.path.dirname(bad), exist_ok=True)
+        with open(bad, "w", encoding="utf-8") as fh:
+          fh.write("func main() {}\n")
+      with patch("os.getcwd", return_value=tmp_dir):
+        watched = _collect_sp_watch_files(good)
+      self.assertIn(os.path.abspath(good), watched)
+      for ignored in (".git", ".venv", "node_modules", "build", "dist"):
+        self.assertNotIn(
+          os.path.abspath(os.path.join(tmp_dir, ignored, "skip.sp")),
+          watched,
+        )
+
+  def test_find_lua_binary_preference_and_fallbacks(self):
+    """Verifies luajit > lua5.1 > lua preference and lua5.1 fallback paths."""
+    from sapphire.cli.sapphire import _find_lua_binary
+
+    with patch(
+      "shutil.which",
+      side_effect=lambda name: {
+        "lua": "/usr/bin/lua",
+        "lua5.1": "/usr/bin/lua5.1",
+        "luajit": "/usr/bin/luajit",
+      }.get(name),
+    ):
+      self.assertEqual(_find_lua_binary(), "/usr/bin/luajit")
+
+    with patch(
+      "shutil.which",
+      side_effect=lambda name: {
+        "lua": "/usr/bin/lua",
+        "lua5.1": "/usr/bin/lua5.1",
+      }.get(name),
+    ):
+      self.assertEqual(_find_lua_binary(), "/usr/bin/lua5.1")
+
+    with (
+      patch("shutil.which", return_value=None),
+      patch(
+        "os.path.isfile",
+        side_effect=lambda p: p in ("/usr/bin/lua5.1", "/usr/bin/lua"),
+      ),
+      patch("os.access", return_value=True),
+    ):
+      self.assertEqual(_find_lua_binary(), "/usr/bin/lua5.1")
+
+  def test_no_sourcemap_hyphen_flag_and_dev_exec_env(self):
+    """Verifies --no-sourcemap alias and --dev exec_env propagation (CLI-2)."""
+    from sapphire.cli.sapphire import _run_dev_watcher
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      sp = os.path.join(tmp_dir, "demo.sp")
+      out = os.path.join(tmp_dir, "demo.lua")
+      with open(sp, "w", encoding="utf-8") as fh:
+        fh.write("func main() {}\n")
+      with patch.object(
+        sys,
+        "argv",
+        ["sapphire", "build", sp, "-t", "lua", "-o", out, "--no-sourcemap"],
+      ):
+        with suppress_output():
+          main()
+      self.assertTrue(os.path.isfile(out))
+      self.assertFalse(os.path.exists(out + ".map"))
+
+      custom_env = {"LUA_PATH": "/custom/out/?.lua;;"}
+      with (
+        patch("subprocess.Popen") as mock_popen,
+        patch("time.sleep", side_effect=KeyboardInterrupt),
+      ):
+        mock_popen.return_value.poll.return_value = None
+        with self.assertRaises(SystemExit) as cm:
+          with suppress_output():
+            _run_dev_watcher(
+              sp, out, "lua", False, ["lua", out], exec_env=custom_env
+            )
+        self.assertEqual(cm.exception.code, 0)
+        mock_popen.assert_called_once_with(["lua", out], env=custom_env)
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -20,6 +20,17 @@ class CheckStep:
   cwd: str
 
 
+def _resolve_tool(name: str) -> str:
+  """Resolves a CLI tool from PATH or alongside sys.executable."""
+  found = shutil.which(name)
+  if found:
+    return found
+  sibling = os.path.join(os.path.dirname(sys.executable), name)
+  if os.path.isfile(sibling) and os.access(sibling, os.X_OK):
+    return sibling
+  return name
+
+
 def build_steps(
   *,
   full: bool = False,
@@ -29,9 +40,13 @@ def build_steps(
 ) -> list[CheckStep]:
   """Builds the ordered list of verification steps."""
   py = sys.executable
+  ruff_bin = _resolve_tool("ruff")
+  pyright_bin = _resolve_tool("pyright")
   steps: list[CheckStep] = [
-    CheckStep("Python lint (ruff)", ["ruff", "check", "sapphire/"], repo_root),
-    CheckStep("Python typecheck (pyright)", ["pyright"], repo_root),
+    CheckStep(
+      "Python lint (ruff)", [ruff_bin, "check", "sapphire/"], repo_root
+    ),
+    CheckStep("Python typecheck (pyright)", [pyright_bin], repo_root),
     CheckStep(
       "Python unit tests (parallel)",
       [py, "tools/parallel_test.py"],
@@ -44,16 +59,11 @@ def build_steps(
       [
         CheckStep(
           "Sapphire native tests (Python)",
-          [py, "-m", "sapphire.cli.sapphire", "test"],
+          [py, "-m", "sapphire.cli.sapphire", "test", "-j", "0"],
           repo_root,
         ),
         CheckStep(
-          "Sapphire native tests (Lua)",
-          [py, "-m", "sapphire.cli.sapphire", "test", "-t", "lua"],
-          repo_root,
-        ),
-        CheckStep(
-          "Lua stdlib coverage",
+          "Lua stdlib coverage (includes Sapphire native Lua tests)",
           [py, "tools/lua_coverage.py", "--fail-under=85"],
           repo_root,
         ),

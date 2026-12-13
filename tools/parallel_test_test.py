@@ -105,6 +105,40 @@ class TestParallelTestRunner(unittest.TestCase):
     self.assertEqual(rc, 0)
     self.assertEqual(len(cmds), 2)
 
+  def test_main_jobs_zero_auto_detects_workers(self):
+    seen_workers: list[int] = []
+
+    class FakePool:
+      def __init__(self, max_workers=None):
+        seen_workers.append(max_workers)
+
+      def __enter__(self):
+        return self
+
+      def __exit__(self, *args):
+        return False
+
+      def submit(self, fn, *args):
+        fut = MagicMock()
+        fut.result.return_value = ("testing/test_utils_test.py", 0, "OK", 0.01)
+        return fut
+
+    with (
+      patch.object(
+        parallel_test,
+        "_discover_test_files",
+        return_value=["testing/test_utils_test.py"],
+      ),
+      patch.object(parallel_test, "ProcessPoolExecutor", FakePool),
+      patch.object(
+        parallel_test, "as_completed", side_effect=lambda d: list(d)
+      ),
+      patch.object(parallel_test.os, "cpu_count", return_value=4),
+    ):
+      rc = parallel_test.main(["-j", "0"])
+    self.assertEqual(rc, 0)
+    self.assertEqual(seen_workers, [4])
+
 
 if __name__ == "__main__":
   unittest.main()
