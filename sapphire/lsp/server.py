@@ -541,7 +541,10 @@ def semantic_tokens_full(
   # Re-validate if document is not in cache (e.g. freshly opened or not
   # validated yet)
   if uri not in ls.tokens_cache:
-    doc = ls.workspace.get_text_document(uri)
+    try:
+      doc = ls.workspace.get_text_document(uri)
+    except (OSError, KeyError):
+      return SemanticTokens(data=[])
     validate_source(ls, uri, doc.source)
 
   tokens_data = ls.tokens_cache.get(uri, [])
