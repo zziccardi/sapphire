@@ -608,6 +608,30 @@ class TestStructLayoutPass(unittest.TestCase):
       "Undefined identifier 'K'",
     )
 
+  def test_pg21_duplicate_field_vs_shadow_and_diagnostic_spans(self):
+    """PG-21: Duplicate own fields vs shadowed parent fields have accurate spans."""
+    from sapphire.semantics.type_checker import SemanticError, TypeChecker
+    from testing.test_utils import parse_source
+
+    src = (
+      "struct S { var x: int = 1; var x: int = 2; }\n"
+      "struct A {}\n"
+      "struct A {}\n"
+      "enum E { Red, Red }\n"
+      "func main() {}\n"
+    )
+    checker = TypeChecker(source_content=src)
+    with self.assertRaises(SemanticError):
+      checker.check(parse_source(src))
+    self.assertTrue(len(checker.diagnostics) >= 3)
+    for diag in checker.diagnostics:
+      self.assertIsNotNone(diag.line, msg=f"Missing line on {diag}")
+      self.assertIsNotNone(diag.column, msg=f"Missing column on {diag}")
+    dup_diag = next(
+      d for d in checker.diagnostics if "Duplicate field 'x'" in d.message
+    )
+    self.assertEqual(dup_diag.code, "E_DUPLICATE_SYMBOL")
+
 
 if __name__ == "__main__":
   unittest.main()

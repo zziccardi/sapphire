@@ -118,7 +118,8 @@ class StructLayoutPass:
                 f"size via field '{field_name}'; "
                 f"use 'Ref<{target_st.name}>', 'SharedRef<{target_st.name}>', "
                 f"dynamic '[{target_st.name}]', "
-                f"or 'proto' in an Arena."
+                f"or 'proto' in an Arena.",
+                node=st.ast_decl,
               )
           elif target_st.name not in fully_checked:
             dfs(target_st, path + [target_st.name])
@@ -602,5 +603,6 @@ class StructLayoutPass:
             f"Proto '{st.name}' cannot contain move-only field '{field_name}' "
             f"of type '{field.field_type}'; arena bulk teardown does not run "
             "per-element destructors or release unique heap ownership.",
+            node=st.ast_decl,
             code="E_INVALID_PROTO",
           )

@@ -757,7 +757,7 @@ class DeclarationPass:
     if checker.symbol_table.lookup_current_scope(
       decl.name
     ) or checker.symbol_table.lookup_type(decl.name):
-      checker.error(f"Redefinition of identifier '{decl.name}'.")
+      checker.error(f"Redefinition of identifier '{decl.name}'.", node=decl)
       return
     has_int_val = any(isinstance(m.value, int) for m in decl.members)
     has_str_val = any(isinstance(m.value, str) for m in decl.members)
@@ -773,7 +773,8 @@ class DeclarationPass:
     for member in decl.members:
       if member.name in seen_members:
         checker.error(
-          f"Duplicate member '{member.name}' in enum '{decl.name}'."
+          f"Duplicate member '{member.name}' in enum '{decl.name}'.",
+          node=member,
         )
         continue
       seen_members.add(member.name)
