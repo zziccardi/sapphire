@@ -5,6 +5,15 @@
   "version": "0.1.0",
   "license": "Apache-2.0",
   "publisher": "zziccardi",
+  "icon": "images/icon.png",
+  "galleryBanner": {
+    "color": "#0f172a",
+    "theme": "dark"
+  },
+  "homepage": "https://sapphire-lang.org/",
+  "bugs": {
+    "url": "https://github.com/zziccardi/sapphire/issues"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/zziccardi/sapphire.git"
@@ -14,6 +23,13 @@
   },
   "categories": [
     "Programming Languages"
+  ],
+  "keywords": [
+    "sapphire",
+    "sapphire-lang",
+    "sp",
+    "language",
+    "lsp"
   ],
   "activationEvents": [],
   "main": "./out/extension.js",
