@@ -25,7 +25,7 @@ const hasMermaid = rendered.html.includes('class="mermaid"');
 ---
 
 <BaseLayout title={`${doc.title} | Sapphire docs`} description={stripInlineCode(doc.summary)}>
-  <div class="mx-auto max-w-[90rem] px-4 py-10 sm:px-6 lg:px-8">
+  <div class="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
     <div class="mb-8 flex flex-col justify-between gap-4 border-b border-[var(--border-subtle)] pb-6 sm:flex-row sm:items-center">
       <nav aria-label="Breadcrumb" class="flex items-center gap-2 text-sm text-[var(--text-secondary)]">
         <a href={withBase('/docs')} class="hover:text-[var(--text-primary)]">Docs</a>
