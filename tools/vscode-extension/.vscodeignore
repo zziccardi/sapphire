@@ -7,3 +7,6 @@ coverage/**
 scripts/**
 test/**
 tsconfig.json
+*.vsix
+package-lock.json
+out/**/*.map
