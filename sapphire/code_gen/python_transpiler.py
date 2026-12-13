@@ -188,6 +188,8 @@ class PythonTranspiler(
     # Source line map: Python output line -> Sapphire source line
     self._py_lineno = 1
     self._line_map: dict[int, int] = {}
+    self._mono_buf_line_map: dict[int, int] | None = None
+    self._mono_buf_lineno = 0
 
   def _is_local_struct_type(self, st: Any) -> bool:
     """Returns True if *st* is a StructType declared in the current module."""
@@ -251,6 +253,8 @@ class PythonTranspiler(
     """Starts a new line with the current level of indentation."""
     if self.is_root_buffer:
       self._py_lineno += 1
+    elif self._mono_buf_line_map is not None:
+      self._mono_buf_lineno += 1
     self.emit("\n" + "  " * self.indent_level)
 
   def record_line(self, sp_line: int | None) -> None:
@@ -259,7 +263,10 @@ class PythonTranspiler(
     line.
     """
     if sp_line is not None and sp_line > 0:
-      self._line_map[self._py_lineno] = sp_line
+      if self.is_root_buffer:
+        self._line_map[self._py_lineno] = sp_line
+      elif self._mono_buf_line_map is not None:
+        self._mono_buf_line_map[self._mono_buf_lineno] = sp_line
 
   @staticmethod
   def _is_const_default_expr(expr: Any) -> bool:
@@ -1840,26 +1847,41 @@ class PythonTranspiler(
           self.emit(f"return _SapphireCoroutine({gen_name})")
         self.dedent()
       elif node.is_monomorphized and not export_ann:
-        with self.scoped_buffer() as buf:
-          self.emit(f"({', '.join(params)}):")
-          self.indent()
-          if assigned_globals:
-            self.newline()
-            self.emit(f"global {', '.join(sorted(assigned_globals))}")
-          self._emit_deferred_default_inits(node.parameters)
-          self.visit(node.body)
-          self.dedent()
-          sig_and_body = buf.get_output()
+        prev_mono_map = self._mono_buf_line_map
+        prev_mono_line = self._mono_buf_lineno
+        local_line_map: dict[int, int] = {}
+        self._mono_buf_line_map = local_line_map
+        self._mono_buf_lineno = 0
+        try:
+          with self.scoped_buffer() as buf:
+            self.emit(f"({', '.join(params)}):")
+            self.indent()
+            if assigned_globals:
+              self.newline()
+              self.emit(f"global {', '.join(sorted(assigned_globals))}")
+            self._emit_deferred_default_inits(node.parameters)
+            self.visit(node.body)
+            self.dedent()
+            sig_and_body = buf.get_output()
+        finally:
+          self._mono_buf_line_map = prev_mono_map
+          self._mono_buf_lineno = prev_mono_line
         if fn_name not in sig_and_body:
           prev_fn = self._mono_fn_bodies.get(sig_and_body)
           if prev_fn is not None:
             self.emit(f"{fn_name} = {prev_fn}")
           else:
             self._mono_fn_bodies[sig_and_body] = fn_name
+            if self.is_root_buffer:
+              for rel_line, sp_line in local_line_map.items():
+                self._line_map[self._py_lineno + rel_line] = sp_line
             self.emit(f"def {fn_name}{sig_and_body}")
             if self.is_root_buffer:
               self._py_lineno += sig_and_body.count("\n")
         else:
+          if self.is_root_buffer:
+            for rel_line, sp_line in local_line_map.items():
+              self._line_map[self._py_lineno + rel_line] = sp_line
           self.emit(f"def {fn_name}{sig_and_body}")
           if self.is_root_buffer:
             self._py_lineno += sig_and_body.count("\n")

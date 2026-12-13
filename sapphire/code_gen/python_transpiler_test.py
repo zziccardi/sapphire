@@ -4199,6 +4199,46 @@ class TestPhase5PythonFixes(unittest.TestCase):
     ns["_sapphire_del"](c)
     self.assertEqual(ns["calls"], 1)
 
+  def test_monomorphized_function_test_mode_line_map(self):
+    """PYG-21: monomorphized generic functions map each body line accurately in test_mode."""
+    from sapphire.semantics.type_checker import TypeChecker
+
+    code = (
+      "func id_add<T>(x: T): T {\n"
+      "  let y = x;\n"
+      "  let z = y;\n"
+      "  return z;\n"
+      "}\n"
+      "func run(): int {\n"
+      "  return id_add<int>(42);\n"
+      "}\n"
+    )
+    ast = ASTBuilder().visit(
+      SapphireParser(CommonTokenStream(SapphireLexer(InputStream(code)))).program()
+    )
+    tc = TypeChecker()
+    tc.check(ast)
+    pt = PythonTranspiler(test_mode=True, semantic_context=tc.context)
+    py_code = pt.transpile(ast)
+    py_lines = py_code.splitlines()
+    # Find the `y = x` and `z = y` lines inside monomorphized `id_add_int`
+    in_mono = False
+    y_lineno = None
+    z_lineno = None
+    for idx, line in enumerate(py_lines, start=1):
+      if line.startswith("def id_add"):
+        in_mono = True
+      elif in_mono and line.startswith("def "):
+        break
+      elif in_mono and "y = x" in line:
+        y_lineno = idx
+      elif in_mono and "z = y" in line:
+        z_lineno = idx
+    self.assertIsNotNone(y_lineno)
+    self.assertIsNotNone(z_lineno)
+    self.assertEqual(pt._line_map.get(y_lineno), 2)
+    self.assertEqual(pt._line_map.get(z_lineno), 3)
+
 
 if __name__ == "__main__":
   unittest.main()
