@@ -804,6 +804,39 @@ class PythonTranspiler(
           self.dedent()
       self._drain_pending_null_vars("None")
 
+  def _emit_struct_field_default_assign(
+    self, m_f: str, d_expr: Any, *, guard_unset: bool = False
+  ) -> None:
+    """Emits `self.<m_f> = <d_expr>`, lifting match/clone/var-call defaults."""
+    needs_lift = self._contains_liftable_expr(d_expr)
+    if guard_unset:
+      if not needs_lift:
+        self.newline()
+        self.emit(
+          f"self.{m_f} = {self.capture_expr(d_expr)} "
+          f"if {m_f} is _SP_UNSET else {m_f}"
+        )
+        return
+      self.newline()
+      self.emit(f"if {m_f} is _SP_UNSET:")
+      self.indent()
+      with self.scoped_branch_state():
+        self._lift_match_expressions(d_expr)
+        self.newline()
+        self.emit(f"self.{m_f} = {self.capture_expr(d_expr)}")
+      self.dedent()
+      self.newline()
+      self.emit("else:")
+      self.indent()
+      self.newline()
+      self.emit(f"self.{m_f} = {m_f}")
+      self.dedent()
+      return
+    if needs_lift:
+      self._lift_match_expressions(d_expr)
+    self.newline()
+    self.emit(f"self.{m_f} = {self.capture_expr(d_expr)}")
+
   def _emit_struct_init_body(
     self,
     node: StructDeclNode,
@@ -859,9 +892,8 @@ class PythonTranspiler(
             f.field_type
           )
           if d_expr:
-            self.newline()
-            self.emit(
-              f"self.{self._mangle_name(f.name)} = {self.capture_expr(d_expr)}"
+            self._emit_struct_field_default_assign(
+              self._mangle_name(f.name), d_expr
             )
       else:
         for p in node.parent_names or []:
@@ -877,9 +909,8 @@ class PythonTranspiler(
             f.field_type
           )
           if d_expr:
-            self.newline()
-            self.emit(
-              f"self.{self._mangle_name(f.name)} = {self.capture_expr(d_expr)}"
+            self._emit_struct_field_default_assign(
+              self._mangle_name(f.name), d_expr
             )
       self._emit_deferred_default_inits(func.parameters)
       if func.base_initializers:
@@ -965,6 +996,8 @@ class PythonTranspiler(
 
     for f in static_fields:
       if f.default_expr is not None:
+        if self._contains_liftable_expr(f.default_expr):
+          self._lift_match_expressions(f.default_expr)
         self.newline()
         default_code = self.capture_expr(f.default_expr)
         self.emit(f"{self._mangle_name(f.name)} = {default_code}")
@@ -1008,10 +1041,8 @@ class PythonTranspiler(
               f.field_type
             )
             if d_expr:
-              self.newline()
-              self.emit(
-                f"self.{self._mangle_name(f.name)} = "
-                f"{self.capture_expr(d_expr)}"
+              self._emit_struct_field_default_assign(
+                self._mangle_name(f.name), d_expr
               )
         else:
           for p in raw_parents:
@@ -1027,10 +1058,8 @@ class PythonTranspiler(
               f.field_type
             )
             if d_expr:
-              self.newline()
-              self.emit(
-                f"self.{self._mangle_name(f.name)} = "
-                f"{self.capture_expr(d_expr)}"
+              self._emit_struct_field_default_assign(
+                self._mangle_name(f.name), d_expr
               )
         self.newline()
         self.emit(f"self._init_sapphire({', '.join(raw_arg_names)})")
@@ -1054,9 +1083,8 @@ class PythonTranspiler(
             f.field_type
           )
           if d_expr:
-            self.newline()
-            self.emit(
-              f"self.{self._mangle_name(f.name)} = {self.capture_expr(d_expr)}"
+            self._emit_struct_field_default_assign(
+              self._mangle_name(f.name), d_expr
             )
             emitted_if = True
         if not emitted_if:
@@ -1065,7 +1093,7 @@ class PythonTranspiler(
         self.dedent()
     elif all_parents_local:
       sig_parts = ["self"]
-      deferred_defaults: list[tuple[str, str]] = []
+      deferred_defaults: dict[str, Any] = {}
       for f in flat_fields:
         m_f = self._mangle_name(f.name)
         d_expr = f.default_expr or get_default_value_for_type_node(f.field_type)
@@ -1075,8 +1103,7 @@ class PythonTranspiler(
           sig_parts.append(f"{m_f}={self.capture_expr(d_expr)}")
         else:
           sig_parts.append(f"{m_f}=_SP_UNSET")
-          deferred_defaults.append((m_f, self.capture_expr(d_expr)))
-      deferred_map = dict(deferred_defaults)
+          deferred_defaults[m_f] = d_expr
       self.emit(f"def __init__({', '.join(sig_parts)}):")
       self.indent()
       emitted_body = False
@@ -1090,12 +1117,12 @@ class PythonTranspiler(
         emitted_body = True
       for f in flat_fields:
         m_f = self._mangle_name(f.name)
-        self.newline()
-        if m_f in deferred_map:
-          self.emit(
-            f"self.{m_f} = {deferred_map[m_f]} if {m_f} is _SP_UNSET else {m_f}"
+        if m_f in deferred_defaults:
+          self._emit_struct_field_default_assign(
+            m_f, deferred_defaults[m_f], guard_unset=True
           )
         else:
+          self.newline()
           self.emit(f"self.{m_f} = {m_f}")
         emitted_body = True
       if not emitted_body:
@@ -1148,13 +1175,12 @@ class PythonTranspiler(
             d_expr = f.default_expr or get_default_value_for_type_node(
               f.field_type
             )
-            self.newline()
             if d_expr is not None and not self._is_const_default_expr(d_expr):
-              d_code = self.capture_expr(d_expr)
-              self.emit(
-                f"self.{m_f} = {d_code} if {m_f} is _SP_UNSET else {m_f}"
+              self._emit_struct_field_default_assign(
+                m_f, d_expr, guard_unset=True
               )
             else:
+              self.newline()
               self.emit(f"self.{m_f} = {m_f}")
           else:
             self.newline()
@@ -1179,9 +1205,8 @@ class PythonTranspiler(
             f.field_type
           )
           if d_expr:
-            self.newline()
-            self.emit(
-              f"self.{self._mangle_name(f.name)} = {self.capture_expr(d_expr)}"
+            self._emit_struct_field_default_assign(
+              self._mangle_name(f.name), d_expr
             )
         self.newline()
         self.emit("for k, v in kwargs.items():")

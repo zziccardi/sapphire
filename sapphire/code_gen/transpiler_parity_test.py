@@ -2000,6 +2000,39 @@ func main() {
     self.assertEqual(py_val, lua_val)
     self.assertEqual(py_val, "3|false|A|A|é|\\q")
 
+  def test_nontrivial_struct_field_defaults_parity(self):
+    """Struct field defaults with match and block lambdas compile cleanly in Python & Lua (PYG-16)."""
+    code = """
+    func apply(f: (int) -> int, v: int): int {
+      return f(v);
+    }
+    struct Weird {
+      var x: int = match 1 { 1 -> 10, ... -> 20 };
+      var y: int = apply((n: int) -> {
+        let t = n + 5;
+        return t;
+      }, 10);
+    }
+    struct WithInit {
+      var z: int = match 2 { 1 -> 1, 2 -> 42, ... -> 0 };
+    }
+    impl WithInit {
+      func __init__(extra: int) {
+        self.z += extra;
+      }
+    }
+    func run_test(): String {
+      let w1 = Weird {};
+      let w2 = Weird { x = 99 };
+      let wi = WithInit(8);
+      return f"{w1.x},{w1.y}|{w2.x},{w2.y}|{wi.z}";
+    }
+    export { run_test }
+    """
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(py_val, "10,15|99,15|50")
+
 
 if __name__ == "__main__":
   unittest.main()
