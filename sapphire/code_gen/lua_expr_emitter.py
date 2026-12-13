@@ -304,6 +304,7 @@ class LuaExprMixin(_LuaTranspilerBase):
 
     if node.op in ("==", "!="):
       from sapphire.code_gen.base_transpiler import optional_depth
+      from sapphire.semantics.types import StructType
 
       raw_lt = self.get_inferred_type(node.left)
       raw_rt = self.get_inferred_type(node.right)
@@ -312,8 +313,18 @@ class LuaExprMixin(_LuaTranspilerBase):
       is_nested_opt_eq = (
         optional_depth(raw_lt) >= 2 or optional_depth(raw_rt) >= 2
       )
+      is_struct_eq = (
+        (isinstance(lt, StructType) or isinstance(rt, StructType))
+        and not (
+          isinstance(node.left, LiteralNode) and node.left.lit_type == "none"
+        )
+        and not (
+          isinstance(node.right, LiteralNode) and node.right.lit_type == "none"
+        )
+      )
       if (
         is_nested_opt_eq
+        or is_struct_eq
         or isinstance(lt, (ArrayType, MapType))
         or isinstance(rt, (ArrayType, MapType))
       ):

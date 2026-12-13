@@ -2129,6 +2129,28 @@ func main() {
     self.assertEqual(py_val, lua_val)
     self.assertEqual(py_val, "ran=false")
 
+  def test_cow_proxy_struct_equality_parity(self):
+    """Unmutated CoW proxy struct equals original; mutated copy does not (LUA-19)."""
+    code = """
+    struct Pos { var x: int; var y: int; }
+    proto Entity { var pos: Pos = Pos { x = 1, y = 2 }; }
+    func run_test(): String {
+      var a = Arena();
+      var orig = Entity {} in a;
+      var c = clone orig in a;
+      let before_eq = c.pos == orig.pos;
+      let before_ne = c.pos != orig.pos;
+      c.pos.x = 9;
+      let after_eq = c.pos == orig.pos;
+      let after_ne = c.pos != orig.pos;
+      return f"{before_eq},{before_ne}|{after_eq},{after_ne}";
+    }
+    export { run_test }
+    """
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(py_val, "true,false|false,true")
+
 
 if __name__ == "__main__":
   unittest.main()
