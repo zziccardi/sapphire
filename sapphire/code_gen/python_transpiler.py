@@ -501,8 +501,17 @@ class PythonTranspiler(
         elif is_string_enum:
           current_val = member.name
         if isinstance(current_val, str):
-          escaped = current_val.replace("\\", "\\\\").replace('"', '\\"')
-          self.emit(f'{m_name} = "{escaped}"')
+          from sapphire.common.string_escapes import (
+            decode_sapphire_string,
+            encode_python_string,
+          )
+
+          decoded = (
+            decode_sapphire_string(current_val)
+            if member.value is not None
+            else current_val
+          )
+          self.emit(f"{m_name} = {encode_python_string(decoded)}")
         else:
           self.emit(f"{m_name} = {current_val}")
           current_val += 1

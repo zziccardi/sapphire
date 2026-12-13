@@ -1964,6 +1964,24 @@ func main() {
       "2,1|0|131,-1,124|99,55,11,22|2,1,5,1,4,1|hdr x:1 ok 123 7|14,15,-1",
     )
 
+  def test_string_enum_escapes_parity(self):
+    """String enum values decode escapes cleanly without double-escaping (PYG-15)."""
+    code = r'''
+    enum Msg {
+      Lines = "a\nb\rc\td",
+      Quotes = "say \"hi\" \\ end",
+      Implicit
+    }
+    func run_test(): String {
+      let s = f"{Msg.Lines}";
+      return f"{s.size()}|{Msg.Quotes}|{Msg.Implicit}";
+    }
+    export { run_test }
+    '''
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(py_val, '7|say "hi" \\ end|Implicit')
+
 
 if __name__ == "__main__":
   unittest.main()
