@@ -1317,6 +1317,26 @@ class TestASTBuilder(unittest.TestCase):
     self.assertEqual(b3.type_nodes[1].name, "bool")
     self.assertIs(b3.type_node, b3.type_nodes[0])
 
+  def test_pg8_malformed_parse_trees_do_not_crash(self):
+    """PG-8: Malformed mid-typing parse trees do not crash ASTBuilder."""
+    snippets = [
+      "func (",
+      "impl for {",
+      "func foo(a: ) {}",
+      "func main() { let x: = 1; }",
+      "func main() { guard else { return; } }",
+      "func main() { let a = copy ; }",
+      "func main() { for in arr {} }",
+      "func main() { let x = clone ; }",
+    ]
+    for src in snippets:
+      with self.subTest(src=src):
+        stream = CommonTokenStream(SapphireLexer(InputStream(src)))
+        parser = SapphireParser(stream)
+        parser.removeErrorListeners()
+        tree = parser.program()
+        ASTBuilder().visit(tree)
+
 
 if __name__ == "__main__":
   unittest.main()

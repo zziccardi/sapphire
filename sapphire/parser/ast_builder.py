@@ -89,6 +89,8 @@ class ASTBuilder(SapphireVisitor):
     # This override is only needed for the language server to track token
     # locations.
     # It does not affect compilation/transpilation.
+    if tree is None:
+      return None
     node = super().visit(tree)
     if isinstance(node, ASTNode) and isinstance(tree, ParserRuleContext):
       if tree.start is not None:
@@ -501,16 +503,17 @@ class ASTBuilder(SapphireVisitor):
       base_initializers=base_initializers,
     )
     # Positioning for Language Server:
-    name_token = (
-      ctx.functionName().IDENTIFIER().getSymbol()
-      if ctx.functionName().IDENTIFIER()
-      else ctx.functionName().INIT().getSymbol()
+    fn_name_ctx = ctx.functionName()
+    name_tok_node = (
+      (fn_name_ctx.IDENTIFIER() or fn_name_ctx.INIT()) if fn_name_ctx else None
     )
-    node.name_span = SourceSpan(
-      start_line=name_token.line,
-      start_column=name_token.column,
-      length=len(name_token.text),
-    )
+    if name_tok_node is not None:
+      name_token = name_tok_node.getSymbol()
+      node.name_span = SourceSpan(
+        start_line=name_token.line,
+        start_column=name_token.column,
+        length=len(name_token.text),
+      )
     return node
 
   def visitBaseInitializerList(
@@ -866,18 +869,24 @@ class ASTBuilder(SapphireVisitor):
   ) -> ForNode:
     is_mutable = ctx.VAR() is not None
     id_nodes = ctx.IDENTIFIER()
-    if len(id_nodes) == 2:
+    if len(id_nodes) >= 2:
       key_token = id_nodes[0].getSymbol()
       val_token = id_nodes[1].getSymbol()
       key_var = key_token.text
       val_var = val_token.text
       loop_var = key_var
-    else:
+    elif len(id_nodes) == 1:
       key_token = None
       val_token = id_nodes[0].getSymbol()
       key_var = None
       val_var = val_token.text
       loop_var = val_var
+    else:
+      key_token = None
+      val_token = None
+      key_var = None
+      val_var = ""
+      loop_var = ""
 
     iterable = self.visit(ctx.expression())
     block = self.visit(ctx.block())
@@ -898,11 +907,12 @@ class ASTBuilder(SapphireVisitor):
       )
 
     var_token = key_token or val_token
-    node.loop_var_span = SourceSpan(
-      start_line=var_token.line,
-      start_column=var_token.column,
-      length=len(var_token.text),
-    )
+    if var_token:
+      node.loop_var_span = SourceSpan(
+        start_line=var_token.line,
+        start_column=var_token.column,
+        length=len(var_token.text),
+      )
     return node
 
   # ==========================================
