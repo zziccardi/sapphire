@@ -46,4 +46,15 @@ describe('playground_share', () => {
     // 0xFF 0xFE is invalid UTF-8 (base64url: __4)
     expect(decodePlaygroundCode('__4')).toBeNull();
   });
+
+  it('playground page resets presetSelect when restoring shared #code= snippets', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const astroSrc = fs.readFileSync(
+      path.resolve(__dirname, '../pages/playground/index.astro'),
+      'utf-8',
+    );
+    expect(astroSrc).toContain('<option value="" disabled hidden>Custom snippet</option>');
+    expect(astroSrc).toContain("presetSelect.value = matchingPreset ? matchingPreset.slug : '';");
+  });
 });

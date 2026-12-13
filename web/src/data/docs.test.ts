@@ -137,7 +137,7 @@ describe('documentation registry', () => {
         if (href.startsWith('http://') || href.startsWith('https://') || href.startsWith('mailto:')) {
           continue;
         }
-        if (/\.py($|#)|\.sp($|#)/.test(href)) {
+        if (/\.py($|#)|\.sp($|#)|\.md($|#)|^\.\.\//.test(href)) {
           unrewrittenLinks.push(`${file}: ${href}`);
         }
         if (href.startsWith('#')) {
@@ -173,5 +173,13 @@ describe('documentation registry', () => {
       brokenGithubAnchors,
       'anchors must match both Astro and GitHub heading slugs (avoid & or extra punctuation in linked headings)',
     ).toEqual([]);
+
+    const rawLatex: string[] = [];
+    for (const { html, file } of renderedByRoute.values()) {
+      if (/\$O\([^)]+\)\$/.test(html)) {
+        rawLatex.push(file);
+      }
+    }
+    expect(rawLatex).toEqual([]);
   }, 30000);
 });

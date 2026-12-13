@@ -58,8 +58,8 @@ func wsgi_handler(
 
 func main() {
   print("Initializing Sapphire HTTP server with Python wsgiref...");
-  let server = wsgiref.make_server("127.0.0.1", 8080, wsgi_handler);
-  print("Server successfully bound to http://127.0.0.1:8080");
+  let server = wsgiref.make_server("127.0.0.1", 0, wsgi_handler);
+  print("Server successfully bound to an ephemeral local port on 127.0.0.1");
   print("Exported WSGI entrypoint 'app' is ready for requests.");
 
   // Simulate handling a request via the exported WSGI callback

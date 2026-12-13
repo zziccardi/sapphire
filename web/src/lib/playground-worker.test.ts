@@ -16,9 +16,15 @@ function createWorkerHarness(options?: {
   const writtenFiles: Record<string, string> = {};
   const globalsMap = new Map<string, unknown>();
 
+  const installedPackages: string[] = [];
+
   const mockPyodide = {
     loadPackage: async () => {},
-    pyimport: () => ({ install: async () => {} }),
+    pyimport: () => ({
+      install: async (pkg: string) => {
+        installedPackages.push(pkg);
+      },
+    }),
     FS: {
       mkdirTree: () => {},
       writeFile: (filePath: string, content: string) => {
@@ -78,10 +84,24 @@ function createWorkerHarness(options?: {
     messages,
     writtenFiles,
     globalsMap,
+    installedPackages,
   };
 }
 
 describe('playground-worker.js', () => {
+  it('pins antlr4-python3-runtime to match pyproject.toml', async () => {
+    const pyproject = fs.readFileSync(
+      path.resolve(__dirname, '../../../pyproject.toml'),
+      'utf-8',
+    );
+    const match = pyproject.match(/"(antlr4-python3-runtime[^"]+)"/);
+    expect(match).not.toBeNull();
+    const expectedSpec = match![1];
+
+    const harness = createWorkerHarness();
+    await harness.send({ type: 'init', bundleUrl: '/bundle.json' });
+    expect(harness.installedPackages).toContain(expectedSpec);
+  });
   it('posts error when run is invoked before init', async () => {
     const harness = createWorkerHarness();
     await harness.send({ type: 'run', source: 'func main() {}' });

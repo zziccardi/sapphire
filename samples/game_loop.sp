@@ -238,4 +238,6 @@ func main() {
     // 3. Render frame graphics.
     engine.draw();
   }
+
+  print(f"Game loop simulated {frame_deltas.size()} frames at 60 FPS.");
 }

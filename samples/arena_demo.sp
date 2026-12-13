@@ -171,5 +171,9 @@ func main(): int {
     result += 10;
   }
 
+  print(
+    f"Arena demo complete: explicit={score1}, factory={score2}, "
+    + f"total={result}"
+  );
   return result;
 }

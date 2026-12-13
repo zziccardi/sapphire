@@ -78,10 +78,10 @@ release announcement.
   functions, stack locals, arithmetic, and basic structs.
 * Cross-backend standard library (`sapphire/lib/std/`) and Love2D host bindings
   (`sapphire/lib/love2d/`).
-* Unified `sapphire` CLI (`run`, `build`, `check`, `test`, `lsp`, `parse`,
-  `dump-ast`, `--version`) with `--json` diagnostics and built-in `@test`
-  runner (`std.testing`, including unwrapping `assert_not_none`, `fail`, and
-  equality-assertion lint warnings).
+* Unified `sapphire` CLI (`run`, `build`, `check`, `test`, `explain`, `lsp`,
+  `parse`, `dump-ast`, `--version`) with `--json` diagnostics and built-in
+  `@test` runner (`std.testing`, including unwrapping `assert_not_none`, `fail`,
+  and equality-assertion lint warnings).
 * Language Server Protocol (LSP) server (`sapphire/lsp/`) and VS Code extension
   (`tools/vscode-extension/`).
 * Documentation site (`docs/`, `web/`), core design guide, native backend

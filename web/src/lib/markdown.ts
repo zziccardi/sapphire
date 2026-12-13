@@ -180,7 +180,11 @@ export function rewriteMarkdownHref(href: string): string {
   if (mapped) {
     return withBase(hash ? `${mapped}#${hash}` : mapped);
   }
-  if (rawPath.endsWith('.sp') || rawPath.endsWith('.py')) {
+  if (
+    rawPath.endsWith('.sp') ||
+    rawPath.endsWith('.py') ||
+    rawPath.startsWith('../')
+  ) {
     const repoRel = rawPath.replace(/^(?:\.\.\/)+/, '').replace(/^\.\//, '');
     const suffix = hash ? `#${hash}` : '';
     return `https://github.com/zziccardi/sapphire/blob/main/${repoRel}${suffix}`;

@@ -71,6 +71,17 @@ these two flagship projects:
 | [gui.sp](gui.sp) | Typed UI component tree using enums and traits |
 | [web_api_client.sp](web_api_client.sp) | Typed HTTP client SDK modeling status enums and optionals |
 
+## Algorithms & data structures
+
+| Sample | What it demonstrates |
+| :--- | :--- |
+| [algorithms/binary_search.sp](algorithms/binary_search.sp) | Iterative binary search with `std.testing` suite (`binary_search_test.sp`) |
+| [algorithms/bubble_sort.sp](algorithms/bubble_sort.sp) | In-place bubble sort with `var` array parameter (`bubble_sort_test.sp`) |
+| [algorithms/merge_sort.sp](algorithms/merge_sort.sp) | Recursive divide-and-conquer merge sort (`merge_sort_test.sp`) |
+| [algorithms/quick_sort.sp](algorithms/quick_sort.sp) | In-place Lomuto quicksort (`quick_sort_test.sp`) |
+| [data_structures/binary_search_tree.sp](data_structures/binary_search_tree.sp) | `Ref<Node>` binary search tree with traversal (`binary_search_tree_test.sp`) |
+| [data_structures/linked_list.sp](data_structures/linked_list.sp) | `Ref<Node>` singly linked list (`linked_list_test.sp`) |
+
 ## Language comparisons
 
 | Sample | What it demonstrates |

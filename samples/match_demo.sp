@@ -51,6 +51,7 @@ func main(): int {
   let status_str = handle_action(code = 404);
 
   run_side_effects(Direction.East);
+  print(f"Direction: {dir_name}, HTTP 404: {status_str}");
 
   if dir_name == "South" && status_str == "Not Found" {
     return 0;
