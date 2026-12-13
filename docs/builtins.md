@@ -35,7 +35,7 @@ print("Hello, Sapphire!");
 // Printing string expressions and variables
 let user = "Alice";
 let score = 100;
-print("Player " + user + " achieved a score of " + score);
+print(f"Player {user} achieved a score of {score}");
 ```
 
 ### The assert function
@@ -109,7 +109,11 @@ The `String` type represents textual data encoded in UTF-8.
 
 * **Reference type**: Unlike primitive numeric types (`int`, `float`) and `bool` which have value semantics, `String` is a reference-passed type subject to Sapphire's scope-bound aliasing rules.
 * **Immutability**: Strings in Sapphire are immutable once instantiated. String operations produce new string instances rather than mutating existing data.
-* **Enum conversions**: Standalone conversion of an `enum` variant to `String` uses `variant as String` or `String.from(variant)`, and string concatenation (`"Level: " + variant`) coerces enum variants implicitly. Converting `String` to an enum variant requires explicit fallible parsing via `EnumName.from(val)`.
+* **Enum conversions**: Converting an `enum` variant to `String` requires
+  explicit conversion via `variant as String`, `String.from(variant)`, or
+  f-string interpolation (`f"Level: {variant}"`); `+` only concatenates
+  `String` with `String`. Converting `String` to an enum variant requires
+  explicit fallible parsing via `EnumName.from(val)`.
 
 #### Built-in methods
 
@@ -166,7 +170,8 @@ String-based enums in Sapphire (enums whose variants are assigned string values)
 
 ##### 1. Converting to `String`
 
-Converting a variant of a string-based enum to `String` uses explicit casting via `as String` or `String.from(variant)` (or implicit coercion in `+` concatenation):
+Converting a variant of a string-based enum to `String` uses explicit casting
+via `as String`, `String.from(variant)`, or f-string interpolation:
 
 ```sapphire
 enum LogLevel {
@@ -176,10 +181,9 @@ enum LogLevel {
 }
 
 let level: LogLevel = LogLevel.Info;
-let level_str: String = level as String;
 
-// Implicit coercion to String
-let msg: String = "Level: " + level;  // "Level: INFO"
+// Interpolation with f-strings
+let msg: String = f"Level: {level}";  // "Level: INFO"
 
 // Explicit static cast via `as`
 let raw_str: String = level as String;  // "INFO"
@@ -291,7 +295,7 @@ let unknown = LogLevel.from("DEBUG");  // none
   ```sapphire
   let text = "hello world";
   if let pos ?= text.find("o") {
-    print("Found 'o' at index: " + pos);  // 4
+    print(f"Found 'o' at index: {pos}");  // 4
   }
 
   let last_o = text.find("o", reverse = true);  // 7
@@ -334,7 +338,7 @@ let unknown = LogLevel.from("DEBUG");  // none
 
 | Operation | Syntax / example | Description |
 | :--- | :--- | :--- |
-| **Concatenation** | `"Hello " + name` | Concatenates two string expressions or string-convertible primitives into a new `String`. |
+| **Concatenation** | `"Hello " + name` | Concatenates two `String` expressions into a new `String` (use f-strings or `String.from(...)` for non-strings). |
 | **Equality** | `str1 == str2`, `str1 != str2` | Evaluates value equality across string contents. |
 | **Nil-coalescing** | `opt_str ?? "default"` | Returns the fallback string when `opt_str` evaluates to `none`. |
 
@@ -358,7 +362,7 @@ let raw_input = "  USER_NAME  ";
 let clean_name = raw_input.strip().lower();  // "user_name"
 
 if let index ?= clean_name.find("name") {
-  print("Found 'name' at index: " + index);
+  print(f"Found 'name' at index: {index}");
 }
 ```
 
@@ -430,7 +434,7 @@ Sapphire provides standard methods on `Array` instances (`[T]` and `[T; N]`).
   if let val ?= items.get(1) {
     print(f"Found: {val}");  // 20
   }
-  let last = items.get(-1);     // 30 (as int?)
+  let neg = items.get(-1);      // none (negative indices do not wrap)
   let missing = items.get(99);  // none
   ```
 
@@ -564,9 +568,9 @@ Sapphire provides standard methods on `Array` instances (`[T]` and `[T; N]`).
 | Operation | Syntax / example | Description |
 | :--- | :--- | :--- |
 | **Literal initialization** | `let numbers = [10, 20, 30];` | Instantiates an array literal. Element types must be strictly homogeneous. |
-| **Index access** | `let first = numbers[0];`<br>`let last = numbers[-1];` | Reads element at index `i` (0-based; negative indices wrap from the end) and returns `T`. Panics/halts if `i` is out of bounds at runtime. |
-| **Safe optional access** | `let item: int? = numbers.get(i);` | Reads element at index `i` safely (negative indices wrap from the end), returning `none` if out of bounds. |
-| **Index mutation** | `numbers[1] = 25;` | Updates the element at index `i` (negative indices wrap from the end) on mutable array instances (`var`). |
+| **Index access** | `let first = numbers[0];` | Reads element at 0-based non-negative index `i` and returns `T`. Panics/halts if `i < 0` or `i >= size()` at runtime. |
+| **Safe optional access** | `let item: int? = numbers.get(i);` | Reads element at 0-based non-negative index `i` safely, returning `none` if `i < 0` or `i >= size()`. |
+| **Index mutation** | `numbers[1] = 25;` | Updates the element at 0-based non-negative index `i` on mutable array instances (`var`). |
 | **Iteration** | `for item in numbers { ... }` | Iterates sequentially over elements in the array. |
 
 #### Tiered bounds-checking
