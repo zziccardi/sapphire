@@ -752,7 +752,9 @@ class DeclVisitorMixin(_TypeCheckerBase):
           member.parameters, fn_type.param_types
         )
         self._check_parameter_defaults(member.parameters, checked_param_types)
-        self._check_coroutine_var_params(member.parameters, fn_type.return_types)
+        self._check_coroutine_var_params(
+          member.parameters, fn_type.return_types
+        )
         if member.body is None:
           continue
         # Type-check default trait method body once at the trait definition

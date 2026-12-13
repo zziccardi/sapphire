@@ -703,7 +703,7 @@ def _sapphire_string_find(s, sub, start=0, reverse=False):
 
 def _sapphire_string_to_int(s, radix=10):
   s = _sapphire_unwrap_read(s)
-  if s is None:
+  if not _sp_builtins.isinstance(s, _sp_builtins.str) or "_" in s:
     return None
   try:
     return _sp_builtins.int(s, radix)
@@ -712,7 +712,7 @@ def _sapphire_string_to_int(s, radix=10):
 
 def _sapphire_string_to_float(s):
   s = _sapphire_unwrap_read(s)
-  if s is None:
+  if not _sp_builtins.isinstance(s, _sp_builtins.str) or "_" in s:
     return None
   try:
     return _sp_builtins.float(s)

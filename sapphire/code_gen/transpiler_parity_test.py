@@ -2207,6 +2207,32 @@ func main() {
     self.assertEqual(py_val, lua_val)
     self.assertEqual(py_val, "None|42|99|1,None,3|[true, false]")
 
+  def test_string_to_int_float_parity(self):
+    """to_int/to_float reject underscores and support inf/nan across backends (LUA-22)."""
+    code = """
+    func run_test(): String {
+      let i_under = "1_000".to_int();
+      let f_under = "1_000.5".to_float();
+      let pos_inf = "inf".to_float() ?? 0.0;
+      let neg_inf = "-Infinity".to_float() ?? 0.0;
+      let nan_val = "NaN".to_float() ?? 0.0;
+      let ok = (
+        i_under == none
+        && f_under == none
+        && pos_inf > 1000.0
+        && pos_inf == pos_inf + 1.0
+        && neg_inf < -1000.0
+        && neg_inf == neg_inf - 1.0
+        && nan_val != nan_val
+      );
+      return f"ok={ok}";
+    }
+    export { run_test }
+    """
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(py_val, "ok=true")
+
 
 if __name__ == "__main__":
   unittest.main()

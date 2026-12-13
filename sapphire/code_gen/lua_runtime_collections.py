@@ -290,6 +290,14 @@ _LUA_RUNTIME_COLLECTIONS = """  -- UTF-8 code-point utilities (Lua 5.1/LuaJIT sa
     local clean = s:match("^%s*(.-)%s*$")
     if clean == "" then return nil end
     if clean:match("^[+-]?0[xX]") then return nil end
+    local low = _str_lower(clean)
+    if low == "inf" or low == "+inf" or low == "infinity" or low == "+infinity" then
+      return _math_huge
+    elseif low == "-inf" or low == "-infinity" then
+      return -_math_huge
+    elseif low == "nan" or low == "+nan" or low == "-nan" then
+      return 0.0 / 0.0
+    end
     return _tonumber(clean)
   end
 
