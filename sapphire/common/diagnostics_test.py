@@ -135,6 +135,22 @@ class TestCommonDiagnostics(unittest.TestCase):
     )
     self.assertNotIn("related", plain.to_dict())
 
+  def test_non_utf8_file_and_unicode_line_separators(self):
+    """DIAG-1: Handles non-UTF-8 files and preserves line numbers with \\x0c/\\u2028/\\u2029."""
+    from sapphire.common.diagnostics import get_source_line
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      bad_path = os.path.join(tmpdir, "bad_utf8.sp")
+      with open(bad_path, "wb") as f:
+        f.write(b"let x = \xff\xfe;\nlet y = 2;\n")
+      line1 = get_source_line(1, file_path=bad_path)
+      self.assertIsNotNone(line1)
+      self.assertIn("let x =", line1 or "")
+      self.assertEqual(get_source_line(2, file_path=bad_path), "let y = 2;\n")
+
+    src = 'let a = "hello\x0cworld\u2028foo\u2029bar";\nlet b = 2;\n'
+    self.assertEqual(get_source_line(2, source_text=src), "let b = 2;")
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -6,6 +6,7 @@ styling and CLI-specific presentation live in `src.cli.diagnostics`.
 """
 
 import os
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -72,7 +73,7 @@ def _read_file_lines_cached(
   """Reads and caches all lines of a source file keyed by (path, mtime, size).
   """
   del mtime_ns, size
-  with open(path_str, encoding="utf-8") as f:
+  with open(path_str, encoding="utf-8", errors="replace") as f:
     return tuple(f.readlines())
 
 
@@ -103,7 +104,7 @@ def get_source_line(
     return None
 
   if source_text is not None:
-    lines = source_text.splitlines()
+    lines = re.split(r"\r\n|\n|\r", source_text)
     if 1 <= lineno <= len(lines):
       return lines[lineno - 1]
     return None
@@ -119,7 +120,7 @@ def get_source_line(
       )
       if 1 <= lineno <= len(cached_lines):
         return cached_lines[lineno - 1]
-    except OSError:
+    except (OSError, UnicodeDecodeError):
       return None
 
   return None
