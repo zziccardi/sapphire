@@ -9,6 +9,27 @@ dependencies by running:
 pipenv install --dev
 ```
 
+### Supported Python versions
+
+Sapphire requires **Python 3.12 or newer** (`requires-python = ">=3.12"` in
+`pyproject.toml`) and is tested in CI against Python **3.12**, **3.14**, and
+**3.15**. Python 3.12 is intentionally kept as the minimum supported version
+for three reasons:
+
+* **Web playground runtime**: `web/public/playground-worker.js` runs Pyodide
+  v0.27.5, which embeds CPython 3.12. Keeping 3.12 compatibility prevents
+  accidental 3.13+/3.14+ syntax or stdlib changes from breaking the browser
+  playground.
+* **LTS and developer ergonomics**: Ubuntu 24.04 LTS ships Python 3.12 as its
+  system `python3`, and CPython 3.12 receives security updates through October
+  2028.
+* **Transpiler floor**: The Python backend relies on PEP 701 nested-quote
+  f-strings introduced in Python 3.12.
+
+Revisit raising the minimum version only once Pyodide in `web/` and the
+baseline Linux LTS move past 3.12, or when the transpiler adopts a newer
+Python runtime feature.
+
 ## ANTLR
 
 To use ANTLR to generate Python parser files for the grammar, run the following
