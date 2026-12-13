@@ -517,6 +517,63 @@ class TestSignatureProvider(unittest.TestCase):
     self.assertEqual(edit.range.end.character, 2)
     self.assertEqual(edit.new_text, "@arena_safe")
 
+  def test_suppresses_completion_in_comments_and_strings_allows_fstring_interp(
+    self,
+  ):
+    from sapphire.lsp.server import TRIGGER_CHARACTERS
+
+    self.assertEqual(TRIGGER_CHARACTERS, [".", ":", "@"])
+    uri = "file:///comm_str.sp"
+    base_code = (
+      "struct Player { var hp: int = 10; }\n"
+      "func demo() {\n"
+      "  let p = Player {};\n"
+      "  // p.\n"
+      "  /* p. */\n"
+      '  let s = "p.";\n'
+      '  let f = f"hp={p.hp}";\n'
+      "}\n"
+    )
+    ls = _make_ls(uri, base_code)
+    code = base_code.replace("p.hp", "p.")
+    _edit_doc(ls, uri, code)
+    # Line 3: inside // p.
+    r_line = CompletionProvider.provide_completion(
+      ls,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=3, character=7),
+      ),
+    )
+    self.assertEqual(r_line.items, [])
+    # Line 4: inside /* p. */
+    r_blk = CompletionProvider.provide_completion(
+      ls,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=4, character=7),
+      ),
+    )
+    self.assertEqual(r_blk.items, [])
+    # Line 5: inside "p."
+    r_str = CompletionProvider.provide_completion(
+      ls,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=5, character=13),
+      ),
+    )
+    self.assertEqual(r_str.items, [])
+    # Line 6: inside f"hp={p.}" interpolation
+    r_fstr = CompletionProvider.provide_completion(
+      ls,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=6, character=18),
+      ),
+    )
+    self.assertIn("hp", [i.label for i in r_fstr.items])
+
 
 if __name__ == "__main__":
   unittest.main()

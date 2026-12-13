@@ -365,6 +365,142 @@ def _find_enclosing_impl_struct(
   return None
 
 
+def _is_in_comment_or_string(
+  source: str, target_line: int, target_col: int
+) -> bool:
+  """Returns True if (1-based target_line, 0-based codepoint target_col)
+  falls inside a comment or non-interpolation string literal.
+  """
+  cur_line = 1
+  cur_col = 0
+  idx = 0
+  n = len(source)
+  state = "code"
+  interp_brace_stack: list[int] = []
+
+  while idx < n:
+    if cur_line > target_line or (
+      cur_line == target_line and cur_col >= target_col
+    ):
+      break
+    ch = source[idx]
+    nxt = source[idx + 1] if idx + 1 < n else ""
+
+    if state == "line_comment":
+      if ch == "\n":
+        state = "code"
+        cur_line += 1
+        cur_col = 0
+      else:
+        cur_col += 1
+      idx += 1
+      continue
+
+    if state == "block_comment":
+      if ch == "*" and nxt == "/":
+        state = "code"
+        cur_col += 2
+        idx += 2
+      elif ch == "\n":
+        cur_line += 1
+        cur_col = 0
+        idx += 1
+      else:
+        cur_col += 1
+        idx += 1
+      continue
+
+    if state == "string":
+      if ch == "\\" and idx + 1 < n:
+        if nxt == "\n":
+          cur_line += 1
+          cur_col = 0
+        else:
+          cur_col += 2
+        idx += 2
+      elif ch == '"':
+        state = "code"
+        cur_col += 1
+        idx += 1
+      elif ch == "\n":
+        cur_line += 1
+        cur_col = 0
+        idx += 1
+      else:
+        cur_col += 1
+        idx += 1
+      continue
+
+    if state == "fstring":
+      if ch == "\\" and idx + 1 < n:
+        if nxt == "\n":
+          cur_line += 1
+          cur_col = 0
+        else:
+          cur_col += 2
+        idx += 2
+      elif (ch == "{" and nxt == "{") or (ch == "}" and nxt == "}"):
+        cur_col += 2
+        idx += 2
+      elif ch == "{":
+        interp_brace_stack.append(1)
+        state = "code"
+        cur_col += 1
+        idx += 1
+      elif ch == '"':
+        state = "code"
+        cur_col += 1
+        idx += 1
+      elif ch == "\n":
+        cur_line += 1
+        cur_col = 0
+        idx += 1
+      else:
+        cur_col += 1
+        idx += 1
+      continue
+
+    # state == "code"
+    if ch == "/" and nxt == "/":
+      state = "line_comment"
+      cur_col += 2
+      idx += 2
+    elif ch == "/" and nxt == "*":
+      state = "block_comment"
+      cur_col += 2
+      idx += 2
+    elif ch == "f" and nxt == '"' and (
+      idx == 0 or not (source[idx - 1].isalnum() or source[idx - 1] == "_")
+    ):
+      state = "fstring"
+      cur_col += 2
+      idx += 2
+    elif ch == '"':
+      state = "string"
+      cur_col += 1
+      idx += 1
+    elif ch == "{" and interp_brace_stack:
+      interp_brace_stack[-1] += 1
+      cur_col += 1
+      idx += 1
+    elif ch == "}" and interp_brace_stack:
+      interp_brace_stack[-1] -= 1
+      if interp_brace_stack[-1] == 0:
+        interp_brace_stack.pop()
+        state = "fstring"
+      cur_col += 1
+      idx += 1
+    elif ch == "\n":
+      cur_line += 1
+      cur_col = 0
+      idx += 1
+    else:
+      cur_col += 1
+      idx += 1
+
+  return state != "code"
+
+
 class CompletionProvider:
   """Provides dot-access and scope-level completions for Sapphire."""
 
@@ -575,10 +711,12 @@ class CompletionProvider:
     col = params.position.character
 
     line_text = ""
+    source_text: str | None = None
     try:
       doc = ls.workspace.get_text_document(uri)
       source = doc.source if doc is not None else None
       if isinstance(source, str):
+        source_text = source
         lines = source.splitlines()
         if 0 <= line - 1 < len(lines):
           line_text = lines[line - 1]
@@ -590,6 +728,11 @@ class CompletionProvider:
       TypeError,
     ):  # pragma: no cover
       pass
+
+    if source_text is not None and _is_in_comment_or_string(
+      source_text, line, col
+    ):
+      return CompletionList(is_incomplete=False, items=[])
 
     ann_match = re.search(r"@([a-zA-Z0-9_]*)$", line_text[:col])
     if ann_match:
