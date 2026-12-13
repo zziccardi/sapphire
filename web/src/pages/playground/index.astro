@@ -50,6 +50,7 @@ const bundleUrl = withBase('/sapphire-compiler.json');
           aria-label="Load sample preset"
           class="w-full min-w-0 max-w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-sm text-[var(--text-primary)] sm:w-auto sm:max-w-[16rem]"
         >
+          <option value="" disabled hidden>Custom snippet</option>
           {presets.map((p) => <option value={p.slug}>{p.title}</option>)}
         </select>
 
@@ -225,6 +226,10 @@ const bundleUrl = withBase('/sapphire-compiler.json');
   const sharedCode = extractCodeFromHash(window.location.hash);
   if (sharedCode !== null && editor) {
     editor.value = sharedCode;
+    if (presetSelect) {
+      const matchingPreset = presets.find((p) => p.source === sharedCode);
+      presetSelect.value = matchingPreset ? matchingPreset.slug : '';
+    }
   } else {
     const params = new URLSearchParams(window.location.search);
     const sampleSlug = params.get('sample');
@@ -234,8 +239,18 @@ const bundleUrl = withBase('/sapphire-compiler.json');
         editor.value = match.source;
         presetSelect.value = match.slug;
       }
+    } else if (presetSelect && presets.length > 0) {
+      presetSelect.value = presets[0].slug;
     }
   }
+
+  editor?.addEventListener('input', () => {
+    if (!presetSelect || !presetSelect.value) return;
+    const current = presets.find((p) => p.slug === presetSelect.value);
+    if (current && editor.value !== current.source) {
+      presetSelect.value = '';
+    }
+  });
 
   // Tab indentation, Escape to leave editor, and Ctrl/Cmd+Enter to run
   editor?.addEventListener('keydown', (e) => {
