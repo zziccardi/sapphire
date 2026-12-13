@@ -3220,6 +3220,69 @@ class TestSoundnessMatrix(unittest.TestCase):
     ):
       self._assert_compile_error(bad, "Unknown named argument")
 
+  def test_sem31_type_arg_arity_and_generic_unification(self):
+    """SEM-31: Type-arg arity, bare generics, id(none), and Box<T> unification."""
+    self._assert_compiles(
+      """
+      struct Box<T> { var v: T; }
+      func unwrap<T>(b: Box<T>): T { return b.v; }
+      func main() {
+        let b: Box<int> = Box<int> { v = 42 };
+        let x: int = unwrap(b);
+      }
+      """
+    )
+    cases = [
+      (
+        "struct Point { var x: int = 0; }\n"
+        "func main() { let p: Point<int, String> = Point {}; }",
+        "does not accept type arguments",
+      ),
+      (
+        "struct Point { var x: int = 0; }\n"
+        "func main() { let p = Point<int> {}; }",
+        "does not accept type arguments",
+      ),
+      (
+        "struct Plain { var x: int; func __init__(x: int) { self.x = x; } }\n"
+        "func main() { let p = Plain<int>(1); }",
+        "does not accept type arguments",
+      ),
+      (
+        "func plain(x: int): int { return x; }\n"
+        "func main() { let y = plain<int>(1); }",
+        "does not accept type arguments",
+      ),
+      (
+        "func main() { let r: Ref<int, String> = Ref(1); }",
+        "'Ref' expects 1 type argument",
+      ),
+      (
+        "func main() { let r = Ref<int, String>(1); }",
+        "'Ref' expects 1 type argument",
+      ),
+      (
+        "func main() { let a: Array<int, String> = [1]; }",
+        "'Array' expects 1 type argument",
+      ),
+      (
+        'func main() { let m: Map<String, int, bool> = {"a": 1}; }',
+        "'Map' expects 2 type arguments",
+      ),
+      (
+        "struct Box<T> { var v: T; }\n"
+        "func main() { let b: Box? = none; }",
+        "requires 1 type argument",
+      ),
+      (
+        "func id<T>(x: T): T { return x; }\n"
+        "func main() { let n = id(none); }",
+        "Cannot infer generic type parameter 'T'",
+      ),
+    ]
+    for src, expected_err in cases:
+      self._assert_compile_error(src, expected_err)
+
 
 if __name__ == "__main__":
   unittest.main()

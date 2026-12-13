@@ -148,6 +148,24 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           param_t.yield_type, arg_t.yield_type, inferred_map
         )
       return
+    if isinstance(param_t, StructType) and isinstance(arg_t, StructType):
+      p_base = param_t.generic_base or param_t
+      a_base = arg_t.generic_base or arg_t
+      if p_base == a_base and param_t.type_args and arg_t.type_args:
+        for p_sub, a_sub in zip(
+          param_t.type_args, arg_t.type_args, strict=False
+        ):
+          self._unify_generic_type(p_sub, a_sub, inferred_map)
+      return
+    if isinstance(param_t, TraitType) and isinstance(arg_t, TraitType):
+      p_base = param_t.generic_base or param_t
+      a_base = arg_t.generic_base or arg_t
+      if p_base == a_base and param_t.type_args and arg_t.type_args:
+        for p_sub, a_sub in zip(
+          param_t.type_args, arg_t.type_args, strict=False
+        ):
+          self._unify_generic_type(p_sub, a_sub, inferred_map)
+      return
     if isinstance(param_t, FunctionType) and isinstance(arg_t, FunctionType):
       for p_sub, a_sub in zip(
         param_t.param_types, arg_t.param_types, strict=False
@@ -227,6 +245,17 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
         sym = mod_sym.lookup_export(node.callee.member)
 
     if not (sym and isinstance(sym, FunctionSymbol) and sym.type_params):
+      if (
+        sym
+        and isinstance(sym, FunctionSymbol)
+        and node.type_args
+        and sym.name not in ("Ref", "SharedRef", "WeakRef")
+      ):
+        self.error(
+          f"Function '{sym.name}' is not generic and does not accept "
+          "type arguments.",
+          node=node,
+        )
       return
 
     if node.type_args:
@@ -270,6 +299,13 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           )
           return
         inf_t = inferred_map[p_name]
+        if isinstance(inf_t, NoneType):
+          self.error(
+            f"Cannot infer generic type parameter '{p_name}' for '{sym.name}' "
+            "from 'none'; specify explicit type arguments.",
+            node=node,
+          )
+          return
         if is_void_type(inf_t):
           self.error(
             f"Cannot infer generic type parameter '{p_name}' for '{sym.name}' "
@@ -486,6 +522,11 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       inner_t = arg_type
 
     if node.type_args:
+      if len(node.type_args) != 1:
+        self.error(
+          f"'{box_name}' expects 1 type argument, got {len(node.type_args)}.",
+          node=node,
+        )
       expected_inner = self._resolve_type_node(node.type_args[0])
       if is_void_type(expected_inner):
         self.error(
@@ -541,6 +582,12 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           "arguments."
         )
         return callee_type, None
+    elif node.type_args:
+      self.error(
+        f"Struct '{callee_type.name}' is not generic and does not accept "
+        "type arguments.",
+        node=node,
+      )
 
     if callee_type.is_prototype:
       self.error(

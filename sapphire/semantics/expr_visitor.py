@@ -1309,6 +1309,12 @@ class ExprVisitorMixin(_TypeCheckerBase):
           "arguments."
         )
         return PrimitiveType("none")
+    elif node.type_args:
+      self.error(
+        f"Struct '{node.struct_name}' is not generic and does not accept "
+        "type arguments.",
+        node=node,
+      )
 
     if self._struct_has_init(struct_type):
       self.error(

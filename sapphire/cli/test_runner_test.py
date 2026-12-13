@@ -567,7 +567,7 @@ func test_bare_fail() {
 
       util_test_sp = os.path.join(sp_dir, "util_test.sp")
       with open(util_test_sp, "w") as f:
-        f.write("import lib.love2d.graphics;\nimport std.testing;\n@test\nfunc test_graphics() {\n  let m = graphics.get_mode();\n  testing.assert_eq(m, 0);\n}\n")
+        f.write("import lib.love2d.graphics;\nimport std.testing;\n@test\nfunc test_graphics() {\n  let m = graphics.get_mode();\n  testing.assert_eq(m as int, 0);\n}\n")
 
       with suppress_output():
         passed, failed, logs = run_tests_lua(util_test_sp, ["test_graphics"], {})

@@ -850,6 +850,12 @@ class TypeResolverMixin(_TypeCheckerBase):
   ) -> Type:
     """Applies generic type arguments on a resolved StructType or TraitType."""
     if not node.type_args:
+      if isinstance(resolved, StructType) and resolved.type_params:
+        self.error(
+          f"Generic struct '{resolved.name}' requires "
+          f"{len(resolved.type_params)} type argument(s).",
+          node=node,
+        )
       return resolved
     if isinstance(resolved, StructType) and resolved.type_params:
       resolved_type_args = [
@@ -872,20 +878,38 @@ class TypeResolverMixin(_TypeCheckerBase):
       return self._make_parameterized_struct(resolved, resolved_type_args)
     if isinstance(resolved, TraitType) and resolved.type_params:
       return self._instantiate_trait_type(resolved, node.type_args, node=node)
+    self.error(
+      f"Type '{node.name}' does not accept type arguments.",
+      node=node,
+    )
     return resolved
 
   def _do_resolve_type_node(self, node: TypeNode | None) -> Type:
     if not node:
       return PrimitiveType("none")
     if isinstance(node, BasicTypeNode):
-      if node.name == "Array" and node.type_args:
+      if node.name == "Array":
+        if len(node.type_args) != 1:
+          self.error(
+            f"'Array' expects 1 type argument, got {len(node.type_args)}.",
+            node=node,
+          )
+          if not node.type_args:
+            return ArrayType(ErrorType())
         elem = self._reject_non_value_type(
           self._resolve_type_node(node.type_args[0]),
           "an array element type",
           node=node,
         )
         return ArrayType(elem)
-      if node.name == "Map" and len(node.type_args) >= 2:
+      if node.name == "Map":
+        if len(node.type_args) != 2:
+          self.error(
+            f"'Map' expects 2 type arguments, got {len(node.type_args)}.",
+            node=node,
+          )
+          if len(node.type_args) < 2:
+            return MapType(ErrorType(), ErrorType())
         k_t = self._reject_non_value_type(
           self._resolve_type_node(node.type_args[0]),
           "a map key type",
@@ -898,36 +922,36 @@ class TypeResolverMixin(_TypeCheckerBase):
         )
         return MapType(k_t, v_t)
       if node.name == "Coroutine":
+        if len(node.type_args) > 1:
+          self.error(
+            "'Coroutine' expects at most 1 type argument, "
+            f"got {len(node.type_args)}.",
+            node=node,
+          )
         if node.type_args:
           return CoroutineType(self._resolve_type_node(node.type_args[0]))
         return CoroutineType(NoneType())
-      if node.name == "Ref":
-        if node.type_args:
-          inner = self._reject_non_value_type(
-            self._resolve_type_node(node.type_args[0]),
-            "a Ref inner type",
+      if node.name in ("Ref", "SharedRef", "WeakRef"):
+        ref_cls_map: dict[str, type[RefType | SharedRefType | WeakRefType]] = {
+          "Ref": RefType,
+          "SharedRef": SharedRefType,
+          "WeakRef": WeakRefType,
+        }
+        ref_cls = ref_cls_map[node.name]
+        if len(node.type_args) != 1:
+          self.error(
+            f"'{node.name}' expects 1 type argument, "
+            f"got {len(node.type_args)}.",
             node=node,
           )
-          return RefType(inner)
-        return RefType(NoneType())
-      if node.name == "SharedRef":
-        if node.type_args:
-          inner = self._reject_non_value_type(
-            self._resolve_type_node(node.type_args[0]),
-            "a SharedRef inner type",
-            node=node,
-          )
-          return SharedRefType(inner)
-        return SharedRefType(NoneType())
-      if node.name == "WeakRef":
-        if node.type_args:
-          inner = self._reject_non_value_type(
-            self._resolve_type_node(node.type_args[0]),
-            "a WeakRef inner type",
-            node=node,
-          )
-          return WeakRefType(inner)
-        return WeakRefType(NoneType())
+          if not node.type_args:
+            return ref_cls(NoneType())
+        inner = self._reject_non_value_type(
+          self._resolve_type_node(node.type_args[0]),
+          f"a {node.name} inner type",
+          node=node,
+        )
+        return ref_cls(inner)
       if "." in node.name:
         parts = node.name.split(".")
         mod_sym = self.symbol_table.lookup(parts[0])
@@ -952,6 +976,11 @@ class TypeResolverMixin(_TypeCheckerBase):
           return PrimitiveType("none")
       resolved = self.symbol_table.lookup_type(node.name)
       if isinstance(resolved, GenericTypeParameter):
+        if node.type_args:
+          self.error(
+            f"Type parameter '{node.name}' does not accept type arguments.",
+            node=node,
+          )
         return resolved
       if not resolved:
         self.error(f"Undefined type '{node.name}'.", node=node)

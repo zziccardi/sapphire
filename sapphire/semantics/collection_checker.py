@@ -1188,7 +1188,8 @@ class CollectionChecker:
           sep_t = checker.visit(sep_arg.expr)
           if not sep_t.is_compatible(OptionalType(StringType())):
             checker.error(
-              f"Delimiter 'sep' in .join() must be 'String?', got '{sep_t}'."
+              "Delimiter 'sep' in .join() must be 'String' or 'String?', "
+              f"got '{sep_t}'."
             )
       return StringType()
 
