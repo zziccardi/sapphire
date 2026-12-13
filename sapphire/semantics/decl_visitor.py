@@ -94,7 +94,17 @@ class DeclVisitorMixin(_TypeCheckerBase):
     pass
 
   def visit_ExportStmtNode(self, node: ExportStmtNode) -> None:
+    seen_export_names: set[str] = set()
     for spec in node.specifiers:
+      export_name = spec.alias or spec.symbol
+      if export_name in seen_export_names:
+        self.error(
+          f"Duplicate export name '{export_name}' in export block.",
+          node=spec,
+          code="E_DUPLICATE_SYMBOL",
+        )
+        continue
+      seen_export_names.add(export_name)
       if spec.module_prefix:
         mod_sym = self.symbol_table.lookup(spec.module_prefix)
         if not mod_sym or not isinstance(mod_sym, ModuleSymbol):
@@ -114,6 +124,13 @@ class DeclVisitorMixin(_TypeCheckerBase):
           self.error(
             f"Exported symbol '{spec.symbol}' is not defined in module.",
             node=spec,
+          )
+        elif isinstance(sym, ModuleSymbol):
+          self.error(
+            f"Cannot export module '{spec.symbol}' directly; re-export "
+            f"specific members such as '{spec.symbol}.Foo' instead.",
+            node=spec,
+            code="E_INVALID_MODULE",
           )
         elif (
           isinstance(sym, VariableSymbol)

@@ -233,6 +233,8 @@ class DeclarationPass:
     defining_mod = mod_sym.file_path or mod_sym.module_path
     for spec in sub_ast.export_block.specifiers:
       export_name = spec.alias or spec.symbol
+      if export_name in computed_exports:
+        continue
       if spec.module_prefix:
         prefix_sym = sub_checker.symbol_table.lookup(spec.module_prefix)
         if isinstance(prefix_sym, ModuleSymbol):
@@ -248,6 +250,8 @@ class DeclarationPass:
           spec.symbol
         ) or sub_checker.symbol_table.lookup_type(spec.symbol)
         if exp:
+          if isinstance(exp, ModuleSymbol):
+            continue
           if (
             isinstance(exp, VariableSymbol)
             and exp.is_mutable
