@@ -673,15 +673,23 @@ def register_features(ls: SapphireLanguageServer) -> None:
   )(code_action)
 
 
+def _get_server_version() -> str:
+  """Returns the installed sapphire-lang version string for the LSP server."""
+  from sapphire.cli.sapphire import _get_cli_version
+
+  return f"v{_get_cli_version()}"
+
+
 def create_server(
   name: str = "sapphire-lsp",
-  version: str = "v0.1.0",
+  version: str | None = None,
   *,
   workspace: Any | None = None,
 ) -> SapphireLanguageServer:
   """Creates a fresh SapphireLanguageServer with all LSP features registered.
   """
-  ls = SapphireLanguageServer(name, version, workspace=workspace)
+  resolved_version = _get_server_version() if version is None else version
+  ls = SapphireLanguageServer(name, resolved_version, workspace=workspace)
   register_features(ls)
   return ls
 

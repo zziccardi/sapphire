@@ -268,6 +268,34 @@ extension into VS Code via:
 code --install-extension tools/vscode-extension/sapphire-<version>.vsix
 ```
 
+### Publishing to the VS Code Marketplace
+
+Publishing to the Visual Studio Code Marketplace is performed **manually**
+rather than inside `.github/workflows/release.yml`, so extension releases can
+be shipped independently of compiler/language releases if needed.
+
+1. Ensure `tools/vscode-extension/package.json` (`"version"`, `"publisher":
+   "zziccardi"`), `tools/vscode-extension/package-lock.json`, and
+   `tools/vscode-extension/CHANGELOG.md` are up to date.
+2. Run the extension tests and verify packaging:
+   ```bash
+   cd tools/vscode-extension
+   npm ci
+   npm test
+   npx --yes @vscode/vsce package
+   ```
+3. Publish to the Marketplace using a Visual Studio Marketplace Personal Access
+   Token (PAT) with `Marketplace (Manage)` scope (created under your Azure
+   DevOps organization and associated with the `zziccardi` publisher at
+   `https://marketplace.visualstudio.com/manage`):
+   ```bash
+   npx --yes @vscode/vsce login zziccardi
+   npx --yes @vscode/vsce publish
+   ```
+   Alternatively, upload the packaged `.vsix` file directly in the
+   [Marketplace publisher portal](https://marketplace.visualstudio.com/manage).
+   Remember to remove any local `*.vsix` artifact afterwards.
+
 ## Release workflow
 
 Sapphire uses automated GitHub Actions workflows for continuous integration

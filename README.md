@@ -38,21 +38,22 @@ delegation, named arguments, and live hot-reloading).
 
 Try Sapphire in your browser right now in the
 [interactive playground](https://sapphire-lang.org/playground/),
-read the [core design ideas](docs/design.md), or browse the
-[documentation site](https://sapphire-lang.org/docs/).
+read the [core design ideas](https://sapphire-lang.org/docs/design), or browse
+the [documentation site](https://sapphire-lang.org/docs/).
 
 Today's `0.1.x` toolchain compiles `.sp` files to readable **Python** and
 **Lua** (including LuaJIT and host environments such as Love2D), shipping with
 a strict static analyzer, V3 source maps, stack-trace demangling, `--dev` live
 hot-reloading, a native `@test` runner, an LSP server, and a VS Code extension.
 
-Sapphire is an **early alpha**—the [language spec](docs/SPEC.md) may evolve
-before `1.0`. Transpiling to Python and Lua lets the language design, static
-safety model, and host-interop workflow mature rapidly; once semantics
-stabilize, a dedicated native AOT compiler (planned in Rust targeting LLVM)
-will realize the unboxed stack layout, closed-world tagged unions, RVO, and
-isolate concurrency described in the
-[roadmap & native backend guide](docs/roadmap.md).
+Sapphire is an **early alpha**—the
+[language spec](https://sapphire-lang.org/docs/spec) may evolve before `1.0`.
+Transpiling to Python and Lua lets the language design, static safety model,
+and host-interop workflow mature rapidly; once semantics stabilize, a dedicated
+native AOT compiler (planned in Rust targeting LLVM) will realize the unboxed
+stack layout, closed-world tagged unions, RVO, and isolate concurrency
+described in the
+[roadmap & native backend guide](https://sapphire-lang.org/docs/roadmap).
 
 ## Sapphire at a glance
 
@@ -135,9 +136,9 @@ func main() {
   inheritance** across `struct Child: Parent`, and **partial overrides** in
   `impl Trait for Child`. In the current transpilers, trait contracts are
   checked statically and erased at runtime; the
-  [native backend roadmap](docs/roadmap.md) lowers heterogeneous collections
-  (`[Damageable]`) to closed-world tagged unions without vtables or fat
-  pointers.
+  [native backend roadmap](https://sapphire-lang.org/docs/roadmap) lowers
+  heterogeneous collections (`[Damageable]`) to closed-world tagged unions
+  without vtables or fat pointers.
 * **Structural delegation**: Structs compose and forward fields/methods
   statically (`struct Position: Vector2`) without runtime overhead or OOP
   boilerplate. Struct up-casting (`Child as Parent`) is prohibited to prevent
@@ -270,26 +271,30 @@ sapphire lsp
 
 ## Repository structure
 
-* `docs/`: Core documentation (see [docs/README.md](docs/README.md)) including
-  the [quickstart guide](docs/quickstart.md),
-  [core design ideas](docs/design.md),
-  [host interop & Love2D guide](docs/host_interop.md),
-  [language spec](docs/SPEC.md), [style guide](docs/style_guide.md),
-  [C++ comparison](docs/cpp_comparison.md),
-  [Go comparison](docs/go_comparison.md),
-  [Lua comparison](docs/lua_comparison.md),
-  [Python comparison](docs/python_comparison.md),
-  [Rust comparison](docs/rust_comparison.md),
-  [Swift comparison](docs/swift_comparison.md),
-  [compiler architecture](docs/compiler.md),
-  [roadmap & native backend](docs/roadmap.md),
-  [development guide](docs/development.md), [builtins](docs/builtins.md),
-  [standard library](docs/stdlib.md), [testing guide](docs/testing.md),
-  [AI agents & readability](docs/ai_agents.md), and
-  [v0.1.0 release notes](docs/releases/v0.1.0.md).
+* `docs/`: Core documentation (see
+  [docs/README.md](https://github.com/zziccardi/sapphire/blob/main/docs/README.md))
+  including the [quickstart guide](https://sapphire-lang.org/docs/quickstart),
+  [core design ideas](https://sapphire-lang.org/docs/design),
+  [host interop & Love2D guide](https://sapphire-lang.org/docs/host-interop),
+  [language spec](https://sapphire-lang.org/docs/spec),
+  [style guide](https://sapphire-lang.org/docs/style-guide),
+  [C++ comparison](https://sapphire-lang.org/compare/cpp),
+  [Go comparison](https://sapphire-lang.org/compare/go),
+  [Lua comparison](https://sapphire-lang.org/compare/lua),
+  [Python comparison](https://sapphire-lang.org/compare/python),
+  [Rust comparison](https://sapphire-lang.org/compare/rust),
+  [Swift comparison](https://sapphire-lang.org/compare/swift),
+  [compiler architecture](https://sapphire-lang.org/docs/compiler),
+  [roadmap & native backend](https://sapphire-lang.org/docs/roadmap),
+  [development guide](https://sapphire-lang.org/docs/development),
+  [builtins](https://sapphire-lang.org/docs/builtins),
+  [standard library](https://sapphire-lang.org/docs/stdlib),
+  [testing guide](https://sapphire-lang.org/docs/testing),
+  [AI agents & readability](https://sapphire-lang.org/docs/ai-agents), and
+  [v0.1.0 release notes](https://github.com/zziccardi/sapphire/blob/main/docs/releases/v0.1.0.md).
 * `grammar/`: ANTLR4 grammar specification (`Sapphire.g4`).
 * `samples/`: Example scripts demonstrating core language features (see
-  [samples/README.md](samples/README.md)).
+  [samples/README.md](https://github.com/zziccardi/sapphire/blob/main/samples/README.md)).
 * `sapphire/`: Compiler pipeline, standard library, and tooling:
   * `cli/`: Unified `sapphire` CLI entry point (`sapphire.py`) and test runner
     (`test_runner.py`).
@@ -316,6 +321,6 @@ sapphire lsp
   diagnostic golden fixtures (`testing/diagnostics/`), benchmarks
   (`testing/perf/`), and shared test utilities (`test_utils.py`).
 * `tools/`: Development tools including the
-  [VS Code extension](tools/vscode-extension/).
+  [VS Code extension](https://github.com/zziccardi/sapphire/tree/main/tools/vscode-extension).
 * `web/`: Astro documentation website and browser playground deployed at
   [sapphire-lang.org](https://sapphire-lang.org/).
