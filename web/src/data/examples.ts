@@ -3,9 +3,9 @@ import path from 'node:path';
 
 export type ExampleCategory =
   | 'Overview'
-  | 'Host Interop & Game Dev'
-  | 'Memory & Arenas'
-  | 'Concurrency & Control Flow';
+  | 'Host interop & game dev'
+  | 'Memory & arenas'
+  | 'Concurrency & control flow';
 
 export interface GeneratedPreview {
   label: string;
@@ -71,7 +71,7 @@ export const SAMPLE_EXAMPLES: SampleExample[] = [
   {
     slug: 'overview',
     file: 'overview.sp',
-    title: 'Language Overview',
+    title: 'Language overview',
     category: 'Overview',
     description:
       'A quick tour of structs, traits, opt-in prototypes, optionals, and guard clauses in one program.',
@@ -80,13 +80,13 @@ export const SAMPLE_EXAMPLES: SampleExample[] = [
   {
     slug: 'love2d_demo',
     file: 'love2d_demo.sp',
-    title: 'Love2D Host Bindings',
-    category: 'Host Interop & Game Dev',
+    title: 'Love2D host bindings',
+    category: 'Host interop & game dev',
     description:
       'Zero-overhead Love2D callbacks via @export("love.update") and typed lib.love2d.* bindings compiling straight to Lua.',
     runnableInPlayground: false,
     guideHref: '/docs/host-interop',
-    guideLabel: 'Host Interop Guide',
+    guideLabel: 'Host interop guide',
     generatedPreview: {
       label: 'Generated Lua',
       lang: 'lua',
@@ -97,8 +97,8 @@ export const SAMPLE_EXAMPLES: SampleExample[] = [
   {
     slug: 'arena_demo',
     file: 'arena_demo.sp',
-    title: 'Scoped Arenas & Live Prototypes',
-    category: 'Memory & Arenas',
+    title: 'Scoped arenas & live prototypes',
+    category: 'Memory & arenas',
     description:
       'Create live template objects (proto / clone) inside a scoped Arena with automatic isolation on nested edits.',
     runnableInPlayground: true,
@@ -106,7 +106,7 @@ export const SAMPLE_EXAMPLES: SampleExample[] = [
   {
     slug: 'multi_parent_delegation_demo',
     file: 'multi_parent_delegation_demo.sp',
-    title: 'Struct Composition (Multi-Parent Delegation)',
+    title: 'Struct composition (multi-parent delegation)',
     category: 'Overview',
     description:
       'Combine fields and methods from multiple structs (struct Player: Position, Health) cleanly at compile time.',
@@ -115,18 +115,18 @@ export const SAMPLE_EXAMPLES: SampleExample[] = [
   {
     slug: 'python_interop',
     file: 'python_interop.sp',
-    title: 'Python Host Interop (WSGI)',
-    category: 'Host Interop & Game Dev',
+    title: 'Python host interop (WSGI)',
+    category: 'Host interop & game dev',
     description:
       'Call Python standard library modules (wsgiref.simple_server) directly with @extern and @export.',
     runnableInPlayground: false,
     guideHref: '/docs/host-interop#python-host-interop',
-    guideLabel: 'Host Interop Guide',
+    guideLabel: 'Host interop guide',
   },
   {
     slug: 'trait_subtyping_demo',
     file: 'trait_subtyping_demo.sp',
-    title: 'Shared Interfaces with Traits',
+    title: 'Shared interfaces with traits',
     category: 'Overview',
     description:
       'Write functions and collections that work across multiple types using traits, with no runtime lookup overhead.',
@@ -135,8 +135,8 @@ export const SAMPLE_EXAMPLES: SampleExample[] = [
   {
     slug: 'raii_resource_demo',
     file: 'raii_resource_demo.sp',
-    title: 'Automatic Resource Cleanup (__del__)',
-    category: 'Memory & Arenas',
+    title: 'Automatic resource cleanup (__del__)',
+    category: 'Memory & arenas',
     description:
       'Clean up resources deterministically when values leave scope using __del__ destructors and move semantics.',
     runnableInPlayground: true,
@@ -144,8 +144,8 @@ export const SAMPLE_EXAMPLES: SampleExample[] = [
   {
     slug: 'coroutine_demo',
     file: 'coroutine_demo.sp',
-    title: 'Pausable Coroutines',
-    category: 'Concurrency & Control Flow',
+    title: 'Pausable coroutines',
+    category: 'Concurrency & control flow',
     description:
       'Pause and resume step-by-step logic with Coroutine<T>, .step(), .is_done(), and .reset().',
     runnableInPlayground: true,
@@ -153,8 +153,8 @@ export const SAMPLE_EXAMPLES: SampleExample[] = [
   {
     slug: 'match_demo',
     file: 'match_demo.sp',
-    title: 'Pattern Matching & Enums',
-    category: 'Concurrency & Control Flow',
+    title: 'Pattern matching & enums',
+    category: 'Concurrency & control flow',
     description:
       'Exhaustive match expressions over enums and tagged variants without exceptions.',
     runnableInPlayground: true,
@@ -162,8 +162,8 @@ export const SAMPLE_EXAMPLES: SampleExample[] = [
   {
     slug: 'game_loop',
     file: 'game_loop.sp',
-    title: 'Simulation & Game Loop',
-    category: 'Host Interop & Game Dev',
+    title: 'Simulation & game loop',
+    category: 'Host interop & game dev',
     description:
       'Entity updates, prototypal blueprints, and deterministic frame stepping runnable directly in the playground.',
     runnableInPlayground: true,
@@ -171,13 +171,13 @@ export const SAMPLE_EXAMPLES: SampleExample[] = [
   {
     slug: 'sample_test',
     file: 'sample_test.sp',
-    title: 'Native Unit Testing (@test)',
+    title: 'Native unit testing (@test)',
     category: 'Overview',
     description:
       'Test suites with std.testing, set_up/tear_down fixtures, and @test methods executed via sapphire test.',
     runnableInPlayground: false,
     guideHref: '/docs/testing',
-    guideLabel: 'Testing Guide',
+    guideLabel: 'Testing guide',
   },
 ];
 

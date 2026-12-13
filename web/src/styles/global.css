@@ -19,6 +19,14 @@
   --accent-solid-hover: #1d4ed8;
   --accent-glow: rgba(37, 99, 235, 0.12);
   --sapphire-cyan: #0891b2;
+  --hl-comment: #6e7781;
+  --hl-keyword: #cf222e;
+  --hl-string: #0a3069;
+  --hl-number: #0550ae;
+  --hl-type: #953800;
+  --hl-func: #8250df;
+  --hl-annotation: #953800;
+  --hl-const: #0550ae;
 }
 
 [data-theme="dark"] {
@@ -38,6 +46,14 @@
   --accent-solid-hover: #1d4ed8;
   --accent-glow: rgba(59, 130, 246, 0.18);
   --sapphire-cyan: #22d3ee;
+  --hl-comment: #8b949e;
+  --hl-keyword: #ff7b72;
+  --hl-string: #a5d6ff;
+  --hl-number: #79c0ff;
+  --hl-type: #ffa657;
+  --hl-func: #d2a8ff;
+  --hl-annotation: #ffa657;
+  --hl-const: #79c0ff;
 }
 
 html {
@@ -45,6 +61,16 @@ html {
   color: var(--text-primary);
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   scroll-behavior: smooth;
+}
+
+@layer base {
+  a[href],
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  [role="tab"],
+  select:not(:disabled) {
+    cursor: pointer;
+  }
 }
 
 :where(a, button, summary, input, select, textarea, [tabindex]):focus-visible {
@@ -71,6 +97,57 @@ pre,
 kbd,
 samp {
   font-family: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* Playground live syntax highlighter overlay */
+.pg-editor-layer {
+  font-family: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.875rem;
+  line-height: 1.625;
+  tab-size: 2;
+  letter-spacing: 0;
+}
+
+.pg-editor-layer code {
+  font: inherit;
+  line-height: inherit;
+}
+
+#pg-editor::selection {
+  background-color: rgba(59, 130, 246, 0.3);
+}
+
+.hl-comment {
+  color: var(--hl-comment);
+  font-style: italic;
+}
+
+.hl-keyword {
+  color: var(--hl-keyword);
+}
+
+.hl-string {
+  color: var(--hl-string);
+}
+
+.hl-number {
+  color: var(--hl-number);
+}
+
+.hl-type {
+  color: var(--hl-type);
+}
+
+.hl-func {
+  color: var(--hl-func);
+}
+
+.hl-annotation {
+  color: var(--hl-annotation);
+}
+
+.hl-const {
+  color: var(--hl-const);
 }
 
 /* Shiki dual-theme support */

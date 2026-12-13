@@ -46,6 +46,14 @@ Pyodide playground in `web/`. See also `web/AGENTS.md` and `docs/AGENTS.md`.
   * Keep `web/src/lib/highlight.ts` registered languages aligned with
     `docs/*.md` fences, and guard async UI queries (e.g., Pagefind search)
     with a monotonic request ID to drop stale responses.
+* **Shared UI helpers**:
+  * Render inline code entities in summary/catalog cards with `splitInlineCode`
+    and strip backticks for `<meta name="description">` with `stripInlineCode`
+    from `web/src/data/docs.ts` (avoid `set:html` for card copy).
+  * Keep playground live highlighting (`web/src/lib/sapphire_highlight.ts`)
+    aligned with `tools/vscode-extension/syntaxes/sapphire.tmLanguage.json` and
+    platform-aware shortcuts (`web/src/lib/playground_shortcuts.ts`) bound at
+    the document level.
 
 ## 3. Verification
 

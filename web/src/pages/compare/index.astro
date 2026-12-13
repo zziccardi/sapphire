@@ -1,11 +1,12 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
+import { splitInlineCode } from '../../data/docs';
 import { withBase } from '../../lib/url';
 
 const comparisons = [
   {
     slug: 'cpp',
-    title: 'Sapphire vs C++',
+    title: 'Sapphire vs. C++',
     tagline: 'Deterministic RAII and structural delegation without headers, vtables, or undefined behavior.',
     highlights: [
       'No virtual-method tables by default; traits dispatch statically at compile time',
@@ -15,51 +16,51 @@ const comparisons = [
   },
   {
     slug: 'go',
-    title: 'Sapphire vs Go',
-    tagline: 'Compile-time null safety, explicit immutability, and block-scoped RAII vs nil pointers and GC.',
+    title: 'Sapphire vs. Go',
+    tagline: 'Compile-time null safety, explicit immutability, and block-scoped RAII vs. `nil` pointers and GC.',
     highlights: [
-      'Explicit optionals (T?) and guard clauses instead of nil pointers and if err != nil boilerplate',
+      'Explicit optionals (`T?`) and `guard` clauses instead of `nil` pointers and `if err != nil` boilerplate',
       'Const-reference defaults and scope-bound exclusivity instead of unchecked mutable pointers and slices',
-      'Block-scoped LIFO cleanup (__del__) and exhaustive enum match instead of function-scoped defer and iota',
+      'Block-scoped LIFO cleanup (`__del__`) and exhaustive enum `match` instead of function-scoped `defer` and `iota`',
     ],
   },
   {
     slug: 'lua',
-    title: 'Sapphire vs Lua',
-    tagline: 'Static types, explicit mutability, and scoped arenas vs dynamic tables and metatables.',
+    title: 'Sapphire vs. Lua',
+    tagline: 'Static types, explicit mutability, and scoped arenas vs. dynamic tables and metatables.',
     highlights: [
-      'Catch missing values at compile time (T?, guard ?=) instead of runtime nil errors',
-      'Typed structs, traits, and opt-in proto/clone templates instead of manual metatables',
-      'Explicit var mutability, scope-bound exclusivity, and automatic scope-exit cleanup',
+      'Catch missing values at compile time (`T?`, `guard ?=`) instead of runtime `nil` errors',
+      'Typed structs, traits, and opt-in `proto`/`clone` templates instead of manual metatables',
+      'Explicit `var` mutability, scope-bound exclusivity, and automatic scope-exit cleanup',
     ],
   },
   {
     slug: 'python',
-    title: 'Sapphire vs Python',
+    title: 'Sapphire vs. Python',
     tagline: 'Python-like readability with compile-time type safety, explicit mutability, and deterministic cleanup.',
     highlights: [
-      'Enforced static types and optionals (T?) instead of optional type hints and runtime None errors',
-      'Explicit var parameters and scope-bound exclusivity instead of shared mutable references everywhere',
-      'Automatic LIFO __del__ teardown and explicit fallibility instead of with blocks and exceptions',
+      'Enforced static types and optionals (`T?`) instead of optional type hints and runtime `None` errors',
+      'Explicit `var` parameters and scope-bound exclusivity instead of shared mutable references everywhere',
+      'Automatic LIFO `__del__` teardown and explicit fallibility instead of `with` blocks and exceptions',
     ],
   },
   {
     slug: 'rust',
-    title: 'Sapphire vs Rust',
-    tagline: 'Scope-bound exclusivity vs explicit lifetimes and borrow-checker annotations.',
+    title: 'Sapphire vs. Rust',
+    tagline: 'Scope-bound exclusivity vs. explicit lifetimes and borrow-checker annotations.',
     highlights: [
       'Call-site scope-bound exclusivity checks without lifetime parameters',
-      'Scoped Arenas and proto/clone for cyclic or dynamic object graphs',
-      'Optionals (T?) and guard clauses for concise, readable error handling',
+      'Scoped arenas and `proto`/`clone` for cyclic or dynamic object graphs',
+      'Optionals (`T?`) and `guard` clauses for concise, readable error handling',
     ],
   },
   {
     slug: 'swift',
-    title: 'Sapphire vs Swift',
-    tagline: 'Familiar guard and optional ergonomics with deterministic scope-exit cleanup instead of ARC.',
+    title: 'Sapphire vs. Swift',
+    tagline: 'Familiar `guard` and optional ergonomics with deterministic scope-exit cleanup instead of ARC.',
     highlights: [
-      'Deterministic __del__ cleanup without reference-counting cycles',
-      'Explicit var mutability in parameters and methods',
+      'Deterministic `__del__` cleanup without reference-counting cycles',
+      'Explicit `var` mutability in parameters and methods',
       'Opt-in live prototypes for rapid game and simulation iteration',
     ],
   },
@@ -67,13 +68,13 @@ const comparisons = [
 ---
 
 <BaseLayout
-  title="Language Comparisons | Sapphire"
+  title="Language comparisons | Sapphire"
   description="How Sapphire compares with C++, Go, Lua, Python, Rust, and Swift."
 >
   <section class="mx-auto max-w-6xl px-4 py-14 sm:px-6 lg:px-8">
     <div class="max-w-2xl">
       <h1 class="text-3xl font-extrabold tracking-tight sm:text-4xl">
-        How Sapphire Compares
+        How Sapphire compares
       </h1>
       <p class="mt-3 text-[var(--text-secondary)]">
         Side-by-side design trade-offs, memory models, and code examples comparing
@@ -94,12 +95,32 @@ const comparisons = [
                   {item.title}
                 </a>
               </h2>
-              <p class="mt-2 text-sm text-[var(--text-secondary)]">{item.tagline}</p>
+              <p class="mt-2 text-sm text-[var(--text-secondary)]">
+                {splitInlineCode(item.tagline).map((seg) =>
+                  seg.code ? (
+                    <code class="rounded bg-[var(--bg-secondary)] px-1 py-0.5 text-[0.85em] text-[var(--text-primary)]">
+                      {seg.text}
+                    </code>
+                  ) : (
+                    seg.text
+                  ),
+                )}
+              </p>
               <ul class="mt-4 space-y-2 text-sm text-[var(--text-secondary)]">
                 {item.highlights.map((h) => (
                   <li class="flex items-start gap-2">
                     <span class="shrink-0 text-[var(--accent-primary)]" aria-hidden="true">&bull;</span>
-                    <span>{h}</span>
+                    <span>
+                      {splitInlineCode(h).map((seg) =>
+                        seg.code ? (
+                          <code class="rounded bg-[var(--bg-secondary)] px-1 py-0.5 text-[0.85em] text-[var(--text-primary)]">
+                            {seg.text}
+                          </code>
+                        ) : (
+                          seg.text
+                        ),
+                      )}
+                    </span>
                   </li>
                 ))}
               </ul>

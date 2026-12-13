@@ -9,29 +9,47 @@
   source of truth rather than duplicating content in `web/`.
 - **Astro whitespace**: Use explicit `{' '}` between inline text and adjacent
   tags (`<span>`, `<code>`) across newlines so Astro does not collapse spaces.
-- **Positioning & copy**: Lead with basic context ("statically typed
-  general-purpose language") and plain-English developer outcomes before
-  PL/compiler jargon (avoid leading landing/catalog cards with *vtable*,
-  *monomorphization*, *RVO*, or *turbofish*; keep deep internals in `docs/`).
-  Ensure lead code examples highlight Sapphire-distinctive features (e.g.
-  multi-parent struct delegation, default/named args, implicit trait
+- **Positioning & copy**: Use **sentence case** everywhere (headings, page
+  titles, buttons, tabs, categories, and card titles), avoid comma splices,
+  write **Quick start** as two words in UI copy (keeping `/docs/quickstart` as
+  the route), include a period after **vs.** (`Sapphire vs. Rust`), and format
+  code entities (`Ref<T>`, `@extern`, `guard`, `T?`, `lib.love2d`) in
+  monospaced `<code>` spans across catalog and summary cards (stripping
+  backticks for `<meta name="description">`). Lead with basic context
+  ("statically typed general-purpose language") and plain-English developer
+  outcomes before PL/compiler jargon (avoid leading landing/catalog cards with
+  *vtable*, *monomorphization*, *RVO*, or *turbofish*; keep deep internals in
+  `docs/`). Ensure lead code examples highlight Sapphire-distinctive features
+  (e.g. multi-parent struct delegation, default/named args, implicit trait
   parameters) rather than looking like Rust with minor syntax tweaks. Use
-  **Scope-Bound Exclusivity** (not "borrow-checking") and
+  **scope-bound exclusivity** (not "borrow-checking") and
   **lifetime-annotation-free** (not "lifetime-free"). Brand integration
   generically as **host interop / host environments** with Love2D as one
   built-in example (never refer to Love2D as a language), and omit `5.1` from
   `Lua` in marketing/UI copy.
-- **Nav, ordering & Playground scope**: Keep top-level nav labels as nouns
+- **Nav, ordering & playground scope**: Keep top-level nav labels as nouns
   (`Docs`, `Examples`, `Comparisons`, `Playground`) and list language
-  comparisons alphabetically (`C++`, `Lua`, `Rust`, `Swift`). Keep `/playground`
-  strictly for runnable programs; present non-runnable host-environment samples
-  on `/examples` (e.g., with a generated-output toggle).
-- **Theme & Diagrams**: Dark mode is controlled via `[data-theme="dark"]` on
+  comparisons alphabetically (`C++`, `Go`, `Lua`, `Python`, `Rust`, `Swift`).
+  Keep `/playground` strictly for runnable programs; present non-runnable
+  host-environment samples on `/examples` (e.g., with a generated-output
+  toggle).
+- **Layout, code panes & interactive controls**: Size desktop doc detail pages
+  (`src/pages/docs/[slug].astro`) and homepage code sections
+  (`src/pages/index.astro`) wide enough that 80-character Sapphire code blocks
+  render without horizontal scrolling. Ensure side-by-side code panes fill full
+  height with `bg-[var(--bg-code)]` and `[&>pre]:flex-1` so shorter panes never
+  expose mismatched surface backgrounds. Preserve the `@layer base` pointer
+  cursor rule in `src/styles/global.css` (Tailwind v4 defaults buttons to
+  `cursor: default`), and detect Apple platforms for keyboard shortcut badges
+  and document-level handlers (`⌘+Enter` on macOS/iOS vs. `Ctrl+Enter`
+  elsewhere). Keep user-facing language/tooling docs (like `testing.md`) under
+  **Language reference** rather than **Compiler & contributing**.
+- **Theme & diagrams**: Dark mode is controlled via `[data-theme="dark"]` on
   `<html>` with matching `color-scheme: light` / `dark` declarations so native
   scrollbars and form controls match the active theme. Dynamic client-side
   widgets (such as Mermaid diagrams) must observe `data-theme` changes and
   re-render accordingly.
-- **Accessibility & Contrast**: Keep `--accent-primary` (links, pills, focus
+- **Accessibility & contrast**: Keep `--accent-primary` (links, pills, focus
   rings) separate from `--accent-solid` / `--accent-solid-hover` (white-text
   buttons) so all text and muted captions meet WCAG AA (≥ 4.5:1) in both
   themes. Preserve the skip-to-content link (`#main-content`), `:focus-visible`
