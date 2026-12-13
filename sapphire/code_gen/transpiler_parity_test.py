@@ -1964,6 +1964,275 @@ func main() {
       "2,1|0|131,-1,124|99,55,11,22|2,1,5,1,4,1|hdr x:1 ok 123 7|14,15,-1",
     )
 
+  def test_string_enum_escapes_parity(self):
+    """String enum values decode escapes cleanly without double-escaping (PYG-15)."""
+    code = r'''
+    enum Msg {
+      Lines = "a\nb\rc\td",
+      Quotes = "say \"hi\" \\ end",
+      Implicit
+    }
+    func run_test(): String {
+      let s = f"{Msg.Lines}";
+      return f"{s.size()}|{Msg.Quotes}|{Msg.Implicit}";
+    }
+    export { run_test }
+    '''
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(py_val, '7|say "hi" \\ end|Implicit')
+
+  def test_string_literal_escapes_parity(self):
+    r"""String escapes (\uXXXX, \xNN, \010) match across backends (LUA-20)."""
+    code = r'''
+    func run_test(): String {
+      let nul_digits = "\010";
+      let hex_a = "\x41";
+      let uni_a = "\u0041";
+      let uni_e = "\u00e9";
+      let unknown_esc = "\q";
+      let is_nl = nul_digits == "\n";
+      return f"{nul_digits.size()}|{is_nl}|{hex_a}|{uni_a}|{uni_e}|{unknown_esc}";
+    }
+    export { run_test }
+    '''
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(py_val, "3|false|A|A|é|\\q")
+
+  def test_nontrivial_struct_field_defaults_parity(self):
+    """Struct field defaults with match and block lambdas compile cleanly in Python & Lua (PYG-16)."""
+    code = """
+    func apply(f: (int) -> int, v: int): int {
+      return f(v);
+    }
+    struct Weird {
+      var x: int = match 1 { 1 -> 10, ... -> 20 };
+      var y: int = apply((n: int) -> {
+        let t = n + 5;
+        return t;
+      }, 10);
+    }
+    struct WithInit {
+      var z: int = match 2 { 1 -> 1, 2 -> 42, ... -> 0 };
+    }
+    impl WithInit {
+      func __init__(extra: int) {
+        self.z += extra;
+      }
+    }
+    func run_test(): String {
+      let w1 = Weird {};
+      let w2 = Weird { x = 99 };
+      let wi = WithInit(8);
+      return f"{w1.x},{w1.y}|{w2.x},{w2.y}|{wi.z}";
+    }
+    export { run_test }
+    """
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(py_val, "10,15|99,15|50")
+
+  def test_range_zero_step_panics_parity(self):
+    """range(..., 0) panics on both Python and Lua for constant and dynamic step (LUA-17)."""
+    lua_bin = (
+      shutil.which("lua") or shutil.which("luajit") or shutil.which("lua5.1")
+    )
+    if not lua_bin:
+      self.skipTest("Lua interpreter not found in PATH.")
+
+    for code in (
+      """
+      func run_test(): int {
+        var c = 0;
+        for i in range(0, 10, 0) { c += 1; }
+        return c;
+      }
+      export { run_test }
+      """,
+      """
+      func run_test(): int {
+        let r = range(0, 10, 0);
+        var c = 0;
+        for i in r { c += 1; }
+        return c;
+      }
+      export { run_test }
+      """,
+    ):
+      ast_py = ASTBuilder().visit(
+        SapphireParser(
+          CommonTokenStream(SapphireLexer(InputStream(code)))
+        ).program()
+      )
+      TypeChecker().check(ast_py)
+      py_code = PythonTranspiler(test_mode=True).transpile(ast_py)
+      ctx: dict = {}
+      exec(py_code, ctx)  # pylint: disable=exec-used
+      with self.assertRaises(ValueError):
+        ctx["run_test"]()
+
+      ast_lua = ASTBuilder().visit(
+        SapphireParser(
+          CommonTokenStream(SapphireLexer(InputStream(code)))
+        ).program()
+      )
+      TypeChecker().check(ast_lua)
+      lua_code = LuaTranspiler(test_mode=True).transpile(ast_lua)
+      driver = (
+        f"local __mod = (function()\n{lua_code}\nend)()\n"
+        "local fn = (__mod and __mod.run_test) or run_test\n"
+        "fn()\n"
+      )
+      res = subprocess.run(
+        [lua_bin, "-e", driver],
+        capture_output=True,
+        text=True,
+        check=False,
+      )
+      self.assertNotEqual(res.returncode, 0)
+      self.assertIn("must not be zero", res.stderr)
+
+  def test_compound_map_index_eval_order_parity(self):
+    """Compound map index assignment evaluates base -> key -> rhs left-to-right (LUA-21)."""
+    code = """
+    var log: [String] = [];
+    var arr: [[String: int]] = [{"a": 10}];
+    func get_idx(): int { log.push("arr"); return 0; }
+    func get_key(): String { log.push("key"); return "a"; }
+    func get_val(): int { log.push("val"); return 5; }
+    func run_test(): String {
+      arr[get_idx()][get_key()] += get_val();
+      return f"{arr[0]["a"]}|{log.join(",")}";
+    }
+    export { run_test }
+    """
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(py_val, "15|arr,key,val")
+
+  def test_lazy_assert_message_parity(self):
+    """assert(true, side_eff()) does not evaluate msg on Python or Lua (LUA-18)."""
+    code = """
+    var ran = false;
+    func side_eff(): String {
+      ran = true;
+      return "boom";
+    }
+    func run_test(): String {
+      assert(true, side_eff());
+      return f"ran={ran}";
+    }
+    export { run_test }
+    """
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(py_val, "ran=false")
+
+  def test_cow_proxy_struct_equality_parity(self):
+    """Unmutated CoW proxy struct equals original; mutated copy does not (LUA-19)."""
+    code = """
+    struct Pos { var x: int; var y: int; }
+    proto Entity { var pos: Pos = Pos { x = 1, y = 2 }; }
+    func run_test(): String {
+      var a = Arena();
+      var orig = Entity {} in a;
+      var c = clone orig in a;
+      let before_eq = c.pos == orig.pos;
+      let before_ne = c.pos != orig.pos;
+      c.pos.x = 9;
+      let after_eq = c.pos == orig.pos;
+      let after_ne = c.pos != orig.pos;
+      return f"{before_eq},{before_ne}|{after_eq},{after_ne}";
+    }
+    export { run_test }
+    """
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(py_val, "true,false|false,true")
+
+  def test_array_bool_sort_and_stability_parity(self):
+    """Array<bool>.sort() works and sort(by=...) is stable across Python and Lua (LUA-16)."""
+    code = """
+    struct Pair { var k: int; var id: int; }
+    func run_test(): String {
+      var b = [true, false, true, false];
+      b.sort(in_place = true);
+      let b_asc = f"{b[0]},{b[1]},{b[2]},{b[3]}";
+      b.sort(reverse = true, in_place = true);
+      let b_desc = f"{b[0]},{b[1]},{b[2]},{b[3]}";
+
+      var items: [Pair] = [];
+      for i in range(1, 21) {
+        items.push(Pair { k = i % 3, id = i });
+      }
+      items.sort(by = (x, y) -> x.k - y.k, in_place = true);
+      var out_asc: [String] = [];
+      for p in items {
+        out_asc.push(f"{p.k}:{p.id}");
+      }
+
+      var items2: [Pair] = [];
+      for i in range(1, 9) {
+        items2.push(Pair { k = i % 2, id = i });
+      }
+      items2.sort(by = (x, y) -> x.k - y.k, reverse = true, in_place = true);
+      var out_desc: [String] = [];
+      for p in items2 {
+        out_desc.push(f"{p.k}:{p.id}");
+      }
+
+      return f"{b_asc}|{b_desc}|{out_asc.join(",")}|{out_desc.join(",")}";
+    }
+    export { run_test }
+    """
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    self.assertTrue(py_val.startswith("false,false,true,true|true,true,false,false|"))
+
+  def test_string_formatting_parity(self):
+    """f\"{opt}\", f\"{ref}\", Array.join, and f\"{[bool]}\" match across backends (LUA-15)."""
+    code = """
+    func run_test(): String {
+      let opt_none: int? = none;
+      let r = Ref(42);
+      let sr = SharedRef(99);
+      let arr: [int?] = [1, none, 3];
+      let bools = [true, false];
+      return f"{opt_none}|{r}|{sr}|{arr.join(",")}|{bools}";
+    }
+    export { run_test }
+    """
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(py_val, "None|42|99|1,None,3|[true, false]")
+
+  def test_string_to_int_float_parity(self):
+    """to_int/to_float reject underscores and support inf/nan across backends (LUA-22)."""
+    code = """
+    func run_test(): String {
+      let i_under = "1_000".to_int();
+      let f_under = "1_000.5".to_float();
+      let pos_inf = "inf".to_float() ?? 0.0;
+      let neg_inf = "-Infinity".to_float() ?? 0.0;
+      let nan_val = "NaN".to_float() ?? 0.0;
+      let ok = (
+        i_under == none
+        && f_under == none
+        && pos_inf > 1000.0
+        && pos_inf == pos_inf + 1.0
+        && neg_inf < -1000.0
+        && neg_inf == neg_inf - 1.0
+        && nan_val != nan_val
+      );
+      return f"ok={ok}";
+    }
+    export { run_test }
+    """
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(py_val, "ok=true")
+
 
 if __name__ == "__main__":
   unittest.main()

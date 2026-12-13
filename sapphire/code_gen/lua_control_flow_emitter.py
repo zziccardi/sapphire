@@ -833,8 +833,10 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
             self.emit(f"local {step_tmp} = ")
             self.visit(range_args[2])
             self.newline()
-            self.emit(f"if {step_tmp} ~= 0 then")
-            self.indent()
+            self.emit(
+              f'if {step_tmp} == 0 then '
+              f'_SP_RT._error("range() step argument must not be zero") end'
+            )
             self.newline()
             self.emit(
               f"local {stop_tmp} = ({step_tmp} > 0) and "
@@ -842,7 +844,6 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
             )
             self.newline()
             self.emit(f"for {val_var} = {start_tmp}, {stop_tmp}, {step_tmp} do")
-            close_guard_if = True
       elif isinstance(self.get_inferred_type(node.iterable), RangeType) or (
         isinstance(node.iterable, CallNode)
         and isinstance(node.iterable.callee, IdentifierNode)

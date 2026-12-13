@@ -476,13 +476,17 @@ class LuaTranspiler(
       self.newline()
       m_name = self._mangle_name(member.name)
       if isinstance(current_val, str):
-        escaped = (
-          current_val.replace("\\", "\\\\")
-          .replace('"', '\\"')
-          .replace("\r", "\\r")
-          .replace("\n", "\\n")
+        from sapphire.common.string_escapes import (
+          decode_sapphire_string,
+          encode_lua_string,
         )
-        self.emit(f'{m_name} = "{escaped}"')
+
+        decoded = (
+          decode_sapphire_string(current_val)
+          if member.value is not None
+          else current_val
+        )
+        self.emit(f"{m_name} = {encode_lua_string(decoded)}")
       else:
         self.emit(f"{m_name} = {current_val}")
         current_val += 1

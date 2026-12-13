@@ -141,6 +141,8 @@ class SourceMapBuilder:
       last_gen_col = 0
 
       for entry in line_entries:
+        if entry.orig_line <= 0:
+          continue
         source_idx = self.sources.index(entry.source_file)
 
         # Relative field calculation (V3 delta encoding)
@@ -221,9 +223,19 @@ class SourceMapBuilder:
       if 1 <= m.orig_line <= len(src_lines):
         snippet = src_lines[m.orig_line - 1].strip()
 
-      # Escape quotes/backslashes in Lua string literal
-      escaped_file = m.source_file.replace("\\", "\\\\").replace('"', '\\"')
-      escaped_text = snippet.replace("\\", "\\\\").replace('"', '\\"')
+      # Escape quotes/backslashes/newlines in Lua string literal
+      escaped_file = (
+        m.source_file.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\r", "\\r")
+        .replace("\n", "\\n")
+      )
+      escaped_text = (
+        snippet.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\r", "\\r")
+        .replace("\n", "\\n")
+      )
 
       entries.append(
         f'  [{m.gen_line}] = {{ file = "{escaped_file}", line = {m.orig_line},'

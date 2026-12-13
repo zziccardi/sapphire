@@ -930,7 +930,9 @@ class ExprVisitorMixin(_TypeCheckerBase):
         ):
           from sapphire.semantics.symbol_table import CoroutineType
 
-          if not isinstance(check_ret, CoroutineType):
+          if isinstance(check_ret, CoroutineType):
+            self._check_coroutine_var_params(node.parameters, [check_ret])
+          else:
             if not self._block_always_returns(node.body):
               self.error(
                 f"Lambda expects return value of type '{check_ret}', "

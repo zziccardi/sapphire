@@ -192,12 +192,6 @@ class TestLuaStmtEmitter(unittest.TestCase):
       for f in range(6, 0, dyn_neg) {
         total += f;
       }
-      for g in range(0, 5, dyn_zero) {
-        total += 1000;
-      }
-      for h in range(0, 5, 0) {
-        total += 1000;
-      }
       let stored = range(1, 5);
       for s in stored {
         total += s;
@@ -211,11 +205,14 @@ class TestLuaStmtEmitter(unittest.TestCase):
     self.assertIn("for b = (2), (6) - 1 do", user_code)
     self.assertIn("for c = (0), (10) - 1, 3 do", user_code)
     self.assertIn("for d = (10), (0) + 1, -3 do", user_code)
-    self.assertIn("~= 0 then", user_code)
+    self.assertIn(
+      '== 0 then _SP_RT._error("range() step argument must not be zero") end',
+      user_code,
+    )
     self.assertIn("local stored = _SP_RT._sapphire_range(1, 5)", user_code)
     self.assertIn("for s in stored do", user_code)
     # 0+1+2+3+4=10, 2+3+4+5=14, 0+3+6+9=18, 10+7+4+1=22,
-    # 0+2+4=6, 6+4+2=12, 0, 0, 1+2+3+4=10 => 92
+    # 0+2+4=6, 6+4+2=12, 1+2+3+4=10 => 92
     out = self._transpile_and_run_lua(code, "print(sum_ranges(2, -2, 0))")
     self.assertEqual(out, "92")
 

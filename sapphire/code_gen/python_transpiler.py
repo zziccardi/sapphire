@@ -188,6 +188,8 @@ class PythonTranspiler(
     # Source line map: Python output line -> Sapphire source line
     self._py_lineno = 1
     self._line_map: dict[int, int] = {}
+    self._mono_buf_line_map: dict[int, int] | None = None
+    self._mono_buf_lineno = 0
 
   def _is_local_struct_type(self, st: Any) -> bool:
     """Returns True if *st* is a StructType declared in the current module."""
@@ -251,6 +253,8 @@ class PythonTranspiler(
     """Starts a new line with the current level of indentation."""
     if self.is_root_buffer:
       self._py_lineno += 1
+    elif self._mono_buf_line_map is not None:
+      self._mono_buf_lineno += 1
     self.emit("\n" + "  " * self.indent_level)
 
   def record_line(self, sp_line: int | None) -> None:
@@ -259,7 +263,10 @@ class PythonTranspiler(
     line.
     """
     if sp_line is not None and sp_line > 0:
-      self._line_map[self._py_lineno] = sp_line
+      if self.is_root_buffer:
+        self._line_map[self._py_lineno] = sp_line
+      elif self._mono_buf_line_map is not None:
+        self._mono_buf_line_map[self._mono_buf_lineno] = sp_line
 
   @staticmethod
   def _is_const_default_expr(expr: Any) -> bool:
@@ -501,8 +508,17 @@ class PythonTranspiler(
         elif is_string_enum:
           current_val = member.name
         if isinstance(current_val, str):
-          escaped = current_val.replace("\\", "\\\\").replace('"', '\\"')
-          self.emit(f'{m_name} = "{escaped}"')
+          from sapphire.common.string_escapes import (
+            decode_sapphire_string,
+            encode_python_string,
+          )
+
+          decoded = (
+            decode_sapphire_string(current_val)
+            if member.value is not None
+            else current_val
+          )
+          self.emit(f"{m_name} = {encode_python_string(decoded)}")
         else:
           self.emit(f"{m_name} = {current_val}")
           current_val += 1
@@ -795,6 +811,39 @@ class PythonTranspiler(
           self.dedent()
       self._drain_pending_null_vars("None")
 
+  def _emit_struct_field_default_assign(
+    self, m_f: str, d_expr: Any, *, guard_unset: bool = False
+  ) -> None:
+    """Emits `self.<m_f> = <d_expr>`, lifting match/clone/var-call defaults."""
+    needs_lift = self._contains_liftable_expr(d_expr)
+    if guard_unset:
+      if not needs_lift:
+        self.newline()
+        self.emit(
+          f"self.{m_f} = {self.capture_expr(d_expr)} "
+          f"if {m_f} is _SP_UNSET else {m_f}"
+        )
+        return
+      self.newline()
+      self.emit(f"if {m_f} is _SP_UNSET:")
+      self.indent()
+      with self.scoped_branch_state():
+        self._lift_match_expressions(d_expr)
+        self.newline()
+        self.emit(f"self.{m_f} = {self.capture_expr(d_expr)}")
+      self.dedent()
+      self.newline()
+      self.emit("else:")
+      self.indent()
+      self.newline()
+      self.emit(f"self.{m_f} = {m_f}")
+      self.dedent()
+      return
+    if needs_lift:
+      self._lift_match_expressions(d_expr)
+    self.newline()
+    self.emit(f"self.{m_f} = {self.capture_expr(d_expr)}")
+
   def _emit_struct_init_body(
     self,
     node: StructDeclNode,
@@ -850,9 +899,8 @@ class PythonTranspiler(
             f.field_type
           )
           if d_expr:
-            self.newline()
-            self.emit(
-              f"self.{self._mangle_name(f.name)} = {self.capture_expr(d_expr)}"
+            self._emit_struct_field_default_assign(
+              self._mangle_name(f.name), d_expr
             )
       else:
         for p in node.parent_names or []:
@@ -868,9 +916,8 @@ class PythonTranspiler(
             f.field_type
           )
           if d_expr:
-            self.newline()
-            self.emit(
-              f"self.{self._mangle_name(f.name)} = {self.capture_expr(d_expr)}"
+            self._emit_struct_field_default_assign(
+              self._mangle_name(f.name), d_expr
             )
       self._emit_deferred_default_inits(func.parameters)
       if func.base_initializers:
@@ -956,6 +1003,8 @@ class PythonTranspiler(
 
     for f in static_fields:
       if f.default_expr is not None:
+        if self._contains_liftable_expr(f.default_expr):
+          self._lift_match_expressions(f.default_expr)
         self.newline()
         default_code = self.capture_expr(f.default_expr)
         self.emit(f"{self._mangle_name(f.name)} = {default_code}")
@@ -999,10 +1048,8 @@ class PythonTranspiler(
               f.field_type
             )
             if d_expr:
-              self.newline()
-              self.emit(
-                f"self.{self._mangle_name(f.name)} = "
-                f"{self.capture_expr(d_expr)}"
+              self._emit_struct_field_default_assign(
+                self._mangle_name(f.name), d_expr
               )
         else:
           for p in raw_parents:
@@ -1018,10 +1065,8 @@ class PythonTranspiler(
               f.field_type
             )
             if d_expr:
-              self.newline()
-              self.emit(
-                f"self.{self._mangle_name(f.name)} = "
-                f"{self.capture_expr(d_expr)}"
+              self._emit_struct_field_default_assign(
+                self._mangle_name(f.name), d_expr
               )
         self.newline()
         self.emit(f"self._init_sapphire({', '.join(raw_arg_names)})")
@@ -1045,9 +1090,8 @@ class PythonTranspiler(
             f.field_type
           )
           if d_expr:
-            self.newline()
-            self.emit(
-              f"self.{self._mangle_name(f.name)} = {self.capture_expr(d_expr)}"
+            self._emit_struct_field_default_assign(
+              self._mangle_name(f.name), d_expr
             )
             emitted_if = True
         if not emitted_if:
@@ -1056,7 +1100,7 @@ class PythonTranspiler(
         self.dedent()
     elif all_parents_local:
       sig_parts = ["self"]
-      deferred_defaults: list[tuple[str, str]] = []
+      deferred_defaults: dict[str, Any] = {}
       for f in flat_fields:
         m_f = self._mangle_name(f.name)
         d_expr = f.default_expr or get_default_value_for_type_node(f.field_type)
@@ -1066,8 +1110,7 @@ class PythonTranspiler(
           sig_parts.append(f"{m_f}={self.capture_expr(d_expr)}")
         else:
           sig_parts.append(f"{m_f}=_SP_UNSET")
-          deferred_defaults.append((m_f, self.capture_expr(d_expr)))
-      deferred_map = dict(deferred_defaults)
+          deferred_defaults[m_f] = d_expr
       self.emit(f"def __init__({', '.join(sig_parts)}):")
       self.indent()
       emitted_body = False
@@ -1081,12 +1124,12 @@ class PythonTranspiler(
         emitted_body = True
       for f in flat_fields:
         m_f = self._mangle_name(f.name)
-        self.newline()
-        if m_f in deferred_map:
-          self.emit(
-            f"self.{m_f} = {deferred_map[m_f]} if {m_f} is _SP_UNSET else {m_f}"
+        if m_f in deferred_defaults:
+          self._emit_struct_field_default_assign(
+            m_f, deferred_defaults[m_f], guard_unset=True
           )
         else:
+          self.newline()
           self.emit(f"self.{m_f} = {m_f}")
         emitted_body = True
       if not emitted_body:
@@ -1139,13 +1182,12 @@ class PythonTranspiler(
             d_expr = f.default_expr or get_default_value_for_type_node(
               f.field_type
             )
-            self.newline()
             if d_expr is not None and not self._is_const_default_expr(d_expr):
-              d_code = self.capture_expr(d_expr)
-              self.emit(
-                f"self.{m_f} = {d_code} if {m_f} is _SP_UNSET else {m_f}"
+              self._emit_struct_field_default_assign(
+                m_f, d_expr, guard_unset=True
               )
             else:
+              self.newline()
               self.emit(f"self.{m_f} = {m_f}")
           else:
             self.newline()
@@ -1170,9 +1212,8 @@ class PythonTranspiler(
             f.field_type
           )
           if d_expr:
-            self.newline()
-            self.emit(
-              f"self.{self._mangle_name(f.name)} = {self.capture_expr(d_expr)}"
+            self._emit_struct_field_default_assign(
+              self._mangle_name(f.name), d_expr
             )
         self.newline()
         self.emit("for k, v in kwargs.items():")
@@ -1289,7 +1330,10 @@ class PythonTranspiler(
     )
     self.newline()
     if needs_type_check:
-      self.emit(f"if _sp_builtins.type(self) is {cls_name}:")
+      self.emit(
+        f"if _sp_builtins.type(self)._sapphire_destroy "
+        f"is {cls_name}._sapphire_destroy:"
+      )
       self.indent()
       self.newline()
       self.emit("self._sapphire_disposed_ = True")
@@ -1803,26 +1847,41 @@ class PythonTranspiler(
           self.emit(f"return _SapphireCoroutine({gen_name})")
         self.dedent()
       elif node.is_monomorphized and not export_ann:
-        with self.scoped_buffer() as buf:
-          self.emit(f"({', '.join(params)}):")
-          self.indent()
-          if assigned_globals:
-            self.newline()
-            self.emit(f"global {', '.join(sorted(assigned_globals))}")
-          self._emit_deferred_default_inits(node.parameters)
-          self.visit(node.body)
-          self.dedent()
-          sig_and_body = buf.get_output()
+        prev_mono_map = self._mono_buf_line_map
+        prev_mono_line = self._mono_buf_lineno
+        local_line_map: dict[int, int] = {}
+        self._mono_buf_line_map = local_line_map
+        self._mono_buf_lineno = 0
+        try:
+          with self.scoped_buffer() as buf:
+            self.emit(f"({', '.join(params)}):")
+            self.indent()
+            if assigned_globals:
+              self.newline()
+              self.emit(f"global {', '.join(sorted(assigned_globals))}")
+            self._emit_deferred_default_inits(node.parameters)
+            self.visit(node.body)
+            self.dedent()
+            sig_and_body = buf.get_output()
+        finally:
+          self._mono_buf_line_map = prev_mono_map
+          self._mono_buf_lineno = prev_mono_line
         if fn_name not in sig_and_body:
           prev_fn = self._mono_fn_bodies.get(sig_and_body)
           if prev_fn is not None:
             self.emit(f"{fn_name} = {prev_fn}")
           else:
             self._mono_fn_bodies[sig_and_body] = fn_name
+            if self.is_root_buffer:
+              for rel_line, sp_line in local_line_map.items():
+                self._line_map[self._py_lineno + rel_line] = sp_line
             self.emit(f"def {fn_name}{sig_and_body}")
             if self.is_root_buffer:
               self._py_lineno += sig_and_body.count("\n")
         else:
+          if self.is_root_buffer:
+            for rel_line, sp_line in local_line_map.items():
+              self._line_map[self._py_lineno + rel_line] = sp_line
           self.emit(f"def {fn_name}{sig_and_body}")
           if self.is_root_buffer:
             self._py_lineno += sig_and_body.count("\n")

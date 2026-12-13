@@ -1223,8 +1223,10 @@ class TestLuaTranspiler(unittest.TestCase):
     lua_out = self._transpile(code)
     self.assertIn("_SP_RT._sapphire_string_slice(s, 0, 5)", lua_out)
     self.assertIn("_SP_RT._sapphire_string_slice(s, 6)", lua_out)
-    self.assertIn('_SP_RT._assert((a == "hello"), "assertion failed")', lua_out)
-    self.assertIn('_SP_RT._assert((b == "world"), "expected world")', lua_out)
+    self.assertIn('if not ((a == "hello")) then', lua_out)
+    self.assertIn('_SP_RT._error("assertion failed")', lua_out)
+    self.assertIn('if not ((b == "world")) then', lua_out)
+    self.assertIn('_SP_RT._error("expected world")', lua_out)
 
   def test_transpile_with_explicit_args(self):
     """Verifies passing source_file and source_map_builder directly to transpile method."""
