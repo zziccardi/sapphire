@@ -617,10 +617,21 @@ class TestASTBuilder(unittest.TestCase):
     parts = ast_esc.declarations[0].exprs[0].parts
     self.assertEqual(parts[0].value, "a\nb\tc\rd\"e\\f{g}h\\x")
 
-    # Unescaped single closing brace & nested brace in expression
-    ast_brace = self._get_ast('let s = f"a}b { {1: 2}[1] }";')
+    # Escaped closing brace & nested brace in expression
+    ast_brace = self._get_ast('let s = f"a}}b { {1: 2}[1] }";')
     parts2 = ast_brace.declarations[0].exprs[0].parts
     self.assertEqual(parts2[0].value, "a}b ")
+
+    # PG-22: Lone '}' rejected, /* } */ comment inside interpolation works,
+    # and \xNN / \uXXXX escapes match regular strings
+    from sapphire.common.errors import SapphireSyntaxError
+
+    with self.assertRaises(SapphireSyntaxError):
+      self._get_ast('let s = f"lone }";')
+    ast_comment = self._get_ast('let b = f"{1 /* } */}";')
+    self.assertEqual(len(ast_comment.declarations[0].exprs[0].parts), 1)
+    ast_hex = self._get_ast(r'let h = f"\x41\u0042\0";')
+    self.assertEqual(ast_hex.declarations[0].exprs[0].parts[0].value, "AB\x00")
 
     # Escaped backslash inside expression quotes
     ast_expr_esc = self._get_ast('let s = f" { "\\"hello\\" "} ";')

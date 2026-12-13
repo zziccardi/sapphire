@@ -1313,6 +1313,17 @@ class ASTBuilder(SapphireVisitor):
             if c == "\\":
               i += 2
               continue
+            if c == "/" and i + 1 < n and raw_text[i + 1] == "*":
+              end_comment = raw_text.find("*/", i + 2)
+              if end_comment == -1:
+                i = n
+                break
+              i = end_comment + 2
+              continue
+            if c == "/" and i + 1 < n and raw_text[i + 1] == "/":
+              end_line = raw_text.find("\n", i + 2)
+              i = n if end_line == -1 else end_line + 1
+              continue
             if (
               c == "f"
               and i + 1 < n
@@ -1414,23 +1425,48 @@ class ASTBuilder(SapphireVisitor):
           current_lit.append("}")
           i += 2
           continue
-        else:
-          current_lit.append(ch)
-          i += 1
+        raise SapphireSyntaxError(
+          "Unescaped '}' in interpolated string; use '}}' for a literal '}'.",
+          line=base_line,
+          column=base_column + i,
+        )
       elif ch == "\\":
         if i + 1 < n:
           next_ch = raw_text[i + 1]
           if next_ch == "n":
             current_lit.append("\n")
+            i += 2
           elif next_ch == "t":
             current_lit.append("\t")
+            i += 2
           elif next_ch == "r":
             current_lit.append("\r")
+            i += 2
+          elif next_ch == "0":
+            current_lit.append("\x00")
+            i += 2
+          elif next_ch == "x" and i + 3 < n:
+            hex_digits = raw_text[i + 2 : i + 4]
+            try:
+              current_lit.append(chr(int(hex_digits, 16)))
+              i += 4
+            except ValueError:
+              current_lit.append("\\" + next_ch)
+              i += 2
+          elif next_ch == "u" and i + 5 < n:
+            hex_digits = raw_text[i + 2 : i + 6]
+            try:
+              current_lit.append(chr(int(hex_digits, 16)))
+              i += 6
+            except ValueError:
+              current_lit.append("\\" + next_ch)
+              i += 2
           elif next_ch in ('"', "\\", "{", "}"):
             current_lit.append(next_ch)
+            i += 2
           else:
             current_lit.append("\\" + next_ch)
-          i += 2
+            i += 2
         else:
           current_lit.append(ch)
           i += 1

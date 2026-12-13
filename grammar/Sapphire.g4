@@ -455,7 +455,7 @@ INTERPOLATED_STRING_LIT
     ;
 
 fragment FSTRING_INTERP
-    : '{' ( 'f"' ( '{{' | '}}' | '\\' . | FSTRING_INTERP | ~["\\{] )* '"' | '"' (~["\\] | '\\' .)* '"' | '\\' . | FSTRING_INTERP | ~["\\{}] )* '}'
+    : '{' ( '/*' .*? '*/' | '//' ~[\r\n]* | 'f"' ( '{{' | '}}' | '\\' . | FSTRING_INTERP | ~["\\{] )* '"' | '"' (~["\\] | '\\' .)* '"' | '\\' . | FSTRING_INTERP | ~["\\{}] )* '}'
     ;
 
 // Whitespace and Comments
