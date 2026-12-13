@@ -3049,6 +3049,46 @@ class TestSoundnessMatrix(unittest.TestCase):
       """
     )
 
+  def test_sem33_ternary_for_iterable_and_terminating_while_moves(self):
+    """SEM-33: mutually exclusive ternary moves, for-iterable moves, and terminating while-loop moves compile."""
+    self._assert_compiles(
+      """
+      struct Res { var v: int; }
+      impl Res { func __del__() {} }
+      func to_arr(r: Res): [int] { return [r.v]; }
+      func consume(r: Res) {}
+      func main(flag: bool) {
+        let a = [1, 2];
+        let b: [int] = flag ? move a : move a;
+        let r1 = Res { v = 1 };
+        for x in to_arr(move r1) {
+          let _ = x;
+        }
+        let r2 = Res { v = 2 };
+        while true {
+          consume(move r2);
+          break;
+        }
+      }
+      """
+    )
+    # Negative: non-terminating while loop must still reject move-in-loop
+    self._assert_compile_error(
+      """
+      struct Res { var v: int; }
+      impl Res { func __del__() {} }
+      func consume(r: Res) {}
+      func main(cond: bool) {
+        let r = Res { v = 1 };
+        while true {
+          if cond { break; }
+          consume(move r);
+        }
+      }
+      """,
+      "Cannot move variable 'r' inside a loop",
+    )
+
 
 if __name__ == "__main__":
   unittest.main()
