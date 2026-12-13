@@ -185,7 +185,7 @@ jobs:
           /tmp/wheel-smoke/bin/pip install dist/*.whl
           cd /tmp
           /tmp/wheel-smoke/bin/sapphire --version
-          printf 'import std.math as math;\nfunc main() { print(f"{math.abs(-42)}"); }\n' > /tmp/wheel_hello.sp
+          printf 'import std.math;\nfunc main() { print(f"{math.abs(-42)}"); }\n' > /tmp/wheel_hello.sp
           out_py="$(/tmp/wheel-smoke/bin/sapphire /tmp/wheel_hello.sp)"
           printf '%s\n' "$out_py" | grep -qx "42"
           out_lua="$(/tmp/wheel-smoke/bin/sapphire /tmp/wheel_hello.sp -t lua)"

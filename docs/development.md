@@ -215,90 +215,129 @@ Note that Python coverage requires each source directory to include an
 
 ### Building distribution packages
 
-To build the source distribution (`.tar.gz`) and binary wheel (`.whl`) locally:
+To build the source distribution (`.tar.gz`) and binary wheel (`.whl`) locally
+(use `pipenv run python -m build`, since `pipenv run build` invokes the Sapphire
+transpiler CLI):
 
 ```bash
-pip install build twine
-python -m build
+pipenv run python -m build
 ```
 
 Verify that the package archives and README metadata render without errors:
 
 ```bash
-twine check dist/*
+pipenv run twine check dist/*
 ```
 
 This generates verified distribution artifacts under `dist/`:
-* `dist/sapphire_lang-0.1.0-py3-none-any.whl`
-* `dist/sapphire_lang-0.1.0.tar.gz`
+* `dist/sapphire_lang-<version>-py3-none-any.whl`
+* `dist/sapphire_lang-<version>.tar.gz`
 
 Both packages bundle all standard library modules (`sapphire/lib/std/`), Love2D
 engine bindings (`sapphire/lib/love2d/`), and runtime resources under the
-`sapphire/` package namespace.
+`sapphire/` package namespace, while excluding `*_test.py` modules via
+`setup.py`.
 
-To publish the packages to PyPI (optional):
+To publish the packages to PyPI manually (normal releases publish automatically
+via Trusted Publishing in CI):
 
 ```bash
-twine upload dist/*
+pipenv run twine upload dist/*
 ```
 
 ### Packaging the VS Code extension
 
-The Sapphire VS Code extension resides in `tools/vscode-extension`. To package
-it into a `.vsix` archive locally:
+The Sapphire VS Code extension resides in `tools/vscode-extension`. To test and
+package it into a `.vsix` archive locally (bundling its `vscode-languageclient`
+runtime dependency):
 
 ```bash
 cd tools/vscode-extension
 npm ci
-npm run compile
-npx @vscode/vsce package --no-dependencies
+npm test
+npx --yes @vscode/vsce package
 ```
 
-This creates `tools/vscode-extension/sapphire-0.1.0.vsix`. Install the extension
-into VS Code via:
+Do not pass `--no-dependencies` to `vsce package`: the extension requires
+`vscode-languageclient` inside the `.vsix` archive to activate in VS Code.
+
+This creates `tools/vscode-extension/sapphire-<version>.vsix`. Install the
+extension into VS Code via:
 
 ```bash
-code --install-extension tools/vscode-extension/sapphire-0.1.0.vsix
+code --install-extension tools/vscode-extension/sapphire-<version>.vsix
 ```
 
 ## Release workflow
 
-Sapphire uses automated GitHub Actions workflows for continuous integration and
-releases.
+Sapphire uses automated GitHub Actions workflows for continuous integration
+(`.github/workflows/ci.yml`) and releases (`.github/workflows/release.yml`).
 
-### Versioning convention
+### Cutting a release
 
 Releases adhere to [semantic versioning](https://semver.org/)
-(`vMAJOR.MINOR.PATCH`). When releasing a new version:
+(`vMAJOR.MINOR.PATCH`). Follow these steps to cut a release:
 
-1. Update the version string in `pyproject.toml` under `[project] version`.
-2. Update the version string in `tools/vscode-extension/package.json`.
-3. Update `CHANGELOG.md` and (optionally) add curated release notes at
-   `docs/releases/vX.Y.Z.md`.
-4. Commit the version bump:
+1. **Bump the version in all three synchronized locations** (validated strictly
+   by `release.yml`):
+   * `pyproject.toml` under `[project] version`
+   * `sapphire/cli/sapphire.py` fallback string in `_get_cli_version()`
+   * `tools/vscode-extension/package.json` (`"version"`) and its lockfile
+     (`cd tools/vscode-extension && npm install --package-lock-only`)
+2. **Update release documentation**:
+   * Update `CHANGELOG.md` with the version heading and release date.
+   * Add or update curated release notes at `docs/releases/vX.Y.Z.md` (optional;
+     if absent, GitHub auto-generates release notes).
+3. **Run local pre-release verification**:
    ```bash
-   git commit -am "chore: bump version to v0.1.0"
+   pipenv run check-all --full
+   pipenv run coverage-ci
+   pipenv run python -m build
+   pipenv run twine check dist/*
    ```
-5. Create and push an annotated Git tag:
+   If you edited `grammar/Sapphire.g4`, also ensure `pipenv run antlr` and
+   `python3 tools/vscode-extension/scripts/generate_grammar.py` produce no
+   uncommitted diff. Clean up `dist/`, `build/`, and `sapphire_lang.egg-info/`
+   after verifying.
+4. **Commit and merge to `main`**:
    ```bash
-   git tag -a v0.1.0 -m "Release v0.1.0"
-   git push origin v0.1.0
+   git commit -am "chore: release vX.Y.Z"
+   git push origin main
+   ```
+   Wait for `.github/workflows/ci.yml` to pass on `main` across the full Python
+   matrix (`3.12`, `3.14`, `3.15`), VS Code extension, and website jobs.
+5. **Create and push an annotated Git tag**:
+   ```bash
+   git tag -a vX.Y.Z -m "Release vX.Y.Z"
+   git push origin vX.Y.Z
    ```
 
 ### Release CI automation
 
 Pushing a `v*` tag triggers `.github/workflows/release.yml`, which:
-1. Runs the complete verification suite: ANTLR generated-parser and TextMate
-   grammar sync checks, `pipenv run lint`, `pipenv run typecheck`, parallel
-   Python unit/sample tests with coverage verification (`pipenv run
-   coverage-ci`), and Sapphire native E2E test suites on both Python and Lua
-   backends (with Lua stdlib coverage).
-2. Builds the source distribution and wheel packages via `python -m build`,
-   validates them with `twine check`, and smoke-tests installing and running
-   the built wheel.
-3. Compiles and packages the VS Code extension into a `.vsix` archive.
-4. Publishes distribution packages directly to PyPI via Trusted Publishing.
-5. Publishes a GitHub Release using curated release notes from
+1. Validates that the tag (`vX.Y.Z`) matches `pyproject.toml`, the CLI fallback
+   version in `sapphire/cli/sapphire.py`, and
+   `tools/vscode-extension/package.json`.
+2. Runs the verification suite: ANTLR parser and TextMate grammar sync checks,
+   `pipenv run lint`, `pipenv run typecheck`, `pipenv run coverage-ci`,
+   `pipenv run sapphire test -j 0`, and `pipenv run coverage-lua`.
+3. Builds the source distribution and wheel via `python -m build`, validates
+   them with `twine check dist/*`, and smoke-tests installing and running the
+   built wheel across both Python and Lua backends in an isolated virtualenv.
+4. Runs VS Code extension tests (`npm test`), packages the `.vsix` archive via
+   `npx --yes @vscode/vsce package`, and smoke-tests that
+   `vscode-languageclient` and `out/extension.js` load cleanly from the
+   unpacked `.vsix`.
+5. Runs website unit tests and builds the Astro site (`web/`).
+6. Publishes `.whl` and `.tar.gz` directly to PyPI via Trusted Publishing
+   (`pypa/gh-action-pypi-publish@release/v1` using OIDC `id-token: write`, with
+   no PyPI API token secrets required and an empty environment name). This step
+   only runs on `v*` tag pushes.
+7. Publishes a GitHub Release using curated release notes from
    `docs/releases/<tag>.md` when present (falling back to auto-generated
-   release notes otherwise) and attaches the `.whl`, `.tar.gz`, and `.vsix`
-   release artifacts.
+   release notes otherwise), automatically marks `v0.*` and `-` pre-release tags
+   as prereleases, and attaches the `.whl`, `.tar.gz`, and `.vsix` assets.
+
+The workflow can also be triggered manually via `workflow_dispatch` with a
+required `tag` input (e.g. `v0.1.0`) to rebuild and publish GitHub Release
+assets without re-uploading to PyPI.

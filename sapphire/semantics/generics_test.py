@@ -726,11 +726,16 @@ class TestGenerics(unittest.TestCase):
     )
     self.assertEqual(py_res.stdout.strip(), "hi box")
 
-    # Execute Lua output if luajit/lua5.1 is installed
-    lua_bin = shutil.which("luajit") or shutil.which("lua5.1") or shutil.which("lua")
+    # Execute Lua output if luajit/lua5.1/lua is installed. Pass source via
+    # stdin (`-`) instead of `-e` because transpiled Lua starts with `-- `,
+    # which Lua 5.5's CLI parser treats as the end-of-options marker after `-e`.
+    lua_bin = (
+      shutil.which("lua5.1") or shutil.which("luajit") or shutil.which("lua")
+    )
     if lua_bin:
       lua_res = subprocess.run(
-        [lua_bin, "-e", lua_code],
+        [lua_bin, "-"],
+        input=lua_code,
         capture_output=True,
         text=True,
         check=True,
