@@ -3049,6 +3049,299 @@ class TestSoundnessMatrix(unittest.TestCase):
       """
     )
 
+  def test_sem33_ternary_for_iterable_and_terminating_while_moves(self):
+    """SEM-33: mutually exclusive ternary moves, for-iterable moves, and terminating while-loop moves compile."""
+    self._assert_compiles(
+      """
+      struct Res { var v: int; }
+      impl Res { func __del__() {} }
+      func to_arr(r: Res): [int] { return [r.v]; }
+      func consume(r: Res) {}
+      func main(flag: bool) {
+        let a = [1, 2];
+        let b: [int] = flag ? move a : move a;
+        let r1 = Res { v = 1 };
+        for x in to_arr(move r1) {
+          let _ = x;
+        }
+        let r2 = Res { v = 2 };
+        while true {
+          consume(move r2);
+          break;
+        }
+      }
+      """
+    )
+    # Negative: non-terminating while loop must still reject move-in-loop
+    self._assert_compile_error(
+      """
+      struct Res { var v: int; }
+      impl Res { func __del__() {} }
+      func consume(r: Res) {}
+      func main(cond: bool) {
+        let r = Res { v = 1 };
+        while true {
+          if cond { break; }
+          consume(move r);
+        }
+      }
+      """,
+      "Cannot move variable 'r' inside a loop",
+    )
+
+  def test_sem35_var_ref_param_inout_borrow(self):
+    """SEM-35: var Ref<T> param accepts mutable lvalue without move and rejects move."""
+    self._assert_compiles(
+      """
+      func rebind(var r: Ref<int>) { r = Ref(20); }
+      func main() {
+        var x = Ref(10);
+        rebind(x);
+      }
+      """
+    )
+    self._assert_compile_error(
+      """
+      func rebind(var r: Ref<int>) { r = Ref(20); }
+      func main() {
+        var x = Ref(10);
+        rebind(move x);
+      }
+      """,
+      "Cannot pass non-lvalue",
+    )
+
+  def test_sem40_fstring_interpolation_type_validation(self):
+    """SEM-40: f-strings reject wrapped structs, Arena, Coroutine, WeakRef, Function, void."""
+    for bad in (
+      'struct Pt { var x: int = 1; }\nfunc main() { let s = f"{Ref(Pt {})}"; }',
+      'struct Pt { var x: int = 1; }\nfunc main() { let p: Pt? = Pt {}; let s = f"{p}"; }',
+      'func noop() {}\nfunc main() { let s = f"{noop()}"; }',
+      'func main() { var a = Arena(); let s = f"{a}"; }',
+      'func gen(): Coroutine<int> { yield 1; }\nfunc main() { let c = gen(); let s = f"{c}"; }',
+      'func main() { let sr = SharedRef(1); let w = sr.downgrade(); let s = f"{w}"; }',
+      'func f(): int { return 1; }\nfunc main() { let s = f"{f}"; }',
+    ):
+      self._assert_compile_error(bad, "Cannot interpolate")
+
+    # Positive: Ref<int>, SharedRef<int>, int?, [int] remain valid
+    self._assert_compiles(
+      """
+      func main() {
+        let r = Ref(42);
+        let sr = SharedRef(99);
+        let opt: int? = none;
+        let arr = [1, 2];
+        let s = f"{r} {sr} {opt} {arr}";
+      }
+      """
+    )
+
+  def test_sem34_lambda_void_multi_return_and_param_inference(self):
+    """SEM-34: void block lambdas, multi-return lambdas, x -> !x, and x -> x + '!' compile."""
+    self._assert_compiles(
+      """
+      func main() {
+        let f1 = () -> void { return; };
+        let f2: () -> (int, String) = () -> { return 1, "a"; };
+        let f3 = x -> !x;
+        let f4 = x -> x + "!";
+        f1();
+        let a, b = f2();
+        let c: bool = f3(true);
+        let d: String = f4("hi");
+      }
+      """
+    )
+
+  def test_sem38_testing_assertions_and_clone_control_flow(self):
+    """SEM-38: std.testing assertions validate arity/types; clone blocks reject return/break/continue/yield."""
+    self._assert_compile_error(
+      'import std.testing;\n@test func bad() { testing.assert_eq(1, "hi"); }',
+      "cannot compare incompatible types",
+    )
+    self._assert_compile_error(
+      "import std.testing;\n@test func bad() { testing.assert_eq(); }",
+      "expects 2 to 3 arguments",
+    )
+    self._assert_compile_error(
+      "import std.testing;\n@test func bad() { testing.assert_true(123); }",
+      "expects 'bool'",
+    )
+    self._assert_compile_error(
+      "import std.testing;\n@test func bad() { testing.fail(999); }",
+      "message argument expects 'String?'",
+    )
+    self._assert_compile_error(
+      """
+      proto P { var x: int = 1; }
+      func f(): int {
+        var a = Arena();
+        let b = P {} in a;
+        let c = clone b { return 99; };
+        return c.x;
+      }
+      """,
+      "Cannot use 'return' inside a 'clone' initializer block.",
+    )
+    self._assert_compile_error(
+      """
+      proto P { var x: int = 1; }
+      func f() {
+        var a = Arena();
+        let b = P {} in a;
+        for i in range(2) {
+          let c = clone b { break; };
+        }
+      }
+      """,
+      "outside of loop",
+    )
+
+  def test_sem37_collection_method_args_and_dynamic_map_keys(self):
+    """SEM-37: .join(none) and dynamic-key map indexing work; unknown named args fail."""
+    self._assert_compiles(
+      """
+      func main() {
+        let a = [1, 2];
+        let s = a.join(none);
+        let k = "foo";
+        let v = { k: 42 }["foo"];
+      }
+      """
+    )
+    for bad in (
+      "func main() { var a = [1, 2]; a.push(bogus = 3); }",
+      'func main() { let a = [1, 2]; let s = a.join(bogus = ","); }',
+      "func main() { var a = [1, 2]; let _ = a.remove(bogus = 0); }",
+      "func main() { let a = [1, 2]; let _ = a.contains(bogus = 1); }",
+      'func main() { let m = {"a": 1}; let _ = m.contains(bogus = "a"); }',
+      'func main() { var m = {"a": 1}; let _ = m.remove(bogus = "a"); }',
+    ):
+      self._assert_compile_error(bad, "Unknown named argument")
+
+  def test_sem31_type_arg_arity_and_generic_unification(self):
+    """SEM-31: Type-arg arity, bare generics, id(none), and Box<T> unification."""
+    self._assert_compiles(
+      """
+      struct Box<T> { var v: T; }
+      func unwrap<T>(b: Box<T>): T { return b.v; }
+      func main() {
+        let b: Box<int> = Box<int> { v = 42 };
+        let x: int = unwrap(b);
+      }
+      """
+    )
+    cases = [
+      (
+        "struct Point { var x: int = 0; }\n"
+        "func main() { let p: Point<int, String> = Point {}; }",
+        "does not accept type arguments",
+      ),
+      (
+        "struct Point { var x: int = 0; }\n"
+        "func main() { let p = Point<int> {}; }",
+        "does not accept type arguments",
+      ),
+      (
+        "struct Plain { var x: int; }\n"
+        "impl Plain { func __init__(x: int) { self.x = x; } }\n"
+        "func main() { let p = Plain<int>(1); }",
+        "does not accept type arguments",
+      ),
+      (
+        "func plain(x: int): int { return x; }\n"
+        "func main() { let y = plain<int>(1); }",
+        "does not accept type arguments",
+      ),
+      (
+        "func main() { let r: Ref<int, String> = Ref(1); }",
+        "'Ref' expects 1 type argument",
+      ),
+      (
+        "func main() { let r = Ref<int, String>(1); }",
+        "'Ref' expects 1 type argument",
+      ),
+      (
+        "func main() { let a: Array<int, String> = [1]; }",
+        "'Array' expects 1 type argument",
+      ),
+      (
+        'func main() { let m: Map<String, int, bool> = {"a": 1}; }',
+        "'Map' expects 2 type arguments",
+      ),
+      (
+        "struct Box<T> { var v: T; }\n"
+        "func main() { let b: Box? = none; }",
+        "requires 1 type argument",
+      ),
+      (
+        "func id<T>(x: T): T { return x; }\n"
+        "func main() { let n = id(none); }",
+        "Cannot infer generic type parameter 'T'",
+      ),
+    ]
+    for src, expected_err in cases:
+      self._assert_compile_error(src, expected_err)
+
+  def test_sem41_minor_semantic_edge_cases(self):
+    """SEM-41: Covers all minor semantic edge cases."""
+    # 1. Ref<Box?> optional chaining and Ref<Ref<Box>> multi-level auto-deref
+    self._assert_compiles(
+      """
+      struct Box { var x: int = 1; }
+      func main() {
+        let opt_b: Box? = Box { x = 7 };
+        let r: Ref<Box?> = Ref(opt_b);
+        let v: int? = r?.x;
+        let r2: Ref<Ref<Box>> = Ref(Ref(Box { x = 9 }));
+        let w: int = r2.x;
+      }
+      """
+    )
+    # 4. Uninitialized RAII binding before coroutine yield is allowed
+    self._assert_compiles(
+      """
+      func g(): Coroutine<int> {
+        var r: Ref<int>;
+        yield 1;
+        r = Ref(42);
+      }
+      """
+    )
+    # 2. Unknown named args in String.from / Enum.from
+    self._assert_compile_error(
+      "func main() { let s = String.from(bogus = 123); }",
+      "Unknown named argument 'bogus' in String.from()",
+    )
+    self._assert_compile_error(
+      "enum Color { Red, Blue }\n"
+      "func main() { let c = Color.from(bogus = 1); }",
+      "Unknown named argument 'bogus' in Color.from()",
+    )
+    # 3. Discard binding '_' cannot be read
+    self._assert_compile_error(
+      "func main() { let _ = 42; let s = String.from(_); }",
+      "Undefined identifier '_'",
+    )
+    # 5. _expr_references_self catches f-strings, collections, and index exprs
+    self._assert_compile_error(
+      """
+      struct Base { var msg: String; }
+      impl Base { func __init__(msg: String) { self.msg = msg; } }
+      struct Child : Base {}
+      impl Child {
+        func __init__() : Base(f"{self}") {}
+      }
+      """,
+      "self",
+    )
+    # 6. Unconstrained lambda parameter is diagnosed instead of back-filled
+    self._assert_compile_error(
+      "func main() { let f = x -> 42; }",
+      "Cannot infer type for lambda parameter 'x'",
+    )
+
 
 if __name__ == "__main__":
   unittest.main()

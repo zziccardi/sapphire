@@ -292,6 +292,15 @@ class LLVMTranspiler(BaseTranspiler):
   # -------------------------------------------------------------------------
 
   def visit_ProgramNode(self, node: ProgramNode) -> str:
+    if node.imports:
+      raise NotImplementedError(
+        "Module imports are not supported by the experimental LLVM backend yet."
+      )
+    if node.export_block is not None:
+      raise NotImplementedError(
+        "Module export blocks are not supported by the experimental LLVM "
+        "backend yet."
+      )
     for declaration in node.declarations:
       self.visit(declaration)
     return str(self.module)
@@ -300,6 +309,11 @@ class LLVMTranspiler(BaseTranspiler):
     """Lowers a Sapphire struct (including parent fields) into a flat LLVM
     aggregate type.
     """
+    if node.is_prototype:
+      raise NotImplementedError(
+        f"Prototype struct '{node.name}' is not supported by the experimental "
+        "LLVM backend yet."
+      )
     struct_name = node.name
     llvm_struct = self.module.context.get_identified_type(
       f"struct.{struct_name}"
@@ -347,6 +361,17 @@ class LLVMTranspiler(BaseTranspiler):
     ret_type_node = return_types[0] if return_types else node.return_type
     return_type = self.get_llvm_type(ret_type_node)
     params = node.parameters
+    for p in params:
+      if p.is_mutable:
+        raise NotImplementedError(
+          f"Mutable 'var' parameter '{p.name}' is not supported by the "
+          "experimental LLVM backend yet."
+        )
+      if p.default_expr is not None:
+        raise NotImplementedError(
+          f"Default value for parameter '{p.name}' is not supported by the "
+          "experimental LLVM backend yet."
+        )
     param_types = [self.get_llvm_type(p.param_type) for p in params]
 
     extern_ann = next((a for a in node.annotations if a.name == "extern"), None)

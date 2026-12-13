@@ -420,12 +420,17 @@ class TestLLVMTranspiler(unittest.TestCase):
     self.assertIn("fcmp une double", ir_out)
 
   def test_unsupported_top_level_and_multi_raise_not_implemented(self):
-    """Verifies top-level vars and multi-var/assign/return raise NotImplementedError cleanly."""
+    """Verifies unsupported constructs raise NotImplementedError cleanly."""
     for snippet in (
         "var g: int = 1;",
         "func f() { var a, b = 1, 2; }",
         "func f() { var a = 1; var b = 2; a, b = 3, 4; }",
         "func f(): int, int { return 1, 2; }",
+        "func inc(var x: int) { x += 1; }",
+        "func greet(x: int = 1): int { return x; }",
+        "proto Entity { var hp: int = 10; }",
+        "import std.math; func f() {}",
+        "export { f } func f() {}",
     ):
       with self.assertRaises(NotImplementedError, msg=snippet):
         self._parse_and_transpile(snippet, check_types=False)

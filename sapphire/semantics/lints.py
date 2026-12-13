@@ -179,7 +179,9 @@ def _scan_subtrees_for_map_access(
 
     if isinstance(node, AssignmentNode):
       for tgt in node.targets:
-        if isinstance(tgt, IndexExprNode) and _exprs_equal(tgt.array, recv):
+        if _exprs_equal(tgt, recv) or _exprs_equal(tgt, key):
+          state["has_recv_mutation"] = True
+        elif isinstance(tgt, IndexExprNode) and _exprs_equal(tgt.array, recv):
           if _exprs_equal(tgt.index, key):
             if node.op == "=":
               state["has_direct_overwrite"] = True
@@ -204,37 +206,46 @@ def _scan_subtrees_for_map_access(
     elif _is_matching_map_get(node, recv, key):
       state["has_access"] = True
       return
-    elif isinstance(node, CallNode) and isinstance(
-      node.callee, MemberAccessNode
-    ):
-      callee_recv = node.callee.receiver
-      if (
-        _exprs_equal(callee_recv, recv)
-        and node.callee.member in _STRUCTURAL_MAP_MUTATIONS
-      ):
-        state["has_recv_mutation"] = True
-      elif _is_rooted_at_matching_index(callee_recv, recv, key):
-        state["has_access"] = True
-        recv_t = checker.node_types.get(callee_recv)
-        if isinstance(recv_t, OptionalType):
-          recv_t = recv_t.base_type
-        if isinstance(recv_t, RefType):
-          recv_t = recv_t.inner_type
-        is_mut_method = node.callee.member in _BUILTIN_MUTATING_METHODS
-        if not is_mut_method and isinstance(recv_t, StructType):
-          m = recv_t.get_method(node.callee.member, checker.symbol_table)
-          if m is not None and m.modifier == "var":
-            is_mut_method = True
-        elif not is_mut_method and isinstance(recv_t, TraitType):
-          tm = recv_t.methods.get(node.callee.member)
-          if (
-            tm is not None
-            and isinstance(tm.ast_decl, TraitMemberNode)
-            and tm.ast_decl.modifier == "var"
-          ):
-            is_mut_method = True
-        if is_mut_method:
-          state["has_in_place_mutation"] = True
+    elif isinstance(node, CallNode):
+      ctx = getattr(checker, "context", None)
+      call_res = ctx.get_call(node) if ctx is not None else None
+      if call_res is not None and call_res.var_param_slots:
+        for arg_idx, arg in enumerate(node.arguments):
+          if arg_idx in call_res.var_param_slots:
+            if _exprs_equal(arg.expr, recv) or _exprs_equal(arg.expr, key):
+              state["has_recv_mutation"] = True
+            elif _is_rooted_at_matching_index(arg.expr, recv, key):
+              state["has_access"] = True
+              state["has_in_place_mutation"] = True
+      if isinstance(node.callee, MemberAccessNode):
+        callee_recv = node.callee.receiver
+        if (
+          _exprs_equal(callee_recv, recv)
+          and node.callee.member in _STRUCTURAL_MAP_MUTATIONS
+        ):
+          state["has_recv_mutation"] = True
+        elif _is_rooted_at_matching_index(callee_recv, recv, key):
+          state["has_access"] = True
+          recv_t = checker.node_types.get(callee_recv)
+          if isinstance(recv_t, OptionalType):
+            recv_t = recv_t.base_type
+          if isinstance(recv_t, RefType):
+            recv_t = recv_t.inner_type
+          is_mut_method = node.callee.member in _BUILTIN_MUTATING_METHODS
+          if not is_mut_method and isinstance(recv_t, StructType):
+            m = recv_t.get_method(node.callee.member, checker.symbol_table)
+            if m is not None and m.modifier == "var":
+              is_mut_method = True
+          elif not is_mut_method and isinstance(recv_t, TraitType):
+            tm = recv_t.methods.get(node.callee.member)
+            if (
+              tm is not None
+              and isinstance(tm.ast_decl, TraitMemberNode)
+              and tm.ast_decl.modifier == "var"
+            ):
+              is_mut_method = True
+          if is_mut_method:
+            state["has_in_place_mutation"] = True
 
     for attr_name, value in node.iter_fields():
       if attr_name.startswith("_"):
@@ -346,6 +357,8 @@ def check_discarded_optional(
     ):
       return
     recv_type = checker.node_types.get(expr.callee.receiver)
+    while isinstance(recv_type, RefType):
+      recv_type = recv_type.inner_type
     if isinstance(recv_type, CoroutineType) and expr.callee.member == "step":
       return
 

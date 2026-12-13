@@ -96,6 +96,21 @@ class TestSourceMap(unittest.TestCase):
     self.assertTrue(v3_dict["mappings"].startswith(";"))
     self.assertEqual(v3_dict["mappings"].count(";"), 1)
 
+  def test_orig_line_non_positive_and_lua_table_newline_escaping(self):
+    """PYG-21: orig_line <= 0 is skipped in VLQ and newlines in source_file are escaped."""
+    builder = SourceMapBuilder("a\nb.sp")
+    builder.add_mapping(
+      gen_line=1, gen_col=0, source_file="a\nb.sp", orig_line=0, orig_col=0
+    )
+    builder.add_mapping(
+      gen_line=2, gen_col=0, source_file="a\nb.sp", orig_line=1, orig_col=0
+    )
+    vlq = builder.generate_vlq_mappings()
+    self.assertNotIn("AADA", vlq)
+    self.assertEqual(vlq, ";AAAA")
+    lua_table = builder.to_lua_line_map_table()
+    self.assertIn('file = "a\\nb.sp"', lua_table)
+
 
 if __name__ == "__main__":
   unittest.main()

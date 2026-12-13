@@ -5,9 +5,12 @@ time for module-level constants and declarations.
 """
 
 
+import math
+
 from sapphire.parser.ast import (
   ArrayLiteralNode,
   ASTNode,
+  BasicTypeNode,
   BinaryOpNode,
   CallNode,
   CastExprNode,
@@ -148,13 +151,94 @@ def _is_zero_literal(node: ASTNode) -> bool:
   )
 
 
+def eval_const_number(
+  node: ASTNode,
+  symbol_table: SymbolTable,
+  _seen: set[int] | None = None,
+) -> int | float | None:
+  """Evaluates a compile-time numeric constant expression, or returns None."""
+  if isinstance(node, LiteralNode) and node.lit_type in ("int", "float"):
+    return node.value
+  if isinstance(node, IdentifierNode):
+    sym = symbol_table.lookup(node.name)
+    if (
+      isinstance(sym, VariableSymbol)
+      and sym.is_constant_expr
+      and not sym.is_mutable
+      and isinstance(sym.ast_decl, VarDeclNode)
+    ):
+      seen = _seen if _seen is not None else set()
+      if id(sym) in seen:
+        return None
+      seen.add(id(sym))
+      decl = sym.ast_decl
+      if decl.names and decl.exprs and len(decl.names) == len(decl.exprs):
+        for b_name, b_expr in zip(decl.names, decl.exprs, strict=False):
+          if b_name == node.name:
+            return eval_const_number(b_expr, symbol_table, seen)
+      elif decl.expr is not None:
+        return eval_const_number(decl.expr, symbol_table, seen)
+    return None
+  if isinstance(node, UnaryOpNode) and node.op in ("-", "+"):
+    val = eval_const_number(node.expr, symbol_table, _seen)
+    if val is None:
+      return None
+    return -val if node.op == "-" else +val
+  if isinstance(node, BinaryOpNode) and node.op in ("+", "-", "*", "/", "%"):
+    left = eval_const_number(node.left, symbol_table, _seen)
+    right = eval_const_number(node.right, symbol_table, _seen)
+    if left is None or right is None:
+      return None
+    if node.op == "+":
+      return left + right
+    if node.op == "-":
+      return left - right
+    if node.op == "*":
+      return left * right
+    if right == 0:
+      if isinstance(left, float) or isinstance(right, float):
+        if left == 0:
+          return float("nan")
+        return float("inf") if left > 0 else float("-inf")
+      return None
+    if node.op == "/":
+      if isinstance(left, int) and isinstance(right, int):
+        return int(left / right)
+      return left / right
+    if isinstance(left, int) and isinstance(right, int):
+      return left - int(left / right) * right
+    return math.fmod(left, right)
+  if isinstance(node, CastExprNode):
+    val = eval_const_number(node.expr, symbol_table, _seen)
+    if val is None:
+      return None
+    if isinstance(node.target_type, BasicTypeNode):
+      if node.target_type.name == "float":
+        return float(val)
+      if node.target_type.name == "int":
+        if isinstance(val, float) and (math.isnan(val) or math.isinf(val)):
+          return None
+        return int(val)
+  return None
+
+
 def _check_member_const(
   node: MemberAccessNode, symbol_table: SymbolTable
 ) -> tuple[bool, str | None]:
-  # Allow Enum.Variant or constant module.CONSTANT.
+  # Allow Enum.Variant, Struct.static_let, or constant module.CONSTANT.
   if isinstance(node.receiver, IdentifierNode):
     type_obj = symbol_table.lookup_type(node.receiver.name)
-    if isinstance(type_obj, (StructType, TraitType, EnumType)):
+    if isinstance(type_obj, EnumType):
+      return True, None
+    if isinstance(type_obj, StructType):
+      sf = type_obj.get_static_field(node.member, symbol_table)
+      if sf is not None and not sf.is_mutable:
+        return True, None
+      return False, (
+        f"Struct member '{node.receiver.name}.{node.member}' is not a "
+        "compile-time constant value."
+      )
+    if isinstance(type_obj, TraitType):
       return True, None
     sym = symbol_table.lookup(node.receiver.name)
     if isinstance(sym, EnumSymbol):
@@ -235,6 +319,12 @@ def _check_struct_init_const(
           if f_decl.default_expr is not None:
             ok, err = is_constant_expression(f_decl.default_expr, symbol_table)
             if not ok:
+              if (
+                cur_st.is_imported
+                and err is not None
+                and "is undefined" in err
+              ):
+                continue
               return False, (
                 f"Default value of omitted field '{f_decl.name}' in struct "
                 f"'{node.struct_name}' is not a compile-time constant. {err}"
@@ -267,11 +357,13 @@ def is_constant_expression(
       ok, err = is_constant_expression(child, symbol_table)
       if not ok:
         return False, err
-    if node.op in ("/", "%") and _is_zero_literal(node.right):
-      return False, (
-        "Division or modulo by zero is not permitted in a compile-time "
-        "constant expression."
-      )
+    if node.op in ("/", "%"):
+      rhs_val = eval_const_number(node.right, symbol_table)
+      if _is_zero_literal(node.right) or rhs_val == 0:
+        return False, (
+          "Division or modulo by zero is not permitted in a compile-time "
+          "constant expression."
+        )
     return True, None
   if isinstance(node, TernaryExprNode):
     for child in (node.condition, node.true_expr, node.false_expr):
@@ -280,7 +372,22 @@ def is_constant_expression(
         return False, err
     return True, None
   if isinstance(node, CastExprNode):
-    return is_constant_expression(node.expr, symbol_table)
+    ok, err = is_constant_expression(node.expr, symbol_table)
+    if not ok:
+      return False, err
+    if (
+      isinstance(node.target_type, BasicTypeNode)
+      and node.target_type.name == "int"
+    ):
+      folded = eval_const_number(node.expr, symbol_table)
+      if isinstance(folded, float) and (
+        math.isnan(folded) or math.isinf(folded)
+      ):
+        return False, (
+          "Cannot cast non-finite float (Inf or NaN) to 'int' in a "
+          "compile-time constant expression."
+        )
+    return True, None
   if isinstance(node, InterpolatedStringNode):
     for part in node.parts:
       ok, err = is_constant_expression(part, symbol_table)

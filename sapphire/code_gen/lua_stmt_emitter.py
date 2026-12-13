@@ -743,13 +743,18 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
       arr_tmp = self._next_temp_name("_carr")
       idx_tmp = self._next_temp_name("_cidx")
       if self._is_map_expr(node.target.array):
+        map_tmp = self._next_temp_name("_cmap")
         val_tmp = self._next_temp_name("_cval")
+        self.emit(f"local {map_tmp} = ")
+        self.visit(node.target.array)
+        self.newline()
         self.emit(f"local {idx_tmp} = ")
         self.visit(node.target.index)
         self.newline()
-        self.emit(f"local {arr_tmp}, {val_tmp} = _SP_RT._sapphire_map_ref(")
-        self.visit(node.target.array)
-        self.emit(f", {idx_tmp})")
+        self.emit(
+          f"local {arr_tmp}, {val_tmp} = "
+          f"_SP_RT._sapphire_map_ref({map_tmp}, {idx_tmp})"
+        )
         self.newline()
         self.emit(f"{arr_tmp}[{idx_tmp}] = ")
         self._emit_compound_rhs(val_tmp, node, op_helper, is_str_concat)
@@ -769,6 +774,57 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
       self._emit_compound_rhs(lhs_code, node, op_helper, is_str_concat)
     self._emit_writebacks([node.target])
 
+  def _try_emit_lazy_assert_stmt(self, expr: Any) -> bool:
+    """Emits statement-position `assert(cond, msg)` with lazy `msg` eval."""
+    c_res = (
+      self.get_call_resolution(expr) if isinstance(expr, CallNode) else None
+    )
+    if not (
+      isinstance(expr, CallNode)
+      and isinstance(expr.callee, IdentifierNode)
+      and expr.callee.name == "assert"
+      and not (c_res is not None and c_res.requires_eval_order_temps)
+    ):
+      return False
+    from sapphire.code_gen.intrinsics import _resolve_assert_args
+
+    cond_expr, msg_expr = _resolve_assert_args(expr)
+    if cond_expr is None:
+      return False
+    has_cond_lifts = self._contains_liftable_expr(
+      cond_expr, include_moves=False
+    )
+    if has_cond_lifts:
+      self.newline()
+      self.emit("do")
+      self.indent()
+    try:
+      self._lift_match_expressions(cond_expr)
+      self.newline()
+      self.emit("if not (")
+      self.visit(cond_expr)
+      self.emit(") then")
+      self.indent()
+      if msg_expr is not None:
+        with self.scoped_branch_state():
+          self._lift_match_expressions(msg_expr)
+          self.newline()
+          self.emit("_SP_RT._error(")
+          self.visit(msg_expr)
+          self.emit(")")
+      else:
+        self.newline()
+        self.emit('_SP_RT._error("assertion failed")')
+      self.dedent()
+      self.newline()
+      self.emit("end")
+    finally:
+      if has_cond_lifts:
+        self.dedent()
+        self.newline()
+        self.emit("end")
+    return True
+
   def visit_ExprStmtNode(self, node: ExprStmtNode) -> None:
     if isinstance(node.expr, MatchExprNode):
       self.newline()
@@ -778,6 +834,8 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
       self.dedent()
       self.newline()
       self.emit("end")
+      return
+    if self._try_emit_lazy_assert_stmt(node.expr):
       return
     has_lifts = self._contains_liftable_expr(node.expr, include_moves=False)
     if has_lifts:

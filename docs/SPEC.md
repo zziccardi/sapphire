@@ -876,17 +876,20 @@ func fibonacci(count: int): Coroutine<int> {
   is strictly move-only (`var next_co = move co;`).
 * **Stack-borrow, arena & `SharedRef` escape rules**: A coroutine invocation
   borrowing non-primitive reference arguments (including `trait` values and
-  `proto` handles), `var` parameters, or `self` on coroutine methods may be
-  stepped locally within the borrowed bindings' lexical scope, but cannot be
-  returned, boxed into `Ref<T>`/`SharedRef<T>`, or assigned to a target that
-  outlives (by scope depth or LIFO declaration order) any borrowed argument or
-  backing `Arena`. Arena-free copyable arguments (`int`, `float`, `bool`,
-  `String`, `enum`, `Range`, `WeakRef<T>`, and optionals thereof) passed to
-  non-`var` parameters are copied by value into the coroutine frame—even when
-  supplied from a local `var` binding—and do not create a stack borrow.
-  Non-`var` parameters of type `SharedRef<T>` or `SharedRef<T>?` are implicitly
-  retained (`.share()`) into the coroutine frame on creation and released when
-  the coroutine is dropped.
+  `proto` handles) or `self` on coroutine methods may be stepped locally within
+  the borrowed bindings' lexical scope, but cannot be returned, boxed into
+  `Ref<T>`/`SharedRef<T>`, or assigned to a target that outlives (by scope
+  depth or LIFO declaration order) any borrowed argument or backing `Arena`.
+  Mutable `var` parameters are not permitted on `Coroutine<T>`-returning
+  functions, methods, or lambdas (use `Ref<T>`, a mutable struct handle, or a
+  `var func` method receiver instead), because a suspended coroutine cannot
+  write back to a caller's stack variable. Arena-free copyable arguments (`int`,
+  `float`, `bool`, `String`, `enum`, `Range`, `WeakRef<T>`, and optionals
+  thereof) passed to non-`var` parameters are copied by value into the
+  coroutine frame—even when supplied from a local `var` binding—and do not
+  create a stack borrow. Non-`var` parameters of type `SharedRef<T>` or
+  `SharedRef<T>?` are implicitly retained (`.share()`) into the coroutine frame
+  on creation and released when the coroutine is dropped.
 * **Suspension (`yield`) RAII safety**: Local bindings of move-only RAII types
   (`struct`s with `__del__()`, `Arena`, `Ref<T>`, `Coroutine<T>`) cannot remain
   live across a `yield` suspension point. Scoped RAII resources inside a

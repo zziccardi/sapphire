@@ -763,12 +763,17 @@ class TypeChecker(
       return
 
     if isinstance(expr_node, TernaryExprNode):
+      pre_moved = set(self.moved_symbols)
       self._check_value_ownership_transfer(
         expr_node.true_expr, expr_type, node=diag_node
       )
+      true_moved = set(self.moved_symbols)
+      self._restore_moved_symbols(pre_moved)
       self._check_value_ownership_transfer(
         expr_node.false_expr, expr_type, node=diag_node
       )
+      false_moved = set(self.moved_symbols)
+      self._restore_moved_symbols(true_moved | false_moved)
       return
 
     if isinstance(expr_node, BinaryOpNode) and expr_node.op == "??":

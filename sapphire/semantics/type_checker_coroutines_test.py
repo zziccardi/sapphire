@@ -744,6 +744,38 @@ class TestTypeCheckerCoroutines(TypeCheckerTestBase, unittest.TestCase):
     }
     """)
 
+  def test_sem36_multi_return_coroutine_not_treated_as_generator(self):
+    """SEM-36: multi-return (int, Coroutine<int>) requires explicit return and rejects yield."""
+    with self.assertRaises(SemanticError) as ctx_miss:
+      self._check("func make_pair(): int, Coroutine<int> {}")
+    self.assertIn("does not return a value", str(ctx_miss.exception))
+
+    with self.assertRaises(SemanticError) as ctx_yield:
+      self._check("func make_pair(): int, Coroutine<int> { yield 1; }")
+    self.assertIn("Cannot yield", str(ctx_yield.exception))
+
+    # Valid multi-return returning a coroutine handle
+    self._check("""
+    func gen(): Coroutine<int> { yield 1; }
+    func make_pair(): int, Coroutine<int> { return 1, gen(); }
+    """)
+
+  def test_pyg19_reject_var_params_on_coroutines(self):
+    """PYG-19: var params on Coroutine<T>-returning callables are rejected."""
+    snippets = [
+      "func gen(var x: int): Coroutine<int> { x += 1; yield x; }",
+      "func gen<T>(var x: T): Coroutine<T> { yield x; }",
+      (
+        "struct S { var v: int; }\n"
+        "impl S { func gen(var x: int): Coroutine<int> { yield x; } }"
+      ),
+      "trait Gen { func gen(var x: int): Coroutine<int>; }",
+    ]
+    for code in snippets:
+      with self.assertRaises(SemanticError, msg=code) as ctx:
+        self._check(code)
+      self.assertIn("cannot be declared 'var'", str(ctx.exception))
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -318,6 +318,188 @@ class TestConstEval(unittest.TestCase):
     )
     self.assertTrue(ok_const)
 
+  def test_sem32_folded_zero_inf_cast_imported_defaults_and_static_method(self):
+    """SEM-32: folded div/mod by zero, Inf->int cast, imported private default, and Struct.static_func."""
+    import os
+    import tempfile
+
+    from antlr4 import CommonTokenStream, InputStream
+
+    from sapphire.parser.ast_builder import ASTBuilder
+    from sapphire.parser.gen.SapphireLexer import SapphireLexer
+    from sapphire.parser.gen.SapphireParser import SapphireParser
+    from sapphire.semantics.type_checker import SemanticError, TypeChecker
+
+    def _check(src: str, path: str | None = None) -> None:
+      ast = ASTBuilder().visit(
+        SapphireParser(CommonTokenStream(SapphireLexer(InputStream(src)))).program()
+      )
+      TypeChecker(source_file_path=path).check(ast)
+
+    # 1. Folded div/mod by zero via constant identifier or expression
+    for bad in (
+      "let ZERO = 0;\nlet BAD = 1 / ZERO;\n",
+      "let BAD = 1 % (2 - 2);\n",
+      "let ONE = 1.0;\nlet BAD = (1.0 / (ONE - 1.0)) as int;\n",
+    ):
+      with self.assertRaises(SemanticError, msg=bad):
+        _check(bad)
+
+    # 2. Struct.static_func rejected while Struct.STATIC_LET accepted
+    with self.assertRaises(SemanticError):
+      _check(
+        "struct Helper {}\n"
+        "impl Helper { static func make(): int { return 1; } }\n"
+        "let FN = Helper.make;\n"
+      )
+    _check(
+      "struct Helper { static let VAL: int = 42; }\n"
+      "let X = Helper.VAL;\n"
+    )
+
+    # 3. Imported struct with private constant default succeeds
+    with tempfile.TemporaryDirectory() as d:
+      with open(os.path.join(d, "cfg.sp"), "w", encoding="utf-8") as fh:
+        fh.write(
+          "export { Config }\n"
+          "let DEFAULT_PORT = 8080;\n"
+          "struct Config { var port: int = DEFAULT_PORT; }\n"
+        )
+      main_p = os.path.join(d, "main.sp")
+      main_src = "import cfg;\nlet C = cfg.Config {};\n"
+      with open(main_p, "w", encoding="utf-8") as fh:
+        fh.write(main_src)
+      _check(main_src, path=main_p)
+
+  def test_eval_const_number_coverage(self):
+    """Covers eval_const_number arithmetic, casts, identifiers, and edge cases."""
+    import math
+
+    from sapphire.parser.ast import BasicTypeNode, CastExprNode, VarDeclNode
+    from sapphire.semantics.const_eval import eval_const_number
+
+    # Unary +, -, and non-numeric child
+    self.assertEqual(
+      eval_const_number(UnaryOpNode("+", LiteralNode(5, "int")), self.table), 5
+    )
+    self.assertEqual(
+      eval_const_number(UnaryOpNode("-", LiteralNode(5, "int")), self.table), -5
+    )
+    self.assertIsNone(
+      eval_const_number(
+        UnaryOpNode("-", LiteralNode("s", "string")), self.table
+      )
+    )
+    # Binary +, -, *, /, % (int and float) and zero division
+    self.assertEqual(
+      eval_const_number(
+        BinaryOpNode(LiteralNode(2, "int"), "+", LiteralNode(3, "int")),
+        self.table,
+      ),
+      5,
+    )
+    self.assertEqual(
+      eval_const_number(
+        BinaryOpNode(LiteralNode(7, "int"), "*", LiteralNode(3, "int")),
+        self.table,
+      ),
+      21,
+    )
+    self.assertEqual(
+      eval_const_number(
+        BinaryOpNode(LiteralNode(7, "int"), "/", LiteralNode(2, "int")),
+        self.table,
+      ),
+      3,
+    )
+    self.assertEqual(
+      eval_const_number(
+        BinaryOpNode(LiteralNode(7.0, "float"), "/", LiteralNode(2.0, "float")),
+        self.table,
+      ),
+      3.5,
+    )
+    self.assertEqual(
+      eval_const_number(
+        BinaryOpNode(LiteralNode(7, "int"), "%", LiteralNode(2, "int")),
+        self.table,
+      ),
+      1,
+    )
+    self.assertEqual(
+      eval_const_number(
+        BinaryOpNode(LiteralNode(7.5, "float"), "%", LiteralNode(2.0, "float")),
+        self.table,
+      ),
+      1.5,
+    )
+    self.assertTrue(
+      math.isnan(
+        eval_const_number(
+          BinaryOpNode(
+            LiteralNode(0.0, "float"), "/", LiteralNode(0.0, "float")
+          ),
+          self.table,
+        )
+      )
+    )
+    self.assertEqual(
+      eval_const_number(
+        BinaryOpNode(
+          LiteralNode(-1.0, "float"), "/", LiteralNode(0.0, "float")
+        ),
+        self.table,
+      ),
+      float("-inf"),
+    )
+    self.assertIsNone(
+      eval_const_number(
+        BinaryOpNode(LiteralNode(1, "int"), "/", LiteralNode(0, "int")),
+        self.table,
+      )
+    )
+    self.assertIsNone(
+      eval_const_number(
+        BinaryOpNode(LiteralNode("a", "string"), "+", LiteralNode(1, "int")),
+        self.table,
+      )
+    )
+    # CastExprNode to float, int, and non-finite float -> int
+    self.assertEqual(
+      eval_const_number(
+        CastExprNode(LiteralNode(3, "int"), BasicTypeNode("float")), self.table
+      ),
+      3.0,
+    )
+    self.assertEqual(
+      eval_const_number(
+        CastExprNode(LiteralNode(3.9, "float"), BasicTypeNode("int")),
+        self.table,
+      ),
+      3,
+    )
+    self.assertIsNone(
+      eval_const_number(
+        CastExprNode(LiteralNode("a", "string"), BasicTypeNode("int")),
+        self.table,
+      )
+    )
+    self.assertIsNone(
+      eval_const_number(
+        CastExprNode(LiteralNode(1, "int"), BasicTypeNode("String")), self.table
+      )
+    )
+    # Identifier with cycle guard and single-expr decl
+    cyc_sym = VariableSymbol("CYC", PrimitiveType("int"), is_mutable=False)
+    cyc_sym.ast_decl = VarDeclNode(
+      names=["CYC"],
+      val_types=[None],
+      exprs=[IdentifierNode("CYC")],
+      is_mutable=False,
+    )
+    self.table.define("CYC", cyc_sym)
+    self.assertIsNone(eval_const_number(IdentifierNode("CYC"), self.table))
+
 
 if __name__ == "__main__":
   unittest.main()

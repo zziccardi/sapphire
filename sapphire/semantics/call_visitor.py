@@ -41,6 +41,7 @@ from sapphire.semantics.symbol_table import (
   FunctionSymbol,
   FunctionType,
   GenericTypeParameter,
+  InferredType,
   MapType,
   ModuleSymbol,
   MultiReturnType,
@@ -147,6 +148,24 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           param_t.yield_type, arg_t.yield_type, inferred_map
         )
       return
+    if isinstance(param_t, StructType) and isinstance(arg_t, StructType):
+      p_base = param_t.generic_base or param_t
+      a_base = arg_t.generic_base or arg_t
+      if p_base == a_base and param_t.type_args and arg_t.type_args:
+        for p_sub, a_sub in zip(
+          param_t.type_args, arg_t.type_args, strict=False
+        ):
+          self._unify_generic_type(p_sub, a_sub, inferred_map)
+      return
+    if isinstance(param_t, TraitType) and isinstance(arg_t, TraitType):
+      p_base = param_t.generic_base or param_t
+      a_base = arg_t.generic_base or arg_t
+      if p_base == a_base and param_t.type_args and arg_t.type_args:
+        for p_sub, a_sub in zip(
+          param_t.type_args, arg_t.type_args, strict=False
+        ):
+          self._unify_generic_type(p_sub, a_sub, inferred_map)
+      return
     if isinstance(param_t, FunctionType) and isinstance(arg_t, FunctionType):
       for p_sub, a_sub in zip(
         param_t.param_types, arg_t.param_types, strict=False
@@ -226,6 +245,17 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
         sym = mod_sym.lookup_export(node.callee.member)
 
     if not (sym and isinstance(sym, FunctionSymbol) and sym.type_params):
+      if (
+        sym
+        and isinstance(sym, FunctionSymbol)
+        and node.type_args
+        and sym.name not in ("Ref", "SharedRef", "WeakRef")
+      ):
+        self.error(
+          f"Function '{sym.name}' is not generic and does not accept "
+          "type arguments.",
+          node=node,
+        )
       return
 
     if node.type_args:
@@ -269,6 +299,13 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           )
           return
         inf_t = inferred_map[p_name]
+        if isinstance(inf_t, NoneType):
+          self.error(
+            f"Cannot infer generic type parameter '{p_name}' for '{sym.name}' "
+            "from 'none'; specify explicit type arguments.",
+            node=node,
+          )
+          return
         if is_void_type(inf_t):
           self.error(
             f"Cannot infer generic type parameter '{p_name}' for '{sym.name}' "
@@ -335,7 +372,13 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       if len(node.arguments) != 1:
         self.error("String.from() requires exactly 1 argument.")
         return StringType()
-      arg_expr = node.arguments[0].expr
+      arg_node = node.arguments[0]
+      if arg_node.name is not None:
+        self.error(
+          f"Unknown named argument '{arg_node.name}' in String.from().",
+          node=node,
+        )
+      arg_expr = arg_node.expr
       arg_t = self.visit(arg_expr)
       if self._is_type_expression(arg_expr):
         self.error(
@@ -363,7 +406,13 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       if len(node.arguments) != 1:
         self.error(f"{enum_name}.from() requires exactly 1 argument.")
         return OptionalType(enum_t)
-      arg_expr = node.arguments[0].expr
+      arg_node = node.arguments[0]
+      if arg_node.name is not None:
+        self.error(
+          f"Unknown named argument '{arg_node.name}' in {enum_name}.from().",
+          node=node,
+        )
+      arg_expr = arg_node.expr
       arg_t = self.visit(arg_expr)
       if self._is_type_expression(arg_expr):
         self.error(
@@ -485,6 +534,11 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       inner_t = arg_type
 
     if node.type_args:
+      if len(node.type_args) != 1:
+        self.error(
+          f"'{box_name}' expects 1 type argument, got {len(node.type_args)}.",
+          node=node,
+        )
       expected_inner = self._resolve_type_node(node.type_args[0])
       if is_void_type(expected_inner):
         self.error(
@@ -540,6 +594,12 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           "arguments."
         )
         return callee_type, None
+    elif node.type_args:
+      self.error(
+        f"Struct '{callee_type.name}' is not generic and does not accept "
+        "type arguments.",
+        node=node,
+      )
 
     if callee_type.is_prototype:
       self.error(
@@ -1155,7 +1215,11 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
     if is_auto_borrow:
       self.context.auto_borrow_args.add(arg)
 
-    if isinstance(unwrapped_param, RefType) and not is_auto_borrow:
+    if (
+      isinstance(unwrapped_param, RefType)
+      and not is_auto_borrow
+      and not param_is_var
+    ):
 
       def _check_ref_arg_move(expr: ASTNode) -> None:
         if isinstance(expr, TernaryExprNode):
@@ -1417,16 +1481,52 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
 
     member = callee_node.member
 
+    def _is_str_or_none(t: Type) -> bool:
+      if isinstance(t, (StringType, NoneType, ErrorType, InferredType)):
+        return True
+      if isinstance(t, OptionalType):
+        return isinstance(t.base_type, (StringType, ErrorType, InferredType))
+      return isinstance(t, PrimitiveType) and t.name in ("String", "none")
+
+    def _check_msg(entry: tuple[ArgumentNode, Type] | None) -> None:
+      if entry is not None and not _is_str_or_none(entry[1]):
+        self.error(
+          f"'{member}' message argument expects 'String?', got '{entry[1]}'.",
+          node=entry[0].expr,
+        )
+
+    def _is_numeric(t: Type) -> bool:
+      return isinstance(t, (ErrorType, InferredType)) or (
+        isinstance(t, PrimitiveType) and t.name in ("int", "float")
+      )
+
     if member in (
       "assert_not_none",
       "assert_none",
       "expect_not_none",
       "expect_none",
     ):
+      if len(visited) > 2:
+        self.error(
+          f"'{member}' takes at most 2 arguments, got {len(visited)}.",
+          node=call_node,
+        )
       opt_entry = next(
         ((a, t) for a, t in visited if a.name == "opt"),
         visited[0] if visited and visited[0][0].name is None else None,
       )
+      msg_entry = next(
+        ((a, t) for a, t in visited if a.name == "msg"),
+        visited[1]
+        if len(visited) >= 2 and visited[1][0].name is None
+        else None,
+      )
+      for a, _ in visited:
+        if a.name is not None and a.name not in ("opt", "msg"):
+          self.error(
+            f"Unknown named argument '{a.name}' for '{member}'.", node=a
+          )
+      _check_msg(msg_entry)
       if opt_entry is None:
         self.error(
           f"'{member}' requires an optional argument.",
@@ -1448,13 +1548,41 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       return VOID_TYPE
 
     if member in ("assert_true", "assert_false", "expect_true", "expect_false"):
+      if len(visited) > 2:
+        self.error(
+          f"'{member}' takes at most 2 arguments, got {len(visited)}.",
+          node=call_node,
+        )
       cond_entry = next(
         ((a, t) for a, t in visited if a.name == "cond"),
         visited[0] if visited and visited[0][0].name is None else None,
       )
+      msg_entry = next(
+        ((a, t) for a, t in visited if a.name == "msg"),
+        visited[1]
+        if len(visited) >= 2 and visited[1][0].name is None
+        else None,
+      )
+      for a, _ in visited:
+        if a.name is not None and a.name not in ("cond", "msg"):
+          self.error(
+            f"Unknown named argument '{a.name}' for '{member}'.", node=a
+          )
+      _check_msg(msg_entry)
+      if cond_entry is None:
+        self.error(
+          f"'{member}' requires a boolean condition argument.", node=call_node
+        )
+        return VOID_TYPE
+      if not isinstance(cond_entry[1], (ErrorType, InferredType)) and (
+        cond_entry[1] != PrimitiveType("bool")
+      ):
+        self.error(
+          f"'{member}' expects 'bool', got '{cond_entry[1]}'.",
+          node=cond_entry[0].expr,
+        )
       if (
-        cond_entry is not None
-        and isinstance(cond_entry[0].expr, BinaryOpNode)
+        isinstance(cond_entry[0].expr, BinaryOpNode)
         and cond_entry[0].expr.op in ("==", "!=")
       ):
         bin_expr = cond_entry[0].expr
@@ -1485,6 +1613,116 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
             "diagnostics."
           ),
         )
+      return VOID_TYPE
+
+    if member in ("assert_eq", "assert_ne", "expect_eq", "expect_ne"):
+      if len(visited) < 2 or len(visited) > 3:
+        self.error(
+          f"'{member}' expects 2 to 3 arguments, got {len(visited)}.",
+          node=call_node,
+        )
+      for a, _ in visited:
+        if a.name is not None and a.name not in (
+          "actual",
+          "expected",
+          "a",
+          "b",
+          "msg",
+        ):
+          self.error(
+            f"Unknown named argument '{a.name}' for '{member}'.", node=a
+          )
+      pos = [entry for entry in visited if entry[0].name is None]
+      a_entry = next(
+        ((a, t) for a, t in visited if a.name in ("actual", "a")),
+        pos[0] if len(pos) >= 1 else None,
+      )
+      b_entry = next(
+        ((a, t) for a, t in visited if a.name in ("expected", "b")),
+        pos[1] if len(pos) >= 2 else None,
+      )
+      msg_entry = next(
+        ((a, t) for a, t in visited if a.name == "msg"),
+        pos[2] if len(pos) >= 3 else None,
+      )
+      _check_msg(msg_entry)
+      if a_entry is not None and b_entry is not None:
+        at, bt = a_entry[1], b_entry[1]
+        if (
+          not isinstance(at, (ErrorType, InferredType))
+          and not isinstance(bt, (ErrorType, InferredType))
+          and not at.is_compatible(bt)
+          and not bt.is_compatible(at)
+        ):
+          self.error(
+            f"'{member}' cannot compare incompatible types '{at}' and '{bt}'.",
+            node=call_node,
+          )
+      return VOID_TYPE
+
+    if member in ("assert_almost_eq", "expect_almost_eq"):
+      if len(visited) < 2 or len(visited) > 4:
+        self.error(
+          f"'{member}' expects 2 to 4 arguments, got {len(visited)}.",
+          node=call_node,
+        )
+      for a, _ in visited:
+        if a.name is not None and a.name not in (
+          "actual",
+          "expected",
+          "a",
+          "b",
+          "tol",
+          "epsilon",
+          "msg",
+        ):
+          self.error(
+            f"Unknown named argument '{a.name}' for '{member}'.", node=a
+          )
+      pos = [entry for entry in visited if entry[0].name is None]
+      a_entry = next(
+        ((a, t) for a, t in visited if a.name in ("actual", "a")),
+        pos[0] if len(pos) >= 1 else None,
+      )
+      b_entry = next(
+        ((a, t) for a, t in visited if a.name in ("expected", "b")),
+        pos[1] if len(pos) >= 2 else None,
+      )
+      tol_entry = next(
+        ((a, t) for a, t in visited if a.name in ("tol", "epsilon")),
+        pos[2] if len(pos) >= 3 else None,
+      )
+      msg_entry = next(
+        ((a, t) for a, t in visited if a.name == "msg"),
+        pos[3] if len(pos) >= 4 else None,
+      )
+      for label, entry in (("actual", a_entry), ("expected", b_entry)):
+        if entry is not None and not _is_numeric(entry[1]):
+          self.error(
+            f"'{member}' {label} argument expects 'float', got '{entry[1]}'.",
+            node=entry[0].expr,
+          )
+      if tol_entry is not None and not _is_numeric(tol_entry[1]):
+        self.error(
+          f"'{member}' tolerance argument expects 'float', "
+          f"got '{tol_entry[1]}'.",
+          node=tol_entry[0].expr,
+        )
+      _check_msg(msg_entry)
+      return VOID_TYPE
+
+    if member == "fail":
+      if len(visited) > 1:
+        self.error(
+          f"'fail' takes at most 1 argument, got {len(visited)}.",
+          node=call_node,
+        )
+      for a, _ in visited:
+        if a.name is not None and a.name != "msg":
+          self.error(f"Unknown named argument '{a.name}' for 'fail'.", node=a)
+      msg_entry = visited[0] if visited else None
+      _check_msg(msg_entry)
+      return VOID_TYPE
 
     return VOID_TYPE
 
