@@ -63,6 +63,9 @@ function _pure_utf8.len(s)
 end
 
 function _pure_utf8.offset(s, n, i)
+  if _pure_utf8.len(s) == nil then
+    return nil
+  end
   local slen = #s
   if i == nil then
     i = (n >= 0) and 1 or (slen + 1)
@@ -123,10 +126,17 @@ local function _resolve_utf8()
   if _is_valid_utf8_lib(_G.utf8) then
     return _G.utf8 -- cov: ignore
   end
+  local loaded = package and package.loaded
+  local preload = package and package.preload
   for _, name in ipairs({"utf8", "lua-utf8"}) do
-    local ok, mod = pcall(require, name)
-    if ok and _is_valid_utf8_lib(mod) then
-      return mod -- cov: ignore
+    if loaded and _is_valid_utf8_lib(loaded[name]) then
+      return loaded[name] -- cov: ignore
+    end
+    if preload and type(preload[name]) == "function" then
+      local ok, mod = pcall(preload[name], name) -- cov: ignore
+      if ok and _is_valid_utf8_lib(mod) then -- cov: ignore
+        return mod -- cov: ignore
+      end -- cov: ignore
     end
   end
   return _pure_utf8

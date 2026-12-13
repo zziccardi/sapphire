@@ -326,7 +326,23 @@ class TestStdlibModules(unittest.TestCase):
 
     # Empty string sub
     self.assertEqual(py_utf8.sub("", 0, 1), "")
+    self.assertEqual(py_utf8.sub("\ud800", 0, 1), "")
     self.assertEqual(py_utf8.sub("café", 1, 4), "afé")
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      decoy = os.path.join(tmp_dir, "utf8.lua")
+      with open(decoy, "w", encoding="utf-8") as fh:
+        fh.write(
+          "return { len = function() return 999999 end,"
+          " offset = function() return 1 end }\n"
+        )
+      out = self._run_lua(f"""
+        package.path = {tmp_dir!r} .. "/?.lua;" .. package.path
+        local u = require("std.utf8")
+        assert(u.size("hello") == 5)
+        assert(u._pure_utf8.offset("\\255\\254", 1, 1) == nil)
+        print("OK")
+      """)
+      self.assertEqual(out, "OK")
 
   def _check_with_checker(self, code: str) -> TypeChecker:
     input_stream = InputStream(code)
