@@ -49,7 +49,7 @@ enumDeclaration
     ;
 
 enumMember
-    : IDENTIFIER (ASSIGN (INT_LIT | STRING_LIT))?
+    : IDENTIFIER (ASSIGN (SUB? INT_LIT | STRING_LIT))?
     ;
 
 typeParamList

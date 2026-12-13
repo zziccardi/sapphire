@@ -283,6 +283,8 @@ class ASTBuilder(SapphireVisitor):
     val = None
     if ctx.INT_LIT():
       val = int(ctx.INT_LIT().getText())
+      if ctx.SUB():
+        val = -val
     elif ctx.STRING_LIT():
       raw_str = ctx.STRING_LIT().getText()
       val = raw_str[1:-1]

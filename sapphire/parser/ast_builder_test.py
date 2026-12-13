@@ -1356,6 +1356,52 @@ class TestASTBuilder(unittest.TestCase):
     self.assertIsInstance(call_expr.callee, MemberAccessNode)
     self.assertEqual(call_expr.callee.member, "get_x")
 
+  def test_pg12_negative_enum_values(self):
+    """PG-12: Negative integer enum values parse and auto-increment cleanly."""
+    import subprocess
+    import sys
+
+    from sapphire.code_gen.lua_transpiler import LuaTranspiler
+    from sapphire.code_gen.python_transpiler import PythonTranspiler
+    from sapphire.cli.test_runner import find_lua_binary
+    from sapphire.semantics.type_checker import TypeChecker
+
+    src = (
+      "enum Err { Fail = -2, Warn, Ok }\n"
+      "func main() {\n"
+      "  let a = Err.Fail as int;\n"
+      "  let b = Err.Warn as int;\n"
+      "  let c = Err.Ok as int;\n"
+      "  let found = Err.from(-2);\n"
+      '  print(f"{a},{b},{c},{found != none}");\n'
+      "}\n"
+    )
+    ast = self._get_ast(src)
+    members = ast.declarations[0].members
+    self.assertEqual(members[0].value, -2)
+    self.assertIsNone(members[1].value)
+
+    checker = TypeChecker(source_content=src)
+    checker.check(ast)
+    py_code = PythonTranspiler(semantic_context=checker.context).transpile(ast)
+    py_res = subprocess.run(
+      [sys.executable, "-c", py_code],
+      capture_output=True,
+      text=True,
+      check=True,
+    )
+    self.assertEqual(py_res.stdout.strip(), "-2,-1,0,true")
+    lua_bin = find_lua_binary()
+    if lua_bin:
+      lua_code = LuaTranspiler(semantic_context=checker.context).transpile(ast)
+      lua_res = subprocess.run(
+        [lua_bin, "-e", lua_code],
+        capture_output=True,
+        text=True,
+        check=True,
+      )
+      self.assertEqual(lua_res.stdout.strip(), "-2,-1,0,true")
+
 
 if __name__ == "__main__":
   unittest.main()
