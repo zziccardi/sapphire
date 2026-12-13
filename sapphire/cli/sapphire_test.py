@@ -1095,6 +1095,39 @@ class SapphireCLITest(unittest.TestCase):
           watched,
         )
 
+  def test_find_lua_binary_preference_and_fallbacks(self):
+    """Verifies luajit > lua5.1 > lua preference and lua5.1 fallback paths."""
+    from sapphire.cli.sapphire import _find_lua_binary
+
+    with patch(
+      "shutil.which",
+      side_effect=lambda name: {
+        "lua": "/usr/bin/lua",
+        "lua5.1": "/usr/bin/lua5.1",
+        "luajit": "/usr/bin/luajit",
+      }.get(name),
+    ):
+      self.assertEqual(_find_lua_binary(), "/usr/bin/luajit")
+
+    with patch(
+      "shutil.which",
+      side_effect=lambda name: {
+        "lua": "/usr/bin/lua",
+        "lua5.1": "/usr/bin/lua5.1",
+      }.get(name),
+    ):
+      self.assertEqual(_find_lua_binary(), "/usr/bin/lua5.1")
+
+    with (
+      patch("shutil.which", return_value=None),
+      patch(
+        "os.path.isfile",
+        side_effect=lambda p: p in ("/usr/bin/lua5.1", "/usr/bin/lua"),
+      ),
+      patch("os.access", return_value=True),
+    ):
+      self.assertEqual(_find_lua_binary(), "/usr/bin/lua5.1")
+
 
 if __name__ == "__main__":
   unittest.main()

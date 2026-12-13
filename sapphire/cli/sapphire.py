@@ -202,25 +202,10 @@ def _find_love_binary() -> str | None:
 
 
 def _find_lua_binary() -> str | None:
-  """Locates Lua interpreter across PATH and standard OS installation paths."""
-  binary = (
-    shutil.which("lua") or shutil.which("luajit") or shutil.which("lua5.1")
-  )
-  if binary:
-    return binary
+  """Locates a Lua 5.1-compatible interpreter across PATH and standard paths."""
+  from sapphire.cli.test_runner import find_lua_binary
 
-  candidates = [
-    "/opt/homebrew/bin/lua",
-    "/opt/homebrew/bin/luajit",
-    "/usr/local/bin/lua",
-    "/usr/local/bin/luajit",
-    "/usr/bin/lua",
-  ]
-  for candidate in candidates:
-    if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-      return candidate
-
-  return None
+  return find_lua_binary()
 
 
 def run_command(args):

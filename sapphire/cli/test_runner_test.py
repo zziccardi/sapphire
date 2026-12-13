@@ -517,7 +517,7 @@ func test_bare_fail() {
     from sapphire.cli.test_runner import find_lua_binary
     with patch("shutil.which", return_value=None):
       with patch("os.path.isfile", return_value=True), patch("os.access", return_value=True):
-        self.assertEqual(find_lua_binary(), "/opt/homebrew/bin/lua")
+        self.assertEqual(find_lua_binary(), "/opt/homebrew/bin/luajit")
 
       with patch("os.path.isfile", return_value=False):
         self.assertIsNone(find_lua_binary())

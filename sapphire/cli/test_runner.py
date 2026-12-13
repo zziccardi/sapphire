@@ -163,18 +163,22 @@ def get_source_line(sp_file: str, lineno: int) -> str | None:
 
 
 def find_lua_binary() -> str | None:
-  """Locates Lua interpreter across PATH and standard OS installation paths."""
+  """Locates a Lua 5.1-compatible interpreter across PATH and standard paths."""
   binary = (
-    shutil.which("lua") or shutil.which("luajit") or shutil.which("lua5.1")
+    shutil.which("luajit") or shutil.which("lua5.1") or shutil.which("lua")
   )
   if binary:
     return binary
 
   candidates = [
-    "/opt/homebrew/bin/lua",
     "/opt/homebrew/bin/luajit",
-    "/usr/local/bin/lua",
+    "/opt/homebrew/bin/lua5.1",
     "/usr/local/bin/luajit",
+    "/usr/local/bin/lua5.1",
+    "/usr/bin/luajit",
+    "/usr/bin/lua5.1",
+    "/opt/homebrew/bin/lua",
+    "/usr/local/bin/lua",
     "/usr/bin/lua",
   ]
   for candidate in candidates:
