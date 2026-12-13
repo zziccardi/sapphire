@@ -152,10 +152,17 @@ class TestPhase4CodegenAndCollectionIntrinsics(unittest.TestCase):
     """)
 
   def _run_lua(self, source: str) -> None:
+    import shutil
     import subprocess
     import tempfile
 
     from sapphire.code_gen.lua_transpiler import LuaTranspiler
+
+    lua_bin = (
+      shutil.which("lua5.1") or shutil.which("luajit") or shutil.which("lua")
+    )
+    if lua_bin is None:
+      self.skipTest("No Lua 5.1 / LuaJIT interpreter available")
 
     ast = parse_source(source)
     checker = TypeChecker(source_content=source)
@@ -166,7 +173,7 @@ class TestPhase4CodegenAndCollectionIntrinsics(unittest.TestCase):
       lua_path = tf.name
     try:
       res = subprocess.run(
-        ["luajit", lua_path],
+        [lua_bin, lua_path],
         capture_output=True,
         text=True,
         check=False,
