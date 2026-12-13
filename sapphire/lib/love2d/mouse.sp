@@ -17,5 +17,5 @@ trait Mouse {
   static func setVisible(visible: bool);
   static func isVisible(): bool;
   static func newCursor(filename: String, hotx: int = 0, hoty: int = 0): Cursor;
-  static func setCursor(cursor: Cursor);
+  static func setCursor(cursor: Cursor? = none);
 }

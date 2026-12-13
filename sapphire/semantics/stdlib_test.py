@@ -751,3 +751,21 @@ class TestStdlibModules(unittest.TestCase):
       print("OK")
     """)
     self.assertEqual(out, "OK")
+
+  def test_love2d_mouse_set_cursor_optional(self):
+    code = """
+    import lib.love2d.love2d;
+    @extern var love: love2d.LoveEngine;
+
+    func demo() {
+      let cur = love.mouse.newCursor("arrow.png");
+      love.mouse.setCursor(cur);
+      love.mouse.setCursor(none);
+      love.mouse.setCursor();
+    }
+    """
+    ast = self._parse_and_check(code)
+    lua_code = LuaTranspiler().transpile(ast)
+    self.assertIn("love.mouse.setCursor(cur)", lua_code)
+    self.assertIn("love.mouse.setCursor(nil)", lua_code)
+    self.assertIn("love.mouse.setCursor()", lua_code)

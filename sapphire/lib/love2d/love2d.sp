@@ -1,6 +1,5 @@
 // Sapphire Love2D master binding header
 
-import lib.love2d.enums;
 import lib.love2d.event;
 import lib.love2d.graphics;
 import lib.love2d.joystick;
