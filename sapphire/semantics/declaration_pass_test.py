@@ -386,6 +386,21 @@ class TestDeclarationPass(unittest.TestCase):
           TypeChecker(source_content=src).check(_parse_program(src))
         self.assertIn("E_DUPLICATE_SYMBOL", str(ctx.exception))
 
+  def test_pg20_type_aliases_in_traits_and_forward_funcs(self):
+    """PG-20: Module type aliases resolve in traits, forward funcs, and chains."""
+    src = """
+    func use_forward(a: ChainedAlias): int { return a.x; }
+    trait Consumer { func take(a: Alias): int; }
+    struct Foo { var x: int = 1; }
+    let ChainedAlias = Alias;
+    let Alias = Foo;
+    func main() {
+      let f = ChainedAlias { x = 42 };
+      let _ = use_forward(f);
+    }
+    """
+    TypeChecker(source_content=src).check(_parse_program(src))
+
 
 if __name__ == "__main__":
   unittest.main()

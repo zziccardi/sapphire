@@ -1069,17 +1069,95 @@ class DeclarationPass:
       elif isinstance(decl, EnumDeclNode):
         DeclarationPass._declare_enum_global(checker, decl)
 
-    # Pass 1b: Register traits (now able to reference all structs/enums).
+    # Pass 1a.5: Pre-register module-level type aliases (`let Alias = Type;`)
+    # in a fixed-point loop so traits, forward functions, and chained aliases
+    # (`let B = A; let A = Foo;`) all resolve cleanly (PG-20).
+    registered_var_slots: set[tuple[int, int]] = set()
+    alias_progress = True
+    while alias_progress:
+      alias_progress = False
+      for decl in valid_decls:
+        if not isinstance(decl, VarDeclNode):
+          continue
+        if any(a.name == "extern" for a in decl.annotations):
+          continue
+        if not decl.exprs:
+          continue
+        for i, name in enumerate(decl.names):
+          slot = (id(decl), i)
+          if slot in registered_var_slots or i >= len(decl.exprs):
+            continue
+          expr_node = decl.exprs[i]
+          val_t = None
+          if isinstance(expr_node, MemberAccessNode) and isinstance(
+            expr_node.receiver, IdentifierNode
+          ):
+            mod_sym = checker.symbol_table.lookup(expr_node.receiver.name)
+            if isinstance(mod_sym, ModuleSymbol):
+              exp = mod_sym.lookup_export(expr_node.member)
+              if isinstance(exp, Type):
+                val_t = exp
+              elif isinstance(
+                exp, (StructSymbol, EnumSymbol, TraitSymbol)
+              ) or (isinstance(exp, VariableSymbol) and exp.is_type_alias):
+                val_t = exp.symbol_type
+          elif isinstance(expr_node, IdentifierNode):
+            exp_sym = checker.symbol_table.lookup(expr_node.name)
+            if isinstance(
+              exp_sym, (StructSymbol, EnumSymbol, TraitSymbol)
+            ) or (
+              isinstance(exp_sym, VariableSymbol) and exp_sym.is_type_alias
+            ):
+              val_t = exp_sym.symbol_type
+            else:
+              exp_t = checker.symbol_table.lookup_type(expr_node.name)
+              if isinstance(exp_t, Type):
+                val_t = exp_t
+          if val_t is not None:
+            registered_var_slots.add(slot)
+            if checker.symbol_table.lookup_current_scope(
+              name
+            ) or checker.symbol_table.lookup_type(name):
+              checker.error(
+                f"Redefinition of identifier '{name}'.",
+                node=decl,
+                code="E_DUPLICATE_SYMBOL",
+              )
+              continue
+            if decl.is_mutable:
+              checker.error(
+                f"Type alias '{name}' cannot be declared mutable with 'var'; "
+                "use 'let' instead.",
+                node=decl,
+              )
+              continue
+            sym = VariableSymbol(name, val_t, False)
+            sym.from_declare_globals = True
+            sym.is_type_alias = True
+            sym.is_constant_expr = True
+            checker.symbol_table.define_type(name, val_t)
+            checker.symbol_table.define(name, sym)
+            alias_progress = True
+
+    # Pass 1b: Register traits (now able to reference all structs/enums/aliases).
     for decl in valid_decls:
       if isinstance(decl, TraitDeclNode):
         DeclarationPass._declare_trait_global(checker, decl)
 
-    # Pass 1c: Register module variables, function signatures, and validate
-    # impl method parameter types.
+    # Pass 1b.5: Register remaining module variables (including @extern globals
+    # and aliases to traits declared in Pass 1b) before function signatures.
     for decl in valid_decls:
       if isinstance(decl, VarDeclNode):
+        if all(
+          (id(decl), idx) in registered_var_slots
+          for idx in range(len(decl.names))
+        ):
+          continue
         DeclarationPass._declare_var_global(checker, decl)
-      elif isinstance(decl, FuncDeclNode):
+
+    # Pass 1c: Register function signatures and validate impl method parameters.
+    for decl in valid_decls:
+      if isinstance(decl, FuncDeclNode):
         DeclarationPass._declare_func_global(checker, decl)
       elif isinstance(decl, ImplBlockNode):
         DeclarationPass._validate_unique_type_params(
