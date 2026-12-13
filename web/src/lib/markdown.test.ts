@@ -82,6 +82,12 @@ describe('markdown helpers', () => {
     expect(rewriteMarkdownHref('../samples/overview.sp')).toBe(
       'https://github.com/zziccardi/sapphire/blob/main/samples/overview.sp',
     );
+    expect(rewriteMarkdownHref('../sapphire/lsp/README.md')).toBe(
+      'https://github.com/zziccardi/sapphire/blob/main/sapphire/lsp/README.md',
+    );
+    expect(rewriteMarkdownHref('../sapphire/lsp/README.md#architecture')).toBe(
+      'https://github.com/zziccardi/sapphire/blob/main/sapphire/lsp/README.md#architecture',
+    );
     expect(rewriteMarkdownHref('javascript:alert(1)')).toBe('#');
     expect(rewriteMarkdownHref('  JaVaScRiPt:alert(1)')).toBe('#');
 

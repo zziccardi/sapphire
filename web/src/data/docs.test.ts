@@ -137,7 +137,7 @@ describe('documentation registry', () => {
         if (href.startsWith('http://') || href.startsWith('https://') || href.startsWith('mailto:')) {
           continue;
         }
-        if (/\.py($|#)|\.sp($|#)/.test(href)) {
+        if (/\.py($|#)|\.sp($|#)|\.md($|#)|^\.\.\//.test(href)) {
           unrewrittenLinks.push(`${file}: ${href}`);
         }
         if (href.startsWith('#')) {
