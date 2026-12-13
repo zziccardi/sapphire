@@ -31,7 +31,18 @@ def parse_antlr_grammar():
   matches = rule_pattern.findall(content)
 
   control_words = set()
-  types = {"void", "String"}  # Built-in types not declared as lexer keyword tokens
+  # Built-in types not declared as lexer keyword tokens
+  types = {
+      "void",
+      "String",
+      "Arena",
+      "Ref",
+      "SharedRef",
+      "WeakRef",
+      "Dynamic",
+      "Coroutine",
+      "Range",
+  }
   constants = set()
 
   modifier_words = {
@@ -41,7 +52,7 @@ def parse_antlr_grammar():
   constant_words = {"true", "false", "none", "self"}
 
   for _, val in matches:
-    if not val.isalnum():
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", val):
       continue
     if val in modifier_words:
       continue
@@ -74,11 +85,20 @@ def main(quiet: bool = False):
           {"include": "#comments"},
           {"include": "#strings"},
           {"include": "#numbers"},
+          {"include": "#annotations"},
           {"include": "#keywords"},
           {"include": "#types"},
           {"include": "#identifiers"}
       ],
       "repository": {
+          "annotations": {
+              "patterns": [
+                  {
+                      "name": "storage.type.annotation.sapphire",
+                      "match": "@[a-zA-Z_][a-zA-Z0-9_]*\\b"
+                  }
+              ]
+          },
           "comments": {
               "patterns": [
                   {
@@ -96,7 +116,7 @@ def main(quiet: bool = False):
               "patterns": [
                   {
                       "name": "string.interpolated.sapphire",
-                      "begin": "f\"",
+                      "begin": "(?<![a-zA-Z0-9_])f\"",
                       "beginCaptures": {
                           "0": {"name": "punctuation.definition.string.begin.sapphire"}
                       },
@@ -120,6 +140,7 @@ def main(quiet: bool = False):
                                   "0": {"name": "punctuation.section.interpolation.end.sapphire"}
                               },
                               "patterns": [
+                                  {"include": "#comments"},
                                   {"include": "#interpolation-braces"},
                                   {"include": "#strings"},
                                   {"include": "#numbers"},
@@ -147,6 +168,7 @@ def main(quiet: bool = False):
               "begin": "\\{",
               "end": "\\}",
               "patterns": [
+                  {"include": "#comments"},
                   {"include": "#interpolation-braces"},
                   {"include": "#strings"},
                   {"include": "#numbers"},
