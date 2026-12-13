@@ -372,6 +372,20 @@ class TestDeclarationPass(unittest.TestCase):
       self.assertNotIn(os.path.abspath(leaf_sp), DeclarationPass._module_cache)
       self.assertNotIn(os.path.abspath(mid_sp), DeclarationPass._module_cache)
 
+  def test_pg16_builtin_shadowing_rejected(self):
+    """PG-16: Import aliases, lets, and funcs cannot shadow built-in types/funcs."""
+    cases = [
+      'import std.math as String;\nfunc main() { let s: String = "hi"; }',
+      'import std.math as print;\nfunc main() { print("hi"); }',
+      "let String = 1;\nfunc main() {}",
+      "func Arena() {}\nfunc main() {}",
+    ]
+    for src in cases:
+      with self.subTest(src=src):
+        with self.assertRaises(SemanticError) as ctx:
+          TypeChecker(source_content=src).check(_parse_program(src))
+        self.assertIn("E_DUPLICATE_SYMBOL", str(ctx.exception))
+
 
 if __name__ == "__main__":
   unittest.main()

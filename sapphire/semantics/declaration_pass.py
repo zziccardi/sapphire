@@ -674,10 +674,19 @@ class DeclarationPass:
         seen_import_names[module_name] = imp.path
 
         existing = checker.symbol_table.lookup_current_scope(module_name)
+        existing_type = checker.symbol_table.lookup_type(module_name)
         is_predefined = existing is not None and isinstance(
           existing, ModuleSymbol
         )
         if not is_predefined:
+          if existing is not None or existing_type is not None:
+            checker.error(
+              f"Redefinition of identifier '{module_name}': conflicts with "
+              "existing symbol or built-in type.",
+              node=imp,
+              code="E_DUPLICATE_SYMBOL",
+            )
+            continue
           mod_sym = ModuleSymbol(module_name, imp.path)
           checker.symbol_table.define(module_name, mod_sym)
           checker.symbol_table.define_type(module_name, ModuleType(imp.path))
@@ -874,8 +883,14 @@ class DeclarationPass:
   def _declare_var_global(checker: Any, decl: VarDeclNode) -> None:
     """Pre-registers @extern globals and type-alias module bindings."""
     for i, name in enumerate(decl.names):
-      if checker.symbol_table.lookup_current_scope(name):
-        checker.error(f"Redefinition of identifier '{name}'.", node=decl)
+      if checker.symbol_table.lookup_current_scope(
+        name
+      ) or checker.symbol_table.lookup_type(name):
+        checker.error(
+          f"Redefinition of identifier '{name}'.",
+          node=decl,
+          code="E_DUPLICATE_SYMBOL",
+        )
         continue
       if any(a.name == "extern" for a in decl.annotations):
         if decl.exprs:
@@ -950,8 +965,14 @@ class DeclarationPass:
 
   @staticmethod
   def _declare_func_global(checker: Any, decl: FuncDeclNode) -> None:
-    if checker.symbol_table.lookup_current_scope(decl.name):
-      checker.error(f"Redefinition of identifier '{decl.name}'.", node=decl)
+    if checker.symbol_table.lookup_current_scope(
+      decl.name
+    ) or checker.symbol_table.lookup_type(decl.name):
+      checker.error(
+        f"Redefinition of identifier '{decl.name}'.",
+        node=decl,
+        code="E_DUPLICATE_SYMBOL",
+      )
       return
     DeclarationPass._validate_unique_type_params(checker, decl.type_params, decl)
     DeclarationPass.validate_parameter_defaults(checker, decl.parameters)
