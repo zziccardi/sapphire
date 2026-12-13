@@ -74,8 +74,9 @@ release announcement.
   tests, `@extern`/`@export` host interop, Source Map v3 (`.lua.map`), runtime
   stack-trace demangling (including Love2D crash overlay), and `--dev` live
   hot-reloading with `@on_reload` hooks.
-* Experimental LLVM IR backend (`sapphire-lang[llvm]`) for primitives,
-  functions, stack locals, arithmetic, and basic structs.
+* Experimental LLVM IR prototype (`sapphire-lang[llvm]`, opt-in Python API
+  import, not exposed via CLI `-t`) for primitives, functions, stack locals,
+  arithmetic, and basic structs.
 * Cross-backend standard library (`sapphire/lib/std/`) and Love2D host bindings
   (`sapphire/lib/love2d/`).
 * Unified `sapphire` CLI (`run`, `build`, `check`, `test`, `explain`, `lsp`,
