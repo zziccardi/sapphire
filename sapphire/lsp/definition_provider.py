@@ -38,6 +38,8 @@ from sapphire.parser.ast import (
   ImplBlockNode,
   ImplMemberNode,
   ImportStmtNode,
+  LambdaNode,
+  MatchExprNode,
   MemberAccessNode,
   MoveNode,
   ParameterNode,
@@ -120,6 +122,51 @@ def _line_in_node_span(node: ASTNode, line: int) -> bool:
   return True
 
 
+def _find_decl_in_expr(node: Any, name: str, line: int) -> ASTNode | None:
+  """Searches enclosing match arms and lambda parameters/bodies for *name*."""
+  if not isinstance(node, ASTNode) or not _line_in_node_span(node, line):
+    return None
+  if isinstance(node, MatchExprNode):
+    for case in node.cases:
+      body = case.body
+      if isinstance(body, BlockNode) and _line_in_node_span(body, line):
+        nested = _find_decl_in_stmts(body.statements, name, line)
+        if nested is not None:
+          return nested
+      else:
+        nested = _find_decl_in_expr(body, name, line)
+        if nested is not None:
+          return nested
+    return _find_decl_in_expr(node.subject, name, line)
+  if isinstance(node, LambdaNode):
+    body = node.body
+    if isinstance(body, BlockNode) and _line_in_node_span(body, line):
+      nested = _find_decl_in_stmts(body.statements, name, line)
+      if nested is not None:
+        return nested
+    else:
+      nested = _find_decl_in_expr(body, name, line)
+      if nested is not None:
+        return nested
+    for p in node.parameters:
+      if p.name == name:
+        return p
+    return None
+  if isinstance(node, BlockNode):
+    return _find_decl_in_stmts(node.statements, name, line)
+  for _, val in node.iter_fields():
+    if isinstance(val, ASTNode):
+      res = _find_decl_in_expr(val, name, line)
+      if res is not None:
+        return res
+    elif isinstance(val, list):
+      for item in val:
+        res = _find_decl_in_expr(item, name, line)
+        if res is not None:
+          return res
+  return None
+
+
 def _find_decl_in_stmts(
   stmts: Sequence[ASTNode], name: str, line: int
 ) -> ASTNode | None:
@@ -130,6 +177,11 @@ def _find_decl_in_stmts(
     if st_start is not None and st_start > line:
       continue
     if isinstance(stmt, VarDeclNode):
+      if _line_in_node_span(stmt, line):
+        for expr in stmt.exprs:
+          nested_expr = _find_decl_in_expr(expr, name, line)
+          if nested_expr is not None:
+            return nested_expr
       if stmt.name == name or name in stmt.names:
         found_in_block = stmt
     elif isinstance(stmt, GuardStmtNode):
@@ -196,6 +248,10 @@ def _find_decl_in_stmts(
       nested_found = _find_decl_in_stmts(nested, name, line)
       if nested_found is not None:
         return nested_found
+    elif _line_in_node_span(stmt, line):
+      nested_expr = _find_decl_in_expr(stmt, name, line)
+      if nested_expr is not None:
+        return nested_expr
   return found_in_block
 
 

@@ -32,6 +32,8 @@ from sapphire.parser.ast import (
   IfNode,
   ImplBlockNode,
   ImportStmtNode,
+  LambdaNode,
+  MatchExprNode,
   MemberAccessNode,
   ParameterNode,
   ProgramNode,
@@ -157,6 +159,46 @@ def _node_binding_name(node: ASTNode) -> str | None:
   return None
 
 
+def _collect_expr_locals(
+  node: Any,
+  line: int,
+  node_types: dict,
+  add_item: Callable[[str, int, str], None],
+) -> None:
+  """Collects locals/params inside enclosing match arms and lambdas."""
+  if not isinstance(node, ASTNode) or not _line_in_node_span(node, line):
+    return
+  if isinstance(node, MatchExprNode):
+    _collect_expr_locals(node.subject, line, node_types, add_item)
+    for case in node.cases:
+      body = case.body
+      if isinstance(body, BlockNode) and _line_in_node_span(body, line):
+        _collect_block_stmt_locals(body.statements, line, node_types, add_item)
+      else:
+        _collect_expr_locals(body, line, node_types, add_item)
+    return
+  if isinstance(node, LambdaNode):
+    for p in node.parameters:
+      ptype = node_types.get(p)
+      type_str = f": {ptype}" if ptype else ""
+      add_item(p.name, 6, f"(parameter) {p.name}{type_str}")
+    body = node.body
+    if isinstance(body, BlockNode) and _line_in_node_span(body, line):
+      _collect_block_stmt_locals(body.statements, line, node_types, add_item)
+    else:
+      _collect_expr_locals(body, line, node_types, add_item)
+    return
+  if isinstance(node, BlockNode):
+    _collect_block_stmt_locals(node.statements, line, node_types, add_item)
+    return
+  for _, val in node.iter_fields():
+    if isinstance(val, ASTNode):
+      _collect_expr_locals(val, line, node_types, add_item)
+    elif isinstance(val, list):
+      for item in val:
+        _collect_expr_locals(item, line, node_types, add_item)
+
+
 def _collect_block_stmt_locals(
   stmts: Sequence[ASTNode],
   line: int,
@@ -179,6 +221,9 @@ def _collect_block_stmt_locals(
         )
         type_str = f": {vtype}" if vtype else ""
         add_item(v_name, 6, f"(variable) {v_name}{type_str}")
+      if _line_in_node_span(stmt, line):
+        for expr in stmt.exprs:
+          _collect_expr_locals(expr, line, node_types, add_item)
     elif isinstance(stmt, GuardStmtNode):
       else_block = stmt.else_block
       if else_block is not None and _line_in_node_span(else_block, line):
@@ -235,6 +280,8 @@ def _collect_block_stmt_locals(
         else (stmt.block.statements if stmt.block is not None else [])
       )
       _collect_block_stmt_locals(nested, line, node_types, add_item)
+    elif _line_in_node_span(stmt, line):
+      _collect_expr_locals(stmt, line, node_types, add_item)
 
 
 def get_scope_completion_items(

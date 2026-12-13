@@ -671,6 +671,74 @@ class TestSignatureProvider(unittest.TestCase):
     self.assertIn("math", by_label)
     self.assertEqual(by_label["math"].kind, 9)
 
+  def test_match_arm_and_lambda_locals_definition_and_completion(self):
+    from lsprotocol.types import DefinitionParams
+
+    from sapphire.lsp.definition_provider import DefinitionProvider
+
+    uri = "file:///match_lambda.sp"
+    code = (
+      "struct Item { var id: int = 1; }\n"
+      "func demo(n: int) {\n"
+      "  match n {\n"
+      "    1 -> {\n"
+      "      let it = Item { id = 1 };\n"
+      "      let v = it.id;\n"
+      "    },\n"
+      "    ... -> {},\n"
+      "  }\n"
+      "  let fn = (p: Item) -> {\n"
+      "    let w = p.id;\n"
+      "  };\n"
+      "}\n"
+    )
+    ls = _make_ls(uri, code)
+    lines = code.splitlines()
+
+    # Definition on `it` inside match arm (line 5) -> line 4
+    def_it = DefinitionProvider.provide_definition(
+      ls,
+      DefinitionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=5, character=lines[5].index("it.id")),
+      ),
+    )
+    self.assertIsNotNone(def_it)
+    assert def_it is not None
+    self.assertEqual(def_it.range.start.line, 4)
+
+    # Definition on `p` inside lambda (line 10) -> line 9
+    def_p = DefinitionProvider.provide_definition(
+      ls,
+      DefinitionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=10, character=lines[10].index("p.id")),
+      ),
+    )
+    self.assertIsNotNone(def_p)
+    assert def_p is not None
+    self.assertEqual(def_p.range.start.line, 9)
+
+    # Scope completion inside match arm includes `it`
+    comp_match = CompletionProvider.provide_completion(
+      ls,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=5, character=6),
+      ),
+    )
+    self.assertIn("it", [i.label for i in comp_match.items])
+
+    # Scope completion inside lambda includes `p`
+    comp_lam = CompletionProvider.provide_completion(
+      ls,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=10, character=4),
+      ),
+    )
+    self.assertIn("p", [i.label for i in comp_lam.items])
+
 
 if __name__ == "__main__":
   unittest.main()
