@@ -63,6 +63,15 @@ class TestStdlibModules(unittest.TestCase):
     py_os.set_env("SP_UNIT_KEY", "unit_val")
     self.assertEqual(py_os.get_env("SP_UNIT_KEY"), "unit_val")
     self.assertIsNone(py_os.get_env("SP_NONEXISTENT_KEY_XYZ"))
+    self.assertIsNone(py_os.get_env("PATH\0foo"))
+    self.assertIsNone(py_os.get_env(""))
+    out = self._run_lua("""
+      local os_mod = require("std.os")
+      assert(os_mod.get_env("PATH\\0foo") == nil)
+      assert(os_mod.get_env("") == nil)
+      print("OK")
+    """)
+    self.assertEqual(out, "OK")
     with self.assertRaises(SystemExit):
       py_os.exit(42)
 
