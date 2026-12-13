@@ -2093,6 +2093,24 @@ func main() {
       self.assertNotEqual(res.returncode, 0)
       self.assertIn("must not be zero", res.stderr)
 
+  def test_compound_map_index_eval_order_parity(self):
+    """Compound map index assignment evaluates base -> key -> rhs left-to-right (LUA-21)."""
+    code = """
+    var log: [String] = [];
+    var arr: [[String: int]] = [{"a": 10}];
+    func get_idx(): int { log.push("arr"); return 0; }
+    func get_key(): String { log.push("key"); return "a"; }
+    func get_val(): int { log.push("val"); return 5; }
+    func run_test(): String {
+      arr[get_idx()][get_key()] += get_val();
+      return f"{arr[0]["a"]}|{log.join(",")}";
+    }
+    export { run_test }
+    """
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(py_val, "15|arr,key,val")
+
 
 if __name__ == "__main__":
   unittest.main()

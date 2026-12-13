@@ -743,13 +743,18 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
       arr_tmp = self._next_temp_name("_carr")
       idx_tmp = self._next_temp_name("_cidx")
       if self._is_map_expr(node.target.array):
+        map_tmp = self._next_temp_name("_cmap")
         val_tmp = self._next_temp_name("_cval")
+        self.emit(f"local {map_tmp} = ")
+        self.visit(node.target.array)
+        self.newline()
         self.emit(f"local {idx_tmp} = ")
         self.visit(node.target.index)
         self.newline()
-        self.emit(f"local {arr_tmp}, {val_tmp} = _SP_RT._sapphire_map_ref(")
-        self.visit(node.target.array)
-        self.emit(f", {idx_tmp})")
+        self.emit(
+          f"local {arr_tmp}, {val_tmp} = "
+          f"_SP_RT._sapphire_map_ref({map_tmp}, {idx_tmp})"
+        )
         self.newline()
         self.emit(f"{arr_tmp}[{idx_tmp}] = ")
         self._emit_compound_rhs(val_tmp, node, op_helper, is_str_concat)
