@@ -119,6 +119,44 @@ class TestErrorCodes(unittest.TestCase):
     self.assertIn("Example:", rendered)
     self.assertIn("docs/ownership.md#", rendered)
 
+  def test_pg9_ignores_quoted_identifiers_and_uses_word_boundaries(self):
+    """PG-9: User identifiers and hints do not trigger wrong error codes."""
+    from sapphire.semantics.type_checker import SemanticError, TypeChecker
+
+    cases = [
+      ("func main() { let x = battle_arena; }", ErrorCode.E_UNDEFINED_SYMBOL),
+      (
+        "func main() { let arena_id = 1; let arena_id = 2; }",
+        ErrorCode.E_DUPLICATE_SYMBOL,
+      ),
+      ("func main() { let x = escape_key; }", ErrorCode.E_UNDEFINED_SYMBOL),
+      (
+        "struct Protocol {}\nfunc main() { let p: Protocol = 123; }",
+        ErrorCode.E_TYPE_MISMATCH,
+      ),
+      (
+        "struct VanillaCake {}\n"
+        "func main() { let c = VanillaCake {}; let x = c.flavor; }",
+        ErrorCode.E_INVALID_MEMBER,
+      ),
+      (
+        "func main() { let m: int = match true { true -> {}, false -> 1 }; }",
+        ErrorCode.E_INVALID_CONTROL_FLOW,
+      ),
+      (
+        "struct Node<T> { var next: Node<T>?; }\n"
+        "func main() { let n: Node<int>? = none; }",
+        ErrorCode.E_INVALID_STRUCT,
+      ),
+    ]
+    for source, expected_code in cases:
+      with self.subTest(expected_code=expected_code, source=source):
+        ast = parse_source(source)
+        checker = TypeChecker(source_content=source)
+        with self.assertRaises(SemanticError):
+          checker.check(ast)
+        self.assertEqual(checker.diagnostics[0].code, expected_code)
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -1,5 +1,6 @@
 """Centralized catalog of stable Sapphire compiler diagnostic codes."""
 
+import re
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -531,6 +532,20 @@ def format_error_explanation(code: str) -> str | None:
   return "\n".join(lines)
 
 
+_QUOTED_NON_KEYWORD_RE = re.compile(r"'(?!break'|continue')[^']*'")
+
+
+def _compile_rule_pattern(needles: tuple[str, ...]) -> re.Pattern[str]:
+  """Compiles needle strings into a single regex with word boundaries."""
+  parts: list[str] = []
+  for needle in needles:
+    escaped = re.escape(needle)
+    prefix = r"\b" if needle and needle[0].isalnum() else ""
+    suffix = r"\b" if needle and needle[-1].isalnum() else ""
+    parts.append(f"{prefix}{escaped}{suffix}")
+  return re.compile("|".join(parts))
+
+
 _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
   (
     ("use of moved", "after move", "moved value", "cannot move variable"),
@@ -575,7 +590,6 @@ _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
     ("aliasing", "aliased", "mutable borrow", "mutably borrowed"),
     ErrorCode.E_BORROW_ALIAS,
   ),
-  (("arena",), ErrorCode.E_ARENA_ESCAPE),
   (
     (
       "borrowed local",
@@ -586,8 +600,8 @@ _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
     ),
     ErrorCode.E_BORROW_ESCAPE,
   ),
-  (("escape",), ErrorCode.E_ARENA_ESCAPE),
   (("exhaustive", "missing match arm"), ErrorCode.E_EXHAUSTIVENESS),
+  (("recursive struct", "infinite size"), ErrorCode.E_INVALID_STRUCT),
   (
     ("undefined", "not defined", "unknown identifier", "unknown type"),
     ErrorCode.E_UNDEFINED_SYMBOL,
@@ -596,21 +610,12 @@ _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
     ("already defined", "duplicate", "redeclared", "redefinition"),
     ErrorCode.E_DUPLICATE_SYMBOL,
   ),
+  (
+    ("no field", "no member", "no method", "has no attribute"),
+    ErrorCode.E_INVALID_MEMBER,
+  ),
   (("cannot cast struct", "up-cast", "upcast"), ErrorCode.E_NO_STRUCT_UPCAST),
   (("cannot cast",), ErrorCode.E_INVALID_CAST),
-  (
-    ("return ", "must return", "cannot return", "missing return"),
-    ErrorCode.E_INVALID_RETURN,
-  ),
-  (
-    ("'break'", "'continue'", "outside of loop", "guard "),
-    ErrorCode.E_INVALID_CONTROL_FLOW,
-  ),
-  (("coroutine", "yield", "resume"), ErrorCode.E_INVALID_COROUTINE),
-  (("trait", "impl "), ErrorCode.E_INVALID_TRAIT_IMPL),
-  (("proto", "clone"), ErrorCode.E_INVALID_PROTO),
-  (("import", "export", "module"), ErrorCode.E_INVALID_MODULE),
-  (("generic", "type argument", "type parameter"), ErrorCode.E_INVALID_GENERIC),
   (
     (
       "type mismatch",
@@ -621,6 +626,27 @@ _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
     ),
     ErrorCode.E_TYPE_MISMATCH,
   ),
+  (("arena", "escape"), ErrorCode.E_ARENA_ESCAPE),
+  (
+    ("return ", "must return", "cannot return", "missing return"),
+    ErrorCode.E_INVALID_RETURN,
+  ),
+  (
+    (
+      "'break'",
+      "'continue'",
+      "outside of loop",
+      "guard ",
+      "match case",
+      "match expression",
+    ),
+    ErrorCode.E_INVALID_CONTROL_FLOW,
+  ),
+  (("coroutine", "yield", "resume"), ErrorCode.E_INVALID_COROUTINE),
+  (("trait", "impl "), ErrorCode.E_INVALID_TRAIT_IMPL),
+  (("proto", "clone"), ErrorCode.E_INVALID_PROTO),
+  (("import", "export", "module"), ErrorCode.E_INVALID_MODULE),
+  (("generic", "type argument", "type parameter"), ErrorCode.E_INVALID_GENERIC),
   (
     (
       "expects ",
@@ -641,10 +667,6 @@ _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
     ErrorCode.E_ARITY_MISMATCH,
   ),
   (("optional", "coalesce", "unwrap", "nil"), ErrorCode.E_INVALID_OPTIONAL),
-  (
-    ("no field", "no member", "no method", "has no attribute"),
-    ErrorCode.E_INVALID_MEMBER,
-  ),
   (("not callable", "cannot call"), ErrorCode.E_INVALID_CALL),
   (("constant", "const "), ErrorCode.E_INVALID_CONST),
   (("array", "map", "index"), ErrorCode.E_INVALID_COLLECTION),
@@ -655,11 +677,15 @@ _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
   ),
 )
 
+_COMPILED_CLASSIFICATION_RULES: tuple[tuple[re.Pattern[str], ErrorCode], ...] = (
+  tuple((_compile_rule_pattern(needles), code) for needles, code in _CLASSIFICATION_RULES)
+)
+
 
 def classify_error_code(message: str) -> ErrorCode:
   """Infers a stable ErrorCode from a semantic error message."""
-  lowered = message.lower()
-  for needles, code in _CLASSIFICATION_RULES:
-    if any(needle in lowered for needle in needles):
+  sanitized = _QUOTED_NON_KEYWORD_RE.sub("''", message.lower())
+  for pattern, code in _COMPILED_CLASSIFICATION_RULES:
+    if pattern.search(sanitized):
       return code
   return ErrorCode.E_SEMANTIC
