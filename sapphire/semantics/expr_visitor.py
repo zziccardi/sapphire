@@ -754,8 +754,13 @@ class ExprVisitorMixin(_TypeCheckerBase):
         right_is_param = references_param(node.right)
 
         if node.op in ARITHMETIC_OPS and (left_is_param or right_is_param):
-          # The other operand tells us whether this is float or int.
+          # The other operand tells us whether this is String, float, or int.
           other = node.right if left_is_param else node.left
+          if node.op == "+" and (
+            isinstance(other, InterpolatedStringNode)
+            or (isinstance(other, LiteralNode) and other.lit_type == "string")
+          ):
+            return StringType()
           if isinstance(other, LiteralNode) and other.lit_type == "float":
             return PrimitiveType("float")
           return PrimitiveType("int")
@@ -781,6 +786,8 @@ class ExprVisitorMixin(_TypeCheckerBase):
         return scan(node.left) or scan(node.right)
 
       if isinstance(node, UnaryOpNode):
+        if node.op == "!" and references_param(node.expr):
+          return PrimitiveType("bool")
         if node.op in ("-", "+") and references_param(node.expr):
           return PrimitiveType("int")
         return scan(node.expr)

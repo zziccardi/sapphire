@@ -3137,6 +3137,23 @@ class TestSoundnessMatrix(unittest.TestCase):
       """
     )
 
+  def test_sem34_lambda_void_multi_return_and_param_inference(self):
+    """SEM-34: void block lambdas, multi-return lambdas, x -> !x, and x -> x + '!' compile."""
+    self._assert_compiles(
+      """
+      func main() {
+        let f1 = () -> void { return; };
+        let f2: () -> (int, String) = () -> { return 1, "a"; };
+        let f3 = x -> !x;
+        let f4 = x -> x + "!";
+        f1();
+        let a, b = f2();
+        let c: bool = f3(true);
+        let d: String = f4("hi");
+      }
+      """
+    )
+
 
 if __name__ == "__main__":
   unittest.main()
