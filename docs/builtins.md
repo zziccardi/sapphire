@@ -304,7 +304,9 @@ let unknown = LogLevel.from("DEBUG");  // none
 
 * **`slice(start: int, end: int? = none): String`**
 
-  Returns a 0-indexed half-open byte substring `[start, end)`. Negative indices wrap from the end of the string, and out-of-range bounds clamp safely.
+  Returns a 0-indexed half-open UTF-8 character (codepoint) substring
+  `[start, end)`. Negative indices wrap from the end of the string, and
+  out-of-range bounds clamp safely.
   ```sapphire
   let text = "hello world";
   let hello = text.slice(0, 5);   // "hello"
@@ -764,8 +766,7 @@ for role, title in user_roles {
 
 `Arena` is Sapphire's built-in memory-management structure. It provides
 scope-bound allocation and deterministic RAII (Resource Acquisition Is
-Initialization) deallocation for prototype objects (`proto`) and standard
-structures (`struct`).
+Initialization) bulk deallocation for prototype objects (`proto`).
 
 #### Type syntax and constructor
 
