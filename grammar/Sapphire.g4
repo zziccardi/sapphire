@@ -123,7 +123,7 @@ type
     ;
 
 collectionType
-    : LBRACKET keyType=type (COLON valType=type | SEMICOLON size=INT_LIT)? RBRACKET
+    : LBRACKET keyType=type (COLON valType=type | SEMICOLON (size=INT_LIT | sizePath=identifierPath))? RBRACKET
     ;
 
 baseType

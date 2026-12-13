@@ -1402,6 +1402,55 @@ class TestASTBuilder(unittest.TestCase):
       )
       self.assertEqual(lua_res.stdout.strip(), "-2,-1,0,true")
 
+  def test_pg13_const_array_sizes(self):
+    """PG-13: Fixed-size array [T; N] accepts compile-time let constants."""
+    import os
+    import tempfile
+
+    from sapphire.semantics.type_checker import SemanticError, TypeChecker
+
+    # Local let constant and arithmetic constant
+    ok_src = (
+      "let N = 3;\n"
+      "let M = N + 1;\n"
+      "func main() {\n"
+      "  let arr: [int; N] = [1, 2, 3];\n"
+      "  let arr2: [int; M] = [1, 2, 3, 4];\n"
+      "}\n"
+    )
+    checker = TypeChecker(source_content=ok_src)
+    checker.check(self._get_ast(ok_src))
+
+    # Imported module constant
+    with tempfile.TemporaryDirectory() as tmpdir:
+      with open(os.path.join(tmpdir, "consts.sp"), "w", encoding="utf-8") as f:
+        f.write("export { LEN }\nlet LEN = 2;\n")
+      main_path = os.path.join(tmpdir, "main.sp")
+      main_src = (
+        "import consts;\n"
+        "func main() {\n"
+        "  let a: [int; consts.LEN] = [10, 20];\n"
+        "}\n"
+      )
+      with open(main_path, "w", encoding="utf-8") as f:
+        f.write(main_src)
+      imp_checker = TypeChecker(
+        source_file_path=main_path, source_content=main_src
+      )
+      imp_checker.check(self._get_ast(main_src))
+
+    # Reject mutable var, negative, non-int, wrong element count, undefined
+    for bad in (
+      "var N = 3;\nfunc main() { let a: [int; N] = [1, 2, 3]; }",
+      "let N = -1;\nfunc main() { let a: [int; N] = []; }",
+      'let N = "3";\nfunc main() { let a: [int; N] = [1, 2, 3]; }',
+      "let N = 3;\nfunc main() { let a: [int; N] = [1, 2]; }",
+      "func main() { let a: [int; MISSING] = [1]; }",
+    ):
+      with self.subTest(bad=bad), self.assertRaises(SemanticError):
+        c = TypeChecker(source_content=bad)
+        c.check(self._get_ast(bad))
+
 
 if __name__ == "__main__":
   unittest.main()

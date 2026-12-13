@@ -629,6 +629,8 @@ class ASTBuilder(SapphireVisitor):
       return MapTypeNode(key_type, val_type)
     elif ctx.size:
       return ArrayTypeNode(key_type, size=int(ctx.size.text))
+    elif ctx.sizePath:
+      return ArrayTypeNode(key_type, size_expr=ctx.sizePath.getText())
     else:
       return ArrayTypeNode(key_type)
 

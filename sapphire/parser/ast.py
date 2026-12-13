@@ -185,6 +185,7 @@ class ArrayTypeNode(TypeNode):
 
   element_type: TypeNode
   size: int | None = None
+  size_expr: str | None = None
 
 
 @dataclass(eq=False, slots=True)

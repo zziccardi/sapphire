@@ -24,6 +24,7 @@ from sapphire.parser.ast import (
   StructInitializerNode,
   TernaryExprNode,
   UnaryOpNode,
+  VarDeclNode,
 )
 from sapphire.semantics.symbol_table import (
   EnumSymbol,
@@ -36,6 +37,58 @@ from sapphire.semantics.symbol_table import (
   TraitType,
   VariableSymbol,
 )
+
+
+def eval_const_int(
+  node: ASTNode | None,
+  symbol_table: SymbolTable,
+  _seen: set[int] | None = None,
+) -> int | None:
+  """Evaluates a compile-time constant integer expression, or returns None."""
+  if isinstance(node, LiteralNode) and node.lit_type == "int":
+    return int(node.value)
+  if isinstance(node, IdentifierNode):
+    sym = symbol_table.lookup(node.name)
+    if (
+      isinstance(sym, VariableSymbol)
+      and not sym.is_mutable
+      and isinstance(sym.ast_decl, VarDeclNode)
+    ):
+      seen = _seen if _seen is not None else set()
+      if id(sym) in seen:
+        return None
+      seen.add(id(sym))
+      decl = sym.ast_decl
+      if decl.names and decl.exprs and len(decl.names) == len(decl.exprs):
+        for b_name, b_expr in zip(decl.names, decl.exprs, strict=False):
+          if b_name == node.name:
+            return eval_const_int(b_expr, symbol_table, seen)
+      elif decl.expr is not None:
+        return eval_const_int(decl.expr, symbol_table, seen)
+    return None
+  if isinstance(node, UnaryOpNode) and node.op in ("+", "-"):
+    val = eval_const_int(node.expr, symbol_table, _seen)
+    if val is None:
+      return None
+    return -val if node.op == "-" else +val
+  if isinstance(node, BinaryOpNode) and node.op in ("+", "-", "*", "/", "%"):
+    left = eval_const_int(node.left, symbol_table, _seen)
+    right = eval_const_int(node.right, symbol_table, _seen)
+    if left is None or right is None:
+      return None
+    if node.op == "+":
+      return left + right
+    if node.op == "-":
+      return left - right
+    if node.op == "*":
+      return left * right
+    if right == 0:
+      return None
+    if node.op == "/":
+      return int(left / right)
+    return left - int(left / right) * right
+  return None
+
 
 _DISALLOWED_CONST_NODES = {
   CallNode: (

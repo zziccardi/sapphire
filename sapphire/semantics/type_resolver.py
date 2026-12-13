@@ -830,6 +830,79 @@ class TypeResolverMixin(_TypeCheckerBase):
       return [self._resolve_type_node(node.return_type)]
     return [PrimitiveType("none")]
 
+  def _resolve_array_const_size(self, node: ArrayTypeNode) -> int | None:
+    """Evaluates a compile-time constant identifier for `[T; N]`."""
+    from sapphire.semantics.const_eval import eval_const_int
+
+    size_path = node.size_expr or ""
+    sym_table = self.symbol_table
+    if "." in size_path:
+      parts = size_path.split(".")
+      mod_sym = self.symbol_table.lookup(parts[0])
+      if not isinstance(mod_sym, ModuleSymbol):
+        self.error(
+          f"Undefined constant '{size_path}' in fixed-size array length.",
+          node=node,
+        )
+        return None
+      sym = mod_sym.lookup_export(parts[1])
+      if sym is None:
+        self.error(
+          f"Module '{parts[0]}' does not export constant '{parts[1]}'.",
+          node=node,
+        )
+        return None
+      sessions = getattr(self, "_imported_module_sessions", None)
+      if sessions:
+        mod_key = getattr(mod_sym, "file_path", None) or mod_sym.module_path
+        if mod_key in sessions:
+          sym_table = sessions[mod_key][2].symbol_table
+      ident_name = parts[1]
+    else:
+      sym = self.symbol_table.lookup(size_path)
+      ident_name = size_path
+      if sym is None:
+        self.error(
+          f"Undefined constant '{size_path}' in fixed-size array length.",
+          node=node,
+        )
+        return None
+
+    if not isinstance(sym, VariableSymbol) or sym.is_mutable:
+      self.error(
+        f"Fixed-size array length '{size_path}' must be an immutable "
+        "compile-time constant integer.",
+        node=node,
+      )
+      return None
+
+    init_expr: ASTNode | None = IdentifierNode(ident_name)
+    if isinstance(sym.ast_decl, VarDeclNode):
+      decl = sym.ast_decl
+      if decl.names and decl.exprs and len(decl.names) == len(decl.exprs):
+        for b_name, b_expr in zip(decl.names, decl.exprs, strict=False):
+          if b_name == ident_name:
+            init_expr = b_expr
+            break
+      elif decl.expr is not None:
+        init_expr = decl.expr
+    val = eval_const_int(init_expr, sym_table)
+    if val is None:
+      self.error(
+        f"Fixed-size array length '{size_path}' must evaluate to a "
+        "compile-time constant integer.",
+        node=node,
+      )
+      return None
+    if val < 0:
+      self.error(
+        f"Fixed-size array length '{size_path}' cannot be negative "
+        f"(got {val}).",
+        node=node,
+      )
+      return None
+    return val
+
   def _resolve_type_node(self, node: TypeNode | None) -> Type:
     """Helper to map an AST TypeNode into a semantic Type object."""
     res = self._do_resolve_type_node(node)
@@ -956,6 +1029,11 @@ class TypeResolverMixin(_TypeCheckerBase):
       )
       if node.size is not None:
         return ArrayType(elem_type, size=node.size, is_fixed_size=True)
+      if node.size_expr is not None:
+        resolved_size = self._resolve_array_const_size(node)
+        if resolved_size is not None:
+          return ArrayType(elem_type, size=resolved_size, is_fixed_size=True)
+        return ArrayType(elem_type)
       return ArrayType(elem_type)
     if isinstance(node, MapTypeNode):
       k_t = self._reject_non_value_type(
