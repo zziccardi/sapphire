@@ -63,8 +63,7 @@ function love.draw()
   love.graphics.setColor(1.0, 1.0, 1.0)
   love.graphics.circle(enums.DrawMode.Line, hero_x, hero_y, 24.0)
   love.graphics.setColor(1.0, 1.0, 1.0)
-  local fps_str = ("FPS: " .. tostring(love.timer.getFPS()))
-  love.graphics.print(fps_str, 10.0, 10.0)
+  love.graphics.print(("FPS: " .. _SP_RT._tostring(love.timer.getFPS())), 10.0, 10.0)
   love.graphics.print("Move with WASD or Arrow Keys", 10.0, 30.0)
 end`;
 
