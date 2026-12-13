@@ -12,6 +12,9 @@
       "include": "#numbers"
     },
     {
+      "include": "#annotations"
+    },
+    {
       "include": "#keywords"
     },
     {
@@ -22,6 +25,14 @@
     }
   ],
   "repository": {
+    "annotations": {
+      "patterns": [
+        {
+          "name": "storage.type.annotation.sapphire",
+          "match": "@[a-zA-Z_][a-zA-Z0-9_]*\\b"
+        }
+      ]
+    },
     "comments": {
       "patterns": [
         {
@@ -39,7 +50,7 @@
       "patterns": [
         {
           "name": "string.interpolated.sapphire",
-          "begin": "f\"",
+          "begin": "(?<![a-zA-Z0-9_])f\"",
           "beginCaptures": {
             "0": {
               "name": "punctuation.definition.string.begin.sapphire"
@@ -71,6 +82,9 @@
                 }
               },
               "patterns": [
+                {
+                  "include": "#comments"
+                },
                 {
                   "include": "#interpolation-braces"
                 },
@@ -111,6 +125,9 @@
       "end": "\\}",
       "patterns": [
         {
+          "include": "#comments"
+        },
+        {
           "include": "#interpolation-braces"
         },
         {
@@ -146,7 +163,7 @@
       "patterns": [
         {
           "name": "keyword.control.sapphire",
-          "match": "\\b(as|break|clone|continue|copy|else|export|for|guard|if|import|in|match|move|return|while|yield)\\b"
+          "match": "\\b(__init__|__proto__|as|break|clone|continue|copy|else|export|for|guard|if|import|in|match|move|return|while|yield)\\b"
         },
         {
           "name": "storage.modifier.sapphire",
@@ -162,7 +179,7 @@
       "patterns": [
         {
           "name": "support.type.primitive.sapphire",
-          "match": "\\b(String|bool|float|int|void)\\b"
+          "match": "\\b(Arena|Coroutine|Dynamic|Range|Ref|SharedRef|String|WeakRef|bool|float|int|void)\\b"
         }
       ]
     },

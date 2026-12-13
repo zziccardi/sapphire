@@ -6,11 +6,13 @@ format required
 by the Language Server Protocol.
 """
 
+import os
 from dataclasses import fields as dataclass_fields
 from typing import Any
 
 from sapphire.parser.ast import ASTNode, DeclNode, SourceSpan
 from sapphire.semantics.symbol_table import (
+  EnumSymbol,
   EnumType,
   FunctionSymbol,
   FunctionType,
@@ -187,6 +189,7 @@ class SemanticTokensTypeChecker(TypeChecker):
     self.current_trait: TraitType | None = None
     self.current_enum: EnumType | None = None
     self._in_monomorphization: bool = False
+    self._related_file_lines_cache: dict[str, list[str] | None] = {}
 
   def visit(self, node: ASTNode | None) -> Any:
     old_node = self.current_node
@@ -224,6 +227,33 @@ class SemanticTokensTypeChecker(TypeChecker):
     if node and res:
       self.node_types[node] = res
     return res
+
+  def _lines_for_related_file(
+    self, rel_file_path: str | None, doc_lines: list[str] | None
+  ) -> list[str] | None:
+    if rel_file_path is None:
+      return doc_lines
+    norm_rel = os.path.normcase(os.path.abspath(rel_file_path))
+    if self.source_file_path is not None and norm_rel == os.path.normcase(
+      os.path.abspath(self.source_file_path)
+    ):
+      return doc_lines
+    if norm_rel in self._related_file_lines_cache:
+      return self._related_file_lines_cache[norm_rel]
+    overrides = getattr(self, "source_overrides", None)
+    if isinstance(overrides, dict):
+      for path_key, text in overrides.items():
+        if os.path.normcase(os.path.abspath(path_key)) == norm_rel:
+          lines = text.splitlines()
+          self._related_file_lines_cache[norm_rel] = lines
+          return lines
+    try:
+      with open(rel_file_path, encoding="utf-8") as fh:
+        lines = fh.read().splitlines()
+    except OSError:
+      lines = None
+    self._related_file_lines_cache[norm_rel] = lines
+    return lines
 
   def _span_to_lsp_range(
     self,
@@ -278,11 +308,7 @@ class SemanticTokensTypeChecker(TypeChecker):
     if related:
       rel_entries: list[dict[str, Any]] = []
       for rel in related:
-        rel_lines = (
-          doc_lines
-          if (rel.file_path is None or rel.file_path == self.source_file_path)
-          else None
-        )
+        rel_lines = self._lines_for_related_file(rel.file_path, doc_lines)
         rel_entries.append(
           {
             "message": rel.message,
@@ -444,6 +470,8 @@ class SemanticTokensTypeChecker(TypeChecker):
         self.node_types[node] = field.field_type
 
   def visit_TraitDeclNode(self, node) -> None:
+    for ann in node.annotations:
+      self.visit(ann)
     # Trait name declaration
     self._add_span_token(node.name_span, "interface", 1)
 
@@ -551,6 +579,12 @@ class SemanticTokensTypeChecker(TypeChecker):
             sym.symbol_type.comments = comments
         self.node_types[node] = sym.symbol_type
         sym.ast_decl = node
+
+  def visit_ImplBlockNode(self, node) -> None:
+    if node.trait_name:
+      self._add_span_token(node.trait_name_span, "interface")
+    self._add_span_token(node.struct_name_span, "struct")
+    super().visit_ImplBlockNode(node)
 
   def visit_ImplMemberNode(self, node) -> None:
     # Method declaration
@@ -683,6 +717,8 @@ class SemanticTokensTypeChecker(TypeChecker):
         self._add_span_token(node.name_span, "struct")
       elif isinstance(sym, TraitSymbol):
         self._add_span_token(node.name_span, "interface")
+      elif isinstance(sym, EnumSymbol):
+        self._add_span_token(node.name_span, "enum")
       elif isinstance(sym, FunctionSymbol):
         self._add_span_token(node.name_span, "function")
       elif isinstance(sym, VariableSymbol):
@@ -707,6 +743,13 @@ class SemanticTokensTypeChecker(TypeChecker):
       token_type = "method"
     elif isinstance(unwrapped_recv, ModuleType) and isinstance(res, StructType):
       token_type = "struct"
+    elif isinstance(unwrapped_recv, ModuleType) and isinstance(
+      res, FunctionType
+    ):
+      token_type = "function"
+    elif isinstance(unwrapped_recv, EnumType):
+      token_type = "enumMember"
+      mods |= 4
     elif isinstance(unwrapped_recv, StructType):
       if node.member in unwrapped_recv.methods:
         token_type = "method"
@@ -749,10 +792,12 @@ class SemanticTokensTypeChecker(TypeChecker):
 
   def visit_BasicTypeNode(self, node):
     # Type reference
-    if node.name not in ("int", "float", "bool", "none", "void"):
+    if node.name not in ("int", "float", "bool", "none", "void", "String"):
       resolved = self.symbol_table.lookup_type(node.name)
       if isinstance(resolved, TraitType):
         self._add_span_token(node.name_span, "interface")
+      elif isinstance(resolved, EnumType):
+        self._add_span_token(node.name_span, "enum")
       elif isinstance(resolved, GenericTypeParameter):
         self._add_span_token(node.name_span, "type")
       else:
@@ -777,7 +822,12 @@ def encode_semantic_tokens(
   valid_tokens = []
   for line, col, length, type_str, mods in raw_tokens:
     if (
-      line is not None and col is not None and length is not None and length > 0
+      line is not None
+      and line > 0
+      and col is not None
+      and col >= 0
+      and length is not None
+      and length > 0
     ):
       lsp_line = line - 1
       lsp_col = col

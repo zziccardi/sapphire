@@ -34,18 +34,22 @@ function stopCurrentClient(): Promise<void> {
 
 function startClient(
   watcher: vscode.FileSystemWatcher,
-  outputChannel: vscode.OutputChannel
+  outputChannel: vscode.LogOutputChannel
 ): void {
   if (disposed) {
     return;
   }
   const config = vscode.workspace.getConfiguration('sapphire');
-  const lspPath = config.get<string>('lsp.path', 'sapphire');
+  const rawLspPath = config.get<string>('lsp.path', 'sapphire');
+  const lspPath = rawLspPath.trim() || 'sapphire';
+  const rawLspArgs = config.get<string[]>('lsp.args', ['lsp']);
+  const lspArgs =
+    Array.isArray(rawLspArgs) && rawLspArgs.length > 0 ? rawLspArgs : ['lsp'];
   const cwd = resolveServerCwd();
 
   const executable: Executable = {
     command: lspPath,
-    args: ['lsp'],
+    args: lspArgs,
     options: cwd ? { cwd } : undefined
   };
 
@@ -55,7 +59,11 @@ function startClient(
   };
 
   const clientOptions: LanguageClientOptions = {
-    documentSelector: [{ scheme: 'file', language: 'sapphire' }],
+    documentSelector: [
+      { scheme: 'file', language: 'sapphire' },
+      { scheme: 'untitled', language: 'sapphire' }
+    ],
+    outputChannel,
     synchronize: {
       fileEvents: watcher
     }
@@ -74,8 +82,9 @@ function startClient(
       client = undefined;
     }
     const msg = error instanceof Error ? error.message : String(error);
+    const invocation = `${lspPath} ${lspArgs.join(' ')}`.trim();
     vscode.window.showErrorMessage(
-      `Failed to start Sapphire Language Server ('${lspPath} lsp'): ${msg}. Please ensure '${lspPath}' is installed on your system PATH or configure 'sapphire.lsp.path' in VS Code settings.`
+      `Failed to start Sapphire Language Server ('${invocation}'): ${msg}. Please ensure '${lspPath}' is installed on your system PATH or configure 'sapphire.lsp.path' in VS Code settings.`
     );
   });
 
@@ -89,10 +98,14 @@ export function activate(context: vscode.ExtensionContext) {
   lifecycleQueue = Promise.resolve();
   const watcher = vscode.workspace.createFileSystemWatcher('**/*.sp');
   const outputChannel = vscode.window.createOutputChannel(
-    'Sapphire Language Server'
+    'Sapphire Language Server',
+    { log: true }
   );
   const configDisposable = vscode.workspace.onDidChangeConfiguration((e) => {
-    if (e.affectsConfiguration('sapphire.lsp.path')) {
+    if (
+      e.affectsConfiguration('sapphire.lsp.path') ||
+      e.affectsConfiguration('sapphire.lsp.args')
+    ) {
       lifecycleQueue = lifecycleQueue
         .then(() => stopCurrentClient())
         .then(() => {

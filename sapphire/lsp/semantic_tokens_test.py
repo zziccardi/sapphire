@@ -733,6 +733,138 @@ class TestSemanticTokens(unittest.TestCase):
     validate_source(ls, good_uri, "func ok(): int { return ; }\n")
     self.assertEqual(ls.tokens_cache[good_uri], valid_tokens)
 
+  def test_lsp13_semantic_token_classifications(self):
+    """Covers module funcs, enum refs/members/types, String, impl headers, trait annotations, and line=0 guard."""
+    code = (
+      "import std.math;\n"
+      "enum Color { Red, Blue }\n"
+      "@arena_safe\n"
+      "trait Named { func label(): String; }\n"
+      "struct Item { let name: String; }\n"
+      "impl Named for Item {\n"
+      "  func label(): String { return self.name; }\n"
+      "}\n"
+      "func demo(c: Color): float? {\n"
+      "  let picked = Color.Red;\n"
+      "  let r = math.sqrt(4.0);\n"
+      "  return r;\n"
+      "}\n"
+    )
+    parser = SapphireParser(CommonTokenStream(SapphireLexer(InputStream(code))))
+    ast = ASTBuilder().visit(parser.program())
+    checker = SemanticTokensTypeChecker(doc_text=code)
+    checker.check(ast)
+
+    tokens = checker.raw_tokens
+    lines = code.splitlines()
+
+    # 1. @arena_safe decorator on trait (line 3)
+    self.assertTrue(
+      any(t[0] == 3 and t[3] == "decorator" for t in tokens), tokens
+    )
+
+    # 2. String classified as "type" (line 5)
+    str_col = lines[4].index("String")
+    self.assertIn((5, str_col, 6, "type", 0), tokens)
+
+    # 3. impl Named for Item header tokens (line 6)
+    named_col = lines[5].index("Named")
+    item_col = lines[5].index("Item")
+    self.assertIn((6, named_col, 5, "interface", 0), tokens)
+    self.assertIn((6, item_col, 4, "struct", 0), tokens)
+
+    # 4. Enum type annotation (line 9), enum identifier & member (line 10)
+    param_enum_col = lines[8].index("Color")
+    self.assertIn((9, param_enum_col, 5, "enum", 0), tokens)
+    ref_enum_col = lines[9].index("Color")
+    red_col = lines[9].index("Red")
+    self.assertIn((10, ref_enum_col, 5, "enum", 0), tokens)
+    self.assertIn((10, red_col, 3, "enumMember", 4), tokens)
+
+    # 5. Module function math.sqrt (line 11)
+    sqrt_col = lines[10].index("sqrt")
+    self.assertIn((11, sqrt_col, 4, "function", 0), tokens)
+
+    # 6. encode_semantic_tokens drops line <= 0 and col < 0
+    encoded = encode_semantic_tokens(
+      [
+        (0, 0, 3, "variable", 0),
+        (1, -1, 3, "variable", 0),
+        (1, 2, 4, "function", 0),
+      ]
+    )
+    self.assertEqual(encoded, [0, 2, 4, 7, 0])
+
+  def test_lsp17_cross_file_related_span_utf16(self):
+    """Cross-file diagnostic related spans convert codepoints to UTF-16."""
+    from sapphire.common.diagnostics import RelatedSpan
+
+    other_line = 'let icon = "🚀"; let target = 1;'
+    cp_col = other_line.index("target")
+    expected_u16 = len(other_line[:cp_col].encode("utf-16-le")) // 2
+    self.assertGreater(expected_u16, cp_col)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      main_path = os.path.join(tmpdir, "main.sp")
+      other_path = os.path.join(tmpdir, "other.sp")
+      override_path = os.path.join(tmpdir, "override.sp")
+      missing_path = os.path.join(tmpdir, "missing.sp")
+      with open(other_path, "w", encoding="utf-8") as fh:
+        fh.write(other_line + "\n")
+
+      checker = SemanticTokensTypeChecker(
+        doc_text=other_line + "\n",
+        source_file_path=main_path,
+        source_overrides={override_path: other_line + "\n"},
+      )
+      non_norm_main = os.path.join(tmpdir, ".", "main.sp")
+      checker.error(
+        "boom",
+        related=[
+          RelatedSpan(
+            message="disk file",
+            file_path=other_path,
+            line=1,
+            column=cp_col,
+            length=6,
+          ),
+          RelatedSpan(
+            message="disk file cached",
+            file_path=other_path,
+            line=1,
+            column=cp_col,
+            length=6,
+          ),
+          RelatedSpan(
+            message="override file",
+            file_path=override_path,
+            line=1,
+            column=cp_col,
+            length=6,
+          ),
+          RelatedSpan(
+            message="same file non-normalized",
+            file_path=non_norm_main,
+            line=1,
+            column=cp_col,
+            length=6,
+          ),
+          RelatedSpan(
+            message="missing file",
+            file_path=missing_path,
+            line=1,
+            column=cp_col,
+            length=6,
+          ),
+        ],
+      )
+      related = checker.lsp_errors[-1]["related"]
+      self.assertEqual(related[0]["range"]["start"]["character"], expected_u16)
+      self.assertEqual(related[1]["range"]["start"]["character"], expected_u16)
+      self.assertEqual(related[2]["range"]["start"]["character"], expected_u16)
+      self.assertEqual(related[3]["range"]["start"]["character"], expected_u16)
+      self.assertEqual(related[4]["range"]["start"]["character"], cp_col)
+
 
 
 

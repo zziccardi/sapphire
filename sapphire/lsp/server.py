@@ -364,6 +364,7 @@ def validate_source(
         ),
         message=f"Syntax Error: {syn_err.message}",
         severity=DiagnosticSeverity.Error,
+        code="E_SYNTAX",
         source="sapphire-parser",
       )
     )
@@ -541,7 +542,10 @@ def semantic_tokens_full(
   # Re-validate if document is not in cache (e.g. freshly opened or not
   # validated yet)
   if uri not in ls.tokens_cache:
-    doc = ls.workspace.get_text_document(uri)
+    try:
+      doc = ls.workspace.get_text_document(uri)
+    except (OSError, KeyError):
+      return SemanticTokens(data=[])
     validate_source(ls, uri, doc.source)
 
   tokens_data = ls.tokens_cache.get(uri, [])
@@ -600,64 +604,7 @@ def signature_help(
   return SignatureProvider.provide_signature_help(ls, params)
 
 
-TRIGGER_CHARACTERS = [
-  ".",
-  ":",
-  "@",
-  "a",
-  "b",
-  "c",
-  "d",
-  "e",
-  "f",
-  "g",
-  "h",
-  "i",
-  "j",
-  "k",
-  "l",
-  "m",
-  "n",
-  "o",
-  "p",
-  "q",
-  "r",
-  "s",
-  "t",
-  "u",
-  "v",
-  "w",
-  "x",
-  "y",
-  "z",
-  "A",
-  "B",
-  "C",
-  "D",
-  "E",
-  "F",
-  "G",
-  "H",
-  "I",
-  "J",
-  "K",
-  "L",
-  "M",
-  "N",
-  "O",
-  "P",
-  "Q",
-  "R",
-  "S",
-  "T",
-  "U",
-  "V",
-  "W",
-  "X",
-  "Y",
-  "Z",
-  "_",
-]
+TRIGGER_CHARACTERS = [".", ":", "@"]
 
 
 def _get_scope_completion_items(

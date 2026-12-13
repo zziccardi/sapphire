@@ -4,13 +4,23 @@ import re
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from lsprotocol.types import CompletionItem, CompletionList, CompletionParams
+from lsprotocol.types import (
+  CompletionItem,
+  CompletionList,
+  CompletionParams,
+  Position,
+  Range,
+  TextEdit,
+)
 
 from sapphire.lsp.definition_provider import (
   _line_in_node_span,
   find_local_decl,
 )
-from sapphire.lsp.semantic_tokens import utf16_to_codepoint
+from sapphire.lsp.semantic_tokens import (
+  codepoint_span_to_utf16,
+  utf16_to_codepoint,
+)
 from sapphire.parser.ast import (
   ASTNode,
   BlockNode,
@@ -22,6 +32,8 @@ from sapphire.parser.ast import (
   IfNode,
   ImplBlockNode,
   ImportStmtNode,
+  LambdaNode,
+  MatchExprNode,
   MemberAccessNode,
   ParameterNode,
   ProgramNode,
@@ -77,7 +89,6 @@ _KEYWORDS = [
   "clone",
   "copy",
   "move",
-  "arena",
   "import",
   "export",
   "as",
@@ -108,7 +119,9 @@ def resolve_member_chain(
       else:
         return None, None, False
     elif isinstance(receiver_type, StructType):
-      fld = receiver_type.fields.get(hop)
+      fld = receiver_type.fields.get(hop) or receiver_type.static_fields.get(
+        hop
+      )
       if fld is None and sym_table is not None:
         seen_p: set[str] = set()
         q_p = list(receiver_type.parent_names)
@@ -119,7 +132,7 @@ def resolve_member_chain(
           seen_p.add(p_name)
           p_type = sym_table.lookup_type(p_name)
           if isinstance(p_type, StructType):
-            fld = p_type.fields.get(hop)
+            fld = p_type.fields.get(hop) or p_type.static_fields.get(hop)
             q_p.extend(p_type.parent_names)
       if fld is None:
         return None, None, False
@@ -146,6 +159,46 @@ def _node_binding_name(node: ASTNode) -> str | None:
   return None
 
 
+def _collect_expr_locals(
+  node: Any,
+  line: int,
+  node_types: dict,
+  add_item: Callable[[str, int, str], None],
+) -> None:
+  """Collects locals/params inside enclosing match arms and lambdas."""
+  if not isinstance(node, ASTNode) or not _line_in_node_span(node, line):
+    return
+  if isinstance(node, MatchExprNode):
+    _collect_expr_locals(node.subject, line, node_types, add_item)
+    for case in node.cases:
+      body = case.body
+      if isinstance(body, BlockNode) and _line_in_node_span(body, line):
+        _collect_block_stmt_locals(body.statements, line, node_types, add_item)
+      else:
+        _collect_expr_locals(body, line, node_types, add_item)
+    return
+  if isinstance(node, LambdaNode):
+    for p in node.parameters:
+      ptype = node_types.get(p)
+      type_str = f": {ptype}" if ptype else ""
+      add_item(p.name, 6, f"(parameter) {p.name}{type_str}")
+    body = node.body
+    if isinstance(body, BlockNode) and _line_in_node_span(body, line):
+      _collect_block_stmt_locals(body.statements, line, node_types, add_item)
+    else:
+      _collect_expr_locals(body, line, node_types, add_item)
+    return
+  if isinstance(node, BlockNode):
+    _collect_block_stmt_locals(node.statements, line, node_types, add_item)
+    return
+  for _, val in node.iter_fields():
+    if isinstance(val, ASTNode):
+      _collect_expr_locals(val, line, node_types, add_item)
+    elif isinstance(val, list):
+      for item in val:
+        _collect_expr_locals(item, line, node_types, add_item)
+
+
 def _collect_block_stmt_locals(
   stmts: Sequence[ASTNode],
   line: int,
@@ -168,6 +221,9 @@ def _collect_block_stmt_locals(
         )
         type_str = f": {vtype}" if vtype else ""
         add_item(v_name, 6, f"(variable) {v_name}{type_str}")
+      if _line_in_node_span(stmt, line):
+        for expr in stmt.exprs:
+          _collect_expr_locals(expr, line, node_types, add_item)
     elif isinstance(stmt, GuardStmtNode):
       else_block = stmt.else_block
       if else_block is not None and _line_in_node_span(else_block, line):
@@ -224,6 +280,8 @@ def _collect_block_stmt_locals(
         else (stmt.block.statements if stmt.block is not None else [])
       )
       _collect_block_stmt_locals(nested, line, node_types, add_item)
+    elif _line_in_node_span(stmt, line):
+      _collect_expr_locals(stmt, line, node_types, add_item)
 
 
 def get_scope_completion_items(
@@ -314,6 +372,8 @@ def get_scope_completion_items(
           add_item(sym_name, 13, f"(enum) {sym_name}")
         elif isinstance(sym, TraitSymbol):
           add_item(sym_name, 8, f"(trait) {sym_name}")
+        elif isinstance(sym, ModuleSymbol):
+          add_item(sym_name, 9, f"(module) {sym_name}")
 
       for type_name in scope.types:
         if type_name in ("int", "float", "bool", "String", "none", "Arena"):
@@ -326,8 +386,8 @@ def get_scope_completion_items(
   # 3. Sapphire Keywords & Annotations
   for kw in _KEYWORDS:
     add_item(kw, 14, f"(keyword) {kw}")
-  add_item("@extern", 15, "(annotation) @extern")
-  add_item("@export", 15, "(annotation) @export")
+  for ann in ("@extern", "@export", "@arena_safe", "@test", "@on_reload"):
+    add_item(ann, 15, f"(annotation) {ann}")
 
   # 4. Document Text Word Extraction Fallback
   try:
@@ -355,6 +415,142 @@ def _find_enclosing_impl_struct(
   return None
 
 
+def _is_in_comment_or_string(
+  source: str, target_line: int, target_col: int
+) -> bool:
+  """Returns True if (1-based target_line, 0-based codepoint target_col)
+  falls inside a comment or non-interpolation string literal.
+  """
+  cur_line = 1
+  cur_col = 0
+  idx = 0
+  n = len(source)
+  state = "code"
+  interp_brace_stack: list[int] = []
+
+  while idx < n:
+    if cur_line > target_line or (
+      cur_line == target_line and cur_col >= target_col
+    ):
+      break
+    ch = source[idx]
+    nxt = source[idx + 1] if idx + 1 < n else ""
+
+    if state == "line_comment":
+      if ch == "\n":
+        state = "code"
+        cur_line += 1
+        cur_col = 0
+      else:
+        cur_col += 1
+      idx += 1
+      continue
+
+    if state == "block_comment":
+      if ch == "*" and nxt == "/":
+        state = "code"
+        cur_col += 2
+        idx += 2
+      elif ch == "\n":
+        cur_line += 1
+        cur_col = 0
+        idx += 1
+      else:
+        cur_col += 1
+        idx += 1
+      continue
+
+    if state == "string":
+      if ch == "\\" and idx + 1 < n:
+        if nxt == "\n":
+          cur_line += 1
+          cur_col = 0
+        else:
+          cur_col += 2
+        idx += 2
+      elif ch == '"':
+        state = "code"
+        cur_col += 1
+        idx += 1
+      elif ch == "\n":
+        cur_line += 1
+        cur_col = 0
+        idx += 1
+      else:
+        cur_col += 1
+        idx += 1
+      continue
+
+    if state == "fstring":
+      if ch == "\\" and idx + 1 < n:
+        if nxt == "\n":
+          cur_line += 1
+          cur_col = 0
+        else:
+          cur_col += 2
+        idx += 2
+      elif (ch == "{" and nxt == "{") or (ch == "}" and nxt == "}"):
+        cur_col += 2
+        idx += 2
+      elif ch == "{":
+        interp_brace_stack.append(1)
+        state = "code"
+        cur_col += 1
+        idx += 1
+      elif ch == '"':
+        state = "code"
+        cur_col += 1
+        idx += 1
+      elif ch == "\n":
+        cur_line += 1
+        cur_col = 0
+        idx += 1
+      else:
+        cur_col += 1
+        idx += 1
+      continue
+
+    # state == "code"
+    if ch == "/" and nxt == "/":
+      state = "line_comment"
+      cur_col += 2
+      idx += 2
+    elif ch == "/" and nxt == "*":
+      state = "block_comment"
+      cur_col += 2
+      idx += 2
+    elif ch == "f" and nxt == '"' and (
+      idx == 0 or not (source[idx - 1].isalnum() or source[idx - 1] == "_")
+    ):
+      state = "fstring"
+      cur_col += 2
+      idx += 2
+    elif ch == '"':
+      state = "string"
+      cur_col += 1
+      idx += 1
+    elif ch == "{" and interp_brace_stack:
+      interp_brace_stack[-1] += 1
+      cur_col += 1
+      idx += 1
+    elif ch == "}" and interp_brace_stack:
+      interp_brace_stack[-1] -= 1
+      if interp_brace_stack[-1] == 0:
+        interp_brace_stack.pop()
+        state = "fstring"
+      cur_col += 1
+      idx += 1
+    elif ch == "\n":
+      cur_line += 1
+      cur_col = 0
+      idx += 1
+    else:
+      cur_col += 1
+      idx += 1
+
+  return state != "code"
+
+
 class CompletionProvider:
   """Provides dot-access and scope-level completions for Sapphire."""
 
@@ -372,7 +568,7 @@ class CompletionProvider:
     receiver_type = None
     best_node = None
 
-    parts = [p.strip() for p in receiver_name.split(".") if p.strip()]
+    parts = [p.strip() for p in re.split(r"\??\.", receiver_name) if p.strip()]
     if not parts:
       return None
     root_name = parts[0]
@@ -430,7 +626,8 @@ class CompletionProvider:
 
     active_mod_sym: ModuleSymbol | None = (
       sym_table.lookup(root_name)
-      if sym_table is not None
+      if (receiver_type is None or isinstance(receiver_type, ModuleType))
+      and sym_table is not None
       and isinstance(sym_table.lookup(root_name), ModuleSymbol)
       else None
     )
@@ -523,6 +720,20 @@ class CompletionProvider:
                 insert_text=field_name,
               )
             )
+          for field_name, field in cur_type.static_fields.items():
+            if field_name in seen_fields:
+              continue
+            seen_fields.add(field_name)
+            items.append(
+              CompletionItem(
+                label=field_name,
+                kind=21,
+                detail=(
+                  f"(static property) {field_name}: {str(field.field_type)}"
+                ),
+                insert_text=field_name,
+              )
+            )
         for method_name, method in cur_type.methods.items():
           if (
             method_name in ("__init__", "__del__")
@@ -565,10 +776,12 @@ class CompletionProvider:
     col = params.position.character
 
     line_text = ""
+    source_text: str | None = None
     try:
       doc = ls.workspace.get_text_document(uri)
       source = doc.source if doc is not None else None
       if isinstance(source, str):
+        source_text = source
         lines = source.splitlines()
         if 0 <= line - 1 < len(lines):
           line_text = lines[line - 1]
@@ -581,9 +794,35 @@ class CompletionProvider:
     ):  # pragma: no cover
       pass
 
+    if source_text is not None and _is_in_comment_or_string(
+      source_text, line, col
+    ):
+      return CompletionList(is_incomplete=False, items=[])
+
+    ann_match = re.search(r"@([a-zA-Z0-9_]*)$", line_text[:col])
+    if ann_match:
+      at_cp = ann_match.start()
+      at_u16, span_u16 = codepoint_span_to_utf16(
+        line_text, at_cp, col - at_cp
+      )
+      edit_range = Range(
+        start=Position(line=line - 1, character=at_u16),
+        end=Position(line=line - 1, character=at_u16 + span_u16),
+      )
+      ann_items = [
+        CompletionItem(
+          label=ann,
+          kind=15,
+          detail=f"(annotation) {ann}",
+          text_edit=TextEdit(range=edit_range, new_text=ann),
+        )
+        for ann in ("@extern", "@export", "@arena_safe", "@test", "@on_reload")
+      ]
+      return CompletionList(is_incomplete=False, items=ann_items)
+
     dot_match = re.search(
-      r"([a-zA-Z_][a-zA-Z0-9_]*(?:\s*\.\s*[a-zA-Z_][a-zA-Z0-9_]*)*)"
-      r"\.([a-zA-Z0-9_]*)$",
+      r"([a-zA-Z_][a-zA-Z0-9_]*(?:\s*\??\.\s*[a-zA-Z_][a-zA-Z0-9_]*)*)"
+      r"\??\.([a-zA-Z0-9_]*)$",
       line_text[:col],
     )
     if dot_match:

@@ -496,6 +496,308 @@ class TestSignatureProvider(unittest.TestCase):
     _, _, ok_m_miss = resolve_member_chain(None, mod, ["missing"], st_tbl)
     self.assertFalse(ok_m_miss)
 
+  def test_annotation_completion_text_edit_and_arena_safe(self):
+    uri = "file:///ann_test.sp"
+    code = "@a\ntrait Drawable {}\n"
+    ls = _make_ls(uri, code)
+    res = CompletionProvider.provide_completion(
+      ls,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=0, character=2),
+      ),
+    )
+    by_label = {item.label: item for item in res.items}
+    self.assertIn("@arena_safe", by_label)
+    self.assertIn("@extern", by_label)
+    edit = by_label["@arena_safe"].text_edit
+    self.assertIsNotNone(edit)
+    assert edit is not None
+    self.assertEqual(edit.range.start.character, 0)
+    self.assertEqual(edit.range.end.character, 2)
+    self.assertEqual(edit.new_text, "@arena_safe")
+
+  def test_suppresses_completion_in_comments_and_strings_allows_fstring_interp(
+    self,
+  ):
+    from sapphire.lsp.server import TRIGGER_CHARACTERS
+
+    self.assertEqual(TRIGGER_CHARACTERS, [".", ":", "@"])
+    uri = "file:///comm_str.sp"
+    base_code = (
+      "struct Player { var hp: int = 10; }\n"
+      "func demo() {\n"
+      "  let p = Player {};\n"
+      "  // p.\n"
+      "  /* p. */\n"
+      '  let s = "p.";\n'
+      '  let f = f"hp={p.hp}";\n'
+      "}\n"
+    )
+    ls = _make_ls(uri, base_code)
+    code = base_code.replace("p.hp", "p.")
+    _edit_doc(ls, uri, code)
+    # Line 3: inside // p.
+    r_line = CompletionProvider.provide_completion(
+      ls,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=3, character=7),
+      ),
+    )
+    self.assertEqual(r_line.items, [])
+    # Line 4: inside /* p. */
+    r_blk = CompletionProvider.provide_completion(
+      ls,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=4, character=7),
+      ),
+    )
+    self.assertEqual(r_blk.items, [])
+    # Line 5: inside "p."
+    r_str = CompletionProvider.provide_completion(
+      ls,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=5, character=13),
+      ),
+    )
+    self.assertEqual(r_str.items, [])
+    # Line 6: inside f"hp={p.}" interpolation
+    r_fstr = CompletionProvider.provide_completion(
+      ls,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=6, character=18),
+      ),
+    )
+    self.assertIn("hp", [i.label for i in r_fstr.items])
+
+  def test_optional_chaining_dot_completion_and_signature_help(self):
+    self.assertEqual(
+      SignatureProvider._parse_active_call("opt?.method(1, "),
+      ("opt.method", 1),
+    )
+    self.assertEqual(
+      SignatureProvider._parse_active_call("a?.b?.run("),
+      ("a.b.run", 0),
+    )
+    uri = "file:///opt_chain.sp"
+    base_code = (
+      "struct Inner { var tag: String = \"ok\"; }\n"
+      "struct Config { var inner: Inner? = none; }\n"
+      "impl Config {\n"
+      "  func check(a: int, b: String): bool { return true; }\n"
+      "}\n"
+      "func demo(c: Config?) {\n"
+      "  let t = c?.inner?.tag;\n"
+      "  let r = c?.check(1, \"x\");\n"
+      "}\n"
+    )
+    ls = _make_ls(uri, base_code)
+    _edit_doc(ls, uri, base_code.replace("c?.inner?.tag", "c?.inner?."))
+    res_dot = CompletionProvider.provide_completion(
+      ls,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=6, character=20),
+      ),
+    )
+    self.assertIn("tag", [i.label for i in res_dot.items])
+
+    _edit_doc(ls, uri, base_code.replace('c?.check(1, "x")', "c?.check(1, "))
+    res_sig = SignatureProvider.provide_signature_help(
+      ls,
+      SignatureHelpParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=7, character=22),
+      ),
+    )
+    self.assertIsNotNone(res_sig)
+    assert res_sig is not None
+    self.assertIn("b: String", res_sig.signatures[0].label)
+    self.assertEqual(res_sig.active_parameter, 1)
+
+  def test_signature_help_comparison_lt_does_not_break_param_index(self):
+    self.assertEqual(SignatureProvider._parse_active_call("foo(a < b, "), ("foo", 1))
+    self.assertEqual(SignatureProvider._parse_active_call("foo(a<b, "), ("foo", 1))
+    self.assertEqual(SignatureProvider._parse_active_call("foo(a <= b, "), ("foo", 1))
+    self.assertEqual(
+      SignatureProvider._parse_active_call("foo(a<b, c>d, "),
+      ("foo", 2),
+    )
+    self.assertEqual(
+      SignatureProvider._parse_active_call("foo<Map<String, int>>(x, "),
+      ("foo", 1),
+    )
+
+  def test_static_fields_module_kind_and_keywords(self):
+    from sapphire.lsp.completion_provider import _KEYWORDS
+
+    self.assertNotIn("arena", _KEYWORDS)
+    uri = "file:///static_mod.sp"
+    base_code = (
+      "import std.math;\n"
+      "struct Config {\n"
+      "  static let MAX: int = 10;\n"
+      "  var cur: int = 0;\n"
+      "}\n"
+      "func demo() {\n"
+      "  let m = Config.MAX;\n"
+      "}\n"
+    )
+    ls = _make_ls(uri, base_code)
+    _edit_doc(ls, uri, base_code.replace("Config.MAX", "Config."))
+    res_dot = CompletionProvider.provide_completion(
+      ls,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=6, character=17),
+      ),
+    )
+    labels = [i.label for i in res_dot.items]
+    self.assertIn("MAX", labels)
+    self.assertIn("cur", labels)
+
+    res_scope = CompletionProvider.provide_completion(
+      ls,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=6, character=2),
+      ),
+    )
+    by_label = {i.label: i for i in res_scope.items}
+    self.assertIn("math", by_label)
+    self.assertEqual(by_label["math"].kind, 9)
+
+  def test_match_arm_and_lambda_locals_definition_and_completion(self):
+    from lsprotocol.types import DefinitionParams
+
+    from sapphire.lsp.definition_provider import DefinitionProvider
+
+    uri = "file:///match_lambda.sp"
+    code = (
+      "struct Item { var id: int = 1; }\n"
+      "func demo(n: int) {\n"
+      "  match n {\n"
+      "    1 -> {\n"
+      "      let it = Item { id = 1 };\n"
+      "      let v = it.id;\n"
+      "    },\n"
+      "    ... -> {},\n"
+      "  }\n"
+      "  let fn = (p: Item) -> {\n"
+      "    let w = p.id;\n"
+      "  };\n"
+      "}\n"
+    )
+    ls = _make_ls(uri, code)
+    lines = code.splitlines()
+
+    # Definition on `it` inside match arm (line 5) -> line 4
+    def_it = DefinitionProvider.provide_definition(
+      ls,
+      DefinitionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=5, character=lines[5].index("it.id")),
+      ),
+    )
+    self.assertIsNotNone(def_it)
+    assert def_it is not None
+    self.assertEqual(def_it.range.start.line, 4)
+
+    # Definition on `p` inside lambda (line 10) -> line 9
+    def_p = DefinitionProvider.provide_definition(
+      ls,
+      DefinitionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=10, character=lines[10].index("p.id")),
+      ),
+    )
+    self.assertIsNotNone(def_p)
+    assert def_p is not None
+    self.assertEqual(def_p.range.start.line, 9)
+
+    # Scope completion inside match arm includes `it`
+    comp_match = CompletionProvider.provide_completion(
+      ls,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=5, character=6),
+      ),
+    )
+    self.assertIn("it", [i.label for i in comp_match.items])
+
+    # Scope completion inside lambda includes `p`
+    comp_lam = CompletionProvider.provide_completion(
+      ls,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=10, character=4),
+      ),
+    )
+    self.assertIn("p", [i.label for i in comp_lam.items])
+
+  def test_local_var_shadowing_imported_module(self):
+    from lsprotocol.types import DefinitionParams
+
+    from sapphire.lsp.definition_provider import DefinitionProvider
+
+    uri = "file:///shadow_mod.sp"
+    base_code = (
+      "import std.math;\n"
+      "struct Sub { var v: int = 1; }\n"
+      "struct MyCalc { var sub: Sub = Sub {}; }\n"
+      "impl MyCalc {\n"
+      "  func add(a: int, b: int): int { return a + b; }\n"
+      "}\n"
+      "func demo(): int {\n"
+      "  let math = MyCalc {};\n"
+      "  let x = math.sub.v;\n"
+      "  return math.add(1, 2);\n"
+      "}\n"
+    )
+    ls = _make_ls(uri, base_code)
+    lines = base_code.splitlines()
+
+    # Definition on `math.add` jumps to MyCalc.add (line 4), not std.math
+    def_add = DefinitionProvider.provide_definition(
+      ls,
+      DefinitionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=9, character=lines[9].index("add")),
+      ),
+    )
+    self.assertIsNotNone(def_add)
+    assert def_add is not None
+    self.assertEqual(def_add.range.start.line, 4)
+
+    # Dot-completion on `math.sub.` returns `v`
+    _edit_doc(ls, uri, base_code.replace("math.sub.v", "math.sub."))
+    comp = CompletionProvider.provide_completion(
+      ls,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=8, character=19),
+      ),
+    )
+    self.assertIn("v", [i.label for i in comp.items])
+
+    # Signature help on `math.add(1, ` resolves MyCalc.add
+    _edit_doc(ls, uri, base_code.replace("math.add(1, 2)", "math.add(1, "))
+    sig = SignatureProvider.provide_signature_help(
+      ls,
+      SignatureHelpParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=9, character=21),
+      ),
+    )
+    self.assertIsNotNone(sig)
+    assert sig is not None
+    self.assertIn("b: int", sig.signatures[0].label)
+    self.assertEqual(sig.active_parameter, 1)
+
 
 if __name__ == "__main__":
   unittest.main()

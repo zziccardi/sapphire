@@ -2794,7 +2794,18 @@ func run_draw(x: float) {
         "let x: int = 1;\n",
     )
 
+  def test_semantic_tokens_full_missing_uri_returns_empty(self):
+    self.ls.workspace.get_text_document.side_effect = FileNotFoundError(
+      "missing"
+    )
+    res = semantic_tokens_full(
+      self.ls,
+      SemanticTokensParams(
+        text_document=TextDocumentIdentifier(uri="file:///missing_12345.sp")
+      ),
+    )
+    self.assertEqual(res.data, [])
+
 
 if __name__ == "__main__":
   unittest.main()
-

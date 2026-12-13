@@ -28,15 +28,28 @@ class TestGenerateGrammar(unittest.TestCase):
     self.assertIn("struct", data["modifiers"])
     self.assertIn("match", data["control"])
     self.assertIn("yield", data["control"])
-    self.assertIn("int", data["types"])
-    self.assertIn("String", data["types"])
+    self.assertIn("__init__", data["control"])
+    self.assertIn("__proto__", data["control"])
+    for builtin_t in (
+      "int",
+      "String",
+      "Arena",
+      "Ref",
+      "SharedRef",
+      "WeakRef",
+      "Dynamic",
+      "Coroutine",
+      "Range",
+    ):
+      self.assertIn(builtin_t, data["types"])
     self.assertIn("none", data["constants"])
 
     with open(OUTPUT_FILE, "r", encoding="utf-8") as f:
       tm = json.load(f)
+    self.assertIn("annotations", tm["repository"])
     str_patterns = tm["repository"]["strings"]["patterns"]
     self.assertEqual(str_patterns[0]["name"], "string.interpolated.sapphire")
-    self.assertEqual(str_patterns[0]["begin"], 'f"')
+    self.assertEqual(str_patterns[0]["begin"], '(?<![a-zA-Z0-9_])f"')
     self.assertIn("interpolation-braces", tm["repository"])
 
   def test_parse_antlr_grammar_missing_file(self):

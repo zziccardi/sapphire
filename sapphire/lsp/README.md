@@ -30,6 +30,7 @@ It leverages the compiler's lexer, parser, and `TypeChecker` to inspect document
 5. **Go-to-definition**: Jump directly to variable, function, struct, trait, enum, field, or inheritance declaration locations (`F12` / `Cmd+Click`).
 6. **Signature help**: Parameter hints, docstrings, and active parameter tracking when invoking functions, constructors, or methods.
 7. **Document symbols & outline**: Hierarchical symbols for VS Code's Outline view, Breadcrumbs, and Go to Symbol in File (`Cmd+Shift+O`). Extracts structs, prototypes, enums, traits, impl blocks, methods, functions, and top-level variables/constants.
+8. **Code actions & quick fixes**: Context-aware Quick Fix suggestions (e.g., adding `var`, inserting `move`/`copy`, or applying diagnostic suggestions).
 
 ## Requirements
 
@@ -40,6 +41,7 @@ It leverages the compiler's lexer, parser, and `TypeChecker` to inspect document
 
 - [server.py](server.py): Main LSP server entrypoint running over `stdio` and wiring LSP request/notification handlers.
 - [workspace_store.py](workspace_store.py): Centralized per-URI AST, type, symbol, token, and mtime cache store and invalidation lifecycle.
+- [code_action_provider.py](code_action_provider.py): Diagnostic-driven Quick Fix code actions.
 - [completion_provider.py](completion_provider.py): Dot-access (`obj.`, `self.`) and scope-level identifier completions.
 - [definition_provider.py](definition_provider.py): Go-to-definition resolution across local scopes, structs, traits, enums, and imported modules.
 - [hover_provider.py](hover_provider.py): Hover tooltip formatting with type signatures and doc comments.

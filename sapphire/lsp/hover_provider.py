@@ -154,7 +154,7 @@ class HoverProvider:
           else method_obj
         )
 
-    if not node_type and isinstance(node, VarDeclNode):
+    if not node_type and isinstance(node, (VarDeclNode, HeaderBindingNode)):
       matched_name = cls._match_binding_name(node, line, col)
       if matched_name and matched_name in node.binding_types:
         node_type = node.binding_types[matched_name]
@@ -332,7 +332,11 @@ class HoverProvider:
     ast_decl = node_type.ast_decl
     if not ast_decl and isinstance(node, (FuncDeclNode, TraitMemberNode)):
       ast_decl = node
-    if not ast_decl and uri in ls.symbol_table_cache:
+    if (
+      not ast_decl
+      and category in ("function", "exported function")
+      and uri in ls.symbol_table_cache
+    ):
       target_sym = ls.symbol_table_cache[uri].lookup(node_name)
       if target_sym is not None:
         ast_decl = target_sym.ast_decl
@@ -447,6 +451,12 @@ class HoverProvider:
           f"**(annotation)** `{ann_display}`\n\n"
           "Exposes a function to the host runtime environment under the name "
           "given as the argument."
+        )
+      elif ann_name == "arena_safe":
+        markdown_text = (
+          f"**(annotation)** `{ann_display}`\n\n"
+          "Marks a trait as safe for implementation by arena-allocated `proto` "
+          "types or structs holding arena references."
         )
       else:
         markdown_text = f"**(annotation)** `{ann_display}`"

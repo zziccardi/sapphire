@@ -11,8 +11,8 @@ This directory contains the Visual Studio Code extension client for the **Sapphi
 - **Signature help**: Parameter hints, doc comments, and active parameter tracking inside function, constructor, and method calls.
 - **Document symbols & outline**: Hierarchical symbols for VS Code's Outline view, Breadcrumbs, and Go to Symbol (`Cmd+Shift+O`).
 - **Syntax highlighting**: Fast regex-based fallback coloring for structural keywords, types, strings, comments, and numbers.
-- **Diagnostics**: Real-time syntax error, type error, and semantic lint warning reporting.
-- **Structural configuration**: Bracket matching and auto-closing pairs for parentheses, braces, brackets, and quotes.
+- **Diagnostics & quick fixes**: Real-time syntax error, type error, semantic lint warning reporting, and one-click Quick Fix code actions.
+- **Structural configuration**: Bracket matching and auto-closing pairs for parentheses, braces, brackets, and double quotes.
 
 ## Directory structure
 
@@ -72,3 +72,4 @@ To install the extension permanently in your local VS Code instance:
 You can customize the extension behavior in your user or workspace settings (`settings.json`):
 
 * `sapphire.lsp.path` (Default: `"sapphire"`): Path to the `sapphire` CLI executable used to launch the Language Server (`<path> lsp`).
+* `sapphire.lsp.args` (Default: `["lsp"]`): Arguments passed to the `sapphire` executable when starting the Language Server (e.g. `["run", "sapphire", "lsp"]` with `pipenv`).

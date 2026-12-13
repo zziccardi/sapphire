@@ -71,6 +71,10 @@ describe('extension.ts', () => {
       mockState.clientInstance.clientOptions.synchronize.fileEvents
     );
     assert.equal(context.subscriptions[1], mockState.outputChannel);
+    assert.equal(
+      mockState.clientInstance.clientOptions.outputChannel,
+      mockState.outputChannel
+    );
     assert.deepEqual(mockState.outputLines, [
       'Sapphire Language Support extension is now active!'
     ]);
@@ -101,6 +105,7 @@ describe('extension.ts', () => {
   it('should restart client when sapphire.lsp.path configuration changes', async () => {
     mockState.workspaceFolders = [{ uri: { fsPath: '/mock/workspace' } }];
     activate({ subscriptions: [] });
+    const initialChannel = mockState.outputChannel;
     mockState.config['lsp.path'] = '/custom/sapphire';
     for (const listener of mockState.configListeners) {
       listener({ affectsConfiguration: (k) => k === 'sapphire.lsp.path' });
@@ -108,6 +113,7 @@ describe('extension.ts', () => {
     await new Promise((resolve) => setTimeout(resolve, 15));
     assert.equal(mockState.stopCalled, true);
     assert.equal(mockState.clientInstance.serverOptions.run.command, '/custom/sapphire');
+    assert.equal(mockState.clientInstance.clientOptions.outputChannel, initialChannel);
   });
 
   it('should handle deactivate with active client', async () => {
@@ -134,5 +140,32 @@ describe('extension.ts', () => {
     await new Promise((resolve) => setTimeout(resolve, 15));
     assert.equal(mockState.clientInstance.serverOptions.run.command, 'sapphire');
     assert.equal(deactivate(), undefined);
+  });
+
+  it('should fall back to sapphire on empty/whitespace lsp.path, support untitled buffers, and honor lsp.args', () => {
+    mockState.workspaceFolders = [{ uri: { fsPath: '/mock/workspace' } }];
+    mockState.config['lsp.path'] = '   ';
+    mockState.config['lsp.args'] = ['run', 'sapphire', 'lsp'];
+    activate({ subscriptions: [] });
+    assert.equal(mockState.clientInstance.serverOptions.run.command, 'sapphire');
+    assert.deepEqual(mockState.clientInstance.serverOptions.run.args, [
+      'run',
+      'sapphire',
+      'lsp'
+    ]);
+    assert.deepEqual(mockState.clientInstance.clientOptions.documentSelector, [
+      { scheme: 'file', language: 'sapphire' },
+      { scheme: 'untitled', language: 'sapphire' }
+    ]);
+  });
+
+  it('language-configuration.json omits single-quote pairs and guards double quotes', () => {
+    const langCfg = require('../language-configuration.json');
+    const autoOpens = langCfg.autoClosingPairs.map((p) => p.open);
+    assert.ok(!autoOpens.includes("'"));
+    const quotePair = langCfg.autoClosingPairs.find((p) => p.open === '"');
+    assert.deepEqual(quotePair.notIn, ['string', 'comment']);
+    const surroundOpens = langCfg.surroundingPairs.map((p) => p[0]);
+    assert.ok(!surroundOpens.includes("'"));
   });
 });

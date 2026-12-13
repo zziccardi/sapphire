@@ -391,6 +391,13 @@ func helper() {}
     self.assertEqual(len(syms_broken), 1)
     self.assertIsNone(syms_broken[0].children)
 
+  def test_filters_missing_placeholder_symbol_names(self):
+    ast = _parse_to_ast("struct S { let ; }\n")
+    syms = extract_document_symbols(ast)
+    self.assertEqual(len(syms), 1)
+    self.assertEqual(syms[0].name, "S")
+    self.assertIsNone(syms[0].children)
+
 
 if __name__ == "__main__":
   unittest.main()

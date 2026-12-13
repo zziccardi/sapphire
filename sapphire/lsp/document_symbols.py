@@ -393,13 +393,21 @@ def extract_document_symbols(
     elif isinstance(decl, VarDeclNode):
       symbols.extend(_build_var_symbols(decl, doc_lines))
 
-  # Sort all symbols and their children strictly by start position in document.
-  symbols.sort(key=lambda s: (s.range.start.line, s.range.start.character))
-  for s in symbols:
-    if s.children:
-      s.children = sorted(
-        s.children,
-        key=lambda c: (c.range.start.line, c.range.start.character),
-      )
+  def _is_valid_symbol_name(name: str | None) -> bool:
+    return bool(name and name.strip() and not name.startswith("<missing "))
 
-  return symbols
+  filtered: list[DocumentSymbol] = []
+  for s in symbols:
+    if not _is_valid_symbol_name(s.name):
+      continue
+    if s.children:
+      valid_children = [c for c in s.children if _is_valid_symbol_name(c.name)]
+      valid_children.sort(
+        key=lambda c: (c.range.start.line, c.range.start.character)
+      )
+      s.children = valid_children or None
+    filtered.append(s)
+
+  # Sort all symbols strictly by start position in document.
+  filtered.sort(key=lambda s: (s.range.start.line, s.range.start.character))
+  return filtered
