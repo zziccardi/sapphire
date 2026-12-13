@@ -24,6 +24,9 @@ describe('markdown helpers', () => {
     expect(rewriteMarkdownHref('rust_comparison.md')).toBe('/compare/rust');
     expect(rewriteMarkdownHref('https://example.com')).toBe('https://example.com');
     expect(
+      rewriteMarkdownHref('https://sapphire-lang.org/playground/?sample=arena_demo'),
+    ).toBe('/playground/?sample=arena_demo');
+    expect(
       rewriteMarkdownHref('https://zziccardi.github.io/sapphire/playground/?sample=arena_demo'),
     ).toBe('/playground/?sample=arena_demo');
   });

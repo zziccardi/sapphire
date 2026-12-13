@@ -13,8 +13,8 @@ const tmGrammarPath = path.resolve(
 const sapphireGrammar = JSON.parse(fs.readFileSync(tmGrammarPath, 'utf-8'));
 
 export default defineConfig({
-  site: 'https://zziccardi.github.io',
-  base: '/sapphire',
+  site: 'https://sapphire-lang.org',
+  base: '/',
   integrations: [sitemap()],
   vite: {
     plugins: [tailwindcss()],

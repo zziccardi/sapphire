@@ -14,7 +14,7 @@ Pyodide playground in `web/`. See also `web/AGENTS.md` and `docs/AGENTS.md`.
 ## 1. Stack, routing, and content sources
 
 * **Stack**: Astro + Tailwind CSS v4 + Shiki + Pagefind, deployed to GitHub
-  Pages at `/sapphire` (`web/astro.config.mjs`).
+  Pages at `https://sapphire-lang.org` (`web/astro.config.mjs`).
 * **Routing**: Wrap internal links and asset paths with `withBase()` from
   `web/src/lib/url.ts`.
 * **Single source of truth**: Docs come from `../docs/` (`src/data/docs.ts`)

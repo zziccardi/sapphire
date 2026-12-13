@@ -33,7 +33,7 @@ dependencies = [
 llvm = ["llvmlite"]
 
 [project.urls]
-Homepage = "https://zziccardi.github.io/sapphire/"
+Homepage = "https://sapphire-lang.org/"
 Repository = "https://github.com/zziccardi/sapphire"
 "Bug Tracker" = "https://github.com/zziccardi/sapphire/issues"
 

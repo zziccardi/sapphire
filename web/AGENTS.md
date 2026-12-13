@@ -1,7 +1,7 @@
 # Website Guidelines (`web/`)
 
 - **Stack**: Astro + Tailwind CSS v4 + Shiki + Pagefind, deployed to GitHub Pages
-  at `/sapphire` (`astro.config.mjs`).
+  at `https://sapphire-lang.org` (`astro.config.mjs`).
 - **Routing**: Always wrap internal links and asset paths with `withBase()` from
   `src/lib/url.ts`.
 - **Content sources**: Docs come from `../docs/` (`src/data/docs.ts`) and
