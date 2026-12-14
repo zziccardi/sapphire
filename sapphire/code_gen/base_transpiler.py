@@ -11,6 +11,10 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
+from sapphire.code_gen.base_transpiler_lowering import (
+  BaseTranspilerLoweringMixin,
+  FieldCopyStrategy as FieldCopyStrategy,
+)
 from sapphire.code_gen.base_transpiler_raii import (
   BaseTranspilerRaiiMixin,
 )
@@ -134,7 +138,7 @@ def is_coroutine_func(node: ASTNode | None) -> bool:
   return False
 
 
-class BaseTranspiler(BaseTranspilerRaiiMixin, ABC):
+class BaseTranspiler(BaseTranspilerLoweringMixin, BaseTranspilerRaiiMixin, ABC):
   """Abstract base for all Sapphire code-generation backends.
 
   Every concrete backend (e.g. `PythonTranspiler`, `LuaTranspiler`) must
@@ -197,6 +201,7 @@ class BaseTranspiler(BaseTranspilerRaiiMixin, ABC):
     self.struct_traits: dict[str, set[str]] = {}
     self._block_destructibles: dict[BlockNode, list[str]] = {}
     self._temp_counter: int = 0
+    self._init_lowering_state()
 
   def _mangle_name(self, name: str) -> str:
     return name

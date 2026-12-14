@@ -275,7 +275,7 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
 
   def _call_has_var_param_slots(self, node: CallNode) -> bool:
     """Returns True if *node* passes at least one boxed `var` param in Lua."""
-    return bool(self._lua_boxed_var_param_slots(node))
+    return bool(self._get_boxed_var_param_slots(node))
 
   def _emit_lifted_var_call(self, node: CallNode) -> None:
     """Lifts a `CallNode` with boxed `var` arguments into box-wrap + call +
@@ -285,12 +285,12 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
     avoids rewriting return tuples, preserves early/multiple returns, and keeps
     first-class function/closure/trait ABIs uniform. Non-reassigned table/struct
     `var` parameters on statically resolved non-trait functions/methods are
-    excluded by `_lua_boxed_var_param_slots` and passed directly by reference.
+    excluded by `_get_boxed_var_param_slots` and passed directly by reference.
     """
     from sapphire.semantics.types import MultiReturnType
 
     call_res = self.get_call_resolution(node)
-    boxed_slots = self._lua_boxed_var_param_slots(node)
+    boxed_slots = self._get_boxed_var_param_slots(node)
     if not call_res or not boxed_slots:
       return
     resolved_args = call_res.resolved_arguments or []
