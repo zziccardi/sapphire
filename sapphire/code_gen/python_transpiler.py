@@ -2017,7 +2017,7 @@ class PythonTranspiler(
     self.emit("def _sp_copy(v, _copy_refs=True):")
     self.indent()
     self.newline()
-    self.emit(f"if v is {cls_name}:")
+    self.emit(f"if v is None or v is {cls_name}:")
     self.indent()
     self.newline()
     self.emit("return v")
