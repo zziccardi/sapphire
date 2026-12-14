@@ -533,6 +533,10 @@ class DeclarationPass:
         mod_file_path
       ]
       mod_sym.exports.update(cached_exports)
+      if not cached_exports and any(
+        "Syntax Error" in e or "[E_SYNTAX]" in e for e in mod_errors
+      ):
+        mod_sym.has_parse_error = True
       if is_std_testing:
         mod_sym.exports["TestCase"] = checker.symbol_table.testcase_trait
       if mtime is not None and fsize is not None:
@@ -616,6 +620,10 @@ class DeclarationPass:
         )
 
     mod_sym.exports.update(computed_exports)
+    if not computed_exports and any(
+      "Syntax Error" in e or "[E_SYNTAX]" in e for e in mod_errors
+    ):
+      mod_sym.has_parse_error = True
     if is_std_testing:
       mod_sym.exports["TestCase"] = checker.symbol_table.testcase_trait
     DeclarationPass._propagate_import_errors(

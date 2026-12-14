@@ -264,7 +264,7 @@ class ModuleType(Type):
 class ModuleSymbol(Symbol):
   """Represents an imported module symbol (e.g. 'graphics' or 'enums')."""
 
-  __slots__ = ("module_path", "exports", "file_path")
+  __slots__ = ("module_path", "exports", "file_path", "has_parse_error")
 
   def __init__(
     self,
@@ -272,11 +272,13 @@ class ModuleSymbol(Symbol):
     module_path: str,
     exports: dict[str, Symbol] | None = None,
     file_path: str | None = None,
+    has_parse_error: bool = False,
   ):
     super().__init__(name, ModuleType(module_path))
     self.module_path = module_path
     self.exports: dict[str, Symbol] = exports or {}
     self.file_path: str | None = file_path
+    self.has_parse_error: bool = has_parse_error
 
   def lookup_export(self, symbol_name: str) -> Symbol | None:
     return self.exports.get(symbol_name)
