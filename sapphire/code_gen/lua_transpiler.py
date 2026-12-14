@@ -40,19 +40,31 @@ from sapphire.parser.ast import (
   VarDeclNode,
 )
 
+# Cache the shared runtime table in _G._SP_RT so every module in the Lua VM
+# references identical function prototypes. LuaJIT specializes traces on
+# function prototype identity; re-executing _sapphire_runtime.lua via loadfile()
+# per module would allocate duplicate closures, prevent cross-module trace
+# sharing, and exhaust LuaJIT's maxtrace budget (default 1,000).
 LUA_RUNTIME_MODULE_IMPORT = """-- Sapphire Lua 5.1 Runtime Module Import
 local function _sp_load_runtime()
+  if type(_G._SP_RT) == "table" then return _G._SP_RT end
   local info = debug and debug.getinfo and debug.getinfo(2, "S")
   if info and info.source and info.source:sub(1, 1) == "@" then
     local curr_dir = info.source:sub(2):match("^(.*[/\\\\])") or "./"
     local chunk = loadfile(curr_dir .. "_sapphire_runtime.lua")
     if chunk then
       local rt = chunk()
-      if type(rt) == "table" then return rt end
+      if type(rt) == "table" then
+        _G._SP_RT = rt
+        return rt
+      end
     end
   end
   local ok, rt = pcall(require, "_sapphire_runtime")
-  if ok and type(rt) == "table" then return rt end
+  if ok and type(rt) == "table" then
+    _G._SP_RT = rt
+    return rt
+  end
   error("Could not load _sapphire_runtime.lua")
 end
 local _SP_RT = _sp_load_runtime()

@@ -4239,6 +4239,98 @@ class TestLuaPreReleaseBugFixes(unittest.TestCase):
     """
     self.assertEqual(self._run_sp(code), "hit|hit|some_none")
 
+  def test_runtime_singleton_and_flag_checks(self):
+    """Phase 1: _G._SP_RT singleton caching and flag-based metatable checks."""
+    from sapphire.code_gen.lua_runtime import LUA_RUNTIME_PREAMBLE
+    from sapphire.code_gen.lua_transpiler import LUA_RUNTIME_MODULE_IMPORT
+
+    self.assertIn('if type(_G._SP_RT) == "table" then return _G._SP_RT end', LUA_RUNTIME_MODULE_IMPORT)
+    self.assertIn("_G._SP_RT = rt", LUA_RUNTIME_MODULE_IMPORT)
+    self.assertIn("local _SP_RT = _G._SP_RT", LUA_RUNTIME_PREAMBLE)
+    self.assertIn("if not _SP_RT then", LUA_RUNTIME_PREAMBLE)
+    self.assertIn("mt.__is_cow", LUA_RUNTIME_PREAMBLE)
+    self.assertIn("mt.__is_arena", LUA_RUNTIME_PREAMBLE)
+    self.assertIn("mt.__is_some", LUA_RUNTIME_PREAMBLE)
+    self.assertNotIn("_getmetatable(orig) == _COW_MT", LUA_RUNTIME_PREAMBLE)
+    self.assertNotIn("if mt == Arena then", LUA_RUNTIME_PREAMBLE)
+
+  def test_cli_runtime_module_and_emit_runtime_only(self):
+    """Phase 1: CLI --runtime-module and --emit-runtime-only build flags."""
+    import tempfile
+    from argparse import Namespace
+    from sapphire.cli.sapphire import build_command
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      rt_out = os.path.join(tmpdir, "_sapphire_runtime.lua")
+      build_command(
+        Namespace(
+          source=None,
+          output=None,
+          target="lua",
+          dev=False,
+          no_sourcemap=True,
+          verbose=False,
+          runtime_module=False,
+          emit_runtime_only=rt_out,
+        )
+      )
+      self.assertTrue(os.path.exists(rt_out))
+      with open(rt_out, encoding="utf-8") as f:
+        rt_src = f.read()
+      self.assertIn("return _SP_RT", rt_src)
+
+      leaf_sp = os.path.join(tmpdir, "leaf.sp")
+      leaf_lua = os.path.join(tmpdir, "leaf.lua")
+      with open(leaf_sp, "w", encoding="utf-8") as f:
+        f.write("export { add }\nfunc add(a: int, b: int): int { return a + b; }\n")
+      build_command(
+        Namespace(
+          source=leaf_sp,
+          output=leaf_lua,
+          target="lua",
+          dev=False,
+          no_sourcemap=True,
+          verbose=False,
+          runtime_module=True,
+          emit_runtime_only=None,
+        )
+      )
+      with open(leaf_lua, encoding="utf-8") as f:
+        lua_src = f.read()
+      self.assertIn("_sp_load_runtime", lua_src)
+      self.assertNotIn("local _COW_MT =", lua_src)
+
+  def test_cross_module_shared_rt_singleton_in_lua(self):
+    """Phase 1: Two modules loaded in one Lua VM share identical _G._SP_RT."""
+    import subprocess
+    import tempfile
+    from sapphire.code_gen.transpiler import transpile_file
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      mod_a = os.path.join(tmpdir, "mod_a.sp")
+      mod_b = os.path.join(tmpdir, "mod_b.sp")
+      with open(mod_a, "w", encoding="utf-8") as f:
+        f.write("export { f }\nfunc f(): int { return 1; }\n")
+      with open(mod_b, "w", encoding="utf-8") as f:
+        f.write("export { g }\nfunc g(): int { return 2; }\n")
+      out_a = os.path.join(tmpdir, "mod_a.lua")
+      out_b = os.path.join(tmpdir, "mod_b.lua")
+      transpile_file(mod_a, out_a, target="lua", sourcemap=False, use_runtime_module=True)
+      transpile_file(mod_b, out_b, target="lua", sourcemap=False, use_runtime_module=True)
+      driver = os.path.join(tmpdir, "driver.lua")
+      with open(driver, "w", encoding="utf-8") as f:
+        f.write(
+          f'package.path = "{tmpdir}/?.lua;" .. package.path\n'
+          'local a = require("mod_a")\n'
+          'local rt1 = _G._SP_RT\n'
+          'local b = require("mod_b")\n'
+          'local rt2 = _G._SP_RT\n'
+          'assert(rt1 ~= nil and rt1 == rt2, "expected shared _G._SP_RT")\n'
+          'print(a.f() + b.g())\n'
+        )
+      res = subprocess.run(["lua", driver], capture_output=True, text=True, check=True)
+      self.assertEqual(res.stdout.strip(), "3")
+
 
 if __name__ == "__main__":
   unittest.main()

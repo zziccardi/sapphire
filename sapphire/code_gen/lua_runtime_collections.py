@@ -390,8 +390,13 @@ _LUA_RUNTIME_COLLECTIONS = """  -- UTF-8 code-point utilities (Lua 5.1/LuaJIT sa
   end
 
   local function _maybe_cow_wrap(orig, key, val)
-    if _type(val) == "table" and _type(orig) == "table" and _getmetatable(orig) == _COW_MT then
-      return _create_cow_proxy(orig, key, val)
+    if _type(val) == "table" and _type(orig) == "table" then
+      -- Check structural __is_cow flag rather than module-local _COW_MT
+      -- identity so CoW proxies created in one module wrap safely in another.
+      local mt = _getmetatable(orig)
+      if mt and mt.__is_cow then
+        return _create_cow_proxy(orig, key, val)
+      end
     end
     return val
   end
