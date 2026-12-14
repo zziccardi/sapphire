@@ -13,6 +13,8 @@ from typing import Any
 
 from sapphire.code_gen.base_transpiler_lowering import (
   BaseTranspilerLoweringMixin,
+)
+from sapphire.code_gen.base_transpiler_lowering import (
   FieldCopyStrategy as FieldCopyStrategy,
 )
 from sapphire.code_gen.base_transpiler_raii import (

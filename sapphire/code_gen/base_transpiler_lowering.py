@@ -21,7 +21,7 @@ aligned across backends:
 """
 
 from enum import Enum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sapphire.parser.ast import (
   ASTNode,
@@ -47,11 +47,15 @@ class FieldCopyStrategy(Enum):
 class BaseTranspilerLoweringMixin:
   """Backend-agnostic lowering analyses mixed into `BaseTranspiler`."""
 
-  semantic_context: Any
-  dev_mode: bool
-  _flat_value_structs: set[str]
-  structs_with_destructor: set[str]
-  structs_with_custom_copy: set[str]
+  if TYPE_CHECKING:
+    semantic_context: Any
+    dev_mode: bool
+    _flat_value_structs: set[str]
+    structs_with_custom_copy: set[str]
+
+    @property
+    def structs_with_destructor(self) -> set[str]: ...
+
   _hoisted_lambdas: list[tuple[str, str]]
   _in_function_depth: int
   _unboxed_var_params_by_decl: dict[int, set[str]]

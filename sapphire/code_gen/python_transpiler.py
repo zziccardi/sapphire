@@ -1990,7 +1990,7 @@ class PythonTranspiler(
     cls_name: str,
     flat_fields: list[Any],
   ) -> None:
-    """Emits a specialized field-wise `@staticmethod def _sp_copy(v, _copy_refs=True)`
+    """Emits a specialized field-wise `@staticmethod` `_sp_copy` helper
     for acyclic value structs (flat and composite).
 
     Rationale: Generic `_sapphire_copy` allocates a cycle-tracking `_seen = {}`
