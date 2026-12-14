@@ -84,7 +84,7 @@ pipenv run sapphire samples/overview.sp -t lua
 * **When to update `testing/`**:
   * Add or extend fixtures in `testing/e2e/` (registered in `testing/e2e/_expectations.py`) whenever fixing a compiler/transpiler bug, changing language semantics, or adding a language/stdlib feature that affects `.sp` runtime behavior or cross-backend parity (Python vs. Lua).
   * Update golden snapshots in `testing/diagnostics/` whenever diagnostic wording, error codes, or CLI diagnostic formatting changes.
-  * Run or extend benchmarks in `testing/perf/` when modifying hot codegen paths or runtime helpers.
+  * Run or extend benchmarks in `testing/perf/` when modifying hot codegen paths or runtime helpers. Lua codegen changes must preserve LuaJIT trace invariants (singleton `_G._SP_RT`, no hot-path `FNEW` closures/IIFEs, unboxed non-reassigned table `var` parameters, and specialized composite `Struct._copy`; see the `sapphire-luajit-perf` skill).
   * Unit tests in `sapphire/` alone are sufficient when a change is strictly internal to CLI/driver/filesystem behavior (e.g., temporary output paths) with no `.sp` runtime impact.
 * **Keep CI and release workflows in sync**: When updating verification steps,
   test scripts, or dependency caching in `.github/workflows/ci.yml`, apply the
@@ -108,3 +108,9 @@ pipenv run sapphire samples/overview.sp -t lua
   comments or answers to open questions. Update the plan artifact to reflect
   the feedback, stop, and wait for explicit user confirmation (e.g., "proceed",
   "go ahead", "implement") before making code changes.
+* For multi-phase plans, include explicit unit and/or E2E test additions and
+  updates inside **each** phase rather than only in a trailing verification
+  section.
+* For transpiler/lowering changes, plan to document the runtime rationale in
+  both inline code comments and the relevant `docs/` guide (e.g.,
+  `docs/compiler.md`).

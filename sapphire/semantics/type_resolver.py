@@ -1047,6 +1047,10 @@ class TypeResolverMixin(_TypeCheckerBase):
               node=node,
             )
             return PrimitiveType("none")
+          if mod_sym.has_parse_error:
+            # Suppress cascading missing-type diagnostics for a module whose
+            # parse already failed with E_SYNTAX.
+            return ErrorType()
           self.error(
             f"Module '{parts[0]}' does not export type '{parts[1]}'.", node=node
           )

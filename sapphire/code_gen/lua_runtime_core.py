@@ -1,8 +1,13 @@
 """Core Lua 5.1 runtime preamble: loader, sentinels, CoW, proto, Arena."""
 
 _LUA_RUNTIME_CORE = """-- Sapphire Lua 5.1 Runtime Header
-local _SP_RT = {}
-do
+-- Reuse a VM-wide _G._SP_RT singleton when already initialized so separate
+-- modules (including standalone leaf builds) share identical function
+-- prototypes for LuaJIT trace sharing and never allocate duplicate closures.
+local _SP_RT = _G._SP_RT
+if not _SP_RT then
+  _SP_RT = {}
+  _G._SP_RT = _SP_RT
   local function _sp_install_loader()
     if _G._SP_RELATIVE_LOADER_INSTALLED then return end
     _G._SP_RELATIVE_LOADER_INSTALLED = true
@@ -583,7 +588,7 @@ do
         return _SP_RT._WeakRef.create(cb)
       elseif meta.__is_arena or meta.__is_coroutine or meta.__is_ref then
         return obj
-      elseif meta == _SOME_MT then
+      elseif meta.__is_some then
         return _some(_copy_plain_table(obj.v, seen))
       end
     end
@@ -706,8 +711,12 @@ do
     if a == b then return true end
     if _type(a) ~= "table" or _type(b) ~= "table" then return false end
     local mta, mtb = _getmetatable(a), _getmetatable(b)
-    if mta == _SOME_MT or mtb == _SOME_MT then
-      if mta == _SOME_MT and mtb == _SOME_MT then
+    -- Check structural __is_some flag rather than module-local _SOME_MT
+    -- identity so nested optionals remain compatible across sandboxes/reloads.
+    local a_some = mta and mta.__is_some
+    local b_some = mtb and mtb.__is_some
+    if a_some or b_some then
+      if a_some and b_some then
         return _sapphire_eq(a.v, b.v)
       end
       return false

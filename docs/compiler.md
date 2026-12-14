@@ -359,6 +359,46 @@ their runtime performance profiles differ sharply because of the underlying VMs.
   metatables, and varargs in `LuaTranspiler` is what unlocks full trace
   compilation and allocation sinking.
 
+### Lua 5.1 / LuaJIT lowering rationale
+
+Several targeted lowering passes in `sapphire/code_gen/` exist specifically to
+preserve LuaJIT 2.1 trace compilation and minimize Love2D GC pressure:
+
+- **VM-wide `_G._SP_RT` singleton & structural metatable flags**: Both
+  `LUA_RUNTIME_MODULE_IMPORT` (`_sp_load_runtime()`) and inline
+  `LUA_RUNTIME_PREAMBLE` cache the runtime table in `_G._SP_RT`. LuaJIT
+  specializes compiled traces on function prototype identity; re-executing
+  `_sapphire_runtime.lua` per module via `loadfile()` would allocate duplicate
+  closures, block cross-module trace sharing, and exhaust `maxtrace` (default
+  1,000). Metatable checks use structural flags (`__is_cow`, `__is_arena`,
+  `__is_some`) rather than module-local table identity so cross-module values
+  always interoperate safely.
+- **Zero `FNEW` in expression and sort paths**: Out-of-order named-argument
+  calls and struct initializers (`requires_eval_order_temps`) are lifted into
+  straight-line `local` temporaries in `lua_stmt_lifting.py` instead of inline
+  `(function() ... end)()` IIFEs. Non-capturing lambdas inside function/method
+  bodies hoist to module-level `local _sp_fn_<N>` constants (`UGET`), and
+  `_SP_RT._sapphire_array_sort` dispatches directly into `_stable_sort_cmp`
+  without allocating a per-call comparator wrapper closure.
+- **Unboxed table/struct `var` parameters**: For statically resolved non-trait
+  functions (module-private, non-indirect) and non-trait instance methods,
+  non-optional table `var` parameters (`StructType`, `ArrayType`, `MapType`,
+  non-proto) that are never directly reassigned, moved, or captured are passed
+  directly by reference without allocating a 1-element `{val}` heap box table.
+  Primitives, optionals, trait methods, and first-class function values keep
+  the uniform boxed ABI.
+- **Specialized composite `Struct._copy(v)`**: Acyclic composite value structs
+  emit a field-wise `Struct._copy(v)` using a single pre-sized table literal
+  and type-directed field copies (`Inner._copy`, `_sapphire_copy_array_flat`,
+  `_sapphire_copy_map_flat`), avoiding generic `_sapphire_copy`'s `seen = {}`
+  hash table and polymorphic `pairs()` traversal.
+- **Module-local `_SP_RT` caching & `Struct.init` elision**: Hot `_SP_RT`
+  helpers used 3+ times in a module are cached as module-level `local`s
+  (replacing repeated `TGETS` table lookups with `UGET` upvalue loads while
+  letting LuaJIT inline the compact helpers). Non-exported internal structs
+  in modules with an `export { ... }` manifest elide vararg `Struct.init(...)`
+  since internal Sapphire code constructs structs via fixed-arity `._new(...)`.
+
 ### Where CPython matches or beats LuaJIT
 
 - **C-backed bulk operations**: When a Sapphire operation lowers directly to a

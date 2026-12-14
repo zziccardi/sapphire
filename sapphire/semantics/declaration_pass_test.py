@@ -401,6 +401,32 @@ class TestDeclarationPass(unittest.TestCase):
     """
     TypeChecker(source_content=src).check(_parse_program(src))
 
+  def test_phase5_poisoned_parse_error_module_suppresses_cascades(self):
+    """Phase 5: Failed-to-parse imported modules suppress secondary member/type cascades."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+      broken_sp = os.path.join(tmpdir, "broken.sp")
+      importer_sp = os.path.join(tmpdir, "importer.sp")
+      with open(broken_sp, "w", encoding="utf-8") as f:
+        f.write('export { SomeType, some_fn }\nfunc some_fn() { print(f"{1}}"); }\n')
+
+      importer_code = (
+        "import broken;\n"
+        "func use_it(x: broken.SomeType): int {\n"
+        "  let y = broken.some_fn(x);\n"
+        "  return 0;\n"
+        "}\n"
+      )
+      checker = TypeChecker(
+        source_file_path=importer_sp, source_content=importer_code
+      )
+      with self.assertRaises(SemanticError) as ctx:
+        checker.check(_parse_program(importer_code))
+      err_str = str(ctx.exception)
+      self.assertIn("E_SYNTAX", err_str)
+      self.assertNotIn("has no exported member", err_str)
+      self.assertNotIn("does not export type", err_str)
+      self.assertNotIn("Target is not callable", err_str)
+
 
 if __name__ == "__main__":
   unittest.main()

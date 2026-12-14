@@ -304,6 +304,10 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
             fn_t = FunctionType([], VOID_TYPE)
             fn_t.is_testing_assertion = True
             return fn_t
+          if mod_sym.has_parse_error:
+            # Suppress cascading missing-export diagnostics when the imported
+            # module failed to parse; the root E_SYNTAX error is reported.
+            return ErrorType()
           if mod_sym.exports or mod_sym.file_path:
             self.error(
               f"Module '{mod_sym.name}' has no exported member "

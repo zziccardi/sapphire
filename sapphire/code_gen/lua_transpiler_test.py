@@ -522,7 +522,7 @@ class TestLuaTranspiler(unittest.TestCase):
     """
     lua_code = self._transpile(code)
     self.assertIn("Point._new(10, 20)", lua_code)
-    self.assertIn("(function(x)", lua_code)
+    self.assertIn("function(x)", lua_code)
     self.assertIn("return (x * 2)", lua_code)
 
   def test_export_annotation_lua(self):
@@ -3790,6 +3790,17 @@ class TestSharedFixtures(unittest.TestCase):
 class TestLuaPreReleaseBugFixes(unittest.TestCase):
   """Runtime regression tests for Phase 4 Wave 4A Lua codegen & runtime fixes."""
 
+  def _transpile_checked(self, code: str) -> str:
+    lexer = SapphireLexer(InputStream(code))
+    stream = CommonTokenStream(lexer)
+    parser = SapphireParser(stream)
+    tree = parser.program()
+    ast = ASTBuilder().visit(tree)
+    checker = TypeChecker()
+    checker.check(ast)
+    self.assertFalse(checker.errors, f"Semantic errors: {checker.errors}")
+    return LuaTranspiler(semantic_context=checker.context).transpile(ast)
+
   def _run_sp(self, code: str) -> str:
     lua_bin = (
       shutil.which("lua")
@@ -4238,6 +4249,617 @@ class TestLuaPreReleaseBugFixes(unittest.TestCase):
     }
     """
     self.assertEqual(self._run_sp(code), "hit|hit|some_none")
+
+  def test_runtime_singleton_and_flag_checks(self):
+    """Phase 1: _G._SP_RT singleton caching and flag-based metatable checks."""
+    from sapphire.code_gen.lua_runtime import LUA_RUNTIME_PREAMBLE
+    from sapphire.code_gen.lua_transpiler import LUA_RUNTIME_MODULE_IMPORT
+
+    self.assertIn('if type(_G._SP_RT) == "table" then return _G._SP_RT end', LUA_RUNTIME_MODULE_IMPORT)
+    self.assertIn("_G._SP_RT = rt", LUA_RUNTIME_MODULE_IMPORT)
+    self.assertIn("local _SP_RT = _G._SP_RT", LUA_RUNTIME_PREAMBLE)
+    self.assertIn("if not _SP_RT then", LUA_RUNTIME_PREAMBLE)
+    self.assertIn("mt.__is_cow", LUA_RUNTIME_PREAMBLE)
+    self.assertIn("mt.__is_arena", LUA_RUNTIME_PREAMBLE)
+    self.assertIn("mt.__is_some", LUA_RUNTIME_PREAMBLE)
+    self.assertNotIn("_getmetatable(orig) == _COW_MT", LUA_RUNTIME_PREAMBLE)
+    self.assertNotIn("if mt == Arena then", LUA_RUNTIME_PREAMBLE)
+
+  def test_cli_runtime_module_and_emit_runtime_only(self):
+    """Phase 1: CLI --runtime-module and --emit-runtime-only build flags."""
+    import tempfile
+    from argparse import Namespace
+
+    from sapphire.cli.sapphire import build_command
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      rt_out = os.path.join(tmpdir, "_sapphire_runtime.lua")
+      build_command(
+        Namespace(
+          source=None,
+          output=None,
+          target="lua",
+          dev=False,
+          no_sourcemap=True,
+          verbose=False,
+          runtime_module=False,
+          emit_runtime_only=rt_out,
+        )
+      )
+      self.assertTrue(os.path.exists(rt_out))
+      with open(rt_out, encoding="utf-8") as f:
+        rt_src = f.read()
+      self.assertIn("return _SP_RT", rt_src)
+
+      leaf_sp = os.path.join(tmpdir, "leaf.sp")
+      leaf_lua = os.path.join(tmpdir, "leaf.lua")
+      with open(leaf_sp, "w", encoding="utf-8") as f:
+        f.write("export { add }\nfunc add(a: int, b: int): int { return a + b; }\n")
+      build_command(
+        Namespace(
+          source=leaf_sp,
+          output=leaf_lua,
+          target="lua",
+          dev=False,
+          no_sourcemap=True,
+          verbose=False,
+          runtime_module=True,
+          emit_runtime_only=None,
+        )
+      )
+      with open(leaf_lua, encoding="utf-8") as f:
+        lua_src = f.read()
+      self.assertIn("_sp_load_runtime", lua_src)
+      self.assertNotIn("local _COW_MT =", lua_src)
+
+  def test_cross_module_shared_rt_singleton_in_lua(self):
+    """Phase 1: Two modules loaded in one Lua VM share identical _G._SP_RT."""
+    import subprocess
+    import tempfile
+
+    from sapphire.code_gen.transpiler import transpile_file
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      mod_a = os.path.join(tmpdir, "mod_a.sp")
+      mod_b = os.path.join(tmpdir, "mod_b.sp")
+      with open(mod_a, "w", encoding="utf-8") as f:
+        f.write("export { f }\nfunc f(): int { return 1; }\n")
+      with open(mod_b, "w", encoding="utf-8") as f:
+        f.write("export { g }\nfunc g(): int { return 2; }\n")
+      out_a = os.path.join(tmpdir, "mod_a.lua")
+      out_b = os.path.join(tmpdir, "mod_b.lua")
+      transpile_file(mod_a, out_a, target="lua", sourcemap=False, use_runtime_module=True)
+      transpile_file(mod_b, out_b, target="lua", sourcemap=False, use_runtime_module=True)
+      driver = os.path.join(tmpdir, "driver.lua")
+      with open(driver, "w", encoding="utf-8") as f:
+        f.write(
+          f'package.path = "{tmpdir}/?.lua;" .. package.path\n'
+          'local a = require("mod_a")\n'
+          'local rt1 = _G._SP_RT\n'
+          'local b = require("mod_b")\n'
+          'local rt2 = _G._SP_RT\n'
+          'assert(rt1 ~= nil and rt1 == rt2, "expected shared _G._SP_RT")\n'
+          'print(a.f() + b.g())\n'
+        )
+      res = subprocess.run(["lua", driver], capture_output=True, text=True, check=True)
+      self.assertEqual(res.stdout.strip(), "3")
+
+  def test_phase2_eval_order_lifted_without_iife(self):
+    """Phase 2: Reordered named args lift to straight-line locals (no FNEW IIFE)."""
+    code = """
+    var order: [String] = [];
+    func rec(tag: String, val: int): int {
+      order.push(tag);
+      return val;
+    }
+    struct Pair {
+      var a: int = 0;
+      var b: int = 0;
+    }
+    func combine(x: int, y: int): int {
+      return x * 10 + y;
+    }
+    func main() {
+      let p = Pair { b = rec("b", 2), a = rec("a", 1) };
+      let c = combine(y = rec("y", 4), x = rec("x", 3));
+      let joined = order.join(",");
+      print(f"{p.a},{p.b},{c}|{joined}");
+    }
+    """
+    lua_code = self._transpile_checked(code)
+    user_code = lua_code.split("local Pair,", 1)[-1]
+    self.assertNotIn("(function()", user_code)
+    self.assertEqual(self._run_sp(code), "1,2,34|b,a,y,x")
+
+  def test_phase2_non_capturing_lambda_hoisted_and_sort_closure_free(self):
+    """Phase 2: Non-capturing lambdas hoist to module scope; sort has no wrapper closure."""
+    from sapphire.code_gen.lua_runtime_collections import (
+      _LUA_RUNTIME_COLLECTIONS,
+    )
+
+    self.assertIn("local function _stable_sort_cmp", _LUA_RUNTIME_COLLECTIONS)
+    self.assertNotIn("return by(_unwrap_opt(a), _unwrap_opt(b)) < 0", _LUA_RUNTIME_COLLECTIONS)
+
+    code = """
+    struct Item {
+      var k: int;
+      var tag: String;
+    }
+    func sort_items(var items: [Item], offset: int): String {
+      items.sort(
+        by = (a: Item, b: Item) -> a.k < b.k ? -1 : (a.k > b.k ? 1 : 0),
+        in_place = true);
+      let cap_fn = (x: int) -> x + offset;
+      var out: [String] = [];
+      for it in items {
+        out.push(f"{it.tag}:{cap_fn(it.k)}");
+      }
+      return out.join(",");
+    }
+    func main() {
+      var arr = [Item { k = 2, tag = "a" }, Item { k = 1, tag = "b" }, Item { k = 2, tag = "c" }];
+      print(sort_items(arr, 10));
+    }
+    """
+    lua_code = self._transpile_checked(code)
+    self.assertIn("local _sp_fn_1", lua_code)
+    self.assertIn("_sp_fn_1 = function(a, b)", lua_code)
+    self.assertIn("_SP_RT._sapphire_array_sort(items, _sp_fn_1, false, true)", lua_code)
+    self.assertEqual(self._run_sp(code), "b:11,a:12,c:12")
+
+  def test_phase3_unboxed_var_table_params_and_abi_boundaries(self):
+    """Phase 3: Non-reassigned table var params unbox; reassigned/primitive/indirect/trait stay boxed."""
+    code = """
+    struct Box {
+      var x: int = 0;
+    }
+    trait Mutator {
+      func apply(var b: Box);
+    }
+    struct Worker {
+      var delta: int = 1;
+    }
+    impl Worker {
+      func bump(var b: Box) {
+        b.x += self.delta;
+      }
+    }
+    impl Mutator for Worker {
+      func apply(var b: Box) {
+        b.x += 100;
+      }
+    }
+    func mutate_in_place(var b: Box, var arr: [int]) {
+      b.x += 5;
+      arr.push(b.x);
+    }
+    func forward_in_place(var b: Box, var arr: [int]) {
+      mutate_in_place(b, arr);
+    }
+    func reassign_box(var b: Box) {
+      b = Box { x = 99 };
+    }
+    func bump_int(var n: int) {
+      n += 7;
+    }
+    func indirect_bump(var b: Box) {
+      b.x += 2;
+    }
+    func main() {
+      var b = Box { x = 1 };
+      var arr: [int] = [];
+      let w = Worker { delta = 3 };
+      w.bump(b);
+      forward_in_place(b, arr);
+      let fn_ref = indirect_bump;
+      fn_ref(b);
+      var n = 10;
+      bump_int(n);
+      var r = Box { x = 0 };
+      reassign_box(r);
+      var t_box = Box { x = 1 };
+      w.apply(t_box);
+      print(f"{b.x}|{arr[0]}|{n}|{r.x}|{t_box.x}");
+    }
+    """
+    lua_code = self._transpile_checked(code)
+    # In-place function & method should access `b.x` directly (no `b[1].x`).
+    self.assertIn("function Worker:bump(b)", lua_code)
+    self.assertIn("function mutate_in_place(b, arr)", lua_code)
+    self.assertIn("w:bump(b)", lua_code)
+    self.assertIn("forward_in_place(b, arr)", lua_code)
+    # Reassigned, primitive, indirect, and trait calls must still box.
+    self.assertIn("b[1] = Box._new(99)", lua_code)
+    self.assertIn("n[1] = n[1] + 7", lua_code)
+    self.assertIn("local _cobj_4 = b[1]", lua_code)
+    self.assertEqual(self._run_sp(code), "11|9|17|99|101")
+
+  def test_phase4_composite_struct_copy_rt_cache_and_init_elision(self):
+    """Phase 4: Composite Struct._copy, module-local _SP_RT cache, and Struct.init elision."""
+    code = """
+    export { Outer, run_test }
+
+    struct Inner {
+      var hp: int = 10;
+    }
+    struct Outer {
+      var inner: Inner = Inner {};
+      var opt_inner: Inner? = none;
+      var nums: [int] = [];
+      var tags: [String: int] = {};
+    }
+    func run_test(): String {
+      var a = Outer {
+        inner = Inner { hp = 20 },
+        opt_inner = Inner { hp = 5 },
+        nums = [1, 2, 3],
+        tags = { "k": 7 },
+      };
+      var b = copy a;
+      b.inner.hp = 99;
+      if var oi ?= b.opt_inner {
+        oi.hp = 88;
+      }
+      b.nums.push(4);
+      b.nums[0] = 42;
+      b.tags["k"] = 77;
+      let a_opt = a.opt_inner?.hp ?? -1;
+      let b_opt = b.opt_inner?.hp ?? -1;
+      return f"{a.inner.hp},{b.inner.hp}|{a_opt},{b_opt}|{a.nums[0]},{b.nums[0]},{a.nums.size()},{b.nums.size()}|{a.tags['k']},{b.tags['k']}";
+    }
+    func main() {
+      print(run_test());
+    }
+    """
+    code = code.replace("a.tags['k']", 'a.tags["k"]').replace("b.tags['k']", 'b.tags["k"]')
+    lua_code = self._transpile_checked(code)
+    # Specialized composite Outer._copy without generic _sapphire_copy(a, nil, true)
+    self.assertIn("function Outer._copy(v)", lua_code)
+    self.assertIn("Inner._copy(v.inner)", lua_code)
+    self.assertIn("Outer._copy(a)", lua_code)
+    # Non-exported Inner elides Inner.init; exported Outer keeps Outer.init
+    self.assertNotIn("function Inner.init(", lua_code)
+    self.assertIn("function Outer.init(", lua_code)
+    # Hot _SP_RT helpers cached as module-level locals
+    self.assertIn("local _sp_setmt = _SP_RT._setmetatable", lua_code)
+    self.assertEqual(self._run_sp(code), "20,99|5,88|1,42,3,4|7,77")
+
+  def test_phase3_unboxed_var_param_method_with_move_node(self):
+    """Method with unboxed var table param handles MoveNode in body."""
+    code = """
+    struct Box {
+      var items: [int] = [];
+    }
+    struct Worker {}
+    impl Worker {
+      func push_all(var dst: Box, src: [int]) {
+        var tmp = copy src;
+        dst.items = move tmp;
+      }
+    }
+    func main() {
+      let w = Worker {};
+      var b = Box {};
+      w.push_all(b, [3, 4]);
+      print(f"{b.items.size()},{b.items[0]},{b.items[1]}");
+    }
+    """
+    self.assertEqual(self._run_sp(code), "2,3,4")
+
+  def test_phase2_hoisted_lambda_with_for_and_if_let(self):
+    """Hoisted lambda scan handles ForNode and HeaderBindingNode fields."""
+    code = """
+    func apply_fn(xs: [int?]): int {
+      let f = (arr: [int?]) -> int {
+        var total = 0;
+        for item in arr {
+          if let v ?= item {
+            total += v;
+          }
+        }
+        return total;
+      };
+      return f(xs);
+    }
+    func main() {
+      print(f"{apply_fn([1, none, 4, 5])}");
+    }
+    """
+    lua_code = self._transpile_checked(code)
+    self.assertIn("_sp_fn_1 = function(arr)", lua_code)
+    self.assertEqual(self._run_sp(code), "10")
+
+  def test_phase3_var_param_forwarding_capture_and_fixed_point_boxing(self):
+    """Phase 3: Capturing or forwarding var table params to boxed callees forces boxing."""
+    code = """
+    export { ext_bump, main }
+    struct Counter {
+      var n: int = 0;
+    }
+    func ext_bump(var c: Counter) {
+      c.n += 10;
+    }
+    func reassign_inner(var c: Counter) {
+      c = Counter { n = c.n + 1 };
+    }
+    func fwd_to_reassign(var c: Counter) {
+      reassign_inner(c);
+    }
+    func fwd_to_export(var c: Counter) {
+      ext_bump(c);
+    }
+    func capture_in_lambda(var c: Counter) {
+      let inc = () -> { c.n += 5; };
+      inc();
+    }
+    func read_only(c: Counter): int {
+      return c.n;
+    }
+    struct Runner {}
+    impl Runner {
+      func fwd_method(var c: Counter) {
+        ext_bump(c);
+      }
+      func read_and_bump(var c: Counter): int {
+        let before = read_only(c);
+        c.n += 2;
+        return before;
+      }
+    }
+    func main() {
+      var c = Counter { n = 1 };
+      fwd_to_reassign(c);
+      fwd_to_export(c);
+      capture_in_lambda(c);
+      let r = Runner {};
+      r.fwd_method(c);
+      let b = r.read_and_bump(c);
+      print(f"{b},{c.n}");
+    }
+    """
+    self.assertEqual(self._run_sp(code), "27,29")
+
+  def test_phase4_composite_copy_nested_arrays_and_opt_maps(self):
+    """Phase 4: Struct._copy handles [Struct], [String: int?], [String: Struct]."""
+    code = """
+    struct Leaf {
+      var v: int = 1;
+    }
+    struct Holder {
+      var leaves: [Leaf];
+      var opt_map: [String: int?];
+      var leaf_map: [String: Leaf];
+    }
+    func main() {
+      var h1 = Holder {
+        leaves = [Leaf { v = 20 }],
+        opt_map = { "a": 3, "b": none },
+        leaf_map = { "k": Leaf { v = 10 } },
+      };
+      var h2 = copy h1;
+      h2.leaves[0].v = 88;
+      h2.opt_map["a"] = 77;
+      h2.leaf_map["k"].v = 99;
+      let m1 = h1.opt_map["a"] ?? -1;
+      let m2 = h2.opt_map["a"] ?? -1;
+      let l1 = h1.leaf_map["k"].v;
+      let l2 = h2.leaf_map["k"].v;
+      print(f"{l1},{l2}|{h1.leaves[0].v},{h2.leaves[0].v}|{m1},{m2}");
+    }
+    """
+    lua_code = self._transpile_checked(code)
+    self.assertIn("function Holder._copy(v)", lua_code)
+    self.assertEqual(self._run_sp(code), "10,99|20,88|3,77")
+
+  def test_phase2_eval_order_methods_static_and_omitted_defaults(self):
+    """Phase 2: Lifted eval-order handles methods, statics, and defaults."""
+    code = """
+    var log: [String] = [];
+    func mark(tag: String, val: int): int {
+      log.push(tag);
+      return val;
+    }
+    struct Rec {
+      var a: int = 1;
+      var b: int? = 2;
+      var c: int = 3;
+    }
+    struct Ops {
+      var base: int = 100;
+    }
+    impl Ops {
+      func inst(x: int = 1, y: int? = 2, z: int = 3): int {
+        return self.base + x * 10 + (y ?? 0) + z;
+      }
+      static func stat(x: int = 1, y: int? = 2, z: int = 3): int {
+        return x * 10 + (y ?? 0) + z;
+      }
+    }
+    func main() {
+      let r = Rec { c = mark("c", 9), a = mark("a", 4) };
+      let op = Ops {};
+      let v1 = op.inst(z = mark("z1", 5), x = mark("x1", 2));
+      let v2 = Ops.stat(z = mark("z2", 6), x = mark("x2", 3));
+      let joined = log.join(",");
+      print(f"{r.a},{r.b ?? -1},{r.c}|{v1},{v2}|{joined}");
+    }
+    """
+    lua_code = self._transpile_checked(code)
+    user_code = lua_code.split("local Rec,", 1)[-1]
+    self.assertNotIn("(function()", user_code)
+    self.assertEqual(self._run_sp(code), "4,2,9|127,38|c,a,z1,x1,z2,x2")
+
+  def test_phase2_lambda_hoist_nested_guard_match_and_outer_captures(self):
+    """Phase 2: Lambda hoisting respects nested lambdas, guard let, match, captures."""
+    code = """
+    func run_cases(outer_xs: [int], bias: int): String {
+      let nested = (x: int) -> int {
+        let inner = (y: int) -> x + y;
+        return inner(5);
+      };
+      let with_guard = (opt: int?) -> int {
+        guard let v ?= opt else { return 0; }
+        return v * 2;
+      };
+      let with_match = (k: int) -> match k {
+        1 -> 10,
+        ... -> 20,
+      };
+      let cap_for = () -> int {
+        var s = 0;
+        for n in outer_xs { s += n; }
+        return s;
+      };
+      let cap_decl = () -> int {
+        let b = bias;
+        return b + 1;
+      };
+      return f"{nested(3)},{with_guard(4)},{with_match(1)},{cap_for()},{cap_decl()}";
+    }
+    func main() {
+      print(run_cases([2, 3, 4], 7));
+    }
+    """
+    lua_code = self._transpile_checked(code)
+    self.assertIn("_sp_fn_1 = function", lua_code)
+    self.assertEqual(self._run_sp(code), "8,8,10,9,8")
+
+  def test_cli_emit_runtime_only_custom_path_and_missing_source(self):
+    """Phase 1: --emit-runtime-only custom filename and missing-source error."""
+    import tempfile
+    from argparse import Namespace
+
+    from sapphire.cli.sapphire import build_command
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      custom_rt = os.path.join(tmpdir, "custom_rt.lua")
+      build_command(
+        Namespace(
+          source=None,
+          output=None,
+          target="lua",
+          dev=False,
+          no_sourcemap=True,
+          verbose=False,
+          runtime_module=False,
+          emit_runtime_only=custom_rt,
+        )
+      )
+      self.assertTrue(os.path.exists(custom_rt))
+
+      with self.assertRaises(SystemExit) as ctx_none:
+        build_command(
+          Namespace(
+            source=None,
+            output=None,
+            target="lua",
+            dev=False,
+            no_sourcemap=True,
+            verbose=False,
+            runtime_module=False,
+            emit_runtime_only=None,
+          )
+        )
+      self.assertEqual(ctx_none.exception.code, 1)
+
+  def test_phase2_eval_order_fallback_in_ternary_and_lambda_expr(self):
+    """Phase 2: Reordered struct init in ternary/lambda expr preserves order."""
+    code = """
+    var seen: [int] = [];
+    func rec_val(v: int): int {
+      seen.push(v);
+      return v;
+    }
+    struct Pair {
+      var a: int = 1;
+      var b: int? = 2;
+      var c: int = 3;
+    }
+    func pick(flag: bool): Pair {
+      return flag ? Pair { c = rec_val(9), a = rec_val(4) } : Pair {};
+    }
+    func main() {
+      let p = pick(true);
+      print(f"{p.a},{p.b ?? -1},{p.c}|{seen[0]},{seen[1]}");
+    }
+    """
+    self.assertEqual(self._run_sp(code), "4,2,9|9,4")
+
+  def test_null_coalescing_value_copy_isolation_array_map_struct(self):
+    """Value-copying `??` results isolates array, map, and struct fallbacks."""
+    code = """
+    struct Pt {
+      var x: int = 1;
+    }
+    func run_case(): String {
+      var fb_arr = [10, 20];
+      var fb_map = { "k": 5 };
+      var fb_pt = Pt { x = 3 };
+      var opt_arr: [int]? = none;
+      var opt_map: [String: int]? = none;
+      var opt_pt: Pt? = none;
+      var a = opt_arr ?? copy fb_arr;
+      var m = opt_map ?? copy fb_map;
+      var p = opt_pt ?? copy fb_pt;
+      a[0] = 99;
+      m["k"] = 88;
+      p.x = 77;
+      let mk = fb_map["k"];
+      let mk2 = m["k"];
+      return f"{fb_arr[0]},{a[0]}|{mk},{mk2}|{fb_pt.x},{p.x}";
+    }
+    func main() {
+      print(run_case());
+    }
+    """
+    self.assertEqual(self._run_sp(code), "10,99|5,88|3,77")
+
+  def test_module_namespace_top_level_uninit_and_lifted_decl(self):
+    """Module namespace mode handles uninitialized vars and lifted top decls."""
+    filler = "\n".join(f"func f{i}(): int {{ return {i}; }}" for i in range(160))
+    code = f"""
+    {filler}
+    var g_uninit: int;
+    let g_lifted: int = true ? 42 : 7;
+    func main() {{
+      print(f"{{g_uninit}},{{g_lifted}}");
+    }}
+    """
+    lua_code = self._transpile_checked(code)
+    self.assertIn("local _MOD = {}", lua_code)
+    self.assertEqual(self._run_sp(code), "0,42")
+
+  def test_base_init_named_defaults_and_casts(self):
+    """`: Base(...)` with named/default arguments and primitive casts."""
+    code = """
+    struct Base {
+      var a: int = 0;
+      var b: int? = 5;
+      var c: int = 0;
+    }
+    impl Base {
+      func __init__(a: int, b: int? = 5, c: int = 9) {
+        self.a = a;
+        self.b = b;
+        self.c = c;
+      }
+    }
+    struct Child: Base {
+      var extra: int = 0;
+    }
+    impl Child {
+      func __init__(x: int): Base(c = x + 1, a = x) {
+        self.extra = x * 2;
+      }
+    }
+    func main() {
+      let ch = Child(4);
+      let ci = 3.9 as int;
+      let cf = 2 as float;
+      print(f"{ch.a},{ch.b ?? -1},{ch.c},{ch.extra}|{ci},{cf}");
+    }
+    """
+    self.assertEqual(self._run_sp(code), "4,5,5,8|3,2")
 
 
 if __name__ == "__main__":

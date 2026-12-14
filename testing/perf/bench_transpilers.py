@@ -315,6 +315,135 @@ func run_bench(): int {
 export { run_bench }
 """,
   ),
+  BenchmarkSpec(
+    name="composite_struct_copy",
+    description="Specialized field-wise composite Struct._copy loop",
+    source="""struct Stats {
+  var hp: int = 20;
+  var atk: int = 8;
+}
+
+struct Unit {
+  var id: int = 0;
+  var stats: Stats = Stats {};
+  var tags: [int] = [];
+}
+
+func run_bench(): int {
+  let base = Unit {
+    id = 1,
+    stats = Stats { hp = 30, atk = 12 },
+    tags = [1, 2, 3],
+  };
+  var acc = 0;
+  for i in range(10000) {
+    var c = copy base;
+    c.stats.hp += i % 5;
+    acc += c.stats.hp + c.tags[0];
+  }
+  return acc;
+}
+
+export { run_bench }
+""",
+  ),
+  BenchmarkSpec(
+    name="var_param_struct_mutate",
+    description="Unboxed non-reassigned table/struct var parameter mutation",
+    source="""struct Counter {
+  var x: int = 0;
+  var y: int = 0;
+}
+
+func step(var c: Counter, dx: int) {
+  c.x += dx;
+  c.y += 1;
+}
+
+func run_bench(): int {
+  var c = Counter { x = 0, y = 0 };
+  for i in range(40000) {
+    step(c, i % 7);
+  }
+  return c.x + c.y;
+}
+
+export { run_bench }
+""",
+  ),
+  BenchmarkSpec(
+    name="array_sort_lambda",
+    description="Hoisted non-capturing lambda + closure-free array.sort(by=...)",
+    source="""struct Entry {
+  var y: int = 0;
+  var x: int = 0;
+}
+
+func run_bench(): int {
+  var acc = 0;
+  for r in range(500) {
+    var entries: [Entry] = [];
+    for i in range(16) {
+      entries.push(Entry { y = (16 - i + r) % 7, x = i });
+    }
+    entries.sort(
+      by = (a: Entry, b: Entry) ->
+        a.y != b.y ? (a.y < b.y ? -1 : 1) : (a.x < b.x ? -1 : (a.x > b.x ? 1 : 0)),
+      in_place = true);
+    acc += entries[0].y + entries[15].x;
+  }
+  return acc;
+}
+
+export { run_bench }
+""",
+  ),
+  BenchmarkSpec(
+    name="named_arg_reordered_init",
+    description="Lifted out-of-order named-field struct literal (no FNEW IIFE)",
+    source="""struct Rect {
+  var x: int = 0;
+  var y: int = 0;
+  var w: int = 0;
+  var h: int = 0;
+}
+
+func next_v(i: int): int {
+  return i + 1;
+}
+
+func run_bench(): int {
+  var acc = 0;
+  for i in range(30000) {
+    let r = Rect { h = next_v(i), w = 16, y = i, x = 0 };
+    acc += r.h + r.w;
+  }
+  return acc;
+}
+
+export { run_bench }
+""",
+  ),
+  BenchmarkSpec(
+    name="map_iter_stateless",
+    description="Stateless map iteration (for k, v in m) without keys() alloc",
+    source="""func run_bench(): int {
+  var m: [int: int] = {};
+  for i in range(32) {
+    m[i] = i * 3;
+  }
+  var acc = 0;
+  for r in range(2000) {
+    for k, v in m {
+      acc += k + v;
+    }
+  }
+  return acc;
+}
+
+export { run_bench }
+""",
+  ),
 )
 
 

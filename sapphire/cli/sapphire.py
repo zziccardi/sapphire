@@ -323,17 +323,36 @@ def run_command(args):
 def build_command(args):
   """Handles `build` subcommand: compiles a Sapphire file without executing."""
 
+  target = getattr(args, "target", "python").lower()
+  emit_rt_only = getattr(args, "emit_runtime_only", None)
+  if emit_rt_only:
+    from sapphire.code_gen.transpiler import emit_runtime_module
+
+    out_dir = os.path.dirname(os.path.abspath(emit_rt_only)) or "."
+    rt_path = emit_runtime_module(out_dir, target=target)
+    if os.path.abspath(rt_path) != os.path.abspath(emit_rt_only):
+      os.replace(rt_path, emit_rt_only)
+      rt_path = emit_rt_only
+    print(f"Built {rt_path}")
+    return
+
   source_file = args.source
+  if not source_file:
+    print(
+      "Error: Source file is required unless --emit-runtime-only is used.",
+      file=sys.stderr,
+    )
+    sys.exit(1)
   if not os.path.exists(source_file):
     print(f"Error: File '{source_file}' not found.", file=sys.stderr)
     sys.exit(1)
 
-  target = getattr(args, "target", "python").lower()
   dev_mode = getattr(args, "dev", False)
   verbose = getattr(args, "verbose", False)
   ext = ".lua" if target in ("lua", "lua5.1", "love2d", "love") else ".py"
   output_file = args.output or (os.path.splitext(source_file)[0] + ext)
   sourcemap = not getattr(args, "no_sourcemap", False)
+  use_runtime_module = True if getattr(args, "runtime_module", False) else None
   try:
     out_path = transpile_file(
       source_file,
@@ -341,6 +360,7 @@ def build_command(args):
       target=target,
       sourcemap=sourcemap,
       dev_mode=dev_mode,
+      use_runtime_module=use_runtime_module,
       verbose=verbose,
     )
   except SapphireError as e:
@@ -800,7 +820,11 @@ def main():
   build_parser = subparsers.add_parser(
     "build", help="Transpile Sapphire source (.sp) to Python or Lua"
   )
-  build_parser.add_argument("source", help="Path to Sapphire source file (.sp)")
+  build_parser.add_argument(
+    "source",
+    nargs="?",
+    help="Path to Sapphire source file (.sp)",
+  )
   build_parser.add_argument(
     "-o", "--output", help="Optional output path for generated target file"
   )
@@ -822,6 +846,21 @@ def main():
     dest="no_sourcemap",
     action="store_true",
     help="Disable source map generation (.lua.map) for Lua targets",
+  )
+  build_parser.add_argument(
+    "--runtime-module",
+    dest="runtime_module",
+    action="store_true",
+    help=(
+      "Always import shared _sapphire_runtime instead of embedding the "
+      "runtime preamble inline (ideal for Bazel / multi-target builds)"
+    ),
+  )
+  build_parser.add_argument(
+    "--emit-runtime-only",
+    dest="emit_runtime_only",
+    metavar="OUTPUT",
+    help="Emit only the shared _sapphire_runtime module to OUTPUT and exit",
   )
   build_parser.add_argument(
     "-v",

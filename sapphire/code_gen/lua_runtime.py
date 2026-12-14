@@ -33,7 +33,9 @@ _LUA_RUNTIME_REFS_AND_CORO = """  local function _sapphire_del_proto_val(v, seen
     seen[v] = true
     local vmt = _getmetatable(v)
     if vmt then
-      if vmt == Arena or vmt.__is_proto or vmt.__is_cow then return end
+      -- Use structural metatable flags (__is_arena/__is_proto/__is_cow) rather
+      -- than module-local table identity so cross-module objects always match.
+      if vmt.__is_arena or vmt.__is_proto or vmt.__is_cow then return end
       _sapphire_del(v)
       return
     end
@@ -49,14 +51,16 @@ _LUA_RUNTIME_REFS_AND_CORO = """  local function _sapphire_del_proto_val(v, seen
     local t = _type(obj)
     if t == "table" then
       local mt = _getmetatable(obj)
-      if mt == _SOME_MT then
+      -- Use structural flags (__is_some, __is_cow, __is_arena) rather than
+      -- module-local table identity so disposal works across module boundaries.
+      if mt and mt.__is_some then
         _sapphire_del(obj.v)
         return
       end
       if mt and mt.__is_cow then
         return
       end
-      if mt == Arena then
+      if mt and mt.__is_arena then
         obj:destroy()
       elseif mt and mt.__is_proto then
         if _rawget(obj, "_sapphire_disposed_") then return end
@@ -294,7 +298,9 @@ _LUA_RUNTIME_REFS_AND_CORO = """  local function _sapphire_del_proto_val(v, seen
   local function _sp_format_collection(val, spec, pos)
     pos = pos or 1
     val = _unwrap_read(val)
-    while _type(val) == "table" and _getmetatable(val) == _SOME_MT do
+    while _type(val) == "table" do
+      local vmt = _getmetatable(val)
+      if not (vmt and vmt.__is_some) then break end
       val = _unwrap_read(val.v)
     end
     if val == nil or val == _SP_NONE then return "None" end

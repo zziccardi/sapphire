@@ -18,6 +18,7 @@ from sapphire.parser.ast import (
   MemberAccessNode,
   MoveNode,
   OptionalTypeNode,
+  StructInitializerNode,
   TernaryExprNode,
   VarDeclNode,
   YieldNode,
@@ -89,6 +90,14 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
       return True
     if isinstance(node, CallNode) and self._call_has_var_param_slots(node):
       return True
+    if isinstance(node, CallNode):
+      c_res = self.get_call_resolution(node)
+      if c_res is not None and c_res.requires_eval_order_temps:
+        return True
+    if isinstance(node, StructInitializerNode):
+      plan = self.get_struct_init_plan(node)
+      if plan is not None and plan.requires_eval_order_temps:
+        return True
     if (
       isinstance(node, CallNode)
       and isinstance(node.callee, MemberAccessNode)
@@ -264,18 +273,25 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
       elif isinstance(t, IndexExprNode):
         self._lift_sequence_ltr([t.array, t.index])
 
+  def _call_has_var_param_slots(self, node: CallNode) -> bool:
+    """Returns True if *node* passes at least one boxed `var` param in Lua."""
+    return bool(self._lua_boxed_var_param_slots(node))
+
   def _emit_lifted_var_call(self, node: CallNode) -> None:
     """Lifts a `CallNode` with boxed `var` arguments into box-wrap + call +
     writeback statements.
 
-    Rationale: Wrapping each `var` argument in a 1-element `{val}` box avoids
-    rewriting return tuples, preserves early/multiple returns, and keeps
-    first-class function/closure/trait ABIs uniform.
+    Rationale: Wrapping each boxed `var` argument in a 1-element `{val}` box
+    avoids rewriting return tuples, preserves early/multiple returns, and keeps
+    first-class function/closure/trait ABIs uniform. Non-reassigned table/struct
+    `var` parameters on statically resolved non-trait functions/methods are
+    excluded by `_lua_boxed_var_param_slots` and passed directly by reference.
     """
     from sapphire.semantics.types import MultiReturnType
 
     call_res = self.get_call_resolution(node)
-    if not call_res or not call_res.var_param_slots:
+    boxed_slots = self._lua_boxed_var_param_slots(node)
+    if not call_res or not boxed_slots:
       return
     resolved_args = call_res.resolved_arguments or []
     eval_slots = call_res.eval_order_slots or []
@@ -376,7 +392,7 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
     last_active_idx = -1
     for arg_idx, arg in enumerate(node.arguments):
       slot_idx = eval_slots[arg_idx] if arg_idx < len(eval_slots) else arg_idx
-      if slot_idx in call_res.var_param_slots or self._contains_liftable_expr(
+      if slot_idx in boxed_slots or self._contains_liftable_expr(
         arg.expr, include_moves=True
       ):
         last_active_idx = arg_idx
@@ -385,7 +401,7 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
     for arg_idx, arg in enumerate(node.arguments):
       slot_idx = eval_slots[arg_idx] if arg_idx < len(eval_slots) else arg_idx
       handled_slots.add(slot_idx)
-      if slot_idx in call_res.var_param_slots:
+      if slot_idx in boxed_slots:
         _box_var_slot(slot_idx, arg.expr)
       else:
         self._lift_match_expressions(arg.expr)
@@ -393,7 +409,7 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
           self._hoist_expr_temp(arg.expr)
 
     # Box any remaining var slots (e.g. omitted default var params).
-    for slot_idx in sorted(call_res.var_param_slots):
+    for slot_idx in sorted(boxed_slots):
       if slot_idx in handled_slots or slot_idx >= len(resolved_args):
         continue
       if slot_idx in call_res.omitted_arg_slots:
@@ -621,6 +637,23 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
       return
 
     if isinstance(node, CallNode):
+      from sapphire.semantics.types import MultiReturnType
+
+      c_res = self.get_call_resolution(node)
+      ret_t = self.get_inferred_type(node)
+      # Lift out-of-order named-argument calls into straight-line `local`
+      # temps rather than emitting an inline `(function() ... end)()` IIFE
+      # in expression position (FNEW aborts LuaJIT 2.1 trace compilation).
+      if (
+        c_res is not None
+        and c_res.requires_eval_order_temps
+        and c_res.resolved_arguments is not None
+        and not isinstance(ret_t, MultiReturnType)
+        and id(node) not in self._lifted_short_circuits
+        and id(node) not in self._lifted_multi_calls
+      ):
+        self._emit_lifted_eval_order_call(node, c_res)
+        return
       any_arg_liftable = any(
         self._contains_liftable_expr(arg.expr, include_moves=False)
         for arg in node.arguments
@@ -635,6 +668,20 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
           self._hoist_expr_temp(node.callee)
       self._lift_sequence_ltr([arg.expr for arg in node.arguments])
       return
+
+    if isinstance(node, StructInitializerNode):
+      plan = self.get_struct_init_plan(node)
+      # Lift out-of-order named-field struct literals into straight-line
+      # `local` temps so LuaJIT never sees an inline `(function() ... end)()`
+      # closure (FNEW NYI).
+      if (
+        plan is not None
+        and plan.requires_eval_order_temps
+        and plan.resolved_field_exprs is not None
+        and id(node) not in self._lifted_short_circuits
+      ):
+        self._emit_lifted_eval_order_struct_init(node, plan)
+        return
 
     if isinstance(node, MemberAccessNode) and node.is_optional:
       if id(node) not in self._lifted_short_circuits:
@@ -935,3 +982,194 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
     self.emit(f"local {val_var} = ")
     self.visit(binding.expr)
     return None
+
+  def _emit_lifted_eval_order_struct_init(self, node: Any, plan: Any) -> None:
+    """Lifts an out-of-order named-field StructInitializerNode into
+    straight-line `local` temporaries so LuaJIT never executes an inline
+    `(function() ... end)()` closure (`NYI: bytecode FNEW`).
+    """
+    from sapphire.semantics.types import StructType
+
+    st_t = self.get_inferred_type(node)
+    st_fields = st_t.fields if isinstance(st_t, StructType) else {}
+    field_names_by_idx = list(st_fields.keys())
+    resolved_exprs = plan.resolved_field_exprs
+    opt_explicit_defaults = plan.optional_explicit_default_slots
+
+    if node.arena_expr:
+      self._lift_match_expressions(node.arena_expr)
+
+    slot_to_temp: dict[int, str] = {}
+    for f_idx, f_arg in enumerate(node.fields):
+      self._lift_match_expressions(f_arg.expr)
+      slot = (
+        plan.eval_order_slots[f_idx]
+        if f_idx < len(plan.eval_order_slots)
+        else f_idx
+      )
+      f_t = (
+        st_fields[field_names_by_idx[slot]].field_type
+        if slot < len(field_names_by_idx)
+        else None
+      )
+      tmp = self._next_temp_name("_eo")
+      self.newline()
+      self.emit(f"local {tmp} = ")
+      self._emit_nested_opt_wrapped_lua(f_arg.expr, f_t, copy_fixed_array=True)
+      slot_to_temp[slot] = tmp
+
+    last_needed = -1
+    for idx, expr in enumerate(resolved_exprs):
+      if expr is not None or idx in opt_explicit_defaults:
+        last_needed = idx
+
+    arg_strs: list[str] = []
+    for idx in range(last_needed + 1):
+      if idx in slot_to_temp:
+        arg_strs.append(slot_to_temp[idx])
+      elif idx in opt_explicit_defaults:
+        arg_strs.append("_SP_RT._SP_UNSET")
+      else:
+        arg_strs.append("nil")
+
+    mangled_struct = self._mangle_dotted(node.struct_name)
+    res_var = self._next_temp_name("_eo_res")
+    self.newline()
+    self.emit(f"local {res_var} = ")
+    if node.arena_expr:
+      self.visit(node.arena_expr)
+      self.emit(":register(")
+    self.emit(f"{mangled_struct}._new({', '.join(arg_strs)})")
+    if node.arena_expr:
+      self.emit(")")
+    self._lifted_short_circuits[id(node)] = res_var
+
+  def _emit_lifted_eval_order_call(self, node: Any, c_res: Any) -> None:
+    """Lifts an out-of-order named-argument CallNode into straight-line `local`
+    temporaries to preserve left-to-right source evaluation order without
+    emitting an inline `(function() ... end)()` closure (`NYI: bytecode FNEW`).
+    """
+    from sapphire.semantics.types import (
+      FunctionType,
+      OptionalType,
+      RefType,
+      SharedRefType,
+    )
+
+    resolved_exprs = c_res.resolved_arguments
+    is_local_struct = (
+      isinstance(node.callee, IdentifierNode)
+      and node.callee.name in self.known_structs
+    )
+    is_struct_ctor = bool(c_res.is_struct_constructor) or is_local_struct
+
+    recv_tmp: str | None = None
+    fn_tmp: str | None = None
+    member_name: str | None = None
+    use_colon = False
+
+    if is_struct_ctor:
+      self._lift_match_expressions(node.callee)
+    elif isinstance(node.callee, MemberAccessNode):
+      self._lift_match_expressions(node.callee.receiver)
+      m_res = self.get_member_resolution(node.callee)
+      member_name = (
+        m_res.target_name
+        if m_res is not None and m_res.target_name
+        else self._mangle_name(node.callee.member)
+      )
+      receiver_name = (
+        node.callee.receiver.name
+        if isinstance(node.callee.receiver, IdentifierNode)
+        else None
+      )
+      mangled_recv = self._mangle_name(receiver_name) if receiver_name else None
+      is_rt_method = self._is_runtime_method_call(node.callee)
+      if (m_res is not None and m_res.is_instance_method) or is_rt_method:
+        use_colon = True
+      elif m_res is not None and m_res.is_static_method:
+        use_colon = False
+      elif isinstance(self.get_inferred_type(node.callee), FunctionType):
+        use_colon = False
+      else:
+        use_colon = not (
+          (
+            receiver_name
+            and (
+              receiver_name in self.known_structs
+              or receiver_name in self.imported_modules
+              or mangled_recv in self.imported_modules
+            )
+          )
+          or isinstance(node.callee.receiver, MemberAccessNode)
+        )
+      recv_t = self.get_inferred_type(node.callee.receiver)
+      if isinstance(recv_t, OptionalType):
+        recv_t = recv_t.base_type
+      unwrap_smart_ref = (
+        use_colon
+        and not is_rt_method
+        and isinstance(recv_t, (RefType, SharedRefType))
+      )
+      if use_colon:
+        recv_tmp = self._next_temp_name("_eo_r")
+        self.newline()
+        self.emit(f"local {recv_tmp} = ")
+        if unwrap_smart_ref:
+          self.emit("_SP_RT._unwrap_read(")
+          self.visit(node.callee.receiver)
+          self.emit(")")
+        else:
+          self.visit(node.callee.receiver)
+      else:
+        fn_tmp = self._next_temp_name("_eo_f")
+        self.newline()
+        self.emit(f"local {fn_tmp} = ")
+        self.visit(node.callee.receiver)
+        self.emit(f".{member_name}")
+    else:
+      self._lift_match_expressions(node.callee)
+      fn_tmp = self._next_temp_name("_eo_f")
+      self.newline()
+      self.emit(f"local {fn_tmp} = ")
+      self.visit(node.callee)
+
+    param_types = self._get_callee_param_types(node)
+    eval_slots = c_res.eval_order_slots
+    slot_to_temp: dict[int, str] = {}
+    for arg_idx, arg in enumerate(node.arguments):
+      self._lift_match_expressions(arg.expr)
+      slot = eval_slots[arg_idx] if arg_idx < len(eval_slots) else arg_idx
+      p_t = param_types[slot] if slot < len(param_types) else None
+      tmp = self._next_temp_name("_eo")
+      self.newline()
+      self.emit(f"local {tmp} = ")
+      self._emit_nested_opt_wrapped_lua(arg.expr, p_t, copy_fixed_array=True)
+      slot_to_temp[slot] = tmp
+
+    total_slots = len(resolved_exprs)
+    opt_def_slots = self._get_callee_opt_default_slots(node)
+    if opt_def_slots:
+      max_opt = max(opt_def_slots)
+      if max_opt + 1 > total_slots:
+        total_slots = max_opt + 1
+    arg_strs: list[str] = []
+    for i in range(total_slots):
+      if i in slot_to_temp:
+        arg_strs.append(slot_to_temp[i])
+      elif i in opt_def_slots:
+        arg_strs.append("_SP_RT._SP_UNSET")
+      else:
+        arg_strs.append("nil")
+
+    res_var = self._next_temp_name("_eo_res")
+    self.newline()
+    self.emit(f"local {res_var} = ")
+    if is_struct_ctor:
+      self.visit(node.callee)
+      self.emit(f"._new({', '.join(arg_strs)})")
+    elif use_colon and recv_tmp is not None and member_name is not None:
+      self.emit(f"{recv_tmp}:{member_name}({', '.join(arg_strs)})")
+    elif fn_tmp is not None:
+      self.emit(f"{fn_tmp}({', '.join(arg_strs)})")
+    self._lifted_short_circuits[id(node)] = res_var

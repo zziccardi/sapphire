@@ -40,19 +40,31 @@ from sapphire.parser.ast import (
   VarDeclNode,
 )
 
+# Cache the shared runtime table in _G._SP_RT so every module in the Lua VM
+# references identical function prototypes. LuaJIT specializes traces on
+# function prototype identity; re-executing _sapphire_runtime.lua via loadfile()
+# per module would allocate duplicate closures, prevent cross-module trace
+# sharing, and exhaust LuaJIT's maxtrace budget (default 1,000).
 LUA_RUNTIME_MODULE_IMPORT = """-- Sapphire Lua 5.1 Runtime Module Import
 local function _sp_load_runtime()
+  if type(_G._SP_RT) == "table" then return _G._SP_RT end
   local info = debug and debug.getinfo and debug.getinfo(2, "S")
   if info and info.source and info.source:sub(1, 1) == "@" then
     local curr_dir = info.source:sub(2):match("^(.*[/\\\\])") or "./"
     local chunk = loadfile(curr_dir .. "_sapphire_runtime.lua")
     if chunk then
       local rt = chunk()
-      if type(rt) == "table" then return rt end
+      if type(rt) == "table" then
+        _G._SP_RT = rt
+        return rt
+      end
     end
   end
   local ok, rt = pcall(require, "_sapphire_runtime")
-  if ok and type(rt) == "table" then return rt end
+  if ok and type(rt) == "table" then
+    _G._SP_RT = rt
+    return rt
+  end
   error("Could not load _sapphire_runtime.lua")
 end
 local _SP_RT = _sp_load_runtime()
@@ -148,6 +160,15 @@ class LuaTranspiler(
     self.source_file = source_file
     self.source_map_builder = source_map_builder
     self._pending_source_mapping: tuple[str, int, int] | None = None
+    self._hoisted_lambdas: list[tuple[str, str]] = []
+    self._in_function_depth: int = 0
+    self._module_top_level_names: set[str] = set()
+    self._unboxed_var_params_by_decl: dict[int, set[str]] = {}
+    self._local_unboxed_func_slots: dict[str, set[int]] = {}
+    self._method_unboxed_slots_cache: dict[int, set[int]] = {}
+    self._lua_copyable_structs: set[str] = set()
+    self._exported_struct_names: set[str] = set()
+    self._has_export_block: bool = False
     self.dev_mode = dev_mode
     self.on_reload_callbacks: list[str] = []
     self.declared_symbols: list[str] = []
@@ -232,6 +253,39 @@ class LuaTranspiler(
     self._pending_unconditional_null_vars = []
     self._module_ns_names = set()
     self._identifier_map = {}
+    self._hoisted_lambdas = []
+    self._in_function_depth = 0
+    self._unboxed_var_params_by_decl = {}
+    self._local_unboxed_func_slots = {}
+    self._method_unboxed_slots_cache = {}
+    self._lua_copyable_structs = set()
+    self._has_export_block = program.export_block is not None
+    self._exported_struct_names = (
+      {
+        spec.symbol
+        for spec in program.export_block.specifiers
+        if spec.module_prefix is None
+      }
+      if program.export_block
+      else set()
+    )
+    self._module_top_level_names = {
+      "print",
+      "range",
+      "Arena",
+      "Ref",
+      "SharedRef",
+      "WeakRef",
+      "none",
+      "true",
+      "false",
+      "String",
+      "int",
+      "float",
+      "bool",
+      "assert",
+      "panic",
+    }
 
     # 1. Output runtime preamble or shared runtime module import
     preamble = (
@@ -249,9 +303,18 @@ class LuaTranspiler(
     # 1b. Transpile module imports
     for imp in program.imports:
       self.visit(imp)
+      mod_alias = imp.alias if imp.alias else imp.path.split(".")[-1]
+      self._module_top_level_names.add(mod_alias)
 
     # 2. Collect known struct names and impl block methods
     self._collect_struct_metadata(program, track_known_structs=True)
+    # 2a. Collect all acyclic composite value structs eligible for specialized
+    # field-wise `Struct._copy(v)` in Lua (avoids generic `_sapphire_copy`
+    # `seen = {}` hash-table allocation and `pairs()` traversal).
+    self._collect_lua_copyable_structs(program)
+    # 2b. Compute non-reassigned table/struct `var` parameters eligible for
+    # unboxed pass-by-reference lowering (eliminates `{val}` heap boxes).
+    self._collect_unboxed_var_params(program)
 
     struct_decls = []
     func_decls = []
@@ -318,7 +381,28 @@ class LuaTranspiler(
       self.emit(f"local {', '.join(forward_names)}")
       self.newline()
 
+    # Reserve a slot right after forward declarations for module-local `_SP_RT`
+    # helper caches (`local _sp_arr_at = _SP_RT._sapphire_array_at_val`) so hot
+    # loops use Lua upvalue loads (`UGET`) instead of repeated `_SP_RT` hash
+    # lookups (`TGETS`).
+    rt_cache_slot = len(self._buffers[0].chunks)
+    self.emit("")
+
+    # Reserve a slot to splice forward declarations for hoisted non-capturing
+    # lambdas (`local _sp_fn_1, ...`) so methods and functions can capture
+    # them as constant upvalues without per-frame FNEW allocations.
+    hoist_fwd_slot = len(self._buffers[0].chunks)
+    self.emit("")
+
     top_level_decls = struct_decls + func_decls
+    for d in top_level_decls:
+      if hasattr(d, "name") and d.name:
+        self._module_top_level_names.add(d.name)
+      elif isinstance(d, VarDeclNode):
+        for v_name in d.names:
+          self._module_top_level_names.add(v_name)
+    for gdecl in generic_static_structs:
+      self._module_top_level_names.add(gdecl.name)
     self._multi_parent_structs: list[tuple[str, list[str]]] = []
 
     # Emit static-constant holder tables for generic structs declaring
@@ -376,6 +460,17 @@ class LuaTranspiler(
       for raw_name, _ in self._multi_parent_structs:
         _emit_multi_chain(raw_name)
 
+    # 3d. Emit hoisted non-capturing lambdas (after all enums, structs, and
+    # forward-declared functions are in scope) and splice their forward
+    # declarations at the module top.
+    if self._hoisted_lambdas:
+      if not self._module_ns_names:
+        fwd_syms = ", ".join(sym for sym, _ in self._hoisted_lambdas)
+        self._buffers[0].chunks[hoist_fwd_slot] = f"local {fwd_syms}\n"
+      for sym, fn_src in self._hoisted_lambdas:
+        self.emit(f"{sym} = {fn_src}")
+        self.newline()
+
     # 4. Transpile main invocation if present (guarded so imported modules do
     # not execute main() at require time, matching Python's __main__ guard)
     if has_main:
@@ -422,6 +517,13 @@ class LuaTranspiler(
     elif not self.dev_mode:
       self.newline()
       self.emit('if _SP_RT._select("#", ...) > 0 then return {} end')
+
+    # Cache frequently used `_SP_RT` helpers (>= 3 occurrences in user code) as
+    # module-level locals when the module has not spilled to `_MOD`. Upvalue
+    # loads (`UGET`) avoid repeated `_SP_RT` table hash lookups (`TGETS`) in
+    # hot game loops and shrink LuaJIT trace IR.
+    if not self.dev_mode and not self._module_ns_names:
+      self._apply_module_local_rt_cache(rt_cache_slot)
 
     return self.get_output()
 
@@ -1043,27 +1145,22 @@ class LuaTranspiler(
         self.newline()
 
     self._emit_struct_init_fields(node)
-    self._emit_struct_init_constructor(node, methods)
+    # Elide vararg `Struct.init(...)` for non-exported internal structs in
+    # modules with an export manifest: internal Sapphire code always constructs
+    # structs via fixed-arity `Struct._new(...)`, saving ~25 lines of dead
+    # bytecode per internal struct.
+    should_emit_init = (
+      self.semantic_context is None
+      or self.dev_mode
+      or not self._has_export_block
+      or raw_name in self._exported_struct_names
+      or any(m.func_decl.name == "__init__" for m in methods)
+    )
+    if should_emit_init:
+      self._emit_struct_init_constructor(node, methods)
     self._emit_struct_new_constructor(node, methods)
-    if raw_name in self._flat_value_structs:
-      flat_fields, _ = self._get_flattened_struct_fields(node)
-      entries = [
-        f"{self._mangle_name(f.name)} = v.{self._mangle_name(f.name)}"
-        for f in flat_fields
-      ]
-      tbl_lit = "{ " + ", ".join(entries) + " }" if entries else "{}"
-      self.emit(f"function {struct_name}._copy(v)")
-      self.indent()
-      self.newline()
-      self.emit(f"if v == {struct_name} then return v end")
-      self.newline()
-      self.emit("v = _SP_RT._unwrap_read(v)")
-      self.newline()
-      self.emit(f"return _SP_RT._setmetatable({tbl_lit}, {struct_name})")
-      self.dedent()
-      self.newline()
-      self.emit("end")
-      self.newline()
+    if raw_name in self._lua_copyable_structs:
+      self._emit_struct_copy_helper(node, struct_name)
 
     has_explicit_del = any(m.func_decl.name == "__del__" for m in methods)
     destructible_parents = [
@@ -1267,6 +1364,7 @@ class LuaTranspiler(
     )
     self._plain_local_containers = set()
     self._current_return_types = list(func.return_types or [])
+    self._in_function_depth += 1
     if prev_id_map is not None:
       for p in non_self_params:
         self._identifier_map.pop(p.name, None)
@@ -1274,9 +1372,18 @@ class LuaTranspiler(
       self._emit_default_params(
         non_self_params, has_opt_default, use_varargs=use_varargs
       )
-      with self.bind_var_param_boxes(non_self_params, "[1]"):
+      unboxed_names = self._get_method_unboxed_var_param_names(
+        node, struct_name
+      )
+      boxed_params = [
+        p
+        for p in non_self_params
+        if not (getattr(p, "is_mutable", False) and p.name in unboxed_names)
+      ]
+      with self.bind_var_param_boxes(boxed_params, "[1]"):
         self._emit_impl_member_body(node, func, struct_name, params)
     finally:
+      self._in_function_depth -= 1
       self._plain_local_containers = prev_plain
       self._current_return_types = prev_ret_types
       if prev_id_map is not None:
@@ -1719,6 +1826,7 @@ class LuaTranspiler(
     )
     self._plain_local_containers = set()
     self._current_return_types = list(node.return_types or [])
+    self._in_function_depth += 1
     if prev_id_map is not None:
       for p in node.parameters:
         self._identifier_map.pop(p.name, None)
@@ -1734,7 +1842,16 @@ class LuaTranspiler(
         node.parameters, has_opt_default, use_varargs=use_varargs
       )
 
-      var_params_to_box = [] if export_ann else node.parameters
+      unboxed_names = self._unboxed_var_params_by_decl.get(id(node), set())
+      var_params_to_box = (
+        []
+        if export_ann
+        else [
+          p
+          for p in node.parameters
+          if not (getattr(p, "is_mutable", False) and p.name in unboxed_names)
+        ]
+      )
       with self.bind_var_param_boxes(var_params_to_box, "[1]"):
         if is_coroutine_func(node):
           self.newline()
@@ -1755,6 +1872,7 @@ class LuaTranspiler(
         else:
           self.visit(node.body)
     finally:
+      self._in_function_depth -= 1
       self._plain_local_containers = prev_plain
       self._current_return_types = prev_ret_types
       if prev_id_map is not None:
@@ -1763,6 +1881,585 @@ class LuaTranspiler(
     self.newline()
     self.emit("end")
     self.newline()
+
+  # ==========================================
+  # Unboxed `var` Parameter Analysis (LuaJIT)
+  # ==========================================
+
+  @staticmethod
+  def _is_lua_table_var_param_type(t: Any) -> bool:
+    """Returns True if *t* is always represented as a mutable Lua table passed
+    by reference (non-optional, non-proto StructType, ArrayType, or MapType).
+
+    Soundness rationale:
+    In Lua, tables are passed by reference. If a `var` parameter has a
+    guaranteed table type and its callee never reassigns the parameter binding
+    itself (only mutating fields/elements in place), passing the table directly
+    preserves exact pass-by-reference semantics while eliminating the 1-element
+    `local _vb_1 = {val}` heap box allocation at every call site (which LuaJIT
+    cannot sink across NYI/C boundaries such as Love2D calls).
+    Primitives, Strings, Enums, Optionals, Traits, Protos, and SmartRefs
+    return False and retain the boxed `{val}` ABI.
+    """
+    from sapphire.semantics.types import ArrayType, MapType, StructType
+
+    if isinstance(t, (ArrayType, MapType)):
+      return True
+    if isinstance(t, StructType):
+      return not t.is_prototype
+    return False
+
+  @staticmethod
+  def _scan_var_param_unsafe_uses(
+    body: Any,
+    candidate_names: set[str],
+    *,
+    allow_local_call_forwarding: bool = False,
+  ) -> tuple[set[str], list[tuple[str, str, int]]]:
+    """Scans *body* for uses that require boxing a `var` parameter.
+
+    A candidate `var` parameter requires a `{val}` box if it is:
+    1. Directly reassigned (`p = ...` or `p += ...`).
+    2. Explicitly moved (`move p`).
+    3. Captured by a nested lambda or local function.
+    4. Passed directly as an argument to another call's `var` slot (unless
+       `allow_local_call_forwarding` is True, in which case local direct calls
+       are returned as `(param_name, callee_name, arg_idx)` edges for
+       fixed-point resolution).
+    """
+    from sapphire.parser.ast import (
+      AssignmentNode,
+      CallNode,
+      LambdaNode,
+      MoveNode,
+    )
+
+    must_box: set[str] = set()
+    fwd_edges: list[tuple[str, str, int]] = []
+    if not candidate_names or body is None:
+      return must_box, fwd_edges
+
+    def _walk(node: Any, in_nested_fn: bool = False) -> None:
+      if node is None:
+        return
+      if isinstance(node, (LambdaNode, FuncDeclNode)):
+        _walk(node.body, in_nested_fn=True)
+        return
+      if in_nested_fn:
+        if isinstance(node, IdentifierNode) and node.name in candidate_names:
+          must_box.add(node.name)
+          return
+      if isinstance(node, AssignmentNode):
+        for target in node.targets:
+          if (
+            isinstance(target, IdentifierNode)
+            and target.name in candidate_names
+          ):
+            must_box.add(target.name)
+          else:
+            _walk(target, in_nested_fn)
+        _walk(node.exprs, in_nested_fn)
+        return
+      if isinstance(node, MoveNode):
+        if node.name in candidate_names:
+          must_box.add(node.name)
+        return
+      if isinstance(node, CallNode):
+        _walk(node.callee, in_nested_fn)
+        callee_name = (
+          node.callee.name if isinstance(node.callee, IdentifierNode) else None
+        )
+        for idx, arg in enumerate(node.arguments):
+          if (
+            isinstance(arg.expr, IdentifierNode)
+            and arg.expr.name in candidate_names
+          ):
+            if allow_local_call_forwarding and callee_name is not None:
+              fwd_edges.append((arg.expr.name, callee_name, idx))
+            else:
+              # Conservatively mark as needing a box unless we know the callee
+              # slot is not a boxed var param; checked below via semantic ctx.
+              fwd_edges.append((arg.expr.name, "", idx))
+          _walk(arg.expr, in_nested_fn)
+        return
+      if isinstance(node, list):
+        for item in node:
+          _walk(item, in_nested_fn)
+        return
+      if isinstance(node, ASTNode):
+        for k, v in node.iter_fields():
+          if k.startswith("_"):
+            continue
+          if isinstance(v, (ASTNode, list)):
+            _walk(v, in_nested_fn)
+
+    _walk(body)
+    return must_box, fwd_edges
+
+  def _compute_unboxed_slots_for_method(self, method: Any) -> set[int]:
+    """Deterministically computes unboxed `var` parameter slots (0-based,
+    excluding `self`) for a non-trait, non-static `StructMethod`.
+
+    Because `StructMethod` carries `method_type` and `ast_decl` across module
+    imports, both the defining module and every importing call site compute the
+    exact same slot set, guaranteeing 100% caller/callee ABI agreement.
+    """
+    cache_key = id(method)
+    if cache_key in self._method_unboxed_slots_cache:
+      return self._method_unboxed_slots_cache[cache_key]
+
+    result: set[int] = set()
+    self._method_unboxed_slots_cache[cache_key] = result
+    if (
+      method is None
+      or getattr(method, "impl_trait_name", None) is not None
+      or getattr(method, "is_trait_default", False)
+      or getattr(method, "modifier", "") == "static"
+    ):
+      return result
+
+    sig = getattr(method, "method_type", None)
+    ast_decl = getattr(method, "ast_decl", None) or (
+      getattr(sig, "ast_decl", None) if sig is not None else None
+    )
+    func = getattr(ast_decl, "func_decl", ast_decl)
+    if not isinstance(func, FuncDeclNode) or func.body is None:
+      return result
+    if func.name == "__init__":
+      return result
+    if func.type_params or any(a.name == "export" for a in func.annotations):
+      return result
+    if is_coroutine_func(func):
+      return result
+
+    if sig is None:
+      return result
+    param_types = (
+      list(sig.param_types[1:])
+      if getattr(sig, "has_self", False)
+      else list(sig.param_types)
+    )
+    non_self = [p for p in func.parameters if p.name != "self"]
+    if len(non_self) != len(param_types):
+      return result
+
+    candidates: dict[str, int] = {}
+    for idx, (p, pt) in enumerate(zip(non_self, param_types, strict=False)):
+      if (
+        getattr(p, "is_mutable", False)
+        and p.default_expr is None
+        and self._is_lua_table_var_param_type(pt)
+      ):
+        candidates[p.name] = idx
+    if not candidates:
+      return result
+
+    must_box, fwd_edges = self._scan_var_param_unsafe_uses(
+      func.body, set(candidates.keys()), allow_local_call_forwarding=False
+    )
+    # Conservatively box any method `var` parameter that is forwarded as a bare
+    # identifier argument to another call. Relying solely on the method AST
+    # (never the caller's SemanticContext) guarantees the defining module and
+    # every importing call site compute the exact same unboxed slot set.
+    for pname, _, _ in fwd_edges:
+      must_box.add(pname)
+
+    for pname, idx in candidates.items():
+      if pname not in must_box:
+        result.add(idx)
+    return result
+
+  def _param_passed_to_any_var_slot(self, body: Any, pname: str) -> bool:
+    """Returns True if identifier *pname* is passed into any `var` slot of any
+    call in *body* (conservatively True when semantic CallResolution is absent).
+    """
+    from sapphire.parser.ast import CallNode
+
+    found = False
+
+    def _walk(node: Any) -> None:
+      nonlocal found
+      if found or node is None:
+        return
+      if isinstance(node, CallNode):
+        c_res = self.get_call_resolution(node)
+        eval_slots = c_res.eval_order_slots if c_res is not None else []
+        for a_idx, arg in enumerate(node.arguments):
+          if isinstance(arg.expr, IdentifierNode) and arg.expr.name == pname:
+            if c_res is None:
+              # Without semantic info for this call (e.g. imported method body
+              # analyzed outside its defining checker), conservatively assume
+              # forwarding to another call might pass into a `var` slot.
+              found = True
+              return
+            slot = eval_slots[a_idx] if a_idx < len(eval_slots) else a_idx
+            if slot in c_res.var_param_slots:
+              found = True
+              return
+          _walk(arg.expr)
+        _walk(node.callee)
+        return
+      if isinstance(node, list):
+        for item in node:
+          _walk(item)
+        return
+      if isinstance(node, ASTNode):
+        for k, v in node.iter_fields():
+          if k.startswith("_"):
+            continue
+          if isinstance(v, (ASTNode, list)):
+            _walk(v)
+
+    _walk(body)
+    return found
+
+  def _get_method_unboxed_var_param_names(
+    self, node: ImplMemberNode, struct_name: str
+  ) -> set[str]:
+    """Returns unboxed `var` param names for an `ImplMemberNode` definition."""
+    if self.semantic_context is None:
+      return set()
+    st_t = self.semantic_context.symbol_table.lookup_type(struct_name)
+    if st_t is None or not hasattr(st_t, "methods"):
+      return set()
+    method = st_t.methods.get(node.func_decl.name)
+    if method is None:
+      return set()
+    unboxed_slots = self._compute_unboxed_slots_for_method(method)
+    if not unboxed_slots:
+      return set()
+    non_self = [p for p in node.func_decl.parameters if p.name != "self"]
+    return {
+      non_self[idx].name
+      for idx in unboxed_slots
+      if idx < len(non_self)
+    }
+
+  def _collect_unboxed_var_params(self, program: ProgramNode) -> None:
+    """Computes unboxed `var` parameter sets for module-private functions.
+
+    Only module-private, non-`@export`, non-generic functions that are never
+    referenced as first-class function values are eligible here so external
+    importers and indirect function pointers always keep the uniform boxed ABI.
+    """
+    from sapphire.parser.ast import CallNode
+    from sapphire.semantics.types import FunctionType
+
+    if self.semantic_context is None:
+      return
+
+    exported_names: set[str] = set()
+    if program.export_block:
+      for spec in program.export_block.specifiers:
+        if spec.module_prefix is None:
+          exported_names.add(spec.symbol)
+
+    # Scan for any function name used outside `CallNode.callee` (first-class
+    # function values must retain the uniform boxed ABI).
+    indirect_refs: set[str] = set()
+    call_callee_ids: set[int] = set()
+
+    def _collect_callees(node: Any) -> None:
+      if node is None:
+        return
+      if isinstance(node, CallNode) and isinstance(node.callee, IdentifierNode):
+        call_callee_ids.add(id(node.callee))
+      if isinstance(node, list):
+        for item in node:
+          _collect_callees(item)
+      elif isinstance(node, ASTNode):
+        for k, v in node.iter_fields():
+          if k.startswith("_"):
+            continue
+          if isinstance(v, (ASTNode, list)):
+            _collect_callees(v)
+
+    def _collect_indirect(node: Any) -> None:
+      if node is None:
+        return
+      if isinstance(node, IdentifierNode) and id(node) not in call_callee_ids:
+        indirect_refs.add(node.name)
+      if isinstance(node, list):
+        for item in node:
+          _collect_indirect(item)
+      elif isinstance(node, ASTNode):
+        for k, v in node.iter_fields():
+          if k.startswith("_"):
+            continue
+          if isinstance(v, (ASTNode, list)):
+            _collect_indirect(v)
+
+    _collect_callees(program)
+    _collect_indirect(program)
+
+    # Collect eligible module-private functions and candidate table params.
+    func_decls_by_name: dict[str, FuncDeclNode] = {}
+    candidates_by_func: dict[str, dict[str, int]] = {}
+    must_box_by_func: dict[str, set[str]] = {}
+    fwd_edges_by_func: dict[str, list[tuple[str, str, int]]] = {}
+
+    for decl in program.declarations:
+      if not isinstance(decl, FuncDeclNode) or decl.body is None:
+        continue
+      if (
+        decl.type_params
+        or decl.name in exported_names
+        or decl.name in indirect_refs
+        or any(a.name == "export" for a in decl.annotations)
+        or is_coroutine_func(decl)
+      ):
+        continue
+      sym = self.semantic_context.symbol_table.lookup(decl.name)
+      if sym is None or not isinstance(sym.symbol_type, FunctionType):
+        continue
+      param_types = sym.symbol_type.param_types
+      if len(decl.parameters) != len(param_types):
+        continue
+      cands: dict[str, int] = {}
+      for idx, (p, pt) in enumerate(
+        zip(decl.parameters, param_types, strict=False)
+      ):
+        if (
+          getattr(p, "is_mutable", False)
+          and p.default_expr is None
+          and self._is_lua_table_var_param_type(pt)
+        ):
+          cands[p.name] = idx
+      if not cands:
+        continue
+      func_decls_by_name[decl.name] = decl
+      candidates_by_func[decl.name] = cands
+      mb, edges = self._scan_var_param_unsafe_uses(
+        decl.body, set(cands.keys()), allow_local_call_forwarding=True
+      )
+      must_box_by_func[decl.name] = mb
+      fwd_edges_by_func[decl.name] = edges
+
+    # Fixed-point propagation for local forwarding edges (e.g.,
+    # `clear_entity_coord_or_by_id` forwarding `coords` to
+    # `clear_entity_coord`).
+    changed = True
+    while changed:
+      changed = False
+      for fname, edges in fwd_edges_by_func.items():
+        mb = must_box_by_func[fname]
+        for pname, callee_name, arg_idx in edges:
+          if pname in mb:
+            continue
+          if callee_name in candidates_by_func:
+            # Find whether callee's arg_idx is currently unboxed.
+            callee_cands = candidates_by_func[callee_name]
+            callee_mb = must_box_by_func[callee_name]
+            callee_decl = func_decls_by_name[callee_name]
+            if arg_idx < len(callee_decl.parameters):
+              cp = callee_decl.parameters[arg_idx]
+              if getattr(cp, "is_mutable", False) and (
+                cp.name not in callee_cands or cp.name in callee_mb
+              ):
+                mb.add(pname)
+                changed = True
+          else:
+            # Non-local or ineligible callee: check if passed to any var slot.
+            if self._param_passed_to_any_var_slot(
+              func_decls_by_name[fname].body, pname
+            ):
+              mb.add(pname)
+              changed = True
+
+    for fname, decl in func_decls_by_name.items():
+      cands = candidates_by_func[fname]
+      mb = must_box_by_func[fname]
+      unboxed_names = {p for p in cands if p not in mb}
+      if unboxed_names:
+        self._unboxed_var_params_by_decl[id(decl)] = unboxed_names
+        self._local_unboxed_func_slots[fname] = {
+          cands[p] for p in unboxed_names
+        }
+
+  def _lua_boxed_var_param_slots(self, node: Any) -> set[int]:
+    """Returns the subset of `call_res.var_param_slots` that actually require
+    `{val}` heap boxing in Lua for *node*.
+    """
+    from sapphire.parser.ast import MemberAccessNode
+    from sapphire.semantics.types import OptionalType, StructType
+
+    call_res = self.get_call_resolution(node)
+    if not call_res or not call_res.var_param_slots:
+      return set()
+
+    unboxed: set[int] = set()
+    if isinstance(node.callee, IdentifierNode):
+      unboxed = self._local_unboxed_func_slots.get(node.callee.name, set())
+    elif isinstance(node.callee, MemberAccessNode):
+      recv_t = call_res.receiver_type or self.get_inferred_type(
+        node.callee.receiver
+      )
+      if isinstance(recv_t, OptionalType):
+        recv_t = recv_t.base_type
+      if isinstance(recv_t, StructType):
+        method = recv_t.methods.get(node.callee.member)
+        if method is not None:
+          unboxed = self._compute_unboxed_slots_for_method(method)
+
+    if not unboxed:
+      return set(call_res.var_param_slots)
+    return set(call_res.var_param_slots) - unboxed
+
+  # ==========================================
+  # Composite Struct._copy & Local _SP_RT Cache
+  # ==========================================
+
+  def _collect_lua_copyable_structs(self, program: ProgramNode) -> None:
+    """Collects all non-proto, non-destructible structs without custom
+    `__copy__` that have locally known flattened fields, enabling specialized
+    field-wise `Struct._copy(v)` generation instead of generic `_sapphire_copy`.
+    """
+    self._lua_copyable_structs = set(self._flat_value_structs)
+    for decl in program.declarations:
+      if (
+        isinstance(decl, StructDeclNode)
+        and not decl.type_params
+        and not decl.is_prototype
+        and decl.name not in self.structs_with_destructor
+        and decl.name not in self.structs_with_custom_copy
+      ):
+        _flat_fields, all_local = self._get_flattened_struct_fields(decl)
+        if all_local:
+          self._lua_copyable_structs.add(decl.name)
+
+  def _emit_struct_copy_helper(
+    self, node: StructDeclNode, struct_name: str
+  ) -> None:
+    """Emits a specialized field-wise `Struct._copy(v)` helper.
+
+    Rationale: Generic `_SP_RT._sapphire_copy` allocates a cycle-detection
+    `seen = {}` hash table and traverses every nested table via `pairs()`.
+    Because Sapphire value structs are acyclic DAGs (cycles require `Ref` /
+    `SharedRef`), emitting a single pre-sized table literal that dispatches
+    each field by its static type (`v.f`, `Inner._copy(v.f)`,
+    `_sapphire_copy_array_flat`, `_sapphire_copy_map_flat`) eliminates both
+    `seen` allocations and polymorphic `pairs()` loops in LuaJIT.
+    """
+    from sapphire.semantics.types import (
+      ArrayType,
+      MapType,
+      OptionalType,
+      RefType,
+      StructType,
+    )
+
+    flat_fields, _ = self._get_flattened_struct_fields(node)
+    st_t = (
+      self.semantic_context.symbol_table.lookup_type(node.name)
+      if self.semantic_context is not None
+      else None
+    )
+    st_fields = st_t.fields if isinstance(st_t, StructType) else {}
+
+    def _copy_expr_for_field(m_f: str, raw_f: str) -> str:
+      f_obj = st_fields.get(raw_f)
+      if f_obj is None:
+        return f"v.{m_f}"
+      ft = f_obj.field_type
+      is_opt = isinstance(ft, OptionalType)
+      inner = ft
+      while isinstance(inner, OptionalType):
+        inner = inner.base_type
+      # `Ref<T>` requires deep copy when `copy_refs=true` (`copy expr`).
+      if isinstance(inner, RefType):
+        return f"_SP_RT._sapphire_copy(v.{m_f}, nil, true)"
+      if self._is_immutable_value_type(ft):
+        return f"v.{m_f}"
+      if (
+        isinstance(inner, StructType)
+        and not inner.is_prototype
+        and not self._type_needs_destructor(inner)
+        and inner.name in self._lua_copyable_structs
+        and self._is_local_struct_type(inner)
+      ):
+        inner_sym = self._lua_mod_sym(inner.name)
+        if is_opt:
+          return f"(v.{m_f} ~= nil and {inner_sym}._copy(v.{m_f}) or nil)"
+        return f"{inner_sym}._copy(v.{m_f})"
+      if isinstance(inner, ArrayType):
+        elem = inner.element_type
+        while isinstance(elem, OptionalType):
+          elem = elem.base_type
+        if not isinstance(elem, RefType) and self._is_immutable_value_type(
+          inner.element_type
+        ):
+          return f"_SP_RT._sapphire_copy_array_flat(v.{m_f})"
+        return f"_SP_RT._sapphire_copy(v.{m_f}, nil, true)"
+      if isinstance(inner, MapType):
+        val_t = inner.value_type
+        while isinstance(val_t, OptionalType):
+          val_t = val_t.base_type
+        if not isinstance(val_t, RefType) and self._is_immutable_value_type(
+          inner.value_type
+        ):
+          return f"_SP_RT._sapphire_copy_map_flat(v.{m_f})"
+        return f"_SP_RT._sapphire_copy(v.{m_f}, nil, true)"
+      return f"_SP_RT._sapphire_copy(v.{m_f}, nil, true)"
+
+    entries = [
+      f"{self._mangle_name(f.name)} = "
+      f"{_copy_expr_for_field(self._mangle_name(f.name), f.name)}"
+      for f in flat_fields
+    ]
+    tbl_lit = "{ " + ", ".join(entries) + " }" if entries else "{}"
+    self.emit(f"function {struct_name}._copy(v)")
+    self.indent()
+    self.newline()
+    self.emit(f"if v == {struct_name} then return v end")
+    self.newline()
+    self.emit("v = _SP_RT._unwrap_read(v)")
+    self.newline()
+    self.emit(f"return _SP_RT._setmetatable({tbl_lit}, {struct_name})")
+    self.dedent()
+    self.newline()
+    self.emit("end")
+    self.newline()
+
+  _HOT_RT_ALIASES: tuple[tuple[str, str], ...] = (
+    ("_SP_RT._setmetatable", "_sp_setmt"),
+    ("_SP_RT._unwrap_read", "_sp_unw_r"),
+    ("_SP_RT._unwrap_opt", "_sp_unw_o"),
+    ("_SP_RT._sapphire_array_at_val", "_sp_arr_at"),
+    ("_SP_RT._sapphire_array_size", "_sp_arr_sz"),
+    ("_SP_RT._sapphire_array_push_val", "_sp_arr_push"),
+    ("_SP_RT._sapphire_array_set_val", "_sp_arr_set"),
+    ("_SP_RT._sapphire_map_get", "_sp_map_get"),
+    ("_SP_RT._sapphire_map_set", "_sp_map_set"),
+  )
+
+  def _apply_module_local_rt_cache(self, cache_slot_idx: int) -> None:
+    """Caches hot `_SP_RT` helpers (>= 3 uses in user code) as module-level
+    locals so inner loops execute upvalue loads (`UGET`) instead of repeated
+    `_SP_RT` hash-table lookups (`TGETS`).
+    """
+    import re
+
+    chunks = self._buffers[0].chunks
+    body_text = "".join(chunks[cache_slot_idx + 1 :])
+    aliases_to_emit: list[tuple[str, str, re.Pattern[str]]] = []
+    for full_ref, local_alias in self._HOT_RT_ALIASES:
+      pat = re.compile(re.escape(full_ref) + r"\b")
+      if len(pat.findall(body_text)) >= 3:
+        aliases_to_emit.append((full_ref, local_alias, pat))
+    if not aliases_to_emit:
+      return
+    for idx in range(cache_slot_idx + 1, len(chunks)):
+      chunk = chunks[idx]
+      if "_SP_RT._" not in chunk:
+        continue
+      for _full_ref, local_alias, pat in aliases_to_emit:
+        chunk = pat.sub(local_alias, chunk)
+      chunks[idx] = chunk
+    decls = [
+      f"local {local_alias} = {full_ref}"
+      for full_ref, local_alias, _ in aliases_to_emit
+    ]
+    chunks[cache_slot_idx] = "\n".join(decls) + "\n"
 
   # ==========================================
   # Statements Visitor
