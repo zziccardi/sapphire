@@ -338,7 +338,10 @@ def build_command(args):
 
   source_file = args.source
   if not source_file:
-    print("Error: Source file is required unless --emit-runtime-only is used.", file=sys.stderr)
+    print(
+      "Error: Source file is required unless --emit-runtime-only is used.",
+      file=sys.stderr,
+    )
     sys.exit(1)
   if not os.path.exists(source_file):
     print(f"Error: File '{source_file}' not found.", file=sys.stderr)

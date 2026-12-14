@@ -274,7 +274,7 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
         self._lift_sequence_ltr([t.array, t.index])
 
   def _call_has_var_param_slots(self, node: CallNode) -> bool:
-    """Returns True if *node* passes at least one boxed `var` parameter in Lua."""
+    """Returns True if *node* passes at least one boxed `var` param in Lua."""
     return bool(self._lua_boxed_var_param_slots(node))
 
   def _emit_lifted_var_call(self, node: CallNode) -> None:
@@ -984,9 +984,9 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
     return None
 
   def _emit_lifted_eval_order_struct_init(self, node: Any, plan: Any) -> None:
-    """Lifts an out-of-order named-field StructInitializerNode into straight-line
-    `local` temporaries so LuaJIT never executes an inline `(function() ... end)()`
-    closure (`NYI: bytecode FNEW`).
+    """Lifts an out-of-order named-field StructInitializerNode into
+    straight-line `local` temporaries so LuaJIT never executes an inline
+    `(function() ... end)()` closure (`NYI: bytecode FNEW`).
     """
     from sapphire.semantics.types import StructType
 

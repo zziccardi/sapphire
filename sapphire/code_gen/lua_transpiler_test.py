@@ -4269,6 +4269,7 @@ class TestLuaPreReleaseBugFixes(unittest.TestCase):
     """Phase 1: CLI --runtime-module and --emit-runtime-only build flags."""
     import tempfile
     from argparse import Namespace
+
     from sapphire.cli.sapphire import build_command
 
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -4315,6 +4316,7 @@ class TestLuaPreReleaseBugFixes(unittest.TestCase):
     """Phase 1: Two modules loaded in one Lua VM share identical _G._SP_RT."""
     import subprocess
     import tempfile
+
     from sapphire.code_gen.transpiler import transpile_file
 
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -4371,7 +4373,9 @@ class TestLuaPreReleaseBugFixes(unittest.TestCase):
 
   def test_phase2_non_capturing_lambda_hoisted_and_sort_closure_free(self):
     """Phase 2: Non-capturing lambdas hoist to module scope; sort has no wrapper closure."""
-    from sapphire.code_gen.lua_runtime_collections import _LUA_RUNTIME_COLLECTIONS
+    from sapphire.code_gen.lua_runtime_collections import (
+      _LUA_RUNTIME_COLLECTIONS,
+    )
 
     self.assertIn("local function _stable_sort_cmp", _LUA_RUNTIME_COLLECTIONS)
     self.assertNotIn("return by(_unwrap_opt(a), _unwrap_opt(b)) < 0", _LUA_RUNTIME_COLLECTIONS)
@@ -4519,6 +4523,51 @@ class TestLuaPreReleaseBugFixes(unittest.TestCase):
     # Hot _SP_RT helpers cached as module-level locals
     self.assertIn("local _sp_setmt = _SP_RT._setmetatable", lua_code)
     self.assertEqual(self._run_sp(code), "20,99|5,88|1,42,3,4|7,77")
+
+  def test_phase3_unboxed_var_param_method_with_move_node(self):
+    """Method with unboxed var table param handles MoveNode in body."""
+    code = """
+    struct Box {
+      var items: [int] = [];
+    }
+    struct Worker {}
+    impl Worker {
+      func push_all(var dst: Box, src: [int]) {
+        var tmp = copy src;
+        dst.items = move tmp;
+      }
+    }
+    func main() {
+      let w = Worker {};
+      var b = Box {};
+      w.push_all(b, [3, 4]);
+      print(f"{b.items.size()},{b.items[0]},{b.items[1]}");
+    }
+    """
+    self.assertEqual(self._run_sp(code), "2,3,4")
+
+  def test_phase2_hoisted_lambda_with_for_and_if_let(self):
+    """Hoisted lambda scan handles ForNode and HeaderBindingNode fields."""
+    code = """
+    func apply_fn(xs: [int?]): int {
+      let f = (arr: [int?]) -> int {
+        var total = 0;
+        for item in arr {
+          if let v ?= item {
+            total += v;
+          }
+        }
+        return total;
+      };
+      return f(xs);
+    }
+    func main() {
+      print(f"{apply_fn([1, none, 4, 5])}");
+    }
+    """
+    lua_code = self._transpile_checked(code)
+    self.assertIn("_sp_fn_1 = function(arr)", lua_code)
+    self.assertEqual(self._run_sp(code), "10")
 
 
 if __name__ == "__main__":

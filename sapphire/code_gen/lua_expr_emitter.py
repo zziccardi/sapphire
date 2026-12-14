@@ -1017,8 +1017,11 @@ class LuaExprMixin(_LuaTranspilerBase):
       if isinstance(cur, ForNode):
         if _walk(cur.iterable, bound):
           return True
-        inner_bound = bound | frozenset(cur.loop_vars)
-        return _walk(cur.body, inner_bound)
+        loop_names = [
+          n for n in (cur.loop_var, cur.key_var, cur.val_var) if n
+        ]
+        inner_bound = bound | frozenset(loop_names)
+        return _walk(cur.block, inner_bound)
       if isinstance(cur, BlockNode):
         cur_bound = bound
         for stmt in cur.statements:
@@ -1044,8 +1047,8 @@ class LuaExprMixin(_LuaTranspilerBase):
           if isinstance(v, HeaderBindingNode):
             if _walk(v.expr, bound):
               return True
-            if v.name:
-              extra.add(v.name)
+            for n in v.let_names or ([v.let_name] if v.let_name else []):
+              extra.add(n)
             continue
           if isinstance(v, list) and any(
             isinstance(x, HeaderBindingNode) for x in v
@@ -1054,8 +1057,8 @@ class LuaExprMixin(_LuaTranspilerBase):
               if isinstance(x, HeaderBindingNode):
                 if _walk(x.expr, bound | frozenset(extra)):
                   return True
-                if x.name:
-                  extra.add(x.name)
+                for n in x.let_names or ([x.let_name] if x.let_name else []):
+                  extra.add(n)
               elif _walk(x, bound | frozenset(extra)):
                 return True
             continue
@@ -1103,6 +1106,7 @@ class LuaExprMixin(_LuaTranspilerBase):
       not is_coro
       and not self.dev_mode
       and self._in_function_depth > 0
+      and self.semantic_context is not None
       and caps is not None
       and not caps.read
       and not caps.mutated
@@ -1121,7 +1125,9 @@ class LuaExprMixin(_LuaTranspilerBase):
         self.indent()
         with (
           self.scoped_function_state(),
-          self.bind_var_param_boxes(node.parameters, "[1]", inherit_outer=False),
+          self.bind_var_param_boxes(
+            node.parameters, "[1]", inherit_outer=False
+          ),
         ):
           self._current_return_types = lam_ret_types
           if isinstance(node.body, BlockNode):

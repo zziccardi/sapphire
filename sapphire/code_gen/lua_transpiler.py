@@ -1961,12 +1961,8 @@ class LuaTranspiler(
         _walk(node.exprs, in_nested_fn)
         return
       if isinstance(node, MoveNode):
-        if (
-          isinstance(node.expr, IdentifierNode)
-          and node.expr.name in candidate_names
-        ):
-          must_box.add(node.expr.name)
-        _walk(node.expr, in_nested_fn)
+        if node.name in candidate_names:
+          must_box.add(node.name)
         return
       if isinstance(node, CallNode):
         _walk(node.callee, in_nested_fn)
@@ -2039,7 +2035,9 @@ class LuaTranspiler(
     if sig is None:
       return result
     param_types = (
-      list(sig.param_types[1:]) if getattr(sig, "has_self", False) else list(sig.param_types)
+      list(sig.param_types[1:])
+      if getattr(sig, "has_self", False)
+      else list(sig.param_types)
     )
     non_self = [p for p in func.parameters if p.name != "self"]
     if len(non_self) != len(param_types):
@@ -2118,7 +2116,7 @@ class LuaTranspiler(
   def _get_method_unboxed_var_param_names(
     self, node: ImplMemberNode, struct_name: str
   ) -> set[str]:
-    """Returns unboxed `var` parameter names for an `ImplMemberNode` definition."""
+    """Returns unboxed `var` param names for an `ImplMemberNode` definition."""
     if self.semantic_context is None:
       return set()
     st_t = self.semantic_context.symbol_table.lookup_type(struct_name)
@@ -2194,7 +2192,7 @@ class LuaTranspiler(
     _collect_callees(program)
     _collect_indirect(program)
 
-    # Collect eligible module-private functions and their candidate table params.
+    # Collect eligible module-private functions and candidate table params.
     func_decls_by_name: dict[str, FuncDeclNode] = {}
     candidates_by_func: dict[str, dict[str, int]] = {}
     must_box_by_func: dict[str, set[str]] = {}
@@ -2238,7 +2236,8 @@ class LuaTranspiler(
       fwd_edges_by_func[decl.name] = edges
 
     # Fixed-point propagation for local forwarding edges (e.g.,
-    # `clear_entity_coord_or_by_id` forwarding `coords` to `clear_entity_coord`).
+    # `clear_entity_coord_or_by_id` forwarding `coords` to
+    # `clear_entity_coord`).
     changed = True
     while changed:
       changed = False
@@ -2403,7 +2402,8 @@ class LuaTranspiler(
       return f"_SP_RT._sapphire_copy(v.{m_f}, nil, true)"
 
     entries = [
-      f"{self._mangle_name(f.name)} = {_copy_expr_for_field(self._mangle_name(f.name), f.name)}"
+      f"{self._mangle_name(f.name)} = "
+      f"{_copy_expr_for_field(self._mangle_name(f.name), f.name)}"
       for f in flat_fields
     ]
     tbl_lit = "{ " + ", ".join(entries) + " }" if entries else "{}"

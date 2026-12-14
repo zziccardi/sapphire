@@ -306,7 +306,7 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
             return fn_t
           if mod_sym.has_parse_error:
             # Suppress cascading missing-export diagnostics when the imported
-            # module failed to parse; the root E_SYNTAX error is already reported.
+            # module failed to parse; the root E_SYNTAX error is reported.
             return ErrorType()
           if mod_sym.exports or mod_sym.file_path:
             self.error(
