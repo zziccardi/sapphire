@@ -113,6 +113,21 @@ or runtime preambles in `sapphire/code_gen/`.
 * Remove superseded emitter helpers and unused imports immediately when
   refactoring codegen paths so uncovered legacy branches do not trip the 93%
   Python statement+branch coverage gate.
+* **Lambda hoisting free-variable check**: `ClosureCaptures.read`/`mutated`
+  does not record immutable primitive captures (such as outer `int`/`float`
+  parameters). Always run an AST free-variable scan against
+  `_module_top_level_names` before hoisting a `LambdaNode` to module scope.
+* **Cross-module `StructMethod` ABI purity & `__init__`**: Any cross-module
+  calling-convention optimization (such as unboxing non-reassigned table `var`
+  parameters) must depend solely on `method.method_type` and
+  `method.method_type.ast_decl` (`StructMethod.ast_decl` is often `None`),
+  never on the caller's `SemanticContext.call_resolutions`. Always exclude
+  `__init__` (`_init_sapphire`), since `Struct._new` and `: Base(...)` require
+  the uniform boxed ABI.
+* **Function-depth tracking in `LuaTranspiler`**: `visit_FuncDeclNode` and
+  `_visit_ImplMemberNode_for_struct` do not call `scoped_function_state()`
+  (only `visit_LambdaNode` does); update per-function counters across all three
+  entrypoints.
 
 ## 4. Benchmarking
 

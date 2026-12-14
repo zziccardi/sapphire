@@ -108,3 +108,9 @@ pipenv run sapphire samples/overview.sp -t lua
   comments or answers to open questions. Update the plan artifact to reflect
   the feedback, stop, and wait for explicit user confirmation (e.g., "proceed",
   "go ahead", "implement") before making code changes.
+* For multi-phase plans, include explicit unit and/or E2E test additions and
+  updates inside **each** phase rather than only in a trailing verification
+  section.
+* For transpiler/lowering changes, plan to document the runtime rationale in
+  both inline code comments and the relevant `docs/` guide (e.g.,
+  `docs/compiler.md`).
