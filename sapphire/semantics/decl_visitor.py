@@ -1,6 +1,6 @@
 """Declaration and block AST visitor methods for TypeChecker."""
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sapphire.parser.ast import (
   ASTNode,
@@ -300,8 +300,8 @@ class DeclVisitorMixin(_TypeCheckerBase):
     from dataclasses import fields as dataclass_fields
 
     from sapphire.parser.ast import (
-      ASTNode,
       AssignmentNode,
+      ASTNode,
       IdentifierNode,
       MoveNode,
     )
