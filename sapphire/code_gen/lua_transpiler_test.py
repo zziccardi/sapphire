@@ -4301,6 +4301,44 @@ print(_SP_RT._sapphire_format_collection({ foreign_num, foreign_str }, "a"))
     )
     self.assertEqual(res.stdout.strip().splitlines(), ["42", "None", "[42, 'hi']"])
 
+  def test_closure_captures_value_reads_and_lambda_hoisting(self):
+    """Phase 3: ClosureCaptures.value_reads drives hoisting accurately for loops, bindings, locals, and globals."""
+    code = """
+let GLOBAL_OFFSET: int = 100;
+
+func run(): int {
+  let local_offset: int = 10;
+  let add_global = (x: int) -> x + GLOBAL_OFFSET;
+  let add_local = (x: int) -> x + local_offset;
+  let sum_range = (n: int) -> int {
+    var acc = 0;
+    for i in range(n) {
+      acc += i;
+    }
+    return acc;
+  };
+  let unwrap_or_zero = (opt: int?) -> int {
+    if let v ?= opt {
+      return v;
+    }
+    return 0;
+  };
+  return add_global(1) + add_local(2) + sum_range(5) + unwrap_or_zero(3);
+}
+func main() {
+  print(f"{run()}");
+}
+"""
+    lua = self._transpile_checked(code)
+    # add_global, sum_range, and unwrap_or_zero are capture-free -> hoisted;
+    # add_local captures local_offset (value_reads) -> NOT hoisted.
+    self.assertIn("_sp_fn_1 = function(", lua)
+    self.assertIn("_sp_fn_2 = function(", lua)
+    self.assertIn("_sp_fn_3 = function(", lua)
+    self.assertNotIn("_sp_fn_4 = function(", lua)
+    out = self._run_sp(code)
+    self.assertEqual(out.strip(), "126")
+
   def test_cli_runtime_module_and_emit_runtime_only(self):
     """Phase 1: CLI --runtime-module and --emit-runtime-only build flags."""
     import tempfile

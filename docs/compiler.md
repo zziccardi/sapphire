@@ -348,8 +348,10 @@ preserve LuaJIT 2.1 trace compilation and minimize Love2D GC pressure:
 - **Zero closure allocations in expressions and sorts**: Out-of-order
   named-argument calls and struct initializers lift into straight-line `local`
   temporaries instead of inline IIFE closures. Non-capturing lambdas inside
-  function or method bodies hoist to module-level constants, and array sorting
-  dispatches directly without allocating a per-call comparator wrapper closure.
+  function or method bodies (identified via semantic closure-capture analysis
+  covering reference reads, mutations, and local value reads) hoist to
+  module-level constants, and array sorting dispatches directly without
+  allocating a per-call comparator wrapper closure.
 - **Unboxed table and struct `var` parameters**: For statically resolved
   non-trait functions and methods, non-optional table `var` parameters (structs,
   arrays, maps) that are never directly reassigned, moved, or captured pass

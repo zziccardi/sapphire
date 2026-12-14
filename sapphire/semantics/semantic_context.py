@@ -94,11 +94,27 @@ class StructInitializerPlan:
 
 @dataclass(slots=True)
 class ClosureCaptures:
-  """Resolved variable captures for a LambdaNode."""
+  """Resolved variable captures for a LambdaNode.
+
+  - ``read``: outer reference-type variables read (used by BorrowChecker and
+    ArenaChecker for borrow/escape analysis).
+  - ``mutated``: outer variables mutated by the lambda.
+  - ``value_reads``: non-global outer value-type variables read (e.g., ``int``,
+    ``float``, ``bool``, ``String``, ``enum``, or local closures), kept
+    separate from ``read`` so Copy-type captures do not trigger reference
+    borrow freezes while still accurately signaling lexical closure capture
+    to codegen passes such as module-scope lambda hoisting.
+  """
 
   read: set[str] = field(default_factory=set)
   mutated: set[str] = field(default_factory=set)
+  value_reads: set[str] = field(default_factory=set)
   captured_types: dict[str, Type] = field(default_factory=dict)
+
+  @property
+  def has_local_captures(self) -> bool:
+    """Returns True if the lambda captures any non-global outer variable."""
+    return bool(self.read or self.mutated or self.value_reads)
 
 
 @dataclass(slots=True)
