@@ -637,9 +637,11 @@ class BaseTranspiler(BaseTranspilerRaiiMixin, ABC):
     """Snapshots, resets, and restores per-function RAII/match/lift state."""
     frame = FunctionFrame.capture(self.state)
     frame.reset_for_nested(self.state)
+    self._in_function_depth = getattr(self, "_in_function_depth", 0) + 1
     try:
       yield
     finally:
+      self._in_function_depth -= 1
       frame.restore(self.state)
 
   @property

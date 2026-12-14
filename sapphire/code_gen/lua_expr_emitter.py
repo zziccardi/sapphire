@@ -976,6 +976,83 @@ class LuaExprMixin(_LuaTranspilerBase):
       self.visit(node.expr)
       self.emit(", nil, true)")
 
+  def _lambda_has_free_local_capture(self, node: LambdaNode) -> bool:
+    """Returns True if *node* references any identifier not bound inside the
+    lambda or at module top-level (e.g., `self`, outer parameters, or locals).
+    Used to guarantee module-scope lambda hoisting never breaks lexical capture.
+    """
+    from sapphire.parser.ast import (
+      ASTNode,
+      ForNode,
+      HeaderBindingNode,
+      VarDeclNode,
+    )
+
+    top_names = self._module_top_level_names
+
+    def _walk(cur: Any, bound: frozenset[str]) -> bool:
+      if cur is None:
+        return False
+      if isinstance(cur, IdentifierNode):
+        return cur.name not in bound and cur.name not in top_names
+      if isinstance(cur, MemberAccessNode):
+        return _walk(cur.receiver, bound)
+      if isinstance(cur, LambdaNode):
+        inner_bound = bound | frozenset(p.name for p in cur.parameters)
+        return _walk(cur.body, inner_bound)
+      if isinstance(cur, ForNode):
+        if _walk(cur.iterable, bound):
+          return True
+        inner_bound = bound | frozenset(cur.loop_vars)
+        return _walk(cur.body, inner_bound)
+      if isinstance(cur, BlockNode):
+        cur_bound = bound
+        for stmt in cur.statements:
+          if isinstance(stmt, VarDeclNode):
+            if _walk(stmt.exprs, cur_bound):
+              return True
+            cur_bound = cur_bound | frozenset(stmt.names)
+          else:
+            if _walk(stmt, cur_bound):
+              return True
+        return False
+      if isinstance(cur, HeaderBindingNode):
+        return _walk(cur.expr, bound)
+      if isinstance(cur, list):
+        return any(_walk(item, bound) for item in cur)
+      if isinstance(cur, ASTNode):
+        # Track header bindings (if let / guard let / while let) in condition
+        # scopes conservatively by adding their bound names to sibling branches.
+        extra: set[str] = set()
+        for k, v in cur.iter_fields():
+          if k.startswith("_"):
+            continue
+          if isinstance(v, HeaderBindingNode):
+            if _walk(v.expr, bound):
+              return True
+            if v.name:
+              extra.add(v.name)
+            continue
+          if isinstance(v, list) and any(
+            isinstance(x, HeaderBindingNode) for x in v
+          ):
+            for x in v:
+              if isinstance(x, HeaderBindingNode):
+                if _walk(x.expr, bound | frozenset(extra)):
+                  return True
+                if x.name:
+                  extra.add(x.name)
+              elif _walk(x, bound | frozenset(extra)):
+                return True
+            continue
+          if isinstance(v, (ASTNode, list)):
+            if _walk(v, bound | frozenset(extra)):
+              return True
+      return False
+
+    init_bound = frozenset(p.name for p in node.parameters)
+    return _walk(node.body, init_bound)
+
   def visit_LambdaNode(self, node: LambdaNode) -> None:
     from sapphire.code_gen.base_transpiler import is_coroutine_func
     from sapphire.semantics.types import (
@@ -998,6 +1075,58 @@ class LuaExprMixin(_LuaTranspilerBase):
         lam_ret_types = list(lam_t.return_type.types)
       elif lam_t.return_type is not None:
         lam_ret_types = [lam_t.return_type]
+
+    # Hoist non-capturing, non-coroutine lambdas inside function/method bodies
+    # to module scope so LuaJIT executes a constant upvalue load (`UGET`)
+    # instead of allocating a fresh closure (`NYI: bytecode FNEW`) on every
+    # call/frame (e.g., `entries.sort(by = ...)` inside 60 FPS draw loops).
+    caps = (
+      self.semantic_context.closure_captures.get(node)
+      if self.semantic_context is not None
+      else None
+    )
+    can_hoist = (
+      not is_coro
+      and not self.dev_mode
+      and self._in_function_depth > 0
+      and caps is not None
+      and not caps.read
+      and not caps.mutated
+      and not self.semantic_context.stack_borrow_symbols.get(node)
+      and not self._lambda_has_free_local_capture(node)
+    )
+    if can_hoist:
+      hoist_idx = len(self._hoisted_lambdas) + 1
+      hoist_sym = (
+        f"_MOD._sp_fn_{hoist_idx}"
+        if self._module_ns_names
+        else f"_sp_fn_{hoist_idx}"
+      )
+      with self.scoped_buffer() as buf:
+        self.emit(f"function({', '.join(params)})")
+        self.indent()
+        with (
+          self.scoped_function_state(),
+          self.bind_var_param_boxes(node.parameters, "[1]", inherit_outer=False),
+        ):
+          self._current_return_types = lam_ret_types
+          if isinstance(node.body, BlockNode):
+            self.visit(node.body)
+          else:
+            if self._contains_liftable_expr(node.body, include_moves=True):
+              self._lift_match_expressions(node.body)
+            self.newline()
+            self.emit("return ")
+            ret_t = lam_ret_types[0] if lam_ret_types else None
+            self._emit_nested_opt_wrapped_lua(
+              node.body, ret_t, copy_fixed_array=True
+            )
+        self.dedent()
+        self.newline()
+        self.emit("end")
+      self._hoisted_lambdas.append((hoist_sym, buf.get_output()))
+      self.emit(hoist_sym)
+      return
 
     self.emit(f"(function({', '.join(params)})")
     self.indent()
@@ -1114,6 +1243,10 @@ class LuaExprMixin(_LuaTranspilerBase):
     self.emit(")")
 
   def visit_StructInitializerNode(self, node: StructInitializerNode) -> None:
+    if id(node) in self._lifted_short_circuits:
+      self.emit(self._lifted_short_circuits[id(node)])
+      return
+
     from sapphire.semantics.types import StructType
 
     st_t = self.get_inferred_type(node)

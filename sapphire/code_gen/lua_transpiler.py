@@ -160,6 +160,9 @@ class LuaTranspiler(
     self.source_file = source_file
     self.source_map_builder = source_map_builder
     self._pending_source_mapping: tuple[str, int, int] | None = None
+    self._hoisted_lambdas: list[tuple[str, str]] = []
+    self._in_function_depth: int = 0
+    self._module_top_level_names: set[str] = set()
     self.dev_mode = dev_mode
     self.on_reload_callbacks: list[str] = []
     self.declared_symbols: list[str] = []
@@ -244,6 +247,25 @@ class LuaTranspiler(
     self._pending_unconditional_null_vars = []
     self._module_ns_names = set()
     self._identifier_map = {}
+    self._hoisted_lambdas = []
+    self._in_function_depth = 0
+    self._module_top_level_names = {
+      "print",
+      "range",
+      "Arena",
+      "Ref",
+      "SharedRef",
+      "WeakRef",
+      "none",
+      "true",
+      "false",
+      "String",
+      "int",
+      "float",
+      "bool",
+      "assert",
+      "panic",
+    }
 
     # 1. Output runtime preamble or shared runtime module import
     preamble = (
@@ -261,6 +283,8 @@ class LuaTranspiler(
     # 1b. Transpile module imports
     for imp in program.imports:
       self.visit(imp)
+      mod_alias = imp.alias if imp.alias else imp.path.split(".")[-1]
+      self._module_top_level_names.add(mod_alias)
 
     # 2. Collect known struct names and impl block methods
     self._collect_struct_metadata(program, track_known_structs=True)
@@ -330,7 +354,21 @@ class LuaTranspiler(
       self.emit(f"local {', '.join(forward_names)}")
       self.newline()
 
+    # Reserve a slot to splice forward declarations for hoisted non-capturing
+    # lambdas (`local _sp_fn_1, ...`) so methods and functions can capture
+    # them as constant upvalues without per-frame FNEW allocations.
+    hoist_fwd_slot = len(self._buffers[0].chunks)
+    self.emit("")
+
     top_level_decls = struct_decls + func_decls
+    for d in top_level_decls:
+      if hasattr(d, "name") and d.name:
+        self._module_top_level_names.add(d.name)
+      elif isinstance(d, VarDeclNode):
+        for v_name in d.names:
+          self._module_top_level_names.add(v_name)
+    for gdecl in generic_static_structs:
+      self._module_top_level_names.add(gdecl.name)
     self._multi_parent_structs: list[tuple[str, list[str]]] = []
 
     # Emit static-constant holder tables for generic structs declaring
@@ -387,6 +425,17 @@ class LuaTranspiler(
 
       for raw_name, _ in self._multi_parent_structs:
         _emit_multi_chain(raw_name)
+
+    # 3d. Emit hoisted non-capturing lambdas (after all enums, structs, and
+    # forward-declared functions are in scope) and splice their forward
+    # declarations at the module top.
+    if self._hoisted_lambdas:
+      if not self._module_ns_names:
+        fwd_syms = ", ".join(sym for sym, _ in self._hoisted_lambdas)
+        self._buffers[0].chunks[hoist_fwd_slot] = f"local {fwd_syms}\n"
+      for sym, fn_src in self._hoisted_lambdas:
+        self.emit(f"{sym} = {fn_src}")
+        self.newline()
 
     # 4. Transpile main invocation if present (guarded so imported modules do
     # not execute main() at require time, matching Python's __main__ guard)
@@ -1279,6 +1328,7 @@ class LuaTranspiler(
     )
     self._plain_local_containers = set()
     self._current_return_types = list(func.return_types or [])
+    self._in_function_depth += 1
     if prev_id_map is not None:
       for p in non_self_params:
         self._identifier_map.pop(p.name, None)
@@ -1289,6 +1339,7 @@ class LuaTranspiler(
       with self.bind_var_param_boxes(non_self_params, "[1]"):
         self._emit_impl_member_body(node, func, struct_name, params)
     finally:
+      self._in_function_depth -= 1
       self._plain_local_containers = prev_plain
       self._current_return_types = prev_ret_types
       if prev_id_map is not None:
@@ -1731,6 +1782,7 @@ class LuaTranspiler(
     )
     self._plain_local_containers = set()
     self._current_return_types = list(node.return_types or [])
+    self._in_function_depth += 1
     if prev_id_map is not None:
       for p in node.parameters:
         self._identifier_map.pop(p.name, None)
@@ -1767,6 +1819,7 @@ class LuaTranspiler(
         else:
           self.visit(node.body)
     finally:
+      self._in_function_depth -= 1
       self._plain_local_containers = prev_plain
       self._current_return_types = prev_ret_types
       if prev_id_map is not None:

@@ -522,7 +522,7 @@ class TestLuaTranspiler(unittest.TestCase):
     """
     lua_code = self._transpile(code)
     self.assertIn("Point._new(10, 20)", lua_code)
-    self.assertIn("(function(x)", lua_code)
+    self.assertIn("function(x)", lua_code)
     self.assertIn("return (x * 2)", lua_code)
 
   def test_export_annotation_lua(self):
@@ -3790,6 +3790,17 @@ class TestSharedFixtures(unittest.TestCase):
 class TestLuaPreReleaseBugFixes(unittest.TestCase):
   """Runtime regression tests for Phase 4 Wave 4A Lua codegen & runtime fixes."""
 
+  def _transpile_checked(self, code: str) -> str:
+    lexer = SapphireLexer(InputStream(code))
+    stream = CommonTokenStream(lexer)
+    parser = SapphireParser(stream)
+    tree = parser.program()
+    ast = ASTBuilder().visit(tree)
+    checker = TypeChecker()
+    checker.check(ast)
+    self.assertFalse(checker.errors, f"Semantic errors: {checker.errors}")
+    return LuaTranspiler(semantic_context=checker.context).transpile(ast)
+
   def _run_sp(self, code: str) -> str:
     lua_bin = (
       shutil.which("lua")
@@ -4330,6 +4341,67 @@ class TestLuaPreReleaseBugFixes(unittest.TestCase):
         )
       res = subprocess.run(["lua", driver], capture_output=True, text=True, check=True)
       self.assertEqual(res.stdout.strip(), "3")
+
+  def test_phase2_eval_order_lifted_without_iife(self):
+    """Phase 2: Reordered named args lift to straight-line locals (no FNEW IIFE)."""
+    code = """
+    var order: [String] = [];
+    func rec(tag: String, val: int): int {
+      order.push(tag);
+      return val;
+    }
+    struct Pair {
+      var a: int = 0;
+      var b: int = 0;
+    }
+    func combine(x: int, y: int): int {
+      return x * 10 + y;
+    }
+    func main() {
+      let p = Pair { b = rec("b", 2), a = rec("a", 1) };
+      let c = combine(y = rec("y", 4), x = rec("x", 3));
+      let joined = order.join(",");
+      print(f"{p.a},{p.b},{c}|{joined}");
+    }
+    """
+    lua_code = self._transpile_checked(code)
+    user_code = lua_code.split("local Pair,", 1)[-1]
+    self.assertNotIn("(function()", user_code)
+    self.assertEqual(self._run_sp(code), "1,2,34|b,a,y,x")
+
+  def test_phase2_non_capturing_lambda_hoisted_and_sort_closure_free(self):
+    """Phase 2: Non-capturing lambdas hoist to module scope; sort has no wrapper closure."""
+    from sapphire.code_gen.lua_runtime_collections import _LUA_RUNTIME_COLLECTIONS
+
+    self.assertIn("local function _stable_sort_cmp", _LUA_RUNTIME_COLLECTIONS)
+    self.assertNotIn("return by(_unwrap_opt(a), _unwrap_opt(b)) < 0", _LUA_RUNTIME_COLLECTIONS)
+
+    code = """
+    struct Item {
+      var k: int;
+      var tag: String;
+    }
+    func sort_items(var items: [Item], offset: int): String {
+      items.sort(
+        by = (a: Item, b: Item) -> a.k < b.k ? -1 : (a.k > b.k ? 1 : 0),
+        in_place = true);
+      let cap_fn = (x: int) -> x + offset;
+      var out: [String] = [];
+      for it in items {
+        out.push(f"{it.tag}:{cap_fn(it.k)}");
+      }
+      return out.join(",");
+    }
+    func main() {
+      var arr = [Item { k = 2, tag = "a" }, Item { k = 1, tag = "b" }, Item { k = 2, tag = "c" }];
+      print(sort_items(arr, 10));
+    }
+    """
+    lua_code = self._transpile_checked(code)
+    self.assertIn("local _sp_fn_1", lua_code)
+    self.assertIn("_sp_fn_1 = function(a, b)", lua_code)
+    self.assertIn("_SP_RT._sapphire_array_sort(items[1], _sp_fn_1, false, true)", lua_code)
+    self.assertEqual(self._run_sp(code), "b:11,a:12,c:12")
 
 
 if __name__ == "__main__":
