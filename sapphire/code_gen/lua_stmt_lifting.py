@@ -273,18 +273,25 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
       elif isinstance(t, IndexExprNode):
         self._lift_sequence_ltr([t.array, t.index])
 
+  def _call_has_var_param_slots(self, node: CallNode) -> bool:
+    """Returns True if *node* passes at least one boxed `var` parameter in Lua."""
+    return bool(self._lua_boxed_var_param_slots(node))
+
   def _emit_lifted_var_call(self, node: CallNode) -> None:
     """Lifts a `CallNode` with boxed `var` arguments into box-wrap + call +
     writeback statements.
 
-    Rationale: Wrapping each `var` argument in a 1-element `{val}` box avoids
-    rewriting return tuples, preserves early/multiple returns, and keeps
-    first-class function/closure/trait ABIs uniform.
+    Rationale: Wrapping each boxed `var` argument in a 1-element `{val}` box
+    avoids rewriting return tuples, preserves early/multiple returns, and keeps
+    first-class function/closure/trait ABIs uniform. Non-reassigned table/struct
+    `var` parameters on statically resolved non-trait functions/methods are
+    excluded by `_lua_boxed_var_param_slots` and passed directly by reference.
     """
     from sapphire.semantics.types import MultiReturnType
 
     call_res = self.get_call_resolution(node)
-    if not call_res or not call_res.var_param_slots:
+    boxed_slots = self._lua_boxed_var_param_slots(node)
+    if not call_res or not boxed_slots:
       return
     resolved_args = call_res.resolved_arguments or []
     eval_slots = call_res.eval_order_slots or []
@@ -385,7 +392,7 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
     last_active_idx = -1
     for arg_idx, arg in enumerate(node.arguments):
       slot_idx = eval_slots[arg_idx] if arg_idx < len(eval_slots) else arg_idx
-      if slot_idx in call_res.var_param_slots or self._contains_liftable_expr(
+      if slot_idx in boxed_slots or self._contains_liftable_expr(
         arg.expr, include_moves=True
       ):
         last_active_idx = arg_idx
@@ -394,7 +401,7 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
     for arg_idx, arg in enumerate(node.arguments):
       slot_idx = eval_slots[arg_idx] if arg_idx < len(eval_slots) else arg_idx
       handled_slots.add(slot_idx)
-      if slot_idx in call_res.var_param_slots:
+      if slot_idx in boxed_slots:
         _box_var_slot(slot_idx, arg.expr)
       else:
         self._lift_match_expressions(arg.expr)
@@ -402,7 +409,7 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
           self._hoist_expr_temp(arg.expr)
 
     # Box any remaining var slots (e.g. omitted default var params).
-    for slot_idx in sorted(call_res.var_param_slots):
+    for slot_idx in sorted(boxed_slots):
       if slot_idx in handled_slots or slot_idx >= len(resolved_args):
         continue
       if slot_idx in call_res.omitted_arg_slots:

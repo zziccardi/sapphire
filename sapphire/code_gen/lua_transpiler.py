@@ -163,6 +163,9 @@ class LuaTranspiler(
     self._hoisted_lambdas: list[tuple[str, str]] = []
     self._in_function_depth: int = 0
     self._module_top_level_names: set[str] = set()
+    self._unboxed_var_params_by_decl: dict[int, set[str]] = {}
+    self._local_unboxed_func_slots: dict[str, set[int]] = {}
+    self._method_unboxed_slots_cache: dict[int, set[int]] = {}
     self.dev_mode = dev_mode
     self.on_reload_callbacks: list[str] = []
     self.declared_symbols: list[str] = []
@@ -249,6 +252,9 @@ class LuaTranspiler(
     self._identifier_map = {}
     self._hoisted_lambdas = []
     self._in_function_depth = 0
+    self._unboxed_var_params_by_decl = {}
+    self._local_unboxed_func_slots = {}
+    self._method_unboxed_slots_cache = {}
     self._module_top_level_names = {
       "print",
       "range",
@@ -288,6 +294,9 @@ class LuaTranspiler(
 
     # 2. Collect known struct names and impl block methods
     self._collect_struct_metadata(program, track_known_structs=True)
+    # 2b. Compute non-reassigned table/struct `var` parameters eligible for
+    # unboxed pass-by-reference lowering (eliminates `{val}` heap boxes).
+    self._collect_unboxed_var_params(program)
 
     struct_decls = []
     func_decls = []
@@ -1336,7 +1345,15 @@ class LuaTranspiler(
       self._emit_default_params(
         non_self_params, has_opt_default, use_varargs=use_varargs
       )
-      with self.bind_var_param_boxes(non_self_params, "[1]"):
+      unboxed_names = self._get_method_unboxed_var_param_names(
+        node, struct_name
+      )
+      boxed_params = [
+        p
+        for p in non_self_params
+        if not (getattr(p, "is_mutable", False) and p.name in unboxed_names)
+      ]
+      with self.bind_var_param_boxes(boxed_params, "[1]"):
         self._emit_impl_member_body(node, func, struct_name, params)
     finally:
       self._in_function_depth -= 1
@@ -1798,7 +1815,16 @@ class LuaTranspiler(
         node.parameters, has_opt_default, use_varargs=use_varargs
       )
 
-      var_params_to_box = [] if export_ann else node.parameters
+      unboxed_names = self._unboxed_var_params_by_decl.get(id(node), set())
+      var_params_to_box = (
+        []
+        if export_ann
+        else [
+          p
+          for p in node.parameters
+          if not (getattr(p, "is_mutable", False) and p.name in unboxed_names)
+        ]
+      )
       with self.bind_var_param_boxes(var_params_to_box, "[1]"):
         if is_coroutine_func(node):
           self.newline()
@@ -1828,6 +1854,430 @@ class LuaTranspiler(
     self.newline()
     self.emit("end")
     self.newline()
+
+  # ==========================================
+  # Unboxed `var` Parameter Analysis (LuaJIT)
+  # ==========================================
+
+  @staticmethod
+  def _is_lua_table_var_param_type(t: Any) -> bool:
+    """Returns True if *t* is always represented as a mutable Lua table passed
+    by reference (non-optional, non-proto StructType, ArrayType, or MapType).
+
+    Soundness rationale:
+    In Lua, tables are passed by reference. If a `var` parameter has a
+    guaranteed table type and its callee never reassigns the parameter binding
+    itself (only mutating fields/elements in place), passing the table directly
+    preserves exact pass-by-reference semantics while eliminating the 1-element
+    `local _vb_1 = {val}` heap box allocation at every call site (which LuaJIT
+    cannot sink across NYI/C boundaries such as Love2D calls).
+    Primitives, Strings, Enums, Optionals, Traits, Protos, and SmartRefs
+    return False and retain the boxed `{val}` ABI.
+    """
+    from sapphire.semantics.types import ArrayType, MapType, StructType
+
+    if isinstance(t, (ArrayType, MapType)):
+      return True
+    if isinstance(t, StructType):
+      return not t.is_prototype
+    return False
+
+  @staticmethod
+  def _scan_var_param_unsafe_uses(
+    body: Any,
+    candidate_names: set[str],
+    *,
+    allow_local_call_forwarding: bool = False,
+  ) -> tuple[set[str], list[tuple[str, str, int]]]:
+    """Scans *body* for uses that require boxing a `var` parameter.
+
+    A candidate `var` parameter requires a `{val}` box if it is:
+    1. Directly reassigned (`p = ...` or `p += ...`).
+    2. Explicitly moved (`move p`).
+    3. Captured by a nested lambda or local function.
+    4. Passed directly as an argument to another call's `var` slot (unless
+       `allow_local_call_forwarding` is True, in which case local direct calls
+       are returned as `(param_name, callee_name, arg_idx)` edges for
+       fixed-point resolution).
+    """
+    from sapphire.parser.ast import (
+      AssignmentNode,
+      CallNode,
+      LambdaNode,
+      MoveNode,
+    )
+
+    must_box: set[str] = set()
+    fwd_edges: list[tuple[str, str, int]] = []
+    if not candidate_names or body is None:
+      return must_box, fwd_edges
+
+    def _walk(node: Any, in_nested_fn: bool = False) -> None:
+      if node is None:
+        return
+      if isinstance(node, (LambdaNode, FuncDeclNode)):
+        _walk(node.body, in_nested_fn=True)
+        return
+      if in_nested_fn:
+        if isinstance(node, IdentifierNode) and node.name in candidate_names:
+          must_box.add(node.name)
+          return
+      if isinstance(node, AssignmentNode):
+        for target in node.targets:
+          if (
+            isinstance(target, IdentifierNode)
+            and target.name in candidate_names
+          ):
+            must_box.add(target.name)
+          else:
+            _walk(target, in_nested_fn)
+        _walk(node.exprs, in_nested_fn)
+        return
+      if isinstance(node, MoveNode):
+        if (
+          isinstance(node.expr, IdentifierNode)
+          and node.expr.name in candidate_names
+        ):
+          must_box.add(node.expr.name)
+        _walk(node.expr, in_nested_fn)
+        return
+      if isinstance(node, CallNode):
+        _walk(node.callee, in_nested_fn)
+        callee_name = (
+          node.callee.name if isinstance(node.callee, IdentifierNode) else None
+        )
+        for idx, arg in enumerate(node.arguments):
+          if (
+            isinstance(arg.expr, IdentifierNode)
+            and arg.expr.name in candidate_names
+          ):
+            if allow_local_call_forwarding and callee_name is not None:
+              fwd_edges.append((arg.expr.name, callee_name, idx))
+            else:
+              # Conservatively mark as needing a box unless we know the callee
+              # slot is not a boxed var param; checked below via semantic ctx.
+              fwd_edges.append((arg.expr.name, "", idx))
+          _walk(arg.expr, in_nested_fn)
+        return
+      if isinstance(node, list):
+        for item in node:
+          _walk(item, in_nested_fn)
+        return
+      if isinstance(node, ASTNode):
+        for k, v in node.iter_fields():
+          if k.startswith("_"):
+            continue
+          if isinstance(v, (ASTNode, list)):
+            _walk(v, in_nested_fn)
+
+    _walk(body)
+    return must_box, fwd_edges
+
+  def _compute_unboxed_slots_for_method(self, method: Any) -> set[int]:
+    """Deterministically computes unboxed `var` parameter slots (0-based,
+    excluding `self`) for a non-trait, non-static `StructMethod`.
+
+    Because `StructMethod` carries `method_type` and `ast_decl` across module
+    imports, both the defining module and every importing call site compute the
+    exact same slot set, guaranteeing 100% caller/callee ABI agreement.
+    """
+    cache_key = id(method)
+    if cache_key in self._method_unboxed_slots_cache:
+      return self._method_unboxed_slots_cache[cache_key]
+
+    result: set[int] = set()
+    self._method_unboxed_slots_cache[cache_key] = result
+    if (
+      method is None
+      or getattr(method, "impl_trait_name", None) is not None
+      or getattr(method, "is_trait_default", False)
+      or getattr(method, "modifier", "") == "static"
+    ):
+      return result
+
+    sig = getattr(method, "method_type", None)
+    ast_decl = getattr(method, "ast_decl", None) or (
+      getattr(sig, "ast_decl", None) if sig is not None else None
+    )
+    func = getattr(ast_decl, "func_decl", ast_decl)
+    if not isinstance(func, FuncDeclNode) or func.body is None:
+      return result
+    if func.name == "__init__":
+      return result
+    if func.type_params or any(a.name == "export" for a in func.annotations):
+      return result
+    if is_coroutine_func(func):
+      return result
+
+    if sig is None:
+      return result
+    param_types = (
+      list(sig.param_types[1:]) if getattr(sig, "has_self", False) else list(sig.param_types)
+    )
+    non_self = [p for p in func.parameters if p.name != "self"]
+    if len(non_self) != len(param_types):
+      return result
+
+    candidates: dict[str, int] = {}
+    for idx, (p, pt) in enumerate(zip(non_self, param_types, strict=False)):
+      if (
+        getattr(p, "is_mutable", False)
+        and p.default_expr is None
+        and self._is_lua_table_var_param_type(pt)
+      ):
+        candidates[p.name] = idx
+    if not candidates:
+      return result
+
+    must_box, fwd_edges = self._scan_var_param_unsafe_uses(
+      func.body, set(candidates.keys()), allow_local_call_forwarding=False
+    )
+    # Conservatively box any method `var` parameter that is forwarded as a bare
+    # identifier argument to another call. Relying solely on the method AST
+    # (never the caller's SemanticContext) guarantees the defining module and
+    # every importing call site compute the exact same unboxed slot set.
+    for pname, _, _ in fwd_edges:
+      must_box.add(pname)
+
+    for pname, idx in candidates.items():
+      if pname not in must_box:
+        result.add(idx)
+    return result
+
+  def _param_passed_to_any_var_slot(self, body: Any, pname: str) -> bool:
+    """Returns True if identifier *pname* is passed into any `var` slot of any
+    call in *body* (conservatively True when semantic CallResolution is absent).
+    """
+    from sapphire.parser.ast import CallNode
+
+    found = False
+
+    def _walk(node: Any) -> None:
+      nonlocal found
+      if found or node is None:
+        return
+      if isinstance(node, CallNode):
+        c_res = self.get_call_resolution(node)
+        eval_slots = c_res.eval_order_slots if c_res is not None else []
+        for a_idx, arg in enumerate(node.arguments):
+          if isinstance(arg.expr, IdentifierNode) and arg.expr.name == pname:
+            if c_res is None:
+              # Without semantic info for this call (e.g. imported method body
+              # analyzed outside its defining checker), conservatively assume
+              # forwarding to another call might pass into a `var` slot.
+              found = True
+              return
+            slot = eval_slots[a_idx] if a_idx < len(eval_slots) else a_idx
+            if slot in c_res.var_param_slots:
+              found = True
+              return
+          _walk(arg.expr)
+        _walk(node.callee)
+        return
+      if isinstance(node, list):
+        for item in node:
+          _walk(item)
+        return
+      if isinstance(node, ASTNode):
+        for k, v in node.iter_fields():
+          if k.startswith("_"):
+            continue
+          if isinstance(v, (ASTNode, list)):
+            _walk(v)
+
+    _walk(body)
+    return found
+
+  def _get_method_unboxed_var_param_names(
+    self, node: ImplMemberNode, struct_name: str
+  ) -> set[str]:
+    """Returns unboxed `var` parameter names for an `ImplMemberNode` definition."""
+    if self.semantic_context is None:
+      return set()
+    st_t = self.semantic_context.symbol_table.lookup_type(struct_name)
+    if st_t is None or not hasattr(st_t, "methods"):
+      return set()
+    method = st_t.methods.get(node.func_decl.name)
+    if method is None:
+      return set()
+    unboxed_slots = self._compute_unboxed_slots_for_method(method)
+    if not unboxed_slots:
+      return set()
+    non_self = [p for p in node.func_decl.parameters if p.name != "self"]
+    return {
+      non_self[idx].name
+      for idx in unboxed_slots
+      if idx < len(non_self)
+    }
+
+  def _collect_unboxed_var_params(self, program: ProgramNode) -> None:
+    """Computes unboxed `var` parameter sets for module-private functions.
+
+    Only module-private, non-`@export`, non-generic functions that are never
+    referenced as first-class function values are eligible here so external
+    importers and indirect function pointers always keep the uniform boxed ABI.
+    """
+    from sapphire.parser.ast import CallNode
+    from sapphire.semantics.types import FunctionType
+
+    if self.semantic_context is None:
+      return
+
+    exported_names: set[str] = set()
+    if program.export_block:
+      for spec in program.export_block.specifiers:
+        if spec.module_prefix is None:
+          exported_names.add(spec.symbol)
+
+    # Scan for any function name used outside `CallNode.callee` (first-class
+    # function values must retain the uniform boxed ABI).
+    indirect_refs: set[str] = set()
+    call_callee_ids: set[int] = set()
+
+    def _collect_callees(node: Any) -> None:
+      if node is None:
+        return
+      if isinstance(node, CallNode) and isinstance(node.callee, IdentifierNode):
+        call_callee_ids.add(id(node.callee))
+      if isinstance(node, list):
+        for item in node:
+          _collect_callees(item)
+      elif isinstance(node, ASTNode):
+        for k, v in node.iter_fields():
+          if k.startswith("_"):
+            continue
+          if isinstance(v, (ASTNode, list)):
+            _collect_callees(v)
+
+    def _collect_indirect(node: Any) -> None:
+      if node is None:
+        return
+      if isinstance(node, IdentifierNode) and id(node) not in call_callee_ids:
+        indirect_refs.add(node.name)
+      if isinstance(node, list):
+        for item in node:
+          _collect_indirect(item)
+      elif isinstance(node, ASTNode):
+        for k, v in node.iter_fields():
+          if k.startswith("_"):
+            continue
+          if isinstance(v, (ASTNode, list)):
+            _collect_indirect(v)
+
+    _collect_callees(program)
+    _collect_indirect(program)
+
+    # Collect eligible module-private functions and their candidate table params.
+    func_decls_by_name: dict[str, FuncDeclNode] = {}
+    candidates_by_func: dict[str, dict[str, int]] = {}
+    must_box_by_func: dict[str, set[str]] = {}
+    fwd_edges_by_func: dict[str, list[tuple[str, str, int]]] = {}
+
+    for decl in program.declarations:
+      if not isinstance(decl, FuncDeclNode) or decl.body is None:
+        continue
+      if (
+        decl.type_params
+        or decl.name in exported_names
+        or decl.name in indirect_refs
+        or any(a.name == "export" for a in decl.annotations)
+        or is_coroutine_func(decl)
+      ):
+        continue
+      sym = self.semantic_context.symbol_table.lookup(decl.name)
+      if sym is None or not isinstance(sym.symbol_type, FunctionType):
+        continue
+      param_types = sym.symbol_type.param_types
+      if len(decl.parameters) != len(param_types):
+        continue
+      cands: dict[str, int] = {}
+      for idx, (p, pt) in enumerate(
+        zip(decl.parameters, param_types, strict=False)
+      ):
+        if (
+          getattr(p, "is_mutable", False)
+          and p.default_expr is None
+          and self._is_lua_table_var_param_type(pt)
+        ):
+          cands[p.name] = idx
+      if not cands:
+        continue
+      func_decls_by_name[decl.name] = decl
+      candidates_by_func[decl.name] = cands
+      mb, edges = self._scan_var_param_unsafe_uses(
+        decl.body, set(cands.keys()), allow_local_call_forwarding=True
+      )
+      must_box_by_func[decl.name] = mb
+      fwd_edges_by_func[decl.name] = edges
+
+    # Fixed-point propagation for local forwarding edges (e.g.,
+    # `clear_entity_coord_or_by_id` forwarding `coords` to `clear_entity_coord`).
+    changed = True
+    while changed:
+      changed = False
+      for fname, edges in fwd_edges_by_func.items():
+        mb = must_box_by_func[fname]
+        for pname, callee_name, arg_idx in edges:
+          if pname in mb:
+            continue
+          if callee_name in candidates_by_func:
+            # Find whether callee's arg_idx is currently unboxed.
+            callee_cands = candidates_by_func[callee_name]
+            callee_mb = must_box_by_func[callee_name]
+            callee_decl = func_decls_by_name[callee_name]
+            if arg_idx < len(callee_decl.parameters):
+              cp = callee_decl.parameters[arg_idx]
+              if getattr(cp, "is_mutable", False) and (
+                cp.name not in callee_cands or cp.name in callee_mb
+              ):
+                mb.add(pname)
+                changed = True
+          else:
+            # Non-local or ineligible callee: check if passed to any var slot.
+            if self._param_passed_to_any_var_slot(
+              func_decls_by_name[fname].body, pname
+            ):
+              mb.add(pname)
+              changed = True
+
+    for fname, decl in func_decls_by_name.items():
+      cands = candidates_by_func[fname]
+      mb = must_box_by_func[fname]
+      unboxed_names = {p for p in cands if p not in mb}
+      if unboxed_names:
+        self._unboxed_var_params_by_decl[id(decl)] = unboxed_names
+        self._local_unboxed_func_slots[fname] = {
+          cands[p] for p in unboxed_names
+        }
+
+  def _lua_boxed_var_param_slots(self, node: Any) -> set[int]:
+    """Returns the subset of `call_res.var_param_slots` that actually require
+    `{val}` heap boxing in Lua for *node*.
+    """
+    from sapphire.parser.ast import MemberAccessNode
+    from sapphire.semantics.types import OptionalType, StructType
+
+    call_res = self.get_call_resolution(node)
+    if not call_res or not call_res.var_param_slots:
+      return set()
+
+    unboxed: set[int] = set()
+    if isinstance(node.callee, IdentifierNode):
+      unboxed = self._local_unboxed_func_slots.get(node.callee.name, set())
+    elif isinstance(node.callee, MemberAccessNode):
+      recv_t = call_res.receiver_type or self.get_inferred_type(
+        node.callee.receiver
+      )
+      if isinstance(recv_t, OptionalType):
+        recv_t = recv_t.base_type
+      if isinstance(recv_t, StructType):
+        method = recv_t.methods.get(node.callee.member)
+        if method is not None:
+          unboxed = self._compute_unboxed_slots_for_method(method)
+
+    if not unboxed:
+      return set(call_res.var_param_slots)
+    return set(call_res.var_param_slots) - unboxed
 
   # ==========================================
   # Statements Visitor

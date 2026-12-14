@@ -4400,8 +4400,75 @@ class TestLuaPreReleaseBugFixes(unittest.TestCase):
     lua_code = self._transpile_checked(code)
     self.assertIn("local _sp_fn_1", lua_code)
     self.assertIn("_sp_fn_1 = function(a, b)", lua_code)
-    self.assertIn("_SP_RT._sapphire_array_sort(items[1], _sp_fn_1, false, true)", lua_code)
+    self.assertIn("_SP_RT._sapphire_array_sort(items, _sp_fn_1, false, true)", lua_code)
     self.assertEqual(self._run_sp(code), "b:11,a:12,c:12")
+
+  def test_phase3_unboxed_var_table_params_and_abi_boundaries(self):
+    """Phase 3: Non-reassigned table var params unbox; reassigned/primitive/indirect/trait stay boxed."""
+    code = """
+    struct Box {
+      var x: int = 0;
+    }
+    trait Mutator {
+      func apply(var b: Box);
+    }
+    struct Worker {
+      var delta: int = 1;
+    }
+    impl Worker {
+      func bump(var b: Box) {
+        b.x += self.delta;
+      }
+    }
+    impl Mutator for Worker {
+      func apply(var b: Box) {
+        b.x += 100;
+      }
+    }
+    func mutate_in_place(var b: Box, var arr: [int]) {
+      b.x += 5;
+      arr.push(b.x);
+    }
+    func forward_in_place(var b: Box, var arr: [int]) {
+      mutate_in_place(b, arr);
+    }
+    func reassign_box(var b: Box) {
+      b = Box { x = 99 };
+    }
+    func bump_int(var n: int) {
+      n += 7;
+    }
+    func indirect_bump(var b: Box) {
+      b.x += 2;
+    }
+    func main() {
+      var b = Box { x = 1 };
+      var arr: [int] = [];
+      let w = Worker { delta = 3 };
+      w.bump(b);
+      forward_in_place(b, arr);
+      let fn_ref = indirect_bump;
+      fn_ref(b);
+      var n = 10;
+      bump_int(n);
+      var r = Box { x = 0 };
+      reassign_box(r);
+      var t_box = Box { x = 1 };
+      w.apply(t_box);
+      print(f"{b.x}|{arr[0]}|{n}|{r.x}|{t_box.x}");
+    }
+    """
+    lua_code = self._transpile_checked(code)
+    # In-place function & method should access `b.x` directly (no `b[1].x`).
+    self.assertIn("function Worker:bump(b)", lua_code)
+    self.assertIn("function mutate_in_place(b, arr)", lua_code)
+    self.assertIn("w:bump(b)", lua_code)
+    self.assertIn("forward_in_place(b, arr)", lua_code)
+    # Reassigned, primitive, indirect, and trait calls must still box.
+    self.assertIn("b[1] = Box._new(99)", lua_code)
+    self.assertIn("n[1] = n[1] + 7", lua_code)
+    self.assertIn("local _cobj_4 = b[1]", lua_code)
+    self.assertEqual(self._run_sp(code), "11|9|17|99|101")
 
 
 if __name__ == "__main__":
