@@ -1375,11 +1375,15 @@ class LuaTranspiler(
       unboxed_names = self._get_method_unboxed_var_param_names(
         node, struct_name
       )
-      boxed_params = [
-        p
-        for p in non_self_params
-        if not (getattr(p, "is_mutable", False) and p.name in unboxed_names)
-      ]
+      boxed_params = (
+        []
+        if export_ann
+        else [
+          p
+          for p in non_self_params
+          if not (getattr(p, "is_mutable", False) and p.name in unboxed_names)
+        ]
+      )
       with self.bind_var_param_boxes(boxed_params, "[1]"):
         self._emit_impl_member_body(node, func, struct_name, params)
     finally:
@@ -2285,6 +2289,8 @@ class LuaTranspiler(
 
     call_res = self.get_call_resolution(node)
     if not call_res or not call_res.var_param_slots:
+      return set()
+    if self._is_export_callee(node):
       return set()
 
     unboxed: set[int] = set()

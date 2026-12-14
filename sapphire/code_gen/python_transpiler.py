@@ -1448,11 +1448,15 @@ class PythonTranspiler(
     self._lexical_scopes = [set(param_raw_names)]
     self._identifier_map = {}
     self._var_param_boxes = {}
-    for p in func.parameters:
-      if p.name != "self" and getattr(p, "is_mutable", False):
-        mangled_p = self._mangle_name(p.name)
-        self._var_param_boxes[p.name] = mangled_p
-        self._identifier_map[p.name] = f"{mangled_p}[0]"
+    export_ann = next(
+      (a for a in func.annotations if a.name == "export"), None
+    )
+    if not export_ann:
+      for p in func.parameters:
+        if p.name != "self" and getattr(p, "is_mutable", False):
+          mangled_p = self._mangle_name(p.name)
+          self._var_param_boxes[p.name] = mangled_p
+          self._identifier_map[p.name] = f"{mangled_p}[0]"
     self._current_func_globals = set(assigned_globals)
     self._loop_vars_stack = []
     self._plain_local_containers = set()
@@ -1601,7 +1605,11 @@ class PythonTranspiler(
     from sapphire.semantics.types import FunctionType
 
     call_res = self.get_call_resolution(node)
-    if not call_res or not call_res.var_param_slots:
+    if (
+      not call_res
+      or not call_res.var_param_slots
+      or self._is_export_callee(node)
+    ):
       return []
     callee_t = self.get_inferred_type(node.callee)
     param_names: list[str] = []

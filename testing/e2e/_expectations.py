@@ -327,4 +327,7 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_yieldless_coroutine_lambda": 42,
         "test_utf8_strip_and_match_structural_eq": 105,
     },
+    "export_var_struct_test.sp": {
+        "test_export_var_struct_and_array_in_place": 515,
+    },
 }

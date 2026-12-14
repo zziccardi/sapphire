@@ -702,7 +702,11 @@ class PythonStmtLiftingMixin(_PythonTranspilerBase):
     )
 
     call_res = self.get_call_resolution(node)
-    if not call_res or not call_res.var_param_slots:
+    if (
+      not call_res
+      or not call_res.var_param_slots
+      or self._is_export_callee(node)
+    ):
       return
 
     callee_t = self.get_inferred_type(node.callee)

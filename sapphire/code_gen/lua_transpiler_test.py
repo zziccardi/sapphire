@@ -4339,6 +4339,32 @@ func main() {
     out = self._run_sp(code)
     self.assertEqual(out.strip(), "126")
 
+  def test_export_var_struct_param_mutates_in_place(self):
+    """Phase 4: @export function with var struct param mutates host and Sapphire tables in place."""
+    code = """
+struct WinCfg { var title: String = ""; var width: int = 0; }
+struct Cfg { var window: WinCfg = WinCfg {}; var console: bool = false; }
+
+@export
+func configure(var t: Cfg) {
+  t.window.title = "FS2";
+  t.window.width = 480;
+  t.console = true;
+}
+
+func main() {
+  var c = Cfg {};
+  configure(c);
+  print(f"{c.window.title}:{c.window.width}:{c.console}");
+}
+"""
+    lua = self._transpile_checked(code)
+    self.assertIn("function configure(t)", lua)
+    self.assertIn("configure(c)", lua)
+    self.assertNotIn("local _vb_1 = {c}", lua)
+    out = self._run_sp(code)
+    self.assertEqual(out.strip(), "FS2:480:true")
+
   def test_cli_runtime_module_and_emit_runtime_only(self):
     """Phase 1: CLI --runtime-module and --emit-runtime-only build flags."""
     import tempfile
