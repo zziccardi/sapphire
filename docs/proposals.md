@@ -34,6 +34,8 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 | [First-class `Set<T>` collection](#first-class-set-collection) | Approved | Post-0.1 |
 | [In-place mutating filter (`retain_mut`)](#in-place-mutating-filter) | Rejected as new method | Optional polish |
 | [`std.random` seedable PRNG](#seedable-random-number-generator) | Approved | `0.1.x` candidate |
+| [Expanded `std.math` trigonometry and numeric helpers](#expanded-math-trigonometry-and-numeric-helpers) | Proposal (needs design) | `0.1.x` / Post-0.1 |
+| [Directory and path utilities (`std.fs` / `std.path`)](#directory-and-path-utilities) | Proposal (needs design) | Post-0.1 |
 | [Sub-second `std.time.now()` on Lua 5.1](#sub-second-stdtimenow-on-lua-51) | Proposal (uncommitted) | Post-0.1 |
 | [`std.net.url` parser](#url-parser-module) | Rejected for `0.1.x` stdlib | User-space / `@extern` |
 | [CLI argument passthrough in `sapphire run`](#cli-argument-passthrough-in-sapphire-run) | Proposal (uncommitted) | Post-0.1 |
@@ -502,6 +504,50 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   reentrancy rules and keeping tests reproducible. The chosen algorithm must
   produce identical sequences across Lua 5.1's 53-bit `double` numbers and
   Python's arbitrary-precision integers.
+
+### Expanded math trigonometry and numeric helpers
+
+* **Status**: Proposal (`0.1.x` / post-0.1, needs design).
+* **Context**: In `0.1.0`, `std.math` provides nine core numeric functions
+  (`abs`, `sqrt`, `min`, `max`, `safe_div`, `log`, `pow`, `ceil`, `floor`).
+  Game development (including Love2D projects) and simulations routinely need
+  trigonometry (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`),
+  constants (`PI`, `TAU`, `E`), and common helpers (`clamp`, `round`, `trunc`,
+  `lerp`).
+* **Design questions to resolve**:
+  * **Minimal core surface vs. bloat**: Decide which functions and constants
+    belong in `std.math` versus user-space helpers.
+  * **Generic `<T>` vs. `float` signatures**: Determine whether `clamp` and
+    `round`/`trunc` stay generic over `int`/`float` while trig functions and
+    `lerp` accept `float` directly.
+  * **Domain and non-finite semantics**: Align out-of-domain inputs (for
+    example, `asin`/`acos` outside `[-1, 1]`) and `NaN`/`±Inf` handling with
+    Sapphire's fail-fast / optional conventions (`math.sqrt` returning `float?`
+    vs. `math.ceil`/`floor` panicking on non-finite or out-of-range values).
+  * **Cross-backend parity**: Guarantee consistent rounding tie-breaking and
+    edge-case behavior across Python, Lua 5.1/LuaJIT, and the planned native
+    backend.
+
+### Directory and path utilities
+
+* **Status**: Proposal (post-0.1, needs design).
+* **Context**: `std.fs` in `0.1.0` supports whole-file `read_file`,
+  `write_file`, `remove_file`, and `exists`, but provides no directory
+  operations (`mkdir`, `list_dir`, `is_dir`, `remove_dir`) or path manipulation
+  utilities (`join`, `basename`, `dirname`, `extension`, `normalize`).
+* **Design questions to resolve**:
+  * **Module split**: Decide whether pure lexical path helpers live in a
+    dedicated `std.path` module (usable anywhere, including browser/sandboxed
+    hosts) while OS-backed directory operations extend `std.fs`.
+  * **Plain Lua 5.1 portability**: Standard Lua 5.1 ships no built-in directory
+    traversal or `mkdir` primitives outside Love2D (`love.filesystem`) or
+    LuaJIT FFI. Design a portable strategy across Linux, macOS, and Windows
+    without introducing shell-injection risks or silently diverging from Python
+    and native AOT semantics.
+  * **Error and return conventions**: Keep failure reporting explicit without
+    exceptions (for example, `list_dir(path): [String]?` and
+    `mkdir(path): bool`) and specify symlink, trailing-slash, and Windows
+    separator (`\` vs. `/`) behavior.
 
 ### URL parser module
 
