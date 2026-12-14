@@ -373,7 +373,10 @@ class DeclVisitorMixin(_TypeCheckerBase):
           for trait_m_name, trait_sig in trait_type.methods.items():
             if trait_m_name not in struct_type.methods:
               struct_type.methods[trait_m_name] = StructMethod(
-                trait_m_name, trait_sig, None
+                trait_m_name,
+                trait_sig,
+                None,
+                ast_decl=trait_sig.ast_decl,
               )
         else:
           trait_type_map: dict[str, Type] = {}

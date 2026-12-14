@@ -566,6 +566,7 @@ class TypeResolverMixin(_TypeCheckerBase):
           signature,
           member.modifier,
           impl_trait_name=trait_type.name if trait_type else None,
+          ast_decl=func_decl,
         )
 
         # Validate __del__ destructor and __init__ constructor
@@ -814,6 +815,7 @@ class TypeResolverMixin(_TypeCheckerBase):
           trait_member.modifier,
           is_trait_default=True,
           impl_trait_name=trait_type.name,
+          ast_decl=trait_member,
         )
         default_members.append(
           (decl.trait_name, m_name, trait_member.modifier, trait_member)
