@@ -4264,6 +4264,42 @@ class TestLuaPreReleaseBugFixes(unittest.TestCase):
     self.assertIn("mt.__is_some", LUA_RUNTIME_PREAMBLE)
     self.assertNotIn("_getmetatable(orig) == _COW_MT", LUA_RUNTIME_PREAMBLE)
     self.assertNotIn("if mt == Arena then", LUA_RUNTIME_PREAMBLE)
+    self.assertNotIn("== _SOME_MT", LUA_RUNTIME_PREAMBLE)
+
+  def test_structural_is_some_in_string_and_scalar_formatters(self):
+    """Phase 1: _sapphire_string_from and _sp_format_scalar unwrap foreign __is_some wrappers."""
+    from sapphire.code_gen.lua_runtime import LUA_RUNTIME_PREAMBLE
+
+    lua_bin = (
+      shutil.which("lua")
+      or shutil.which("luajit")
+      or shutil.which("lua5.1")
+      or shutil.which("lua5.4")
+    )
+    if not lua_bin:
+      self.skipTest("Lua interpreter not found on PATH")
+
+    script = (
+      LUA_RUNTIME_PREAMBLE
+      + "\n"
+      + """
+local foreign_mt = { __is_some = true }
+local foreign_num = setmetatable({ v = 42 }, foreign_mt)
+local foreign_str = setmetatable({ v = "hi" }, foreign_mt)
+local nested_none = setmetatable({ v = _SP_NONE }, foreign_mt)
+print(_SP_RT._sapphire_string_from(foreign_num))
+print(_SP_RT._sapphire_string_from(nested_none))
+print(_SP_RT._sapphire_format_collection({ foreign_num, foreign_str }, "a"))
+"""
+    )
+    res = subprocess.run(
+      [lua_bin, "-"],
+      input=script,
+      text=True,
+      capture_output=True,
+      check=True,
+    )
+    self.assertEqual(res.stdout.strip().splitlines(), ["42", "None", "[42, 'hi']"])
 
   def test_cli_runtime_module_and_emit_runtime_only(self):
     """Phase 1: CLI --runtime-module and --emit-runtime-only build flags."""
