@@ -969,6 +969,20 @@ class LuaExprMixin(_LuaTranspilerBase):
       self.emit(f"{cls_name}._copy(")
       self.visit(node.expr)
       self.emit(")")
+    elif (
+      isinstance(inferred, StructType)
+      and not inferred.is_prototype
+      and not self._type_needs_destructor(inferred)
+      and inferred.name in self._lua_copyable_structs
+      and self._is_local_struct_type(inferred)
+    ):
+      # Use specialized field-wise `Struct._copy(v)` for acyclic composite
+      # structs instead of generic `_SP_RT._sapphire_copy` (`seen = {}` +
+      # `pairs()`).
+      cls_name = self._mangle_dotted(inferred.name)
+      self.emit(f"{cls_name}._copy(")
+      self.visit(node.expr)
+      self.emit(")")
     elif inferred is not None and self._is_immutable_value_type(inferred):
       self.visit(node.expr)
     else:

@@ -123,6 +123,19 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
         self.emit("_SP_RT._sapphire_copy(")
         self.visit(expr)
         self.emit(")")
+    elif (
+      kind == "DEEP"
+      and unwrapped_t is not None
+      and isinstance(unwrapped_t, StructType)
+      and not isinstance(self.get_inferred_type(expr), OptionalType)
+      and unwrapped_t.name in self._lua_copyable_structs
+      and self._is_local_struct_type(unwrapped_t)
+    ):
+      # Composite acyclic value struct: dispatch to specialized `Struct._copy`
+      # instead of generic `_SP_RT._sapphire_copy` (`seen = {}` + `pairs()`).
+      self.emit(f"{self._mangle_dotted(unwrapped_t.name)}._copy(")
+      self.visit(expr)
+      self.emit(")")
     else:
       self.emit("_SP_RT._sapphire_copy(")
       self.visit(expr)

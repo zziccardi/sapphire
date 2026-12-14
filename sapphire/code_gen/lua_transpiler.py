@@ -166,6 +166,9 @@ class LuaTranspiler(
     self._unboxed_var_params_by_decl: dict[int, set[str]] = {}
     self._local_unboxed_func_slots: dict[str, set[int]] = {}
     self._method_unboxed_slots_cache: dict[int, set[int]] = {}
+    self._lua_copyable_structs: set[str] = set()
+    self._exported_struct_names: set[str] = set()
+    self._has_export_block: bool = False
     self.dev_mode = dev_mode
     self.on_reload_callbacks: list[str] = []
     self.declared_symbols: list[str] = []
@@ -255,6 +258,17 @@ class LuaTranspiler(
     self._unboxed_var_params_by_decl = {}
     self._local_unboxed_func_slots = {}
     self._method_unboxed_slots_cache = {}
+    self._lua_copyable_structs = set()
+    self._has_export_block = program.export_block is not None
+    self._exported_struct_names = (
+      {
+        spec.symbol
+        for spec in program.export_block.specifiers
+        if spec.module_prefix is None
+      }
+      if program.export_block
+      else set()
+    )
     self._module_top_level_names = {
       "print",
       "range",
@@ -294,6 +308,10 @@ class LuaTranspiler(
 
     # 2. Collect known struct names and impl block methods
     self._collect_struct_metadata(program, track_known_structs=True)
+    # 2a. Collect all acyclic composite value structs eligible for specialized
+    # field-wise `Struct._copy(v)` in Lua (avoids generic `_sapphire_copy`
+    # `seen = {}` hash-table allocation and `pairs()` traversal).
+    self._collect_lua_copyable_structs(program)
     # 2b. Compute non-reassigned table/struct `var` parameters eligible for
     # unboxed pass-by-reference lowering (eliminates `{val}` heap boxes).
     self._collect_unboxed_var_params(program)
@@ -362,6 +380,13 @@ class LuaTranspiler(
       forward_names = [self._mangle_name(n) for n in forward_raw_names]
       self.emit(f"local {', '.join(forward_names)}")
       self.newline()
+
+    # Reserve a slot right after forward declarations for module-local `_SP_RT`
+    # helper caches (`local _sp_arr_at = _SP_RT._sapphire_array_at_val`) so hot
+    # loops use Lua upvalue loads (`UGET`) instead of repeated `_SP_RT` hash
+    # lookups (`TGETS`).
+    rt_cache_slot = len(self._buffers[0].chunks)
+    self.emit("")
 
     # Reserve a slot to splice forward declarations for hoisted non-capturing
     # lambdas (`local _sp_fn_1, ...`) so methods and functions can capture
@@ -492,6 +517,13 @@ class LuaTranspiler(
     elif not self.dev_mode:
       self.newline()
       self.emit('if _SP_RT._select("#", ...) > 0 then return {} end')
+
+    # Cache frequently used `_SP_RT` helpers (>= 3 occurrences in user code) as
+    # module-level locals when the module has not spilled to `_MOD`. Upvalue
+    # loads (`UGET`) avoid repeated `_SP_RT` table hash lookups (`TGETS`) in
+    # hot game loops and shrink LuaJIT trace IR.
+    if not self.dev_mode and not self._module_ns_names:
+      self._apply_module_local_rt_cache(rt_cache_slot)
 
     return self.get_output()
 
@@ -1113,27 +1145,22 @@ class LuaTranspiler(
         self.newline()
 
     self._emit_struct_init_fields(node)
-    self._emit_struct_init_constructor(node, methods)
+    # Elide vararg `Struct.init(...)` for non-exported internal structs in
+    # modules with an export manifest: internal Sapphire code always constructs
+    # structs via fixed-arity `Struct._new(...)`, saving ~25 lines of dead
+    # bytecode per internal struct.
+    should_emit_init = (
+      self.semantic_context is None
+      or self.dev_mode
+      or not self._has_export_block
+      or raw_name in self._exported_struct_names
+      or any(m.func_decl.name == "__init__" for m in methods)
+    )
+    if should_emit_init:
+      self._emit_struct_init_constructor(node, methods)
     self._emit_struct_new_constructor(node, methods)
-    if raw_name in self._flat_value_structs:
-      flat_fields, _ = self._get_flattened_struct_fields(node)
-      entries = [
-        f"{self._mangle_name(f.name)} = v.{self._mangle_name(f.name)}"
-        for f in flat_fields
-      ]
-      tbl_lit = "{ " + ", ".join(entries) + " }" if entries else "{}"
-      self.emit(f"function {struct_name}._copy(v)")
-      self.indent()
-      self.newline()
-      self.emit(f"if v == {struct_name} then return v end")
-      self.newline()
-      self.emit("v = _SP_RT._unwrap_read(v)")
-      self.newline()
-      self.emit(f"return _SP_RT._setmetatable({tbl_lit}, {struct_name})")
-      self.dedent()
-      self.newline()
-      self.emit("end")
-      self.newline()
+    if raw_name in self._lua_copyable_structs:
+      self._emit_struct_copy_helper(node, struct_name)
 
     has_explicit_del = any(m.func_decl.name == "__del__" for m in methods)
     destructible_parents = [
@@ -2278,6 +2305,161 @@ class LuaTranspiler(
     if not unboxed:
       return set(call_res.var_param_slots)
     return set(call_res.var_param_slots) - unboxed
+
+  # ==========================================
+  # Composite Struct._copy & Local _SP_RT Cache
+  # ==========================================
+
+  def _collect_lua_copyable_structs(self, program: ProgramNode) -> None:
+    """Collects all non-proto, non-destructible structs without custom
+    `__copy__` that have locally known flattened fields, enabling specialized
+    field-wise `Struct._copy(v)` generation instead of generic `_sapphire_copy`.
+    """
+    self._lua_copyable_structs = set(self._flat_value_structs)
+    for decl in program.declarations:
+      if (
+        isinstance(decl, StructDeclNode)
+        and not decl.type_params
+        and not decl.is_prototype
+        and decl.name not in self.structs_with_destructor
+        and decl.name not in self.structs_with_custom_copy
+      ):
+        _flat_fields, all_local = self._get_flattened_struct_fields(decl)
+        if all_local:
+          self._lua_copyable_structs.add(decl.name)
+
+  def _emit_struct_copy_helper(
+    self, node: StructDeclNode, struct_name: str
+  ) -> None:
+    """Emits a specialized field-wise `Struct._copy(v)` helper.
+
+    Rationale: Generic `_SP_RT._sapphire_copy` allocates a cycle-detection
+    `seen = {}` hash table and traverses every nested table via `pairs()`.
+    Because Sapphire value structs are acyclic DAGs (cycles require `Ref` /
+    `SharedRef`), emitting a single pre-sized table literal that dispatches
+    each field by its static type (`v.f`, `Inner._copy(v.f)`,
+    `_sapphire_copy_array_flat`, `_sapphire_copy_map_flat`) eliminates both
+    `seen` allocations and polymorphic `pairs()` loops in LuaJIT.
+    """
+    from sapphire.semantics.types import (
+      ArrayType,
+      MapType,
+      OptionalType,
+      RefType,
+      StructType,
+    )
+
+    flat_fields, _ = self._get_flattened_struct_fields(node)
+    st_t = (
+      self.semantic_context.symbol_table.lookup_type(node.name)
+      if self.semantic_context is not None
+      else None
+    )
+    st_fields = st_t.fields if isinstance(st_t, StructType) else {}
+
+    def _copy_expr_for_field(m_f: str, raw_f: str) -> str:
+      f_obj = st_fields.get(raw_f)
+      if f_obj is None:
+        return f"v.{m_f}"
+      ft = f_obj.field_type
+      is_opt = isinstance(ft, OptionalType)
+      inner = ft
+      while isinstance(inner, OptionalType):
+        inner = inner.base_type
+      # `Ref<T>` requires deep copy when `copy_refs=true` (`copy expr`).
+      if isinstance(inner, RefType):
+        return f"_SP_RT._sapphire_copy(v.{m_f}, nil, true)"
+      if self._is_immutable_value_type(ft):
+        return f"v.{m_f}"
+      if (
+        isinstance(inner, StructType)
+        and not inner.is_prototype
+        and not self._type_needs_destructor(inner)
+        and inner.name in self._lua_copyable_structs
+        and self._is_local_struct_type(inner)
+      ):
+        inner_sym = self._lua_mod_sym(inner.name)
+        if is_opt:
+          return f"(v.{m_f} ~= nil and {inner_sym}._copy(v.{m_f}) or nil)"
+        return f"{inner_sym}._copy(v.{m_f})"
+      if isinstance(inner, ArrayType):
+        elem = inner.element_type
+        while isinstance(elem, OptionalType):
+          elem = elem.base_type
+        if not isinstance(elem, RefType) and self._is_immutable_value_type(
+          inner.element_type
+        ):
+          return f"_SP_RT._sapphire_copy_array_flat(v.{m_f})"
+        return f"_SP_RT._sapphire_copy(v.{m_f}, nil, true)"
+      if isinstance(inner, MapType):
+        val_t = inner.value_type
+        while isinstance(val_t, OptionalType):
+          val_t = val_t.base_type
+        if not isinstance(val_t, RefType) and self._is_immutable_value_type(
+          inner.value_type
+        ):
+          return f"_SP_RT._sapphire_copy_map_flat(v.{m_f})"
+        return f"_SP_RT._sapphire_copy(v.{m_f}, nil, true)"
+      return f"_SP_RT._sapphire_copy(v.{m_f}, nil, true)"
+
+    entries = [
+      f"{self._mangle_name(f.name)} = {_copy_expr_for_field(self._mangle_name(f.name), f.name)}"
+      for f in flat_fields
+    ]
+    tbl_lit = "{ " + ", ".join(entries) + " }" if entries else "{}"
+    self.emit(f"function {struct_name}._copy(v)")
+    self.indent()
+    self.newline()
+    self.emit(f"if v == {struct_name} then return v end")
+    self.newline()
+    self.emit("v = _SP_RT._unwrap_read(v)")
+    self.newline()
+    self.emit(f"return _SP_RT._setmetatable({tbl_lit}, {struct_name})")
+    self.dedent()
+    self.newline()
+    self.emit("end")
+    self.newline()
+
+  _HOT_RT_ALIASES: tuple[tuple[str, str], ...] = (
+    ("_SP_RT._setmetatable", "_sp_setmt"),
+    ("_SP_RT._unwrap_read", "_sp_unw_r"),
+    ("_SP_RT._unwrap_opt", "_sp_unw_o"),
+    ("_SP_RT._sapphire_array_at_val", "_sp_arr_at"),
+    ("_SP_RT._sapphire_array_size", "_sp_arr_sz"),
+    ("_SP_RT._sapphire_array_push_val", "_sp_arr_push"),
+    ("_SP_RT._sapphire_array_set_val", "_sp_arr_set"),
+    ("_SP_RT._sapphire_map_get", "_sp_map_get"),
+    ("_SP_RT._sapphire_map_set", "_sp_map_set"),
+  )
+
+  def _apply_module_local_rt_cache(self, cache_slot_idx: int) -> None:
+    """Caches hot `_SP_RT` helpers (>= 3 uses in user code) as module-level
+    locals so inner loops execute upvalue loads (`UGET`) instead of repeated
+    `_SP_RT` hash-table lookups (`TGETS`).
+    """
+    import re
+
+    chunks = self._buffers[0].chunks
+    body_text = "".join(chunks[cache_slot_idx + 1 :])
+    aliases_to_emit: list[tuple[str, str, re.Pattern[str]]] = []
+    for full_ref, local_alias in self._HOT_RT_ALIASES:
+      pat = re.compile(re.escape(full_ref) + r"\b")
+      if len(pat.findall(body_text)) >= 3:
+        aliases_to_emit.append((full_ref, local_alias, pat))
+    if not aliases_to_emit:
+      return
+    for idx in range(cache_slot_idx + 1, len(chunks)):
+      chunk = chunks[idx]
+      if "_SP_RT._" not in chunk:
+        continue
+      for _full_ref, local_alias, pat in aliases_to_emit:
+        chunk = pat.sub(local_alias, chunk)
+      chunks[idx] = chunk
+    decls = [
+      f"local {local_alias} = {full_ref}"
+      for full_ref, local_alias, _ in aliases_to_emit
+    ]
+    chunks[cache_slot_idx] = "\n".join(decls) + "\n"
 
   # ==========================================
   # Statements Visitor

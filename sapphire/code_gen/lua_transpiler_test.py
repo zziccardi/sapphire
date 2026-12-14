@@ -4470,6 +4470,56 @@ class TestLuaPreReleaseBugFixes(unittest.TestCase):
     self.assertIn("local _cobj_4 = b[1]", lua_code)
     self.assertEqual(self._run_sp(code), "11|9|17|99|101")
 
+  def test_phase4_composite_struct_copy_rt_cache_and_init_elision(self):
+    """Phase 4: Composite Struct._copy, module-local _SP_RT cache, and Struct.init elision."""
+    code = """
+    export { Outer, run_test }
+
+    struct Inner {
+      var hp: int = 10;
+    }
+    struct Outer {
+      var inner: Inner = Inner {};
+      var opt_inner: Inner? = none;
+      var nums: [int] = [];
+      var tags: [String: int] = {};
+    }
+    func run_test(): String {
+      var a = Outer {
+        inner = Inner { hp = 20 },
+        opt_inner = Inner { hp = 5 },
+        nums = [1, 2, 3],
+        tags = { "k": 7 },
+      };
+      var b = copy a;
+      b.inner.hp = 99;
+      if var oi ?= b.opt_inner {
+        oi.hp = 88;
+      }
+      b.nums.push(4);
+      b.nums[0] = 42;
+      b.tags["k"] = 77;
+      let a_opt = a.opt_inner?.hp ?? -1;
+      let b_opt = b.opt_inner?.hp ?? -1;
+      return f"{a.inner.hp},{b.inner.hp}|{a_opt},{b_opt}|{a.nums[0]},{b.nums[0]},{a.nums.size()},{b.nums.size()}|{a.tags['k']},{b.tags['k']}";
+    }
+    func main() {
+      print(run_test());
+    }
+    """
+    code = code.replace("a.tags['k']", 'a.tags["k"]').replace("b.tags['k']", 'b.tags["k"]')
+    lua_code = self._transpile_checked(code)
+    # Specialized composite Outer._copy without generic _sapphire_copy(a, nil, true)
+    self.assertIn("function Outer._copy(v)", lua_code)
+    self.assertIn("Inner._copy(v.inner)", lua_code)
+    self.assertIn("Outer._copy(a)", lua_code)
+    # Non-exported Inner elides Inner.init; exported Outer keeps Outer.init
+    self.assertNotIn("function Inner.init(", lua_code)
+    self.assertIn("function Outer.init(", lua_code)
+    # Hot _SP_RT helpers cached as module-level locals
+    self.assertIn("local _sp_setmt = _SP_RT._setmetatable", lua_code)
+    self.assertEqual(self._run_sp(code), "20,99|5,88|1,42,3,4|7,77")
+
 
 if __name__ == "__main__":
   unittest.main()
