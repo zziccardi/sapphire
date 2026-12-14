@@ -4382,6 +4382,46 @@ func run(): int {
     # 10 + 2 + 3 + 2 + 6 + 7 = 30 (original `a` is completely isolated from `b`)
     self.assertEqual(ns["run"](), 30)  # type: ignore[operator]
 
+  def test_phase8_module_scope_lambda_hoisting_in_python(self):
+    """Phase 8: Non-capturing expression and block lambdas hoist to module scope in Python."""
+    from sapphire.semantics.type_checker import TypeChecker
+
+    code = """
+let GLOBAL_OFFSET: int = 100;
+
+func run(): int {
+  let local_offset: int = 10;
+  let add_global = (x: int) -> x + GLOBAL_OFFSET;
+  let add_local = (x: int) -> x + local_offset;
+  let sum_range = (n: int) -> int {
+    var acc = 0;
+    for i in range(n) {
+      acc += i;
+    }
+    return acc;
+  };
+  return add_global(1) + add_local(2) + sum_range(5);
+}
+"""
+    ast = ASTBuilder().visit(
+      SapphireParser(CommonTokenStream(SapphireLexer(InputStream(code)))).program()
+    )
+    tc = TypeChecker()
+    tc.check(ast)
+    self.assertEqual(tc.errors, [])
+    py_code = PythonTranspiler(semantic_context=tc.context).transpile(ast)
+    # add_global and sum_range are capture-free -> hoisted to module scope;
+    # add_local captures local_offset -> stays inline.
+    self.assertIn("\ndef _sp_fn_1(", py_code)
+    self.assertIn("\ndef _sp_fn_2(", py_code)
+    self.assertNotIn("\ndef _sp_fn_3(", py_code)
+    self.assertIn("add_global = _sp_fn_1", py_code)
+    self.assertIn("sum_range = _sp_fn_2", py_code)
+    ns: dict[str, object] = {}
+    exec(py_code, ns)
+    # 101 + 12 + 10 = 123
+    self.assertEqual(ns["run"](), 123)  # type: ignore[operator]
+
 
 if __name__ == "__main__":
   unittest.main()

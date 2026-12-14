@@ -453,6 +453,14 @@ class PythonTranspiler(
           self.emit(f"{m_struct}.{m_method} = {m_trait}.{m_method}")
       self.newline()
 
+    # 3c. Emit module-scope hoisted non-capturing lambdas
+    if self._hoisted_lambdas:
+      for _sym, fn_src in self._hoisted_lambdas:
+        self.newline()
+        self.emit(fn_src)
+        self._py_lineno += fn_src.count("\n")
+      self.newline()
+
     # 4. Transpile main call
     if has_main:
       self.newline()
@@ -884,6 +892,7 @@ class PythonTranspiler(
     self._loop_vars_stack = []
     self._plain_local_containers = set()
     self._current_return_types = []
+    self._in_function_depth += 1
     try:
       self.emit(f"def __init__({', '.join(params)}):")
       self.indent()
@@ -928,6 +937,7 @@ class PythonTranspiler(
       self.visit(func.body)
       self.dedent()
     finally:
+      self._in_function_depth -= 1
       self._lexical_scopes = prev_scopes
       self._identifier_map = prev_id_map
       self._var_param_boxes = prev_var_boxes
@@ -1455,6 +1465,7 @@ class PythonTranspiler(
     self._plain_local_containers = set()
     self._current_return_types = self._resolve_func_return_types(func)
     self._current_coro_yield_type = self._resolve_coro_yield_type(func)
+    self._in_function_depth += 1
     try:
       cur_struct = self._current_struct_name
       cur_cls = self._mangle_name(cur_struct) if cur_struct else ""
@@ -1572,6 +1583,7 @@ class PythonTranspiler(
           self.visit(func.body)
         self.dedent()
     finally:
+      self._in_function_depth -= 1
       self._lexical_scopes = prev_scopes
       self._identifier_map = prev_id_map
       self._var_param_boxes = prev_var_boxes
@@ -1826,6 +1838,7 @@ class PythonTranspiler(
     self._plain_local_containers = set()
     self._current_return_types = self._resolve_func_return_types(node)
     self._current_coro_yield_type = self._resolve_coro_yield_type(node)
+    self._in_function_depth += 1
     try:
       if is_coroutine_func(node):
         gen_name = f"_sp_gen_{fn_name}"
@@ -1901,6 +1914,7 @@ class PythonTranspiler(
         self.visit(node.body)
         self.dedent()
     finally:
+      self._in_function_depth -= 1
       self._lexical_scopes = prev_scopes
       self._identifier_map = prev_id_map
       self._var_param_boxes = prev_var_boxes

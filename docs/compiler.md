@@ -350,18 +350,22 @@ preserve LuaJIT 2.1 trace compilation and minimize Love2D GC pressure:
   temporaries instead of inline IIFE closures. Non-capturing lambdas inside
   function or method bodies (identified via semantic closure-capture analysis
   covering reference reads, mutations, and local value reads) hoist to
-  module-level constants, and array sorting dispatches directly without
-  allocating a per-call comparator wrapper closure.
-- **Unboxed table and struct `var` parameters**: For statically resolved
-  non-trait functions and methods, non-optional table `var` parameters (structs,
+  module-level constants in both Lua and Python, and array sorting dispatches
+  directly without allocating a per-call comparator wrapper closure.
+- **Shared lowering analysis**: Both the Lua and Python backends inherit a
+  shared lowering analysis mixin (`base_transpiler_lowering.py`) so unboxed
+  `var` container parameters, field-wise struct copy strategies, and
+  capture-free lambda hoisting never drift across backends.
+- **Unboxed container `var` parameters**: For statically resolved non-trait
+  functions and methods, non-optional container `var` parameters (structs,
   arrays, maps) that are never directly reassigned, moved, or captured pass
-  directly by reference without allocating a 1-element heap box table.
-  Primitives, optionals, trait methods, and first-class function values retain
-  the uniform boxed ABI.
+  directly by reference without allocating a 1-element heap box (`{val}` in Lua,
+  `[val]` in Python). Primitives, optionals, trait methods, and first-class
+  function values retain the uniform boxed ABI.
 - **Specialized composite struct copies**: Acyclic composite value structs emit
-  a field-wise copy helper using a single presized table literal and
-  type-directed field copies, avoiding a generic deep-copy's cycle-tracking hash
-  table and polymorphic `pairs()` traversal.
+  a field-wise copy helper using type-directed field copies in both Lua and
+  Python, avoiding generic deep-copy cycle-tracking tables and reflective
+  traversal.
 - **Module-local helper caching and `init` elision**: Hot runtime helpers used
   three or more times in a module are cached as module-level locals, replacing
   repeated table lookups with upvalue loads while letting LuaJIT inline them.
