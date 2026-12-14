@@ -54,19 +54,14 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
         self.visit(expr)
         self.emit(").copy()")
     elif (
-      kind == "FLAT_STRUCT"
-      and unwrapped_t is not None
+      unwrapped_t is not None
+      and getattr(unwrapped_t, "name", None) in self._copyable_structs
       and self._is_local_struct_type(unwrapped_t)
     ):
       cls_name = self._mangle_dotted(unwrapped_t.name)
-      if self._is_plain_local_var(expr):
-        self.emit(f"{cls_name}._sp_copy(")
-        self.visit(expr)
-        self.emit(")")
-      else:
-        self.emit(f"{cls_name}._sp_copy(_sapphire_unwrap_read(")
-        self.visit(expr)
-        self.emit("))")
+      self.emit(f"{cls_name}._sp_copy(")
+      self.visit(expr)
+      self.emit(", False)")
     else:
       self.emit("_sapphire_copy(")
       self.visit(expr)

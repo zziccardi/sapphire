@@ -4329,6 +4329,59 @@ func run(): int {
     # after replace: b.n = 99; x = 15 => 12*1000 + 99 + 15 = 12114
     self.assertEqual(ns["run"](), 12114)  # type: ignore[operator]
 
+  def test_phase7_synthesized_composite_struct_copy_in_python(self):
+    """Phase 7: Composite value structs emit specialized _sp_copy in Python."""
+    from sapphire.semantics.type_checker import TypeChecker
+
+    code = """
+struct Inner { var x: int = 0; }
+struct Outer {
+  var tag: int = 1;
+  var inner: Inner = Inner {};
+  var opt_inner: Inner? = none;
+  var nums: [int] = [];
+  var scores: [String: int] = {};
+  var items: [Inner] = [];
+}
+
+func run(): int {
+  var a = Outer {
+    tag = 10,
+    inner = Inner { x = 2 },
+    opt_inner = Inner { x = 3 },
+    nums = [4, 5],
+    scores = { "k": 6 },
+    items = [Inner { x = 7 }],
+  };
+  var b = copy a;
+  b.inner.x = 200;
+  b.nums.push(99);
+  b.scores["k"] = 600;
+  b.items[0].x = 700;
+  var opt_a = 0;
+  if let oi ?= a.opt_inner {
+    opt_a = oi.x;
+  }
+  return a.tag + a.inner.x + opt_a + a.nums.size() + a.scores["k"] + a.items[0].x;
+}
+"""
+    ast = ASTBuilder().visit(
+      SapphireParser(CommonTokenStream(SapphireLexer(InputStream(code)))).program()
+    )
+    tc = TypeChecker()
+    tc.check(ast)
+    self.assertEqual(tc.errors, [])
+    py_code = PythonTranspiler(semantic_context=tc.context).transpile(ast)
+    self.assertIn("def _sp_copy(v, _copy_refs=True):", py_code)
+    self.assertIn("Inner._sp_copy(v.inner, _copy_refs)", py_code)
+    self.assertIn("v.nums.copy()", py_code)
+    self.assertIn("v.scores.copy()", py_code)
+    self.assertIn("Outer._sp_copy(a)", py_code)
+    ns: dict[str, object] = {}
+    exec(py_code, ns)
+    # 10 + 2 + 3 + 2 + 6 + 7 = 30 (original `a` is completely isolated from `b`)
+    self.assertEqual(ns["run"](), 30)  # type: ignore[operator]
+
 
 if __name__ == "__main__":
   unittest.main()

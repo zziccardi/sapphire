@@ -528,19 +528,15 @@ class PythonExprMixin(_PythonTranspilerBase):
         self.visit(node.expr)
         self.emit(").copy()")
     elif (
-      kind == "FLAT_STRUCT"
-      and kind_t is not None
-      and self._is_local_struct_type(kind_t)
+      not is_opt
+      and isinstance(unwrapped, StructType)
+      and unwrapped.name in self._copyable_structs
+      and self._is_local_struct_type(unwrapped)
     ):
-      cls_name = self._mangle_dotted(kind_t.name)
-      if self._is_plain_local_var(node.expr):
-        self.emit(f"{cls_name}._sp_copy(")
-        self.visit(node.expr)
-        self.emit(")")
-      else:
-        self.emit(f"{cls_name}._sp_copy(_sapphire_unwrap_read(")
-        self.visit(node.expr)
-        self.emit("))")
+      cls_name = self._mangle_dotted(unwrapped.name)
+      self.emit(f"{cls_name}._sp_copy(")
+      self.visit(node.expr)
+      self.emit(")")
     elif inferred is not None and self._is_immutable_value_type(inferred):
       self.visit(node.expr)
     else:
