@@ -4422,6 +4422,72 @@ func run(): int {
     # 101 + 12 + 10 = 123
     self.assertEqual(ns["run"](), 123)  # type: ignore[operator]
 
+  def test_phase9_standalone_python_runtime_singleton(self):
+    """Phase 9: Standalone Python modules share identical runtime classes/sentinels via sys.modules."""
+    import sys
+
+    from sapphire.semantics.type_checker import TypeChecker
+
+    code_a = """
+proto Unit { var hp: int = 10; }
+func make_nested_some(): int?? {
+  let inner: int? = none;
+  return inner;
+}
+func make_ref(): Ref<int> {
+  return Ref(42);
+}
+"""
+    code_b = """
+func check_val(v: int??): String {
+  if let inner ?= v {
+    if let n ?= inner {
+      return f"some:{n}";
+    }
+    return "some:none";
+  }
+  return "outer:none";
+}
+"""
+    def _compile(src: str) -> str:
+      ast = ASTBuilder().visit(
+        SapphireParser(CommonTokenStream(SapphireLexer(InputStream(src)))).program()
+      )
+      tc = TypeChecker()
+      tc.check(ast)
+      self.assertEqual(tc.errors, [])
+      return PythonTranspiler(
+        use_runtime_module=False, semantic_context=tc.context
+      ).transpile(ast)
+
+    py_a = _compile(code_a)
+    py_b = _compile(code_b)
+
+    prev_singleton = sys.modules.pop("_sapphire_runtime_singleton_", None)
+    try:
+      ns_a: dict[str, object] = {}
+      ns_b: dict[str, object] = {}
+      exec(py_a, ns_a)
+      exec(py_b, ns_b)
+
+      # Core runtime classes and sentinels must be identical across modules
+      self.assertIs(ns_a["_SapphireSome"], ns_b["_SapphireSome"])
+      self.assertIs(ns_a["Arena"], ns_b["Arena"])
+      self.assertIs(ns_a["_LazyCoWProxy"], ns_b["_LazyCoWProxy"])
+      self.assertIs(ns_a["_SapphireRef"], ns_b["_SapphireRef"])
+      self.assertIs(ns_a["_SP_UNSET"], ns_b["_SP_UNSET"])
+
+      # Cross-module nested optional (`Some(None)`) and Ref<int> copy work cleanly
+      nested_some = ns_a["make_nested_some"]()  # type: ignore[operator]
+      self.assertEqual(ns_b["check_val"](nested_some), "some:none")  # type: ignore[operator]
+      ref_val = ns_a["make_ref"]()  # type: ignore[operator]
+      copied_ref = ns_b["_sapphire_copy"](ref_val, None, True)  # type: ignore[operator]
+      self.assertIsNot(copied_ref, ref_val)
+      self.assertEqual(ns_b["_sapphire_unwrap_read"](copied_ref), 42)  # type: ignore[operator]
+    finally:
+      if prev_singleton is not None:
+        sys.modules["_sapphire_runtime_singleton_"] = prev_singleton
+
 
 if __name__ == "__main__":
   unittest.main()

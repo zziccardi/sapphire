@@ -344,7 +344,10 @@ preserve LuaJIT 2.1 trace compilation and minimize Love2D GC pressure:
   the runtime per module would allocate duplicate closures, block cross-module
   trace sharing, and exhaust the trace limit. Metatable checks use structural
   flags rather than module-local table identity so cross-module values always
-  interoperate safely.
+  interoperate safely. Similarly, `python_runtime.py` caches standalone embedded
+  runtime classes and sentinels on `sys.modules["_sapphire_runtime_singleton_"]`
+  so standalone Python modules share identical type objects across `isinstance`
+  and `is` checks.
 - **Zero closure allocations in expressions and sorts**: Out-of-order
   named-argument calls and struct initializers lift into straight-line `local`
   temporaries instead of inline IIFE closures. Non-capturing lambdas inside
