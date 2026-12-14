@@ -74,6 +74,24 @@ or runtime preambles in `sapphire/code_gen/`.
   `for` statements rather than allocating closure/table iterators (reserving
   `_SP_RT._sapphire_range` for first-class `Range` values), and keep
   `_SP_RT._sapphire_iter_array` / `_SP_RT._sapphire_iter_map` stateless.
+* **Singleton `_G._SP_RT` and structural metatable flags**: Always cache
+  `_SP_RT` in `_G._SP_RT` across both `_sp_load_runtime()` and inline
+  `LUA_RUNTIME_PREAMBLE` so all modules share identical function prototypes for
+  LuaJIT trace sharing, and check `mt.__is_cow` / `mt.__is_arena` /
+  `mt.__is_some` rather than module-local metatable identity.
+* **Zero `FNEW` in eval-order, lambda, and sort paths**: Lift
+  `requires_eval_order_temps` calls/struct literals into straight-line `local`
+  temps in `lua_stmt_lifting.py`, hoist non-capturing lambdas inside functions
+  and methods to module-scope `_sp_fn_<N>` locals, and call comparators
+  directly via `_stable_sort_cmp` without wrapper closures.
+* **Unboxed table/struct `var` parameters**: Only box `var` parameters in Lua
+  that are primitives/optionals/traits/protos, directly reassigned/moved/captured,
+  or cross an indirect/trait ABI boundary; pass non-reassigned table/struct
+  `var` parameters directly by reference.
+* **Specialized composite `Struct._copy` & local `_SP_RT` caching**: Emit
+  field-wise `Struct._copy(v)` for acyclic composite structs (no `seen = {}`
+  or `pairs()`), cache hot `_SP_RT` helpers (>= 3 uses) as module-level locals,
+  and elide vararg `Struct.init(...)` for non-exported internal structs.
 
 ## 3. Codegen metadata and edge-case pitfalls
 
