@@ -276,6 +276,31 @@ class LoweringPlannerTest(unittest.TestCase):
     )
     self.assertFalse(_has_destructor_type(cyclic))
 
+    from sapphire.parser.ast import BasicTypeNode, CallNode, CastExprNode
+    from sapphire.semantics.lowering_planner import _is_owned_unwrap_expr
+    from sapphire.semantics.symbol_table import SymbolTable
+    from sapphire.semantics.types import GenericTypeParameter, TraitType
+
+    self.assertTrue(_has_destructor_type(TraitType("AnyTrait")))
+    self.assertTrue(_has_destructor_type(GenericTypeParameter("T")))
+
+    parent_raii = StructType("ParentRaii")
+    parent_raii.fields["a"] = StructField("a", ArenaType(), is_mutable=False)
+    child_by_type = StructType("ChildByType")
+    child_by_type.parent_types.append(parent_raii)
+    self.assertTrue(_has_destructor_type(child_by_type))
+
+    st = SymbolTable()
+    st.define_type("ParentRaii", parent_raii)
+    child_by_name = StructType("ChildByName")
+    child_by_name.parent_names.append("ParentRaii")
+    self.assertTrue(_has_destructor_type(child_by_name, symbol_table=st))
+
+    cast_call = CastExprNode(
+      CallNode(IdentifierNode("mk"), []), BasicTypeNode("int")
+    )
+    self.assertTrue(_is_owned_unwrap_expr(cast_call))
+
 
 if __name__ == "__main__":
   unittest.main()

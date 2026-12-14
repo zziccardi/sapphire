@@ -4785,6 +4785,82 @@ class TestLuaPreReleaseBugFixes(unittest.TestCase):
     """
     self.assertEqual(self._run_sp(code), "4,2,9|9,4")
 
+  def test_null_coalescing_value_copy_isolation_array_map_struct(self):
+    """Value-copying `??` results isolates array, map, and struct fallbacks."""
+    code = """
+    struct Pt {
+      var x: int = 1;
+    }
+    func run_case(): String {
+      var fb_arr = [10, 20];
+      var fb_map = { "k": 5 };
+      var fb_pt = Pt { x = 3 };
+      var opt_arr: [int]? = none;
+      var opt_map: [String: int]? = none;
+      var opt_pt: Pt? = none;
+      var a = opt_arr ?? copy fb_arr;
+      var m = opt_map ?? copy fb_map;
+      var p = opt_pt ?? copy fb_pt;
+      a[0] = 99;
+      m["k"] = 88;
+      p.x = 77;
+      let mk = fb_map["k"];
+      let mk2 = m["k"];
+      return f"{fb_arr[0]},{a[0]}|{mk},{mk2}|{fb_pt.x},{p.x}";
+    }
+    func main() {
+      print(run_case());
+    }
+    """
+    self.assertEqual(self._run_sp(code), "10,99|5,88|3,77")
+
+  def test_module_namespace_top_level_uninit_and_lifted_decl(self):
+    """Module namespace mode handles uninitialized vars and lifted top decls."""
+    filler = "\n".join(f"func f{i}(): int {{ return {i}; }}" for i in range(160))
+    code = f"""
+    {filler}
+    var g_uninit: int;
+    let g_lifted: int = true ? 42 : 7;
+    func main() {{
+      print(f"{{g_uninit}},{{g_lifted}}");
+    }}
+    """
+    lua_code = self._transpile_checked(code)
+    self.assertIn("local _MOD = {}", lua_code)
+    self.assertEqual(self._run_sp(code), "0,42")
+
+  def test_base_init_named_defaults_and_casts(self):
+    """`: Base(...)` with named/default arguments and primitive casts."""
+    code = """
+    struct Base {
+      var a: int = 0;
+      var b: int? = 5;
+      var c: int = 0;
+    }
+    impl Base {
+      func __init__(a: int, b: int? = 5, c: int = 9) {
+        self.a = a;
+        self.b = b;
+        self.c = c;
+      }
+    }
+    struct Child: Base {
+      var extra: int = 0;
+    }
+    impl Child {
+      func __init__(x: int): Base(c = x + 1, a = x) {
+        self.extra = x * 2;
+      }
+    }
+    func main() {
+      let ch = Child(4);
+      let ci = 3.9 as int;
+      let cf = 2 as float;
+      print(f"{ch.a},{ch.b ?? -1},{ch.c},{ch.extra}|{ci},{cf}");
+    }
+    """
+    self.assertEqual(self._run_sp(code), "4,5,5,8|3,2")
+
 
 if __name__ == "__main__":
   unittest.main()
