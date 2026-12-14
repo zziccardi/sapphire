@@ -4569,6 +4569,222 @@ class TestLuaPreReleaseBugFixes(unittest.TestCase):
     self.assertIn("_sp_fn_1 = function(arr)", lua_code)
     self.assertEqual(self._run_sp(code), "10")
 
+  def test_phase3_var_param_forwarding_capture_and_fixed_point_boxing(self):
+    """Phase 3: Capturing or forwarding var table params to boxed callees forces boxing."""
+    code = """
+    export { ext_bump, main }
+    struct Counter {
+      var n: int = 0;
+    }
+    func ext_bump(var c: Counter) {
+      c.n += 10;
+    }
+    func reassign_inner(var c: Counter) {
+      c = Counter { n = c.n + 1 };
+    }
+    func fwd_to_reassign(var c: Counter) {
+      reassign_inner(c);
+    }
+    func fwd_to_export(var c: Counter) {
+      ext_bump(c);
+    }
+    func capture_in_lambda(var c: Counter) {
+      let inc = () -> { c.n += 5; };
+      inc();
+    }
+    func read_only(c: Counter): int {
+      return c.n;
+    }
+    struct Runner {}
+    impl Runner {
+      func fwd_method(var c: Counter) {
+        ext_bump(c);
+      }
+      func read_and_bump(var c: Counter): int {
+        let before = read_only(c);
+        c.n += 2;
+        return before;
+      }
+    }
+    func main() {
+      var c = Counter { n = 1 };
+      fwd_to_reassign(c);
+      fwd_to_export(c);
+      capture_in_lambda(c);
+      let r = Runner {};
+      r.fwd_method(c);
+      let b = r.read_and_bump(c);
+      print(f"{b},{c.n}");
+    }
+    """
+    self.assertEqual(self._run_sp(code), "27,29")
+
+  def test_phase4_composite_copy_nested_arrays_and_opt_maps(self):
+    """Phase 4: Struct._copy handles [Struct], [String: int?], [String: Struct]."""
+    code = """
+    struct Leaf {
+      var v: int = 1;
+    }
+    struct Holder {
+      var leaves: [Leaf];
+      var opt_map: [String: int?];
+      var leaf_map: [String: Leaf];
+    }
+    func main() {
+      var h1 = Holder {
+        leaves = [Leaf { v = 20 }],
+        opt_map = { "a": 3, "b": none },
+        leaf_map = { "k": Leaf { v = 10 } },
+      };
+      var h2 = copy h1;
+      h2.leaves[0].v = 88;
+      h2.opt_map["a"] = 77;
+      h2.leaf_map["k"].v = 99;
+      let m1 = h1.opt_map["a"] ?? -1;
+      let m2 = h2.opt_map["a"] ?? -1;
+      let l1 = h1.leaf_map["k"].v;
+      let l2 = h2.leaf_map["k"].v;
+      print(f"{l1},{l2}|{h1.leaves[0].v},{h2.leaves[0].v}|{m1},{m2}");
+    }
+    """
+    lua_code = self._transpile_checked(code)
+    self.assertIn("function Holder._copy(v)", lua_code)
+    self.assertEqual(self._run_sp(code), "10,99|20,88|3,77")
+
+  def test_phase2_eval_order_methods_static_and_omitted_defaults(self):
+    """Phase 2: Lifted eval-order handles methods, statics, and defaults."""
+    code = """
+    var log: [String] = [];
+    func mark(tag: String, val: int): int {
+      log.push(tag);
+      return val;
+    }
+    struct Rec {
+      var a: int = 1;
+      var b: int? = 2;
+      var c: int = 3;
+    }
+    struct Ops {
+      var base: int = 100;
+    }
+    impl Ops {
+      func inst(x: int = 1, y: int? = 2, z: int = 3): int {
+        return self.base + x * 10 + (y ?? 0) + z;
+      }
+      static func stat(x: int = 1, y: int? = 2, z: int = 3): int {
+        return x * 10 + (y ?? 0) + z;
+      }
+    }
+    func main() {
+      let r = Rec { c = mark("c", 9), a = mark("a", 4) };
+      let op = Ops {};
+      let v1 = op.inst(z = mark("z1", 5), x = mark("x1", 2));
+      let v2 = Ops.stat(z = mark("z2", 6), x = mark("x2", 3));
+      let joined = log.join(",");
+      print(f"{r.a},{r.b ?? -1},{r.c}|{v1},{v2}|{joined}");
+    }
+    """
+    lua_code = self._transpile_checked(code)
+    user_code = lua_code.split("local Rec,", 1)[-1]
+    self.assertNotIn("(function()", user_code)
+    self.assertEqual(self._run_sp(code), "4,2,9|127,38|c,a,z1,x1,z2,x2")
+
+  def test_phase2_lambda_hoist_nested_guard_match_and_outer_captures(self):
+    """Phase 2: Lambda hoisting respects nested lambdas, guard let, match, captures."""
+    code = """
+    func run_cases(outer_xs: [int], bias: int): String {
+      let nested = (x: int) -> int {
+        let inner = (y: int) -> x + y;
+        return inner(5);
+      };
+      let with_guard = (opt: int?) -> int {
+        guard let v ?= opt else { return 0; }
+        return v * 2;
+      };
+      let with_match = (k: int) -> match k {
+        1 -> 10,
+        ... -> 20,
+      };
+      let cap_for = () -> int {
+        var s = 0;
+        for n in outer_xs { s += n; }
+        return s;
+      };
+      let cap_decl = () -> int {
+        let b = bias;
+        return b + 1;
+      };
+      return f"{nested(3)},{with_guard(4)},{with_match(1)},{cap_for()},{cap_decl()}";
+    }
+    func main() {
+      print(run_cases([2, 3, 4], 7));
+    }
+    """
+    lua_code = self._transpile_checked(code)
+    self.assertIn("_sp_fn_1 = function", lua_code)
+    self.assertEqual(self._run_sp(code), "8,8,10,9,8")
+
+  def test_cli_emit_runtime_only_custom_path_and_missing_source(self):
+    """Phase 1: --emit-runtime-only custom filename and missing-source error."""
+    import tempfile
+    from argparse import Namespace
+
+    from sapphire.cli.sapphire import build_command
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      custom_rt = os.path.join(tmpdir, "custom_rt.lua")
+      build_command(
+        Namespace(
+          source=None,
+          output=None,
+          target="lua",
+          dev=False,
+          no_sourcemap=True,
+          verbose=False,
+          runtime_module=False,
+          emit_runtime_only=custom_rt,
+        )
+      )
+      self.assertTrue(os.path.exists(custom_rt))
+
+      with self.assertRaises(SystemExit) as ctx_none:
+        build_command(
+          Namespace(
+            source=None,
+            output=None,
+            target="lua",
+            dev=False,
+            no_sourcemap=True,
+            verbose=False,
+            runtime_module=False,
+            emit_runtime_only=None,
+          )
+        )
+      self.assertEqual(ctx_none.exception.code, 1)
+
+  def test_phase2_eval_order_fallback_in_ternary_and_lambda_expr(self):
+    """Phase 2: Reordered struct init in ternary/lambda expr preserves order."""
+    code = """
+    var seen: [int] = [];
+    func rec_val(v: int): int {
+      seen.push(v);
+      return v;
+    }
+    struct Pair {
+      var a: int = 1;
+      var b: int? = 2;
+      var c: int = 3;
+    }
+    func pick(flag: bool): Pair {
+      return flag ? Pair { c = rec_val(9), a = rec_val(4) } : Pair {};
+    }
+    func main() {
+      let p = pick(true);
+      print(f"{p.a},{p.b ?? -1},{p.c}|{seen[0]},{seen[1]}");
+    }
+    """
+    self.assertEqual(self._run_sp(code), "4,2,9|9,4")
+
 
 if __name__ == "__main__":
   unittest.main()
