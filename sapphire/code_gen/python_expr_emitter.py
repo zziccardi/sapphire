@@ -528,19 +528,15 @@ class PythonExprMixin(_PythonTranspilerBase):
         self.visit(node.expr)
         self.emit(").copy()")
     elif (
-      kind == "FLAT_STRUCT"
-      and kind_t is not None
-      and self._is_local_struct_type(kind_t)
+      not is_opt
+      and isinstance(unwrapped, StructType)
+      and unwrapped.name in self._copyable_structs
+      and self._is_local_struct_type(unwrapped)
     ):
-      cls_name = self._mangle_dotted(kind_t.name)
-      if self._is_plain_local_var(node.expr):
-        self.emit(f"{cls_name}._sp_copy(")
-        self.visit(node.expr)
-        self.emit(")")
-      else:
-        self.emit(f"{cls_name}._sp_copy(_sapphire_unwrap_read(")
-        self.visit(node.expr)
-        self.emit("))")
+      cls_name = self._mangle_dotted(unwrapped.name)
+      self.emit(f"{cls_name}._sp_copy(")
+      self.visit(node.expr)
+      self.emit(")")
     elif inferred is not None and self._is_immutable_value_type(inferred):
       self.visit(node.expr)
     else:
@@ -565,6 +561,41 @@ class PythonExprMixin(_PythonTranspilerBase):
     caps = self._find_captured_loop_vars(node.body, param_raw_names)
     ret_types = self._resolve_func_return_types(node)
     ret_t = ret_types[0] if ret_types else None
+
+    from sapphire.code_gen.base_transpiler import is_coroutine_func
+    from sapphire.semantics.types import CoroutineType, FunctionType
+
+    lam_t = self.get_inferred_type(node)
+    is_coro = is_coroutine_func(node) or (
+      isinstance(lam_t, FunctionType)
+      and isinstance(lam_t.return_type, CoroutineType)
+    )
+    # Hoist capture-free lambdas inside function/method bodies to module scope
+    # so CPython performs a LOAD_GLOBAL instead of allocating a fresh function
+    # object (MAKE_FUNCTION) on every call/iteration.
+    if not caps and self._can_hoist_lambda(node, is_coro=is_coro):
+      hoist_idx = len(self._hoisted_lambdas) + 1
+      hoist_sym = f"_sp_fn_{hoist_idx}"
+      prev_indent = self.indent_level
+      self.indent_level = 0
+      try:
+        with self.scoped_buffer() as buf:
+          self.emit(f"def {hoist_sym}({', '.join(params)}):")
+          self.indent()
+          self.newline()
+          with self.bind_var_param_boxes(
+            node.parameters, "[0]", inherit_outer=False
+          ):
+            self.emit("return ")
+            self._emit_nested_opt_wrapped_py(
+              node.body, ret_t, copy_fixed_array=True
+            )
+          self.dedent()
+      finally:
+        self.indent_level = prev_indent
+      self._hoisted_lambdas.append((hoist_sym, buf.get_output()))
+      self.emit(hoist_sym)
+      return
 
     with self.bind_var_param_boxes(
       node.parameters, "[0]", inherit_outer=True

@@ -973,7 +973,7 @@ class LuaExprMixin(_LuaTranspilerBase):
       isinstance(inferred, StructType)
       and not inferred.is_prototype
       and not self._type_needs_destructor(inferred)
-      and inferred.name in self._lua_copyable_structs
+      and inferred.name in self._copyable_structs
       and self._is_local_struct_type(inferred)
     ):
       # Use specialized field-wise `Struct._copy(v)` for acyclic composite
@@ -1017,23 +1017,7 @@ class LuaExprMixin(_LuaTranspilerBase):
     # to module scope so LuaJIT executes a constant upvalue load (`UGET`)
     # instead of allocating a fresh closure (`NYI: bytecode FNEW`) on every
     # call/frame (e.g., `entries.sort(by = ...)` inside 60 FPS draw loops).
-    # `ClosureCaptures.has_local_captures` covers reference reads, mutations,
-    # and non-global value-type reads (`value_reads`), so semantic analysis is
-    # the single source of truth for hoisting eligibility.
-    caps = (
-      self.semantic_context.closure_captures.get(node)
-      if self.semantic_context is not None
-      else None
-    )
-    can_hoist = (
-      not is_coro
-      and not self.dev_mode
-      and self._in_function_depth > 0
-      and self.semantic_context is not None
-      and caps is not None
-      and not caps.has_local_captures
-      and not self.semantic_context.stack_borrow_symbols.get(node)
-    )
+    can_hoist = self._can_hoist_lambda(node, is_coro=is_coro)
     if can_hoist:
       hoist_idx = len(self._hoisted_lambdas) + 1
       hoist_sym = (

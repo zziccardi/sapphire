@@ -128,7 +128,7 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
       and unwrapped_t is not None
       and isinstance(unwrapped_t, StructType)
       and not isinstance(self.get_inferred_type(expr), OptionalType)
-      and unwrapped_t.name in self._lua_copyable_structs
+      and unwrapped_t.name in self._copyable_structs
       and self._is_local_struct_type(unwrapped_t)
     ):
       # Composite acyclic value struct: dispatch to specialized `Struct._copy`

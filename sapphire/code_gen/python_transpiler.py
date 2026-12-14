@@ -352,6 +352,7 @@ class PythonTranspiler(
     self._current_return_types = []
     self._current_coro_yield_type = None
     self._mono_fn_bodies = {}
+    self._init_lowering_state()
 
     # 1. Output runtime preamble or shared runtime module import
     preamble = (
@@ -378,6 +379,8 @@ class PythonTranspiler(
 
     # 2. Collect impl block methods to attach to class definitions
     self._collect_struct_metadata(program, track_known_structs=False)
+    self._collect_unboxed_var_params(program)
+    self._collect_copyable_structs(program)
     self._compute_slotted_structs(program)
 
     top_level_decls = []
@@ -448,6 +451,14 @@ class PythonTranspiler(
           )
         else:
           self.emit(f"{m_struct}.{m_method} = {m_trait}.{m_method}")
+      self.newline()
+
+    # 3c. Emit module-scope hoisted non-capturing lambdas
+    if self._hoisted_lambdas:
+      for _sym, fn_src in self._hoisted_lambdas:
+        self.newline()
+        self.emit(fn_src)
+        self._py_lineno += fn_src.count("\n")
       self.newline()
 
     # 4. Transpile main call
@@ -881,6 +892,7 @@ class PythonTranspiler(
     self._loop_vars_stack = []
     self._plain_local_containers = set()
     self._current_return_types = []
+    self._in_function_depth += 1
     try:
       self.emit(f"def __init__({', '.join(params)}):")
       self.indent()
@@ -925,6 +937,7 @@ class PythonTranspiler(
       self.visit(func.body)
       self.dedent()
     finally:
+      self._in_function_depth -= 1
       self._lexical_scopes = prev_scopes
       self._identifier_map = prev_id_map
       self._var_param_boxes = prev_var_boxes
@@ -1223,27 +1236,8 @@ class PythonTranspiler(
         self.dedent()
         self.dedent()
 
-    if node.name in self._flat_value_structs:
-      self.newline()
-      self.emit("@_sp_builtins.staticmethod")
-      self.newline()
-      self.emit("def _sp_copy(v):")
-      self.indent()
-      self.newline()
-      self.emit(f"if v is {cls_name}:")
-      self.indent()
-      self.newline()
-      self.emit("return v")
-      self.dedent()
-      self.newline()
-      self.emit(f"c = {cls_name}.__new__({cls_name})")
-      for f in flat_fields:
-        m_f = self._mangle_name(f.name)
-        self.newline()
-        self.emit(f"c.{m_f} = v.{m_f}")
-      self.newline()
-      self.emit("return c")
-      self.dedent()
+    if node.name in self._copyable_structs:
+      self._emit_python_struct_copy_helper(node, cls_name, flat_fields)
 
     has_explicit_del = any(m.func_decl.name == "__del__" for m in methods)
     destructible_parents = [
@@ -1451,9 +1445,18 @@ class PythonTranspiler(
     export_ann = next(
       (a for a in func.annotations if a.name == "export"), None
     )
+    unboxed_names = (
+      self._get_method_unboxed_var_param_names(node, self._current_struct_name)
+      if self._current_struct_name
+      else set()
+    )
     if not export_ann:
       for p in func.parameters:
-        if p.name != "self" and getattr(p, "is_mutable", False):
+        if (
+          p.name != "self"
+          and getattr(p, "is_mutable", False)
+          and p.name not in unboxed_names
+        ):
           mangled_p = self._mangle_name(p.name)
           self._var_param_boxes[p.name] = mangled_p
           self._identifier_map[p.name] = f"{mangled_p}[0]"
@@ -1462,6 +1465,7 @@ class PythonTranspiler(
     self._plain_local_containers = set()
     self._current_return_types = self._resolve_func_return_types(func)
     self._current_coro_yield_type = self._resolve_coro_yield_type(func)
+    self._in_function_depth += 1
     try:
       cur_struct = self._current_struct_name
       cur_cls = self._mangle_name(cur_struct) if cur_struct else ""
@@ -1579,6 +1583,7 @@ class PythonTranspiler(
           self.visit(func.body)
         self.dedent()
     finally:
+      self._in_function_depth -= 1
       self._lexical_scopes = prev_scopes
       self._identifier_map = prev_id_map
       self._var_param_boxes = prev_var_boxes
@@ -1605,11 +1610,8 @@ class PythonTranspiler(
     from sapphire.semantics.types import FunctionType
 
     call_res = self.get_call_resolution(node)
-    if (
-      not call_res
-      or not call_res.var_param_slots
-      or self._is_export_callee(node)
-    ):
+    boxed_slots = self._get_boxed_var_param_slots(node)
+    if not call_res or not boxed_slots:
       return []
     callee_t = self.get_inferred_type(node.callee)
     param_names: list[str] = []
@@ -1629,7 +1631,7 @@ class PythonTranspiler(
       p_idx = idx
       if arg.name and param_names and arg.name in param_names:
         p_idx = param_names.index(arg.name)
-      if p_idx in call_res.var_param_slots:
+      if p_idx in boxed_slots:
         res.append(arg.expr)
     return res
 
@@ -1817,9 +1819,17 @@ class PythonTranspiler(
     export_ann = next(
       (a for a in node.annotations if a.name == "export"), None
     )
+    # Non-reassigned mutable container `var` parameters on module-private
+    # functions use the unboxed pass-by-reference ABI (eliminating `[x]` list
+    # box allocations and `p[0]` subscripting in CPython).
+    unboxed_names = self._unboxed_var_params_by_decl.get(id(node), set())
     if not export_ann:
       for p in node.parameters:
-        if p.name != "self" and getattr(p, "is_mutable", False):
+        if (
+          p.name != "self"
+          and getattr(p, "is_mutable", False)
+          and p.name not in unboxed_names
+        ):
           mangled_p = self._mangle_name(p.name)
           self._var_param_boxes[p.name] = mangled_p
           self._identifier_map[p.name] = f"{mangled_p}[0]"
@@ -1828,6 +1838,7 @@ class PythonTranspiler(
     self._plain_local_containers = set()
     self._current_return_types = self._resolve_func_return_types(node)
     self._current_coro_yield_type = self._resolve_coro_yield_type(node)
+    self._in_function_depth += 1
     try:
       if is_coroutine_func(node):
         gen_name = f"_sp_gen_{fn_name}"
@@ -1903,6 +1914,7 @@ class PythonTranspiler(
         self.visit(node.body)
         self.dedent()
     finally:
+      self._in_function_depth -= 1
       self._lexical_scopes = prev_scopes
       self._identifier_map = prev_id_map
       self._var_param_boxes = prev_var_boxes
@@ -1971,6 +1983,87 @@ class PythonTranspiler(
         self._branch_depth -= 1
         self.dedent()
     return guarded_depth > 0
+
+  def _emit_python_struct_copy_helper(
+    self,
+    node: StructDeclNode,
+    cls_name: str,
+    flat_fields: list[Any],
+  ) -> None:
+    """Emits a specialized field-wise `@staticmethod` `_sp_copy` helper
+    for acyclic value structs (flat and composite).
+
+    Rationale: Generic `_sapphire_copy` allocates a cycle-tracking `_seen = {}`
+    dict and reflects over `__slots__` / `__dict__` with `hasattr` / `getattr`
+    / `object.__setattr__` on every copy. Dispatching each field by its static
+    `FieldCopyStrategy` (`v.f`, `Inner._sp_copy(v.f, _copy_refs)`, `v.f.copy()`,
+    or `_sapphire_copy(v.f, None, _copy_refs)`) eliminates reflection overhead
+    while preserving exact `_copy_refs` semantics for both `copy expr` (`True`)
+    and value-copy assignments (`False`).
+    """
+    from sapphire.code_gen.base_transpiler_lowering import FieldCopyStrategy
+    from sapphire.semantics.types import StructType
+
+    st_t = (
+      self.semantic_context.symbol_table.lookup_type(node.name)
+      if self.semantic_context is not None
+      else None
+    )
+    st_fields = st_t.fields if isinstance(st_t, StructType) else {}
+
+    self.newline()
+    self.emit("@_sp_builtins.staticmethod")
+    self.newline()
+    self.emit("def _sp_copy(v, _copy_refs=True):")
+    self.indent()
+    self.newline()
+    self.emit(f"if v is None or v is {cls_name}:")
+    self.indent()
+    self.newline()
+    self.emit("return v")
+    self.dedent()
+    self.newline()
+    self.emit("v = _sapphire_unwrap_read(v)")
+    self.newline()
+    self.emit(f"c = {cls_name}.__new__({cls_name})")
+    for f in flat_fields:
+      m_f = self._mangle_name(f.name)
+      f_obj = st_fields.get(f.name)
+      if f_obj is None:
+        expr = f"v.{m_f}"
+      else:
+        strategy, inner_struct, is_opt = self._classify_struct_copy_field(
+          f_obj.field_type
+        )
+        if strategy is FieldCopyStrategy.DIRECT:
+          expr = f"v.{m_f}"
+        elif (
+          strategy is FieldCopyStrategy.NESTED_STRUCT_COPY
+          and inner_struct is not None
+        ):
+          inner_cls = self._mangle_dotted(inner_struct.name)
+          if is_opt:
+            expr = (
+              f"None if v.{m_f} is None "
+              f"else {inner_cls}._sp_copy(v.{m_f}, _copy_refs)"
+            )
+          else:
+            expr = f"{inner_cls}._sp_copy(v.{m_f}, _copy_refs)"
+        elif strategy in (
+          FieldCopyStrategy.FLAT_ARRAY,
+          FieldCopyStrategy.FLAT_MAP,
+        ):
+          if is_opt:
+            expr = f"None if v.{m_f} is None else v.{m_f}.copy()"
+          else:
+            expr = f"v.{m_f}.copy()"
+        else:
+          expr = f"_sapphire_copy(v.{m_f}, None, _copy_refs)"
+      self.newline()
+      self.emit(f"c.{m_f} = {expr}")
+    self.newline()
+    self.emit("return c")
+    self.dedent()
 
 
 Transpiler = PythonTranspiler

@@ -4273,6 +4273,221 @@ func run(): String {
     exec(py_code, ns)
     self.assertEqual(ns["run"](), "FS2:480:true")  # type: ignore[operator]
 
+  def test_phase6_unboxed_var_container_params_in_python(self):
+    """Phase 6: Non-reassigned container var params skip [x] boxing in Python."""
+    from sapphire.semantics.type_checker import TypeChecker
+
+    code = """
+struct Box { var n: int = 0; }
+struct Worker { var total: int = 0; }
+impl Worker {
+  var func bump(var b: Box) {
+    b.n += 3;
+    self.total += b.n;
+  }
+  var func replace(var b: Box) {
+    b = Box { n = 99 };
+  }
+}
+
+func add_box(var b: Box) {
+  b.n += 2;
+}
+
+func add_int(var x: int) {
+  x += 5;
+}
+
+func run(): int {
+  var b = Box { n = 1 };
+  var w = Worker {};
+  add_box(b);
+  w.bump(b);
+  let before_replace = b.n + w.total;
+  w.replace(b);
+  var x = 10;
+  add_int(x);
+  return before_replace * 1000 + b.n + x;
+}
+"""
+    ast = ASTBuilder().visit(
+      SapphireParser(CommonTokenStream(SapphireLexer(InputStream(code)))).program()
+    )
+    tc = TypeChecker()
+    tc.check(ast)
+    self.assertEqual(tc.errors, [])
+    py_code = PythonTranspiler(semantic_context=tc.context).transpile(ast)
+    # Unboxed: add_box(b) and w.bump(b) have no [b] box and no b[0] inside add_box/bump
+    self.assertIn("add_box(b)", py_code)
+    self.assertIn("w.bump(b)", py_code)
+    # Boxed: add_int(x) and w.replace(b) still use [val] box
+    self.assertIn("[x]", py_code)
+    self.assertIn("[b]", py_code)
+    ns: dict[str, object] = {}
+    exec(py_code, ns)
+    # b.n: 1 -> +2 = 3 -> +3 = 6; w.total = 6; before_replace = 12;
+    # after replace: b.n = 99; x = 15 => 12*1000 + 99 + 15 = 12114
+    self.assertEqual(ns["run"](), 12114)  # type: ignore[operator]
+
+  def test_phase7_synthesized_composite_struct_copy_in_python(self):
+    """Phase 7: Composite value structs emit specialized _sp_copy in Python."""
+    from sapphire.semantics.type_checker import TypeChecker
+
+    code = """
+struct Inner { var x: int = 0; }
+struct Outer {
+  var tag: int = 1;
+  var inner: Inner = Inner {};
+  var opt_inner: Inner? = none;
+  var nums: [int] = [];
+  var scores: [String: int] = {};
+  var items: [Inner] = [];
+}
+
+func run(): int {
+  var a = Outer {
+    tag = 10,
+    inner = Inner { x = 2 },
+    opt_inner = Inner { x = 3 },
+    nums = [4, 5],
+    scores = { "k": 6 },
+    items = [Inner { x = 7 }],
+  };
+  var b = copy a;
+  b.inner.x = 200;
+  b.nums.push(99);
+  b.scores["k"] = 600;
+  b.items[0].x = 700;
+  var opt_a = 0;
+  if let oi ?= a.opt_inner {
+    opt_a = oi.x;
+  }
+  return a.tag + a.inner.x + opt_a + a.nums.size() + a.scores["k"] + a.items[0].x;
+}
+"""
+    ast = ASTBuilder().visit(
+      SapphireParser(CommonTokenStream(SapphireLexer(InputStream(code)))).program()
+    )
+    tc = TypeChecker()
+    tc.check(ast)
+    self.assertEqual(tc.errors, [])
+    py_code = PythonTranspiler(semantic_context=tc.context).transpile(ast)
+    self.assertIn("def _sp_copy(v, _copy_refs=True):", py_code)
+    self.assertIn("Inner._sp_copy(v.inner, _copy_refs)", py_code)
+    self.assertIn("v.nums.copy()", py_code)
+    self.assertIn("v.scores.copy()", py_code)
+    self.assertIn("Outer._sp_copy(a)", py_code)
+    ns: dict[str, object] = {}
+    exec(py_code, ns)
+    # 10 + 2 + 3 + 2 + 6 + 7 = 30 (original `a` is completely isolated from `b`)
+    self.assertEqual(ns["run"](), 30)  # type: ignore[operator]
+
+  def test_phase8_module_scope_lambda_hoisting_in_python(self):
+    """Phase 8: Non-capturing expression and block lambdas hoist to module scope in Python."""
+    from sapphire.semantics.type_checker import TypeChecker
+
+    code = """
+let GLOBAL_OFFSET: int = 100;
+
+func run(): int {
+  let local_offset: int = 10;
+  let add_global = (x: int) -> x + GLOBAL_OFFSET;
+  let add_local = (x: int) -> x + local_offset;
+  let sum_range = (n: int) -> int {
+    var acc = 0;
+    for i in range(n) {
+      acc += i;
+    }
+    return acc;
+  };
+  return add_global(1) + add_local(2) + sum_range(5);
+}
+"""
+    ast = ASTBuilder().visit(
+      SapphireParser(CommonTokenStream(SapphireLexer(InputStream(code)))).program()
+    )
+    tc = TypeChecker()
+    tc.check(ast)
+    self.assertEqual(tc.errors, [])
+    py_code = PythonTranspiler(semantic_context=tc.context).transpile(ast)
+    # add_global and sum_range are capture-free -> hoisted to module scope;
+    # add_local captures local_offset -> stays inline.
+    self.assertIn("\ndef _sp_fn_1(", py_code)
+    self.assertIn("\ndef _sp_fn_2(", py_code)
+    self.assertNotIn("\ndef _sp_fn_3(", py_code)
+    self.assertIn("add_global = _sp_fn_1", py_code)
+    self.assertIn("sum_range = _sp_fn_2", py_code)
+    ns: dict[str, object] = {}
+    exec(py_code, ns)
+    # 101 + 12 + 10 = 123
+    self.assertEqual(ns["run"](), 123)  # type: ignore[operator]
+
+  def test_phase9_standalone_python_runtime_singleton(self):
+    """Phase 9: Standalone Python modules share identical runtime classes/sentinels via sys.modules."""
+    import sys
+
+    from sapphire.semantics.type_checker import TypeChecker
+
+    code_a = """
+proto Unit { var hp: int = 10; }
+func make_nested_some(): int?? {
+  let inner: int? = none;
+  return inner;
+}
+func make_ref(): Ref<int> {
+  return Ref(42);
+}
+"""
+    code_b = """
+func check_val(v: int??): String {
+  if let inner ?= v {
+    if let n ?= inner {
+      return f"some:{n}";
+    }
+    return "some:none";
+  }
+  return "outer:none";
+}
+"""
+    def _compile(src: str) -> str:
+      ast = ASTBuilder().visit(
+        SapphireParser(CommonTokenStream(SapphireLexer(InputStream(src)))).program()
+      )
+      tc = TypeChecker()
+      tc.check(ast)
+      self.assertEqual(tc.errors, [])
+      return PythonTranspiler(
+        use_runtime_module=False, semantic_context=tc.context
+      ).transpile(ast)
+
+    py_a = _compile(code_a)
+    py_b = _compile(code_b)
+
+    prev_singleton = sys.modules.pop("_sapphire_runtime_singleton_", None)
+    try:
+      ns_a: dict[str, object] = {}
+      ns_b: dict[str, object] = {}
+      exec(py_a, ns_a)
+      exec(py_b, ns_b)
+
+      # Core runtime classes and sentinels must be identical across modules
+      self.assertIs(ns_a["_SapphireSome"], ns_b["_SapphireSome"])
+      self.assertIs(ns_a["Arena"], ns_b["Arena"])
+      self.assertIs(ns_a["_LazyCoWProxy"], ns_b["_LazyCoWProxy"])
+      self.assertIs(ns_a["_SapphireRef"], ns_b["_SapphireRef"])
+      self.assertIs(ns_a["_SP_UNSET"], ns_b["_SP_UNSET"])
+
+      # Cross-module nested optional (`Some(None)`) and Ref<int> copy work cleanly
+      nested_some = ns_a["make_nested_some"]()  # type: ignore[operator]
+      self.assertEqual(ns_b["check_val"](nested_some), "some:none")  # type: ignore[operator]
+      ref_val = ns_a["make_ref"]()  # type: ignore[operator]
+      copied_ref = ns_b["_sapphire_copy"](ref_val, None, True)  # type: ignore[operator]
+      self.assertIsNot(copied_ref, ref_val)
+      self.assertEqual(ns_b["_sapphire_unwrap_read"](copied_ref), 42)  # type: ignore[operator]
+    finally:
+      if prev_singleton is not None:
+        sys.modules["_sapphire_runtime_singleton_"] = prev_singleton
+
 
 if __name__ == "__main__":
   unittest.main()

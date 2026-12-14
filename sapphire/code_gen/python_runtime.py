@@ -19,7 +19,7 @@ Runtime Sentinel Registry (never duck-type user-visible field names):
 # Sapphire Python Runtime Preamble
 # ==========================================
 
-PYTHON_RUNTIME_PREAMBLE = """# Sapphire Runtime Header
+_PYTHON_RUNTIME_HEADER = """# Sapphire Runtime Header
 import builtins as _sp_builtins
 import copy as _sp_copy
 import math as _sp_math
@@ -38,7 +38,16 @@ for _cand in [_sp_os.path.join(_curr_dir, "lib"), _sp_os.path.join(_parent_dir, 
   if _sp_os.path.isdir(_cand) and _cand not in _sp_sys.path:
     _sp_sys.path.insert(0, _cand)
 
-_SP_UNSET = _sp_builtins.object()
+# Reuse a process-wide sys.modules singleton when already initialized so
+# standalone-preamble modules share identical runtime classes (_SapphireSome,
+# Arena, _LazyCoWProxy, _SapphireRef, etc.) and sentinels (_SP_UNSET) across
+# `isinstance` and `is` checks (mirroring Lua's `_G._SP_RT` singleton).
+_sp_rt_mod = _sp_sys.modules.get("_sapphire_runtime_singleton_")
+if _sp_rt_mod is None:
+  _sp_before = _sp_builtins.set(_sp_builtins.globals().keys())
+"""
+
+_PYTHON_RUNTIME_BODY = """_SP_UNSET = _sp_builtins.object()
 _cmp_to_key = None
 
 def _sapphire_div(a, b):
@@ -1223,6 +1232,28 @@ def _sapphire_import_local(mod_path, base_file=None):
           return mod
   return importlib.import_module(mod_path)
 """
+
+_PYTHON_RUNTIME_FOOTER = """  _sp_rt_mod = _sp_types.ModuleType("_sapphire_runtime_singleton_")
+  _sp_rt_mod._sp_exports = {
+    _k: _v for _k, _v in _sp_builtins.globals().items()
+    if _k not in _sp_before and not _k.startswith("__") and _k not in ("_sp_before", "_sp_rt_mod")
+  }
+  _sp_sys.modules["_sapphire_runtime_singleton_"] = _sp_rt_mod
+  del _sp_before
+else:
+  _sp_builtins.globals().update(_sp_rt_mod._sp_exports)
+"""
+
+
+def _build_python_runtime_preamble() -> str:
+  indented = "\n".join(
+    ("  " + line) if line else ""
+    for line in _PYTHON_RUNTIME_BODY.splitlines()
+  )
+  return _PYTHON_RUNTIME_HEADER + indented + "\n" + _PYTHON_RUNTIME_FOOTER
+
+
+PYTHON_RUNTIME_PREAMBLE = _build_python_runtime_preamble()
 
 RUNTIME_PREAMBLE = PYTHON_RUNTIME_PREAMBLE
 

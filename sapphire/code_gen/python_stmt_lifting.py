@@ -465,12 +465,16 @@ class PythonStmtLiftingMixin(_PythonTranspilerBase):
     ]
 
   def _emit_lifted_lambda(self, node: LambdaNode) -> str:
-    fn_name = self._next_temp_name("_lambda")
     params = [self._mangle_name(p.name) for p in node.parameters]
     param_raw_names = {p.name for p in node.parameters}
     from sapphire.code_gen.base_transpiler import is_coroutine_func
+    from sapphire.semantics.types import CoroutineType, FunctionType
 
-    is_coro = is_coroutine_func(node)
+    lam_t = self.get_inferred_type(node)
+    is_coro = is_coroutine_func(node) or (
+      isinstance(lam_t, FunctionType)
+      and isinstance(lam_t.return_type, CoroutineType)
+    )
 
     caps = self._find_captured_loop_vars(node.body, param_raw_names)
     make_fn = ""
@@ -484,6 +488,17 @@ class PythonStmtLiftingMixin(_PythonTranspilerBase):
     # Any outer local that is NOT a global uses nonlocal; globals that are not
     # shadowed use global.
     assigned_globals = assigned_globals - assigned_nonlocals
+
+    hoist_to_module = (
+      not caps
+      and not assigned_nonlocals
+      and self._can_hoist_lambda(node, is_coro=is_coro)
+    )
+    if hoist_to_module:
+      hoist_idx = len(self._hoisted_lambdas) + 1
+      fn_name = f"_sp_fn_{hoist_idx}"
+    else:
+      fn_name = self._next_temp_name("_lambda")
 
     # Save and isolate outer RAII / control-flow / match state.
     saved_state = (
@@ -580,33 +595,73 @@ class PythonStmtLiftingMixin(_PythonTranspilerBase):
           self.emit(f"return _SapphireCoroutine({gen_name})")
         self.dedent()
       else:
-        self.newline()
-        self.emit(f"def {fn_name}({', '.join(params)}):")
-        self.indent()
-        if assigned_nonlocals:
-          self.newline()
-          self.emit(f"nonlocal {', '.join(sorted(assigned_nonlocals))}")
-        if assigned_globals:
-          self.newline()
-          self.emit(f"global {', '.join(sorted(assigned_globals))}")
-
-        if isinstance(node.body, BlockNode):
-          self.visit(node.body)
+        if hoist_to_module:
+          prev_indent = self.indent_level
+          self.indent_level = 0
+          self._identifier_map = {
+            p.name: f"{self._mangle_name(p.name)}[0]"
+            for p in node.parameters
+            if getattr(p, "is_mutable", False)
+          }
+          self._var_param_boxes = {
+            p.name: self._mangle_name(p.name)
+            for p in node.parameters
+            if getattr(p, "is_mutable", False)
+          }
+          try:
+            with self.scoped_buffer() as buf:
+              self.emit(f"def {fn_name}({', '.join(params)}):")
+              self.indent()
+              if assigned_globals:
+                self.newline()
+                self.emit(f"global {', '.join(sorted(assigned_globals))}")
+              if isinstance(node.body, BlockNode):
+                self.visit(node.body)
+              else:
+                self._lift_match_expressions(node.body)
+                self.newline()
+                self.emit("return ")
+                ret_t = (
+                  self._current_return_types[0]
+                  if self._current_return_types
+                  else None
+                )
+                self._emit_nested_opt_wrapped_py(
+                  node.body, ret_t, copy_fixed_array=True
+                )
+                self._drain_pending_null_vars("None")
+              self.dedent()
+          finally:
+            self.indent_level = prev_indent
+          self._hoisted_lambdas.append((fn_name, buf.get_output()))
         else:
-          self._lift_match_expressions(node.body)
           self.newline()
-          self.emit("return ")
-          ret_t = (
-            self._current_return_types[0]
-            if self._current_return_types
-            else None
-          )
-          self._emit_nested_opt_wrapped_py(
-            node.body, ret_t, copy_fixed_array=True
-          )
-          self._drain_pending_null_vars("None")
+          self.emit(f"def {fn_name}({', '.join(params)}):")
+          self.indent()
+          if assigned_nonlocals:
+            self.newline()
+            self.emit(f"nonlocal {', '.join(sorted(assigned_nonlocals))}")
+          if assigned_globals:
+            self.newline()
+            self.emit(f"global {', '.join(sorted(assigned_globals))}")
 
-        self.dedent()
+          if isinstance(node.body, BlockNode):
+            self.visit(node.body)
+          else:
+            self._lift_match_expressions(node.body)
+            self.newline()
+            self.emit("return ")
+            ret_t = (
+              self._current_return_types[0]
+              if self._current_return_types
+              else None
+            )
+            self._emit_nested_opt_wrapped_py(
+              node.body, ret_t, copy_fixed_array=True
+            )
+            self._drain_pending_null_vars("None")
+
+          self.dedent()
 
       if caps:
         self.newline()
@@ -702,11 +757,8 @@ class PythonStmtLiftingMixin(_PythonTranspilerBase):
     )
 
     call_res = self.get_call_resolution(node)
-    if (
-      not call_res
-      or not call_res.var_param_slots
-      or self._is_export_callee(node)
-    ):
+    boxed_slots = self._get_boxed_var_param_slots(node)
+    if not call_res or not boxed_slots:
       return
 
     callee_t = self.get_inferred_type(node.callee)
@@ -738,7 +790,7 @@ class PythonStmtLiftingMixin(_PythonTranspilerBase):
     for idx, (arg, p_idx) in enumerate(
       zip(node.arguments, arg_slots, strict=False)
     ):
-      if p_idx in call_res.var_param_slots or self._contains_liftable_expr(
+      if p_idx in boxed_slots or self._contains_liftable_expr(
         arg.expr
       ):
         last_special = idx
@@ -749,7 +801,7 @@ class PythonStmtLiftingMixin(_PythonTranspilerBase):
       zip(node.arguments, arg_slots, strict=False)
     ):
       expr = arg.expr
-      if p_idx in call_res.var_param_slots:
+      if p_idx in boxed_slots:
         if isinstance(expr, MemberAccessNode):
           self._lift_match_expressions(expr.receiver)
         elif isinstance(expr, IndexExprNode):
