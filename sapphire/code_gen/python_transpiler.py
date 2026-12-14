@@ -352,6 +352,7 @@ class PythonTranspiler(
     self._current_return_types = []
     self._current_coro_yield_type = None
     self._mono_fn_bodies = {}
+    self._init_lowering_state()
 
     # 1. Output runtime preamble or shared runtime module import
     preamble = (
@@ -378,6 +379,7 @@ class PythonTranspiler(
 
     # 2. Collect impl block methods to attach to class definitions
     self._collect_struct_metadata(program, track_known_structs=False)
+    self._collect_unboxed_var_params(program)
     self._compute_slotted_structs(program)
 
     top_level_decls = []
@@ -1451,9 +1453,18 @@ class PythonTranspiler(
     export_ann = next(
       (a for a in func.annotations if a.name == "export"), None
     )
+    unboxed_names = (
+      self._get_method_unboxed_var_param_names(node, self._current_struct_name)
+      if self._current_struct_name
+      else set()
+    )
     if not export_ann:
       for p in func.parameters:
-        if p.name != "self" and getattr(p, "is_mutable", False):
+        if (
+          p.name != "self"
+          and getattr(p, "is_mutable", False)
+          and p.name not in unboxed_names
+        ):
           mangled_p = self._mangle_name(p.name)
           self._var_param_boxes[p.name] = mangled_p
           self._identifier_map[p.name] = f"{mangled_p}[0]"
@@ -1605,11 +1616,8 @@ class PythonTranspiler(
     from sapphire.semantics.types import FunctionType
 
     call_res = self.get_call_resolution(node)
-    if (
-      not call_res
-      or not call_res.var_param_slots
-      or self._is_export_callee(node)
-    ):
+    boxed_slots = self._get_boxed_var_param_slots(node)
+    if not call_res or not boxed_slots:
       return []
     callee_t = self.get_inferred_type(node.callee)
     param_names: list[str] = []
@@ -1629,7 +1637,7 @@ class PythonTranspiler(
       p_idx = idx
       if arg.name and param_names and arg.name in param_names:
         p_idx = param_names.index(arg.name)
-      if p_idx in call_res.var_param_slots:
+      if p_idx in boxed_slots:
         res.append(arg.expr)
     return res
 
@@ -1817,9 +1825,17 @@ class PythonTranspiler(
     export_ann = next(
       (a for a in node.annotations if a.name == "export"), None
     )
+    # Non-reassigned mutable container `var` parameters on module-private
+    # functions use the unboxed pass-by-reference ABI (eliminating `[x]` list
+    # box allocations and `p[0]` subscripting in CPython).
+    unboxed_names = self._unboxed_var_params_by_decl.get(id(node), set())
     if not export_ann:
       for p in node.parameters:
-        if p.name != "self" and getattr(p, "is_mutable", False):
+        if (
+          p.name != "self"
+          and getattr(p, "is_mutable", False)
+          and p.name not in unboxed_names
+        ):
           mangled_p = self._mangle_name(p.name)
           self._var_param_boxes[p.name] = mangled_p
           self._identifier_map[p.name] = f"{mangled_p}[0]"

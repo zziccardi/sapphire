@@ -4273,6 +4273,62 @@ func run(): String {
     exec(py_code, ns)
     self.assertEqual(ns["run"](), "FS2:480:true")  # type: ignore[operator]
 
+  def test_phase6_unboxed_var_container_params_in_python(self):
+    """Phase 6: Non-reassigned container var params skip [x] boxing in Python."""
+    from sapphire.semantics.type_checker import TypeChecker
+
+    code = """
+struct Box { var n: int = 0; }
+struct Worker { var total: int = 0; }
+impl Worker {
+  var func bump(var b: Box) {
+    b.n += 3;
+    self.total += b.n;
+  }
+  var func replace(var b: Box) {
+    b = Box { n = 99 };
+  }
+}
+
+func add_box(var b: Box) {
+  b.n += 2;
+}
+
+func add_int(var x: int) {
+  x += 5;
+}
+
+func run(): int {
+  var b = Box { n = 1 };
+  var w = Worker {};
+  add_box(b);
+  w.bump(b);
+  let before_replace = b.n + w.total;
+  w.replace(b);
+  var x = 10;
+  add_int(x);
+  return before_replace * 1000 + b.n + x;
+}
+"""
+    ast = ASTBuilder().visit(
+      SapphireParser(CommonTokenStream(SapphireLexer(InputStream(code)))).program()
+    )
+    tc = TypeChecker()
+    tc.check(ast)
+    self.assertEqual(tc.errors, [])
+    py_code = PythonTranspiler(semantic_context=tc.context).transpile(ast)
+    # Unboxed: add_box(b) and w.bump(b) have no [b] box and no b[0] inside add_box/bump
+    self.assertIn("add_box(b)", py_code)
+    self.assertIn("w.bump(b)", py_code)
+    # Boxed: add_int(x) and w.replace(b) still use [val] box
+    self.assertIn("[x]", py_code)
+    self.assertIn("[b]", py_code)
+    ns: dict[str, object] = {}
+    exec(py_code, ns)
+    # b.n: 1 -> +2 = 3 -> +3 = 6; w.total = 6; before_replace = 12;
+    # after replace: b.n = 99; x = 15 => 12*1000 + 99 + 15 = 12114
+    self.assertEqual(ns["run"](), 12114)  # type: ignore[operator]
+
 
 if __name__ == "__main__":
   unittest.main()

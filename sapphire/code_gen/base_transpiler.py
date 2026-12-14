@@ -685,10 +685,7 @@ class BaseTranspiler(BaseTranspilerLoweringMixin, BaseTranspilerRaiiMixin, ABC):
 
   def _call_has_var_param_slots(self, node: CallNode) -> bool:
     """Returns True if *node* passes at least one boxed `var` parameter."""
-    if self._is_export_callee(node):
-      return False
-    call_res = self.get_call_resolution(node)
-    return bool(call_res and call_res.var_param_slots)
+    return bool(self._get_boxed_var_param_slots(node))
 
   @contextmanager
   def bind_var_param_boxes(

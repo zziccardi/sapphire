@@ -702,11 +702,8 @@ class PythonStmtLiftingMixin(_PythonTranspilerBase):
     )
 
     call_res = self.get_call_resolution(node)
-    if (
-      not call_res
-      or not call_res.var_param_slots
-      or self._is_export_callee(node)
-    ):
+    boxed_slots = self._get_boxed_var_param_slots(node)
+    if not call_res or not boxed_slots:
       return
 
     callee_t = self.get_inferred_type(node.callee)
@@ -738,7 +735,7 @@ class PythonStmtLiftingMixin(_PythonTranspilerBase):
     for idx, (arg, p_idx) in enumerate(
       zip(node.arguments, arg_slots, strict=False)
     ):
-      if p_idx in call_res.var_param_slots or self._contains_liftable_expr(
+      if p_idx in boxed_slots or self._contains_liftable_expr(
         arg.expr
       ):
         last_special = idx
@@ -749,7 +746,7 @@ class PythonStmtLiftingMixin(_PythonTranspilerBase):
       zip(node.arguments, arg_slots, strict=False)
     ):
       expr = arg.expr
-      if p_idx in call_res.var_param_slots:
+      if p_idx in boxed_slots:
         if isinstance(expr, MemberAccessNode):
           self._lift_match_expressions(expr.receiver)
         elif isinstance(expr, IndexExprNode):
