@@ -1022,6 +1022,7 @@ class DeclarationPass:
       param_names=[p.name for p in decl.parameters],
       num_defaults=num_defaults,
       param_defaults=param_defaults,
+      ast_decl=decl,
     )
     checker.symbol_table.define(
       decl.name,

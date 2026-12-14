@@ -566,6 +566,7 @@ class TypeResolverMixin(_TypeCheckerBase):
           signature,
           member.modifier,
           impl_trait_name=trait_type.name if trait_type else None,
+          ast_decl=func_decl,
         )
 
         # Validate __del__ destructor and __init__ constructor
@@ -814,6 +815,7 @@ class TypeResolverMixin(_TypeCheckerBase):
           trait_member.modifier,
           is_trait_default=True,
           impl_trait_name=trait_type.name,
+          ast_decl=trait_member,
         )
         default_members.append(
           (decl.trait_name, m_name, trait_member.modifier, trait_member)
@@ -1896,13 +1898,22 @@ class TypeResolverMixin(_TypeCheckerBase):
 
   def _scan_lambda_capture_modes(
     self, lambda_node: LambdaNode
-  ) -> tuple[set[str], set[str]]:
-    """Returns `(mutated_captures, read_captures)` for outer variables in
-    *lambda_node*.
+  ) -> tuple[set[str], set[str], set[str]]:
+    """Returns `(mutated_captures, read_captures, value_read_captures)` for
+    outer variables in *lambda_node*.
+
+    `read_captures` tracks reference-type outer variables (for borrow/arena
+    checks). `value_read_captures` tracks non-global value-type outer variables
+    (primitives, enums, local closures) so codegen hoisting passes know whether
+    the lambda depends on any enclosing local lexical scope.
     """
     local_names: set[str] = {p.name for p in lambda_node.parameters}
     mutated: set[str] = set()
     read: set[str] = set()
+    value_reads: set[str] = set()
+    root_scope = self.symbol_table.current_scope
+    while root_scope.parent is not None:
+      root_scope = root_scope.parent
     collection_mutators = {
       "push",
       "pop",
@@ -2058,6 +2069,8 @@ class TypeResolverMixin(_TypeCheckerBase):
           if isinstance(sym, VariableSymbol):
             if ArenaChecker.is_reference_type(sym.symbol_type):
               read.add(sym.name)
+            elif root_scope.symbols.get(sym.name) is not sym:
+              value_reads.add(sym.name)
             mutated.update(sym.closure_mutated_captures)
             read.update(sym.closure_read_captures)
         return
@@ -2069,4 +2082,5 @@ class TypeResolverMixin(_TypeCheckerBase):
 
     walk(lambda_node.body)
     read -= mutated
-    return (mutated, read)
+    value_reads -= mutated | read
+    return (mutated, read, value_reads)

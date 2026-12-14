@@ -4239,6 +4239,40 @@ class TestPhase5PythonFixes(unittest.TestCase):
     self.assertEqual(pt._line_map.get(y_lineno), 2)
     self.assertEqual(pt._line_map.get(z_lineno), 3)
 
+  def test_export_var_struct_param_mutates_in_place(self):
+    """Phase 4: @export function with var struct param mutates host and Sapphire objects in place."""
+    from sapphire.semantics.type_checker import TypeChecker
+
+    code = """
+struct WinCfg { var title: String = ""; var width: int = 0; }
+struct Cfg { var window: WinCfg = WinCfg {}; var console: bool = false; }
+
+@export
+func configure(var t: Cfg) {
+  t.window.title = "FS2";
+  t.window.width = 480;
+  t.console = true;
+}
+
+func run(): String {
+  var c = Cfg {};
+  configure(c);
+  return f"{c.window.title}:{c.window.width}:{c.console}";
+}
+"""
+    ast = ASTBuilder().visit(
+      SapphireParser(CommonTokenStream(SapphireLexer(InputStream(code)))).program()
+    )
+    tc = TypeChecker()
+    tc.check(ast)
+    self.assertEqual(tc.errors, [])
+    py_code = PythonTranspiler(semantic_context=tc.context).transpile(ast)
+    self.assertIn("def configure(t):", py_code)
+    self.assertNotIn("t[0]", py_code)
+    ns: dict[str, object] = {}
+    exec(py_code, ns)
+    self.assertEqual(ns["run"](), "FS2:480:true")  # type: ignore[operator]
+
 
 if __name__ == "__main__":
   unittest.main()

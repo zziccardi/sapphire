@@ -32,7 +32,12 @@ automatically imports that host module and binds it to the Sapphire identifier.
 
 * **Host callbacks**: Placing `@export("love.update")` on a top-level function
   emits `function love.update(dt) ... end` directly in Lua, registering it as
-  an engine callback with zero trampoline overhead.
+  an engine callback with zero trampoline overhead. Concrete, non-optional
+  mutable containers (`struct` non-proto, `[T]`, `[K: V]`) may be passed as
+  `var` parameters (such as `@export("love.conf") func conf(var t: LoveConfig)`)
+  when mutated in place without reassigning the parameter binding itself;
+  primitive, optional, generic, or reassigned `var` parameters are rejected
+  because host callers do not supply Sapphire reference boxes.
 * **Trait method aliasing**: Placing `@export("draw")` on a trait method
   lets Sapphire expose clean, strongly typed overloads that all compile down to
   the same host API name.

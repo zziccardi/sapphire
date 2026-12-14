@@ -610,6 +610,56 @@ class TestSymbolTable(unittest.TestCase):
     self.assertFalse(t_param.is_compatible(OptionalType(u_param)))
     self.assertTrue(t_param.is_compatible(ErrorType()))
 
+  def test_struct_method_ast_decl_populated(self):
+    """Phase 2: StructMethod.ast_decl is populated for impl, default trait, and generic methods."""
+    from antlr4 import CommonTokenStream, InputStream
+
+    from sapphire.parser.ast import FuncDeclNode, TraitMemberNode
+    from sapphire.parser.ast_builder import ASTBuilder
+    from sapphire.parser.gen.SapphireLexer import SapphireLexer
+    from sapphire.parser.gen.SapphireParser import SapphireParser
+    from sapphire.semantics.type_checker import TypeChecker
+
+    code = """
+    trait Greet {
+      func greet(): int { return 1; }
+    }
+    struct Plain { var x: int = 0; }
+    impl Plain {
+      func inc(): int { return self.x + 1; }
+    }
+    impl Greet for Plain {}
+
+    struct Box<T> { var v: T; }
+    impl<T> Box<T> {
+      func get(): T { return self.v; }
+    }
+    impl<T> Greet for Box<T> {}
+
+    func main(): int {
+      let b = Box<int> { v = 7 };
+      return b.get() + b.greet();
+    }
+    """
+    lexer = SapphireLexer(InputStream(code))
+    parser = SapphireParser(CommonTokenStream(lexer))
+    ast = ASTBuilder().visit(parser.program())
+    checker = TypeChecker()
+    checker.check(ast)
+    self.assertEqual(checker.errors, [])
+
+    plain = checker.symbol_table.lookup_type("Plain")
+    self.assertIsInstance(plain, StructType)
+    assert isinstance(plain, StructType)
+    self.assertIsInstance(plain.methods["inc"].ast_decl, FuncDeclNode)
+    self.assertIsInstance(plain.methods["greet"].ast_decl, TraitMemberNode)
+
+    mono_box = checker.symbol_table.lookup_type("Box__int")
+    self.assertIsInstance(mono_box, StructType)
+    assert isinstance(mono_box, StructType)
+    self.assertIsInstance(mono_box.methods["get"].ast_decl, FuncDeclNode)
+    self.assertIsInstance(mono_box.methods["greet"].ast_decl, TraitMemberNode)
+
 
 if __name__ == "__main__":
   unittest.main()

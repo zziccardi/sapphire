@@ -825,6 +825,7 @@ class GenericsChecker:
                 impl_trait_name=(
                   raw_trait_type.name if raw_trait_type is not None else None
                 ),
+                ast_decl=func_decl,
               )
               if hasattr(checker, "_register_monomorphized_global_accesses"):
                 checker._register_monomorphized_global_accesses(
@@ -882,6 +883,7 @@ class GenericsChecker:
                   def_member.modifier,
                   is_trait_default=True,
                   impl_trait_name=raw_trait_type.name,
+                  ast_decl=def_member,
                 )
                 default_members.append(
                   (

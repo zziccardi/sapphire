@@ -1026,16 +1026,19 @@ class ExprVisitorMixin(_TypeCheckerBase):
     self.context.stack_borrow_symbols[node] = self._scan_lambda_stack_borrows(
       node
     )
-    mut_caps, read_caps = self._scan_lambda_capture_modes(node)
+    mut_caps, read_caps, value_read_caps = self._scan_lambda_capture_modes(node)
     cap_types: dict[str, Type] = {}
-    for cap_name in read_caps | mut_caps:
+    for cap_name in read_caps | mut_caps | value_read_caps:
       cap_sym = self.symbol_table.lookup(cap_name)
       if isinstance(cap_sym, VariableSymbol):
         cap_types[cap_name] = cap_sym.symbol_type
     self.context.record_closure_captures(
       node,
       ClosureCaptures(
-        read=read_caps, mutated=mut_caps, captured_types=cap_types
+        read=read_caps,
+        mutated=mut_caps,
+        value_reads=value_read_caps,
+        captured_types=cap_types,
       ),
     )
     return FunctionType(

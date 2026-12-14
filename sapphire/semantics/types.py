@@ -539,13 +539,14 @@ class StructMethod:
     modifier: str | None,
     is_trait_default: bool = False,
     impl_trait_name: str | None = None,
+    ast_decl: Any | None = None,
   ):
     self.name = name
     self.method_type = method_type
     self.modifier = modifier  # 'static', 'var', or None
     self.is_trait_default = is_trait_default
     self.impl_trait_name = impl_trait_name
-    self.ast_decl: Any | None = None
+    self.ast_decl: Any | None = ast_decl
 
 
 class GenericTypeParameter(Type):

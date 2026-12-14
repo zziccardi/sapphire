@@ -660,8 +660,28 @@ class BaseTranspiler(BaseTranspilerRaiiMixin, ABC):
   def _lifted_multi_calls(self, value: dict[int, tuple[str, int]]) -> None:
     self.state.lifted_multi_calls = value
 
+  def _is_export_callee(self, node: CallNode) -> bool:
+    """Returns True if *node* calls an `@export` function or method.
+
+    `@export` functions use the unboxed host ABI for allowed mutable container
+    `var` parameters (no 1-element reference box).
+    """
+    from sapphire.semantics.types import FunctionType
+
+    callee_t = self.get_inferred_type(node.callee)
+    if not isinstance(callee_t, FunctionType):
+      return False
+    ast_decl = callee_t.ast_decl
+    if ast_decl is None:
+      return False
+    return any(
+      a.name == "export" for a in getattr(ast_decl, "annotations", ())
+    )
+
   def _call_has_var_param_slots(self, node: CallNode) -> bool:
     """Returns True if *node* passes at least one boxed `var` parameter."""
+    if self._is_export_callee(node):
+      return False
     call_res = self.get_call_resolution(node)
     return bool(call_res and call_res.var_param_slots)
 

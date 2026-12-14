@@ -60,6 +60,9 @@ class TestSemanticContext(unittest.TestCase):
     self.assertIsNone(ctx.get_closure_captures(lam))
     ctx.record_closure_captures(lam, caps)
     self.assertEqual(ctx.get_closure_captures(lam), caps)
+    self.assertTrue(caps.has_local_captures)
+    self.assertFalse(ClosureCaptures().has_local_captures)
+    self.assertTrue(ClosureCaptures(value_reads={"offset"}).has_local_captures)
 
     match_node = MatchExprNode(IdentifierNode("x"), [])
     self.assertFalse(ctx.is_exhaustive_match(None))

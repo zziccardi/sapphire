@@ -4264,6 +4264,106 @@ class TestLuaPreReleaseBugFixes(unittest.TestCase):
     self.assertIn("mt.__is_some", LUA_RUNTIME_PREAMBLE)
     self.assertNotIn("_getmetatable(orig) == _COW_MT", LUA_RUNTIME_PREAMBLE)
     self.assertNotIn("if mt == Arena then", LUA_RUNTIME_PREAMBLE)
+    self.assertNotIn("== _SOME_MT", LUA_RUNTIME_PREAMBLE)
+
+  def test_structural_is_some_in_string_and_scalar_formatters(self):
+    """Phase 1: _sapphire_string_from and _sp_format_scalar unwrap foreign __is_some wrappers."""
+    from sapphire.code_gen.lua_runtime import LUA_RUNTIME_PREAMBLE
+
+    lua_bin = (
+      shutil.which("lua")
+      or shutil.which("luajit")
+      or shutil.which("lua5.1")
+      or shutil.which("lua5.4")
+    )
+    if not lua_bin:
+      self.skipTest("Lua interpreter not found on PATH")
+
+    script = (
+      LUA_RUNTIME_PREAMBLE
+      + "\n"
+      + """
+local foreign_mt = { __is_some = true }
+local foreign_num = setmetatable({ v = 42 }, foreign_mt)
+local foreign_str = setmetatable({ v = "hi" }, foreign_mt)
+local nested_none = setmetatable({ v = _SP_NONE }, foreign_mt)
+print(_SP_RT._sapphire_string_from(foreign_num))
+print(_SP_RT._sapphire_string_from(nested_none))
+print(_SP_RT._sapphire_format_collection({ foreign_num, foreign_str }, "a"))
+"""
+    )
+    res = subprocess.run(
+      [lua_bin, "-"],
+      input=script,
+      text=True,
+      capture_output=True,
+      check=True,
+    )
+    self.assertEqual(res.stdout.strip().splitlines(), ["42", "None", "[42, 'hi']"])
+
+  def test_closure_captures_value_reads_and_lambda_hoisting(self):
+    """Phase 3: ClosureCaptures.value_reads drives hoisting accurately for loops, bindings, locals, and globals."""
+    code = """
+let GLOBAL_OFFSET: int = 100;
+
+func run(): int {
+  let local_offset: int = 10;
+  let add_global = (x: int) -> x + GLOBAL_OFFSET;
+  let add_local = (x: int) -> x + local_offset;
+  let sum_range = (n: int) -> int {
+    var acc = 0;
+    for i in range(n) {
+      acc += i;
+    }
+    return acc;
+  };
+  let unwrap_or_zero = (opt: int?) -> int {
+    if let v ?= opt {
+      return v;
+    }
+    return 0;
+  };
+  return add_global(1) + add_local(2) + sum_range(5) + unwrap_or_zero(3);
+}
+func main() {
+  print(f"{run()}");
+}
+"""
+    lua = self._transpile_checked(code)
+    # add_global, sum_range, and unwrap_or_zero are capture-free -> hoisted;
+    # add_local captures local_offset (value_reads) -> NOT hoisted.
+    self.assertIn("_sp_fn_1 = function(", lua)
+    self.assertIn("_sp_fn_2 = function(", lua)
+    self.assertIn("_sp_fn_3 = function(", lua)
+    self.assertNotIn("_sp_fn_4 = function(", lua)
+    out = self._run_sp(code)
+    self.assertEqual(out.strip(), "126")
+
+  def test_export_var_struct_param_mutates_in_place(self):
+    """Phase 4: @export function with var struct param mutates host and Sapphire tables in place."""
+    code = """
+struct WinCfg { var title: String = ""; var width: int = 0; }
+struct Cfg { var window: WinCfg = WinCfg {}; var console: bool = false; }
+
+@export
+func configure(var t: Cfg) {
+  t.window.title = "FS2";
+  t.window.width = 480;
+  t.console = true;
+}
+
+func main() {
+  var c = Cfg {};
+  configure(c);
+  print(f"{c.window.title}:{c.window.width}:{c.console}");
+}
+"""
+    lua = self._transpile_checked(code)
+    self.assertIn("function configure(t)", lua)
+    self.assertIn("configure(c)", lua)
+    self.assertNotIn("local _vb_1 = {c}", lua)
+    out = self._run_sp(code)
+    self.assertEqual(out.strip(), "FS2:480:true")
 
   def test_cli_runtime_module_and_emit_runtime_only(self):
     """Phase 1: CLI --runtime-module and --emit-runtime-only build flags."""

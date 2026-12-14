@@ -1,6 +1,6 @@
 """Declaration and block AST visitor methods for TypeChecker."""
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sapphire.parser.ast import (
   ASTNode,
@@ -287,21 +287,108 @@ class DeclVisitorMixin(_TypeCheckerBase):
         out.append(ptype)
     return out
 
+  def _export_var_param_is_reassigned(
+    self, body: Any, param_name: str
+  ) -> bool:
+    """Returns True if *param_name* is directly reassigned or moved in *body*.
+
+    Host callbacks (`@export`) pass mutable containers directly by reference
+    without Sapphire's 1-element reference box, so field/index mutations
+    propagate back to the host caller, whereas rebinding the parameter itself
+    (`t = ...`) or moving it would be silently lost on the host side.
+    """
+    from dataclasses import fields as dataclass_fields
+
+    from sapphire.parser.ast import (
+      AssignmentNode,
+      ASTNode,
+      IdentifierNode,
+      MoveNode,
+    )
+
+    found = False
+
+    def _walk(cur: Any) -> None:
+      nonlocal found
+      if found or cur is None:
+        return
+      if isinstance(cur, AssignmentNode):
+        for target in cur.targets:
+          if isinstance(target, IdentifierNode) and target.name == param_name:
+            found = True
+            return
+          _walk(target)
+        for expr in cur.exprs:
+          _walk(expr)
+        return
+      if isinstance(cur, MoveNode):
+        if cur.name == param_name:
+          found = True
+          return
+      if isinstance(cur, list):
+        for item in cur:
+          _walk(item)
+        return
+      if isinstance(cur, ASTNode):
+        for f in dataclass_fields(cur):
+          v = getattr(cur, f.name)
+          if isinstance(v, (ASTNode, list)):
+            _walk(v)
+
+    _walk(body)
+    return found
+
   def _check_export_var_params(
     self,
     decl: FuncDeclNode | TraitMemberNode,
     kind_label: str = "function",
   ) -> None:
-    """Rejects explicit 'var' parameters on '@export' functions and methods
+    """Validates explicit 'var' parameters on '@export' functions and methods
     (LUA-12).
 
     Host callbacks invoke exported functions directly without Sapphire's boxed
-    'var' reference ABI. Mutable 'self' receivers ('var func') remain permitted.
+    'var' reference ABI. Mutable 'self' receivers ('var func') and concrete,
+    non-optional mutable container parameters (`struct` non-proto, `[T]`,
+    `{K: V}`) that are never directly reassigned inside the body are permitted
+    so callbacks like Love2D's `love.conf(var t: LoveConfig)` can mutate
+    host-provided tables in place.
     """
+    from sapphire.parser.ast import OptionalTypeNode
+    from sapphire.semantics.types import ArrayType, MapType
+
     if not any(a.name == "export" for a in decl.annotations):
       return
+    is_concrete_func = (
+      isinstance(decl, FuncDeclNode)
+      and not decl.type_params
+      and decl.body is not None
+    )
     for p in decl.parameters:
       if p.name != "self" and p.is_mutable:
+        if (
+          is_concrete_func
+          and p.param_type is not None
+          and not isinstance(p.param_type, OptionalTypeNode)
+        ):
+          # Resolve without emitting duplicate unknown-type diagnostics here;
+          # only concrete non-proto structs, arrays, and maps qualify.
+          saved_errors = len(self.errors)
+          ptype = self._resolve_type_node(p.param_type)
+          if len(self.errors) > saved_errors:
+            del self.errors[saved_errors:]
+            ptype = None
+          is_mut_container = isinstance(ptype, (ArrayType, MapType)) or (
+            isinstance(ptype, StructType) and not ptype.is_prototype
+          )
+          if is_mut_container:
+            if self._export_var_param_is_reassigned(decl.body, p.name):
+              self.error(
+                f"Cannot reassign 'var' parameter '{p.name}' in '@export' "
+                f"{kind_label} '{decl.name}': host callbacks mutate "
+                "containers in place without a Sapphire reference box.",
+                node=p,
+              )
+            continue
         self.error(
           f"Cannot use 'var' parameter '{p.name}' in '@export' {kind_label} "
           f"'{decl.name}': host callbacks cannot accept Sapphire 'var' "
@@ -373,7 +460,10 @@ class DeclVisitorMixin(_TypeCheckerBase):
           for trait_m_name, trait_sig in trait_type.methods.items():
             if trait_m_name not in struct_type.methods:
               struct_type.methods[trait_m_name] = StructMethod(
-                trait_m_name, trait_sig, None
+                trait_m_name,
+                trait_sig,
+                None,
+                ast_decl=trait_sig.ast_decl,
               )
         else:
           trait_type_map: dict[str, Type] = {}

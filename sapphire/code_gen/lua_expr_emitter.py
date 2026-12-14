@@ -990,86 +990,6 @@ class LuaExprMixin(_LuaTranspilerBase):
       self.visit(node.expr)
       self.emit(", nil, true)")
 
-  def _lambda_has_free_local_capture(self, node: LambdaNode) -> bool:
-    """Returns True if *node* references any identifier not bound inside the
-    lambda or at module top-level (e.g., `self`, outer parameters, or locals).
-    Used to guarantee module-scope lambda hoisting never breaks lexical capture.
-    """
-    from sapphire.parser.ast import (
-      ASTNode,
-      ForNode,
-      HeaderBindingNode,
-      VarDeclNode,
-    )
-
-    top_names = self._module_top_level_names
-
-    def _walk(cur: Any, bound: frozenset[str]) -> bool:
-      if cur is None:
-        return False
-      if isinstance(cur, IdentifierNode):
-        return cur.name not in bound and cur.name not in top_names
-      if isinstance(cur, MemberAccessNode):
-        return _walk(cur.receiver, bound)
-      if isinstance(cur, LambdaNode):
-        inner_bound = bound | frozenset(p.name for p in cur.parameters)
-        return _walk(cur.body, inner_bound)
-      if isinstance(cur, ForNode):
-        if _walk(cur.iterable, bound):
-          return True
-        loop_names = [
-          n for n in (cur.loop_var, cur.key_var, cur.val_var) if n
-        ]
-        inner_bound = bound | frozenset(loop_names)
-        return _walk(cur.block, inner_bound)
-      if isinstance(cur, BlockNode):
-        cur_bound = bound
-        for stmt in cur.statements:
-          if isinstance(stmt, VarDeclNode):
-            if _walk(stmt.exprs, cur_bound):
-              return True
-            cur_bound = cur_bound | frozenset(stmt.names)
-          else:
-            if _walk(stmt, cur_bound):
-              return True
-        return False
-      if isinstance(cur, HeaderBindingNode):
-        return _walk(cur.expr, bound)
-      if isinstance(cur, list):
-        return any(_walk(item, bound) for item in cur)
-      if isinstance(cur, ASTNode):
-        # Track header bindings (if let / guard let / while let) in condition
-        # scopes conservatively by adding their bound names to sibling branches.
-        extra: set[str] = set()
-        for k, v in cur.iter_fields():
-          if k.startswith("_"):
-            continue
-          if isinstance(v, HeaderBindingNode):
-            if _walk(v.expr, bound):
-              return True
-            for n in v.let_names or ([v.let_name] if v.let_name else []):
-              extra.add(n)
-            continue
-          if isinstance(v, list) and any(
-            isinstance(x, HeaderBindingNode) for x in v
-          ):
-            for x in v:
-              if isinstance(x, HeaderBindingNode):
-                if _walk(x.expr, bound | frozenset(extra)):
-                  return True
-                for n in x.let_names or ([x.let_name] if x.let_name else []):
-                  extra.add(n)
-              elif _walk(x, bound | frozenset(extra)):
-                return True
-            continue
-          if isinstance(v, (ASTNode, list)):
-            if _walk(v, bound | frozenset(extra)):
-              return True
-      return False
-
-    init_bound = frozenset(p.name for p in node.parameters)
-    return _walk(node.body, init_bound)
-
   def visit_LambdaNode(self, node: LambdaNode) -> None:
     from sapphire.code_gen.base_transpiler import is_coroutine_func
     from sapphire.semantics.types import (
@@ -1097,6 +1017,9 @@ class LuaExprMixin(_LuaTranspilerBase):
     # to module scope so LuaJIT executes a constant upvalue load (`UGET`)
     # instead of allocating a fresh closure (`NYI: bytecode FNEW`) on every
     # call/frame (e.g., `entries.sort(by = ...)` inside 60 FPS draw loops).
+    # `ClosureCaptures.has_local_captures` covers reference reads, mutations,
+    # and non-global value-type reads (`value_reads`), so semantic analysis is
+    # the single source of truth for hoisting eligibility.
     caps = (
       self.semantic_context.closure_captures.get(node)
       if self.semantic_context is not None
@@ -1108,10 +1031,8 @@ class LuaExprMixin(_LuaTranspilerBase):
       and self._in_function_depth > 0
       and self.semantic_context is not None
       and caps is not None
-      and not caps.read
-      and not caps.mutated
+      and not caps.has_local_captures
       and not self.semantic_context.stack_borrow_symbols.get(node)
-      and not self._lambda_has_free_local_capture(node)
     )
     if can_hoist:
       hoist_idx = len(self._hoisted_lambdas) + 1

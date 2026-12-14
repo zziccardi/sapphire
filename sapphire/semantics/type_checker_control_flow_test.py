@@ -1502,6 +1502,51 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
     }
     """)
 
+    # 6. Positive: `@export` with non-reassigned mutable struct/array/map `var` param allowed
+    self._check("""
+    struct WindowCfg { var title: String = ""; var width: int = 0; }
+    struct LoveCfg { var window: WindowCfg = WindowCfg {}; var console: bool = false; }
+
+    @export("love.conf")
+    func conf(var t: LoveCfg) {
+      t.window.title = "FS2";
+      t.window.width = 480;
+      t.console = true;
+    }
+
+    @export("fill_items")
+    func fill_items(var items: [int], var meta: [String: int]) {
+      items.push(1);
+      meta["a"] = 2;
+    }
+    """)
+
+    # 7. Negative: `@export` with `var` struct param that directly reassigns parameter is rejected
+    with self.assertRaises(SemanticError) as ctx_rebind:
+      self._check("""
+      struct Cfg { var x: int = 0; }
+      @export("reset_cfg")
+      func reset_cfg(var t: Cfg) {
+        t = Cfg { x = 1 };
+      }
+      """)
+    self.assertIn(
+      "Cannot reassign 'var' parameter 't' in '@export' function 'reset_cfg'",
+      str(ctx_rebind.exception),
+    )
+
+    # 8. Negative: `@export` with optional `var` struct param is rejected
+    with self.assertRaises(SemanticError) as ctx_opt:
+      self._check("""
+      struct Cfg { var x: int = 0; }
+      @export("maybe_cfg")
+      func maybe_cfg(var t: Cfg?) {}
+      """)
+    self.assertIn(
+      "Cannot use 'var' parameter 't' in '@export' function 'maybe_cfg'",
+      str(ctx_opt.exception),
+    )
+
 
 class TestControlFlowDiagnostics(TypeCheckerTestBase, unittest.TestCase):
   """Exercises rarely hit control-flow visitor diagnostics and branches."""
