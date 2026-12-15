@@ -10,6 +10,7 @@ from sapphire.parser.ast import (
   BinaryOpNode,
   CallNode,
   CopyNode,
+  ExprStmtNode,
   ForNode,
   FuncDeclNode,
   GuardStmtNode,
@@ -27,7 +28,9 @@ from sapphire.parser.ast import (
 )
 from sapphire.semantics.arena_checker import ArenaChecker
 from sapphire.semantics.symbol_table import (
+  ArrayType,
   CoroutineType,
+  FunctionType,
   MapType,
   NoneType,
   OptionalType,
@@ -587,3 +590,173 @@ def check_for_keys_values_allocation(checker: Any, node: ForNode) -> None:
       f"use 'for _, {var_name} in <map>' to iterate without allocating.",
       node=it,
     )
+
+
+def _extract_array_method_receiver(
+  checker: Any, expr: ASTNode | None, method_name: str
+) -> ASTNode | None:
+  """Returns `<arr>` if *expr* is `<arr>.<method_name>()` on an Array."""
+  if not (
+    isinstance(expr, CallNode)
+    and isinstance(expr.callee, MemberAccessNode)
+    and expr.callee.member == method_name
+    and not expr.callee.is_optional
+    and not expr.arguments
+  ):
+    return None
+  recv = expr.callee.receiver
+  recv_t = checker.node_types.get(recv)
+  while isinstance(recv_t, RefType):
+    recv_t = recv_t.inner_type
+  if not isinstance(recv_t, ArrayType):
+    return None
+  return recv
+
+
+def _extract_testing_size_check(
+  checker: Any, stmt: ASTNode
+) -> tuple[CallNode, str, bool, ASTNode] | None:
+  """Extracts `(call, member, is_fatal, array_expr)` for testing size checks."""
+  if not isinstance(stmt, ExprStmtNode) or not isinstance(stmt.expr, CallNode):
+    return None
+  call = stmt.expr
+  if not isinstance(call.callee, MemberAccessNode):
+    return None
+  callee_t = checker.node_types.get(call.callee)
+  if not (isinstance(callee_t, FunctionType) and callee_t.is_testing_assertion):
+    return None
+
+  member = call.callee.member
+  is_fatal = member.startswith("assert_")
+
+  if member in ("expect_eq", "assert_eq"):
+    value_args = [a.expr for a in call.arguments if a.name != "msg"]
+    for expr in value_args[:2]:
+      arr = _extract_array_method_receiver(checker, expr, "size")
+      if arr is not None:
+        return (call, member, is_fatal, arr)
+    return None
+
+  if member in ("expect_true", "assert_true"):
+    cond = next(
+      (a.expr for a in call.arguments if a.name == "cond"),
+      call.arguments[0].expr
+      if call.arguments and call.arguments[0].name is None
+      else None,
+    )
+    if isinstance(cond, BinaryOpNode):
+      if cond.op in (">", ">=", "=="):
+        arr = _extract_array_method_receiver(checker, cond.left, "size")
+        if arr is not None:
+          return (call, member, is_fatal, arr)
+      if cond.op in ("<", "<=", "=="):
+        arr = _extract_array_method_receiver(checker, cond.right, "size")
+        if arr is not None:
+          return (call, member, is_fatal, arr)
+    elif isinstance(cond, UnaryOpNode) and cond.op == "!":
+      arr = _extract_array_method_receiver(checker, cond.expr, "empty")
+      if arr is not None:
+        return (call, member, is_fatal, arr)
+    return None
+
+  if member in ("expect_false", "assert_false"):
+    cond = next(
+      (a.expr for a in call.arguments if a.name == "cond"),
+      call.arguments[0].expr
+      if call.arguments and call.arguments[0].name is None
+      else None,
+    )
+    arr = _extract_array_method_receiver(checker, cond, "empty")
+    if arr is not None:
+      return (call, member, is_fatal, arr)
+
+  return None
+
+
+def _subtree_contains_expr(node: Any, target: ASTNode) -> bool:
+  """Returns True if *node* contains a subexpression equal to *target*."""
+  if node is None:
+    return False
+  if isinstance(node, list):
+    return any(_subtree_contains_expr(item, target) for item in node)
+  if isinstance(node, ASTNode):
+    if _exprs_equal(node, target):
+      return True
+    for attr_name, value in node.iter_fields():
+      if attr_name.startswith("_"):
+        continue
+      if isinstance(value, (ASTNode, list)) and _subtree_contains_expr(
+        value, target
+      ):
+        return True
+  return False
+
+
+def _stmt_indexes_array(node: Any, arr_expr: ASTNode) -> bool:
+  """Returns True if *node* indexes *arr_expr* without a nested length guard."""
+  if node is None:
+    return False
+  if isinstance(node, list):
+    return any(_stmt_indexes_array(item, arr_expr) for item in node)
+  if isinstance(node, (FuncDeclNode, LambdaNode)):
+    return False
+  if isinstance(node, IfNode):
+    # Skip branches explicitly guarded by a condition referencing `arr_expr`
+    # (e.g. `if arr.size() > 0 { ... arr[0] ... }`).
+    if _subtree_contains_expr(node.condition, arr_expr):
+      return _stmt_indexes_array(node.condition, arr_expr)
+  if isinstance(node, IndexExprNode) and _exprs_equal(node.array, arr_expr):
+    return True
+  if isinstance(node, ASTNode):
+    for attr_name, value in node.iter_fields():
+      if attr_name.startswith("_"):
+        continue
+      if isinstance(value, (ASTNode, list)) and _stmt_indexes_array(
+        value, arr_expr
+      ):
+        return True
+  return False
+
+
+def check_block_test_size_before_index(
+  checker: Any, stmts: Sequence[ASTNode]
+) -> None:
+  """Warns when a non-fatal `expect_*` checks array length before indexing."""
+  for idx, stmt in enumerate(stmts):
+    size_check = _extract_testing_size_check(checker, stmt)
+    if size_check is None:
+      continue
+    call_node, member, is_fatal, arr_expr = size_check
+    if is_fatal:
+      continue
+
+    for later in stmts[idx + 1 :]:
+      if isinstance(later, AssignmentNode) and any(
+        _exprs_equal(tgt, arr_expr) for tgt in later.targets
+      ):
+        break
+      later_check = _extract_testing_size_check(checker, later)
+      if (
+        later_check is not None
+        and later_check[2]
+        and _exprs_equal(later_check[3], arr_expr)
+      ):
+        break
+      if _stmt_indexes_array(later, arr_expr):
+        fatal_member = "assert_" + member[len("expect_") :]
+        recv_prefix = (
+          f"{call_node.callee.receiver.name}."
+          if isinstance(call_node.callee, MemberAccessNode)
+          and isinstance(call_node.callee.receiver, IdentifierNode)
+          else ""
+        )
+        checker.warning(
+          f"Non-fatal '{member}' checks array length before indexing; "
+          "subsequent indexing may panic out of bounds if the check fails.",
+          node=call_node,
+          hint=(
+            f"Use '{recv_prefix}{fatal_member}(...)' for length "
+            "preconditions before indexing."
+          ),
+        )
+        break

@@ -474,6 +474,93 @@ class TestLintsIntegration(unittest.TestCase):
     self.assertEqual(checker_mut.errors, [])
     self.assertEqual(checker_mut.warnings, [])
 
+  def test_non_fatal_expect_size_before_index_warns(self):
+    code = """
+    import std.testing;
+
+    struct SampleTest {}
+
+    impl testing.TestCase for SampleTest {
+      @test
+      func test_expect_eq_size_before_index() {
+        let items = [10, 20];
+        self.expect_eq(items.size(), 2);
+        self.expect_eq(items[0], 10);
+      }
+
+      @test
+      func test_reversed_and_comparison_and_empty() {
+        let values = [1, 2];
+        testing.expect_eq(2, values.size());
+        let first = values[0];
+        self.expect_true(values.size() >= 1);
+        let second = values[1];
+        self.expect_true(0 < values.size());
+        self.expect_eq(values[0], first + second - 2);
+        self.expect_false(values.empty());
+        let third = values[0];
+        self.expect_true(!values.empty());
+        self.expect_eq(values[1], third + 1);
+      }
+    }
+    """
+    checker = _check_code(code)
+    self.assertEqual(checker.errors, [])
+    self.assertEqual(len(checker.warnings), 6)
+    self.assertIn("self.assert_eq", checker.warnings[0])
+    self.assertIn("testing.assert_eq", checker.warnings[1])
+    self.assertIn("self.assert_true", checker.warnings[2])
+    self.assertIn("self.assert_true", checker.warnings[3])
+    self.assertIn("self.assert_false", checker.warnings[4])
+    self.assertIn("self.assert_true", checker.warnings[5])
+
+  def test_non_fatal_expect_size_before_index_no_false_positives(self):
+    code = """
+    import std.testing;
+
+    struct SafeTest {}
+
+    impl testing.TestCase for SafeTest {
+      @test
+      func test_safe_patterns() {
+        var items = [10, 20];
+        self.assert_eq(items.size(), 2);
+        self.expect_eq(items[0], 10);
+
+        // No subsequent indexing -> no warning.
+        let unindexed = [1, 2, 3];
+        self.expect_eq(unindexed.size(), 3);
+
+        // Intervening fatal assert_eq -> no warning.
+        let guarded = [5, 6];
+        self.expect_eq(guarded.size(), 2);
+        self.assert_eq(guarded.size(), 2);
+        self.expect_eq(guarded[0], 5);
+
+        // Guarded if branch -> no warning.
+        let checked = [7];
+        self.expect_eq(checked.size(), 1);
+        if checked.size() >= 1 {
+          self.expect_eq(checked[0], 7);
+        }
+
+        // Reassigned before indexing -> no warning.
+        self.expect_eq(items.size(), 2);
+        items = [99];
+        self.assert_eq(items.size(), 1);
+        self.expect_eq(items[0], 99);
+
+        // Map `.size()` before map indexing -> no warning.
+        let scores = {"a": 1};
+        self.expect_eq(scores.size(), 1);
+        self.expect_eq(scores["a"], 1);
+      }
+    }
+    """
+    checker = _check_code(code)
+    self.assertEqual(checker.errors, [])
+    self.assertEqual(checker.warnings, [])
+
 
 if __name__ == "__main__":
   unittest.main()

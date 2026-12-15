@@ -210,18 +210,27 @@ modules, samples, and Sapphire source files should adhere to these guidelines.
 
 * **Variables & fields**: All variable names, parameters, and struct/proto
   fields—including function-typed variables and callbacks (`on_click`,
-  `is_alive`)—should use `snake_case`. Avoid single-character identifiers
-  (prefer descriptive names like `val`, `text`, `event`, `hero`, `red`/`green`/
-  `blue`), except for obvious index loop variables (`i`, `j`) or `x`/`y` on
-  position structs when `col`/`row` are not clearer or more precise.
+  `is_alive`)—should use `snake_case`. Avoid single-character identifiers and
+  avoid omitting letters in identifier names (prefer full, descriptive words
+  like `context` over `ctx`, `value` over `val`, `text`, `event`, `hero`,
+  `red`/`green`/`blue`), except for obvious index loop variables (`i`, `j`) or
+  `x`/`y` on position structs when `col`/`row` are not clearer or more precise.
+  When a descriptive variable, parameter, or field name would collide with an
+  imported module name, alias the import with `_lib` (e.g.,
+  `import context as context_lib;`). Prefer American English spelling (e.g.,
+  `is_canceled` over `is_cancelled`).
 * **Booleans & predicates**: Prefix boolean bindings, fields, and predicate
-  functions/methods with `is_`, `has_`, or clear adjectival stems (e.g.,
-  `is_active`, `is_open`, `has_path_to`).
-* **Functions & methods**: Built-in and user-defined Sapphire functions and
-  methods should use `snake_case`. Avoid `PascalCase` function names, which can
-  collide with type names in Sapphire's shared per-scope identifier namespace.
-  Foreign `camelCase` or `PascalCase` method names should appear only on
-  `@extern` / `@export` host FFI bindings mirroring external APIs.
+  functions/methods with `is_`, `are_`, `has_`, `did_`, or `should_` so
+  boolean state is visually distinct from imperative methods (e.g.,
+  `is_active`, `is_canceled`, `are_inputs_allowed`, `has_path_to`,
+  `did_arrive`, `did_turn_end`, `should_show_danger_zone`).
+* **Functions & methods**: User-defined Sapphire functions and methods may use
+  either `snake_case` or `PascalCase` provided a project is consistent
+  (standard library and built-in functions use `snake_case`; when using
+  `PascalCase`, take care not to collide with type names in Sapphire's shared
+  per-scope identifier namespace). Foreign `camelCase` or `PascalCase` method
+  names may also appear on `@extern` / `@export` host FFI bindings mirroring
+  external APIs.
 * **Types**:
   * **Primitive types**: Lowercase naming (e.g., `int`, `float`, `bool`, `none`,
     `void`).
@@ -235,12 +244,12 @@ modules, samples, and Sapphire source files should adhere to these guidelines.
   * **Generic type parameters**: Single uppercase letters (`T`, `K`, `V`).
 * **Constants**: Global or compile-time constant expressions should use
   `SCREAMING_SNAKE_CASE` (e.g., `MAX_SPEED`).
-* **Enum values & backing types**: Prefer `PascalCase` for enum variants
-  (`Direction.North`, `HttpStatus.NotFound`). `SCREAMING_SNAKE_CASE` may be
-  used when matching external domain constants, provided casing is kept
-  consistent. Prefer implicit `int`-backed `enum`s by default, reserving
-  explicit `String`-backed `enum`s for external, host-interop, or serialization
-  boundaries (e.g. Love2D, Tiled, JSON).
+* **Enum values & backing types**: Either `PascalCase` (`Direction.North`,
+  `HttpStatus.NotFound`) or `SCREAMING_SNAKE_CASE` (`Direction.NORTH`,
+  `HttpStatus.NOT_FOUND`) is acceptable for enum variants provided casing is
+  kept consistent across the project. Prefer implicit `int`-backed `enum`s by
+  default, reserving explicit `String`-backed `enum`s for external,
+  host-interop, or serialization boundaries (e.g. Love2D, Tiled, JSON).
 * **Modules & test suites**: Module filenames use `snake_case.sp`. Unit test
   files use `*_test.sp`, `testing.TestCase` structs end in `Test`
   (e.g. `MathTest`), and all test methods or standalone test functions

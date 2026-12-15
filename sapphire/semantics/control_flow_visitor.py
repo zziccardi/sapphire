@@ -36,6 +36,7 @@ from sapphire.semantics.borrow_checker import BorrowChecker
 from sapphire.semantics.collection_checker import CollectionChecker
 from sapphire.semantics.lints import (
   check_block_copy_writeback_antipatterns,
+  check_block_test_size_before_index,
   check_for_keys_values_allocation,
   check_guard_contains_access,
   check_if_contains_access,
@@ -2119,6 +2120,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         if isinstance(stmt, GuardStmtNode):
           check_guard_contains_access(self, stmt, stmts[s_idx + 1 :])
       check_block_copy_writeback_antipatterns(self, stmts)
+      check_block_test_size_before_index(self, stmts)
     finally:
       if pushed_count > 0:
         del self._active_unwrap_freezes[
