@@ -14,13 +14,18 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 | [Generic trait bounds](#generic-trait-bounds) | Approved (needs RFC) | Post-0.1 |
 | [Generic trait methods](#generic-trait-methods) | Deferred (needs RFC) | Post-0.1 |
 | [Concrete `impl` specialization (`impl Box<int>`)](#concrete-impl-specialization-impl-boxint) | Deferred (needs RFC) | Post-0.1 |
-| [Move-only traits (`@move_only trait`)](#move-only-traits-move_only-trait) | Deferred (needs RFC) | Post-0.1 |
+| [Move-only traits (`Trait` move-only by default vs. `@move_only trait`)](#move-only-traits) | Leaning approved (needs RFC) | Post-0.1 |
 | [Operator overloading](#operator-overloading) | Deferred (not planned) | Post-0.1 (if revisited) |
 | [Tagged sum types (`union`)](#tagged-sum-types-union) | Leaning approved (needs RFC) | Post-0.1 |
 | [Leading-underscore privacy (`_field`) and `__init__`](#leading-underscore-privacy-_field-and-__init__) | Proposal (uncommitted) | Post-0.1 |
 | [Value-type struct map and set keys](#value-type-struct-map-and-set-keys) | Deferred (needs RFC) | Post-0.1 |
 | [Composite tuple map keys](#composite-tuple-map-keys) | Rejected | Never |
 | [In-place `if var` and `guard var` collection and optional borrows](#in-place-if-var-and-guard-var-collection-and-optional-borrows) | Approved (needs RFC) | Post-0.1 |
+| [Zero-allocation lowering for `map.keys()` and `map.values()` loops](#zero-allocation-lowering-for-mapkeys-and-mapvalues-loops) | Approved (needs RFC) | Post-0.1 |
+| [Lazy map upsert (`or_insert`)](#lazy-map-upsert-or_insert) | Proposal (needs RFC) | Post-0.1 |
+| [Opaque `@extern` host handles](#opaque-extern-host-handles) | Proposal (needs RFC) | Post-0.1 |
+| [Explicit `copy` on coalescing `??` over borrows](#explicit-copy-on-coalescing--over-borrows) | Proposal (uncommitted) | Post-0.1 |
+| [AOT UTF-8 string scanning (`chars()` and byte cursors)](#aot-utf-8-string-scanning-chars-and-byte-cursors) | Proposal (needs design) | Post-0.1 |
 | [Optional ownership extraction (`opt.take()`)](#optional-ownership-extraction-opttake) | Approved (needs RFC) | Post-0.1 |
 | [Consuming parameters and consuming optional unwraps](#consuming-parameters-and-consuming-optional-unwraps) | Approved (needs RFC) | Post-0.1 |
 | [Static partial field moves and move-only local borrows](#static-partial-field-moves-and-move-only-local-borrows) | Deferred (needs RFC) | Post-0.1 |
@@ -114,21 +119,34 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   rules, coherence checks, and method-resolution precedence between generic and
   specialized `impl` blocks can be specified cleanly in one RFC.
 
-### Move-only traits (`@move_only trait`)
+### Move-only traits
 
-* **Status**: Deferred (post-0.1, needs dedicated RFC).
+* **Status**: Leaning approved (post-0.1, needs dedicated RFC).
 * **Context**: In `0.1`, trait values are copyable via explicit `copy` and
   cannot erase move-only ownership: implementing a `trait` for a move-only
   `struct` (defining `__del__()` or holding `Ref<T>`, `Arena`, or
   `Coroutine<T>`) is rejected at compile time so trait-typed bindings never
   cause duplicate destruction. Callers needing polymorphism over move-only
-  types use generic `<T>` functions or compose a copyable trait-implementing
-  buffer field inside the RAII wrapper struct.
-* **Decision**: Defer opt-in move-only traits (mirroring `@arena_safe`) until
-  post-0.1 to avoid adding new trait annotations ahead of `0.1` stabilization.
-  When revisited, `@move_only trait` would allow move-only RAII implementors
-  while making values of that trait type strictly move-only (rejecting `copy`
-  and requiring explicit `move` for ownership transfer).
+  types (such as game states holding `Coroutine?` fields) currently use generic
+  `<T>` functions, fake `__copy__()` hooks, or `SharedRef` wrappers.
+* **Design options**:
+  1. **Move-only erased `Trait` values by default (Recommended — zero new
+     annotations)**: Make type-erased `Trait` values move-only by default in
+     post-`0.1`. Any struct (including RAII / `Coroutine?` structs) can then
+     implement any `trait` without new annotations. Copying a *concrete*
+     copyable struct *before* trait coercion (`EventData { initiator = copy
+     player }`) continues to work unchanged; only copying an already-erased
+     `Trait`-typed variable (`let b = copy entity;`) is rejected unless the
+     trait explicitly defines a copy method. This avoids annotation bloat and
+     preserves separate compilation in native AOT (no whole-program copyability
+     analysis).
+  2. **Additive `@move_only trait` fallback**: Mirror `@arena_safe trait` so
+     only annotated traits allow move-only implementors and reject `copy` on
+     erased values—useful only if strict `0.1` backwards compatibility on
+     copying erased `Trait` values outweighs adding another trait annotation.
+* **Decision**: Defer ahead of `0.1` stabilization; pair with
+  [Generic trait bounds](#generic-trait-bounds) (`<T: Trait>`) in a dedicated
+  post-`0.1` RFC, keeping `Dynamic<Trait>` in Phase 2.
 
 ### Operator overloading
 
@@ -314,6 +332,73 @@ post-`0.1`, or the Phase 2 native AOT compiler.
     lifetimes across structs, cross-object state continues to use handles/IDs
     paired with scoped `if var` borrows, arena-backed `proto` handles, or
     `Ref<T>`/`SharedRef<T>`.
+
+### Zero-allocation lowering for `map.keys()` and `map.values()` loops
+
+* **Status**: Approved (post-0.1, needs dedicated RFC).
+* **Context**: Writing `for k in map.keys() { ... }` or `for v in map.values()
+  { ... }` allocates a temporary snapshot array before iterating, even when the
+  loop body never structurally mutates `map`. In `0.1`, a semantic lint warns
+  on non-mutating `.keys()` / `.values()` loops and recommends `for k, _ in
+  map` / `for _, v in map`.
+* **Decision**: Automatically lower `for k in map.keys() { ... }` to
+  `for k, _ in map { ... }` and `for v in map.values() { ... }` to
+  `for _, v in map { ... }` across Lua, Python, and native LLVM AOT whenever
+  static analysis proves the loop body does not structurally mutate or alias
+  `map`, while preserving snapshot-array semantics when the body *does* mutate
+  `map` (such as removing keys during iteration).
+
+### Lazy map upsert (`or_insert`)
+
+* **Status**: Proposal (post-0.1, needs dedicated RFC).
+* **Context**: Updating nested maps (such as spatial grids `[int: [int: T]]`)
+  in place currently requires an `if var row ?= map.get(y) { ... } else {
+  map[y] = ...; }` branch to avoid copying the existing row via `map.get(y) ??
+  {}`. Introducing a Rust-style `map.get_or_insert_mut(y, {})` would conflict
+  with Sapphire's naming conventions (which avoid `_mut` suffixes in favor of
+  `var` and `in_place = true`), eagerly allocate `{}` on every hit, and imply
+  a returnable `&mut V` reference type.
+* **Decision**: Evaluate a compiler-recognized named-argument form
+  `if var row ?= map.get(y, or_insert = () -> {}) { row[x] = val; }` in a
+  post-`0.1` RFC. The lazy thunk allocates only on a missing key, reuses
+  Sapphire's `if var` container-freeze machinery, and requires no returnable
+  mutable references.
+
+### Opaque `@extern` host handles
+
+* **Status**: Proposal (post-0.1, needs dedicated RFC).
+* **Context**: Host engine resource handles (`Image`, `Quad`, `Canvas`, `Font`
+  in `lib.love2d.graphics`) are currently modeled as regular `trait`s (Tier 2),
+  forcing explicit `copy` at ~34 sites in `fs2` even though copying a host
+  userdata reference is $O(1)$ and aliases the underlying host object.
+* **Decision**: Reuse the existing `@extern` annotation on host handle
+  declarations (for example, `@extern trait Image { ... }`) to mark opaque
+  $O(1)$ reference-semantics host handles—adding **zero new annotations** and
+  keeping `copy` strictly reserved for allocating deep copies. Do **not** add a
+  `@trivial` annotation for user POD value structs (`Color`, `Rect`, `Vec2`):
+  scoped local borrows and implicit moves already minimize `copy` boilerplate
+  while keeping all user structs uniformly Tier 2.
+
+### Explicit `copy` on coalescing `??` over borrows
+
+* **Status**: Proposal (uncommitted, post-0.1).
+* **Context**: Expressions like `var row = map.get(y) ?? {};` cannot bind a
+  scoped borrow (the RHS is a fresh owned temporary) and therefore emit a value
+  copy on hits across both Lua and Python. In `0.1`, a semantic lint warns on
+  coalesce-copy-and-writeback patterns without breaking existing code.
+* **Decision**: Revisit whether `??` over borrowed Tier 2 views should require
+  explicit `copy` once [Lazy map upsert (`or_insert`)](#lazy-map-upsert-or_insert)
+  provides a concise zero-copy alternative.
+
+### AOT UTF-8 string scanning (`chars()` and byte cursors)
+
+* **Status**: Proposal (needs design, post-0.1).
+* **Context**: Sapphire `String` semantics (immutable UTF-8) need no language
+  change for the native AOT backend, but indexed codepoint access (`s[i]`) is
+  inherently $O(n)$ on UTF-8 byte slices.
+* **Decision**: Design a lightweight `chars()` iterator and/or byte-cursor
+  stdlib API for `String` so native AOT scanning loops run in $O(n)$ time
+  without accidental quadratic indexing.
 
 ### Optional ownership extraction (`opt.take()`)
 
