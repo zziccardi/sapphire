@@ -392,5 +392,7 @@ includes. In the initial release, Sapphire makes several explicit trade-offs:
   source maps, and `--dev` live hot-reloading.
 * [AI agents and human readability](ai_agents.md) — Explicit syntax,
   `sapphire check --json`, and honest trade-offs for agent workflows.
-* Language comparisons: [C++](cpp_comparison.md), [Lua](lua_comparison.md),
-  [Rust](rust_comparison.md), and [Swift](swift_comparison.md).
+* Language comparisons: [C++](cpp_comparison.md), [C#](csharp_comparison.md),
+  [Go](go_comparison.md), [Lua](lua_comparison.md),
+  [Python](python_comparison.md), [Rust](rust_comparison.md),
+  [Swift](swift_comparison.md), and [TypeScript](typescript_comparison.md).

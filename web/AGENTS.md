@@ -29,7 +29,8 @@
   `Lua` in marketing/UI copy.
 - **Nav, ordering & playground scope**: Keep top-level nav labels as nouns
   (`Docs`, `Examples`, `Comparisons`, `Playground`) and list language
-  comparisons alphabetically (`C++`, `Go`, `Lua`, `Python`, `Rust`, `Swift`).
+  comparisons alphabetically (`C++`, `C#`, `Go`, `Lua`, `Python`, `Rust`,
+  `Swift`, `TypeScript`).
   Keep `/playground` strictly for runnable programs; present non-runnable
   host-environment samples on `/examples` (e.g., with a generated-output
   toggle).
