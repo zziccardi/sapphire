@@ -194,6 +194,12 @@ flowchart TD
   are never reassigned, moved, captured, or forwarded to a boxed slot bypass
   1-element reference boxing. Forwarded call edges resolve named arguments by
   parameter name (not positional index) so reordered calls agree on ABI boxing.
+- **`SharedRef` retention and enum match shorthands**: Escaping closures
+  capturing immutable local `SharedRef<T>`/`SharedRef<T>?` bindings and
+  coroutines accepting `SharedRef` parameters emit `.share()` retention at
+  creation time (releasing on teardown) to avoid dangling handles after scope
+  exit. Unqualified enum member patterns inside `match` arms resolve against the
+  subject `EnumType` to canonical values on both Python and Lua backends.
 
 ### Python target
 

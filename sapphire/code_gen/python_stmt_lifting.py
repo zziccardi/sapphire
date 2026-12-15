@@ -477,8 +477,15 @@ class PythonStmtLiftingMixin(_PythonTranspilerBase):
     )
 
     caps = self._find_captured_loop_vars(node.body, param_raw_names)
+    sref_caps = self._find_captured_shared_refs(node)
+    sref_cap_set = set(sref_caps)
+    bound_caps = list(caps)
+    for sc in sref_caps:
+      if sc not in bound_caps:
+        bound_caps.append(sc)
     make_fn = ""
-    cap_str = ""
+    cap_param_str = ""
+    cap_arg_str = ""
     assigned_nonlocals = self._find_assigned_nonlocals(
       node.body, param_raw_names
     )
@@ -490,7 +497,7 @@ class PythonStmtLiftingMixin(_PythonTranspilerBase):
     assigned_globals = assigned_globals - assigned_nonlocals
 
     hoist_to_module = (
-      not caps
+      not bound_caps
       and not assigned_nonlocals
       and self._can_hoist_lambda(node, is_coro=is_coro)
     )
@@ -551,11 +558,15 @@ class PythonStmtLiftingMixin(_PythonTranspilerBase):
     self._current_coro_yield_type = self._resolve_coro_yield_type(node)
 
     try:
-      if caps:
+      if bound_caps:
         make_fn = f"_make_{fn_name}"
-        cap_str = ", ".join(caps)
+        cap_param_str = ", ".join(bound_caps)
+        cap_arg_str = ", ".join(
+          f"_sapphire_retain_shared_ref({c})" if c in sref_cap_set else c
+          for c in bound_caps
+        )
         self.newline()
-        self.emit(f"def {make_fn}({cap_str}):")
+        self.emit(f"def {make_fn}({cap_param_str}):")
         self.indent()
 
       if is_coro:
@@ -663,12 +674,12 @@ class PythonStmtLiftingMixin(_PythonTranspilerBase):
 
           self.dedent()
 
-      if caps:
+      if bound_caps:
         self.newline()
         self.emit(f"return {fn_name}")
         self.dedent()
         self.newline()
-        self.emit(f"{fn_name} = {make_fn}({cap_str})")
+        self.emit(f"{fn_name} = {make_fn}({cap_arg_str})")
     finally:
       self._lexical_scopes.pop()
       self._identifier_map = prev_id_map

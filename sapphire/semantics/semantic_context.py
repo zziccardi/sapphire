@@ -110,11 +110,14 @@ class ClosureCaptures:
   mutated: set[str] = field(default_factory=set)
   value_reads: set[str] = field(default_factory=set)
   captured_types: dict[str, Type] = field(default_factory=dict)
+  shared_ref_captures: set[str] = field(default_factory=set)
 
   @property
   def has_local_captures(self) -> bool:
     """Returns True if the lambda captures any non-global outer variable."""
-    return bool(self.read or self.mutated or self.value_reads)
+    return bool(
+      self.read or self.mutated or self.value_reads or self.shared_ref_captures
+    )
 
 
 @dataclass(slots=True)

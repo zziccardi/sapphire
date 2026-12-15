@@ -192,13 +192,13 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
                 self.emit(f"{eq_fn}({subj_var}, ")
                 if p_wraps > 0:
                   self.emit("_SP_RT._some(" * p_wraps)
-                self.visit(pat)
+                self._emit_match_pattern_lua(pat, raw_subj_t)
                 if p_wraps > 0:
                   self.emit(")" * p_wraps)
                 self.emit(")")
               else:
                 self.emit(f"{subj_var} == ")
-                self.visit(pat)
+                self._emit_match_pattern_lua(pat, raw_subj_t)
           self.emit(" then")
 
         self.indent()
@@ -298,6 +298,25 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
     if id(node) not in self._lifted_matches:
       self._lifted_matches[id(node)] = self._emit_match_statement(node)
     self.emit(self._lifted_matches[id(node)])
+
+  def _emit_match_pattern_lua(self, pat: ASTNode, subj_t: Any) -> None:
+    """Emits a match pattern, resolving unqualified enum shorthands."""
+    from sapphire.common.string_escapes import (
+      decode_sapphire_string,
+      encode_lua_string,
+    )
+    from sapphire.semantics.types import EnumType, OptionalType
+
+    if isinstance(pat, IdentifierNode):
+      enum_t = subj_t.base_type if isinstance(subj_t, OptionalType) else subj_t
+      if isinstance(enum_t, EnumType) and pat.name in enum_t.variants:
+        val = enum_t.variants[pat.name]
+        if isinstance(val, str):
+          self.emit(encode_lua_string(decode_sapphire_string(val)))
+        else:
+          self.emit(str(val))
+        return
+    self.visit(pat)
 
   def visit_EllipsisPatternNode(self, node: EllipsisPatternNode) -> None:
     pass

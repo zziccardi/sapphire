@@ -423,7 +423,7 @@ class SemanticParityTest(unittest.TestCase):
     missing = {}
     for path in sorted(e2e_dir.glob("*_test.sp")):
       text = path.read_text(encoding="utf-8")
-      fns = re.findall(r"@test\s+func\s+(\w+)\s*\(", text)
+      fns = re.findall(r"^@test\s+func\s+(\w+)\s*\(", text, flags=re.MULTILINE)
       registered = set(EXPECTATIONS.get(path.name, {}).keys())
       unregistered = [fn for fn in fns if fn not in registered]
       if unregistered:

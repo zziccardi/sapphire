@@ -56,6 +56,8 @@ class BaseTranspilerLoweringMixin:
     @property
     def structs_with_destructor(self) -> set[str]: ...
 
+    def _mangle_name(self, name: str) -> str: ...
+
   _hoisted_lambdas: list[tuple[str, str]]
   _in_function_depth: int
   _unboxed_var_params_by_decl: dict[int, set[str]]
@@ -592,3 +594,20 @@ class BaseTranspilerLoweringMixin:
     if caps is None or caps.has_local_captures:
       return False
     return not self.semantic_context.stack_borrow_symbols.get(node)
+
+  def _find_captured_shared_refs(self, node: LambdaNode) -> list[str]:
+    """Returns sorted mangled names of immutable local `SharedRef<T>` or
+    `SharedRef<T>?` bindings captured by *node* so codegen can implicitly
+    retain (`.share()`) them at closure creation time per SPEC.md §Closures.
+    """
+    if self.semantic_context is None:
+      return []
+    caps = self.semantic_context.closure_captures.get(node)
+    if caps is None or not caps.shared_ref_captures:
+      return []
+    param_names = {p.name for p in node.parameters}
+    return [
+      self._mangle_name(name)
+      for name in sorted(caps.shared_ref_captures)
+      if name not in param_names
+    ]

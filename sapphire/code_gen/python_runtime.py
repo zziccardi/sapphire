@@ -105,13 +105,29 @@ class _SapphireSome:
   def __str__(self):
     return _sapphire_string_from(self.v)
 
+def _sapphire_retain_shared_ref(val):
+  if _sp_builtins.isinstance(val, _SapphireSharedRef):
+    return val.share()
+  if _sp_builtins.isinstance(val, _SapphireSome):
+    return _SapphireSome(_sapphire_retain_shared_ref(val.v))
+  return val
+
 class _SapphireCoroutine:
-  __slots__ = ('_fn', '_args', '_kwargs', '_gen', '_done')
+  __slots__ = ('_fn', '_args', '_kwargs', '_gen', '_done', '_retained', '_sapphire_disposed_')
 
   def __init__(self, fn, *args, **kwargs):
     self._fn = fn
-    self._args = args
+    retained = []
+    new_args = []
+    for a in args:
+      ra = _sapphire_retain_shared_ref(a)
+      if ra is not a:
+        retained.append(ra)
+      new_args.append(ra)
+    self._args = _sp_builtins.tuple(new_args)
     self._kwargs = kwargs
+    self._retained = retained
+    self._sapphire_disposed_ = False
     self._gen = None
     self._done = False
     self.reset()
@@ -140,6 +156,16 @@ class _SapphireCoroutine:
   def reset(self):
     self._gen = self._fn(*self._args, **self._kwargs)
     self._done = False
+
+  def __del__(self):
+    if _sp_builtins is None or self._sapphire_disposed_:
+      return
+    self._sapphire_disposed_ = True
+    retained = self._retained
+    self._retained = ()
+    if _sapphire_del is not None:
+      for r in retained:
+        _sapphire_del(r)
 
 class Arena:
   __slots__ = ('_objects', '_sapphire_disposed_')

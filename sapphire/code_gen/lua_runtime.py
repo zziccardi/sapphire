@@ -100,6 +100,16 @@ _LUA_RUNTIME_REFS_AND_CORO = """  local function _sapphire_del_proto_val(v, seen
             _sapphire_del(val)
           end
         end
+      elseif mt and mt.__is_coroutine then
+        if _rawget(obj, "_sapphire_disposed_") then return end
+        _rawset(obj, "_sapphire_disposed_", true)
+        local retained = _rawget(obj, "_retained")
+        if retained ~= nil then
+          _rawset(obj, "_retained", nil)
+          for i = #retained, 1, -1 do
+            _sapphire_del(retained[i])
+          end
+        end
       elseif _type(obj.__del__) == "function" then
         if _rawget(obj, "_sapphire_disposed_") then return end
         _rawset(obj, "_sapphire_disposed_", true)

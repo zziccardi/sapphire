@@ -335,4 +335,46 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_coalesce_map_get_preserves_value_isolation": 4099,
         "test_if_let_read_before_remove_and_optional_array_mut": 1535,
     },
+    "collections_hof_and_methods_test.sp": {
+        "test_array_map_filter_reduce_and_reverse": 1,
+        "test_array_sort_stability_bool_nan_and_large_merge": 1,
+        "test_array_pop_and_join": "20,10,-1,1|1|None|3|true, false",
+        "test_map_keys_values_clear_and_for_var": 1,
+    },
+    "strings_parsing_and_escapes_test.sp": {
+        "test_string_find_utf8_and_patterns": 1,
+        "test_string_parsing_float_bool_and_radix": 1,
+        "test_string_default_strip_split_and_escapes": (
+            "hi there|3|3|Aé|3|3|{ok}|None|7|[true, false]"
+        ),
+        "test_enum_from_int_and_string": 1,
+    },
+    "numerics_operators_and_casts_test.sp": {
+        "test_negative_div_mod_float_compound_and_casts": 1,
+        "test_structural_eq_short_circuit_ternary_and_multivar": 1,
+        "test_match_lifting_guards_writebacks_and_nested_optionals": 1,
+    },
+    "coroutines_advanced_test.sp": {
+        "test_coroutine_void_and_reset": 1,
+        "test_coroutine_optional_element_vs_exhaustion": 1,
+        "test_coroutine_methods_lambdas_match_and_raii": 1,
+    },
+    "prototypes_inheritance_and_cow_test.sp": {
+        "test_proto_inheritance_dunder_proto_and_cross_arena": 1,
+        "test_proto_deep_collection_cow_and_for_var": 1,
+        "test_smart_refs_on_primitives_collections_and_colliding_fields": 1,
+    },
+    "raii_inheritance_and_control_flow_test.sp": {
+        "test_inherited_and_diamond_destructor_order": "2,1,3,7,6,4,5,90,8",
+        "test_raii_loop_break_continue_multireturn_and_nested_opt": 1,
+        "test_shared_ref_raii_weak_expiry_and_closure_patterns": 1,
+    },
+    "generics_traits_and_modules_test.sp": {
+        "test_generic_traits_inheritance_raii_and_nested": 1,
+        "test_cross_module_generics_reexports_and_diamond": 1,
+        "test_multiparent_init_trait_override_and_keyword_mangling": 1,
+    },
+    "std_testing_assertions_test.sp": {
+        "test_standalone_none_and_almost_eq": 1,
+    },
 }

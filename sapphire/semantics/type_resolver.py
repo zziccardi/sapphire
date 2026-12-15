@@ -1705,7 +1705,7 @@ class TypeResolverMixin(_TypeCheckerBase):
       if isinstance(node, LambdaNode):
         saved = set(local_names)
         saved_types = dict(local_var_types)
-        for p in node.parameters:
+        for p in node.parameters or []:
           p_sn = self._extract_struct_name_from_type_node(p.param_type)
           _bind_local(p.name, p_sn)
         walk(node.body)

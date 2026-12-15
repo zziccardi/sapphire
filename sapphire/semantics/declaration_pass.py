@@ -404,16 +404,23 @@ class DeclarationPass:
 
   @staticmethod
   def _exports_have_generic_struct(exports: dict[str, Any]) -> bool:
-    """Returns True if any exported symbol/type is a generic StructType."""
+    """Returns True if any exported symbol/type is a generic struct, trait, or
+    function whose cross-module monomorphization requires a live imported
+    module session (`_imported_module_sessions`).
+    """
     for exp in exports.values():
-      if isinstance(exp, StructType) and exp.type_params:
-        return True
-      if (
-        isinstance(exp, Symbol)
-        and isinstance(exp.symbol_type, StructType)
-        and exp.symbol_type.type_params
+      if isinstance(exp, (StructType, TraitType, FunctionType)) and getattr(
+        exp, "type_params", None
       ):
         return True
+      if isinstance(exp, Symbol):
+        if getattr(exp, "type_params", None):
+          return True
+        sym_t = exp.symbol_type
+        if isinstance(
+          sym_t, (StructType, TraitType, FunctionType)
+        ) and getattr(sym_t, "type_params", None):
+          return True
     return False
 
   @staticmethod
