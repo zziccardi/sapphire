@@ -41,6 +41,7 @@ from sapphire.semantics.symbol_table import (
   StructType,
   Symbol,
   TraitType,
+  WeakRefType,
 )
 
 
@@ -413,6 +414,16 @@ class SignatureProvider:
       and receiver_type.name == "String"
     ):
       func_type = STRING_METHODS.get(method_name)
+    elif isinstance(receiver_type, SharedRefType) and method_name in (
+      "share",
+      "downgrade",
+    ):
+      ret_t = (
+        receiver_type
+        if method_name == "share"
+        else WeakRefType(receiver_type.inner_type)
+      )
+      func_type = FunctionType([], ret_t)
 
     return func_type, method_name
 

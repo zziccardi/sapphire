@@ -798,6 +798,64 @@ class TestSignatureProvider(unittest.TestCase):
     self.assertIn("b: int", sig.signatures[0].label)
     self.assertEqual(sig.active_parameter, 1)
 
+  def test_phase5_shared_ref_completion_signature_and_non_bmp_utf16(self):
+    """Covers SharedRef .share/.downgrade + inner members and non-BMP UTF-16 positions."""
+    uri = "file:///sref_comp.sp"
+    base_code = (
+      "struct Item { var hp: int = 10; }\n"
+      "impl Item { func boost(n: int): int { return self.hp + n; } }\n"
+      "func demo(): int {\n"
+      '  let tag = "🚀"; let sr = SharedRef(Item { hp = 5 });\n'
+      "  let r = sr.boost(1);\n"
+      "  return r + tag.size();\n"
+      "}\n"
+    )
+    ls = _make_ls(uri, base_code)
+
+    # Dot-completion on `sr.` must expose inner members AND `.share`/`.downgrade`
+    _edit_doc(ls, uri, base_code.replace("sr.boost(1)", "sr."))
+    comp = CompletionProvider.provide_completion(
+      ls,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=4, character=13),
+      ),
+    )
+    labels = {i.label for i in comp.items}
+    self.assertIn("hp", labels)
+    self.assertIn("boost", labels)
+    self.assertIn("share", labels)
+    self.assertIn("downgrade", labels)
+
+    # SharedRef wrapping primitive still offers .share and .downgrade
+    prim_uri = "file:///sref_prim.sp"
+    prim_code = "func f() {\n  let s = SharedRef(1);\n  let _ = s.share();\n}\n"
+    ls_p = _make_ls(prim_uri, prim_code)
+    _edit_doc(ls_p, prim_uri, prim_code.replace("s.share()", "s."))
+    comp_p = CompletionProvider.provide_completion(
+      ls_p,
+      CompletionParams(
+        text_document=TextDocumentIdentifier(uri=prim_uri),
+        position=Position(line=2, character=12),
+      ),
+    )
+    p_labels = {i.label for i in comp_p.items}
+    self.assertIn("share", p_labels)
+    self.assertIn("downgrade", p_labels)
+
+    # Signature help on `sr.share(`
+    _edit_doc(ls, uri, base_code.replace("sr.boost(1)", "sr.share("))
+    sig = SignatureProvider.provide_signature_help(
+      ls,
+      SignatureHelpParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=4, character=19),
+      ),
+    )
+    self.assertIsNotNone(sig)
+    assert sig is not None
+    self.assertIn("share", sig.signatures[0].label)
+
 
 if __name__ == "__main__":
   unittest.main()

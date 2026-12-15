@@ -253,7 +253,110 @@ class TestLspServerStdio(unittest.TestCase):
           sig_resp["result"]["signatures"][0]["label"],
       )
 
-      # 7. Clean shutdown + exit
+      # 7. Incremental ranged didChange on non-BMP emoji line + semanticTokens + codeAction
+      client.notify(
+          "textDocument/didChange",
+          {
+              "textDocument": {"uri": uri, "version": 3},
+              "contentChanges": [{"text": source_v1}],
+          },
+      )
+      client.wait_for_diagnostics(uri, min_count=3)
+
+      # Replace `var c = Counter` with `let c = Counter` using ranged incremental edit
+      var_line_idx = 9
+      var_col_u16 = (
+          len(lines[var_line_idx][: lines[var_line_idx].index("var c")].encode("utf-16-le"))
+          // 2
+      )
+      client.notify(
+          "textDocument/didChange",
+          {
+              "textDocument": {"uri": uri, "version": 4},
+              "contentChanges": [
+                  {
+                      "range": {
+                          "start": {"line": var_line_idx, "character": var_col_u16},
+                          "end": {"line": var_line_idx, "character": var_col_u16 + 3},
+                      },
+                      "text": "let",
+                  }
+              ],
+          },
+      )
+      diag_mut = client.wait_for_diagnostics(uri, min_count=4)
+      self.assertGreater(len(diag_mut["params"]["diagnostics"]), 0)
+
+      # Request textDocument/codeAction for the immutability diagnostic
+      first_diag = diag_mut["params"]["diagnostics"][0]
+      ca_resp = client.request(
+          "textDocument/codeAction",
+          {
+              "textDocument": {"uri": uri},
+              "range": first_diag["range"],
+              "context": {"diagnostics": [first_diag]},
+          },
+      )
+      self.assertIsInstance(ca_resp["result"], list)
+      self.assertTrue(
+          any("var" in a.get("title", "") for a in ca_resp["result"]),
+          ca_resp["result"],
+      )
+
+      # Request textDocument/semanticTokens/full
+      tok_resp = client.request(
+          "textDocument/semanticTokens/full",
+          {"textDocument": {"uri": uri}},
+      )
+      self.assertIsNotNone(tok_resp["result"])
+      self.assertGreater(len(tok_resp["result"]["data"]), 0)
+
+      # Cross-file import + didSave + workspace/didChangeWatchedFiles + didClose
+      import pathlib
+      import tempfile
+
+      with tempfile.TemporaryDirectory() as tmp_dir:
+        helper_path = os.path.join(tmp_dir, "helper_mod.sp")
+        helper_uri = pathlib.Path(helper_path).as_uri()
+        with open(helper_path, "w", encoding="utf-8") as fh:
+          fh.write("export { make_num }\nfunc make_num(): int { return 7; }\n")
+        caller_path = os.path.join(tmp_dir, "caller.sp")
+        caller_uri = pathlib.Path(caller_path).as_uri()
+        caller_src = "import helper_mod;\nfunc run(): int { return helper_mod.make_num(); }\n"
+        with open(caller_path, "w", encoding="utf-8") as fh:
+          fh.write(caller_src)
+        client.notify(
+            "textDocument/didOpen",
+            {
+                "textDocument": {
+                    "uri": caller_uri,
+                    "languageId": "sapphire",
+                    "version": 1,
+                    "text": caller_src,
+                }
+            },
+        )
+        caller_diag = client.wait_for_diagnostics(caller_uri, min_count=1)
+        self.assertEqual(caller_diag["params"]["diagnostics"], [])
+        xdef_resp = client.request(
+            "textDocument/definition",
+            {
+                "textDocument": {"uri": caller_uri},
+                "position": {"line": 1, "character": caller_src.splitlines()[1].index("make_num")},
+            },
+        )
+        self.assertIsNotNone(xdef_resp["result"])
+        self.assertTrue(xdef_resp["result"]["uri"].endswith("helper_mod.sp"))
+
+        client.notify("textDocument/didSave", {"textDocument": {"uri": caller_uri}})
+        client.notify(
+            "workspace/didChangeWatchedFiles",
+            {"changes": [{"uri": helper_uri, "type": 2}]},
+        )
+        client.notify("textDocument/didClose", {"textDocument": {"uri": caller_uri}})
+      client.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+
+      # 8. Clean shutdown + exit
       client.request("shutdown")
       client.notify("exit")
       rc = proc.wait(timeout=10)

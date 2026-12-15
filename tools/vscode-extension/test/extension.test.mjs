@@ -34,9 +34,9 @@ describe('extension.ts', () => {
     assert.ok(resolvedLanguageClientNode.endsWith('lib/node/main.js'));
   });
 
-  it('should handle deactivate with no active client', () => {
-    const res = deactivate();
-    assert.equal(res, undefined);
+  it('should handle deactivate with no active client', async () => {
+    await deactivate();
+    assert.equal(mockState.stopCalled, false);
   });
 
   it('should activate for single-file .sp without workspace folders', () => {
@@ -93,27 +93,53 @@ describe('extension.ts', () => {
     mockState.workspaceFolders = [{ uri: { fsPath: '/mock/workspace' } }];
     mockState.startShouldFail = true;
     activate({ subscriptions: [] });
-    // Wait for the start promise rejection to handle
     await new Promise((resolve) => setTimeout(resolve, 15));
     assert.equal(
       mockState.lastErrorMessage,
       "Failed to start Sapphire Language Server ('sapphire lsp'): Start failed mock. Please ensure 'sapphire' is installed on your system PATH or configure 'sapphire.lsp.path' in VS Code settings."
     );
-    assert.equal(deactivate(), undefined);
+    await deactivate();
+    assert.equal(mockState.stopCalled, false);
   });
 
-  it('should restart client when sapphire.lsp.path configuration changes', async () => {
+  it('should format Error rejections as well as string rejections on start failure', async () => {
+    mockState.workspaceFolders = [{ uri: { fsPath: '/mock/workspace' } }];
+    mockState.startError = new Error('ENOENT spawn sapphire');
+    activate({ subscriptions: [] });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    assert.ok(mockState.lastErrorMessage.includes('ENOENT spawn sapphire'));
+  });
+
+  it('should restart client when sapphire.lsp.path or sapphire.lsp.args changes and ignore unrelated configs', async () => {
     mockState.workspaceFolders = [{ uri: { fsPath: '/mock/workspace' } }];
     activate({ subscriptions: [] });
     const initialChannel = mockState.outputChannel;
+
+    // Unrelated config change must NOT restart
+    for (const listener of mockState.configListeners) {
+      listener({ affectsConfiguration: (k) => k === 'editor.tabSize' });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    assert.equal(mockState.stopCount, 0);
+
+    // lsp.path change restarts
     mockState.config['lsp.path'] = '/custom/sapphire';
     for (const listener of mockState.configListeners) {
       listener({ affectsConfiguration: (k) => k === 'sapphire.lsp.path' });
     }
     await new Promise((resolve) => setTimeout(resolve, 15));
-    assert.equal(mockState.stopCalled, true);
+    assert.equal(mockState.stopCount, 1);
     assert.equal(mockState.clientInstance.serverOptions.run.command, '/custom/sapphire');
     assert.equal(mockState.clientInstance.clientOptions.outputChannel, initialChannel);
+
+    // lsp.args change restarts
+    mockState.config['lsp.args'] = ['lsp', '--stdio'];
+    for (const listener of mockState.configListeners) {
+      listener({ affectsConfiguration: (k) => k === 'sapphire.lsp.args' });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    assert.equal(mockState.stopCount, 2);
+    assert.deepEqual(mockState.clientInstance.serverOptions.run.args, ['lsp', '--stdio']);
   });
 
   it('should handle deactivate with active client', async () => {
@@ -123,23 +149,72 @@ describe('extension.ts', () => {
     assert.notEqual(res, undefined);
     await res;
     assert.equal(mockState.stopCalled, true);
-    assert.equal(deactivate(), undefined);
+    await deactivate();
+    assert.equal(mockState.stopCount, 1);
   });
 
-  it('should not spawn an orphaned client if deactivate runs during config restart', async () => {
+  it('should await in-flight async stop when deactivate runs mid-restart (race fix)', async () => {
     mockState.workspaceFolders = [{ uri: { fsPath: '/mock/workspace' } }];
     activate({ subscriptions: [] });
+
+    let releaseStop;
+    let stopResolved = false;
+    mockState.stopGate = new Promise((resolve) => {
+      releaseStop = () => {
+        stopResolved = true;
+        resolve();
+      };
+    });
+
     mockState.config['lsp.path'] = '/later/sapphire';
     for (const listener of mockState.configListeners) {
       listener({ affectsConfiguration: (k) => k === 'sapphire.lsp.path' });
     }
-    const stopPromise = deactivate();
-    if (stopPromise) {
-      await stopPromise;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 15));
+    // Let the restart enter stopCurrentClient() (clearing `client` while stop() is still pending)
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(stopResolved, false);
+
+    // deactivate() MUST wait for the in-flight stop rather than returning undefined early
+    let deactivateFinished = false;
+    const stopPromise = Promise.resolve(deactivate()).then(() => {
+      deactivateFinished = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(deactivateFinished, false);
+
+    releaseStop();
+    await stopPromise;
+    assert.equal(deactivateFinished, true);
+    // Must not spawn an orphaned client after deactivate
     assert.equal(mockState.clientInstance.serverOptions.run.command, 'sapphire');
-    assert.equal(deactivate(), undefined);
+  });
+
+  it('should survive stop() rejections, rapid restarts, non-file editors, and repeated activate()', async () => {
+    mockState.workspaceFolders = [];
+    mockState.activeTextEditor = {
+      document: { uri: { scheme: 'untitled', fsPath: '/ignored.sp' } }
+    };
+    activate({ subscriptions: [] });
+    assert.equal(mockState.clientInstance.serverOptions.run.options, undefined);
+
+    // Stop rejection should not poison lifecycleQueue
+    mockState.stopShouldFail = true;
+    mockState.config['lsp.path'] = '/first/sapphire';
+    for (const listener of mockState.configListeners) {
+      listener({ affectsConfiguration: (k) => k === 'sapphire.lsp.path' });
+    }
+    mockState.config['lsp.path'] = '/second/sapphire';
+    for (const listener of mockState.configListeners) {
+      listener({ affectsConfiguration: (k) => k === 'sapphire.lsp.path' });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(mockState.clientInstance.serverOptions.run.command, '/second/sapphire');
+
+    // Repeated activate resets state cleanly
+    mockState.stopShouldFail = false;
+    activate({ subscriptions: [] });
+    assert.ok(mockState.startCount >= 3);
+    await deactivate();
   });
 
   it('should fall back to sapphire on empty/whitespace lsp.path, support untitled buffers, and honor lsp.args', () => {
