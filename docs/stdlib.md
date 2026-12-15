@@ -153,6 +153,7 @@ The `std.os` module provides low-level operating system and process primitives.
   variable is unset.
 * `func set_env(name: String, value: String)`
   Sets or updates the specified environment variable for the current process.
+  Panics if `name` is empty or if `name` or `value` contains `=` or NUL bytes.
 * `func exit(code: int = 0)`
   Terminates the current process immediately with the specified exit status.
 
@@ -231,8 +232,9 @@ primitives.
   1970 UTC) as a floating-point number.
 * `func sleep(seconds: float)`
   Suspends execution of the current thread or process for the given duration
-  in fractional seconds. When running under the Love2D engine target, it
-  delegates automatically to `love.timer.sleep`.
+  in fractional seconds. Panics on non-finite durations (`NaN` or `±Inf`). When
+  running under the Love2D engine target, it delegates automatically to
+  `love.timer.sleep`.
 
 ### Usage example
 
@@ -264,8 +266,8 @@ and slicing helpers.
   begins (starting from byte index `i`, defaulting to `1` when `n >= 0` and
   `len_bytes + 1` when `n < 0`), or `none` if out of range.
 * `func sub(s: String, start_char: int, end_char: int? = none): String`
-  Returns the 0-indexed half-open UTF-8 character slice `[start_char, end_char)`,
-  supporting negative character indices.
+  Returns the 0-indexed half-open UTF-8 character slice
+  `[start_char, end_char)`, supporting negative character indices.
 
 ## Love2D game engine bindings (`lib.love2d`)
 
@@ -277,10 +279,12 @@ Lua 5.1 / Love2D game packages.
 
 * `lib.love2d.event`: Engine event triggers such as `quit`.
 * `lib.love2d.graphics`: Canvas, Color, Font, Graphics, Image, Quad.
-* `lib.love2d.joystick`: `Joystick` trait (`getName`, `isGamepad`) for
-  joystick and gamepad callbacks.
+* `lib.love2d.joystick`: `Joystick` (`getName`, `isGamepad`) and
+  `JoystickModule` (`getJoysticks`, `getJoystickCount`) traits for joystick and
+  gamepad callbacks.
 * `lib.love2d.keyboard`: Keyboard input handling and key repeat controls.
-* `lib.love2d.mouse`: Cursor and mouse position/button polling.
+* `lib.love2d.mouse`: `Cursor` and `Mouse` traits for cursor management and
+  mouse position/button polling.
 * `lib.love2d.timer`: Frame delta time, FPS reporting, and timer sleeping.
 * `lib.love2d.enums`: Typed string enums (`DrawMode`, `FilterMode`, `WrapMode`,
   `AlignMode`, `ArcMode`, `HintingMode`, `KeyCode`, `GamepadButton`, and

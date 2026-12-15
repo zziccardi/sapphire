@@ -4,23 +4,24 @@ description: >-
   Reference guide for the custom Sapphire programming language (.sp files).
   Use when writing, editing, or refactoring Sapphire code, defining structs,
   protos, traits, coroutines, or enums, working with standard libraries
-  (std.math, std.testing), or calling Love2D engine bindings (lib.love2d.*).
+  (std.fs, std.math, std.os, std.testing, std.time, std.utf8), or calling
+  Love2D engine bindings (lib.love2d.*).
 ---
 
-# Sapphire Language Reference
+# Sapphire language reference
 
-Sapphire is a statically typed systems and game-programming language that
-compiles to Lua 5.1 / Love2D (as well as Python). It features zero-overhead
+Sapphire is a statically typed general-purpose programming language that
+compiles to Python (default) and Lua 5.1 / Love2D. It features zero-overhead
 static structural delegation, trait-based polymorphism, prototypal delegation
-with Copy-on-Write (`proto`/`clone` in `Arena`), scope-bound reference
-exclusivity, compile-time null safety, exhaustive pattern matching, and
-stackless coroutines (`Coroutine<T>`).
+with Copy-on-Write (`proto`/`clone` in `Arena`), scope-bound exclusivity,
+compile-time null safety, exhaustive pattern matching, and stackless coroutines
+(`Coroutine<T>`).
 
 For full specifications and formatting rules, see
 [docs/SPEC.md](../../../docs/SPEC.md) and
 [docs/style_guide.md](../../../docs/style_guide.md).
 
-## 1. Formatting & Style Rules (`style_guide.md`)
+## 1. Formatting and style rules (`style_guide.md`)
 
 - **Line length**: Maximum **80 characters** per line.
 - **Indentation**:
@@ -30,7 +31,8 @@ For full specifications and formatting rules, see
   - Multi-line constructor chaining (`: Parent1(...), Parent2(...)`): indent
     each parent initializer **4 spaces**, with `{` on the final parent line.
 - **Semicolons**: Every statement must end with `;`, except standalone control
-  flow blocks ending in `}` (`if`, `while`, `for`, statement `match`).
+  flow blocks ending in `}` (`if`, `while`, `for`, statement `match`, bare
+  `{ ... }` RAII blocks) and `export { ... }` manifests.
 - **Comments**: Two spaces before inline `//` comments. Supports `//` and
   `/* ... */`. Add simple descriptive comments above `struct`, `proto`,
   `enum`, `trait`, and function/method declarations, and inline comments
@@ -42,9 +44,9 @@ For full specifications and formatting rules, see
 - **Parameter ordering**: Constant parameters precede mutable (`var`)
   parameters; parameters with default values come last.
 
-## 2. Variables, Functions & Reference Exclusivity
+## 2. Variables, functions, and scope-bound exclusivity
 
-### Variables & Mutability
+### Variables and mutability
 - `let`: Immutable constant binding.
 - `var`: Mutable variable binding or struct field.
 - Module-level `let` bindings must be initialized with compile-time constant
@@ -56,7 +58,7 @@ var current_hp = 100;
 var x, y = 10.0, 20.0;
 ```
 
-### Functions & Calling Conventions
+### Functions and calling conventions
 - Primitive scalars (`int`, `float`, `bool`, `none`) are passed by **value**.
 - Non-primitive types (`struct`, `proto`, `String`, `Array`, `Map`, `Arena`)
   are passed by **constant reference (borrow)** by default.
@@ -81,7 +83,7 @@ var x, y = 10.0, 20.0;
     `in_place = true`):
     - In-place map/array entry mutation: `if var row ?= map.get(y) { row[x] = v; } else { map[y] = { x: v }; }` (avoid `var row = map.get(y) ?? {}; ... map[y] = row;`).
     - In-place element mutation: `arr[i].update(dt);`, `opt_arr[i]?.update(dt);`,
-      `for var v in arr { v.update(dt); }`, or `for k, var v in map { v.update(dt); }`.
+      `for var v in arr { v.update(dt); }`, or `for var k, v in map { v.update(dt); }`.
     - Key/value iteration without snapshot arrays: `for k, _ in map` /
       `for _, v in map` (reserve `.keys()` / `.values()` for loops that
       structurally mutate `map`).
@@ -104,7 +106,7 @@ func do_damage(attacker: Unit, var defender: Unit, bonus: int = 0): int, bool {
 let dmg, hit = do_damage(attacker = p1, defender = e1);
 ```
 
-### Scope-Bound Reference Exclusivity & Aliasing Invariants
+### Scope-bound exclusivity and aliasing invariants
 Within a single function or method call, a reference path (e.g. `player` or
 `entity_store`) or mutable `var` primitive `inout` parameter **cannot** be
 passed as a mutable `var` argument if an overlapping canonical path is already
@@ -129,9 +131,9 @@ referenced (mutably or immutably, including as `self`) in the same call.
 - Avoid cyclic back-pointers (such as `entity.entity_store = self`) where an
   entity method mutates its owning container.
 
-## 3. Types, Optionals & Casts
+## 3. Types, optionals, and casts
 
-### Primitive Types & Casts (`as`)
+### Primitive types and casts (`as`)
 - Primitives (passed by value): `int`, `float`, `bool`, `none`, `void`.
   (`String` is an immutable built-in reference type passed by constant reference
   by default.)
@@ -139,29 +141,34 @@ referenced (mutably or immutably, including as `self`) in the same call.
 - Explicit infallible casts use `as`:
   - Numeric: `(damage as float)`, `(x as int)` (panics on `NaN`, `±Inf`, or
     floats outside signed 64-bit integer range `[-2^63, 2^63 - 1]`).
-  - Enum to underlying primitive: `(WeaponType.SWORD as String)`.
-- **Built-in `assert` & `String.slice`**:
+  - Enum to underlying primitive: `(WeaponType.SWORD as String)` (`int`-backed
+    enums cast to `int` or `String`; `String`-backed enums cast to `String`
+    only).
+- **Built-in `assert`, `String.slice`, and `std.utf8`**:
   - `assert(cond: bool, msg: String = "assertion failed"): void` checks runtime
     invariants.
   - `String.slice(start: int, end: int? = none): String` returns a 0-indexed
-    half-open byte slice `[start, end)` (negative indices supported). For
-    character-aware UTF-8 length and slicing (e.g., typewriter text), `import
-    std.utf8;` and use `utf8.size(s)`, `utf8.offset(s, n, i)`, and `utf8.sub(s,
-    start_char, end_char)`.
+    half-open UTF-8 character (codepoint) slice `[start, end)` (negative
+    indices supported, out-of-range bounds clamped). For fallible UTF-8
+    validation (`utf8.size(s): int?`), 1-based byte offsets
+    (`utf8.offset(s, n, i = none): int?`), or explicit UTF-8 character slicing
+    (`utf8.sub(s, start_char, end_char = none): String`), `import std.utf8;`.
 - **Prohibited with `as`**:
   - String parsing (`"123" as int` is forbidden; use `"123".to_int()`,
     `.to_float()`, `.to_bool()` returning optionals).
   - Struct up-casting (`enemy as Character` is strictly prohibited; use traits).
 
-### Collections & Standard Math
-- **Arrays (`[T]`, fixed-size `[T; N]`, or legacy `Array<T>`)**: 0-indexed
-  (negative indices wrap from the end). Fixed-size arrays (`let rgb: [int; 3] =
+### Collections and standard library
+- **Arrays (`[T]`, fixed-size `[T; N]`, or legacy `Array<T>`)**: 0-indexed.
+  `arr[i]` panics and `arr.get(i)` returns `none` for indices `< 0` or
+  `>= size()`; `.slice()`, `.insert()`, `.remove()`, and `.swap()` wrap
+  negative indices from the end. Fixed-size arrays (`let rgb: [int; 3] =
   [255, 128, 0];`) reject length-changing mutators and check constant indices at
   compile time.
-  - `arr[i]` panics on out-of-bounds; `arr.get(i)` returns `T?`.
-  - Methods: `.size()`, `.empty()`, `.push(v)`, `.pop()`, `.insert(i, v)`,
-    `.remove(i)`, `.clear()`, `.contains(v)`, `.join(sep = none)`,
-    `.swap(i, j)`, `.map(fn)`, `.filter(fn)`, `.reduce(initial, fn)`,
+  - Methods: `.size()`, `.empty()`, `.first()`, `.last()`, `.push(v)`, `.pop()`,
+    `.insert(i, v)`, `.remove(i)`, `.clear()`, `.contains(v)`,
+    `.join(sep = ", ")`, `.swap(i, j)`, `.map(fn, in_place = false)`,
+    `.filter(fn, in_place = false)`, `.reduce(initial, fn, reverse = false)`,
     `.reverse(in_place = false)`, `.slice(start, end = none)`, and
     `.sort(by = none, reverse = false, in_place = false)` (where `by` is an
     optional `(T, T) -> int` comparator returning `< 0`, `0`, or `> 0`). Prefer
@@ -171,13 +178,21 @@ referenced (mutably or immutably, including as `self`) in the same call.
   - `map[k]` panics on missing key; `map.get(k)` returns `V?`.
   - Methods: `.size()`, `.empty()`, `.contains(k)`, `.keys()`, `.values()`,
     `.insert(k, v)`, `.get_or_insert(k, default)`, `.remove(k)`, `.clear()`.
-- **Generic `std.math`**: `math.abs<T>`, `math.min<T>`, `math.max<T>`,
-  `math.safe_div<T>`, `math.floor<T>`, `math.ceil<T>`, `math.sqrt<T>`,
-  `math.pow<T>`, and `math.log<T>(x, base = none)` are generic over both `int`
-  and `float`—use `math.abs(x)` directly for floats rather than defining custom
-  `abs_float` helpers.
+- **Standard library (`sapphire/lib/std/`)**:
+  - `std.math`: generic `math.abs<T>`, `math.min<T>`, `math.max<T>`,
+    `math.safe_div<T>`, `math.floor<T>`, `math.ceil<T>`, `math.sqrt<T>`,
+    `math.pow<T>`, and `math.log<T>(x, base = none)` over both `int` and
+    `float`—use `math.abs(x)` directly for floats rather than custom helpers.
+  - `std.fs`: `fs.read_file(path): String?`, `fs.write_file(path, content):
+    bool`, `fs.remove_file(path): bool`, `fs.exists(path): bool`.
+  - `std.os`: `os.args(): [String]`, `os.get_env(name): String?`,
+    `os.set_env(name, value)`, `os.exit(code = 0)`.
+  - `std.time`: `time.now(): float`, `time.sleep(seconds)`.
+  - `std.utf8`: `utf8.size(s): int?`, `utf8.offset(s, n, i = none): int?`,
+    `utf8.sub(s, start_char, end_char = none): String`.
+  - `std.testing`: `TestCase` trait, `assert_*`/`expect_*`, and `fail`.
 
-### Null Safety & Optionals
+### Null safety and optionals
 - Nullable type: `T?`. Empty literal is `none` (never `nil`).
 - Optional chaining: `target?.get_name()` (evaluates to `String?`; nested
   optionals flatten to `T?`, never `T??`, on both property and method access).
@@ -207,9 +222,9 @@ referenced (mutably or immutably, including as `self`) in the same call.
     `.map()`/`.filter()`/`.reduce()`/`.sort()` callbacks.
   - In-place unwrapping (`if var target ?= ...` and
     `guard var target ?= ... else { return; }`) requires a **mutable source
-    lvalue** (e.g. `self.active_item`, `var opt`) **or** `.get(k)` on a mutable
-    `Map` or `Array` lvalue (`if var row ?= grid.get(y)`,
-    `guard var sources ?= map.get(k) else { ... }`).
+    lvalue** (e.g. `self.active_item`, `var opt`) **or** `.get(k)` / `.first()`
+    / `.last()` on a mutable `Map` or `Array` lvalue (`if var row ?=
+    grid.get(y)`, `guard var sources ?= map.get(k) else { ... }`).
     - Prefer `if var v ?= container.get(k)` / `guard var v ?= container.get(k)`
       over `contains(k)` + `container[k]` to perform a single lookup.
     - Non-lvalue temporaries (e.g. `foo().get(k)`, `make_opt()`) and `.get(k)`
@@ -238,9 +253,9 @@ referenced (mutably or immutably, including as `self`) in the same call.
   static size when passed to a `var` parameter or mutated via `.push()`,
   `.pop()`, `.insert()`, `.remove()`, or `.clear()`.
 
-## 4. Control Flow, Pattern Matching & Coroutines
+## 4. Control flow, pattern matching, and coroutines
 
-### Pattern Matching (`match`)
+### Pattern matching (`match`)
 - Arms use `->` and **must** be separated by commas `,`.
 - Multiple comma-separated patterns can share a single arm body
   (`Pattern1, Pattern2 -> body,`).
@@ -263,30 +278,33 @@ func get_multiplier(weapon: WeaponType): float {
 }
 ```
 
-### Closures & Escape Restrictions
+### Closures and escape restrictions
 - Non-escaping closures (such as callbacks passed to `.map()`, `.filter()`, or
   invoked synchronously within their lexical scope) may borrow surrounding
   stack bindings freely.
 - Closures that **escape**—returned from a function, stored in an outer scope,
   stored in an earlier LIFO variable, or boxed in `Ref`/`SharedRef`—**cannot**
-  capture local stack non-primitives or local `var` bindings. Immutable
-  primitive scalars (`let x: int`) are copied by value and allowed.
+  capture local stack non-primitives or local `var` bindings. Immutable Tier 1
+  `let` values (`int`, `float`, `bool`, `String`, `enum`, `Range`,
+  `WeakRef<T>`) are copied by value and `SharedRef<T>` handles are implicitly
+  retained (`.share()`).
 - **Trait adapters over escaping closures**: Passing a closure that captures a
   local struct (`() -> { store.draw_sorted_entities(); }`) into another struct
-  returned from the same function triggers a borrow-checker error (`Cannot
-  return coroutine borrowing local variable`). Define a behavioral `trait` (e.g.
-  `EntityDrawer`) implemented by the struct and pass the struct as that trait
-  instead.
+  returned from the same function triggers an escape error (`E_BORROW_ESCAPE`).
+  Define a behavioral `trait` (e.g. `EntityDrawer`) implemented by the struct
+  and pass the struct as that trait instead.
 
 ### Coroutines (`Coroutine<T>`)
 Stackless coroutines represent generators (`Coroutine<T>`) or steppable tasks
 (`Coroutine<void>`):
 - Suspend with `yield <expr>;` or `yield;`.
-- Advance with `.step()` (returns `T?` or `none`), query completion with
-  `.is_done()`, and reset with `.reset()`.
-- **Yield data over borrowing `var` state across frames**: Prefer generators
-  yielding target data (`Coroutine<PathNode>`) rather than holding a `var`
-  borrow of an entity across multi-frame `yield`s.
+- Advance with `.step()` (requires a `var` coroutine; returns `T?` for
+  `Coroutine<T>` or `void` for `Coroutine<void>`), query completion with
+  `.is_done()`, and reset with `.reset()` (requires `var`).
+- **No `var` parameters on coroutines**: Coroutine functions cannot take `var`
+  parameters (mutations cannot write back across suspensions); prefer
+  generators yielding target data (`Coroutine<PathNode>`) or a `var func`
+  method on the receiver struct.
 - **Declaration order for stored coroutines**: When storing a `Coroutine<T>`
   in a local struct (`ctrl.turn_coroutine = run_turn(path)`), declare borrowed
   inputs (`let path = ...`) **before** the receiver struct (`var ctrl = ...`)
@@ -300,22 +318,23 @@ Stackless coroutines represent generators (`Coroutine<T>`) or steppable tasks
   exits before `yield`, or move ownership before `yield`.
 
 ```sapphire
-func run_enemy_turn(path: [PathNode],
-                    var active_enemy: Enemy): Coroutine<void> {
-  for i in range(1, path.size()) {
-    let node = path[i];
-    active_enemy.move_to_tile(node.x, node.y);
-    while active_enemy.is_moving {
-      yield;
+impl Enemy {
+  var func run_turn(path: [PathNode]): Coroutine<void> {
+    for i in range(1, path.size()) {
+      let node = path[i];
+      self.move_to_tile(node.x, node.y);
+      while self.is_moving {
+        yield;
+      }
     }
+    self.end_turn();
   }
-  active_enemy.end_turn();
 }
 ```
 
-## 5. Structs, Traits, Protos & Arenas
+## 5. Structs, traits, protos, and arenas
 
-### Structs & Mutating Methods (`var func`)
+### Structs and mutating methods (`var func`)
 - All methods are declared inside `impl StructName { ... }`.
 - `self` is **immutable by default**. Any method that modifies `self` **must**
   be declared as `var func`.
@@ -333,7 +352,7 @@ func run_enemy_turn(path: [PathNode],
 - **RAII destructors (`func __del__()`)**: Executed in LIFO order on scope exit
   or live `var` reassignment; `self` cannot escape `__del__()`.
 
-### Construction-Contract Encapsulation (`__init__` vs. Plain Structs)
+### Construction-contract encapsulation (`__init__` vs. plain structs)
 1. **Plain Data Structs (no `__init__`)**:
    - Instantiated with curly braces: `Stats { hp = 20, atk = 8 }`.
    - Empty marker/factory structs (`struct MyFactory {}`) are valid—never add
@@ -354,7 +373,7 @@ func run_enemy_turn(path: [PathNode],
    - **Field mutation lockout**: Fields cannot be mutated directly outside the
      defining module; external callers must use `var func` mutators.
 
-### Static Structural Inheritance vs. Polymorphic Traits
+### Static structural inheritance vs. polymorphic traits
 - `struct Child: Parent` inlines parent fields and forwards parent methods.
   Inheritance is strictly same-kind (`struct` inherits only from `struct`;
   `proto` inherits only from `proto`—compose plain `struct`s as fields).
@@ -388,7 +407,7 @@ func run_enemy_turn(path: [PathNode],
   }
   ```
 
-### Prototypal Delegation (`proto` & `clone` in `Arena`)
+### Prototypal delegation (`proto` and `clone` in `Arena`)
 For runtime state delegation and archetypes (both `struct` and `proto` types
 can implement behavioral `trait`s via `impl Trait for ProtoName`; traits
 implemented by `proto` types must carry `@arena_safe`):
@@ -397,7 +416,7 @@ implemented by `proto` types must carry `@arena_safe`):
   `clone` expressions accept `in <arena>`. Standard `struct`s live on the stack
   (or in `Ref<T>` / `SharedRef<T>`). `proto` types cannot define `__init__`
   constructors, `__del__()` destructors, or move-only RAII fields (`Ref<T>`,
-  `Arena`, `Coroutine<T>`, or structs with `__del__()`); arenas perform O(1)
+  `Arena`, `Coroutine<T>`, or structs with `__del__()`); arenas perform `O(1)`
   bulk teardown. Use literal syntax, `clone`, or
   `static func create(var arena: Arena, ...): T`.
 - **Mutable `var` required for allocation**: Allocating via `in <arena>` mutates
@@ -417,8 +436,9 @@ implemented by `proto` types must carry `@arena_safe`):
     rather than partial-moving fields off an intermediate base struct.
   - **Local `@arena_safe` trait boundary**: Traits without `@arena_safe` are
     guaranteed heap-safe and may be boxed in `Ref<T>`/`SharedRef<T>`; traits
-    annotated `@arena_safe` allow `proto` / arena-backed implementors and
-    cannot be boxed in `Ref<T>`/`SharedRef<T>`.
+    annotated `@arena_safe` allow `proto` / arena-backed implementors (and
+    structs with function-typed fields) and cannot be boxed in
+    `Ref<T>`/`SharedRef<T>`.
 
 ```sapphire
 var arena = Arena();
@@ -434,9 +454,9 @@ var elite_goblin = clone base_goblin {
 };
 ```
 
-## 6. Modules, Host Interop & Love2D Bindings
+## 6. Modules, host interop, and Love2D bindings
 
-### Exports, Imports & `@extern`
+### Exports, imports, and `@extern`
 - **Top-of-file layout**: Place `import` statements at the top (grouped
   alphabetically: `std.*`, `lib.*`, project modules), followed immediately by a
   single `export { ... }` manifest near the top of the file—never at the bottom
@@ -455,11 +475,11 @@ var elite_goblin = clone base_goblin {
   var love: love2d.LoveEngine;
   ```
 
-### Love2D Bindings (`sapphire/lib/love2d/`) & Trait Rules
+### Love2D bindings (`sapphire/lib/love2d/`) and trait rules
 - **Host API Traits (`static func`)**: `graphics.Graphics`, `timer.Timer`,
-  `keyboard.Keyboard`, `mouse.Mouse`, and `event.Event` declare module functions
-  with `static func` (transpiling to Lua dot syntax
-  `love.graphics.rectangle(...)`).
+  `keyboard.Keyboard`, `mouse.Mouse`, `joystick.JoystickModule`, and
+  `event.Event` declare module functions with `static func` (transpiling to Lua
+  dot syntax `love.graphics.rectangle(...)`).
 - **Resource Handle Traits (implicit `self`)**: `graphics.Image`, `graphics.Quad`,
   `graphics.Canvas`, `graphics.Font`, `mouse.Cursor`, and `joystick.Joystick`
   use `func` / `var func` without `self` (transpiling to Lua colon syntax
@@ -511,12 +531,14 @@ impl testing.TestCase for MathTestSuite {
 }
 ```
 
-### Unit Testing Best Practices
+### Unit testing best practices
 - **Non-fatal `expect_*` vs. fatal `assert_*` / `fail`**: Use
-  `testing.expect_eq`, `testing.expect_ne`, `testing.expect_true`,
-  `testing.expect_false`, and `testing.expect_none` for normal test assertions.
-  Reserve `testing.assert_*` for preconditions needed to safely continue the
-  test (e.g. checking collection `.size()` before indexing an element).
+  `testing.expect_eq`, `testing.expect_ne`, `testing.expect_almost_eq`,
+  `testing.expect_true`, `testing.expect_false`, `testing.expect_none`, and
+  `testing.expect_not_none` for normal test assertions. Reserve
+  `testing.assert_*` (including `assert_almost_eq` and unwrapping
+  `assert_not_none`) for preconditions needed to safely continue the test (e.g.
+  checking collection `.size()` before indexing an element).
 - **Unwrapping optionals in tests**: Use `let x = self.assert_not_none(opt);`
   (or `testing.assert_not_none(opt)`) to fatally assert non-`none` and bind the
   unwrapped `T` directly instead of `if let ... else { self.expect_true(false);
@@ -535,11 +557,11 @@ impl testing.TestCase for MathTestSuite {
   system under test triggers Copy-on-Write mutation on the clone while the base
   prototype's state remains unchanged.
 
-## 8. Performance & Writing Efficient Sapphire Code
+## 8. Performance and writing efficient Sapphire code
 
 - **In-place nested container mutation (`if var`)**: Avoid copying an inner
   container out (`var row = copy ...; row[x] = true; grid[y] = row;`) inside a
-  loop over columns, which turns row population into O(W^2) table copying.
+  loop over columns, which turns row population into `O(W^2)` table copying.
   Mutate existing inner containers in place via `if var` (note that assigning an
   owned local container into `grid[y] = row` implicitly moves `row` with zero
   copy overhead, whereas mutating an existing entry in place via `if var` avoids
@@ -574,7 +596,7 @@ impl testing.TestCase for MathTestSuite {
   check for trace compilation aborts with `luajit -jv` (`jit.v`). Avoid
   `debug.sethook` during performance profiling because it disables JIT traces.
 
-## 9. Common Cross-Language Pitfalls
+## 9. Common cross-language pitfalls
 
 Quick checklist of frequent mistakes when switching from Rust, Swift, Python,
 or Lua:

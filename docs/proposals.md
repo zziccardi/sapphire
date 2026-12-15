@@ -279,8 +279,8 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 * **Proposed design**:
   1. **Flat non-inherited eligibility**: Restrict implicit keyability to flat,
      plain value `struct`s with **no inheritance** (`struct Child: Parent`), no
-     `proto`, no `trait`, and no `__del__()`. Every field must have a
-     recursively keyable type (`int`, `bool`, `String`, `enum`, or another
+     `proto`, no `trait`, and no `__del__()`. Every field must have a hashable
+     scalar or keyable type (`int`, `bool`, `String`, `enum`, or another
      keyable `struct`). Disallow `float` fields in keys (matching Sapphire's
      existing ban on bare `float` map keys due to `NaN`/`-0.0`), as well as
      `Arena`, `Ref<T>`, `SharedRef<T>`, `WeakRef<T>`, `Coroutine<T>`, closures,
@@ -291,7 +291,7 @@ post-`0.1`, or the Phase 2 native AOT compiler.
      mutated in place while inside the container, preserving hash stability.
   3. **Multi-target lowering**:
      * **Python**: Generate `__eq__` and `__hash__` (`hash((self.x, self.y))`)
-       on slotted keyable structs for native O(1) `dict`/`set` lookups.
+       on slotted keyable structs for native `O(1)` `dict`/`set` lookups.
      * **Lua 5.1 / LuaJIT**: Use a **bucketed Lua hash table** backed by
        compiler-generated integer `_hash(k)` and field-wise `_eq(a, b)`
        helpers (`{ [hash] = { {k, v}, ... } }`) rather than canonical string
@@ -355,8 +355,9 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 * **Status**: Proposal (post-0.1, needs dedicated RFC).
 * **Context**: Host engine resource handles (`Image`, `Quad`, `Canvas`, `Font`
   in `lib.love2d.graphics`) are currently modeled as regular `trait`s (Tier 2),
-  forcing explicit `copy` at ~34 sites in `fs2` even though copying a host
-  userdata reference is `O(1)` and aliases the underlying host object.
+  forcing explicit `copy` at dozens of sites in real-world Love2D codebases
+  even though copying a host userdata reference is `O(1)` and aliases the
+  underlying host object.
 * **Decision**: Reuse the existing `@extern` annotation on host handle
   declarations (for example, `@extern trait Image { ... }`) to mark opaque
   `O(1)` reference-semantics host handles—adding **zero new annotations** and

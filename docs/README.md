@@ -20,7 +20,7 @@ rendered docs and try code in the browser at
 7. [ai_agents.md](ai_agents.md) — Human readability, compiler-verified agent
    workflows, and trade-offs when writing Sapphire with AI coding agents.
 
-## Standard library & interop
+## Standard library and interop
 
 * [builtins.md](builtins.md) — Built-in types (`Array`, `Map`, `String`,
   `Arena`, `Ref`, `SharedRef`, `WeakRef`, `Coroutine`) and global functions.
@@ -34,9 +34,9 @@ rendered docs and try code in the browser at
 * [cpp_comparison.md](cpp_comparison.md) — Sapphire vs. C++ (RAII, move
   semantics, and zero-vtable polymorphism).
 * [go_comparison.md](go_comparison.md) — Sapphire vs. Go (optionals,
-  Scope-Bound Exclusivity, RAII, and coroutines).
+  scope-bound exclusivity, RAII, and coroutines).
 * [lua_comparison.md](lua_comparison.md) — Sapphire vs. Lua (static types,
-  Love2D workflows, and Lua 5.1 transpilation).
+  opt-in prototypes, explicit mutability, and coroutines).
 * [python_comparison.md](python_comparison.md) — Sapphire vs. Python (static
   typing, explicit mutability, and deterministic cleanup).
 * [rust_comparison.md](rust_comparison.md) — Sapphire vs. Rust (borrowing,
@@ -44,7 +44,7 @@ rendered docs and try code in the browser at
 * [swift_comparison.md](swift_comparison.md) — Sapphire vs. Swift (optionals,
   `guard`, value semantics, and protocols/traits).
 
-## Compiler internals & contributing
+## Compiler internals and contributing
 
 * [compiler.md](compiler.md) — Compiler pipeline architecture (ANTLR4, AST,
   semantic passes, transpilers, and LSP).

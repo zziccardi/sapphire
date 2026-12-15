@@ -43,9 +43,11 @@ Pyodide playground in `web/`. See also `web/AGENTS.md` and `docs/AGENTS.md`.
   * Sanitize `javascript:`/`data:` URIs and HTML attributes; never strip HTML
     tags with a single-pass regex like `.replace(/<[^>]+>/g, '')` (reuse
     `stripHtmlTags` from `web/src/lib/markdown.ts`).
-  * Keep `web/src/lib/highlight.ts` registered languages aligned with
-    `docs/*.md` fences, and guard async UI queries (e.g., Pagefind search)
-    with a monotonic request ID to drop stale responses.
+  * Keep registered fenced code languages aligned across
+    `web/src/lib/highlight.ts`, `web/src/lib/markdown.ts`, and
+    `web/src/data/docs.test.ts` with `docs/*.md` fences, and guard async UI
+    queries (e.g., Pagefind search) with a monotonic request ID to drop stale
+    responses.
 * **Shared UI helpers**:
   * Render inline code entities in summary/catalog cards with `splitInlineCode`
     and strip backticks for `<meta name="description">` with `stripInlineCode`

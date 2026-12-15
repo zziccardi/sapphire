@@ -19,10 +19,10 @@ When authoring Sapphire code or extending the compiler, always uphold these inva
 
 * **Zero-vtable polymorphism by default**: Standard structs use syntactic delegation (composition + forwarding) and traits use compile-time monomorphization / closed tagged unions. Vtables are strictly isolated to `Dynamic<Trait>`.
 * **No struct up-casting**: `Child as Parent` is prohibited to prevent object slicing.
-* **Scope-bound memory safety**: Non-primitives pass by constant reference by default; mutable parameters require `var`. Call-site aliasing checks prevent data corruption without lifetime annotations.
+* **Scope-bound exclusivity**: Non-primitives pass by constant reference by default; mutable parameters require `var`. Call-site aliasing checks and scoped local borrows prevent data corruption without lifetime annotations.
 * **Deterministic resource management**: Structs support LIFO RAII via `__del__()` (making them move-only, with RVO). Dynamic prototypes (`proto` / `clone`) reside in lexically scoped `Arena`s with escape checking and copy-on-write on nested reference mutations.
 * **No throwable exceptions**: No `try`/`catch`/`throw` in user code; use optionals (`T?`), multiple return values, `guard`, and `match`. Unrecoverable runtime invariant violations and invalid inputs to non-optional stdlib functions (`math.ceil`/`floor` on `NaN`/`Inf`, `os.set_env` invalid keys, `time.sleep` non-finite durations) intentionally panic / fail-fast across both backends, aligned with the planned native Rust/LLVM compiler.
-* **Idiomatic Sapphire & minimal annotations**: Avoid copying Rust naming or patterns (such as `_mut` suffixes) for their own sake—prefer Sapphire's own conventions (`var` bindings, `in_place = true` named arguments, zero lifetime syntax). Avoid introducing new `@` annotations unless an annotation-free default or reusing an existing annotation (such as `@extern`) is not cleaner. Before proposing stricter ownership or borrow checks, audit existing `.sp` codebases (`sapphire/` and `fs2/`) and verify native LLVM AOT safety invariants.
+* **Idiomatic Sapphire & minimal annotations**: Avoid copying Rust naming or patterns (such as `_mut` suffixes) for their own sake—prefer Sapphire's own conventions (`var` bindings, `in_place = true` named arguments, zero lifetime syntax). Avoid introducing new `@` annotations unless an annotation-free default or reusing an existing annotation (such as `@extern`) is not cleaner. Before proposing stricter ownership or exclusivity checks, audit existing `.sp` codebases (`sapphire/`, `samples/`, `testing/`) and verify native LLVM AOT safety invariants.
 * **Formatting & module rules**: Max 80 chars per line, 2-space indent, explicit semicolons (`;`) on all statements (except `export { ... }` manifest blocks, which belong near the top of the file right after grouped imports), no redundant module aliases, avoid single-character identifiers (except obvious index loop variables like `i`/`j` or `x`/`y` on position structs when `col`/`row` are not clearer), short focused functions, descriptive comments on types/traits/functions (plus "why" comments on nontrivial logic), and no executable procedural statements at module scope.
 
 For full syntax, types, and Love2D bindings, consult the `sapphire-lang` skill (`.agents/skills/sapphire-lang/SKILL.md`) and [`docs/SPEC.md`](docs/SPEC.md).
@@ -33,7 +33,7 @@ For full syntax, types, and Love2D bindings, consult the `sapphire-lang` skill (
 * `sapphire/` — Compiler, AST, semantic analyzer, transpilers, CLI, and LSP (see `sapphire/AGENTS.md` and [`docs/compiler.md`](docs/compiler.md)).
 * `sapphire/lib/` — Sapphire standard library (`sapphire/lib/std/`) and Love2D bindings (`sapphire/lib/love2d/`).
 * `samples/` & `testing/` — Sample programs (see [`samples/AGENTS.md`](samples/AGENTS.md)) and cross-backend E2E tests.
-* `docs/` — Language docs (see [`docs/README.md`](docs/README.md), [`SPEC.md`](docs/SPEC.md), [`design.md`](docs/design.md), [`quickstart.md`](docs/quickstart.md), [`style_guide.md`](docs/style_guide.md), [`development.md`](docs/development.md), [`builtins.md`](docs/builtins.md), [`stdlib.md`](docs/stdlib.md), [`host_interop.md`](docs/host_interop.md), [`testing.md`](docs/testing.md), [`roadmap.md`](docs/roadmap.md), [`ai_agents.md`](docs/ai_agents.md), `*_comparison.md`, and [`docs/AGENTS.md`](docs/AGENTS.md)).
+* `docs/` — Language docs (see [`docs/README.md`](docs/README.md), [`SPEC.md`](docs/SPEC.md), [`design.md`](docs/design.md), [`ownership.md`](docs/ownership.md), [`quickstart.md`](docs/quickstart.md), [`style_guide.md`](docs/style_guide.md), [`development.md`](docs/development.md), [`builtins.md`](docs/builtins.md), [`stdlib.md`](docs/stdlib.md), [`host_interop.md`](docs/host_interop.md), [`testing.md`](docs/testing.md), [`roadmap.md`](docs/roadmap.md), [`proposals.md`](docs/proposals.md), [`ai_agents.md`](docs/ai_agents.md), `*_comparison.md`, and [`docs/AGENTS.md`](docs/AGENTS.md)).
 * `web/` — Astro documentation & playground site ([`web/AGENTS.md`](web/AGENTS.md)).
 * `.agents/skills/` — On-demand agent skills: `sapphire-lang` (writing `.sp` code), `sapphire-compiler-feature` (end-to-end compiler/grammar/stdlib checklist), `sapphire-luajit-perf` (LuaJIT profiling and hot-path codegen invariants), `sapphire-lsp` (LSP and VS Code extension), and `sapphire-web` (Astro site and Pyodide playground).
 
@@ -70,9 +70,9 @@ pipenv run sapphire samples/overview.sp -t lua
 * **Test coverage before refactoring**: Before refactoring code, verify that existing tests sufficiently cover the affected behavior (and add missing unit/integration tests or pin deterministic baselines first) so refactors are validated safely.
 * **Preserve documentation & comments**: Do not delete or mangle docstrings,
   inline architectural comments, or existing specs. Update `docs/SPEC.md`,
-  `docs/compiler.md`, or `docs/builtins.md` when modifying language semantics
-  or built-ins, and record deferred or rejected language features in
-  `docs/proposals.md` (summary table + dedicated subsection).
+  `docs/ownership.md`, `docs/compiler.md`, or `docs/builtins.md` when modifying
+  language semantics or built-ins, and record deferred or rejected language
+  features in `docs/proposals.md` (summary table + dedicated subsection).
 * **Markdown conventions**: Keep lines ≤ 80 characters (except links), use
   sentence case for headings, avoid horizontal rules (`---`), and ensure any
   edited complete Sapphire sample in Markdown compiles cleanly.
@@ -85,7 +85,7 @@ pipenv run sapphire samples/overview.sp -t lua
 * **When to update `testing/`**:
   * Add or extend fixtures in `testing/e2e/` (registered in `testing/e2e/_expectations.py`) whenever fixing a compiler/transpiler bug, changing language semantics, or adding a language/stdlib feature that affects `.sp` runtime behavior or cross-backend parity (Python vs. Lua).
   * Update golden snapshots in `testing/diagnostics/` whenever diagnostic wording, error codes, or CLI diagnostic formatting changes.
-  * Run or extend benchmarks in `testing/perf/` when modifying hot codegen paths or runtime helpers. Lua codegen changes must preserve LuaJIT trace invariants (singleton `_G._SP_RT`, no hot-path `FNEW` closures/IIFEs, unboxed non-reassigned table `var` parameters, and specialized composite `Struct._copy`; see the `sapphire-luajit-perf` skill).
+  * Run or extend benchmarks in `testing/perf/` when modifying hot codegen paths or runtime helpers. Lua and Python codegen changes share `BaseTranspilerLoweringMixin` (`base_transpiler_lowering.py`) and must preserve runtime singleton & trace invariants (`_G._SP_RT` / `_sapphire_runtime_singleton_`, no hot-path `FNEW` closures/IIFEs, unboxed non-reassigned container `var` parameters, and specialized composite `Struct._copy` / `Struct._sp_copy`; see the `sapphire-luajit-perf` skill).
   * Unit tests in `sapphire/` alone are sufficient when a change is strictly internal to CLI/driver/filesystem behavior (e.g., temporary output paths) with no `.sp` runtime impact.
 * **Keep CI and release workflows in sync**: When updating verification steps,
   test scripts, or dependency caching in `.github/workflows/ci.yml`, apply the

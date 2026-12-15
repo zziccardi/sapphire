@@ -78,11 +78,13 @@ and a tight compile-and-test loop:
    guessing from neighboring languages.
 2. **Type-check with JSON diagnostics after edits**: Run `sapphire check` with
    `--json` so the agent receives structured file, line, column, and error
-   messages without parsing prose:
+   messages without parsing prose (and use `sapphire explain <CODE>` for full
+   rationales and fix patterns):
 
    ```bash
    sapphire check path/to/file.sp --json
    sapphire check path/to/file.sp -t lua --json
+   sapphire explain E_FROZEN_LVALUE
    ```
 
 3. **Verify behavior with native tests**: Run the built-in test runner against
@@ -118,7 +120,7 @@ most first-pass compile errors fall into a handful of predictable patterns:
   without `copy`.
 * **Inventing `_mut` methods or unnecessary copy-out/write-back**: Writing
   `map.get_mut(k)` or `var row = map.get(k) ?? {}; ... map[k] = row;` instead
-  of `if var row ?= map.get(k)`, `for var v in arr`, `for k, var v in map`, or
+  of `if var row ?= map.get(k)`, `for var v in arr`, `for var k, v in map`, or
   `for k, _ in map`.
 * **Parent/child call-site aliasing**: Passing both `store.players[i]` and
   `store` into the same call when one is `var` (always an overlap); pass

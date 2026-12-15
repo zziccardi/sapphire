@@ -63,4 +63,5 @@ Use this skill when modifying `sapphire/lsp/` or `tools/vscode-extension/`.
 pipenv run lint && pipenv run typecheck
 pipenv run python -m unittest discover -s sapphire/lsp -p "*_test.py"
 pipenv run python -m unittest discover -s tools/vscode-extension/scripts -p "*_test.py"
+npm test --prefix tools/vscode-extension
 ```

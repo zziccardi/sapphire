@@ -187,7 +187,7 @@ them:
 
 * **`for x in items` and `for var x in items`:** `items` is frozen for the
   duration of the loop so you cannot `.push()`, `.pop()`, or resize it while
-  iterating. Use `for var elem in arr` or `for k, var v in map` to mutate
+  iterating. Use `for var elem in arr` or `for var k, v in map` to mutate
   elements in place without copying.
   * To remove matching elements safely, use `items.filter(fn, in_place = true)`.
   * To spawn or add new items while iterating, push them into a separate
@@ -229,7 +229,7 @@ several of these antipatterns):
 | `var row = map.get(y) ?? {}; row[x] = v; map[y] = row;` | `if var row ?= map.get(y) { row[x] = v; } else { map[y] = { x: v }; }` |
 | `var p = copy arr[i]; p.update(dt); arr[i] = p;` | `arr[i].update(dt);` or `var p = arr[i]; p.update(dt);` |
 | `var p = copy opt_arr[i]; p?.update(dt); opt_arr[i] = p;` | `opt_arr[i]?.update(dt);` or `if var p ?= opt_arr[i] { p.update(dt); }` |
-| `for k in map.keys() { ... map[k] ... }` (read-only) | `for k, _ in map { ... }` or `for k, var v in map { v.update(dt); }` |
+| `for k in map.keys() { ... map[k] ... }` (read-only) | `for k, _ in map { ... }` or `for var k, v in map { v.update(dt); }` |
 | `for i in range(arr.size()) { arr[i].update(dt); }` | `for var elem in arr { elem.update(dt); }` |
 | `update(store.players[i], store)` (parent/child overlap) | Pass disjoint fields of `store`, or pass `(i, var store)` |
 | `if let n ?= map.get(k) { map.remove(k); use(n.x); }` | Read `n.x` before `map.remove(k)` |
@@ -499,7 +499,7 @@ Sapphire provides **lexical `Arena`s** for this:
    destructors, or move-only RAII fields (`Ref<T>`, `Arena`, `Coroutine<T>`, or
    `struct`s with `__del__()`).
 3. Every `proto` allocated in `arena` lives as long as `arena` lives and is
-   bulk-freed all at once in O(1) when `arena`'s scope exits.
+   bulk-freed all at once in `O(1)` when `arena`'s scope exits.
 4. Clones delegate unmodified fields to their parent template; mutating a
    nested field on a clone automatically performs **copy-on-write** so the
    template is never corrupted, and `for-in` loops over collections stored
@@ -519,9 +519,9 @@ the compiler prevents **arena escapes** (`E_ARENA_ESCAPE`):
   arena closes).
 * You cannot box an arena-backed `proto` inside a heap `Ref<T>` or
   `SharedRef<T>` (heap smart references can outlive the stack arena).
-* Traits implemented by `proto` types must be annotated `@arena_safe` so the
-  compiler knows trait values of that type cannot be stored into long-lived
-  heap containers.
+* Traits implemented by `proto` types (or structs holding `proto`, `Arena`, or
+  function-typed fields) must be annotated `@arena_safe` so the compiler knows
+  trait values of that type cannot be stored into long-lived heap containers.
 * Deep-copying a plain `struct` field out of a `proto` (`copy enemy.pos`)
   yields an independent stack value that may safely escape the arena, whereas
   copying a `struct` that holds a `proto` handle preserves that handle's arena

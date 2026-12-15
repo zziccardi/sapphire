@@ -57,11 +57,13 @@ For detailed task checklists, load the relevant skill on demand:
   (never `impl<T>`); constructors use `__init__`/`.init` (never `new`); built-in
   string type is `String`.
 * **Prototypes & Lua 5.1 sentinels**: Inspect own storage (`__dict__` / `rawget`)
-  for per-instance lifecycle flags on `SapphireObject`, and inherit `__arena` on
-  implicit `clone`. In Lua 5.1, use `_SP_NONE` (`_SP_RT.NONE`) instead of raw
+  for per-instance lifecycle flags on `SapphireObject`, and inherit arena
+  ownership (`__arena__` in Python / `_arena_owners` in Lua) on implicit
+  `clone`. In Lua 5.1, use `_SP_NONE` (`_SP_RT._SP_NONE`) instead of raw
   `nil` for Sapphire `none` in tables/arrays/overrides, avoid `a and b or c`
   when `b` can be `false`/`nil`, avoid Lua 5.3+ `math.type`/`//`, normalize
-  `-0.0` with `+ 0` in integer helpers, and keep helpers in `local _SP_RT = {}`.
+  `-0.0` with `+ 0` in integer helpers, and keep helpers in the shared
+  `_SP_RT` singleton (`_G._SP_RT`).
 * **RAII, moves & emitter isolation**: Schedule caller-side teardown for
   consumed call moves (`_record_consumed_call_moves` /
   `_drain_pending_destroy_moved_vars`). Pre-evaluate non-literal returns before
@@ -116,8 +118,8 @@ For detailed task checklists, load the relevant skill on demand:
   `transpile_file`, transpilers, or stdlib helpers in-process when testing
   `sapphire/` Python code (subprocess `sapphire run` calls do not record Python
   coverage). Run `pipenv run coverage-ci` before pushing PRs with substantial
-  `sapphire/` changes and inspect `coverage report --precision=2` so Python 3.14
-  CI clears the `93%` gate with margin.
+  `sapphire/` changes and inspect `pipenv run python -m coverage report
+  --precision=2` so Python 3.14 CI clears the `93%` gate with margin.
 * **Parallel runner & multi-target compilation invariants**:
   * Keep `run_tests(..., jobs=1)` as the default so in-process
     `unittest.mock.patch` tests remain valid; pass `-j 0` for parallel `.sp`
