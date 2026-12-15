@@ -4,7 +4,14 @@ This document provides a comprehensive reference for the standard built-in funct
 
 ## Overview
 
-Sapphire provides a set of built-in primitive types, strongly typed collections, memory-management primitives, and standard functions. Built-ins are globally available without requiring explicit module imports.
+Sapphire provides a set of built-in primitive types, strongly typed collections,
+memory-management primitives, and standard functions. Built-ins are globally
+available without requiring explicit module imports.
+
+> **Naming convention**: Sapphire signals mutability with `var` bindings
+> (`if var v ?= map.get(k)`, `for var v in arr`, `for k, var v in map`) and
+> `in_place = true` named arguments (for example, `arr.filter(fn, in_place =
+> true)`, `arr.sort(in_place = true)`) rather than `_mut` method suffixes.
 
 ## Built-in functions
 

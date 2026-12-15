@@ -35,6 +35,8 @@ from sapphire.semantics.arena_checker import ArenaChecker
 from sapphire.semantics.borrow_checker import BorrowChecker
 from sapphire.semantics.collection_checker import CollectionChecker
 from sapphire.semantics.lints import (
+  check_block_copy_writeback_antipatterns,
+  check_for_keys_values_allocation,
   check_guard_contains_access,
   check_if_contains_access,
 )
@@ -1457,6 +1459,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       # guarantees.
       self.uninitialized_symbols = set(pre_loop_uninit)
       self.initialized_fields = set(pre_loop_init_fields)
+    check_for_keys_values_allocation(self, node)
 
   def visit_BreakNode(self, node: BreakNode) -> None:
     if self.loop_depth <= 0:
@@ -2115,6 +2118,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       for s_idx, stmt in enumerate(stmts):
         if isinstance(stmt, GuardStmtNode):
           check_guard_contains_access(self, stmt, stmts[s_idx + 1 :])
+      check_block_copy_writeback_antipatterns(self, stmts)
     finally:
       if pushed_count > 0:
         del self._active_unwrap_freezes[

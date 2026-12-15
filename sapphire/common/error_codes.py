@@ -118,9 +118,11 @@ ERROR_EXPLANATIONS: dict[ErrorCode, ErrorExplanation] = {
       "clones, and borrowed parameters cannot be copied silently."
     ),
     how_to_fix=(
-      "Write 'move x' to hand off ownership of a local variable, 'copy x' to "
-      "make an independent duplicate, or 's.share()' to increment a "
-      "SharedRef's reference count."
+      "Write 'move x' to hand off ownership of a local variable (owned "
+      "non-RAII locals move implicitly into sinks), 'copy x' to make an "
+      "independent duplicate of a borrowed parameter/field, 'if var v ?= "
+      "map.get(k)' to mutate a container entry in place, or 's.share()' to "
+      "increment a SharedRef's reference count."
     ),
     example=(
       "let h2 = move handle;     // move-only resource\n"
@@ -161,9 +163,11 @@ ERROR_EXPLANATIONS: dict[ErrorCode, ErrorExplanation] = {
       "mutable ('var') would let two names mutate the same memory at once."
     ),
     how_to_fix=(
-      "Pass distinct variables or distinct constant indices ('arr[0], "
-      "arr[1]'), use 'arr.swap(i, j)', pass '(var arr, i, j)', or pass "
-      "'copy x' when a read-only snapshot suffices."
+      "Pass distinct variables, disjoint fields of the parent struct, or "
+      "distinct constant indices ('arr[0], arr[1]'); use 'arr.swap(i, j)' "
+      "or pass '(idx, var container)' instead of borrowing both a container "
+      "and one of its elements simultaneously. Use 'copy x' only when a "
+      "read-only snapshot suffices."
     ),
     example="players.swap(i, j); // safe built-in swap for dynamic indices",
     doc_ref="docs/ownership.md#scope-bound-exclusivity-at-call-sites",

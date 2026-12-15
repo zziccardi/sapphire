@@ -378,6 +378,102 @@ class TestLintsIntegration(unittest.TestCase):
     self.assertEqual(len(checker.warnings), 1)
     self.assertIn("if var", checker.warnings[0])
 
+  def test_coalesce_copy_and_writeback_warns(self):
+    code = """
+    func set_cell(y: int, x: int, v: int, var coords: [int: [int: int]]) {
+      var row = coords.get(y) ?? {};
+      row[x] = v;
+      coords[y] = row;
+    }
+    """
+    checker = _check_code(code)
+    self.assertEqual(checker.errors, [])
+    self.assertEqual(len(checker.warnings), 1)
+    self.assertIn("if var row ?=", checker.warnings[0])
+
+    # Idiomatic `if var` does not warn.
+    idiomatic = """
+    func set_cell(y: int, x: int, v: int, var coords: [int: [int: int]]) {
+      if var row ?= coords.get(y) {
+        row[x] = v;
+      } else {
+        coords[y] = {x: v};
+      }
+    }
+    """
+    checker_ok = _check_code(idiomatic)
+    self.assertEqual(checker_ok.errors, [])
+    self.assertEqual(checker_ok.warnings, [])
+
+  def test_copy_out_writeback_warns_non_opt_and_opt_and_skips_aliased(self):
+    code = """
+    struct Unit { var hp: int; }
+    impl Unit {
+      var func heal(n: int) { self.hp += n; }
+    }
+    func demo(var units: [Unit], var opt_units: [Unit?]) {
+      var u = copy units[0];
+      u.heal(5);
+      units[0] = u;
+
+      var ou = copy opt_units[0];
+      ou?.heal(5);
+      opt_units[0] = ou;
+    }
+    """
+    checker = _check_code(code)
+    self.assertEqual(checker.errors, [])
+    self.assertEqual(len(checker.warnings), 2)
+    self.assertIn("scoped mutable borrow", checker.warnings[0])
+    self.assertIn("<slot>?.<method>(...)", checker.warnings[1])
+
+    # Intervening parent container access suppresses warning (copy needed to avoid alias).
+    aliased = """
+    struct Unit { var hp: int; }
+    func use_all(var u: Unit, all_units: [Unit]) {
+      u.hp += all_units.size();
+    }
+    func demo(var units: [Unit]) {
+      var u = copy units[0];
+      use_all(u, units);
+      units[0] = u;
+    }
+    """
+    checker_aliased = _check_code(aliased)
+    self.assertEqual(checker_aliased.errors, [])
+    self.assertEqual(checker_aliased.warnings, [])
+
+  def test_for_keys_values_allocation_warns_and_skips_mutated_maps(self):
+    code = """
+    func demo(m: [String: int]): int {
+      var total = 0;
+      for k in m.keys() {
+        total += m[k];
+      }
+      for v in m.values() {
+        total += v;
+      }
+      return total;
+    }
+    """
+    checker = _check_code(code)
+    self.assertEqual(checker.errors, [])
+    self.assertEqual(len(checker.warnings), 2)
+    self.assertIn("for k, _ in <map>", checker.warnings[0])
+    self.assertIn("for _, v in <map>", checker.warnings[1])
+
+    # Structural mutation inside loop requires snapshot `.keys()` -> no warning.
+    mutating = """
+    func prune(var m: [String: int]) {
+      for k in m.keys() {
+        m.remove(k);
+      }
+    }
+    """
+    checker_mut = _check_code(mutating)
+    self.assertEqual(checker_mut.errors, [])
+    self.assertEqual(checker_mut.warnings, [])
+
 
 if __name__ == "__main__":
   unittest.main()

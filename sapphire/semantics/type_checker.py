@@ -598,6 +598,12 @@ class TypeChecker(
       if frozen.holder_name
       else "the unwrapped binding"
     )
+    if frozen.last_use_line is not None:
+      return (
+        f"Capture any needed state from {holder_desc} before mutating "
+        f"'{frozen.root}' (last use at line {frozen.last_use_line}), or "
+        f"mutate '{frozen.root}' after the unwrap block ends."
+      )
     return (
       f"Capture any needed state before the last use of {holder_desc}, "
       f"or mutate '{frozen.root}' after the unwrap block ends."

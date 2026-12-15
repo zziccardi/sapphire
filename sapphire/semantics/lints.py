@@ -4,10 +4,13 @@ from collections.abc import Sequence
 from typing import Any
 
 from sapphire.parser.ast import (
+  ArrayLiteralNode,
   AssignmentNode,
   ASTNode,
   BinaryOpNode,
   CallNode,
+  CopyNode,
+  ForNode,
   FuncDeclNode,
   GuardStmtNode,
   IdentifierNode,
@@ -15,9 +18,12 @@ from sapphire.parser.ast import (
   IndexExprNode,
   LambdaNode,
   LiteralNode,
+  MapLiteralNode,
   MemberAccessNode,
+  MoveNode,
   TraitMemberNode,
   UnaryOpNode,
+  VarDeclNode,
 )
 from sapphire.semantics.arena_checker import ArenaChecker
 from sapphire.semantics.symbol_table import (
@@ -367,3 +373,217 @@ def check_discarded_optional(
     "(e.g. with 'if let ?=') or explicitly discard it with 'let _ = ...;'.",
     node=stmt_node,
   )
+
+
+def _unwrap_move_or_copy_ident(expr: ASTNode | None) -> str | None:
+  """Returns identifier name if *expr* is `x`, `move x`, or `copy x`."""
+  if isinstance(expr, (IdentifierNode, MoveNode)):
+    return expr.name
+  if isinstance(expr, CopyNode) and isinstance(expr.expr, IdentifierNode):
+    return expr.expr.name
+  return None
+
+
+def _subtree_references_root(node: Any, root_name: str) -> bool:
+  """Returns True if any IdentifierNode in *node* references *root_name*."""
+  if node is None:
+    return False
+  if isinstance(node, list):
+    return any(_subtree_references_root(item, root_name) for item in node)
+  if isinstance(node, IdentifierNode):
+    return node.name == root_name
+  if isinstance(node, ASTNode):
+    for attr_name, value in node.iter_fields():
+      if attr_name.startswith("_"):
+        continue
+      if isinstance(value, (ASTNode, list)) and _subtree_references_root(
+        value, root_name
+      ):
+        return True
+  return False
+
+
+def _extract_map_get_call(
+  checker: Any, expr: ASTNode | None
+) -> tuple[ASTNode, ASTNode] | None:
+  """Returns `(map_recv, key_expr)` if *expr* is `map.get(key)` on a Map."""
+  if not (
+    isinstance(expr, CallNode)
+    and isinstance(expr.callee, MemberAccessNode)
+    and expr.callee.member == "get"
+    and not expr.callee.is_optional
+    and len(expr.arguments) == 1
+  ):
+    return None
+  recv = expr.callee.receiver
+  recv_t = checker.node_types.get(recv)
+  while isinstance(recv_t, RefType):
+    recv_t = recv_t.inner_type
+  if not isinstance(recv_t, MapType):
+    return None
+  return recv, expr.arguments[0].expr
+
+
+def check_block_copy_writeback_antipatterns(
+  checker: Any, stmts: Sequence[ASTNode]
+) -> None:
+  """Warns on coalesce-copy-and-writeback and unaliased copy-out/write-back."""
+  for idx, stmt in enumerate(stmts):
+    if not (
+      isinstance(stmt, VarDeclNode)
+      and stmt.is_mutable
+      and len(stmt.names) == 1
+      and len(stmt.exprs) == 1
+    ):
+      continue
+    var_name = stmt.names[0]
+    init_expr = stmt.exprs[0]
+
+    # 1. Coalesce-copy-and-writeback:
+    #    `var row = map.get(k) ?? {}; ... map[k] = row;`
+    if (
+      isinstance(init_expr, BinaryOpNode)
+      and init_expr.op == "??"
+      and isinstance(init_expr.right, (MapLiteralNode, ArrayLiteralNode))
+    ):
+      map_get = _extract_map_get_call(checker, init_expr.left)
+      if map_get is not None:
+        map_recv, key_expr = map_get
+        for later in stmts[idx + 1 :]:
+          if (
+            isinstance(later, AssignmentNode)
+            and later.op == "="
+            and len(later.targets) == 1
+            and len(later.exprs) == 1
+            and isinstance(later.targets[0], IndexExprNode)
+            and _exprs_equal(later.targets[0].array, map_recv)
+            and _exprs_equal(later.targets[0].index, key_expr)
+            and _unwrap_move_or_copy_ident(later.exprs[0]) == var_name
+          ):
+            checker.warning(
+              f"Coalescing '.get(...) ?? ...' into '{var_name}' copies any "
+              "existing entry before writing it back; use "
+              f"'if var {var_name} ?= <map>.get(<key>) {{ ... }} else {{ "
+              "<map>[<key>] = ...; }' to mutate in place without copying.",
+              node=stmt,
+            )
+            break
+      continue
+
+    # 2. Unaliased copy-out, mutate, write-back:
+    #    `var p = copy arr[i]; ... arr[i] = p;`
+    if isinstance(init_expr, CopyNode) and isinstance(
+      init_expr.expr, (IndexExprNode, MemberAccessNode)
+    ):
+      src = init_expr.expr
+      src_t = checker.node_types.get(src)
+      if src_t is None or src_t.is_implicitly_copyable_type(
+        checker.symbol_table
+      ):
+        continue
+      if not _is_mutable_lvalue(checker, src):
+        continue
+      lval_path = ArenaChecker.get_lvalue_path(checker.symbol_table, src)
+      if not lval_path:
+        continue
+      parent_root = lval_path[0]
+
+      intervening_uses_parent = False
+      for later in stmts[idx + 1 :]:
+        if (
+          isinstance(later, AssignmentNode)
+          and later.op == "="
+          and len(later.targets) == 1
+          and len(later.exprs) == 1
+          and _exprs_equal(later.targets[0], src)
+          and _unwrap_move_or_copy_ident(later.exprs[0]) == var_name
+        ):
+          if not intervening_uses_parent:
+            if isinstance(src_t, OptionalType):
+              rec = (
+                f"'<slot>?.<method>(...)' or "
+                f"'if var {var_name} ?= <slot> {{ ... }}'"
+              )
+            else:
+              rec = (
+                f"a scoped mutable borrow ('var {var_name} = <slot>;') or "
+                "mutating '<slot>' directly (e.g. '<slot>.<method>(...)')"
+              )
+            checker.warning(
+              f"Copying into '{var_name}' and assigning back deep-copies the "
+              f"value unnecessarily; prefer {rec}.",
+              node=stmt,
+            )
+          break
+        if _subtree_references_root(later, parent_root):
+          intervening_uses_parent = True
+
+
+def _body_may_mutate_map(node: Any, map_recv: ASTNode) -> bool:
+  """Returns True if *node* may structurally mutate or alias *map_recv*."""
+  if node is None:
+    return False
+  if isinstance(node, list):
+    return any(_body_may_mutate_map(item, map_recv) for item in node)
+  if isinstance(node, AssignmentNode):
+    for target in node.targets:
+      if isinstance(target, IndexExprNode) and _exprs_equal(
+        target.array, map_recv
+      ):
+        return True
+      if _exprs_equal(target, map_recv):
+        return True
+  if isinstance(node, CallNode):
+    if isinstance(node.callee, MemberAccessNode) and _exprs_equal(
+      node.callee.receiver, map_recv
+    ):
+      if node.callee.member in _STRUCTURAL_MAP_MUTATIONS:
+        return True
+    for arg in node.arguments:
+      if _exprs_equal(arg.expr, map_recv):
+        return True
+  if isinstance(node, ASTNode):
+    for attr_name, value in node.iter_fields():
+      if attr_name.startswith("_"):
+        continue
+      if isinstance(value, (ASTNode, list)) and _body_may_mutate_map(
+        value, map_recv
+      ):
+        return True
+  return False
+
+
+def check_for_keys_values_allocation(checker: Any, node: ForNode) -> None:
+  """Warns on `for k in map.keys()` / `map.values()` without map mutation."""
+  if node.key_var is not None or node.is_mutable:
+    return
+  it = node.iterable
+  if not (
+    isinstance(it, CallNode)
+    and isinstance(it.callee, MemberAccessNode)
+    and it.callee.member in ("keys", "values")
+    and not it.callee.is_optional
+    and not it.arguments
+  ):
+    return
+  map_recv = it.callee.receiver
+  recv_t = checker.node_types.get(map_recv)
+  while isinstance(recv_t, RefType):
+    recv_t = recv_t.inner_type
+  if not isinstance(recv_t, MapType):
+    return
+  if _body_may_mutate_map(node.block, map_recv):
+    return
+  var_name = node.val_var
+  if it.callee.member == "keys":
+    checker.warning(
+      "Iterating over '.keys()' allocates a temporary key array; "
+      f"use 'for {var_name}, _ in <map>' to iterate without allocating.",
+      node=it,
+    )
+  else:
+    checker.warning(
+      "Iterating over '.values()' allocates a temporary value array; "
+      f"use 'for _, {var_name} in <map>' to iterate without allocating.",
+      node=it,
+    )
