@@ -32,3 +32,9 @@
   "borrow-checking", which conflates it with Rust), and say
   **lifetime-annotation-free** rather than "lifetime-free" (resources still have
   lifetimes; they just do not require explicit annotations).
+- **Audience split (`ownership.md` vs. `SPEC.md`)**: Keep `docs/ownership.md`
+  accurate to the compiler but approachable as an onboarding guide for
+  programmers coming from garbage-collected / non-systems languages (Python,
+  Lua, JavaScript, Go, Swift). Defer exhaustive corner cases and formal rules
+  to `docs/SPEC.md`, which is the normative source of truth.
+

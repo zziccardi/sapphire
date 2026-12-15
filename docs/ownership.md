@@ -1,5 +1,11 @@
 # Ownership, borrowing, and arenas guide
 
+<!--
+  Audience: Approachable onboarding guide for programmers coming from
+  garbage-collected / non-systems languages. Keep examples and rules accurate
+  to the compiler, and defer exhaustive edge cases to docs/SPEC.md.
+-->
+
 If you are coming from Python, Lua, JavaScript, Go, or Swift, you are used to a
 runtime garbage collector quietly tracking every object in memory. You never
 have to think about who "owns" a list or when a file handle closes, because the
@@ -49,24 +55,26 @@ pair programmer that catches aliasing and resource bugs at compile time.
 Every type in Sapphire falls into one of four tiers based on how cheap it is to
 copy and whether it owns external resources:
 
-| Tier | Types | `let b = a;` | Pass to `func(x)` | Put in `arr.push(x)` |
+| Tier | Types | `let b = a;` / `var b = a;` | Pass to `func(x)` | Put in `arr.push(x)` |
 | :--- | :--- | :--- | :--- | :--- |
-| **1. Trivially copyable** | `int`, `float`, `bool`, `String`, `enum`, `Range` | Copies value | Copies value | Copies value |
-| **2. Copyable non-trivial** | Plain `struct`, `trait`, `[T]`, `[K: V]` (no `__del__` or `Ref`) | Scoped borrow (freezes `a`) | Read-only borrow (free) | Moves local `x`; borrowed param needs `copy x` |
-| **3. Move-only resources** | Structs with `__del__()`, `Ref<T>`, `Arena`, `Coroutine<T>`, structs containing them | Compile error: write `move a` (or `copy a` if `__copy__` exists) | Read-only borrow (free) | Requires explicit `move x` |
-| **4. Explicit shared / arena** | `SharedRef<T>`, `WeakRef<T>`, `proto` in `Arena` | `SharedRef`: `.share()` or `move`; `proto`: handle copy inside arena | Read-only borrow / handle | `SharedRef`: `.share()` or `move`; `proto`: stays in arena |
+| **1. Trivially copyable** | `int`, `float`, `bool`, `String`, `enum`, `Range`, `WeakRef<T>`, `[T; N]` / `T?` of Tier 1 | Copies value | Copies value | Copies value |
+| **2. Copyable non-trivial** | Plain `struct`, `trait`, `[T]`, `[K: V]` (no `__del__` or `Ref`) | Scoped borrow (`let` read-only, `var` mutable; freezes `a`) | Read-only borrow (free) | Moves local `x`; borrowed param needs `copy x` |
+| **3. Move-only resources** | Structs with `__del__()`, `Ref<T>`, `Arena`, `Coroutine<T>`, structs/collections/optionals containing them | Compile error: write `move a` (or `copy a` if `__copy__` or `Ref<copyable>` exists) | Read-only borrow (free) | Requires explicit `move x` |
+| **4. Explicit shared / arena** | `SharedRef<T>`, `proto` in `Arena` | `SharedRef`: `.share()` or `move`; `proto`: handle copy inside arena | Read-only borrow / handle | `SharedRef`: `.share()` or `move`; `proto`: stays in arena |
 
 Why four tiers instead of one rule for everything?
 
-* **Tier 1** values are tiny or immutable (`String` is immutable in Sapphire),
-  so copying them is always cheap and safe.
+* **Tier 1** values are tiny or immutable (`String` is immutable in Sapphire,
+  and `WeakRef<T>` is a small non-owning handle), so copying them is always
+  cheap and safe.
 * **Tier 2** structs and collections can be arbitrarily large. Borrowing them
   by default means passing a 10,000-element array to `sum(nums)` costs nothing,
   while inserting into a collection (`arr.push(local)`) implicitly moves a
   local variable so you do not have to write `move` on every line.
 * **Tier 3** values own a unique resource (like a file descriptor or a unique
   heap allocation `Ref<T>`). Allowing silent copies would run cleanup twice, so
-  Sapphire requires you to write `move` explicitly.
+  Sapphire requires you to write `move` explicitly (or `copy` when the type
+  defines `__copy__()` or is a `Ref<T>` wrapping a copyable `T`).
 * **Tier 4** covers opt-in reference counting (`SharedRef<T>`) and scoped bulk
   allocation (`proto` inside an `Arena`), where sharing is deliberate.
 
@@ -121,9 +129,10 @@ or method needs `var`.
 
 ## Scoped borrows and frozen values
 
-When you bind an existing Tier 2 value to a new `let` variable, Sapphire does
+When you bind an existing Tier 2 value to a new local variable, Sapphire does
 not silently deep-copy the entire struct or array. Instead, it creates a
-**scoped borrow**—a zero-cost read-only view of the original value:
+**scoped borrow**—a zero-copy view of the original value (`let` for read-only,
+or `var` for in-place mutation of a mutable source):
 
 ```sapphire
 struct Pos {
@@ -133,21 +142,27 @@ struct Pos {
 
 func main() {
   var a = Pos { x = 1, y = 2 };
-  let b = a;              // scoped borrow: 'a' is frozen while 'b' is used
+  let b = a;              // read-only borrow: 'a' is frozen while 'b' is used
   print(f"{b.x}, {b.y}"); // last use of 'b' — borrow ends here!
-  a.x = 10;               // OK: 'b' is no longer used after the line above
+  var alias = a;          // mutable borrow: edits 'a' in place without copying
+  alias.x = 10;           // last use of 'alias' — borrow ends here!
   print(f"{a.x}, {a.y}");
 }
 ```
 
-**Why `a` is frozen until `b`'s last use:** If you mutated `a.x = 10` *before*
-printing `b.x`, `b` would unexpectedly change even though `b` was declared
-`let`. Worse, in a native compiler, growing an array through `a.push(...)`
-while `b` points into `a`'s buffer would leave `b` pointing at freed memory.
+**Why `a` is frozen until the borrow's last use:** If you mutated `a.x = 10`
+*before* printing `b.x`, `b` would unexpectedly change even though `b` was
+declared `let`. Worse, in a native compiler, growing an array through
+`a.push(...)` while `b` points into `a`'s buffer would leave `b` pointing at
+freed memory. A mutable borrow (`var alias = a;`) freezes `a` against both
+reads and writes until `alias`'s last use, and `alias` itself cannot be
+reassigned to a different value (`alias = other;` is rejected—edit fields on
+`alias` or assign to `a` directly).
 
 Sapphire uses **non-lexical lifetimes (NLL)** under the hood: the freeze does
 not last until the closing `}` of the function—it ends immediately after the
-last line that actually reads `b`.
+last line that actually uses the borrowed binding (and early-exit branches like
+`if cond { return; }` unfreeze automatically if they don't touch the binding).
 
 When you want an independent snapshot that does *not* freeze `a`, use `copy`:
 
@@ -170,14 +185,19 @@ func main() {
 The same rule protects collections and optionals while you iterate or unwrap
 them:
 
-* **`for x in items`:** `items` is frozen for the duration of the loop so you
-  cannot `.push()`, `.pop()`, or overwrite elements while iterating over it.
+* **`for x in items` and `for var x in items`:** `items` is frozen for the
+  duration of the loop so you cannot `.push()`, `.pop()`, or resize it while
+  iterating. Use `for var elem in arr` or `for k, var v in map` to mutate
+  elements in place without copying.
   * To remove matching elements safely, use `items.filter(fn, in_place = true)`.
   * To spawn or add new items while iterating, push them into a separate
     staging array and append them after the loop finishes.
-* **`if var x ?= opt` and `guard var x ?= opt`:** While the mutable unwrapped
-  binding `x` is still in use, `opt` is frozen so you cannot overwrite `opt =
-  none` out from under `x`.
+* **`if let` / `guard let` and `if var` / `guard var`:** Unwrapping an optional
+  or container lookup (`map.get(k)`, `arr.get(i)`) borrows the value in place.
+  `if let` / `guard let` on non-copyable types read-freezes the source against
+  mutation or removal until the binding's last use; `if var` / `guard var`
+  grants exclusive in-place mutation and freezes the source against both reads
+  and writes until last use.
 
 ```sapphire
 func main() {
@@ -229,7 +249,7 @@ returning `x` from a function.
   locals, Sapphire **moves `p` automatically** into `arr` so you do not have to
   litter `move` on every `.push()` call. After that line, `p` is moved and
   cannot be used again (unless you write `arr.push(copy p)` instead).
-* **Borrowed parameter (`func add(var dst: [Pos], p: Pos)`):** A function
+* **Borrowed parameter (`func add_copy(p: Pos, var dst: [Pos])`):** A function
   parameter `p` is only *borrowed* from the caller—the function does not own
   `p`, so it cannot give `p` away to `dst`. Write `dst.push(copy p)` to store a
   duplicate explicitly.
@@ -240,14 +260,14 @@ struct Pos {
   var y: int;
 }
 
-func add_copy(var dst: [Pos], p: Pos) {
+func add_copy(p: Pos, var dst: [Pos]) {
   dst.push(copy p);
 }
 
 func main() {
   var trail: [Pos] = [];
   let start = Pos { x = 0, y = 0 };
-  add_copy(trail, start); // 'start' is still usable here
+  add_copy(start, trail); // 'start' is still usable here
   trail.push(start);      // local 'start' moves into 'trail'
   print(f"points={trail.size()}");
 }
@@ -265,7 +285,7 @@ one parameter is mutable (`var`)?
 
 **Why this rule exists:** Inside `func transfer(var a: Player, var b: Player)`,
 the author naturally assumes `a` and `b` are two *different* players (or in
-`func copy_stats(var dst: Player, src: Player)`, that mutating `dst` will not
+`func copy_stats(src: Player, var dst: Player)`, that mutating `dst` will not
 corrupt `src` mid-function). Allowing two overlapping arguments when one is
 `var` breaks those assumptions and causes subtle memory-corruption bugs.
 
@@ -273,16 +293,19 @@ Sapphire checks call-site exclusivity at **path granularity**:
 
 * **Disjoint struct fields are allowed:** `bump_pair(rect.min, rect.max)` is
   valid because `.min` and `.max` are distinct fields.
+* **Disjoint method fields on `self` are allowed:** Calling a `var func` method
+  on `self` while passing another field (or unwrapped borrow) of `self` works
+  automatically whenever that method only touches disjoint fields of `self`.
 * **Distinct constant indices are allowed:** `bump_pair(players[0],
-  players[1])` and `bump_pair(scores["alice"], scores["bob"])` are valid
-  because the compiler can prove `0 != 1` and `"alice" != "bob"` at compile
-  time.
+  players[1])` and `bump_pair(scores["alice"], scores["bob"])` (as well as
+  distinct enum keys or module-level `let` index constants) are valid because
+  the compiler can prove the indices are distinct at compile time.
 * **Dynamic indices (`players[i], players[j]`):** Because `i` and `j` are only
   known at runtime, they *might* be equal (`i == j`). The compiler rejects
   passing both to a `var` call with `E_BORROW_ALIAS`.
   * To swap two elements, use the built-in `players.swap(i, j)`.
-  * For general pairwise updates (like collision resolution), pass the array
-    and both indices `(var players, i, j)` and check `if i == j` inside.
+  * For general pairwise updates (like collision resolution), pass both indices
+    and the mutable array (`i, j, var players`) and check `if i == j` inside.
   * If one side is read-only, pass `copy players[j]`.
 
 ```sapphire
@@ -295,7 +318,7 @@ func trade_blows(var a: Fighter, var b: Fighter) {
   b.hp -= 15;
 }
 
-func collide(var fighters: [Fighter], i: int, j: int) {
+func collide(i: int, j: int, var fighters: [Fighter]) {
   if i == j {
     return;
   }
@@ -311,8 +334,8 @@ func main() {
   trade_blows(fighters[0], fighters[1]);
   // Built-in swap handles dynamic indices safely:
   fighters.swap(0, 1);
-  // Passing (var array, i, j) handles arbitrary pairwise updates:
-  collide(fighters, 0, 1);
+  // Passing (i, j, var fighters) handles arbitrary pairwise updates:
+  collide(0, 1, fighters);
   print(f"{fighters[0].hp}, {fighters[1].hp}");
 }
 ```
@@ -369,9 +392,11 @@ func main() {
 } // 'owned.__del__()' runs deterministically here
 ```
 
-You cannot `move` an outer variable inside a `for` or `while` loop body,
-because the second iteration would attempt to move an already-moved value.
-Declare the resource inside the loop body, or pass a borrow instead.
+You cannot `move` an outer variable inside a `for` or `while` loop body
+without reassigning it before the next iteration—otherwise the second iteration
+would attempt to move an already-moved value. Either reassign the outer `var`
+before looping, declare the resource inside the loop body, or pass a borrow
+instead.
 
 ## Closures and coroutines
 
@@ -385,10 +410,11 @@ Sapphire enforces two straightforward rules to prevent dangling references:
   local variables freely.
 * **Escaping closures** (returned from a function or stored in a variable that
   outlives the block) can capture **Tier 1 immutable `let` values** (`int`,
-  `float`, `bool`, `String`, `enum`, `Range`) by value—and implicitly retain
-  (`.share()`) captured `SharedRef<T>` / `SharedRef<T>?` handles on creation
-  and release them on drop—but cannot capture `var` locals or non-copyable
-  stack borrows (`E_BORROW_ESCAPE`).
+  `float`, `bool`, `String`, `enum`, `Range`, `WeakRef<T>`, and fixed-size
+  Tier 1 arrays) by value—and implicitly retain (`.share()`) captured
+  `SharedRef<T>` / `SharedRef<T>?` handles on creation and release them on
+  drop—but cannot capture `var` locals or non-copyable stack borrows
+  (`E_BORROW_ESCAPE`).
 
 ```sapphire
 func make_greeter(prefix: String): (String) -> String {
@@ -411,14 +437,18 @@ Because of that:
    across a `yield` statement—otherwise its destructor might never run
    (`E_INVALID_COROUTINE`). Wrap the resource in an inner `{ ... }` block so
    it cleans up *before* yielding.
-2. A coroutine cannot borrow a local stack variable or capture an arena-backed
+2. A coroutine cannot take `var` parameters (mutations across suspensions
+   cannot write back to a caller's stack slot; use a `var func` method receiver
+   or `Ref<T>` instead), nor borrow a local stack variable or arena-backed
    `proto` and outlive the scope or `Arena` that owns it (`E_BORROW_ESCAPE` /
    `E_ARENA_ESCAPE`), nor be boxed into `Ref<T>` / `SharedRef<T>` while holding
-   one. Arena-free copyable values (`int`, `float`, `bool`, `String`, `enum`,
-   `Range`, `WeakRef<T>`, and optionals thereof) passed to non-`var` parameters
-   are copied by value into the coroutine frame—even from a local `var`—and
-   non-`var` `SharedRef<T>` / `SharedRef<T>?` parameters are implicitly retained
-   (`.share()`) on creation and released on drop.
+   one. While a local coroutine holds a borrow, that source variable is frozen
+   until the coroutine's last use. Arena-free copyable values (`int`, `float`,
+   `bool`, `String`, `enum`, `Range`, `WeakRef<T>`, and optionals thereof)
+   passed to non-`var` parameters are copied by value into the coroutine
+   frame—even from a local `var`—and non-`var` `SharedRef<T>` / `SharedRef<T>?`
+   parameters are implicitly retained (`.share()`) on creation and released on
+   drop.
 
 ```sapphire
 struct ScopeLog {
@@ -502,7 +532,9 @@ the compiler prevents **arena escapes** (`E_ARENA_ESCAPE`):
 * If a same-scope variable has a `__del__()` destructor and holds a reference
   into an arena, declare the `Arena` **before** that variable so destructors
   run while the arena is still alive. (Plain variables without destructors can
-  be declared in any order within the same scope.)
+  be declared in any order within the same scope.) Similarly, a `struct` can
+  own a `var arena: Arena;` field alongside `proto` fields as long as the
+  `Arena` field is declared first.
 
 ```sapphire
 @arena_safe
@@ -521,7 +553,7 @@ impl Named for Enemy {
   }
 }
 
-func spawn_boss(var arena: Arena, base: Enemy): Enemy {
+func spawn_boss(base: Enemy, var arena: Arena): Enemy {
   return clone base {
     self.name = "Goblin Chief";
     self.hp = 80;
@@ -531,7 +563,7 @@ func spawn_boss(var arena: Arena, base: Enemy): Enemy {
 func main() {
   var level_arena = Arena();
   let grunt = Enemy {} in level_arena;
-  let boss = spawn_boss(level_arena, grunt);
+  let boss = spawn_boss(grunt, level_arena);
   print(grunt.describe());
   print(boss.describe());
 } // all enemies in 'level_arena' are freed together here
@@ -544,8 +576,10 @@ When a value genuinely needs to live on the heap beyond a single stack frame
 explicit smart references:
 
 * **`Ref<T>` (unique heap owner):** Owns one `T` on the heap. Move-only
-  (Tier 3)—transfer ownership with `move r`. Method calls (`r.foo()`)
-  auto-dereference transparently.
+  (Tier 3)—transfer ownership with `move r` (or promote to `SharedRef(move r)`).
+  Member access (`r.field`), method calls (`r.foo()`), and passing `r` to a
+  function expecting `T` or `var T` auto-borrow the inner value without moving
+  `r`. Mutating the inner value requires `var r = Ref(...)`.
 * **`SharedRef<T>` (shared immutable owner):** Reference-counted heap wrapper.
   Contents are **deeply immutable** so sharing never causes data races or
   aliasing bugs. Create another handle explicitly with `s.share()`, or transfer
@@ -585,8 +619,8 @@ sapphire explain --list
 | `E_IMMUTABLE_ASSIGN` | Mutating a `let` binding/field, non-`var` parameter, or non-`var` method | Add `var` to the variable, field, parameter, or `var func` method |
 | `E_OWNERSHIP_TRANSFER` | Implicitly copying a move-only value, `SharedRef`, or borrowed parameter into an owning sink | Write `move x`, `copy x`, or `x.share()` explicitly |
 | `E_USE_AFTER_MOVE` | Reading or moving a variable after ownership already moved out | Use the new owner, borrow instead of moving, or duplicate with `copy` first |
-| `E_FROZEN_LVALUE` | Mutating a variable while a scoped `let` borrow, `for-in` loop, or `if var`/`guard var` unwrap is still active | Mutate after the borrow's last use, bind `copy x`, or use `.filter(..., in_place = true)` |
-| `E_BORROW_ALIAS` | Passing overlapping mutable arguments (such as `arr[i], arr[j]`) or reentrant mutable globals in one call | Use `arr.swap(i, j)`, pass `(var arr, i, j)`, use distinct constant indices, or pass `copy x` |
+| `E_FROZEN_LVALUE` | Mutating a variable while a scoped borrow, `for-in` loop, or `if`/`guard` unwrap is still active | Mutate after the borrow's last use, bind `copy x`, or use `.filter(..., in_place = true)` |
+| `E_BORROW_ALIAS` | Passing overlapping mutable arguments (such as `arr[i], arr[j]`) or reentrant mutable globals in one call | Use `arr.swap(i, j)`, pass `(i, j, var arr)`, use distinct constant indices, or pass `copy x` |
 | `E_BORROW_ESCAPE` | Escaping closure or stored coroutine borrows a `var` local or non-copyable stack value | Capture immutable Tier 1 values, wrap shared state in `SharedRef<T>`, or pass via parameters |
 | `E_ARENA_ESCAPE` | Arena-backed `proto` escapes its `Arena`, mixes incompatible arenas, or implements a non-`@arena_safe` trait | Pass `var arena: Arena` from an outer scope, add `@arena_safe` to the trait, or use a plain `struct` |
 | `E_INVALID_COROUTINE` | RAII resource with `__del__()` stays live across a `yield` | Scope the RAII variable inside an inner `{ ... }` block before `yield` |

@@ -20,9 +20,8 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 | [Leading-underscore privacy (`_field`) and `__init__`](#leading-underscore-privacy-_field-and-__init__) | Proposal (uncommitted) | Post-0.1 |
 | [Value-type struct map and set keys](#value-type-struct-map-and-set-keys) | Deferred (needs RFC) | Post-0.1 |
 | [Composite tuple map keys](#composite-tuple-map-keys) | Rejected | Never |
-| [In-place `if var` and `guard var` collection and optional borrows](#in-place-if-var-and-guard-var-collection-and-optional-borrows) | Approved (needs RFC) | Post-0.1 |
 | [Zero-allocation lowering for `map.keys()` and `map.values()` loops](#zero-allocation-lowering-for-mapkeys-and-mapvalues-loops) | Approved (needs RFC) | Post-0.1 |
-| [Lazy map upsert (`or_insert`)](#lazy-map-upsert-or_insert) | Proposal (needs RFC) | Post-0.1 |
+| [Lazy and in-place `map.get_or_insert`](#lazy-and-in-place-mapget_or_insert) | Proposal (needs RFC) | Post-0.1 |
 | [Opaque `@extern` host handles](#opaque-extern-host-handles) | Proposal (needs RFC) | Post-0.1 |
 | [Explicit `copy` on null-coalescing borrows](#explicit-copy-on-null-coalescing-borrows) | Proposal (uncommitted) | Post-0.1 |
 | [AOT UTF-8 string scanning (`chars()` and byte cursors)](#aot-utf-8-string-scanning-chars-and-byte-cursors) | Proposal (needs design) | Post-0.1 |
@@ -34,6 +33,8 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 | [Iterative mutable cursor rebinding](#iterative-mutable-cursor-rebinding) | Deferred | Ergonomics backlog |
 | [Ternary scoped `let` borrows](#ternary-scoped-let-borrows) | Deferred | Ergonomics backlog |
 | [Dynamic pairwise mutable collection access](#dynamic-pairwise-mutable-collection-access) | Proposal (uncommitted) | Ergonomics backlog |
+| [Branch-aware `if` and `else` NLL unfreezing](#branch-aware-if-and-else-nll-unfreezing) | Proposal (uncommitted) | Ergonomics backlog |
+| [Field-path closure capture aliasing and local constant index disjointness](#field-path-closure-capture-aliasing-and-local-constant-index-disjointness) | Proposal (uncommitted) | Ergonomics backlog |
 | [Trailing commas in call argument lists](#trailing-commas-in-call-argument-lists) | Rejected | Never |
 | [F-string format specifiers](#f-string-format-specifiers) | Rejected (not planned) | Never |
 | [First-class `Set<T>` collection](#first-class-set-collection) | Approved | Post-0.1 |
@@ -312,27 +313,6 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 
 ## Ownership, borrowing, and smart references
 
-### In-place `if var` and `guard var` collection and optional borrows
-
-* **Status**: Approved (post-0.1, needs dedicated RFC).
-* **Context**: Mutating a struct stored inside an `[T]` array, `[K: V]` map, or
-  optional struct field (`self.active_box: MenuBox?`) currently often requires
-  copying the element out, mutating it, and assigning it back.
-* **Decision**: Reuse Sapphire's existing `.get(...)` + `if var` / `guard var`
-  syntax (without adding Rust-style `_mut` method suffixes) so that unwrapping a
-  mutable lvalue (`if var p ?= players.get(i)`, `if var v ?= map.get(k)`, or
-  `if var box ?= self.active_box`) binds an **in-place mutable borrow** backed
-  by container/optional freezing:
-  * **Compile-time safety for LLVM IR**: Freezing the parent container against
-    structural mutations (`push`, `pop`, `remove`, `clear`, `insert`) and
-    overlapping borrows until the binding's last use statically prevents
-    reallocation/rehash invalidation, allowing safe zero-copy `getelementptr`
-    payload pointers in the native LLVM backend.
-  * **Cross-object patterns**: Rather than storing mutable references with
-    lifetimes across structs, cross-object state continues to use handles/IDs
-    paired with scoped `if var` borrows, arena-backed `proto` handles, or
-    `Ref<T>`/`SharedRef<T>`.
-
 ### Zero-allocation lowering for `map.keys()` and `map.values()` loops
 
 * **Status**: Approved (post-0.1, needs dedicated RFC).
@@ -348,21 +328,27 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   `map`, while preserving snapshot-array semantics when the body *does* mutate
   `map` (such as removing keys during iteration).
 
-### Lazy map upsert (`or_insert`)
+### Lazy and in-place `map.get_or_insert`
 
 * **Status**: Proposal (post-0.1, needs dedicated RFC).
-* **Context**: Updating nested maps (such as spatial grids `[int: [int: T]]`)
-  in place currently requires an `if var row ?= map.get(y) { ... } else {
-  map[y] = ...; }` branch to avoid copying the existing row via `map.get(y) ??
-  {}`. Introducing a Rust-style `map.get_or_insert_mut(y, {})` would conflict
-  with Sapphire's naming conventions (which avoid `_mut` suffixes in favor of
-  `var` and `in_place = true`), eagerly allocate `{}` on every hit, and imply
-  a returnable `&mut V` reference type.
-* **Decision**: Evaluate a compiler-recognized named-argument form
-  `if var row ?= map.get(y, or_insert = () -> {}) { row[x] = val; }` in a
-  post-`0.1` RFC. The lazy thunk allocates only on a missing key, reuses
-  Sapphire's `if var` container-freeze machinery, and requires no returnable
-  mutable references.
+* **Context**: `Map` already provides `map.get_or_insert(key, default)`
+  ([Built-in types and functions](builtins.md)), which evaluates `default`
+  eagerly on every call and returns by value rather than binding an in-place
+  mutable view. Updating nested maps (such as spatial grids `[int: [int: T]]`)
+  without allocating on cache hits or copying values currently requires an
+  `if var row ?= map.get(y) { row[x] = val; } else { map[y] = { x: val }; }`
+  branch.
+* **Decision**: Extend the existing `map.get_or_insert` method in a post-`0.1`
+  RFC (rather than adding a separate `map.get(..., or_insert = ...)` or
+  Rust-style `get_or_insert_mut` API) along two axes:
+  * **Lazy default evaluation**: Evaluate making `default` lazy by default
+    (compiler-desugared short-circuiting so `{}` or `Row {}` only allocates on
+    a missing key), with an optional `lazy: bool = true` named argument (or
+    thunk form) if eager evaluation is ever needed for side-effecting defaults.
+  * **In-place mutable borrow binding**: Allow `var row = map.get_or_insert(y,
+    {}); row[x] = val;` to bind a scoped mutable borrow backed by container
+    freezing (mirroring `var row = map[y];`), requiring no returnable mutable
+    reference types.
 
 ### Opaque `@extern` host handles
 
@@ -387,7 +373,8 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   copy on hits across both Lua and Python. In `0.1`, a semantic lint warns on
   coalesce-copy-and-writeback patterns without breaking existing code.
 * **Decision**: Revisit whether `??` over borrowed Tier 2 views should require
-  explicit `copy` once [Lazy map upsert (`or_insert`)](#lazy-map-upsert-or_insert)
+  explicit `copy` once
+  [Lazy and in-place `map.get_or_insert`](#lazy-and-in-place-mapget_or_insert)
   provides a concise zero-copy alternative.
 
 ### AOT UTF-8 string scanning (`chars()` and byte cursors)
@@ -475,15 +462,18 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Non-owning `Ref<T>` borrows in function parameters
 
 * **Status**: Proposal (post-0.1, uncommitted).
-* **Context**: `Ref<T>` supports transparent dereferencing for method calls
-  (`left_child.insert(value)` borrows the inner `T` as `self`), but passing a
-  `Ref<T>` binding to a free function (`func helper(var node: Ref<T>)`) is
-  currently rejected as a by-value transfer of a move-only type.
-* **Decision**: Evaluate allowing either automatic `Ref<T>` dereference
-  coercion into `T` / `var T` parameters (mirroring method-call dereferencing)
-  or non-owning borrows of `Ref<T>` parameters while reserving ownership
-  transfer for explicit `move` arguments. Keep `Ref<T>` move semantics explicit
-  at call sites so ownership transfers remain visible.
+* **Context**: In `0.1`, `Ref<T>` already supports transparent auto-borrowing
+  into `T` and `var T` parameters (`func inc(var n: Node)` called as `inc(r)`),
+  as well as mutable `var node: Ref<T>` parameters without `move`. However,
+  passing an lvalue `Ref<T>` to a non-`var` `func helper(node: Ref<T>)`
+  parameter currently requires explicit `move r` at the call site (consuming
+  the caller's `Ref<T>`) while still treating `node` as a borrowed parameter
+  inside `helper` (rejecting `move node`).
+* **Decision**: Resolve this inconsistency alongside
+  [Consuming parameters and consuming optional unwraps](#consuming-parameters-and-consuming-optional-unwraps)
+  so that non-`var` `Ref<T>` parameters borrow cleanly by default (matching all
+  other non-primitive parameters), while explicit consuming parameters transfer
+  ownership and allow moving out of the parameter inside the callee.
 
 ### Iterative mutable cursor rebinding
 
@@ -522,7 +512,7 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   `j` might be equal at runtime.
 * **Options evaluated**:
   1. **Status quo in `0.1.0` (no new collection API)**: Use `arr.swap(i, j)`
-     for swaps, pass `(var arr, i, j)` into helper functions with an explicit
+     for swaps, pass `(i, j, var arr)` into helper functions with an explicit
      `if i == j` guard, or pass `copy arr[j]` when one side is read-only. Zero
      API or compiler surface added; mildly verbose for N-body physics or
      pairwise entity interaction loops.
@@ -545,6 +535,35 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   disjointness and `arr.swap(i, j)`) for now without adding a new `Array`
   method. Revisit flow-sensitive `if i != j` / `range(i + 1, n)` narrowing
   first if real-world workloads show frequent friction.
+
+### Branch-aware `if` and `else` NLL unfreezing
+
+* **Status**: Proposal (uncommitted, ergonomics backlog).
+* **Context**: In `0.1`, non-lexical lifetime (NLL) unfreezing tracks last use
+  by linear statement index in a block plus terminating-branch unfreezing
+  (`if cond { m.remove(k); return; }`). As a result, a non-terminating branch
+  that does not use a scoped borrow (`let b = a; if cond { a.x = 2; } else {
+  print(b.x); }`) still sees `a` as frozen because `b` is referenced in the
+  sibling `else` branch.
+* **Decision**: Extend NLL freeze tracking to be branch-aware across
+  non-terminating `if` / `else` and `match` arms so a borrow used only in one
+  arm does not freeze mutations in disjoint sibling arms.
+
+### Field-path closure capture aliasing and local constant index disjointness
+
+* **Status**: Proposal (uncommitted, ergonomics backlog).
+* **Context**: Two localized precision gaps remain in `0.1` call-site
+  exclusivity:
+  * **Closure capture granularity**: Passing a closure that reads `p.a`
+    alongside a mutable argument `p.b` (`apply(p.b, () -> p.a)`) is currently
+    rejected because closure-capture aliasing records the whole root `p` rather
+    than disjoint field paths (`p.a`).
+  * **Local constant indices**: Constant-index disjointness (`arr[0], arr[1]`)
+    currently recognizes literals, enum keys, and module-level `let` constants,
+    but not local immutable bindings (`let i = 0; let j = 1;`).
+* **Decision**: Track captured field paths in closure-capture metadata and
+  propagate immutable local constant initializers in constant-index
+  disjointness checks as low-risk post-`0.1` compiler precision improvements.
 
 ## Collections and standard library
 
