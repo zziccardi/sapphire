@@ -303,6 +303,12 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
         and not expr_type.is_shared_ref_lvalue_type()
       ):
         lval_path = ArenaChecker.get_lvalue_path(self.symbol_table, expr_node)
+        borrow_target_node: ASTNode = expr_node
+        if lval_path is None:
+          container_get_info = self._resolve_container_get_unwrap(expr_node)
+          if container_get_info is not None:
+            lval_path = container_get_info[0]
+            borrow_target_node = container_get_info[1]
         if lval_path is not None:
           is_local_borrow = True
           freeze_reason = self.get_frozen_lvalue_reason(
@@ -316,7 +322,7 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
               node=node,
             )
           if node.is_mutable:
-            self._check_borrow_source_mutable(expr_node, node)
+            self._check_borrow_source_mutable(borrow_target_node, node)
             if (
               declared_val_type is not None
               and not is_void_type(declared_val_type)
@@ -553,17 +559,29 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
       mut_field = (
         target.member if isinstance(target.receiver, IdentifierNode) else None
       )
-      ArenaChecker.validate_container_mutation(
-        self,
-        target.receiver,
-        [expr_node],
-        error_node=node,
-        mutated_field=mut_field,
-      )
+      prev_rhs_assign = self._rhs_last_use_assign_node
+      if node.op == "=":
+        self._rhs_last_use_assign_node = node
+      try:
+        ArenaChecker.validate_container_mutation(
+          self,
+          target.receiver,
+          [expr_node],
+          error_node=node,
+          mutated_field=mut_field,
+        )
+      finally:
+        self._rhs_last_use_assign_node = prev_rhs_assign
     elif isinstance(target, IndexExprNode):
-      ArenaChecker.validate_container_mutation(
-        self, target.array, [expr_node], error_node=node
-      )
+      prev_rhs_assign = self._rhs_last_use_assign_node
+      if node.op == "=":
+        self._rhs_last_use_assign_node = node
+      try:
+        ArenaChecker.validate_container_mutation(
+          self, target.array, [expr_node], error_node=node
+        )
+      finally:
+        self._rhs_last_use_assign_node = prev_rhs_assign
       if ArenaChecker.type_owns_arena(target_type, self.symbol_table):
         idx_root = ArenaChecker.get_root_identifier(target.array)
         if idx_root is not None:
@@ -613,7 +631,9 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
           "in '__init__'.",
           node=t,
         )
-      t_type = self._check_lvalue(t)
+      t_type = self._check_lvalue(
+        t, assign_node=node if node.op == "=" else None
+      )
       self.context.record_type(t, t_type)
       target_types.append(t_type)
 
@@ -924,14 +944,22 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
     self.error("Cannot index non-array type.", node=node)
     return PrimitiveType("none")
 
-  def _check_lvalue(self, node: ASTNode) -> Type:
+  def _check_lvalue(
+    self, node: ASTNode, assign_node: ASTNode | None = None
+  ) -> Type:
     """Checks that an AST node is a mutable lvalue and returns its resolved
     type.
     """
     res = ArenaChecker.get_lvalue_path(self.symbol_table, node)
     if res:
       root_name, field_path = res
-      frozen = self.get_frozen_lvalue(root_name, field_path)
+      prev_rhs_assign = self._rhs_last_use_assign_node
+      if assign_node is not None:
+        self._rhs_last_use_assign_node = assign_node
+      try:
+        frozen = self.get_frozen_lvalue(root_name, field_path)
+      finally:
+        self._rhs_last_use_assign_node = prev_rhs_assign
       if frozen is not None:
         self.error(
           f"Cannot mutate or reassign '{root_name}' while it is frozen "

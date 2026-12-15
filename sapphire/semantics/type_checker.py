@@ -100,6 +100,7 @@ class TypeChecker(
     self._init_assigned_arena_fields: set[str] = set()
     self._init_used_arena_fields: set[str] = set()
     self._temporary_frozen_lvalues: list[FrozenLvalue] = []
+    self._rhs_last_use_assign_node: ASTNode | None = None
     self._loop_context_stack: list[tuple[set[VariableSymbol], Any]] = []
     self._loop_break_moved_stack: list[set[VariableSymbol]] = []
     self._loop_arena_context_stack: list[
@@ -514,6 +515,12 @@ class TypeChecker(
       if not require_write and not entry.is_mutable:
         continue
       if self._is_accessed_via_freeze_holder(accessor, entry):
+        continue
+      if (
+        not entry.is_mutable
+        and self._rhs_last_use_assign_node is not None
+        and entry.last_use_node is self._rhs_last_use_assign_node
+      ):
         continue
       if entry.root == canon_root and BorrowChecker.paths_overlap(
         entry.path, canon_path

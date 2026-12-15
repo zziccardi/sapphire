@@ -254,6 +254,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         sym.borrow_source_symbol = src_root_sym
         sym.borrow_source_path = list(src_path[1])
         sym.arena_owner_symbol = ArenaChecker._follow_arena_owner(src_root_sym)
+        if binding.is_unwrap and src_root_sym.is_borrowed_local:
+          sym.is_borrowed_local = True
       sym.ast_decl = binding
       self.symbol_table.define(name, sym)
       if isinstance(binding.binding_types, dict):
@@ -1654,6 +1656,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       return None
     recv = expr.callee.receiver
     recv_t = self.node_types.get(recv)
+    while isinstance(recv_t, (RefType, SharedRefType)):
+      recv_t = recv_t.inner_type
     if not isinstance(recv_t, (MapType, ArrayType)):
       return None
     recv_res = ArenaChecker.get_lvalue_path(self.symbol_table, recv)

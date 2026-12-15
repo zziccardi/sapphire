@@ -330,4 +330,9 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
     "export_var_struct_test.sp": {
         "test_export_var_struct_and_array_in_place": 515,
     },
+    "ownership_get_borrow_test.sp": {
+        "test_get_scoped_borrow_mutates_in_place": 32,
+        "test_coalesce_map_get_preserves_value_isolation": 4099,
+        "test_if_let_read_before_remove_and_optional_array_mut": 1535,
+    },
 }

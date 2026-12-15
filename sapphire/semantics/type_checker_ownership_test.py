@@ -2752,6 +2752,174 @@ func main() {
     }
     """)
 
+  def test_container_get_scoped_local_borrow_aot_safety_invariants(self):
+    """Validates all 5 native AOT safety invariants for `let`/`var x = c.get(k)`."""
+    # 1. Structural mutation rejected while `let x = map.get(k)` is live, allowed after last use.
+    with self.assertRaises(SemanticError) as ctx_mut:
+      self._check("""
+      struct Unit { var hp: int; }
+      func main() {
+        var m: [String: Unit] = {"a": Unit { hp = 10 }};
+        let u = m.get("a");
+        m.remove("a");
+        if let inner ?= u {
+          print(String.from(inner.hp));
+        }
+      }
+      """)
+    self.assertIn("frozen", str(ctx_mut.exception))
+
+    self._check("""
+    struct Unit { var hp: int; }
+    func main() {
+      var m: [String: Unit] = {"a": Unit { hp = 10 }};
+      let u = m.get("a");
+      if let inner ?= u {
+        print(String.from(inner.hp));
+      }
+      m.remove("a");
+    }
+    """)
+
+    # 2. Whole-variable rebinding of borrowed `.get()` local is rejected.
+    with self.assertRaises(SemanticError) as ctx_rebind:
+      self._check("""
+      struct Unit { var hp: int; }
+      func main() {
+        var m: [String: Unit] = {"a": Unit { hp = 10 }};
+        var u = m.get("a");
+        u = none;
+      }
+      """)
+    self.assertIn("Cannot reassign borrowed local variable 'u'", str(ctx_rebind.exception))
+
+    # 3. `var x = map.get(k)` rejects immutable / SharedRef maps and blocks concurrent reads.
+    with self.assertRaises(SemanticError) as ctx_let_map:
+      self._check("""
+      struct Unit { var hp: int; }
+      func main() {
+        let m: [String: Unit] = {"a": Unit { hp = 10 }};
+        var u = m.get("a");
+      }
+      """)
+    self.assertIn("Cannot mutably borrow immutable variable 'm'", str(ctx_let_map.exception))
+
+    with self.assertRaises(SemanticError) as ctx_shared:
+      self._check("""
+      struct Unit { var hp: int; }
+      func main() {
+        var m = SharedRef({"a": Unit { hp = 10 }});
+        var u = m.get("a");
+      }
+      """)
+    self.assertIn("SharedRef", str(ctx_shared.exception))
+
+    # 4. Escaping `return x`, `move x`, or storing without `copy` is rejected.
+    with self.assertRaises(SemanticError) as ctx_ret:
+      self._check("""
+      struct Unit { var hp: int; }
+      func leak(): Unit? {
+        var m: [String: Unit] = {"a": Unit { hp = 10 }};
+        let u = m.get("a");
+        return u;
+      }
+      """)
+    self.assertIn("Cannot implicitly copy borrowed", str(ctx_ret.exception))
+
+    # 5a. Chained `if var v ?= u` propagates freeze to `m` and blocks whole-var rebind of `v`.
+    with self.assertRaises(SemanticError) as ctx_chain_mut:
+      self._check("""
+      struct Unit { var hp: int; }
+      func main() {
+        var m: [String: Unit] = {"a": Unit { hp = 10 }};
+        var u = m.get("a");
+        if var v ?= u {
+          m.remove("a");
+          v.hp += 1;
+        }
+      }
+      """)
+    self.assertIn("frozen", str(ctx_chain_mut.exception))
+
+    with self.assertRaises(SemanticError) as ctx_chain_rebind:
+      self._check("""
+      struct Unit { var hp: int; }
+      func main() {
+        var m: [String: Unit] = {"a": Unit { hp = 10 }};
+        var u = m.get("a");
+        if var v ?= u {
+          v = Unit { hp = 99 };
+        }
+      }
+      """)
+    self.assertIn("Cannot reassign borrowed local variable 'v'", str(ctx_chain_rebind.exception))
+
+    # 5b. Positive: chained `if var v ?= u { v.hp += 1; }` mutates in place, then `m` unfreezes.
+    self._check("""
+    struct Unit { var hp: int; }
+    func main() {
+      var m: [String: Unit] = {"a": Unit { hp = 10 }};
+      var u = m.get("a");
+      if var v ?= u {
+        v.hp += 5;
+      }
+      m.remove("a");
+    }
+    """)
+
+    # 5c. Temporary receiver `make_map().get(k)` does NOT create a dangling borrow.
+    self._check("""
+    struct Unit { var hp: int; }
+    func make_map(): [String: Unit] {
+      return {"a": Unit { hp = 10 }};
+    }
+    func main() {
+      var u = make_map().get("a");
+      u = none;
+    }
+    """)
+
+  def test_if_let_map_get_freeze_prevents_remove_before_read(self):
+    """`if let n ?= map.get(k)` must reject `map.remove(k)` before `n` is last read."""
+    with self.assertRaises(SemanticError) as ctx_uaf:
+      self._check("""
+      struct Npc { var tile_x: int; }
+      func main() {
+        var npcs: [String: Npc] = {"e": Npc { tile_x = 3 }};
+        if let n ?= npcs.get("e") {
+          npcs.remove("e");
+          print(String.from(n.tile_x));
+        }
+      }
+      """)
+    self.assertIn("frozen", str(ctx_uaf.exception))
+
+    # Reading before remove succeeds under NLL.
+    self._check("""
+    struct Npc { var tile_x: int; }
+    func main() {
+      var npcs: [String: Npc] = {"e": Npc { tile_x = 3 }};
+      if let n ?= npcs.get("e") {
+        let tx = n.tile_x;
+        npcs.remove("e");
+        print(String.from(tx));
+      }
+    }
+    """)
+
+    # RHS-before-LHS last-use share assignment into the same map succeeds.
+    self._check("""
+    struct Asset { var id: int; }
+    func main() {
+      var assets: [String: SharedRef<Asset>] = {
+        "Elena": SharedRef(Asset { id = 1 }),
+      };
+      if let elena ?= assets.get("Elena") {
+        assets["Player"] = elena.share();
+      }
+    }
+    """)
+
 
 if __name__ == "__main__":
   unittest.main()
