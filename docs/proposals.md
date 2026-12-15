@@ -24,7 +24,7 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 | [Zero-allocation lowering for `map.keys()` and `map.values()` loops](#zero-allocation-lowering-for-mapkeys-and-mapvalues-loops) | Approved (needs RFC) | Post-0.1 |
 | [Lazy map upsert (`or_insert`)](#lazy-map-upsert-or_insert) | Proposal (needs RFC) | Post-0.1 |
 | [Opaque `@extern` host handles](#opaque-extern-host-handles) | Proposal (needs RFC) | Post-0.1 |
-| [Explicit `copy` on coalescing `??` over borrows](#explicit-copy-on-coalescing--over-borrows) | Proposal (uncommitted) | Post-0.1 |
+| [Explicit `copy` on null-coalescing borrows](#explicit-copy-on-null-coalescing-borrows) | Proposal (uncommitted) | Post-0.1 |
 | [AOT UTF-8 string scanning (`chars()` and byte cursors)](#aot-utf-8-string-scanning-chars-and-byte-cursors) | Proposal (needs design) | Post-0.1 |
 | [Optional ownership extraction (`opt.take()`)](#optional-ownership-extraction-opttake) | Approved (needs RFC) | Post-0.1 |
 | [Consuming parameters and consuming optional unwraps](#consuming-parameters-and-consuming-optional-unwraps) | Approved (needs RFC) | Post-0.1 |
@@ -379,7 +379,7 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   scoped local borrows and implicit moves already minimize `copy` boilerplate
   while keeping all user structs uniformly Tier 2.
 
-### Explicit `copy` on coalescing `??` over borrows
+### Explicit `copy` on null-coalescing borrows
 
 * **Status**: Proposal (uncommitted, post-0.1).
 * **Context**: Expressions like `var row = map.get(y) ?? {};` cannot bind a
