@@ -3342,6 +3342,224 @@ class TestSoundnessMatrix(unittest.TestCase):
       "Cannot infer type for lambda parameter 'x'",
     )
 
+  def test_phase1_soundness_audit_regressions(self):
+    """Regresses the 9 frontend/semantic soundness gaps from the coverage audit."""
+    # 1. Prototype aliasing via match expression (expression & block arms)
+    self._assert_compile_error(
+      """
+      proto Enemy { var hp: int = 10; }
+      func fight(var e1: Enemy, e2: Enemy) { e1.hp = 1; let _ = e2.hp; }
+      func main(flag: bool) {
+        var a = Arena();
+        var base = Enemy {} in a;
+        let c = match flag { true -> clone base, false -> clone base };
+        fight(base, c);
+      }
+      """,
+      "aliasing",
+    )
+    self._assert_compile_error(
+      """
+      proto Enemy { var hp: int = 10; }
+      func fight(var e1: Enemy, e2: Enemy) { e1.hp = 1; let _ = e2.hp; }
+      func main(flag: bool) {
+        var a = Arena();
+        var base = Enemy {} in a;
+        let c = match flag {
+          true -> { let tmp = clone base; yield tmp; },
+          false -> { yield clone base; }
+        };
+        fight(base, c);
+      }
+      """,
+      "aliasing",
+    )
+
+    # 2. Closure-capture aliasing via match expression
+    self._assert_compile_error(
+      """
+      struct Box { var v: int = 1; }
+      func run(cb: () -> void, b: Box) { cb(); let _ = b.v; }
+      func main(flag: bool) {
+        var b = Box {};
+        let cb = match flag {
+          true -> () -> { b.v = 10; },
+          false -> () -> { b.v = 20; }
+        };
+        run(cb, b);
+      }
+      """,
+      "aliasing",
+    )
+
+    # 3. Escaped map key aliasing (`m["a"]` vs `m["\x61"]`)
+    self._assert_compile_error(
+      """
+      struct Box { var v: int = 1; }
+      func touch(var a: Box, var b: Box) { a.v = 1; b.v = 2; }
+      func main() {
+        var m: [String: Box] = {"a": Box {}};
+        touch(m["a"], m["\\x61"]);
+      }
+      """,
+      "aliasing",
+    )
+
+    # 4. Ref<[T]>.first() / .last() unwrap must freeze the Ref container
+    self._assert_compile_error(
+      """
+      struct Box { var v: int = 1; }
+      func main() {
+        var r = Ref([Box {}]);
+        if let b ?= r.first() {
+          r.clear();
+          let _ = b.v;
+        }
+      }
+      """,
+      "frozen",
+    )
+    self._assert_compile_error(
+      """
+      struct Box { var v: int = 1; }
+      func main() {
+        var r = Ref([Box {}]);
+        if let b ?= r.last() {
+          r.clear();
+          let _ = b.v;
+        }
+      }
+      """,
+      "frozen",
+    )
+
+    # 5. Outer-scope coroutine assigned inside inner `if` stays frozen past `if`
+    self._assert_compile_error(
+      """
+      struct Box { var v: int = 1; }
+      func gen(b: Box): Coroutine<int> { yield b.v; }
+      func main(flag: bool) {
+        var b = Box {};
+        var c: Coroutine<int>? = none;
+        if flag {
+          c = gen(b);
+        }
+        b.v = 99;
+        if var cc ?= c {
+          let _ = cc.step();
+        }
+      }
+      """,
+      "frozen",
+    )
+    # Valid NLL: mutating `b` AFTER `c`'s last use is still permitted.
+    self._assert_compiles(
+      """
+      struct Box { var v: int = 1; }
+      func gen(b: Box): Coroutine<int> { yield b.v; }
+      func main(flag: bool) {
+        var b = Box {};
+        var c: Coroutine<int>? = none;
+        if flag {
+          c = gen(b);
+        }
+        if var cc ?= c {
+          let _ = cc.step();
+        }
+        b.v = 99;
+      }
+      """
+    )
+
+    # 6. Lambda mutation scan detects positional in_place on map/filter
+    self._assert_compile_error(
+      """
+      func apply(xs: [int], cb: () -> void) { cb(); let _ = xs.size(); }
+      func main() {
+        var xs = [1, 2, 3];
+        let cb = () -> { xs.filter((x) -> x > 1, true); };
+        apply(xs, cb);
+      }
+      """,
+      "aliasing",
+    )
+    # Non-mutating positional `false` does not falsely alias.
+    self._assert_compiles(
+      """
+      func apply(xs: [int], cb: () -> void) { cb(); let _ = xs.size(); }
+      func main() {
+        var xs = [1, 2, 3];
+        let cb = () -> { let _ = xs.filter((x) -> x > 1, false); };
+        apply(xs, cb);
+      }
+      """
+    )
+
+    # 7. Lambda mutation scan detects Coroutine.step() and .reset()
+    self._assert_compile_error(
+      """
+      func gen(): Coroutine<int> { yield 1; }
+      func apply(c: Coroutine<int>, cb: () -> void) {
+        cb();
+        let _ = c.is_done();
+      }
+      func main() {
+        var c = gen();
+        let cb = () -> { let _ = c.step(); };
+        apply(c, cb);
+      }
+      """,
+      "aliasing",
+    )
+
+    # 8. Bare generic trait without type arguments is rejected
+    self._assert_compile_error(
+      """
+      trait Container<T> { func get(): T; }
+      func use_it(c: Container) {}
+      """,
+      "Generic trait 'Container' requires 1 type argument(s).",
+    )
+
+    # 9. @export var param rejects indirect rebind via callee var param
+    self._assert_compile_error(
+      """
+      struct Cfg { var w: int = 0; }
+      func rebind(var c: Cfg) { c = Cfg { w = 1 }; }
+      @export
+      func on_conf(var t: Cfg) { rebind(t); }
+      """,
+      "Cannot reassign 'var' parameter 't' in '@export'",
+    )
+    # Unknown param type on @export var param does not leak duplicate diagnostics
+    from sapphire.semantics.type_checker import SemanticError, TypeChecker
+    from testing.test_utils import parse_source
+
+    src = "@export\nfunc bad_exp(var t: MissingType) {}"
+    ast = parse_source(src)
+    checker = TypeChecker(source_content=src)
+    with self.assertRaises(SemanticError):
+      checker.check(ast)
+    self.assertEqual(len(checker.diagnostics), len(checker.errors))
+
+    # 10. Regular string and f-string escape decoding parity
+    from sapphire.parser.ast import InterpolatedStringNode
+
+    ast_esc = parse_source(
+      'func main() {\n'
+      '  let a = "\\\'";\n'
+      '  let b = f"\\\'";\n'
+      '  let c = "\\x+1";\n'
+      '  let d = f"\\x+1";\n'
+      '}\n'
+    )
+    stmts = ast_esc.declarations[0].body.statements
+    self.assertEqual(stmts[0].exprs[0].value, r"\'")
+    self.assertIsInstance(stmts[1].exprs[0], InterpolatedStringNode)
+    self.assertEqual(stmts[1].exprs[0].parts[0].value, "'")
+    self.assertEqual(stmts[2].exprs[0].value, r"\x+1")
+    self.assertEqual(stmts[3].exprs[0].parts[0].value, r"\x+1")
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -635,6 +635,7 @@ class ExprVisitorMixin(_TypeCheckerBase):
       self.error(
         f"Cannot move variable '{node.name}' while it is frozen ({reason}).",
         node=node,
+        code="E_FROZEN_LVALUE",
       )
       return sym.symbol_type
     if sym.is_parameter:
