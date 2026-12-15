@@ -1687,7 +1687,9 @@ class BorrowChecker:
                 hint = (
                   f"Mutating '{r1}' (such as pushing or resizing) conflicts "
                   f"with borrowing one of its elements in the same call. "
-                  f"Bind a local 'copy' of the element before calling."
+                  f"Pass disjoint fields of '{r1}', pass '(idx, var {r1})', "
+                  "or bind a local 'copy' only if a read-only snapshot "
+                  "suffices."
                 )
               else:
                 field_path = ".".join(sub_parts)

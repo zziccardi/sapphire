@@ -67,15 +67,26 @@ var x, y = 10.0, 20.0;
     handles, and fixed `[T; N]` of copy types copy implicitly on assignment.
   - All regular `struct`s (even with only primitive fields), `trait` values,
     and dynamic collections (`[T]`, `[K: V]`) are never implicitly copied:
-    - Local `let x = lvalue;` / `var x = lvalue;` creates an **NLL-checked
-      scoped local borrow** (zero-copy; read-only for `let`, in-place mutable
-      for `var`, parent frozen until last use; no whole-variable rebinding).
+    - Local `let x = lvalue;` / `var x = lvalue;` (and `let`/`var x =
+      container.get(k);`) creates an **NLL-checked scoped local borrow**
+      (zero-copy; read-only for `let`, in-place mutable for `var`, parent
+      frozen until last use; no whole-variable rebinding).
     - Owned non-RAII locals declared at the same loop depth **implicitly move**
       into owning sinks (`push`, struct/array/map literals, field/index writes,
       `return`). Explicit `move <ident>` remains optional documentation.
     - Independent duplicates or escaping borrows/fields/indices require
       explicit `copy <expr>` (invoking `func __copy__(): StructName` when
       defined).
+  - **Zero-Copy Mutation Patterns** (no Rust `_mut` suffixes—use `var` and
+    `in_place = true`):
+    - In-place map/array entry mutation: `if var row ?= map.get(y) { row[x] = v; } else { map[y] = { x: v }; }` (avoid `var row = map.get(y) ?? {}; ... map[y] = row;`).
+    - In-place element mutation: `arr[i].update(dt);`, `opt_arr[i]?.update(dt);`,
+      `for var v in arr { v.update(dt); }`, or `for k, var v in map { v.update(dt); }`.
+    - Key/value iteration without snapshot arrays: `for k, _ in map` /
+      `for _, v in map` (reserve `.keys()` / `.values()` for loops that
+      structurally mutate `map`).
+    - Parent/child call-site overlap (`update(store.players[i], store)`): pass
+      disjoint fields or `(i, var store)` instead of copying `players[i]` out.
   - RAII types (`__del__()`, `Ref<T>`, `Arena`, `Coroutine<T>`) and
     `SharedRef<T>` still require explicit `move <ident>`, `copy <expr>`, or
     `.share()`.

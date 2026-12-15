@@ -112,9 +112,17 @@ most first-pass compile errors fall into a handful of predictable patterns:
 * **Struct up-casting**: Attempting `Child as Parent` (prohibited to prevent
   object slicing) instead of defining a behavioral `trait`.
 * **Scoped borrow & container unwrap freezes**: Mutating a parent binding or
-  outer `Array`/`Map` while a scoped local borrow (`let`/`var b = a;`) or an
-  `if var` / `guard var` unwrap from `.get(k)` is still live, or reusing an
-  owned local after it implicitly moved into an owning sink without `copy`.
+  outer `Array`/`Map` while a scoped local borrow (`let`/`var b = a;`,
+  `let`/`var v = map.get(k);`) or an `if var` / `guard var` unwrap is still
+  live, or reusing an owned local after it implicitly moved into an owning sink
+  without `copy`.
+* **Inventing `_mut` methods or unnecessary copy-out/write-back**: Writing
+  `map.get_mut(k)` or `var row = map.get(k) ?? {}; ... map[k] = row;` instead
+  of `if var row ?= map.get(k)`, `for var v in arr`, `for k, var v in map`, or
+  `for k, _ in map`.
+* **Parent/child call-site aliasing**: Passing both `store.players[i]` and
+  `store` into the same call when one is `var` (always an overlap); pass
+  disjoint fields or `(i, var store)` instead.
 
 All of these are caught statically by `sapphire check` before any code runs.
 For formatting and idiomatic conventions, see the [style guide](style_guide.md).

@@ -2233,6 +2233,55 @@ func main() {
     self.assertEqual(py_val, lua_val)
     self.assertEqual(py_val, "ok=true")
 
+  def test_get_scoped_borrow_coalesce_isolation_and_opt_array_mut_parity(self):
+    """Verifies zero-copy `.get()` borrow, `??` isolation parity, and `arr[i]?.update()`."""
+    code = """
+    struct Unit {
+      var hp: int;
+    }
+    impl Unit {
+      var func heal(amount: int) {
+        self.hp += amount;
+      }
+    }
+
+    func run_test(): String {
+      var units: [String: Unit] = {"a": Unit { hp = 10 }};
+      var u_borrow = units.get("a");
+      if var u ?= u_borrow {
+        u.heal(5);
+      }
+      let after_borrow = units["a"].hp;
+
+      var grid: [int: [int: int]] = {1: {2: 30}};
+      var row = grid.get(1) ?? {};
+      row[2] = 99;
+      let orig_cell = grid.get(1)?.get(2) ?? -1;
+
+      var opt_arr: [Unit?] = [Unit { hp = 20 }, none];
+      opt_arr[0]?.heal(7);
+      opt_arr[1]?.heal(7);
+      let opt_hp = opt_arr[0]?.hp ?? -1;
+
+      return f"{after_borrow}|{orig_cell}|{row[2]}|{opt_hp}";
+    }
+    export { run_test }
+    """
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(py_val, "15|30|99|27")
+
+    # Verify zero-copy codegen for `var u_borrow = units.get("a");` on both targets.
+    stream = CommonTokenStream(SapphireLexer(InputStream(code)))
+    tree = SapphireParser(stream).program()
+    ast = ASTBuilder().visit(tree)
+    checker = TypeChecker()
+    checker.check(ast)
+    py_code = PythonTranspiler(semantic_context=checker.context).transpile(ast)
+    lua_code = LuaTranspiler(semantic_context=checker.context).transpile(ast)
+    self.assertNotIn("_sapphire_copy(_sapphire_map_get(units", py_code)
+    self.assertNotIn("_sapphire_copy(_SP_RT._sapphire_map_get(units", lua_code)
+
 
 if __name__ == "__main__":
   unittest.main()

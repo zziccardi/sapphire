@@ -33,18 +33,60 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
 
   def _emit_value_expr(self, expr: Any) -> None:
     """Emits *expr*, choosing the fastest type-directed value copy."""
+    from sapphire.semantics.types import (
+      ArrayType,
+      MapType,
+      OptionalType,
+      StructType,
+    )
+
     kind, unwrapped_t = self._classify_value_copy(expr)
+    if (
+      kind == "NONE"
+      and isinstance(expr, BinaryOpNode)
+      and expr.op == "??"
+      and not self.is_implicit_move(expr)
+    ):
+      # Match Lua's value-isolation invariant for `??`: when the LHS is a
+      # borrowed container/struct view (e.g. `grid.get(1) ?? {}`), copy the
+      # coalesced result so mutating the bound variable cannot silently alias
+      # the source container in Python while Lua deep-copies it.
+      inferred = self.get_inferred_type(expr)
+      if inferred is not None:
+        is_opt = isinstance(inferred, OptionalType)
+        t = inferred
+        while isinstance(t, OptionalType):
+          t = t.base_type
+        if isinstance(t, ArrayType):
+          kind = (
+            "DEEP"
+            if is_opt
+            or t.is_fixed_size
+            or not self._is_immutable_value_type(t.element_type)
+            else "SHALLOW_ARRAY"
+          )
+          unwrapped_t = t
+        elif isinstance(t, MapType):
+          kind = (
+            "DEEP"
+            if is_opt or not self._is_immutable_value_type(t.value_type)
+            else "SHALLOW_MAP"
+          )
+          unwrapped_t = t
+        elif (
+          isinstance(t, StructType)
+          and not t.is_prototype
+          and not self._type_needs_destructor(t)
+        ):
+          kind = (
+            "FLAT_STRUCT"
+            if not is_opt and t.name in self._flat_value_structs
+            else "DEEP"
+          )
+          unwrapped_t = t
+
     if kind == "NONE":
-      if (
-        isinstance(expr, BinaryOpNode)
-        and expr.op == "??"
-        and self._is_fixed_array_expr(expr)
-      ):
-        self.emit("_sapphire_copy(")
-        self.visit(expr)
-        self.emit(")")
-      else:
-        self.visit(expr)
+      self.visit(expr)
     elif kind in ("SHALLOW_ARRAY", "SHALLOW_MAP"):
       if self._is_plain_local_var(expr):
         self.visit(expr)
@@ -54,8 +96,8 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
         self.visit(expr)
         self.emit(").copy()")
     elif (
-      unwrapped_t is not None
-      and getattr(unwrapped_t, "name", None) in self._copyable_structs
+      isinstance(unwrapped_t, StructType)
+      and unwrapped_t.name in self._copyable_structs
       and self._is_local_struct_type(unwrapped_t)
     ):
       cls_name = self._mangle_dotted(unwrapped_t.name)

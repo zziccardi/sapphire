@@ -35,6 +35,8 @@ from sapphire.semantics.arena_checker import ArenaChecker
 from sapphire.semantics.borrow_checker import BorrowChecker
 from sapphire.semantics.collection_checker import CollectionChecker
 from sapphire.semantics.lints import (
+  check_block_copy_writeback_antipatterns,
+  check_for_keys_values_allocation,
   check_guard_contains_access,
   check_if_contains_access,
 )
@@ -254,6 +256,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         sym.borrow_source_symbol = src_root_sym
         sym.borrow_source_path = list(src_path[1])
         sym.arena_owner_symbol = ArenaChecker._follow_arena_owner(src_root_sym)
+        if binding.is_unwrap and src_root_sym.is_borrowed_local:
+          sym.is_borrowed_local = True
       sym.ast_decl = binding
       self.symbol_table.define(name, sym)
       if isinstance(binding.binding_types, dict):
@@ -1455,6 +1459,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       # guarantees.
       self.uninitialized_symbols = set(pre_loop_uninit)
       self.initialized_fields = set(pre_loop_init_fields)
+    check_for_keys_values_allocation(self, node)
 
   def visit_BreakNode(self, node: BreakNode) -> None:
     if self.loop_depth <= 0:
@@ -1654,6 +1659,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       return None
     recv = expr.callee.receiver
     recv_t = self.node_types.get(recv)
+    while isinstance(recv_t, (RefType, SharedRefType)):
+      recv_t = recv_t.inner_type
     if not isinstance(recv_t, (MapType, ArrayType)):
       return None
     recv_res = ArenaChecker.get_lvalue_path(self.symbol_table, recv)
@@ -2111,6 +2118,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       for s_idx, stmt in enumerate(stmts):
         if isinstance(stmt, GuardStmtNode):
           check_guard_contains_access(self, stmt, stmts[s_idx + 1 :])
+      check_block_copy_writeback_antipatterns(self, stmts)
     finally:
       if pushed_count > 0:
         del self._active_unwrap_freezes[

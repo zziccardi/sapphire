@@ -198,6 +198,27 @@ func main() {
 If you try to mutate a frozen variable, the compiler emits `E_FROZEN_LVALUE`
 with notes pointing to both where the borrow began and where it is last used.
 
+### In-place mutation cheat sheet
+
+Prefer zero-copy borrows and in-place idioms over copying values out of
+containers and assigning them back (the compiler also emits lint warnings for
+several of these antipatterns):
+
+| Antipattern (copies or fails) | Idiomatic zero-copy Sapphire |
+| :--- | :--- |
+| `var row = map.get(y) ?? {}; row[x] = v; map[y] = row;` | `if var row ?= map.get(y) { row[x] = v; } else { map[y] = { x: v }; }` |
+| `var p = copy arr[i]; p.update(dt); arr[i] = p;` | `arr[i].update(dt);` or `var p = arr[i]; p.update(dt);` |
+| `var p = copy opt_arr[i]; p?.update(dt); opt_arr[i] = p;` | `opt_arr[i]?.update(dt);` or `if var p ?= opt_arr[i] { p.update(dt); }` |
+| `for k in map.keys() { ... map[k] ... }` (read-only) | `for k, _ in map { ... }` or `for k, var v in map { v.update(dt); }` |
+| `for i in range(arr.size()) { arr[i].update(dt); }` | `for var elem in arr { elem.update(dt); }` |
+| `update(store.players[i], store)` (parent/child overlap) | Pass disjoint fields of `store`, or pass `(i, var store)` |
+| `if let n ?= map.get(k) { map.remove(k); use(n.x); }` | Read `n.x` before `map.remove(k)` |
+
+Note the distinction between **disjoint-field borrows** (`update(store.a,
+store.b)`, which is allowed) and **parent-vs-child borrows**
+(`update(store.players[i], store)`, which is always an aliasing violation
+because `store` encompasses `store.players`).
+
 ### Passing local values vs. borrowed parameters into owning sinks
 
 An **owning sink** is any place that takes ownership of a value—such as

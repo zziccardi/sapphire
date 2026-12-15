@@ -43,6 +43,11 @@ or runtime preambles in `sapphire/code_gen/`.
   pressure. Lift `??`, `?:`, optional `?.` member/call/intrinsics, optional
   primitive `as T?` casts, and `CloneNode` blocks into straight-line `local`
   + `if` blocks in Lua and walrus/straight-line forms in Python.
+* **Zero-copy source idioms**: Keep hot `.sp` loops copy-free via
+  `if var v ?= map.get(k)`, scoped `var` local borrows (`var x = arr[i]` /
+  `var x = map.get(k)`), `for var v in arr`, `for k, var v in map`, and
+  `for k, _ in map` (instead of `.keys()` snapshot arrays or copy-out /
+  write-back).
 * **Shared Lua metatables and direct Python `__dict__`**: Prototype, CoW
   proxy, and smart-ref metatables in `lua_runtime_core.py` / `lua_runtime.py`
   must be shared module-level constants keyed by cross-module `_G._SP_K_*`

@@ -431,3 +431,18 @@ pipenv run python testing/perf/bench_transpilers.py --runs 5 \
 pipenv run python testing/perf/bench_transpilers.py --runs 5 \
   --compare /tmp/perf_base.json
 ```
+
+### Container `.get()` borrows and `??` value-copy parity
+
+- **Scoped `.get()` local borrows**: `let`/`var x = container.get(k)` on a
+  container lvalue lowers as an NLL-checked scoped local borrow (recorded in
+  `SemanticContext.borrowed_decls`), suppressing `_sapphire_copy` in both Lua
+  and Python while enforcing the five native LLVM AOT invariants (container
+  structural freeze until last use, no whole-variable rebinding of `x` or
+  chained `if var` unwraps, `var` exclusivity, no escape/move, and exclusion of
+  temporary receivers).
+- **Null-coalescing (`??`) value isolation**: Both `lua_stmt_emitter.py` and
+  `python_stmt_emitter.py` apply type-directed value copies to non-moved
+  `BinaryOpNode("??")` results over arrays, maps, and copyable structs so
+  `var row = grid.get(1) ?? {}` never silently aliases `grid[1]` on Python
+  while deep-copying on Lua.

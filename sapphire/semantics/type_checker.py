@@ -100,6 +100,7 @@ class TypeChecker(
     self._init_assigned_arena_fields: set[str] = set()
     self._init_used_arena_fields: set[str] = set()
     self._temporary_frozen_lvalues: list[FrozenLvalue] = []
+    self._rhs_last_use_assign_node: ASTNode | None = None
     self._loop_context_stack: list[tuple[set[VariableSymbol], Any]] = []
     self._loop_break_moved_stack: list[set[VariableSymbol]] = []
     self._loop_arena_context_stack: list[
@@ -515,6 +516,12 @@ class TypeChecker(
         continue
       if self._is_accessed_via_freeze_holder(accessor, entry):
         continue
+      if (
+        not entry.is_mutable
+        and self._rhs_last_use_assign_node is not None
+        and entry.last_use_node is self._rhs_last_use_assign_node
+      ):
+        continue
       if entry.root == canon_root and BorrowChecker.paths_overlap(
         entry.path, canon_path
       ):
@@ -591,6 +598,12 @@ class TypeChecker(
       if frozen.holder_name
       else "the unwrapped binding"
     )
+    if frozen.last_use_line is not None:
+      return (
+        f"Capture any needed state from {holder_desc} before mutating "
+        f"'{frozen.root}' (last use at line {frozen.last_use_line}), or "
+        f"mutate '{frozen.root}' after the unwrap block ends."
+      )
     return (
       f"Capture any needed state before the last use of {holder_desc}, "
       f"or mutate '{frozen.root}' after the unwrap block ends."
