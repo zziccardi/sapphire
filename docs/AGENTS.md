@@ -16,13 +16,17 @@
   dialects.
 - Use `Lua 5.1` only in technical docs where the target version matters;
   otherwise refer simply to `Lua`.
+- **No raw LaTeX in `docs/*.md`**: The Astro site does not render KaTeX, and
+  `web/src/data/docs.test.ts` fails on inline or block `$...$` math
+  (`rawLatex`). Use backtick code spans (e.g. `` `O(1)` ``, `` `O(n)` ``)
+  instead of `$O(1)$`.
 - **Cross-platform heading anchors (GitHub + Astro)**: Avoid `&`, spaced
-  slashes (` / `), or extra punctuation (such as `...` or `{ ... }`) in linked
-  Markdown headings—use `and` instead of `&` or `/` and keep inline code in
-  headings concise so anchor slugs resolve identically on both GitHub (which
-  turns ` / ` into `--`) and Astro (which collapses `-+` to `-`). Always verify
-  with `npm test` in `web/` (or check both Astro and GitHub slug rules in
-  `web/src/data/docs.test.ts`) when editing linked headings.
+  slashes (` / `), or symbol-only tokens/punctuation (such as `` `??` ``,
+  `...`, or `{ ... }`) in linked Markdown headings—use `and` instead of `&` or
+  `/` and keep inline code in headings alphanumeric so anchor slugs resolve
+  identically on both GitHub (which turns punctuation gaps into `--`) and Astro
+  (which collapses `-+` to `-`). Always verify with `npm test` in `web/` (or
+  check `web/src/data/docs.test.ts`) when editing docs.
 - **Terminology**: Refer to Sapphire's memory-safety model as **scope-bound
   exclusivity** (sentence case, not title-cased like a proper noun, and not
   "borrow-checking", which conflates it with Rust), and say
