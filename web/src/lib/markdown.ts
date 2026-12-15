@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Marked, Renderer } from 'marked';
 import { highlightCode } from './highlight';
-import { withBase } from './url';
+import { escapeHtml as escapeHtmlAttr, isUnsafeUri, withBase } from './url';
 
 export interface TocHeading {
   depth: number;
@@ -16,7 +16,7 @@ export interface RenderedMarkdown {
   title: string;
 }
 
-const DOC_LINK_MAP: Record<string, string> = {
+export const DOC_LINK_MAP: Record<string, string> = {
   'quickstart.md': '/docs/quickstart',
   'design.md': '/docs/design',
   'ownership.md': '/docs/ownership',
@@ -83,24 +83,6 @@ interface InlineToken {
   text?: string;
   raw?: string;
   tokens?: InlineToken[];
-}
-
-function escapeHtmlAttr(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
-
-function isUnsafeUri(href: string): boolean {
-  const normalized = href.replace(/[\u0000-\u001F\s]+/g, '').toLowerCase();
-  return (
-    normalized.startsWith('javascript:') ||
-    normalized.startsWith('vbscript:') ||
-    normalized.startsWith('data:')
-  );
 }
 
 function extractPlainTextFromTokens(tokens: InlineToken[]): string {

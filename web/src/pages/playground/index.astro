@@ -194,35 +194,20 @@ const bundleUrl = withBase('/sapphire-compiler.json');
 </BaseLayout>
 
 <script>
-  import { buildShareHash, extractCodeFromHash } from '../../lib/playground_share';
+  import {
+    createPlaygroundController,
+    type PlaygroundPreset,
+    type WorkerLike,
+  } from '../../lib/playground_controller';
   import {
     getRunShortcutLabel,
     isApplePlatform,
     isRunShortcut,
     type PlatformNavigatorLike,
   } from '../../lib/playground_shortcuts';
-  import { highlightSapphireToHtml } from '../../lib/sapphire_highlight';
-
-  interface PlaygroundPreset {
-    slug: string;
-    title: string;
-    source: string;
-  }
-
-  interface WorkerMessage {
-    type: string;
-    id?: number;
-    message?: string;
-    ok?: boolean;
-    stdout?: string;
-    stderr?: string;
-    pythonCode?: string;
-    luaCode?: string;
-    error?: string;
-  }
 
   const root = document.getElementById('playground-root');
-  const workerUrl = root?.getAttribute('data-worker-url');
+  const workerUrl = root?.getAttribute('data-worker-url') ?? null;
   const bundleUrl = new URL(
     root?.getAttribute('data-bundle-url') || '/sapphire-compiler.json',
     window.location.origin,
@@ -255,65 +240,43 @@ const bundleUrl = withBase('/sapphire-compiler.json');
     runBtn.title = `Run code (${shortcutLabel})`;
   }
 
-  function syncHighlight() {
-    if (!editor || !highlightCode) return;
-    highlightCode.innerHTML = highlightSapphireToHtml(editor.value);
-  }
+  const controller = createPlaygroundController(
+    presets,
+    {
+      editor,
+      presetSelect,
+      highlightPre,
+      highlightCode,
+      runBtn,
+      shareLabel,
+      statusDot,
+      statusText,
+      outOutput,
+      outPython,
+      outLua,
+    },
+    {
+      workerUrl,
+      bundleUrl,
+      createWorker: (url) => new Worker(url) as unknown as WorkerLike,
+      writeClipboard: (text) => navigator.clipboard.writeText(text),
+      replaceUrl: (url) => window.history.replaceState(null, '', url),
+      getOriginAndPath: () => ({
+        origin: window.location.origin,
+        pathname: window.location.pathname,
+      }),
+      setTimer: (fn, ms) => window.setTimeout(fn, ms),
+      clearTimer: (id) => window.clearTimeout(id),
+    },
+  );
 
-  function syncScroll() {
-    if (!editor || !highlightPre) return;
-    highlightPre.scrollTop = editor.scrollTop;
-    highlightPre.scrollLeft = editor.scrollLeft;
-  }
+  controller.initFromLocation(window.location.hash, window.location.search);
 
-  // Restore #code=<base64url> first, falling back to ?sample=<slug>
-  const sharedCode = extractCodeFromHash(window.location.hash);
-  if (sharedCode !== null && editor) {
-    editor.value = sharedCode;
-    if (presetSelect) {
-      const matchingPreset = presets.find((p) => p.source === sharedCode);
-      presetSelect.value = matchingPreset ? matchingPreset.slug : '';
-    }
-  } else {
-    const params = new URLSearchParams(window.location.search);
-    const sampleSlug = params.get('sample');
-    if (sampleSlug) {
-      const match = presets.find((p) => p.slug === sampleSlug);
-      if (match && editor && presetSelect) {
-        editor.value = match.source;
-        presetSelect.value = match.slug;
-      }
-    } else if (presetSelect && presets.length > 0) {
-      presetSelect.value = presets[0].slug;
-    }
-  }
-
-  syncHighlight();
-
-  editor?.addEventListener('input', () => {
-    syncHighlight();
-    syncScroll();
-    if (!presetSelect || !presetSelect.value) return;
-    const current = presets.find((p) => p.slug === presetSelect.value);
-    if (current && editor.value !== current.source) {
-      presetSelect.value = '';
-    }
-  });
-
-  editor?.addEventListener('scroll', syncScroll);
-
-  // Tab indentation and Escape to leave editor
+  editor?.addEventListener('input', () => controller.handleEditorInput());
+  editor?.addEventListener('scroll', () => controller.syncScroll());
   editor?.addEventListener('keydown', (e) => {
-    if (e.key === 'Tab') {
+    if (controller.handleEditorKeydown(e.key)) {
       e.preventDefault();
-      const start = editor.selectionStart;
-      const end = editor.selectionEnd;
-      editor.value = `${editor.value.slice(0, start)}  ${editor.value.slice(end)}`;
-      editor.selectionStart = editor.selectionEnd = start + 2;
-      syncHighlight();
-      syncScroll();
-    } else if (e.key === 'Escape') {
-      editor.blur();
     }
   });
 
@@ -321,7 +284,7 @@ const bundleUrl = withBase('/sapphire-compiler.json');
   document.addEventListener('keydown', (e) => {
     if (isRunShortcut(e)) {
       e.preventDefault();
-      if (!runBtn?.disabled) runCode();
+      if (!runBtn?.disabled) controller.runCode();
     }
   });
 
@@ -358,135 +321,14 @@ const bundleUrl = withBase('/sapphire-compiler.json');
     });
   });
 
-  // Share button (#code=<base64url>)
-  let shareResetTimer: number | null = null;
-  const flashShareLabel = (text: string) => {
-    if (!shareLabel) return;
-    shareLabel.textContent = text;
-    if (shareResetTimer !== null) window.clearTimeout(shareResetTimer);
-    shareResetTimer = window.setTimeout(() => {
-      if (shareLabel) shareLabel.textContent = 'Share';
-      shareResetTimer = null;
-    }, 2000);
-  };
-
-  shareBtn?.addEventListener('click', async () => {
-    if (!editor) return;
-    const hash = buildShareHash(editor.value);
-    if (hash === null) {
-      flashShareLabel('Too large');
-      return;
-    }
-    const shareUrl = `${window.location.origin}${window.location.pathname}${hash}`;
-    window.history.replaceState(null, '', shareUrl);
-    try {
-      await navigator.clipboard.writeText(shareUrl);
-      flashShareLabel('Copied!');
-    } catch {
-      flashShareLabel('URL updated');
-    }
+  shareBtn?.addEventListener('click', () => {
+    void controller.handleShare();
   });
-
-  let worker: Worker | null = null;
-  let isWorkerReady = false;
-  let runSeq = 0;
-
-  function runCode() {
-    if (!worker || !isWorkerReady || !editor || !runBtn || !outOutput) return;
-    const seq = ++runSeq;
-    runBtn.disabled = true;
-    if (statusText) statusText.textContent = 'Compiling & running...';
-    if (statusDot) statusDot.className = 'h-2 w-2 rounded-full bg-sky-400 animate-pulse';
-    outOutput.textContent = 'Running...';
-    worker.postMessage({ type: 'run', id: seq, source: editor.value });
-  }
-
-  presetSelect?.addEventListener('change', () => {
-    const match = presets.find((p) => p.slug === presetSelect.value);
-    if (match && editor) {
-      editor.value = match.source;
-      syncHighlight();
-      syncScroll();
-      const nextUrl = `${window.location.pathname}?sample=${encodeURIComponent(match.slug)}`;
-      window.history.replaceState(null, '', nextUrl);
-      if (isWorkerReady) {
-        runCode();
-      }
-    }
-  });
-
-  function spawnWorker() {
-    if (!workerUrl) return;
-    if (worker) {
-      worker.terminate();
-    }
-    runSeq += 1;
-    isWorkerReady = false;
-    if (runBtn) runBtn.disabled = true;
-    if (statusText) statusText.textContent = 'Initializing WebAssembly...';
-    if (statusDot) statusDot.className = 'h-2 w-2 rounded-full bg-amber-400';
-
-    const w = new Worker(workerUrl);
-    worker = w;
-
-    w.onerror = (event) => {
-      if (worker !== w) return;
-      isWorkerReady = false;
-      if (runBtn) runBtn.disabled = true;
-      if (statusText) statusText.textContent = 'Worker crashed';
-      if (statusDot) statusDot.className = 'h-2 w-2 rounded-full bg-rose-500';
-      if (outOutput) {
-        outOutput.textContent = event?.message || 'Playground worker crashed unexpectedly.';
-      }
-    };
-
-    w.onmessage = (event: MessageEvent<WorkerMessage>) => {
-      if (worker !== w) return;
-      const msg = event.data;
-      if (msg.type === 'status') {
-        if (statusText && msg.message) statusText.textContent = msg.message;
-      } else if (msg.type === 'ready') {
-        isWorkerReady = true;
-        if (statusText) statusText.textContent = 'Ready (Pyodide Wasm)';
-        if (statusDot) statusDot.className = 'h-2 w-2 rounded-full bg-emerald-400';
-        if (runBtn) runBtn.disabled = false;
-        runCode();
-      } else if (msg.type === 'result') {
-        if (msg.id !== undefined && msg.id !== runSeq) return;
-        if (runBtn) runBtn.disabled = !isWorkerReady;
-        if (statusText) statusText.textContent = msg.ok ? 'Execution succeeded' : 'Compilation / runtime error';
-        if (statusDot) {
-          statusDot.className = msg.ok
-            ? 'h-2 w-2 rounded-full bg-emerald-400'
-            : 'h-2 w-2 rounded-full bg-rose-500';
-        }
-        if (outOutput) {
-          const combined = [msg.stdout, msg.stderr].filter(Boolean).join('\n');
-          outOutput.textContent = combined || '(Program exited with no output)';
-        }
-        if (outPython) outPython.textContent = msg.pythonCode || '// No Python output';
-        if (outLua) outLua.textContent = msg.luaCode || '-- No Lua output';
-      } else if (msg.type === 'error') {
-        if (msg.id !== undefined && msg.id !== runSeq) return;
-        if (runBtn) runBtn.disabled = !isWorkerReady;
-        if (statusText) {
-          statusText.textContent = isWorkerReady ? 'Worker error' : 'Initialization failed';
-        }
-        if (statusDot) statusDot.className = 'h-2 w-2 rounded-full bg-rose-500';
-        if (outOutput) outOutput.textContent = msg.error || 'Unknown worker error.';
-      }
-    };
-
-    w.postMessage({ type: 'init', bundleUrl });
-  }
-
-  runBtn?.addEventListener('click', runCode);
-  restartBtn?.addEventListener('click', () => {
-    if (outOutput) outOutput.textContent = 'Restarting WebAssembly runtime...';
-    spawnWorker();
-  });
+  presetSelect?.addEventListener('change', () => controller.handlePresetChange());
+  runBtn?.addEventListener('click', () => controller.runCode());
+  restartBtn?.addEventListener('click', () => controller.handleRestart());
 
   if (workerUrl) {
-    spawnWorker();
+    controller.spawnWorker();
   }
 </script>

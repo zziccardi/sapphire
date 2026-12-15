@@ -26,3 +26,38 @@ export function stripBase(pathname: string, base: string = import.meta.env.BASE_
   }
   return pathname || '/';
 }
+
+/**
+ * Escapes HTML special characters for safe text/attribute interpolation.
+ */
+export function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+/**
+ * Returns true when a URL uses a dangerous executable scheme.
+ */
+export function isUnsafeUri(href: string): boolean {
+  const normalized = href.replace(/[\u0000-\u001F\s]+/g, '').toLowerCase();
+  return (
+    normalized.startsWith('javascript:') ||
+    normalized.startsWith('vbscript:') ||
+    normalized.startsWith('data:')
+  );
+}
+
+/**
+ * Sanitizes a URL for safe use in href attributes, falling back to '#'.
+ */
+export function sanitizeUrl(url: unknown): string {
+  const raw = String(url ?? '').trim();
+  if (!raw || isUnsafeUri(raw)) {
+    return '#';
+  }
+  return raw;
+}

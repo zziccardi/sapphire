@@ -209,6 +209,236 @@ func main() {
       self.assertEqual(res2["stdout"].strip(), "second=7")
       self.assertEqual(payload["failures_after_run2"], 0)
 
+  def test_playground_worker_error_exit_traceback_and_recovery(self):
+    """Covers compile error, Lua warning, SystemExit, traceback, and re-run."""
+    repo_root = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "..")
+    )
+    worker_path = os.path.join(
+        repo_root, "web", "public", "playground-worker.js"
+    )
+    blocks = _extract_worker_python_blocks(worker_path)
+    self.assertEqual(len(blocks), 2)
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      mount_dir = os.path.join(tmp_dir, "sapphire")
+      _mount_compiler_bundle(repo_root, mount_dir)
+
+      mount_posix = mount_dir.replace(os.sep, "/")
+      init_code = blocks[0].replace("'/sapphire", f"'{mount_posix}")
+      run_code = blocks[1].replace("'/sapphire", f"'{mount_posix}")
+      run_code = run_code.replace(
+          "\njson.dumps({", "\n_run_result = json.dumps({", 1
+      )
+
+      bad_compile = "func main() { let x: int = \"bad\"; }"
+      good_recovery = "func main() { print(\"recovered\"); }"
+      exit_zero = (
+          "import std.os;\n"
+          "func main() { print(\"before0\"); os.exit(0); }\n"
+      )
+      exit_nonzero = (
+          "import std.os;\n"
+          "func main() { os.exit(3); }\n"
+      )
+      runtime_crash = (
+          "import std.math;\n"
+          "func main() { let v = math.floor(1.0 / 0.0); print(f\"{v}\"); }\n"
+      )
+      lua_warn_src = "func main() { print(\"py-ok\"); }"
+
+      driver = f"""
+import json, sys
+sys.modules['pygls'] = None
+sys.modules['pygls.uris'] = None
+sys.modules['llvmlite'] = None
+ns = {{}}
+exec({init_code!r}, ns)
+
+def run_snippet(src):
+  ns['_sapphire_source'] = src
+  exec({run_code!r}, ns)
+  return json.loads(ns['_run_result'])
+
+results = {{
+  'bad_compile': run_snippet({bad_compile!r}),
+  'recovery': run_snippet({good_recovery!r}),
+  'exit_zero': run_snippet({exit_zero!r}),
+  'exit_nonzero': run_snippet({exit_nonzero!r}),
+  'runtime_crash': run_snippet({runtime_crash!r}),
+}}
+
+# Exercise SystemExit(str) path by monkeypatching os.exit in std.os
+import std.os as _std_os
+_orig_exit = _std_os.exit
+_std_os.exit = lambda _code: (_ for _ in ()).throw(SystemExit("fatal msg"))
+try:
+  results['exit_str'] = run_snippet({exit_zero!r})
+finally:
+  _std_os.exit = _orig_exit
+
+# Exercise Lua-only transpilation warning when Python succeeds
+import sapphire.code_gen.transpiler as _tr
+_orig_tf = _tr.transpile_file
+def _fail_lua(src, out, *args, **kwargs):
+  if kwargs.get('target') == 'lua':
+    raise RuntimeError('synthetic lua failure')
+  return _orig_tf(src, out, *args, **kwargs)
+_tr.transpile_file = _fail_lua
+try:
+  results['lua_warn'] = run_snippet({lua_warn_src!r})
+finally:
+  _tr.transpile_file = _orig_tf
+
+print(json.dumps(results))
+"""
+      proc = subprocess.run(
+          [sys.executable, "-I", "-c", driver],
+          cwd=tmp_dir,
+          capture_output=True,
+          text=True,
+          check=False,
+      )
+      self.assertEqual(
+          proc.returncode, 0, f"Worker edge-case test failed:\n{proc.stderr}"
+      )
+      res = json.loads(proc.stdout)
+
+      self.assertFalse(res["bad_compile"]["ok"])
+      self.assertIn(
+          "Compilation Error (Python target):", res["bad_compile"]["stderr"]
+      )
+      self.assertTrue(res["recovery"]["ok"])
+      self.assertEqual(res["recovery"]["stdout"].strip(), "recovered")
+
+      self.assertTrue(res["exit_zero"]["ok"])
+      self.assertEqual(res["exit_zero"]["stdout"].strip(), "before0")
+      self.assertEqual(res["exit_zero"]["stderr"], "")
+
+      self.assertFalse(res["exit_nonzero"]["ok"])
+      self.assertIn("Process exited with code 3", res["exit_nonzero"]["stderr"])
+
+      self.assertFalse(res["exit_str"]["ok"])
+      self.assertIn("fatal msg", res["exit_str"]["stderr"])
+
+      self.assertFalse(res["runtime_crash"]["ok"])
+      self.assertIn("Traceback", res["runtime_crash"]["stderr"])
+
+      self.assertTrue(res["lua_warn"]["ok"])
+      self.assertEqual(res["lua_warn"]["stdout"].strip(), "py-ok")
+      self.assertIn("Lua Transpilation Warning:", res["lua_warn"]["stderr"])
+      self.assertIn("synthetic lua failure", res["lua_warn"]["stderr"])
+
+  def test_all_runnable_playground_samples_via_real_bundle(self):
+    """Runs every runnableInPlayground sample via bundle-compiler.mjs output."""
+    repo_root = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "..")
+    )
+    examples_ts = os.path.join(repo_root, "web", "src", "data", "examples.ts")
+    with open(examples_ts, encoding="utf-8") as f:
+      examples_src = f.read()
+
+    runnable_files = re.findall(
+        r"file:\s*'([^']+)'[\s\S]*?runnableInPlayground:\s*(true|false)",
+        examples_src,
+    )
+    samples = [fname for fname, flag in runnable_files if flag == "true"]
+    self.assertGreaterEqual(len(samples), 6)
+
+    worker_path = os.path.join(
+        repo_root, "web", "public", "playground-worker.js"
+    )
+    blocks = _extract_worker_python_blocks(worker_path)
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      mount_dir = os.path.join(tmp_dir, "sapphire")
+      node_bin = shutil.which("node")
+      if node_bin:
+        bundle_script = os.path.join(
+            repo_root, "web", "scripts", "bundle-compiler.mjs"
+        )
+        node_code = (
+            f"import {{ buildCompilerBundle }} from {bundle_script!r};"
+            f"process.stdout.write(JSON.stringify("
+            f"buildCompilerBundle({repo_root!r})));"
+        )
+        node_proc = subprocess.run(
+            [node_bin, "--input-type=module", "-e", node_code],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(
+            node_proc.returncode,
+            0,
+            f"bundle-compiler.mjs failed:\n{node_proc.stderr}",
+        )
+        bundle_data = json.loads(node_proc.stdout)
+        for rel_path, content in bundle_data["files"].items():
+          dst = os.path.join(mount_dir, *rel_path.split("/"))
+          os.makedirs(os.path.dirname(dst), exist_ok=True)
+          with open(dst, "w", encoding="utf-8") as f:
+            f.write(content)
+      else:
+        _mount_compiler_bundle(repo_root, mount_dir)
+
+      mount_posix = mount_dir.replace(os.sep, "/")
+      init_code = blocks[0].replace("'/sapphire", f"'{mount_posix}")
+      run_code = blocks[1].replace("'/sapphire", f"'{mount_posix}")
+      run_code = run_code.replace(
+          "\njson.dumps({", "\n_run_result = json.dumps({", 1
+      )
+
+      sample_sources: dict[str, str] = {}
+      for fname in samples:
+        with open(
+            os.path.join(repo_root, "samples", fname), encoding="utf-8"
+        ) as f:
+          sample_sources[fname] = f.read()
+
+      driver = f"""
+import json, sys
+sys.modules['pygls'] = None
+sys.modules['pygls.uris'] = None
+sys.modules['llvmlite'] = None
+ns = {{}}
+exec({init_code!r}, ns)
+out = {{}}
+for fname, src in {sample_sources!r}.items():
+  ns['_sapphire_source'] = src
+  exec({run_code!r}, ns)
+  res = json.loads(ns['_run_result'])
+  out[fname] = {{
+      'ok': res['ok'],
+      'stderr': res['stderr'],
+      'has_py': bool(res['pythonCode']),
+      'has_lua': bool(res['luaCode']),
+  }}
+print(json.dumps(out))
+"""
+      proc = subprocess.run(
+          [sys.executable, "-I", "-c", driver],
+          cwd=tmp_dir,
+          capture_output=True,
+          text=True,
+          check=False,
+      )
+      self.assertEqual(
+          proc.returncode, 0, f"Playground sample suite failed:\n{proc.stderr}"
+      )
+      outcomes = json.loads(proc.stdout)
+      for fname in samples:
+        with self.subTest(sample=fname):
+          self.assertTrue(
+              outcomes[fname]["ok"],
+              f"Sample {fname} failed in playground: "
+              f"{outcomes[fname]['stderr']}",
+          )
+          self.assertEqual(outcomes[fname]["stderr"], "")
+          self.assertTrue(outcomes[fname]["has_py"])
+          self.assertTrue(outcomes[fname]["has_lua"])
+
 
 if __name__ == "__main__":
   unittest.main()

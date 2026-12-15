@@ -30,4 +30,18 @@ describe('Sapphire Shiki highlighter', () => {
     expect(txtHtml).toContain('plain');
     expect(fstrHtml).toContain('class="shiki');
   });
+
+  it('resolves language aliases and falls back to plain text for unknown languages', async () => {
+    const spAlias = await highlightCode('let x = 1;', 'sp title="demo"');
+    const pyAlias = await highlightCode('def f(): pass', 'PY');
+    const unknown = await highlightCode('hello <world>', 'madeup-lang-xyz');
+    const empty = await highlightCode('plain', '');
+    expect(spAlias).toContain('class="shiki');
+    expect(spAlias).toContain('let');
+    expect(pyAlias).toContain('def');
+    expect(unknown).toContain('class="shiki');
+    expect(unknown).not.toContain('<world>');
+    expect(unknown).toContain('world');
+    expect(empty).toContain('plain');
+  });
 });
