@@ -110,6 +110,76 @@ class TestSourceMap(unittest.TestCase):
     self.assertEqual(vlq, ";AAAA")
     lua_table = builder.to_lua_line_map_table()
     self.assertIn('file = "a\\nb.sp"', lua_table)
+    # orig_line <= 0 must also be omitted from _SP_LINE_MAP.
+    self.assertNotIn("[1] =", lua_table)
+    self.assertIn("[2] =", lua_table)
+
+  def test_vlq_roundtrip_negative_deltas_multi_segment_and_multi_source(self):
+    """Decodes VLQ mappings with multi-segment lines, negative deltas, and 2 sources."""
+    b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    b64_val = {c: i for i, c in enumerate(b64)}
+
+    def decode_segment(seg: str) -> list[int]:
+      vals: list[int] = []
+      idx = 0
+      while idx < len(seg):
+        shift = 0
+        res = 0
+        while True:
+          digit = b64_val[seg[idx]]
+          idx += 1
+          res |= (digit & 31) << shift
+          shift += 5
+          if not (digit & 32):
+            break
+        vals.append(-(res >> 1) if (res & 1) else (res >> 1))
+      return vals
+
+    builder = SourceMapBuilder("a.sp", "line1\nline2\nline3\nline4\nline5")
+    builder.add_source("b.sp", "b1\nb2")
+    # Two segments on gen_line=1 switching source forward, then gen_line=2
+    # jumping backwards in source index, orig_line, orig_col, and name_idx.
+    builder.add_mapping(1, 0, "a.sp", 5, 10, symbol_name="zeta")
+    builder.add_mapping(1, 8, "b.sp", 2, 4, symbol_name="alpha")
+    builder.add_mapping(2, 2, "a.sp", 1, 0, symbol_name="zeta")
+    # Duplicate gen_line=2 mapping with later gen_col for dedup test.
+    builder.add_mapping(2, 9, "a.sp", 3, 2)
+
+    v3 = builder.to_v3_dict("out.lua")
+    lines = v3["mappings"].split(";")
+    self.assertEqual(len(lines), 2)
+    decoded: list[tuple[int, int, int, int, int, int | None]] = []
+    src_i = orig_l = orig_c = name_i = 0
+    for g_line_idx, line_str in enumerate(lines, start=1):
+      g_col = 0
+      for seg in line_str.split(","):
+        if not seg:
+          continue
+        fields = decode_segment(seg)
+        g_col += fields[0]
+        src_i += fields[1]
+        orig_l += fields[2]
+        orig_c += fields[3]
+        nm = None
+        if len(fields) == 5:
+          name_i += fields[4]
+          nm = name_i
+        decoded.append((g_line_idx, g_col, src_i, orig_l + 1, orig_c, nm))
+
+    self.assertEqual(
+      decoded,
+      [
+        (1, 0, 0, 5, 10, 0),
+        (1, 8, 1, 2, 4, 1),
+        (2, 2, 0, 1, 0, 0),
+        (2, 9, 0, 3, 2, None),
+      ],
+    )
+    # to_lua_line_map_table deduplicates same gen_line, keeping earliest gen_col.
+    lua_tbl = builder.to_lua_line_map_table()
+    self.assertEqual(lua_tbl.count("[1] ="), 1)
+    self.assertEqual(lua_tbl.count("[2] ="), 1)
+    self.assertIn('[2] = { file = "a.sp", line = 1, col = 0', lua_tbl)
 
 
 if __name__ == "__main__":

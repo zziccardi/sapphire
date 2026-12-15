@@ -958,6 +958,22 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
       self._visit_in_branch(else_block)
 
   def visit_GuardStmtNode(self, node: GuardStmtNode) -> None:
+    # Snapshot outer identifier mappings so every clause's `else` block sees
+    # pre-guard outer bindings rather than newly introduced guard variables.
+    # For multi-clause guards, Lua's lexical `local x` would shadow an outer
+    # `x` inside later clauses' `else` blocks, so we bind each guard local
+    # under a fresh non-shadowing name and map it in `_identifier_map`.
+    pre_guard_id_map = dict(self._identifier_map)
+    multi_clause = len(node.clauses) > 1
+
+    def _emit_else_with_pre_guard_scope() -> None:
+      saved_id_map = self._identifier_map
+      self._identifier_map = dict(pre_guard_id_map)
+      try:
+        self._emit_guard_else_block(node.else_block)
+      finally:
+        self._identifier_map = saved_id_map
+
     for clause in node.clauses:
       if clause.binding:
         binding = clause.binding
@@ -973,7 +989,7 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
         if binding.is_unwrap:
           self.emit(f"if {tmp_var} == nil then")
           self.indent()
-          self._emit_guard_else_block(node.else_block)
+          _emit_else_with_pre_guard_scope()
           self.dedent()
           self.newline()
           self.emit("end")
@@ -982,11 +998,15 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
         mangled_names: list[str] = []
         if len(let_names) > 1:
           for idx, name in enumerate(let_names):
-            m_n, was_renamed = self._plan_local_name(name)
-            if was_renamed:
+            if multi_clause:
+              m_n = self._next_temp_name(f"_g_{self._mangle_name(name)}")
               self._identifier_map[name] = m_n
             else:
-              self._identifier_map.pop(name, None)
+              m_n, was_renamed = self._plan_local_name(name)
+              if was_renamed:
+                self._identifier_map[name] = m_n
+              else:
+                self._identifier_map.pop(name, None)
             mangled_names.append(m_n)
             self.emit(f"local {m_n} = {tmp_var}[{idx + 1}]")
             if idx < len(let_names) - 1:
@@ -1000,11 +1020,17 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
             and optional_depth(self.get_inferred_type(binding.expr)) >= 2
             else ""
           )
-          m_n, was_renamed = self._plan_local_name(binding.let_name)
-          if was_renamed:
+          if multi_clause:
+            m_n = self._next_temp_name(
+              f"_g_{self._mangle_name(binding.let_name)}"
+            )
             self._identifier_map[binding.let_name] = m_n
           else:
-            self._identifier_map.pop(binding.let_name, None)
+            m_n, was_renamed = self._plan_local_name(binding.let_name)
+            if was_renamed:
+              self._identifier_map[binding.let_name] = m_n
+            else:
+              self._identifier_map.pop(binding.let_name, None)
           mangled_names.append(m_n)
           self.emit(f"local {m_n} = {tmp_var}{unbox}")
 
@@ -1026,7 +1052,7 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
         self.newline()
         self.emit(f"if not ({cond_code}) then")
         self.indent()
-        self._emit_guard_else_block(node.else_block)
+        _emit_else_with_pre_guard_scope()
         self.dedent()
         self.newline()
         self.emit("end")

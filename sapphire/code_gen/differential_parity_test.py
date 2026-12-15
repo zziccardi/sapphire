@@ -501,6 +501,64 @@ impl Acc {
     code = "\n\n".join(funcs) + "\n"
     self._assert_parity(code, cases, _DEFAULT_SEED + 5)
 
+  def test_differential_var_proto_coro_guard_and_intrinsics(self):
+    """Fuzzes var params, proto/CoW, Ref/SharedRef, Coroutine, for var, guard, T??."""
+    rng = random.Random(_DEFAULT_SEED + 6)
+    header = """
+struct Item { var v: int; }
+proto Bag { var nums: [int]; var tag: String; }
+
+func bump_item(var it: Item, delta: int) {
+  it.v += delta;
+}
+
+func tick_gen(start: int, step_by: int): Coroutine<int> {
+  yield start;
+  yield start + step_by;
+}
+
+func guard_eval(x: int, opt: int?, thresh: int): int {
+  guard let x ?= opt; x >= thresh else { return x * 10; }
+  return x + 1;
+}
+"""
+    cases: list[tuple[str, str]] = []
+    funcs: list[str] = [header]
+
+    for i in range(20):
+      a = rng.randint(-5, 12)
+      b = rng.randint(1, 8)
+      opt_val = rng.choice(["none", str(a), str(a + 10)])
+      thresh = rng.randint(0, 10)
+      nopt = rng.choice(["none", str(b)])
+      fn_name = f"case_adv_{i}"
+      fn_src = (
+        f"func {fn_name}(): int {{\n"
+        f"  var a = Arena();\n"
+        f'  let base = Bag {{ nums = [{a}, {b}], tag = "ab cd" }} in a;\n'
+        f"  var cloned = clone base;\n"
+        f"  for var n in cloned.nums {{ n += 2; }}\n"
+        f"  var it = Ref(Item {{ v = {a} }});\n"
+        f"  bump_item(it, {b});\n"
+        f"  let sr = SharedRef(Item {{ v = {b} }});\n"
+        f"  var co = tick_gen({a}, {b});\n"
+        f"  let c1 = co.step() ?? 0;\n"
+        f"  let c2 = co.step() ?? 0;\n"
+        f"  let g = guard_eval({a}, {opt_val}, {thresh});\n"
+        f"  var nn: int?? = {nopt};\n"
+        f"  var n_val = -7;\n"
+        f"  if let inner ?= nn {{ n_val = inner ?? -3; }}\n"
+        f"  let parts = cloned.tag.split();\n"
+        f"  return base.nums[0] + cloned.nums[0] + cloned.nums[1] "
+        f"+ it.v + sr.v + c1 + c2 + g + n_val + parts.size();\n"
+        f"}}"
+      )
+      cases.append((fn_name, fn_src))
+      funcs.append(fn_src)
+
+    code = "\n\n".join(funcs) + "\n"
+    self._assert_parity(code, cases, _DEFAULT_SEED + 6)
+
 
 if __name__ == "__main__":
   unittest.main()

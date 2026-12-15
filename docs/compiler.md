@@ -186,7 +186,14 @@ flowchart TD
 - **Table-driven intrinsics**: Built-in operations on `String`, `Array`, `Map`,
   `range()`, and `Enum` dispatch through a centralized table mapping
   `(category, method, target)` to backend emitters instead of duplicating large
-  `if/elif` chains across backends.
+  `if/elif` chains across backends. When optional chaining (`?.`) lifts a
+  non-identifier receiver into a synthetic temporary, the unwrapped receiver
+  type is recorded in `SemanticContext` for the duration of intrinsic emission
+  so nested-optional and fixed-array wrapping remain accurate.
+- **Unboxed `var` parameter lowering**: Mutable container `var` parameters that
+  are never reassigned, moved, captured, or forwarded to a boxed slot bypass
+  1-element reference boxing. Forwarded call edges resolve named arguments by
+  parameter name (not positional index) so reordered calls agree on ABI boxing.
 
 ### Python target
 
@@ -222,11 +229,15 @@ flowchart TD
   plain locals, single-lookup compound index assignments, and numeric `for`
   loops.
 - **Statement lifting and 200-local hygiene**: Lifts `??`, `?:`, optional `?.`
-  chains, optional casts, and `clone` blocks into straight-line `local` and `if`
-  statements (avoiding LuaJIT closure aborts). Flattens string `+` chains into
-  `..`, unboxes multi-return and multi-yield expressions into multiple locals,
-  and spills modules exceeding 120 top-level declarations into a module table to
-  stay well below Lua 5.1's 200-local limit.
+  chains, optional casts, out-of-order named calls (registering consumed `move`
+  arguments for deterministic RAII drop tracking), and `clone` blocks into
+  straight-line `local` and `if` statements (avoiding LuaJIT closure aborts).
+  Multi-clause `guard` statements alias newly bound locals and restore
+  pre-guard identifier mappings in `else` blocks so outer shadowed bindings
+  stay intact. Flattens string `+` chains into `..`, unboxes multi-return and
+  multi-yield expressions into multiple locals, and spills modules exceeding
+  120 top-level declarations into a module table to stay well below Lua 5.1's
+  200-local limit.
 - **Host engine interop**: `@extern var` declarations bind directly to host
   globals (such as `love`), `@export("path")` functions emit global Lua
   definitions (such as `function love.update(dt)`), and calls on host trait

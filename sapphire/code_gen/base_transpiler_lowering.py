@@ -106,7 +106,7 @@ class BaseTranspilerLoweringMixin:
     candidate_names: set[str],
     *,
     allow_local_call_forwarding: bool = False,
-  ) -> tuple[set[str], list[tuple[str, str, int]]]:
+  ) -> tuple[set[str], list[tuple[str, str, int, str | None]]]:
     """Scans *body* for uses that require boxing a `var` parameter.
 
     A candidate `var` parameter requires a reference box if it is:
@@ -115,13 +115,13 @@ class BaseTranspilerLoweringMixin:
     3. Captured by a nested lambda or local function.
     4. Passed directly as an argument to another call's `var` slot (unless
        `allow_local_call_forwarding` is True, in which case local direct calls
-       are returned as `(param_name, callee_name, arg_idx)` edges for
+       are returned as `(param_name, callee_name, arg_idx, arg_name)` edges for
        fixed-point resolution).
     """
     from sapphire.parser.ast import AssignmentNode, CallNode, MoveNode
 
     must_box: set[str] = set()
-    fwd_edges: list[tuple[str, str, int]] = []
+    fwd_edges: list[tuple[str, str, int, str | None]] = []
     if not candidate_names or body is None:
       return must_box, fwd_edges
 
@@ -161,9 +161,9 @@ class BaseTranspilerLoweringMixin:
             and arg.expr.name in candidate_names
           ):
             if allow_local_call_forwarding and callee_name is not None:
-              fwd_edges.append((arg.expr.name, callee_name, idx))
+              fwd_edges.append((arg.expr.name, callee_name, idx, arg.name))
             else:
-              fwd_edges.append((arg.expr.name, "", idx))
+              fwd_edges.append((arg.expr.name, "", idx, arg.name))
           _walk(arg.expr, in_nested_fn)
         return
       if isinstance(node, list):
@@ -246,7 +246,7 @@ class BaseTranspilerLoweringMixin:
     # Conservatively box any method `var` parameter forwarded as a bare
     # identifier argument to another call so defining and importing modules
     # compute identical slot sets from the method AST alone.
-    for pname, _, _ in fwd_edges:
+    for pname, _, _, _ in fwd_edges:
       must_box.add(pname)
 
     for pname, idx in candidates.items():
@@ -376,7 +376,7 @@ class BaseTranspilerLoweringMixin:
     func_decls_by_name: dict[str, FuncDeclNode] = {}
     candidates_by_func: dict[str, dict[str, int]] = {}
     must_box_by_func: dict[str, set[str]] = {}
-    fwd_edges_by_func: dict[str, list[tuple[str, str, int]]] = {}
+    fwd_edges_by_func: dict[str, list[tuple[str, str, int, str | None]]] = {}
 
     for decl in program.declarations:
       if not isinstance(decl, FuncDeclNode) or decl.body is None:
@@ -420,20 +420,28 @@ class BaseTranspilerLoweringMixin:
       changed = False
       for fname, edges in fwd_edges_by_func.items():
         mb = must_box_by_func[fname]
-        for pname, callee_name, arg_idx in edges:
+        for pname, callee_name, arg_idx, arg_name in edges:
           if pname in mb:
             continue
           if callee_name in candidates_by_func:
             callee_cands = candidates_by_func[callee_name]
             callee_mb = must_box_by_func[callee_name]
             callee_decl = func_decls_by_name[callee_name]
-            if arg_idx < len(callee_decl.parameters):
+            cp = None
+            if arg_name is not None:
+              for p in callee_decl.parameters:
+                if p.name == arg_name:
+                  cp = p
+                  break
+            elif arg_idx < len(callee_decl.parameters):
               cp = callee_decl.parameters[arg_idx]
-              if getattr(cp, "is_mutable", False) and (
-                cp.name not in callee_cands or cp.name in callee_mb
-              ):
-                mb.add(pname)
-                changed = True
+            if (
+              cp is not None
+              and getattr(cp, "is_mutable", False)
+              and (cp.name not in callee_cands or cp.name in callee_mb)
+            ):
+              mb.add(pname)
+              changed = True
           else:
             if self._param_passed_to_any_var_slot(
               func_decls_by_name[fname].body, pname

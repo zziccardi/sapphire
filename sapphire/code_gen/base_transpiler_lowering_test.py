@@ -157,6 +157,82 @@ class TestBaseTranspilerLoweringMixin(unittest.TestCase):
     ]
     self.assertEqual(hoistable, [True, False])
 
+  def test_named_arg_and_multihop_var_forwarding(self):
+    """Named-arg reordering and multi-hop chains agree on var-param boxing."""
+    code = """
+    struct Box { var n: int = 0; }
+    func leaf_rebind(x: int, var target: Box) {
+      target = Box { n = x };
+    }
+    func leaf_mutate(x: int, var target: Box) {
+      target.n += x;
+    }
+    func hop_rebind_named(var b: Box) {
+      leaf_rebind(target = b, x = 5);
+    }
+    func hop_mutate_named(var b: Box) {
+      leaf_mutate(target = b, x = 3);
+    }
+    func hop_two_rebind(var b: Box) {
+      hop_rebind_named(b);
+    }
+    func captured_var(var b: Box) {
+      let f = () -> { b.n += 1; };
+      f();
+    }
+    func indirect_fn(var b: Box) { b.n += 1; }
+    func main() {
+      var b = Box {};
+      hop_two_rebind(b);
+      hop_mutate_named(b);
+      captured_var(b);
+      let fp = indirect_fn;
+      fp(b);
+    }
+    """
+    ast, checker = _parse_and_check(code)
+    transpiler = LuaTranspiler(semantic_context=checker.context)
+    transpiler._collect_unboxed_var_params(ast)
+
+    # leaf_rebind rebinds `target`, so hop_rebind_named and hop_two_rebind
+    # must NOT be unboxed even though `target = b` is passed at arg index 0.
+    self.assertNotIn("leaf_rebind", transpiler._local_unboxed_func_slots)
+    self.assertNotIn("hop_rebind_named", transpiler._local_unboxed_func_slots)
+    self.assertNotIn("hop_two_rebind", transpiler._local_unboxed_func_slots)
+    # leaf_mutate and hop_mutate_named never rebind, so both stay unboxed.
+    self.assertEqual(
+      transpiler._local_unboxed_func_slots.get("leaf_mutate"), {1}
+    )
+    self.assertEqual(
+      transpiler._local_unboxed_func_slots.get("hop_mutate_named"), {0}
+    )
+    # Closure-captured var param and indirectly referenced function stay boxed.
+    self.assertNotIn("captured_var", transpiler._local_unboxed_func_slots)
+    self.assertNotIn("indirect_fn", transpiler._local_unboxed_func_slots)
+
+  def test_can_hoist_lambda_coro_and_self_disqualified(self):
+    """Coroutine lambdas and lambdas referencing self are not hoisted."""
+    code = """
+    struct S { var x: int = 1; }
+    impl S {
+      func make(): int {
+        let f = () -> self.x;
+        return f();
+      }
+    }
+    func main() {
+      let c = () -> Coroutine<int> { yield 1; };
+      let _ = c();
+    }
+    """
+    _ast, checker = _parse_and_check(code)
+    transpiler = LuaTranspiler(semantic_context=checker.context)
+    transpiler._in_function_depth = 1
+    for lam in checker.context.closure_captures:
+      if isinstance(lam, LambdaNode):
+        is_coro = lam.return_type is not None
+        self.assertFalse(transpiler._can_hoist_lambda(lam, is_coro=is_coro))
+
 
 if __name__ == "__main__":
   unittest.main()
