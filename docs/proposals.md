@@ -370,10 +370,10 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 * **Context**: Host engine resource handles (`Image`, `Quad`, `Canvas`, `Font`
   in `lib.love2d.graphics`) are currently modeled as regular `trait`s (Tier 2),
   forcing explicit `copy` at ~34 sites in `fs2` even though copying a host
-  userdata reference is $O(1)$ and aliases the underlying host object.
+  userdata reference is `O(1)` and aliases the underlying host object.
 * **Decision**: Reuse the existing `@extern` annotation on host handle
   declarations (for example, `@extern trait Image { ... }`) to mark opaque
-  $O(1)$ reference-semantics host handles—adding **zero new annotations** and
+  `O(1)` reference-semantics host handles—adding **zero new annotations** and
   keeping `copy` strictly reserved for allocating deep copies. Do **not** add a
   `@trivial` annotation for user POD value structs (`Color`, `Rect`, `Vec2`):
   scoped local borrows and implicit moves already minimize `copy` boilerplate
@@ -395,9 +395,9 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 * **Status**: Proposal (needs design, post-0.1).
 * **Context**: Sapphire `String` semantics (immutable UTF-8) need no language
   change for the native AOT backend, but indexed codepoint access (`s[i]`) is
-  inherently $O(n)$ on UTF-8 byte slices.
+  inherently `O(n)` on UTF-8 byte slices.
 * **Decision**: Design a lightweight `chars()` iterator and/or byte-cursor
-  stdlib API for `String` so native AOT scanning loops run in $O(n)$ time
+  stdlib API for `String` so native AOT scanning loops run in `O(n)` time
   without accidental quadratic indexing.
 
 ### Optional ownership extraction (`opt.take()`)

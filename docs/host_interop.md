@@ -151,8 +151,8 @@ sapphire build samples/love2d_demo.sp -t lua -o main.lua --no_sourcemap
 > handles (`Image`, `Quad`, `Canvas`, `Font`) are declared as `trait`s in
 > `lib.love2d.graphics`, which places them in Tier 2 (requiring explicit `copy`
 > when storing a borrowed handle parameter into a struct or collection, even
-> though the underlying Lua userdata reference copy is $O(1)$). Extending
-> `@extern` to declare opaque $O(1)$ host handles is tracked for post-`0.1` in
+> though the underlying Lua userdata reference copy is `O(1)`). Extending
+> `@extern` to declare opaque `O(1)` host handles is tracked for post-`0.1` in
 > [proposals.md](proposals.md#opaque-extern-host-handles).
 
 > **Note on headless testing with `@export("love.*")`**: In Lua 5.1,
