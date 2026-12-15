@@ -1262,6 +1262,109 @@ func test_spoof_stdout() {
       self.assertEqual(len(payload3["tests"]), 1)
       self.assertEqual(payload3["tests"][0]["status"], "fail")
 
+  def test_phase4_lua_testcase_failures_keywords_parallel_and_panics(self):
+    """Covers Lua TestCase hook failures, keyword @test, jobs=0/2, dedup, panics."""
+    import io
+    import json
+    import shutil
+    from contextlib import redirect_stderr, redirect_stdout
+
+    with tempfile.TemporaryDirectory() as tmp:
+      # 1. Empty dir (text & JSON) and missing path with json_output=True
+      empty_dir = os.path.join(tmp, "empty")
+      os.mkdir(empty_dir)
+      buf_empty_txt = io.StringIO()
+      with redirect_stdout(buf_empty_txt), redirect_stderr(io.StringIO()):
+        self.assertEqual(run_tests(empty_dir, target="python"), 1)
+
+      buf_empty_json = io.StringIO()
+      with redirect_stdout(buf_empty_json), redirect_stderr(io.StringIO()):
+        self.assertEqual(
+          run_tests(empty_dir, target="python", json_output=True), 1
+        )
+      self.assertEqual(json.loads(buf_empty_json.getvalue())["tests"], [])
+
+      buf_miss_json = io.StringIO()
+      with redirect_stdout(buf_miss_json), redirect_stderr(io.StringIO()):
+        rc_miss = run_tests(
+          os.path.join(tmp, "does_not_exist.sp"),
+          target="python",
+          json_output=True,
+        )
+      self.assertEqual(rc_miss, 1)
+
+      # 2. Multi-path deduplication + keyword-mangled @test + jobs=0
+      kw_sp = os.path.join(tmp, "kw_test.sp")
+      with open(kw_sp, "w", encoding="utf-8") as fh:
+        fh.write(
+          "@test\nfunc end() {}\n"
+          "@test\nfunc local() {}\n"
+        )
+      buf_dedup = io.StringIO()
+      with redirect_stdout(buf_dedup):
+        rc_d = run_tests(
+          [kw_sp, kw_sp], target="python", json_output=True, jobs=0
+        )
+      self.assertEqual(rc_d, 0)
+      dedup_payload = json.loads(buf_dedup.getvalue())
+      self.assertEqual(dedup_payload["passed"], 2)
+
+      # 3. Unhandled panic (assert(false)) source-mapped traceback (Python & Lua)
+      panic_sp = os.path.join(tmp, "panic_test.sp")
+      with open(panic_sp, "w", encoding="utf-8") as fh:
+        fh.write(
+          "@test\n"
+          "func test_boom() {\n"
+          '  assert(false, "kaboom_msg");\n'
+          "}\n"
+        )
+      buf_py_p = io.StringIO()
+      with redirect_stdout(buf_py_p), redirect_stderr(io.StringIO()):
+        rc_py_p = run_tests(panic_sp, target="python")
+      self.assertEqual(rc_py_p, 1)
+      self.assertIn("kaboom_msg", buf_py_p.getvalue())
+
+      lua_bin = shutil.which("lua5.1") or shutil.which("luajit") or shutil.which("lua")
+      if lua_bin:
+        buf_lua_kw = io.StringIO()
+        with redirect_stdout(buf_lua_kw):
+          rc_lk = run_tests(
+            [kw_sp, kw_sp], target="lua", json_output=True, jobs=2
+          )
+        self.assertEqual(rc_lk, 0)
+        self.assertEqual(json.loads(buf_lua_kw.getvalue())["passed"], 2)
+
+        buf_lua_p = io.StringIO()
+        with redirect_stdout(buf_lua_p), redirect_stderr(io.StringIO()):
+          rc_lua_p = run_tests(panic_sp, target="lua")
+        self.assertEqual(rc_lua_p, 1)
+        self.assertIn("kaboom_msg", buf_lua_p.getvalue())
+
+        # Lua TestCase set_up / tear_down failures
+        hooks_sp = os.path.join(tmp, "hooks_fail_test.sp")
+        with open(hooks_sp, "w", encoding="utf-8") as fh:
+          fh.write(
+            "import std.testing;\n"
+            "struct BadSetup { var x: int = 0; }\n"
+            "impl testing.TestCase for BadSetup {\n"
+            '  var func set_up() { assert(false, "setup_boom"); }\n'
+            "  @test\n"
+            "  func test_a() {}\n"
+            "}\n"
+            "struct BadTeardown { var x: int = 0; }\n"
+            "impl testing.TestCase for BadTeardown {\n"
+            '  var func tear_down() { assert(false, "teardown_boom"); }\n'
+            "  @test\n"
+            "  func test_b() {}\n"
+            "}\n"
+          )
+        buf_hooks = io.StringIO()
+        with redirect_stdout(buf_hooks), redirect_stderr(io.StringIO()):
+          rc_h = run_tests(hooks_sp, target="lua", json_output=True)
+        self.assertEqual(rc_h, 1)
+        hp = json.loads(buf_hooks.getvalue())
+        self.assertEqual(hp["failed"], 2)
+
 
 if __name__ == "__main__":
   unittest.main()

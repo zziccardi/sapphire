@@ -1161,6 +1161,175 @@ class SapphireCLITest(unittest.TestCase):
         self.assertEqual(cm.exception.code, 0)
         mock_popen.assert_called_once_with(["lua", out], env=custom_env)
 
+  def test_phase4_cli_build_check_explain_parse_run_and_test_flags(self):
+    """Covers build runtime flags, check --no-transitive/--json, explain, parse, run, test."""
+    import io
+    import json
+    import shutil
+    from contextlib import redirect_stderr, redirect_stdout
+
+    with tempfile.TemporaryDirectory() as tmp:
+      good_sp = os.path.join(tmp, "good.sp")
+      with open(good_sp, "w", encoding="utf-8") as fh:
+        fh.write('func main() { print("hello_lua_cli"); }\n')
+      rt_lua = os.path.join(tmp, "_sapphire_runtime.lua")
+      out_lua = os.path.join(tmp, "good.lua")
+
+      # 1. build --emit-runtime-only & --runtime-module & missing source
+      with patch.object(
+        sys, "argv", ["sapphire", "build", "--emit-runtime-only", rt_lua, "-t", "lua"]
+      ):
+        with suppress_output():
+          main()
+      self.assertTrue(os.path.isfile(rt_lua))
+
+      with patch.object(
+        sys,
+        "argv",
+        ["sapphire", "build", good_sp, "-t", "lua", "-o", out_lua, "--runtime-module"],
+      ):
+        with suppress_output():
+          main()
+      self.assertTrue(os.path.isfile(out_lua))
+
+      with patch.object(
+        sys, "argv", ["sapphire", "build", os.path.join(tmp, "missing.sp")]
+      ):
+        with self.assertRaises(SystemExit) as cm_miss:
+          with suppress_output():
+            main()
+        self.assertNotEqual(cm_miss.exception.code, 0)
+
+      # 2. check --no-transitive, missing --json, warnings --json, cyclic imports, syntax+sem
+      dep_sp = os.path.join(tmp, "dep_bad.sp")
+      app_sp = os.path.join(tmp, "app_imp.sp")
+      with open(dep_sp, "w", encoding="utf-8") as fh:
+        fh.write("export { f }\nfunc f(): int { return 1; }\n")
+      with open(app_sp, "w", encoding="utf-8") as fh:
+        fh.write("import dep_bad;\nfunc main(): int { return dep_bad.f(); }\n")
+      with patch.object(
+        sys, "argv", ["sapphire", "check", app_sp, "--no-transitive"]
+      ):
+        with suppress_output():
+          main()
+
+      buf_miss = io.StringIO()
+      with (
+        patch.object(
+          sys,
+          "argv",
+          ["sapphire", "check", os.path.join(tmp, "nope.sp"), "--json"],
+        ),
+        redirect_stdout(buf_miss),
+        redirect_stderr(io.StringIO()),
+        self.assertRaises(SystemExit) as cm_chk,
+      ):
+        main()
+      self.assertEqual(cm_chk.exception.code, 1)
+      miss_payload = json.loads(buf_miss.getvalue())
+      self.assertFalse(miss_payload["ok"])
+
+      warn_sp = os.path.join(tmp, "warn.sp")
+      with open(warn_sp, "w", encoding="utf-8") as fh:
+        fh.write(
+          "func dl(m: [String: int], k: String): int {\n"
+          "  if m.contains(k) { return m[k]; }\n"
+          "  return 0;\n"
+          "}\n"
+        )
+      buf_warn = io.StringIO()
+      with (
+        patch.object(sys, "argv", ["sapphire", "check", warn_sp, "--json"]),
+        redirect_stdout(buf_warn),
+        redirect_stderr(io.StringIO()),
+      ):
+        main()
+      warn_payload = json.loads(buf_warn.getvalue())
+      self.assertTrue(warn_payload["ok"])
+      self.assertTrue(
+        any(d["severity"] == "warning" for d in warn_payload["warnings"])
+      )
+
+      cyc_a = os.path.join(tmp, "cyc_a.sp")
+      cyc_b = os.path.join(tmp, "cyc_b.sp")
+      with open(cyc_a, "w", encoding="utf-8") as fh:
+        fh.write("import cyc_b;\nexport { fa }\nfunc fa(): int { return 1; }\n")
+      with open(cyc_b, "w", encoding="utf-8") as fh:
+        fh.write("import cyc_a;\nexport { fb }\nfunc fb(): int { return 2; }\n")
+      buf_cyc = io.StringIO()
+      with (
+        patch.object(sys, "argv", ["sapphire", "check", cyc_a, "--json"]),
+        redirect_stdout(buf_cyc),
+        redirect_stderr(io.StringIO()),
+        self.assertRaises(SystemExit) as cm_cyc,
+      ):
+        main()
+      self.assertEqual(cm_cyc.exception.code, 1)
+      self.assertTrue(len(json.loads(buf_cyc.getvalue())["errors"]) > 0)
+
+      # 3. explain bare invocation (lists all error codes)
+      buf_exp = io.StringIO()
+      with (
+        patch.object(sys, "argv", ["sapphire", "explain"]),
+        redirect_stdout(buf_exp),
+        self.assertRaises(SystemExit) as cm_exp,
+      ):
+        main()
+      self.assertEqual(cm_exp.exception.code, 0)
+      self.assertIn("E_TYPE_MISMATCH", buf_exp.getvalue())
+
+      # 4. parse & dump-ast
+      buf_ast = io.StringIO()
+      with (
+        patch.object(sys, "argv", ["sapphire", "dump-ast", good_sp]),
+        redirect_stdout(buf_ast),
+      ):
+        main()
+      self.assertIn("ProgramNode", buf_ast.getvalue())
+
+      # 5. run -t love2d -v (mocked love binary), --no-sourcemap, and real run -t lua
+      with (
+        patch("shutil.which", return_value="/usr/bin/love"),
+        patch("subprocess.run") as mock_love_run,
+        patch.object(
+          sys, "argv", ["sapphire", "run", good_sp, "-t", "love2d", "-v", "--no-sourcemap"]
+        ),
+        self.assertRaises(SystemExit) as cm_love,
+      ):
+        mock_love_run.return_value.returncode = 0
+        with suppress_output():
+          main()
+      self.assertEqual(cm_love.exception.code, 0)
+      self.assertTrue(mock_love_run.called)
+
+      lua_bin = shutil.which("lua5.1") or shutil.which("luajit") or shutil.which("lua")
+      if lua_bin:
+        import subprocess
+
+        proc_lua = subprocess.run(
+          [sys.executable, "-m", "sapphire.cli.sapphire", "run", good_sp, "-t", "lua"],
+          capture_output=True,
+          text=True,
+          timeout=15,
+        )
+        self.assertEqual(proc_lua.returncode, 0, proc_lua.stderr)
+        self.assertIn("hello_lua_cli", proc_lua.stdout)
+
+      # 6. sapphire test flag forwarding (--filter, --json, -j)
+      with patch("sapphire.cli.test_runner.run_tests", return_value=0) as mock_rt:
+        with patch.object(
+          sys,
+          "argv",
+          ["sapphire", "test", good_sp, "--filter", "foo", "--json", "-j", "2"],
+        ):
+          with self.assertRaises(SystemExit) as cm_t:
+            main()
+          self.assertEqual(cm_t.exception.code, 0)
+        _, kwargs = mock_rt.call_args
+        self.assertEqual(kwargs.get("filter_pattern"), "foo")
+        self.assertTrue(kwargs.get("json_output"))
+        self.assertEqual(kwargs.get("jobs"), 2)
+
 
 if __name__ == "__main__":
   unittest.main()

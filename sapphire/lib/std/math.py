@@ -39,11 +39,10 @@ def safe_div__float(a, b):
 
 
 def safe_div(a, b):
-  if b == 0 or b == 0.0:
-    return None
-  if isinstance(a, int) and isinstance(b, int):
-    return safe_div__int(a, b)
-  return float(a) / float(b)
+  # Unspecialized fallback matches Lua 5.1 (where all numbers are IEEE-754
+  # doubles); compiled Sapphire calls always dispatch to safe_div__int or
+  # safe_div__float.
+  return safe_div__float(a, b)
 
 
 def log(x, base=None):

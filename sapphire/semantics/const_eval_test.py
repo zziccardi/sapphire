@@ -500,6 +500,79 @@ class TestConstEval(unittest.TestCase):
     self.table.define("CYC", cyc_sym)
     self.assertIsNone(eval_const_number(IdentifierNode("CYC"), self.table))
 
+  def test_phase4_eval_const_int_ops_div_zero_cycle_and_float_overflow(self):
+    """Covers eval_const_int arithmetic, div-by-zero, cycle guard, and float overflow cast."""
+    from sapphire.parser.ast import BasicTypeNode, CastExprNode, VarDeclNode
+    from sapphire.semantics.const_eval import eval_const_int, eval_const_number
+
+    self.assertEqual(
+      eval_const_int(
+        BinaryOpNode(LiteralNode(10, "int"), "+", LiteralNode(5, "int")),
+        self.table,
+      ),
+      15,
+    )
+    self.assertEqual(
+      eval_const_int(
+        BinaryOpNode(LiteralNode(10, "int"), "-", LiteralNode(3, "int")),
+        self.table,
+      ),
+      7,
+    )
+    self.assertEqual(
+      eval_const_int(
+        BinaryOpNode(LiteralNode(4, "int"), "*", LiteralNode(3, "int")),
+        self.table,
+      ),
+      12,
+    )
+    self.assertEqual(
+      eval_const_int(
+        BinaryOpNode(LiteralNode(-7, "int"), "/", LiteralNode(2, "int")),
+        self.table,
+      ),
+      -3,
+    )
+    self.assertEqual(
+      eval_const_int(
+        BinaryOpNode(LiteralNode(-7, "int"), "%", LiteralNode(2, "int")),
+        self.table,
+      ),
+      -1,
+    )
+    self.assertIsNone(
+      eval_const_int(
+        BinaryOpNode(LiteralNode(7, "int"), "/", LiteralNode(0, "int")),
+        self.table,
+      )
+    )
+    self.assertIsNone(
+      eval_const_int(
+        BinaryOpNode(LiteralNode(7, "int"), "%", LiteralNode(0, "int")),
+        self.table,
+      )
+    )
+    # Cycle guard in eval_const_int
+    cyc_int = VariableSymbol("CYC_INT", PrimitiveType("int"), is_mutable=False)
+    cyc_int.ast_decl = VarDeclNode(
+      names=["CYC_INT"],
+      val_types=[None],
+      exprs=[IdentifierNode("CYC_INT")],
+      is_mutable=False,
+    )
+    self.table.define("CYC_INT", cyc_int)
+    self.assertIsNone(eval_const_int(IdentifierNode("CYC_INT"), self.table))
+
+    # Float overflow -> int cast returns None (non-finite inf)
+    overflow_mul = BinaryOpNode(
+      LiteralNode(1e308, "float"), "*", LiteralNode(10.0, "float")
+    )
+    self.assertIsNone(
+      eval_const_number(
+        CastExprNode(overflow_mul, BasicTypeNode("int")), self.table
+      )
+    )
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -1,0 +1,5 @@
+import related_span_dep;
+
+func main(): String {
+  return related_span_dep.bad_add<String>("hi");
+}

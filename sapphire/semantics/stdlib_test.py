@@ -770,3 +770,417 @@ class TestStdlibModules(unittest.TestCase):
     self.assertIn("love.mouse.setCursor(cur)", lua_code)
     self.assertIn("love.mouse.setCursor(nil)", lua_code)
     self.assertIn("love.mouse.setCursor()", lua_code)
+
+  def test_fs_utf8_nul_dir_and_permission_parity(self):
+    """Covers std.fs 2/3/4-byte UTF-8, NUL-byte, dir removal, and permissions."""
+    import os
+    import tempfile
+
+    import sapphire.lib.std.fs as py_fs
+
+    with tempfile.TemporaryDirectory() as tmp:
+      valid_path = os.path.join(tmp, "utf8_ok.txt")
+      # 1-byte ASCII, 2-byte é, 3-byte 中, 4-byte 🚀
+      valid_bytes = "A\u00e9\u4e2d\U0001f680".encode("utf-8")
+      with open(valid_path, "wb") as fh:
+        fh.write(valid_bytes)
+
+      bad_cases = {
+        "overlong2": b"\xc0\xaf",
+        "bad2_cont": b"\xc3\x28",
+        "surrogate3": b"\xed\xa0\x80",
+        "overlong3": b"\xe0\x80\xaf",
+        "bad3_cont": b"\xe2\x82\x28",
+        "overlong4": b"\xf0\x80\x80\xaf",
+        "above_max4": b"\xf4\x90\x80\x80",
+        "bad4_cont": b"\xf0\x9f\x9a\x28",
+        "trunc2": b"\xc3",
+        "trunc3": b"\xe4\xb8",
+        "trunc4": b"\xf0\x9f\x9a",
+        "lone_cont": b"\x80",
+        "invalid_lead": b"\xff",
+      }
+      bad_paths = {}
+      for label, payload in bad_cases.items():
+        p = os.path.join(tmp, f"bad_{label}.bin")
+        with open(p, "wb") as fh:
+          fh.write(payload)
+        bad_paths[label] = p
+
+      sub_dir = os.path.join(tmp, "subdir")
+      os.mkdir(sub_dir)
+      missing_parent = os.path.join(tmp, "no_such_dir", "file.txt")
+      nul_path = os.path.join(tmp, "a\0b.txt")
+
+      # Python checks
+      self.assertEqual(py_fs.read_file(valid_path), "A\u00e9\u4e2d\U0001f680")
+      for label, p in bad_paths.items():
+        self.assertIsNone(py_fs.read_file(p), msg=f"Python should reject {label}")
+      self.assertFalse(py_fs.exists(nul_path))
+      self.assertIsNone(py_fs.read_file(nul_path))
+      self.assertFalse(py_fs.write_file(missing_parent, "x"))
+      self.assertFalse(py_fs.remove_file(sub_dir))
+
+      # Lua checks (covering fs.lua UTF-8 decoder & error branches)
+      lua_checks = [
+        'local fs = require("std.fs")',
+        f'assert(fs.read_file({valid_path!r}) == "A\\195\\169\\228\\184\\173\\240\\159\\154\\128")',
+        f'assert(fs.exists({tmp!r} .. "/a\\0b.txt") == false)',
+        f'assert(fs.read_file({tmp!r} .. "/a\\0b.txt") == nil)',
+        f'assert(fs.write_file({missing_parent!r}, "x") == false)',
+        f'assert(fs.remove_file({sub_dir!r}) == false)',
+      ]
+      for label, p in bad_paths.items():
+        lua_checks.append(
+          f'assert(fs.read_file({p!r}) == nil, "Lua failed to reject {label}")'
+        )
+      lua_checks.append('print("OK")')
+      self.assertEqual(self._run_lua("\n".join(lua_checks)), "OK")
+
+      # Permission edge (skip only when running as uid 0 where chmod 000 is ignored)
+      if hasattr(os, "geteuid") and os.geteuid() != 0:
+        unreadable = os.path.join(tmp, "no_read.txt")
+        with open(unreadable, "w", encoding="utf-8") as fh:
+          fh.write("secret")
+        os.chmod(unreadable, 0o000)
+        try:
+          self.assertIsNone(py_fs.read_file(unreadable))
+          self.assertEqual(
+            self._run_lua(
+              f'local fs = require("std.fs")\n'
+              f'assert(fs.read_file({unreadable!r}) == nil)\n'
+              f'print("OK")'
+            ),
+            "OK",
+          )
+        finally:
+          os.chmod(unreadable, 0o600)
+
+  def test_math_edge_cases_and_safe_div_parity(self):
+    """Covers std.math out-of-range i64 floats, pow/log/sqrt/min/max, safe_div."""
+    import math as py_stdlib_math
+
+    import sapphire.lib.std.math as py_math
+
+    # Python checks
+    self.assertEqual(py_math.sqrt(0.0), 0.0)
+    self.assertIsNone(py_math.log(0.0))
+    self.assertIsNone(py_math.log(10.0, 0.0))
+    self.assertEqual(py_math.pow(-0.0, -3.0), float("-inf"))
+    self.assertEqual(py_math.pow(-0.0, -2.0), float("inf"))
+    self.assertEqual(py_math.pow(-0.0, float("-inf")), float("inf"))
+    self.assertEqual(py_math.pow(5.0, 0.0), 1.0)
+    self.assertEqual(py_math.pow(1.0, float("nan")), 1.0)
+    self.assertEqual(py_math.min(1.5, 2.5), 1.5)
+    self.assertEqual(py_math.max(1.5, 2.5), 2.5)
+    self.assertEqual(py_math.min(float("nan"), 3.0), 3.0)
+    self.assertEqual(py_math.max(float("nan"), 3.0), 3.0)
+    self.assertEqual(py_math.safe_div(7, 2), 3.5)
+    self.assertIsNone(py_math.safe_div(7, 0))
+    for fn in (py_math.ceil, py_math.floor):
+      with self.assertRaises(OverflowError):
+        fn(9223372036854775808.0)
+      with self.assertRaises(OverflowError):
+        fn(-1e30)
+      with self.assertRaises(ValueError):
+        fn(float("nan"))
+      with self.assertRaises(ValueError):
+        fn(float("inf"))
+
+    # Lua parity checks
+    out = self._run_lua("""
+      local m = require("std.math")
+      assert(m.sqrt(0) == 0)
+      assert(m.log(0) == nil)
+      assert(m.log(10, 0) == nil)
+      assert(m.log(10, 1) == nil)
+      assert(m.safe_div(7, 2) == 3.5)
+      assert(m.safe_div(7, 0) == nil)
+      assert(m.min(1.5, 2.5) == 1.5)
+      assert(m.max(1.5, 2.5) == 2.5)
+      local nan = 0 / 0
+      assert(m.min(nan, 3.0) == 3.0)
+      assert(m.max(nan, 3.0) == 3.0)
+      assert(m.pow(-0.0, -3.0) == -math.huge)
+      assert(m.pow(-0.0, -2.0) == math.huge)
+      assert(not pcall(m.ceil, 9223372036854775808.0))
+      assert(not pcall(m.floor, -1e30))
+      assert(not pcall(m.ceil, nan))
+      assert(not pcall(m.floor, math.huge))
+      print("OK")
+    """)
+    self.assertEqual(out, "OK")
+    self.assertTrue(py_stdlib_math.isnan(py_math.pow(-2.0, 0.5)))
+
+  def test_os_python_set_env_and_lua_exit_and_args(self):
+    """Covers std.os Python set_env validation and Lua os.exit/os.args."""
+    import os
+    import shutil
+    import subprocess
+
+    import sapphire.lib.std.os as py_os
+
+    for bad_key in ("", "A=B", "A\0B"):
+      with self.assertRaises((ValueError, OSError)):
+        py_os.set_env(bad_key, "val")
+    with self.assertRaises((ValueError, OSError)):
+      py_os.set_env("SAPPHIRE_GOOD_KEY", "bad\0val")
+
+    lua_bin = shutil.which("lua5.1") or shutil.which("luajit") or shutil.which("lua")
+    if lua_bin:
+      lib_dir = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "lib")
+      )
+      # Test default exit code 0 and explicit non-zero exit code 7
+      proc0 = subprocess.run(
+        [
+          lua_bin,
+          "-e",
+          f'package.path="{lib_dir}/?.lua;"..package.path; require("std.os").exit()',
+        ],
+        capture_output=True,
+        text=True,
+        timeout=5,
+      )
+      self.assertEqual(proc0.returncode, 0)
+      proc7 = subprocess.run(
+        [
+          lua_bin,
+          "-e",
+          f'package.path="{lib_dir}/?.lua;"..package.path; require("std.os").exit(7)',
+        ],
+        capture_output=True,
+        text=True,
+        timeout=5,
+      )
+      self.assertEqual(proc7.returncode, 7)
+
+      # Test os.args() with extra CLI arguments (includes arg[0] like sys.argv)
+      out = self._run_lua("""
+        _G.arg = { [0] = "prog.lua", [1] = "alpha", [2] = "beta" }
+        package.loaded["std.os"] = nil
+        local sp_os = require("std.os")
+        local a = sp_os.args()
+        assert(#a == 3 and a[1] == "prog.lua" and a[2] == "alpha" and a[3] == "beta")
+        print("OK")
+      """)
+      self.assertEqual(out, "OK")
+
+  def test_time_utf8_and_testing_lua_edge_branches(self):
+    """Covers std.time memoized Love2D now/guards, std.utf8, and testing.lua."""
+    import sapphire.lib.std.time as py_time
+    import sapphire.lib.std.utf8 as py_utf8
+
+    # Python std.time & std.utf8 edge checks
+    py_time.sleep(0)
+    self.assertEqual(py_utf8.sub("héllo", -99, 99), "héllo")
+    self.assertEqual(py_utf8.sub("héllo", 99, 100), "")
+
+    # Lua std.time memoized love.timer.getTime, non-number guard, sleep(0)
+    out_time = self._run_lua("""
+      local tick = 10.0
+      local calls = 0
+      _G.love = { timer = { getTime = function()
+        calls = calls + 1
+        tick = tick + 0.5
+        return tick
+      end } }
+      package.loaded["std.time"] = nil
+      local t = require("std.time")
+      local t1 = t.now()
+      local t2 = t.now()
+      assert(t2 > t1, "memoized Love2D now() should advance")
+      assert(calls == 3, "expected 2 calls on init + 1 on second now()")
+      t.sleep(0)
+      t.sleep(-1)
+      t.sleep("not_a_number")
+      assert(not pcall(t.sleep, 0 / 0))
+      assert(not pcall(t.sleep, math.huge))
+      print("OK")
+    """)
+    self.assertEqual(out_time, "OK")
+
+    # Lua std.utf8 native _G.utf8 fast-path branch
+    out_utf8 = self._run_lua("""
+      _G.utf8 = {
+        len = function(s) return #s end,
+        offset = function(s, n) return n end,
+      }
+      package.loaded["std.utf8"] = nil
+      local u = require("std.utf8")
+      assert(u.size("abc") == 3)
+      assert(u.offset("abc", 2) == 2)
+      assert(u.sub("abc", -99, 99) == "abc")
+      print("OK")
+    """)
+    self.assertEqual(out_utf8, "OK")
+
+    # Lua std.testing CoW proxy unwrap, cyclic deep_eq, and colon-call shims
+    out_testing = self._run_lua("""
+      local testing = require("std.testing")
+      local inner = { x = 1, y = 2 }
+      local proxy = setmetatable({}, {
+        __get_active = function() return inner end,
+      })
+      testing.assert_eq(proxy, { x = 1, y = 2 })
+      testing:assert_eq(10, 10)
+      testing:expect_eq(10, 10)
+      testing:assert_ne(1, 2)
+      testing:expect_ne(1, 2)
+      testing:assert_true(true)
+      testing:expect_true(true)
+      testing:assert_false(false)
+      testing:expect_false(false)
+      testing:assert_none(nil)
+      testing:expect_none(nil)
+      testing:assert_almost_eq(0.1 + 0.2, 0.3, 1e-9)
+      testing:expect_almost_eq(0.1 + 0.2, 0.3, 1e-9)
+      local cyc1 = { v = 5 }
+      cyc1.self = cyc1
+      local cyc2 = { v = 5 }
+      cyc2.self = cyc2
+      testing.assert_eq(cyc1, cyc2)
+      print("OK")
+    """)
+    self.assertEqual(out_testing, "OK")
+
+  def test_love2d_bindings_codegen_and_mock_host_execution(self):
+    """Covers lib.love2d graphics, event, keyboard, timer, mouse, and enums."""
+    import os
+    import pathlib
+    import tempfile
+
+    from sapphire.code_gen.transpiler import transpile_file
+
+    code = """
+    import lib.love2d.love2d;
+    import lib.love2d.graphics;
+    import lib.love2d.enums;
+
+    export {
+      run_frame,
+    }
+
+    @extern var love: love2d.LoveEngine;
+
+    func run_frame(): int {
+      let col = graphics.Color { r = 0.2, g = 0.4, b = 0.6 };
+      love.graphics.clear(col.r, col.g, col.b, col.a);
+      love.graphics.setBackgroundColor(0.0, 0.0, 0.0);
+      let img = love.graphics.newImage("hero.png");
+      let iw, ih = img.getDimensions();
+      img.setFilter(enums.FilterMode.Nearest, enums.FilterMode.Nearest);
+      let cvs = love.graphics.newCanvas(32.0, 32.0);
+      let cw = cvs.getWidth();
+      let ch = cvs.getHeight();
+      let q = love.graphics.newQuad(0.0, 0.0, 16.0, 16.0, iw, ih);
+      q.setViewport(1.0, 2.0, 16.0, 16.0);
+      let vx, vy, vw, vh = q.getViewport();
+      love.graphics.drawImage(img, q, 1.0, 2.0);
+      love.graphics.drawImageAt(img, 3.0, 4.0);
+      love.graphics.drawCanvas(cvs, q, 5.0, 6.0);
+      love.graphics.drawCanvasAt(cvs, 7.0, 8.0);
+      love.graphics.rectangleRounded(enums.DrawMode.Fill, 0.0, 0.0, 10.0, 10.0, 2.0, 2.0);
+      let fnt = love.graphics.newFontSized(14, enums.HintingMode.Light);
+      let fw = fnt.getWidth("hi");
+      let fh = fnt.getHeight();
+      love.graphics.setFont(fnt);
+      let down = love.keyboard.isDown(enums.KeyCode.Space);
+      love.keyboard.setKeyRepeat(true);
+      let rep = love.keyboard.hasKeyRepeat();
+      let dt = love.timer.getDelta();
+      let fps = love.timer.getFPS();
+      let mx, my = love.mouse.getPosition();
+      let cur = love.mouse.newCursor("c.png");
+      let ctype = cur.getType();
+      love.event.quit(0);
+      if down && rep && fps == 60 && ctype == "image" && cw + ch > 0.0 && vw + vh > 0.0 && fw + fh > 0.0 && dt >= 0.0 && mx + my >= 0.0 && vx + vy >= 0.0 {
+        return 1;
+      }
+      return 0;
+    }
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+      src_sp = os.path.join(tmp, "game.sp")
+      out_lua = os.path.join(tmp, "game.lua")
+      pathlib.Path(src_sp).write_text(code, encoding="utf-8")
+      transpile_file(
+        src_sp,
+        output_file=out_lua,
+        target="lua",
+        quiet=True,
+        _output_root=tmp,
+      )
+      lua_code = pathlib.Path(out_lua).read_text(encoding="utf-8")
+      # Verify @export aliases lower to canonical Love2D method names
+      self.assertIn("love.graphics.draw(img, q, 1.0, 2.0)", lua_code)
+      self.assertIn("love.graphics.draw(img, 3.0, 4.0)", lua_code)
+      self.assertIn("love.graphics.draw(cvs, q, 5.0, 6.0)", lua_code)
+      self.assertIn("love.graphics.draw(cvs, 7.0, 8.0)", lua_code)
+      self.assertIn("love.graphics.rectangle(", lua_code)
+      self.assertIn("love.graphics.newFont(14,", lua_code)
+      self.assertIn("love.event.quit(0)", lua_code)
+
+      # Execute transpiled game.lua + lib/love2d/*.lua against a Love2D mock
+      harness = f"""
+      package.path = {tmp!r} .. "/?.lua;" .. package.path
+      local log = {{}}
+      _G.love = {{
+        graphics = {{
+          clear = function(...) log.clear = true end,
+          setBackgroundColor = function(...) log.bg = true end,
+          newImage = function(p)
+            return {{
+              getDimensions = function(self) return 64, 64 end,
+              setFilter = function(self, a, b) log.filter = a .. ":" .. b end,
+            }}
+          end,
+          newCanvas = function(w, h)
+            return {{
+              getWidth = function(self) return w end,
+              getHeight = function(self) return h end,
+            }}
+          end,
+          newQuad = function(x, y, w, h, sw, sh)
+            local q = {{ x = x, y = y, w = w, h = h }}
+            function q:setViewport(nx, ny, nw, nh) self.x, self.y, self.w, self.h = nx, ny, nw, nh end
+            function q:getViewport() return self.x, self.y, self.w, self.h end
+            return q
+          end,
+          draw = function(...) log.draws = (log.draws or 0) + 1 end,
+          rectangle = function(...) log.rect = true end,
+          newFont = function(sz, hint)
+            log.font = sz .. ":" .. tostring(hint)
+            return {{
+              getWidth = function(self, s) return #s * 8 end,
+              getHeight = function(self) return sz end,
+            }}
+          end,
+          setFont = function(f) log.setFont = true end,
+        }},
+        keyboard = {{
+          isDown = function(k) return k == "space" end,
+          setKeyRepeat = function(b) log.kr = b end,
+          hasKeyRepeat = function() return log.kr end,
+        }},
+        timer = {{
+          getDelta = function() return 0.016 end,
+          getFPS = function() return 60 end,
+        }},
+        mouse = {{
+          getPosition = function() return 10, 20 end,
+          newCursor = function(p) return {{ getType = function(self) return "image" end }} end,
+        }},
+        event = {{
+          quit = function(code) log.quit = code end,
+        }},
+      }}
+      local mod = require("game")
+      local res = mod.run_frame()
+      assert(res == 1, "run_frame returned " .. tostring(res))
+      assert(log.draws == 4, "expected 4 draw calls, got " .. tostring(log.draws))
+      assert(log.font == "14:light", "unexpected font: " .. tostring(log.font))
+      assert(log.quit == 0)
+      print("OK")
+      """
+      self.assertEqual(self._run_lua(harness), "OK")

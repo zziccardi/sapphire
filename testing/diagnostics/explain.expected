@@ -1,0 +1,16 @@
+EXIT_CODE: 0
+--- STDOUT ---
+E_FROZEN_LVALUE — Attempted mutation of a value while a scoped borrow or loop is active
+
+Why:
+  Under scope-bound exclusivity, a value cannot be modified while a local alias ('let b = a;'), a 'for-in' loop, or an active 'if var' / 'guard var' unwrap is still using it. This prevents iterator invalidation and surprise aliasing bugs without lifetime annotations.
+
+How to fix:
+  Finish using the borrow before mutating the source, bind 'copy a' for an independent duplicate, or for loops use 'arr.filter(fn, in_place = true)' or stage new items in a second array.
+
+Example:
+  var a = Pos { x = 1 };
+  let b = copy a; // independent snapshot; 'a' stays unfrozen
+  a.x = 2;
+
+See also: docs/ownership.md#scoped-borrows-and-frozen-values

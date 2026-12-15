@@ -33,4 +33,7 @@ def remove_file(path: str) -> bool:
 
 def exists(path: str) -> bool:
   """Returns True if the specified file or directory path exists."""
-  return _os.path.exists(path)
+  try:
+    return _os.path.exists(path)
+  except (ValueError, OSError):
+    return False

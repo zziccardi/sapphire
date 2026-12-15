@@ -2920,6 +2920,68 @@ func main() {
     }
     """)
 
+  def test_phase4_ownership_copy_del_string_concat_and_global_move_edges(self):
+    """Covers copy self in __del__, String +=, (move x).field, and global move."""
+    # 1. String += is allowed on mutable String, rejected on immutable let String
+    self._check("""
+    func main(): String {
+      var s: String = "a";
+      s += "b";
+      return s;
+    }
+    """)
+    with self.assertRaises(SemanticError):
+      self._check("""
+      func main() {
+        let s: String = "a";
+        s += "b";
+      }
+      """)
+
+    # 2. copy self inside __del__ is rejected
+    with self.assertRaises(SemanticError):
+      self._check("""
+      struct BadDel { var id: int; }
+      impl BadDel {
+        func __del__() {
+          let _ = copy self;
+        }
+      }
+      """)
+
+    # 3. Assigning field of a moved rvalue `(move x).field = ...` is rejected
+    with self.assertRaises(SemanticError):
+      self._check("""
+      struct Box { var v: int; }
+      func main() {
+        var b = Box { v = 1 };
+        (move b).v = 2;
+      }
+      """)
+
+    # 4. Copying a non-copyable field from SharedRef is rejected
+    with self.assertRaises(SemanticError):
+      self._check("""
+      struct Res { var id: int; }
+      impl Res { func __del__() {} }
+      struct Wrap { var r: Res; }
+      func main() {
+        let s = SharedRef(Wrap { r = Res { id = 1 } });
+        let _ = copy s.r;
+      }
+      """)
+
+    # 5. Implicit move of module-global move-only variable is rejected
+    with self.assertRaises(SemanticError):
+      self._check("""
+      struct Res { var id: int; }
+      impl Res { func __del__() {} }
+      var G_RES: Res = Res { id = 1 };
+      func main() {
+        let local_r = G_RES;
+      }
+      """)
+
 
 if __name__ == "__main__":
   unittest.main()

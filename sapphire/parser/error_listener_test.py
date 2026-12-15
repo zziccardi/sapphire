@@ -311,3 +311,17 @@ class TestErrorListener(unittest.TestCase):
       self.assertIn("[E_SYNTAX]", str(ctx.exception))
       self.assertTrue(any(d.code == "E_SYNTAX" for d in checker.diagnostics))
 
+  def test_phase4_foreign_keyword_suggestions_fn_def_class(self):
+    """Verifies top-level fn, def, and class trigger Sapphire keyword suggestions."""
+    for src, expected in (
+      ("fn greet() {}\n", "func"),
+      ("def greet() {}\n", "func"),
+      ("class Hero { var hp: int; }\n", "struct"),
+    ):
+      diags = self._parse_diagnostics(src)
+      self.assertTrue(len(diags) > 0, msg=src)
+      self.assertTrue(
+        any(expected in d.message for d in diags),
+        msg=f"{src!r} -> {[d.message for d in diags]}",
+      )
+

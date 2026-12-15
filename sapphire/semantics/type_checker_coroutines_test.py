@@ -776,6 +776,27 @@ class TestTypeCheckerCoroutines(TypeCheckerTestBase, unittest.TestCase):
         self._check(code)
       self.assertIn("cannot be declared 'var'", str(ctx.exception))
 
+  def test_phase4_coroutine_optional_yield_step_returns_nested_optional(self):
+    """Coroutine<int?>.step() returns int?? distinguishing yielded none from done."""
+    self._check("""
+    func opt_gen(): Coroutine<int?> {
+      yield 10;
+      yield none;
+    }
+    func main(): int {
+      var co = opt_gen();
+      var total = 0;
+      while !co.is_done() {
+        if let outer ?= co.step() {
+          if let v ?= outer {
+            total += v;
+          }
+        }
+      }
+      return total;
+    }
+    """)
+
 
 if __name__ == "__main__":
   unittest.main()

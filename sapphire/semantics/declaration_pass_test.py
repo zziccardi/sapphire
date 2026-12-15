@@ -427,6 +427,46 @@ class TestDeclarationPass(unittest.TestCase):
       self.assertNotIn("does not export type", err_str)
       self.assertNotIn("Target is not callable", err_str)
 
+  def test_phase4_source_overrides_bypass_cache_and_trait_alias(self):
+    """Covers LSP source_overrides bypassing module cache and module trait aliases."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+      lib_sp = os.path.join(tmpdir, "lib_mod.sp")
+      app_sp = os.path.join(tmpdir, "app.sp")
+      with open(lib_sp, "w", encoding="utf-8") as f:
+        f.write("export { val }\nfunc val(): int { return 1; }\n")
+      app_src = "import lib_mod;\nfunc main(): int { return lib_mod.val(); }\n"
+      with open(app_sp, "w", encoding="utf-8") as f:
+        f.write(app_src)
+
+      # Prime global module cache from disk
+      TypeChecker(source_file_path=app_sp, source_content=app_src).check(
+        _parse_program(app_src)
+      )
+      self.assertIn(os.path.abspath(lib_sp), DeclarationPass._module_cache)
+
+      # Override in-memory buffer with incompatible return type; must bypass cache
+      override_src = 'export { val }\nfunc val(): String { return "x"; }\n'
+      with self.assertRaises(SemanticError) as ctx:
+        TypeChecker(
+          source_file_path=app_sp,
+          source_content=app_src,
+          source_overrides={os.path.abspath(lib_sp): override_src},
+        ).check(_parse_program(app_src))
+      self.assertIn("E_INVALID_RETURN", str(ctx.exception))
+
+    # Module-level trait alias
+    trait_alias_src = """
+    trait Drawable { func draw(): int; }
+    let Renderable = Drawable;
+    struct Box { var id: int; }
+    impl Drawable for Box { func draw(): int { return self.id; } }
+    func paint(r: Renderable): int { return r.draw(); }
+    func main(): int { return paint(Box { id = 9 }); }
+    """
+    TypeChecker(source_content=trait_alias_src).check(
+      _parse_program(trait_alias_src)
+    )
+
 
 if __name__ == "__main__":
   unittest.main()

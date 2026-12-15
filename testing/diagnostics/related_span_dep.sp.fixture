@@ -1,0 +1,7 @@
+export {
+  bad_add,
+}
+
+func bad_add<T>(val: T): T {
+  return val + 1;
+}
