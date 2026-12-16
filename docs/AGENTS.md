@@ -17,9 +17,9 @@
 - Use `Lua 5.1` only in technical docs where the target version matters;
   otherwise refer simply to `Lua`.
 - **No raw LaTeX in `docs/*.md`**: The Astro site does not render KaTeX, and
-  `web/src/data/docs.test.ts` fails on inline or block `$...$` math
-  (`rawLatex`). Use backtick code spans (e.g. `` `O(1)` ``, `` `O(n)` ``)
-  instead of `$O(1)$`.
+  `web/src/data/docs.test.ts` catches `$O(...)` inline math (`rawLatex`); avoid
+  all inline or block `$...$` math and use backtick code spans (e.g. `` `O(1)` ``,
+  `` `O(n)` ``) instead of `$O(1)$`.
 - **Cross-platform heading anchors (GitHub + Astro)**: Avoid `&`, spaced
   slashes (` / `), or symbol-only tokens/punctuation (such as `` `??` ``,
   `...`, or `{ ... }`) in linked Markdown headings—use `and` instead of `&` or

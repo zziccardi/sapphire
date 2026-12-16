@@ -28,6 +28,9 @@ const LANG_ALIASES: Record<string, string> = {
   shell: 'bash',
   rs: 'rust',
   'c++': 'cpp',
+  cs: 'csharp',
+  'c#': 'csharp',
+  ts: 'typescript',
   txt: 'text',
 };
 
@@ -38,9 +41,11 @@ const REGISTERED_LANGS = new Set([
   'bash',
   'rust',
   'cpp',
+  'csharp',
   'c',
   'go',
   'swift',
+  'typescript',
   'json',
   'text',
 ]);
@@ -56,9 +61,11 @@ export async function getSapphireHighlighter(): Promise<Highlighter> {
         'bash',
         'rust',
         'cpp',
+        'csharp',
         'c',
         'go',
         'swift',
+        'typescript',
         'json',
         'text',
       ],

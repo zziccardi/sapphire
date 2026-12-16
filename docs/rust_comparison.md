@@ -4,7 +4,7 @@ This document compares Sapphire's architecture and language design with
 **Rust**, focusing on memory management, polymorphism, ergonomics, and
 compilation model.
 
-## 1. Overview & motivation
+## 1. Overview and motivation
 
 Rust demonstrates that compile-time ownership and affine types can provide
 memory safety and deterministic performance without garbage collection.
@@ -14,13 +14,13 @@ structural code reuse, and long compilation times can add friction during
 development and prototyping.
 
 Sapphire targets a different balance:
-* **Memory safety without lifetimes**: Non-primitives are borrowed by constant
-  reference at call sites by default; local `let`/`var` bindings of structs and
-  dynamic collections create zero-copy NLL-checked scoped borrows, while struct
-  fields and collections store owned values (via implicit owning-sink moves,
-  explicit `move`, or explicit `copy`), replacing `'a` lifetime annotations with
-  call-site exclusivity, scoped borrow/iteration freezes, and lexical/LIFO
-  escape checks.
+* **Lifetime-annotation-free memory safety**: Non-primitives are borrowed by
+  constant reference at call sites by default; local `let`/`var` bindings of
+  structs and dynamic collections create zero-copy NLL-checked scoped borrows,
+  while struct fields and collections store owned values (via implicit
+  owning-sink moves, explicit `move`, or explicit `copy`), replacing `'a`
+  lifetime annotations with scope-bound exclusivity, scoped borrow/iteration
+  freezes, and lexical/LIFO escape checks.
 * **Prototyping & dynamic ergonomics**: Opt-in prototypal state delegation
   (`proto` / `clone`) in mutable lexical `Arena`s simplifies mutable graph and
   entity modeling, while `Ref<T>` and deeply read-only `SharedRef<T>` handle
@@ -78,12 +78,12 @@ Sapphire targets a different balance:
   5. **By-value returns with RVO & zero lifetime syntax**: Returning
      references to local stack frames (or escaping stack-capturing
      closures/coroutines) is statically prohibited. Returning structs is done
-     by value with guaranteed **return-value optimization (RVO)** copy elision
-     directly into the caller's stack frame
+     by value with **return-value optimization (RVO)** copy elision directly
+     into the caller's stack frame on the planned native AOT backend
      ([docs/SPEC.md (Calling Conventions)](SPEC.md#calling-conventions-vs-storage-semantics)),
      with no `'a` lifetime parameters or subtyping anywhere in the language.
   6. **Collection & optional mutation ergonomics**: Sapphire supports in-place
-     `for var elem in arr` / `for k, var v in map` loops, in-place
+     `for var elem in arr` / `for var k, v in map` loops, in-place
      `if var` / `guard var` borrows over `map.get(k)`, `arr.get(i)`, and
      optional struct fields, compile-time constant-index disjointness
      (`arr[0], arr[1]`, `scores["a"], scores["b"]`, enum keys, and module
@@ -108,9 +108,10 @@ Sapphire targets a different balance:
      state sharing without reference counting or runtime `RefCell` panics.
   2. **Copy-on-Write (CoW) mutation safety**: When a clone mutates a nested
      reference field, Sapphire's runtime automatically intercepts the write,
-     performs a shallow copy of that nested reference on the clone, and applies
-     the mutation. Directional lineage exclusivity prevents mutating a base
-     prototype while borrowing one of its clones in the same call.
+     recursively materializes and copies each shared link along the mutated
+     path on the clone, and applies the mutation—isolating the prototype at
+     arbitrary nesting depth. Directional lineage exclusivity prevents mutating
+     a base prototype while borrowing one of its clones in the same call.
   3. **Mutable lexical arenas (`var a = Arena()`), self-referential arena
      structs & smart heap references**: Mutable cyclic graphs and `proto`
      instances reside in explicit mutable arenas (`Entity { ... } in
@@ -195,7 +196,7 @@ Sapphire targets a different balance:
        host callbacks) with module-level `let` constants evaluated at compile
        time.
 
-### 2.6 Control flow & error/optional ergonomics
+### 2.6 Control flow and optional ergonomics
 
 * **The Rust pain point**:
   Handling optional values and fallibility in Rust can lead to nested `match`
@@ -248,7 +249,7 @@ where Rust chooses absolute fine-grained control:
 | **Dynamic pairwise mutation** | `slice::split_at_mut` / `get_disjoint_mut` yield disjoint `&mut T` views at runtime indices. | `arr.swap(i, j)` and constant-index disjointness; general dynamic pairs pass indices and the mutable array (`func update(i: int, j: int, var arr: [Item])`). | **Trade-off:** Avoids lifetime-bound split slices in exchange for explicit index-based helpers (flow-sensitive `if i != j` narrowing is evaluated in [docs/proposals.md](proposals.md)). |
 | **Dynamic proto indirection** | Flat memory layouts; all layout known statically. | Standard `struct`s are flat; `proto` types use lookup and shadow tables. | **Trade-off:** Cloned `proto` property lookups carry minor pointer-chasing overhead. In exchange, grants dynamic live state delegation. |
 | **Closed vs. open polymorphism** | Trait objects (`dyn Trait`) can be extended across crates without recompilation (open set); `Drop` types implement traits freely. | Closed-world `trait` contracts with zero implicit vtables (`0.1` restricts traits to copyable implementors; move-only traits leaning approved post-`0.1`). | **Trade-off:** Internal collections require whole-program or module visibility of implementors for zero-vtable optimization, and RAII trait impls await post-`0.1`. |
-| **Toolchain & native target** | Mature LLVM native compiler producing optimized machine code. | Transpiles to Python / Lua 5.1; experimental LLVM generator in progress. | **Trade-off:** Sapphire prioritizes fast prototyping, host engine integration, and syntax stabilization before finalizing its native Rust/LLVM compiler. |
+| **Toolchain & native target** | Mature LLVM native compiler producing optimized machine code. | Transpiles to Python and Lua today; native Rust/LLVM AOT compiler planned (frozen `llvmlite` prototype). | **Trade-off:** Sapphire prioritizes fast prototyping, host engine integration, and syntax stabilization before finalizing its native Rust/LLVM compiler. |
 
 ## 4. Feature-by-feature comparison matrix
 
@@ -262,8 +263,8 @@ where Rust chooses absolute fine-grained control:
 | **Structural reuse** | Composition only; manual forwarding boilerplate | Syntactic delegation (`struct Child: Parent`) with auto-forwarding | Zero-vtable code reuse without forwarding boilerplate |
 | **Up-casting** | Not allowed on structs; allowed via `dyn Trait` | Strictly forbidden (`Child as Parent` rejected) | Eliminates object slicing and method override ambiguity |
 | **Dynamic dispatch** | Vtables via `dyn Trait` fat pointers | Zero implicit vtables; compile-time checked closed-world `trait` contracts | Eliminates vtable overhead in application code |
-| **Iteration & dev loops** | Full native recompile; no hot reload | Live hot-reloading (`--dev`) with in-place metatable patching | Instant game/simulation tweaking without state loss |
+| **Iteration & dev loops** | Full native recompile; no hot reload | Live hot-reloading (`--dev`) with in-place struct and prototype method patching | Instant game/simulation tweaking without state loss |
 | **Optional unwrapping** | `if let Some(x) = opt`, `match`, `?` | `if let` / `if var`, `guard let` / `guard var`, `??`, `?.` | Swift-style un-indented guard promotion and in-place `if var` / `guard var` container borrows |
 | **Destructors & RAII** | `Drop::drop` | Move-only `__del__()` (with RVO & drop flags) and lexical `{ ... }` blocks | Deterministic LIFO scope destruction without exception overhead |
 | **Collection mutation** | `slice::swap`, `split_at_mut`, `Vec::retain`, `iter_mut()` | `for var`, `if var ?= c.get(k)`, constant-index disjointness, `arr.swap(i, j)`, `arr.filter(..., in_place = true)` | Built-in zero-copy in-place loops, swaps (with negative indices), and functional in-place mutations |
-| **Scriptability & embeddability** | Complex FFI; heavy binary footprint | Native Lua 5.1 and Python transpilation; `@extern`, `@export` | Effortless integration into host scripting runtimes |
+| **Scriptability & embeddability** | Complex FFI; heavy binary footprint | Native Lua and Python transpilation; `@extern`, `@export` | Effortless integration into host scripting runtimes |

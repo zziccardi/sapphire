@@ -28,7 +28,7 @@ inheritance, but addresses several recurring friction points in Go:
   enclosing function exits rather than at block or loop boundaries.
 
 Sapphire keeps Go's low-ceremony feel while adding compile-time null safety,
-explicit mutability with **Scope-Bound Exclusivity**, deterministic
+explicit mutability with **scope-bound exclusivity**, deterministic
 block-scoped RAII and lexical `Arena`s, zero-vtable traits, and exhaustive
 `match`.
 
@@ -79,7 +79,7 @@ func active_score(users: [String: User], id: String): int? {
 }
 ```
 
-### 2.2 Explicit mutability and Scope-Bound Exclusivity vs. pointers and slices
+### 2.2 Explicit mutability and scope-bound exclusivity vs. pointers and slices
 
 Go has no `const` references or read-only slices and maps. Passing `*Config` or
 `[]Unit` permits the callee to mutate the caller's data, and mutating a slice
@@ -94,7 +94,7 @@ In Sapphire:
 * **Explicit `var` contracts**: Parameters that mutate caller state must be
   marked `var`, and mutating methods must be declared `var func`. Immutable
   `let` bindings cannot be passed to `var` parameters.
-* **Scope-Bound Exclusivity**: Call-site aliasing rules statically reject
+* **Scope-bound exclusivity**: Call-site aliasing rules statically reject
   conflicting mutable borrows (such as passing the same mutable variable twice
   or `items.push(items[0])`), and collections are frozen during `for-in`
   iteration
@@ -313,9 +313,10 @@ freedom by construction:
   simulations, state machines, and streaming generators, with compile-time
   checks preventing RAII values or escaping borrows across `yield`
   ([docs/SPEC.md (Coroutines)](SPEC.md#coroutines-coroutinet)).
-* **Share-nothing thread isolation**: Arenas, `SharedRef<T>`, and module state
-  are thread-local; cross-thread communication uses message passing, making
-  data races impossible and eliminating atomic refcount overhead
+* **Planned share-nothing thread isolation (native AOT roadmap)**: Arenas,
+  `SharedRef<T>`, and module state remain thread-local, with cross-thread
+  communication via message passing—making data races impossible and
+  eliminating atomic refcount overhead
   ([docs/SPEC.md (Memory Architecture)](SPEC.md#memory-architecture-arenas-and-smart-references)).
 
 ### 2.7 Module encapsulation and API ergonomics
@@ -345,7 +346,7 @@ systems-service ergonomics:
 
 | Dimension | Go | Sapphire | Rationale / concession in Sapphire |
 | :--- | :--- | :--- | :--- |
-| **Built-in M:N concurrency** | First-class `go` goroutines, channels, `select`, and `sync` primitives. | Deterministic single-threaded `Coroutine<T>` plus share-nothing thread isolates. | **Trade-off:** Sapphire does not schedule thousands of preemptive I/O goroutines over shared memory. In exchange, execution is deterministic and data races are structurally impossible. |
+| **Built-in M:N concurrency** | First-class `go` goroutines, channels, `select`, and `sync` primitives. | Deterministic single-threaded `Coroutine<T>` today, plus planned share-nothing isolates (native AOT roadmap). | **Trade-off:** Sapphire does not schedule thousands of preemptive I/O goroutines over shared memory. In exchange, execution is deterministic and data races are structurally impossible. |
 | **Native single-binary toolchain** | Mature native compiler with fast builds and trivial cross-compilation. | Transpiles to Python and Lua today; native AOT/LLVM backend on the roadmap. | **Trade-off:** Sapphire currently targets host runtimes and fast iteration (`--dev` hot-reload) while its native compiler matures. |
 | **Open structural interfaces** | Any type with matching methods satisfies an interface implicitly across packages. | Explicit `impl Trait for Struct` with closed-world `trait` contracts. | **Trade-off:** Requires explicit `impl` blocks and visibility of implementors. In exchange, accidental interface satisfaction is impossible and trait dispatch avoids implicit vtables. |
 | **Zero-effort heap escapes** | Escape analysis + tracing GC transparently heap-allocate values that outlive a scope. | Stack-first values, explicit lexical `Arena`s, and explicit `Ref<T>` / `SharedRef<T>`. | **Trade-off:** Developers choose when data lives in an `Arena` or smart heap reference. In exchange, cleanup is deterministic with no GC pauses. |
@@ -358,12 +359,12 @@ systems-service ergonomics:
 | **Null safety** | Nullable pointers, slices, maps, interfaces (`nil`) | Explicit optionals (`T?`), `none`, `guard ?=`, `?.`, `??` |
 | **Error handling** | Multiple returns `(T, error)` + `if err != nil` | Optionals (`T?`), multi-returns, `guard`, exhaustive `match` |
 | **Mutability** | Mutable pointers, slices, and maps; no const-ref | Const-ref default, explicit `var` and `var func` |
-| **Aliasing safety** | Unchecked at compile time | Scope-Bound Exclusivity and iteration freezes |
+| **Aliasing safety** | Unchecked at compile time | Scope-bound exclusivity and iteration freezes |
 | **Structural reuse** | Struct embedding (method promotion) | Syntactic delegation (`struct Child: Parent`) with no up-casting |
-| **Polymorphism** | Implicit structural interfaces (fat pointers / itables) | Explicit `trait`s; zero-vtable closed-world `[Trait]` |
+| **Polymorphism** | Implicit structural interfaces (fat pointers / itables) | Explicit `trait`s; zero-vtable closed-world `[Trait]` (native AOT) |
 | **Memory and cleanup** | Tracing GC + function-scoped `defer` | Stack-first block-scoped LIFO RAII (`__del__`) and `Arena`s |
 | **Enums and matching** | `const` + `iota`, non-exhaustive `switch` | First-class `enum` and compile-time exhaustive `match` |
-| **Concurrency** | M:N goroutines, channels, shared memory (`-race`) | Deterministic `Coroutine<T>` and share-nothing isolates |
+| **Concurrency** | M:N goroutines, channels, shared memory (`-race`) | Deterministic `Coroutine<T>` today; share-nothing isolates planned |
 | **Encapsulation** | Capitalization (`Exported` vs. `unexported`) | Private by default, `export { ... }`, `__init__` write lock |
 | **Function arguments** | Positional only; no default or named arguments | Native positional, named, and default arguments |
 

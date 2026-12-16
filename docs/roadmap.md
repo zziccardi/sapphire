@@ -20,12 +20,12 @@ the current toolchain:
 
 | Area | Current `0.1.0` status |
 | :--- | :--- |
-| **Static analyzer** | Full type checker, call-site borrow/exclusivity checker, collection iteration freeze, lexical `Arena` and LIFO escape checker, move/RAII drop-flag analysis, finite stack layout checks, monomorphized generics, and static lints. |
+| **Static analyzer** | Full type checker, scope-bound exclusivity checker, collection iteration freeze, lexical `Arena` and LIFO escape checker, move/RAII drop-flag analysis, finite stack layout checks, monomorphized generics, and static lints. |
 | **Python backend** | Production transpiler with slotted structs, deterministic `_sapphire_del` RAII, lazy CoW prototypes, PEP 701 f-strings, and `@extern`/`@export` interop. |
 | **Lua 5.1 / LuaJIT backend** | Production transpiler tuned to avoid LuaJIT trace aborts, with V3 source maps (`.lua.map`), runtime stack-trace demangling, Love2D crash-screen integration, and `--dev` live hot-reloading. |
 | **LLVM IR placeholder** | Opt-in Python API proof-of-concept (`sapphire-lang[llvm]` via `llvmlite`, not exposed via CLI `-t`) lowering primitives (`int`, `float`, `bool`, `void`), functions, stack locals, arithmetic, and basic structs. Intentionally frozen; full LLVM IR codegen will live in the planned native Rust compiler. |
 | **Standard library & bindings** | Cross-backend `std.math`, `std.fs`, `std.os`, `std.time`, `std.utf8`, `std.testing`, plus built-in Love2D host bindings (`lib.love2d.*`). |
-| **Tooling & IDE** | Unified `sapphire` CLI (`run`, `build`, `check`, `test`, `explain`, `lsp`, `parse`, `dump-ast`), `--json` diagnostics, LSP server, VS Code extension, and browser playground. |
+| **Tooling & IDE** | Unified `sapphire` CLI (`run`, `build`, `check`, `test`, `explain`, `lsp`, `parse`, `dump-ast`), `--json` diagnostics, LSP server (including quick-fix code actions), VS Code extension, and browser playground. |
 
 ## Native AOT backend roadmap
 
@@ -58,7 +58,7 @@ compiler:
 ### Native lexical arenas and CoW buffers
 
 * Lexical `Arena`s lower to contiguous bump-allocated memory blocks—releasing
-  entire `proto` entity graphs in O(1) bulk teardown with no per-proto
+  entire `proto` entity graphs in `O(1)` bulk teardown with no per-proto
   destructor list and zero tracing GC pauses.
 * Plain collection copies (`[T]`, `[K: V]`) use native reference-counted
   copy-on-write buffers, and `proto` instances use compact shadow bitmasks/maps
@@ -112,7 +112,7 @@ semantic analyzer already enforces the static invariants a native compiler
 needs:
 
 * Finite inline `struct` layout checks disallow unboxed recursive types.
-* Borrow exclusivity, collection iteration freezes, and global reentrancy
+* Scope-bound exclusivity, collection iteration freezes, and global reentrancy
   checks prevent aliasing hazards statically.
 * Lexical `Arena` escape analysis, LIFO declaration-order checks, `Ref<T>`
   self-containment checks, and non-escaping closure/coroutine restrictions

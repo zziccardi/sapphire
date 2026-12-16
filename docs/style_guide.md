@@ -4,7 +4,7 @@ This document establishes the official style, formatting, naming, and idiomatic
 design conventions for the Sapphire programming language. All standard library
 modules, samples, and Sapphire source files should adhere to these guidelines.
 
-## 1. Formatting & layout
+## 1. Formatting and layout
 
 * **Line length**: Lines should be kept to a maximum of 80 characters.
 * **Indentation & line wrapping**:
@@ -258,7 +258,7 @@ modules, samples, and Sapphire source files should adhere to these guidelines.
   identifier namespace per scope (e.g., a function and a struct cannot share a
   name in the same scope).
 
-## 3. Types, annotations, & inference
+## 3. Types, annotations, and inference
 
 * **Collection & unit type syntax**:
   * Always prefer `[T]` and `[K: V]` shorthand over `Array<T>` and `Map<K, V>`.
@@ -279,6 +279,7 @@ modules, samples, and Sapphire source files should adhere to these guidelines.
     `= none` initializers on both local optional bindings and optional `struct`
     fields (`var target: Sprite?;`, not `var target: Sprite? = none;`):
     ```sapphire
+    @arena_safe
     trait Renderable {
       func render();
     }
@@ -308,7 +309,7 @@ modules, samples, and Sapphire source files should adhere to these guidelines.
     }
     ```
 
-## 4. Idiomatic patterns & API design
+## 4. Idiomatic patterns and API design
 
 * **Short, cohesive functions**: Keep functions and methods short, focused, and
   easy to understand—decompose long multi-phase routines into cohesive private
@@ -400,7 +401,7 @@ modules, samples, and Sapphire source files should adhere to these guidelines.
     }
     ```
 
-## 5. Module layout, interop, & entry points
+## 5. Module layout, interop, and entry points
 
 * **Top-of-file ordering**: Organize `.sp` files in the following sequence:
   1. File-level overview comment (`/* ... */` or `// ...`).
@@ -420,7 +421,8 @@ modules, samples, and Sapphire source files should adhere to these guidelines.
      their `impl` blocks).
   6. Any `@extern` host bindings depending on locally declared traits in step 5.
   7. Module functions and program entry point (`func main()`).
-* **Annotations & host interop (`@extern`, `@export`, `@test`, `@on_reload`)**:
+* **Annotations & host interop (`@extern`, `@export`, `@arena_safe`, `@test`,
+  `@on_reload`)**:
   * Place annotations on their own line directly above the declaration they
     decorate, at the same indentation level, with no blank line between them.
   * Omit `self` from parameter lists in all functions, methods, and traits;

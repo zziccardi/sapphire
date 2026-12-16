@@ -12,13 +12,13 @@ The engine is organized into eight focused modules plus `std.testing` suites:
 | Module | Responsibility | Key Sapphire constructs |
 | :--- | :--- | :--- |
 | [ast.sp](ast.sp) | AST nodes, recursive `CondExpr`, and `StoryGraph` | `Ref<CondExpr>`, `func __init__`, string enums |
-| [parser.sp](parser.sp) | `.story` parser with Markdown-style soft wrapping | Multi-return `(T?, [Diagnostic])`, `guard let ?=` |
+| [parser.sp](parser.sp) | `.story` parser with Markdown-style soft wrapping | Multi-return `T?, [Diagnostic]`, `guard let ?=` |
 | [validator.sp](validator.sp) | Static graph checks and weak-observer cache | `SharedRef<StoryGraph>`, `WeakRef<StoryGraph>` |
 | [state.sp](state.sp) | Persistent `WorldState` and scene `proto StateLayer` | `@arena_safe` trait, `Arena`, `proto`/`clone` CoW |
 | [eval.sp](eval.sp) | Condition evaluator, `@set` math, `{var}` formatting | Exhaustive `match`, `std.math.safe_div` |
 | [engine.sp](engine.sp) | Playback runner, `Typewriter`, and `DialogueSink` | `Coroutine<DialogueEvent>`, `std.utf8`, traits |
 | [transcript.sp](transcript.sp) | Deterministic scope-exit transcript writer | Move-only RAII `func __del__()`, `std.fs` |
-| [cli.sp](cli.sp) | Cross-backend CLI entrypoint and path verifier | `std.os.args`, `std.time.now`, `.sort(in_place)` |
+| [cli.sp](cli.sp) | Cross-backend CLI entrypoint and path verifier | `std.os.args`, `std.time.now`, `.sort(in_place = true)` |
 
 ## Story script DSL (`.story`)
 

@@ -18,10 +18,12 @@ describe('markdown helpers', () => {
     );
     expect(rewriteMarkdownHref('ai_agents.md#common-agent-pitfalls')).toBe('/docs/ai-agents#common-agent-pitfalls');
     expect(rewriteMarkdownHref('host_interop.md#love2d-interop')).toBe('/docs/host-interop#love2d-interop');
+    expect(rewriteMarkdownHref('csharp_comparison.md')).toBe('/compare/csharp');
     expect(rewriteMarkdownHref('go_comparison.md')).toBe('/compare/go');
     expect(rewriteMarkdownHref('lua_comparison.md')).toBe('/compare/lua');
     expect(rewriteMarkdownHref('python_comparison.md')).toBe('/compare/python');
     expect(rewriteMarkdownHref('rust_comparison.md')).toBe('/compare/rust');
+    expect(rewriteMarkdownHref('typescript_comparison.md')).toBe('/compare/typescript');
     expect(rewriteMarkdownHref('https://example.com')).toBe('https://example.com');
     expect(
       rewriteMarkdownHref('https://sapphire-lang.org/playground/?sample=arena_demo'),

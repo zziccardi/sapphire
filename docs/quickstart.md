@@ -31,8 +31,8 @@ sapphire --help
 
 Sapphire ships with a Language Server Protocol (LSP) server and VS Code
 extension providing syntax highlighting, hover types, diagnostics,
-autocompletion, go-to-definition, signature help, document symbols, and
-semantic tokens.
+autocompletion, go-to-definition, signature help, document symbols, semantic
+tokens, and quick-fix code actions.
 
 Download `sapphire-0.1.0.vsix` from the GitHub releases page and install it:
 
@@ -92,7 +92,7 @@ To emit transpiled source files without executing them:
 # Emit Python
 sapphire build hello.sp -o hello.py
 
-# Emit Lua 5.1 and a Source Map v3 sidecar (hello.lua.map)
+# Emit Lua and a Source Map v3 sidecar (hello.lua.map)
 sapphire build hello.sp -t lua -o hello.lua
 ```
 
@@ -143,7 +143,7 @@ sapphire run game.sp -t love2d -o main.lua --dev
 Saving changes to `game.sp` incrementally re-transpiles `main.lua`, patches
 structs and prototypes in-place without losing live state, and invokes any
 `@on_reload` lifecycle hooks. For full details on `@extern`, `@export`, source
-maps, and Python interop, see [Host interop & Love2D](host_interop.md).
+maps, and Python interop, see [Host interop and Love2D](host_interop.md).
 
 ## Type-checking and testing
 
@@ -156,8 +156,8 @@ sapphire check game.sp -t lua --json
 sapphire explain E_FROZEN_LVALUE
 ```
 
-Write unit tests using `std.testing` and `@test` methods, then run the built-in
-test runner:
+Write unit tests using `std.testing` with `@test` functions or `TestCase`
+methods, then run the built-in test runner:
 
 ```bash
 sapphire test
@@ -171,7 +171,7 @@ test suite structure.
 
 * Read the [ownership, borrowing, and arenas guide](ownership.md) for a
   step-by-step walkthrough of mutability, scoped borrows, moves, and arenas.
-* Read [Host interop & Love2D](host_interop.md) to bind external Lua or Python
+* Read [Host interop and Love2D](host_interop.md) to bind external Lua or Python
   host APIs and use live hot-reloading.
 * Explore the [language specification](SPEC.md) for structs, traits,
   prototypes, lexical arenas, optionals, and coroutines.

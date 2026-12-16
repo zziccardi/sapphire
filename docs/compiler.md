@@ -86,7 +86,7 @@ and ownership guarantees, and records everything Stage 3 needs in a
 `SemanticContext` side-table.
 
 Because Sapphire supports forward references, recursive types, and separate
-`impl` blocks, semantic analysis runs in six ordered passes:
+`impl` blocks, semantic analysis runs in eight ordered passes:
 
 ```mermaid
 flowchart TD
@@ -94,8 +94,10 @@ flowchart TD
     p0 --> p1["Pass 1: Global declarations (structs, protos, traits, enums, functions)"]
     p1 --> p2["Pass 2: impl blocks and method signatures"]
     p2 --> p3["Pass 3: Struct and proto layouts (composition, inheritance, cycle checks)"]
-    p3 --> p35["Pass 3.5: Global and self-field access analysis"]
+    p3 --> p325["Pass 3.25: Trait arena-safety validation"]
+    p325 --> p35["Pass 3.5: Global and self-field access analysis"]
     p35 --> p4["Pass 4: Function and method body checking"]
+    p4 --> p5["Pass 5: Backend-independent lowering plans"]
 
     subgraph checks["Body verification (Pass 4)"]
         direction LR
@@ -107,7 +109,7 @@ flowchart TD
     end
 
     p4 --> checks
-    checks --> ctx["Typed AST + SemanticContext side-table"]
+    p5 --> ctx["Typed AST + SemanticContext side-table"]
 ```
 
 ### Scopes, types, and the semantic side-table
@@ -264,7 +266,9 @@ for both the `sapphire` CLI and the built-in test runner:
 
 - **Shared runtime module**: Multi-file builds with local `.sp` imports
   automatically emit a shared runtime module (`_sapphire_runtime.py` or
-  `_sapphire_runtime.lua`), while single-file builds stay self-contained.
+  `_sapphire_runtime.lua`), while single-file builds stay self-contained
+  (override explicitly with `sapphire build --runtime-module` or emit only the
+  runtime via `--emit-runtime-only`).
 - **Stdlib stub protection**: Hand-written `std.*` runtime files under
   `sapphire/lib/std/` are never overwritten when transpiling signature stubs.
 - **Isolated `-o` builds**: When an output path lies outside the input source
@@ -275,8 +279,8 @@ for both the `sapphire` CLI and the built-in test runner:
   human-readable and `--json` CLI output.
 - **Language Server (`sapphire lsp`)**: Reuses Stages 1 and 2 (parser, type
   checker, `SemanticContext`, and AST source spans) to power live diagnostics,
-  completions, hover, go-to-definition, signature help, document symbols, and
-  semantic tokens.
+  completions, hover, go-to-definition, signature help, document symbols,
+  semantic tokens, and quick-fix code actions.
 
 ## Stage 4: Source maps and Love2D debugging
 
@@ -300,7 +304,7 @@ flowchart LR
   occurs in Love2D, both terminal logs and the graphical crash screen show
   demangled `.sp` filenames, line numbers, and source snippets.
 - **Release builds**: Enabled by default for Lua targets and disabled via
-  `--no_sourcemap` for production releases.
+  `--no-sourcemap` for production releases.
 
 ## Codebase map
 
@@ -311,8 +315,8 @@ dedicated package under `sapphire/`:
 | :--- | :--- | :--- |
 | Grammar | [Sapphire.g4](../grammar/Sapphire.g4) | ANTLR4 lexer and parser grammar |
 | Stage 1 (AST) | [sapphire/parser/](../sapphire/parser/) | AST nodes, ANTLR visitor, syntax error listener |
-| Stage 2 (Semantics) | [sapphire/semantics/](../sapphire/semantics/) | Ordered passes, type checker, exclusivity/arena/RAII checkers, `SemanticContext` |
-| Stage 3 (Codegen) | [sapphire/code_gen/](../sapphire/code_gen/) | Target registry, base transpiler, intrinsics table, Python/Lua/LLVM emitters |
+| Stage 2 (Semantics) | [sapphire/semantics/](../sapphire/semantics/) | Ordered passes, type checker, exclusivity/arena/RAII checkers, lowering planner, `SemanticContext` |
+| Stage 3 (Codegen) | [sapphire/code_gen/](../sapphire/code_gen/) | Target registry, base transpiler, shared lowering mixin, intrinsics table, Python/Lua/LLVM emitters |
 | Stage 4 (Source maps) | [source_map.py](../sapphire/code_gen/source_map.py) | Source Map V3 VLQ encoder and line mappings |
 | Diagnostics and errors | [sapphire/common/](../sapphire/common/) | Structured diagnostics, stable error codes, exception hierarchy |
 | CLI and test runner | [sapphire/cli/](../sapphire/cli/) | Command-line interface, JSON diagnostic output, native test runner |
@@ -372,9 +376,9 @@ preserve LuaJIT 2.1 trace compilation and minimize Love2D GC pressure:
   covering reference reads, mutations, and local value reads) hoist to
   module-level constants in both Lua and Python, and array sorting dispatches
   directly without allocating a per-call comparator wrapper closure.
-- **Shared lowering analysis**: Both the Lua and Python backends inherit a
-  shared lowering analysis mixin (`base_transpiler_lowering.py`) so unboxed
-  `var` container parameters, field-wise struct copy strategies, and
+- **Shared lowering analysis**: Both the Lua and Python backends inherit the
+  shared `BaseTranspilerLoweringMixin` (`base_transpiler_lowering.py`) so
+  unboxed `var` container parameters, field-wise struct copy strategies, and
   capture-free lambda hoisting never drift across backends.
 - **Unboxed container `var` parameters**: For statically resolved non-trait
   functions and methods, non-optional container `var` parameters (structs,
@@ -383,9 +387,9 @@ preserve LuaJIT 2.1 trace compilation and minimize Love2D GC pressure:
   `[val]` in Python). Primitives, optionals, trait methods, and first-class
   function values retain the uniform boxed ABI.
 - **Specialized composite struct copies**: Acyclic composite value structs emit
-  a field-wise copy helper using type-directed field copies in both Lua and
-  Python, avoiding generic deep-copy cycle-tracking tables and reflective
-  traversal.
+  a field-wise copy helper (`Struct._copy` in Lua, `Struct._sp_copy` in Python)
+  using type-directed field copies, avoiding generic deep-copy cycle-tracking
+  tables and reflective traversal.
 - **Module-local helper caching and `init` elision**: Hot runtime helpers used
   three or more times in a module are cached as module-level locals, replacing
   repeated table lookups with upvalue loads while letting LuaJIT inline them.
@@ -449,7 +453,7 @@ pipenv run python testing/perf/bench_transpilers.py --runs 5 \
   --compare /tmp/perf_base.json
 ```
 
-### Container `.get()` borrows and `??` value-copy parity
+### Container `get` borrows and nil-coalescing value-copy parity
 
 - **Scoped `.get()` local borrows**: `let`/`var x = container.get(k)` on a
   container lvalue lowers as an NLL-checked scoped local borrow (recorded in

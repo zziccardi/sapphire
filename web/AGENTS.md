@@ -29,7 +29,8 @@
   `Lua` in marketing/UI copy.
 - **Nav, ordering & playground scope**: Keep top-level nav labels as nouns
   (`Docs`, `Examples`, `Comparisons`, `Playground`) and list language
-  comparisons alphabetically (`C++`, `Go`, `Lua`, `Python`, `Rust`, `Swift`).
+  comparisons alphabetically (`C++`, `C#`, `Go`, `Lua`, `Python`, `Rust`,
+  `Swift`, `TypeScript`).
   Keep `/playground` strictly for runnable programs; present non-runnable
   host-environment samples on `/examples` (e.g., with a generated-output
   toggle).
@@ -77,9 +78,10 @@
   and HTML attributes, never strip HTML tags with a single-pass regex like
   `.replace(/<[^>]+>/g, '')` (triggers CodeQL
   `js/incomplete-multi-character-sanitization`—reuse `stripHtmlTags` from
-  `src/lib/markdown.ts`), keep `src/lib/highlight.ts` registered languages
-  aligned with `docs/*.md` fences, guard async UI queries (e.g. Pagefind
-  search) with a monotonic request ID to drop stale responses, and ensure
+  `src/lib/markdown.ts`), keep registered fenced code languages aligned across
+  `src/lib/highlight.ts`, `src/lib/markdown.ts`, and `src/data/docs.test.ts`
+  with `docs/*.md` fences, guard async UI queries (e.g. Pagefind search) with a
+  monotonic request ID to drop stale responses, and ensure
   `src/data/docs.test.ts` and `src/data/examples.test.ts` fail loudly on
   unknown internal routes, missing anchors, or invalid `?sample=` slugs.
 - **Verification**: Run `npm test` and `npm run build` in `web/` after changes

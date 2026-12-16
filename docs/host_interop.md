@@ -1,4 +1,4 @@
-# Host interop & Love2D
+# Host interop and Love2D
 
 Sapphire is designed to interoperate directly with external host runtimes—such
 as Lua engines (including **Love2D**) and Python libraries—without FFI glue
@@ -81,8 +81,10 @@ as a first-class example of host interoperability.
   `WrapMode`, `AlignMode`, `ArcMode`, `HintingMode`, `GamepadButton`,
   `GamepadAxis`).
 * `lib.love2d.keyboard`: Keyboard polling and key-repeat controls.
-* `lib.love2d.mouse`: Cursor management and mouse button/position queries.
-* `lib.love2d.joystick`: `Joystick` trait for gamepad and joystick callbacks.
+* `lib.love2d.mouse`: `Cursor` and `Mouse` traits for cursor management and
+  mouse button/position queries.
+* `lib.love2d.joystick`: `Joystick` and `JoystickModule` traits for gamepad and
+  joystick queries and callbacks.
 * `lib.love2d.timer`: Frame delta time, FPS queries, and sleep helpers.
 * `lib.love2d.event`: Engine lifecycle events such as `quit`.
 
@@ -140,7 +142,7 @@ sapphire build samples/love2d_demo.sp -t lua -o main.lua
 love .
 
 # Release build without source maps or runtime demangler
-sapphire build samples/love2d_demo.sp -t lua -o main.lua --no_sourcemap
+sapphire build samples/love2d_demo.sp -t lua -o main.lua --no-sourcemap
 ```
 
 > **Note on quad-less drawing**: Love2D rejects `nil` as argument #2 of
@@ -164,7 +166,7 @@ sapphire build samples/love2d_demo.sp -t lua -o main.lua --no_sourcemap
 > shell (e.g. `love_main.sp`) so headless tests run cleanly on both Python and
 > Lua 5.1.
 
-## Live hot-reloading (`--dev` and `@on_reload`)
+## Live hot-reloading and dev mode
 
 When iterating on interactive apps or games, launch with `--dev` to watch
 project `.sp` files and reload changes live:
@@ -196,7 +198,7 @@ func handle_reload() {
 }
 ```
 
-## Source maps & stack-trace demangling
+## Source maps and stack-trace demangling
 
 Debugging transpiled code usually forces you to mentally map generated Lua line
 numbers back to source files. Sapphire solves this automatically during Lua
@@ -211,7 +213,7 @@ builds:
    terminal output and Love2D's graphical crash screen report your original
    `.sp` code rather than generated Lua lines.
 
-Pass `--no_sourcemap` to strip both the `.lua.map` file and the runtime
+Pass `--no-sourcemap` to strip both the `.lua.map` file and the runtime
 demangler for compact release builds.
 
 ## Python host interop

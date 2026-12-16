@@ -30,11 +30,13 @@ describe('curated sample examples', () => {
     const routeToFile = new Map<string, string>([
       ...DOC_PAGES.map((d): [string, string] => [`/docs/${d.slug}`, d.file]),
       ['/compare/cpp', 'cpp_comparison.md'],
+      ['/compare/csharp', 'csharp_comparison.md'],
       ['/compare/go', 'go_comparison.md'],
       ['/compare/lua', 'lua_comparison.md'],
       ['/compare/python', 'python_comparison.md'],
       ['/compare/rust', 'rust_comparison.md'],
       ['/compare/swift', 'swift_comparison.md'],
+      ['/compare/typescript', 'typescript_comparison.md'],
     ]);
     const headingCache = new Map<string, Set<string>>();
 

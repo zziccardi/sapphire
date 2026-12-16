@@ -9,13 +9,14 @@ Visual Studio Code, powered by the Sapphire Language Server (`sapphire lsp`).
 * **Semantic highlighting**: Compiler-backed semantic coloring for structs,
   protos, traits, enums, functions, methods, parameters, and variable
   mutability.
-* **Diagnostics & Quick Fixes**: Real-time syntax errors, type/borrow/arena
-  diagnostics, static lint warnings, and one-click Quick Fix code actions.
+* **Diagnostics & Quick Fixes**: Real-time syntax errors, type, ownership,
+  exclusivity, and arena diagnostics, static lint warnings, and one-click Quick
+  Fix code actions.
 * **Hover information**: Inspect declared types, signatures, and categories on
   hover.
-* **Autocompletion**: Dot-access member suggestions (fields, methods, `String`
-  helpers, enum variants, module exports) alongside scope identifiers,
-  keywords, types, and annotations.
+* **Autocompletion**: Dot-access member suggestions (fields, methods, built-in
+  `String`/collection/handle helpers, enum variants, module exports) alongside
+  scope identifiers, keywords, types, and annotations.
 * **Go to definition**: Jump to variable, function, struct, trait, enum, field,
   or imported declarations (`F12` / `Cmd+Click`).
 * **Signature help**: Parameter hints, doc comments, and active parameter
@@ -52,12 +53,12 @@ Configure the language server in your user or workspace `settings.json`:
 
 ## Links
 
-* [Website & Playground](https://sapphire-lang.org/)
-* [Quickstart Guide](https://sapphire-lang.org/docs/quickstart)
-* [Language Specification](https://sapphire-lang.org/docs/spec)
-* [GitHub Repository & Issues](https://github.com/zziccardi/sapphire)
+* [Website and playground](https://sapphire-lang.org/)
+* [Quick start guide](https://sapphire-lang.org/docs/quickstart)
+* [Language specification](https://sapphire-lang.org/docs/spec)
+* [GitHub repository and issues](https://github.com/zziccardi/sapphire)
 
-## Contributing & local development
+## Contributing and local development
 
 To build, test, or package this extension from source, see the
 [contributor development guide](https://sapphire-lang.org/docs/development) in
