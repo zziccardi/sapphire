@@ -33,6 +33,8 @@ rendered docs and try code in the browser at
 
 * [cpp_comparison.md](cpp_comparison.md) — Sapphire vs. C++ (RAII, move
   semantics, and zero-vtable polymorphism).
+* [csharp_comparison.md](csharp_comparison.md) — Sapphire vs. C# (null safety,
+  scope-bound exclusivity, RAII, and zero-vtable traits).
 * [go_comparison.md](go_comparison.md) — Sapphire vs. Go (optionals,
   scope-bound exclusivity, RAII, and coroutines).
 * [lua_comparison.md](lua_comparison.md) — Sapphire vs. Lua (static types,
@@ -43,6 +45,8 @@ rendered docs and try code in the browser at
   arenas, and traits without lifetime annotations).
 * [swift_comparison.md](swift_comparison.md) — Sapphire vs. Swift (optionals,
   `guard`, value semantics, and protocols/traits).
+* [typescript_comparison.md](typescript_comparison.md) — Sapphire vs.
+  TypeScript (sound optionals, explicit mutability, RAII, and coroutines).
 
 ## Compiler internals and contributing
 
