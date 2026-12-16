@@ -35,10 +35,13 @@ Pyodide playground in `web/`. See also `web/AGENTS.md` and `docs/AGENTS.md`.
   (search, playground) out of `<script is:inline>` into unit-tested TypeScript
   controllers under `web/src/lib/*_controller.ts`, reusing `escapeHtml` and
   `sanitizeUrl` from `web/src/lib/url.ts` rather than duplicating inline
-  sanitizers. For simple `<script is:inline>` blocks, remember Astro checks
-  them as plain JavaScript—never use TypeScript annotations (`let x: T`) or
-  `as` assertions inside them (`astro check` fails with `ts(8010)` /
-  `ts(8016)`).
+  sanitizers. Model browser DOM elements with minimal structural TypeScript
+  interfaces (parameterizing `contains?: (node: TNode) => boolean` with
+  `TNode = Node | null`) so Vitest tests run without adding `jsdom` while
+  satisfying strict `astro check` diagnostics. For simple `<script is:inline>`
+  blocks, remember Astro checks them as plain JavaScript—never use TypeScript
+  annotations (`let x: T`) or `as` assertions inside them (`astro check` fails
+  with `ts(8010)` / `ts(8016)`).
 * **Markdown and XSS safety**:
   * Pass a replacement callback (`() => html`) to `String.prototype.replace`
     when inserting highlighted code so `$` patterns (`$$`, `$&`, `$'`) are
@@ -72,6 +75,12 @@ Run from `web/` (or via `pipenv run check-all` from the repo root):
 npm test
 npm run build
 ```
+
+For targeted Vitest runs from the repo root, use
+`npm --prefix web test -- <path>` (never `npx --prefix web vitest run ...`,
+which leaves `process.cwd()` at the repo root and creates a stray root
+`node_modules/.vite/` directory). Resolve fixture paths in `web/` tests
+relative to `__dirname` rather than `process.cwd()`.
 
 Verify all hardcoded Sapphire snippets (`web/src/pages/index.astro`), generated
 Lua previews (`web/src/data/examples.ts`), and Pyodide worker execution against

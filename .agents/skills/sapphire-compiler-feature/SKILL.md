@@ -76,6 +76,10 @@ When modifying `grammar/Sapphire.g4`:
   `std.*` / `lib.std.*` so local `std/` directories cannot shadow stdlib, but
   keep `lib.love2d.*` resolvable from project-local directories for custom
   engine overrides.
+* When adding new generic export forms (structs, functions, or traits), update
+  `DeclarationPass._exports_have_generic_struct` so `_module_cache` does not
+  drop live `_imported_module_sessions` required for cross-module
+  monomorphization.
 * In `TypeChecker`, `self.moved_symbols` stores `VariableSymbol` instances
   (not string names): check `sym not in self.moved_symbols and not sym.is_moved`.
 * Update `testing/diagnostics/` golden snapshots whenever diagnostic
@@ -123,6 +127,10 @@ When modifying `grammar/Sapphire.g4`:
   `os.set_env` invalid keys, `time.sleep` non-finite durations).
 * Capture shadowed host builtins (e.g., `abs`) before defining stdlib
   functions.
+* Remember that `std/os.lua` captures `local _arg = arg` at load time and
+  `std/time.lua` memoizes its clock offset on first `now()`; unit tests mocking
+  `_G.arg` or `love.timer.getTime` must clear `package.loaded["std.os"]` /
+  `package.loaded["std.time"]` before calling `require`.
 
 ## 5. Testing and coverage hardening
 
