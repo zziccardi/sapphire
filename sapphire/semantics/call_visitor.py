@@ -5,24 +5,19 @@ from typing import Any
 from sapphire.parser.ast import (
   ArgumentNode,
   ArrayLiteralNode,
-  ArrayTypeNode,
   ASTNode,
-  BasicTypeNode,
   BinaryOpNode,
   CallNode,
   CastExprNode,
   CloneNode,
   CopyNode,
-  FunctionTypeNode,
   IdentifierNode,
   IndexExprNode,
   InterpolatedStringNode,
   LiteralNode,
   MapLiteralNode,
-  MapTypeNode,
   MemberAccessNode,
   MoveNode,
-  OptionalTypeNode,
   StructInitializerNode,
   TernaryExprNode,
   TraitMemberNode,
@@ -30,19 +25,23 @@ from sapphire.parser.ast import (
   UnaryOpNode,
 )
 from sapphire.semantics.arena_checker import ArenaChecker
-from sapphire.semantics.collection_checker import CollectionChecker
+from sapphire.semantics.builtin_calls import (
+  check_constructor_call,
+  check_heap_box_constructor,
+  try_check_builtin_call,
+)
+from sapphire.semantics.generic_call_inference import (
+  try_monomorphize_generic_call,
+  type_to_type_node,
+  unify_generic_type,
+)
 from sapphire.semantics.member_access_visitor import MemberAccessVisitorMixin
+from sapphire.semantics.reentrancy_checker import check_module_var_reentrancy
 from sapphire.semantics.symbol_table import (
   VOID_TYPE,
-  ArrayType,
   CoroutineType,
-  EnumType,
   ErrorType,
-  FunctionSymbol,
   FunctionType,
-  GenericTypeParameter,
-  InferredType,
-  MapType,
   ModuleSymbol,
   MultiReturnType,
   NoneType,
@@ -51,19 +50,16 @@ from sapphire.semantics.symbol_table import (
   RangeType,
   RefType,
   SharedRefType,
-  StringType,
-  StructSymbol,
   StructType,
-  Symbol,
   TraitType,
   Type,
   VariableSymbol,
-  WeakRefType,
   describe_invariance_mismatch,
   is_invariant_compatible,
   is_void_or_none_return,
   is_void_type,
 )
+from sapphire.semantics.testing_assertions import check_testing_assertion_call
 
 
 class CallVisitorMixin(MemberAccessVisitorMixin):
@@ -92,241 +88,15 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
   ) -> None:
     """Recursively unifies generic type parameters in *param_t* against *arg_t*.
     """
-    if isinstance(param_t, GenericTypeParameter):
-      if param_t.name not in inferred_map:
-        inferred_map[param_t.name] = arg_t
-      else:
-        widened = self._widen_types(inferred_map[param_t.name], arg_t)
-        if widened is not None:
-          inferred_map[param_t.name] = widened
-      return
-    if isinstance(arg_t, (RefType, SharedRefType)) and not isinstance(
-      param_t, (RefType, SharedRefType)
-    ):
-      self._unify_generic_type(param_t, arg_t.inner_type, inferred_map)
-      return
-    if isinstance(param_t, OptionalType):
-      if isinstance(arg_t, OptionalType):
-        self._unify_generic_type(
-          param_t.base_type, arg_t.base_type, inferred_map
-        )
-      elif not isinstance(arg_t, NoneType):
-        self._unify_generic_type(param_t.base_type, arg_t, inferred_map)
-      return
-    if isinstance(param_t, ArrayType) and isinstance(arg_t, ArrayType):
-      if not isinstance(arg_t.element_type, NoneType):
-        self._unify_generic_type(
-          param_t.element_type, arg_t.element_type, inferred_map
-        )
-      return
-    if isinstance(param_t, MapType) and isinstance(arg_t, MapType):
-      if not isinstance(arg_t.key_type, NoneType):
-        self._unify_generic_type(param_t.key_type, arg_t.key_type, inferred_map)
-      if not isinstance(arg_t.value_type, NoneType):
-        self._unify_generic_type(
-          param_t.value_type, arg_t.value_type, inferred_map
-        )
-      return
-    if isinstance(param_t, RefType) and isinstance(arg_t, RefType):
-      self._unify_generic_type(
-        param_t.inner_type, arg_t.inner_type, inferred_map
-      )
-      return
-    if isinstance(param_t, SharedRefType) and isinstance(arg_t, SharedRefType):
-      self._unify_generic_type(
-        param_t.inner_type, arg_t.inner_type, inferred_map
-      )
-      return
-    if isinstance(param_t, WeakRefType) and isinstance(arg_t, WeakRefType):
-      self._unify_generic_type(
-        param_t.inner_type, arg_t.inner_type, inferred_map
-      )
-      return
-    if isinstance(param_t, CoroutineType) and isinstance(arg_t, CoroutineType):
-      if not isinstance(arg_t.yield_type, NoneType):
-        self._unify_generic_type(
-          param_t.yield_type, arg_t.yield_type, inferred_map
-        )
-      return
-    if isinstance(param_t, StructType) and isinstance(arg_t, StructType):
-      p_base = param_t.generic_base or param_t
-      a_base = arg_t.generic_base or arg_t
-      if p_base == a_base and param_t.type_args and arg_t.type_args:
-        for p_sub, a_sub in zip(
-          param_t.type_args, arg_t.type_args, strict=False
-        ):
-          self._unify_generic_type(p_sub, a_sub, inferred_map)
-      return
-    if isinstance(param_t, TraitType) and isinstance(arg_t, TraitType):
-      p_base = param_t.generic_base or param_t
-      a_base = arg_t.generic_base or arg_t
-      if p_base == a_base and param_t.type_args and arg_t.type_args:
-        for p_sub, a_sub in zip(
-          param_t.type_args, arg_t.type_args, strict=False
-        ):
-          self._unify_generic_type(p_sub, a_sub, inferred_map)
-      return
-    if isinstance(param_t, FunctionType) and isinstance(arg_t, FunctionType):
-      for p_sub, a_sub in zip(
-        param_t.param_types, arg_t.param_types, strict=False
-      ):
-        self._unify_generic_type(p_sub, a_sub, inferred_map)
-      self._unify_generic_type(
-        param_t.return_type, arg_t.return_type, inferred_map
-      )
+    unify_generic_type(self, param_t, arg_t, inferred_map)
 
   def _type_to_type_node(self, t: Type) -> TypeNode:
     """Converts a resolved semantic Type into a structured AST TypeNode."""
-    if isinstance(t, OptionalType):
-      return OptionalTypeNode(self._type_to_type_node(t.base_type))
-    if isinstance(t, ArrayType):
-      elem_node = self._type_to_type_node(t.element_type)
-      size = t.size if t.is_fixed_size else None
-      return ArrayTypeNode(elem_node, size=size)
-    if isinstance(t, MapType):
-      return MapTypeNode(
-        self._type_to_type_node(t.key_type),
-        self._type_to_type_node(t.value_type),
-      )
-    if isinstance(t, FunctionType):
-      return FunctionTypeNode(
-        [self._type_to_type_node(p) for p in t.param_types],
-        [self._type_to_type_node(r) for r in t.return_types],
-      )
-    if isinstance(t, RefType):
-      return BasicTypeNode(
-        "Ref", type_args=[self._type_to_type_node(t.inner_type)]
-      )
-    if isinstance(t, SharedRefType):
-      return BasicTypeNode(
-        "SharedRef", type_args=[self._type_to_type_node(t.inner_type)]
-      )
-    if isinstance(t, WeakRefType):
-      return BasicTypeNode(
-        "WeakRef", type_args=[self._type_to_type_node(t.inner_type)]
-      )
-    if isinstance(t, CoroutineType):
-      t_args = (
-        []
-        if isinstance(t.yield_type, NoneType)
-        else [self._type_to_type_node(t.yield_type)]
-      )
-      return BasicTypeNode("Coroutine", type_args=t_args)
-    if isinstance(t, NoneType):
-      return BasicTypeNode("void")
-    if isinstance(t, (TraitType, StructType, EnumType)):
-      if self.symbol_table.lookup_type(t.name) is t:
-        return BasicTypeNode(t.name)
-      # Find an imported module alias exporting this exact type object.
-      root_scope = self.symbol_table.current_scope
-      while root_scope.parent:
-        root_scope = root_scope.parent
-      for mod_name, sym in root_scope.symbols.items():
-        if isinstance(sym, ModuleSymbol):
-          for exp_name, exp_val in sym.exports.items():
-            if exp_val is t or (
-              isinstance(exp_val, Symbol) and exp_val.symbol_type is t
-            ):
-              return BasicTypeNode(f"{mod_name}.{exp_name}")
-      return BasicTypeNode(t.name)
-    return BasicTypeNode(str(t))
+    return type_to_type_node(self, t)
 
   def _try_monomorphize_generic_call(self, node: CallNode) -> None:
     """Resolves and monomorphizes calls to generic functions when applicable."""
-    sym = None
-    mod_sym = None
-    if isinstance(node.callee, IdentifierNode):
-      sym = self.symbol_table.lookup(node.callee.name)
-    elif isinstance(node.callee, MemberAccessNode) and isinstance(
-      node.callee.receiver, IdentifierNode
-    ):
-      mod_sym = self.symbol_table.lookup(node.callee.receiver.name)
-      if isinstance(mod_sym, ModuleSymbol):
-        sym = mod_sym.lookup_export(node.callee.member)
-
-    if not (sym and isinstance(sym, FunctionSymbol) and sym.type_params):
-      if (
-        sym
-        and isinstance(sym, FunctionSymbol)
-        and node.type_args
-        and sym.name not in ("Ref", "SharedRef", "WeakRef")
-      ):
-        self.error(
-          f"Function '{sym.name}' is not generic and does not accept "
-          "type arguments.",
-          node=node,
-        )
-      return
-
-    if node.type_args:
-      resolved_type_args = [self._resolve_type_node(t) for t in node.type_args]
-      type_arg_nodes = node.type_args
-    else:
-      # Infer generic type parameters from call arguments when omitted.
-      # Snapshot move state so speculative inference does not double-move args.
-      inferred_map: dict[str, Type] = {}
-      fn_type = sym.symbol_type
-      assert isinstance(fn_type, FunctionType)
-      param_names = fn_type.param_names or []
-      saved_moved = set(self.moved_symbols)
-      saved_errors_len = len(self.errors)
-      saved_diags_len = len(self.diagnostics)
-      try:
-        for idx, arg in enumerate(node.arguments):
-          if arg.name:
-            param_idx = (
-              param_names.index(arg.name) if arg.name in param_names else None
-            )
-          else:
-            param_idx = idx
-          if param_idx is not None and param_idx < len(fn_type.param_types):
-            param_t = fn_type.param_types[param_idx]
-            arg_t = self.visit(arg.expr)
-            self._unify_generic_type(param_t, arg_t, inferred_map)
-      finally:
-        self._restore_moved_symbols(saved_moved)
-        del self.errors[saved_errors_len:]
-        del self.diagnostics[saved_diags_len:]
-
-      type_arg_nodes = []
-      resolved_type_args = []
-      for p_name in sym.type_params:
-        if p_name not in inferred_map:
-          self.error(
-            f"Cannot infer generic type parameter '{p_name}' for '{sym.name}'; "
-            "specify explicit type arguments.",
-            node=node,
-          )
-          return
-        inf_t = inferred_map[p_name]
-        if isinstance(inf_t, NoneType):
-          self.error(
-            f"Cannot infer generic type parameter '{p_name}' for '{sym.name}' "
-            "from 'none'; specify explicit type arguments.",
-            node=node,
-          )
-          return
-        if is_void_type(inf_t):
-          self.error(
-            f"Cannot infer generic type parameter '{p_name}' for '{sym.name}' "
-            "as 'void'.",
-            node=node,
-          )
-          return
-        resolved_type_args.append(inf_t)
-        type_arg_nodes.append(self._type_to_type_node(inf_t))
-
-    mangled_name = self._monomorphize_function(
-      sym, type_arg_nodes, resolved_type_args
-    )
-    if isinstance(node.callee, IdentifierNode):
-      node.callee.name = mangled_name
-    elif isinstance(node.callee, MemberAccessNode):
-      node.callee.member = mangled_name
-    if isinstance(mod_sym, ModuleSymbol):
-      mono_sym = self.symbol_table.lookup(mangled_name)
-      if mono_sym:
-        mod_sym.exports[mangled_name] = mono_sym
+    try_monomorphize_generic_call(self, node)
 
   def _is_mutating_collection_call(
     self, node: CallNode, member_res: Any
@@ -363,273 +133,19 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
   def _try_check_builtin_call(self, node: CallNode) -> Type | None:
     """Handles special-cased builtin calls (String.from, Enum.from, Ref, etc.).
     """
-    member_res = (
-      self.context.get_member(node.callee)
-      if isinstance(node.callee, MemberAccessNode)
-      else None
-    )
-    if member_res is not None and member_res.is_string_from:
-      if len(node.arguments) != 1:
-        self.error("String.from() requires exactly 1 argument.")
-        return StringType()
-      arg_node = node.arguments[0]
-      if arg_node.name is not None:
-        self.error(
-          f"Unknown named argument '{arg_node.name}' in String.from().",
-          node=node,
-        )
-      arg_expr = arg_node.expr
-      arg_t = self.visit(arg_expr)
-      if self._is_type_expression(arg_expr):
-        self.error(
-          f"Cannot pass type '{arg_t}' as a runtime value to String.from().",
-          node=arg_expr,
-        )
-        return StringType()
-      is_valid = (
-        isinstance(arg_t, StringType)
-        or (
-          isinstance(arg_t, PrimitiveType)
-          and arg_t.name in ("int", "float", "bool")
-        )
-        or isinstance(arg_t, EnumType)
-      )
-      if not is_valid:
-        self.error(
-          f"Cannot convert type '{arg_t}' to String using String.from()."
-        )
-      return StringType()
-
-    if member_res is not None and member_res.is_enum_from:
-      enum_t = member_res.enum_type or PrimitiveType("none")
-      enum_name = enum_t.name if isinstance(enum_t, EnumType) else "Enum"
-      if len(node.arguments) != 1:
-        self.error(f"{enum_name}.from() requires exactly 1 argument.")
-        return OptionalType(enum_t)
-      arg_node = node.arguments[0]
-      if arg_node.name is not None:
-        self.error(
-          f"Unknown named argument '{arg_node.name}' in {enum_name}.from().",
-          node=node,
-        )
-      arg_expr = arg_node.expr
-      arg_t = self.visit(arg_expr)
-      if self._is_type_expression(arg_expr):
-        self.error(
-          f"Cannot pass type '{arg_t}' as a runtime value to "
-          f"{enum_name}.from().",
-          node=arg_expr,
-        )
-        return OptionalType(enum_t)
-      is_valid = isinstance(arg_t, StringType) or (
-        isinstance(arg_t, PrimitiveType) and arg_t.name == "int"
-      )
-      if not is_valid:
-        self.error(
-          f"Cannot convert type '{arg_t}' to Enum '{enum_name}' using .from(). "
-          "Requires int or String."
-        )
-      return OptionalType(enum_t)
-
-    if member_res is not None and member_res.is_array_method:
-      if (
-        isinstance(node.callee, MemberAccessNode)
-        and self._is_mutating_collection_call(node, member_res)
-      ):
-        encap = self._find_encapsulated_field_in_chain(node.callee.receiver)
-        if encap is not None:
-          self._emit_encapsulation_error(encap[0], encap[1], node)
-      res = CollectionChecker.check_array_method_call(self, node)
-      if res is not None:
-        return res
-
-    if member_res is not None and member_res.is_map_method:
-      if (
-        isinstance(node.callee, MemberAccessNode)
-        and self._is_mutating_collection_call(node, member_res)
-      ):
-        encap = self._find_encapsulated_field_in_chain(node.callee.receiver)
-        if encap is not None:
-          self._emit_encapsulation_error(encap[0], encap[1], node)
-      res = CollectionChecker.check_map_method_call(self, node)
-      if res is not None:
-        return res
-
-    if isinstance(node.callee, IdentifierNode) and node.callee.name == "Ref":
-      return self._check_heap_box_constructor(node, is_shared=False)
-
-    if (
-      isinstance(node.callee, IdentifierNode)
-      and node.callee.name == "SharedRef"
-    ):
-      return self._check_heap_box_constructor(node, is_shared=True)
-
-    if (
-      isinstance(node.callee, IdentifierNode) and node.callee.name == "WeakRef"
-    ):
-      self.error(
-        "WeakRef cannot be constructed directly; use 'shared_ref.downgrade()'.",
-        node=node,
-      )
-      return WeakRefType(PrimitiveType("none"))
-
-    return None
+    return try_check_builtin_call(self, node)
 
   def _check_heap_box_constructor(
     self, node: CallNode, is_shared: bool
   ) -> Type:
     """Validates Ref() and SharedRef() heap-box constructors."""
-    box_name = "SharedRef" if is_shared else "Ref"
-    box_cls = SharedRefType if is_shared else RefType
-
-    if len(node.arguments) != 1:
-      self.error(
-        f"{box_name}() constructor expects 1 argument, got "
-        f"{len(node.arguments)}.",
-        node=node,
-      )
-      return box_cls(ErrorType())
-
-    arg_expr = node.arguments[0].expr
-    arg_type = self.visit(arg_expr)
-    if self._is_type_expression(arg_expr):
-      self.error(
-        f"Cannot box type '{arg_type}' as a runtime value in '{box_name}()'.",
-        node=arg_expr,
-      )
-      return box_cls(ErrorType())
-    if is_void_type(arg_type):
-      self.error(
-        f"Cannot box 'void' expression in '{box_name}()'.",
-        node=node,
-      )
-      return box_cls(ErrorType())
-    if (
-      isinstance(arg_type, NoneType)
-      or (isinstance(arg_type, PrimitiveType) and arg_type.name == "none")
-    ) and not node.type_args:
-      self.error(
-        f"Cannot infer type for '{box_name}()' from 'none' alone; specify an "
-        f"explicit optional type argument (e.g. '{box_name}<T?>(none)').",
-        node=node,
-      )
-      return box_cls(ErrorType())
-
-    self._check_value_ownership_transfer(arg_expr, arg_type, node=node)
-    ArenaChecker.validate_heap_box_escape(
-      self.symbol_table,
-      box_name,
-      arg_expr,
-      lambda msg: self.error(msg, node=node),
-      checker=self,
-    )
-    call_res = self.context.get_or_create_call(node)
-    if is_shared:
-      call_res.is_shared_ref_constructor = True
-      inner_t = (
-        arg_type.inner_type if isinstance(arg_type, RefType) else arg_type
-      )
-    else:
-      call_res.is_ref_constructor = True
-      inner_t = arg_type
-
-    if node.type_args:
-      if len(node.type_args) != 1:
-        self.error(
-          f"'{box_name}' expects 1 type argument, got {len(node.type_args)}.",
-          node=node,
-        )
-      expected_inner = self._resolve_type_node(node.type_args[0])
-      if is_void_type(expected_inner):
-        self.error(
-          f"Cannot instantiate '{box_name}' with 'void' type.",
-          node=node,
-        )
-        return box_cls(ErrorType())
-      if ArenaChecker.type_can_hold_arena_ref(
-        expected_inner,
-        is_box_check=True,
-        symbol_table=self.symbol_table,
-        checker=self,
-      ):
-        self.error(
-          f"Cannot store arena-referencing type '{expected_inner}' inside "
-          f"'{box_name}'.",
-          node=node,
-        )
-      if not inner_t.is_compatible(expected_inner):
-        self.error(
-          f"{box_name}<{expected_inner}> expected argument of type "
-          f"'{expected_inner}', got '{inner_t}'.",
-          node=node,
-        )
-      return box_cls(expected_inner)
-    return box_cls(inner_t)
+    return check_heap_box_constructor(self, node, is_shared=is_shared)
 
   def _check_constructor_call(
     self, node: CallNode, callee_type: StructType
   ) -> tuple[StructType, FunctionType | None]:
     """Validates struct/proto constructor calls and `in <arena>` clauses."""
-    if callee_type.type_params:
-      if node.type_args:
-        resolved_type_args = [
-          self._resolve_type_node(t) for t in node.type_args
-        ]
-        callee_type = self._monomorphize_struct(
-          callee_type, node.type_args, resolved_type_args
-        )
-        if isinstance(node.callee, IdentifierNode):
-          node.callee.name = callee_type.name
-        elif isinstance(node.callee, MemberAccessNode):
-          node.callee.member = callee_type.name
-          if isinstance(node.callee.receiver, IdentifierNode):
-            mod_sym = self.symbol_table.lookup(node.callee.receiver.name)
-            if isinstance(mod_sym, ModuleSymbol):
-              mod_sym.exports[callee_type.name] = StructSymbol(
-                callee_type.name, callee_type
-              )
-      else:
-        self.error(
-          f"Generic struct '{callee_type.name}' requires explicit type "
-          "arguments."
-        )
-        return callee_type, None
-    elif node.type_args:
-      self.error(
-        f"Struct '{callee_type.name}' is not generic and does not accept "
-        "type arguments.",
-        node=node,
-      )
-
-    if callee_type.is_prototype:
-      self.error(
-        f"Proto '{callee_type.name}' cannot be instantiated with constructor "
-        f"call syntax '{callee_type.name}(...)'. Use literal syntax "
-        f"'{callee_type.name} {{ ... }} in <arena>' or a 'static func' "
-        "factory instead.",
-        node=node,
-        code="E_INVALID_PROTO",
-        hint=(
-          f"Instantiate '{callee_type.name}' with "
-          f"'{callee_type.name} {{ ... }} in <arena>' or add a "
-          "'static func' factory accepting 'var arena: Arena'."
-        ),
-      )
-      return callee_type, None
-
-    self.context.get_or_create_call(node).is_struct_constructor = True
-    init_method = callee_type.methods.get("__init__")
-    if not init_method:
-      self.error(
-        f"Struct '{callee_type.name}' has no '__init__' constructor defined."
-      )
-      return callee_type, None
-
-    signature = init_method.method_type
-    self._check_arguments(
-      node.arguments, signature, is_constructor=True, call_node=node
-    )
-    return callee_type, signature
+    return check_constructor_call(self, node, callee_type)
 
   def _check_module_var_reentrancy(
     self,
@@ -640,209 +156,9 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
     """Rejects passing mutable non-primitive globals that the callee mutates
     (or reads when passed mutably).
     """
-    callee_transitive = self.func_transitive_globals
-    callee_transitive_writes = self.func_transitive_global_writes
-    callee_dynamic = self.func_transitive_dynamic
-    matching_keys: list[str] = []
-    is_known_func = False
-    if is_constructor and isinstance(node.callee, IdentifierNode):
-      ctor_t = self.symbol_table.lookup_type(node.callee.name)
-      if isinstance(ctor_t, StructType):
-        is_known_func = True
-        matching_keys = [
-          k
-          for k in self._resolve_struct_method_callees(ctor_t.name, "__init__")
-          if k in callee_transitive
-        ]
-    elif isinstance(node.callee, IdentifierNode):
-      callee_id = node.callee.name
-      callee_sym = self.symbol_table.lookup(callee_id)
-      if isinstance(callee_sym, FunctionSymbol):
-        is_known_func = True
-      if callee_id in callee_transitive:
-        matching_keys = [callee_id]
-    elif isinstance(node.callee, MemberAccessNode):
-      recv_t = self.node_types.get(node.callee.receiver)
-      recv_sn = self._extract_struct_name_from_type(recv_t)
-      is_known_func = True
-      if recv_sn is not None:
-        matching_keys = [
-          k
-          for k in self._resolve_struct_method_callees(
-            recv_sn, node.callee.member
-          )
-          if k in callee_transitive
-        ]
-      elif recv_t is None or isinstance(recv_t, TraitType):
-        # Dynamic/trait dispatch can target any implementor's method; match all
-        # methods sharing the suffix conservatively to prevent hidden aliasing.
-        suffix = f".{node.callee.member}"
-        matching_keys = [k for k in callee_transitive if k.endswith(suffix)]
-    has_dynamic_callee = not is_known_func or any(
-      k in callee_dynamic for k in matching_keys
+    check_module_var_reentrancy(
+      self, node, signature=signature, is_constructor=is_constructor
     )
-
-    expected_mutabilities: list[bool] = []
-    expected_param_names: list[str] = []
-    if signature is not None:
-      expected_mutabilities = list(signature.param_mutabilities or [])
-      expected_param_names = list(signature.param_names or [])
-      # Strip implicit `self` from bound method signatures so parameter indices
-      # align with `node.arguments` (constructors receive no explicit receiver).
-      if (
-        not is_constructor
-        and signature.has_self
-        and isinstance(node.callee, MemberAccessNode)
-      ):
-        expected_mutabilities = expected_mutabilities[1:]
-        expected_param_names = (
-          expected_param_names[1:] if expected_param_names else []
-        )
-
-    def _global_related(root_name: str, writes_only: bool) -> list[Any] | None:
-      node_map = (
-        self.func_global_write_nodes
-        if writes_only
-        else self.func_global_access_nodes
-      )
-      verb = "mutated" if writes_only else "accessed"
-      for k in matching_keys:
-        site = node_map.get((k, root_name))
-        if site is not None:
-          sp = self.make_related_span(
-            f"global '{root_name}' {verb} here in '{k}'", site
-          )
-          if sp is not None:
-            return [sp]
-      return None
-
-    for idx, arg in enumerate(node.arguments):
-      arg_path = ArenaChecker.get_lvalue_path(self.symbol_table, arg.expr)
-      if not arg_path:
-        continue
-      root, _ = arg_path
-      if root not in self.module_var_globals:
-        continue
-      root_sym = self.symbol_table.lookup(root)
-      if not (
-        isinstance(root_sym, VariableSymbol)
-        and ArenaChecker.is_reference_type(root_sym.symbol_type)
-      ):
-        continue
-      param_idx = idx
-      if arg.name and expected_param_names and arg.name in expected_param_names:
-        param_idx = expected_param_names.index(arg.name)
-      is_mut_param = (
-        bool(expected_mutabilities[param_idx])
-        if param_idx < len(expected_mutabilities)
-        else False
-      )
-      if root in self.exported_var_globals:
-        self.error(
-          f"Cannot pass exported mutable global '{root}' by reference.",
-          node=node,
-        )
-      elif has_dynamic_callee:
-        self.error(
-          f"Cannot pass mutable global '{root}' by reference to "
-          "dynamic or higher-order callee.",
-          node=node,
-        )
-      elif is_mut_param and any(
-        root in callee_transitive.get(k, set()) for k in matching_keys
-      ):
-        self.error(
-          f"Cannot pass mutable global '{root}' by reference: callee "
-          f"accesses '{root}' in its call graph (reentrant global "
-          "aliasing hazard).",
-          node=node,
-          code="E_BORROW_ALIAS",
-          hint=(
-            f"Pass 'copy {root}' if a snapshot is sufficient, or avoid "
-            f"accessing '{root}' directly inside the callee while borrowing "
-            "it via a parameter."
-          ),
-          related=_global_related(root, writes_only=False),
-        )
-      elif not is_mut_param and any(
-        root in callee_transitive_writes.get(k, set()) for k in matching_keys
-      ):
-        self.error(
-          f"Cannot pass mutable global '{root}' by reference: callee "
-          f"mutates '{root}' in its call graph (reentrant global "
-          "aliasing hazard).",
-          node=node,
-          code="E_BORROW_ALIAS",
-          hint=(
-            f"Pass 'copy {root}' if a snapshot is sufficient, or avoid "
-            f"mutating '{root}' directly inside the callee while borrowing "
-            "it via a parameter."
-          ),
-          related=_global_related(root, writes_only=True),
-        )
-
-    if isinstance(node.callee, MemberAccessNode):
-      recv_path = ArenaChecker.get_lvalue_path(
-        self.symbol_table, node.callee.receiver
-      )
-      if recv_path:
-        root, _ = recv_path
-        if root in self.module_var_globals:
-          root_sym = self.symbol_table.lookup(root)
-          if isinstance(
-            root_sym, VariableSymbol
-          ) and ArenaChecker.is_reference_type(root_sym.symbol_type):
-            recv_t = self.node_types.get(node.callee.receiver)
-            if isinstance(recv_t, OptionalType):
-              recv_t = recv_t.base_type
-            if isinstance(recv_t, (RefType, SharedRefType)):
-              recv_t = recv_t.inner_type
-            is_mut_recv = True
-            if isinstance(recv_t, StructType):
-              m_obj = recv_t.get_method(node.callee.member, self.symbol_table)
-              if m_obj is not None:
-                is_mut_recv = m_obj.modifier == "var"
-            elif isinstance(recv_t, (ArrayType, MapType, StringType)):
-              is_mut_recv = node.callee.member in self._mutating_method_names
-            elif isinstance(recv_t, CoroutineType):
-              is_mut_recv = node.callee.member in ("step", "reset")
-            if has_dynamic_callee:
-              self.error(
-                f"Cannot invoke method '{node.callee.member}' on mutable "
-                f"global '{root}' via dynamic or higher-order callee.",
-                node=node,
-              )
-            elif is_mut_recv and any(
-              root in callee_transitive.get(k, set()) for k in matching_keys
-            ):
-              self.error(
-                f"Cannot invoke method '{node.callee.member}' on mutable "
-                f"global '{root}': method accesses '{root}' in its call "
-                "graph (reentrant global aliasing hazard).",
-                node=node,
-                code="E_BORROW_ALIAS",
-                hint=(
-                  f"Avoid referencing '{root}' directly inside "
-                  f"'{node.callee.member}' (use 'self' instead)."
-                ),
-                related=_global_related(root, writes_only=False),
-              )
-            elif not is_mut_recv and any(
-              root in callee_transitive_writes.get(k, set())
-              for k in matching_keys
-            ):
-              self.error(
-                f"Cannot invoke method '{node.callee.member}' on mutable "
-                f"global '{root}': method mutates '{root}' in its call "
-                "graph (reentrant global aliasing hazard).",
-                node=node,
-                code="E_BORROW_ALIAS",
-                hint=(
-                  f"Avoid mutating '{root}' directly inside "
-                  f"'{node.callee.member}' while borrowing '{root}' as 'self'."
-                ),
-                related=_global_related(root, writes_only=True),
-              )
 
   def _collect_coroutine_call_borrows(
     self, node: CallNode, signature: FunctionType | None = None
@@ -1462,280 +778,79 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
     call_node: CallNode | None = None,
   ) -> Type:
     """Validates std.testing assertion calls and resolves their return type."""
-    seen_named = False
-    visited: list[tuple[ArgumentNode, Type]] = []
-    for arg in arguments:
-      if arg.name:
-        seen_named = True
-      elif seen_named:
+    return check_testing_assertion_call(
+      self, arguments, callee_node=callee_node, call_node=call_node
+    )
+
+  def _bind_call_argument(
+    self,
+    idx: int,
+    arg: ArgumentNode,
+    *,
+    seen_named: bool,
+    has_named_params: bool,
+    expected_param_names: list[str],
+    num_params: int,
+    bound_slots: dict[int, ArgumentNode],
+  ) -> tuple[int | None, bool, bool]:
+    """Resolves a single call argument to its parameter slot index.
+
+    Returns `(param_idx, updated_seen_named, had_binding_error)`.
+    """
+    if arg.name:
+      if not has_named_params:
         self.error(
-          "Positional argument cannot follow a named argument.",
+          f"Named argument '{arg.name}' is not supported when calling "
+          "an unnamed function type.",
           node=arg,
         )
-      arg_type = self._visit_call_arg_expr(arg.expr, None)
-      if self._is_type_expression(arg.expr):
+        return None, True, True
+      if arg.name not in expected_param_names:
+        self.error(f"Unexpected named argument '{arg.name}'.", node=arg)
+        return None, True, True
+      cand_idx = expected_param_names.index(arg.name)
+      if cand_idx in bound_slots:
         self.error(
-          f"Cannot pass type '{arg_type}' as a runtime value.",
+          f"Multiple values provided for parameter '{arg.name}'.",
           node=arg,
         )
-      elif is_void_type(arg_type):
-        self.error(
-          "Cannot pass 'void' expression as argument.",
-          node=arg,
-        )
-      visited.append((arg, arg_type))
+        return None, True, True
+      bound_slots[cand_idx] = arg
+      return cand_idx, True, False
 
-    if not isinstance(callee_node, MemberAccessNode):
-      return VOID_TYPE
-
-    member = callee_node.member
-
-    def _is_str_or_none(t: Type) -> bool:
-      if isinstance(t, (StringType, NoneType, ErrorType, InferredType)):
-        return True
-      if isinstance(t, OptionalType):
-        return isinstance(t.base_type, (StringType, ErrorType, InferredType))
-      return isinstance(t, PrimitiveType) and t.name in ("String", "none")
-
-    def _check_msg(entry: tuple[ArgumentNode, Type] | None) -> None:
-      if entry is not None and not _is_str_or_none(entry[1]):
-        self.error(
-          f"'{member}' message argument expects 'String?', got '{entry[1]}'.",
-          node=entry[0].expr,
-        )
-
-    def _is_numeric(t: Type) -> bool:
-      return isinstance(t, (ErrorType, InferredType)) or (
-        isinstance(t, PrimitiveType) and t.name in ("int", "float")
+    if seen_named:
+      self.error(
+        "Positional argument cannot follow a named argument.",
+        node=arg,
       )
+      return None, True, True
+    if idx >= num_params:
+      self.error("Too many arguments passed to call.", node=arg)
+      return None, False, True
+    bound_slots[idx] = arg
+    return idx, False, False
 
-    if member in (
-      "assert_not_none",
-      "assert_none",
-      "expect_not_none",
-      "expect_none",
-    ):
-      if len(visited) > 2:
+  def _check_missing_required_args(
+    self,
+    min_required: int,
+    bound_slots: dict[int, ArgumentNode],
+    expected_param_names: list[str],
+    call_node: CallNode | None,
+  ) -> bool:
+    has_missing = False
+    for m_idx in range(min_required):
+      if m_idx not in bound_slots:
+        p_name = (
+          expected_param_names[m_idx]
+          if m_idx < len(expected_param_names)
+          else f"p{m_idx}"
+        )
         self.error(
-          f"'{member}' takes at most 2 arguments, got {len(visited)}.",
+          f"Missing required argument for parameter '{p_name}'.",
           node=call_node,
         )
-      opt_entry = next(
-        ((a, t) for a, t in visited if a.name == "opt"),
-        visited[0] if visited and visited[0][0].name is None else None,
-      )
-      msg_entry = next(
-        ((a, t) for a, t in visited if a.name == "msg"),
-        visited[1]
-        if len(visited) >= 2 and visited[1][0].name is None
-        else None,
-      )
-      for a, _ in visited:
-        if a.name is not None and a.name not in ("opt", "msg"):
-          self.error(
-            f"Unknown named argument '{a.name}' for '{member}'.", node=a
-          )
-      _check_msg(msg_entry)
-      if opt_entry is None:
-        self.error(
-          f"'{member}' requires an optional argument.",
-          node=call_node,
-        )
-        return VOID_TYPE
-      opt_arg, opt_type = opt_entry
-      is_none_type = isinstance(opt_type, NoneType) or (
-        isinstance(opt_type, PrimitiveType) and opt_type.name == "none"
-      )
-      if not isinstance(opt_type, OptionalType) and not is_none_type:
-        self.error(
-          f"'{member}' expects an optional argument (T?), got '{opt_type}'.",
-          node=opt_arg.expr,
-        )
-        return VOID_TYPE
-      # `assert_not_none` aborts on `none`, so it safely narrows `T?` -> `T`;
-      # soft `expect_not_none` continues execution and therefore returns `void`.
-      if member == "assert_not_none" and isinstance(opt_type, OptionalType):
-        return opt_type.base_type
-      return VOID_TYPE
-
-    if member in ("assert_true", "assert_false", "expect_true", "expect_false"):
-      if len(visited) > 2:
-        self.error(
-          f"'{member}' takes at most 2 arguments, got {len(visited)}.",
-          node=call_node,
-        )
-      cond_entry = next(
-        ((a, t) for a, t in visited if a.name == "cond"),
-        visited[0] if visited and visited[0][0].name is None else None,
-      )
-      msg_entry = next(
-        ((a, t) for a, t in visited if a.name == "msg"),
-        visited[1]
-        if len(visited) >= 2 and visited[1][0].name is None
-        else None,
-      )
-      for a, _ in visited:
-        if a.name is not None and a.name not in ("cond", "msg"):
-          self.error(
-            f"Unknown named argument '{a.name}' for '{member}'.", node=a
-          )
-      _check_msg(msg_entry)
-      if cond_entry is None:
-        self.error(
-          f"'{member}' requires a boolean condition argument.", node=call_node
-        )
-        return VOID_TYPE
-      if not isinstance(cond_entry[1], (ErrorType, InferredType)) and (
-        cond_entry[1] != PrimitiveType("bool")
-      ):
-        self.error(
-          f"'{member}' expects 'bool', got '{cond_entry[1]}'.",
-          node=cond_entry[0].expr,
-        )
-      if (
-        isinstance(cond_entry[0].expr, BinaryOpNode)
-        and cond_entry[0].expr.op in ("==", "!=")
-      ):
-        bin_expr = cond_entry[0].expr
-        prefix = "assert" if member.startswith("assert_") else "expect"
-        is_positive = (member.endswith("_true") and bin_expr.op == "==") or (
-          member.endswith("_false") and bin_expr.op == "!="
-        )
-        is_none_cmp = (
-          isinstance(bin_expr.left, LiteralNode) and bin_expr.left.value is None
-        ) or (
-          isinstance(bin_expr.right, LiteralNode)
-          and bin_expr.right.value is None
-        )
-        if is_none_cmp:
-          suggested = f"{prefix}_none" if is_positive else f"{prefix}_not_none"
-        else:
-          suggested = f"{prefix}_eq" if is_positive else f"{prefix}_ne"
-        recv_prefix = (
-          f"{callee_node.receiver.name}."
-          if isinstance(callee_node.receiver, IdentifierNode)
-          else ""
-        )
-        self.warning(
-          f"Unidiomatic assertion '{member}' with '{bin_expr.op}' comparison.",
-          node=call_node,
-          hint=(
-            f"Use '{recv_prefix}{suggested}(...)' for clearer failure "
-            "diagnostics."
-          ),
-        )
-      return VOID_TYPE
-
-    if member in ("assert_eq", "assert_ne", "expect_eq", "expect_ne"):
-      if len(visited) < 2 or len(visited) > 3:
-        self.error(
-          f"'{member}' expects 2 to 3 arguments, got {len(visited)}.",
-          node=call_node,
-        )
-      for a, _ in visited:
-        if a.name is not None and a.name not in (
-          "actual",
-          "expected",
-          "a",
-          "b",
-          "msg",
-        ):
-          self.error(
-            f"Unknown named argument '{a.name}' for '{member}'.", node=a
-          )
-      pos = [entry for entry in visited if entry[0].name is None]
-      a_entry = next(
-        ((a, t) for a, t in visited if a.name in ("actual", "a")),
-        pos[0] if len(pos) >= 1 else None,
-      )
-      b_entry = next(
-        ((a, t) for a, t in visited if a.name in ("expected", "b")),
-        pos[1] if len(pos) >= 2 else None,
-      )
-      msg_entry = next(
-        ((a, t) for a, t in visited if a.name == "msg"),
-        pos[2] if len(pos) >= 3 else None,
-      )
-      _check_msg(msg_entry)
-      if a_entry is not None and b_entry is not None:
-        at, bt = a_entry[1], b_entry[1]
-        if (
-          not isinstance(at, (ErrorType, InferredType))
-          and not isinstance(bt, (ErrorType, InferredType))
-          and not at.is_compatible(bt)
-          and not bt.is_compatible(at)
-        ):
-          self.error(
-            f"'{member}' cannot compare incompatible types '{at}' and '{bt}'.",
-            node=call_node,
-          )
-      return VOID_TYPE
-
-    if member in ("assert_almost_eq", "expect_almost_eq"):
-      if len(visited) < 2 or len(visited) > 4:
-        self.error(
-          f"'{member}' expects 2 to 4 arguments, got {len(visited)}.",
-          node=call_node,
-        )
-      for a, _ in visited:
-        if a.name is not None and a.name not in (
-          "actual",
-          "expected",
-          "a",
-          "b",
-          "tol",
-          "epsilon",
-          "msg",
-        ):
-          self.error(
-            f"Unknown named argument '{a.name}' for '{member}'.", node=a
-          )
-      pos = [entry for entry in visited if entry[0].name is None]
-      a_entry = next(
-        ((a, t) for a, t in visited if a.name in ("actual", "a")),
-        pos[0] if len(pos) >= 1 else None,
-      )
-      b_entry = next(
-        ((a, t) for a, t in visited if a.name in ("expected", "b")),
-        pos[1] if len(pos) >= 2 else None,
-      )
-      tol_entry = next(
-        ((a, t) for a, t in visited if a.name in ("tol", "epsilon")),
-        pos[2] if len(pos) >= 3 else None,
-      )
-      msg_entry = next(
-        ((a, t) for a, t in visited if a.name == "msg"),
-        pos[3] if len(pos) >= 4 else None,
-      )
-      for label, entry in (("actual", a_entry), ("expected", b_entry)):
-        if entry is not None and not _is_numeric(entry[1]):
-          self.error(
-            f"'{member}' {label} argument expects 'float', got '{entry[1]}'.",
-            node=entry[0].expr,
-          )
-      if tol_entry is not None and not _is_numeric(tol_entry[1]):
-        self.error(
-          f"'{member}' tolerance argument expects 'float', "
-          f"got '{tol_entry[1]}'.",
-          node=tol_entry[0].expr,
-        )
-      _check_msg(msg_entry)
-      return VOID_TYPE
-
-    if member == "fail":
-      if len(visited) > 1:
-        self.error(
-          f"'fail' takes at most 1 argument, got {len(visited)}.",
-          node=call_node,
-        )
-      for a, _ in visited:
-        if a.name is not None and a.name != "msg":
-          self.error(f"Unknown named argument '{a.name}' for 'fail'.", node=a)
-      msg_entry = visited[0] if visited else None
-      _check_msg(msg_entry)
-      return VOID_TYPE
-
-    return VOID_TYPE
+        has_missing = True
+    return has_missing
 
   def _check_arguments(
     self,
@@ -1787,8 +902,7 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
 
     has_named_params = signature.has_named_params
     num_params = len(expected_param_types)
-    num_defaults = signature.num_defaults
-    min_required = max(0, num_params - num_defaults)
+    min_required = max(0, num_params - signature.num_defaults)
     if len(arguments) < min_required:
       self.error(
         f"Not enough arguments passed to call. "
@@ -1810,47 +924,16 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
     has_binding_error = False
 
     for idx, arg in enumerate(arguments):
-      param_idx: int | None = None
-      if arg.name:
-        seen_named = True
-        if not has_named_params:
-          self.error(
-            f"Named argument '{arg.name}' is not supported when calling "
-            "an unnamed function type.",
-            node=arg,
-          )
-          has_binding_error = True
-        elif arg.name not in expected_param_names:
-          self.error(
-            f"Unexpected named argument '{arg.name}'.",
-            node=arg,
-          )
-          has_binding_error = True
-        else:
-          cand_idx = expected_param_names.index(arg.name)
-          if cand_idx in bound_slots:
-            self.error(
-              f"Multiple values provided for parameter '{arg.name}'.",
-              node=arg,
-            )
-            has_binding_error = True
-          else:
-            param_idx = cand_idx
-            bound_slots[param_idx] = arg
-      else:
-        if seen_named:
-          self.error(
-            "Positional argument cannot follow a named argument.",
-            node=arg,
-          )
-          has_binding_error = True
-        elif idx >= num_params:
-          self.error("Too many arguments passed to call.", node=arg)
-          has_binding_error = True
-        else:
-          param_idx = idx
-          bound_slots[param_idx] = arg
-
+      param_idx, seen_named, arg_err = self._bind_call_argument(
+        idx,
+        arg,
+        seen_named=seen_named,
+        has_named_params=has_named_params,
+        expected_param_names=expected_param_names,
+        num_params=num_params,
+        bound_slots=bound_slots,
+      )
+      has_binding_error = has_binding_error or arg_err
       exp_t = (
         expected_param_types[param_idx]
         if param_idx is not None and param_idx < num_params
@@ -1869,18 +952,9 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       arg_param_indices.append(param_idx)
 
     if not has_binding_error:
-      for m_idx in range(min_required):
-        if m_idx not in bound_slots:
-          p_name = (
-            expected_param_names[m_idx]
-            if m_idx < len(expected_param_names)
-            else f"p{m_idx}"
-          )
-          self.error(
-            f"Missing required argument for parameter '{p_name}'.",
-            node=call_node,
-          )
-          has_binding_error = True
+      has_binding_error = self._check_missing_required_args(
+        min_required, bound_slots, expected_param_names, call_node
+      )
 
     if call_node is not None and not has_binding_error:
       is_extern_callee = self._is_extern_or_stdlib_callee(

@@ -1,0 +1,311 @@
+"""Special-cased builtin and constructor call validation.
+
+Handles `String.from()`, `Enum.from()`, collection method calls,
+`Ref()`/`SharedRef()`/`WeakRef()` heap-box constructors, and struct
+constructor calls outside the general `CallVisitorMixin` path.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from sapphire.parser.ast import (
+  CallNode,
+  IdentifierNode,
+  MemberAccessNode,
+)
+from sapphire.semantics.arena_checker import ArenaChecker
+from sapphire.semantics.collection_checker import CollectionChecker
+from sapphire.semantics.symbol_table import (
+  EnumType,
+  ErrorType,
+  FunctionType,
+  ModuleSymbol,
+  NoneType,
+  OptionalType,
+  PrimitiveType,
+  RefType,
+  SharedRefType,
+  StringType,
+  StructSymbol,
+  StructType,
+  Type,
+  WeakRefType,
+  is_void_type,
+)
+
+
+def _check_string_from_call(checker: Any, node: CallNode) -> Type:
+  if len(node.arguments) != 1:
+    checker.error("String.from() requires exactly 1 argument.")
+    return StringType()
+  arg_node = node.arguments[0]
+  if arg_node.name is not None:
+    checker.error(
+      f"Unknown named argument '{arg_node.name}' in String.from().",
+      node=node,
+    )
+  arg_expr = arg_node.expr
+  arg_t = checker.visit(arg_expr)
+  if checker._is_type_expression(arg_expr):
+    checker.error(
+      f"Cannot pass type '{arg_t}' as a runtime value to String.from().",
+      node=arg_expr,
+    )
+    return StringType()
+  is_valid = (
+    isinstance(arg_t, StringType)
+    or (
+      isinstance(arg_t, PrimitiveType)
+      and arg_t.name in ("int", "float", "bool")
+    )
+    or isinstance(arg_t, EnumType)
+  )
+  if not is_valid:
+    checker.error(
+      f"Cannot convert type '{arg_t}' to String using String.from()."
+    )
+  return StringType()
+
+
+def _check_enum_from_call(
+  checker: Any, node: CallNode, enum_type: Type | None
+) -> Type:
+  enum_t = enum_type or PrimitiveType("none")
+  enum_name = enum_t.name if isinstance(enum_t, EnumType) else "Enum"
+  if len(node.arguments) != 1:
+    checker.error(f"{enum_name}.from() requires exactly 1 argument.")
+    return OptionalType(enum_t)
+  arg_node = node.arguments[0]
+  if arg_node.name is not None:
+    checker.error(
+      f"Unknown named argument '{arg_node.name}' in {enum_name}.from().",
+      node=node,
+    )
+  arg_expr = arg_node.expr
+  arg_t = checker.visit(arg_expr)
+  if checker._is_type_expression(arg_expr):
+    checker.error(
+      f"Cannot pass type '{arg_t}' as a runtime value to {enum_name}.from().",
+      node=arg_expr,
+    )
+    return OptionalType(enum_t)
+  is_valid = isinstance(arg_t, StringType) or (
+    isinstance(arg_t, PrimitiveType) and arg_t.name == "int"
+  )
+  if not is_valid:
+    checker.error(
+      f"Cannot convert type '{arg_t}' to Enum '{enum_name}' using .from(). "
+      "Requires int or String."
+    )
+  return OptionalType(enum_t)
+
+
+def _check_collection_encapsulation(
+  checker: Any, node: CallNode, member_res: Any
+) -> None:
+  if isinstance(
+    node.callee, MemberAccessNode
+  ) and checker._is_mutating_collection_call(node, member_res):
+    encap = checker._find_encapsulated_field_in_chain(node.callee.receiver)
+    if encap is not None:
+      checker._emit_encapsulation_error(encap[0], encap[1], node)
+
+
+def try_check_builtin_call(checker: Any, node: CallNode) -> Type | None:
+  """Handles special-cased builtin calls (String.from, Enum.from, Ref, etc.)."""
+  member_res = (
+    checker.context.get_member(node.callee)
+    if isinstance(node.callee, MemberAccessNode)
+    else None
+  )
+  if member_res is not None and member_res.is_string_from:
+    return _check_string_from_call(checker, node)
+
+  if member_res is not None and member_res.is_enum_from:
+    return _check_enum_from_call(checker, node, member_res.enum_type)
+
+  if member_res is not None and member_res.is_array_method:
+    _check_collection_encapsulation(checker, node, member_res)
+    res = CollectionChecker.check_array_method_call(checker, node)
+    if res is not None:
+      return res
+
+  if member_res is not None and member_res.is_map_method:
+    _check_collection_encapsulation(checker, node, member_res)
+    res = CollectionChecker.check_map_method_call(checker, node)
+    if res is not None:
+      return res
+
+  if isinstance(node.callee, IdentifierNode):
+    match node.callee.name:
+      case "Ref":
+        return check_heap_box_constructor(checker, node, is_shared=False)
+      case "SharedRef":
+        return check_heap_box_constructor(checker, node, is_shared=True)
+      case "WeakRef":
+        checker.error(
+          "WeakRef cannot be constructed directly; "
+          "use 'shared_ref.downgrade()'.",
+          node=node,
+        )
+        return WeakRefType(PrimitiveType("none"))
+
+  return None
+
+
+def check_heap_box_constructor(
+  checker: Any, node: CallNode, is_shared: bool
+) -> Type:
+  """Validates Ref() and SharedRef() heap-box constructors."""
+  box_name = "SharedRef" if is_shared else "Ref"
+  box_cls = SharedRefType if is_shared else RefType
+
+  if len(node.arguments) != 1:
+    checker.error(
+      f"{box_name}() constructor expects 1 argument, got "
+      f"{len(node.arguments)}.",
+      node=node,
+    )
+    return box_cls(ErrorType())
+
+  arg_expr = node.arguments[0].expr
+  arg_type = checker.visit(arg_expr)
+  if checker._is_type_expression(arg_expr):
+    checker.error(
+      f"Cannot box type '{arg_type}' as a runtime value in '{box_name}()'.",
+      node=arg_expr,
+    )
+    return box_cls(ErrorType())
+  if is_void_type(arg_type):
+    checker.error(
+      f"Cannot box 'void' expression in '{box_name}()'.",
+      node=node,
+    )
+    return box_cls(ErrorType())
+  if (
+    isinstance(arg_type, NoneType)
+    or (isinstance(arg_type, PrimitiveType) and arg_type.name == "none")
+  ) and not node.type_args:
+    checker.error(
+      f"Cannot infer type for '{box_name}()' from 'none' alone; specify an "
+      f"explicit optional type argument (e.g. '{box_name}<T?>(none)').",
+      node=node,
+    )
+    return box_cls(ErrorType())
+
+  checker._check_value_ownership_transfer(arg_expr, arg_type, node=node)
+  ArenaChecker.validate_heap_box_escape(
+    checker.symbol_table,
+    box_name,
+    arg_expr,
+    lambda msg: checker.error(msg, node=node),
+    checker=checker,
+  )
+  call_res = checker.context.get_or_create_call(node)
+  if is_shared:
+    call_res.is_shared_ref_constructor = True
+    inner_t = (
+      arg_type.inner_type if isinstance(arg_type, RefType) else arg_type
+    )
+  else:
+    call_res.is_ref_constructor = True
+    inner_t = arg_type
+
+  if node.type_args:
+    if len(node.type_args) != 1:
+      checker.error(
+        f"'{box_name}' expects 1 type argument, got {len(node.type_args)}.",
+        node=node,
+      )
+    expected_inner = checker._resolve_type_node(node.type_args[0])
+    if is_void_type(expected_inner):
+      checker.error(
+        f"Cannot instantiate '{box_name}' with 'void' type.",
+        node=node,
+      )
+      return box_cls(ErrorType())
+    if ArenaChecker.type_can_hold_arena_ref(
+      expected_inner,
+      is_box_check=True,
+      symbol_table=checker.symbol_table,
+      checker=checker,
+    ):
+      checker.error(
+        f"Cannot store arena-referencing type '{expected_inner}' inside "
+        f"'{box_name}'.",
+        node=node,
+      )
+    if not inner_t.is_compatible(expected_inner):
+      checker.error(
+        f"{box_name}<{expected_inner}> expected argument of type "
+        f"'{expected_inner}', got '{inner_t}'.",
+        node=node,
+      )
+    return box_cls(expected_inner)
+  return box_cls(inner_t)
+
+
+def check_constructor_call(
+  checker: Any, node: CallNode, callee_type: StructType
+) -> tuple[StructType, FunctionType | None]:
+  """Validates struct/proto constructor calls and `in <arena>` clauses."""
+  if callee_type.type_params:
+    if node.type_args:
+      resolved_type_args = [
+        checker._resolve_type_node(t) for t in node.type_args
+      ]
+      callee_type = checker._monomorphize_struct(
+        callee_type, node.type_args, resolved_type_args
+      )
+      if isinstance(node.callee, IdentifierNode):
+        node.callee.name = callee_type.name
+      elif isinstance(node.callee, MemberAccessNode):
+        node.callee.member = callee_type.name
+        if isinstance(node.callee.receiver, IdentifierNode):
+          mod_sym = checker.symbol_table.lookup(node.callee.receiver.name)
+          if isinstance(mod_sym, ModuleSymbol):
+            mod_sym.exports[callee_type.name] = StructSymbol(
+              callee_type.name, callee_type
+            )
+    else:
+      checker.error(
+        f"Generic struct '{callee_type.name}' requires explicit type arguments."
+      )
+      return callee_type, None
+  elif node.type_args:
+    checker.error(
+      f"Struct '{callee_type.name}' is not generic and does not accept "
+      "type arguments.",
+      node=node,
+    )
+
+  if callee_type.is_prototype:
+    checker.error(
+      f"Proto '{callee_type.name}' cannot be instantiated with constructor "
+      f"call syntax '{callee_type.name}(...)'. Use literal syntax "
+      f"'{callee_type.name} {{ ... }} in <arena>' or a 'static func' "
+      "factory instead.",
+      node=node,
+      code="E_INVALID_PROTO",
+      hint=(
+        f"Instantiate '{callee_type.name}' with "
+        f"'{callee_type.name} {{ ... }} in <arena>' or add a "
+        "'static func' factory accepting 'var arena: Arena'."
+      ),
+    )
+    return callee_type, None
+
+  checker.context.get_or_create_call(node).is_struct_constructor = True
+  init_method = callee_type.methods.get("__init__")
+  if not init_method:
+    checker.error(
+      f"Struct '{callee_type.name}' has no '__init__' constructor defined."
+    )
+    return callee_type, None
+
+  signature = init_method.method_type
+  checker._check_arguments(
+    node.arguments, signature, is_constructor=True, call_node=node
+  )
+  return callee_type, signature
