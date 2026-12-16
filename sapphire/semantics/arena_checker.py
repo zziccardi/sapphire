@@ -5,9 +5,11 @@ transitivity, LIFO scope checking, and call-site mutable reference aliasing
 checks from TypeChecker.
 """
 
+from __future__ import annotations
+
 from collections.abc import Callable, Sequence
 from dataclasses import fields as dataclass_fields
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sapphire.parser.ast import (
   ArrayLiteralNode,
@@ -41,6 +43,8 @@ from sapphire.parser.ast import (
   YieldNode,
 )
 from sapphire.semantics.symbol_table import (
+  ArenaDepEntry,
+  ArenaDepLike,
   ArenaType,
   ArrayType,
   CoroutineType,
@@ -65,7 +69,13 @@ from sapphire.semantics.symbol_table import (
   WeakRefType,
 )
 
+if TYPE_CHECKING:
+  from sapphire.semantics.type_checker import TypeChecker
+
 _SELF_OWNED_SENTINEL = "__SELF_OWNED__"
+
+type LocalArenaDeps = dict[str, list[ArenaDepEntry]]
+type LocalArenaMap = dict[str, VariableSymbol]
 
 
 def _dedup_deps(deps: list[tuple[str, int]]) -> list[tuple[str, int]]:
@@ -80,18 +90,24 @@ def _dedup_deps(deps: list[tuple[str, int]]) -> list[tuple[str, int]]:
 
 
 def _dedup_dep_entries(
-  entries: list[tuple[str, int, Any]],
-) -> list[tuple[str, int, Any]]:
+  entries: Sequence[ArenaDepLike],
+) -> list[ArenaDepEntry]:
   """Deduplicates `(arena_name, generation, arena_sym)` entries preserving
   symbol identity so shadowed arenas with the same name stay distinct.
   """
   seen: set[tuple[str, int, int]] = set()
-  out: list[tuple[str, int, Any]] = []
-  for name, gen, sym in entries:
+  out: list[ArenaDepEntry] = []
+  for entry in entries:
+    if isinstance(entry, ArenaDepEntry):
+      name, gen, sym = entry.name, entry.generation, entry.symbol
+      normalized = entry
+    else:
+      name, gen, sym = entry
+      normalized = ArenaDepEntry(name, gen, sym)
     key = (name, gen, id(sym) if sym is not None else 0)
     if key not in seen:
       seen.add(key)
-      out.append((name, gen, sym))
+      out.append(normalized)
   return out
 
 
@@ -350,14 +366,14 @@ class ArenaChecker:
   @staticmethod
   def get_symbol_dep_entries(
     sym: VariableSymbol,
-  ) -> list[tuple[str, int, Any]]:
+  ) -> list[ArenaDepEntry]:
     """Returns `(arena_name, gen, arena_sym)` entries for *sym*."""
     if sym.arena_dep_entries:
       return list(sym.arena_dep_entries)
     if sym.arena_dep_records:
-      return [(n, g, None) for n, g in sym.arena_dep_records]
+      return [ArenaDepEntry(n, g, None) for n, g in sym.arena_dep_records]
     if sym.arena_dependency:
-      return [(sym.arena_dependency, 0, None)]
+      return [ArenaDepEntry(sym.arena_dependency, 0, None)]
     return []
 
   @staticmethod
@@ -571,7 +587,7 @@ class ArenaChecker:
   @staticmethod
   def collect_arena_arg_entries(
     symbol_table: SymbolTable, expr: Any, checker: Any = None
-  ) -> list[tuple[str, int, Any]]:
+  ) -> list[ArenaDepEntry]:
     """Extracts arena owner entries when *expr* is or owns an `Arena`."""
     if expr is None or isinstance(expr, MoveNode):
       return []
@@ -604,7 +620,7 @@ class ArenaChecker:
       return []
     resolved = ArenaChecker._resolve_arena_target(symbol_table, expr)
     if resolved is not None:
-      return [(resolved[0], resolved[2], resolved[1])]
+      return [ArenaDepEntry(resolved[0], resolved[2], resolved[1])]
     return []
 
   @staticmethod
@@ -752,12 +768,12 @@ class ArenaChecker:
     symbol_table: SymbolTable,
     lambda_node: LambdaNode,
     *,
-    local_deps: dict[str, list[tuple[str, int, Any]]] | None = None,
+    local_deps: dict[str, list[ArenaDepEntry]] | None = None,
     local_arena_syms: dict[str, VariableSymbol] | None = None,
-  ) -> list[tuple[str, int, Any]]:
+  ) -> list[ArenaDepEntry]:
     """Collects arena dep entries for outer variables captured in a lambda."""
     local_names: set[str] = {p.name for p in lambda_node.parameters}
-    deps: list[tuple[str, int, Any]] = []
+    deps: list[ArenaDepLike] = []
 
     def _record_arena_expr(arena_expr: ASTNode | None) -> None:
       if arena_expr is None:
@@ -885,7 +901,7 @@ class ArenaChecker:
     name: str,
     *,
     is_moved_self: bool = False,
-  ) -> list[tuple[str, int, Any]]:
+  ) -> list[ArenaDepEntry]:
     """Returns `(arena_name, gen, arena_sym)` dep entries for *name*.
 
     When *is_moved_self* is True (`move h` or implicit RVO move of `h`),
@@ -899,7 +915,7 @@ class ArenaChecker:
     entries = ArenaChecker.get_symbol_dep_entries(sym)
     if not is_moved_self:
       return entries
-    out: list[tuple[str, int, Any]] = []
+    out: list[ArenaDepLike] = []
     for a_name, dep_gen, a_sym_opt in entries:
       a_sym = ArenaChecker.resolve_dep_symbol(symbol_table, a_name, a_sym_opt)
       if (
@@ -919,7 +935,7 @@ class ArenaChecker:
     """Records arena deps for a `match` arm `YieldNode` while in its active
     scope so downstream checks retain arm-local binding dependencies (SEM-9).
     """
-    deps: list[tuple[str, int, Any]] = []
+    deps: list[ArenaDepLike] = []
     for yexpr in yield_node.expressions or []:
       deps.extend(
         ArenaChecker.collect_arena_dep_entries(
@@ -936,20 +952,20 @@ class ArenaChecker:
   def _collect_match_arena_dep_entries(
     symbol_table: SymbolTable,
     node: MatchExprNode,
-    checker: Any,
+    checker: TypeChecker | None,
     *,
-    outer_local_deps: dict[str, list[tuple[str, int, Any]]] | None = None,
-    outer_local_arenas: dict[str, VariableSymbol] | None = None,
-  ) -> list[tuple[str, int, Any]]:
+    outer_local_deps: LocalArenaDeps | None = None,
+    outer_local_arenas: LocalArenaMap | None = None,
+  ) -> list[ArenaDepEntry]:
     """Collects arena dep entries across value-producing branches of `match`,
     preserving arm-local bindings, arm-local arenas, and `while`/`for`/`guard`
     yields.
     """
-    deps: list[tuple[str, int, Any]] = []
-    recorded_yields: dict[ASTNode, list[tuple[str, int, Any]]] = (
-      getattr(checker.context, "yield_arena_deps", {})
-      if checker is not None
-      else {}
+    deps: list[ArenaDepEntry] = []
+    # Reuse yield-site arena deps recorded during Pass 4 so nested control flow
+    # inside match arms does not lose arena provenance after scope exit.
+    recorded_yields: dict[ASTNode, list[ArenaDepEntry]] = (
+      checker.context.yield_arena_deps if checker is not None else {}
     )
 
     def _is_arena_expr(expr: Any) -> bool:
@@ -969,22 +985,25 @@ class ArenaChecker:
 
     def _resolve_expr_deps(
       expr: Any,
-      local_deps: dict[str, list[tuple[str, int, Any]]],
-      local_arenas: dict[str, VariableSymbol],
-    ) -> list[tuple[str, int, Any]]:
+      local_deps: LocalArenaDeps,
+      local_arenas: LocalArenaMap,
+    ) -> list[ArenaDepEntry]:
       if expr is None:
         return []
       if isinstance(expr, (IdentifierNode, MoveNode)):
         if expr.name in local_deps:
           entries = list(local_deps[expr.name])
+          # Moving a local arena-owning struct converts dependencies on its own
+          # current-generation arena into `_SELF_OWNED_SENTINEL` because the
+          # arena moves together with the struct rather than dangling.
           if isinstance(expr, MoveNode) and expr.name in local_arenas:
             a_sym = local_arenas[expr.name]
-            out: list[tuple[str, int, Any]] = []
+            out: list[ArenaDepEntry] = []
             for n, g, s in entries:
               if s is a_sym and g == a_sym.arena_generation:
-                out.append((_SELF_OWNED_SENTINEL, 0, None))
+                out.append(ArenaDepEntry(_SELF_OWNED_SENTINEL, 0, None))
               else:
-                out.append((n, g, s))
+                out.append(ArenaDepEntry(n, g, s))
             return _dedup_dep_entries(out)
           return entries
         if expr.name in local_arenas:
@@ -993,18 +1012,20 @@ class ArenaChecker:
           symbol_table, expr, checker
         )
       if isinstance(expr, StructInitializerNode):
-        res: list[tuple[str, int, Any]] = []
+        res: list[ArenaDepEntry] = []
         if expr.arena_expr is not None:
           root = ArenaChecker.get_root_identifier(expr.arena_expr)
           if root is not None and root.name in local_arenas:
             a_sym = local_arenas[root.name]
-            res.append((a_sym.name, a_sym.arena_generation, a_sym))
+            res.append(ArenaDepEntry(a_sym.name, a_sym.arena_generation, a_sym))
           else:
+            # `_resolve_arena_target` returns `(name, sym, gen)`; construct an
+            # `ArenaDepEntry` explicitly so field order cannot be swapped.
             resolved = ArenaChecker._resolve_arena_target(
               symbol_table, expr.arena_expr
             )
             if resolved is not None:
-              res.append((resolved[0], resolved[2], resolved[1]))
+              res.append(ArenaDepEntry(resolved[0], resolved[2], resolved[1]))
         for arg in expr.fields:
           res.extend(_resolve_expr_deps(arg.expr, local_deps, local_arenas))
         return _dedup_dep_entries(res)
@@ -1014,13 +1035,13 @@ class ArenaChecker:
           root = ArenaChecker.get_root_identifier(expr.arena_expr)
           if root is not None and root.name in local_arenas:
             a_sym = local_arenas[root.name]
-            res.append((a_sym.name, a_sym.arena_generation, a_sym))
+            res.append(ArenaDepEntry(a_sym.name, a_sym.arena_generation, a_sym))
           else:
             resolved = ArenaChecker._resolve_arena_target(
               symbol_table, expr.arena_expr
             )
             if resolved is not None:
-              res.append((resolved[0], resolved[2], resolved[1]))
+              res.append(ArenaDepEntry(resolved[0], resolved[2], resolved[1]))
         if expr.initializer_block:
           res.extend(
             ArenaChecker._collect_clone_init_dep_entries(
@@ -1088,7 +1109,7 @@ class ArenaChecker:
           recv_root = ArenaChecker.get_root_identifier(expr.callee.receiver)
           if recv_root is not None and recv_root.name in local_arenas:
             a_sym = local_arenas[recv_root.name]
-            res.append((a_sym.name, a_sym.arena_generation, a_sym))
+            res.append(ArenaDepEntry(a_sym.name, a_sym.arena_generation, a_sym))
         else:
           res.extend(_resolve_expr_deps(expr.callee, local_deps, local_arenas))
         for arg in expr.arguments:
@@ -1100,13 +1121,13 @@ class ArenaChecker:
             and arg_root.name in local_arenas
           ):
             a_sym = local_arenas[arg_root.name]
-            res.append((a_sym.name, a_sym.arena_generation, a_sym))
+            res.append(ArenaDepEntry(a_sym.name, a_sym.arena_generation, a_sym))
         return _dedup_dep_entries(res)
       return ArenaChecker.collect_arena_dep_entries(symbol_table, expr, checker)
 
     def walk_stmt(
       stmt: Any,
-      local_deps: dict[str, list[tuple[str, int, Any]]],
+      local_deps: dict[str, list[ArenaDepEntry]],
       local_arenas: dict[str, VariableSymbol],
       arm_scope: Scope,
     ) -> None:
@@ -1163,7 +1184,7 @@ class ArenaChecker:
         ):
           r_root = ArenaChecker.get_root_identifier(stmt.expr.callee.receiver)
           if r_root is not None and r_root.name in local_deps:
-            added: list[tuple[str, int, Any]] = []
+            added: list[ArenaDepLike] = []
             for arg in stmt.expr.arguments:
               added.extend(
                 _resolve_expr_deps(arg.expr, local_deps, local_arenas)
@@ -1256,9 +1277,9 @@ class ArenaChecker:
   @staticmethod
   def _collect_clone_init_dep_entries(
     symbol_table: SymbolTable, stmts: Sequence[ASTNode], checker: Any
-  ) -> list[tuple[str, int, Any]]:
+  ) -> list[ArenaDepEntry]:
     """Collects arena dep entries stored into `self` inside a `clone` block."""
-    deps: list[tuple[str, int, Any]] = []
+    deps: list[ArenaDepLike] = []
 
     def _targets_self(expr: ASTNode) -> bool:
       root = ArenaChecker.get_root_identifier(expr)
@@ -1331,7 +1352,7 @@ class ArenaChecker:
   @staticmethod
   def collect_arena_dep_entries(
     symbol_table: SymbolTable, node: Any, checker: Any = None
-  ) -> list[tuple[str, int, Any]]:
+  ) -> list[ArenaDepEntry]:
     """Collects `(arena_name, gen, arena_sym)` dependencies of *node*."""
     if node is None:
       return []
@@ -1347,7 +1368,7 @@ class ArenaChecker:
       ):
         return []
 
-    deps: list[tuple[str, int, Any]] = []
+    deps: list[ArenaDepLike] = []
 
     if isinstance(node, StructInitializerNode):
       if node.arena_expr:
@@ -1596,7 +1617,7 @@ class ArenaChecker:
   @staticmethod
   def collect_own_arena_entries(
     symbol_table: SymbolTable, node: Any, checker: Any = None
-  ) -> list[tuple[str, int, Any]]:
+  ) -> list[ArenaDepEntry]:
     """Collects backing host arena entries for the object *node* itself
     (excluding element/field-only arena refs inside stack containers).
     """
@@ -1609,7 +1630,7 @@ class ArenaChecker:
           symbol_table, node.arena_expr
         )
         if resolved:
-          return [(resolved[0], resolved[2], resolved[1])]
+          return [ArenaDepEntry(resolved[0], resolved[2], resolved[1])]
       return []
 
     if isinstance(node, CloneNode):
@@ -1618,7 +1639,7 @@ class ArenaChecker:
           symbol_table, node.arena_expr
         )
         if resolved:
-          return [(resolved[0], resolved[2], resolved[1])]
+          return [ArenaDepEntry(resolved[0], resolved[2], resolved[1])]
       return ArenaChecker.collect_own_arena_entries(
         symbol_table, node.expr, checker
       )
@@ -1739,9 +1760,9 @@ class ArenaChecker:
   @staticmethod
   def _merge_symbol_deps(
     target_sym: VariableSymbol,
-    entries: list[tuple[str, int, Any]],
+    entries: Sequence[ArenaDepLike],
     replace: bool,
-    own_entries: list[tuple[str, int, Any]] | None = None,
+    own_entries: Sequence[ArenaDepLike] | None = None,
   ) -> None:
     """Updates `target_sym` arena dep entries, legacy records, and own entries.
     """
@@ -1903,7 +1924,7 @@ class ArenaChecker:
   def _expr_may_carry_param_arena_ref(
     symbol_table: SymbolTable,
     node: Any,
-    checker: Any = None,
+    checker: TypeChecker | None = None,
     *,
     _local_tainted: set[str] | None = None,
   ) -> bool:
@@ -1912,6 +1933,9 @@ class ArenaChecker:
     if node is None:
       return False
 
+    # Short-circuit on inferred type except for struct/clone/lambda literals,
+    # whose outer type can be a plain value or closure while still embedding a
+    # parameter-tainted arena reference inside fields or captures.
     if checker is not None and not isinstance(
       node, (StructInitializerNode, CloneNode, LambdaNode)
     ):
@@ -2273,11 +2297,11 @@ class ArenaChecker:
   @staticmethod
   def _map_self_owned_entries(
     symbol_table: SymbolTable,
-    entries: list[tuple[str, int, Any]],
+    entries: Sequence[ArenaDepLike],
     target_sym: VariableSymbol,
-  ) -> list[tuple[str, int, Any]]:
+  ) -> list[ArenaDepEntry]:
     """Maps `_SELF_OWNED_SENTINEL` entries to *target_sym*."""
-    out: list[tuple[str, int, Any]] = []
+    out: list[ArenaDepLike] = []
     for a_name, dep_gen, sym_opt in entries:
       if a_name == _SELF_OWNED_SENTINEL:
         out.append((target_sym.name, target_sym.arena_generation, target_sym))
@@ -2368,7 +2392,7 @@ class ArenaChecker:
       looked = symbol_table.lookup(expr_node.name)
       if isinstance(looked, VariableSymbol):
         moved_self_sym = looked
-    propagated_deps: list[tuple[str, int, Any]] = []
+    propagated_deps: list[ArenaDepLike] = []
     for arena_name, dep_gen, sym_opt in dep_entries:
       if arena_name == _SELF_OWNED_SENTINEL:
         propagated_deps.append(
@@ -2414,12 +2438,12 @@ class ArenaChecker:
             )
       propagated_deps.append((arena_name, dep_gen, arena_sym))
 
-    own_arg: list[tuple[str, int, Any]] | None = None
+    own_arg: list[ArenaDepEntry] | None = None
     if not is_partial_mutation:
       own_raw = ArenaChecker.collect_own_arena_entries(
         symbol_table, expr_node, checker
       )
-      propagated_own: list[tuple[str, int, Any]] = []
+      propagated_own: list[ArenaDepLike] = []
       for arena_name, dep_gen, sym_opt in own_raw:
         arena_sym = ArenaChecker.resolve_dep_symbol(
           symbol_table, arena_name, sym_opt
@@ -2447,7 +2471,7 @@ class ArenaChecker:
         and isinstance(target_t, StructType)
         and not target_t.is_prototype
       ):
-        fmap: dict[str, list[tuple[str, int, Any]]] | None = {
+        fmap: dict[str, list[ArenaDepEntry]] | None = {
           fname: [] for fname in target_t.fields
         }
         for f_arg in expr_node.fields:
@@ -2469,9 +2493,9 @@ class ArenaChecker:
           and isinstance(target_t, StructType)
           and not target_t.is_prototype
         ):
-          copied_fmap: dict[str, list[tuple[str, int, Any]]] = {}
+          copied_fmap: dict[str, list[ArenaDepEntry]] = {}
           for fname, f_entries in src_sym.field_arena_deps.items():
-            remapped: list[tuple[str, int, Any]] = []
+            remapped: list[ArenaDepLike] = []
             for a_name, dep_gen, sym_opt in f_entries:
               a_sym = ArenaChecker.resolve_dep_symbol(
                 symbol_table, a_name, sym_opt

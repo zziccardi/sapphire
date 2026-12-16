@@ -248,9 +248,14 @@ class PythonStmtLiftingMixin(_PythonTranspilerBase):
     if block is None:
       return
 
+    # Python closures bind loop variables by cell reference across iterations;
+    # boxing mutated loop-local `var` bindings into per-iteration 1-element
+    # lists ensures each iteration's closure mutates its own independent cell.
     def _find_mutated_in_lambda(
       n: Any, active_decls: dict[str, tuple[int, int]], shadowed: set[str]
     ) -> None:
+      # Stop at nested `FuncDeclNode` boundaries because Sapphire named
+      # functions cannot capture enclosing locals.
       if n is None or isinstance(n, FuncDeclNode):
         return
       if isinstance(n, list):
@@ -950,6 +955,9 @@ class PythonStmtLiftingMixin(_PythonTranspilerBase):
     if node is None:
       return
 
+    # Lift short-circuiting ternary branches into `if`/`else` statements when
+    # either branch contains a liftable construct or `move`, preserving lazy
+    # evaluation and branch-scoped move-nulling without emitting Python IIFEs.
     if isinstance(node, TernaryExprNode):
       if self._contains_liftable_expr(
         node.true_expr, include_moves=True

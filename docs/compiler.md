@@ -467,3 +467,25 @@ pipenv run python testing/perf/bench_transpilers.py --runs 5 \
   `BinaryOpNode("??")` results over arrays, maps, and copyable structs so
   `var row = grid.get(1) ?? {}` never silently aliases `grid[1]` on Python
   while deep-copying on Lua.
+
+### Shared AST traversal, arena models, and backend lowering invariants
+
+- **Shared lexically scoped AST walking**: `sapphire/parser/ast_walker.py`
+  provides `iter_child_nodes()` and the PEP 695 generic
+  `ScopedASTWalker[ScopeState]` built on `ASTNode.iter_fields()`. Semantic
+  analyses and lowering passes build on these primitives instead of duplicating
+  ad-hoc 20-branch recursive `isinstance` walkers.
+- **Typed arena dependency records**: `ArenaDepEntry(name, generation, symbol)`
+  (a typed `NamedTuple` in `sapphire/semantics/symbol_table.py`, re-exported
+  by `arena_checker.py`) replaces positional 3-tuples when tracking arena
+  lifetimes across `match` arms, closures, and container writes, eliminating
+  `(name, sym, gen)` vs. `(name, gen, sym)` field-order bugs.
+- **Python closure-boxed loop variables**: Because Python closures capture loop
+  variables by shared cell reference across iterations, `python_stmt_lifting.py`
+  boxes loop-local `var` bindings mutated inside nested lambdas into
+  per-iteration 1-element lists so each iteration owns an independent cell.
+- **Lua 5.1 `var`-parameter boxing & `_SP_NONE` sentinels**: Because Lua passes
+  locals by value, boxed `var` arguments (including `: Base(...)` initializer
+  calls) wrap lvalues in 1-element tables (`{val}`) with post-call writebacks.
+  Inside Lua tables, arrays, and prototype overrides, Sapphire `none` is stored
+  as `_SP_RT._SP_NONE` so raw `nil` never creates table holes.

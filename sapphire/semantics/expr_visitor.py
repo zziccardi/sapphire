@@ -598,7 +598,11 @@ class ExprVisitorMixin(_TypeCheckerBase):
           self.symbol_table, node.arena_expr
         )
         if resolved_arena:
-          dep_entry = (resolved_arena[0], resolved_arena[2], resolved_arena[1])
+          from sapphire.semantics.symbol_table import ArenaDepEntry
+
+          dep_entry = ArenaDepEntry(
+            resolved_arena[0], resolved_arena[2], resolved_arena[1]
+          )
           clone_self_deps.append(dep_entry)
           clone_own_deps = [dep_entry]
       ArenaChecker._merge_symbol_deps(

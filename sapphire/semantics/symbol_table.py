@@ -7,7 +7,7 @@ re-exports type definitions from sapphire.semantics.types for compatibility.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, override
+from typing import Any, NamedTuple, override
 
 from sapphire.semantics.types import (
   ARRAY_METHODS,
@@ -107,6 +107,21 @@ class FrozenLvalue:
   holder_symbol: Any | None = None
 
 
+class ArenaDepEntry(NamedTuple):
+  """Single arena lifetime dependency carried by an expression or symbol.
+
+  Provides named `.name`, `.generation`, and `.symbol` fields to prevent
+  index-order bugs while preserving typed 3-tuple unpacking (`name, gen, sym`).
+  """
+
+  name: str
+  generation: int
+  symbol: VariableSymbol | None = None
+
+
+type ArenaDepLike = ArenaDepEntry | tuple[str, int, Any]
+
+
 # ==========================================
 # Symbol Representations
 # ==========================================
@@ -180,10 +195,10 @@ class VariableSymbol(Symbol):
     self.arena_dependency: str | None = None
     self.arena_generation: int = 0
     self.arena_dep_records: list[tuple[str, int]] = []
-    self.arena_dep_entries: list[tuple[str, int, Any]] = []
-    self.own_arena_entries: list[tuple[str, int, Any]] = []
+    self.arena_dep_entries: list[ArenaDepEntry] = []
+    self.own_arena_entries: list[ArenaDepEntry] = []
     self.arena_owner_symbol: VariableSymbol | None = None
-    self.field_arena_deps: dict[str, list[tuple[str, int, Any]]] | None = None
+    self.field_arena_deps: dict[str, list[ArenaDepEntry]] | None = None
     self.has_param_arena_ref: bool = False
     self.is_moved: bool = False
     self.proto_ancestors: set[str] = set()

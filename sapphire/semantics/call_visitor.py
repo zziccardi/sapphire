@@ -674,6 +674,8 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           if k in callee_transitive
         ]
       elif recv_t is None or isinstance(recv_t, TraitType):
+        # Dynamic/trait dispatch can target any implementor's method; match all
+        # methods sharing the suffix conservatively to prevent hidden aliasing.
         suffix = f".{node.callee.member}"
         matching_keys = [k for k in callee_transitive if k.endswith(suffix)]
     has_dynamic_callee = not is_known_func or any(
@@ -685,6 +687,8 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
     if signature is not None:
       expected_mutabilities = list(signature.param_mutabilities or [])
       expected_param_names = list(signature.param_names or [])
+      # Strip implicit `self` from bound method signatures so parameter indices
+      # align with `node.arguments` (constructors receive no explicit receiver).
       if (
         not is_constructor
         and signature.has_self
@@ -1548,6 +1552,8 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
           node=opt_arg.expr,
         )
         return VOID_TYPE
+      # `assert_not_none` aborts on `none`, so it safely narrows `T?` -> `T`;
+      # soft `expect_not_none` continues execution and therefore returns `void`.
       if member == "assert_not_none" and isinstance(opt_type, OptionalType):
         return opt_type.base_type
       return VOID_TYPE

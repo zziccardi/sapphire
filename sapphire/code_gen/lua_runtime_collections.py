@@ -1,4 +1,14 @@
-"""Lua 5.1 runtime preamble: UTF-8, strings, arrays, maps, iterators."""
+"""Lua 5.1 runtime preamble: UTF-8, strings, arrays, maps, iterators.
+
+Key invariants preserved by this embedded Lua runtime:
+- ASCII fast-path in UTF-8 helpers avoids offset-table allocation for pure
+  ASCII strings while preserving exact code-point indexing for multibyte UTF-8.
+- Array/map helpers store `_SP_NONE` for Sapphire `none` elements so `#arr`
+  length stays dense and `ipairs`/slices never truncate on `none` values.
+- `array.sort` uses an insertion-sort fast path for <= 16 elements and a stable
+  bottom-up merge sort for larger arrays, avoiding LuaJIT `table.sort` NYI
+  aborts and guaranteeing cross-backend stability with CPython's Timsort.
+"""
 
 _LUA_RUNTIME_COLLECTIONS = """  -- UTF-8 code-point utilities (Lua 5.1/LuaJIT safe)
   local function _is_ascii(s)

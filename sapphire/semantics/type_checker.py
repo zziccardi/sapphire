@@ -257,7 +257,10 @@ class TypeChecker(
     the join, while any dependency that was already stale keeps its stale
     `dep_gen` so use-after-reset remains rejected.
     """
-    from sapphire.semantics.arena_checker import _dedup_dep_entries
+    from sapphire.semantics.arena_checker import (
+      ArenaDepLike,
+      _dedup_dep_entries,
+    )
 
     if not branch_snaps:
       return
@@ -274,10 +277,10 @@ class TypeChecker(
     }
 
     def _lift_entries(
-      entries: list[tuple[str, int, Any]],
+      entries: list[ArenaDepLike],
       snap: dict[VariableSymbol, tuple[Any, ...]],
-    ) -> list[tuple[str, int, Any]]:
-      out: list[tuple[str, int, Any]] = []
+    ) -> list[ArenaDepLike]:
+      out: list[ArenaDepLike] = []
       for a_name, dep_gen, a_sym in entries:
         if isinstance(a_sym, VariableSymbol) and a_sym in merged_gen:
           branch_gen = snap[a_sym][3]
@@ -290,11 +293,11 @@ class TypeChecker(
       return out
 
     for sym in common_syms:
-      merged_deps: list[tuple[str, int, Any]] = []
-      merged_own: list[tuple[str, int, Any]] = []
+      merged_deps: list[ArenaDepLike] = []
+      merged_own: list[ArenaDepLike] = []
       merged_param = False
       all_have_fdeps = True
-      merged_fdeps: dict[str, list[tuple[str, int, Any]]] = {}
+      merged_fdeps: dict[str, list[ArenaDepLike]] = {}
       for snap in branch_snaps:
         dep_entries, own_entries, has_param, _gen, fdeps = snap[sym]
         merged_deps.extend(_lift_entries(dep_entries, snap))

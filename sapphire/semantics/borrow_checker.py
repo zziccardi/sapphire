@@ -38,7 +38,12 @@ from sapphire.parser.ast import (
   WhileNode,
   YieldNode,
 )
-from sapphire.semantics.arena_checker import ArenaChecker, _dedup_dep_entries
+from sapphire.semantics.arena_checker import (
+  ArenaChecker,
+  ArenaDepEntry,
+  ArenaDepLike,
+  _dedup_dep_entries,
+)
 from sapphire.semantics.symbol_table import (
   ArenaType,
   ArrayType,
@@ -172,6 +177,8 @@ class BorrowChecker:
     """Collects variable names of local stack borrows attached to *node*."""
     if node is None:
       return set()
+    # Consult side-table borrows first (e.g. recorded on `yield` or coroutine
+    # calls) and transitively expand any arm-local shadow bindings.
     if checker is not None and isinstance(node, ASTNode):
       borrows = checker.context.stack_borrow_symbols.get(node)
       if borrows:
@@ -203,6 +210,8 @@ class BorrowChecker:
       return BorrowChecker.collect_stack_borrow_symbols(
         symbol_table, node.expr, checker, _local_borrows=_local_borrows
       )
+    # Without lifetime annotations, any call returning a type capable of holding
+    # a closure/coroutine conservatively inherits borrows from all arguments.
     if isinstance(node, CallNode):
       ret_t = checker.node_types.get(node) if checker is not None else None
       if BorrowChecker.type_can_hold_stack_borrow(
@@ -645,11 +654,11 @@ class BorrowChecker:
     checker: Any,
     receiver_expr: ASTNode,
     recv_sym: VariableSymbol,
-  ) -> list[tuple[str, int, Any]]:
+  ) -> list[ArenaDepEntry]:
     """Collects backing host arenas of *receiver_expr* (excluding element-only
     arena deps stored inside stack arrays/maps/structs).
     """
-    host_entries: list[tuple[str, int, Any]] = list(recv_sym.own_arena_entries)
+    host_entries: list[ArenaDepLike] = list(recv_sym.own_arena_entries)
     cur: Any = receiver_expr
     while cur is not None:
       cur_type = checker.node_types.get(cur)
@@ -787,7 +796,7 @@ class BorrowChecker:
       val_deps = ArenaChecker.collect_arena_dep_entries(
         checker.symbol_table, val_expr, checker
       )
-      arena_arg_entries: list[tuple[str, int, Any]] = []
+      arena_arg_entries: list[ArenaDepEntry] = []
       if include_arena_args:
         arena_arg_entries = ArenaChecker.collect_arena_arg_entries(
           checker.symbol_table, val_expr, checker
@@ -799,7 +808,7 @@ class BorrowChecker:
         and arena_arg_entries
         and recv_can_hold
       ):
-        propagated_arg_deps: list[tuple[str, int, Any]] = []
+        propagated_arg_deps: list[ArenaDepLike] = []
         for arena_name, dep_gen, sym_opt in arena_arg_entries:
           arena_sym = ArenaChecker.resolve_dep_symbol(
             checker.symbol_table, arena_name, sym_opt

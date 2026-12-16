@@ -968,6 +968,9 @@ class PythonTranspiler(
     ext_ancestor_parents = [
       p for p in raw_parents if self._has_external_ancestor(p)
     ]
+    # Defer secondary parents when multiple external ancestors exist so Python
+    # does not raise a C3 MRO or incompatible-slot layout conflict at class
+    # definition time; deferred parents are attached after class creation.
     defer_multi_parents: list[str] = []
     if len(raw_parents) > 1 and len(ext_ancestor_parents) >= 2:
       parents = [self._mangle_dotted(raw_parents[0])]
@@ -997,6 +1000,8 @@ class PythonTranspiler(
     instance_fields = [f for f in node.fields if not f.is_static]
 
     if node.name in self._slotted_structs:
+      # Omit slots already declared by a single local parent to avoid redundant
+      # descriptors and keep Python's fixed-slot memory layout compact.
       ancestor_slots = (
         self._struct_slot_names.get(raw_parents[0], set())
         if len(raw_parents) == 1
@@ -1008,6 +1013,8 @@ class PythonTranspiler(
         if self._mangle_name(f.name) not in ancestor_slots
       ]
       if node.name in self.structs_with_destructor:
+        # Diamond destructible hierarchies track visited base classes per
+        # instance so shared ancestors are torn down exactly once.
         ra_slots = (
           ("_sapphire_disposed_", "_sapphire_destroyed_classes_")
           if node.name in self._diamond_destructible_structs
@@ -1032,6 +1039,8 @@ class PythonTranspiler(
         self.emit(f"{self._mangle_name(f.name)} = {default_code}")
 
     flat_fields, all_parents_local = self._get_flattened_struct_fields(node)
+    # Inline `__init__` directly for non-exported leaf structs with constant
+    # defaults to skip an extra `_init_sapphire` call frame on every allocation.
     needs_init_sapphire = (
       init_member is not None
       and (

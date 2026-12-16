@@ -25,7 +25,11 @@ from sapphire.parser.ast import (
   UnaryOpNode,
   VarDeclNode,
 )
-from sapphire.semantics.arena_checker import ArenaChecker
+from sapphire.semantics.arena_checker import (
+  ArenaChecker,
+  ArenaDepEntry,
+  _dedup_dep_entries,
+)
 from sapphire.semantics.symbol_table import (
   ArenaType,
   OptionalType,
@@ -39,6 +43,23 @@ from sapphire.semantics.symbol_table import (
 
 class TestArenaChecker(unittest.TestCase):
   """Unit tests for arena dependency and lifetime scope checks."""
+
+  def test_arena_dep_entry_fields_unpacking_and_dedup(self):
+    sym_a1 = VariableSymbol("a", ArenaType(), is_mutable=False)
+    sym_a2 = VariableSymbol("a", ArenaType(), is_mutable=False)
+    e1 = ArenaDepEntry("a", 0, sym_a1)
+    self.assertEqual(e1.name, "a")
+    self.assertEqual(e1.generation, 0)
+    self.assertIs(e1.symbol, sym_a1)
+    # Transitional 3-tuple unpacking and indexing remain supported.
+    name, gen, sym = e1
+    self.assertEqual((name, gen, sym), ("a", 0, sym_a1))
+    self.assertEqual((e1[0], e1[1], e1[2]), ("a", 0, sym_a1))
+    # Deduplication preserves distinct shadowed symbols with identical names.
+    deduped = _dedup_dep_entries([e1, ("a", 0, sym_a1), ("a", 0, sym_a2)])
+    self.assertEqual(len(deduped), 2)
+    self.assertIsInstance(deduped[1], ArenaDepEntry)
+    self.assertIs(deduped[1].symbol, sym_a2)
 
   def test_get_arena_dependency_identifier(self):
     st = SymbolTable()

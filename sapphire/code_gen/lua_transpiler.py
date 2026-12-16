@@ -1404,8 +1404,8 @@ class LuaTranspiler(
     self.newline()
 
   def _emit_base_initializers(self, func: FuncDeclNode) -> None:
-    """Emits `: Base(...)` initializer calls with `var` param boxing/forwarding
-    (PYG-1) and nested-optional wrapping (LUA-6).
+    """Emits `: Base(...)` initializer calls with `var` parameter boxing,
+    post-call lvalue writebacks, and nested-optional wrapping.
     """
     from sapphire.parser.ast import IndexExprNode, MemberAccessNode
     from sapphire.semantics.types import StructType
@@ -1428,6 +1428,8 @@ class LuaTranspiler(
         else []
       )
       p_param_types: list[Any] = [p.param_type for p in p_init_params]
+      # Fall back to SemanticContext for imported parent structs whose AST
+      # `__init__` declaration is not present in the current module.
       if not p_param_types and self.semantic_context is not None:
         p_st = self.semantic_context.symbol_table.lookup_type(raw_parent)
         if isinstance(p_st, StructType):
@@ -1462,6 +1464,9 @@ class LuaTranspiler(
         _var_slots: set[int] = var_slots,
         _omitted_slots: set[int] = omitted_slots,
       ) -> tuple[dict[int, str], list[tuple[Any, ...]]]:
+        # Lua passes locals by value, so mutable `var` args are wrapped in
+        # 1-element tables (`{val}`) and written back after the call unless the
+        # caller already holds an active box for that parameter.
         boxes: dict[int, str] = {}
         wbs: list[tuple[Any, ...]] = []
         for s_idx in sorted(_var_slots):
