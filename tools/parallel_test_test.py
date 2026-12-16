@@ -139,6 +139,99 @@ class TestParallelTestRunner(unittest.TestCase):
     self.assertEqual(rc, 0)
     self.assertEqual(seen_workers, [4])
 
+  def test_run_test_file_without_coverage_preserves_pythonpath(self):
+    fake_proc = MagicMock(returncode=0, stdout="", stderr="Ran 1 test\n")
+    with (
+      patch.dict(os.environ, {"PYTHONPATH": "/existing/path"}, clear=False),
+      patch.object(
+        parallel_test.subprocess, "run", return_value=fake_proc
+      ) as mock_run,
+    ):
+      rel, rc, out, _ = parallel_test._run_test_file("testing/test_utils_test.py")
+    self.assertEqual(rel, "testing/test_utils_test.py")
+    self.assertEqual(rc, 0)
+    self.assertEqual(out, "Ran 1 test")
+    called_cmd = mock_run.call_args.args[0]
+    self.assertNotIn("coverage", called_cmd)
+    self.assertIn(
+      f"{os.pathsep}/existing/path", mock_run.call_args.kwargs["env"]["PYTHONPATH"]
+    )
+
+  def test_finalize_coverage_propagates_combine_report_and_html_errors(self):
+    for failing_idx, expected_rc in ((0, 2), (1, 3), (2, 4)):
+      call_count = 0
+
+      def fake_run(cmd, cwd=None):
+        nonlocal call_count
+        rc = expected_rc if call_count == failing_idx else 0
+        call_count += 1
+        return MagicMock(returncode=rc)
+
+      with tempfile.TemporaryDirectory() as tmp_dir:
+        with (
+          patch.object(parallel_test, "_REPO_ROOT", tmp_dir),
+          patch.object(parallel_test.subprocess, "run", side_effect=fake_run),
+        ):
+          rc = parallel_test._finalize_coverage(
+            tmp_dir, fail_under=90.0, generate_html=True
+          )
+      self.assertEqual(rc, expected_rc)
+
+  def test_main_reports_failures_and_runs_coverage_finalize(self):
+    class FailingPool:
+      def __init__(self, max_workers=None):
+        pass
+
+      def __enter__(self):
+        return self
+
+      def __exit__(self, *args):
+        return False
+
+      def submit(self, fn, rel, cov_file):
+        fut = MagicMock()
+        if "bad" in rel:
+          fut.result.return_value = (rel, 1, "AssertionError: boom", 0.02)
+        else:
+          fut.result.return_value = (rel, 0, "OK", 0.01)
+        return fut
+
+    with (
+      patch.object(
+        parallel_test,
+        "_discover_test_files",
+        return_value=["a_ok_test.py", "b_bad_test.py"],
+      ),
+      patch.object(parallel_test, "ProcessPoolExecutor", FailingPool),
+      patch.object(
+        parallel_test, "as_completed", side_effect=lambda d: list(d)
+      ),
+    ):
+      rc_fail = parallel_test.main(["-j", "2"])
+    self.assertEqual(rc_fail, 1)
+
+    with (
+      patch.object(
+        parallel_test,
+        "_discover_test_files",
+        return_value=["a_ok_test.py"],
+      ),
+      patch.object(parallel_test, "ProcessPoolExecutor", FailingPool),
+      patch.object(
+        parallel_test, "as_completed", side_effect=lambda d: list(d)
+      ),
+      patch.object(
+        parallel_test, "_finalize_coverage", return_value=0
+      ) as mock_fin,
+    ):
+      rc_cov = parallel_test.main(
+        ["-j", "1", "--coverage", "--fail-under", "93", "--html"]
+      )
+    self.assertEqual(rc_cov, 0)
+    mock_fin.assert_called_once()
+    self.assertEqual(mock_fin.call_args.kwargs["fail_under"], 93.0)
+    self.assertTrue(mock_fin.call_args.kwargs["generate_html"])
+
 
 if __name__ == "__main__":
   unittest.main()

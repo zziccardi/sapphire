@@ -1596,7 +1596,8 @@ class TestLuaTranspiler(unittest.TestCase):
     self.assertIn("local _guard_val_1 = opt", lua_code)
     self.assertIn("if _guard_val_1 == nil then", lua_code)
     self.assertIn("return (-1)", lua_code)
-    self.assertIn("if not ((flag and (x > 0))) then", lua_code)
+    self.assertIn("local _g_x_1 = _guard_val_1", lua_code)
+    self.assertIn("if not ((flag and (_g_x_1 > 0))) then", lua_code)
 
   def test_guard_destructuring_and_clause_node_lua(self):
     """Verifies Lua transpilation of multi-variable destructuring guard and GuardClauseNode visitor."""

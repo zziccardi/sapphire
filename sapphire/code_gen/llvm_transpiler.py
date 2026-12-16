@@ -136,6 +136,8 @@ class LLVMTranspiler(BaseTranspiler):
 
   def transpile(self, program: ProgramNode) -> str:
     """Transpiles a Sapphire ProgramNode into LLVM IR string representation."""
+    if self.semantic_context is None and program.semantic_context is not None:
+      self.semantic_context = program.semantic_context
     return self.visit(program)
 
   def emit(self, text: str) -> None:
@@ -180,11 +182,15 @@ class LLVMTranspiler(BaseTranspiler):
     if type_node is None:
       return self.void_type
 
-    type_name = (
-      type_node.name
-      if isinstance(type_node, BasicTypeNode)
-      else str(type_node)
-    )
+    if isinstance(type_node, BasicTypeNode):
+      if type_node.type_args:
+        raise NotImplementedError(
+          f"Generic type '{type_node.name}<...>' is not supported by the "
+          "experimental LLVM backend yet."
+        )
+      type_name = type_node.name
+    else:
+      type_name = str(type_node)
 
     if type_name == "int":
       return self.int_type
@@ -236,7 +242,10 @@ class LLVMTranspiler(BaseTranspiler):
       return val
     if val.type == self.int_type and target_type == self.float_type:
       return self.builder.sitofp(val, self.float_type, name="sitofp_tmp")
-    return val
+    raise NotImplementedError(
+      f"Unsupported implicit LLVM type conversion from '{val.type}' "
+      f"to '{target_type}'."
+    )
 
   def _emit_binary_op(self, op: str, lhs: Any, rhs: Any) -> Any:
     """Emits an LLVM arithmetic or comparison instruction for *op*."""
@@ -314,6 +323,11 @@ class LLVMTranspiler(BaseTranspiler):
         f"Prototype struct '{node.name}' is not supported by the experimental "
         "LLVM backend yet."
       )
+    if node.type_params:
+      raise NotImplementedError(
+        f"Generic struct '{node.name}' is not supported by the experimental "
+        "LLVM backend yet."
+      )
     struct_name = node.name
     llvm_struct = self.module.context.get_identified_type(
       f"struct.{struct_name}"
@@ -352,6 +366,16 @@ class LLVMTranspiler(BaseTranspiler):
     """Lowers a Sapphire function declaration or `@extern` prototype into LLVM
     IR.
     """
+    if node.type_params:
+      raise NotImplementedError(
+        f"Generic function '{node.name}' is not supported by the experimental "
+        "LLVM backend yet."
+      )
+    if node.base_initializers:
+      raise NotImplementedError(
+        f"Base initializers on '{node.name}' are not supported by the "
+        "experimental LLVM backend yet."
+      )
     return_types = node.return_types
     if len(return_types) > 1:
       raise NotImplementedError(

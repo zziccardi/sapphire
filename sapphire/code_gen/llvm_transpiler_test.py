@@ -179,8 +179,8 @@ class TestLLVMTranspiler(unittest.TestCase):
     matched_same = transpiler._match_type(c_float, transpiler.float_type)
     self.assertEqual(matched_same, c_float)
 
-    matched_unhandled = transpiler._match_type(c_float, transpiler.int_type)
-    self.assertEqual(matched_unhandled, c_float)
+    with self.assertRaises(NotImplementedError):
+      transpiler._match_type(c_float, transpiler.int_type)
 
   def test_implicit_returns_for_various_types(self):
     code_int = "func f_int(): int {}"
@@ -469,6 +469,208 @@ class TestLLVMTranspiler(unittest.TestCase):
     compute_ptr = engine.get_function_address("compute")
     compute_fn = ctypes.CFUNCTYPE(ctypes.c_int64, ctypes.c_int64)(compute_ptr)
     self.assertEqual(compute_fn(5), 15)
+
+  def test_zero_constant_and_struct_layout_guards(self):
+    """Covers _zero_constant variants, static field skip, parent ordering, and uninferable fields."""
+    import llvmlite.ir as ir
+
+    from sapphire.parser.ast import (
+      IdentifierNode,
+      StructDeclNode,
+      StructFieldNode,
+      VarDeclNode,
+    )
+
+    transpiler = LLVMTranspiler()
+    self.assertEqual(
+      transpiler._zero_constant(transpiler.bool_type),
+      ir.Constant(transpiler.bool_type, 0),
+    )
+    ptr_ty = transpiler.int_type.as_pointer()
+    self.assertEqual(
+      transpiler._zero_constant(ptr_ty), ir.Constant(ptr_ty, None)
+    )
+    arr_ty = ir.ArrayType(transpiler.int_type, 2)
+    self.assertEqual(
+      transpiler._zero_constant(arr_ty), ir.Constant(arr_ty, None)
+    )
+    self.assertIsNone(transpiler._infer_expr_llvm_type(None))
+    self.assertIsNone(transpiler._infer_expr_llvm_type(IdentifierNode("x")))
+
+    # Static fields are skipped in instance struct layout
+    ir_out = self._parse_and_transpile(
+      "struct S { static let tag: int = 1; var hp: int; }"
+    )
+    self.assertIn('%"struct.S" = type {i64}', ir_out)
+
+    # Parent declared after child raises NotImplementedError
+    with self.assertRaises(NotImplementedError):
+      self._parse_and_transpile(
+        "struct Child: Parent { var b: int; }\nstruct Parent { var a: int; }",
+        check_types=False,
+      )
+
+    # Uninferable untyped field raises NotImplementedError
+    bad_struct = StructDeclNode(
+      name="Bad",
+      fields=[StructFieldNode(is_mutable=True, name="x", field_type=None)],
+    )
+    with self.assertRaises(NotImplementedError):
+      transpiler.visit(bad_struct)
+
+    # Unannotated/uninitialized var defaults to int_type
+    fn = ir.Function(
+      transpiler.module, ir.FunctionType(transpiler.void_type, []), "f_untyped"
+    )
+    transpiler.builder = ir.IRBuilder(fn.append_basic_block("entry"))
+    alloca = transpiler.visit(
+      VarDeclNode(is_mutable=True, names=["u"], val_type=None, expr=None)
+    )
+    self.assertEqual(alloca.type.pointee, transpiler.int_type)
+
+  def test_extern_alias_frem_comparisons_and_promotion(self):
+    """Covers @extern(\"alias\"), float frem, remaining comparisons, and int->float promotion."""
+    code = """
+    @extern("c_mod_fn")
+    func my_mod(a: float, b: float): float;
+
+    func ops2(a: int, b: float): float {
+      var r: float = b % 2.0;
+      var eq_i: bool = a == 1;
+      var ne_i: bool = a != 2;
+      var lt_i: bool = a < 3;
+      var le_i: bool = a <= 4;
+      var ge_i: bool = a >= 5;
+      var eq_f: bool = b == 1.0;
+      var lt_f: bool = b < 2.0;
+      var gt_f: bool = b > 3.0;
+      var ge_f: bool = b >= 4.0;
+      var promoted: float = a;
+      promoted = a;
+      promoted += a;
+      return a;
+    }
+    """
+    ir_out = self._parse_and_transpile(code)
+    self.assertIn('declare double @"c_mod_fn"', ir_out)
+    self.assertIn("frem double", ir_out)
+    self.assertIn("icmp eq", ir_out)
+    self.assertIn("icmp ne", ir_out)
+    self.assertIn("icmp slt", ir_out)
+    self.assertIn("icmp sle", ir_out)
+    self.assertIn("icmp sge", ir_out)
+    self.assertIn("fcmp oeq", ir_out)
+    self.assertIn("fcmp olt", ir_out)
+    self.assertIn("fcmp ogt", ir_out)
+    self.assertIn("fcmp oge", ir_out)
+    self.assertIn("sitofp i64", ir_out)
+
+  def test_semantic_context_wiring_and_generic_coroutine_impl_guards(self):
+    """Verifies ProgramNode.semantic_context wiring and explicit NotImplementedError guards."""
+    code = """
+    struct Box {
+      var v = 1 + 2;
+    }
+    """
+    ir_out = self._parse_and_transpile(code)
+    self.assertIn('%"struct.Box" = type {i64}', ir_out)
+
+    # Unsupported generics, impl blocks, coroutines, base_initializers, and unknown assign op
+    for snippet in (
+      "struct Box<T> { var v: T; }",
+      "func id<T>(x: T): T { return x; }",
+      "struct Point { var x: int; }\nimpl Point { func __init__() {} }",
+      "func gen(): Coroutine<int> { yield 1; }",
+    ):
+      with self.assertRaises(NotImplementedError, msg=snippet):
+        self._parse_and_transpile(snippet, check_types=False)
+
+    from sapphire.parser.ast import (
+      AssignmentNode,
+      BasicTypeNode,
+      CallNode,
+      FuncDeclNode,
+      IdentifierNode,
+      LiteralNode,
+    )
+
+    transpiler = LLVMTranspiler()
+    with self.assertRaises(NotImplementedError):
+      transpiler.get_llvm_type(
+        BasicTypeNode("Box", type_args=[BasicTypeNode("int")])
+      )
+    with self.assertRaises(NotImplementedError):
+      transpiler.visit_FuncDeclNode(
+        FuncDeclNode(
+          name="ctor",
+          parameters=[],
+          base_initializers=[
+            CallNode(callee=IdentifierNode("Base"), arguments=[])
+          ],
+        )
+      )
+
+    import llvmlite.ir as ir
+
+    fn = ir.Function(
+      transpiler.module, ir.FunctionType(transpiler.void_type, []), "bad_op"
+    )
+    transpiler.builder = ir.IRBuilder(fn.append_basic_block("entry"))
+    transpiler.named_values["x"] = transpiler.builder.alloca(
+      transpiler.int_type, name="x"
+    )
+    with self.assertRaises(NotImplementedError):
+      transpiler.visit_AssignmentNode(
+        AssignmentNode(
+          targets=[IdentifierNode("x")],
+          op="**=",
+          exprs=[LiteralNode(2, "int")],
+        )
+      )
+
+  def test_all_unsupported_visitor_stubs_raise_not_implemented(self):
+    """Covers all BaseTranspiler stub methods routing to generic_visit."""
+    from sapphire.parser.ast import ASTNode
+
+    transpiler = LLVMTranspiler()
+    self.assertIsNone(transpiler.visit(None))
+    dummy = ASTNode()
+    stub_names = [
+      "visit_EnumDeclNode",
+      "visit_ImportStmtNode",
+      "visit_ExportStmtNode",
+      "visit_StructFieldNode",
+      "visit_ImplMemberNode",
+      "visit_TraitDeclNode",
+      "visit_YieldNode",
+      "visit_MatchExprNode",
+      "visit_EllipsisPatternNode",
+      "visit_IfNode",
+      "visit_WhileNode",
+      "visit_ForNode",
+      "visit_BreakNode",
+      "visit_ContinueNode",
+      "visit_InterpolatedStringNode",
+      "visit_TernaryExprNode",
+      "visit_UnaryOpNode",
+      "visit_CastExprNode",
+      "visit_CallNode",
+      "visit_MemberAccessNode",
+      "visit_CloneNode",
+      "visit_MoveNode",
+      "visit_CopyNode",
+      "visit_LambdaNode",
+      "visit_ArrayLiteralNode",
+      "visit_MapLiteralNode",
+      "visit_IndexExprNode",
+      "visit_StructInitializerNode",
+      "visit_GuardClauseNode",
+      "visit_GuardStmtNode",
+    ]
+    for method_name in stub_names:
+      with self.subTest(method=method_name):
+        with self.assertRaises(NotImplementedError):
+          getattr(transpiler, method_name)(dummy)
 
 
 if __name__ == "__main__":

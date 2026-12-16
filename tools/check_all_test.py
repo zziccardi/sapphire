@@ -75,6 +75,45 @@ class CheckAllTest(unittest.TestCase):
     self.assertEqual(rc, 2)
     self.assertEqual(len(calls), 2)
 
+  def test_resolve_tool_returns_name_when_not_found(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      fake_py = os.path.join(tmp, "python")
+      with (
+        patch.object(check_all.shutil, "which", return_value=None),
+        patch.object(check_all.sys, "executable", fake_py),
+      ):
+        self.assertEqual(check_all._resolve_tool("missing_tool"), "missing_tool")
+
+  def test_build_steps_skips_js_when_npm_or_node_modules_missing(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      with patch.object(check_all.shutil, "which", return_value="/usr/bin/npm"):
+        steps = check_all.build_steps(repo_root=tmp)
+      names = [s.name for s in steps]
+      self.assertNotIn("Web unit tests (vitest)", names)
+      self.assertNotIn("VS Code extension build & tests", names)
+
+  def test_run_steps_success_and_main_cli(self):
+    class OkProc:
+      returncode = 0
+
+    steps = [
+      check_all.CheckStep("step1", ["cmd1"], "."),
+      check_all.CheckStep("step2", ["cmd2"], "."),
+    ]
+    with patch.object(check_all.subprocess, "run", return_value=OkProc()):
+      self.assertEqual(check_all.run_steps(steps), 0)
+
+    with (
+      patch.object(check_all, "build_steps", return_value=steps) as mock_build,
+      patch.object(check_all, "run_steps", return_value=0) as mock_run,
+    ):
+      rc = check_all.main(["--full", "--skip-web", "--skip-vscode"])
+    self.assertEqual(rc, 0)
+    mock_build.assert_called_once_with(
+      full=True, skip_web=True, skip_vscode=True
+    )
+    mock_run.assert_called_once_with(steps)
+
 
 if __name__ == "__main__":
   unittest.main()

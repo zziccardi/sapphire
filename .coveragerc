@@ -2,7 +2,8 @@
 branch = True
 source =
     sapphire
-    tools/vscode-extension/scripts
+    tools
+    testing
 omit =
     sapphire/parser/gen/*
     sapphire/run_*.py

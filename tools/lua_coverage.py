@@ -58,19 +58,19 @@ def _executable_lines(lua_path: str) -> Set[int]:
   - `-- cov: ignore-start` / `-- cov: ignore-end` ignores a block of lines.
   """
   exec_lines: Set[int] = set()
-  in_block_comment = False
-  in_long_string = False
+  block_comment_close: str | None = None
+  long_string_close: str | None = None
   in_ignore_block = False
   with open(lua_path, "r", encoding="utf-8") as f:
     for idx, raw in enumerate(f, 1):
       line = raw.strip()
-      if in_block_comment:
-        if "]]" in line:
-          in_block_comment = False
+      if block_comment_close is not None:
+        if block_comment_close in line:
+          block_comment_close = None
         continue
-      if in_long_string:
-        if "]]" in line:
-          in_long_string = False
+      if long_string_close is not None:
+        if long_string_close in line:
+          long_string_close = None
         continue
       if "-- cov: ignore-start" in line:
         in_ignore_block = True
@@ -82,9 +82,11 @@ def _executable_lines(lua_path: str) -> Set[int]:
         continue
       if "-- cov: ignore" in line:
         continue
-      if line.startswith("--[["):
-        if "]]" not in line[4:]:
-          in_block_comment = True
+      block_comment_match = re.match(r"^--\[(=*)\[", line)
+      if block_comment_match:
+        closer = f"]{block_comment_match.group(1)}]"
+        if closer not in line[block_comment_match.end() :]:
+          block_comment_close = closer
         continue
       if not line or line.startswith("--"):
         continue
@@ -92,12 +94,15 @@ def _executable_lines(lua_path: str) -> Set[int]:
         continue
       if re.match(r"^(?:local\s+)?function\b", line) and "end" not in line:
         continue
-      # Track opening multi-line [[ ... ]] strings (e.g. ffi.cdef([[ ... ]]))
-      # so interior text lines aren't counted as executable Lua statements.
+      # Track opening multi-line [[ ... ]] or [=[ ... ]=] strings (e.g.
+      # ffi.cdef([[ ... ]])) so interior text lines aren't counted as
+      # executable Lua statements.
       code_part = line.split("--", 1)[0]
-      open_idx = code_part.find("[[")
-      if open_idx != -1 and "]]" not in code_part[open_idx + 2 :]:
-        in_long_string = True
+      long_str_match = re.search(r"\[(=*)\[", code_part)
+      if long_str_match:
+        closer = f"]{long_str_match.group(1)}]"
+        if closer not in code_part[long_str_match.end() :]:
+          long_string_close = closer
       exec_lines.add(idx)
   return exec_lines
 
