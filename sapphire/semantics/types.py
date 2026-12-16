@@ -7,7 +7,7 @@ signatures used by the semantic analyzer and LSP.
 from __future__ import annotations
 
 import os
-from typing import Any
+from typing import Any, override
 
 
 def _modules_match(m1: str | None, m2: str | None) -> bool:
@@ -67,6 +67,7 @@ class Type:
     """Returns True if self is mutably (invariantly) compatible with other."""
     return is_invariant_compatible(self, other)
 
+  @override
   def __eq__(self, other: object) -> bool:
     if not isinstance(other, Type):
       return False
@@ -239,9 +240,11 @@ class Type:
 class ErrorType(Type):
   """Poison sentinel type returned after a semantic error to curb cascades."""
 
+  @override
   def is_compatible(self, other: Type) -> bool:
     return True
 
+  @override
   def is_implicitly_copyable_type(
     self,
     symbol_table: Any | None = None,
@@ -249,6 +252,7 @@ class ErrorType(Type):
   ) -> bool:
     return True
 
+  @override
   def is_explicitly_copyable_type(
     self,
     symbol_table: Any | None = None,
@@ -257,6 +261,7 @@ class ErrorType(Type):
   ) -> tuple[bool, str | None]:
     return True, None
 
+  @override
   def __repr__(self) -> str:
     return "<error>"
 
@@ -270,9 +275,11 @@ class StringType(Type):
     super().__init__()
     self.name = "String"
 
+  @override
   def __eq__(self, other: object) -> bool:
     return isinstance(other, StringType)
 
+  @override
   def __repr__(self) -> str:
     return "String"
 
@@ -286,6 +293,7 @@ class PrimitiveType(Type):
     super().__init__()
     self.name = name
 
+  @override
   def __eq__(self, other: object) -> bool:
     if self.name == "void":
       return is_void_type(other)
@@ -295,6 +303,7 @@ class PrimitiveType(Type):
       return False
     return self.name.lower() == other.name.lower()
 
+  @override
   def __repr__(self) -> str:
     return self.name
 
@@ -313,14 +322,17 @@ class VoidType(PrimitiveType):
   def __init__(self) -> None:
     super().__init__("void")
 
+  @override
   def is_compatible(self, other: Type) -> bool:
     if isinstance(other, ErrorType):
       return True
     return is_void_type(other)
 
+  @override
   def __eq__(self, other: object) -> bool:
     return is_void_type(other)
 
+  @override
   def __repr__(self) -> str:
     return "void"
 
@@ -334,11 +346,13 @@ class OptionalType(Type):
     super().__init__()
     self.base_type = base_type
 
+  @override
   def __eq__(self, other: object) -> bool:
     if not isinstance(other, OptionalType):
       return False
     return self.base_type == other.base_type
 
+  @override
   def __repr__(self) -> str:
     return f"{self.base_type}?"
 
@@ -352,11 +366,13 @@ class MultiReturnType(Type):
     super().__init__()
     self.types = types
 
+  @override
   def __eq__(self, other: object) -> bool:
     if not isinstance(other, MultiReturnType):
       return False
     return self.types == other.types
 
+  @override
   def __repr__(self) -> str:
     return f"({', '.join(str(t) for t in self.types)})"
 
@@ -427,6 +443,7 @@ class FunctionType(Type):
     else:
       return [self.return_type]
 
+  @override
   def is_compatible(self, other: Type) -> bool:
     if isinstance(other, ErrorType):
       return True
@@ -459,6 +476,7 @@ class FunctionType(Type):
       return True
     return ret1.is_compatible(ret2)
 
+  @override
   def __eq__(self, other: object) -> bool:
     if not isinstance(other, FunctionType):
       return False
@@ -473,6 +491,7 @@ class FunctionType(Type):
       and self.param_mutabilities == other.param_mutabilities
     )
 
+  @override
   def __repr__(self) -> str:
     params_reprs = []
     for idx, t in enumerate(self.param_types):
@@ -558,6 +577,7 @@ class GenericTypeParameter(Type):
     super().__init__()
     self.name = name
 
+  @override
   def is_compatible(self, other: Type) -> bool:
     if isinstance(other, ErrorType):
       return True
@@ -565,11 +585,13 @@ class GenericTypeParameter(Type):
       return self.is_compatible(other.base_type)
     return self == other
 
+  @override
   def __eq__(self, other: object) -> bool:
     if not isinstance(other, GenericTypeParameter):
       return False
     return self.name == other.name
 
+  @override
   def __repr__(self) -> str:
     return self.name
 
@@ -835,6 +857,7 @@ class StructType(Type):
           return True
     return False
 
+  @override
   def __eq__(self, other: object) -> bool:
     if not isinstance(other, StructType):
       return False
@@ -849,6 +872,7 @@ class StructType(Type):
       return self.type_args == other.type_args
     return True
 
+  @override
   def __repr__(self) -> str:
     if self.type_params and self.type_args:
       return f"{self.name}<{', '.join(str(a) for a in self.type_args)}>"
@@ -903,6 +927,7 @@ class TraitType(Type):
         return
     self.implementors.append(struct_type)
 
+  @override
   def __eq__(self, other: object) -> bool:
     if not isinstance(other, TraitType):
       return False
@@ -912,6 +937,7 @@ class TraitType(Type):
       return False
     return self.type_args == other.type_args
 
+  @override
   def __repr__(self) -> str:
     if self.type_args:
       return f"trait {self.name}<{', '.join(str(a) for a in self.type_args)}>"
@@ -948,6 +974,7 @@ class EnumType(Type):
       return "String"
     return "int"
 
+  @override
   def __eq__(self, other: object) -> bool:
     if not isinstance(other, EnumType):
       return False
@@ -955,6 +982,7 @@ class EnumType(Type):
       self.defining_module, other.defining_module
     )
 
+  @override
   def __repr__(self) -> str:
     return self.name
 
@@ -968,6 +996,7 @@ class ArenaType(Type):
   def has_destructor(self) -> bool:
     return True
 
+  @override
   def __repr__(self) -> str:
     return "Arena"
 
@@ -977,9 +1006,11 @@ class RangeType(Type):
 
   __slots__ = ()
 
+  @override
   def __eq__(self, other: object) -> bool:
     return isinstance(other, RangeType)
 
+  @override
   def __repr__(self) -> str:
     return "Range"
 
@@ -989,11 +1020,13 @@ class NoneType(Type):
 
   __slots__ = ()
 
+  @override
   def __eq__(self, other: object) -> bool:
     if isinstance(other, NoneType):
       return True
     return bool(isinstance(other, PrimitiveType) and other.name == "none")
 
+  @override
   def is_compatible(self, other: Type) -> bool:
     if isinstance(other, ErrorType):
       return True
@@ -1003,6 +1036,7 @@ class NoneType(Type):
       return True
     return super().is_compatible(other)
 
+  @override
   def __repr__(self) -> str:
     return "none"
 
@@ -1020,9 +1054,11 @@ class InferredType(Type):
 
   __slots__ = ()
 
+  @override
   def is_compatible(self, other: Type) -> bool:
     return True
 
+  @override
   def __repr__(self) -> str:
     return "<inferred>"
 
@@ -1045,6 +1081,7 @@ class ArrayType(Type):
       (size is not None) if is_fixed_size is None else is_fixed_size
     )
 
+  @override
   def is_compatible(self, other: Type) -> bool:
     if isinstance(other, ErrorType):
       return True
@@ -1064,6 +1101,7 @@ class ArrayType(Type):
       return self.is_compatible(other.base_type)
     return super().is_compatible(other)
 
+  @override
   def __eq__(self, other: object) -> bool:
     if not isinstance(other, ArrayType):
       return False
@@ -1073,6 +1111,7 @@ class ArrayType(Type):
       and self.is_fixed_size == other.is_fixed_size
     )
 
+  @override
   def __repr__(self) -> str:
     if self.is_fixed_size and self.size is not None:
       return f"[{self.element_type}; {self.size}]"
@@ -1123,6 +1162,7 @@ class MapType(Type):
     self.key_type = key_type
     self.value_type = value_type
 
+  @override
   def is_compatible(self, other: Type) -> bool:
     if isinstance(other, ErrorType):
       return True
@@ -1146,6 +1186,7 @@ class MapType(Type):
       return self.is_compatible(other.base_type)
     return super().is_compatible(other)
 
+  @override
   def __eq__(self, other: object) -> bool:
     if not isinstance(other, MapType):
       return False
@@ -1153,6 +1194,7 @@ class MapType(Type):
       self.key_type == other.key_type and self.value_type == other.value_type
     )
 
+  @override
   def __repr__(self) -> str:
     return f"[{self.key_type}: {self.value_type}]"
 
@@ -1169,6 +1211,7 @@ class CoroutineType(Type):
     else:
       self.yield_type = yield_type
 
+  @override
   def is_compatible(self, other: Type) -> bool:
     if isinstance(other, ErrorType):
       return True
@@ -1186,11 +1229,13 @@ class CoroutineType(Type):
       return self.is_compatible(other.base_type)
     return super().is_compatible(other)
 
+  @override
   def __eq__(self, other: object) -> bool:
     if not isinstance(other, CoroutineType):
       return False
     return self.yield_type == other.yield_type
 
+  @override
   def __repr__(self) -> str:
     if isinstance(self.yield_type, NoneType):
       return "Coroutine<void>"
@@ -1207,6 +1252,7 @@ class RefType(Type):
     self.inner_type = inner_type
     self.is_move_only = True
 
+  @override
   def is_compatible(self, other: Type) -> bool:
     if isinstance(other, ErrorType):
       return True
@@ -1216,11 +1262,13 @@ class RefType(Type):
       return self.is_compatible(other.base_type)
     return super().is_compatible(other)
 
+  @override
   def __eq__(self, other: object) -> bool:
     if not isinstance(other, RefType):
       return False
     return self.inner_type == other.inner_type
 
+  @override
   def __repr__(self) -> str:
     return f"Ref<{self.inner_type}>"
 
@@ -1234,6 +1282,7 @@ class SharedRefType(Type):
     super().__init__()
     self.inner_type = inner_type
 
+  @override
   def is_compatible(self, other: Type) -> bool:
     if isinstance(other, ErrorType):
       return True
@@ -1243,11 +1292,13 @@ class SharedRefType(Type):
       return self.is_compatible(other.base_type)
     return super().is_compatible(other)
 
+  @override
   def __eq__(self, other: object) -> bool:
     if not isinstance(other, SharedRefType):
       return False
     return self.inner_type == other.inner_type
 
+  @override
   def __repr__(self) -> str:
     return f"SharedRef<{self.inner_type}>"
 
@@ -1261,6 +1312,7 @@ class WeakRefType(Type):
     super().__init__()
     self.inner_type = inner_type
 
+  @override
   def is_compatible(self, other: Type) -> bool:
     if isinstance(other, ErrorType):
       return True
@@ -1270,11 +1322,13 @@ class WeakRefType(Type):
       return self.is_compatible(other.base_type)
     return super().is_compatible(other)
 
+  @override
   def __eq__(self, other: object) -> bool:
     if not isinstance(other, WeakRefType):
       return False
     return self.inner_type == other.inner_type
 
+  @override
   def __repr__(self) -> str:
     return f"WeakRef<{self.inner_type}>"
 

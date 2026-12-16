@@ -7,7 +7,7 @@ re-exports type definitions from sapphire.semantics.types for compatibility.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, override
 
 from sapphire.semantics.types import (
   ARRAY_METHODS,
@@ -259,6 +259,7 @@ class ModuleType(Type):
     super().__init__()
     self.path = path
 
+  @override
   def __repr__(self) -> str:
     return f"module({self.path})"
 

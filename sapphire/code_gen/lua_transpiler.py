@@ -4,9 +4,8 @@ This module implements an AST visitor that formats and outputs Lua 5.1 code
 corresponding to the semantic behavior of Sapphire, including a runtime header
 for prototypal inheritance delegation and Arena memory management.
 """
-
 from dataclasses import fields as dataclass_fields
-from typing import Any
+from typing import Any, override
 
 from sapphire.code_gen.base_transpiler import (
   BaseTranspiler,
@@ -115,6 +114,7 @@ class LuaTranspiler(
 ):
   """AST visitor to transpile Sapphire code to Lua 5.1."""
 
+  @override
   def _mangle_name(self, name: str) -> str:
     """Mangles Sapphire identifiers that collide with Lua reserved keywords."""
     if not name:
@@ -175,6 +175,7 @@ class LuaTranspiler(
     self._multi_parent_structs: list[tuple[str, list[str]]] = []
     self._current_return_types: list[Any] = []
 
+  @override
   def scoped_function_state(self):
     """Snapshots/restores shared emitter state plus Lua loop/container sets."""
     from contextlib import contextmanager
@@ -197,6 +198,7 @@ class LuaTranspiler(
 
     return _ctx()
 
+  @override
   def emit(self, text: str) -> None:
     """Emits text on the current line and updates line/column numbers."""
     if self.is_root_buffer:
@@ -219,6 +221,7 @@ class LuaTranspiler(
         self.current_column = len(lines[-1])
     super().emit(text)
 
+  @override
   def newline(self) -> None:
     """Starts a new line with the current level of indentation."""
     indent_str = "  " * self.indent_level
@@ -227,6 +230,7 @@ class LuaTranspiler(
       self.current_line += 1
       self.current_column = len(indent_str)
 
+  @override
   def transpile(
     self,
     program: ProgramNode,
@@ -518,6 +522,7 @@ class LuaTranspiler(
   # Visitor Dispatcher
   # ==========================================
 
+  @override
   def visit(self, node: ASTNode | None) -> None:
     """Visit an AST node and emit its corresponding Lua code."""
     if node is None:
@@ -537,6 +542,7 @@ class LuaTranspiler(
     visitor = getattr(self, method_name, self.generic_visit)
     visitor(node)
 
+  @override
   def generic_visit(self, node: ASTNode) -> None:
     raise NotImplementedError(
       f"Lua Transpilation for visitor visit_{node.__class__.__name__}"
@@ -547,6 +553,7 @@ class LuaTranspiler(
   # Declarations Visitor
   # ==========================================
 
+  @override
   def visit_EnumDeclNode(self, node: EnumDeclNode) -> None:
     self.newline()
     if node.name in self._module_ns_names:
@@ -586,6 +593,7 @@ class LuaTranspiler(
     self.emit("}")
     self.newline()
 
+  @override
   def visit_ImportStmtNode(self, node: ImportStmtNode) -> None:
     raw_alias = node.alias or node.path.split(".")[-1]
     alias_name = self._mangle_name(raw_alias)
@@ -617,6 +625,7 @@ class LuaTranspiler(
       self.emit(f'{target_tbl}["{exp_name}"] = {value_expr}')
       self.newline()
 
+  @override
   def visit_ExportStmtNode(self, node: ExportStmtNode) -> None:
     self.newline()
     default_spec = next(
@@ -1089,6 +1098,7 @@ class LuaTranspiler(
     self.newline()
     self.emit(f'_sp_d["{raw_struct_name}"] = true')
 
+  @override
   def visit_StructDeclNode(self, node: StructDeclNode) -> None:
     """Emits Lua table, metatable inheritance, constructor, methods, and
     `__del__`.
@@ -1179,6 +1189,7 @@ class LuaTranspiler(
       self.emit("end")
       self.newline()
 
+  @override
   def _emit_destructor_call(self, var_name: str) -> None:
     """Emits Lua destructor teardown (`destroy()` for Arena,
     `_SP_RT._sapphire_del`
@@ -1208,9 +1219,11 @@ class LuaTranspiler(
           self.newline()
           self.emit(f"if {mp}.__del__ then {mp}.__del__(self) end")
 
+  @override
   def visit_StructFieldNode(self, node: StructFieldNode) -> None:
     pass
 
+  @override
   def visit_ImplMemberNode(self, node: ImplMemberNode) -> None:
     """Public visitor satisfying the BaseTranspiler contract.
 
@@ -1762,6 +1775,7 @@ class LuaTranspiler(
       else:
         self.visit(func.body)
 
+  @override
   def visit_TraitDeclNode(self, node: TraitDeclNode) -> None:
     default_members = [m for m in node.members if m.body is not None]
     if not default_members:
@@ -1785,6 +1799,7 @@ class LuaTranspiler(
       synth_member = ImplMemberNode(member.modifier, synth_func)
       self._visit_ImplMemberNode_for_struct(synth_member, node.name)
 
+  @override
   def visit_FuncDeclNode(self, node: FuncDeclNode) -> None:
     is_test_func = any(a.name == "test" for a in node.annotations)
     if is_test_func and not self.test_mode:

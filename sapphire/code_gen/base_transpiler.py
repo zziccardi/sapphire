@@ -5,11 +5,10 @@ satisfy. Concrete subclasses that omit any `@abstractmethod` raise `TypeError`
 at class definition time via `BaseTranspiler.__init_subclass__`, making backend
 divergence impossible to miss.
 """
-
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, override
 
 from sapphire.code_gen.base_transpiler_lowering import (
   BaseTranspilerLoweringMixin,
@@ -204,6 +203,7 @@ class BaseTranspiler(BaseTranspilerLoweringMixin, BaseTranspilerRaiiMixin, ABC):
     self._temp_counter: int = 0
     self._init_lowering_state()
 
+  @override
   def _mangle_name(self, name: str) -> str:
     return name
 
@@ -430,6 +430,7 @@ class BaseTranspiler(BaseTranspilerLoweringMixin, BaseTranspilerRaiiMixin, ABC):
     self.state.struct_methods = value
 
   @property
+  @override
   def structs_with_destructor(self) -> set[str]:
     return self.state.structs_with_destructor
 
@@ -438,6 +439,7 @@ class BaseTranspiler(BaseTranspilerLoweringMixin, BaseTranspilerRaiiMixin, ABC):
     self.state.structs_with_destructor = value
 
   @property
+  @override
   def proto_structs(self) -> set[str]:
     return self.state.proto_structs
 
@@ -446,6 +448,7 @@ class BaseTranspiler(BaseTranspilerLoweringMixin, BaseTranspilerRaiiMixin, ABC):
     self.state.proto_structs = value
 
   @property
+  @override
   def struct_destructible_fields(self) -> dict[str, list[str]]:
     return self.state.struct_destructible_fields
 
@@ -454,6 +457,7 @@ class BaseTranspiler(BaseTranspilerLoweringMixin, BaseTranspilerRaiiMixin, ABC):
     self.state.struct_destructible_fields = value
 
   @property
+  @override
   def struct_parent_names(self) -> dict[str, list[str]]:
     return self.state.struct_parent_names
 
@@ -486,6 +490,7 @@ class BaseTranspiler(BaseTranspilerLoweringMixin, BaseTranspilerRaiiMixin, ABC):
     self.state.moved_vars = value
 
   @property
+  @override
   def _branch_depth(self) -> int:
     return self.state.branch_depth
 

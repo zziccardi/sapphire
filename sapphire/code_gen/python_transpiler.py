@@ -4,8 +4,7 @@ This module implements an AST visitor that formats and outputs Python code
 corresponding to the semantic behavior of Sapphire, including a runtime header
 for prototypal inheritance delegation.
 """
-
-from typing import Any
+from typing import Any, override
 
 from sapphire.code_gen.base_transpiler import (
   BaseTranspiler,
@@ -90,12 +89,14 @@ class PythonTranspiler(
 ):
   """AST visitor to transpile Sapphire code to Python."""
 
+  @override
   def visit(self, node: ASTNode | None) -> Any:
     if node is not None and id(node) in self._lifted_short_circuits:
       self.emit(self._lifted_short_circuits[id(node)])
       return None
     return super().visit(node)
 
+  @override
   def _mangle_name(self, name: str) -> str:
     """Mangles Sapphire identifiers that collide with Python reserved keywords
     or internal runtime wrapper slots/aliases.
@@ -125,6 +126,7 @@ class PythonTranspiler(
       return ".".join(self._mangle_name(part) for part in name.split("."))
     return self._mangle_name(name)
 
+  @override
   def _resolve_var_name(self, name: str) -> str:
     """Resolves a Sapphire variable name through lexical shadowing and keyword
     mangling.
@@ -190,6 +192,7 @@ class PythonTranspiler(
     self._mono_buf_line_map: dict[int, int] | None = None
     self._mono_buf_lineno = 0
 
+  @override
   def _is_local_struct_type(self, st: Any) -> bool:
     """Returns True if *st* is a StructType declared in the current module."""
     from sapphire.semantics.types import StructType
@@ -248,6 +251,7 @@ class PythonTranspiler(
         return rt0.yield_type
     return None
 
+  @override
   def newline(self) -> None:
     """Starts a new line with the current level of indentation."""
     if self.is_root_buffer:
@@ -331,6 +335,7 @@ class PythonTranspiler(
       self._drain_pending_null_vars("None")
       self.dedent()
 
+  @override
   def transpile(self, program: ProgramNode) -> str:
     """Entry point to transpile a ProgramNode AST into Python source code
     string.
@@ -489,6 +494,7 @@ class PythonTranspiler(
   # Visitor Dispatcher
   # ==========================================
 
+  @override
   def generic_visit(self, node: ASTNode) -> None:
     raise NotImplementedError(
       f"Transpilation for visitor visit_{node.__class__.__name__} is not"
@@ -499,6 +505,7 @@ class PythonTranspiler(
   # Visitor Implementations
   # ==========================================
 
+  @override
   def visit_EnumDeclNode(self, node: EnumDeclNode) -> None:
     self.newline()
     is_string_enum = any(isinstance(m.value, str) for m in node.members)
@@ -535,6 +542,7 @@ class PythonTranspiler(
     self.dedent()
     self.newline()
 
+  @override
   def visit_ImportStmtNode(self, node: ImportStmtNode) -> None:
     raw_alias = node.alias or node.path.split(".")[-1]
     alias = self._mangle_name(raw_alias)
@@ -550,6 +558,7 @@ class PythonTranspiler(
       )
     self.newline()
 
+  @override
   def visit_ExportStmtNode(self, node: ExportStmtNode) -> None:
     exported_names = []
     for spec in node.specifiers:
@@ -945,6 +954,7 @@ class PythonTranspiler(
       self._plain_local_containers = prev_plain
       self._current_return_types = prev_ret_types
 
+  @override
   def visit_StructDeclNode(self, node: StructDeclNode) -> None:
     from sapphire.semantics.types import StructType
 
@@ -1400,11 +1410,13 @@ class PythonTranspiler(
       self.newline()
       self.emit("pass")
 
+  @override
   def visit_StructFieldNode(self, node: StructFieldNode) -> None:
     # Fields are dynamically initialized in __init__, so we do not declare them
     # at class level.
     pass
 
+  @override
   def visit_ImplMemberNode(self, node: ImplMemberNode) -> None:
     func = node.func_decl
     is_test_func = any(a.name == "test" for a in func.annotations)
@@ -1767,6 +1779,7 @@ class PythonTranspiler(
     _collect_locals_and_assignments(node, set(local_vars))
     return assigned
 
+  @override
   def visit_TraitDeclNode(self, node: TraitDeclNode) -> None:
     default_members = [m for m in node.members if m.body is not None]
     cls_name = self._mangle_name(node.name)
@@ -1796,6 +1809,7 @@ class PythonTranspiler(
     self.dedent()
     self.newline()
 
+  @override
   def visit_FuncDeclNode(self, node: FuncDeclNode) -> None:
     is_test_func = any(a.name == "test" for a in node.annotations)
     if is_test_func and not self.test_mode:

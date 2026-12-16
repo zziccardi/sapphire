@@ -351,29 +351,30 @@ def get_scope_completion_items(
       for sym_name, sym in scope.symbols.items():
         if sym_name == "Arena":
           continue
-        if isinstance(sym, VariableSymbol):
-          detail = (
-            f"(parameter) {sym_name}: {sym.symbol_type}"
-            if sym.is_parameter
-            else f"(variable) {sym_name}: {sym.symbol_type}"
-          )
-          add_item(sym_name, 6, detail)
-        elif isinstance(sym, FunctionSymbol):
-          add_item(sym_name, 3, f"(function) {sym_name}{sym.symbol_type}")
-        elif isinstance(sym, StructSymbol):
-          kind_name = (
-            "proto"
-            if isinstance(sym.symbol_type, StructType)
-            and sym.symbol_type.is_prototype
-            else "struct"
-          )
-          add_item(sym_name, 22, f"({kind_name}) {sym_name}")
-        elif isinstance(sym, EnumSymbol):
-          add_item(sym_name, 13, f"(enum) {sym_name}")
-        elif isinstance(sym, TraitSymbol):
-          add_item(sym_name, 8, f"(trait) {sym_name}")
-        elif isinstance(sym, ModuleSymbol):
-          add_item(sym_name, 9, f"(module) {sym_name}")
+        match sym:
+          case VariableSymbol():
+            detail = (
+              f"(parameter) {sym_name}: {sym.symbol_type}"
+              if sym.is_parameter
+              else f"(variable) {sym_name}: {sym.symbol_type}"
+            )
+            add_item(sym_name, 6, detail)
+          case FunctionSymbol():
+            add_item(sym_name, 3, f"(function) {sym_name}{sym.symbol_type}")
+          case StructSymbol():
+            kind_name = (
+              "proto"
+              if isinstance(sym.symbol_type, StructType)
+              and sym.symbol_type.is_prototype
+              else "struct"
+            )
+            add_item(sym_name, 22, f"({kind_name}) {sym_name}")
+          case EnumSymbol():
+            add_item(sym_name, 13, f"(enum) {sym_name}")
+          case TraitSymbol():
+            add_item(sym_name, 8, f"(trait) {sym_name}")
+          case ModuleSymbol():
+            add_item(sym_name, 9, f"(module) {sym_name}")
 
       for type_name in scope.types:
         if type_name in ("int", "float", "bool", "String", "none", "Arena"):

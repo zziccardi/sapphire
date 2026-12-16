@@ -55,8 +55,7 @@ Sample generated LLVM IR:
     }
     ```
 """
-
-from typing import Any
+from typing import Any, override
 
 from sapphire.code_gen.base_transpiler import BaseTranspiler
 from sapphire.code_gen.transpiler_registry import TranspilerRegistry
@@ -134,24 +133,30 @@ class LLVMTranspiler(BaseTranspiler):
   # Core BaseTranspiler interface implementation
   # -------------------------------------------------------------------------
 
+  @override
   def transpile(self, program: ProgramNode) -> str:
     """Transpiles a Sapphire ProgramNode into LLVM IR string representation."""
     if self.semantic_context is None and program.semantic_context is not None:
       self.semantic_context = program.semantic_context
     return self.visit(program)
 
+  @override
   def emit(self, text: str) -> None:
     pass
 
+  @override
   def newline(self) -> None:
     pass
 
+  @override
   def indent(self) -> None:
     pass
 
+  @override
   def dedent(self) -> None:
     pass
 
+  @override
   def get_output(self) -> str:
     return str(self.module)
 
@@ -159,6 +164,7 @@ class LLVMTranspiler(BaseTranspiler):
   # AST visitor dispatcher
   # -------------------------------------------------------------------------
 
+  @override
   def visit(self, node: ASTNode | None) -> Any:
     if node is None:
       return None
@@ -166,6 +172,7 @@ class LLVMTranspiler(BaseTranspiler):
     visitor = getattr(self, method_name, self.generic_visit)
     return visitor(node)
 
+  @override
   def generic_visit(self, node: ASTNode) -> Any:
     raise NotImplementedError(
       f"AST node '{type(node).__name__}' is not supported by the experimental "
@@ -314,6 +321,7 @@ class LLVMTranspiler(BaseTranspiler):
       self.visit(declaration)
     return str(self.module)
 
+  @override
   def visit_StructDeclNode(self, node: StructDeclNode) -> Any:
     """Lowers a Sapphire struct (including parent fields) into a flat LLVM
     aggregate type.
@@ -362,6 +370,7 @@ class LLVMTranspiler(BaseTranspiler):
     self.struct_field_types[struct_name] = list(field_types)
     return llvm_struct
 
+  @override
   def visit_FuncDeclNode(self, node: FuncDeclNode) -> Any:
     """Lowers a Sapphire function declaration or `@extern` prototype into LLVM
     IR.
@@ -454,6 +463,7 @@ class LLVMTranspiler(BaseTranspiler):
   # Statements
   # -------------------------------------------------------------------------
 
+  @override
   def visit_BlockNode(self, node: BlockNode) -> Any:
     prev_named = self.named_values.copy()
     last_val = None
@@ -466,9 +476,11 @@ class LLVMTranspiler(BaseTranspiler):
       self.named_values = prev_named
     return last_val
 
+  @override
   def visit_ExprStmtNode(self, node: ExprStmtNode) -> Any:
     return self.visit(node.expr)
 
+  @override
   def visit_VarDeclNode(self, node: VarDeclNode) -> Any:
     """Allocates a stack slot for a local variable, inferring type and
     zero-initializing.
@@ -508,6 +520,7 @@ class LLVMTranspiler(BaseTranspiler):
     self.named_values[name] = alloca
     return alloca
 
+  @override
   def visit_AssignmentNode(self, node: AssignmentNode) -> Any:
     """Updates the value stored in a variable's stack slot (`alloca`),
     supporting
@@ -543,6 +556,7 @@ class LLVMTranspiler(BaseTranspiler):
       f"Assignment to {type(target).__name__} is not supported yet."
     )
 
+  @override
   def visit_ReturnNode(self, node: ReturnNode) -> Any:
     exprs = node.expressions
     if len(exprs) > 1:
@@ -568,6 +582,7 @@ class LLVMTranspiler(BaseTranspiler):
   # Expressions
   # -------------------------------------------------------------------------
 
+  @override
   def visit_LiteralNode(self, node: LiteralNode) -> Any:
     if isinstance(node.value, bool):
       return ir.Constant(self.bool_type, int(node.value))
@@ -578,6 +593,7 @@ class LLVMTranspiler(BaseTranspiler):
 
     raise NotImplementedError(f"Unsupported literal type: {type(node.value)}")
 
+  @override
   def visit_IdentifierNode(self, node: IdentifierNode) -> Any:
     """Loads and returns the value stored in an identifier's stack location."""
     if node.name in self.named_values:
@@ -590,6 +606,7 @@ class LLVMTranspiler(BaseTranspiler):
 
     raise NameError(f"Unknown symbol: {node.name}")
 
+  @override
   def visit_BinaryOpNode(self, node: BinaryOpNode) -> Any:
     """Lowers binary arithmetic and comparison operations to LLVM IR
     instructions.
@@ -602,92 +619,122 @@ class LLVMTranspiler(BaseTranspiler):
   # Remaining BaseTranspiler visitor stubs (route to generic_visit)
   # -------------------------------------------------------------------------
 
+  @override
   def visit_EnumDeclNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_ImportStmtNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_ExportStmtNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_StructFieldNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_ImplMemberNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_TraitDeclNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_YieldNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_MatchExprNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_EllipsisPatternNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_IfNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_WhileNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_ForNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_BreakNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_ContinueNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_InterpolatedStringNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_TernaryExprNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_UnaryOpNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_CastExprNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_CallNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_MemberAccessNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_CloneNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_MoveNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_CopyNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_LambdaNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_ArrayLiteralNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_MapLiteralNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_IndexExprNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_StructInitializerNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_GuardClauseNode(self, node: Any) -> Any:
     return self.generic_visit(node)
 
+  @override
   def visit_GuardStmtNode(self, node: Any) -> Any:
     return self.generic_visit(node)

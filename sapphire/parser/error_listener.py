@@ -1,9 +1,8 @@
 """Centralized ANTLR error listener and syntax diagnostic formatter for
 Sapphire.
 """
-
 import sys
-from typing import Any
+from typing import Any, override
 
 from antlr4.error.ErrorListener import ErrorListener
 from antlr4.Token import Token
@@ -325,6 +324,7 @@ class CustomErrorListener(ErrorListener):
     self.error_messages = []
     self.diagnostics: list[Diagnostic] = []
 
+  @override
   def syntaxError(self, recognizer, offendingSymbol, line, column, msg, e):
     self.errors += 1
     custom_msg, err_line, err_col, len_override = rewrite_syntax_error(

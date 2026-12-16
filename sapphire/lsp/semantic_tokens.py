@@ -5,10 +5,9 @@ during the type-checking pass and converts them into the 5-integer delta-encoded
 format required
 by the Language Server Protocol.
 """
-
 import os
 from dataclasses import fields as dataclass_fields
-from typing import Any
+from typing import Any, override
 
 from sapphire.parser.ast import ASTNode, DeclNode, SourceSpan
 from sapphire.semantics.symbol_table import (
@@ -191,6 +190,7 @@ class SemanticTokensTypeChecker(TypeChecker):
     self._in_monomorphization: bool = False
     self._related_file_lines_cache: dict[str, list[str] | None] = {}
 
+  @override
   def visit(self, node: ASTNode | None) -> Any:
     old_node = self.current_node
     old_mono = self._in_monomorphization
@@ -206,6 +206,7 @@ class SemanticTokensTypeChecker(TypeChecker):
       self.current_node = old_node
       self._in_monomorphization = old_mono
 
+  @override
   def generic_visit(self, node: ASTNode | None) -> Any:
     # Safely traverse sub-nodes for semantic token generation without raising
     # NotImplementedError
@@ -321,6 +322,7 @@ class SemanticTokensTypeChecker(TypeChecker):
       entry["related"] = rel_entries
     return target_node, entry
 
+  @override
   def error(
     self,
     message: str,
@@ -344,6 +346,7 @@ class SemanticTokensTypeChecker(TypeChecker):
     )
     self.lsp_errors.append(lsp_diag)
 
+  @override
   def warning(
     self,
     message: str,

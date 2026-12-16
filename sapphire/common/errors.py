@@ -1,5 +1,5 @@
 """Domain-specific exception hierarchy for the Sapphire compiler and runtime."""
-
+from typing import override
 
 
 class SapphireError(Exception):
@@ -18,6 +18,7 @@ class SapphireError(Exception):
     self.line = line
     self.column = column
 
+  @override
   def __str__(self) -> str:
     loc = ""
     if self.file_path or self.line:

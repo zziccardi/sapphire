@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from dataclasses import fields as dataclass_fields
-from typing import Any
+from typing import Any, override
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,6 +142,7 @@ class ASTNode:
       result[key] = _serialize(value)
     return result
 
+  @override
   def __repr__(self) -> str:
     return str(self.to_dict())
 
@@ -235,6 +236,7 @@ class DeclNode(ASTNode):
   is_monomorphized: bool = field(default=False, init=False, repr=False)
   comments: list[str] = field(default_factory=list, init=False, repr=False)
 
+  @override
   def _init_base_fields(self) -> None:
     ASTNode._init_base_fields(self)
     self.is_monomorphized = False
@@ -640,6 +642,7 @@ class VarDeclNode(StmtNode):
   def expr(self) -> ASTNode | None:
     return self.exprs[0] if self.exprs else None
 
+  @override
   def to_dict(self) -> dict[str, Any]:
     res = ASTNode.to_dict(self)
     res["name"] = self.name
@@ -697,6 +700,7 @@ class AssignmentNode(StmtNode):
   def expr(self) -> ASTNode:
     return self.exprs[0]
 
+  @override
   def to_dict(self) -> dict[str, Any]:
     res = ASTNode.to_dict(self)
     res["target"] = self.target.to_dict() if self.targets else None
@@ -739,6 +743,7 @@ class ReturnNode(StmtNode):
   def expr(self) -> ASTNode | None:
     return self.expressions[0] if self.expressions else None
 
+  @override
   def to_dict(self) -> dict[str, Any]:
     res = ASTNode.to_dict(self)
     res["expr"] = self.expr.to_dict() if self.expr is not None else None
@@ -773,6 +778,7 @@ class YieldNode(StmtNode):
   def expr(self) -> ASTNode | None:
     return self.expressions[0] if self.expressions else None
 
+  @override
   def to_dict(self) -> dict[str, Any]:
     res = ASTNode.to_dict(self)
     res["exprs"] = [e.to_dict() for e in self.expressions]
@@ -848,6 +854,7 @@ class HeaderBindingNode(ASTNode):
   def type_node(self) -> TypeNode | None:
     return self.type_nodes[0] if self.type_nodes else None
 
+  @override
   def to_dict(self) -> dict[str, Any]:
     res = ASTNode.to_dict(self)
     res["type_node"] = self.type_node.to_dict() if self.type_node else None

@@ -3,12 +3,11 @@
 This server provides diagnostics (syntax and semantic errors) and semantic
 tokens for accurate syntax highlighting in Visual Studio Code.
 """
-
 import contextlib
 import os
 from dataclasses import fields as dataclass_fields
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 from antlr4 import CommonTokenStream, InputStream
 from antlr4.error.ErrorListener import ErrorListener
@@ -109,6 +108,7 @@ class SapphireLanguageServer(LanguageServer):
     return self.store.mtime_cache
 
   @property
+  @override
   def workspace(self):
     if self._custom_workspace is not None:
       return self._custom_workspace
@@ -123,6 +123,7 @@ class ANTLRDiagnosticListener(ErrorListener):
     self.diagnostics = []
     self._lines = doc_text.splitlines() if isinstance(doc_text, str) else None
 
+  @override
   def syntaxError(self, recognizer, offendingSymbol, line, column, msg, e):
     from sapphire.parser.error_listener import rewrite_syntax_error
 
