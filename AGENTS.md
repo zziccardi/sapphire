@@ -131,6 +131,12 @@ pipenv run sapphire samples/overview.sp -t lua
 
 * Whenever `/plan` is used, always generate the plan as an artifact rather than
   outputting it only inline in chat.
+* Before finalizing a plan or cutting a new branch, pull/sync from `main` (when
+  the working tree is clean) so file counts, baselines, and affected paths
+  reflect upstream.
+* Whenever a plan includes open questions or design trade-offs, include an
+  explicit recommendation and concise rationale for each option rather than
+  listing bare choices.
 * Never start implementing or modifying workspace files after receiving plan
   comments or answers to open questions. Update the plan artifact to reflect
   the feedback, stop, and wait for explicit user confirmation (e.g., "proceed",
