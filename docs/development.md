@@ -216,7 +216,7 @@ pipenv run coverage-ci
 ```
 
 To measure Lua 5.1 line coverage across `sapphire/lib/std/*.lua` while running
-the native Lua test suite (enforcing the `>=85%` coverage floor using Lua's
+the native Lua test suite (enforcing the `>=95%` coverage floor using Lua's
 built-in `debug.sethook`, no external tools required):
 
 ```bash

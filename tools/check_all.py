@@ -67,7 +67,7 @@ def build_steps(
         ),
         CheckStep(
           "Lua stdlib coverage (includes Sapphire native Lua tests)",
-          [py, "tools/lua_coverage.py", "--fail-under=85"],
+          [py, "tools/lua_coverage.py", "--fail-under=95"],
           repo_root,
         ),
       ]

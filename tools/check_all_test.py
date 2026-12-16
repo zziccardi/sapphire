@@ -43,6 +43,13 @@ class CheckAllTest(unittest.TestCase):
           "Lua stdlib coverage (includes Sapphire native Lua tests)",
           full_names,
         )
+        lua_step = next(
+          s
+          for s in full_steps
+          if s.name
+          == "Lua stdlib coverage (includes Sapphire native Lua tests)"
+        )
+        self.assertIn("--fail-under=95", lua_step.cmd)
         self.assertNotIn("Sapphire native tests (Lua)", full_names)
 
   def test_resolve_tool_falls_back_to_venv_sibling(self):

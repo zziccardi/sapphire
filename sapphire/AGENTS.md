@@ -195,5 +195,5 @@ For detailed task checklists, load the relevant skill on demand:
   pipenv run lint && pipenv run typecheck
   pipenv run coverage-ci        # parallel unit/sample tests + >=93% coverage
   pipenv run sapphire test -j 0
-  pipenv run coverage-lua       # runs `sapphire test -t lua -j 0` + >=85% Lua cov
+  pipenv run coverage-lua       # runs `sapphire test -t lua -j 0` + >=95% Lua cov
   ```
