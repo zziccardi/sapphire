@@ -109,7 +109,11 @@ running it:
 sapphire build samples/overview.sp [-o custom_output.py]
 
 # Transpile to Lua 5.1 (.lua) and disable source maps for release builds
-sapphire build samples/overview.sp -t lua [-o custom_output.lua] [--no_sourcemap]
+sapphire build samples/overview.sp -t lua [-o custom_output.lua] [--no-sourcemap]
+
+# Share a runtime module across builds (or emit only the runtime module)
+sapphire build samples/overview.sp --runtime-module
+sapphire build --emit-runtime-only _sapphire_runtime.py
 
 # Print detailed per-file compilation progress (supported by `build` and `run`)
 sapphire build -v samples/overview.sp
@@ -141,8 +145,12 @@ pipenv run sapphire check samples/overview.sp -t lua --json
 # Check only the single file without traversing imported modules:
 pipenv run sapphire check samples/overview.sp --no-transitive
 
+# Inspect detailed explanations for compiler diagnostic codes:
+pipenv run sapphire explain E_FROZEN_LVALUE
+pipenv run sapphire explain --list
+
 # Run native Sapphire tests with filtering, JSON output, or no source maps:
-pipenv run sapphire test --filter math -t lua --json --no_sourcemap
+pipenv run sapphire test --filter math -t lua --json --no-sourcemap
 
 # Launch the Language Server Protocol (LSP) server over stdio:
 pipenv run sapphire lsp
@@ -166,6 +174,10 @@ pipenv run test-fast
 # Static lint and type checks (ruff + pyright)
 pipenv run lint
 pipenv run typecheck
+
+# Run Python, Web, and VS Code checks together (--full adds native tests/build)
+pipenv run check-all
+pipenv run check-all --full
 ```
 
 ### Running native Sapphire E2E tests
@@ -191,8 +203,8 @@ pipenv run check-samples
 ## Test coverage
 
 Run the following to execute all Python unit tests in parallel with statement +
-branch coverage (enforcing the CI coverage floor and generating an HTML report
-in `htmlcov/`):
+branch coverage (enforcing the `>=93%` CI coverage floor and generating an HTML
+report in `htmlcov/`):
 
 ```bash
 pipenv run coverage
@@ -201,8 +213,8 @@ pipenv run coverage-ci
 ```
 
 To measure Lua 5.1 line coverage across `sapphire/lib/std/*.lua` while running
-the native Lua test suite (using Lua's built-in `debug.sethook`, no external
-tools required):
+the native Lua test suite (enforcing the `>=85%` coverage floor using Lua's
+built-in `debug.sethook`, no external tools required):
 
 ```bash
 pipenv run coverage-lua

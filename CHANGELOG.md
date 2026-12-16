@@ -15,7 +15,7 @@ release announcement.
 
 ### Added
 
-#### Language core & type safety
+#### Language core and type safety
 * Static type system with scalar primitives (`int`, `float`, `bool`, `none`,
   `void`), UTF-8 `String` with f-string interpolation, `Range`, homogeneous
   arrays (`[T]`, `[T; N]`), and typed maps (`[K: V]`).
@@ -30,7 +30,7 @@ release announcement.
   ternary expressions, first-class functions, and lambdas with bidirectional
   parameter type inference.
 
-#### Code reuse, modules, & generics
+#### Code reuse, modules, and generics
 * Multi-parent static structural delegation (`struct Child: Parent1, Parent2`)
   with constructor chaining, qualified ancestor dispatch, and prohibited
   up-casting (`Child as Parent`).
@@ -46,8 +46,8 @@ release announcement.
   compile-time constant evaluation (`let`, `static let`), and
   construction-contract field encapsulation via `__init__`.
 
-#### Memory safety, ownership, & coroutines
-* Scope-bound borrowing without lifetime annotations: const-ref by default,
+#### Memory safety, ownership, and coroutines
+* Scope-bound exclusivity without lifetime annotations: const-ref by default,
   explicit `var` parameters and `var func` methods, zero-copy NLL-checked
   scoped local borrows (`let`/`var b = a;`) for structs and dynamic
   collections, and call-site reference exclusivity (including subscript
@@ -67,7 +67,7 @@ release announcement.
 * First-class stackless `Coroutine<T>` generators and sequencers (`.step()`,
   `.is_done()`, `.reset()`) with borrow-escape and suspension-point RAII checks.
 
-#### Backends, host interop, & tooling
+#### Backends, host interop, and tooling
 * Multi-target compiler pipeline (ANTLR4 grammar, AST builder, semantic
   analyzer, borrow/arena/escape checkers, static lints, and target registry).
 * Production Python and Lua 5.1/LuaJIT transpilers with cross-backend parity
@@ -83,7 +83,7 @@ release announcement.
   `parse`, `dump-ast`, `--version`) with `--json` diagnostics and built-in
   `@test` runner (`std.testing`, including unwrapping `assert_not_none`, `fail`,
   and equality-assertion lint warnings).
-* Language Server Protocol (LSP) server (`sapphire/lsp/`) and VS Code extension
-  (`tools/vscode-extension/`).
+* Language Server Protocol (LSP) server (`sapphire/lsp/`, including quick-fix
+  code actions) and VS Code extension (`tools/vscode-extension/`).
 * Documentation site (`docs/`, `web/`), core design guide, native backend
   roadmap, language comparisons, and interactive browser playground.

@@ -74,8 +74,9 @@
   and HTML attributes, never strip HTML tags with a single-pass regex like
   `.replace(/<[^>]+>/g, '')` (triggers CodeQL
   `js/incomplete-multi-character-sanitization`—reuse `stripHtmlTags` from
-  `src/lib/markdown.ts`), keep `src/lib/highlight.ts` registered languages
-  aligned with `docs/*.md` fences, and guard async UI queries (e.g. Pagefind
+  `src/lib/markdown.ts`), keep registered fenced code languages aligned across
+  `src/lib/highlight.ts`, `src/lib/markdown.ts`, and `src/data/docs.test.ts`
+  with `docs/*.md` fences, and guard async UI queries (e.g. Pagefind
   search) with a monotonic request ID to drop stale responses.
 - **Verification**: Run `npm test` and `npm run build` in `web/` after changes
   (`predev`/`prebuild` runs `scripts/bundle-compiler.mjs` to generate gitignored

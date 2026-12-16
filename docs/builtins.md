@@ -9,7 +9,7 @@ memory-management primitives, and standard functions. Built-ins are globally
 available without requiring explicit module imports.
 
 > **Naming convention**: Sapphire signals mutability with `var` bindings
-> (`if var v ?= map.get(k)`, `for var v in arr`, `for k, var v in map`) and
+> (`if var v ?= map.get(k)`, `for var v in arr`, `for var k, v in map`) and
 > `in_place = true` named arguments (for example, `arr.filter(fn, in_place =
 > true)`, `arr.sort(in_place = true)`) rather than `_mut` method suffixes.
 
@@ -240,21 +240,25 @@ let unknown = LogLevel.from("DEBUG");  // none
 
 * **`lower(): String`**
 
-  Returns a new string with all uppercase ASCII/Unicode characters converted to lowercase.
+  Returns a new string with uppercase ASCII letters converted to lowercase
+  (non-ASCII case folding is backend-defined in `v0.1`).
   ```sapphire
   let lower_str = "SAPPHIRE".lower();  // "sapphire"
   ```
 
 * **`upper(): String`**
 
-  Returns a new string with all lowercase ASCII/Unicode characters converted to uppercase.
+  Returns a new string with lowercase ASCII letters converted to uppercase
+  (non-ASCII case folding is backend-defined in `v0.1`).
   ```sapphire
   let upper_str = "sapphire".upper();  // "SAPPHIRE"
   ```
 
 * **`strip(chars: String? = none): String`**
 
-  Strips leading and trailing whitespace characters (`' '`, `'\t'`, `'\n'`, `'\r'`) when `chars` is `none`. If `chars` is specified, strips any characters listed in `chars` from both ends of the string.
+  Strips leading and trailing ASCII whitespace when `chars` is `none`
+  (non-ASCII whitespace is backend-defined in `v0.1`). If `chars` is specified,
+  strips any characters listed in `chars` from both ends of the string.
   ```sapphire
   let clean = "  hello  ".strip();  // "hello"
   let trimmed = "///path///".strip("/");  // "path"
@@ -263,7 +267,8 @@ let unknown = LogLevel.from("DEBUG");  // none
 * **`split(sep: String? = none): [String]`**
 
   Splits the string into an array of substrings using `sep` as the delimiter.
-  * If `sep` is `none` (default), splits on runs of whitespace.
+  * If `sep` is `none` (default), splits on runs of ASCII whitespace
+    (non-ASCII whitespace is backend-defined in `v0.1`).
   * If `sep` is `""`, splits the string into individual character substrings.
   ```sapphire
   // ["apple", "banana", "cherry"]
@@ -403,10 +408,10 @@ Sapphire provides standard methods on `Array` instances (`[T]` and `[T; N]`).
 | `reverse(in_place: bool = false): [T]` | Returns array with elements in reversed order (preserves `[T; N]` on fixed-size arrays). Mutates `self` in place when `in_place = true`. |
 | `slice(start: int, end: int? = none): [T]` | Returns a 0-indexed half-open sub-array `[start, end)` (supports negative indices). |
 | `sort(by: ((T, T) -> int)? = none, reverse: bool = false, in_place: bool = false): [T]` | Returns sorted array using optional comparator `by` and optional `reverse` flag (preserves `[T; N]` on fixed-size arrays). Mutates `self` in place when `in_place = true`. |
-| `join(sep: String = ", "): String` | Concatenates array elements into a string joined by `sep`. |
-| `push(element: T): T` | Appends `element` to a mutable dynamic array (`var [T]`) and returns `element`. |
+| `join(sep: String? = ", "): String` | Concatenates array elements into a string joined by `sep` (passing `none` falls back to `", "`). |
+| `push(element: T): T` | Appends `element` to a mutable dynamic array (`var [T]`) and returns `element` (returns `void` when `T` is move-only or `SharedRef`). |
 | `pop(): T?` | Removes and returns the last element of a mutable dynamic array (`var [T]`), or `none` if empty. |
-| `insert(index: int, element: T): T` | Inserts `element` at `index` (supports negative indices) in a mutable dynamic array (`var [T]`) and returns `element`. |
+| `insert(index: int, element: T): T` | Inserts `element` at `index` (supports negative indices) in a mutable dynamic array (`var [T]`) and returns `element` (returns `void` when `T` is move-only or `SharedRef`). |
 | `remove(index: int): T?` | Removes and returns element at `index` (supports negative indices) in a mutable dynamic array (`var [T]`), or `none` if out of bounds. |
 | `clear(): void` | Clears all elements from a mutable dynamic array (`var [T]`). |
 | `swap(i: int, j: int): void` | Swaps elements at indices `i` and `j` in place on a mutable array (`var [T]` or `var [T; N]`). Negative indices count from the back (`-1` is the last element). If either index is out of bounds, the operation is a safe no-op. Returns `void` (`none`). |
@@ -445,6 +450,24 @@ Sapphire provides standard methods on `Array` instances (`[T]` and `[T; N]`).
   }
   let neg = items.get(-1);      // none (negative indices do not wrap)
   let missing = items.get(99);  // none
+  ```
+
+* **`first(): T?`**
+
+  Returns the first element of the array, or `none` if empty (returns `T??` for
+  `[T?]`).
+  ```sapphire
+  let items = [10, 20, 30];
+  let head = items.first();  // 10 (as int?)
+  ```
+
+* **`last(): T?`**
+
+  Returns the last element of the array, or `none` if empty (returns `T??` for
+  `[T?]`).
+  ```sapphire
+  let items = [10, 20, 30];
+  let tail = items.last();  // 30 (as int?)
   ```
 
 * **`map<U>(fn: (T) -> U, in_place: bool = false): [U]`**
@@ -501,16 +524,19 @@ Sapphire provides standard methods on `Array` instances (`[T]` and `[T; N]`).
   let desc = [1, 2, 3].sort(reverse = true);  // [3, 2, 1]
   ```
 
-* **`join(sep: String = ", "): String`**
+* **`join(sep: String? = ", "): String`**
 
-  Joins array elements into a string with delimiter `sep` (defaults to `", "`).
+  Joins array elements into a string with delimiter `sep` (defaults to `", "`;
+  passing `none` also uses `", "`).
   ```sapphire
   let text = ["a", "b", "c"].join("-");  // "a-b-c"
   ```
 
 * **`push(element: T): T`**
 
-  Appends `element` to the end of a mutable dynamic array (`var [T]`) and returns `element`.
+  Appends `element` to the end of a mutable dynamic array (`var [T]`) and
+  returns `element` (returns `void` when `T` is move-only or `SharedRef<...>`
+  so ownership is never duplicated).
   ```sapphire
   var items = [10, 20];
   let added = items.push(30);  // items is now [10, 20, 30], added is 30
@@ -526,7 +552,9 @@ Sapphire provides standard methods on `Array` instances (`[T]` and `[T; N]`).
 
 * **`insert(index: int, element: T): T`**
 
-  Inserts `element` at `index` (negative indices wrap from the end) in a mutable dynamic array (`var [T]`) and returns `element`.
+  Inserts `element` at `index` (negative indices wrap from the end) in a
+  mutable dynamic array (`var [T]`) and returns `element` (returns `void` when
+  `T` is move-only or `SharedRef<...>`).
   ```sapphire
   var items = [10, 30];
   let added = items.insert(1, 20);  // items is now [10, 20, 30], added is 20
@@ -635,8 +663,8 @@ Sapphire provides standard built-in instance methods on `Map` instances (`[K: V]
 | `get(key: K): V?` | Safely retrieves value associated with `key`, returning `none` if absent. |
 | `keys(): [K]` | Returns a dynamic array `[K]` containing all keys in the map. |
 | `values(): [V]` | Returns a dynamic array `[V]` containing all values in the map. |
-| `insert(key: K, value: V): V` | Inserts or updates `key` with `value` in a mutable map (`var [K: V]`) and returns `value`. |
-| `get_or_insert(key: K, default: V): V` | Returns the existing value for `key` if present; otherwise inserts `default` in a mutable map (`var [K: V]`) and returns `default`. |
+| `insert(key: K, value: V): V` | Inserts or updates `key` with `value` in a mutable map (`var [K: V]`) and returns `value` (returns `void` when `V` is move-only or `SharedRef`). |
+| `get_or_insert(key: K, default: V): V` | Returns the existing value for `key` if present; otherwise inserts `default` in a mutable map (`var [K: V]`) and returns `default` (returns `void` when `V` is move-only or `SharedRef`). |
 | `remove(key: K): V?` | Removes entry for `key` in a mutable map (`var [K: V]`) and returns `V?` (`none` if missing). |
 | `clear(): void` | Clears all key-value entries from a mutable map (`var [K: V]`). |
 
@@ -691,7 +719,9 @@ Sapphire provides standard built-in instance methods on `Map` instances (`[K: V]
 
 * **`insert(key: K, value: V): V`**
 
-  Inserts or updates `key` with `value` on a mutable map instance (`var`) and returns `value`.
+  Inserts or updates `key` with `value` on a mutable map instance (`var`) and
+  returns `value` (returns `void` when `V` is move-only or `SharedRef<...>` so
+  ownership is never duplicated).
   ```sapphire
   var scores = { "alice": 90 };
   let new_score = scores.insert("bob", 95);  // scores is now {"alice": 90, "bob": 95}, new_score is 95
@@ -699,7 +729,9 @@ Sapphire provides standard built-in instance methods on `Map` instances (`[K: V]
 
 * **`get_or_insert(key: K, default: V): V`**
 
-  Returns the existing value for `key` if present; otherwise inserts `default` into the mutable map (`var`) and returns it.
+  Returns the existing value for `key` if present; otherwise inserts `default`
+  into the mutable map (`var`) and returns it (returns `void` when `V` is
+  move-only or `SharedRef<...>`).
   ```sapphire
   var counts: [String: int] = {};
   let hits = counts.get_or_insert("sword", 1);  // 1 (inserted into counts)
@@ -793,7 +825,7 @@ var my_arena = Arena();
 | Mechanism / syntax | Description |
 | :--- | :--- |
 | **Targeted allocation (`in`)** | `let e = Enemy { hp = 100 } in my_arena;`<br>`let c = clone base_goblin in my_arena;`<br>Directs `proto` allocation into an explicit mutable `Arena` instance. Only `proto` literals and `clone` expressions accept `in <arena>` (standard `struct`s live on the stack or in `Ref<T>`/`SharedRef<T>`). |
-| **Scope-bound bulk teardown** | Explicit arenas have lexical lifecycles. When an `Arena` variable exits its enclosing block (or is replaced), the runtime bulk-frees all arena memory in O(1). (`proto` types cannot define `__del__()` destructors or hold move-only RAII fields.) |
+| **Scope-bound bulk teardown** | Explicit arenas have lexical lifecycles. When an `Arena` variable exits its enclosing block (or is replaced), the runtime bulk-frees all arena memory in `O(1)`. (`proto` types cannot define `__del__()` destructors or hold move-only RAII fields.) |
 | **Clone arena propagation** | When cloning a prototype object (`clone base`), the cloned instance automatically inherits the arena of the original prototype unless explicitly overridden with `in` (where `base`'s arena must outlive the target arena). |
 
 #### Static-escape rules
@@ -890,7 +922,7 @@ It provides zero-overhead, move-only smart pointer semantics analogous to
   be returned freely from functions and stored across dynamic scopes;
   accordingly, `Ref(...)` rejects values holding lexical `Arena` dependencies.
 
-#### Syntax & usage
+#### Syntax and usage
 
 ```sapphire
 struct Node {
@@ -908,7 +940,7 @@ let moved_head = move head;
 print(f"Value: {moved_head.value}");
 ```
 
-### SharedRef & WeakRef
+### SharedRef and WeakRef
 
 `SharedRef<T>` and `WeakRef<T>` provide reference-counted, deeply read-only
 heap allocation and non-owning observation for shared DAGs, parent/observer
@@ -922,8 +954,8 @@ links, and caches within an isolate.
 * **Deeply immutable**: `SharedRef<T>` grants strictly read-only access across
   all dereference chains. Mutating fields, nested fields, or collections,
   calling `var func` methods, or passing `SharedRef<T>` to `var` parameters is
-  rejected at compile time. Mutable cyclic graphs use `proto` or `struct`
-  instances inside a lexical `Arena`.
+  rejected at compile time. Mutable cyclic graphs use `proto` instances inside
+  a lexical `Arena`.
 * **Promotion from `Ref<T>`**: `SharedRef(move unique_ref)` freezes an existing
   unique heap allocation into a shared read-only handle without copying.
 * **Explicit duplication (`.share()`)**: Calling `.share()` increments the
@@ -944,7 +976,7 @@ links, and caches within an isolate.
 | `downgrade()` | `SharedRef<T>` | `WeakRef<T>` | Creates a non-owning weak observer handle. |
 | `upgrade()` | `WeakRef<T>` | `SharedRef<T>?` | Safely unwraps to a strong handle, or `none` if expired. |
 
-#### Syntax & usage
+#### Syntax and usage
 
 ```sapphire
 struct GraphNode {
@@ -998,15 +1030,32 @@ generator sequence.
 
 #### Built-in methods
 
+Both `step()` and `reset()` require a mutable `var` coroutine binding;
+`is_done()` is read-only.
+
 | Method | Signature | Description |
 | :--- | :--- | :--- |
-| **`step`** | `step(): T?` | Resumes execution to the next `yield` point, returning the yielded value (or `none` if completed or `void`). |
-| **`is_done`** | `is_done(): bool` | Returns `true` if the coroutine has completed execution. |
-| **`reset`** | `reset(): void` | Resets the coroutine back to its initial entry state. |
+| **`step`** | `var func step(): T?` (`void` for `Coroutine<void>`) | Resumes execution to the next `yield` point, returning the yielded value (or `none` once completed; returns `void` for `Coroutine<void>`). |
+| **`is_done`** | `func is_done(): bool` | Returns `true` if the coroutine has completed execution. |
+| **`reset`** | `var func reset(): void` | Resets the coroutine back to its initial entry state. |
 
 #### Usage examples
 
 ```sapphire
+struct Guard {
+  let name: String;
+}
+
+impl Guard {
+  func play_anim(anim: String) {
+    print(f"{self.name}: {anim}");
+  }
+
+  func turn_around() {
+    print(f"{self.name}: turn");
+  }
+}
+
 // 1. Timed execution flow (Coroutine<void>)
 func patrol_path(entity: Guard): Coroutine<void> {
   entity.play_anim("walk");
@@ -1040,15 +1089,21 @@ func main() {
 
 ## Standard library
 
+For the complete reference across all six standard-library modules (`std.fs`,
+`std.math`, `std.os`, `std.testing`, `std.time`, and `std.utf8`) and Love2D
+bindings, see [Standard library reference](stdlib.md).
+
 ### Standard math module (`std.math`)
 
-The `std.math` standard-library module provides a set of generic mathematical functions operating on numeric types (`int` and `float`). To use the math module, import it using `import std.math;`.
+The `std.math` standard-library module provides generic mathematical functions
+operating on numeric types (`int` and `float`). Import it with
+`import std.math;`.
 
 #### Available functions
 
 | Function signature | Description |
 | :--- | :--- |
-| `abs<T>(x: T): T` | Returns the absolute value of `x`. |
+| `abs<T>(x: T): T` | Returns the absolute value of `x`. Panics on `INT64_MIN` on native 64-bit signed `i64` backends. |
 | `sqrt<T>(x: T): float?` | Returns the square root of `x`. Returns `none` if `x < 0`. |
 | `min<T>(a: T, b: T): T` | Returns the minimum of `a` and `b`. |
 | `max<T>(a: T, b: T): T` | Returns the maximum of `a` and `b`. |

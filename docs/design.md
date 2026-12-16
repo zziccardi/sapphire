@@ -72,12 +72,12 @@ Three design constraints keep prototypes predictable and fast:
 Try it live:
 [Scoped Arenas & Live Prototypes in the playground](https://sapphire-lang.org/playground/?sample=arena_demo).
 
-## Lifetime-free memory safety
+## Lifetime-annotation-free memory safety
 
 Rust proves that compile-time ownership eliminates whole classes of memory bugs
 without garbage collection, but lifetime annotations (`'a`) and borrow-checker
 friction around graphs can slow iteration. Sapphire explores a middle ground
-centered on **scope-bound borrowing** and **owned value storage**:
+centered on **scope-bound exclusivity** and **owned value storage**:
 
 * **Const-ref by default**: Non-primitive arguments (`struct`, `proto`,
   `String`, arrays, maps) pass by constant reference automatically without `&`
@@ -349,7 +349,7 @@ Sapphire models external host environments directly inside its type system:
   lifecycle hooks (on Python and standalone Lua, it automatically restarts the
   process).
 
-See [Host interop & Love2D](host_interop.md) for full examples targeting both
+See [Host interop and Love2D](host_interop.md) for full examples targeting both
 Lua and Python hosts.
 
 ## Deliberate omissions and trade-offs
@@ -388,7 +388,7 @@ includes. In the initial release, Sapphire makes several explicit trade-offs:
   of evaluated post-`0.1` language and stdlib proposals.
 * [Language specification](SPEC.md) — Complete formal rules for syntax, types,
   ownership, arenas, traits, and coroutines.
-* [Host interop & Love2D](host_interop.md) — Binding Lua and Python host APIs,
+* [Host interop and Love2D](host_interop.md) — Binding Lua and Python host APIs,
   source maps, and `--dev` live hot-reloading.
 * [AI agents and human readability](ai_agents.md) — Explicit syntax,
   `sapphire check --json`, and honest trade-offs for agent workflows.

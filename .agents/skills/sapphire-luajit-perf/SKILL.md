@@ -45,7 +45,7 @@ or runtime preambles in `sapphire/code_gen/`.
   + `if` blocks in Lua and walrus/straight-line forms in Python.
 * **Zero-copy source idioms**: Keep hot `.sp` loops copy-free via
   `if var v ?= map.get(k)`, scoped `var` local borrows (`var x = arr[i]` /
-  `var x = map.get(k)`), `for var v in arr`, `for k, var v in map`, and
+  `var x = map.get(k)`), `for var v in arr`, `for var k, v in map`, and
   `for k, _ in map` (instead of `.keys()` snapshot arrays or copy-out /
   write-back).
 * **Shared Lua metatables and direct Python `__dict__`**: Prototype, CoW
@@ -79,24 +79,34 @@ or runtime preambles in `sapphire/code_gen/`.
   `for` statements rather than allocating closure/table iterators (reserving
   `_SP_RT._sapphire_range` for first-class `Range` values), and keep
   `_SP_RT._sapphire_iter_array` / `_SP_RT._sapphire_iter_map` stateless.
-* **Singleton `_G._SP_RT` and structural metatable flags**: Always cache
-  `_SP_RT` in `_G._SP_RT` across both `_sp_load_runtime()` and inline
-  `LUA_RUNTIME_PREAMBLE` so all modules share identical function prototypes for
-  LuaJIT trace sharing, and check `mt.__is_cow` / `mt.__is_arena` /
-  `mt.__is_some` rather than module-local metatable identity.
-* **Zero `FNEW` in eval-order, lambda, and sort paths**: Lift
-  `requires_eval_order_temps` calls/struct literals into straight-line `local`
-  temps in `lua_stmt_lifting.py`, hoist non-capturing lambdas inside functions
-  and methods to module-scope `_sp_fn_<N>` locals, and call comparators
-  directly via `_stable_sort_cmp` without wrapper closures.
-* **Unboxed table/struct `var` parameters**: Only box `var` parameters in Lua
-  that are primitives/optionals/traits/protos, directly reassigned/moved/captured,
-  or cross an indirect/trait ABI boundary; pass non-reassigned table/struct
-  `var` parameters directly by reference.
-* **Specialized composite `Struct._copy` & local `_SP_RT` caching**: Emit
-  field-wise `Struct._copy(v)` for acyclic composite structs (no `seen = {}`
-  or `pairs()`), cache hot `_SP_RT` helpers (>= 3 uses) as module-level locals,
-  and elide vararg `Struct.init(...)` for non-exported internal structs.
+* **Runtime singletons and structural metatable flags**: Always cache `_SP_RT`
+  in `_G._SP_RT` across both `_sp_load_runtime()` and inline
+  `LUA_RUNTIME_PREAMBLE` so all Lua modules share identical function prototypes
+  for LuaJIT trace sharing, and check `mt.__is_cow` / `mt.__is_arena` /
+  `mt.__is_some` rather than module-local metatable identity. In Python,
+  `python_runtime.py` mirrors this via
+  `sys.modules["_sapphire_runtime_singleton_"]` so standalone modules share
+  identical runtime classes and sentinels.
+* **Shared lowering analysis (`BaseTranspilerLoweringMixin`)**: Both
+  `LuaTranspiler` and `PythonTranspiler` inherit
+  `sapphire/code_gen/base_transpiler_lowering.py` for:
+  * **Zero `FNEW` in eval-order, lambda, and sort paths**: Lift
+    `requires_eval_order_temps` calls/struct literals into straight-line `local`
+    temps in `lua_stmt_lifting.py`, hoist non-capturing lambdas inside functions
+    and methods to module-scope `_sp_fn_<N>` bindings in both Lua and Python,
+    and call comparators directly via `_stable_sort_cmp` without wrapper
+    closures.
+  * **Unboxed container `var` parameters**: Only box `var` parameters in Lua
+    and Python that are primitives/optionals/traits/protos, directly
+    reassigned/moved/captured, or cross an indirect/trait ABI boundary; pass
+    non-reassigned container `var` parameters (structs, arrays, maps) directly
+    by reference.
+  * **Specialized composite struct copy & local `_SP_RT` caching**: Emit
+    field-wise `Struct._copy(v)` (Lua) / `Struct._sp_copy(v)` (Python) for
+    acyclic composite structs using `FieldCopyStrategy` (no `seen = {}` or
+    reflective traversal), cache hot `_SP_RT` helpers (>= 3 uses) as
+    module-level locals in Lua, and elide vararg `Struct.init(...)` for
+    non-exported internal structs.
 
 ## 3. Codegen metadata and edge-case pitfalls
 
@@ -118,10 +128,11 @@ or runtime preambles in `sapphire/code_gen/`.
 * Remove superseded emitter helpers and unused imports immediately when
   refactoring codegen paths so uncovered legacy branches do not trip the 93%
   Python statement+branch coverage gate.
-* **Lambda hoisting free-variable check**: `ClosureCaptures.read`/`mutated`
-  does not record immutable primitive captures (such as outer `int`/`float`
-  parameters). Always run an AST free-variable scan against
-  `_module_top_level_names` before hoisting a `LambdaNode` to module scope.
+* **Lambda hoisting capture check**: `ClosureCaptures` tracks `read`,
+  `mutated`, and `value_reads` (exposing `has_local_captures`).
+  `BaseTranspilerLoweringMixin._can_hoist_lambda()` uses
+  `ClosureCaptures.has_local_captures` and `stack_borrow_symbols` as the single
+  source of truth before hoisting a `LambdaNode` to module scope.
 * **Cross-module `StructMethod` ABI purity & `__init__`**: Any cross-module
   calling-convention optimization (such as unboxing non-reassigned table `var`
   parameters) must depend solely on `method.method_type` and
@@ -129,9 +140,10 @@ or runtime preambles in `sapphire/code_gen/`.
   never on the caller's `SemanticContext.call_resolutions`. Always exclude
   `__init__` (`_init_sapphire`), since `Struct._new` and `: Base(...)` require
   the uniform boxed ABI.
-* **Function-depth tracking in `LuaTranspiler`**: `visit_FuncDeclNode` and
-  `_visit_ImplMemberNode_for_struct` do not call `scoped_function_state()`
-  (only `visit_LambdaNode` does); update per-function counters across all three
+* **Function-depth tracking in both transpilers**: `visit_FuncDeclNode` and
+  `_visit_ImplMemberNode_for_struct` in both `LuaTranspiler` and
+  `PythonTranspiler` do not call `scoped_function_state()` (only
+  `visit_LambdaNode` does); update `self._in_function_depth` across all three
   entrypoints.
 
 ## 4. Benchmarking
@@ -141,6 +153,6 @@ and `luajit -jv` trace-abort regressions:
 
 ```bash
 pipenv run python testing/perf/bench_transpilers.py
-pipenv run python testing/perf/bench_transpilers.py --save-baseline
-pipenv run python testing/perf/bench_transpilers.py --compare
+pipenv run python testing/perf/bench_transpilers.py --save-baseline /tmp/perf_base.json
+pipenv run python testing/perf/bench_transpilers.py --compare /tmp/perf_base.json
 ```

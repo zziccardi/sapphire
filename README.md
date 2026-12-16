@@ -31,10 +31,10 @@
 </p>
 
 Sapphire is a statically typed general-purpose programming language that pairs
-**systems-style memory safety** (ownership, call-site borrowing exclusivity,
-RAII, and lexical arenas without lifetime annotations) with the
-**rapid-prototyping ergonomics** of dynamic languages (opt-in prototypal state
-delegation, named arguments, and live hot-reloading).
+**systems-style memory safety** (ownership, scope-bound exclusivity, RAII, and
+lexical arenas without lifetime annotations) with the **rapid-prototyping
+ergonomics** of dynamic languages (opt-in prototypal state delegation, named
+arguments, and live hot-reloading).
 
 Try Sapphire in your browser right now in the
 [interactive playground](https://sapphire-lang.org/playground/),
@@ -148,7 +148,7 @@ func main() {
   property delegation, **copy-on-write (CoW)** isolation for nested references,
   and explicit lexical `Arena` lifetime bounds (`in <arena>`).
 
-### Memory safety, RAII, & ownership
+### Memory safety, RAII, and ownership
 * **Const-ref by default & NLL scoped local borrows**: Non-primitive values
   pass by constant reference by default; mutable parameters require explicit
   `var` (`func update(var target: Entity)`), local `let`/`var` bindings of
@@ -165,7 +165,7 @@ func main() {
   read-only reference-counted sharing (`SharedRef<T>`), cycle-safe weak handles
   (`WeakRef<T>`), and lexically scoped `Arena` teardown.
 
-### Null safety, pattern matching, & expressive ergonomics
+### Null safety, pattern matching, and expressive ergonomics
 * **Zero throwable exceptions**: No `try`/`catch`/`throw` or hidden unwinding.
   Fallibility is explicit via optionals (`T?`), safe chaining (`?.`),
   nil-coalescing (`??`), conditional unwrapping (`if let x ?= opt`), Swift-style
@@ -176,7 +176,7 @@ func main() {
 * **Readable call sites**: Named arguments (`attack(bonus = 10)`), default
   parameter values, and f-string interpolation (`f"{name}: {hp}"`).
 
-### Modules, encapsulation, generics, & coroutines
+### Modules, encapsulation, generics, and coroutines
 * **Explicit modules & construction-contract encapsulation**: Modules declare
   public APIs via `export { ... }` manifests. Structs with `__init__` enforce
   cross-module field encapsulation (mutated only via methods), while structs
@@ -185,9 +185,9 @@ func main() {
   traits, `impl` blocks, and functions (`struct Stack<T>`, `func id<T>`) with
   call-site type inference.
 * **First-class coroutines**: Stackless `Coroutine<T>` generators
-  (`yield expr;`) and `Coroutine` sequencers (`yield;`).
+  (`yield expr;`) and `Coroutine<void>` sequencers (`yield;`).
 
-### Host interop, live hot-reloading, & batteries-included tooling
+### Host interop, live hot-reloading, and batteries-included tooling
 * **Zero-cost host bindings**: Model external host environments (such as
   **Love2D**) with `@extern` globals and `@export("love.update")` callbacks.
 * **Source maps & error demangling**: Emits
@@ -249,7 +249,7 @@ sapphire run samples/overview.sp --dev
 sapphire build samples/love2d_demo.sp -t lua -o main.lua
 
 # Build for release without source map or runtime demangler:
-sapphire build samples/love2d_demo.sp -t lua -o main.lua --no_sourcemap
+sapphire build samples/love2d_demo.sp -t lua -o main.lua --no-sourcemap
 
 # Run transpiled game in Love2D (passing the directory containing `main.lua`):
 love .
@@ -261,11 +261,12 @@ sapphire run samples/love2d_demo.sp -t love2d -o main.lua --dev
 sapphire test
 sapphire test --json
 
-# Inspect parse tree, AST, type-check, or launch the LSP server:
+# Inspect parse tree, AST, type-check, explain error codes, or launch LSP:
 sapphire parse samples/overview.sp
 sapphire dump-ast samples/overview.sp
 sapphire check samples/overview.sp
 sapphire check samples/overview.sp -t lua --json
+sapphire explain E_FROZEN_LVALUE
 sapphire lsp
 ```
 
@@ -275,7 +276,8 @@ sapphire lsp
   [docs/README.md](https://github.com/zziccardi/sapphire/blob/main/docs/README.md))
   including the [quickstart guide](https://sapphire-lang.org/docs/quickstart),
   [core design ideas](https://sapphire-lang.org/docs/design),
-  [host interop & Love2D guide](https://sapphire-lang.org/docs/host-interop),
+  [ownership, borrowing, and arenas](https://sapphire-lang.org/docs/ownership),
+  [host interop and Love2D guide](https://sapphire-lang.org/docs/host-interop),
   [language spec](https://sapphire-lang.org/docs/spec),
   [style guide](https://sapphire-lang.org/docs/style-guide),
   [C++ comparison](https://sapphire-lang.org/compare/cpp),
@@ -287,12 +289,13 @@ sapphire lsp
   [Swift comparison](https://sapphire-lang.org/compare/swift),
   [TypeScript comparison](https://sapphire-lang.org/compare/typescript),
   [compiler architecture](https://sapphire-lang.org/docs/compiler),
-  [roadmap & native backend](https://sapphire-lang.org/docs/roadmap),
+  [roadmap and native backend](https://sapphire-lang.org/docs/roadmap),
+  [proposals and design decisions](https://sapphire-lang.org/docs/proposals),
   [development guide](https://sapphire-lang.org/docs/development),
   [builtins](https://sapphire-lang.org/docs/builtins),
   [standard library](https://sapphire-lang.org/docs/stdlib),
   [testing guide](https://sapphire-lang.org/docs/testing),
-  [AI agents & readability](https://sapphire-lang.org/docs/ai-agents), and
+  [AI agents and readability](https://sapphire-lang.org/docs/ai-agents), and
   [v0.1.0 release notes](https://github.com/zziccardi/sapphire/blob/main/docs/releases/v0.1.0.md).
 * `grammar/`: ANTLR4 grammar specification (`Sapphire.g4`).
 * `samples/`: Example scripts demonstrating core language features (see
@@ -311,14 +314,16 @@ sapphire lsp
     (`type_checker.py`), borrow/aliasing checker (`borrow_checker.py`), arena
     escape checks (`arena_checker.py`), layout & const evaluation
     (`struct_layout_pass.py`, `const_eval.py`), generics
-    (`generics_checker.py`), and static lints (`lints.py`).
+    (`generics_checker.py`), lowering planner (`lowering_planner.py`), and
+    static lints (`lints.py`).
   * `code_gen/`: Transpiler driver (`transpiler.py`), target backend registry
-    (`transpiler_registry.py`), Python generator (`python_transpiler.py`),
+    (`transpiler_registry.py`), shared lowering mixin
+    (`base_transpiler_lowering.py`), Python generator (`python_transpiler.py`),
     Lua 5.1 generator (`lua_transpiler.py`), experimental LLVM IR generator
     (`llvm_transpiler.py`), and source-map generator (`source_map.py`).
   * `lsp/`: Language Server Protocol (LSP) server providing diagnostics,
     autocompletion, hover info, go-to-definition, signature help, document
-    symbols, and semantic tokens.
+    symbols, semantic tokens, and quick-fix code actions.
 * `testing/`: Cross-backend integration and end-to-end tests (`testing/e2e/`),
   diagnostic golden fixtures (`testing/diagnostics/`), benchmarks
   (`testing/perf/`), and shared test utilities (`test_utils.py`).

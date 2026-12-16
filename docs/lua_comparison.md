@@ -5,7 +5,7 @@ examining how their type systems, object models, memory semantics, and error
 handling differ—and why Sapphire pairs static safety with Lua-inspired
 ergonomics.
 
-## 1. Overview & design philosophy
+## 1. Overview and design philosophy
 
 Lua is famous for its small footprint, simple semantics, and expressive
 metatable-based object model. Tables act as arrays, maps, objects, modules, and
@@ -29,11 +29,11 @@ friction points:
 Sapphire preserves Lua's lightweight feel—including first-class coroutines and
 prototypal state delegation—while moving type checking, null safety, mutability
 contracts, and memory scoping to **compile time** (and compiling cleanly to
-readable Lua 5.1 today alongside Python, with a native compiler on the roadmap).
+readable Lua today alongside Python, with a native compiler on the roadmap).
 
 ## 2. Detailed language comparison
 
-### 2.1 Static types & null safety vs. dynamic `nil`
+### 2.1 Static types and null safety vs. dynamic `nil`
 
 In Lua, accessing an undefined field or indexing past an array quietly returns
 `nil`, often causing a crash far away from the real bug (`attempt to index a
@@ -70,7 +70,7 @@ func heal(amount: int, var target_opt: Unit?): bool {
 }
 ```
 
-### 2.2 Structs, traits & delegation vs. metatables
+### 2.2 Structs, traits, and delegation vs. metatables
 
 Lua uses tables plus metatables to emulate classes, interfaces, and
 inheritance. Every method lookup walks `__index` chains dynamically unless
@@ -85,8 +85,9 @@ Sapphire separates **data composition**, **static polymorphism**, and
    zero vtables and no up-casting/slicing
    ([docs/SPEC.md (Static Structural Inheritance)](SPEC.md#static-structural-inheritance)).
 2. **Traits**: `trait Damageable` defines compile-time behavioral contracts
-   dispatched statically via monomorphization or closed tagged unions—no
-   duck-typing surprises at runtime.
+   (checked statically and erased in `0.1` transpilers, with monomorphization
+   and closed tagged unions on the native AOT roadmap)—no duck-typing surprises
+   at runtime.
 3. **Opt-in prototypes (`proto` & `clone`)**: When you actually want
    Lua-style prototype sharing, `proto` gives you typed dynamic field
    delegation with **Copy-on-Write (CoW)** isolation on nested mutations
@@ -119,7 +120,7 @@ func spawn_wave() {
 }  // Arena cleans up base and elite deterministically
 ```
 
-### 2.3 Explicit mutability & aliasing safety
+### 2.3 Explicit mutability and aliasing safety
 
 In Lua, every table passed to a function is a mutable reference. Reading a call
 like `resolve_combat(attacker, defender)` gives no guarantee about which
@@ -132,13 +133,14 @@ In Sapphire:
 * Functions that mutate a parameter must mark it with `var`
   (`func attack(attacker: Unit, var defender: Unit)`), and mutating methods
   must be declared `var func`.
-* Compile-time **call-site exclusivity** rejects aliasing conflicts such as
+* Compile-time **scope-bound exclusivity** rejects aliasing conflicts such as
   passing the same mutable variable to two conflicting parameters in one call
+  and freezes sources while NLL scoped local borrows are live
   ([docs/SPEC.md (Scope-Bound Aliasing Rules)](SPEC.md#scope-bound-aliasing-rules-call-site-reference-exclusivity)).
 * Collections are frozen during `for-in` iteration, preventing subtle table
   mutation bugs mid-loop.
 
-### 2.4 Memory model & deterministic cleanup
+### 2.4 Memory model and deterministic cleanup
 
 Lua relies exclusively on tracing garbage collection. Cleanup hooks (`__gc`)
 run on the collector's schedule rather than when a scope ends, and short-lived
@@ -152,11 +154,14 @@ Sapphire uses a stack-first model with deterministic lifetimes:
 * **Explicit `Arena` scopes**: Dynamic `proto` objects allocate into a lexical
   `Arena` and are bulk-freed when the arena exits scope, with compile-time
   escape checking preventing dangling references.
-* **Explicit ownership (`move`)**: Move-only resources (`Ref<T>`, `Arena`,
-  `Coroutine<T>`, structs with `__del__()`) require explicit `move`, catching
-  use-after-move at compile time.
+* **Explicit ownership (`move` and `copy`) & smart heap references**: Owned
+  non-RAII locals implicitly move into owning sinks, independent duplicates
+  require explicit `copy`, move-only resources (`Ref<T>`, `Arena`,
+  `Coroutine<T>`, structs with `__del__()`) require explicit `move`, and
+  deeply immutable `SharedRef<T>` / `WeakRef<T>` handle shared heap topologies
+  without cycles.
 
-### 2.5 Arrays, maps, indexing & pattern matching
+### 2.5 Arrays, maps, indexing, and pattern matching
 
 Lua unifies arrays and dictionaries into a single 1-indexed `table` type, where
 `#t` has subtle behavior when holes (`nil`) exist.
@@ -194,7 +199,7 @@ Sapphire provides statically typed stackless `Coroutine<T>` (and
 stack borrows from dangling across a `yield` suspension point
 ([docs/SPEC.md (Coroutines)](SPEC.md#coroutines-coroutinet)).
 
-### 2.7 Module encapsulation & function APIs
+### 2.7 Module encapsulation and function APIs
 
 Lua modules return an ad-hoc table of public values, and optional/named
 arguments are conventionally simulated by allocating an options table on every
@@ -217,12 +222,12 @@ Sapphire provides:
 | **Null handling** | Pervasive `nil` | Explicit `T?`, `guard ?=`, `?.`, `??` |
 | **Object model** | Tables + manual metatables | `struct` delegation, `trait`s, opt-in `proto` |
 | **Mutability** | Tables mutable everywhere | Const-ref default, explicit `var` & `var func` |
-| **Aliasing safety** | Unchecked at compile time | Call-site exclusivity & iteration freezes |
+| **Aliasing safety** | Unchecked at compile time | Scope-bound exclusivity & iteration freezes |
 | **Memory & cleanup** | Tracing GC (`__gc`) | Stack-first RAII (`__del__`) & lexical `Arena`s |
 | **Collections** | Unified 1-indexed `table` | Distinct 0-indexed `[T]` and typed `[K: V]` |
 | **Named arguments** | Options table convention | Native zero-overhead named & default args |
 | **Pattern matching** | `if`/`elseif` chains | Exhaustive `match` over `enum` & optionals |
-| **Coroutines** | Dynamic stackful coroutines | Typed `Coroutine<T>` with borrow checks |
+| **Coroutines** | Dynamic stackful coroutines | Typed `Coroutine<T>` with static escape and RAII checks |
 | **Tooling** | External linters / annotations | Built-in type checker, `@test`, LSP, source maps |
 
 ## 4. When to choose which

@@ -17,9 +17,9 @@ pipenv install --dev
 3. Verify your environment by running the unit and native test suites:
 
 ```bash
-pipenv run test
-pipenv run sapphire test
-pipenv run sapphire test -t lua
+pipenv run test-fast
+pipenv run sapphire test -j 0
+pipenv run sapphire test -t lua -j 0
 ```
 
 ## Making changes
@@ -35,8 +35,9 @@ pipenv run sapphire test -t lua
   python3 tools/vscode-extension/scripts/generate_grammar.py
   ```
 * **Language semantics**: Update [docs/SPEC.md](docs/SPEC.md) (and
-  [docs/builtins.md](docs/builtins.md) or [docs/stdlib.md](docs/stdlib.md) when
-  relevant) whenever language behavior changes.
+  [docs/ownership.md](docs/ownership.md), [docs/builtins.md](docs/builtins.md),
+  or [docs/stdlib.md](docs/stdlib.md) when relevant) whenever language behavior
+  changes.
 * **Markdown style**: Keep lines at or under 80 characters (except URLs), use
   sentence case for headings, and avoid horizontal rules.
 * **Sapphire style**: Follow [docs/style_guide.md](docs/style_guide.md) (2-space
@@ -44,16 +45,16 @@ pipenv run sapphire test -t lua
 
 ## Pre-PR checklist
 
-Run these checks locally before opening a pull request:
+Run these checks locally before opening a pull request (or run
+`pipenv run check-all --full` to cover Python, Web, and VS Code checks in one
+command):
 
 ```bash
 pipenv run lint
 pipenv run typecheck
-pipenv run test          # or `pipenv run test-fast` for parallel local runs
-pipenv run coverage      # statement + branch coverage gate
-pipenv run coverage-lua  # Lua 5.1 stdlib coverage report
-pipenv run sapphire test
-pipenv run sapphire test -t lua
+pipenv run coverage      # parallel unit tests + >=93% statement+branch gate
+pipenv run coverage-lua  # native Lua tests + >=85% Lua stdlib coverage gate
+pipenv run sapphire test -j 0
 pipenv run check-samples
 ```
 

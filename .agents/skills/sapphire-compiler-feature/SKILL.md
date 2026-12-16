@@ -52,7 +52,8 @@ When modifying `grammar/Sapphire.g4`:
   `semantic_context.py`, and focused visitor/checker mixins.
 * Store all semantics-to-codegen metadata in `SemanticContext` (slotted
   records: `CallResolution`, `MemberResolution`, `StructInitializerPlan`,
-  `ClosureCaptures`) rather than monkey-patching AST nodes.
+  `ClosureCaptures`, `ReturnLoweringPlan`, and `GuardLoweringPlan` populated by
+  `lowering_planner.py`) rather than monkey-patching AST nodes.
 * Define stable `ErrorCode` constants in `sapphire/common/error_codes.py`
   and core diagnostic types in `sapphire/common/diagnostics.py` (never
   import `sapphire.cli.*` from parser or semantics modules).
@@ -72,8 +73,10 @@ When modifying `grammar/Sapphire.g4`:
 
 ## 3. Code generation (Python and Lua 5.1)
 
-* Update `sapphire/code_gen/base_transpiler.py` (and `base_transpiler_raii.py`
-  if RAII/layout metadata changes) plus both Python and Lua emitters:
+* Update `sapphire/code_gen/base_transpiler.py` (along with
+  `base_transpiler_lowering.py` for shared lowering analyses and
+  `base_transpiler_raii.py` if RAII/layout metadata changes) plus both Python
+  and Lua emitters:
   * Python: `python_transpiler.py`, `python_expr_emitter.py`,
     `python_stmt_emitter.py`, `python_stmt_lifting.py`,
     `python_control_flow_emitter.py`.
@@ -91,7 +94,7 @@ When modifying `grammar/Sapphire.g4`:
   * Evaluate non-trivial receivers/indices once into temporaries.
   * Apply `_nested_opt_wraps` inside array/map literals as well as
     assignments and returns, and unwrap in `_sapphire_del` / `_sapphire_copy`.
-  * In Lua 5.1, use `_SP_NONE` (`_SP_RT.NONE`) instead of raw `nil` for
+  * In Lua 5.1, use `_SP_NONE` (`_SP_RT._SP_NONE`) instead of raw `nil` for
     Sapphire `none` in tables/arrays/overrides, avoid `a and b or c` when `b`
     can be `false`/`nil`, avoid Lua 5.3+ `math.type` or `//`, and add `+ 0`
     on both branches of integer-returning helpers to normalize `-0.0`.
@@ -125,10 +128,10 @@ When modifying `grammar/Sapphire.g4`:
 
 ## 6. Documentation and verification
 
-* Update `docs/SPEC.md`, `docs/compiler.md`, `docs/builtins.md`,
-  `docs/stdlib.md`, `docs/proposals.md` (for deferred/rejected features), and
-  `.agents/skills/sapphire-lang/SKILL.md` when syntax, semantics, or built-ins
-  change.
+* Update `docs/SPEC.md`, `docs/ownership.md`, `docs/compiler.md`,
+  `docs/builtins.md`, `docs/stdlib.md`, `docs/proposals.md` (for
+  deferred/rejected features), and `.agents/skills/sapphire-lang/SKILL.md` when
+  syntax, semantics, or built-ins change.
 * Run full verification:
 
   ```bash

@@ -29,10 +29,10 @@ through six key pillars:
   completely eliminating virtual-method tables (vtables), pointer-chasing, and
   object-slicing risks. Dynamic prototypal delegation is opt-in and data-only,
   and uses copy-on-write (CoW) to protect prototypes.
-* **Scope-bound memory safety**: Non-primitive types are passed by **constant
-  reference** by default. Call-site reference exclusivity (aliasing rules)
-  eliminates data corruption from unexpected mutations without lifetime
-  annotations or borrow-checker gymnastics.
+* **Scope-bound exclusivity**: Non-primitive types are passed by **constant
+  reference** by default. Call-site reference exclusivity (aliasing rules) and
+  scoped local borrows eliminate data corruption from unexpected mutations
+  lifetime-annotation-free—without Rust-style `'a` syntax.
 * **Deterministic resource management**: Structs support deterministic RAII via
   `__del__()` destructors with return-value optimization (RVO).
   Dynamic prototypes and managed objects reside in explicit, lexically scoped
@@ -86,18 +86,22 @@ runtime execution or dynamic allocations:
 * **Supported constant expressions**:
   * Literal primitive values (`int`, `float`, `bool`, `String`, `none`).
   * Constant unary (`-`, `+`, `!`) and binary operations (`+`, `-`, `*`, `/`,
-    `%`, `&&`, `||`, comparisons) over constant expressions.
+    `%`, `&&`, `||`, comparisons) over constant expressions (division or modulo
+    by zero is rejected at compile time).
   * String interpolation where all interpolated values are constant
     expressions.
   * Ternary expressions (`cond ? a : b`) where condition and branches are
     constant expressions.
-  * Explicit type casts (`as`) on constant expressions (e.g. `10 as float`).
+  * Explicit type casts (`as`) on constant expressions (e.g. `10 as float`;
+    casting non-finite floats such as `Inf` or `NaN` to `int` is rejected at
+    compile time).
   * Enum variants (e.g. `Direction.North`).
   * Homogeneous array and map literals containing only constant expressions.
   * Plain data struct initializers (`Point { x = 0.0, y = 0.0 }`) where fields
     are constant expressions.
-  * Previously declared module-level `let` constants (same-file or imported),
-    which may also be used in struct field and parameter default expressions.
+  * Previously declared module-level `let` constants (same-file or imported)
+    and struct `static let` constants (`StructName.CONST`), which may also be
+    used in struct field and parameter default expressions.
 * **Prohibited at module scope**:
   * Function and method calls (`compute()`).
   * Memory arena allocations (`in my_arena`).
@@ -110,7 +114,7 @@ are supported for file-private state (such as game-loop coordinates), but
 cannot be exported across modules (`export { my_var }` produces a compile-time
 error) to avoid shared mutable state between modules.
 
-## Types, literals, & string interpolation
+## Types, literals, and string interpolation
 
 ### Primitive scalar types
 
@@ -127,7 +131,7 @@ All primitive scalars are passed by value:
 * **`void`**: The semantic unit type designating functions and coroutines that
   return no value (`func f(): void`, `Coroutine<void>`).
 
-### String literals & interpolation
+### String literals and interpolation
 
 Strings are immutable UTF-8 text sequences. Sapphire supports Python-style
 string interpolation using the `f"..."` prefix and binary `+` concatenation:
@@ -150,10 +154,10 @@ string interpolation using the `f"..."` prefix and binary `+` concatenation:
 * **Built-in methods & conversions**: `String.from(value)` converts primitives
   (`int`, `float`, `bool`), enums, or `String` values to `String`. String
   instances provide `.size()`, `.empty()`, `.lower()`, `.upper()`, `.strip()`,
-  `.split()`, `.contains()`, `.find()`, `.slice()`, `.to_int()`, `.to_float()`,
-  and `.to_bool()`. For full method specifications, see
-  [built-in string methods](builtins.md#built-in-methods) and
-  [string operations](builtins.md#operations-and-capabilities).
+  `.split()`, `.contains()`, `.starts_with()`, `.ends_with()`, `.find()`,
+  `.slice()`, `.to_int()`, `.to_float()`, and `.to_bool()`. For full method
+  specifications, see [built-in string methods](builtins.md#built-in-methods)
+  and [string operations](builtins.md#operations-and-capabilities).
 
 ```sapphire
 let name = "Hero";
@@ -163,7 +167,7 @@ let escaped = f"Literal braces: {{count}}";
 let concat = "Greetings, " + name;
 ```
 
-### Collection types & literals
+### Collection types and literals
 
 * **Array literals (`[T]` and fixed-size `[T; N]`)**: Arrays are ordered,
   strongly typed, homogeneous sequences defined as comma-separated values inside
@@ -229,7 +233,7 @@ copies are always explicit while zero-copy borrows and moves stay ergonomic:
   `bool`, `none`), `enum` variants, immutable `String` and `Range`,
   `WeakRef<T>`, arena-backed `proto` handles (1-word pointer into an `Arena`),
   and fixed arrays (`[T; N]`) or optionals (`T?`) of implicitly copyable types
-  duplicate implicitly on assignment at O(1) / fixed cost.
+  duplicate implicitly on assignment at `O(1)` / fixed cost.
 * **All `struct`s, `trait` values, and dynamic collections (`[T]`, `[K: V]`)**:
   Never implicitly copied (regardless of whether a `struct` contains only
   primitive fields):
@@ -334,8 +338,10 @@ conversions:
   `float` (truncating toward zero; casting `NaN`, `±inf`, or any finite float
   outside signed 64-bit integer range `[-2^63, 2^63 - 1]` to `int` raises a
   runtime panic), and `bool`.
-* **Enum conversions**: Static conversion from any enum variant to `int` or
-  `String` (`Direction.North as int` or `DrawMode.Fill as String`).
+* **Enum conversions**: Static conversion from an `int`-backed enum variant to
+  `int` or `String` (`Direction.North as int` or `Direction.North as String`),
+  and from a `String`-backed enum variant to `String` (`DrawMode.Fill as
+  String`). Casting a `String`-backed enum to `int` is rejected at compile time.
 * **Compatible type widening**: Explicit widening between already-compatible
   types (such as `T as T?` or `Struct as Trait`).
 
@@ -624,10 +630,13 @@ generated by `range()`:
     print(String.from(i));
   }
   ```
-* **Mutable loop variables**: Declared with `var`
-  (e.g. `for var item in items`).
+* **Mutable loop variables**: Declared with `var` before the binding list—for
+  example, `for var item in items` (mutates elements of `items` in place) or
+  `for var key, val in map` (key `key` remains immutable while value `val` is
+  mutable in place).
 * **Collection iteration freeze**: While iterating over an `Array` or `Map`
-  (`for item in coll`, `for var item in coll`, `for k, v in map`), the source
+  (`for item in coll`, `for var item in coll`, `for k, v in map`,
+  `for var k, v in map`), the source
   collection path `coll` is statically frozen as an active immutable borrow for
   the entire loop body (aside from in-place element mutation through `for var`).
   Invoking mutating collection methods (`push`, `pop`, `insert`, `remove`,
@@ -636,7 +645,7 @@ generated by `range()`:
   invalidation and `realloc` use-after-free. The same freeze applies inside
   higher-order collection callbacks (`map`, `filter`, `reduce`, `sort`).
 
-#### Loop control statements (`break` & `continue`)
+#### Loop control statements (`break` and `continue`)
 
 * **`break;`**: Immediately terminates the innermost enclosing loop.
 * **`continue;`**: Immediately terminates the current iteration and advances
@@ -646,7 +655,7 @@ generated by `range()`:
 
 ## Functions, closures, and coroutines
 
-### Function declarations & return types
+### Function declarations and return types
 
 Named functions must fully declare parameter types and explicit return types
 using colon syntax:
@@ -709,8 +718,11 @@ Callers have explicit control over parameter mutability and ownership transfer:
   whole-variable reassignments (`target = replacement;`, `count += 1;`)
   propagate back to the caller's binding. The caller retains ownership after
   the call completes. Callers cannot pass immutable `let` constants to `var`
-  parameters, and `var` primitive parameters require an exact invariant type
-  (no implicit `int` to `float` widening).
+  parameters, and mutable `var` parameters and local `var` borrows require
+  **invariant** types (rejecting `int` to `var float`, `int` to `var int?` on
+  lvalues, `[T; N]` to `var [T]`, `[Dog]` to `var [Animal]`, and `[int]` to
+  `var [int?]`), with exceptions only for passing a concrete `var` struct to a
+  `var target: Trait` parameter and fresh rvalues to `var x: T?`.
 * **Ownership transfer (`move`)**: Callers pass `move <identifier>` (e.g.
   `consume(move resource)`). Ownership is transferred into the function, and
   the caller's variable is statically invalidated in the current scope. Moving
@@ -728,7 +740,7 @@ Callers have explicit control over parameter mutability and ownership transfer:
 ### Scope-bound aliasing rules (call-site reference exclusivity)
 
 To guarantee reference safety and eliminate data corruption without lifetime
-annotations, the compiler enforces compile-time **reference exclusivity**:
+annotations, the compiler enforces compile-time **scope-bound exclusivity**:
 
 * **Covered paths**: Evaluated across all reference paths (`String`, `Array`,
   `Map`, `Arena`, and user-defined `struct`, `proto`, and `trait` types) **and**
@@ -776,7 +788,7 @@ execute_interaction(observer = player, target = player);
 player.mutate(other = player);
 ```
 
-### Multiple returns & destructuring
+### Multiple returns and destructuring
 
 Functions can return multiple values separated by commas:
 
@@ -785,7 +797,10 @@ func get_player_status(): int, float, bool {
   return 100, 50.5, true;
 }
 
-let hp, mana, is_alive = get_player_status();
+func main() {
+  let hp, mana, is_alive = get_player_status();
+  print(f"HP={hp}, mana={mana}, alive={is_alive}");
+}
 ```
 
 Multiple return values are unwrapped immediately via destructuring assignments
@@ -898,12 +913,13 @@ func fibonacci(count: int): Coroutine<int> {
   behavior if a suspended coroutine is `.reset()` or dropped before completion.
 * **Yield statements**: `yield <expr>;` suspends execution and yields a value;
   `yield;` suspends execution for void coroutines.
-* **Lifecycle methods**:
+* **Lifecycle methods** (`.step()` and `.reset()` require a mutable `var`
+  coroutine receiver; `.is_done()` is read-only):
   * `.step()`: Advances the coroutine to the next yield or return. Returns `T?`
     for value-producing coroutines (evaluating to `none` once complete), or
-    `none` for void routines.
-  * `.is_done()`: Returns boolean indicating whether routine has terminated.
-  * `.reset()`: Restarts the coroutine from the beginning.
+    `void` for `Coroutine<void>`.
+  * `.is_done()`: Returns `bool` indicating whether the routine has terminated.
+  * `.reset()`: Restarts the coroutine from the beginning (returns `void`).
 
   For further details, see [coroutines](builtins.md#coroutine) in
   `builtins.md`.
@@ -1402,7 +1418,7 @@ struct Stack<T> {
 }
 
 impl Stack<T> {
-  func push(item: T) { /* ... */ }
+  var func push(item: T) { /* ... */ }
 }
 
 trait Container<T> {
@@ -1414,7 +1430,11 @@ func identity<T>(item: T): T {
 }
 ```
 
-### Call-site type inference & explicit arguments
+Note: In `v0.1`, specialized concrete `impl` blocks (such as
+`impl Stack<int> { ... }`) are not supported; `impl` headers must use the
+generic type parameters of the target struct.
+
+### Call-site type inference and explicit arguments
 
 * **Type-argument inference**: Type arguments are contextually inferred from
   arguments: `let x = identity(42);` (inferred as `identity<int>(42)`).
@@ -1432,7 +1452,7 @@ concrete definitions, and emits unboxed concrete definitions for each type.
 Sapphire combines stack allocation, explicit lexical arenas, prototypal state
 delegation, and smart references into a unified memory model.
 
-### Stack-first memory model & deterministic RAII
+### Stack-first memory model and deterministic RAII
 
 1. **Stack allocation by default**: Standard `struct` instances are allocated
    directly on the stack with deterministic LIFO teardown. Destructors
@@ -1468,11 +1488,11 @@ let goblin = Enemy { damage = 10, health = 100 } in level_arena;
   field, reassigning `self.arena` outside `__init__` is prohibited, and the
   `arena` field must be declared before any sibling `proto` fields so LIFO
   field teardown destroys dependent handles before tearing down the `Arena`.
-* **Lexical O(1) bulk teardown (no `proto.__del__`)**: `proto` types cannot
+* **Lexical `O(1)` bulk teardown (no `proto.__del__`)**: `proto` types cannot
   define `__del__()` destructors and cannot contain move-only RAII fields
   (`struct`s with `__del__()`, `Ref<T>`, `Arena`, or `Coroutine<T>`). When an
   `Arena` exits scope or is reassigned, all arena-allocated `proto` blocks are
-  released together in O(1) bulk teardown without running per-proto
+  released together in `O(1)` bulk teardown without running per-proto
   destructors; external OS handles requiring RAII cleanup belong in stack or
   heap `struct`s.
 * **The `in` allocation suffix (`proto`-only)**: Only `proto` literal
@@ -1491,8 +1511,6 @@ values.
 Prototypal inheritance is opt-in and requires the `proto` keyword:
 
 ```sapphire
-var my_arena = Arena();
-
 proto Enemy {
   var damage: int;
   var health: int;
@@ -1505,20 +1523,25 @@ impl Enemy {
   }
 }
 
-// Protos require allocation within an explicit mutable arena
-var base_goblin = Enemy { damage = 10, health = 100 } in my_arena;
+func main() {
+  var my_arena = Arena();
 
-// Or via a static factory accepting `var arena: Arena`
-let scout = Enemy.create(my_arena, damage = 6, health = 40);
+  // Protos require allocation within an explicit mutable arena
+  var base_goblin = Enemy { damage = 10, health = 100 } in my_arena;
 
-// Clones delegate state live to base_goblin
-let elite_goblin = clone base_goblin {
-  self.health = 200;  // Shadowed locally
-};
+  // Or via a static factory accepting `var arena: Arena`
+  let scout = Enemy.create(my_arena, damage = 6, health = 40);
 
-print(String.from(elite_goblin.damage));  // 10 (delegated to base_goblin)
-base_goblin.damage = 15;
-print(String.from(elite_goblin.damage));  // 15 (reflected live)
+  // Clones delegate state live to base_goblin
+  let elite_goblin = clone base_goblin {
+    self.health = 200;  // Shadowed locally
+  };
+
+  print(String.from(scout.damage));         // 6
+  print(String.from(elite_goblin.damage));  // 10 (delegated to base_goblin)
+  base_goblin.damage = 15;
+  print(String.from(elite_goblin.damage));  // 15 (reflected live)
+}
 ```
 
 * **No `__init__` or `__del__` on `proto`**: `proto` types cannot define
@@ -1540,7 +1563,7 @@ Every `proto` instance exposes a read-only `__proto__` property:
 * Standard `struct` instances do not possess prototype tables or a `__proto__`
   property.
 
-#### Copy-on-Write (CoW) state isolation & handle aliasing
+#### Copy-on-Write (CoW) state isolation and handle aliasing
 
 To prevent unexpected cross-instance mutations, mutating a property or element
 along any nested reference path of a cloned `proto` instance (e.g.,
@@ -1583,17 +1606,18 @@ that must outlive lexical scopes, Sapphire provides first-class smart pointers:
   is rejected at compile time. Traits are **heap-safe by default** and checked
   locally: standard traits (including host resource handle traits) may be boxed
   in `Ref<T>` / `SharedRef<T>` without annotation, and cannot be implemented by
-  a `proto` or arena-holding struct. To allow `proto` or arena-backed
-  implementors, annotate the trait with `@arena_safe`; `@arena_safe` traits
-  cannot be boxed in `Ref<T>` / `SharedRef<T>` or escape an arena scope.
-  Unbounded generic type parameters remain rejected.
+  a `proto`, an arena-holding struct, or a struct containing function-typed
+  fields. To allow `proto` or arena-backed implementors, annotate the trait with
+  `@arena_safe`; `@arena_safe` traits cannot be boxed in `Ref<T>` /
+  `SharedRef<T>` or escape an arena scope. Unbounded generic type parameters
+  remain rejected.
 * **Weak observer (`WeakRef<T>`)**: Non-owning reference created via
   `s.downgrade()`. Prevents cycles. Safely upgraded to `SharedRef<T>?` via
   `if let active ?= w.upgrade() { ... }`.
 * **Transparent dereferencing**: Member access (`r.field`) and method calls
   (`r.method()`) automatically dereference to the inner value.
 
-### Arena escape analysis & static safety
+### Arena escape analysis and static safety
 
 The compiler enforces static scope-bound and LIFO escape rules for arenas:
 * **Scope & same-scope LIFO outlives**: An arena-backed reference (or any
@@ -1678,13 +1702,23 @@ func new_image(path: String): Image {
 * **Aliasing & re-exporting**: Symbols can be exported under aliases using `as`,
   and imported symbols can be re-exported via dot paths.
 
+### Type aliases (`let`)
+
+Module-level immutable `let` bindings may bind a type name or imported type path
+as a transparent type alias (for example, `let Vec = math_types.Vector2;` or
+`let LocalAlias = MyStruct;`). Type aliases may be exported through
+`export { ... }`; mutable `var` type aliases are rejected at compile time.
+
 ### Module imports (`import`)
 
 ```sapphire
 import lib.graphics;
 import lib.graphics as gfx;
 
-let img = gfx.new_image("hero.png");
+func main() {
+  let img = gfx.new_image("hero.png");
+  print(f"Handle: {img.handle}");
+}
 ```
 
 ### Transpilation semantics
@@ -1706,7 +1740,7 @@ let img = gfx.new_image("hero.png");
 Sapphire supports native interoperability with scripting host engines (such as
 **Love2D** in Lua 5.1 / LuaJIT environments):
 
-### `@extern` (host variable & module binding)
+### `@extern` (host variable and module binding)
 
 Binds Sapphire variables to external host symbols or host modules provided by
 the runtime environment:
@@ -1730,11 +1764,16 @@ var py_math: PyMath;
 
 * **Global callback export**: `@export("love.update") func update(dt: float)`
   emits direct global callback paths (e.g. `function love.update(dt) ... end`).
+  Concrete, non-optional mutable container `var` parameters (non-proto `struct`,
+  `[T]`, `[K: V]`) are permitted when mutated in place without reassigning the
+  parameter binding (for example, `@export("love.conf") func conf(var t:
+  LoveConfig)`); primitive, optional, generic, or reassigned `var` parameters
+  are rejected because host callers do not supply Sapphire reference boxes.
 * **Trait method aliasing**: `@export("native_name")` placed on a trait method
   configures the transpiler to emit `native_name` instead of the Sapphire
   method identifier.
 
-### Trait-based host interfaces & resource handles
+### Trait-based host interfaces and resource handles
 
 External host APIs are defined cleanly using traits:
 
@@ -1773,15 +1812,30 @@ Sapphire provides development file watching via `sapphire run --dev` (and
   incrementally re-transpiles changed `.sp` files and restarts the child
   process automatically.
 
-### Compiler diagnostics, error codes & semantic lints
+### Compiler diagnostics, error codes, and semantic lints
 
 `sapphire check` (and `--json` mode) emits structured diagnostics carrying
-stable `ErrorCode` identifiers (defined in `sapphire/common/error_codes.py`)
-alongside non-fatal semantic lint warnings—including redundant
-`if`/`guard map.contains(k)` followed by `map[k]`/`.get(k)` (prefer
-`if let v ?= map.get(k)`), silently discarded optional (`T?`) expression
-results (suppressible with `let _ = ...;`), and unidiomatic equality assertions
-inside `std.testing` (`expect_true(a == b)` -> `expect_eq(a, b)`).
+stable `ErrorCode` identifiers (defined in `sapphire/common/error_codes.py` and
+inspectable via `sapphire explain`) alongside non-fatal semantic lint warnings:
+
+* **Double map lookup**: `if`/`guard map.contains(k)` followed by `map[k]` or
+  `map.get(k)` (prefer `if let v ?= map.get(k)` or `guard let v ?= map.get(k)`).
+* **Discarded optional result**: Expression statements returning `T?` whose
+  value is silently ignored (suppressible with `let _ = ...;`; `.pop()`,
+  `.remove()`, and `Coroutine.step()` are intentionally exempt).
+* **Coalesce-copy-and-writeback**: `var row = map.get(k) ?? {}; ... map[k] =
+  row;` (prefer `if var row ?= map.get(k)`).
+* **Unaliased copy-out and write-back**: `var p = copy slot; ... slot = p;`
+  (prefer direct mutation or a scoped mutable borrow).
+* **Allocating `.keys()` / `.values()` loops**: `for k in map.keys()` or
+  `for v in map.values()` without mutating `map` (prefer `for k, _ in map` or
+  `for _, v in map`).
+* **Non-fatal test size check before indexing**: `expect_eq(arr.size(), ...)` /
+  `expect_true(!arr.empty())` before indexing `arr[i]` in tests (prefer fatal
+  `assert_*` so out-of-bounds indexing does not crash after a soft failure).
+* **Unidiomatic testing equality assertions**: `assert_true(a == b)` or
+  `expect_false(x == none)` in `std.testing` (prefer `*_eq`, `*_ne`, `*_none`,
+  or `*_not_none`).
 
 ## Normative vs. backend-defined semantics
 
@@ -1831,7 +1885,7 @@ Every conforming Sapphire backend must implement the following identically:
   subscript assignments (`arr[i()] = val()`) evaluate strictly left-to-right.
 * **Deterministic teardown & CoW isolation**: Struct `__del__` destructors and
   lexical `Arena`s run in reverse declaration (LIFO) order on every scope exit
-  (with O(1) bulk arena release and no `proto.__del__()`), and nested
+  (with `O(1)` bulk arena release and no `proto.__del__()`), and nested
   mutations on cloned `proto` instances trigger recursive path-copying CoW.
 * **Modular `@arena_safe` traits**: Traits are heap-safe by default; only
   `@arena_safe` traits may be implemented by `proto` or arena-holding structs,
