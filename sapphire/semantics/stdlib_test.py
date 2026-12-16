@@ -901,8 +901,12 @@ class TestStdlibModules(unittest.TestCase):
       local nan = 0 / 0
       assert(m.min(nan, 3.0) == 3.0)
       assert(m.max(nan, 3.0) == 3.0)
-      assert(m.pow(-0.0, -3.0) == -math.huge)
-      assert(m.pow(-0.0, -2.0) == math.huge)
+      -- Compute -0.0 at runtime: PUC-Rio Lua 5.1 deduplicates constant-folded
+      -- -0.0 with an existing 0.0 slot in the chunk constant table.
+      local z = 0.0
+      local neg_zero = -z
+      assert(m.pow(neg_zero, -3.0) == -math.huge)
+      assert(m.pow(neg_zero, -2.0) == math.huge)
       assert(not pcall(m.ceil, 9223372036854775808.0))
       assert(not pcall(m.floor, -1e30))
       assert(not pcall(m.ceil, nan))
