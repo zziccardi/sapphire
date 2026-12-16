@@ -456,7 +456,7 @@ class CollectionChecker(CollectionArrayMixin):
     return ret_t
 
   @staticmethod
-  def check_map_method_call(checker: Any, node: CallNode) -> Type | None:
+  def check_map_method_call(checker: Any, node: CallNode) -> Type | None:  # noqa: C901
     """Validates a call to a builtin Map method and returns its return Type."""
     m_res = checker.context.get_member(node.callee)
     if m_res is None:

@@ -97,7 +97,7 @@ class TestDiagnostics(unittest.TestCase):
 
       # Test open() raising OSError after clearing cache
       _read_file_lines_cached.cache_clear()
-      with patch("builtins.open", side_effect=PermissionError("Denied")):
+      with patch("pathlib.Path.open", side_effect=PermissionError("Denied")):
         self.assertIsNone(get_source_line(1, file_path=temp_path))
     finally:
       if os.path.exists(temp_path):

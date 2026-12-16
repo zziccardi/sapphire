@@ -16,8 +16,9 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
 
-_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+_REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 _SEARCH_ROOTS = ("sapphire", "testing", "tools")
 
 # Known long-running integration/matrix test modules scheduled first (LPT) so
@@ -42,9 +43,10 @@ _HEAVY_RANK = {path: idx for idx, path in enumerate(_HEAVY_TEST_MODULES)}
 
 def _discover_test_files() -> list[str]:
   files: list[str] = []
+  self_file = Path(__file__).resolve()
   for rel_root in _SEARCH_ROOTS:
-    abs_root = os.path.join(_REPO_ROOT, rel_root)
-    if not os.path.isdir(abs_root):
+    abs_root = Path(_REPO_ROOT) / rel_root
+    if not abs_root.is_dir():
       continue
     for root, dirs, names in os.walk(abs_root):
       dirs[:] = [
@@ -52,8 +54,8 @@ def _discover_test_files() -> list[str]:
       ]
       for name in sorted(names):
         if name.endswith("_test.py"):
-          full_path = os.path.abspath(os.path.join(root, name))
-          if full_path == os.path.abspath(__file__):
+          full_path = (Path(root) / name).resolve()
+          if full_path == self_file:
             continue
           files.append(os.path.relpath(full_path, _REPO_ROOT))
   files.sort()
@@ -112,9 +114,9 @@ def _finalize_coverage(
   generate_html: bool = False,
 ) -> int:
   """Combines parallel coverage shards and emits the summary report."""
-  root_cov = os.path.join(_REPO_ROOT, ".coverage")
-  if os.path.exists(root_cov):
-    os.remove(root_cov)
+  root_cov = Path(_REPO_ROOT) / ".coverage"
+  if root_cov.exists():
+    root_cov.unlink()
 
   combine = subprocess.run(
     [sys.executable, "-m", "coverage", "combine", cov_dir],
@@ -179,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
   cov_data_file: str | None = None
   if args.coverage:
     cov_tmp = tempfile.TemporaryDirectory(prefix="sapphire_cov_")
-    cov_data_file = os.path.join(cov_tmp.name, ".coverage")
+    cov_data_file = str(Path(cov_tmp.name) / ".coverage")
 
   workers = (os.cpu_count() or 1) if args.jobs <= 0 else args.jobs
 

@@ -207,7 +207,7 @@ class ExprVisitorMixin(LambdaAndInitMixin):
       and left == right
     )
 
-  def visit_BinaryOpNode(self, node: BinaryOpNode) -> Type:
+  def visit_BinaryOpNode(self, node: BinaryOpNode) -> Type:  # noqa: C901
     left = self.visit(node.left)
     right = self.visit(node.right)
     if isinstance(left, ErrorType) or isinstance(right, ErrorType):

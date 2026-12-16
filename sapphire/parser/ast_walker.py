@@ -89,7 +89,7 @@ class ScopedASTWalker[ScopeState]:
     """Handles non-scoping AST nodes; defaults to walking all children."""
     self.walk_children(node, state)
 
-  def walk(
+  def walk(  # noqa: C901
     self, node: ASTNode | list[Any] | tuple[Any, ...] | None, state: ScopeState
   ) -> None:
     """Walks *node* while maintaining Sapphire lexical scoping invariants."""

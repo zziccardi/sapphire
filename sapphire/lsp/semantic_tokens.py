@@ -7,6 +7,7 @@ by the Language Server Protocol.
 """
 import os
 from dataclasses import fields as dataclass_fields
+from pathlib import Path
 from typing import Any, override
 
 from sapphire.parser.ast import ASTNode, DeclNode, SourceSpan
@@ -234,9 +235,9 @@ class SemanticTokensTypeChecker(TypeChecker):
   ) -> list[str] | None:
     if rel_file_path is None:
       return doc_lines
-    norm_rel = os.path.normcase(os.path.abspath(rel_file_path))
+    norm_rel = os.path.normcase(str(Path(rel_file_path).resolve()))
     if self.source_file_path is not None and norm_rel == os.path.normcase(
-      os.path.abspath(self.source_file_path)
+      str(Path(self.source_file_path).resolve())
     ):
       return doc_lines
     if norm_rel in self._related_file_lines_cache:
@@ -244,12 +245,12 @@ class SemanticTokensTypeChecker(TypeChecker):
     overrides = getattr(self, "source_overrides", None)
     if isinstance(overrides, dict):
       for path_key, text in overrides.items():
-        if os.path.normcase(os.path.abspath(path_key)) == norm_rel:
+        if os.path.normcase(str(Path(path_key).resolve())) == norm_rel:
           lines = text.splitlines()
           self._related_file_lines_cache[norm_rel] = lines
           return lines
     try:
-      with open(rel_file_path, encoding="utf-8") as fh:
+      with Path(rel_file_path).open(encoding="utf-8") as fh:
         lines = fh.read().splitlines()
     except OSError:
       lines = None

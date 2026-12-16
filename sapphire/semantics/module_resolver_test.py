@@ -100,9 +100,9 @@ class ModuleResolverTest(unittest.TestCase):
     """Verifies fallback to sys.prefix paths when local repo lib is absent."""
     prefix_lib = os.path.join(self.base_dir, "prefix_lib")
     os.makedirs(prefix_lib, exist_ok=True)
-    with patch("os.path.isdir") as mock_isdir:
+    with patch("pathlib.Path.is_dir", autospec=True) as mock_isdir:
       def isdir_side_effect(path):
-        return path == os.path.join(sys.prefix, "lib", "sapphire")
+        return str(path) == os.path.join(sys.prefix, "lib", "sapphire")
       mock_isdir.side_effect = isdir_side_effect
       with patch.dict(os.environ, {}, clear=True):
         with patch("importlib.util.find_spec", return_value=None):
@@ -137,9 +137,9 @@ class ModuleResolverTest(unittest.TestCase):
     mock_spec.origin = fake_std_init
 
     def isdir_side_effect(path):
-      return path == fake_lib
+      return str(path) == fake_lib
 
-    with patch("os.path.isdir", side_effect=isdir_side_effect):
+    with patch("pathlib.Path.is_dir", autospec=True, side_effect=isdir_side_effect):
       with patch.dict(os.environ, {}, clear=True):
         with patch("importlib.util.find_spec", return_value=mock_spec):
           self.assertEqual(find_sapphire_lib_dir(), os.path.abspath(fake_lib))
@@ -154,16 +154,16 @@ class ModuleResolverTest(unittest.TestCase):
     mock_spec.submodule_search_locations = [fake_std_dir]
 
     def isdir_side_effect(path):
-      return path == fake_lib
+      return str(path) == fake_lib
 
-    with patch("os.path.isdir", side_effect=isdir_side_effect):
+    with patch("pathlib.Path.is_dir", autospec=True, side_effect=isdir_side_effect):
       with patch.dict(os.environ, {}, clear=True):
         with patch("importlib.util.find_spec", return_value=mock_spec):
           self.assertEqual(find_sapphire_lib_dir(), os.path.abspath(fake_lib))
 
   def test_find_sapphire_lib_dir_none_when_unavailable(self):
     """Verifies None is returned when no library directory exists."""
-    with patch("os.path.isdir", return_value=False):
+    with patch("pathlib.Path.is_dir", return_value=False):
       with patch.dict(os.environ, {}, clear=True):
         with patch(
             "importlib.util.find_spec", side_effect=ImportError("no mod")
@@ -172,7 +172,9 @@ class ModuleResolverTest(unittest.TestCase):
 
   def test_resolve_module_path_adds_lib_parent_from_different_cwd(self):
     """Verifies explicit lib.* imports resolve from a different cwd without leaking lib_parent."""
-    with patch("os.getcwd", return_value=self.base_dir):
+    from pathlib import Path
+
+    with patch("pathlib.Path.cwd", return_value=Path(self.base_dir)):
       resolved = resolve_module_path(
           "lib.std.math", source_file_path=self.main_file
       )

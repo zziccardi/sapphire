@@ -1,15 +1,12 @@
 {
-  "module_loc": {
-    "sapphire/cli/test_runner.py": 1750
-  },
+  "module_loc": {},
   "function_loc": {
     "sapphire/cli/sapphire.py:_check_file_recursive": 128,
     "sapphire/cli/sapphire.py:_run_dev_watcher": 84,
     "sapphire/cli/sapphire.py:check_command": 97,
-    "sapphire/cli/sapphire.py:main": 237,
     "sapphire/cli/sapphire.py:run_command": 108,
-    "sapphire/cli/test_runner.py:_emit_lua_suite_tests": 137,
-    "sapphire/cli/test_runner.py:_report_python_test_results": 102,
+    "sapphire/cli/test_lua_harness.py:_emit_lua_suite_tests": 137,
+    "sapphire/cli/test_runner.py:_report_python_test_results": 100,
     "sapphire/cli/test_runner.py:_run_single_sp_file": 89,
     "sapphire/cli/test_runner.py:run_tests": 240,
     "sapphire/cli/test_runner.py:run_tests_lua": 140,

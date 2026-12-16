@@ -169,7 +169,7 @@ class IntrinsicRegistry:
     return decorator
 
   @classmethod
-  def try_emit(cls, target: str, transpiler: Any, node: CallNode) -> bool:
+  def try_emit(cls, target: str, transpiler: Any, node: CallNode) -> bool:  # noqa: C901
     """Attempts to match an intrinsic call and invoke its registered emitter.
 
     Returns True if an intrinsic was handled and emitted, False otherwise.

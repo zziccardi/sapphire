@@ -185,7 +185,7 @@ class TypeChecker(
       sym.symbol_type = strip_dynamic_array_sizes(sym.symbol_type)
       sym = sym.borrow_source_symbol
 
-  def _widen_types(self, t1: Type, t2: Type) -> Type | None:
+  def _widen_types(self, t1: Type, t2: Type) -> Type | None:  # noqa: C901
     """Returns the common widened type for *t1* and *t2*, or None if
     incompatible.
     """

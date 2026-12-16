@@ -3,27 +3,26 @@
 import importlib.util
 import os
 import sys
+from pathlib import Path
 
 
 def find_sapphire_lib_dir() -> str | None:
   """Locates Sapphire standard library across local and installed locations."""
   # 1. Environment variable override
   env_dir = os.environ.get("SAPPHIRE_LIB_DIR")
-  if env_dir and os.path.isdir(env_dir):
-    return os.path.abspath(env_dir)
+  if env_dir and Path(env_dir).is_dir():
+    return str(Path(env_dir).resolve())
 
   # 2. Bundled `sapphire/lib` inside the `sapphire` package
-  curr_dir = os.path.abspath(os.path.dirname(__file__))
-  pkg_root = os.path.abspath(os.path.join(curr_dir, ".."))
-  candidate = os.path.join(pkg_root, "lib")
-  if os.path.isdir(candidate):
-    return candidate
+  pkg_root = Path(__file__).resolve().parent.parent
+  candidate = pkg_root / "lib"
+  if candidate.is_dir():
+    return str(candidate)
 
   # 3. Direct sibling of package root (e.g. legacy repo layout)
-  parent_dir = os.path.dirname(pkg_root)
-  candidate = os.path.join(parent_dir, "lib")
-  if os.path.isdir(candidate):
-    return candidate
+  candidate = pkg_root.parent / "lib"
+  if candidate.is_dir():
+    return str(candidate)
 
   # 4. Importlib module spec lookup for installed sapphire.lib.std
   for spec_name in ("sapphire.lib.std", "lib.std"):
@@ -31,27 +30,26 @@ def find_sapphire_lib_dir() -> str | None:
       spec = importlib.util.find_spec(spec_name)
       if spec:
         if spec.origin:
-          std_dir = os.path.dirname(os.path.abspath(spec.origin))
-          lib_parent = os.path.dirname(std_dir)
-          if os.path.isdir(lib_parent):
-            return lib_parent
+          lib_parent = Path(spec.origin).resolve().parent.parent
+          if lib_parent.is_dir():
+            return str(lib_parent)
         elif spec.submodule_search_locations:
           for loc in spec.submodule_search_locations:
-            lib_parent = os.path.dirname(os.path.abspath(loc))
-            if os.path.isdir(lib_parent):
-              return lib_parent
+            lib_parent = Path(loc).resolve().parent
+            if lib_parent.is_dir():
+              return str(lib_parent)
     except Exception:
       pass
 
   # 5. System prefix installation directories
   prefix_candidates = [
-    os.path.join(sys.prefix, "lib", "sapphire"),
-    os.path.join(sys.prefix, "share", "sapphire", "lib"),
-    os.path.join(sys.prefix, "lib", "sapphire", "lib"),
+    Path(sys.prefix) / "lib" / "sapphire",
+    Path(sys.prefix) / "share" / "sapphire" / "lib",
+    Path(sys.prefix) / "lib" / "sapphire" / "lib",
   ]
-  for candidate in prefix_candidates:
-    if os.path.isdir(candidate):
-      return os.path.abspath(candidate)
+  for cand_path in prefix_candidates:
+    if cand_path.is_dir():
+      return str(cand_path.resolve())
 
   return None
 
@@ -72,9 +70,9 @@ def resolve_module_path(
       if import_path.startswith("lib.")
       else rel_path
     )
-    builtin_candidate = os.path.join(lib_dir, builtin_rel)
-    if os.path.isfile(builtin_candidate):
-      return os.path.abspath(builtin_candidate)
+    builtin_candidate = str(Path(lib_dir) / builtin_rel)
+    if Path(builtin_candidate).is_file():
+      return str(Path(builtin_candidate).resolve())
 
   search_dirs = []
 
@@ -82,21 +80,21 @@ def resolve_module_path(
   #    file's directory root or enclosing package root when import_path
   #    starts with an ancestor directory name)
   if source_file_path:
-    source_dir = os.path.abspath(os.path.dirname(source_file_path))
+    source_dir = str(Path(source_file_path).resolve().parent)
     search_dirs.append(source_dir)
     if "." in import_path:
       top_pkg = import_path.split(".")[0]
       curr = source_dir
-      while curr and curr != os.path.dirname(curr):
-        if os.path.basename(curr) == top_pkg:
-          pkg_root = os.path.dirname(curr)
+      while curr and curr != str(Path(curr).parent):
+        if Path(curr).name == top_pkg:
+          pkg_root = str(Path(curr).parent)
           if pkg_root not in search_dirs:
             search_dirs.append(pkg_root)
           break
-        curr = os.path.dirname(curr)
+        curr = str(Path(curr).parent)
 
   # 2. Search current working directory
-  cwd = os.path.abspath(os.getcwd())
+  cwd = str(Path.cwd().resolve())
   if cwd not in search_dirs:
     search_dirs.append(cwd)
 
@@ -107,17 +105,17 @@ def resolve_module_path(
     search_dirs.append(lib_dir)
 
   for d in search_dirs:
-    candidate = os.path.join(d, rel_path)
-    if os.path.isfile(candidate):
-      return os.path.abspath(candidate)
+    candidate = str(Path(d) / rel_path)
+    if Path(candidate).is_file():
+      return str(Path(candidate).resolve())
 
   # Support explicit `lib.*` qualified imports (e.g. `lib.love2d.enums`,
   # `lib.std.math`) directly within `lib_dir` without exposing `lib_dir`'s
   # parent directory.
   if lib_dir and import_path.startswith("lib."):
     sub_rel = import_path[4:].replace(".", "/") + ".sp"
-    candidate = os.path.join(lib_dir, sub_rel)
-    if os.path.isfile(candidate):
-      return os.path.abspath(candidate)
+    candidate = str(Path(lib_dir) / sub_rel)
+    if Path(candidate).is_file():
+      return str(Path(candidate).resolve())
 
   return None

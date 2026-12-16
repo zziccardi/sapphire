@@ -61,19 +61,20 @@ exclude = [
 [tool.ruff.lint]
 select = [
   "E", "F", "B", "I", "W", "UP",
-  "C4", "FURB", "PERF", "RUF", "C90",
+  "C4", "FURB", "PERF", "PTH", "RUF", "C90",
   "SIM102", "SIM103", "SIM105", "SIM110", "SIM114", "SIM118",
 ]
 
 [tool.ruff.lint.mccabe]
-max-complexity = 25
+max-complexity = 20
 
 [tool.ruff.lint.per-file-ignores]
 # TODO: Address E501 line-length violations in test files.
-"*_test.py" = ["E501", "C901", "PERF401"]
-# Embedded Python/Lua runtime source templates.
-"sapphire/code_gen/python_runtime.py" = ["E501"]
+"*_test.py" = ["E501", "C901", "PERF401", "PTH"]
+# Embedded Python/Lua runtime source templates and std.fs host shim.
+"sapphire/code_gen/python_runtime.py" = ["E501", "PTH"]
 "sapphire/code_gen/lua_runtime*.py" = ["E501"]
+"sapphire/lib/std/fs.py" = ["PTH"]
 # Temporary legacy C901 exemptions removed as Phases 2-6 decompose hotspots.
 "sapphire/cli/test_runner.py" = ["C901"]
 "sapphire/code_gen/base_transpiler_lowering.py" = ["C901"]

@@ -716,7 +716,7 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
       self.loop_destructor_depth.pop()
       self._loop_stack.pop()
 
-  def visit_ForNode(self, node: ForNode) -> None:
+  def visit_ForNode(self, node: ForNode) -> None:  # noqa: C901
     has_continue = _has_continue_node(node.block)
     self._loop_stack.append(has_continue)
     self.loop_destructor_depth.append(len(self.destructor_stack))

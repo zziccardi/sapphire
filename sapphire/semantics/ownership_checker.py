@@ -212,7 +212,7 @@ class OwnershipCheckerMixin(_TypeCheckerBase):
             )
             break
 
-  def _check_value_ownership_transfer(
+  def _check_value_ownership_transfer(  # noqa: C901
     self,
     expr_node: ASTNode | None,
     expr_type: Type,

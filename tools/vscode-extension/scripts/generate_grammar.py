@@ -7,24 +7,22 @@ highlighting in sync with the official language grammar rules.
 """
 
 import json
-import os
 import re
+from pathlib import Path
 
 # Paths relative to the project root
-ROOT_DIR = os.path.abspath(
-  os.path.join(os.path.dirname(__file__), "..", "..", "..")
-)
-GRAMMAR_FILE = os.path.join(ROOT_DIR, "grammar", "Sapphire.g4")
-OUTPUT_DIR = os.path.join(ROOT_DIR, "tools", "vscode-extension", "syntaxes")
-OUTPUT_FILE = os.path.join(OUTPUT_DIR, "sapphire.tmLanguage.json")
+ROOT_DIR = str(Path(__file__).resolve().parent.parent.parent.parent)
+GRAMMAR_FILE = str(Path(ROOT_DIR) / "grammar" / "Sapphire.g4")
+OUTPUT_DIR = str(Path(ROOT_DIR) / "tools" / "vscode-extension" / "syntaxes")
+OUTPUT_FILE = str(Path(OUTPUT_DIR) / "sapphire.tmLanguage.json")
 
 
 def parse_antlr_grammar():
   """Parses Sapphire.g4 to find keyword and literal mappings."""
-  if not os.path.exists(GRAMMAR_FILE):
+  if not Path(GRAMMAR_FILE).exists():
     raise FileNotFoundError(f"ANTLR grammar file not found at: {GRAMMAR_FILE}")
 
-  with open(GRAMMAR_FILE, encoding="utf-8") as f:
+  with Path(GRAMMAR_FILE).open(encoding="utf-8") as f:
     content = f.read()
 
   # Regular expressions to find keyword lexer rules
@@ -245,8 +243,8 @@ def main(quiet: bool = False):
       "scopeName": "source.sp"
   }
 
-  os.makedirs(OUTPUT_DIR, exist_ok=True)
-  with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
+  Path(OUTPUT_DIR).mkdir(parents=True, exist_ok=True)
+  with Path(OUTPUT_FILE).open("w", encoding="utf-8") as f:
     json.dump(tm_grammar, f, indent=2)
     f.write("\n")
 

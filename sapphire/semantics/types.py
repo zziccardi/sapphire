@@ -6,7 +6,7 @@ signatures used by the semantic analyzer and LSP.
 
 from __future__ import annotations
 
-import os
+from pathlib import Path
 from typing import Any, override
 
 
@@ -20,7 +20,7 @@ def _modules_match(m1: str | None, m2: str | None) -> bool:
     return True
   if m1 == "__main__" or m2 == "__main__":
     return False
-  return os.path.abspath(m1) == os.path.abspath(m2)
+  return Path(m1).resolve() == Path(m2).resolve()
 
 
 # ==========================================
@@ -861,7 +861,7 @@ def is_void_or_none_return(t: Any) -> bool:
   )
 
 
-def is_invariant_compatible(src: Type, dst: Type) -> bool:
+def is_invariant_compatible(src: Type, dst: Type) -> bool:  # noqa: C901
   """Returns True if *src* is mutably (invariantly) compatible with *dst*.
 
   Used for ``var`` parameters, mutable local ``var`` borrows, and ``var``

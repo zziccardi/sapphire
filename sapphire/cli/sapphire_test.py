@@ -229,7 +229,7 @@ class SapphireCLITest(unittest.TestCase):
     self.assertIn(os.path.abspath(self.sp_file), files)
 
     # Test OSError handling when reading mtime
-    with patch("os.path.getmtime", side_effect=OSError("Permission denied")):
+    with patch("pathlib.Path.stat", side_effect=OSError("Permission denied")):
       files_err = _collect_sp_watch_files(self.sp_file)
       self.assertEqual(files_err, {})
 
@@ -324,13 +324,13 @@ class SapphireCLITest(unittest.TestCase):
 
     # 2. When shutil.which fails but macOS App bundle exists
     with patch("shutil.which", return_value=None):
-      with patch("os.path.isfile", side_effect=lambda p: p == "/Applications/love.app/Contents/MacOS/love"):
+      with patch("pathlib.Path.is_file", autospec=True, side_effect=lambda p: str(p) == "/Applications/love.app/Contents/MacOS/love"):
         with patch("os.access", return_value=True):
           self.assertEqual(_find_love_binary(), "/Applications/love.app/Contents/MacOS/love")
 
     # 3. When nothing exists
     with patch("shutil.which", return_value=None):
-      with patch("os.path.isfile", return_value=False):
+      with patch("pathlib.Path.is_file", return_value=False):
         self.assertIsNone(_find_love_binary())
 
   def test_find_lua_binary_lookup(self):
@@ -341,13 +341,13 @@ class SapphireCLITest(unittest.TestCase):
 
     # 2. When shutil.which fails but fallback exists
     with patch("shutil.which", return_value=None):
-      with patch("os.path.isfile", side_effect=lambda p: p == "/opt/homebrew/bin/lua"):
+      with patch("pathlib.Path.is_file", autospec=True, side_effect=lambda p: str(p) == "/opt/homebrew/bin/lua"):
         with patch("os.access", return_value=True):
           self.assertEqual(_find_lua_binary(), "/opt/homebrew/bin/lua")
 
     # 3. When nothing exists
     with patch("shutil.which", return_value=None):
-      with patch("os.path.isfile", return_value=False):
+      with patch("pathlib.Path.is_file", return_value=False):
         self.assertIsNone(_find_lua_binary())
 
   def test_run_stdlib_named_file_prefixes_temp_output(self):
@@ -1086,7 +1086,9 @@ class SapphireCLITest(unittest.TestCase):
         os.makedirs(os.path.dirname(bad), exist_ok=True)
         with open(bad, "w", encoding="utf-8") as fh:
           fh.write("func main() {}\n")
-      with patch("os.getcwd", return_value=tmp_dir):
+      from pathlib import Path
+
+      with patch("pathlib.Path.cwd", return_value=Path(tmp_dir)):
         watched = _collect_sp_watch_files(good)
       self.assertIn(os.path.abspath(good), watched)
       for ignored in (".git", ".venv", "node_modules", "build", "dist"):
@@ -1121,8 +1123,9 @@ class SapphireCLITest(unittest.TestCase):
     with (
       patch("shutil.which", return_value=None),
       patch(
-        "os.path.isfile",
-        side_effect=lambda p: p in ("/usr/bin/lua5.1", "/usr/bin/lua"),
+        "pathlib.Path.is_file",
+        autospec=True,
+        side_effect=lambda p: str(p) in ("/usr/bin/lua5.1", "/usr/bin/lua"),
       ),
       patch("os.access", return_value=True),
     ):

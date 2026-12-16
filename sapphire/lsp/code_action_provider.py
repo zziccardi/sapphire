@@ -359,7 +359,7 @@ class CodeActionProvider:
     return actions
 
   @classmethod
-  def _actions_for_diagnostic(
+  def _actions_for_diagnostic(  # noqa: C901
     cls,
     uri: str,
     lines: list[str],

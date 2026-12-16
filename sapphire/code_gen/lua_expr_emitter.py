@@ -247,7 +247,7 @@ class LuaExprMixin(LuaCallMixin):
       name = self._identifier_map.get(node.name, self._mangle_name(node.name))
       self.emit(name)
 
-  def visit_BinaryOpNode(self, node: BinaryOpNode) -> None:
+  def visit_BinaryOpNode(self, node: BinaryOpNode) -> None:  # noqa: C901
     if id(node) in self._lifted_short_circuits:
       self.emit(self._lifted_short_circuits[id(node)])
       return

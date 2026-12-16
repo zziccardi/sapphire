@@ -181,7 +181,7 @@ class LuaCallMixin(_LuaTranspilerBase):
         res.append("nil")
     return res
 
-  def visit_CallNode(self, node: CallNode) -> None:
+  def visit_CallNode(self, node: CallNode) -> None:  # noqa: C901
     if id(node) in self._lifted_multi_calls:
       tbl_var, count = self._lifted_multi_calls[id(node)]
       self.emit(f"_SP_RT._unpack({tbl_var}, 1, {count})")

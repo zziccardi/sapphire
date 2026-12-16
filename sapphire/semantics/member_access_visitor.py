@@ -1,6 +1,6 @@
 """Member-access and module-path resolution visitors for TypeChecker."""
 
-import os
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from sapphire.parser.ast import (
@@ -691,8 +691,8 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
     return not (
       st.defining_module
       and self.source_file_path
-      and os.path.abspath(st.defining_module)
-      == os.path.abspath(self.source_file_path)
+      and str(Path(st.defining_module).resolve())
+      == str(Path(self.source_file_path).resolve())
     )
 
   def _find_encapsulated_field_in_chain(

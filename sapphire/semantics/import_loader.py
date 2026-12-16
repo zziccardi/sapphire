@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import fields as dataclass_fields
+from pathlib import Path
 from typing import Any, ClassVar
 
 from antlr4 import CommonTokenStream, InputStream
@@ -14,7 +15,6 @@ from antlr4 import CommonTokenStream, InputStream
 try:
   from pygls.uris import from_fs_path
 except ImportError:
-  from pathlib import Path
 
   def from_fs_path(path: str) -> str | None:
     return Path(path).resolve().as_uri()
@@ -72,7 +72,7 @@ class ImportLoaderMixin:
     dep_stats = cached_entry[3] if len(cached_entry) > 3 else {}
     for dep_path, (dep_mtime, dep_fsize) in dep_stats.items():
       try:
-        dep_stat = os.stat(dep_path)
+        dep_stat = Path(dep_path).stat()
       except OSError:
         return False
       if dep_stat.st_mtime_ns != dep_mtime or dep_stat.st_size != dep_fsize:
@@ -113,7 +113,7 @@ class ImportLoaderMixin:
     if mod_diagnostics:
       existing_diag_keys = {
         (
-          os.path.abspath(d.file_path) if d.file_path else None,
+          str(Path(d.file_path).resolve()) if d.file_path else None,
           d.line,
           d.column,
           d.code,
@@ -123,7 +123,7 @@ class ImportLoaderMixin:
       }
       for diag in mod_diagnostics:
         key = (
-          os.path.abspath(diag.file_path) if diag.file_path else None,
+          str(Path(diag.file_path).resolve()) if diag.file_path else None,
           diag.line,
           diag.column,
           diag.code,
@@ -375,7 +375,7 @@ class ImportLoaderMixin:
     )
 
   @staticmethod
-  def _check_imported_file(
+  def _check_imported_file(  # noqa: C901
     checker: Any,
     imp: Any,
     target_file: str,
@@ -388,7 +388,7 @@ class ImportLoaderMixin:
     checked_diagnostics: dict[str, list[Diagnostic]] | None = None,
   ) -> None:
     """Parses, typechecks, caches, and extracts exports for *target_file*."""
-    mod_file_path = os.path.abspath(target_file)
+    mod_file_path = str(Path(target_file).resolve())
     mod_sym.file_path = mod_file_path
     is_std_testing = imp.path in (
       "std.testing",
@@ -399,7 +399,7 @@ class ImportLoaderMixin:
     if mod_file_path in active_stack:
       checker._hit_import_cycle = True
       abs_src = (
-        os.path.abspath(checker.source_file_path)
+        str(Path(checker.source_file_path).resolve())
         if checker.source_file_path
         else None
       )
@@ -427,7 +427,7 @@ class ImportLoaderMixin:
     has_overrides = bool(source_overrides)
 
     try:
-      stat_res = os.stat(mod_file_path)
+      stat_res = Path(mod_file_path).stat()
       mtime: int | None = stat_res.st_mtime_ns
       fsize: int | None = stat_res.st_size
     except OSError:
@@ -506,7 +506,7 @@ class ImportLoaderMixin:
       sub_code = override_code
     else:
       try:
-        with open(target_file, encoding="utf-8") as f:
+        with Path(target_file).open(encoding="utf-8") as f:
           sub_code = f.read()
       except OSError as os_err:
         checker.error(
@@ -600,7 +600,7 @@ class ImportLoaderMixin:
     resolved_dep_stats = checker._resolved_dep_stats
 
     src_path = checker.source_file_path
-    abs_src_path = os.path.abspath(src_path) if src_path else None
+    abs_src_path = str(Path(src_path).resolve()) if src_path else None
     added_self = False
     if abs_src_path and abs_src_path not in active_stack:
       active_stack.add(abs_src_path)

@@ -207,8 +207,8 @@ def _preload_module_dependencies(
   for s_decl in ast.imports:
     if s_decl.path:
       mod_path_fs = _resolve_module_path(doc_uri, s_decl.path, ws_root)
-      if mod_path_fs and os.path.isfile(mod_path_fs):
-        abs_mod_path = os.path.abspath(mod_path_fs)
+      if mod_path_fs and Path(mod_path_fs).is_file():
+        abs_mod_path = str(Path(mod_path_fs).resolve())
         mod_uri = from_fs_path(abs_mod_path)
         if not mod_uri:
           continue
@@ -217,7 +217,7 @@ def _preload_module_dependencies(
         if ls.store.is_open(mod_uri) and mod_uri in ls.store.ast_cache:
           continue
         try:
-          stat_res = os.stat(abs_mod_path)
+          stat_res = Path(abs_mod_path).stat()
           mtime_key = (stat_res.st_mtime_ns, stat_res.st_size)
         except OSError:
           mtime_key = None
@@ -227,7 +227,7 @@ def _preload_module_dependencies(
           mtime_key is not None and cached_mtime != mtime_key
         ):
           try:
-            with open(mod_path_fs, encoding="utf-8") as f:
+            with Path(mod_path_fs).open(encoding="utf-8") as f:
               sub_code = f.read()
             sub_stream = InputStream(sub_code)
             sub_lexer = SapphireLexer(sub_stream)
@@ -452,7 +452,7 @@ def validate_source(
           rel_uri = rel_fp
         else:
           try:
-            rel_uri = Path(os.path.abspath(str(rel_fp))).as_uri()
+            rel_uri = Path(str(rel_fp)).resolve().as_uri()
           except Exception:  # pragma: no cover
             rel_uri = doc_uri
         rel_range = Range(

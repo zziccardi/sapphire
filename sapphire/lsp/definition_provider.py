@@ -4,8 +4,8 @@ Finds symbol definitions, declaration locations, imported module targets,
 and struct/trait members from cursor position.
 """
 
-import os
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from lsprotocol.types import (
@@ -78,16 +78,16 @@ def resolve_module_path(
   """
   doc_path = to_fs_path(doc_uri) if doc_uri.startswith("file://") else doc_uri
   res = sem_resolve_module_path(mod_path, source_file_path=doc_path)
-  if res and os.path.isfile(res):
+  if res and Path(res).is_file():
     return res
 
-  doc_dir = os.path.dirname(doc_path) if doc_path else ""
+  doc_dir = str(Path(doc_path).parent) if doc_path else ""
 
   rel_parts = mod_path.split(".")
   candidates = [
-    os.path.join(*rel_parts) + ".sp",
-    os.path.join(*rel_parts, "mod.sp"),
-    os.path.join(*rel_parts, "index.sp"),
+    Path(*rel_parts).with_suffix(".sp"),
+    Path(*rel_parts, "mod.sp"),
+    Path(*rel_parts, "index.sp"),
   ]
 
   search_dirs = [doc_dir]
@@ -104,9 +104,9 @@ def resolve_module_path(
     if not base:
       continue
     for cand in candidates:
-      target = os.path.normpath(os.path.join(base, cand))
-      if os.path.isfile(target):
-        return target
+      target = Path(base) / cand
+      if target.is_file():
+        return str(target.resolve())
 
   return None
 
@@ -353,7 +353,7 @@ class DefinitionProvider:
 
     mod_file_path = mod_sym.file_path
     if mod_file_path:
-      mod_uri = from_fs_path(os.path.abspath(mod_file_path))
+      mod_uri = from_fs_path(str(Path(mod_file_path).resolve()))
       if (
         not target_ast and mod_uri in ls.symbol_table_cache
       ):  # pragma: no cover
@@ -656,7 +656,7 @@ class DefinitionProvider:
     target_fs = resolve_module_path(uri, node.path, ws_root)
     if not target_fs:
       return None
-    target_uri = from_fs_path(os.path.abspath(target_fs))
+    target_uri = from_fs_path(str(Path(target_fs).resolve()))
     if not target_uri:
       return None
     return Location(
@@ -696,7 +696,7 @@ class DefinitionProvider:
       return target_ast
     sym = sym_table.lookup(name)
     if isinstance(sym, ModuleSymbol) and sym.file_path:
-      mod_uri = from_fs_path(os.path.abspath(sym.file_path))
+      mod_uri = from_fs_path(str(Path(sym.file_path).resolve()))
       if mod_uri:
         return Location(
           uri=mod_uri,

@@ -9,8 +9,9 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
-_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+_REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 
 
 @dataclass(slots=True)
@@ -25,9 +26,9 @@ def _resolve_tool(name: str) -> str:
   found = shutil.which(name)
   if found:
     return found
-  sibling = os.path.join(os.path.dirname(sys.executable), name)
-  if os.path.isfile(sibling) and os.access(sibling, os.X_OK):
-    return sibling
+  sibling = Path(sys.executable).parent / name
+  if sibling.is_file() and os.access(sibling, os.X_OK):
+    return str(sibling)
   return name
 
 
@@ -73,25 +74,22 @@ def build_steps(
     )
 
   npm = shutil.which("npm")
-  web_dir = os.path.join(repo_root, "web")
-  if (
-    not skip_web
-    and npm
-    and os.path.isdir(os.path.join(web_dir, "node_modules"))
-  ):
-    steps.append(CheckStep("Web unit tests (vitest)", [npm, "test"], web_dir))
+  root_path = Path(repo_root)
+  web_dir = root_path / "web"
+  if not skip_web and npm and (web_dir / "node_modules").is_dir():
     steps.append(
-      CheckStep("Web check & build (astro)", [npm, "run", "build"], web_dir)
+      CheckStep("Web unit tests (vitest)", [npm, "test"], str(web_dir))
+    )
+    steps.append(
+      CheckStep(
+        "Web check & build (astro)", [npm, "run", "build"], str(web_dir)
+      )
     )
 
-  vsc_dir = os.path.join(repo_root, "tools", "vscode-extension")
-  if (
-    not skip_vscode
-    and npm
-    and os.path.isdir(os.path.join(vsc_dir, "node_modules"))
-  ):
+  vsc_dir = root_path / "tools" / "vscode-extension"
+  if not skip_vscode and npm and (vsc_dir / "node_modules").is_dir():
     steps.append(
-      CheckStep("VS Code extension build & tests", [npm, "test"], vsc_dir)
+      CheckStep("VS Code extension build & tests", [npm, "test"], str(vsc_dir))
     )
 
   return steps

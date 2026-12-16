@@ -56,14 +56,14 @@ class TestGenerateGrammar(unittest.TestCase):
 
   def test_parse_antlr_grammar_missing_file(self):
     """Verifies FileNotFoundError is raised if grammar file is missing."""
-    with patch("os.path.exists", return_value=False):
+    with patch("pathlib.Path.exists", return_value=False):
       with self.assertRaises(FileNotFoundError):
         parse_antlr_grammar()
 
-  @patch("builtins.open", new_callable=mock_open)
-  @patch("os.makedirs")
+  @patch("pathlib.Path.open", new_callable=mock_open)
+  @patch("pathlib.Path.mkdir")
   @patch("generate_grammar.parse_antlr_grammar")
-  def test_main_execution(self, mock_parse, mock_makedirs, mock_file):
+  def test_main_execution(self, mock_parse, mock_mkdir, mock_file):
     """Verifies main executes, creates output directory and writes JSON file."""
     mock_parse.return_value = {
         "control": ["if", "else"],
@@ -73,7 +73,7 @@ class TestGenerateGrammar(unittest.TestCase):
     }
     with suppress_output():
       main()
-    mock_makedirs.assert_called_once()
+    mock_mkdir.assert_called_once()
     mock_file.assert_called_once()
 
   def test_committed_tm_language_matches_antlr_grammar(self):

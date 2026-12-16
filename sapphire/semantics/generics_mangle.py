@@ -10,6 +10,7 @@ import copy
 import hashlib
 import os
 from dataclasses import fields as dataclass_fields
+from pathlib import Path
 from typing import Any
 
 from sapphire.parser.ast import (
@@ -72,7 +73,7 @@ def module_hash(defining_module: str | None) -> str | None:
   if not defining_module or defining_module == "__main__":
     return None
   norm = (
-    os.path.abspath(defining_module)
+    str(Path(defining_module).resolve())
     if (os.sep in defining_module or defining_module.endswith(".sp"))
     else defining_module
   )
