@@ -161,9 +161,14 @@ class TestParallelTestRunner(unittest.TestCase):
     for failing_idx, expected_rc in ((0, 2), (1, 3), (2, 4)):
       call_count = 0
 
-      def fake_run(cmd, cwd=None):
+      def fake_run(
+        cmd,
+        cwd=None,
+        _failing_idx: int = failing_idx,
+        _expected_rc: int = expected_rc,
+      ):
         nonlocal call_count
-        rc = expected_rc if call_count == failing_idx else 0
+        rc = _expected_rc if call_count == _failing_idx else 0
         call_count += 1
         return MagicMock(returncode=rc)
 

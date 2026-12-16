@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
-@dataclass
+@dataclass(slots=True)
 class OutputBuffer:
   """Accumulates emitted source code chunks and tracks indentation level."""
 
@@ -35,7 +35,7 @@ class OutputBuffer:
     return "".join(self.chunks)
 
 
-@dataclass
+@dataclass(slots=True)
 class EmitterState:
   """Shared mutable state for Sapphire transpiler backends."""
 

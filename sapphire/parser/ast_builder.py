@@ -92,15 +92,18 @@ class ASTBuilder(SapphireVisitor):
     if tree is None:
       return None
     node = super().visit(tree)
-    if isinstance(node, ASTNode) and isinstance(tree, ParserRuleContext):
-      if tree.start is not None:
-        node.start_line = tree.start.line
-        node.start_column = tree.start.column
-        if tree.stop is not None:
-          node.end_line = tree.stop.line
-          node.end_column = tree.stop.column + len(tree.stop.text)
-          if node.start_line == node.end_line:
-            node.length = node.end_column - node.start_column
+    if (
+      isinstance(node, ASTNode)
+      and isinstance(tree, ParserRuleContext)
+      and tree.start is not None
+    ):
+      node.start_line = tree.start.line
+      node.start_column = tree.start.column
+      if tree.stop is not None:
+        node.end_line = tree.stop.line
+        node.end_column = tree.stop.column + len(tree.stop.text)
+        if node.start_line == node.end_line:
+          node.length = node.end_column - node.start_column
     return node
 
   def visitProgram(self, ctx: Any) -> ProgramNode:
@@ -223,7 +226,7 @@ class ASTBuilder(SapphireVisitor):
     self, ctx: Any
   ) -> StructDeclNode:
     name = ctx.IDENTIFIER().getText()
-    parent_paths = ctx.identifierPath() if ctx.identifierPath() else []
+    parent_paths = ctx.identifierPath() or []
     parent_names = [p.getText() for p in parent_paths]
     type_params = (
       self.visitTypeParamList(ctx.typeParamList())
@@ -1119,7 +1122,7 @@ class ASTBuilder(SapphireVisitor):
   ) -> LambdaNode:
     params = self.visit(ctx.lambdaParameters())
     return_type = self.visit(ctx.type_()) if ctx.type_() else None
-    body_ctx = ctx.block() if ctx.block() else ctx.expression()
+    body_ctx = ctx.block() or ctx.expression()
     body = self.visit(body_ctx)
     return LambdaNode(params, return_type, body)
 

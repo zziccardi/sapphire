@@ -1,9 +1,9 @@
 {
-  "include": ["sapphire"],
+  "include": ["sapphire", "tools", "testing"],
   "exclude": [
     "sapphire/parser/gen",
     "sapphire/lib",
-    "sapphire/**/*_test.py"
+    "**/*_test.py"
   ],
   "extraPaths": ["."]
 }

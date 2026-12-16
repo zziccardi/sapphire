@@ -382,7 +382,7 @@ class HoverProvider:
         params_lines.append("- `self`")
       else:
         params_lines.append(
-          f"- `{mut_str}{p_name}: {str(p_type)}{default_str}`"
+          f"- `{mut_str}{p_name}: {p_type!s}{default_str}`"
         )
 
     params_section = "\n".join(params_lines)
@@ -391,7 +391,7 @@ class HoverProvider:
       markdown_text += f"\nParameters:\n{params_section}\n"
     else:
       markdown_text += "\nParameters: none\n"
-    markdown_text += f"\nReturns: `{str(node_type.return_type)}`"
+    markdown_text += f"\nReturns: `{node_type.return_type!s}`"
     if node_type.comments:
       markdown_text += f"\n\n{node_type.comments}"
     return markdown_text

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Generates or updates the TextMate grammar for Sapphire in VS Code.
 
-This script parses the ANTLR grammar specification (grammar/Sapphire.g4) to extract
-lexer keywords, literals, and types, keeping the VS Code editor syntax highlighting
-in sync with the official language grammar rules.
+This script parses the ANTLR grammar specification (grammar/Sapphire.g4) to
+extract lexer keywords, literals, and types, keeping the VS Code editor syntax
+highlighting in sync with the official language grammar rules.
 """
 
 import json
@@ -11,7 +11,9 @@ import os
 import re
 
 # Paths relative to the project root
-ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+ROOT_DIR = os.path.abspath(
+  os.path.join(os.path.dirname(__file__), "..", "..", "..")
+)
 GRAMMAR_FILE = os.path.join(ROOT_DIR, "grammar", "Sapphire.g4")
 OUTPUT_DIR = os.path.join(ROOT_DIR, "tools", "vscode-extension", "syntaxes")
 OUTPUT_FILE = os.path.join(OUTPUT_DIR, "sapphire.tmLanguage.json")
@@ -22,7 +24,7 @@ def parse_antlr_grammar():
   if not os.path.exists(GRAMMAR_FILE):
     raise FileNotFoundError(f"ANTLR grammar file not found at: {GRAMMAR_FILE}")
 
-  with open(GRAMMAR_FILE, "r", encoding="utf-8") as f:
+  with open(GRAMMAR_FILE, encoding="utf-8") as f:
     content = f.read()
 
   # Regular expressions to find keyword lexer rules
@@ -118,11 +120,19 @@ def main(quiet: bool = False):
                       "name": "string.interpolated.sapphire",
                       "begin": "(?<![a-zA-Z0-9_])f\"",
                       "beginCaptures": {
-                          "0": {"name": "punctuation.definition.string.begin.sapphire"}
+                          "0": {
+                              "name": (
+                                  "punctuation.definition.string.begin.sapphire"
+                              )
+                          }
                       },
                       "end": "\"",
                       "endCaptures": {
-                          "0": {"name": "punctuation.definition.string.end.sapphire"}
+                          "0": {
+                              "name": (
+                                  "punctuation.definition.string.end.sapphire"
+                              )
+                          }
                       },
                       "patterns": [
                           {
@@ -133,11 +143,21 @@ def main(quiet: bool = False):
                               "name": "meta.interpolation.sapphire",
                               "begin": "\\{",
                               "beginCaptures": {
-                                  "0": {"name": "punctuation.section.interpolation.begin.sapphire"}
+                                  "0": {
+                                      "name": (
+                                          "punctuation.section.interpolation"
+                                          ".begin.sapphire"
+                                      )
+                                  }
                               },
                               "end": "\\}",
                               "endCaptures": {
-                                  "0": {"name": "punctuation.section.interpolation.end.sapphire"}
+                                  "0": {
+                                      "name": (
+                                          "punctuation.section.interpolation"
+                                          ".end.sapphire"
+                                      )
+                                  }
                               },
                               "patterns": [
                                   {"include": "#comments"},

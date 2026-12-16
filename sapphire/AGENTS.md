@@ -100,17 +100,39 @@ For detailed task checklists, load the relevant skill on demand:
 
 ## 3. Python code quality standards
 
-* Target Python `>=3.12` with PEP 585/604 annotations (`list[...]`, `T | None`),
-  2-space indent, and ≤ 80-char lines (`pipenv run lint` + `pipenv run typecheck`).
-  Avoid wildcard imports and import-time `sys.path` mutations.
-* **Typed mixins**: Use `if TYPE_CHECKING:` host base classes
+* **Python 3.12 idioms**: Target Python `>=3.12` (keeping Pyodide v0.27.5 /
+  CPython 3.12 compatibility—no 3.13+ syntax or stdlib). Use
+  `from __future__ import annotations`, PEP 585/604 annotations (`list[...]`,
+  `T | None`, `isinstance(x, A | B)`), PEP 695 generics and `type` aliases,
+  `@typing.override` on subclass overrides, `StrEnum` for string enums,
+  `@dataclass(slots=True)` on all dataclasses, `ClassVar` on mutable class
+  attributes, `match`/`case` for multi-branch AST/symbol dispatch, and
+  `pathlib.Path` for CLI/tooling/module paths. Maintain 2-space indent and
+  ≤ 80-char lines (`pipenv run lint` covers `sapphire/`, `tools/`, and
+  `testing/`; `pipenv run typecheck` checks all non-test modules). Avoid
+  wildcard imports and import-time `sys.path` mutations.
+* **Typed mixins & protocols**: Use `if TYPE_CHECKING:` host base classes
   (`_TypeCheckerBase`, `_PythonTranspilerBase`, `_LuaTranspilerBase`) on root
-  mixins so subclasses inherit them transitively without MRO conflicts.
-* **Module & function size**: Aim for soft maximums of ~1,000 lines per
-  non-test module in `sapphire/` (excluding `sapphire/parser/gen/`), ~50–80
-  lines per helper, and ~80–120 lines per AST visitor. Re-export public symbols
-  from original modules when splitting. Add "why, not what" comments for
-  cross-pass invariants and backend asymmetries.
+  mixins so subclasses inherit them transitively without MRO conflicts. Type
+  static helper passes against `TypeChecker` / narrow `Protocol` interfaces
+  rather than `checker: Any` + `getattr`.
+* **Module, function & complexity guardrails**: Enforced by Ruff `C901` and
+  `tools/code_quality_test.py` (`tools/code_quality_baseline.json` shrinking
+  ratchet):
+  * ≤ ~1,000 LOC soft / 1,100 LOC hard cap per non-test module (excluding
+    `sapphire/parser/gen/` and declarative catalog/runtime templates `ast.py`,
+    `python_runtime.py`, and `lua_runtime_collections.py`). Re-export public
+    symbols from original modules when splitting.
+  * ≤ 80 LOC per helper and ≤ 120 LOC per `visit_*` AST visitor; keep
+    cyclomatic complexity within the Ruff `C901` ceiling.
+  * Reuse shared AST walkers (`iter_child_nodes` / `ScopedASTWalker` once
+    introduced) or `match`/`case` instead of writing new 12+ branch ad-hoc
+    `isinstance` walkers.
+  * Add concise "why, not what" inline `#` comments on nontrivial business
+    logic, cross-pass invariants, and backend asymmetries (every function
+    with ≥ 60 LOC and CC ≥ 12 must include at least one non-directive inline
+    comment). Never cite opaque ticket IDs (e.g. `PYG-1`) without a
+    self-contained explanation of the invariant.
 
 ## 4. Testing & verification standards
 

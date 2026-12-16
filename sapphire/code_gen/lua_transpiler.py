@@ -292,7 +292,7 @@ class LuaTranspiler(
     # 1b. Transpile module imports
     for imp in program.imports:
       self.visit(imp)
-      mod_alias = imp.alias if imp.alias else imp.path.split(".")[-1]
+      mod_alias = imp.alias or imp.path.split(".")[-1]
       self._module_top_level_names.add(mod_alias)
 
     # 2. Collect known struct names and impl block methods
@@ -336,13 +336,11 @@ class LuaTranspiler(
     forward_raw_names: list[str] = []
     extra_top_raw_names: list[str] = []
     if not self.dev_mode:
-      for gdecl in generic_static_structs:
-        forward_raw_names.append(gdecl.name)
+      forward_raw_names.extend(gdecl.name for gdecl in generic_static_structs)
       for decl in struct_decls:
-        if isinstance(decl, StructDeclNode):
-          forward_raw_names.append(decl.name)
-        elif isinstance(decl, TraitDeclNode) and any(
-          m.body is not None for m in decl.members
+        if isinstance(decl, StructDeclNode) or (
+          isinstance(decl, TraitDeclNode)
+          and any(m.body is not None for m in decl.members)
         ):
           forward_raw_names.append(decl.name)
         elif isinstance(decl, EnumDeclNode):
@@ -589,7 +587,7 @@ class LuaTranspiler(
     self.newline()
 
   def visit_ImportStmtNode(self, node: ImportStmtNode) -> None:
-    raw_alias = node.alias if node.alias else node.path.split(".")[-1]
+    raw_alias = node.alias or node.path.split(".")[-1]
     alias_name = self._mangle_name(raw_alias)
     self.imported_modules.add(alias_name)
     if node.path.startswith(("std.", "lib.")):
@@ -635,9 +633,8 @@ class LuaTranspiler(
       default_spec is None
       and len(node.specifiers) == 1
       and not node.specifiers[0].module_prefix
-    ):
-      if node.specifiers[0].symbol in self.known_structs:
-        default_spec = node.specifiers[0]
+    ) and node.specifiers[0].symbol in self.known_structs:
+      default_spec = node.specifiers[0]
 
     if default_spec is not None:
       primary_raw = default_spec.symbol
@@ -760,8 +757,10 @@ class LuaTranspiler(
 
       def _pad_init_args(prefix: list[str], provided: int) -> str:
         args = list(prefix)
-        for i in range(provided, max_opt_len):
-          args.append("_SP_RT._SP_UNSET" if i in opt_def_indices else "nil")
+        args.extend(
+          "_SP_RT._SP_UNSET" if i in opt_def_indices else "nil"
+          for i in range(provided, max_opt_len)
+        )
         return ", ".join(args)
 
       self.newline()
@@ -1806,7 +1805,7 @@ class LuaTranspiler(
 
     self.newline()
     if export_ann:
-      target_path = export_ann.arg if export_ann.arg else fn_name
+      target_path = export_ann.arg or fn_name
       self.emit(f"function {target_path}({sig_params})")
     else:
       self.emit(f"function {fn_sym}({sig_params})")

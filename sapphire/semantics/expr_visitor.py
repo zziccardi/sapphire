@@ -217,13 +217,11 @@ class ExprVisitorMixin(_TypeCheckerBase):
       return True
     if isinstance(left, StringType) and isinstance(right, StringType):
       return True
-    if (
+    return bool(
       isinstance(left, EnumType)
       and isinstance(right, EnumType)
       and left == right
-    ):
-      return True
-    return False
+    )
 
   def visit_BinaryOpNode(self, node: BinaryOpNode) -> Type:
     left = self.visit(node.left)
@@ -505,17 +503,16 @@ class ExprVisitorMixin(_TypeCheckerBase):
           )
         return target_type
 
-    if isinstance(expr_type, StringType):
-      if isinstance(target_type, PrimitiveType) and target_type.name in (
-        "int",
-        "float",
-        "bool",
-      ):
-        self.error(
-          f"Cannot cast 'String' to '{target_type.name}' using 'as'. Use "
-          f"'.to_{target_type.name}()' instance method instead."
-        )
-        return target_type
+    if (
+      isinstance(expr_type, StringType)
+      and isinstance(target_type, PrimitiveType)
+      and target_type.name in ("int", "float", "bool")
+    ):
+      self.error(
+        f"Cannot cast 'String' to '{target_type.name}' using 'as'. Use "
+        f"'.to_{target_type.name}()' instance method instead."
+      )
+      return target_type
 
     if isinstance(expr_type, StructType) and isinstance(
       target_type, StructType

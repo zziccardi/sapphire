@@ -42,6 +42,10 @@ Use this skill when modifying `sapphire/lsp/` or `tools/vscode-extension/`.
 * Deduplicate multi-branch helpers shared across LSP providers (such as
   `resolve_member_chain` between completion and signature help) to keep
   behavior consistent and avoid fragmented branch coverage.
+* Prefer Python `match`/`case` for multi-branch AST/symbol node classification
+  in LSP providers, annotate subclass overrides (`SemanticTokensTypeChecker`,
+  `NormalizedUriDict`) with `@typing.override`, and keep provider helpers
+  within `tools/code_quality_test.py` size and complexity ceilings.
 
 ## 4. VS Code extension (`tools/vscode-extension/`)
 

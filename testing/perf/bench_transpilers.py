@@ -33,7 +33,7 @@ if REPO_ROOT not in sys.path:
 from sapphire.code_gen.transpiler import transpile_file  # noqa: E402
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BenchmarkSpec:
   """Definition of a single Sapphire microbenchmark."""
 
@@ -373,7 +373,9 @@ export { run_bench }
   ),
   BenchmarkSpec(
     name="array_sort_lambda",
-    description="Hoisted non-capturing lambda + closure-free array.sort(by=...)",
+    description=(
+      "Hoisted non-capturing lambda + closure-free array.sort(by=...)"
+    ),
     source="""struct Entry {
   var y: int = 0;
   var x: int = 0;
@@ -388,7 +390,9 @@ func run_bench(): int {
     }
     entries.sort(
       by = (a: Entry, b: Entry) ->
-        a.y != b.y ? (a.y < b.y ? -1 : 1) : (a.x < b.x ? -1 : (a.x > b.x ? 1 : 0)),
+        a.y != b.y
+          ? (a.y < b.y ? -1 : 1)
+          : (a.x < b.x ? -1 : (a.x > b.x ? 1 : 0)),
       in_place = true);
     acc += entries[0].y + entries[15].x;
   }
@@ -447,7 +451,7 @@ export { run_bench }
 )
 
 
-@dataclass
+@dataclass(slots=True)
 class TargetResult:
   """Measured metrics for a single benchmark on one target backend."""
 
@@ -582,7 +586,9 @@ def run_suite(
     shutil.which("luajit") or shutil.which("lua5.1") or shutil.which("lua")
   )
   if "lua" in targets and not luajit_bin:
-    raise RuntimeError("Neither 'luajit', 'lua5.1', nor 'lua' was found on PATH.")
+    raise RuntimeError(
+      "Neither 'luajit', 'lua5.1', nor 'lua' was found on PATH."
+    )
 
   results: dict[str, dict[str, TargetResult]] = {}
   with tempfile.TemporaryDirectory(prefix="sapphire_perf_") as tmp_dir:

@@ -18,11 +18,13 @@ def sqrt(x):
 
 
 def min(a, b):
-  return a if a < b else b
+  # Avoid calling Python's `min` inside `std.math.min` (shadows builtin).
+  return a if a < b else b  # noqa: FURB136
 
 
 def max(a, b):
-  return a if a > b else b
+  # Avoid calling Python's `max` inside `std.math.max` (shadows builtin).
+  return a if a > b else b  # noqa: FURB136
 
 
 def safe_div__int(a, b):
@@ -99,11 +101,14 @@ def _check_i64_float(x, fn_name):
       raise OverflowError(
         f"math.{fn_name}: float out of signed 64-bit int range"
       )
-  elif isinstance(x, int) and not isinstance(x, bool):
-    if x < _I64_MIN_INT or x > _I64_MAX_INT:
-      raise OverflowError(
-        f"math.{fn_name}: integer out of signed 64-bit int range"
-      )
+  elif (
+    isinstance(x, int)
+    and not isinstance(x, bool)
+    and (x < _I64_MIN_INT or x > _I64_MAX_INT)
+  ):
+    raise OverflowError(
+      f"math.{fn_name}: integer out of signed 64-bit int range"
+    )
 
 
 def ceil(x):

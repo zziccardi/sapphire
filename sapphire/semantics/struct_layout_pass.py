@@ -122,7 +122,7 @@ class StructLayoutPass:
                 node=st.ast_decl,
               )
           elif target_st.name not in fully_checked:
-            dfs(target_st, path + [target_st.name])
+            dfs(target_st, [*path, target_st.name])
 
     for st in struct_types:
       if (
@@ -565,24 +565,25 @@ class StructLayoutPass:
       first_proto_field: str | None = None
       has_destructible_proto_field = False
       for field_name, field in st.fields.items():
-        if StructLayoutPass._type_contains_arena(field.field_type):
-          if first_proto_field is not None and (
-            field.is_mutable or has_destructible_proto_field
-          ):
-            field_node = (
-              next(
-                (f for f in st.ast_decl.fields if f.name == field_name),
-                st.ast_decl,
-              )
-              if isinstance(st.ast_decl, StructDeclNode)
-              else None
+        if (
+          StructLayoutPass._type_contains_arena(field.field_type)
+          and first_proto_field is not None
+          and (field.is_mutable or has_destructible_proto_field)
+        ):
+          field_node = (
+            next(
+              (f for f in st.ast_decl.fields if f.name == field_name),
+              st.ast_decl,
             )
-            checker.error(
-              f"In struct '{st.name}', Arena field '{field_name}' must be "
-              f"declared before prototype-referencing field "
-              f"'{first_proto_field}' to ensure safe LIFO teardown.",
-              node=field_node,
-            )
+            if isinstance(st.ast_decl, StructDeclNode)
+            else None
+          )
+          checker.error(
+            f"In struct '{st.name}', Arena field '{field_name}' must be "
+            f"declared before prototype-referencing field "
+            f"'{first_proto_field}' to ensure safe LIFO teardown.",
+            node=field_node,
+          )
         if StructLayoutPass._type_contains_proto(field.field_type):
           if first_proto_field is None:
             first_proto_field = field_name

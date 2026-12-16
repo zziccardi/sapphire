@@ -641,7 +641,7 @@ class TestStdlibModules(unittest.TestCase):
     import std.testing as py_testing
 
     class SlottedPoint:
-      __slots__ = ("x", "y", "_sapphire_disposed_")
+      __slots__ = ("_sapphire_disposed_", "x", "y")
 
       def __init__(self, x: int, y: int):
         self.x = x

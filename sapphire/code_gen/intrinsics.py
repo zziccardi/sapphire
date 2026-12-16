@@ -6,7 +6,7 @@ and Lua backends.
 """
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, ClassVar
 
 from sapphire.parser.ast import (
   ASTNode,
@@ -152,7 +152,9 @@ class IntrinsicRegistry:
   operations.
   """
 
-  _handlers: dict[tuple[str, str, str], Callable[[Any, CallNode], None]] = {}
+  _handlers: ClassVar[
+    dict[tuple[str, str, str], Callable[[Any, CallNode], None]]
+  ] = {}
 
   @classmethod
   def register(cls, category: str, method: str, target: str):

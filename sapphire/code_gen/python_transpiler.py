@@ -151,9 +151,8 @@ class PythonTranspiler(
       if raw_name in self._identifier_map:
         self._identifier_map.pop(raw_name, None)
     self._lexical_scopes[-1].add(raw_name)
-    if self._loop_vars_stack:
-      if py_name not in self._loop_vars_stack[-1]:
-        self._loop_vars_stack[-1].append(py_name)
+    if self._loop_vars_stack and py_name not in self._loop_vars_stack[-1]:
+      self._loop_vars_stack[-1].append(py_name)
     return py_name
 
   def __init__(
@@ -275,9 +274,9 @@ class PythonTranspiler(
     """
     if isinstance(expr, LiteralNode):
       return True
-    if isinstance(expr, UnaryOpNode) and isinstance(expr.expr, LiteralNode):
-      return True
-    return False
+    return bool(
+      isinstance(expr, UnaryOpNode) and isinstance(expr.expr, LiteralNode)
+    )
 
   def _format_param(self, p) -> str:
     pname = self._mangle_name(p.name)
@@ -371,7 +370,7 @@ class PythonTranspiler(
     self._current_struct_name: str | None = None
     for imp in program.imports:
       if imp.path == "std.testing" or imp.path.startswith("std.testing"):
-        self.testing_alias = imp.alias if imp.alias else imp.path.split(".")[-1]
+        self.testing_alias = imp.alias or imp.path.split(".")[-1]
 
     # 1. Imports
     for imp in program.imports:
@@ -537,7 +536,7 @@ class PythonTranspiler(
     self.newline()
 
   def visit_ImportStmtNode(self, node: ImportStmtNode) -> None:
-    raw_alias = node.alias if node.alias else node.path.split(".")[-1]
+    raw_alias = node.alias or node.path.split(".")[-1]
     alias = self._mangle_name(raw_alias)
     if node.path.startswith(("std.", "lib.")):
       if node.alias or "." in node.path or alias != raw_alias:
@@ -1348,9 +1347,12 @@ class PythonTranspiler(
       return any(cls._body_has_coroutine_yield(item) for item in node)
     if isinstance(node, ASTNode):
       for k, v in node.iter_fields():
-        if not k.startswith("_") and isinstance(v, (ASTNode, list)):
-          if cls._body_has_coroutine_yield(v):
-            return True
+        if (
+          not k.startswith("_")
+          and isinstance(v, (ASTNode, list))
+          and cls._body_has_coroutine_yield(v)
+        ):
+          return True
     return False
 
   @classmethod
@@ -1366,9 +1368,12 @@ class PythonTranspiler(
       return any(cls._body_has_return(item) for item in node)
     if isinstance(node, ASTNode):
       for k, v in node.iter_fields():
-        if not k.startswith("_") and isinstance(v, (ASTNode, list)):
-          if cls._body_has_return(v):
-            return True
+        if (
+          not k.startswith("_")
+          and isinstance(v, (ASTNode, list))
+          and cls._body_has_return(v)
+        ):
+          return True
     return False
 
   def _emit_struct_auto_teardown(
@@ -1924,7 +1929,7 @@ class PythonTranspiler(
       self._current_return_types = prev_ret_types
       self._current_coro_yield_type = prev_coro_yield_t
     if export_ann:
-      target_path = export_ann.arg if export_ann.arg else fn_name
+      target_path = export_ann.arg or fn_name
       if "." in target_path:
         self.newline()
         self.emit("try:")

@@ -111,11 +111,14 @@ pipenv run sapphire samples/overview.sp -t lua
   `sapphire test` workspace scans do not traverse installed packages, and key
   virtualenv caches on OS, exact Python version, and `Pipfile` + `Pipfile.lock`.
 * **Pre-Completion Checklist**:
-  * [ ] `pipenv run lint` and `pipenv run typecheck` pass with zero errors (or
-    run `pipenv run check-all` for Python + Web + VS Code together).
-  * [ ] `pipenv run test-fast` (or `pipenv run coverage-ci` when verifying
-    coverage) passes with zero failures, zero errors, and no unexpected
-    skipped tests.
+  * [ ] `pipenv run lint` (`sapphire/`, `tools/`, `testing/`) and
+    `pipenv run typecheck` pass with zero errors (or run `pipenv run check-all`
+    for Python + Web + VS Code together).
+  * [ ] `pipenv run test-fast` (including `tools/code_quality_test.py`) or
+    `pipenv run coverage-ci` passes with zero failures, zero errors, and no
+    unexpected skipped tests.
+  * [ ] New or modified functions stay small, single-purpose, Python 3.12
+    idiomatic, and include "why, not what" inline comments on nontrivial logic.
   * [ ] Affected e2e/integration tests pass across all relevant backends.
   * [ ] Every new or modified `ErrorCode` has an end-to-end `TypeChecker`
     trigger test in `sapphire/common/error_codes_test.py` (not only a synthetic

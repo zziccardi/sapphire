@@ -172,7 +172,7 @@ pipenv run test
 # Parallel per-module runner (used by CI and fast local iteration)
 pipenv run test-fast
 
-# Static lint and type checks (ruff + pyright)
+# Static lint and type checks (ruff + pyright across sapphire/, tools/, testing/)
 pipenv run lint
 pipenv run typecheck
 

@@ -366,10 +366,9 @@ class GenericsChecker:
         if isinstance(s_arg, BasicTypeNode) and not s_arg.type_args:
           impl_map[s_arg.name] = t_node
     elif decl.type_params and len(decl.type_params) == len(type_arg_nodes):
-      for tp_name, t_node in zip(
-        decl.type_params, type_arg_nodes, strict=False
-      ):
-        impl_map[tp_name] = t_node
+      impl_map = dict(
+        zip(decl.type_params, type_arg_nodes, strict=False)
+      )
     return impl_map
 
   @staticmethod

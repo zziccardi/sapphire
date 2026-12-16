@@ -4,8 +4,10 @@ This module defines the Type class hierarchy and built-in method
 signatures used by the semantic analyzer and LSP.
 """
 
+from __future__ import annotations
+
 import os
-from typing import Any, Optional
+from typing import Any
 
 
 def _modules_match(m1: str | None, m2: str | None) -> bool:
@@ -37,7 +39,7 @@ class Type:
     self.defining_module: str | None = None
     self.is_imported: bool = False
 
-  def is_compatible(self, other: "Type") -> bool:
+  def is_compatible(self, other: Type) -> bool:
     """Returns True if self is compatible with other (e.g. for assignment)."""
     if isinstance(other, ErrorType):
       return True
@@ -61,7 +63,7 @@ class Type:
       return self.implements_trait(other)
     return self == other
 
-  def is_invariant_compatible(self, other: "Type") -> bool:
+  def is_invariant_compatible(self, other: Type) -> bool:
     """Returns True if self is mutably (invariantly) compatible with other."""
     return is_invariant_compatible(self, other)
 
@@ -128,9 +130,7 @@ class Type:
         return False
       return self.element_type.is_implicitly_copyable_type(symbol_table, _seen)
     if isinstance(self, StructType):
-      if self.is_prototype:
-        return True
-      return False
+      return bool(self.is_prototype)
     return True
 
   def is_explicitly_copyable_type(
@@ -239,7 +239,7 @@ class Type:
 class ErrorType(Type):
   """Poison sentinel type returned after a semantic error to curb cascades."""
 
-  def is_compatible(self, other: "Type") -> bool:
+  def is_compatible(self, other: Type) -> bool:
     return True
 
   def is_implicitly_copyable_type(
@@ -313,7 +313,7 @@ class VoidType(PrimitiveType):
   def __init__(self) -> None:
     super().__init__("void")
 
-  def is_compatible(self, other: "Type") -> bool:
+  def is_compatible(self, other: Type) -> bool:
     if isinstance(other, ErrorType):
       return True
     return is_void_type(other)
@@ -370,15 +370,15 @@ class FunctionType(Type):
   """
 
   __slots__ = (
-    "param_types",
-    "param_mutabilities",
-    "has_named_params",
-    "param_names",
-    "has_self",
     "extern_name",
+    "has_named_params",
+    "has_self",
+    "is_testing_assertion",
     "num_defaults",
     "param_defaults",
-    "is_testing_assertion",
+    "param_mutabilities",
+    "param_names",
+    "param_types",
     "return_type",
   )
 
@@ -427,7 +427,7 @@ class FunctionType(Type):
     else:
       return [self.return_type]
 
-  def is_compatible(self, other: "Type") -> bool:
+  def is_compatible(self, other: Type) -> bool:
     if isinstance(other, ErrorType):
       return True
     if isinstance(other, OptionalType):
@@ -477,7 +477,7 @@ class FunctionType(Type):
     params_reprs = []
     for idx, t in enumerate(self.param_types):
       if idx < len(self.param_mutabilities) and self.param_mutabilities[idx]:
-        params_reprs.append(f"var {repr(t)}")
+        params_reprs.append(f"var {t!r}")
       else:
         params_reprs.append(repr(t))
     params_str = ", ".join(params_reprs)
@@ -492,13 +492,13 @@ class StructField:
   """Represents a field in a struct."""
 
   __slots__ = (
-    "name",
+    "comments",
     "field_type",
-    "is_mutable",
     "has_default",
     "has_explicit_default",
-    "comments",
+    "is_mutable",
     "is_static",
+    "name",
   )
 
   def __init__(
@@ -524,12 +524,12 @@ class StructMethod:
   """Represents a method in a struct impl block."""
 
   __slots__ = (
-    "name",
+    "ast_decl",
+    "impl_trait_name",
+    "is_trait_default",
     "method_type",
     "modifier",
-    "is_trait_default",
-    "impl_trait_name",
-    "ast_decl",
+    "name",
   )
 
   def __init__(
@@ -558,7 +558,7 @@ class GenericTypeParameter(Type):
     super().__init__()
     self.name = name
 
-  def is_compatible(self, other: "Type") -> bool:
+  def is_compatible(self, other: Type) -> bool:
     if isinstance(other, ErrorType):
       return True
     if isinstance(other, OptionalType):
@@ -578,20 +578,20 @@ class StructType(Type):
   """Represents a user-defined struct type."""
 
   __slots__ = (
-    "name",
-    "parent_types",
     "fields",
-    "static_fields",
-    "methods",
-    "implemented_traits",
-    "implemented_trait_types",
+    "generic_base",
     "implemented_trait_instances",
+    "implemented_trait_types",
+    "implemented_traits",
     "is_cloned",
     "is_prototype",
-    "type_params",
-    "type_args",
-    "generic_base",
+    "methods",
+    "name",
     "parent_names",
+    "parent_types",
+    "static_fields",
+    "type_args",
+    "type_params",
   )
 
   def __init__(
@@ -631,7 +631,7 @@ class StructType(Type):
     self.defining_module = defining_module
     self.is_imported = is_imported
 
-  def add_implemented_trait(self, trait: "TraitType") -> None:
+  def add_implemented_trait(self, trait: TraitType) -> None:
     """Records a trait implementation (preserving generic type arguments)."""
     self.implemented_traits.add(trait.name)
     self.implemented_trait_types[trait.name] = trait
@@ -717,19 +717,19 @@ class StructType(Type):
       return False
     seen.add(self.name)
     for parent in self.parent_types:
-      if isinstance(parent, StructType):
-        if parent.has_custom_copy or parent.ancestor_has_custom_copy(
-          symbol_table, seen
-        ):
-          return True
+      if isinstance(parent, StructType) and (
+        parent.has_custom_copy
+        or parent.ancestor_has_custom_copy(symbol_table, seen)
+      ):
+        return True
     if self.parent_names and symbol_table:
       for p_name in self.parent_names:
         parent = symbol_table.lookup_type(p_name)
-        if isinstance(parent, StructType):
-          if parent.has_custom_copy or parent.ancestor_has_custom_copy(
-            symbol_table, seen
-          ):
-            return True
+        if isinstance(parent, StructType) and (
+          parent.has_custom_copy
+          or parent.ancestor_has_custom_copy(symbol_table, seen)
+        ):
+          return True
     return False
 
   @parent_name.setter
@@ -741,7 +741,7 @@ class StructType(Type):
 
   def has_ancestor(
     self,
-    target: "StructType",
+    target: StructType,
     symbol_table: Any | None = None,
     _seen: set[tuple[str | None, str]] | None = None,
   ) -> bool:
@@ -774,7 +774,7 @@ class StructType(Type):
     name: str,
     symbol_table: Any | None = None,
     _visited: set[int] | None = None,
-  ) -> Optional["StructMethod"]:
+  ) -> StructMethod | None:
     """Look up a method on this struct, falling back to parent structs if
     symbol_table is provided.
     """
@@ -800,7 +800,7 @@ class StructType(Type):
 
   def implements_trait(
     self,
-    trait: "TraitType",
+    trait: TraitType,
     symbol_table: Any | None = None,
     _visited: set[int] | None = None,
   ) -> bool:
@@ -861,14 +861,14 @@ class TraitType(Type):
   """Represents a user-defined trait type."""
 
   __slots__ = (
-    "name",
-    "methods",
     "default_methods",
-    "type_params",
-    "type_args",
     "generic_base",
     "implementors",
     "is_arena_safe",
+    "methods",
+    "name",
+    "type_args",
+    "type_params",
   )
 
   def __init__(
@@ -880,7 +880,7 @@ class TraitType(Type):
     defining_module: str | None = None,
     is_arena_safe: bool = False,
     type_args: list[Type] | None = None,
-    generic_base: Optional["TraitType"] = None,
+    generic_base: TraitType | None = None,
   ):
     super().__init__()
     self.name = name
@@ -896,7 +896,7 @@ class TraitType(Type):
     self.implementors: list[StructType] = []
     self.is_arena_safe: bool = is_arena_safe
 
-  def add_implementor(self, struct_type: "StructType") -> None:
+  def add_implementor(self, struct_type: StructType) -> None:
     """Records a struct or proto that implements this trait."""
     for existing in self.implementors:
       if existing is struct_type or existing == struct_type:
@@ -992,11 +992,9 @@ class NoneType(Type):
   def __eq__(self, other: object) -> bool:
     if isinstance(other, NoneType):
       return True
-    if isinstance(other, PrimitiveType) and other.name == "none":
-      return True
-    return False
+    return bool(isinstance(other, PrimitiveType) and other.name == "none")
 
-  def is_compatible(self, other: "Type") -> bool:
+  def is_compatible(self, other: Type) -> bool:
     if isinstance(other, ErrorType):
       return True
     if isinstance(other, NoneType):
@@ -1022,7 +1020,7 @@ class InferredType(Type):
 
   __slots__ = ()
 
-  def is_compatible(self, other: "Type") -> bool:
+  def is_compatible(self, other: Type) -> bool:
     return True
 
   def __repr__(self) -> str:
@@ -1032,7 +1030,7 @@ class InferredType(Type):
 class ArrayType(Type):
   """Represents an array type (e.g. '[int]' or '[int; 3]')."""
 
-  __slots__ = ("element_type", "size", "is_fixed_size")
+  __slots__ = ("element_type", "is_fixed_size", "size")
 
   def __init__(
     self,
@@ -1047,13 +1045,14 @@ class ArrayType(Type):
       (size is not None) if is_fixed_size is None else is_fixed_size
     )
 
-  def is_compatible(self, other: "Type") -> bool:
+  def is_compatible(self, other: Type) -> bool:
     if isinstance(other, ErrorType):
       return True
     if isinstance(other, ArrayType):
-      if other.is_fixed_size:
-        if not self.is_fixed_size or self.size != other.size:
-          return False
+      if other.is_fixed_size and (
+        not self.is_fixed_size or self.size != other.size
+      ):
+        return False
       # Only an untyped empty array literal (`self`) may wildcard into a
       # non-void target array type; never allow `[int] -> [none]/[void]`.
       if isinstance(self.element_type, NoneType):
@@ -1124,7 +1123,7 @@ class MapType(Type):
     self.key_type = key_type
     self.value_type = value_type
 
-  def is_compatible(self, other: "Type") -> bool:
+  def is_compatible(self, other: Type) -> bool:
     if isinstance(other, ErrorType):
       return True
     if isinstance(other, MapType):
@@ -1170,7 +1169,7 @@ class CoroutineType(Type):
     else:
       self.yield_type = yield_type
 
-  def is_compatible(self, other: "Type") -> bool:
+  def is_compatible(self, other: Type) -> bool:
     if isinstance(other, ErrorType):
       return True
     if isinstance(other, CoroutineType):
@@ -1208,7 +1207,7 @@ class RefType(Type):
     self.inner_type = inner_type
     self.is_move_only = True
 
-  def is_compatible(self, other: "Type") -> bool:
+  def is_compatible(self, other: Type) -> bool:
     if isinstance(other, ErrorType):
       return True
     if isinstance(other, RefType):
@@ -1235,7 +1234,7 @@ class SharedRefType(Type):
     super().__init__()
     self.inner_type = inner_type
 
-  def is_compatible(self, other: "Type") -> bool:
+  def is_compatible(self, other: Type) -> bool:
     if isinstance(other, ErrorType):
       return True
     if isinstance(other, SharedRefType):
@@ -1262,7 +1261,7 @@ class WeakRefType(Type):
     super().__init__()
     self.inner_type = inner_type
 
-  def is_compatible(self, other: "Type") -> bool:
+  def is_compatible(self, other: Type) -> bool:
     if isinstance(other, ErrorType):
       return True
     if isinstance(other, WeakRefType):

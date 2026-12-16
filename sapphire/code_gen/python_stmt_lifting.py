@@ -73,9 +73,10 @@ class PythonStmtLiftingMixin(_PythonTranspilerBase):
       for k, v in node.iter_fields():
         if k.startswith("_"):
           continue
-        if isinstance(v, (ASTNode, list)):
-          if self._contains_liftable_expr(v, include_moves=include_moves):
-            return True
+        if isinstance(v, (ASTNode, list)) and self._contains_liftable_expr(
+          v, include_moves=include_moves
+        ):
+          return True
     return False
 
   def _stmt_contains_match_yield(self, node: Any) -> bool:
@@ -94,9 +95,10 @@ class PythonStmtLiftingMixin(_PythonTranspilerBase):
       for k, v in node.iter_fields():
         if k.startswith("_"):
           continue
-        if isinstance(v, (ASTNode, list)):
-          if self._stmt_contains_match_yield(v):
-            return True
+        if isinstance(v, (ASTNode, list)) and self._stmt_contains_match_yield(
+          v
+        ):
+          return True
     return False
 
   def _arm_needs_done_flag(self, body: Any) -> bool:
@@ -1145,11 +1147,11 @@ class PythonStmtLiftingMixin(_PythonTranspilerBase):
       return
 
     if isinstance(node, LambdaNode):
-      if isinstance(node.body, BlockNode) or self._contains_liftable_expr(
-        node.body
-      ):
-        if id(node) not in self._lifted_lambdas:
-          self._lifted_lambdas[id(node)] = self._emit_lifted_lambda(node)
+      if (
+        isinstance(node.body, BlockNode)
+        or self._contains_liftable_expr(node.body)
+      ) and id(node) not in self._lifted_lambdas:
+        self._lifted_lambdas[id(node)] = self._emit_lifted_lambda(node)
       return
 
     if isinstance(node, CloneNode):

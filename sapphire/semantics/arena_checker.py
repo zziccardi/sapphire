@@ -1285,23 +1285,22 @@ class ArenaChecker:
               deps.extend(
                 ArenaChecker.collect_arena_dep_entries(symbol_table, e, checker)
               )
-      elif isinstance(stmt, ExprStmtNode):
-        if isinstance(stmt.expr, CallNode):
-          call = stmt.expr
-          recv_is_self = isinstance(
-            call.callee, MemberAccessNode
-          ) and _targets_self(call.callee.receiver)
-          arg_has_self = any(_targets_self(a.expr) for a in call.arguments)
-          if recv_is_self or arg_has_self:
-            for arg in call.arguments:
-              if not (
-                isinstance(arg.expr, IdentifierNode) and arg.expr.name == "self"
-              ):
-                deps.extend(
-                  ArenaChecker.collect_arena_dep_entries(
-                    symbol_table, arg.expr, checker
-                  )
+      elif isinstance(stmt, ExprStmtNode) and isinstance(stmt.expr, CallNode):
+        call = stmt.expr
+        recv_is_self = isinstance(
+          call.callee, MemberAccessNode
+        ) and _targets_self(call.callee.receiver)
+        arg_has_self = any(_targets_self(a.expr) for a in call.arguments)
+        if recv_is_self or arg_has_self:
+          for arg in call.arguments:
+            if not (
+              isinstance(arg.expr, IdentifierNode) and arg.expr.name == "self"
+            ):
+              deps.extend(
+                ArenaChecker.collect_arena_dep_entries(
+                  symbol_table, arg.expr, checker
                 )
+              )
 
     walk(stmts)
     return _dedup_dep_entries(deps)
@@ -1731,9 +1730,7 @@ class ArenaChecker:
       if target_is_input and arena_is_input:
         if target_sym.is_mutable and not arena_sym.is_mutable:
           return True
-        if var_sink_outlives_param and target_sym.is_mutable:
-          return True
-        return False
+        return bool(var_sink_outlives_param and target_sym.is_mutable)
       return 0 < target_sym.decl_order < arena_sym.decl_order
     return ArenaChecker.is_descendant_scope(
       arena_sym.scope_defined, target_sym.scope_defined

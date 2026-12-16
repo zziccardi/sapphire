@@ -5,6 +5,7 @@ step (`run`).
 """
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -57,10 +58,8 @@ def _collect_sp_watch_files(root_path: str) -> dict[str, float]:
       for f in files:
         if f.endswith(".sp"):
           p = os.path.join(root, f)
-          try:
+          with contextlib.suppress(OSError):
             watch_files[p] = os.path.getmtime(p)
-          except OSError:
-            pass
   return watch_files
 
 
@@ -78,7 +77,7 @@ def _prepare_exec_env() -> dict[str, str]:
   for p in (root_dir, lib_parent, lib_dir):
     if p and p not in py_paths:
       py_paths.append(p)
-  if "PYTHONPATH" in env and env["PYTHONPATH"]:
+  if env.get("PYTHONPATH"):
     py_paths.append(env["PYTHONPATH"])
   env["PYTHONPATH"] = os.pathsep.join(py_paths)
 
@@ -88,7 +87,7 @@ def _prepare_exec_env() -> dict[str, str]:
     f"{lib_dir}/love2d/?.lua",
     f"{lib_parent}/?.lua",
   ]
-  if "LUA_PATH" in env and env["LUA_PATH"]:
+  if env.get("LUA_PATH"):
     lua_paths.append(env["LUA_PATH"])
   else:
     lua_paths.append(";;")
@@ -126,9 +125,8 @@ def _run_dev_watcher(
   try:
     while True:
       time.sleep(0.3)
-      if proc.poll() is not None:
-        if target in ("love2d", "love"):
-          sys.exit(proc.returncode)
+      if proc.poll() is not None and target in ("love2d", "love"):
+        sys.exit(proc.returncode)
 
       current_watch_files = _collect_sp_watch_files(source_file)
       changed = False
@@ -1032,7 +1030,7 @@ def main():
     and "-V" not in argv
     and "--version" not in argv
   ):
-    argv = ["run"] + argv
+    argv = ["run", *argv]
 
   args = parser.parse_args(argv)
 

@@ -76,7 +76,7 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
     if isinstance(expr, MemberAccessNode) and not expr.is_optional:
       recv = self._get_dotted_path(expr.receiver)
       if recv is not None:
-        return recv + [expr.member]
+        return [*recv, expr.member]
     return None
 
   def _find_imported_module_by_path(self, path: str) -> ModuleSymbol | None:
@@ -96,14 +96,13 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
     root_scope = self.symbol_table.current_scope
     while root_scope.parent:
       root_scope = root_scope.parent
-    res: list[ModuleSymbol] = []
     prefix_dot = prefix + "."
-    for sym in root_scope.symbols.values():
-      if isinstance(sym, ModuleSymbol) and sym.module_path.startswith(
-        prefix_dot
-      ):
-        res.append(sym)
-    return res
+    return [
+      sym
+      for sym in root_scope.symbols.values()
+      if isinstance(sym, ModuleSymbol)
+      and sym.module_path.startswith(prefix_dot)
+    ]
 
   def _diagnose_unaliased_module_access(
     self, node: MemberAccessNode
@@ -689,12 +688,12 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
     """
     if not st.is_imported or not self._struct_has_init(st):
       return False
-    if st.defining_module and self.source_file_path:
-      if os.path.abspath(st.defining_module) == os.path.abspath(
-        self.source_file_path
-      ):
-        return False
-    return True
+    return not (
+      st.defining_module
+      and self.source_file_path
+      and os.path.abspath(st.defining_module)
+      == os.path.abspath(self.source_file_path)
+    )
 
   def _find_encapsulated_field_in_chain(
     self, expr: ASTNode
@@ -710,11 +709,12 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
           recv_type = recv_type.base_type
         if isinstance(recv_type, RefType):
           recv_type = recv_type.inner_type
-        if isinstance(
-          recv_type, StructType
-        ) and self._is_externally_encapsulated_struct(recv_type):
-          if curr.member in recv_type.fields:
-            return (curr.member, recv_type.name)
+        if (
+          isinstance(recv_type, StructType)
+          and self._is_externally_encapsulated_struct(recv_type)
+          and curr.member in recv_type.fields
+        ):
+          return (curr.member, recv_type.name)
         curr = curr.receiver
       elif isinstance(curr, IndexExprNode):
         curr = curr.array
@@ -863,13 +863,13 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
     mt = method.method_type
     self_mut = method.modifier == "var"
     fn_t = FunctionType(
-      param_types=[self.current_struct] + list(mt.param_types),
+      param_types=[self.current_struct, *list(mt.param_types)],
       return_type=mt.return_type,
-      param_names=["self"] + list(mt.param_names),
-      param_mutabilities=[self_mut] + list(mt.param_mutabilities),
+      param_names=["self", *list(mt.param_names)],
+      param_mutabilities=[self_mut, *list(mt.param_mutabilities)],
       has_self=False,
       num_defaults=mt.num_defaults,
-      param_defaults=[None] + list(mt.param_defaults),
+      param_defaults=[None, *list(mt.param_defaults)],
       ast_decl=mt.ast_decl,
     )
     # Explicit `self` is passed as argument 0, so disable implicit-self slicing.

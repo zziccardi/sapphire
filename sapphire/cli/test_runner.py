@@ -50,9 +50,9 @@ def find_sp_files(path: str) -> list[str]:
     results = []
     for root, dirs, files in os.walk(path):
       dirs[:] = [d for d in dirs if d not in IGNORED_WALK_DIRS]
-      for f in files:
-        if f.endswith(".sp"):
-          results.append(os.path.join(root, f))
+      results.extend(
+        os.path.join(root, f) for f in files if f.endswith(".sp")
+      )
     results.sort()
     return results
   else:
@@ -1490,8 +1490,9 @@ def _run_single_sp_file(
         records_out=file_records if json_output else None,
       )
     if json_output:
-      for err_msg in errs:
-        file_errors.append({"file": sp_file, "message": err_msg})
+      file_errors.extend(
+        {"file": sp_file, "message": err_msg} for err_msg in errs
+      )
       extra_err = err_buf.getvalue().strip()
       if extra_err and extra_err not in errs:
         file_errors.append({"file": sp_file, "message": extra_err})
@@ -1696,8 +1697,9 @@ def run_tests(
         total_passed += passed
         total_failed += failed
         test_records.extend(file_records)
-        for err_msg in errs:
-          file_errors.append({"file": sp_file, "message": err_msg})
+        file_errors.extend(
+          {"file": sp_file, "message": err_msg} for err_msg in errs
+        )
         extra_err = err_buf.getvalue().strip()
         if extra_err and extra_err not in errs:
           file_errors.append({"file": sp_file, "message": extra_err})

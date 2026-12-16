@@ -127,13 +127,10 @@ class TypeResolverMixin(_TypeCheckerBase):
   def _has_implicit_default_value(self, ftype: Type) -> bool:
     if isinstance(ftype, (OptionalType, StringType)):
       return True
-    if isinstance(ftype, PrimitiveType) and ftype.name in (
-      "int",
-      "float",
-      "bool",
-    ):
-      return True
-    return False
+    return bool(
+      isinstance(ftype, PrimitiveType)
+      and ftype.name in ("int", "float", "bool")
+    )
 
   def _get_impl_type_params(self, decl: ImplBlockNode) -> list[str]:
     type_params = list(decl.type_params) if decl.type_params else []
@@ -176,13 +173,11 @@ class TypeResolverMixin(_TypeCheckerBase):
       for arg in decl.struct_type_args + decl.trait_type_args:
         if (
           isinstance(arg, BasicTypeNode) and arg.name not in builtin_type_names
-        ):
-          if arg.name in struct_tparams or (
-            "." not in arg.name
-            and self.symbol_table.lookup_type(arg.name) is None
-          ):
-            if arg.name not in type_params:
-              type_params.append(arg.name)
+        ) and (arg.name in struct_tparams or (
+          "." not in arg.name
+          and self.symbol_table.lookup_type(arg.name) is None
+        )) and arg.name not in type_params:
+          type_params.append(arg.name)
     elif trait_tparams:
       # For concrete structs implementing a generic trait (`impl Trait<T> for
       # S`),
@@ -194,9 +189,8 @@ class TypeResolverMixin(_TypeCheckerBase):
           isinstance(arg, BasicTypeNode)
           and arg.name in trait_tparams
           and self.symbol_table.lookup_type(arg.name) is None
-        ):
-          if arg.name not in type_params:
-            type_params.append(arg.name)
+        ) and arg.name not in type_params:
+          type_params.append(arg.name)
     decl.type_params = type_params
     return type_params
 
@@ -537,7 +531,7 @@ class TypeResolverMixin(_TypeCheckerBase):
         param_mutabilities = []
         for p in func_decl.parameters:
           if p.name == "self" and p.param_type is None:
-            ptype: Type = trait_type if trait_type else struct_type
+            ptype: Type = trait_type or struct_type
           else:
             ptype = self._reject_non_value_type(
               self._resolve_type_node(p.param_type),
@@ -663,8 +657,7 @@ class TypeResolverMixin(_TypeCheckerBase):
         child_type.implemented_traits.update(p_type.implemented_traits)
         parent_traits = (
           p_type.implemented_trait_instances
-          if p_type.implemented_trait_instances
-          else list(p_type.implemented_trait_types.values())
+          or list(p_type.implemented_trait_types.values())
         )
         for t_obj in parent_traits:
           child_type.add_implemented_trait(t_obj)
@@ -731,8 +724,7 @@ class TypeResolverMixin(_TypeCheckerBase):
           continue
         trait_list = (
           struct_type.implemented_trait_instances
-          if struct_type.implemented_trait_instances
-          else list(struct_type.implemented_trait_types.values())
+          or list(struct_type.implemented_trait_types.values())
         )
         for t_obj in trait_list:
           base_t = t_obj.generic_base or t_obj
@@ -1413,7 +1405,7 @@ class TypeResolverMixin(_TypeCheckerBase):
       return found
 
     resolved = _find(st)
-    return resolved if resolved else [f"{struct_name}.{method_name}"]
+    return resolved or [f"{struct_name}.{method_name}"]
 
   def _infer_expr_struct_name(
     self,
@@ -1876,22 +1868,21 @@ class TypeResolverMixin(_TypeCheckerBase):
       if isinstance(node, (IdentifierNode, MoveNode)):
         if node.name not in local_names:
           sym = self.symbol_table.lookup(node.name)
-          if isinstance(sym, VariableSymbol):
-            if (
-              sym.scope_defined is not None
-              and sym.scope_defined.parent is not None
-            ):
-              is_copyable = sym.symbol_type.is_implicitly_copyable_type(
-                self.symbol_table
-              )
-              is_plain_stack = (
-                not is_copyable
-                and not sym.arena_dep_records
-                and not sym.symbol_type.is_shared_ref_lvalue_type()
-              )
-              if sym.is_mutable or is_plain_stack or sym.stack_borrow_symbols:
-                borrows.add(sym.name)
-                borrows.update(sym.stack_borrow_symbols)
+          if isinstance(sym, VariableSymbol) and (
+            sym.scope_defined is not None
+            and sym.scope_defined.parent is not None
+          ):
+            is_copyable = sym.symbol_type.is_implicitly_copyable_type(
+              self.symbol_table
+            )
+            is_plain_stack = (
+              not is_copyable
+              and not sym.arena_dep_records
+              and not sym.symbol_type.is_shared_ref_lvalue_type()
+            )
+            if sym.is_mutable or is_plain_stack or sym.stack_borrow_symbols:
+              borrows.add(sym.name)
+              borrows.update(sym.stack_borrow_symbols)
         return
       if isinstance(node, ASTNode):
         for f in dataclass_fields(node):
@@ -2039,21 +2030,24 @@ class TypeResolverMixin(_TypeCheckerBase):
 
               has_in_place = False
               for a_idx, a in enumerate(node.arguments):
-                if a.name == "in_place" or (a.name is None and a_idx == 1):
-                  # Treat any non-`false` literal (e.g. `true` or dynamic bool)
-                  # as potentially mutating in place.
-                  if not (
-                    isinstance(a.expr, LiteralNode)
-                    and a.expr.lit_type == "bool"
-                    and a.expr.value is False
-                  ):
-                    has_in_place = True
-                    break
+                # Treat any non-`false` literal (e.g. `true` or dynamic bool)
+                # as potentially mutating in place.
+                if (
+                  a.name == "in_place" or (a.name is None and a_idx == 1)
+                ) and not (
+                  isinstance(a.expr, LiteralNode)
+                  and a.expr.lit_type == "bool"
+                  and a.expr.value is False
+                ):
+                  has_in_place = True
+                  break
               if has_in_place:
                 is_mut_method = True
-          elif isinstance(recv_type, CoroutineType):
-            if node.callee.member in ("step", "reset"):
-              is_mut_method = True
+          elif isinstance(recv_type, CoroutineType) and node.callee.member in (
+            "step",
+            "reset",
+          ):
+            is_mut_method = True
           if is_mut_method:
             record_mutated(recv)
           walk(recv)

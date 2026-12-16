@@ -594,7 +594,7 @@ class CompletionProvider:
 
     if root_name != "self" and not best_node and not receiver_type:
       min_dist = float("inf")
-      for node in node_types.keys():
+      for node in node_types:
         if (
           isinstance(node, (VarDeclNode, HeaderBindingNode))
           and root_name in node.binding_types
@@ -735,7 +735,7 @@ class CompletionProvider:
               CompletionItem(
                 label=field_name,
                 kind=10,
-                detail=f"(property) {field_name}: {str(field.field_type)}",
+                detail=f"(property) {field_name}: {field.field_type!s}",
                 insert_text=field_name,
               )
             )
@@ -748,7 +748,7 @@ class CompletionProvider:
                 label=field_name,
                 kind=21,
                 detail=(
-                  f"(static property) {field_name}: {str(field.field_type)}"
+                  f"(static property) {field_name}: {field.field_type!s}"
                 ),
                 insert_text=field_name,
               )

@@ -1,6 +1,7 @@
 """Standard library testing module for Sapphire (Python target)."""
 
 import inspect
+import math
 
 
 def _caller_frame(depth: int = 1):
@@ -266,7 +267,7 @@ def _structural_eq(a, b, seen: set[tuple[int, int]] | None = None) -> bool:
   b = _unwrap_testing_val(b)
   if a is b:
     # Preserve IEEE-754 NaN != NaN semantics.
-    return not (isinstance(a, float) and a != a)
+    return not (isinstance(a, float) and math.isnan(a))
   if type(a).__name__ == "_SapphireSome" or type(b).__name__ == "_SapphireSome":
     if type(a) is not type(b):
       return False

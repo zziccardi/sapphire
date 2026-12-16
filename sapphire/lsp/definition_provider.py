@@ -118,9 +118,7 @@ def _line_in_node_span(node: ASTNode, line: int) -> bool:
   s_end = node.end_line
   if s_start is not None and line < s_start:
     return False
-  if s_end is not None and line > s_end:
-    return False
-  return True
+  return not (s_end is not None and line > s_end)
 
 
 def _find_decl_in_expr(node: Any, name: str, line: int) -> ASTNode | None:
@@ -296,9 +294,12 @@ def find_local_decl(ast: Any, name: str, line: int) -> ASTNode | None:
             for p in func_decl.parameters:
               if p.name == name:
                 return p  # pragma: no cover
-    elif isinstance(decl, VarDeclNode):
-      if top_level_match is None and (decl.name == name or name in decl.names):
-        top_level_match = decl  # pragma: no cover
+    elif (
+      isinstance(decl, VarDeclNode)
+      and top_level_match is None
+      and (decl.name == name or name in decl.names)
+    ):
+      top_level_match = decl  # pragma: no cover
   return top_level_match
 
 

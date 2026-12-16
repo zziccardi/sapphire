@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 
-@dataclass
+@dataclass(slots=True)
 class RelatedSpan:
   """Secondary source location providing context for a diagnostic."""
 
@@ -35,7 +35,7 @@ class RelatedSpan:
     }
 
 
-@dataclass
+@dataclass(slots=True)
 class Diagnostic:
   """Structured compiler or tooling diagnostic."""
 

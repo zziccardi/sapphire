@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from typing import Any, TypeVar
+from typing import Any
 from urllib.parse import unquote
 
 from pygls.uris import from_fs_path, to_fs_path
 
 from sapphire.parser.ast import ProgramNode
-
-_V = TypeVar("_V")
 
 
 def normalize_uri(uri: str) -> str:
@@ -30,13 +28,13 @@ def normalize_uri(uri: str) -> str:
   return uri
 
 
-class NormalizedUriDict(dict[str, _V]):
+class NormalizedUriDict[V](dict[str, V]):
   """Dictionary keyed by canonicalized document URIs."""
 
-  def __getitem__(self, key: str) -> _V:
+  def __getitem__(self, key: str) -> V:
     return super().__getitem__(normalize_uri(key))
 
-  def __setitem__(self, key: str, value: _V) -> None:
+  def __setitem__(self, key: str, value: V) -> None:
     super().__setitem__(normalize_uri(key), value)
 
   def __delitem__(self, key: str) -> None:
@@ -56,9 +54,9 @@ class NormalizedUriDict(dict[str, _V]):
   def setdefault(self, key: str, default: Any = None) -> Any:
     return super().setdefault(normalize_uri(key), default)
 
-  def update(self, other: Any = (), /, **kwargs: _V) -> None:
+  def update(self, other: Any = (), /, **kwargs: V) -> None:
     if hasattr(other, "keys"):
-      for k in other.keys():
+      for k in other:
         self[k] = other[k]
     else:
       for k, v in other:

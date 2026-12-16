@@ -395,9 +395,12 @@ class TypeChecker(
     if isinstance(t2, OptionalType):
       inner = self._widen_types(t1, t2.base_type)
       return OptionalType(inner) if inner is not None else None
-    if isinstance(t1, PrimitiveType) and isinstance(t2, PrimitiveType):
-      if {t1.name, t2.name} == {"int", "float"}:
-        return PrimitiveType("float")
+    if (
+      isinstance(t1, PrimitiveType)
+      and isinstance(t2, PrimitiveType)
+      and {t1.name, t2.name} == {"int", "float"}
+    ):
+      return PrimitiveType("float")
     if isinstance(t1, ArrayType) and isinstance(t2, ArrayType):
       if isinstance(t1.element_type, NoneType):
         return ArrayType(t2.element_type, is_fixed_size=False)
@@ -1141,8 +1144,7 @@ class TypeChecker(
     prefix = f"[{code}] " if code else ""
     parts = [f"{prefix}{message}"]
     if related:
-      for rel in related:
-        parts.append(f"  Note: {rel.message}")
+      parts.extend(f"  Note: {rel.message}" for rel in related)
     if hint:
       parts.append(f"  Hint: {hint}")
     return "\n".join(parts)

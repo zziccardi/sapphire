@@ -446,33 +446,36 @@ class BorrowChecker:
         is_closure = True
     for name in sorted(stack_borrows):
       b_sym = symbol_table.lookup(name)
-      if isinstance(b_sym, VariableSymbol):
-        if target_sym is not b_sym and ArenaChecker.symbol_outlives(
+      if (
+        isinstance(b_sym, VariableSymbol)
+        and target_sym is not b_sym
+        and ArenaChecker.symbol_outlives(
           target_sym, b_sym, var_sink_outlives_param=True
-        ):
-          kind = "Closure" if is_closure else "Coroutine"
-          action = "capturing" if is_closure else "borrowing"
-          if target_sym.scope_defined == b_sym.scope_defined:
-            if (target_sym.is_parameter or target_sym.name == "self") and (
-              b_sym.is_parameter or b_sym.name == "self"
-            ):
-              error_callback(
-                f"{kind} {action} parameter '{name}' cannot escape into "
-                f"mutable parameter '{target_sym.name}'."
-              )
-            else:
-              error_callback(
-                f"{kind} {action} local variable '{name}' cannot escape to "
-                f"earlier-declared variable '{target_sym.name}' (declare "
-                f"'{name}' before '{target_sym.name}' so '{name}' outlives "
-                f"'{target_sym.name}' in LIFO drop order)."
-              )
+        )
+      ):
+        kind = "Closure" if is_closure else "Coroutine"
+        action = "capturing" if is_closure else "borrowing"
+        if target_sym.scope_defined == b_sym.scope_defined:
+          if (target_sym.is_parameter or target_sym.name == "self") and (
+            b_sym.is_parameter or b_sym.name == "self"
+          ):
+            error_callback(
+              f"{kind} {action} parameter '{name}' cannot escape into "
+              f"mutable parameter '{target_sym.name}'."
+            )
           else:
             error_callback(
               f"{kind} {action} local variable '{name}' cannot escape to "
-              f"outer-scope variable '{target_sym.name}'."
+              f"earlier-declared variable '{target_sym.name}' (declare "
+              f"'{name}' before '{target_sym.name}' so '{name}' outlives "
+              f"'{target_sym.name}' in LIFO drop order)."
             )
-          return
+        else:
+          error_callback(
+            f"{kind} {action} local variable '{name}' cannot escape to "
+            f"outer-scope variable '{target_sym.name}'."
+          )
+        return
     target_sym.stack_borrow_symbols.update(stack_borrows)
     if checker is not None:
       mut_caps, read_caps, cap_types = (
@@ -569,7 +572,7 @@ class BorrowChecker:
       symbol_table, arg_expr, checker
     )
     if stack_borrows:
-      name = sorted(stack_borrows)[0]
+      name = min(stack_borrows)
       error_callback(
         f"Cannot store closure or coroutine capturing local stack borrow "
         f"'{name}' inside '{box_name}'."
@@ -1150,13 +1153,13 @@ class BorrowChecker:
       res = BorrowChecker.get_lvalue_path(symbol_table, node.receiver)
       if res is not None:
         root, path = res
-        return (root, path + [node.member])
+        return (root, [*path, node.member])
     elif isinstance(node, IndexExprNode):
       res = BorrowChecker.get_lvalue_path(symbol_table, node.array)
       if res is not None:
         root, path = res
         seg = BorrowChecker._const_index_segment(symbol_table, node.index)
-        return (root, path + [seg])
+        return (root, [*path, seg])
     return None
 
   @staticmethod
@@ -1166,9 +1169,7 @@ class BorrowChecker:
       return BorrowChecker.is_reference_type(type_obj.base_type)
     if isinstance(type_obj, PrimitiveType):
       return False
-    if isinstance(type_obj, NoneType):
-      return False
-    return True
+    return not isinstance(type_obj, NoneType)
 
   @staticmethod
   def _collect_receiver_borrow(
@@ -1273,8 +1274,10 @@ class BorrowChecker:
       else None
     )
     if method_fields is not None and len(method_fields) > 0:
-      for field_name in sorted(method_fields):
-        borrows.append((canon_root, canon_path + [field_name], is_mutable))
+      borrows.extend(
+        (canon_root, [*canon_path, field_name], is_mutable)
+        for field_name in sorted(method_fields)
+      )
     else:
       borrows.append((canon_root, canon_path, is_mutable))
     if not is_mutable:
@@ -1285,7 +1288,7 @@ class BorrowChecker:
     frozen = None
     if method_fields is not None and len(method_fields) > 0:
       for field_name in sorted(method_fields):
-        frozen = checker.get_frozen_lvalue(root, path + [field_name])
+        frozen = checker.get_frozen_lvalue(root, [*path, field_name])
         if frozen is not None:
           break
     else:
@@ -1831,7 +1834,7 @@ class BorrowChecker:
               or (not p2 and p1)
               or (i < receiver_count and bool(p2) and not has_idx2)
             ):
-              sub_parts = p2 if p2 else p1
+              sub_parts = p2 or p1
               if any(s.startswith("[") for s in sub_parts):
                 msg = (
                   f"Aliasing conflict: variable '{r1}' (or a sub-field) "

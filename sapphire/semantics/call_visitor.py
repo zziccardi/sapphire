@@ -994,9 +994,12 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
     if builtin_res is not None:
       if is_void_or_none_return(builtin_res):
         return VOID_TYPE
-      if isinstance(node.callee, MemberAccessNode) and node.callee.is_optional:
-        if not isinstance(builtin_res, OptionalType):
-          builtin_res = OptionalType(builtin_res)
+      if (
+        isinstance(node.callee, MemberAccessNode)
+        and node.callee.is_optional
+        and not isinstance(builtin_res, OptionalType)
+      ):
+        builtin_res = OptionalType(builtin_res)
       return builtin_res
 
     signature: FunctionType | None = None
@@ -1031,26 +1034,25 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
         isinstance(node.callee, MemberAccessNode)
         and callee_res is not None
         and callee_res.is_qualified_ancestor_call
+      ) and (
+        not node.arguments
+        or node.arguments[0].name is not None
+        or not (
+          isinstance(node.arguments[0].expr, IdentifierNode)
+          and node.arguments[0].expr.name == "self"
+        )
       ):
-        if (
-          not node.arguments
-          or node.arguments[0].name is not None
-          or not (
-            isinstance(node.arguments[0].expr, IdentifierNode)
-            and node.arguments[0].expr.name == "self"
-          )
-        ):
-          anc_t = callee_res.qualified_ancestor_type
-          anc_name = anc_t.name if isinstance(anc_t, StructType) else "Ancestor"
-          self.error(
-            f"Qualified ancestor call '{anc_name}.{node.callee.member}' "
-            "must pass 'self' as the first positional argument.",
-            node=node,
-          )
-          rets = callee_type.return_types
-          if len(rets) > 1:
-            return MultiReturnType(rets)
-          return rets[0] if rets else VOID_TYPE
+        anc_t = callee_res.qualified_ancestor_type
+        anc_name = anc_t.name if isinstance(anc_t, StructType) else "Ancestor"
+        self.error(
+          f"Qualified ancestor call '{anc_name}.{node.callee.member}' "
+          "must pass 'self' as the first positional argument.",
+          node=node,
+        )
+        rets = callee_type.return_types
+        if len(rets) > 1:
+          return MultiReturnType(rets)
+        return rets[0] if rets else VOID_TYPE
       if signature.is_testing_assertion:
         testing_ret_type = self._check_testing_assertion_call(
           node.arguments,
@@ -1095,9 +1097,12 @@ class CallVisitorMixin(MemberAccessVisitorMixin):
       ret_type = signature.return_type
     if is_void_type(ret_type):
       return VOID_TYPE
-    if isinstance(node.callee, MemberAccessNode) and node.callee.is_optional:
-      if not isinstance(ret_type, OptionalType):
-        ret_type = OptionalType(ret_type)
+    if (
+      isinstance(node.callee, MemberAccessNode)
+      and node.callee.is_optional
+      and not isinstance(ret_type, OptionalType)
+    ):
+      ret_type = OptionalType(ret_type)
 
     if isinstance(ret_type, CoroutineType):
       self._collect_coroutine_call_borrows(node, signature)

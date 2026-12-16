@@ -185,7 +185,7 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
       # or Python standard library / host modules).
       for name in node.names:
         m_name = self._mangle_name(name)
-        ext_target = extern_ann.arg if extern_ann.arg else name
+        ext_target = extern_ann.arg or name
         self.extern_vars[name] = ext_target
         if extern_ann.arg:
           self.newline()

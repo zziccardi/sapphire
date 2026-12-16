@@ -590,12 +590,11 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
             owner = ArenaChecker._follow_arena_owner(idx_sym)
             owner.arena_generation += 1
 
-    if self.is_in_init and isinstance(target, MemberAccessNode):
-      if (
-        isinstance(target.receiver, IdentifierNode)
-        and target.receiver.name == "self"
-      ):
-        self.initialized_fields.add(target.member)
+    if self.is_in_init and isinstance(target, MemberAccessNode) and (
+      isinstance(target.receiver, IdentifierNode)
+      and target.receiver.name == "self"
+    ):
+      self.initialized_fields.add(target.member)
 
     if isinstance(target, IdentifierNode):
       target_sym = self.symbol_table.lookup(target.name)
@@ -699,17 +698,16 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
         )
       if node.op == "+=" and isinstance(target_type, StringType):
         self.context.string_concats.add(node)
-      elif node.op in ("+=", "-=", "*=", "/=", "%="):
-        if not (
-          isinstance(target_type, PrimitiveType)
-          and target_type.name in ("int", "float")
-        ):
-          self.error(
-            f"Arithmetic operator '{node.op}' requires numeric types"
-            + (" (or 'String' for '+=')" if node.op == "+=" else "")
-            + f", got '{target_type}'.",
-            node=node,
-          )
+      elif node.op in ("+=", "-=", "*=", "/=", "%=") and not (
+        isinstance(target_type, PrimitiveType)
+        and target_type.name in ("int", "float")
+      ):
+        self.error(
+          f"Arithmetic operator '{node.op}' requires numeric types"
+          + (" (or 'String' for '+=')" if node.op == "+=" else "")
+          + f", got '{target_type}'.",
+          node=node,
+        )
       self._check_value_ownership_transfer(expr_node, expr_type, node=node)
       self._update_assignment_target(target, target_type, expr_node, node)
 
@@ -808,13 +806,14 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
     is_direct_self = (
       isinstance(node.receiver, IdentifierNode) and node.receiver.name == "self"
     )
-    if not field.is_mutable:
-      if not ((self.is_in_init or self.is_in_clone_init) and is_direct_self):
-        self.error(
-          f"Cannot assign to constant field '{node.member}' of "
-          f"'{receiver_type.name}'.",
-          node=node,
-        )
+    if not field.is_mutable and not (
+      (self.is_in_init or self.is_in_clone_init) and is_direct_self
+    ):
+      self.error(
+        f"Cannot assign to constant field '{node.member}' of "
+        f"'{receiver_type.name}'.",
+        node=node,
+      )
 
     immut = BorrowChecker.find_immutable_target_in_chain(self, node.receiver)
     if immut is not None:
@@ -1215,20 +1214,19 @@ class StmtVisitorMixin(ControlFlowVisitorMixin):
           and not sym.is_moved
           and sym not in self.moved_symbols
           and sym not in self.uninitialized_symbols
+        ) and sym.symbol_type and sym.symbol_type.is_move_only_type(
+          self.symbol_table
         ):
-          if sym.symbol_type and sym.symbol_type.is_move_only_type(
-            self.symbol_table
-          ):
-            self.error(
-              f"Variable '{sym.name}' of move-only RAII type "
-              f"'{sym.symbol_type}' cannot remain live across 'yield'.",
-              node=node,
-              hint=(
-                f"Wrap '{sym.name}' in an inner '{{ ... }}' block so its "
-                "destructor runs before 'yield', or move it out before "
-                "suspending."
-              ),
-            )
+          self.error(
+            f"Variable '{sym.name}' of move-only RAII type "
+            f"'{sym.symbol_type}' cannot remain live across 'yield'.",
+            node=node,
+            hint=(
+              f"Wrap '{sym.name}' in an inner '{{ ... }}' block so its "
+              "destructor runs before 'yield', or move it out before "
+              "suspending."
+            ),
+          )
       if curr_scope is self.current_function_scope:
         break
       curr_scope = curr_scope.parent

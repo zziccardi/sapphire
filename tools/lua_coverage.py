@@ -1,4 +1,4 @@
-"""Zero-dependency Lua 5.1 line-coverage reporter for Sapphire's `lib/std/*.lua`.
+"""Zero-dependency Lua 5.1 line-coverage reporter for `lib/std/*.lua`.
 
 Uses Lua 5.1's built-in `LUA_INIT=@<hook.lua>` and `debug.sethook(..., "l")`
 to record every executed line in `lib/std/*.lua` while running
@@ -6,13 +6,12 @@ to record every executed line in `lib/std/*.lua` while running
 """
 
 import argparse
+import contextlib
 import os
 import re
 import subprocess
 import sys
 import tempfile
-from typing import Dict, Set
-
 
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 _STD_DIR = os.path.join(_REPO_ROOT, "sapphire", "lib", "std")
@@ -50,18 +49,18 @@ end
 """
 
 
-def _executable_lines(lua_path: str) -> Set[int]:
+def _executable_lines(lua_path: str) -> set[int]:
   """Approximates executable line numbers in a Lua 5.1 source file.
 
   Supports coverage exclusion pragmas:
   - `-- cov: ignore` ignores the current line.
   - `-- cov: ignore-start` / `-- cov: ignore-end` ignores a block of lines.
   """
-  exec_lines: Set[int] = set()
+  exec_lines: set[int] = set()
   block_comment_close: str | None = None
   long_string_close: str | None = None
   in_ignore_block = False
-  with open(lua_path, "r", encoding="utf-8") as f:
+  with open(lua_path, encoding="utf-8") as f:
     for idx, raw in enumerate(f, 1):
       line = raw.strip()
       if block_comment_close is not None:
@@ -123,26 +122,24 @@ _LUA_COVERAGE_COMMANDS = [
 ]
 
 
-def _collect_hits_from_dir(log_dir: str) -> Dict[str, Set[int]]:
+def _collect_hits_from_dir(log_dir: str) -> dict[str, set[int]]:
   """Merges line hits across all per-worker coverage logs in *log_dir*."""
-  hits_by_file: Dict[str, Set[int]] = {}
+  hits_by_file: dict[str, set[int]] = {}
   for entry in sorted(os.listdir(log_dir)):
     if not (entry.startswith("cov_hits") and entry.endswith(".log")):
       continue
     full_path = os.path.join(log_dir, entry)
     if not os.path.isfile(full_path):
       continue
-    with open(full_path, "r", encoding="utf-8") as f:
+    with open(full_path, encoding="utf-8") as f:
       for raw in f:
         raw = raw.strip()
         if ":" not in raw:
           continue
         path_part, line_str = raw.rsplit(":", 1)
         base = os.path.basename(path_part)
-        try:
+        with contextlib.suppress(ValueError):
           hits_by_file.setdefault(base, set()).add(int(line_str))
-        except ValueError:
-          pass
   return hits_by_file
 
 
@@ -204,8 +201,9 @@ def run_lua_coverage(fail_under: float = 0.0) -> int:
 
   if fail_under > 0 and total_pct < fail_under:
     print(
-        f"FAIL: Lua stdlib coverage {total_pct:.1f}% < required {fail_under:.1f}%",
-        file=sys.stderr,
+      f"FAIL: Lua stdlib coverage {total_pct:.1f}% < "
+      f"required {fail_under:.1f}%",
+      file=sys.stderr,
     )
     return 1
   return 0
@@ -213,13 +211,15 @@ def run_lua_coverage(fail_under: float = 0.0) -> int:
 
 def main() -> int:
   parser = argparse.ArgumentParser(
-      description="Collect Lua 5.1 line coverage for lib/std/*.lua."
+    description="Collect Lua 5.1 line coverage for lib/std/*.lua."
   )
   parser.add_argument(
-      "--fail-under",
-      type=float,
-      default=0.0,
-      help="Exit non-zero if total coverage percentage is below this threshold.",
+    "--fail-under",
+    type=float,
+    default=0.0,
+    help=(
+      "Exit non-zero if total coverage percentage is below this threshold."
+    ),
   )
   args = parser.parse_args()
   return run_lua_coverage(fail_under=args.fail_under)

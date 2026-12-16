@@ -4,6 +4,7 @@ This server provides diagnostics (syntax and semantic errors) and semantic
 tokens for accurate syntax highlighting in Visual Studio Code.
 """
 
+import contextlib
 import os
 from dataclasses import fields as dataclass_fields
 from pathlib import Path
@@ -241,10 +242,8 @@ def _preload_module_dependencies(
                 source_file_path=mod_path_fs,
                 source_overrides=_collect_open_source_overrides(ls),
               )
-              try:
+              with contextlib.suppress(Exception):
                 sub_checker.check(sub_ast)
-              except Exception:
-                pass
               ls.store.update_analysis(
                 mod_uri,
                 sub_ast,

@@ -20,7 +20,7 @@ aligned across backends:
    `ClosureCaptures.has_local_captures`.
 """
 
-from enum import Enum
+from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from sapphire.parser.ast import (
@@ -34,7 +34,7 @@ from sapphire.parser.ast import (
 )
 
 
-class FieldCopyStrategy(Enum):
+class FieldCopyStrategy(StrEnum):
   """Static copy strategy for a single field of a copyable value struct."""
 
   DIRECT = "direct"
@@ -133,10 +133,13 @@ class BaseTranspilerLoweringMixin:
       if isinstance(node, (LambdaNode, FuncDeclNode)):
         _walk(node.body, in_nested_fn=True)
         return
-      if in_nested_fn:
-        if isinstance(node, IdentifierNode) and node.name in candidate_names:
-          must_box.add(node.name)
-          return
+      if (
+        in_nested_fn
+        and isinstance(node, IdentifierNode)
+        and node.name in candidate_names
+      ):
+        must_box.add(node.name)
+        return
       if isinstance(node, AssignmentNode):
         for target in node.targets:
           if (

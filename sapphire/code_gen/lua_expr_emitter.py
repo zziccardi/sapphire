@@ -160,9 +160,7 @@ class LuaExprMixin(_LuaTranspilerBase):
       return True
     if isinstance(recv_t, WeakRefType) and member_node.member == "upgrade":
       return True
-    if isinstance(recv_t, RefType) and member_node.member in ("get",):
-      return True
-    return False
+    return bool(isinstance(recv_t, RefType) and member_node.member == "get")
 
   def visit_LiteralNode(self, node: LiteralNode) -> None:
     if node.lit_type == "bool":
@@ -370,17 +368,16 @@ class LuaExprMixin(_LuaTranspilerBase):
     op_map = {"&&": "and", "||": "or", "!=": "~="}
     op = op_map.get(node.op, node.op)
 
-    if op == "+":
-      if self._is_string_concat_binop(node):
-        parts: list[ASTNode] = []
-        self._collect_string_concat_parts(node, parts)
-        self.emit("(")
-        for idx, part in enumerate(parts):
-          if idx > 0:
-            self.emit(" .. ")
-          self._visit_concat_operand(part, is_string_concat=True)
-        self.emit(")")
-        return
+    if op == "+" and self._is_string_concat_binop(node):
+      parts: list[ASTNode] = []
+      self._collect_string_concat_parts(node, parts)
+      self.emit("(")
+      for idx, part in enumerate(parts):
+        if idx > 0:
+          self.emit(" .. ")
+        self._visit_concat_operand(part, is_string_concat=True)
+      self.emit(")")
+      return
 
     self.emit("(")
     self._visit_concat_operand(node.left, is_string_concat=(op == ".."))
@@ -414,15 +411,14 @@ class LuaExprMixin(_LuaTranspilerBase):
     if not is_string_concat:
       self.visit(expr)
       return
-    if self._is_non_opt_string_expr(expr):
-      self.visit(expr)
-    elif isinstance(expr, LiteralNode) and expr.lit_type in (
+    if self._is_non_opt_string_expr(expr) or (
+      isinstance(expr, LiteralNode)
+      and expr.lit_type
+      in (
       "string",
       "int",
       "float",
-    ):
-      self.visit(expr)
-    elif (
+    )) or (
       isinstance(expr, UnaryOpNode)
       and expr.op in ("-", "+")
       and isinstance(expr.expr, LiteralNode)
@@ -816,9 +812,9 @@ class LuaExprMixin(_LuaTranspilerBase):
       is_rt_method = self._is_runtime_method_call(node.callee)
       if (m_res is not None and m_res.is_instance_method) or is_rt_method:
         use_colon = True
-      elif m_res is not None and m_res.is_static_method:
-        use_colon = False
-      elif isinstance(self.get_inferred_type(node.callee), FunctionType):
+      elif (m_res is not None and m_res.is_static_method) or isinstance(
+        self.get_inferred_type(node.callee), FunctionType
+      ):
         use_colon = False
       else:
         use_colon = not (
@@ -942,14 +938,18 @@ class LuaExprMixin(_LuaTranspilerBase):
     inferred = self.get_inferred_type(node.expr)
     is_opt = isinstance(inferred, OptionalType)
     unwrapped = inferred.base_type if is_opt else inferred
-    if not is_opt and isinstance(unwrapped, StructType):
-      if unwrapped.has_custom_copy or (
-        unwrapped.name in self.structs_with_custom_copy
-      ):
-        self.emit("_SP_RT._unwrap_read(")
-        self.visit(node.expr)
-        self.emit("):__copy__()")
-        return
+    if (
+      not is_opt
+      and isinstance(unwrapped, StructType)
+      and (
+        unwrapped.has_custom_copy
+        or unwrapped.name in self.structs_with_custom_copy
+      )
+    ):
+      self.emit("_SP_RT._unwrap_read(")
+      self.visit(node.expr)
+      self.emit("):__copy__()")
+      return
     if not is_opt and isinstance(unwrapped, RefType):
       self.emit("_SP_RT._sapphire_copy(")
       self.visit(node.expr)

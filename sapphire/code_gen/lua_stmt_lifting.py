@@ -134,9 +134,10 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
       for k, v in node.iter_fields():
         if k.startswith("_"):
           continue
-        if isinstance(v, (ASTNode, list)):
-          if self._contains_liftable_expr(v, include_moves=include_moves):
-            return True
+        if isinstance(v, (ASTNode, list)) and self._contains_liftable_expr(
+          v, include_moves=include_moves
+        ):
+          return True
     return False
 
   def _stmt_contains_match_yield(self, node: Any) -> bool:
@@ -155,9 +156,10 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
       for k, v in node.iter_fields():
         if k.startswith("_"):
           continue
-        if isinstance(v, (ASTNode, list)):
-          if self._stmt_contains_match_yield(v):
-            return True
+        if isinstance(v, (ASTNode, list)) and self._stmt_contains_match_yield(
+          v
+        ):
+          return True
     return False
 
   def _arm_needs_done_flag(self, body: Any) -> bool:
@@ -238,9 +240,7 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
       ):
         return False
     recv_t = self.get_inferred_type(recv)
-    if isinstance(recv_t, (ModuleType, EnumType)):
-      return False
-    return True
+    return not isinstance(recv_t, (ModuleType, EnumType))
 
   def _can_hoist_call_callee(self, node: CallNode) -> bool:
     """Returns True if a non-member call's callee can be hoisted into a temp."""
@@ -251,18 +251,20 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
       return False
     if self._is_struct_constructor_call(node):
       return False
-    if isinstance(callee, IdentifierNode) and callee.name in (
-      "print",
-      "range",
-      "assert",
-      "Arena",
-      "Ref",
-      "SharedRef",
-      "WeakRef",
-      "String",
-    ):
-      return False
-    return True
+    return not (
+      isinstance(callee, IdentifierNode)
+      and callee.name
+      in (
+        "print",
+        "range",
+        "assert",
+        "Arena",
+        "Ref",
+        "SharedRef",
+        "WeakRef",
+        "String",
+      )
+    )
 
   def _lift_target_subexprs(self, targets: list[Any]) -> None:
     """Lifts sub-expressions inside assignment targets without hoisting lvalues.
@@ -1092,9 +1094,9 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
       is_rt_method = self._is_runtime_method_call(node.callee)
       if (m_res is not None and m_res.is_instance_method) or is_rt_method:
         use_colon = True
-      elif m_res is not None and m_res.is_static_method:
-        use_colon = False
-      elif isinstance(self.get_inferred_type(node.callee), FunctionType):
+      elif (m_res is not None and m_res.is_static_method) or isinstance(
+        self.get_inferred_type(node.callee), FunctionType
+      ):
         use_colon = False
       else:
         use_colon = not (

@@ -7,7 +7,7 @@ for structs, enums, traits, externs, and functions).
 import os
 import re
 from dataclasses import fields as dataclass_fields
-from typing import Any
+from typing import Any, ClassVar
 
 from antlr4 import CommonTokenStream, InputStream
 
@@ -67,7 +67,7 @@ class DeclarationPass:
 
   # Cache of clean, cycle-free parsed and typechecked modules on disk:
   # abs_file_path -> (mtime, file_size, exports_dict, dep_stats)
-  _module_cache: dict[str, Any] = {}
+  _module_cache: ClassVar[dict[str, Any]] = {}
 
   @classmethod
   def clear_cache(cls) -> None:
@@ -86,13 +86,16 @@ class DeclarationPass:
     identifier paths.
     """
     for ann in annotations or []:
-      if ann.name in ("extern", "export") and ann.arg is not None:
-        if not DeclarationPass.VALID_ANNOTATION_PATH_RE.match(ann.arg):
-          checker.error(
-            f"Invalid identifier path in '@{ann.name}' annotation: "
-            f"'{ann.arg}'.",
-            node=node,
-          )
+      if (
+        ann.name in ("extern", "export")
+        and ann.arg is not None
+        and not DeclarationPass.VALID_ANNOTATION_PATH_RE.match(ann.arg)
+      ):
+        checker.error(
+          f"Invalid identifier path in '@{ann.name}' annotation: "
+          f"'{ann.arg}'.",
+          node=node,
+        )
 
   @staticmethod
   def validate_parameter_defaults(
@@ -273,12 +276,11 @@ class DeclarationPass:
                 or exp.symbol_type.defining_module == "__main__"
               ):
                 exp.symbol_type.defining_module = defining_mod
-            elif isinstance(exp.symbol_type, (TraitType, EnumType)):
-              if (
-                not exp.symbol_type.defining_module
-                or exp.symbol_type.defining_module == "__main__"
-              ):
-                exp.symbol_type.defining_module = defining_mod
+            elif isinstance(exp.symbol_type, (TraitType, EnumType)) and (
+              not exp.symbol_type.defining_module
+              or exp.symbol_type.defining_module == "__main__"
+            ):
+              exp.symbol_type.defining_module = defining_mod
           computed_exports[export_name] = exp
     return computed_exports
 
@@ -386,9 +388,9 @@ class DeclarationPass:
         for err in sub_checker.errors:
           if err not in mod_errors:
             mod_errors.append(err)
-        for diag in sub_checker.diagnostics:
-          if diag.severity != "warning":
-            mod_diagnostics.append(diag)
+        mod_diagnostics.extend(
+          diag for diag in sub_checker.diagnostics if diag.severity != "warning"
+        )
         sub_deps = dict(sub_checker._resolved_dep_stats)
         sub_hit_cycle = bool(sub_checker._hit_import_cycle)
         computed_exports = DeclarationPass._extract_module_exports(
@@ -508,14 +510,22 @@ class DeclarationPass:
     # and neither the module nor its transitive deps have open-buffer overrides.
     cached_entry = DeclarationPass._module_cache.get(mod_file_path)
     cache_blocked_by_override = False
-    if cached_entry is not None and has_overrides and source_overrides:
-      if DeclarationPass._has_source_override(source_overrides, mod_file_path):
-        cache_blocked_by_override = True
-      elif len(cached_entry) > 3 and any(
-        DeclarationPass._has_source_override(source_overrides, dep_path)
-        for dep_path in cached_entry[3]
-      ):
-        cache_blocked_by_override = True
+    if (
+      cached_entry is not None
+      and has_overrides
+      and source_overrides
+      and (
+        DeclarationPass._has_source_override(source_overrides, mod_file_path)
+        or (
+          len(cached_entry) > 3
+          and any(
+            DeclarationPass._has_source_override(source_overrides, dep_path)
+            for dep_path in cached_entry[3]
+          )
+        )
+      )
+    ):
+      cache_blocked_by_override = True
     if (
       cached_entry is not None
       and not cache_blocked_by_override
@@ -669,7 +679,7 @@ class DeclarationPass:
     seen_import_names: dict[str, str] = {}
     try:
       for imp in program.imports:
-        module_name = imp.alias if imp.alias else imp.path.split(".")[-1]
+        module_name = imp.alias or imp.path.split(".")[-1]
 
         # Resolve imported module file path on disk
         target_file = resolve_module_path(
@@ -750,11 +760,10 @@ class DeclarationPass:
     """Validates annotations on a top-level declaration and its members."""
     if isinstance(
       decl, (FuncDeclNode, StructDeclNode, TraitDeclNode, VarDeclNode)
-    ):
-      if decl.annotations:
-        DeclarationPass.validate_annotations(
-          checker, decl.annotations, node=decl
-        )
+    ) and decl.annotations:
+      DeclarationPass.validate_annotations(
+        checker, decl.annotations, node=decl
+      )
     if isinstance(decl, TraitDeclNode):
       for member in decl.members:
         if member.annotations:

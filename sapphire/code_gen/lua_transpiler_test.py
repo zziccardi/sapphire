@@ -948,7 +948,7 @@ class TestLuaTranspiler(unittest.TestCase):
       assert(p:get_speed() == 10)
 
       -- Simulate live hot reload chunk execution
-      local reload_chunk = assert(loadstring or load)({repr(out_v2)})
+      local reload_chunk = assert(loadstring or load)({out_v2!r})
       reload_chunk()
 
       -- The existing living instance p now receives the updated method get_speed == 50
@@ -3664,7 +3664,7 @@ class TestSharedFixtures(unittest.TestCase):
     finally:
       os.unlink(tmp_path)
 
-  def _make_fixture_test(fixture_name: str):  # noqa: N805
+  def _make_fixture_test(fixture_name: str):
     """Factory producing a test method for *fixture_name*."""
     def _test(self):
       fixture_path = _FIXTURES_DIR / fixture_name

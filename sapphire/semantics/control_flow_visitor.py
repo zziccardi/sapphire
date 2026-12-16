@@ -311,10 +311,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     return False
 
   def _block_always_yields(self, block: BlockNode) -> bool:
-    for stmt in block.statements:
-      if self._stmt_always_yields(stmt):
-        return True
-    return False
+    return any(self._stmt_always_yields(stmt) for stmt in block.statements)
 
   def _is_enum_type_ref(self, node: ASTNode) -> EnumType | None:
     """Returns the EnumType if *node* statically refers to an enum type name
@@ -1289,7 +1286,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
         val_sym.is_borrowed_unwrap = True
         if iter_src_sym is not None and iter_res is not None:
           val_sym.borrow_source_symbol = iter_src_sym
-          val_sym.borrow_source_path = list(iter_res[1]) + ["[]"]
+          val_sym.borrow_source_path = [*list(iter_res[1]), "[]"]
         if iter_owner_sym is not None:
           val_sym.arena_owner_symbol = iter_owner_sym
         if for_freeze is not None:
@@ -1334,7 +1331,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
           val_sym.is_borrowed_unwrap = True
           if iter_src_sym is not None and iter_res is not None:
             val_sym.borrow_source_symbol = iter_src_sym
-            val_sym.borrow_source_path = list(iter_res[1]) + ["[]"]
+            val_sym.borrow_source_path = [*list(iter_res[1]), "[]"]
           if iter_owner_sym is not None:
             val_sym.arena_owner_symbol = iter_owner_sym
           if for_freeze is not None:
@@ -1365,9 +1362,9 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
           val_sym.is_borrowed_unwrap = True
           if iter_src_sym is not None and iter_res is not None:
             key_sym.borrow_source_symbol = iter_src_sym
-            key_sym.borrow_source_path = list(iter_res[1]) + ["[]"]
+            key_sym.borrow_source_path = [*list(iter_res[1]), "[]"]
             val_sym.borrow_source_symbol = iter_src_sym
-            val_sym.borrow_source_path = list(iter_res[1]) + ["[]"]
+            val_sym.borrow_source_path = [*list(iter_res[1]), "[]"]
           if iter_owner_sym is not None:
             key_sym.arena_owner_symbol = iter_owner_sym
             val_sym.arena_owner_symbol = iter_owner_sym
@@ -1521,15 +1518,14 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       return True
     if self._is_diverging_assert(stmt):
       return True
-    if isinstance(stmt, IfNode):
-      if stmt.then_block and stmt.else_block:
-        then_term = self._block_terminates(stmt.then_block)
-        else_term = (
-          self._statement_terminates(stmt.else_block)
-          if isinstance(stmt.else_block, ASTNode)
-          else self._block_terminates(stmt.else_block)
-        )
-        return then_term and else_term
+    if isinstance(stmt, IfNode) and stmt.then_block and stmt.else_block:
+      then_term = self._block_terminates(stmt.then_block)
+      else_term = (
+        self._statement_terminates(stmt.else_block)
+        if isinstance(stmt.else_block, ASTNode)
+        else self._block_terminates(stmt.else_block)
+      )
+      return then_term and else_term
     if isinstance(stmt, BlockNode):
       return self._block_terminates(stmt)
     if isinstance(stmt, ExprStmtNode) and isinstance(stmt.expr, MatchExprNode):
@@ -1548,15 +1544,14 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     """
     if isinstance(stmt, ReturnNode) or self._is_diverging_assert(stmt):
       return True
-    if isinstance(stmt, IfNode):
-      if stmt.then_block and stmt.else_block:
-        then_ret = self._block_always_returns(stmt.then_block)
-        else_ret = (
-          self._stmt_always_returns(stmt.else_block)
-          if isinstance(stmt.else_block, ASTNode)
-          else self._block_always_returns(stmt.else_block)
-        )
-        return then_ret and else_ret
+    if isinstance(stmt, IfNode) and stmt.then_block and stmt.else_block:
+      then_ret = self._block_always_returns(stmt.then_block)
+      else_ret = (
+        self._stmt_always_returns(stmt.else_block)
+        if isinstance(stmt.else_block, ASTNode)
+        else self._block_always_returns(stmt.else_block)
+      )
+      return then_ret and else_ret
     if isinstance(stmt, BlockNode):
       return self._block_always_returns(stmt)
     if isinstance(stmt, ExprStmtNode) and isinstance(stmt.expr, MatchExprNode):
@@ -1570,10 +1565,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     return False
 
   def _block_always_returns(self, block: BlockNode) -> bool:
-    for stmt in block.statements:
-      if self._stmt_always_returns(stmt):
-        return True
-    return False
+    return any(self._stmt_always_returns(stmt) for stmt in block.statements)
 
   def _visit_block_with_terminating_unfreeze(self, block: BlockNode) -> None:
     """Temporarily unfreezes active unwrap/borrow bindings on branches that exit
@@ -1617,10 +1609,7 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
           unwrap_scope.frozen_lvalues.append(freeze_entry)
 
   def _block_terminates(self, block: BlockNode) -> bool:
-    for stmt in block.statements:
-      if self._statement_terminates(stmt):
-        return True
-    return False
+    return any(self._statement_terminates(stmt) for stmt in block.statements)
 
   def _ast_captures_ident_in_lambda(self, ast_node: Any, name: str) -> bool:
     """Returns True if any LambdaNode within *ast_node* captures *name*."""
@@ -1632,11 +1621,10 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       )
     if isinstance(ast_node, LambdaNode):
       param_names = {p.name for p in ast_node.parameters}
-      if name not in param_names and self._ast_references_ident(
-        ast_node.body, name
-      ):
-        return True
-      return False
+      return bool(
+        name not in param_names
+        and self._ast_references_ident(ast_node.body, name)
+      )
     if isinstance(ast_node, ASTNode):
       for f in dataclass_fields(ast_node):
         val = getattr(ast_node, f.name)

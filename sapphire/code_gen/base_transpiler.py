@@ -131,12 +131,11 @@ def is_coroutine_func(node: ASTNode | None) -> bool:
       t = func_node.return_types[0]
       if isinstance(t, BasicTypeNode) and t.name == "Coroutine":
         return True
-  elif isinstance(func_node, LambdaNode):
-    if (
-      isinstance(func_node.return_type, BasicTypeNode)
-      and func_node.return_type.name == "Coroutine"
-    ):
-      return True
+  elif isinstance(func_node, LambdaNode) and (
+    isinstance(func_node.return_type, BasicTypeNode)
+    and func_node.return_type.name == "Coroutine"
+  ):
+    return True
   return False
 
 

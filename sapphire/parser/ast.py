@@ -5,9 +5,11 @@ They are used to represent the syntactic structure of Sapphire programs
 in a structured, easy-to-analyze form.
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from dataclasses import fields as dataclass_fields
-from typing import Any, Optional, Union
+from typing import Any
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,7 +39,7 @@ class SourceSpan:
       and self.start_column <= col < self.start_column + self.length
     )
 
-  def offset(self, line_offset: int, col_offset: int) -> "SourceSpan":
+  def offset(self, line_offset: int, col_offset: int) -> SourceSpan:
     """Returns a copy shifted by *line_offset* and (for line 1) *col_offset*."""
     new_start_col = (
       self.start_column + col_offset
@@ -121,9 +123,7 @@ class ASTNode:
     def _serialize(v: Any) -> Any:
       if isinstance(v, ASTNode):
         return v.to_dict()
-      elif isinstance(v, list):
-        return [_serialize(item) for item in v]
-      elif isinstance(v, tuple):
+      elif isinstance(v, list) or isinstance(v, tuple):
         return [_serialize(item) for item in v]
       elif isinstance(v, dict):
         return {k: _serialize(val) for k, val in v.items()}
@@ -264,7 +264,7 @@ class ExportSpecifierNode(ASTNode):
 
   @property
   def exported_name(self) -> str:
-    return self.alias if self.alias else self.symbol
+    return self.alias or self.symbol
 
 
 @dataclass(eq=False, slots=True)
@@ -404,21 +404,21 @@ class FuncDeclNode(DeclNode):
   name: str
   parameters: list[ParameterNode]
   return_types: list[TypeNode]
-  body: Optional["BlockNode"]
+  body: BlockNode | None
   annotations: list[AnnotationNode]
   type_params: list[str]
-  base_initializers: list["CallNode"]
+  base_initializers: list[CallNode]
 
   def __init__(
     self,
     name: str,
     parameters: list[ParameterNode],
     return_types: TypeNode | list[TypeNode] | None = None,
-    body: Optional["BlockNode"] = None,
+    body: BlockNode | None = None,
     annotations: list[AnnotationNode] | None = None,
     return_type: TypeNode | None = None,
     type_params: list[str] | None = None,
-    base_initializers: list["CallNode"] | None = None,
+    base_initializers: list[CallNode] | None = None,
   ):
     self._init_base_fields()
     self.name = name
@@ -491,7 +491,7 @@ class TraitMemberNode(ASTNode):
   modifier: str | None
   annotations: list[AnnotationNode]
   type_params: list[str]
-  body: Optional["BlockNode"]
+  body: BlockNode | None
 
   def __init__(
     self,
@@ -502,7 +502,7 @@ class TraitMemberNode(ASTNode):
     return_type: TypeNode | None = None,
     annotations: list[AnnotationNode] | None = None,
     type_params: list[str] | None = None,
-    body: Optional["BlockNode"] = None,
+    body: BlockNode | None = None,
   ):
     self._init_base_fields()
     self.name = name
@@ -906,14 +906,14 @@ class IfNode(StmtNode):
   bindings: list[HeaderBindingNode]
   condition: ASTNode | None
   then_block: BlockNode | None
-  else_block: Union[BlockNode, "IfNode"] | None
+  else_block: BlockNode | IfNode | None
 
   def __init__(
     self,
     init_binding: HeaderBindingNode | None = None,
     condition: ASTNode | None = None,
     then_block: BlockNode | None = None,
-    else_block: Union[BlockNode, "IfNode"] | None = None,
+    else_block: BlockNode | IfNode | None = None,
     bindings: list[HeaderBindingNode] | None = None,
   ):
     self._init_base_fields()

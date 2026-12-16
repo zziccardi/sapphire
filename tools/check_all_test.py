@@ -19,6 +19,10 @@ class CheckAllTest(unittest.TestCase):
         steps = check_all.build_steps(repo_root=tmp)
         names = [s.name for s in steps]
         self.assertIn("Python lint (ruff)", names)
+        ruff_step = next(s for s in steps if s.name == "Python lint (ruff)")
+        self.assertEqual(
+          ruff_step.cmd[1:], ["check", "sapphire/", "tools/", "testing/"]
+        )
         self.assertIn("Python typecheck (pyright)", names)
         self.assertIn("Web unit tests (vitest)", names)
         self.assertIn("Web check & build (astro)", names)

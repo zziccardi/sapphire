@@ -396,7 +396,7 @@ class SemanticTokensTypeChecker(TypeChecker):
     super().visit_ProgramNode(node)
 
   def visit_ImportStmtNode(self, node) -> None:
-    alias_name = node.alias if node.alias else node.path.split(".")[-1]
+    alias_name = node.alias or node.path.split(".")[-1]
     sym = self.symbol_table.lookup(alias_name)
     if sym:
       self.node_types[node] = sym.symbol_type
@@ -767,9 +767,7 @@ class SemanticTokensTypeChecker(TypeChecker):
       elif isinstance(res, FunctionType):
         token_type = "method"
     elif isinstance(unwrapped_recv, TraitType):
-      if node.member in unwrapped_recv.methods:
-        token_type = "method"
-      elif isinstance(res, FunctionType):
+      if node.member in unwrapped_recv.methods or isinstance(res, FunctionType):
         token_type = "method"
     elif isinstance(res, FunctionType) and not isinstance(
       unwrapped_recv, ModuleType

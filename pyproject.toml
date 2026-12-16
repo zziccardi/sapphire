@@ -59,11 +59,50 @@ exclude = [
 ]
 
 [tool.ruff.lint]
-select = ["E", "F", "B", "I", "W", "UP"]
+select = [
+  "E", "F", "B", "I", "W", "UP",
+  "C4", "FURB", "PERF", "RUF", "C90",
+  "SIM102", "SIM103", "SIM105", "SIM110", "SIM114", "SIM118",
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 25
 
 [tool.ruff.lint.per-file-ignores]
 # TODO: Address E501 line-length violations in test files.
-"*_test.py" = ["E501"]
+"*_test.py" = ["E501", "C901", "PERF401"]
 # Embedded Python/Lua runtime source templates.
 "sapphire/code_gen/python_runtime.py" = ["E501"]
 "sapphire/code_gen/lua_runtime*.py" = ["E501"]
+# Temporary legacy C901 exemptions removed as Phases 2-6 decompose hotspots.
+"sapphire/cli/test_runner.py" = ["C901"]
+"sapphire/code_gen/base_transpiler_lowering.py" = ["C901"]
+"sapphire/code_gen/base_transpiler_raii.py" = ["C901"]
+"sapphire/code_gen/lua_stmt_emitter.py" = ["C901"]
+"sapphire/code_gen/lua_stmt_lifting.py" = ["C901"]
+"sapphire/code_gen/lua_transpiler.py" = ["C901"]
+"sapphire/code_gen/python_control_flow_emitter.py" = ["C901"]
+"sapphire/code_gen/python_stmt_emitter.py" = ["C901"]
+"sapphire/code_gen/python_stmt_lifting.py" = ["C901"]
+"sapphire/code_gen/python_transpiler.py" = ["C901"]
+"sapphire/lsp/completion_provider.py" = ["C901"]
+"sapphire/lsp/definition_provider.py" = ["C901"]
+"sapphire/lsp/hover_provider.py" = ["C901"]
+"sapphire/lsp/signature_provider.py" = ["C901"]
+"sapphire/parser/ast_builder.py" = ["C901"]
+"sapphire/parser/error_listener.py" = ["C901"]
+"sapphire/semantics/arena_checker.py" = ["C901"]
+"sapphire/semantics/borrow_checker.py" = ["C901"]
+"sapphire/semantics/call_visitor.py" = ["C901"]
+"sapphire/semantics/collection_checker.py" = ["C901"]
+"sapphire/semantics/const_eval.py" = ["C901"]
+"sapphire/semantics/control_flow_visitor.py" = ["C901"]
+"sapphire/semantics/decl_visitor.py" = ["C901"]
+"sapphire/semantics/declaration_pass.py" = ["C901"]
+"sapphire/semantics/expr_visitor.py" = ["C901"]
+"sapphire/semantics/generics_checker.py" = ["C901"]
+"sapphire/semantics/lints.py" = ["C901"]
+"sapphire/semantics/member_access_visitor.py" = ["C901"]
+"sapphire/semantics/stmt_visitor.py" = ["C901"]
+"sapphire/semantics/struct_layout_pass.py" = ["C901"]
+"sapphire/semantics/type_resolver.py" = ["C901"]

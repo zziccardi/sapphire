@@ -4,8 +4,10 @@ This module defines Symbol subclasses, Scope, and SymbolTable, and
 re-exports type definitions from sapphire.semantics.types for compatibility.
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any
 
 from sapphire.semantics.types import (
   ARRAY_METHODS,
@@ -88,7 +90,7 @@ __all__ = [
 ]
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class FrozenLvalue:
   """Tracks a frozen lvalue path and provenance for diagnostics and hints."""
 
@@ -114,12 +116,12 @@ class Symbol:
   """Base class for all symbols in the symbol table."""
 
   __slots__ = (
-    "name",
-    "symbol_type",
-    "scope_defined",
-    "decl_order",
     "ast_decl",
     "comments",
+    "decl_order",
+    "name",
+    "scope_defined",
+    "symbol_type",
   )
 
   def __init__(self, name: str, symbol_type: Type):
@@ -135,34 +137,34 @@ class VariableSymbol(Symbol):
   """Represents variables and parameters."""
 
   __slots__ = (
-    "is_mutable",
-    "is_parameter",
+    "arena_dep_entries",
+    "arena_dep_records",
     "arena_dependency",
     "arena_generation",
-    "arena_dep_records",
-    "arena_dep_entries",
-    "own_arena_entries",
     "arena_owner_symbol",
-    "field_arena_deps",
-    "has_param_arena_ref",
-    "is_moved",
-    "proto_ancestors",
-    "stack_borrow_symbols",
+    "borrow_source_path",
+    "borrow_source_symbol",
+    "closure_captured_types",
     "closure_mutated_captures",
     "closure_read_captures",
-    "closure_captured_types",
+    "field_arena_deps",
+    "from_declare_globals",
+    "has_param_arena_ref",
+    "implicit_move_line",
     "is_borrowed_local",
     "is_borrowed_unwrap",
     "is_constant_expr",
-    "is_type_alias",
     "is_extern",
-    "from_declare_globals",
-    "implicit_move_line",
+    "is_moved",
+    "is_mutable",
+    "is_parameter",
+    "is_type_alias",
+    "loop_depth",
     "move_line",
     "move_node",
-    "loop_depth",
-    "borrow_source_symbol",
-    "borrow_source_path",
+    "own_arena_entries",
+    "proto_ancestors",
+    "stack_borrow_symbols",
   )
 
   def __init__(
@@ -206,7 +208,7 @@ class VariableSymbol(Symbol):
 class FunctionSymbol(Symbol):
   """Represents functions and methods."""
 
-  __slots__ = ("type_params", "return_types")
+  __slots__ = ("return_types", "type_params")
 
   def __init__(
     self,
@@ -264,7 +266,7 @@ class ModuleType(Type):
 class ModuleSymbol(Symbol):
   """Represents an imported module symbol (e.g. 'graphics' or 'enums')."""
 
-  __slots__ = ("module_path", "exports", "file_path", "has_parse_error")
+  __slots__ = ("exports", "file_path", "has_parse_error", "module_path")
 
   def __init__(
     self,
@@ -292,7 +294,7 @@ class ModuleSymbol(Symbol):
 class Scope:
   """Represents a single lexical scope in the program."""
 
-  def __init__(self, parent: Optional["Scope"] = None):
+  def __init__(self, parent: Scope | None = None):
     self.symbols: dict[str, Symbol] = {}
     self.types: dict[str, Type] = {}
     self.parent = parent
@@ -331,9 +333,9 @@ class Scope:
         exp = mod_sym.lookup_export(parts[1])
         if isinstance(exp, Type):
           return exp
-        elif isinstance(exp, (StructSymbol, TraitSymbol, EnumSymbol)):
-          return exp.symbol_type
-        elif isinstance(exp, VariableSymbol) and exp.is_type_alias:
+        elif isinstance(exp, (StructSymbol, TraitSymbol, EnumSymbol)) or (
+          isinstance(exp, VariableSymbol) and exp.is_type_alias
+        ):
           return exp.symbol_type
     if name in self.types:
       return self.types[name]

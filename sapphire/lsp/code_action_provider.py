@@ -458,8 +458,8 @@ class CodeActionProvider:
     # 3. Mutating `self` inside immutable method -> `func` -> `var func`.
     if (
       "immutable method" in first_line_msg
-      or "mutating method" in first_line_msg
-      and "'self'" in first_line_msg
+      or ("mutating method" in first_line_msg
+      and "'self'" in first_line_msg)
       or "Cannot assign to field of immutable 'self'" in first_line_msg
       or "Cannot mutate 'self' in non-'var' method" in first_line_msg
     ):

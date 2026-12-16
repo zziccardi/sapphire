@@ -539,9 +539,8 @@ def _body_may_mutate_map(node: Any, map_recv: ASTNode) -> bool:
   if isinstance(node, CallNode):
     if isinstance(node.callee, MemberAccessNode) and _exprs_equal(
       node.callee.receiver, map_recv
-    ):
-      if node.callee.member in _STRUCTURAL_MAP_MUTATIONS:
-        return True
+    ) and node.callee.member in _STRUCTURAL_MAP_MUTATIONS:
+      return True
     for arg in node.arguments:
       if _exprs_equal(arg.expr, map_recv):
         return True
@@ -700,11 +699,12 @@ def _stmt_indexes_array(node: Any, arr_expr: ASTNode) -> bool:
     return any(_stmt_indexes_array(item, arr_expr) for item in node)
   if isinstance(node, (FuncDeclNode, LambdaNode)):
     return False
-  if isinstance(node, IfNode):
-    # Skip branches explicitly guarded by a condition referencing `arr_expr`
-    # (e.g. `if arr.size() > 0 { ... arr[0] ... }`).
-    if _subtree_contains_expr(node.condition, arr_expr):
-      return _stmt_indexes_array(node.condition, arr_expr)
+  # Skip branches explicitly guarded by a condition referencing `arr_expr`
+  # (e.g. `if arr.size() > 0 { ... arr[0] ... }`).
+  if isinstance(node, IfNode) and _subtree_contains_expr(
+    node.condition, arr_expr
+  ):
+    return _stmt_indexes_array(node.condition, arr_expr)
   if isinstance(node, IndexExprNode) and _exprs_equal(node.array, arr_expr):
     return True
   if isinstance(node, ASTNode):

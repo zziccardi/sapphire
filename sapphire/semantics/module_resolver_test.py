@@ -102,9 +102,7 @@ class ModuleResolverTest(unittest.TestCase):
     os.makedirs(prefix_lib, exist_ok=True)
     with patch("os.path.isdir") as mock_isdir:
       def isdir_side_effect(path):
-        if path == os.path.join(sys.prefix, "lib", "sapphire"):
-          return True
-        return False
+        return path == os.path.join(sys.prefix, "lib", "sapphire")
       mock_isdir.side_effect = isdir_side_effect
       with patch.dict(os.environ, {}, clear=True):
         with patch("importlib.util.find_spec", return_value=None):

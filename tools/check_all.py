@@ -44,7 +44,9 @@ def build_steps(
   pyright_bin = _resolve_tool("pyright")
   steps: list[CheckStep] = [
     CheckStep(
-      "Python lint (ruff)", [ruff_bin, "check", "sapphire/"], repo_root
+      "Python lint (ruff)",
+      [ruff_bin, "check", "sapphire/", "tools/", "testing/"],
+      repo_root,
     ),
     CheckStep("Python typecheck (pyright)", [pyright_bin], repo_root),
     CheckStep(
@@ -105,12 +107,14 @@ def run_steps(steps: list[CheckStep]) -> int:
     elapsed = time.monotonic() - t0
     if proc.returncode != 0:
       print(
-        f"FAIL: {step.name} exited with code {proc.returncode} ({elapsed:.1f}s)",
+        f"FAIL: {step.name} exited with code {proc.returncode} "
+        f"({elapsed:.1f}s)",
         file=sys.stderr,
       )
       return proc.returncode
     print(f"OK: {step.name} ({elapsed:.1f}s)")
-  print(f"All {len(steps)} checks passed in {time.monotonic() - total_start:.1f}s.")
+  elapsed_total = time.monotonic() - total_start
+  print(f"All {len(steps)} checks passed in {elapsed_total:.1f}s.")
   return 0
 
 
@@ -121,7 +125,9 @@ def main(argv: list[str] | None = None) -> int:
   parser.add_argument(
     "--full",
     action="store_true",
-    help="Also run native Sapphire test suites (Python & Lua) and Lua coverage.",
+    help=(
+      "Also run native Sapphire test suites (Python & Lua) and Lua coverage."
+    ),
   )
   parser.add_argument(
     "--skip-web",
