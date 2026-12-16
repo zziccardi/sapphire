@@ -184,6 +184,75 @@ class TestPythonStmtEmitter(unittest.TestCase):
     self.assertEqual(self._transpile_and_run(code, "run_while(1)"), 30)
     self.assertEqual(self._transpile_and_run(code, "run_while(2)"), 200)
 
+  def test_loop_local_closure_boxing_if_var_guard_var_and_while(self):
+    """Covers loop-local closure boxing for if var, guard var, var-param, while."""
+    code = """
+    func bump(var x: int) { x += 10; }
+    func run(): int {
+      var fns: [() -> int] = [];
+      var k = 0;
+      while k < 3 {
+        var opt: int? = k + 1;
+        let captured = k * 2;
+        if var u ?= opt {
+          u += 1;
+        }
+        guard var g ?= opt else { break; }
+        bump(g);
+        let snap = g + captured;
+        fns.push(() -> snap);
+        k += 1;
+      }
+      var total = 0;
+      for f in fns {
+        total += f();
+      }
+      return total;
+    }
+    """
+    # k=0: opt=1->2->12 + 0 = 12; k=1: opt=2->3->13 + 2 = 15; k=2: 14 + 4 = 18
+    self.assertEqual(self._transpile_and_run(code, "run()"), 45)
+
+  def test_python_runtime_lazy_cow_proxy_dunders(self):
+    """Exercises _LazyCoWProxy arithmetic, comparison, call, bool, str, and del."""
+    from sapphire.code_gen.python_runtime import PYTHON_RUNTIME_PREAMBLE
+
+    ns: dict = {}
+    exec(compile(PYTHON_RUNTIME_PREAMBLE, "<py_runtime>", "exec"), ns)
+    proxy_cls = ns["_LazyCoWProxy"]
+
+    class _Owner(ns["SapphireObject"]):
+      pass
+
+    base = _Owner()
+    base.n = 10
+    base.fn = lambda x: x + 5
+    base.box = [1, 2]
+    child = ns["_clone_helper"](base)
+
+    p_num = proxy_cls(child, "n", 10)
+    self.assertTrue(bool(p_num))
+    self.assertEqual(str(p_num), "10")
+    self.assertEqual(repr(p_num), "10")
+    self.assertTrue(p_num < 11 and p_num <= 10 and p_num > 9 and p_num >= 10)
+    self.assertEqual(p_num + 2, 12)
+    self.assertEqual(2 + p_num, 12)
+    self.assertEqual(p_num - 3, 7)
+    self.assertEqual(20 - p_num, 10)
+    self.assertEqual(p_num * 3, 30)
+    self.assertEqual(3 * p_num, 30)
+    self.assertEqual(p_num / 2, 5.0)
+    self.assertEqual(p_num // 3, 3)
+    self.assertEqual(p_num % 4, 2)
+
+    p_fn = proxy_cls(child, "fn", base.fn)
+    self.assertEqual(p_fn(7), 12)
+
+    p_box = proxy_cls(child, "box", base.box)
+    p_box += [3]
+    self.assertEqual(child.box, [1, 2, 3])
+    self.assertEqual(base.box, [1, 2])
+
 
 if __name__ == "__main__":
   unittest.main()

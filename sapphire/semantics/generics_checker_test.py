@@ -774,3 +774,104 @@ class TestCanonicalTypeKeysAndMangling(unittest.TestCase):
       mangle(TraitType("Box", type_args=[self.int_t])), "Box__int"
     )
     self.assertEqual(mangle(EnumType("Color")), "Color")
+
+  def test_phase4_cross_module_generics_proto_and_move_only_trait_impl(self):
+    """Covers cross-module generic cache/diagnostics, generic proto, and move-only trait impls."""
+    import os
+    import tempfile
+
+    from sapphire.common.errors import SemanticError
+    from sapphire.semantics.type_checker import TypeChecker
+    from testing.test_utils import parse_source
+
+    # 1. Cross-module generic function cache reuse, colliding local type args,
+    #    re-exported generic function, and diagnostic forwarding.
+    with tempfile.TemporaryDirectory() as tmp:
+      base_sp = os.path.join(tmp, "gbase.sp")
+      reexp_sp = os.path.join(tmp, "greexp.sp")
+      main_sp = os.path.join(tmp, "gmain.sp")
+      with open(base_sp, "w", encoding="utf-8") as f:
+        f.write(
+          "export { Pair, make_id, bad_add }\n"
+          "struct Pair<A, B> { var first: A; var second: B; }\n"
+          "func make_id<T>(val: T): T { return copy val; }\n"
+          "func bad_add<T>(x: T): T { return x + 1; }\n"
+        )
+      with open(reexp_sp, "w", encoding="utf-8") as f:
+        f.write(
+          "import gbase;\n"
+          "export { gbase.make_id, gbase.Pair }\n"
+        )
+
+      ok_src = (
+        "import greexp;\n"
+        "struct Local { var n: int; }\n"
+        "func main(): int {\n"
+        "  let a = greexp.make_id<int>(5);\n"
+        "  let b = greexp.make_id<int>(6);\n"
+        "  let p = greexp.Pair<Local, Local> {\n"
+        "    first = Local { n = a }, second = Local { n = b }\n"
+        "  };\n"
+        "  return p.first.n + p.second.n;\n"
+        "}\n"
+      )
+      with open(main_sp, "w", encoding="utf-8") as f:
+        f.write(ok_src)
+      TypeChecker(source_file_path=main_sp, source_content=ok_src).check(
+        parse_source(ok_src)
+      )
+
+      # Cross-module generic diagnostic forwarding
+      bad_src = (
+        "import gbase;\n"
+        'func main() { let _ = gbase.bad_add<String>("hi"); }\n'
+      )
+      with open(main_sp, "w", encoding="utf-8") as f:
+        f.write(bad_src)
+      with self.assertRaises(SemanticError) as ctx_diag:
+        TypeChecker(source_file_path=main_sp, source_content=bad_src).check(
+          parse_source(bad_src)
+        )
+      self.assertIn("E_INVALID_OPERATION", str(ctx_diag.exception))
+      self.assertIn("bad_add<String>", str(ctx_diag.exception))
+
+    # 2. Move-only type arg on trait-implementing generic struct is rejected
+    src_move_trait = """
+    struct Res { var id: int; }
+    impl Res { func __del__() {} }
+    trait Holder { func tag(): int; }
+    struct Wrap<T> { var item: T; }
+    impl Holder for Wrap<T> {
+      func tag(): int { return 1; }
+    }
+    func main(): int {
+      let w = Wrap<Res> { item = Res { id = 7 } };
+      return w.tag();
+    }
+    """
+    with self.assertRaises(SemanticError) as ctx_move_trait:
+      TypeChecker(source_content=src_move_trait).check(
+        parse_source(src_move_trait)
+      )
+    self.assertIn("E_INVALID_TRAIT_IMPL", str(ctx_move_trait.exception))
+
+    # 3. Generic proto defining __init__, __del__, and __copy__ is rejected
+    src_proto_hooks = """
+    proto GProto<T> { var val: T; }
+    impl GProto<T> {
+      func __init__(v: T) { self.val = copy v; }
+      func __copy__(): GProto<T> { return GProto<T> { val = copy self.val }; }
+      func __del__() {}
+    }
+    func main() {
+      var a = Arena();
+      let _ = GProto<int> { val = 9 } in a;
+    }
+    """
+    with self.assertRaises(SemanticError) as ctx_proto:
+      TypeChecker(source_content=src_proto_hooks).check(
+        parse_source(src_proto_hooks)
+      )
+    err_p = str(ctx_proto.exception)
+    self.assertIn("E_INVALID_PROTO", err_p)
+    self.assertIn("__copy__", err_p)

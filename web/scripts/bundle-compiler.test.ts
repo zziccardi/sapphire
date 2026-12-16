@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildCompilerBundle } from './bundle-compiler.mjs';
@@ -40,5 +42,20 @@ describe('Pyodide compiler bundle', () => {
     ]) {
       expect(bundle.files[`sapphire/lib/love2d/${mod}.sp`]).toBeDefined();
     }
+  });
+
+  it('runs as a standalone CLI script and writes valid JSON output', () => {
+    const webDir = path.resolve(__dirname, '..');
+    const scriptPath = path.resolve(__dirname, 'bundle-compiler.mjs');
+    const outPath = path.resolve(webDir, 'public/sapphire-compiler.json');
+    const stdout = execFileSync(process.execPath, [scriptPath], {
+      cwd: webDir,
+      encoding: 'utf-8',
+    });
+    expect(stdout).toContain('Bundled ');
+    expect(fs.existsSync(outPath)).toBe(true);
+    const parsed = JSON.parse(fs.readFileSync(outPath, 'utf-8'));
+    expect(parsed.fileCount).toBe(Object.keys(parsed.files).length);
+    expect(parsed.files['sapphire/code_gen/transpiler.py']).toBeDefined();
   });
 });

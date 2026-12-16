@@ -1,0 +1,31 @@
+EXIT_CODE: 1
+--- STDOUT ---
+{
+  "ok": false,
+  "files_checked": [
+    "type_error_multi.sp"
+  ],
+  "errors": [
+    {
+      "severity": "error",
+      "code": "E_TYPE_MISMATCH",
+      "message": "Cannot assign expression of type 'String' to variable 'x' of type 'int'.",
+      "hint": null,
+      "file": "type_error_multi.sp",
+      "line": 2,
+      "column": 2,
+      "length": 26
+    },
+    {
+      "severity": "error",
+      "code": "E_TYPE_MISMATCH",
+      "message": "Cannot assign expression of type 'int' to variable 'y' of type 'bool'.",
+      "hint": null,
+      "file": "type_error_multi.sp",
+      "line": 3,
+      "column": 2,
+      "length": 18
+    }
+  ],
+  "warnings": []
+}

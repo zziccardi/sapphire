@@ -326,6 +326,85 @@ class TestTypeCheckerHelpers(unittest.TestCase):
     )
     self.assertTrue(any("runtime value" in e for e in checker2.errors))
 
+  def test_phase4_reentrant_receiver_almost_eq_smart_refs_and_trait_infer(self):
+    """Covers reentrant global method receiver, almost_eq, Ref/SharedRef, generic inference."""
+    from sapphire.common.errors import SemanticError
+    from testing.test_utils import parse_source
+
+    def check_src(src: str) -> None:
+      TypeChecker(source_content=src).check(parse_source(src))
+
+    # 1. Reentrant global aliasing on mutating method receiver
+    with self.assertRaises(SemanticError) as ctx_reent:
+      check_src("""
+      struct Counter { var n: int = 0; }
+      var G: Counter = Counter { n = 1 };
+      impl Counter {
+        var func bump() {
+          G.n += 1;
+          self.n += 1;
+        }
+      }
+      func main() { G.bump(); }
+      """)
+    self.assertIn("alias", str(ctx_reent.exception).lower())
+
+    # 2. assert_almost_eq / expect_almost_eq validation (arity & arg types)
+    check_src("""
+    import std.testing;
+    func main() {
+      testing.assert_almost_eq(0.1 + 0.2, 0.3, 0.0001);
+      testing.expect_almost_eq(1.0, 1.0, 0.01, "ok");
+    }
+    """)
+    for bad_almost in (
+      'testing.assert_almost_eq(1.0);',
+      'testing.assert_almost_eq("a", 1.0, 0.1);',
+      'testing.expect_almost_eq(1.0, 1.0, "eps");',
+      'testing.assert_almost_eq(1.0, 1.0, 0.1, 123);',
+    ):
+      with self.assertRaises(SemanticError, msg=bad_almost):
+        check_src(f"import std.testing;\nfunc main() {{ {bad_almost} }}")
+
+    # 3. SharedRef auto-borrow succeeds; Ref partial-move into var/move errors
+    check_src("""
+    struct Box { var v: int; }
+    func read_box(b: Box): int { return b.v; }
+    func main(): int {
+      let s = SharedRef(Box { v = 4 });
+      return read_box(s);
+    }
+    """)
+    with self.assertRaises(SemanticError):
+      check_src("""
+      struct Res { var id: int; }
+      impl Res { func __del__() {} }
+      struct Outer { var inner: Res; }
+      func take(r: Res) {}
+      func main() {
+        let rr = Ref(Outer { inner = Res { id = 1 } });
+        take(move rr.inner);
+      }
+      """)
+
+    # 4. Generic inference from parameterized TraitType & void argument rejection
+    check_src("""
+    trait Boxed<T> { func get(): T; }
+    struct NumBox { var v: int; }
+    impl Boxed<int> for NumBox { func get(): int { return self.v; } }
+    func unwrap_boxed<T>(b: Boxed<T>): T { return b.get(); }
+    func main(): int {
+      let nb: Boxed<int> = NumBox { v = 12 };
+      return unwrap_boxed(nb);
+    }
+    """)
+    with self.assertRaises(SemanticError):
+      check_src("""
+      func noop() {}
+      func id<T>(x: T): T { return copy x; }
+      func main() { let _ = id(noop()); }
+      """)
+
 
 if __name__ == "__main__":
   unittest.main()

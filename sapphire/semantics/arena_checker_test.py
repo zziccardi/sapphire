@@ -1408,4 +1408,80 @@ class TestArenaChecker(unittest.TestCase):
     )
     _ = VarDeclNode
 
+  def test_phase4_self_contained_arena_move_immutable_targets_and_match(self):
+    """Covers self-contained Arena-owning struct move, immutable Arenas, and match arms."""
+    from sapphire.common.errors import SemanticError
+    from sapphire.semantics.type_checker import TypeChecker
+
+    # 1. Self-contained Arena-owning struct can be moved/returned safely
+    ok_move = """
+    proto Node { var v: int = 1; }
+    struct World {
+      var pool: Arena;
+      var root: Node? = none;
+    }
+    func make_world(): World {
+      var w = World { pool = Arena() };
+      w.root = Node { v = 42 } in w.pool;
+      return move w;
+    }
+    func main(): int {
+      let w = make_world();
+      if let r ?= w.root {
+        return r.v;
+      }
+      return 0;
+    }
+    """
+    TypeChecker(source_content=ok_move).check(self._parse(ok_move))
+
+    # 2. Allocating into immutable (let / param / Optional / Ref) Arenas rejected
+    bad_arenas = [
+      """
+      proto Node { var v: int = 1; }
+      func main() {
+        let a = Arena();
+        let _ = Node {} in a;
+      }
+      """,
+      """
+      proto Node { var v: int = 1; }
+      func f(a: Arena) {
+        let _ = Node {} in a;
+      }
+      """,
+      """
+      proto Node { var v: int = 1; }
+      func main() {
+        var opt_a: Arena? = Arena();
+        let _ = Node {} in opt_a;
+      }
+      """,
+      """
+      proto Node { var v: int = 1; }
+      func main() {
+        let r = Ref(Arena());
+        let _ = Node {} in r;
+      }
+      """,
+    ]
+    for src in bad_arenas:
+      with self.assertRaises(SemanticError, msg=src):
+        TypeChecker(source_content=src).check(self._parse(src))
+
+    # 3. Match-arm arena tracking detects escape from inner arena
+    match_escape = """
+    proto Node { var v: int = 1; }
+    func pick(flag: bool): Node {
+      var a = Arena();
+      return match flag {
+        true -> Node { v = 1 } in a,
+        false -> Node { v = 2 } in a
+      };
+    }
+    """
+    with self.assertRaises(SemanticError) as ctx_m:
+      TypeChecker(source_content=match_escape).check(self._parse(match_escape))
+    self.assertIn("Arena", str(ctx_m.exception))
+
 

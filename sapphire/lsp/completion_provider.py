@@ -638,10 +638,28 @@ class CompletionProvider:
     if not ok:
       return None
 
+    shared_ref_items: list[CompletionItem] = []
     if isinstance(receiver_type, OptionalType):
-      receiver_type = receiver_type.base_type  # pragma: no cover
-    if isinstance(receiver_type, (SharedRefType, RefType)):
-      receiver_type = receiver_type.inner_type  # pragma: no cover
+      receiver_type = receiver_type.base_type
+    if isinstance(receiver_type, SharedRefType):
+      inner_label = str(receiver_type.inner_type)
+      shared_ref_items = [
+        CompletionItem(
+          label="share",
+          kind=2,
+          detail=f"(SharedRef method) share(): SharedRef<{inner_label}>",
+          insert_text="share",
+        ),
+        CompletionItem(
+          label="downgrade",
+          kind=2,
+          detail=f"(SharedRef method) downgrade(): WeakRef<{inner_label}>",
+          insert_text="downgrade",
+        ),
+      ]
+      receiver_type = receiver_type.inner_type
+    elif isinstance(receiver_type, RefType):
+      receiver_type = receiver_type.inner_type
 
     if isinstance(receiver_type, StringType) or (
       isinstance(receiver_type, PrimitiveType)
@@ -656,6 +674,7 @@ class CompletionProvider:
         )
         for m_name, sig in STRING_METHODS.items()
       ]
+      items.extend(shared_ref_items)
       return CompletionList(is_incomplete=False, items=items)
 
     if isinstance(receiver_type, ModuleType) or (
@@ -757,7 +776,16 @@ class CompletionProvider:
             p_type = sym_table.lookup_type(p_name)
             if isinstance(p_type, (StructType, TraitType)):
               queue.append(p_type)
+      for sr_item in shared_ref_items:
+        if (
+          sr_item.label not in seen_methods
+          and sr_item.label not in seen_fields
+        ):
+          items.append(sr_item)
       return CompletionList(is_incomplete=True, items=items)
+
+    if shared_ref_items:
+      return CompletionList(is_incomplete=False, items=shared_ref_items)
 
     return None
 

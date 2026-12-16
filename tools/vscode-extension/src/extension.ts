@@ -125,9 +125,6 @@ export function activate(context: vscode.ExtensionContext) {
 
 export function deactivate(): Thenable<void> | undefined {
   disposed = true;
-  if (!client) {
-    return undefined;
-  }
   lifecycleQueue = lifecycleQueue.then(() => stopCurrentClient());
   return lifecycleQueue;
 }

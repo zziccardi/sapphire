@@ -1634,6 +1634,36 @@ class TestControlFlowDiagnostics(TypeCheckerTestBase, unittest.TestCase):
       "Mutable optional unwrap",
     )
 
+  def test_phase4_assert_false_divergence_and_qualified_optional_enum_match(self):
+    """Covers assert(false) divergence in guard/if and qualified/optional enum match."""
+    # assert(false) diverges in guard else and if-else branches
+    self._check("""
+    func unwrap_or_abort(v: int?): int {
+      guard let x ?= v else {
+        assert(false, "unreachable");
+      }
+      return x;
+    }
+    func branch_abort(flag: bool): int {
+      if flag {
+        return 1;
+      } else {
+        assert(false);
+      }
+    }
+    """)
+    # Qualified enum & optional enum exhaustive matching
+    self._check("""
+    enum Color { Red, Green }
+    func score(c: Color?): int {
+      return match c {
+        Color.Red -> 1,
+        Color.Green -> 2,
+        none -> 0
+      };
+    }
+    """)
+
 
 if __name__ == "__main__":
   unittest.main()

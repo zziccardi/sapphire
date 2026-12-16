@@ -206,9 +206,13 @@ class IntrinsicRegistry:
         if (
           isinstance(node.callee, MemberAccessNode) and node.callee.is_optional
         ):
+          from sapphire.semantics.types import OptionalType
+
           callee = node.callee
           tmp_name = transpiler._next_temp_name("_opt")
           orig_recv = callee.receiver
+          sem_ctx = getattr(transpiler, "semantic_context", None)
+          tmp_node: IdentifierNode | None = None
           try:
             if target == "python":
               if isinstance(orig_recv, IdentifierNode):
@@ -217,14 +221,28 @@ class IntrinsicRegistry:
                 handler(transpiler, node)
                 transpiler.emit(f" if {recv_code} is not None else None)")
               else:
-                callee.receiver = IdentifierNode(tmp_name)
+                tmp_node = IdentifierNode(tmp_name)
+                if sem_ctx is not None:
+                  recv_t = transpiler.get_inferred_type(orig_recv)
+                  if isinstance(recv_t, OptionalType):
+                    recv_t = recv_t.base_type
+                  if recv_t is not None:
+                    sem_ctx.node_types[tmp_node] = recv_t
+                callee.receiver = tmp_node
                 transpiler.emit("(")
                 handler(transpiler, node)
                 transpiler.emit(f" if ({tmp_name} := ")
                 transpiler.visit(orig_recv)
                 transpiler.emit(") is not None else None)")
             elif target == "lua":
-              callee.receiver = IdentifierNode(tmp_name)
+              tmp_node = IdentifierNode(tmp_name)
+              if sem_ctx is not None:
+                recv_t = transpiler.get_inferred_type(orig_recv)
+                if isinstance(recv_t, OptionalType):
+                  recv_t = recv_t.base_type
+                if recv_t is not None:
+                  sem_ctx.node_types[tmp_node] = recv_t
+              callee.receiver = tmp_node
               transpiler.emit(
                 f"(function({tmp_name}) if {tmp_name} ~= nil then return "
               )
@@ -237,6 +255,8 @@ class IntrinsicRegistry:
               handler(transpiler, node)
           finally:
             callee.receiver = orig_recv
+            if tmp_node is not None and sem_ctx is not None:
+              sem_ctx.node_types.pop(tmp_node, None)
         else:
           handler(transpiler, node)
         return True

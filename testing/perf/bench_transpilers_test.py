@@ -79,6 +79,141 @@ class TestBenchTranspilersMarkdown(unittest.TestCase):
     output = buf.getvalue()
     self.assertIn("| `struct_literal_init` | 20.00 | 1.25 | 16.0x | 2 / 0 |", output)
 
+  def test_print_report_and_cli_flags(self):
+    import json
+    import os
+    import tempfile
+
+    results = self._sample_results()
+    results["struct_literal_init"]["lua"] = bt.TargetResult(
+      median_ms=1.25,
+      min_ms=1.20,
+      checksum="42",
+      code_bytes=480,
+      code_lines=18,
+      jit_traces=3,
+      jit_aborts=2,
+      jit_abort_reasons={"NYI: bytecode": 2},
+    )
+    baseline = {
+      "struct_literal_init": {
+        "python": {"median_ms": 40.0},
+        "lua": {"median_ms": 2.5},
+      }
+    }
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+      bt._print_report(results, baseline)
+    table = buf.getvalue()
+    self.assertIn("NYI: bytecode (2)", table)
+    self.assertIn("20.00 (2.00x)", table)
+
+    self.assertEqual(bt._format_delta(0.0, 10.0), "")
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      base_path = os.path.join(tmp_dir, "base.json")
+      with patch.object(bt, "run_suite", return_value=results) as mock_suite:
+        buf_json = io.StringIO()
+        with redirect_stdout(buf_json):
+          rc = bt.main(
+            [
+              "--target",
+              "python",
+              "--runs",
+              "1",
+              "--filter",
+              "struct",
+              "--no-trace",
+              "--save-baseline",
+              base_path,
+              "--json",
+            ]
+          )
+      self.assertEqual(rc, 0)
+      mock_suite.assert_called_once_with(
+        targets=["python"],
+        runs=1,
+        name_filter="struct",
+        collect_traces=False,
+      )
+      parsed = json.loads(buf_json.getvalue())
+      self.assertIn("struct_literal_init", parsed)
+      self.assertTrue(os.path.exists(base_path))
+
+      # Compare against saved baseline in default table mode
+      with patch.object(bt, "run_suite", return_value=results):
+        buf_cmp = io.StringIO()
+        with redirect_stdout(buf_cmp):
+          rc2 = bt.main(["--compare", base_path])
+      self.assertEqual(rc2, 0)
+      self.assertIn("(1.00x)", buf_cmp.getvalue())
+
+  def test_collect_luajit_traces_and_run_suite_error_paths(self):
+    from unittest.mock import MagicMock
+
+    fake_jv = MagicMock(
+      stdout="[TRACE 1 foo.lua:10 loop]\n",
+      stderr=(
+        "[TRACE 2 foo.lua:20 -> 1]\n"
+        "[TRACE --- foo.lua:30 -- NYI: C function at foo.lua:32]\n"
+        "[TRACE --- foo.lua:40 -- NYI: C function]\n"
+      ),
+    )
+    with patch.object(bt.subprocess, "run", return_value=fake_jv):
+      traces, aborts, reasons = bt._collect_luajit_traces(
+        "luajit", "/tmp", "mod"
+      )
+    self.assertEqual(traces, 2)
+    self.assertEqual(aborts, 2)
+    self.assertEqual(reasons, {"NYI: C function": 2})
+
+    # Missing Lua interpreter raises RuntimeError
+    with patch.object(bt.shutil, "which", return_value=None):
+      with self.assertRaises(RuntimeError):
+        bt.run_suite(["lua"], runs=1, name_filter="arena_register", collect_traces=False)
+
+    # Checksum mismatch raises AssertionError
+    with (
+      patch.object(bt.shutil, "which", return_value="/usr/bin/lua"),
+      patch.object(bt, "transpile_file"),
+      patch.object(bt, "_run_python_bench", return_value=([1.0], "100")),
+      patch.object(bt, "_run_lua_bench", return_value=([0.5], "999")),
+      patch("builtins.open", unittest.mock.mock_open(read_data="code\n")),
+    ):
+      with self.assertRaises(AssertionError):
+        bt.run_suite(
+          ["python", "lua"],
+          runs=1,
+          name_filter="arena_register",
+          collect_traces=False,
+        )
+
+  def test_all_embedded_benchmarks_compile_and_match_parity(self):
+    """Smoke-tests all embedded benchmarks on Python and Lua (1 run each)."""
+    import shutil
+
+    has_lua = bool(
+      shutil.which("luajit") or shutil.which("lua5.1") or shutil.which("lua")
+    )
+    targets = ["python", "lua"] if has_lua else ["python"]
+    results = bt.run_suite(
+      targets=targets,
+      runs=1,
+      name_filter=None,
+      collect_traces=False,
+    )
+    self.assertEqual(len(results), len(bt.BENCHMARKS))
+    for spec in bt.BENCHMARKS:
+      with self.subTest(benchmark=spec.name):
+        self.assertIn("python", results[spec.name])
+        self.assertTrue(results[spec.name]["python"].checksum)
+        if has_lua:
+          self.assertIn("lua", results[spec.name])
+          self.assertEqual(
+            results[spec.name]["python"].checksum,
+            results[spec.name]["lua"].checksum,
+          )
+
 
 if __name__ == "__main__":
   unittest.main()

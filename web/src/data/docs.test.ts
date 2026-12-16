@@ -176,16 +176,39 @@ describe('documentation registry', () => {
           continue;
         }
         const hashIdx = href.indexOf('#');
-        if (hashIdx >= 0) {
-          const targetRoute = href.slice(0, hashIdx);
-          const anchor = href.slice(hashIdx + 1);
+        const routeAndQuery = hashIdx >= 0 ? href.slice(0, hashIdx) : href;
+        const queryIdx = routeAndQuery.indexOf('?');
+        const targetRoute = queryIdx >= 0 ? routeAndQuery.slice(0, queryIdx) : routeAndQuery;
+        const normalizedStatic = targetRoute.length > 1 && targetRoute.endsWith('/')
+          ? targetRoute.slice(0, -1)
+          : targetRoute;
+        const anchor = hashIdx >= 0 ? href.slice(hashIdx + 1) : '';
+        const isKnownStaticRoute =
+          normalizedStatic === '/' ||
+          normalizedStatic === '/docs' ||
+          normalizedStatic === '/examples' ||
+          normalizedStatic === '/compare' ||
+          normalizedStatic === '/playground';
+        if (targetRoute.startsWith('/') && !isKnownStaticRoute) {
           const target = renderedByRoute.get(targetRoute);
-          if (target && anchor) {
+          if (!target) {
+            brokenAnchors.push(`${file} (${route}) -> unknown route ${href}`);
+          } else if (anchor) {
             if (!target.ids.has(anchor)) {
               brokenAnchors.push(`${file} (${route}) -> ${href}`);
             }
             if (!target.githubIds.has(anchor)) {
               brokenGithubAnchors.push(`${file} (${route}) -> ${href}`);
+            }
+          }
+        } else if (normalizedStatic === '/playground' && queryIdx >= 0) {
+          const params = new URLSearchParams(routeAndQuery.slice(queryIdx + 1));
+          const sampleSlug = params.get('sample');
+          if (sampleSlug) {
+            const { SAMPLE_EXAMPLES } = await import('./examples');
+            const validSlugs = new Set(SAMPLE_EXAMPLES.map((s) => s.slug));
+            if (!validSlugs.has(sampleSlug)) {
+              brokenAnchors.push(`${file} (${route}) -> unknown playground sample ${href}`);
             }
           }
         }
@@ -207,4 +230,20 @@ describe('documentation registry', () => {
     }
     expect(rawLatex).toEqual([]);
   }, 30000);
+
+  it('maps every public docs/*.md file in DOC_LINK_MAP without silent omissions', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const { DOC_LINK_MAP } = await import('../lib/markdown');
+
+    const docsDir = fs.existsSync(path.resolve(process.cwd(), '../docs'))
+      ? path.resolve(process.cwd(), '../docs')
+      : path.resolve(process.cwd(), 'docs');
+    const internalExcluded = new Set(['AGENTS.md', 'README.md']);
+    const unmapped = fs
+      .readdirSync(docsDir)
+      .filter((name) => name.endsWith('.md') && !internalExcluded.has(name))
+      .filter((name) => !(name in DOC_LINK_MAP));
+    expect(unmapped).toEqual([]);
+  });
 });

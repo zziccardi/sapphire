@@ -1062,6 +1062,11 @@ class LuaStmtLiftingMixin(_LuaTranspilerBase):
       and node.callee.name in self.known_structs
     )
     is_struct_ctor = bool(c_res.is_struct_constructor) or is_local_struct
+    # Lifted out-of-order calls bypass `visit_CallNode`, so register consumed
+    # `move` arguments here to keep caller-side RAII drop tracking in parity
+    # with Python (`python_stmt_lifting.py`).
+    if not is_struct_ctor:
+      self._record_consumed_call_moves(node.arguments)
 
     recv_tmp: str | None = None
     fn_tmp: str | None = None

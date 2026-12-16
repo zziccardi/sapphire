@@ -56,6 +56,16 @@ class NormalizedUriDict(dict[str, _V]):
   def setdefault(self, key: str, default: Any = None) -> Any:
     return super().setdefault(normalize_uri(key), default)
 
+  def update(self, other: Any = (), /, **kwargs: _V) -> None:
+    if hasattr(other, "keys"):
+      for k in other.keys():
+        self[k] = other[k]
+    else:
+      for k, v in other:
+        self[k] = v
+    for k, v in kwargs.items():
+      self[k] = v
+
 
 class WorkspaceStore:
   """Owns per-URI AST, type, symbol, token, and mtime caches for the LSP."""

@@ -91,6 +91,24 @@ class WorkspaceStoreTest(unittest.TestCase):
       normalize_uri("file:///C:/proj/a b.sp"),
     )
 
+  def test_normalized_uri_dict_update_and_invalidate_mtime(self):
+    from sapphire.lsp.workspace_store import NormalizedUriDict
+
+    d: NormalizedUriDict[int] = NormalizedUriDict()
+    d.update({"file:///tmp/my%20dir/a.sp": 1})
+    self.assertEqual(d["file:///tmp/my dir/a.sp"], 1)
+    d.update([("file:///tmp/my%20dir/b.sp", 2)])
+    self.assertEqual(d["file:///tmp/my dir/b.sp"], 2)
+
+    raw_uri = "file:///tmp/my dir/a.sp"
+    enc_uri = "file:///tmp/my%20dir/a.sp"
+    ws = FakeWorkspace({raw_uri: "func main() {}"})
+    store = WorkspaceStore(lambda: ws)
+    store.update_analysis(enc_uri, ProgramNode([], [], []), {}, object(), mtime_key=(10, 20))
+    self.assertIn(raw_uri, store.mtime_cache)
+    store.invalidate_mtime(raw_uri)
+    self.assertNotIn(enc_uri, store.mtime_cache)
+
 
 if __name__ == "__main__":
   unittest.main()

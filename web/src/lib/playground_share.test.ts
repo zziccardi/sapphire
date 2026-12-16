@@ -55,6 +55,6 @@ describe('playground_share', () => {
       'utf-8',
     );
     expect(astroSrc).toContain('<option value="" disabled hidden>Custom snippet</option>');
-    expect(astroSrc).toContain("presetSelect.value = matchingPreset ? matchingPreset.slug : '';");
+    expect(astroSrc).toContain('createPlaygroundController');
   });
 });

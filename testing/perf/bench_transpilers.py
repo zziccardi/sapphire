@@ -578,9 +578,11 @@ def run_suite(
   collect_traces: bool,
 ) -> dict[str, dict[str, TargetResult]]:
   """Compiles and executes selected benchmarks, returning measured results."""
-  luajit_bin = shutil.which("luajit") or shutil.which("lua")
+  luajit_bin = (
+    shutil.which("luajit") or shutil.which("lua5.1") or shutil.which("lua")
+  )
   if "lua" in targets and not luajit_bin:
-    raise RuntimeError("Neither 'luajit' nor 'lua' was found on PATH.")
+    raise RuntimeError("Neither 'luajit', 'lua5.1', nor 'lua' was found on PATH.")
 
   results: dict[str, dict[str, TargetResult]] = {}
   with tempfile.TemporaryDirectory(prefix="sapphire_perf_") as tmp_dir:

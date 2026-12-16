@@ -264,3 +264,10 @@ runner demangles error locations using Sapphire's source-map engine:
 
 Test Result: 2 passed, 1 failed in 0.03s
 ```
+
+### 7.3 Native E2E parity suite
+
+Compiler and standard-library runtime tests live in `testing/e2e/*_test.sp`
+and are registered in `testing/e2e/_expectations.py`. Running `sapphire test`
+and `sapphire test -t lua` executes the entire suite natively on both Python
+and Lua 5.1 to verify end-to-end behavioral parity across backends.

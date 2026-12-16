@@ -1053,7 +1053,14 @@ class LuaExprMixin(_LuaTranspilerBase):
       self.emit(hoist_sym)
       return
 
-    self.emit(f"(function({', '.join(params)})")
+    sref_caps = self._find_captured_shared_refs(node)
+    if sref_caps:
+      self.emit(f"(function({', '.join(sref_caps)})")
+      self.indent()
+      self.newline()
+      self.emit(f"return function({', '.join(params)})")
+    else:
+      self.emit(f"(function({', '.join(params)})")
     self.indent()
     with (
       self.scoped_function_state(),
@@ -1096,7 +1103,16 @@ class LuaExprMixin(_LuaTranspilerBase):
         )
     self.dedent()
     self.newline()
-    self.emit("end)")
+    if sref_caps:
+      self.emit("end")
+      self.dedent()
+      self.newline()
+      sref_args = ", ".join(
+        f"_SP_RT._retain_shared_ref({c})" for c in sref_caps
+      )
+      self.emit(f"end)({sref_args})")
+    else:
+      self.emit("end)")
 
   def visit_ArrayLiteralNode(self, node: ArrayLiteralNode) -> None:
     from sapphire.semantics.types import OptionalType

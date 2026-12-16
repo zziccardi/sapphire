@@ -144,4 +144,30 @@ describe('markdown helpers', () => {
     expect(result.html).toContain('<pre class="mermaid">');
     expect(result.html).toContain('A &amp; B &lt;T&gt;');
   });
+
+  it('sanitizes vbscript, data, and control-character obfuscated URIs', () => {
+    expect(rewriteMarkdownHref('vbscript:msgbox(1)')).toBe('#');
+    expect(rewriteMarkdownHref('data:text/html,<script>alert(1)</script>')).toBe('#');
+    expect(rewriteMarkdownHref('java\tscript:alert(1)')).toBe('#');
+    expect(rewriteMarkdownHref('java\x00script:alert(1)')).toBe('#');
+    expect(rewriteMarkdownHref('  \r\nDATA:text/plain,hi')).toBe('#');
+  });
+
+  it('disambiguates duplicate heading slugs deterministically', async () => {
+    const md = [
+      '# Doc',
+      '## Overview',
+      '## Overview',
+      '### Overview',
+    ].join('\n');
+    const result = await renderMarkdownString(md);
+    expect(result.headings.map((h) => h.slug)).toEqual([
+      'overview',
+      'overview-1',
+      'overview-2',
+    ]);
+    expect(result.html).toContain('id="overview"');
+    expect(result.html).toContain('id="overview-1"');
+    expect(result.html).toContain('id="overview-2"');
+  });
 });

@@ -53,51 +53,64 @@ def _cp_range(
   )
 
 
-def _mask_comments_and_strings(line_text: str) -> str:
-  """Masks string literals and // or /* */ comments with spaces, preserving
-  exact character indices for safe Quick Fix range calculations.
+def _mask_document_lines(lines: list[str]) -> list[str]:
+  """Masks string literals, `//` line comments, and multi-line `/* ... */`
+  block comments with spaces across *lines*, preserving exact character indices
+  on every line for safe Quick Fix range calculations.
   """
-  chars = list(line_text)
-  n = len(chars)
-  i = 0
-  in_str = False
-  while i < n:
-    ch = chars[i]
-    if in_str:
-      if ch == "\\" and i + 1 < n:
-        chars[i] = " "
-        chars[i + 1] = " "
-        i += 2
-        continue
-      if ch == '"':
-        in_str = False
-      chars[i] = " "
-      i += 1
-      continue
-    if ch == '"':
-      in_str = True
-      chars[i] = " "
-      i += 1
-      continue
-    if ch == "/" and i + 1 < n and chars[i + 1] == "/":
-      for j in range(i, n):
-        chars[j] = " "
-      break
-    if ch == "/" and i + 1 < n and chars[i + 1] == "*":
-      chars[i] = " "
-      chars[i + 1] = " "
-      i += 2
-      while i < n:
-        if chars[i] == "*" and i + 1 < n and chars[i + 1] == "/":
+  masked_lines: list[str] = []
+  in_block_comment = False
+  for line_text in lines:
+    chars = list(line_text)
+    n = len(chars)
+    i = 0
+    in_str = False
+    while i < n:
+      ch = chars[i]
+      if in_block_comment:
+        if ch == "*" and i + 1 < n and chars[i + 1] == "/":
           chars[i] = " "
           chars[i + 1] = " "
           i += 2
-          break
+          in_block_comment = False
+          continue
         chars[i] = " "
         i += 1
-      continue
-    i += 1
-  return "".join(chars)
+        continue
+      if in_str:
+        if ch == "\\" and i + 1 < n:
+          chars[i] = " "
+          chars[i + 1] = " "
+          i += 2
+          continue
+        if ch == '"':
+          in_str = False
+        chars[i] = " "
+        i += 1
+        continue
+      if ch == '"':
+        in_str = True
+        chars[i] = " "
+        i += 1
+        continue
+      if ch == "/" and i + 1 < n and chars[i + 1] == "/":
+        for j in range(i, n):
+          chars[j] = " "
+        break
+      if ch == "/" and i + 1 < n and chars[i + 1] == "*":
+        chars[i] = " "
+        chars[i + 1] = " "
+        i += 2
+        in_block_comment = True
+        continue
+      i += 1
+    masked_lines.append("".join(chars))
+  return masked_lines
+
+
+def _mask_comments_and_strings(line_text: str) -> str:
+  """Masks string literals and single-line // or /* */ comments with spaces."""
+  return _mask_document_lines([line_text])[0]
 
 
 def _find_enclosing_func_node(ast: Any, line_1based: int) -> Any | None:
@@ -141,17 +154,18 @@ def _find_let_decl_line(
   from sapphire.lsp.definition_provider import find_local_decl
   from sapphire.parser.ast import ParameterNode, VarDeclNode
 
+  masked_lines = _mask_document_lines(lines)
   if ast is not None:
     decl = find_local_decl(ast, var_name, before_line + 1)
     if isinstance(decl, ParameterNode):
       return None
     if isinstance(decl, VarDeclNode) and decl.start_line is not None:
       idx = decl.start_line - 1
-      if 0 <= idx < len(lines):
-        masked = _mask_comments_and_strings(lines[idx])
-        m = re.search(r"\blet\b", masked)
+      if 0 <= idx < len(masked_lines):
+        start_col = decl.start_column if decl.start_column is not None else 0
+        m = re.search(r"\blet\b", masked_lines[idx][start_col:])
         if m is not None:
-          return idx, m.start()
+          return idx, start_col + m.start()
       return None
 
   pattern = re.compile(
@@ -159,9 +173,8 @@ def _find_let_decl_line(
     rf"{re.escape(var_name)}\b)"
   )
   lower = max(0, min_line)
-  for idx in range(min(before_line, len(lines) - 1), lower - 1, -1):
-    masked = _mask_comments_and_strings(lines[idx])
-    m = pattern.search(masked)
+  for idx in range(min(before_line, len(masked_lines) - 1), lower - 1, -1):
+    m = pattern.search(masked_lines[idx])
     if m is not None:
       return idx, m.start()
   return None
@@ -178,15 +191,15 @@ def _find_param_decl(
   from sapphire.lsp.definition_provider import find_local_decl
   from sapphire.parser.ast import ParameterNode
 
+  masked_lines = _mask_document_lines(lines)
   if ast is not None:
     decl = find_local_decl(ast, param_name, before_line + 1)
     if isinstance(decl, ParameterNode) and not decl.is_mutable:
       if decl.start_line is not None:
         idx = decl.start_line - 1
-        if 0 <= idx < len(lines):
-          masked = _mask_comments_and_strings(lines[idx])
+        if 0 <= idx < len(masked_lines):
           pat = re.compile(rf"\b({re.escape(param_name)})\b[ \t]*:")
-          m = pat.search(masked)
+          m = pat.search(masked_lines[idx])
           if m is not None:
             return idx, m.start(1)
       return None
@@ -194,8 +207,8 @@ def _find_param_decl(
   # Fallback: locate enclosing func header (supports multi-line params).
   func_pat = re.compile(r"\bfunc\b")
   func_line = None
-  for idx in range(min(before_line, len(lines) - 1), -1, -1):
-    if func_pat.search(_mask_comments_and_strings(lines[idx])):
+  for idx in range(min(before_line, len(masked_lines) - 1), -1, -1):
+    if func_pat.search(masked_lines[idx]):
       func_line = idx
       break
   if func_line is None:
@@ -204,8 +217,8 @@ def _find_param_decl(
   param_pat = re.compile(
     rf"(?:^|[(,])[ \t]*(var[ \t]+)?({re.escape(param_name)})\b[ \t]*:"
   )
-  for idx in range(func_line, min(before_line + 1, len(lines))):
-    masked = _mask_comments_and_strings(lines[idx])
+  for idx in range(func_line, min(before_line + 1, len(masked_lines))):
+    masked = masked_lines[idx]
     m = param_pat.search(masked)
     if m is not None:
       if not m.group(1):
@@ -224,10 +237,10 @@ def _find_struct_field_let(
     rf"\b(?:struct|proto)\b[ \t]+{re.escape(struct_name)}\b"
   )
   field_pat = re.compile(rf"\blet\b(?=[ \t]+{re.escape(field_name)}\b)")
+  masked_lines = _mask_document_lines(lines)
   in_block = False
   brace_depth = 0
-  for idx, line in enumerate(lines):
-    masked = _mask_comments_and_strings(line)
+  for idx, masked in enumerate(masked_lines):
     if not in_block:
       hm = header_pat.search(masked)
       if hm is None:
@@ -255,12 +268,13 @@ def _find_enclosing_method_func(
   """Finds the nearest enclosing immutable `func <name>[<T>](` above
   *before_line*.
   """
+  masked_lines = _mask_document_lines(lines)
   if ast is not None:
     fn = _find_enclosing_func_node(ast, before_line + 1)
     if fn is not None and fn.start_line is not None:
       idx = fn.start_line - 1
-      if 0 <= idx < len(lines):
-        masked = _mask_comments_and_strings(lines[idx])
+      if 0 <= idx < len(masked_lines):
+        masked = masked_lines[idx]
         if re.search(r"\bvar[ \t]+func\b", masked):
           return None
         m = re.search(r"\bfunc\b", masked)
@@ -272,8 +286,8 @@ def _find_enclosing_method_func(
     r"(?<!\bvar[ \t])\bfunc\b[ \t]+[A-Za-z_][A-Za-z0-9_]*"
     r"[ \t]*(?:<[^>]*>)?[ \t]*\("
   )
-  for idx in range(min(before_line, len(lines) - 1), -1, -1):
-    masked = _mask_comments_and_strings(lines[idx])
+  for idx in range(min(before_line, len(masked_lines) - 1), -1, -1):
+    masked = masked_lines[idx]
     if re.search(r"\bvar[ \t]+func\b", masked):
       return None
     m = func_pat.search(masked)
@@ -287,8 +301,8 @@ def _find_trait_decl_line(
 ) -> tuple[int, str] | None:
   """Finds `trait <trait_name>` and returns `(line_idx, leading_indent)`."""
   pat = re.compile(rf"^([ \t]*)trait[ \t]+{re.escape(trait_name)}\b")
-  for idx, line in enumerate(lines):
-    m = pat.match(_mask_comments_and_strings(line))
+  for idx, masked in enumerate(_mask_document_lines(lines)):
+    m = pat.match(masked)
     if m is not None:
       return idx, m.group(1)
   return None
@@ -364,7 +378,7 @@ class CodeActionProvider:
       r"(?:Cannot (?:assign to|mutate|re-?assign) constant variable "
       r"|Cannot mutate field '[^']+' of constant struct variable "
       r"|Cannot mutate element of constant [a-z]+ variable "
-      r"|Cannot call mutating method '[^']+' on constant variable "
+      r"|Cannot (?:call|invoke) mutating method '[^']+' on constant variable "
       r"|Cannot pass constant variable "
       r"|Cannot allocate into constant Arena "
       r"|Arena )'([A-Za-z_][A-Za-z0-9_]*)'",

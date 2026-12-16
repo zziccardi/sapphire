@@ -118,6 +118,254 @@ class TestErrorCodes(unittest.TestCase):
     self.assertIn("How to fix:", rendered)
     self.assertIn("Example:", rendered)
     self.assertIn("docs/ownership.md#", rendered)
+    # Unknown code returns None; explanation without example/doc_ref omits them.
+    self.assertIsNone(format_error_explanation("E_DOES_NOT_EXIST"))
+    syntax_rendered = format_error_explanation("E_SYNTAX")
+    assert syntax_rendered is not None
+    self.assertNotIn("Example:", syntax_rendered)
+    self.assertNotIn("See also:", syntax_rendered)
+
+  def test_all_semantic_error_codes_verified_end_to_end(self):
+    """Every semantic ErrorCode is produced end-to-end by TypeChecker."""
+    from sapphire.semantics.type_checker import SemanticError, TypeChecker
+
+    cases: list[tuple[str, ErrorCode]] = [
+      (
+        "func f() { let x = 1; x = 2; }",
+        ErrorCode.E_IMMUTABLE_ASSIGN,
+      ),
+      (
+        "struct R { var v: int = 1; }\n"
+        "impl R { func __del__() {} }\n"
+        "func f() { let a = R {}; let b = move a; let c = a.v; }",
+        ErrorCode.E_USE_AFTER_MOVE,
+      ),
+      (
+        "struct R { var v: int = 1; }\n"
+        "impl R { func __del__() {} }\n"
+        "func f(r: R) { let b = move r; }",
+        ErrorCode.E_OWNERSHIP_TRANSFER,
+      ),
+      (
+        "struct Box { var v: int = 1; }\n"
+        "func f() {\n"
+        "  var xs = [Box {}];\n"
+        "  for item in xs { xs.push(Box {}); let _ = item.v; }\n"
+        "}",
+        ErrorCode.E_FROZEN_LVALUE,
+      ),
+      (
+        "struct Box { var v: int = 1; }\n"
+        "func swap_it(var a: Box, var b: Box) {}\n"
+        "func f() { var b = Box {}; swap_it(b, b); }",
+        ErrorCode.E_BORROW_ALIAS,
+      ),
+      (
+        "struct Box { var v: int = 1; }\n"
+        "func f(): () -> int { var b = Box {}; return () -> b.v; }",
+        ErrorCode.E_BORROW_ESCAPE,
+      ),
+      (
+        "proto Enemy { var hp: int = 10; }\n"
+        "func f(): Enemy { var a = Arena(); return Enemy {} in a; }",
+        ErrorCode.E_ARENA_ESCAPE,
+      ),
+      (
+        "struct Parent { var x: int = 0; }\n"
+        "struct Child : Parent {}\n"
+        "func f() { let c = Child {}; let p = c as Parent; }",
+        ErrorCode.E_NO_STRUCT_UPCAST,
+      ),
+      (
+        'func f() { let x: int = "hi"; }',
+        ErrorCode.E_TYPE_MISMATCH,
+      ),
+      (
+        "func f() { let x = missing_ident; }",
+        ErrorCode.E_UNDEFINED_SYMBOL,
+      ),
+      (
+        "func f() { let x = 1; let x = 2; }",
+        ErrorCode.E_DUPLICATE_SYMBOL,
+      ),
+      (
+        "func g(a: int, b: int) {}\nfunc f() { g(1); }",
+        ErrorCode.E_ARITY_MISMATCH,
+      ),
+      (
+        "enum E { A, B }\n"
+        "func f(e: E): int { return match e { E.A -> 1 }; }",
+        ErrorCode.E_EXHAUSTIVENESS,
+      ),
+      (
+        'func f(): int { return "nope"; }',
+        ErrorCode.E_INVALID_RETURN,
+      ),
+      (
+        "func f() { break; }",
+        ErrorCode.E_INVALID_CONTROL_FLOW,
+      ),
+      (
+        'func f() { let x = 1 + "a"; }',
+        ErrorCode.E_INVALID_OPERATION,
+      ),
+      (
+        "struct S { var x: int = 0; }\n"
+        "func f() { let s = S {}; let n = s as int; }",
+        ErrorCode.E_INVALID_CAST,
+      ),
+      (
+        "func f() { let x = 1 ?? 2; }",
+        ErrorCode.E_INVALID_OPTIONAL,
+      ),
+      (
+        "struct S { var x: int = 0; }\n"
+        "func f() { let s = S {}; let y = s.nope; }",
+        ErrorCode.E_INVALID_MEMBER,
+      ),
+      (
+        "func f() { let x = 1; x(); }",
+        ErrorCode.E_INVALID_CALL,
+      ),
+      (
+        "struct Box<T> { var v: T; }\nfunc f(b: Box) {}",
+        ErrorCode.E_INVALID_GENERIC,
+      ),
+      (
+        "trait T { func run(): int; }\n"
+        "struct S {}\n"
+        "impl T for S {}",
+        ErrorCode.E_INVALID_TRAIT_IMPL,
+      ),
+      (
+        "struct S : S {}",
+        ErrorCode.E_INVALID_STRUCT,
+      ),
+      (
+        "struct Plain { var x: int = 0; }\n"
+        "func f() { let p = Plain {}; let c = clone p; }",
+        ErrorCode.E_INVALID_PROTO,
+      ),
+      (
+        "import nonexistent_module_xyz;",
+        ErrorCode.E_INVALID_MODULE,
+      ),
+      (
+        "func f() { yield 1; }",
+        ErrorCode.E_INVALID_COROUTINE,
+      ),
+      (
+        "func f(): int { return 1; }\nlet BAD = f();",
+        ErrorCode.E_INVALID_CONST,
+      ),
+      (
+        'func f() { let a = [1, 2]; let x = a["k"]; }',
+        ErrorCode.E_INVALID_COLLECTION,
+      ),
+    ]
+    covered = set()
+    for source, expected_code in cases:
+      with self.subTest(expected_code=expected_code):
+        ast = parse_source(source)
+        checker = TypeChecker(source_content=source)
+        with self.assertRaises(SemanticError):
+          checker.check(ast)
+        codes = [d.code for d in checker.diagnostics]
+        self.assertIn(expected_code, codes, f"Got {codes} for:\n{source}")
+        covered.add(expected_code)
+
+    # Cross-module encapsulated struct field mutation -> E_ENCAPSULATED_FIELD_MUTATION
+    import os
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+      mod_path = os.path.join(tmp, "secret.sp")
+      with open(mod_path, "w", encoding="utf-8") as fh:
+        fh.write(
+          "export { Secret }\n"
+          "struct Secret { var n: int = 0; }\n"
+          "impl Secret { func __init__() { self.n = 0; } }\n"
+        )
+      main_src = (
+        "import secret;\n"
+        "func f() { var s = secret.Secret(); s.n = 5; }\n"
+      )
+      ast = parse_source(main_src)
+      checker = TypeChecker(
+        source_file_path=os.path.join(tmp, "main.sp"),
+        source_content=main_src,
+      )
+      with self.assertRaises(SemanticError):
+        checker.check(ast)
+      codes = [d.code for d in checker.diagnostics]
+      self.assertIn(ErrorCode.E_ENCAPSULATED_FIELD_MUTATION, codes)
+      covered.add(ErrorCode.E_ENCAPSULATED_FIELD_MUTATION)
+
+    # All ErrorCodes except E_SYNTAX (parser) and E_SEMANTIC (fallback).
+    expected_all = set(ErrorCode) - {ErrorCode.E_SYNTAX, ErrorCode.E_SEMANTIC}
+    self.assertEqual(covered, expected_all)
+
+  def test_fixed_error_code_misclassifications(self):
+    """Regresses the previously misclassified semantic error codes."""
+    from sapphire.semantics.type_checker import SemanticError, TypeChecker
+
+    cases: list[tuple[str, ErrorCode]] = [
+      # 1. Explicit move of frozen variable -> E_FROZEN_LVALUE (not USE_AFTER_MOVE)
+      (
+        "struct R { var v: int = 1; }\n"
+        "impl R { func __del__() {} }\n"
+        "func f() {\n"
+        "  var r: R? = R {};\n"
+        "  if let inner ?= r { let _ = move r; let _ = inner.v; }\n"
+        "}",
+        ErrorCode.E_FROZEN_LVALUE,
+      ),
+      # 2. Escaping closure assigned to outer var -> E_BORROW_ESCAPE (not ARENA_ESCAPE)
+      (
+        "struct Box { var v: int = 1; }\n"
+        "func f() {\n"
+        "  var outer: (() -> int)? = none;\n"
+        "  if true { var b = Box {}; outer = () -> b.v; }\n"
+        "}",
+        ErrorCode.E_BORROW_ESCAPE,
+      ),
+      # 3. Returning closure capturing local -> E_BORROW_ESCAPE (not INVALID_RETURN)
+      (
+        "struct Box { var v: int = 1; }\n"
+        "func f(): () -> int { var b = Box {}; return () -> b.v; }",
+        ErrorCode.E_BORROW_ESCAPE,
+      ),
+      # 4. Passing constant variable to var param -> E_IMMUTABLE_ASSIGN (not INVALID_CONST)
+      (
+        "func inc(var x: int) { x += 1; }\n"
+        "func f() { let c = 5; inc(c); }",
+        ErrorCode.E_IMMUTABLE_ASSIGN,
+      ),
+      # 5. Implicit move of frozen non-trivial var -> E_FROZEN_LVALUE (not E_SEMANTIC)
+      (
+        "struct Box { var v: int = 1; }\n"
+        "struct Holder { var xs: [Box]; }\n"
+        "func f() {\n"
+        "  var xs = [Box {}];\n"
+        "  for item in xs { let h = Holder { xs = xs }; let _ = item.v; }\n"
+        "}",
+        ErrorCode.E_FROZEN_LVALUE,
+      ),
+      # 6. copy self inside __del__ -> E_OWNERSHIP_TRANSFER (not E_SEMANTIC)
+      (
+        "struct R { var v: int = 1; }\n"
+        "impl R { func __del__() { let _ = copy self; } }",
+        ErrorCode.E_OWNERSHIP_TRANSFER,
+      ),
+    ]
+    for source, expected_code in cases:
+      with self.subTest(expected_code=expected_code, source=source):
+        ast = parse_source(source)
+        checker = TypeChecker(source_content=source)
+        with self.assertRaises(SemanticError):
+          checker.check(ast)
+        codes = [d.code for d in checker.diagnostics]
+        self.assertIn(expected_code, codes, f"Got {codes} for:\n{source}")
 
   def test_pg9_ignores_quoted_identifiers_and_uses_word_boundaries(self):
     """PG-9: User identifiers and hints do not trigger wrong error codes."""

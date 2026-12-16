@@ -231,27 +231,49 @@ if not _SP_RT then
   _SP_RT._unwrap_read = _unwrap_read
   _SP_RT._unwrap_write = _unwrap_write
 
-  local _Coroutine = { __is_coroutine = true }
-  _Coroutine.__index = _Coroutine
-
-  function _Coroutine.create(fn, ...)
-    local args = { ... }
-    local n = _select("#", ...)
-    local self = _setmetatable({}, _Coroutine)
-    self._fn = fn
-    self._args = args
-    self._n = n
-    self._done = false
-    self:reset()
-    return self
-  end
-
   _G._SP_SOME_MT = _G._SP_SOME_MT or { __is_some = true }
   local _SOME_MT = _G._SP_SOME_MT
   local function _some(v)
     return _setmetatable({ v = v }, _SOME_MT)
   end
   _SP_RT._some = _some
+
+  local function _retain_shared_ref(v)
+    if _type(v) ~= "table" then return v end
+    local mt = _getmetatable(v)
+    if mt then
+      if mt.__is_shared_ref then return v:share() end
+      if mt.__is_some then return _some(_retain_shared_ref(v.v)) end
+    end
+    return v
+  end
+  _SP_RT._retain_shared_ref = _retain_shared_ref
+
+  local _Coroutine = { __is_coroutine = true }
+  _Coroutine.__index = _Coroutine
+
+  function _Coroutine.create(fn, ...)
+    local args = { ... }
+    local n = _select("#", ...)
+    local retained = nil
+    for i = 1, n do
+      local a = args[i]
+      local ra = _retain_shared_ref(a)
+      if ra ~= a then
+        args[i] = ra
+        if not retained then retained = {} end
+        retained[#retained + 1] = ra
+      end
+    end
+    local self = _setmetatable({}, _Coroutine)
+    self._fn = fn
+    self._args = args
+    self._n = n
+    self._retained = retained
+    self._done = false
+    self:reset()
+    return self
+  end
 
   function _Coroutine:step(...)
     if self._done then

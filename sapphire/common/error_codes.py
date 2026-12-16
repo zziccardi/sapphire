@@ -552,14 +552,18 @@ def _compile_rule_pattern(needles: tuple[str, ...]) -> re.Pattern[str]:
 
 _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
   (
+    ("while it is frozen", "frozen by", "frozen variable"),
+    ErrorCode.E_FROZEN_LVALUE,
+  ),
+  (
     ("use of moved", "after move", "moved value", "cannot move variable"),
     ErrorCode.E_USE_AFTER_MOVE,
   ),
-  (("while it is frozen", "frozen by"), ErrorCode.E_FROZEN_LVALUE),
   (
     (
       "cannot implicitly copy",
       "cannot copy move-only",
+      "inside destructor",
       "cannot copy or partially move",
       "cannot move borrowed",
       "cannot move receiver",
@@ -581,6 +585,7 @@ _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
       "cannot assign to constant",
       "cannot mutate immutable",
       "cannot mutate constant",
+      "cannot pass constant",
       "immutable variable",
       "immutable field",
       "immutable receiver",
@@ -598,6 +603,8 @@ _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
     (
       "borrowed local",
       "captures local",
+      "capturing local",
+      "borrowing local",
       "stack borrow",
       "stack-borrow",
       "borrow escape",
@@ -632,10 +639,6 @@ _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
   ),
   (("arena", "escape"), ErrorCode.E_ARENA_ESCAPE),
   (
-    ("return ", "must return", "cannot return", "missing return"),
-    ErrorCode.E_INVALID_RETURN,
-  ),
-  (
     (
       "'break'",
       "'continue'",
@@ -647,6 +650,11 @@ _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
     ErrorCode.E_INVALID_CONTROL_FLOW,
   ),
   (("coroutine", "yield", "resume"), ErrorCode.E_INVALID_COROUTINE),
+  (
+    ("return ", "must return", "cannot return", "missing return"),
+    ErrorCode.E_INVALID_RETURN,
+  ),
+  (("compile-time constant",), ErrorCode.E_INVALID_CONST),
   (("trait", "impl "), ErrorCode.E_INVALID_TRAIT_IMPL),
   (("proto", "clone"), ErrorCode.E_INVALID_PROTO),
   (("import", "export", "module"), ErrorCode.E_INVALID_MODULE),

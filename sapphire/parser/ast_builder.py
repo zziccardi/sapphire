@@ -1431,45 +1431,12 @@ class ASTBuilder(SapphireVisitor):
           column=base_column + i,
         )
       elif ch == "\\":
-        if i + 1 < n:
-          next_ch = raw_text[i + 1]
-          if next_ch == "n":
-            current_lit.append("\n")
-            i += 2
-          elif next_ch == "t":
-            current_lit.append("\t")
-            i += 2
-          elif next_ch == "r":
-            current_lit.append("\r")
-            i += 2
-          elif next_ch == "0":
-            current_lit.append("\x00")
-            i += 2
-          elif next_ch == "x" and i + 3 < n:
-            hex_digits = raw_text[i + 2 : i + 4]
-            try:
-              current_lit.append(chr(int(hex_digits, 16)))
-              i += 4
-            except ValueError:
-              current_lit.append("\\" + next_ch)
-              i += 2
-          elif next_ch == "u" and i + 5 < n:
-            hex_digits = raw_text[i + 2 : i + 6]
-            try:
-              current_lit.append(chr(int(hex_digits, 16)))
-              i += 6
-            except ValueError:
-              current_lit.append("\\" + next_ch)
-              i += 2
-          elif next_ch in ('"', "\\", "{", "}"):
-            current_lit.append(next_ch)
-            i += 2
-          else:
-            current_lit.append("\\" + next_ch)
-            i += 2
-        else:
-          current_lit.append(ch)
-          i += 1
+        from sapphire.common.string_escapes import decode_sapphire_escape_at
+
+        decoded_esc, i = decode_sapphire_escape_at(
+          raw_text, i, allow_braces=True
+        )
+        current_lit.append(decoded_esc)
       else:
         current_lit.append(ch)
         i += 1

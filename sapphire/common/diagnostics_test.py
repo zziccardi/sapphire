@@ -151,6 +151,47 @@ class TestCommonDiagnostics(unittest.TestCase):
     src = 'let a = "hello\x0cworld\u2028foo\u2029bar";\nlet b = 2;\n'
     self.assertEqual(get_source_line(2, source_text=src), "let b = 2;")
 
+  def test_phase4_full_line_caret_and_related_span_without_col_or_line(self):
+    """Covers column=None full-line caret rendering and RelatedSpan missing col/line."""
+    from sapphire.common.diagnostics import RelatedSpan, format_diagnostic
+
+    src = "  let value = 123;\n"
+    rendered = format_diagnostic(
+      "error",
+      "bad line",
+      file_path="demo.sp",
+      line=1,
+      column=None,
+      source_content=src,
+    )
+    self.assertIn("let value = 123;", rendered)
+    self.assertIn("^", rendered)
+
+    rel_no_col = RelatedSpan(
+      message="related without col",
+      file_path="other.sp",
+      line=4,
+      column=None,
+    )
+    rel_no_line = RelatedSpan(
+      message="related without line",
+      file_path="other.sp",
+      line=None,
+      column=None,
+    )
+    rendered_rel = format_diagnostic(
+      "error",
+      "main error",
+      file_path="demo.sp",
+      line=1,
+      column=2,
+      source_content=src,
+      related=[rel_no_col, rel_no_line],
+    )
+    self.assertIn("other.sp:4", rendered_rel)
+    self.assertIn("related without col", rendered_rel)
+    self.assertIn("related without line", rendered_rel)
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -288,7 +288,10 @@ class DeclVisitorMixin(_TypeCheckerBase):
     return out
 
   def _export_var_param_is_reassigned(
-    self, body: Any, param_name: str
+    self,
+    body: Any,
+    param_name: str,
+    visited: set[tuple[int, str]] | None = None,
   ) -> bool:
     """Returns True if *param_name* is directly reassigned or moved in *body*.
 
@@ -302,10 +305,14 @@ class DeclVisitorMixin(_TypeCheckerBase):
     from sapphire.parser.ast import (
       AssignmentNode,
       ASTNode,
+      CallNode,
       IdentifierNode,
       MoveNode,
     )
+    from sapphire.semantics.symbol_table import FunctionSymbol
 
+    if visited is None:
+      visited = set()
     found = False
 
     def _walk(cur: Any) -> None:
@@ -325,6 +332,41 @@ class DeclVisitorMixin(_TypeCheckerBase):
         if cur.name == param_name:
           found = True
           return
+      if isinstance(cur, CallNode) and isinstance(cur.callee, IdentifierNode):
+        callee_sym = self.symbol_table.lookup(cur.callee.name)
+        callee_decl = (
+          callee_sym.ast_decl
+          if isinstance(callee_sym, FunctionSymbol)
+          else None
+        )
+        if (
+          isinstance(callee_decl, FuncDeclNode)
+          and callee_decl.body is not None
+        ):
+          p_names = [p.name for p in callee_decl.parameters]
+          for idx, arg in enumerate(cur.arguments):
+            if (
+              isinstance(arg.expr, IdentifierNode)
+              and arg.expr.name == param_name
+            ):
+              p_idx = (
+                p_names.index(arg.name)
+                if arg.name and arg.name in p_names
+                else idx
+              )
+              if (
+                0 <= p_idx < len(callee_decl.parameters)
+                and callee_decl.parameters[p_idx].is_mutable
+              ):
+                callee_param = callee_decl.parameters[p_idx].name
+                key = (id(callee_decl), callee_param)
+                if key not in visited:
+                  visited.add(key)
+                  if self._export_var_param_is_reassigned(
+                    callee_decl.body, callee_param, visited
+                  ):
+                    found = True
+                    return
       if isinstance(cur, list):
         for item in cur:
           _walk(item)
@@ -373,9 +415,11 @@ class DeclVisitorMixin(_TypeCheckerBase):
           # Resolve without emitting duplicate unknown-type diagnostics here;
           # only concrete non-proto structs, arrays, and maps qualify.
           saved_errors = len(self.errors)
+          saved_diags = len(self.diagnostics)
           ptype = self._resolve_type_node(p.param_type)
           if len(self.errors) > saved_errors:
             del self.errors[saved_errors:]
+            del self.diagnostics[saved_diags:]
             ptype = None
           is_mut_container = isinstance(ptype, (ArrayType, MapType)) or (
             isinstance(ptype, StructType) and not ptype.is_prototype

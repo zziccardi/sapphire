@@ -564,6 +564,79 @@ class TranspilerHygieneTest(unittest.TestCase):
       finally:
         self._restore_writable_tree(ro_lib)
 
+  def test_parse_and_check_exit_and_write_error_and_custom_factory(self):
+    """Covers raise_on_error=False sys.exit(1), write errors, and custom factories."""
+    from sapphire.code_gen.transpiler import (
+      _instantiate_transpiler,
+      _parse_and_check,
+    )
+    from sapphire.code_gen.transpiler_registry import TranspilerRegistry
+
+    with tempfile.TemporaryDirectory() as tmp:
+      bad_syntax = os.path.join(tmp, "bad_syn.sp")
+      with open(bad_syntax, "w", encoding="utf-8") as fh:
+        fh.write("func main( { }\n")
+      with self.assertRaises(SystemExit) as ctx1:
+        _parse_and_check(bad_syntax, quiet=True, raise_on_error=False)
+      self.assertEqual(ctx1.exception.code, 1)
+
+      bad_sem = os.path.join(tmp, "bad_sem.sp")
+      with open(bad_sem, "w", encoding="utf-8") as fh:
+        fh.write("func main() { let x: int = \"bad\"; }\n")
+      with self.assertRaises(SystemExit) as ctx2:
+        _parse_and_check(bad_sem, quiet=True, raise_on_error=False)
+      self.assertEqual(ctx2.exception.code, 1)
+
+      good_sp = os.path.join(tmp, "good.sp")
+      with open(good_sp, "w", encoding="utf-8") as fh:
+        fh.write("func main(): int { return 1; }\n")
+      from sapphire.common.errors import SapphireTranspileError
+
+      # Output path pointing to an existing directory triggers write error.
+      out_dir_as_file = os.path.join(tmp, "is_a_dir")
+      os.makedirs(out_dir_as_file)
+      with self.assertRaises(SapphireTranspileError):
+        transpile_file(
+          good_sp,
+          output_file=out_dir_as_file,
+          target="python",
+          quiet=True,
+          raise_on_error=True,
+        )
+
+    # Custom factories exercising both inspect.signature branches.
+    class _MinimalTarget:
+      def __init__(self):
+        self.semantic_context = None
+
+    class _TestModeTarget:
+      def __init__(self, test_mode: bool = False):
+        self.test_mode = test_mode
+        self.semantic_context = None
+
+    with TranspilerRegistry.scoped():
+      TranspilerRegistry.register(
+        aliases=["minimal_test_target"],
+        display_name="Minimal",
+        default_extension=".txt",
+      )(_MinimalTarget)
+      TranspilerRegistry.register(
+        aliases=["testmode_test_target"],
+        display_name="TestMode",
+        default_extension=".txt",
+      )(_TestModeTarget)
+      info1 = TranspilerRegistry.get("minimal_test_target")
+      inst1 = _instantiate_transpiler(
+        info1, "a.sp", None, True, False, False, semantic_context=None
+      )
+      self.assertIsInstance(inst1, _MinimalTarget)
+      info2 = TranspilerRegistry.get("testmode_test_target")
+      inst2 = _instantiate_transpiler(
+        info2, "a.sp", None, True, False, False, semantic_context=None
+      )
+      self.assertIsInstance(inst2, _TestModeTarget)
+      self.assertTrue(inst2.test_mode)
+
 
 if __name__ == "__main__":
   unittest.main()

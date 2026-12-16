@@ -635,6 +635,7 @@ class ExprVisitorMixin(_TypeCheckerBase):
       self.error(
         f"Cannot move variable '{node.name}' while it is frozen ({reason}).",
         node=node,
+        code="E_FROZEN_LVALUE",
       )
       return sym.symbol_type
     if sym.is_parameter:
@@ -1028,10 +1029,18 @@ class ExprVisitorMixin(_TypeCheckerBase):
     )
     mut_caps, read_caps, value_read_caps = self._scan_lambda_capture_modes(node)
     cap_types: dict[str, Type] = {}
+    sref_caps: set[str] = set()
     for cap_name in read_caps | mut_caps | value_read_caps:
       cap_sym = self.symbol_table.lookup(cap_name)
       if isinstance(cap_sym, VariableSymbol):
         cap_types[cap_name] = cap_sym.symbol_type
+        if (
+          not cap_sym.is_mutable
+          and cap_sym.scope_defined is not None
+          and cap_sym.scope_defined.parent is not None
+          and cap_sym.symbol_type.is_shared_ref_lvalue_type()
+        ):
+          sref_caps.add(cap_name)
     self.context.record_closure_captures(
       node,
       ClosureCaptures(
@@ -1039,6 +1048,7 @@ class ExprVisitorMixin(_TypeCheckerBase):
         mutated=mut_caps,
         value_reads=value_read_caps,
         captured_types=cap_types,
+        shared_ref_captures=sref_caps,
       ),
     )
     return FunctionType(

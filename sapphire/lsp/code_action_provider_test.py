@@ -398,6 +398,59 @@ class TestLSPDiagnosticsAndCodeActions(unittest.TestCase):
       (0, 2),
     )
 
+  def test_phase5_multiline_block_comment_masking_and_non_bmp_utf16_fixes(self):
+    """Covers multi-line /* ... */ comment safety, constant Arena fix, and emoji UTF-16."""
+    from sapphire.lsp.code_action_provider import (
+      _find_let_decl_line,
+      _find_struct_field_let,
+      _find_trait_decl_line,
+      _mask_document_lines,
+    )
+
+    lines = [
+      "/* commented block",
+      "let x = 1;",
+      "struct S { let f: int; }",
+      "trait T { func m(); }",
+      "*/",
+      "let x = 2;",
+    ]
+    masked = _mask_document_lines(lines)
+    self.assertEqual(masked[1].strip(), "")
+    self.assertEqual(masked[2].strip(), "")
+    self.assertEqual(masked[3].strip(), "")
+    self.assertIn("let x = 2;", masked[5])
+    # Fallback line scanners must skip the commented-out declarations above
+    self.assertEqual(_find_let_decl_line(lines, "x", 5), (5, 0))
+    self.assertIsNone(_find_struct_field_let(lines, "S", "f"))
+    self.assertIsNone(_find_trait_decl_line(lines, "T"))
+
+    # Constant Arena fix: `let a = Arena();` -> `var a = Arena();`
+    src_arena = (
+      "proto Node { var v: int = 1; }\n"
+      "func main() {\n"
+      "  let a = Arena();\n"
+      "  let _ = Node {} in a;\n"
+      "}\n"
+    )
+    fixed_arena = self._assert_fix_compiles_cleanly(
+      src_arena, "Change 'let a' to 'var a'"
+    )
+    self.assertIn("  var a = Arena();", fixed_arena)
+
+    # Non-BMP UTF-16 quick-fix edit preserves surrogate-pair column offsets
+    src_emoji = (
+      'func main() {\n'
+      '  let prefix = "🚀"; let x = 1;\n'
+      '  x = 2;\n'
+      '  print(prefix + String.from(x));\n'
+      '}\n'
+    )
+    fixed_emoji = self._assert_fix_compiles_cleanly(
+      src_emoji, "Change 'let x' to 'var x'"
+    )
+    self.assertIn('let prefix = "🚀"; var x = 1;', fixed_emoji)
+
 
 if __name__ == "__main__":
   unittest.main()

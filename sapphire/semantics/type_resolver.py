@@ -931,6 +931,12 @@ class TypeResolverMixin(_TypeCheckerBase):
           f"{len(resolved.type_params)} type argument(s).",
           node=node,
         )
+      elif isinstance(resolved, TraitType) and resolved.type_params:
+        self.error(
+          f"Generic trait '{resolved.name}' requires "
+          f"{len(resolved.type_params)} type argument(s).",
+          node=node,
+        )
       return resolved
     if isinstance(resolved, StructType) and resolved.type_params:
       resolved_type_args = [
@@ -1699,7 +1705,7 @@ class TypeResolverMixin(_TypeCheckerBase):
       if isinstance(node, LambdaNode):
         saved = set(local_names)
         saved_types = dict(local_var_types)
-        for p in node.parameters:
+        for p in node.parameters or []:
           p_sn = self._extract_struct_name_from_type_node(p.param_type)
           _bind_local(p.name, p_sn)
         walk(node.body)
@@ -2028,9 +2034,25 @@ class TypeResolverMixin(_TypeCheckerBase):
           elif isinstance(recv_type, (ArrayType, MapType)):
             if node.callee.member in collection_mutators:
               is_mut_method = True
-            elif node.callee.member in ("map", "filter") and any(
-              a.name == "in_place" for a in node.arguments
-            ):
+            elif node.callee.member in ("map", "filter"):
+              from sapphire.parser.ast import LiteralNode
+
+              has_in_place = False
+              for a_idx, a in enumerate(node.arguments):
+                if a.name == "in_place" or (a.name is None and a_idx == 1):
+                  # Treat any non-`false` literal (e.g. `true` or dynamic bool)
+                  # as potentially mutating in place.
+                  if not (
+                    isinstance(a.expr, LiteralNode)
+                    and a.expr.lit_type == "bool"
+                    and a.expr.value is False
+                  ):
+                    has_in_place = True
+                    break
+              if has_in_place:
+                is_mut_method = True
+          elif isinstance(recv_type, CoroutineType):
+            if node.callee.member in ("step", "reset"):
               is_mut_method = True
           if is_mut_method:
             record_mutated(recv)

@@ -1687,6 +1687,8 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
       return None
     recv = expr.callee.receiver
     recv_t = self.node_types.get(recv)
+    while isinstance(recv_t, (RefType, SharedRefType)):
+      recv_t = recv_t.inner_type
     if not isinstance(recv_t, ArrayType):
       return None
     return ArenaChecker.get_lvalue_path(self.symbol_table, recv)
@@ -1896,43 +1898,95 @@ class ControlFlowVisitorMixin(_TypeCheckerBase):
     return False
 
   def _collect_stmt_holder_symbols(self, stmt: ASTNode) -> list[VariableSymbol]:
-    """Returns variable symbols defined or mutated by *stmt* that may carry
-    stack borrows (closures or coroutines).
+    """Returns variable symbols defined or mutated by *stmt* (including outer
+    holders updated inside nested control-flow blocks) that may carry stack
+    borrows (closures or coroutines).
     """
     holders: list[VariableSymbol] = []
     seen_ids: set[int] = set()
 
-    def _add_by_name(name: str) -> None:
+    def _add_by_name(name: str, shadowed: frozenset[str]) -> None:
+      if name in shadowed:
+        return
       sym = BorrowChecker.lookup_lvalue_root_symbol(self.symbol_table, name)
       if isinstance(sym, VariableSymbol) and id(sym) not in seen_ids:
         seen_ids.add(id(sym))
         holders.append(sym)
 
-    def _add_lvalue(expr: ASTNode | None) -> None:
+    def _add_lvalue(expr: ASTNode | None, shadowed: frozenset[str]) -> None:
       if expr is None:
         return
       path = ArenaChecker.get_lvalue_path(self.symbol_table, expr)
       if path is not None:
-        _add_by_name(path[0])
+        _add_by_name(path[0], shadowed)
 
-    if isinstance(stmt, VarDeclNode):
-      for name in stmt.names:
-        _add_by_name(name)
-    elif isinstance(stmt, GuardStmtNode):
-      for clause in stmt.clauses:
-        if clause.binding is not None:
-          b_names = clause.binding.let_names or [clause.binding.let_name]
-          for name in b_names:
-            _add_by_name(name)
-    elif isinstance(stmt, AssignmentNode):
-      for target in stmt.targets:
-        _add_lvalue(target)
-    elif isinstance(stmt, ExprStmtNode) and isinstance(stmt.expr, CallNode):
-      call = stmt.expr
-      if isinstance(call.callee, MemberAccessNode):
-        _add_lvalue(call.callee.receiver)
-      for arg in call.arguments:
-        _add_lvalue(arg.expr)
+    def _walk(
+      cur: ASTNode | None, shadowed: frozenset[str], is_top: bool
+    ) -> frozenset[str]:
+      if cur is None:
+        return shadowed
+      if isinstance(cur, VarDeclNode):
+        if is_top:
+          for name in cur.names:
+            _add_by_name(name, shadowed)
+        else:
+          return shadowed | frozenset(cur.names)
+        return shadowed
+      if isinstance(cur, GuardStmtNode):
+        _walk(cur.else_block, shadowed, False)
+        bound: list[str] = []
+        for clause in cur.clauses:
+          if clause.binding is not None:
+            b_names = clause.binding.let_names or [clause.binding.let_name]
+            bound.extend(b_names)
+        if is_top:
+          for name in bound:
+            _add_by_name(name, shadowed)
+        else:
+          return shadowed | frozenset(bound)
+        return shadowed
+      if isinstance(cur, AssignmentNode):
+        for target in cur.targets:
+          _add_lvalue(target, shadowed)
+        return shadowed
+      if isinstance(cur, ExprStmtNode) and isinstance(cur.expr, CallNode):
+        call = cur.expr
+        if isinstance(call.callee, MemberAccessNode):
+          _add_lvalue(call.callee.receiver, shadowed)
+        for arg in call.arguments:
+          _add_lvalue(arg.expr, shadowed)
+        return shadowed
+      if isinstance(cur, BlockNode):
+        blk_shadow = shadowed
+        for inner in cur.statements:
+          blk_shadow = _walk(inner, blk_shadow, False)
+        return shadowed
+      if isinstance(cur, IfNode):
+        then_shadow = shadowed
+        for b in cur.bindings:
+          then_shadow |= frozenset(b.let_names or [b.let_name])
+        _walk(cur.then_block, then_shadow, False)
+        _walk(cur.else_block, shadowed, False)
+        return shadowed
+      if isinstance(cur, WhileNode):
+        _walk(cur.block, shadowed, False)
+        return shadowed
+      if isinstance(cur, ForNode):
+        loop_shadow = shadowed
+        if cur.key_var:
+          loop_shadow |= frozenset([cur.key_var])
+        if cur.val_var:
+          loop_shadow |= frozenset([cur.val_var])
+        _walk(cur.block, loop_shadow, False)
+        return shadowed
+      if isinstance(cur, MatchExprNode):
+        for case in cur.cases:
+          if isinstance(case.body, BlockNode):
+            _walk(case.body, shadowed, False)
+        return shadowed
+      return shadowed
+
+    _walk(stmt, frozenset(), True)
     return holders
 
   def _visit_stmts_with_unwrap_nll(

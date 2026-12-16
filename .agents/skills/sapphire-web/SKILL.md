@@ -31,29 +31,41 @@ Pyodide playground in `web/`. See also `web/AGENTS.md` and `docs/AGENTS.md`.
 
 * **Astro whitespace**: Use explicit `{' '}` between inline text and adjacent
   tags (`<span>`, `<code>`) across newlines so Astro does not collapse spaces.
-* **Inline scripts (`<script is:inline>`)**: Astro checks `<script is:inline>`
-  as plain JavaScript—never use TypeScript annotations (`let x: T`) or `as`
-  assertions inside them (`astro check` fails with `ts(8010)` / `ts(8016)`).
+* **Client controllers and inline scripts**: Extract stateful browser logic
+  (search, playground) out of `<script is:inline>` into unit-tested TypeScript
+  controllers under `web/src/lib/*_controller.ts`, reusing `escapeHtml` and
+  `sanitizeUrl` from `web/src/lib/url.ts` rather than duplicating inline
+  sanitizers. Model browser DOM elements with minimal structural TypeScript
+  interfaces (parameterizing `contains?: (node: TNode) => boolean` with
+  `TNode = Node | null`) so Vitest tests run without adding `jsdom` while
+  satisfying strict `astro check` diagnostics. For simple `<script is:inline>`
+  blocks, remember Astro checks them as plain JavaScript—never use TypeScript
+  annotations (`let x: T`) or `as` assertions inside them (`astro check` fails
+  with `ts(8010)` / `ts(8016)`).
 * **Markdown and XSS safety**:
   * Pass a replacement callback (`() => html`) to `String.prototype.replace`
     when inserting highlighted code so `$` patterns (`$$`, `$&`, `$'`) are
     never interpreted.
   * Escape `&` (`&amp;`) before `<`/`>` in Mermaid `<pre class="mermaid">`
     blocks, and escape `<` as `\u003c` in inline JSON `<script>` tags.
-  * Sanitize `javascript:`/`data:` URIs and HTML attributes; never strip HTML
-    tags with a single-pass regex like `.replace(/<[^>]+>/g, '')` (reuse
+  * Sanitize `javascript:`/`data:`/`vbscript:` URIs, HTML attributes, and
+    Pagefind `item.excerpt` HTML (preserving only `<mark>` tags); never strip
+    HTML tags with a single-pass regex like `.replace(/<[^>]+>/g, '')` (reuse
     `stripHtmlTags` from `web/src/lib/markdown.ts`).
   * Keep registered fenced code languages aligned across
     `web/src/lib/highlight.ts`, `web/src/lib/markdown.ts`, and
-    `web/src/data/docs.test.ts` with `docs/*.md` fences, and guard async UI
-    queries (e.g., Pagefind search) with a monotonic request ID to drop stale
-    responses.
+    `web/src/data/docs.test.ts` with `docs/*.md` fences, guard async UI queries
+    (e.g., Pagefind search) with a monotonic request ID to drop stale
+    responses, and ensure `web/src/data/docs.test.ts` and
+    `web/src/data/examples.test.ts` fail loudly on unknown internal routes,
+    missing anchors, or invalid `?sample=` slugs.
 * **Shared UI helpers**:
   * Render inline code entities in summary/catalog cards with `splitInlineCode`
     and strip backticks for `<meta name="description">` with `stripInlineCode`
     from `web/src/data/docs.ts` (avoid `set:html` for card copy).
   * Keep playground live highlighting (`web/src/lib/sapphire_highlight.ts`)
-    aligned with `tools/vscode-extension/syntaxes/sapphire.tmLanguage.json` and
+    aligned with `grammar/Sapphire.g4` and
+    `tools/vscode-extension/syntaxes/sapphire.tmLanguage.json`, and keep
     platform-aware shortcuts (`web/src/lib/playground_shortcuts.ts`) bound at
     the document level.
 
@@ -66,8 +78,18 @@ npm test
 npm run build
 ```
 
-Verify any embedded Sapphire snippets (e.g., in `index.astro`) with:
+For targeted Vitest runs from the repo root, use
+`npm --prefix web test -- <path>` (never `npx --prefix web vitest run ...`,
+which leaves `process.cwd()` at the repo root and creates a stray root
+`node_modules/.vite/` directory). Resolve fixture paths in `web/` tests
+relative to `__dirname` rather than `process.cwd()`.
+
+Verify all hardcoded Sapphire snippets (`web/src/pages/index.astro`), generated
+Lua previews (`web/src/data/examples.ts`), and Pyodide worker execution against
+the real `bundle-compiler.mjs` bundle (compile errors, Lua warnings,
+`SystemExit`, runtime tracebacks, and all `runnableInPlayground` samples):
 
 ```bash
-pipenv run sapphire check path/to/snippet.sp
+pipenv run python -m unittest sapphire/code_gen/web_snippets_test.py \
+  sapphire/code_gen/transpiler_pyodide_compat_test.py
 ```

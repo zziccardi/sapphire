@@ -1,0 +1,34 @@
+EXIT_CODE: 1
+--- STDOUT ---
+{
+  "ok": false,
+  "target": "python",
+  "passed": 1,
+  "failed": 1,
+  "duration_sec": <TIME>,
+  "tests": [
+    {
+      "status": "fail",
+      "name": "test_soft_and_fatal_failures (runtime_failure.sp:5)",
+      "file": "runtime_failure.sp",
+      "details": [
+        "Expected: 5",
+        "Actual:   4",
+        "Message:  math mismatch",
+        "Line 5:  t.expect_eq(2 + 2, 5, \"math mismatch\");",
+        "^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^",
+        "Expected: True",
+        "Actual:   False",
+        "Message:  fatal stop",
+        "Line 6:  t.assert_true(false, \"fatal stop\");",
+        "^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^"
+      ]
+    },
+    {
+      "status": "pass",
+      "name": "test_passing_case (runtime_failure.sp)",
+      "file": "runtime_failure.sp"
+    }
+  ],
+  "errors": []
+}

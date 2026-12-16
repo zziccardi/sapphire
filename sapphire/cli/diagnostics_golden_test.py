@@ -31,6 +31,7 @@ def _normalize_output(text: str, tmp_dir: str) -> str:
   norm = norm.replace(tmp_dir, "<TMP>")
   norm = norm.replace(_REPO_ROOT, "<ROOT>")
   norm = re.sub(r" in \d+\.\d+s\b", " in <TIME>", norm)
+  norm = re.sub(r'"duration_sec":\s*\d+\.\d+', '"duration_sec": <TIME>', norm)
   # Strip trailing whitespace on each line while preserving trailing newline
   lines = [line.rstrip() for line in norm.splitlines()]
   return "\n".join(lines) + ("\n" if lines else "")
@@ -40,17 +41,26 @@ class TestDiagnosticsGolden(unittest.TestCase):
   """Verifies exact CLI diagnostic formatting, spans, exit codes, and source maps."""
 
   def _run_cli_on_fixture(
-      self, fixture_name: str, cli_args: list[str]
+      self,
+      fixture_name: str | None,
+      cli_args: list[str],
+      extra_fixtures: list[str] | None = None,
   ) -> tuple[int, str]:
-    src_fixture = os.path.join(_FIXTURE_DIR, f"{fixture_name}.sp.fixture")
-    self.assertTrue(
-        os.path.isfile(src_fixture), f"Missing fixture: {src_fixture}"
-    )
-
     with tempfile.TemporaryDirectory() as tmp_dir:
-      sp_name = f"{fixture_name}.sp"
-      sp_path = os.path.join(tmp_dir, sp_name)
-      shutil.copyfile(src_fixture, sp_path)
+      sp_name = ""
+      if fixture_name is not None:
+        src_fixture = os.path.join(_FIXTURE_DIR, f"{fixture_name}.sp.fixture")
+        self.assertTrue(
+            os.path.isfile(src_fixture), f"Missing fixture: {src_fixture}"
+        )
+        sp_name = f"{fixture_name}.sp"
+        shutil.copyfile(src_fixture, os.path.join(tmp_dir, sp_name))
+      for extra in extra_fixtures or []:
+        extra_src = os.path.join(_FIXTURE_DIR, f"{extra}.sp.fixture")
+        self.assertTrue(
+            os.path.isfile(extra_src), f"Missing extra fixture: {extra_src}"
+        )
+        shutil.copyfile(extra_src, os.path.join(tmp_dir, f"{extra}.sp"))
 
       env = os.environ.copy()
       env["PYTHONPATH"] = _REPO_ROOT + (
@@ -79,12 +89,15 @@ class TestDiagnosticsGolden(unittest.TestCase):
 
   def _assert_golden(
       self,
-      fixture_name: str,
+      fixture_name: str | None,
       golden_name: str,
       cli_args: list[str],
       expected_exit_code: int,
+      extra_fixtures: list[str] | None = None,
   ) -> None:
-    rc, actual = self._run_cli_on_fixture(fixture_name, cli_args)
+    rc, actual = self._run_cli_on_fixture(
+        fixture_name, cli_args, extra_fixtures=extra_fixtures
+    )
     self.assertEqual(rc, expected_exit_code, f"Unexpected exit code:\n{actual}")
 
     golden_path = os.path.join(_FIXTURE_DIR, f"{golden_name}.expected")
@@ -151,6 +164,43 @@ class TestDiagnosticsGolden(unittest.TestCase):
         "runtime_failure_lua",
         ["test", "<FILE>", "-t", "lua"],
         expected_exit_code=1,
+    )
+
+  def test_golden_check_json(self):
+    """Locks down `sapphire check --json` structured diagnostic schema."""
+    self._assert_golden(
+        "type_error_multi",
+        "check_json",
+        ["check", "<FILE>", "--json"],
+        expected_exit_code=1,
+    )
+
+  def test_golden_test_json(self):
+    """Locks down `sapphire test --json` structured failure payload."""
+    self._assert_golden(
+        "runtime_failure",
+        "test_json",
+        ["test", "<FILE>", "--json"],
+        expected_exit_code=1,
+    )
+
+  def test_golden_explain(self):
+    """Locks down `sapphire explain E_FROZEN_LVALUE` output."""
+    self._assert_golden(
+        None,
+        "explain",
+        ["explain", "E_FROZEN_LVALUE"],
+        expected_exit_code=0,
+    )
+
+  def test_golden_related_span(self):
+    """Locks down multi-file related-span borrow diagnostic formatting."""
+    self._assert_golden(
+        "related_span",
+        "related_span",
+        ["check", "<FILE>"],
+        expected_exit_code=1,
+        extra_fixtures=["related_span_dep"],
     )
 
 

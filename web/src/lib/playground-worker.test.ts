@@ -162,4 +162,49 @@ describe('playground-worker.js', () => {
       luaCode: 'print("hello")',
     });
   });
+
+  it('retries initialization cleanly after fetch failure and deduplicates subsequent init calls', async () => {
+    let fetchCalls = 0;
+    const messages: Array<Record<string, unknown>> = [];
+    const sandbox: Record<string, unknown> = {
+      self: {
+        postMessage: (msg: Record<string, unknown>) => messages.push(msg),
+        onmessage: null,
+      },
+      importScripts: () => {},
+      loadPyodide: async () => ({
+        loadPackage: async () => {},
+        pyimport: () => ({ install: async () => {} }),
+        FS: { mkdirTree: () => {}, writeFile: () => {} },
+        globals: { set: () => {} },
+        runPythonAsync: async () => undefined,
+      }),
+      fetch: async () => {
+        fetchCalls += 1;
+        if (fetchCalls === 1) {
+          return { ok: false, status: 503, json: async () => ({ files: {} }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ files: {} }) };
+      },
+    };
+    const script = fs.readFileSync(WORKER_PATH, 'utf-8');
+    vm.runInNewContext(script, sandbox);
+    const send = (data: Record<string, unknown>) =>
+      (sandbox.self as { onmessage: (e: { data: Record<string, unknown> }) => Promise<void> }).onmessage({ data });
+
+    await send({ type: 'init', bundleUrl: '/bundle.json' });
+    expect(messages.at(-1)).toEqual({
+      type: 'error',
+      error: 'Failed to fetch compiler bundle (503)',
+    });
+
+    await send({ type: 'init', bundleUrl: '/bundle.json' });
+    expect(messages.at(-1)).toEqual({ type: 'ready' });
+    expect(fetchCalls).toBe(2);
+
+    // Second init after ready must not re-fetch bundle
+    await send({ type: 'init', bundleUrl: '/bundle.json' });
+    expect(fetchCalls).toBe(2);
+    expect(messages.at(-1)).toEqual({ type: 'ready' });
+  });
 });

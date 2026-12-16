@@ -724,6 +724,99 @@ class TestLuaStmtEmitter(unittest.TestCase):
     out = self._transpile_and_run_lua(code, "print(run())")
     self.assertEqual(out, "6,1,2,7,1201,12466,99,13")
 
+  def test_eval_order_lifted_call_tracks_moved_raii_arg(self):
+    """Lifted out-of-order named calls destroy moved RAII args deterministically."""
+    code = """
+    var log: [int] = [];
+    struct Res { var id: int; }
+    impl Res {
+      func __del__() { log.push(self.id); }
+    }
+    func side(): int { log.push(100); return 7; }
+    func consume(a: Res, b: int): int { return a.id + b; }
+    func run(): String {
+      log.clear();
+      var r = Res { id = 5 };
+      let sum = consume(b = side(), a = move r);
+      log.push(999);
+      return f"{sum}:{log[0]},{log[1]},{log[2]}";
+    }
+    """
+    out = self._transpile_and_run_lua(code, "print(run())")
+    # Evaluation order: side() -> 100, consume(a, b) destroys moved r -> 5,
+    # then log.push(999) -> 999 (must NOT double-drop at scope exit!).
+    self.assertEqual(out, "12:100,5,999")
+
+  def test_lua_rt_cache_preserves_string_literals_and_dev_watcher_runs(self):
+    """Module-local RT cache doesn't corrupt strings; _SP_DEV_WATCHER executes."""
+    import os
+    import shutil
+    import subprocess
+    import tempfile
+
+    from sapphire.code_gen.lua_runtime import (
+      LUA_DEV_RELOAD_WATCHER,
+      LUA_RUNTIME_PREAMBLE,
+    )
+
+    code = """
+    func run(): String {
+      let s = "_SP_RT._setmetatable";
+      return f"{s}:{s.size()}";
+    }
+    """
+    out = self._transpile_and_run_lua(code, "print(run())")
+    self.assertEqual(out, "_SP_RT._setmetatable:20")
+
+    lua_bin = (
+      shutil.which("lua5.1") or shutil.which("luajit") or shutil.which("lua")
+    )
+    if not lua_bin:
+      self.skipTest("Lua interpreter not found")
+    with tempfile.TemporaryDirectory() as tmp:
+      driver_path = os.path.join(tmp, "driver.lua")
+      with open(driver_path, "w", encoding="utf-8") as fh:
+        fh.write(
+          LUA_RUNTIME_PREAMBLE
+          + "\n"
+          + LUA_DEV_RELOAD_WATCHER
+          + """
+local reloads = 0
+local mtimes = { ["hotmod.lua"] = 1, [".sapphire_reload"] = 1 }
+love = {
+  filesystem = {
+    getInfo = function(p)
+      if mtimes[p] then return { modtime = mtimes[p] } end
+      return nil
+    end,
+    read = function(p)
+      if p == ".sapphire_reload" then return "hotmod.lua\\n" end
+      return nil
+    end,
+    load = function(p)
+      if p == "hotmod.lua" then
+        return function() reloads = reloads + 1 end
+      end
+      return nil, "syntax fail"
+    end,
+  }
+}
+_SP_DEV_WATCHER.register_file("hotmod.lua")
+_SP_DEV_WATCHER.register_file("hotmod.lua")
+_SP_DEV_WATCHER.check(0.2)
+mtimes["hotmod.lua"] = 2
+_SP_DEV_WATCHER.check(0.2)
+mtimes[".sapphire_reload"] = 2
+_SP_DEV_WATCHER.check(0.2)
+print("RELOADS=" .. tostring(reloads))
+"""
+        )
+      proc = subprocess.run(
+        [lua_bin, driver_path], capture_output=True, text=True, timeout=10
+      )
+      self.assertEqual(proc.returncode, 0, proc.stderr)
+      self.assertIn("RELOADS=2", proc.stdout)
+
 
 if __name__ == "__main__":
   unittest.main()

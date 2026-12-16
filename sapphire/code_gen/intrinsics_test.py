@@ -250,6 +250,95 @@ class TestIntrinsicRegistry(unittest.TestCase):
         lua_contains.get_output(), '(_SP_RT._str_find(s, "a", 1, true) ~= nil)'
     )
 
+  def test_optional_chaining_non_ident_collection_receiver_preserves_type(self):
+    """Non-identifier `?.` collection receivers retain nested-optional types."""
+    import shutil
+    import subprocess
+    import tempfile
+
+    from sapphire.code_gen.lua_transpiler import LuaTranspiler
+    from sapphire.code_gen.python_transpiler import PythonTranspiler
+    from sapphire.semantics.type_checker import TypeChecker
+    from testing.test_utils import parse_source
+
+    source = """
+    struct Box { var opt_xs: [int?]?; var opt_m: [String: int?]?; }
+    func main(): int {
+      let b = Box { opt_xs = [none, 7], opt_m = {"k": none, "v": 9} };
+      let g0 = b.opt_xs?.get(0);
+      let g1 = b.opt_xs?.get(1);
+      let m0 = b.opt_m?.get("k");
+      let m1 = b.opt_m?.get("v");
+      var score = 0;
+      if let inner ?= g0 {
+        if let _ ?= inner { score += 1000; } else { score += 1; }
+      }
+      if let inner ?= g1 {
+        if let v ?= inner { score += v * 10; }
+      }
+      if let inner ?= m0 {
+        if let _ ?= inner { score += 1000; } else { score += 2; }
+      }
+      if let inner ?= m1 {
+        if let v ?= inner { score += v * 100; }
+      }
+      return score;
+    }
+    """
+    ast = parse_source(source)
+    checker = TypeChecker(source_content=source)
+    checker.check(ast)
+    py_code = PythonTranspiler(semantic_context=checker.context).transpile(ast)
+    lua_code = LuaTranspiler(semantic_context=checker.context).transpile(ast)
+    ns: dict = {}
+    exec(compile(py_code, "<test>", "exec"), ns)
+    self.assertEqual(ns["main"](), 973)
+
+    lua_bin = (
+      shutil.which("lua5.1") or shutil.which("luajit") or shutil.which("lua")
+    )
+    if lua_bin:
+      with tempfile.NamedTemporaryFile("w", suffix=".lua", delete=False) as tf:
+        tf.write(lua_code + "\nprint(main())\n")
+        lua_path = tf.name
+      try:
+        res = subprocess.run(
+          [lua_bin, lua_path], capture_output=True, text=True, timeout=10
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout.strip(), "973")
+      finally:
+        import os
+
+        os.unlink(lua_path)
+
+  def test_named_reordered_string_and_assert_intrinsics(self):
+    """Named/reordered String.slice, String.find, String.split(''), and assert."""
+    from sapphire.code_gen.lua_transpiler import LuaTranspiler
+    from sapphire.code_gen.python_transpiler import PythonTranspiler
+    from sapphire.semantics.type_checker import TypeChecker
+    from testing.test_utils import parse_source
+
+    source = """
+    func main() {
+      let s = "abcdef";
+      let sl = s.slice(end = 4, start = 1);
+      let idx = s.find(reverse = true, sub = "cd");
+      let chars = s.split("");
+      assert(msg = "ok", cond = sl == "bcd" && (idx ?? -1) == 2 && chars.size() == 6);
+    }
+    """
+    ast = parse_source(source)
+    checker = TypeChecker(source_content=source)
+    checker.check(ast)
+    py_code = PythonTranspiler(semantic_context=checker.context).transpile(ast)
+    lua_code = LuaTranspiler(semantic_context=checker.context).transpile(ast)
+    ns: dict = {}
+    exec(compile(py_code, "<test>", "exec"), ns)
+    ns["main"]()
+    self.assertIn("_SP_RT._sapphire_string_find", lua_code)
+    self.assertIn("_SP_RT._sapphire_string_split", lua_code)
+
 
 if __name__ == "__main__":
   unittest.main()

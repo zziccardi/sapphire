@@ -160,9 +160,10 @@ pipenv run sapphire lsp
 
 ### Running unit and integration tests
 
-Run the following to execute all Python compiler, LSP, and tooling unit tests
-(including differential parity, LSP fuzzing, stdio JSON-RPC, golden diagnostic,
-soundness matrix, and sample compilation tests):
+Run the following to execute all Python compiler, LSP, website-snippet,
+Pyodide-bundle, benchmark-parity, and tooling unit tests (including
+differential parity, LSP fuzzing, stdio JSON-RPC, golden diagnostic, soundness
+matrix, and sample compilation tests):
 
 ```bash
 # Serial unittest discovery
@@ -182,8 +183,10 @@ pipenv run check-all --full
 
 ### Running native Sapphire E2E tests
 
-Execute the native `.sp` test suites across both Python and Lua 5.1 backends
-(pass `-j 0` to run `.sp` test files in parallel across available CPU cores):
+Execute the native `.sp` test suites (`testing/e2e/*_test.sp` registered in
+`testing/e2e/_expectations.py`, plus sample tests) across both Python and
+Lua 5.1 backends (pass `-j 0` to run `.sp` test files in parallel across
+available CPU cores):
 
 ```bash
 pipenv run sapphire test -j 0
@@ -203,8 +206,8 @@ pipenv run check-samples
 ## Test coverage
 
 Run the following to execute all Python unit tests in parallel with statement +
-branch coverage (enforcing the `>=93%` CI coverage floor and generating an HTML
-report in `htmlcov/`):
+branch coverage across `sapphire/`, `tools/`, and `testing/` (enforcing the
+`>=93%` CI coverage floor and generating an HTML report in `htmlcov/`):
 
 ```bash
 pipenv run coverage

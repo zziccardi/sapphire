@@ -62,11 +62,15 @@
   (`after:absolute after:inset-0`) for clickable cards, constrain `<select>`
   and flex children (`min-w-0 max-w-full`) to prevent mobile overflow, and
   provide `Escape` to leave Tab-indenting editors.
-- **Inline scripts (`<script is:inline>`)**: Astro checks `<script is:inline>`
-  blocks as plain JavaScript, not TypeScript—never use TypeScript type
-  annotations (`let x: T`) or `as` assertions inside them (`astro check` fails
-  with `ts(8010)` / `ts(8016)`).
-- **Markdown & Security**: Always pass a replacement callback (`() => html`) to
+- **Client controllers & inline scripts**: Extract stateful browser logic (such
+  as search and playground orchestration) out of `<script is:inline>` into
+  unit-tested TypeScript modules under `src/lib/*_controller.ts` reusing shared
+  `escapeHtml`/`sanitizeUrl` helpers from `src/lib/url.ts` (never duplicate
+  inline sanitizers). For simple `<script is:inline>` blocks, remember Astro
+  checks them as plain JavaScript—never use TypeScript type annotations
+  (`let x: T`) or `as` assertions inside them (`astro check` fails with
+  `ts(8010)` / `ts(8016)`).
+- **Markdown & security**: Always pass a replacement callback (`() => html`) to
   `String.prototype.replace` when inserting highlighted code blocks so `$`
   patterns (`$$`, `$&`, `$'`) are never interpreted. Escape `&` (`&amp;`)
   before `<`/`>` in Mermaid `<pre class="mermaid">` blocks, escape `<` as
@@ -76,10 +80,16 @@
   `js/incomplete-multi-character-sanitization`—reuse `stripHtmlTags` from
   `src/lib/markdown.ts`), keep registered fenced code languages aligned across
   `src/lib/highlight.ts`, `src/lib/markdown.ts`, and `src/data/docs.test.ts`
-  with `docs/*.md` fences, and guard async UI queries (e.g. Pagefind
-  search) with a monotonic request ID to drop stale responses.
+  with `docs/*.md` fences, guard async UI queries (e.g. Pagefind search) with a
+  monotonic request ID to drop stale responses, and ensure
+  `src/data/docs.test.ts` and `src/data/examples.test.ts` fail loudly on
+  unknown internal routes, missing anchors, or invalid `?sample=` slugs.
 - **Verification**: Run `npm test` and `npm run build` in `web/` after changes
   (`predev`/`prebuild` runs `scripts/bundle-compiler.mjs` to generate gitignored
-  `public/sapphire-compiler.json` for the Pyodide playground), and verify
-  embedded Sapphire snippets (e.g., in `index.astro`) with
-  `pipenv run sapphire check`.
+  `public/sapphire-compiler.json` for the Pyodide playground). Keep all
+  hardcoded `.sp` snippets (`src/pages/index.astro`) and generated Lua previews
+  (`src/data/examples.ts`) covered by `sapphire/code_gen/web_snippets_test.py`,
+  and verify Pyodide worker behavior against the real `bundle-compiler.mjs`
+  bundle (compile errors, Lua warnings, `SystemExit`, runtime tracebacks, and
+  all `runnableInPlayground` samples) via
+  `sapphire/code_gen/transpiler_pyodide_compat_test.py`.

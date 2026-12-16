@@ -1596,7 +1596,8 @@ class TestLuaTranspiler(unittest.TestCase):
     self.assertIn("local _guard_val_1 = opt", lua_code)
     self.assertIn("if _guard_val_1 == nil then", lua_code)
     self.assertIn("return (-1)", lua_code)
-    self.assertIn("if not ((flag and (x > 0))) then", lua_code)
+    self.assertIn("local _g_x_1 = _guard_val_1", lua_code)
+    self.assertIn("if not ((flag and (_g_x_1 > 0))) then", lua_code)
 
   def test_guard_destructuring_and_clause_node_lua(self):
     """Verifies Lua transpilation of multi-variable destructuring guard and GuardClauseNode visitor."""
@@ -3699,22 +3700,30 @@ class TestSharedFixtures(unittest.TestCase):
       from sapphire.semantics.module_resolver import (
         resolve_module_path as _resolve_mod,
       )
-      local_mods: list[str] = []
+      local_queue: list[tuple[str, str]] = []
       for line in source.splitlines():
         stripped = line.strip()
         if stripped.startswith("import "):
           mod_path = stripped.split()[1].rstrip(";")
           if not mod_path.startswith(("std.", "lib.")):
-            local_mods.append(mod_path)
-      if local_mods:
+            local_queue.append((mod_path, str(fixture_path)))
+      if local_queue:
         dep_tmp_ctx = tempfile.TemporaryDirectory()
         dep_root = pathlib.Path(dep_tmp_ctx.name)
-        for mod_path in local_mods:
-          sp_resolved = _resolve_mod(mod_path, source_file_path=str(fixture_path))
+        sessions = dict(getattr(self, "_last_imported_sessions", {}))
+        seen_local: set[str] = set()
+        while local_queue:
+          mod_path, from_file = local_queue.pop(0)
+          if mod_path in seen_local:
+            continue
+          seen_local.add(mod_path)
+          sp_resolved = _resolve_mod(mod_path, source_file_path=from_file)
           if sp_resolved and os.path.isfile(sp_resolved):
             sp_path = pathlib.Path(sp_resolved)
-            sessions = getattr(self, "_last_imported_sessions", {})
-            session = sessions.get(os.path.abspath(sp_resolved))
+            dep_src = sp_path.read_text(encoding="utf-8")
+            session = sessions.get(os.path.abspath(sp_resolved)) or sessions.get(
+                os.path.realpath(sp_resolved)
+            )
             if session is not None:
               dep_ast, _, dep_checker = session
               dep_lua = LuaTranspiler(
@@ -3722,12 +3731,18 @@ class TestSharedFixtures(unittest.TestCase):
               ).transpile(dep_ast)
             else:
               dep_lua = self._transpile_fixture(
-                  sp_path.read_text(encoding="utf-8"),
+                  dep_src,
                   source_file_path=str(sp_path),
               )
             out_file = dep_root.joinpath(*mod_path.split(".")).with_suffix(".lua")
             out_file.parent.mkdir(parents=True, exist_ok=True)
             out_file.write_text(dep_lua, encoding="utf-8")
+            for dep_line in dep_src.splitlines():
+              dep_stripped = dep_line.strip()
+              if dep_stripped.startswith("import "):
+                nested_mod = dep_stripped.split()[1].rstrip(";")
+                if not nested_mod.startswith(("std.", "lib.")):
+                  local_queue.append((nested_mod, str(sp_path)))
         extra_lua_path = f"{dep_root}/?.lua;{dep_root}/?/init.lua;"
       try:
         for fn_name, expected in expectations.items():

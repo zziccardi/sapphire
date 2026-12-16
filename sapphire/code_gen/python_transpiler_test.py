@@ -3055,28 +3055,46 @@ class TestSharedFixtures(unittest.TestCase):
       from sapphire.semantics.module_resolver import (
         resolve_module_path as _resolve_mod,
       )
-      sibling_imports = [
-          imp.path
+      sibling_queue: list[tuple[str, str]] = [
+          (imp.path, source_file_path)
           for imp in ast.imports
           if not imp.path.startswith(("std.", "lib.", "testing.e2e."))
       ]
-      if sibling_imports:
+      if sibling_queue:
         sibling_tmp_ctx = _tempfile.TemporaryDirectory()
         tmp_root = pathlib.Path(sibling_tmp_ctx.name)
         sibling_exec_file = str(tmp_root / "__fixture_main__.py")
-        for mod_path in sibling_imports:
-          sp_path = _resolve_mod(mod_path, source_file_path=source_file_path)
+        seen_siblings: set[str] = set()
+        while sibling_queue:
+          mod_path, from_file = sibling_queue.pop(0)
+          if mod_path in seen_siblings:
+            continue
+          seen_siblings.add(mod_path)
+          sp_path = _resolve_mod(mod_path, source_file_path=from_file)
           if sp_path and os.path.isfile(sp_path):
-            sub_src = pathlib.Path(sp_path).read_text(encoding="utf-8")
-            sub_tree = _Parser(CommonTokenStream(_Lexer(InputStream(sub_src)))).program()
-            sub_ast = _Builder().visit(sub_tree)
-            sub_checker = _Checker(source_file_path=sp_path)
-            sub_checker.check(sub_ast)
-            sub_py = Transpiler(test_mode=True).transpile(sub_ast)
+            session = checker._imported_module_sessions.get(
+                os.path.abspath(sp_path)
+            )
+            if session is not None:
+              sub_ast, _, sub_checker = session
+            else:
+              sub_src = pathlib.Path(sp_path).read_text(encoding="utf-8")
+              sub_tree = _Parser(
+                  CommonTokenStream(_Lexer(InputStream(sub_src)))
+              ).program()
+              sub_ast = _Builder().visit(sub_tree)
+              sub_checker = _Checker(source_file_path=sp_path)
+              sub_checker.check(sub_ast)
+            sub_py = Transpiler(
+                test_mode=True, semantic_context=sub_checker.context
+            ).transpile(sub_ast)
             out_py = tmp_root.joinpath(*mod_path.split(".")).with_suffix(".py")
             out_py.parent.mkdir(parents=True, exist_ok=True)
             out_py.write_text(sub_py, encoding="utf-8")
             sibling_cache_keys.append(f"_sp_mod_{mod_path}")
+            for nested in sub_ast.imports:
+              if not nested.path.startswith(("std.", "lib.", "testing.e2e.")):
+                sibling_queue.append((nested.path, sp_path))
 
     # Transpile any local `testing.e2e.*` helper modules imported by the fixture.
     local_imports = [

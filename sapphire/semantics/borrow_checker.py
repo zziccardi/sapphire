@@ -1017,7 +1017,10 @@ class BorrowChecker:
       ):
         return f"[#int:{cur.value}]"
       if cur.lit_type == "string" and isinstance(cur.value, str):
-        return f"[#str:{cur.value!r}]"
+        from sapphire.common.string_escapes import decode_sapphire_string
+
+        decoded = decode_sapphire_string(cur.value)
+        return f"[#str:{decoded!r}]"
       return "[]"
     if isinstance(cur, MemberAccessNode) and isinstance(
       cur.receiver, IdentifierNode
@@ -1516,6 +1519,89 @@ class BorrowChecker:
       cap_types.update(t1)
       cap_types.update(t2)
       return (mut_caps, read_caps, cap_types)
+    if isinstance(expr, MatchExprNode):
+      def _walk_match_closures(
+        stmt: Any,
+        loc_caps: dict[str, tuple[set[str], set[str], dict[str, Type]]],
+      ) -> None:
+        if stmt is None:
+          return
+        if isinstance(stmt, BlockNode):
+          blk_loc = {
+            k: (set(v[0]), set(v[1]), dict(v[2])) for k, v in loc_caps.items()
+          }
+          for s in stmt.statements:
+            _walk_match_closures(s, blk_loc)
+          return
+        if isinstance(stmt, VarDeclNode):
+          for i, name in enumerate(stmt.names):
+            init_e = (
+              stmt.exprs[0]
+              if len(stmt.exprs) == 1
+              else (stmt.exprs[i] if i < len(stmt.exprs) else None)
+            )
+            loc_caps[name] = (
+              _eval_with_locals(init_e, loc_caps)
+              if init_e is not None
+              else (set(), set(), {})
+            )
+          return
+        if isinstance(stmt, AssignmentNode):
+          for i, target in enumerate(stmt.targets):
+            rhs = (
+              stmt.exprs[0]
+              if len(stmt.exprs) == 1
+              else (stmt.exprs[i] if i < len(stmt.exprs) else None)
+            )
+            if rhs is None:
+              continue
+            rm, rr, rt = _eval_with_locals(rhs, loc_caps)
+            if isinstance(target, IdentifierNode) and target.name in loc_caps:
+              loc_caps[target.name] = (rm, rr, rt)
+          return
+        if isinstance(stmt, IfNode):
+          _walk_match_closures(stmt.then_block, loc_caps)
+          _walk_match_closures(stmt.else_block, loc_caps)
+          return
+        if isinstance(stmt, GuardStmtNode):
+          _walk_match_closures(stmt.else_block, loc_caps)
+          return
+        if isinstance(stmt, (WhileNode, ForNode)):
+          _walk_match_closures(stmt.block, loc_caps)
+          return
+        if isinstance(stmt, MatchExprNode):
+          m, r, t = BorrowChecker.collect_expr_closure_captures(checker, stmt)
+          mut_caps.update(m)
+          read_caps.update(r)
+          cap_types.update(t)
+          return
+        if isinstance(stmt, YieldNode):
+          for yexpr in stmt.expressions:
+            m, r, t = _eval_with_locals(yexpr, loc_caps)
+            mut_caps.update(m)
+            read_caps.update(r)
+            cap_types.update(t)
+
+      def _eval_with_locals(
+        sub: ASTNode | None,
+        loc_caps: dict[str, tuple[set[str], set[str], dict[str, Type]]],
+      ) -> tuple[set[str], set[str], dict[str, Type]]:
+        if isinstance(sub, (IdentifierNode, MoveNode)) and sub.name in loc_caps:
+          m0, r0, t0 = loc_caps[sub.name]
+          return (set(m0), set(r0), dict(t0))
+        return BorrowChecker.collect_expr_closure_captures(checker, sub)
+
+      for case in expr.cases:
+        if isinstance(case.body, BlockNode):
+          _walk_match_closures(case.body, {})
+        else:
+          m, r, t = BorrowChecker.collect_expr_closure_captures(
+            checker, case.body
+          )
+          mut_caps.update(m)
+          read_caps.update(r)
+          cap_types.update(t)
+      return (mut_caps, read_caps, cap_types)
     if isinstance(expr, CallNode):
       ret_t = checker.node_types.get(expr)
       if BorrowChecker.type_can_hold_stack_borrow(
@@ -1550,7 +1636,7 @@ class BorrowChecker:
     symbol_table: SymbolTable, expr: ASTNode | None
   ) -> set[str]:
     """Recursively collects prototype ancestor names carried by *expr* (incl.
-    structs, arrays, maps, member/index projections, and conditionals).
+    structs, arrays, maps, member/index projections, match, and conditionals).
     """
     if expr is None:
       return set()
@@ -1612,6 +1698,74 @@ class BorrowChecker:
       return BorrowChecker.collect_expr_proto_ancestors(
         symbol_table, expr.left
       ) | BorrowChecker.collect_expr_proto_ancestors(symbol_table, expr.right)
+    if isinstance(expr, MatchExprNode):
+      out: set[str] = set()
+
+      def _eval_proto(
+        sub: ASTNode | None, loc: dict[str, set[str]]
+      ) -> set[str]:
+        if isinstance(sub, (IdentifierNode, MoveNode)) and sub.name in loc:
+          return set(loc[sub.name])
+        return BorrowChecker.collect_expr_proto_ancestors(symbol_table, sub)
+
+      def _walk_match_proto(stmt: Any, loc: dict[str, set[str]]) -> None:
+        if stmt is None:
+          return
+        if isinstance(stmt, BlockNode):
+          blk_loc = {k: set(v) for k, v in loc.items()}
+          for s in stmt.statements:
+            _walk_match_proto(s, blk_loc)
+          return
+        if isinstance(stmt, VarDeclNode):
+          for i, name in enumerate(stmt.names):
+            init_e = (
+              stmt.exprs[0]
+              if len(stmt.exprs) == 1
+              else (stmt.exprs[i] if i < len(stmt.exprs) else None)
+            )
+            loc[name] = (
+              _eval_proto(init_e, loc) if init_e is not None else set()
+            )
+          return
+        if isinstance(stmt, AssignmentNode):
+          for i, target in enumerate(stmt.targets):
+            rhs = (
+              stmt.exprs[0]
+              if len(stmt.exprs) == 1
+              else (stmt.exprs[i] if i < len(stmt.exprs) else None)
+            )
+            if rhs is None:
+              continue
+            if isinstance(target, IdentifierNode) and target.name in loc:
+              loc[target.name] = _eval_proto(rhs, loc)
+          return
+        if isinstance(stmt, IfNode):
+          _walk_match_proto(stmt.then_block, loc)
+          _walk_match_proto(stmt.else_block, loc)
+          return
+        if isinstance(stmt, GuardStmtNode):
+          _walk_match_proto(stmt.else_block, loc)
+          return
+        if isinstance(stmt, (WhileNode, ForNode)):
+          _walk_match_proto(stmt.block, loc)
+          return
+        if isinstance(stmt, MatchExprNode):
+          out.update(
+            BorrowChecker.collect_expr_proto_ancestors(symbol_table, stmt)
+          )
+          return
+        if isinstance(stmt, YieldNode):
+          for yexpr in stmt.expressions:
+            out.update(_eval_proto(yexpr, loc))
+
+      for case in expr.cases:
+        if isinstance(case.body, BlockNode):
+          _walk_match_proto(case.body, {})
+        else:
+          out.update(
+            BorrowChecker.collect_expr_proto_ancestors(symbol_table, case.body)
+          )
+      return out
     return set()
 
   @staticmethod

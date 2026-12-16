@@ -35,11 +35,13 @@ When modifying `grammar/Sapphire.g4`:
    * Keep `ASTBuilder` resilient to ANTLR error-recovered parse trees (guard
      `tree is None`, optional tokens before `.getSymbol()`, and token lists
      before `[0]` indexing) because the LSP runs it on incomplete code.
-   * Keep escape decoding (`\n`, `\t`, `\r`, `\0`, `\xNN`, `\uXXXX`, and
-     preserved unknown escapes) consistent between `"..."` and `f"..."` across
-     both backends.
+   * Route all `"..."` and `f"..."` escape decoding (`\n`, `\t`, `\r`, `\0`,
+     `\xNN`, `\uXXXX`, and preserved unknown escapes) through
+     `sapphire/common/string_escapes.py` (never duplicate escape decoders).
 
-3. Regenerate the VS Code TextMate grammar and verify no drift:
+3. Regenerate the VS Code TextMate grammar, keep
+   `web/src/lib/sapphire_highlight.ts` keywords/types synchronized with
+   `grammar/Sapphire.g4`, and verify no drift:
 
    ```bash
    python3 tools/vscode-extension/scripts/generate_grammar.py
@@ -50,13 +52,22 @@ When modifying `grammar/Sapphire.g4`:
 
 * Update `sapphire/semantics/type_checker.py`, `symbol_table.py`,
   `semantic_context.py`, and focused visitor/checker mixins.
+* **Sibling semantic-walker audit**: When adding or modifying expression or
+  type forms (`MatchExprNode`, `RefType`, `SharedRefType`, `CoroutineType`,
+  positional/named intrinsic args), audit `borrow_checker.py`,
+  `arena_checker.py`, `control_flow_visitor.py`, and `type_resolver.py`
+  together so no walker silently skips the new form.
+* Transactionally roll back both `self.errors` and `self.diagnostics` whenever
+  a speculative semantic check is reverted.
 * Store all semantics-to-codegen metadata in `SemanticContext` (slotted
   records: `CallResolution`, `MemberResolution`, `StructInitializerPlan`,
   `ClosureCaptures`, `ReturnLoweringPlan`, and `GuardLoweringPlan` populated by
   `lowering_planner.py`) rather than monkey-patching AST nodes.
 * Define stable `ErrorCode` constants in `sapphire/common/error_codes.py`
   and core diagnostic types in `sapphire/common/diagnostics.py` (never
-  import `sapphire.cli.*` from parser or semantics modules).
+  import `sapphire.cli.*` from parser or semantics modules). Add an end-to-end
+  `TypeChecker` trigger test in `sapphire/common/error_codes_test.py` for every
+  new or modified `ErrorCode`.
 * In `TypeChecker._make_diagnostic()`, always run
   `_infer_diagnostic_metadata()` before falling back to
   `classify_error_code()` so fix-it hints are preserved.
@@ -66,6 +77,10 @@ When modifying `grammar/Sapphire.g4`:
   `std.*` / `lib.std.*` so local `std/` directories cannot shadow stdlib, but
   keep `lib.love2d.*` resolvable from project-local directories for custom
   engine overrides.
+* When adding new generic export forms (structs, functions, or traits), update
+  `DeclarationPass._exports_have_generic_struct` so `_module_cache` does not
+  drop live `_imported_module_sessions` required for cross-module
+  monomorphization.
 * In `TypeChecker`, `self.moved_symbols` stores `VariableSymbol` instances
   (not string names): check `sym not in self.moved_symbols and not sym.is_moved`.
 * Update `testing/diagnostics/` golden snapshots whenever diagnostic
@@ -85,13 +100,20 @@ When modifying `grammar/Sapphire.g4`:
     `lua_control_flow_emitter.py`.
 * `llvm_transpiler.py` is a frozen experimental placeholder; only update it
   if explicitly requested or if an abstract `BaseTranspiler` method signature
-  changes.
+  changes (unimplemented constructs must raise `NotImplementedError`).
 * Adding a new backend: decorate with
   `@TranspilerRegistry.register(aliases=[...], display_name=..., default_extension=...)`.
   `BaseTranspiler.__init_subclass__` enforces `@abstractmethod` completeness.
 * Keep both backends strictly in parity:
   * Never mutate AST nodes in place during transpilation.
-  * Evaluate non-trivial receivers/indices once into temporaries.
+  * Evaluate non-trivial receivers/indices once into temporaries, and invoke
+    `_record_consumed_call_moves` in lifted call emitters as well as normal
+    call emitters.
+  * Register inferred types in `SemanticContext` for synthetic AST nodes
+    created during lowering, resolve `var`-param analyses by parameter name,
+    isolate multi-clause `guard` bindings so outer identifiers stay visible in
+    `else` branches on both backends, and retain captured `SharedRef<T>` values
+    across escaping closures and coroutines.
   * Apply `_nested_opt_wraps` inside array/map literals as well as
     assignments and returns, and unwrap in `_sapphire_del` / `_sapphire_copy`.
   * In Lua 5.1, use `_SP_NONE` (`_SP_RT._SP_NONE`) instead of raw `nil` for
@@ -108,6 +130,10 @@ When modifying `grammar/Sapphire.g4`:
   `os.set_env` invalid keys, `time.sleep` non-finite durations).
 * Capture shadowed host builtins (e.g., `abs`) before defining stdlib
   functions.
+* Remember that `std/os.lua` captures `local _arg = arg` at load time and
+  `std/time.lua` memoizes its clock offset on first `now()`; unit tests mocking
+  `_G.arg` or `love.timer.getTime` must clear `package.loaded["std.os"]` /
+  `package.loaded["std.time"]` before calling `require`.
 
 ## 5. Testing and coverage hardening
 
@@ -120,11 +146,16 @@ When modifying `grammar/Sapphire.g4`:
 * Statement lifting bypasses inline expression-emitter paths (`??`, `?.`,
   `as T?`, `clone ... { ... }`), so test new expression constructs inside
   single-expression lambdas as well as standalone statements.
-* Add or extend `testing/e2e/*_test.sp` and register every new file in
-  `testing/e2e/_expectations.py`.
+* Add or extend native `testing/e2e/*_test.sp` coverage for every user-facing
+  construct or cross-feature interaction and register every new file in
+  `testing/e2e/_expectations.py`. Never treat Lua transpile-only substring
+  assertions as sole runtime coverage; execute on both Python and Lua 5.1.
+* For `sapphire/lib/love2d/*.sp` changes, add Lua codegen and mock-host
+  execution checks in `sapphire/semantics/stdlib_test.py`.
 * Add edge-value parity tests (`none`, `false`, `0`, `NaN`, negative indices,
   Unicode) and negative compile-time tests in
-  `sapphire/code_gen/transpiler_parity_test.py`.
+  `sapphire/code_gen/transpiler_parity_test.py`, and verify benchmark parity
+  via `testing/perf/bench_transpilers_test.py`.
 
 ## 6. Documentation and verification
 

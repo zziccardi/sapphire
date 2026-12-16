@@ -24,7 +24,7 @@ class TestPhase4CodegenAndCollectionIntrinsics(unittest.TestCase):
     return ns
 
   def test_nested_optional_raii_destructor_runs_on_scope_exit(self):
-    self._run_py("""
+    self._run_both("""
     var destroyed = 0;
     struct Res { var id: int; }
     impl Res { func __del__() { destroyed += 1; } }
@@ -37,7 +37,7 @@ class TestPhase4CodegenAndCollectionIntrinsics(unittest.TestCase):
   def test_nested_optional_wrapping_across_return_call_struct_array_assign(
     self,
   ):
-    self._run_py("""
+    self._run_both("""
     struct Box { var v: int??; }
     func make(): int?? { return 42; }
     func take(x: int??): int {
@@ -55,7 +55,7 @@ class TestPhase4CodegenAndCollectionIntrinsics(unittest.TestCase):
     """)
 
   def test_multi_clause_guard_shadowed_binding_in_else(self):
-    self._run_py("""
+    self._run_both("""
     func f(x: int, a: int?, b: int?): int {
       guard let x ?= a; let y ?= b else { return x; }
       return x + y;
@@ -74,7 +74,7 @@ class TestPhase4CodegenAndCollectionIntrinsics(unittest.TestCase):
     """)
 
   def test_for_var_over_proto_clone_preserves_cow(self):
-    self._run_py("""
+    self._run_both("""
     struct Item { var x: int; }
     proto Box { var items: [Item]; }
     func main() {
@@ -88,7 +88,7 @@ class TestPhase4CodegenAndCollectionIntrinsics(unittest.TestCase):
     """)
 
   def test_inner_block_shadowed_container_does_not_bypass_cow(self):
-    self._run_py("""
+    self._run_both("""
     proto Holder { var arr: [int]; }
     func mutate_arr(var arr: [int]) {
       if true { var arr = [1, 2]; let _ = arr; }
@@ -105,7 +105,7 @@ class TestPhase4CodegenAndCollectionIntrinsics(unittest.TestCase):
     """)
 
   def test_coroutine_lambda_steps_properly(self):
-    self._run_py("""
+    self._run_both("""
     func main() {
       let make = () -> Coroutine<int> { yield 10; yield 20; };
       var c = make();
@@ -115,7 +115,7 @@ class TestPhase4CodegenAndCollectionIntrinsics(unittest.TestCase):
     """)
 
   def test_nested_optional_struct_value_copy_isolation(self):
-    self._run_py("""
+    self._run_both("""
     struct Pt { var x: int; }
     func main() {
       var a: Pt?? = Pt { x = 1 };
@@ -126,7 +126,7 @@ class TestPhase4CodegenAndCollectionIntrinsics(unittest.TestCase):
     """)
 
   def test_string_and_map_contains_left_to_right_eval_order(self):
-    self._run_py("""
+    self._run_both("""
     var key = "a";
     func get_str(): String { key = "b"; return "b"; }
     var mkey = "a";
@@ -138,7 +138,7 @@ class TestPhase4CodegenAndCollectionIntrinsics(unittest.TestCase):
     """)
 
   def test_ref_string_conversions_and_interpolation(self):
-    self._run_py("""
+    self._run_both("""
     func main() {
       var s = Ref("42");
       assert((s.to_int() ?? 0) == 42);

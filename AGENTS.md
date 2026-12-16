@@ -83,10 +83,26 @@ pipenv run sapphire samples/overview.sp -t lua
   phase, 1 commit per fix) for coupled compiler, semantics, and codegen phases;
   only parallelize truly disjoint surfaces (e.g., `web/` vs. `sapphire/lsp/`).
 * **When to update `testing/`**:
-  * Add or extend fixtures in `testing/e2e/` (registered in `testing/e2e/_expectations.py`) whenever fixing a compiler/transpiler bug, changing language semantics, or adding a language/stdlib feature that affects `.sp` runtime behavior or cross-backend parity (Python vs. Lua).
-  * Update golden snapshots in `testing/diagnostics/` whenever diagnostic wording, error codes, or CLI diagnostic formatting changes.
-  * Run or extend benchmarks in `testing/perf/` when modifying hot codegen paths or runtime helpers. Lua and Python codegen changes share `BaseTranspilerLoweringMixin` (`base_transpiler_lowering.py`) and must preserve runtime singleton & trace invariants (`_G._SP_RT` / `_sapphire_runtime_singleton_`, no hot-path `FNEW` closures/IIFEs, unboxed non-reassigned container `var` parameters, and specialized composite `Struct._copy` / `Struct._sp_copy`; see the `sapphire-luajit-perf` skill).
-  * Unit tests in `sapphire/` alone are sufficient when a change is strictly internal to CLI/driver/filesystem behavior (e.g., temporary output paths) with no `.sp` runtime impact.
+  * Add or extend native `testing/e2e/*_test.sp` fixtures (registered in
+    `testing/e2e/_expectations.py`) whenever adding or modifying any Sapphire
+    construct, built-in method, operator, stdlib API, or cross-feature
+    interaction that affects `.sp` runtime behavior or Python/Lua parity. Never
+    treat Python-only unit tests or Lua transpile-only substring checks as
+    sufficient runtime parity coverage.
+  * Update golden snapshots in `testing/diagnostics/` whenever diagnostic
+    wording, error codes, or CLI diagnostic formatting changes.
+  * Verify `testing/perf/bench_transpilers.py` benchmarks still compile and
+    match Python/Lua parity (`testing/perf/bench_transpilers_test.py`) when
+    modifying syntax, semantics, hot codegen paths, or runtime helpers. Lua and
+    Python codegen changes share `BaseTranspilerLoweringMixin`
+    (`base_transpiler_lowering.py`) and must preserve runtime singleton & trace
+    invariants (`_G._SP_RT` / `_sapphire_runtime_singleton_`, no hot-path
+    `FNEW` closures/IIFEs, unboxed non-reassigned container `var` parameters,
+    and specialized composite `Struct._copy` / `Struct._sp_copy`; see the
+    `sapphire-luajit-perf` skill).
+  * Unit tests in `sapphire/` alone are sufficient when a change is strictly
+    internal to CLI/driver/filesystem behavior (e.g., temporary output paths)
+    with no `.sp` runtime impact.
 * **Keep CI and release workflows in sync**: When updating verification steps,
   test scripts, or dependency caching in `.github/workflows/ci.yml`, apply the
   corresponding changes to `.github/workflows/release.yml` (and keep `Pipfile`
@@ -95,10 +111,17 @@ pipenv run sapphire samples/overview.sp -t lua
   `sapphire test` workspace scans do not traverse installed packages, and key
   virtualenv caches on OS, exact Python version, and `Pipfile` + `Pipfile.lock`.
 * **Pre-Completion Checklist**:
-  * [ ] `pipenv run lint` and `pipenv run typecheck` pass with zero errors (or run `pipenv run check-all` for Python + Web + VS Code together).
-  * [ ] `pipenv run test-fast` (or `pipenv run coverage-ci` when verifying coverage) passes with zero failures, zero errors, and no unexpected skipped tests.
+  * [ ] `pipenv run lint` and `pipenv run typecheck` pass with zero errors (or
+    run `pipenv run check-all` for Python + Web + VS Code together).
+  * [ ] `pipenv run test-fast` (or `pipenv run coverage-ci` when verifying
+    coverage) passes with zero failures, zero errors, and no unexpected
+    skipped tests.
   * [ ] Affected e2e/integration tests pass across all relevant backends.
-  * [ ] Any edited complete Sapphire sample code in Markdown files compiles correctly.
+  * [ ] Every new or modified `ErrorCode` has an end-to-end `TypeChecker`
+    trigger test in `sapphire/common/error_codes_test.py` (not only a synthetic
+    `classify_error_code` string).
+  * [ ] Any edited complete Sapphire sample code in Markdown files compiles
+    correctly.
   * [ ] Newly created files adhere to repository naming and layout conventions.
 
 ## 6. Planning (`/plan`)

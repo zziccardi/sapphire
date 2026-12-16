@@ -136,6 +136,17 @@ class TestLspFuzz(unittest.TestCase):
         sample_positions.append(Position(line=ln, character=col))
 
       doc_id = TextDocumentIdentifier(uri=uri)
+      from lsprotocol.types import (
+        CodeActionContext,
+        CodeActionParams,
+        Diagnostic,
+        Range,
+        SemanticTokensParams,
+      )
+
+      from sapphire.lsp.code_action_provider import CodeActionProvider
+      from sapphire.lsp.server import semantic_tokens_full
+
       for pos in sample_positions:
         try:
           HoverProvider.provide_hover(
@@ -154,15 +165,38 @@ class TestLspFuzz(unittest.TestCase):
           SignatureProvider.provide_signature_help(
               ls, SignatureHelpParams(text_document=doc_id, position=pos)
           )
+          CodeActionProvider.provide_code_actions(
+              ls,
+              CodeActionParams(
+                  text_document=doc_id,
+                  range=Range(start=pos, end=pos),
+                  context=CodeActionContext(
+                      diagnostics=[
+                          Diagnostic(
+                              range=Range(start=pos, end=pos),
+                              message="Cannot mutate immutable variable 'x'.",
+                              code="E_IMMUTABLE_ASSIGN",
+                          )
+                      ]
+                  ),
+              ),
+          )
         except Exception as exc:
           self.fail(
               f"LSP provider crashed on mutation #{i} ({rel_path}) at {pos}: {exc!r}"
           )
 
+      try:
+        semantic_tokens_full(ls, SemanticTokensParams(text_document=doc_id))
+      except Exception as exc:
+        self.fail(
+            f"semantic_tokens_full crashed on mutation #{i} ({rel_path}): {exc!r}"
+        )
+
       ast = ls.ast_cache.get(uri)
       if ast is not None:
         try:
-          extract_document_symbols(ast)
+          extract_document_symbols(ast, doc_text=mutated)
         except Exception as exc:
           self.fail(
               f"extract_document_symbols crashed on mutation #{i} ({rel_path}): {exc!r}"

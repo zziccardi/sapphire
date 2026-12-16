@@ -64,15 +64,32 @@ For detailed task checklists, load the relevant skill on demand:
   when `b` can be `false`/`nil`, avoid Lua 5.3+ `math.type`/`//`, normalize
   `-0.0` with `+ 0` in integer helpers, and keep helpers in the shared
   `_SP_RT` singleton (`_G._SP_RT`).
+* **Exhaustive semantic-walker rule**: When adding or extending expression or
+  type forms (`MatchExprNode`, `RefType`, `SharedRefType`, `CoroutineType`,
+  positional/named intrinsic args), audit all sibling semantic walkers
+  (`BorrowChecker.collect_expr_*`, `ArenaChecker._collect_*`,
+  `_scan_lambda_capture_modes`, `_resolve_*_unwrap`,
+  `_resolve_generic_nominal_type`). Transactionally roll back both `self.errors`
+  and `self.diagnostics` on speculative semantic checks.
+* **Single-source string escapes**: Route all regular string and f-string
+  escape decoding through `sapphire/common/string_escapes.py` (never duplicate
+  escape parsers in `ast_builder.py` or `borrow_checker.py` path keys).
 * **RAII, moves & emitter isolation**: Schedule caller-side teardown for
-  consumed call moves (`_record_consumed_call_moves` /
-  `_drain_pending_destroy_moved_vars`). Pre-evaluate non-literal returns before
-  RAII teardown. Snapshot/restore emitter state across branches/lambdas, pop
-  newly bound locals from `_identifier_map`, and apply `_nested_opt_wraps` in
-  collection literals as well as assignments/returns.
-* **Source maps & subprocess I/O**: Defer `LuaTranspiler` source-map registration
-  to the first non-whitespace `emit()`. Exchange `sapphire test` results via
-  structured JSON files (never regex-parse stdout).
+  consumed call moves in both regular and lifted call emitters
+  (`_record_consumed_call_moves` / `_drain_pending_destroy_moved_vars`).
+  Pre-evaluate non-literal returns before RAII teardown. Register inferred
+  types in `SemanticContext` for any synthetic AST nodes created during
+  lowering, resolve `var`-param lowering analyses by parameter name (not
+  positional index), isolate multi-clause `guard` bindings so outer identifiers
+  remain visible in `else` branches on both Python and Lua, retain captured
+  `SharedRef<T>` values across escaping closures and coroutines, snapshot and
+  restore emitter state across branches/lambdas, pop newly bound locals from
+  `_identifier_map`, and apply `_nested_opt_wraps` in collection literals as
+  well as assignments/returns.
+* **Source maps & subprocess I/O**: Defer `LuaTranspiler` source-map
+  registration to the first non-whitespace `emit()` (ignoring `line <= 0`).
+  Exchange `sapphire test` results via structured JSON files (never regex-parse
+  stdout).
 * **Stdlib fail-fast contract**: Fallible `T?`/`bool` APIs in `sapphire/lib/std/`
   return `None`/`nil`/`false` on expected failure; non-optional APIs panic
   consistently across Python and Lua on invalid inputs.
@@ -81,7 +98,7 @@ For detailed task checklists, load the relevant skill on demand:
   `__del__`) on Python user structs (full rules in `sapphire-luajit-perf`).
   For `sapphire/lsp/` and `tools/vscode-extension/`, follow `sapphire-lsp`.
 
-## 3. Python Code Quality Standards
+## 3. Python code quality standards
 
 * Target Python `>=3.12` with PEP 585/604 annotations (`list[...]`, `T | None`),
   2-space indent, and ≤ 80-char lines (`pipenv run lint` + `pipenv run typecheck`).
@@ -95,7 +112,7 @@ For detailed task checklists, load the relevant skill on demand:
   from original modules when splitting. Add "why, not what" comments for
   cross-pass invariants and backend asymmetries.
 
-## 4. Testing & Verification Standards
+## 4. Testing & verification standards
 
 * **No test masking**: Never catch errors to call `self.skipTest()` (only skip
   when optional binaries like `lua` are absent from `PATH`), and never wrap
@@ -107,11 +124,21 @@ For detailed task checklists, load the relevant skill on demand:
 * **Cross-backend parity & modular tests**: Add unit tests to domain-specific
   `*_test.py` modules, use `.sp.fixture` for intentionally failing CLI fixtures,
   and register new `testing/e2e/*_test.sp` files in `testing/e2e/_expectations.py`.
-  Test lifted expression constructs inside single-expression lambdas as well as
-  statements, and keep harnesses stdlib-only for CI portability. Never hardcode
-  `"luajit"` in Python tests (CI installs `lua5.1`); resolve the runtime via
+  Pair any emitted-code assertion in `lua_transpiler_test.py` with real Lua 5.1
+  execution (via `testing/e2e/` or `_run_both`)—never rely on Lua transpile-only
+  checks as sole runtime coverage. Test lifted expression constructs inside
+  single-expression lambdas as well as statements, and keep harnesses
+  stdlib-only for CI portability. Never hardcode `"luajit"` in Python tests (CI
+  installs `lua5.1`); resolve the runtime via
   `shutil.which("lua5.1") or shutil.which("luajit") or shutil.which("lua")` and
   only `skipTest` when none is on `PATH`.
+* **Runtime template blind spot**: `lua_runtime*.py` and `python_runtime.py`
+  report 100% Python coverage despite containing embedded runtime code—always
+  exercise runtime helpers directly (e.g., >16 elements for Lua merge sort,
+  `_LazyCoWProxy` dunders, `_SP_DEV_WATCHER`).
+* **Stdlib dual-backend error parity**: Test both fallible (`NUL` bytes,
+  invalid UTF-8, missing files) and fail-fast (`NaN`/`Inf`, i64 overflow,
+  invalid env keys) stdlib inputs on both Python and Lua.
 * **High-value in-process coverage**: When raising coverage or adding compiler,
   stdlib, or LSP fixes, prioritize high-value behavioral and cross-backend
   parity tests—never pad with trivial or no-op tests. Invoke `TypeChecker`,

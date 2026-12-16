@@ -3,6 +3,7 @@
 from typing import TYPE_CHECKING, Any
 
 from sapphire.parser.ast import (
+  ASTNode,
   BlockNode,
   BreakNode,
   CallNode,
@@ -118,7 +119,7 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
                 self.emit(f"({subj_var} is None)")
               else:
                 self.emit(f"({subj_var} == ")
-                self._emit_nested_opt_wrapped_py(pat, subj_t)
+                self._emit_match_pattern_py(pat, subj_t)
                 self.emit(")")
             self.emit(":")
 
@@ -201,6 +202,25 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
     if id(node) not in self._lifted_matches:
       self._lifted_matches[id(node)] = self._emit_match_statement(node)
     self.emit(self._lifted_matches[id(node)])
+
+  def _emit_match_pattern_py(self, pat: ASTNode, subj_t: Any) -> None:
+    """Emits a match pattern, resolving unqualified enum shorthands."""
+    from sapphire.common.string_escapes import (
+      decode_sapphire_string,
+      encode_python_string,
+    )
+    from sapphire.semantics.types import EnumType, OptionalType
+
+    if isinstance(pat, IdentifierNode):
+      enum_t = subj_t.base_type if isinstance(subj_t, OptionalType) else subj_t
+      if isinstance(enum_t, EnumType) and pat.name in enum_t.variants:
+        val = enum_t.variants[pat.name]
+        if isinstance(val, str):
+          self.emit(encode_python_string(decode_sapphire_string(val)))
+        else:
+          self.emit(str(val))
+        return
+    self._emit_nested_opt_wrapped_py(pat, subj_t)
 
   def visit_EllipsisPatternNode(self, node: EllipsisPatternNode) -> None:
     self.emit("_")

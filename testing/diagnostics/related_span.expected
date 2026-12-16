@@ -1,0 +1,13 @@
+EXIT_CODE: 1
+--- STDOUT ---
+Reading source file: related_span.sp...
+Parsing program to Parse Tree...
+Building AST...
+Running Semantic Analysis & Type Checker...
+--- STDERR ---
+
+Semantic Analysis failed with errors:
+Semantic Error [E_INVALID_OPERATION]: related_span_dep.sp:6:9 - Operator '+' cannot concatenate 'String' with 'int'; use f-strings or String.from(...).
+  Line 6:    return val + 1;
+                    ^^^^^^^
+  Note: while instantiating 'bad_add<String>' (T = String) (related_span_dep.sp)
