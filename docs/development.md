@@ -357,14 +357,15 @@ Pushing a `v*` tag triggers `.github/workflows/release.yml`, which:
    `vscode-languageclient` and `out/extension.js` load cleanly from the
    unpacked `.vsix`.
 5. Runs website unit tests and builds the Astro site (`web/`).
-6. Publishes `.whl` and `.tar.gz` directly to PyPI via Trusted Publishing
-   (`pypa/gh-action-pypi-publish@release/v1` using OIDC `id-token: write`, with
-   no PyPI API token secrets required and an empty environment name). This step
-   only runs on `v*` tag pushes.
-7. Publishes a GitHub Release using curated release notes from
+6. Publishes a GitHub Release using curated release notes from
    `docs/releases/<tag>.md` when present (falling back to auto-generated
    release notes otherwise), automatically marks `v0.*` and `-` pre-release tags
    as prereleases, and attaches the `.whl`, `.tar.gz`, and `.vsix` assets.
+7. In a separate `publish-pypi` job scoped to the `pypi` GitHub environment,
+   downloads the built `.whl` and `.tar.gz` artifacts and publishes them to PyPI
+   via Trusted Publishing (`pypa/gh-action-pypi-publish@release/v1` using OIDC
+   `id-token: write`, with no PyPI API token secrets required). This job only
+   runs on `v*` tag pushes.
 
 The workflow can also be triggered manually via `workflow_dispatch` with a
 required `tag` input (e.g. `v0.1.0`) to rebuild and publish GitHub Release
