@@ -32,6 +32,9 @@
   "borrow-checking", which conflates it with Rust), and say
   **lifetime-annotation-free** rather than "lifetime-free" (resources still have
   lifetimes; they just do not require explicit annotations).
+- **Release notes (`docs/releases/*.md`)**: Exempt from the 80-character line
+  limit—keep each paragraph and bullet on a single unwrapped line because GitHub
+  Releases renders single newlines as hard `<br>` breaks.
 - **Audience split (`ownership.md` vs. `SPEC.md`)**: Keep `docs/ownership.md`
   accurate to the compiler but approachable as an onboarding guide for
   programmers coming from garbage-collected / non-systems languages (Python,
