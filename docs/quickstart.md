@@ -34,14 +34,18 @@ extension providing syntax highlighting, hover types, diagnostics,
 autocompletion, go-to-definition, signature help, document symbols, semantic
 tokens, and quick-fix code actions.
 
-Download `sapphire-0.1.0.vsix` from the GitHub releases page and install it:
+Install the extension from the
+[Visual Studio Code Marketplace](https://marketplace.visualstudio.com/items?itemName=zziccardi.sapphire),
+or from the command line:
 
 ```bash
-code --install-extension sapphire-0.1.0.vsix
+code --install-extension zziccardi.sapphire
 ```
 
-You can also open VS Code, go to the Extensions pane, open the `...` menu, and
-select **Install from VSIX...**.
+For offline installation, you can also download the `.vsix` package from the
+[GitHub releases](https://github.com/zziccardi/sapphire/releases) page and
+install it via `code --install-extension sapphire-<version>.vsix` or **Install
+from VSIX...** in the Extensions pane.
 
 ## Your first Sapphire program
 

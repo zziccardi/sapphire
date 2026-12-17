@@ -287,9 +287,11 @@ code --install-extension tools/vscode-extension/sapphire-<version>.vsix
 
 ### Publishing to the VS Code Marketplace
 
-Publishing to the Visual Studio Code Marketplace is performed **manually**
-rather than inside `.github/workflows/release.yml`, so extension releases can
-be shipped independently of compiler/language releases if needed.
+Publishing the
+[Sapphire extension](https://marketplace.visualstudio.com/items?itemName=zziccardi.sapphire)
+to the Visual Studio Code Marketplace is performed **manually** rather than
+inside `.github/workflows/release.yml`, so extension releases can be shipped
+independently of compiler/language releases if needed.
 
 1. Ensure `tools/vscode-extension/package.json` (`"version"`, `"publisher":
    "zziccardi"`), `tools/vscode-extension/package-lock.json`, and
