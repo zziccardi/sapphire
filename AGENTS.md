@@ -74,9 +74,11 @@ pipenv run sapphire samples/overview.sp -t lua
   `docs/ownership.md`, `docs/compiler.md`, or `docs/builtins.md` when modifying
   language semantics or built-ins, and record deferred or rejected language
   features in `docs/proposals.md` (summary table + dedicated subsection).
-* **Markdown conventions**: Keep lines ≤ 80 characters (except links), use
-  sentence case for headings, avoid horizontal rules (`---`), and ensure any
-  edited complete Sapphire sample in Markdown compiles cleanly.
+* **Markdown conventions**: Keep lines ≤ 80 characters (except links and
+  `docs/releases/*.md`, where unwrapped paragraphs and bullets avoid hard
+  `<br>` breaks on GitHub Releases), use sentence case for headings, avoid
+  horizontal rules (`---`), and ensure any edited complete Sapphire sample in
+  Markdown compiles cleanly.
 * **Phased planning**: For cross-cutting compiler or specification initiatives
   spanning multiple subsystems, structure plans into small, independently
   testable phases and pause after each phase for review unless asked to run

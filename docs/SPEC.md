@@ -1801,7 +1801,9 @@ Sapphire provides development file watching via `sapphire run --dev` (and
   persist across reloads, updating method definitions without resetting
   application state.
 * **`@on_reload` hook (Lua / Love2D)**: Functions annotated with `@on_reload`
-  are automatically invoked whenever the containing module is reloaded:
+  are automatically invoked on subsequent reloads of the containing module (not
+  on initial module load), after any modified dependency modules have patched
+  their export tables in place:
   ```sapphire
   @on_reload
   func handle_reload() {

@@ -547,13 +547,35 @@ end
 
 local function _sp_reload_file(file)
   local modname = file:gsub("%.lua$", ""):gsub("/", ".")
-  package.loaded[modname] = nil
+  local sp_key = "_sp_mod_" .. modname
+  local old_mod = (package and package.loaded)
+    and (package.loaded[sp_key] or package.loaded[modname])
+  if package and package.loaded then
+    package.loaded[modname] = nil
+    package.loaded[sp_key] = nil
+  end
   local chunk, err = love.filesystem.load(file)
   if chunk then
-    local ok, runtime_err = pcall(chunk)
+    local ok, res = pcall(chunk)
     if not ok then
-      print("[Sapphire Hot-Reload Error] " .. tostring(runtime_err))
+      print("[Sapphire Hot-Reload Error] " .. tostring(res))
     else
+      -- Patch existing module export table in place so all importers holding
+      -- a local alias immediately observe updated constants and functions.
+      if type(old_mod) == "table" and type(res) == "table" and old_mod ~= res then
+        for k in pairs(old_mod) do
+          if res[k] == nil then old_mod[k] = nil end
+        end
+        for k, v in pairs(res) do
+          old_mod[k] = v
+        end
+        if package and package.loaded then
+          package.loaded[sp_key] = old_mod
+          package.loaded[modname] = old_mod
+        end
+      elseif res ~= nil and file ~= "main.lua" and package and package.loaded then
+        package.loaded[sp_key] = res
+      end
       print("[Sapphire Hot-Reload] Successfully reloaded " .. file)
     end
   else
@@ -567,11 +589,28 @@ function _SP_DEV_WATCHER.check(dt)
   if _SP_DEV_WATCHER.elapsed < _SP_DEV_WATCHER.poll_interval then return end
   _SP_DEV_WATCHER.elapsed = 0
 
-  -- Track files reloaded from .sapphire_reload in this tick so mtime polling
-  -- below does not trigger a duplicate reload on the same save.
+  -- Track files reloaded in this tick so mtime polling and .sapphire_reload
+  -- never trigger a duplicate reload on the same save.
   local reloaded = {}
 
-  -- 1. Check direct signal trigger file (.sapphire_reload)
+  -- 1. Reload modified dependency modules first so their export tables are
+  -- patched in place before main.lua reloads and runs @on_reload hooks.
+  for _, file in ipairs(_SP_DEV_WATCHER.tracked_files) do
+    if file ~= ".sapphire_reload" and file ~= "main.lua" and not reloaded[file] then
+      local info = love.filesystem.getInfo(file)
+      if info and info.modtime then
+        if _SP_DEV_WATCHER.last_modified[file] and _SP_DEV_WATCHER.last_modified[file] ~= info.modtime then
+          _SP_DEV_WATCHER.last_modified[file] = info.modtime
+          reloaded[file] = true
+          _sp_reload_file(file)
+        else
+          _SP_DEV_WATCHER.last_modified[file] = info.modtime
+        end
+      end
+    end
+  end
+
+  -- 2. Check direct signal trigger file (.sapphire_reload)
   local sig_info = love.filesystem.getInfo(".sapphire_reload")
   if sig_info and sig_info.modtime then
     if _SP_DEV_WATCHER.last_modified[".sapphire_reload"] and _SP_DEV_WATCHER.last_modified[".sapphire_reload"] ~= sig_info.modtime then
@@ -595,17 +634,15 @@ function _SP_DEV_WATCHER.check(dt)
     end
   end
 
-  -- 2. Check tracked game files directly without directory traversal
-  for _, file in ipairs(_SP_DEV_WATCHER.tracked_files) do
-    if file ~= ".sapphire_reload" and not reloaded[file] then
-      local info = love.filesystem.getInfo(file)
-      if info and info.modtime then
-        if _SP_DEV_WATCHER.last_modified[file] and _SP_DEV_WATCHER.last_modified[file] ~= info.modtime then
-          _SP_DEV_WATCHER.last_modified[file] = info.modtime
-          _sp_reload_file(file)
-        else
-          _SP_DEV_WATCHER.last_modified[file] = info.modtime
-        end
+  -- 3. Check main.lua directly if it was not already reloaded via .sapphire_reload
+  if not reloaded["main.lua"] then
+    local info = love.filesystem.getInfo("main.lua")
+    if info and info.modtime then
+      if _SP_DEV_WATCHER.last_modified["main.lua"] and _SP_DEV_WATCHER.last_modified["main.lua"] ~= info.modtime then
+        _SP_DEV_WATCHER.last_modified["main.lua"] = info.modtime
+        _sp_reload_file("main.lua")
+      else
+        _SP_DEV_WATCHER.last_modified["main.lua"] = info.modtime
       end
     end
   end

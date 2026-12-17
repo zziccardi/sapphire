@@ -826,6 +826,89 @@ print("RELOADS=" .. tostring(reloads))
       self.assertEqual(proc.returncode, 0, proc.stderr)
       self.assertIn("RELOADS=3", proc.stdout)
 
+  def test_dev_watcher_reloads_dependencies_before_main_and_patches_in_place(self):
+    """Verifies dependencies reload & patch _sp_mod_ tables in place before main.lua."""
+    import os
+    import shutil
+    import subprocess
+    import tempfile
+
+    from sapphire.code_gen.lua_runtime import (
+      LUA_DEV_RELOAD_WATCHER,
+      LUA_RUNTIME_PREAMBLE,
+    )
+
+    lua_bin = (
+      shutil.which("lua5.1") or shutil.which("luajit") or shutil.which("lua")
+    )
+    if not lua_bin:
+      self.skipTest("Lua interpreter not found")
+
+    with tempfile.TemporaryDirectory() as tmp:
+      driver_path = os.path.join(tmp, "driver.lua")
+      with open(driver_path, "w", encoding="utf-8") as fh:
+        fh.write(
+          LUA_RUNTIME_PREAMBLE
+          + "\n"
+          + LUA_DEV_RELOAD_WATCHER
+          + """
+local order = {}
+local mtimes = {
+  ["sub/mod.lua"] = 1,
+  ["main.lua"] = 1,
+  [".sapphire_reload"] = 1,
+}
+local dep_table = { BONUS = 10, LEGACY = 99 }
+package.loaded["_sp_mod_sub.mod"] = dep_table
+local caller_ref = dep_table
+local observed_bonus = nil
+
+love = {
+  filesystem = {
+    getInfo = function(p)
+      if mtimes[p] then return { modtime = mtimes[p] } end
+      return nil
+    end,
+    read = function(p)
+      if p == ".sapphire_reload" then return "main.lua\\n" end
+      return nil
+    end,
+    load = function(p)
+      if p == "sub/mod.lua" then
+        return function()
+          table.insert(order, "dep")
+          return { BONUS = 42 }
+        end
+      elseif p == "main.lua" then
+        return function()
+          table.insert(order, "main")
+          observed_bonus = package.loaded["_sp_mod_sub.mod"].BONUS
+        end
+      end
+      return nil, "missing"
+    end,
+  }
+}
+
+_SP_DEV_WATCHER.register_file("sub/mod.lua")
+_SP_DEV_WATCHER.check(0.2)
+mtimes["sub/mod.lua"] = 2
+mtimes["main.lua"] = 2
+mtimes[".sapphire_reload"] = 2
+_SP_DEV_WATCHER.check(0.2)
+assert(caller_ref == package.loaded["_sp_mod_sub.mod"], "table identity changed")
+assert(caller_ref.BONUS == 42, "caller_ref did not see updated BONUS")
+assert(caller_ref.LEGACY == nil, "stale key was not removed")
+assert(observed_bonus == 42, "main did not see updated BONUS")
+print("ORDER=" .. table.concat(order, ","))
+"""
+        )
+      proc = subprocess.run(
+        [lua_bin, driver_path], capture_output=True, text=True, timeout=10
+      )
+      self.assertEqual(proc.returncode, 0, proc.stderr)
+      self.assertIn("ORDER=dep,main", proc.stdout)
+
 
 if __name__ == "__main__":
   unittest.main()

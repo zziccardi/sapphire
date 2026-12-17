@@ -8,6 +8,7 @@ for prototypal inheritance delegation and Arena memory management.
 
 from __future__ import annotations
 
+import json
 from dataclasses import fields as dataclass_fields
 from typing import Any, override
 
@@ -478,9 +479,8 @@ class LuaTranspiler(
       self.emit("end")
       self.newline()
 
-    for cb in self.on_reload_callbacks:
-      self.newline()
-      self.emit(f"if {cb} then {cb}() end")
+    if self.on_reload_callbacks:
+      self._emit_on_reload_hooks()
 
     # 6. Append inline source map table and Love2D error demangler if sourcemap
     # builder present
@@ -518,6 +518,22 @@ class LuaTranspiler(
       self._apply_module_local_rt_cache(rt_cache_slot)
 
     return self.get_output()
+
+  def _emit_on_reload_hooks(self) -> None:
+    """Emits `@on_reload` callbacks gated to run only on subsequent reloads."""
+    mod_key = self.source_file or "<chunk>"
+    self.newline()
+    self.emit(
+      "local _sp_rl = _G._SP_LOADED_RELOAD_HOOKS"
+      " or {}; _G._SP_LOADED_RELOAD_HOOKS = _sp_rl"
+    )
+    for cb in self.on_reload_callbacks:
+      hook_key = json.dumps(f"{mod_key}:{cb}")
+      self.newline()
+      self.emit(
+        f"if _sp_rl[{hook_key}] then if {cb} then {cb}() end "
+        f"else _sp_rl[{hook_key}] = true end"
+      )
 
   # ==========================================
   # Visitor Dispatcher

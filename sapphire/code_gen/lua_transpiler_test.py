@@ -884,6 +884,8 @@ class TestLuaTranspiler(unittest.TestCase):
   def test_dev_mode_hot_reloading(self):
     """Verifies that dev_mode emits reload-safe structs, @on_reload hooks, and watcher checks."""
     code_v1 = """
+    var reload_calls: int = 0;
+
     struct Player {
       var name: String;
     }
@@ -895,7 +897,7 @@ class TestLuaTranspiler(unittest.TestCase):
 
     @on_reload
     func on_reload_hook() {
-      print("Reloaded!");
+      reload_calls += 1;
     }
 
     @export("love.update")
@@ -919,6 +921,8 @@ class TestLuaTranspiler(unittest.TestCase):
     self.assertIn("if _SP_DEV_WATCHER then _SP_DEV_WATCHER.check(dt) end", out_v1)
 
     code_v2 = """
+    var reload_calls: int = 0;
+
     struct Player {
       var name: String;
     }
@@ -926,6 +930,11 @@ class TestLuaTranspiler(unittest.TestCase):
       func get_speed(): int {
         return 50;
       }
+    }
+
+    @on_reload
+    func on_reload_hook() {
+      reload_calls += 1;
     }
     """
     input_stream2 = InputStream(code_v2)
@@ -946,6 +955,7 @@ class TestLuaTranspiler(unittest.TestCase):
       {out_v1}
       local p = Player.init({{ name = "Hero" }})
       assert(p:get_speed() == 10)
+      assert(reload_calls == 0, "expected @on_reload not to fire on initial load")
 
       -- Simulate live hot reload chunk execution
       local reload_chunk = assert(loadstring or load)({out_v2!r})
@@ -953,6 +963,7 @@ class TestLuaTranspiler(unittest.TestCase):
 
       -- The existing living instance p now receives the updated method get_speed == 50
       assert(p:get_speed() == 50)
+      assert(reload_calls == 1, "expected @on_reload to fire once on reload")
       """
       with tempfile.NamedTemporaryFile(suffix=".lua", mode="w", delete=False) as f:
         f.write(test_driver)
@@ -3716,7 +3727,7 @@ class TestSharedFixtures(unittest.TestCase):
       )
       if proc.returncode != 0:
         self.fail(f"Lua execution failed: {proc.stderr.strip()}")
-      self.assertEqual(int(float(proc.stdout.strip())), 1202)
+      self.assertEqual(int(float(proc.stdout.strip())), 1201)
     finally:
       os.unlink(tmp_path)
 

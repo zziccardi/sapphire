@@ -189,10 +189,14 @@ During a Lua / Love2D hot-reload (on Python and standalone Lua targets,
 2. Top-level `let` constants re-evaluate on reload (so tuning constants take
    effect immediately), while top-level `var` bindings preserve existing
    runtime state across reloads.
-3. Existing struct and prototype metatables are patched **in-place**, updating
+3. Modified imported modules reload first and patch their cached export tables
+   **in-place** before `main.lua` reloads, so callers holding module aliases see
+   updated constants and functions immediately.
+4. Existing struct and prototype metatables are patched **in-place**, updating
    method implementations without discarding live game or application state.
-4. Functions annotated with `@on_reload` execute automatically so you can
-   refresh derived caches, log reload status, or tweak live parameters:
+5. Functions annotated with `@on_reload` execute automatically on subsequent
+   reloads (not on initial module startup) so you can refresh derived caches,
+   log reload status, or tweak live parameters:
 
 ```sapphire
 @on_reload

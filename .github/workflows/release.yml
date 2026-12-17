@@ -79,11 +79,12 @@ jobs:
             )
 
           vscode_pkg = json.loads(Path("tools/vscode-extension/package.json").read_text(encoding="utf-8"))
-          if vscode_pkg["version"] != pyproject_version:
+          vscode_version = str(vscode_pkg.get("version", "")).strip()
+          if not vscode_version or len(vscode_version.split(".")) < 3:
             sys.exit(
-              f"Error: tools/vscode-extension/package.json version '{vscode_pkg['version']}' "
-              f"does not match pyproject.toml version '{pyproject_version}'."
+              f"Error: tools/vscode-extension/package.json has invalid version '{vscode_version}'."
             )
+          attach_vsix = "true" if vscode_version == pyproject_version else "false"
 
           cli_tree = ast.parse(Path("sapphire/cli/sapphire.py").read_text(encoding="utf-8"))
           cli_fallback = None
@@ -106,7 +107,11 @@ jobs:
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
             out.write(f"tag={tag}\n")
-          print(f"Validated release tag {tag} against pyproject.toml, CLI fallback, and VS Code extension.")
+            out.write(f"attach_vsix={attach_vsix}\n")
+          print(
+            f"Validated release tag {tag} against pyproject.toml and CLI fallback "
+            f"(VS Code extension version={vscode_version}, attach_vsix={attach_vsix})."
+          )
           PY
 
       - name: Install system dependencies (Lua)
@@ -191,6 +196,15 @@ jobs:
           printf '%s\n' "$out_py" | grep -qx "42"
           out_lua="$(/tmp/wheel-smoke/bin/sapphire /tmp/wheel_hello.sp -t lua)"
           printf '%s\n' "$out_lua" | grep -qx "42"
+          /tmp/wheel-smoke/bin/sapphire check /tmp/wheel_hello.sp --json | grep -q '"ok": true'
+          printf 'import lib.love2d.enums;\nimport lib.love2d.love2d;\n@extern var love: love2d.LoveEngine;\n@export("love.load")\nfunc load() {}\n' > /tmp/wheel_love.sp
+          rm -rf /tmp/wheel_love_out
+          /tmp/wheel-smoke/bin/sapphire build /tmp/wheel_love.sp -t love2d -o /tmp/wheel_love_out/main.lua --dev
+          test -f /tmp/wheel_love_out/main.lua
+          test -f /tmp/wheel_love_out/main.lua.map
+          test -f /tmp/wheel_love_out/_sapphire_runtime.lua
+          test -f /tmp/wheel_love_out/lib/love2d/enums.lua
+          /tmp/wheel-smoke/bin/sapphire lsp --help > /dev/null
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -283,6 +297,20 @@ jobs:
             echo "generate=true" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Stage GitHub release assets
+        if: >-
+          startsWith(github.ref, 'refs/tags/v') ||
+          github.event_name == 'workflow_dispatch'
+        env:
+          ATTACH_VSIX: ${{ steps.validate_tag.outputs.attach_vsix }}
+        run: |
+          rm -rf release-assets
+          mkdir -p release-assets
+          cp dist/*.whl dist/*.tar.gz release-assets/
+          if [ "$ATTACH_VSIX" = "true" ]; then
+            cp tools/vscode-extension/*.vsix release-assets/
+          fi
+
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         if: >-
@@ -295,10 +323,7 @@ jobs:
           prerelease: ${{ contains(steps.validate_tag.outputs.tag, '-') || startsWith(steps.validate_tag.outputs.tag, 'v0.') }}
           body_path: ${{ steps.release_notes.outputs.body_path }}
           generate_release_notes: ${{ steps.release_notes.outputs.generate == 'true' }}
-          files: |
-            dist/*.whl
-            dist/*.tar.gz
-            tools/vscode-extension/*.vsix
+          files: release-assets/*
 
   publish-pypi:
     name: Publish to PyPI
