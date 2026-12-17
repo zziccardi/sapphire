@@ -383,4 +383,14 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
     "std_testing_assertions_test.sp": {
         "test_standalone_none_and_almost_eq": 1,
     },
+    "non_lifted_expr_parity_test.sp": {
+        "test_lambda_ternary_and_coalesce": 10489,
+        "test_lambda_optional_member_and_calls": 1359,
+        "test_lambda_casts_and_nested_opt_eq": 368,
+        "test_lambda_reordered_ctors_inits_and_refs": 1080,
+        "test_lambda_clone_with_initializer_and_arena": 63,
+        "test_liftable_defaults_and_reordered_base_init": 1121,
+        "test_impl_instance_and_static_coroutines": 49,
+        "test_indexed_and_multi_raii_reassignment": 5,
+    },
 }

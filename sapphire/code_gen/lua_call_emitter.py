@@ -16,18 +16,6 @@ from sapphire.parser.ast import (
   MemberAccessNode,
 )
 
-
-def _unwrap_ref_opt_type(t: Any) -> Any:
-  """Unwraps OptionalType / RefType / SharedRefType wrappers to their inner
-  type.
-  """
-  from sapphire.semantics.types import OptionalType, RefType, SharedRefType
-
-  while isinstance(t, (OptionalType, RefType, SharedRefType)):
-    t = t.base_type if isinstance(t, OptionalType) else t.inner_type
-  return t
-
-
 if TYPE_CHECKING:
   from sapphire.code_gen.lua_transpiler import (
     LuaTranspiler as _LuaTranspilerBase,
@@ -101,12 +89,6 @@ class LuaCallMixin(_LuaTranspilerBase):
         continue
       slots.add(idx)
     return slots
-
-  def _is_optional_param_slot(self, node: CallNode, slot_idx: int) -> bool:
-    """Returns True if *slot_idx* on *node*'s callee is an optional non-none
-    default parameter.
-    """
-    return slot_idx in self._get_callee_opt_default_slots(node)
 
   def _emit_lua_call_args_list(
     self, exprs: list[ASTNode], node: CallNode | None = None

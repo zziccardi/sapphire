@@ -130,7 +130,6 @@
     "sapphire/semantics/effect_scanner.py:EffectScannerMixin._scan_lambda_capture_modes.walk": 163,
     "sapphire/semantics/effect_scanner.py:EffectScannerMixin._scan_lambda_stack_borrows": 98,
     "sapphire/semantics/effect_scanner.py:EffectScannerMixin._scan_lambda_stack_borrows.walk": 90,
-    "sapphire/semantics/expr_visitor.py:ExprVisitorMixin.visit_BinaryOpNode": 134,
     "sapphire/semantics/generics_checker.py:GenericsChecker._register_mono_impl_block": 113,
     "sapphire/semantics/generics_checker.py:GenericsChecker.monomorphize_function": 93,
     "sapphire/semantics/generics_checker.py:GenericsChecker.monomorphize_struct": 130,

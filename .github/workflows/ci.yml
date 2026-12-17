@@ -93,6 +93,8 @@ jobs:
     steps:
       - name: Check out code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python ${{ matrix.python-version }}
         id: setup-python
@@ -122,6 +124,12 @@ jobs:
       - name: Run Python unit tests with coverage
         if: matrix.python-version == '3.14'
         run: pipenv run coverage-ci
+
+      - name: Check PR Python diff coverage (>=95%)
+        if: matrix.python-version == '3.14' && github.event_name == 'pull_request'
+        run: |
+          git fetch --no-tags origin "${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
+          pipenv run python tools/diff_coverage.py --base "origin/${{ github.base_ref }}" --fail-under=95
 
       - name: Run Python unit tests (parallel)
         if: matrix.python-version != '3.14'
