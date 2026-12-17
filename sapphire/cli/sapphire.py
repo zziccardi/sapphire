@@ -150,11 +150,9 @@ def _run_dev_watcher(
             verbose=verbose,
           )
           if target in ("love2d", "love"):
-            run_dir = str(Path(output_file).resolve().parent) or "."
-            marker_path = str(Path(run_dir) / ".sapphire_reload")
-            rel_out = os.path.relpath(output_file, run_dir)
-            with Path(marker_path).open( "w", encoding="utf-8") as mf:
-              mf.write(f"{rel_out}\n")
+            resolved_out = Path(output_file).resolve()
+            marker_path = resolved_out.parent / ".sapphire_reload"
+            marker_path.write_text(f"{resolved_out.name}\n", encoding="utf-8")
           print("[Sapphire Dev Mode] Re-compilation complete.")
           if target not in ("love2d", "love"):
             if proc.poll() is None:

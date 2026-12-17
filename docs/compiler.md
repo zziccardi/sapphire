@@ -307,9 +307,13 @@ flowchart LR
   IDEs (such as VS Code) set breakpoints and map Lua execution back to `.sp`
   sources with zero runtime overhead.
 - **Runtime stack-trace demangler**: Generated Lua embeds a compact line-mapping
-  table and installs a one-time `love.errorhandler` hook. When a runtime error
-  occurs in Love2D, both terminal logs and the graphical crash screen show
-  demangled `.sp` filenames, line numbers, and source snippets.
+  table registered in `_G._SP_LINE_MAPS` (with leading `@` chunk markers
+  stripped so Love2D hot-reloads update the active map in place) and installs a
+  one-time hook wrapping `love.errorhandler or love.errhand` (covering both
+  Love2D 11.x and 12.x). When a runtime error occurs in Love2D, both terminal
+  logs and the graphical crash screen show demangled `.sp` filenames, line
+  numbers, and source snippets without mis-attributing runtime or engine
+  frames.
 - **Release builds**: Enabled by default for Lua targets and disabled via
   `--no-sourcemap` for production releases.
 

@@ -3077,6 +3077,43 @@ class TestLuaTranspiler(unittest.TestCase):
     proc = self._run_lua_code(driver)
     self.assertEqual(proc.stdout.strip(), "false")
 
+  def test_lua_dev_mode_refreshes_let_constants_and_preserves_var_state(self):
+    """Verifies dev_mode refreshes top-level `let` constants while preserving `var` state."""
+    code_v1 = """
+    let SPEED: float = 140.0;
+    var score: int = 0;
+    var active_id: int?;
+    """
+    code_v2 = """
+    let SPEED: float = 280.0;
+    var score: int = 0;
+    var active_id: int?;
+    """
+
+    def _compile_dev(src: str) -> str:
+      lexer = SapphireLexer(InputStream(src))
+      parser = SapphireParser(CommonTokenStream(lexer))
+      ast = ASTBuilder().visit(parser.program())
+      TypeChecker().check(ast)
+      return LuaTranspiler(dev_mode=True).transpile(ast)
+
+    out_v1 = _compile_dev(code_v1)
+    out_v2 = _compile_dev(code_v2)
+    self.assertIn("SPEED = 140.0", out_v1)
+    self.assertNotIn("if SPEED == nil", out_v1)
+    self.assertIn("if score == nil then score = 0 end", out_v1)
+    self.assertIn("if active_id == nil then active_id = nil end", out_v1)
+
+    driver = (
+      f"assert((loadstring or load)({out_v1!r}))()\n"
+      "score = 42\n"
+      "active_id = 7\n"
+      f"assert((loadstring or load)({out_v2!r}))()\n"
+      'print(string.format("%.1f,%d,%d", SPEED, score, active_id))\n'
+    )
+    proc = self._run_lua_code(driver)
+    self.assertEqual(proc.stdout.strip(), "280.0,42,7")
+
   def test_lua_200_local_limit_stress(self):
     """Verifies _SP_RT consolidation and @test filtering keep large modules under Lua 5.1's 200-local limit."""
     lines = []
@@ -3094,12 +3131,13 @@ class TestLuaTranspiler(unittest.TestCase):
   def test_lua_sourcemap_demangler_percent_escaping(self):
     """Verifies LUA_SOURCEMAP_DEMANGLER escapes `%` characters before gsub replacement."""
     from sapphire.code_gen.lua_runtime import LUA_SOURCEMAP_DEMANGLER
-    driver = (
-        'local _SP_LINE_MAP = { [10] = { file = "app.sp", line = 42, text = "let s = 100% %1" } }\n'
-        f"{LUA_SOURCEMAP_DEMANGLER}\n"
-        'local msg = "app.lua:10: error 100% failed %s %1"\n'
-        'print(_sapphire_demangle_traceback(msg))\n'
+    chunk_src = (
+      'local _SP_LINE_MAP = { [10] = { file = "app.sp", line = 42, text = "let s = 100% %1" } }\n'
+      f"{LUA_SOURCEMAP_DEMANGLER}\n"
+      'local msg = "app.lua:10: error 100% failed %s %1"\n'
+      "print(_sapphire_demangle_traceback(msg))\n"
     )
+    driver = f'local fn = assert((loadstring or load)({chunk_src!r}, "@app.lua"))\nfn()\n'
     proc = self._run_lua_code(driver)
     self.assertIn("app.sp:42: (at app.lua:10) -> `let s = 100% %1`", proc.stdout.strip())
     self.assertIn("error 100% failed %s %1", proc.stdout.strip())
@@ -3255,6 +3293,131 @@ class TestLuaTranspiler(unittest.TestCase):
     )
     proc = self._run_lua_code(driver)
     self.assertEqual(proc.stdout.strip().splitlines()[-1], "1")
+
+  def test_lua_sourcemap_demangler_wraps_love_errhand_fallback(self):
+    """Verifies Love2D 11.x love.errhand fallback when love.errorhandler is nil."""
+    from sapphire.code_gen.lua_runtime import LUA_SOURCEMAP_DEMANGLER
+
+    chunk_src = (
+      'local _SP_LINE_MAP = { [42] = { file = "game.sp", line = 175, text = "let d = drones[99];" } }\n'
+      f"{LUA_SOURCEMAP_DEMANGLER}\n"
+    )
+    driver = (
+      "local captured = nil\n"
+      "love = { errhand = function(m) captured = m; return m end }\n"
+      f'assert((loadstring or load)({chunk_src!r}, "@main.lua"))()\n'
+      "assert(type(love.errorhandler) == 'function', 'errorhandler not installed')\n"
+      "local first_fn = love.errorhandler\n"
+      f'assert((loadstring or load)({chunk_src!r}, "@main.lua"))()\n'
+      "assert(love.errorhandler == first_fn, 'wrapped twice')\n"
+      'love.errorhandler("main.lua:42: Array index out of bounds")\n'
+      'print("CAPTURED=" .. tostring(captured))\n'
+    )
+    proc = self._run_lua_code(driver)
+    self.assertIn("game.sp:175: Array index out of bounds", proc.stdout)
+    self.assertIn("(at main.lua:42)", proc.stdout)
+    self.assertIn("-> `let d = drones[99];`", proc.stdout)
+    self.assertNotIn("stack traceback:", proc.stdout)
+
+  def test_lua_sourcemap_demangler_updates_map_on_hot_reload(self):
+    """Verifies reloading @main.lua refreshes _G._SP_LINE_MAPS for the installed hook."""
+    from sapphire.code_gen.lua_runtime import LUA_SOURCEMAP_DEMANGLER
+
+    chunk_v1 = (
+      'local _SP_LINE_MAP = { [42] = { file = "game.sp", line = 10, text = "old_line();" } }\n'
+      f"{LUA_SOURCEMAP_DEMANGLER}\n"
+    )
+    chunk_v2 = (
+      'local _SP_LINE_MAP = { [42] = { file = "game.sp", line = 175, text = "let x = drones[99];" } }\n'
+      f"{LUA_SOURCEMAP_DEMANGLER}\n"
+    )
+    driver = (
+      "local captured = nil\n"
+      "love = { errhand = function(m) captured = m; return m end }\n"
+      f'assert((loadstring or load)({chunk_v1!r}, "@main.lua"))()\n'
+      f'assert((loadstring or load)({chunk_v2!r}, "@main.lua"))()\n'
+      'love.errorhandler("main.lua:42: boom")\n'
+      'print("CAPTURED=" .. tostring(captured))\n'
+    )
+    proc = self._run_lua_code(driver)
+    self.assertIn("game.sp:175: boom", proc.stdout)
+    self.assertIn("(at main.lua:42)", proc.stdout)
+    self.assertIn("-> `let x = drones[99];`", proc.stdout)
+    self.assertNotIn("old_line();", proc.stdout)
+
+  def test_lua_sourcemap_demangler_formats_clean_love_error_without_duplicates(self):
+    """Verifies Love2D crash text strips runtime prefix and omits raw Lua/boot noise."""
+    from sapphire.code_gen.lua_runtime import LUA_SOURCEMAP_DEMANGLER
+
+    chunk_src = (
+      'local _SP_LINE_MAP = {\n'
+      '  [120] = { file = "game.sp", line = 55, text = "let x = arr[99];" },\n'
+      '  [432] = { file = "game.sp", line = 175, text = "step();" },\n'
+      '}\n'
+      "local orig_tb = debug.traceback\n"
+      "debug.traceback = function()\n"
+      '  return "stack traceback:\\n'
+      '\\t[love \\"boot.lua\\"]:352: in function <[love \\"boot.lua\\"]:348>\\n'
+      '\\t[C]: in function \'_error\'\\n'
+      '\\t_sapphire_runtime.lua:1194: in function \'_sapphire_array_at_val\'\\n'
+      '\\tmain.lua:120: in function \'step\'\\n'
+      '\\tmain.lua:432: in function \'update\'\\n'
+      '\\t[love \\"callbacks.lua\\"]:162: in function <[love \\"callbacks.lua\\"]:144>"\n'
+      "end\n"
+      f"{LUA_SOURCEMAP_DEMANGLER}\n"
+      "debug.traceback = orig_tb\n"
+    )
+    driver = (
+      "local captured = nil\n"
+      "love = { errhand = function(m) captured = m; return m end }\n"
+      "local orig_tb = debug.traceback\n"
+      f'assert((loadstring or load)({chunk_src!r}, "@main.lua"))()\n'
+      "debug.traceback = function()\n"
+      '  return "stack traceback:\\n'
+      '\\t[love \\"boot.lua\\"]:352: in function <[love \\"boot.lua\\"]:348>\\n'
+      '\\t[C]: in function \'_error\'\\n'
+      '\\t_sapphire_runtime.lua:1194: in function \'_sapphire_array_at_val\'\\n'
+      '\\tmain.lua:120: in function \'step\'\\n'
+      '\\tmain.lua:432: in function \'update\'\\n'
+      '\\t[love \\"callbacks.lua\\"]:162: in function <[love \\"callbacks.lua\\"]:144>"\n'
+      "end\n"
+      'love.errorhandler("_sapphire_runtime.lua:1194: Array index out of bounds: 99 (size 4)")\n'
+      "debug.traceback = orig_tb\n"
+      'print(captured)\n'
+    )
+    proc = self._run_lua_code(driver)
+    out = proc.stdout
+    self.assertIn("game.sp:55: Array index out of bounds: 99 (size 4)", out)
+    self.assertIn("-> `let x = arr[99];`", out)
+    self.assertIn("Sapphire Traceback", out)
+    self.assertIn("game.sp:55: in function 'step' (at main.lua:120)", out)
+    self.assertIn("game.sp:175: in function 'update' (at main.lua:432)", out)
+    self.assertNotIn("stack traceback:", out)
+    self.assertNotIn('[love "boot.lua"]', out)
+    self.assertNotIn('[love "callbacks.lua"]', out)
+    self.assertNotIn("_sapphire_runtime.lua:1194", out)
+
+  def test_lua_sourcemap_demangler_does_not_misattribute_runtime_or_love_frames(self):
+    """Verifies runtime and Love2D internal frames never fall back to main.lua's map."""
+    from sapphire.code_gen.lua_runtime import LUA_SOURCEMAP_DEMANGLER
+
+    chunk_src = (
+      'local _SP_LINE_MAP = { [10] = { file = "game.sp", line = 5, text = "let wrong = 1;" } }\n'
+      f"{LUA_SOURCEMAP_DEMANGLER}\n"
+      'local msg = "_sapphire_runtime.lua:10: OOB\\n'
+      '\\t[love \\"callbacks.lua\\"]:10: in function \'handler\'\\n'
+      '\\tother.lua:10: in function \'helper\'\\n'
+      '\\tmain.lua:10: in function \'update\'"\n'
+      "print(_sapphire_demangle_traceback(msg))\n"
+    )
+    driver = f'assert((loadstring or load)({chunk_src!r}, "@main.lua"))()\n'
+    proc = self._run_lua_code(driver)
+    out = proc.stdout
+    self.assertIn("_sapphire_runtime.lua:10: OOB", out)
+    self.assertIn('[love "callbacks.lua"]:10: in function \'handler\'', out)
+    self.assertIn("other.lua:10: in function 'helper'", out)
+    self.assertIn("game.sp:5: (at main.lua:10) -> `let wrong = 1;`", out)
+    self.assertEqual(out.count("game.sp:5:"), 1)
 
   def test_diamond_imports_and_cross_module_trait_collections_lua(self):
     """Verifies diamond imports, cross-module trait collections, and var trait mutation in Lua."""

@@ -259,6 +259,34 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
   def visit_BlockNode(self, node: BlockNode) -> None:
     self._visit_block(node)
 
+  def _emit_dev_top_var_decl(self, node: VarDeclNode, name: str) -> None:
+    """Emits a top-level `--dev` binding (`var` preserves; `let` refreshes)."""
+    self._lift_match_expressions(node.exprs)
+    self.newline()
+    val_t = node.val_types[0] if node.val_types else None
+    dst_t = self.get_inferred_type(val_t) if val_t is not None else None
+    if node.is_mutable:
+      self.emit(f"if {name} == nil then {name} = ")
+      if node.exprs:
+        self._emit_nested_opt_wrapped_lua(
+          node.exprs[0],
+          dst_t,
+          val_t,
+          value_copy=not self.is_borrowed_decl(node),
+        )
+      else:
+        default_expr = get_default_value_for_type_node(val_t)
+        self.emit(self.capture_expr(default_expr) if default_expr else "nil")
+      self.emit(" end")
+    else:
+      self.emit(f"{name} = ")
+      self._emit_nested_opt_wrapped_lua(
+        node.exprs[0],
+        dst_t,
+        val_t,
+        value_copy=not self.is_borrowed_decl(node),
+      )
+
   def visit_VarDeclNode(self, node: VarDeclNode) -> None:
     if any(a.name == "extern" for a in node.annotations):
       return
@@ -267,10 +295,7 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
       self._module_ns_names and self.indent_level == 0 and not self.dev_mode
     )
     is_dev_top = bool(
-      self.dev_mode
-      and self.indent_level == 0
-      and len(node.names) == 1
-      and node.exprs
+      self.dev_mode and self.indent_level == 0 and len(node.names) == 1
     )
     has_lifts = bool(
       node.exprs
@@ -304,19 +329,7 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
         )
 
     if is_dev_top:
-      self._lift_match_expressions(node.exprs)
-      self.newline()
-      name = emit_names[0]
-      self.emit(f"if {name} == nil then {name} = ")
-      val_t = node.val_types[0] if node.val_types else None
-      dst_t = self.get_inferred_type(val_t) if val_t is not None else None
-      self._emit_nested_opt_wrapped_lua(
-        node.exprs[0],
-        dst_t,
-        val_t,
-        value_copy=not self.is_borrowed_decl(node),
-      )
-      self.emit(" end")
+      self._emit_dev_top_var_decl(node, emit_names[0])
     elif is_mod_ns_top:
       if has_lifts:
         self.newline()

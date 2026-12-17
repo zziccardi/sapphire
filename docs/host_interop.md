@@ -186,9 +186,12 @@ During a Lua / Love2D hot-reload (on Python and standalone Lua targets,
 
 1. Sapphire detects modified `.sp` files and incrementally re-transpiles the
    project.
-2. Existing struct and prototype metatables are patched **in-place**, updating
+2. Top-level `let` constants re-evaluate on reload (so tuning constants take
+   effect immediately), while top-level `var` bindings preserve existing
+   runtime state across reloads.
+3. Existing struct and prototype metatables are patched **in-place**, updating
    method implementations without discarding live game or application state.
-3. Functions annotated with `@on_reload` execute automatically so you can
+4. Functions annotated with `@on_reload` execute automatically so you can
    refresh derived caches, log reload status, or tweak live parameters:
 
 ```sapphire
