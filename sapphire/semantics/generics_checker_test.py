@@ -495,10 +495,10 @@ func main() {
       self.assertEqual(checker.errors, [])
       # Both modules' monomorphized functions were emitted in their own ASTs
       lib_ast, _, _ = checker._imported_module_sessions[
-        os.path.abspath(lib_path)
+        os.path.realpath(lib_path)
       ]
       lib_b_ast, _, _ = checker._imported_module_sessions[
-        os.path.abspath(lib_b_path)
+        os.path.realpath(lib_b_path)
       ]
       self.assertTrue(
         any(

@@ -2136,7 +2136,7 @@ let mode: enums.DrawMode = enums.DrawMode.Fill;"""
         f.write(main_code)
 
       main_uri = from_fs_path(main_file)
-      enums_uri = from_fs_path(enums_file)
+      enums_uri = from_fs_path(os.path.realpath(enums_file))
 
       # Set workspace root_uri
       self.ls.workspace.root_uri = from_fs_path(temp_dir)
@@ -2175,7 +2175,7 @@ let mode: enums.DrawMode = enums.DrawMode.Fill;"""
 func calculate() -> int { return 42; }"""
       with open(utils_file, "w", encoding="utf-8") as f:
         f.write(utils_code)
-      utils_uri = from_fs_path(utils_file)
+      utils_uri = from_fs_path(os.path.realpath(utils_file))
 
       # Create broken.sp with syntax error to hit exception handler during import preloading
       broken_file = os.path.join(temp_dir, "broken.sp")
@@ -2621,7 +2621,7 @@ func run_draw(x: float) {
 
       main_uri = from_fs_path(main_file)
       resolved = _resolve_module_path(main_uri, "my_mod", tmp_dir)
-      self.assertEqual(resolved, mod_file)
+      self.assertEqual(resolved, os.path.realpath(mod_file))
 
       validate_source(self.ls, main_uri, main_code)
 
@@ -2657,7 +2657,7 @@ func run_draw(x: float) {
         f.write("let PKG_VAL = 1;\n")
       # Resolve 'pkg' where only 'pkg/mod.sp' exists
       resolved_mod = _resolve_module_path(main_uri, "pkg", tmp_dir)
-      self.assertEqual(resolved_mod, pkg_mod_file)
+      self.assertEqual(resolved_mod, os.path.realpath(pkg_mod_file))
 
       # 3. Test symbol category fallback for FunctionType (lines 586-587 in server.py)
       from sapphire.parser.ast import IdentifierNode
@@ -2732,11 +2732,12 @@ func run_draw(x: float) {
         f.write(main_code)
 
       main_uri = from_fs_path(main_file)
-      mod_uri = from_fs_path(os.path.abspath(mod_file))
+      real_mod = os.path.realpath(mod_file)
+      mod_uri = from_fs_path(real_mod)
 
       # First validation populates both DeclarationPass._module_cache and ls.mtime_cache
       validate_source(self.ls, main_uri, main_code)
-      self.assertIn(os.path.abspath(mod_file), DeclarationPass._module_cache)
+      self.assertIn(real_mod, DeclarationPass._module_cache)
       self.assertIn(mod_uri, self.ls.mtime_cache)
       call_arg = self.ls.text_document_publish_diagnostics.call_args[0][0]
       self.assertEqual(call_arg.diagnostics, [])
