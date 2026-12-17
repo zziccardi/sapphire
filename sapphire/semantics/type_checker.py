@@ -3,6 +3,9 @@
 This module walks the Sapphire AST, constructs symbol tables, performs type
 checking and type inference, and validates all semantic constraints of the
 Sapphire language.
+
+from __future__ import annotations
+
 """
 
 from dataclasses import fields as dataclass_fields
@@ -16,40 +19,35 @@ from sapphire.common.diagnostics import (
 from sapphire.common.errors import SemanticError
 from sapphire.parser.ast import (
   ASTNode,
-  BinaryOpNode,
   IdentifierNode,
   IndexExprNode,
   MemberAccessNode,
   MoveNode,
   ParameterNode,
   ProgramNode,
-  TernaryExprNode,
   TypeNode,
 )
-from sapphire.semantics.arena_checker import ArenaChecker
 from sapphire.semantics.call_visitor import CallVisitorMixin
 from sapphire.semantics.decl_visitor import DeclVisitorMixin
 from sapphire.semantics.declaration_pass import DeclarationPass
 from sapphire.semantics.expr_visitor import ExprVisitorMixin
 from sapphire.semantics.generics_checker import GenericsChecker
+from sapphire.semantics.ownership_checker import OwnershipCheckerMixin
 from sapphire.semantics.semantic_context import SemanticContext
 from sapphire.semantics.stmt_visitor import StmtVisitorMixin
 from sapphire.semantics.struct_layout_pass import StructLayoutPass
 from sapphire.semantics.symbol_table import (
   ArrayType,
-  EnumType,
   FrozenLvalue,
   FunctionSymbol,
   InferredType,
   MapType,
-  ModuleSymbol,
   NoneType,
   OptionalType,
   PrimitiveType,
   SharedRefType,
   StructType,
   SymbolTable,
-  TraitType,
   Type,
   VariableSymbol,
 )
@@ -62,6 +60,7 @@ class TypeChecker(
   CallVisitorMixin,  # pyright: ignore[reportGeneralTypeIssues]
   ExprVisitorMixin,  # pyright: ignore[reportGeneralTypeIssues]
   TypeResolverMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  OwnershipCheckerMixin,  # pyright: ignore[reportGeneralTypeIssues]
 ):
   """Walks the AST to perform type-checking and semantic validation."""
 
@@ -162,9 +161,7 @@ class TypeChecker(
     """Public wrapper for `_resolve_return_types`."""
     return self._resolve_return_types(decl)
 
-  def get_lvalue_path(
-    self, node: ASTNode
-  ) -> tuple[str, list[str]] | None:
+  def get_lvalue_path(self, node: ASTNode) -> tuple[str, list[str]] | None:
     """Public wrapper for `_get_lvalue_path`."""
     return self._get_lvalue_path(node)
 
@@ -172,9 +169,7 @@ class TypeChecker(
     """Public wrapper for `_is_reference_type`."""
     return self._is_reference_type(type_obj)
 
-  def _widen_dynamic_array_sizes_for_lvalue(
-    self, expr: ASTNode | None
-  ) -> None:
+  def _widen_dynamic_array_sizes_for_lvalue(self, expr: ASTNode | None) -> None:
     """Recursively clears inferred dynamic array sizes on an lvalue's root."""
     from sapphire.semantics.types import strip_dynamic_array_sizes
 
@@ -190,181 +185,7 @@ class TypeChecker(
       sym.symbol_type = strip_dynamic_array_sizes(sym.symbol_type)
       sym = sym.borrow_source_symbol
 
-  def _restore_moved_symbols(self, target_moved: set[VariableSymbol]) -> None:
-    """Restores `moved_symbols` to *target_moved* and keeps `sym.is_moved`
-    synced.
-    """
-    for sym in self.moved_symbols - target_moved:
-      sym.is_moved = False
-    for sym in target_moved - self.moved_symbols:
-      sym.is_moved = True
-    self.moved_symbols = set(target_moved)
-
-  def _snapshot_arena_state(
-    self,
-  ) -> dict[VariableSymbol, tuple[Any, ...]]:
-    """Captures arena deps, own-arena deps, param-ref flag, generation, and
-    per-field arena deps for all live variable symbols visible from the current
-    scope.
-    """
-    from sapphire.semantics.symbol_table import Scope
-
-    snap: dict[VariableSymbol, tuple[Any, ...]] = {}
-    scope = self.symbol_table.current_scope
-    while isinstance(scope, Scope):
-      for sym in scope.symbols.values():
-        if isinstance(sym, VariableSymbol) and sym not in snap:
-          fdeps = (
-            {k: list(v) for k, v in sym.field_arena_deps.items()}
-            if sym.field_arena_deps is not None
-            else None
-          )
-          snap[sym] = (
-            list(ArenaChecker.get_symbol_dep_entries(sym)),
-            list(sym.own_arena_entries),
-            sym.has_param_arena_ref,
-            sym.arena_generation,
-            fdeps,
-          )
-      scope = scope.parent
-    return snap
-
-  def _restore_arena_state(
-    self,
-    snap: dict[VariableSymbol, tuple[Any, ...]],
-  ) -> None:
-    """Restores arena tracking state for all symbols in *snap*."""
-    for sym, (dep_entries, own_entries, has_param, gen, fdeps) in snap.items():
-      ArenaChecker._merge_symbol_deps(
-        sym, list(dep_entries), replace=True, own_entries=list(own_entries)
-      )
-      sym.has_param_arena_ref = has_param
-      sym.arena_generation = gen
-      sym.field_arena_deps = (
-        {k: list(v) for k, v in fdeps.items()} if fdeps is not None else None
-      )
-
-  def _merge_arena_states(
-    self,
-    branch_snaps: list[dict[VariableSymbol, tuple[Any, ...]]],
-  ) -> None:
-    """Merges arena state across non-terminating control-flow branches.
-
-    Computes `merged_gen[a] = max(branch[a].gen)` for every live arena symbol.
-    A dependency `(a_name, dep_gen, a_sym)` that was live at the end of a
-    branch (`dep_gen == branch[a_sym].gen`) is lifted to `merged_gen[a_sym]` so
-    valid rebind patterns (such as frame-arena reset loops) remain valid after
-    the join, while any dependency that was already stale keeps its stale
-    `dep_gen` so use-after-reset remains rejected.
-    """
-    from sapphire.semantics.arena_checker import _dedup_dep_entries
-
-    if not branch_snaps:
-      return
-    if len(branch_snaps) == 1:
-      self._restore_arena_state(branch_snaps[0])
-      return
-
-    common_syms = set(branch_snaps[0].keys())
-    for snap in branch_snaps[1:]:
-      common_syms &= set(snap.keys())
-
-    merged_gen: dict[VariableSymbol, int] = {
-      sym: max(snap[sym][3] for snap in branch_snaps) for sym in common_syms
-    }
-
-    def _lift_entries(
-      entries: list[tuple[str, int, Any]],
-      snap: dict[VariableSymbol, tuple[Any, ...]],
-    ) -> list[tuple[str, int, Any]]:
-      out: list[tuple[str, int, Any]] = []
-      for a_name, dep_gen, a_sym in entries:
-        if isinstance(a_sym, VariableSymbol) and a_sym in merged_gen:
-          branch_gen = snap[a_sym][3]
-          if dep_gen == branch_gen:
-            out.append((a_name, merged_gen[a_sym], a_sym))
-          else:
-            out.append((a_name, dep_gen, a_sym))
-        else:
-          out.append((a_name, dep_gen, a_sym))
-      return out
-
-    for sym in common_syms:
-      merged_deps: list[tuple[str, int, Any]] = []
-      merged_own: list[tuple[str, int, Any]] = []
-      merged_param = False
-      all_have_fdeps = True
-      merged_fdeps: dict[str, list[tuple[str, int, Any]]] = {}
-      for snap in branch_snaps:
-        dep_entries, own_entries, has_param, _gen, fdeps = snap[sym]
-        merged_deps.extend(_lift_entries(dep_entries, snap))
-        merged_own.extend(_lift_entries(own_entries, snap))
-        if has_param:
-          merged_param = True
-        if fdeps is None:
-          all_have_fdeps = False
-        elif all_have_fdeps:
-          for fname, f_entries in fdeps.items():
-            merged_fdeps.setdefault(fname, []).extend(
-              _lift_entries(f_entries, snap)
-            )
-      ArenaChecker._merge_symbol_deps(
-        sym,
-        _dedup_dep_entries(merged_deps),
-        replace=True,
-        own_entries=_dedup_dep_entries(merged_own),
-      )
-      sym.has_param_arena_ref = merged_param
-      sym.arena_generation = merged_gen[sym]
-      if all_have_fdeps:
-        sym.field_arena_deps = {
-          k: _dedup_dep_entries(v) for k, v in merged_fdeps.items()
-        }
-      else:
-        sym.field_arena_deps = None
-
-  def _check_loop_arena_back_edge(
-    self,
-    pre_loop_arena: dict[VariableSymbol, Any],
-    loop_outer_scope: Any,
-    loop_nodes: list[ASTNode | None],
-    diag_node: ASTNode,
-  ) -> None:
-    """Rejects resetting an outer arena inside a loop when an outer variable
-    still holds a stale reference to it and is referenced in the loop.
-    """
-    for sym in pre_loop_arena:
-      if sym.scope_defined is not None and not ArenaChecker.is_descendant_scope(
-        loop_outer_scope, sym.scope_defined
-      ):
-        continue
-      for a_name, dep_gen, a_sym_opt in ArenaChecker.get_symbol_dep_entries(
-        sym
-      ):
-        a_sym = ArenaChecker.resolve_dep_symbol(
-          self.symbol_table, a_name, a_sym_opt
-        )
-        if not isinstance(a_sym, VariableSymbol) or a_sym not in pre_loop_arena:
-          continue
-        pre_gen = pre_loop_arena[a_sym][3]
-        if (
-          a_sym.arena_generation > pre_gen
-          and dep_gen != a_sym.arena_generation
-        ):
-          used_in_loop = any(
-            n is not None and self._ast_references_ident(n, sym.name)
-            for n in loop_nodes
-          )
-          if used_in_loop:
-            self.error(
-              f"Cannot reset Arena '{a_name}' inside a loop while outer "
-              f"variable '{sym.name}' still references it without re-assigning "
-              f"'{sym.name}' before the next iteration.",
-              node=diag_node,
-            )
-            break
-
-  def _widen_types(self, t1: Type, t2: Type) -> Type | None:
+  def _widen_types(self, t1: Type, t2: Type) -> Type | None:  # noqa: C901
     """Returns the common widened type for *t1* and *t2*, or None if
     incompatible.
     """
@@ -395,9 +216,12 @@ class TypeChecker(
     if isinstance(t2, OptionalType):
       inner = self._widen_types(t1, t2.base_type)
       return OptionalType(inner) if inner is not None else None
-    if isinstance(t1, PrimitiveType) and isinstance(t2, PrimitiveType):
-      if {t1.name, t2.name} == {"int", "float"}:
-        return PrimitiveType("float")
+    if (
+      isinstance(t1, PrimitiveType)
+      and isinstance(t2, PrimitiveType)
+      and {t1.name, t2.name} == {"int", "float"}
+    ):
+      return PrimitiveType("float")
     if isinstance(t1, ArrayType) and isinstance(t2, ArrayType):
       if isinstance(t1.element_type, NoneType):
         return ArrayType(t2.element_type, is_fixed_size=False)
@@ -643,9 +467,7 @@ class TypeChecker(
     elif frozen.kind in ("if_var", "guard_var", "if_let", "guard_let"):
       holder = f"'{frozen.holder_name}'" if frozen.holder_name else "unwrap"
       label = (
-        "mutable unwrap"
-        if frozen.kind in ("if_var", "guard_var")
-        else "unwrap"
+        "mutable unwrap" if frozen.kind in ("if_var", "guard_var") else "unwrap"
       )
       bind_span = self.make_related_span(
         f"{label} {holder} created here", frozen.bind_node
@@ -729,315 +551,6 @@ class TypeChecker(
   def _ast_references_self(self, ast_node: Any) -> bool:
     """Returns True if *ast_node* contains an IdentifierNode('self')."""
     return self._ast_references_ident(ast_node, "self")
-
-  def _check_value_ownership_transfer(
-    self,
-    expr_node: ASTNode | None,
-    expr_type: Type,
-    node: ASTNode | None = None,
-  ) -> None:
-    """Enforces explicit 'move' on move-only lvalues and '.share()'/'move' on
-    SharedRef lvalues.
-    """
-    if expr_node is None:
-      return
-    diag_node = node or expr_node
-
-    # Type / module constructor references (e.g., `let C = mod.MyStruct;` or
-    # `let Local = C;`) are compile-time type aliases, not runtime value copies.
-    if self._is_struct_type_receiver(expr_node):
-      return
-    if isinstance(expr_node, IdentifierNode) and not isinstance(
-      expr_node, MoveNode
-    ):
-      sym = self.symbol_table.lookup(expr_node.name)
-      if sym is not None and (
-        not isinstance(sym, VariableSymbol) or sym.is_type_alias
-      ):
-        return
-    elif isinstance(expr_node, MemberAccessNode) and isinstance(
-      expr_node.receiver, IdentifierNode
-    ):
-      recv_sym = self.symbol_table.lookup(expr_node.receiver.name)
-      if isinstance(recv_sym, ModuleSymbol):
-        exp = recv_sym.lookup_export(expr_node.member)
-        if isinstance(exp, (StructType, TraitType, EnumType)):
-          return
-
-    if (
-      self.is_in_del
-      and isinstance(expr_node, IdentifierNode)
-      and expr_node.name == "self"
-    ):
-      self.error(
-        "Cannot allow 'self' to escape from destructor '__del__'.",
-        node=diag_node,
-      )
-      return
-
-    if isinstance(expr_node, TernaryExprNode):
-      pre_moved = set(self.moved_symbols)
-      self._check_value_ownership_transfer(
-        expr_node.true_expr, expr_type, node=diag_node
-      )
-      true_moved = set(self.moved_symbols)
-      self._restore_moved_symbols(pre_moved)
-      self._check_value_ownership_transfer(
-        expr_node.false_expr, expr_type, node=diag_node
-      )
-      false_moved = set(self.moved_symbols)
-      self._restore_moved_symbols(true_moved | false_moved)
-      return
-
-    if isinstance(expr_node, BinaryOpNode) and expr_node.op == "??":
-      self._check_value_ownership_transfer(
-        expr_node.left, expr_type, node=diag_node
-      )
-      self._check_value_ownership_transfer(
-        expr_node.right, expr_type, node=diag_node
-      )
-      return
-
-    if expr_type.is_move_only_type(self.symbol_table):
-      if isinstance(expr_node, IdentifierNode) and not isinstance(
-        expr_node, MoveNode
-      ):
-        ok_copy, _ = expr_type.is_explicitly_copyable_type(self.symbol_table)
-        if ok_copy:
-          self.error(
-            f"Cannot implicitly copy move-only type '{expr_type}'; use "
-            f"explicit 'move {expr_node.name}' to transfer ownership or "
-            f"'copy {expr_node.name}' to duplicate.",
-            node=diag_node,
-          )
-        else:
-          self.error(
-            f"Cannot copy move-only type '{expr_type}'; use explicit 'move "
-            f"{expr_node.name}' to transfer ownership.",
-            node=diag_node,
-          )
-      elif isinstance(expr_node, (MemberAccessNode, IndexExprNode)):
-        ok_copy, _ = expr_type.is_explicitly_copyable_type(self.symbol_table)
-        if ok_copy:
-          self.error(
-            f"Cannot implicitly copy or partially move type '{expr_type}' out "
-            "of a field or collection index; use 'copy <expr>' explicitly.",
-            node=diag_node,
-          )
-        else:
-          self.error(
-            f"Cannot copy or partially move move-only type '{expr_type}' out "
-            "of a field or collection index.",
-            node=diag_node,
-          )
-      else:
-        from sapphire.semantics.collection_checker import CollectionChecker
-
-        mo_get_type = CollectionChecker.is_move_only_borrowed_get(
-          self, expr_node
-        )
-        if mo_get_type is not None:
-          self.error(
-            f"Cannot copy or take ownership of move-only element of type "
-            f"'{mo_get_type}' from '.get()'; use 'if let' / 'if var' to "
-            "borrow or '.pop()' / '.remove()' to transfer ownership.",
-            node=diag_node,
-          )
-    elif expr_type.is_shared_ref_lvalue_type():
-      if isinstance(expr_node, IdentifierNode) and not isinstance(
-        expr_node, MoveNode
-      ):
-        self.error(
-          f"Cannot implicitly copy 'SharedRef' variable '{expr_node.name}'; "
-          f"call '{expr_node.name}.share()' or use 'move {expr_node.name}'.",
-          node=diag_node,
-        )
-      elif isinstance(expr_node, (MemberAccessNode, IndexExprNode)):
-        self.error(
-          "Cannot implicitly copy 'SharedRef' from a field or collection "
-          "index; call '.share()' explicitly.",
-          node=diag_node,
-        )
-    elif not expr_type.is_implicitly_copyable_type(self.symbol_table):
-      if isinstance(expr_node, IdentifierNode) and not isinstance(
-        expr_node, MoveNode
-      ):
-        if self._try_implicit_move_local(expr_node, diag_node):
-          return
-        non_move_reason = self._why_cannot_move_local(expr_node)
-        if non_move_reason is not None:
-          self.error(
-            f"Cannot move {non_move_reason} '{expr_node.name}' of non-trivial "
-            f"type '{expr_type}' into an owning context; use "
-            f"'copy {expr_node.name}' explicitly.",
-            node=diag_node,
-          )
-        else:
-          self.error(
-            f"Cannot implicitly copy non-trivial type '{expr_type}'; use "
-            f"explicit 'move {expr_node.name}' to transfer ownership or "
-            f"'copy {expr_node.name}' to duplicate.",
-            node=diag_node,
-          )
-      elif isinstance(expr_node, (MemberAccessNode, IndexExprNode)):
-        self.error(
-          f"Cannot implicitly copy non-trivial type '{expr_type}' from a "
-          "field or collection index; use 'copy <expr>' explicitly.",
-          node=diag_node,
-        )
-
-  def _why_cannot_move_local(self, expr_node: IdentifierNode) -> str | None:
-    """Returns a human-readable reason if *expr_node* cannot be moved."""
-    if expr_node.name == "self":
-      return "receiver"
-    sym = self.symbol_table.lookup(expr_node.name)
-    if not isinstance(sym, VariableSymbol):
-      return None
-    if sym.is_parameter:
-      return "borrowed parameter"
-    if sym.is_borrowed_local:
-      return "borrowed local variable"
-    if sym.is_borrowed_unwrap:
-      return "borrowed unwrap binding"
-    if sym.scope_defined is None or sym.scope_defined.parent is None:
-      return "module-level global"
-    freeze_reason = self.get_frozen_lvalue_reason(
-      expr_node.name, [], for_move=True
-    )
-    if freeze_reason is not None:
-      return f"frozen variable ({freeze_reason})"
-    if (
-      isinstance(self.current_function, FunctionSymbol)
-      and self.current_function.name == "<lambda>"
-      and not ArenaChecker.is_descendant_scope(
-        sym.scope_defined, self.current_function_scope
-      )
-    ):
-      return "captured outer variable"
-    if sym.loop_depth != self.loop_depth:
-      return "outer-loop variable"
-    return None
-
-  def _try_implicit_move_local(
-    self, expr_node: IdentifierNode, diag_node: ASTNode
-  ) -> bool:
-    """Implicitly moves an owned non-RAII local variable at an owning sink."""
-    if self.current_function is None or expr_node.name == "self":
-      return False
-    sym = self.symbol_table.lookup(expr_node.name)
-    if not isinstance(sym, VariableSymbol):
-      return False
-    if (
-      sym.is_parameter
-      or sym.is_borrowed_unwrap
-      or sym.is_borrowed_local
-    ):
-      return False
-    if sym.scope_defined is None or sym.scope_defined.parent is None:
-      return False
-    if (
-      self.get_frozen_lvalue_reason(expr_node.name, [], for_move=True)
-      is not None
-    ):
-      return False
-    if (
-      isinstance(self.current_function, FunctionSymbol)
-      and self.current_function.name == "<lambda>"
-      and not ArenaChecker.is_descendant_scope(
-        sym.scope_defined, self.current_function_scope
-      )
-    ):
-      return False
-    if sym.loop_depth != self.loop_depth:
-      return False
-    if sym in self.moved_symbols or sym in self.uninitialized_symbols:
-      return False
-    sym.is_moved = True
-    sym.implicit_move_line = diag_node.start_line
-    sym.move_line = diag_node.start_line
-    sym.move_node = diag_node
-    self.moved_symbols.add(sym)
-    self.context.implicit_moves.add(expr_node)
-    return True
-
-  def _check_return_ownership_transfer(
-    self,
-    ret_expr: ASTNode | None,
-    ret_type: Type,
-    node: ASTNode | None = None,
-  ) -> None:
-    """Validates ownership transfer on return expressions (allowing local RVO).
-    """
-    if ret_expr is None:
-      return
-    diag_node = node or ret_expr
-    if isinstance(ret_expr, TernaryExprNode):
-      self._check_return_ownership_transfer(
-        ret_expr.true_expr, ret_type, node=diag_node
-      )
-      self._check_return_ownership_transfer(
-        ret_expr.false_expr, ret_type, node=diag_node
-      )
-      return
-    if isinstance(ret_expr, BinaryOpNode) and ret_expr.op == "??":
-      self._check_return_ownership_transfer(
-        ret_expr.left, ret_type, node=diag_node
-      )
-      self._check_return_ownership_transfer(
-        ret_expr.right, ret_type, node=diag_node
-      )
-      return
-    if isinstance(ret_expr, IdentifierNode) and not isinstance(
-      ret_expr, MoveNode
-    ):
-      sym = self.symbol_table.lookup(ret_expr.name)
-      is_captured_outer = (
-        isinstance(sym, VariableSymbol)
-        and sym.scope_defined is not None
-        and self.current_function_scope is not None
-        and not ArenaChecker.is_descendant_scope(
-          sym.scope_defined, self.current_function_scope
-        )
-      )
-      is_non_owned = (
-        ret_expr.name == "self"
-        or is_captured_outer
-        or (
-          isinstance(sym, VariableSymbol)
-          and (
-            sym.is_parameter
-            or sym.is_borrowed_unwrap
-            or (
-              sym.scope_defined is not None
-              and sym.scope_defined.parent is None
-            )
-          )
-        )
-      )
-      if not is_non_owned:
-        return
-      if ret_type.is_move_only_type(self.symbol_table):
-        self.error(
-          f"Cannot return borrowed or global move-only value "
-          f"'{ret_expr.name}' of type '{ret_type}'.",
-          node=diag_node,
-        )
-      elif ret_type.is_shared_ref_lvalue_type():
-        self.error(
-          f"Cannot implicitly copy 'SharedRef' variable '{ret_expr.name}' on "
-          "return; "
-          f"call '{ret_expr.name}.share()'.",
-          node=diag_node,
-        )
-      elif not ret_type.is_implicitly_copyable_type(self.symbol_table):
-        self.error(
-          f"Cannot implicitly copy borrowed or global value "
-          f"'{ret_expr.name}' of non-trivial type '{ret_type}' on return; "
-          f"use 'copy {ret_expr.name}' explicitly.",
-          node=diag_node,
-        )
-      return
-    self._check_value_ownership_transfer(ret_expr, ret_type, node=diag_node)
 
   def _infer_diagnostic_metadata(
     self, message: str
@@ -1141,8 +654,7 @@ class TypeChecker(
     prefix = f"[{code}] " if code else ""
     parts = [f"{prefix}{message}"]
     if related:
-      for rel in related:
-        parts.append(f"  Note: {rel.message}")
+      parts.extend(f"  Note: {rel.message}" for rel in related)
     if hint:
       parts.append(f"  Hint: {hint}")
     return "\n".join(parts)

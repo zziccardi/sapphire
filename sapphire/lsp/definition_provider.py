@@ -4,8 +4,8 @@ Finds symbol definitions, declaration locations, imported module targets,
 and struct/trait members from cursor position.
 """
 
-import os
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from lsprotocol.types import (
@@ -78,16 +78,16 @@ def resolve_module_path(
   """
   doc_path = to_fs_path(doc_uri) if doc_uri.startswith("file://") else doc_uri
   res = sem_resolve_module_path(mod_path, source_file_path=doc_path)
-  if res and os.path.isfile(res):
+  if res and Path(res).is_file():
     return res
 
-  doc_dir = os.path.dirname(doc_path) if doc_path else ""
+  doc_dir = str(Path(doc_path).parent) if doc_path else ""
 
   rel_parts = mod_path.split(".")
   candidates = [
-    os.path.join(*rel_parts) + ".sp",
-    os.path.join(*rel_parts, "mod.sp"),
-    os.path.join(*rel_parts, "index.sp"),
+    Path(*rel_parts).with_suffix(".sp"),
+    Path(*rel_parts, "mod.sp"),
+    Path(*rel_parts, "index.sp"),
   ]
 
   search_dirs = [doc_dir]
@@ -104,9 +104,9 @@ def resolve_module_path(
     if not base:
       continue
     for cand in candidates:
-      target = os.path.normpath(os.path.join(base, cand))
-      if os.path.isfile(target):
-        return target
+      target = Path(base) / cand
+      if target.is_file():
+        return str(target.resolve())
 
   return None
 
@@ -118,9 +118,7 @@ def _line_in_node_span(node: ASTNode, line: int) -> bool:
   s_end = node.end_line
   if s_start is not None and line < s_start:
     return False
-  if s_end is not None and line > s_end:
-    return False
-  return True
+  return not (s_end is not None and line > s_end)
 
 
 def _find_decl_in_expr(node: Any, name: str, line: int) -> ASTNode | None:
@@ -296,9 +294,12 @@ def find_local_decl(ast: Any, name: str, line: int) -> ASTNode | None:
             for p in func_decl.parameters:
               if p.name == name:
                 return p  # pragma: no cover
-    elif isinstance(decl, VarDeclNode):
-      if top_level_match is None and (decl.name == name or name in decl.names):
-        top_level_match = decl  # pragma: no cover
+    elif (
+      isinstance(decl, VarDeclNode)
+      and top_level_match is None
+      and (decl.name == name or name in decl.names)
+    ):
+      top_level_match = decl  # pragma: no cover
   return top_level_match
 
 
@@ -352,7 +353,7 @@ class DefinitionProvider:
 
     mod_file_path = mod_sym.file_path
     if mod_file_path:
-      mod_uri = from_fs_path(os.path.abspath(mod_file_path))
+      mod_uri = from_fs_path(str(Path(mod_file_path).resolve()))
       if (
         not target_ast and mod_uri in ls.symbol_table_cache
       ):  # pragma: no cover
@@ -630,6 +631,88 @@ class DefinitionProvider:
       end=Position(line=loc_range.end.line, character=end_char),
     )
 
+  @staticmethod
+  def _resolve_import_location(
+    ls: Any, uri: str, node: ImportStmtNode, line: int, col: int
+  ) -> Location | None:
+    """Resolves Go-to-Definition on an `import` path to the target file."""
+    p_span = node.path_span
+    path_line = p_span.line if p_span is not None else node.start_line
+    path_col = p_span.column if p_span is not None else node.start_column
+    path_len = p_span.length if p_span is not None else node.length
+    if not (
+      path_line is not None
+      and path_col is not None
+      and path_len is not None
+      and path_line == line
+      and path_col <= col < path_col + path_len
+    ):
+      return None
+    ws_root = (
+      getattr(ls.workspace, "root_uri", None)
+      if ls.workspace is not None
+      else None
+    )
+    target_fs = resolve_module_path(uri, node.path, ws_root)
+    if not target_fs:
+      return None
+    target_uri = from_fs_path(str(Path(target_fs).resolve()))
+    if not target_uri:
+      return None
+    return Location(
+      uri=target_uri,
+      range=Range(
+        start=Position(line=0, character=0),
+        end=Position(line=0, character=0),
+      ),
+    )
+
+  @classmethod
+  def _resolve_named_type_ast(
+    cls, ls: Any, sym_table: Any, type_name: str
+  ) -> ASTNode | None:
+    """Resolves a possibly module-qualified type name to its declaring AST."""
+    if "." in type_name:
+      mod_name, export_name = type_name.split(".", 1)
+      sym = sym_table.lookup(mod_name)
+      if isinstance(sym, ModuleSymbol):
+        target = cls._resolve_module_export_ast(ls, sym, export_name)
+        if target is not None:
+          return target
+    type_obj = sym_table.lookup_type(type_name)
+    if type_obj is not None and type_obj.ast_decl is not None:
+      return type_obj.ast_decl
+    return None
+
+  @classmethod
+  def _resolve_identifier_definition(
+    cls, ast: Any, sym_table: Any, name: str, line: int
+  ) -> Location | ASTNode | None:
+    """Resolves an identifier/move node to a local decl, module file, or AST."""
+    # Resolve local declarations (parameters, let/var, unwrap/loop bindings)
+    # before globals so shadowing locals jump to their enclosing declaration.
+    target_ast = find_local_decl(ast, name, line)
+    if target_ast is not None:
+      return target_ast
+    sym = sym_table.lookup(name)
+    if isinstance(sym, ModuleSymbol) and sym.file_path:
+      mod_uri = from_fs_path(str(Path(sym.file_path).resolve()))
+      if mod_uri:
+        return Location(
+          uri=mod_uri,
+          range=Range(
+            start=Position(line=0, character=0),
+            end=Position(line=0, character=0),
+          ),
+        )
+    target_ast = cls._extract_decl_ast(sym)
+    if target_ast is not None:
+      return target_ast
+    type_obj = sym_table.lookup_type(name)
+    if type_obj is not None and type_obj.ast_decl is not None:
+      return type_obj.ast_decl  # pragma: no cover
+    return None
+
   @classmethod
   def provide_definition(
     cls,
@@ -664,112 +747,58 @@ class DefinitionProvider:
       node = node.callee
 
     target_ast: ASTNode | None = None
-    if isinstance(node, ImportStmtNode):
-      p_span = node.path_span
-      path_line = p_span.line if p_span is not None else node.start_line
-      path_col = p_span.column if p_span is not None else node.start_column
-      path_len = p_span.length if p_span is not None else node.length
-      if (
-        path_line is not None
-        and path_col is not None
-        and path_len is not None
-        and path_line == line
-        and path_col <= col < path_col + path_len
-      ):
-        ws_root = (
-          getattr(ls.workspace, "root_uri", None)
-          if ls.workspace is not None
-          else None
+    match node:
+      case ImportStmtNode():
+        loc = cls._resolve_import_location(ls, uri, node, line, col)
+        if loc is not None:
+          return loc
+      case IdentifierNode(name=name) | MoveNode(name=name):
+        resolved = cls._resolve_identifier_definition(
+          ast, sym_table, name, line
         )
-        target_fs = resolve_module_path(uri, node.path, ws_root)
-        if target_fs:
-          target_uri = from_fs_path(os.path.abspath(target_fs))
-          if target_uri:
-            return Location(
-              uri=target_uri,
-              range=Range(
-                start=Position(line=0, character=0),
-                end=Position(line=0, character=0),
-              ),
-            )
-    elif isinstance(node, (IdentifierNode, MoveNode)):
-      # Resolve local declarations (parameters, let/var, unwrap/loop bindings)
-      # before globals so shadowing locals jump to their enclosing declaration.
-      target_ast = find_local_decl(ast, node.name, line)
-      if not target_ast:
-        sym = sym_table.lookup(node.name)
-        if isinstance(sym, ModuleSymbol) and sym.file_path:
-          mod_uri = from_fs_path(os.path.abspath(sym.file_path))
-          if mod_uri:
-            return Location(
-              uri=mod_uri,
-              range=Range(
-                start=Position(line=0, character=0),
-                end=Position(line=0, character=0),
-              ),
-            )
-        target_ast = cls._extract_decl_ast(sym)
-      if not target_ast:
-        type_obj = sym_table.lookup_type(node.name)
-        if type_obj is not None and type_obj.ast_decl is not None:
-          target_ast = type_obj.ast_decl  # pragma: no cover
-    elif isinstance(node, StructInitializerNode):
-      if "." in node.struct_name:
-        parts = node.struct_name.split(".", 1)
-        sym = sym_table.lookup(parts[0])
-        if isinstance(sym, ModuleSymbol):
-          target_ast = cls._resolve_module_export_ast(ls, sym, parts[1])
-      if not target_ast:
-        type_obj = sym_table.lookup_type(node.struct_name)
-        if type_obj is not None and type_obj.ast_decl is not None:
-          target_ast = type_obj.ast_decl
-    elif isinstance(node, MemberAccessNode):
-      target_ast = cls._resolve_member_definition(
-        ls, node, sym_table, node_types
-      )
-    elif isinstance(node, BasicTypeNode):
-      if "." in node.name:
-        parts = node.name.split(".", 1)
-        sym = sym_table.lookup(parts[0])
-        if isinstance(sym, ModuleSymbol):
-          target_ast = cls._resolve_module_export_ast(ls, sym, parts[1])
-      if not target_ast:
-        type_obj = sym_table.lookup_type(node.name)
-        if type_obj is not None and type_obj.ast_decl is not None:
-          target_ast = type_obj.ast_decl
-    elif isinstance(node, StructDeclNode):
-      for info in node.parent_spans:
-        if info.span.contains(line, col):
-          parent_type = sym_table.lookup_type(info.name)
-          if parent_type is not None and parent_type.ast_decl is not None:
-            target_ast = parent_type.ast_decl
-            break
-      if not target_ast:
+        if isinstance(resolved, Location):
+          return resolved
+        target_ast = resolved
+      case StructInitializerNode(struct_name=s_name):
+        target_ast = cls._resolve_named_type_ast(ls, sym_table, s_name)
+      case MemberAccessNode():
+        target_ast = cls._resolve_member_definition(
+          ls, node, sym_table, node_types
+        )
+      case BasicTypeNode(name=t_name):
+        target_ast = cls._resolve_named_type_ast(ls, sym_table, t_name)
+      case StructDeclNode():
+        for info in node.parent_spans:
+          if info.span.contains(line, col):
+            parent_type = sym_table.lookup_type(info.name)
+            if parent_type is not None and parent_type.ast_decl is not None:
+              target_ast = parent_type.ast_decl
+              break
+        if not target_ast:
+          target_ast = node
+      case ImplBlockNode():
+        t_span = node.trait_name_span
+        if (
+          node.trait_name and t_span is not None and t_span.contains(line, col)
+        ):
+          trait_type = sym_table.lookup_type(node.trait_name)
+          if trait_type is not None and trait_type.ast_decl is not None:
+            target_ast = trait_type.ast_decl
+        if not target_ast:
+          struct_type = sym_table.lookup_type(node.struct_name)
+          if struct_type is not None and struct_type.ast_decl is not None:
+            target_ast = struct_type.ast_decl
+      case (
+        FuncDeclNode()
+        | VarDeclNode()
+        | HeaderBindingNode()
+        | ParameterNode()
+        | EnumDeclNode()
+        | EnumMemberNode()
+        | TraitDeclNode()
+        | StructFieldNode()
+      ):
         target_ast = node
-    elif isinstance(node, ImplBlockNode):
-      t_span = node.trait_name_span
-      if node.trait_name and t_span is not None and t_span.contains(line, col):
-        trait_type = sym_table.lookup_type(node.trait_name)
-        if trait_type is not None and trait_type.ast_decl is not None:
-          target_ast = trait_type.ast_decl
-      if not target_ast:
-        struct_type = sym_table.lookup_type(node.struct_name)
-        if struct_type is not None and struct_type.ast_decl is not None:
-          target_ast = struct_type.ast_decl
-    elif isinstance(
-      node,
-      (
-        FuncDeclNode,
-        VarDeclNode,
-        HeaderBindingNode,
-        ParameterNode,
-        EnumDeclNode,
-        EnumMemberNode,
-        TraitDeclNode,
-        StructFieldNode,
-      ),
-    ):
-      target_ast = node
 
     if not target_ast:  # pragma: no cover
       return None

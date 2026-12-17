@@ -133,9 +133,7 @@ def _iter_child_nodes(node: ASTNode) -> list[ASTNode]:
     if isinstance(val, ASTNode):
       children.append(val)
     elif isinstance(val, (list, tuple)):
-      for item in val:
-        if isinstance(item, ASTNode):
-          children.append(item)
+      children.extend(item for item in val if isinstance(item, ASTNode))
   return children
 
 

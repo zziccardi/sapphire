@@ -5,6 +5,7 @@ step (`run`).
 """
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 from typing import Any
 
 from antlr4 import CommonTokenStream, FileStream
@@ -34,8 +36,8 @@ from sapphire.semantics.module_resolver import (
 )
 from sapphire.semantics.type_checker import SemanticError, TypeChecker
 
-src_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-root_dir = os.path.abspath(os.path.join(src_dir, ".."))
+src_dir = str(Path(__file__).resolve().parent.parent)
+root_dir = str(Path(src_dir).parent)
 
 TARGET_CHOICES = ["python", "lua", "lua5.1", "love2d", "love"]
 
@@ -46,8 +48,8 @@ def _collect_sp_watch_files(root_path: str) -> dict[str, float]:
   """
   watch_files = {}
   paths_to_check = {
-    os.path.dirname(os.path.abspath(root_path)) or ".",
-    os.getcwd(),
+    str(Path(root_path).resolve().parent) or ".",
+    str(Path.cwd()),
   }
   from sapphire.cli.test_runner import IGNORED_WALK_DIRS
 
@@ -56,11 +58,9 @@ def _collect_sp_watch_files(root_path: str) -> dict[str, float]:
       dirs[:] = [d for d in dirs if d not in IGNORED_WALK_DIRS]
       for f in files:
         if f.endswith(".sp"):
-          p = os.path.join(root, f)
-          try:
-            watch_files[p] = os.path.getmtime(p)
-          except OSError:
-            pass
+          p = str(Path(root) / f)
+          with contextlib.suppress(OSError):
+            watch_files[p] = Path(p).stat().st_mtime
   return watch_files
 
 
@@ -68,8 +68,8 @@ def _prepare_exec_env() -> dict[str, str]:
   """Prepares execution environment with standard Sapphire library paths."""
   env = os.environ.copy()
   discovered_lib = find_sapphire_lib_dir()
-  lib_dir = discovered_lib or os.path.join(src_dir, "lib")
-  lib_parent = os.path.dirname(lib_dir)
+  lib_dir = discovered_lib or str(Path(src_dir) / "lib")
+  lib_parent = str(Path(lib_dir).parent)
 
   # Do NOT add `lib/std` directly to PYTHONPATH: `lib/std/math.py`,
   # `lib/std/os.py`, and `lib/std/time.py` would shadow Python's stdlib
@@ -78,7 +78,7 @@ def _prepare_exec_env() -> dict[str, str]:
   for p in (root_dir, lib_parent, lib_dir):
     if p and p not in py_paths:
       py_paths.append(p)
-  if "PYTHONPATH" in env and env["PYTHONPATH"]:
+  if env.get("PYTHONPATH"):
     py_paths.append(env["PYTHONPATH"])
   env["PYTHONPATH"] = os.pathsep.join(py_paths)
 
@@ -88,7 +88,7 @@ def _prepare_exec_env() -> dict[str, str]:
     f"{lib_dir}/love2d/?.lua",
     f"{lib_parent}/?.lua",
   ]
-  if "LUA_PATH" in env and env["LUA_PATH"]:
+  if env.get("LUA_PATH"):
     lua_paths.append(env["LUA_PATH"])
   else:
     lua_paths.append(";;")
@@ -117,7 +117,7 @@ def _run_dev_watcher(
   if exec_env is None:
     exec_env = _prepare_exec_env()
     if target in ("lua", "lua5.1", "love2d", "love"):
-      out_dir = os.path.dirname(os.path.abspath(output_file)) or "."
+      out_dir = str(Path(output_file).resolve().parent) or "."
       out_lua = f"{out_dir}/?.lua;{out_dir}/?/init.lua"
       exec_env["LUA_PATH"] = f"{out_lua};{exec_env.get('LUA_PATH', ';;')}"
   proc = subprocess.Popen(cmd, env=exec_env)
@@ -126,9 +126,8 @@ def _run_dev_watcher(
   try:
     while True:
       time.sleep(0.3)
-      if proc.poll() is not None:
-        if target in ("love2d", "love"):
-          sys.exit(proc.returncode)
+      if proc.poll() is not None and target in ("love2d", "love"):
+        sys.exit(proc.returncode)
 
       current_watch_files = _collect_sp_watch_files(source_file)
       changed = False
@@ -151,10 +150,10 @@ def _run_dev_watcher(
             verbose=verbose,
           )
           if target in ("love2d", "love"):
-            run_dir = os.path.dirname(os.path.abspath(output_file)) or "."
-            marker_path = os.path.join(run_dir, ".sapphire_reload")
+            run_dir = str(Path(output_file).resolve().parent) or "."
+            marker_path = str(Path(run_dir) / ".sapphire_reload")
             rel_out = os.path.relpath(output_file, run_dir)
-            with open(marker_path, "w", encoding="utf-8") as mf:
+            with Path(marker_path).open( "w", encoding="utf-8") as mf:
               mf.write(f"{rel_out}\n")
           print("[Sapphire Dev Mode] Re-compilation complete.")
           if target not in ("love2d", "love"):
@@ -192,12 +191,12 @@ def _find_love_binary() -> str | None:
 
   mac_candidates = [
     "/Applications/love.app/Contents/MacOS/love",
-    os.path.expanduser("~/Applications/love.app/Contents/MacOS/love"),
+    str(Path("~/Applications/love.app/Contents/MacOS/love").expanduser()),
     "/opt/homebrew/bin/love",
     "/usr/local/bin/love",
   ]
   for candidate in mac_candidates:
-    if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+    if Path(candidate).is_file() and os.access(candidate, os.X_OK):
       return candidate
 
   return None
@@ -214,7 +213,7 @@ def run_command(args):
   """Handles `run` subcommand: compiles and executes a Sapphire file."""
 
   source_file = args.source
-  if not os.path.exists(source_file):
+  if not Path(source_file).exists():
     print(f"Error: File '{source_file}' not found.", file=sys.stderr)
     sys.exit(1)
 
@@ -234,11 +233,11 @@ def run_command(args):
   if args.output:
     output_file = args.output
   elif target in ("love2d", "love"):
-    output_file = os.path.splitext(source_file)[0] + ext
+    output_file = str(Path(source_file).with_suffix("")) + ext
   else:
     tmp_dir_obj = tempfile.TemporaryDirectory(prefix="sapphire_run_")
-    base_stem = os.path.splitext(os.path.basename(source_file))[0]
-    output_file = os.path.join(tmp_dir_obj.name, f"_sp_run_{base_stem}{ext}")
+    base_stem = Path(source_file).stem
+    output_file = str(Path(tmp_dir_obj.name) / f"_sp_run_{base_stem}{ext}")
 
   try:
     try:
@@ -256,7 +255,7 @@ def run_command(args):
 
     exec_env = _prepare_exec_env()
     if target in ("lua", "lua5.1", "love2d", "love"):
-      out_dir = os.path.dirname(os.path.abspath(out_path)) or "."
+      out_dir = str(Path(out_path).resolve().parent) or "."
       out_lua = f"{out_dir}/?.lua;{out_dir}/?/init.lua"
       exec_env["LUA_PATH"] = f"{out_lua};{exec_env.get('LUA_PATH', ';;')}"
 
@@ -269,7 +268,7 @@ def run_command(args):
           file=sys.stderr,
         )
         sys.exit(1)
-      run_dir = os.path.dirname(os.path.abspath(output_file)) or "."
+      run_dir = str(Path(output_file).resolve().parent) or "."
       cmd = [love_bin, run_dir]
       if dev_mode:
         _run_dev_watcher(
@@ -328,10 +327,10 @@ def build_command(args):
   if emit_rt_only:
     from sapphire.code_gen.transpiler import emit_runtime_module
 
-    out_dir = os.path.dirname(os.path.abspath(emit_rt_only)) or "."
+    out_dir = str(Path(emit_rt_only).resolve().parent) or "."
     rt_path = emit_runtime_module(out_dir, target=target)
-    if os.path.abspath(rt_path) != os.path.abspath(emit_rt_only):
-      os.replace(rt_path, emit_rt_only)
+    if str(Path(rt_path).resolve()) != str(Path(emit_rt_only).resolve()):
+      Path(rt_path).replace(emit_rt_only)
       rt_path = emit_rt_only
     print(f"Built {rt_path}")
     return
@@ -343,14 +342,14 @@ def build_command(args):
       file=sys.stderr,
     )
     sys.exit(1)
-  if not os.path.exists(source_file):
+  if not Path(source_file).exists():
     print(f"Error: File '{source_file}' not found.", file=sys.stderr)
     sys.exit(1)
 
   dev_mode = getattr(args, "dev", False)
   verbose = getattr(args, "verbose", False)
   ext = ".lua" if target in ("lua", "lua5.1", "love2d", "love") else ".py"
-  output_file = args.output or (os.path.splitext(source_file)[0] + ext)
+  output_file = args.output or (str(Path(source_file).with_suffix("")) + ext)
   sourcemap = not getattr(args, "no_sourcemap", False)
   use_runtime_module = True if getattr(args, "runtime_module", False) else None
   try:
@@ -373,7 +372,7 @@ def build_command(args):
 def parse_command(args):
   """Handles `parse` subcommand: parses source and prints parse tree preview."""
   source_file = args.source
-  if not os.path.exists(source_file):
+  if not Path(source_file).exists():
     print(f"Error: File '{source_file}' not found.", file=sys.stderr)
     sys.exit(1)
 
@@ -422,7 +421,7 @@ def dump_ast_command(args):
   import json
 
   source_file = args.source
-  if not os.path.exists(source_file):
+  if not Path(source_file).exists():
     print(f"Error: File '{source_file}' not found.", file=sys.stderr)
     sys.exit(1)
 
@@ -484,7 +483,7 @@ def _validate_target_lowering(
 ) -> None:
   """Runs in-memory target lowering (e.g. `-t lua`) to catch backend errors."""
   target_info = TranspilerRegistry.get(target)
-  src_filename = os.path.basename(file_path)
+  src_filename = Path(file_path).name
   transpiler = _instantiate_transpiler(
     target_info,
     src_filename=src_filename,
@@ -524,7 +523,7 @@ def _check_file_recursive(
 ) -> None:
   """Checks a Sapphire file and optionally its transitive non-stdlib imports."""
   # Guard against cyclic imports using canonicalized absolute paths.
-  abs_path = os.path.abspath(file_path)
+  abs_path = str(Path(file_path).resolve())
   if abs_path in visited:
     return
   visited.add(abs_path)
@@ -646,7 +645,7 @@ def check_command(args):
   target = getattr(args, "target", None)
   check_transitive = not getattr(args, "no_transitive", False)
 
-  if not os.path.exists(source_file):
+  if not Path(source_file).exists():
     msg = f"Error: File '{source_file}' not found."
     if json_output:
       diag = Diagnostic(
@@ -697,7 +696,7 @@ def check_command(args):
     )
     unique: list[Diagnostic] = []
     for d in diags:
-      norm_path = os.path.abspath(d.file_path) if d.file_path else None
+      norm_path = str(Path(d.file_path).resolve()) if d.file_path else None
       key = (norm_path, d.line, d.column, d.code, d.message)
       if key not in seen:
         seen.add(key)
@@ -803,27 +802,12 @@ def _get_cli_version() -> str:
     return "0.1.0"
 
 
-def main():
-  parser = argparse.ArgumentParser(
-    prog="sapphire", description="Sapphire compiler & runner CLI"
-  )
-  parser.add_argument(
-    "-V",
-    "--version",
-    action="version",
-    version=f"%(prog)s {_get_cli_version()}",
-  )
-
-  subparsers = parser.add_subparsers(dest="command", help="Available commands")
-
-  # `build` subcommand
+def _add_build_subparser(subparsers: Any) -> None:
   build_parser = subparsers.add_parser(
     "build", help="Transpile Sapphire source (.sp) to Python or Lua"
   )
   build_parser.add_argument(
-    "source",
-    nargs="?",
-    help="Path to Sapphire source file (.sp)",
+    "source", nargs="?", help="Path to Sapphire source file (.sp)"
   )
   build_parser.add_argument(
     "-o", "--output", help="Optional output path for generated target file"
@@ -870,7 +854,8 @@ def main():
   )
   build_parser.set_defaults(func=build_command)
 
-  # `run` subcommand
+
+def _add_run_subparser(subparsers: Any) -> None:
   run_parser = subparsers.add_parser(
     "run", help="Transpile and immediately execute Sapphire source (.sp)"
   )
@@ -905,7 +890,8 @@ def main():
   )
   run_parser.set_defaults(func=run_command)
 
-  # `test` subcommand
+
+def _add_test_subparser(subparsers: Any) -> None:
   test_parser = subparsers.add_parser(
     "test", help="Discover and execute Sapphire tests"
   )
@@ -946,20 +932,19 @@ def main():
   )
   test_parser.set_defaults(func=test_command)
 
-  # `lsp` subcommand
+
+def _add_misc_subparsers(subparsers: Any) -> None:
   lsp_parser = subparsers.add_parser(
     "lsp", help="Start the Sapphire Language Server over stdio"
   )
   lsp_parser.set_defaults(func=lsp_command)
 
-  # `parse` subcommand
   parse_parser = subparsers.add_parser(
     "parse", help="Parse Sapphire source (.sp) and print concrete parse tree"
   )
   parse_parser.add_argument("source", help="Path to Sapphire source file (.sp)")
   parse_parser.set_defaults(func=parse_command)
 
-  # `dump-ast` subcommand
   dump_ast_parser = subparsers.add_parser(
     "dump-ast", help="Parse Sapphire source (.sp) and dump AST in JSON format"
   )
@@ -968,7 +953,6 @@ def main():
   )
   dump_ast_parser.set_defaults(func=dump_ast_command)
 
-  # `check` subcommand
   check_parser = subparsers.add_parser(
     "check",
     help="Run semantic analysis and type checking without generating code",
@@ -993,7 +977,6 @@ def main():
   )
   check_parser.set_defaults(func=check_command)
 
-  # `explain` subcommand
   explain_parser = subparsers.add_parser(
     "explain",
     help="Explain a Sapphire compiler diagnostic code (e.g. E_FROZEN_LVALUE)",
@@ -1011,6 +994,27 @@ def main():
   )
   explain_parser.set_defaults(func=explain_command)
 
+
+def _build_arg_parser() -> argparse.ArgumentParser:
+  parser = argparse.ArgumentParser(
+    prog="sapphire", description="Sapphire compiler & runner CLI"
+  )
+  parser.add_argument(
+    "-V",
+    "--version",
+    action="version",
+    version=f"%(prog)s {_get_cli_version()}",
+  )
+  subparsers = parser.add_subparsers(dest="command", help="Available commands")
+  _add_build_subparser(subparsers)
+  _add_run_subparser(subparsers)
+  _add_test_subparser(subparsers)
+  _add_misc_subparsers(subparsers)
+  return parser
+
+
+def main() -> None:
+  parser = _build_arg_parser()
   # Handle shortcut invocation (e.g. `sapphire samples/overview.sp` or
   # `sapphire -t lua samples/overview.sp`) without mutating sys.argv.
   known_commands = {
@@ -1032,10 +1036,9 @@ def main():
     and "-V" not in argv
     and "--version" not in argv
   ):
-    argv = ["run"] + argv
+    argv = ["run", *argv]
 
   args = parser.parse_args(argv)
-
   if hasattr(args, "func"):
     args.func(args)
   else:

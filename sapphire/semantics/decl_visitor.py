@@ -328,10 +328,9 @@ class DeclVisitorMixin(_TypeCheckerBase):
         for expr in cur.exprs:
           _walk(expr)
         return
-      if isinstance(cur, MoveNode):
-        if cur.name == param_name:
-          found = True
-          return
+      if isinstance(cur, MoveNode) and cur.name == param_name:
+        found = True
+        return
       if isinstance(cur, CallNode) and isinstance(cur.callee, IdentifierNode):
         callee_sym = self.symbol_table.lookup(cur.callee.name)
         callee_decl = (
@@ -826,13 +825,16 @@ class DeclVisitorMixin(_TypeCheckerBase):
       if struct_type and struct_type.parent_names:
         for p_name in struct_type.parent_names:
           p_type = self.symbol_table.lookup_type(p_name)
-          if isinstance(p_type, StructType) and "__init__" in p_type.methods:
-            if p_name not in parents_initialized:
-              self.error(
-                f"Constructor '__init__' of struct '{struct_type.name}' must "
-                f"initialize parent struct '{p_name}'.",
-                node=func_decl,
-              )
+          if (
+            isinstance(p_type, StructType)
+            and "__init__" in p_type.methods
+            and p_name not in parents_initialized
+          ):
+            self.error(
+              f"Constructor '__init__' of struct '{struct_type.name}' must "
+              f"initialize parent struct '{p_name}'.",
+              node=func_decl,
+            )
 
     # Define 'self' unless it is a static method
     if node.modifier != "static" and struct_type is not None:

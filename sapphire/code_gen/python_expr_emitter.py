@@ -458,25 +458,22 @@ class PythonExprMixin(_PythonTranspilerBase):
         self.emit(f", {self._lifted_clones[id(node)]}")
       else:
         self.emit(", lambda self: [")
-        assignments = []
-        for stmt in node.initializer_block:
-          if isinstance(stmt, AssignmentNode) and isinstance(
-            stmt.target, MemberAccessNode
-          ):
-            if (
-              isinstance(stmt.target.receiver, IdentifierNode)
-              and stmt.target.receiver.name == "self"
-            ):
-              assignments.append(stmt)
+        assignments = [
+          (stmt.target.member, stmt.expr)
+          for stmt in node.initializer_block
+          if isinstance(stmt, AssignmentNode)
+          and isinstance(stmt.target, MemberAccessNode)
+          and isinstance(stmt.target.receiver, IdentifierNode)
+          and stmt.target.receiver.name == "self"
+        ]
 
-        for idx, assign in enumerate(assignments):
+        for idx, (member, expr) in enumerate(assignments):
           if idx > 0:
             self.emit(", ")
           self.emit(
-            "_sp_builtins.setattr("
-            f"self, '{self._mangle_name(assign.target.member)}', "
+            f"_sp_builtins.setattr(self, '{self._mangle_name(member)}', "
           )
-          self.visit(assign.expr)
+          self.visit(expr)
           self.emit(")")
         self.emit("]")
     else:
@@ -500,25 +497,31 @@ class PythonExprMixin(_PythonTranspilerBase):
     inferred = self.get_inferred_type(node.expr)
     is_opt = isinstance(inferred, OptionalType)
     unwrapped = inferred.base_type if is_opt else inferred
-    if not is_opt and isinstance(unwrapped, StructType):
-      if unwrapped.has_custom_copy or (
-        unwrapped.name in self.structs_with_custom_copy
-        and self._is_local_struct_type(unwrapped)
-      ):
-        if self._is_plain_local_var(node.expr):
-          self.visit(node.expr)
-          self.emit(".__copy__()")
-        else:
-          self.emit("_sapphire_unwrap_read(")
-          self.visit(node.expr)
-          self.emit(").__copy__()")
-        return
+    if (
+      not is_opt
+      and isinstance(unwrapped, StructType)
+      and (
+        unwrapped.has_custom_copy
+        or (
+          unwrapped.name in self.structs_with_custom_copy
+          and self._is_local_struct_type(unwrapped)
+        )
+      )
+    ):
+      if self._is_plain_local_var(node.expr):
+        self.visit(node.expr)
+        self.emit(".__copy__()")
+      else:
+        self.emit("_sapphire_unwrap_read(")
+        self.visit(node.expr)
+        self.emit(").__copy__()")
+      return
     if not is_opt and isinstance(unwrapped, RefType):
       self.emit("_sapphire_copy(")
       self.visit(node.expr)
       self.emit(", _copy_refs=True)")
       return
-    kind, kind_t = self._classify_value_copy(node.expr)
+    kind, _kind_t = self._classify_value_copy(node.expr)
     if kind in ("SHALLOW_ARRAY", "SHALLOW_MAP"):
       if self._is_plain_local_var(node.expr):
         self.visit(node.expr)

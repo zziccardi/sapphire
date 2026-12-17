@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import shutil
 import statistics
@@ -23,17 +22,16 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import asdict, dataclass
+from pathlib import Path
 
-REPO_ROOT = os.path.abspath(
-  os.path.join(os.path.dirname(__file__), "..", "..")
-)
+REPO_ROOT = str(Path(__file__).resolve().parent.parent.parent)
 if REPO_ROOT not in sys.path:
   sys.path.insert(0, REPO_ROOT)
 
 from sapphire.code_gen.transpiler import transpile_file  # noqa: E402
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BenchmarkSpec:
   """Definition of a single Sapphire microbenchmark."""
 
@@ -373,7 +371,9 @@ export { run_bench }
   ),
   BenchmarkSpec(
     name="array_sort_lambda",
-    description="Hoisted non-capturing lambda + closure-free array.sort(by=...)",
+    description=(
+      "Hoisted non-capturing lambda + closure-free array.sort(by=...)"
+    ),
     source="""struct Entry {
   var y: int = 0;
   var x: int = 0;
@@ -388,7 +388,9 @@ func run_bench(): int {
     }
     entries.sort(
       by = (a: Entry, b: Entry) ->
-        a.y != b.y ? (a.y < b.y ? -1 : 1) : (a.x < b.x ? -1 : (a.x > b.x ? 1 : 0)),
+        a.y != b.y
+          ? (a.y < b.y ? -1 : 1)
+          : (a.x < b.x ? -1 : (a.x > b.x ? 1 : 0)),
       in_place = true);
     acc += entries[0].y + entries[15].x;
   }
@@ -447,7 +449,7 @@ export { run_bench }
 )
 
 
-@dataclass
+@dataclass(slots=True)
 class TargetResult:
   """Measured metrics for a single benchmark on one target backend."""
 
@@ -467,7 +469,7 @@ def _run_python_bench(
   driver = (
     "import json, sys, time\n"
     f"sys.path.insert(0, {mod_dir!r})\n"
-    f"sys.path.insert(0, {os.path.join(REPO_ROOT, 'sapphire', 'lib')!r})\n"
+    f"sys.path.insert(0, {str(Path(REPO_ROOT) / 'sapphire' / 'lib')!r})\n"
     f"import {mod_name} as m\n"
     "chk = m.run_bench()\n"
     "times = []\n"
@@ -490,7 +492,7 @@ def _run_python_bench(
 def _run_lua_bench(
   luajit_bin: str, mod_dir: str, mod_name: str, runs: int
 ) -> tuple[list[float], str]:
-  std_lib_dir = os.path.join(REPO_ROOT, "sapphire", "lib")
+  std_lib_dir = str(Path(REPO_ROOT) / "sapphire" / "lib")
   driver = (
     f"package.path = {mod_dir + '/?.lua;' + std_lib_dir + '/?.lua;'!r}"
     " .. package.path\n"
@@ -540,7 +542,7 @@ def _run_lua_bench(
 def _collect_luajit_traces(
   luajit_bin: str, mod_dir: str, mod_name: str
 ) -> tuple[int, int, dict[str, int]]:
-  std_lib_dir = os.path.join(REPO_ROOT, "sapphire", "lib")
+  std_lib_dir = str(Path(REPO_ROOT) / "sapphire" / "lib")
   driver = (
     f"package.path = {mod_dir + '/?.lua;' + std_lib_dir + '/?.lua;'!r}"
     " .. package.path\n"
@@ -582,22 +584,24 @@ def run_suite(
     shutil.which("luajit") or shutil.which("lua5.1") or shutil.which("lua")
   )
   if "lua" in targets and not luajit_bin:
-    raise RuntimeError("Neither 'luajit', 'lua5.1', nor 'lua' was found on PATH.")
+    raise RuntimeError(
+      "Neither 'luajit', 'lua5.1', nor 'lua' was found on PATH."
+    )
 
   results: dict[str, dict[str, TargetResult]] = {}
   with tempfile.TemporaryDirectory(prefix="sapphire_perf_") as tmp_dir:
     for spec in BENCHMARKS:
       if name_filter and name_filter not in spec.name:
         continue
-      sp_path = os.path.join(tmp_dir, f"{spec.name}.sp")
-      with open(sp_path, "w", encoding="utf-8") as f:
+      sp_path = str(Path(tmp_dir) / f"{spec.name}.sp")
+      with Path(sp_path).open("w", encoding="utf-8") as f:
         f.write(spec.source)
 
       bench_results: dict[str, TargetResult] = {}
       if "python" in targets:
-        py_path = os.path.join(tmp_dir, f"{spec.name}.py")
+        py_path = str(Path(tmp_dir) / f"{spec.name}.py")
         transpile_file(sp_path, py_path, target="python", quiet=True)
-        with open(py_path, encoding="utf-8") as f:
+        with Path(py_path).open(encoding="utf-8") as f:
           py_src = f.read()
         times, chk = _run_python_bench(tmp_dir, spec.name, runs)
         bench_results["python"] = TargetResult(
@@ -609,13 +613,13 @@ def run_suite(
         )
 
       if "lua" in targets and luajit_bin:
-        lua_path = os.path.join(tmp_dir, f"{spec.name}.lua")
+        lua_path = str(Path(tmp_dir) / f"{spec.name}.lua")
         transpile_file(sp_path, lua_path, target="lua", quiet=True)
-        with open(lua_path, encoding="utf-8") as f:
+        with Path(lua_path).open(encoding="utf-8") as f:
           lua_src = f.read()
         times, chk = _run_lua_bench(luajit_bin, tmp_dir, spec.name, runs)
         traces, aborts, reasons = (0, 0, {})
-        if collect_traces and "luajit" in os.path.basename(luajit_bin):
+        if collect_traces and "luajit" in Path(luajit_bin).name:
           traces, aborts, reasons = _collect_luajit_traces(
             luajit_bin, tmp_dir, spec.name
           )
@@ -804,7 +808,7 @@ def main(argv: list[str] | None = None) -> int:
   targets = ["python", "lua"] if args.target == "all" else [args.target]
   baseline = None
   if args.compare:
-    with open(args.compare, encoding="utf-8") as f:
+    with Path(args.compare).open(encoding="utf-8") as f:
       baseline = json.load(f)
 
   results = run_suite(
@@ -816,7 +820,7 @@ def main(argv: list[str] | None = None) -> int:
   payload = _serialize_results(results)
 
   if args.save_baseline:
-    with open(args.save_baseline, "w", encoding="utf-8") as f:
+    with Path(args.save_baseline).open("w", encoding="utf-8") as f:
       json.dump(payload, f, indent=2)
 
   if args.json:

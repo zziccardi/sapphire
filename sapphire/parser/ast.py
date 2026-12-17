@@ -5,9 +5,11 @@ They are used to represent the syntactic structure of Sapphire programs
 in a structured, easy-to-analyze form.
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from dataclasses import fields as dataclass_fields
-from typing import Any, Optional, Union
+from typing import Any, override
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,7 +39,7 @@ class SourceSpan:
       and self.start_column <= col < self.start_column + self.length
     )
 
-  def offset(self, line_offset: int, col_offset: int) -> "SourceSpan":
+  def offset(self, line_offset: int, col_offset: int) -> SourceSpan:
     """Returns a copy shifted by *line_offset* and (for line 1) *col_offset*."""
     new_start_col = (
       self.start_column + col_offset
@@ -121,9 +123,7 @@ class ASTNode:
     def _serialize(v: Any) -> Any:
       if isinstance(v, ASTNode):
         return v.to_dict()
-      elif isinstance(v, list):
-        return [_serialize(item) for item in v]
-      elif isinstance(v, tuple):
+      elif isinstance(v, list) or isinstance(v, tuple):
         return [_serialize(item) for item in v]
       elif isinstance(v, dict):
         return {k: _serialize(val) for k, val in v.items()}
@@ -142,6 +142,7 @@ class ASTNode:
       result[key] = _serialize(value)
     return result
 
+  @override
   def __repr__(self) -> str:
     return str(self.to_dict())
 
@@ -235,6 +236,7 @@ class DeclNode(ASTNode):
   is_monomorphized: bool = field(default=False, init=False, repr=False)
   comments: list[str] = field(default_factory=list, init=False, repr=False)
 
+  @override
   def _init_base_fields(self) -> None:
     ASTNode._init_base_fields(self)
     self.is_monomorphized = False
@@ -264,7 +266,7 @@ class ExportSpecifierNode(ASTNode):
 
   @property
   def exported_name(self) -> str:
-    return self.alias if self.alias else self.symbol
+    return self.alias or self.symbol
 
 
 @dataclass(eq=False, slots=True)
@@ -404,21 +406,21 @@ class FuncDeclNode(DeclNode):
   name: str
   parameters: list[ParameterNode]
   return_types: list[TypeNode]
-  body: Optional["BlockNode"]
+  body: BlockNode | None
   annotations: list[AnnotationNode]
   type_params: list[str]
-  base_initializers: list["CallNode"]
+  base_initializers: list[CallNode]
 
   def __init__(
     self,
     name: str,
     parameters: list[ParameterNode],
     return_types: TypeNode | list[TypeNode] | None = None,
-    body: Optional["BlockNode"] = None,
+    body: BlockNode | None = None,
     annotations: list[AnnotationNode] | None = None,
     return_type: TypeNode | None = None,
     type_params: list[str] | None = None,
-    base_initializers: list["CallNode"] | None = None,
+    base_initializers: list[CallNode] | None = None,
   ):
     self._init_base_fields()
     self.name = name
@@ -491,7 +493,7 @@ class TraitMemberNode(ASTNode):
   modifier: str | None
   annotations: list[AnnotationNode]
   type_params: list[str]
-  body: Optional["BlockNode"]
+  body: BlockNode | None
 
   def __init__(
     self,
@@ -502,7 +504,7 @@ class TraitMemberNode(ASTNode):
     return_type: TypeNode | None = None,
     annotations: list[AnnotationNode] | None = None,
     type_params: list[str] | None = None,
-    body: Optional["BlockNode"] = None,
+    body: BlockNode | None = None,
   ):
     self._init_base_fields()
     self.name = name
@@ -640,6 +642,7 @@ class VarDeclNode(StmtNode):
   def expr(self) -> ASTNode | None:
     return self.exprs[0] if self.exprs else None
 
+  @override
   def to_dict(self) -> dict[str, Any]:
     res = ASTNode.to_dict(self)
     res["name"] = self.name
@@ -697,6 +700,7 @@ class AssignmentNode(StmtNode):
   def expr(self) -> ASTNode:
     return self.exprs[0]
 
+  @override
   def to_dict(self) -> dict[str, Any]:
     res = ASTNode.to_dict(self)
     res["target"] = self.target.to_dict() if self.targets else None
@@ -739,6 +743,7 @@ class ReturnNode(StmtNode):
   def expr(self) -> ASTNode | None:
     return self.expressions[0] if self.expressions else None
 
+  @override
   def to_dict(self) -> dict[str, Any]:
     res = ASTNode.to_dict(self)
     res["expr"] = self.expr.to_dict() if self.expr is not None else None
@@ -773,6 +778,7 @@ class YieldNode(StmtNode):
   def expr(self) -> ASTNode | None:
     return self.expressions[0] if self.expressions else None
 
+  @override
   def to_dict(self) -> dict[str, Any]:
     res = ASTNode.to_dict(self)
     res["exprs"] = [e.to_dict() for e in self.expressions]
@@ -848,6 +854,7 @@ class HeaderBindingNode(ASTNode):
   def type_node(self) -> TypeNode | None:
     return self.type_nodes[0] if self.type_nodes else None
 
+  @override
   def to_dict(self) -> dict[str, Any]:
     res = ASTNode.to_dict(self)
     res["type_node"] = self.type_node.to_dict() if self.type_node else None
@@ -906,14 +913,14 @@ class IfNode(StmtNode):
   bindings: list[HeaderBindingNode]
   condition: ASTNode | None
   then_block: BlockNode | None
-  else_block: Union[BlockNode, "IfNode"] | None
+  else_block: BlockNode | IfNode | None
 
   def __init__(
     self,
     init_binding: HeaderBindingNode | None = None,
     condition: ASTNode | None = None,
     then_block: BlockNode | None = None,
-    else_block: Union[BlockNode, "IfNode"] | None = None,
+    else_block: BlockNode | IfNode | None = None,
     bindings: list[HeaderBindingNode] | None = None,
   ):
     self._init_base_fields()

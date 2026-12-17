@@ -5,7 +5,6 @@ formatting shared across the parser, semantic analyzer, and CLI. Terminal
 styling and CLI-specific presentation live in `src.cli.diagnostics`.
 """
 
-import os
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -14,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 
-@dataclass
+@dataclass(slots=True)
 class RelatedSpan:
   """Secondary source location providing context for a diagnostic."""
 
@@ -35,7 +34,7 @@ class RelatedSpan:
     }
 
 
-@dataclass
+@dataclass(slots=True)
 class Diagnostic:
   """Structured compiler or tooling diagnostic."""
 
@@ -73,7 +72,7 @@ def _read_file_lines_cached(
   """Reads and caches all lines of a source file keyed by (path, mtime, size).
   """
   del mtime_ns, size
-  with open(path_str, encoding="utf-8", errors="replace") as f:
+  with Path(path_str).open(encoding="utf-8", errors="replace") as f:
     return tuple(f.readlines())
 
 
@@ -205,7 +204,7 @@ def format_diagnostic(
 
   loc_parts = []
   if file_path:
-    loc_parts.append(os.path.basename(file_path))
+    loc_parts.append(Path(file_path).name)
   if line and line > 0:
     if column is not None and column >= 0:
       loc_parts.append(f"{line}:{column}")
@@ -230,7 +229,7 @@ def format_diagnostic(
     for rel in related:
       rel_loc_parts = []
       if rel.file_path:
-        rel_loc_parts.append(os.path.basename(rel.file_path))
+        rel_loc_parts.append(Path(rel.file_path).name)
       if rel.line and rel.line > 0:
         if rel.column is not None and rel.column >= 0:
           rel_loc_parts.append(f"{rel.line}:{rel.column}")

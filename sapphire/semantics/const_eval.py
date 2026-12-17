@@ -329,9 +329,7 @@ def _check_struct_init_const(
                 f"Default value of omitted field '{f_decl.name}' in struct "
                 f"'{node.struct_name}' is not a compile-time constant. {err}"
               )
-      for p in cur_st.parent_types:
-        if isinstance(p, StructType):
-          stack.append(p)
+      stack.extend(p for p in cur_st.parent_types if isinstance(p, StructType))
   return True, None
 
 

@@ -3351,7 +3351,7 @@ class TestSharedFixtures(unittest.TestCase):
       if hasattr(builtins, "host_counter"):
         delattr(builtins, "host_counter")
 
-  def _make_fixture_test(fixture_name: str):  # noqa: N805 — intentionally not cls
+  def _make_fixture_test(fixture_name: str):
     """Factory producing a test method for *fixture_name*."""
     def _test(self):
       fixture_path = _E2E_DIR / fixture_name

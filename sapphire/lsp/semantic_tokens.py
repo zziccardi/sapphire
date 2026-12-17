@@ -5,10 +5,10 @@ during the type-checking pass and converts them into the 5-integer delta-encoded
 format required
 by the Language Server Protocol.
 """
-
 import os
 from dataclasses import fields as dataclass_fields
-from typing import Any
+from pathlib import Path
+from typing import Any, override
 
 from sapphire.parser.ast import ASTNode, DeclNode, SourceSpan
 from sapphire.semantics.symbol_table import (
@@ -191,6 +191,7 @@ class SemanticTokensTypeChecker(TypeChecker):
     self._in_monomorphization: bool = False
     self._related_file_lines_cache: dict[str, list[str] | None] = {}
 
+  @override
   def visit(self, node: ASTNode | None) -> Any:
     old_node = self.current_node
     old_mono = self._in_monomorphization
@@ -206,6 +207,7 @@ class SemanticTokensTypeChecker(TypeChecker):
       self.current_node = old_node
       self._in_monomorphization = old_mono
 
+  @override
   def generic_visit(self, node: ASTNode | None) -> Any:
     # Safely traverse sub-nodes for semantic token generation without raising
     # NotImplementedError
@@ -233,9 +235,9 @@ class SemanticTokensTypeChecker(TypeChecker):
   ) -> list[str] | None:
     if rel_file_path is None:
       return doc_lines
-    norm_rel = os.path.normcase(os.path.abspath(rel_file_path))
+    norm_rel = os.path.normcase(str(Path(rel_file_path).resolve()))
     if self.source_file_path is not None and norm_rel == os.path.normcase(
-      os.path.abspath(self.source_file_path)
+      str(Path(self.source_file_path).resolve())
     ):
       return doc_lines
     if norm_rel in self._related_file_lines_cache:
@@ -243,12 +245,12 @@ class SemanticTokensTypeChecker(TypeChecker):
     overrides = getattr(self, "source_overrides", None)
     if isinstance(overrides, dict):
       for path_key, text in overrides.items():
-        if os.path.normcase(os.path.abspath(path_key)) == norm_rel:
+        if os.path.normcase(str(Path(path_key).resolve())) == norm_rel:
           lines = text.splitlines()
           self._related_file_lines_cache[norm_rel] = lines
           return lines
     try:
-      with open(rel_file_path, encoding="utf-8") as fh:
+      with Path(rel_file_path).open(encoding="utf-8") as fh:
         lines = fh.read().splitlines()
     except OSError:
       lines = None
@@ -321,6 +323,7 @@ class SemanticTokensTypeChecker(TypeChecker):
       entry["related"] = rel_entries
     return target_node, entry
 
+  @override
   def error(
     self,
     message: str,
@@ -344,6 +347,7 @@ class SemanticTokensTypeChecker(TypeChecker):
     )
     self.lsp_errors.append(lsp_diag)
 
+  @override
   def warning(
     self,
     message: str,
@@ -396,7 +400,7 @@ class SemanticTokensTypeChecker(TypeChecker):
     super().visit_ProgramNode(node)
 
   def visit_ImportStmtNode(self, node) -> None:
-    alias_name = node.alias if node.alias else node.path.split(".")[-1]
+    alias_name = node.alias or node.path.split(".")[-1]
     sym = self.symbol_table.lookup(alias_name)
     if sym:
       self.node_types[node] = sym.symbol_type
@@ -767,9 +771,7 @@ class SemanticTokensTypeChecker(TypeChecker):
       elif isinstance(res, FunctionType):
         token_type = "method"
     elif isinstance(unwrapped_recv, TraitType):
-      if node.member in unwrapped_recv.methods:
-        token_type = "method"
-      elif isinstance(res, FunctionType):
+      if node.member in unwrapped_recv.methods or isinstance(res, FunctionType):
         token_type = "method"
     elif isinstance(res, FunctionType) and not isinstance(
       unwrapped_recv, ModuleType

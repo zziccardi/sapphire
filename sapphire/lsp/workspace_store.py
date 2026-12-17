@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from typing import Any, TypeVar
+from typing import Any, override
 from urllib.parse import unquote
 
 from pygls.uris import from_fs_path, to_fs_path
 
 from sapphire.parser.ast import ProgramNode
-
-_V = TypeVar("_V")
 
 
 def normalize_uri(uri: str) -> str:
@@ -30,35 +28,43 @@ def normalize_uri(uri: str) -> str:
   return uri
 
 
-class NormalizedUriDict(dict[str, _V]):
+class NormalizedUriDict[V](dict[str, V]):
   """Dictionary keyed by canonicalized document URIs."""
 
-  def __getitem__(self, key: str) -> _V:
+  @override
+  def __getitem__(self, key: str) -> V:
     return super().__getitem__(normalize_uri(key))
 
-  def __setitem__(self, key: str, value: _V) -> None:
+  @override
+  def __setitem__(self, key: str, value: V) -> None:
     super().__setitem__(normalize_uri(key), value)
 
+  @override
   def __delitem__(self, key: str) -> None:
     super().__delitem__(normalize_uri(key))
 
+  @override
   def __contains__(self, key: object) -> bool:
     if isinstance(key, str):
       return super().__contains__(normalize_uri(key))
     return False
 
+  @override
   def get(self, key: str, default: Any = None) -> Any:
     return super().get(normalize_uri(key), default)
 
+  @override
   def pop(self, key: str, *args: Any) -> Any:
     return super().pop(normalize_uri(key), *args)
 
+  @override
   def setdefault(self, key: str, default: Any = None) -> Any:
     return super().setdefault(normalize_uri(key), default)
 
-  def update(self, other: Any = (), /, **kwargs: _V) -> None:
+  @override
+  def update(self, other: Any = (), /, **kwargs: V) -> None:
     if hasattr(other, "keys"):
-      for k in other.keys():
+      for k in other:
         self[k] = other[k]
     else:
       for k, v in other:

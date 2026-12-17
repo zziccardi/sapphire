@@ -121,6 +121,16 @@ When modifying `grammar/Sapphire.g4`:
     can be `false`/`nil`, avoid Lua 5.3+ `math.type` or `//`, and add `+ 0`
     on both branches of integer-returning helpers to normalize `-0.0`.
 
+* **Code quality & maintainability**:
+  * Keep new helpers ≤ 80 LOC and `visit_*` visitors ≤ 120 LOC; stay within
+    Ruff `C901` and `tools/code_quality_test.py` ceilings.
+  * Annotate subclass overrides (`BaseTranspiler` backends, `ASTBuilder`) with
+    `@typing.override`, use `@dataclass(slots=True)`, and prefer shared AST
+    walkers or `match`/`case` over new ad-hoc `isinstance` chains.
+  * Document cross-pass and backend-lowering invariants with concise "why, not
+    what" inline comments and update `docs/compiler.md` when runtime lowering
+    changes.
+
 ## 4. Standard library (`sapphire/lib/std/`)
 
 * Fallible APIs returning `T?` or `bool` must return `None`/`nil`/`false` on

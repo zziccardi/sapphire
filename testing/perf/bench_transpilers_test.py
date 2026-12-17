@@ -178,7 +178,7 @@ class TestBenchTranspilersMarkdown(unittest.TestCase):
       patch.object(bt, "transpile_file"),
       patch.object(bt, "_run_python_bench", return_value=([1.0], "100")),
       patch.object(bt, "_run_lua_bench", return_value=([0.5], "999")),
-      patch("builtins.open", unittest.mock.mock_open(read_data="code\n")),
+      patch("pathlib.Path.open", unittest.mock.mock_open(read_data="code\n")),
     ):
       with self.assertRaises(AssertionError):
         bt.run_suite(

@@ -1,5 +1,6 @@
 """Ownership, move, borrow, aliasing, and mutability semantic tests."""
 
+import contextlib
 import unittest
 
 from antlr4 import CommonTokenStream, InputStream
@@ -2285,10 +2286,8 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
       ).program()
       ast = ASTBuilder().visit(tree)
       checker = TypeChecker(source_file_path="test.sp", source_content=src)
-      try:
+      with contextlib.suppress(SemanticError):
         checker.check(ast)
-      except SemanticError:
-        pass
       return checker
 
     # 1. Scoped local borrow freeze names holder variable and last-use line (no unwrap/loop hint).
@@ -2401,10 +2400,8 @@ func gen(): Coroutine<int> {
       self.assertEqual(parser.getNumberOfSyntaxErrors(), 0)
       ast = ASTBuilder().visit(tree)
       checker = TypeChecker(source_file_path="test.sp", source_content=code)
-      try:
+      with contextlib.suppress(SemanticError):
         checker.check(ast)
-      except SemanticError:
-        pass
       return checker
 
     # 1. Local borrow freeze emits related spans for borrow creation & last use.

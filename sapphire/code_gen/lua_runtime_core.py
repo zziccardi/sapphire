@@ -1,4 +1,14 @@
-"""Core Lua 5.1 runtime preamble: loader, sentinels, CoW, proto, Arena."""
+"""Core Lua 5.1 runtime preamble: loader, sentinels, CoW, proto, Arena.
+
+Key invariants preserved by this embedded Lua runtime:
+- `_G._SP_RT` singleton: shared across all modules so LuaJIT sees identical
+  function prototypes and never re-allocates closures per `require`.
+- `_SP_RT._SP_NONE` sentinel: represents Sapphire `none` inside Lua arrays,
+  maps, and proto overrides because raw `nil` creates Lua table holes (`#t`).
+- Lua 5.1 compatibility: avoids Lua 5.3+ `math.type`/`//`, normalizes `-0.0`
+  with `+ 0` in integer helpers, and uses `rawget`/`rawset` for own-table
+  lifecycle flags (`_sapphire_disposed_`, `_arena_owners`).
+"""
 
 _LUA_RUNTIME_CORE = """-- Sapphire Lua 5.1 Runtime Header
 -- Reuse a VM-wide _G._SP_RT singleton when already initialized so separate

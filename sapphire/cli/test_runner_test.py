@@ -433,7 +433,7 @@ impl t.TestCase for NoneKindTest {
 }
 """)
     ast = parse_ast(none_sp)
-    standalone, suites = discover_tests(ast)
+    _standalone, _suites = discover_tests(ast)
     transpile_file(none_sp, target="python", test_mode=True, quiet=True)
 
     # Use a helper to test the formatting logic directly
@@ -453,7 +453,7 @@ _SP_LINE_MAP = {}
     buf4 = io.StringIO()
     with redirect_stdout(buf4):
       with patch("sapphire.cli.test_runner.transpile_file", return_value=patched_py2):
-        passed4, failed4, _ = run_tests_python(
+        _passed4, failed4, _ = run_tests_python(
             none_sp, [], {"NoneKindTest": ["test_none_fail"]}
         )
     out4 = buf4.getvalue()
@@ -506,7 +506,7 @@ func test_bare_fail() {
     buf = io.StringIO()
     with redirect_stdout(buf):
       with patch("sapphire.cli.test_runner.transpile_file", return_value=patched_py):
-        passed, failed, _ = run_tests_python(bare_sp, standalone, suites)
+        _passed, failed, _ = run_tests_python(bare_sp, standalone, suites)
     out = buf.getvalue()
 
     self.assertIn("[ FAIL ] test_bare_fail (test_bare.sp)", out)
@@ -516,10 +516,10 @@ func test_bare_fail() {
   def test_find_lua_binary_fallbacks(self):
     from sapphire.cli.test_runner import find_lua_binary
     with patch("shutil.which", return_value=None):
-      with patch("os.path.isfile", return_value=True), patch("os.access", return_value=True):
+      with patch("pathlib.Path.is_file", return_value=True), patch("os.access", return_value=True):
         self.assertEqual(find_lua_binary(), "/opt/homebrew/bin/luajit")
 
-      with patch("os.path.isfile", return_value=False):
+      with patch("pathlib.Path.is_file", return_value=False):
         self.assertIsNone(find_lua_binary())
 
   def test_lua_runner_process_error_without_output(self):
@@ -570,7 +570,7 @@ func test_bare_fail() {
         f.write("import lib.love2d.graphics;\nimport std.testing;\n@test\nfunc test_graphics() {\n  let m = graphics.get_mode();\n  testing.assert_eq(m as int, 0);\n}\n")
 
       with suppress_output():
-        passed, failed, logs = run_tests_lua(util_test_sp, ["test_graphics"], {})
+        passed, failed, _logs = run_tests_lua(util_test_sp, ["test_graphics"], {})
       self.assertEqual(passed, 1)
       self.assertEqual(failed, 0)
     finally:

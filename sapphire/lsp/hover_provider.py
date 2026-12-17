@@ -185,6 +185,71 @@ class HoverProvider:
 
     return node, node_type
 
+  @staticmethod
+  def _classify_symbol_category(sym: Any) -> str:
+    """Maps a symbol table entry to its hover display category."""
+    match sym:
+      case VariableSymbol(is_parameter=is_param):
+        return "parameter" if is_param else "variable"
+      case FunctionSymbol():
+        return "function"
+      case StructSymbol():
+        return "struct"
+      case EnumSymbol():
+        return "enum"
+      case TraitSymbol():
+        return "trait"
+      case _:
+        return "symbol"
+
+  @staticmethod
+  def _classify_type_category(node_type: Any, default: str = "symbol") -> str:
+    """Maps a Sapphire Type instance to its hover display category."""
+    match node_type:
+      case StructType(is_prototype=is_proto):
+        return "proto" if is_proto else "struct"
+      case EnumType():
+        return "enum"
+      case TraitType():
+        return "trait"
+      case FunctionType():
+        return "function"
+      case _:
+        return default
+
+  @classmethod
+  def _classify_identifier_hover(
+    cls, ls: Any, uri: str, name: str, line: int
+  ) -> str:
+    """Classifies a hovered identifier, prioritizing locals over globals."""
+    # Check local declarations first so locals/params shadowing globals are
+    # not misclassified as global functions, structs, or enums.
+    ast = ls.ast_cache.get(uri)
+    local_decl = find_local_decl(ast, name, line) if ast is not None else None
+    if isinstance(local_decl, ParameterNode):
+      return "parameter"
+    if local_decl is not None:
+      return "variable"
+    if uri in ls.symbol_table_cache:
+      return cls._classify_symbol_category(
+        ls.symbol_table_cache[uri].lookup(name)
+      )
+    return "symbol"
+
+  @classmethod
+  def _classify_member_hover(
+    cls, node: MemberAccessNode, node_type: Any, node_types: Any
+  ) -> str:
+    """Classifies a hovered member access (export, enum, method, or field)."""
+    receiver_type = node_types.get(node.receiver)
+    match receiver_type:
+      case ModuleType():
+        return cls._classify_type_category(node_type, default="variable")
+      case EnumType():
+        return "enum member"
+      case _:
+        return "method" if isinstance(node_type, FunctionType) else "property"
+
   @classmethod
   def _classify_hover_node(
     cls,
@@ -200,120 +265,73 @@ class HoverProvider:
     node_name = ""
     category = "symbol"
 
-    if isinstance(node, IdentifierNode):
-      node_name = node.name
-      # Check local declarations first so locals/params shadowing globals are
-      # not misclassified as global functions, structs, or enums.
-      ast = ls.ast_cache.get(uri)
-      local_decl = (
-        find_local_decl(ast, node.name, line) if ast is not None else None
-      )
-      if isinstance(local_decl, ParameterNode):
-        category = "parameter"
-      elif local_decl is not None:
+    match node:
+      case IdentifierNode(name=name):
+        node_name = name
+        category = cls._classify_identifier_hover(ls, uri, name, line)
+      case MemberAccessNode(member=member):
+        node_name = member
+        category = cls._classify_member_hover(node, node_type, node_types)
+      case StructDeclNode(name=name, is_prototype=is_proto):
+        node_name, category = name, ("proto" if is_proto else "struct")
+      case EnumDeclNode(name=name):
+        node_name, category = name, "enum"
+      case EnumMemberNode(name=name):
+        node_name, category = name, "enum member"
+      case TraitDeclNode(name=name):
+        node_name, category = name, "trait"
+      case ImplBlockNode():
+        t_span = node.trait_name_span
+        s_span = node.struct_name_span
+        if (
+          node.trait_name and t_span is not None and t_span.contains(line, col)
+        ):
+          node_name, category = node.trait_name, "trait"
+        elif s_span is None or s_span.contains(line, col):
+          node_name = node.struct_name
+          sym_table = ls.symbol_table_cache.get(uri)
+          st = (
+            sym_table.lookup_type(node.struct_name)
+            if sym_table is not None
+            else None
+          )
+          category = (
+            "proto"
+            if isinstance(st, StructType) and st.is_prototype
+            else "struct"
+          )
+      case ParameterNode(name=name):
+        category, node_name = "parameter", name
+      case StructFieldNode(name=name):
+        category, node_name = "property", name
+      case TraitMemberNode(name=name):
+        category, node_name = "method", name
+      case VarDeclNode():
+        is_extern = any(a.name == "extern" for a in node.annotations)
+        category = "extern variable" if is_extern else "variable"
+        node_name = cls._match_binding_name(node, line, col) or node.name
+      case FuncDeclNode(name=name):
+        is_export = any(a.name == "export" for a in node.annotations)
+        category = "exported function" if is_export else "function"
+        node_name = name
+      case HeaderBindingNode():
         category = "variable"
-      elif uri in ls.symbol_table_cache:
-        sym = ls.symbol_table_cache[uri].lookup(node.name)
-        if isinstance(sym, VariableSymbol):
-          category = "parameter" if sym.is_parameter else "variable"
-        elif isinstance(sym, FunctionSymbol):
-          category = "function"
-        elif isinstance(sym, StructSymbol):
-          category = "struct"
-        elif isinstance(sym, EnumSymbol):
-          category = "enum"
-        elif isinstance(sym, TraitSymbol):
-          category = "trait"
-    elif isinstance(node, MemberAccessNode):
-      node_name = node.member
-      receiver_type = node_types.get(node.receiver)
-      if isinstance(receiver_type, ModuleType):
-        if isinstance(node_type, FunctionType):
-          category = "function"
-        elif isinstance(node_type, StructType):
-          category = "struct"
-        elif isinstance(node_type, EnumType):
-          category = "enum"
-        elif isinstance(node_type, TraitType):
-          category = "trait"
+        node_name = cls._match_binding_name(node, line, col) or node.let_name
+      case ForNode():
+        category = "variable"
+        if (
+          node.key_var is not None
+          and node.key_var_span is not None
+          and node.key_var_span.contains(line, col)
+        ):
+          node_name = node.key_var
         else:
-          category = "variable"
-      elif isinstance(receiver_type, EnumType):
-        category = "enum member"
-      elif isinstance(node_type, FunctionType):
-        category = "method"
-      else:
-        category = "property"
-    elif isinstance(node, StructDeclNode):
-      node_name = node.name
-      category = "proto" if node.is_prototype else "struct"
-    elif isinstance(node, EnumDeclNode):
-      node_name = node.name
-      category = "enum"
-    elif isinstance(node, EnumMemberNode):
-      node_name = node.name
-      category = "enum member"
-    elif isinstance(node, TraitDeclNode):
-      node_name = node.name
-      category = "trait"
-    elif isinstance(node, ImplBlockNode):
-      t_span = node.trait_name_span
-      s_span = node.struct_name_span
-      if node.trait_name and t_span is not None and t_span.contains(line, col):
-        node_name = node.trait_name
-        category = "trait"
-      elif s_span is None or s_span.contains(line, col):
-        node_name = node.struct_name
-        sym_table = ls.symbol_table_cache.get(uri)
-        st = (
-          sym_table.lookup_type(node.struct_name)
-          if sym_table is not None
-          else None
-        )
-        category = (
-          "proto"
-          if isinstance(st, StructType) and st.is_prototype
-          else "struct"
-        )
-    elif isinstance(node, ParameterNode):
-      category, node_name = "parameter", node.name
-    elif isinstance(node, StructFieldNode):
-      category, node_name = "property", node.name
-    elif isinstance(node, TraitMemberNode):
-      category, node_name = "method", node.name
-    elif isinstance(node, VarDeclNode):
-      is_extern = any(a.name == "extern" for a in node.annotations)
-      category = "extern variable" if is_extern else "variable"
-      node_name = cls._match_binding_name(node, line, col) or node.name
-    elif isinstance(node, FuncDeclNode):
-      is_export = any(a.name == "export" for a in node.annotations)
-      category = "exported function" if is_export else "function"
-      node_name = node.name
-    elif isinstance(node, HeaderBindingNode):
-      category = "variable"
-      node_name = cls._match_binding_name(node, line, col) or node.let_name
-    elif isinstance(node, ForNode):
-      category = "variable"
-      if (
-        node.key_var is not None
-        and node.key_var_span is not None
-        and node.key_var_span.contains(line, col)
-      ):
-        node_name = node.key_var
-      else:
-        node_name = node.val_var or node.loop_var
-    elif isinstance(node, BasicTypeNode):
-      node_name = node.name
+          node_name = node.val_var or node.loop_var
+      case BasicTypeNode(name=name):
+        node_name = name
 
     if category == "symbol" and node_type:
-      if isinstance(node_type, StructType):
-        category = "proto" if node_type.is_prototype else "struct"
-      elif isinstance(node_type, EnumType):
-        category = "enum"
-      elif isinstance(node_type, TraitType):
-        category = "trait"
-      elif isinstance(node_type, FunctionType):
-        category = "function"
+      category = cls._classify_type_category(node_type)
 
     return node_name, category
 
@@ -382,7 +400,7 @@ class HoverProvider:
         params_lines.append("- `self`")
       else:
         params_lines.append(
-          f"- `{mut_str}{p_name}: {str(p_type)}{default_str}`"
+          f"- `{mut_str}{p_name}: {p_type!s}{default_str}`"
         )
 
     params_section = "\n".join(params_lines)
@@ -391,7 +409,7 @@ class HoverProvider:
       markdown_text += f"\nParameters:\n{params_section}\n"
     else:
       markdown_text += "\nParameters: none\n"
-    markdown_text += f"\nReturns: `{str(node_type.return_type)}`"
+    markdown_text += f"\nReturns: `{node_type.return_type!s}`"
     if node_type.comments:
       markdown_text += f"\n\n{node_type.comments}"
     return markdown_text

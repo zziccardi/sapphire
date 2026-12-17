@@ -340,7 +340,7 @@ class SignatureProvider:
 
     if receiver_type is None and node_types:
       min_dist = float("inf")
-      for node in node_types.keys():
+      for node in node_types:
         if (
           isinstance(node, (VarDeclNode, HeaderBindingNode))
           and root_name in node.binding_types

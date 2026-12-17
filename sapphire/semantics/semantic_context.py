@@ -192,7 +192,8 @@ class SemanticContext:
       StructInitializerNode, StructInitializerPlan
     ] = {}
     self.closure_captures: dict[LambdaNode, ClosureCaptures] = {}
-    self.clone_self_arena_deps: dict[CloneNode, list[tuple[str, int, Any]]] = {}
+    self.clone_self_arena_deps: dict[CloneNode, list[Any]] = {}
+    self.yield_arena_deps: dict[ASTNode, list[Any]] = {}
     self.stack_borrow_symbols: dict[ASTNode, set[str]] = {}
     self.exhaustive_matches: set[MatchExprNode] = set()
     self.canonical_struct_fields: dict[

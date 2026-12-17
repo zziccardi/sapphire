@@ -126,7 +126,9 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_slice_positive_and_negative": "bcd:ef",
         "test_string_compound_concat_assign": "a-b:c!",
         "test_fstring_collections": "[1, 2, 3]|[]|[[1, 2], []]|{'a': 7}",
-        "test_starts_with_and_ends_with": "true,true,false,false,true,true,true",
+        "test_starts_with_and_ends_with": (
+            "true,true,false,false,true,true,true"
+        ),
     },
     "arrays_test.sp": {
         "test_array_indexing": 20,
@@ -167,7 +169,9 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_proto_shadowing": 250,
         "test_live_proto_mutation": 30,
         "test_nested_struct_cow_isolation": 409920,
-        "test_proto_trait_impl_in_struct_arena_map_with_if_var_dispatch": 132020,
+        "test_proto_trait_impl_in_struct_arena_map_with_if_var_dispatch": (
+            132020
+        ),
         "test_proto_static_factory_and_clone": 604012,
     },
     "structs_and_methods_test.sp": {
@@ -313,7 +317,9 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_escaping_closure_copyable_captures": "go:0",
         "test_readonly_global_and_method_with_hof": 160,
         "test_same_scope_destructorless_arena_order": 77,
-        "test_stored_coroutine_with_immutable_string_param": "Nova:25|Nova:done",
+        "test_stored_coroutine_with_immutable_string_param": (
+            "Nova:25|Nova:done"
+        ),
     },
     "codegen_parity_test.sp": {
         "test_struct_init_var_param_and_base_chain": 111616,

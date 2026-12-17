@@ -1,0 +1,382 @@
+"""Automated architectural & code-quality guardrails for the Sapphire codebase.
+
+Enforces five invariants across non-generated production Python files under
+`sapphire/`, `tools/`, and `testing/` using a strictly-shrinking baseline
+(`tools/code_quality_baseline.json`):
+
+1. Module size ceiling (<= 1,100 LOC; soft target 1,000 LOC), with permanent
+   exemptions only for declarative schema/runtime templates.
+2. Function size ceiling (<= 80 LOC helpers, <= 120 LOC `visit_*` visitors).
+3. Inline "why" comment coverage on nontrivial functions (LOC >= 60 & CC >= 12
+   must contain >= 1 non-directive inline `#` comment).
+4. Slotted dataclass invariant (all `@dataclass` in `sapphire/` use
+   `slots=True`).
+5. Mega ad-hoc AST-walker guard (functions inspecting >= 12 distinct concrete
+   `*Node` classes via `isinstance` instead of a shared walker or `match`).
+
+Run `python tools/code_quality_test.py --update-baseline` after refactoring
+legacy hotspots to shrink `tools/code_quality_baseline.json`.
+"""
+
+from __future__ import annotations
+
+import ast
+import io
+import json
+import sys
+import tokenize
+import unittest
+from dataclasses import dataclass
+from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_BASELINE_PATH = Path(__file__).resolve().parent / "code_quality_baseline.json"
+_SCAN_ROOTS = ("sapphire", "tools", "testing")
+
+# Pure declarative schema or embedded target-language runtime templates that
+# intentionally live in a single canonical file.
+EXEMPT_MODULE_LOC_FILES: frozenset[str] = frozenset(
+  {
+    "sapphire/parser/ast.py",
+    "sapphire/code_gen/python_runtime.py",
+    "sapphire/code_gen/lua_runtime_collections.py",
+  }
+)
+
+MODULE_LOC_HARD_LIMIT = 1100
+MODULE_LOC_SOFT_LIMIT = 1000
+HELPER_FUNC_LOC_LIMIT = 80
+VISITOR_FUNC_LOC_LIMIT = 120
+COMMENT_MIN_LOC = 60
+COMMENT_MIN_CC = 12
+MEGA_WALKER_NODE_LIMIT = 12
+
+_ABSTRACT_NODE_BASES = frozenset(
+  {"ASTNode", "DeclNode", "ExprNode", "StmtNode", "TypeNode"}
+)
+_DIRECTIVE_PREFIXES = ("noqa", "type:", "pyright:", "pragma:")
+
+
+@dataclass(frozen=True, slots=True)
+class FunctionMetrics:
+  """AST and comment metrics for a single Python function or method."""
+
+  qualname: str
+  lines: int
+  complexity: int
+  inline_comments: int
+  isinstance_node_types: int
+  is_visitor: bool
+
+
+def iter_production_files(repo_root: Path = _REPO_ROOT) -> list[Path]:
+  """Returns sorted non-generated, non-test Python files under scan roots."""
+  files: list[Path] = []
+  for root_name in _SCAN_ROOTS:
+    base = repo_root / root_name
+    if not base.exists():
+      continue
+    for path in sorted(base.rglob("*.py")):
+      rel = path.relative_to(repo_root).as_posix()
+      if rel.startswith("sapphire/parser/gen/"):
+        continue
+      if path.name.endswith("_test.py"):
+        continue
+      files.append(path)
+  return files
+
+
+def _is_non_directive_comment(comment_text: str) -> bool:
+  """Returns True when a `#` comment explains logic rather than tool flags."""
+  body = comment_text.lstrip("#").strip().lower()
+  if not body:
+    return False
+  return not body.startswith(_DIRECTIVE_PREFIXES)
+
+
+def _extract_comment_lines(source: str) -> set[int]:
+  """Returns 1-based line numbers containing non-directive inline comments."""
+  lines: set[int] = set()
+  reader = io.BytesIO(source.encode("utf-8")).readline
+  for tok in tokenize.tokenize(reader):
+    if tok.type == tokenize.COMMENT and _is_non_directive_comment(tok.string):
+      lines.add(tok.start[0])
+  return lines
+
+
+def _cyclomatic_complexity(node: ast.AST) -> int:
+  """Computes McCabe-style cyclomatic complexity for a function AST node."""
+  cc = 1
+  for child in ast.walk(node):
+    if isinstance(
+      child,
+      ast.If
+      | ast.While
+      | ast.For
+      | ast.AsyncFor
+      | ast.ExceptHandler
+      | ast.With
+      | ast.AsyncWith
+      | ast.IfExp,
+    ):
+      cc += 1
+    elif isinstance(child, ast.BoolOp):
+      cc += len(child.values) - 1
+    elif isinstance(child, ast.comprehension):
+      cc += 1 + len(child.ifs)
+    elif isinstance(child, ast.Match):
+      cc += len(child.cases)
+  return cc
+
+
+def _count_isinstance_node_types(node: ast.AST) -> int:
+  """Counts distinct concrete `*Node` names checked via `isinstance`."""
+  names: set[str] = set()
+  for child in ast.walk(node):
+    if (
+      isinstance(child, ast.Call)
+      and isinstance(child.func, ast.Name)
+      and child.func.id == "isinstance"
+      and len(child.args) >= 2
+    ):
+      for sub in ast.walk(child.args[1]):
+        if (
+          isinstance(sub, ast.Name)
+          and sub.id.endswith("Node")
+          and sub.id not in _ABSTRACT_NODE_BASES
+        ):
+          names.add(sub.id)
+  return len(names)
+
+
+def analyze_source(
+  source: str, rel_path: str
+) -> tuple[int, list[FunctionMetrics], list[str]]:
+  """Analyzes a Python source string and returns module/function metrics.
+
+  Returns `(total_loc, function_metrics, unslotted_dataclass_names)`.
+  """
+  total_loc = len(source.splitlines())
+  tree = ast.parse(source, filename=rel_path)
+  comment_lines = _extract_comment_lines(source)
+  functions: list[FunctionMetrics] = []
+  unslotted_dataclasses: list[str] = []
+
+  def _walk(body: list[ast.stmt], prefix: str) -> None:
+    seen_counts: dict[str, int] = {}
+    for stmt in body:
+      if isinstance(stmt, ast.ClassDef):
+        qual = f"{prefix}.{stmt.name}" if prefix else stmt.name
+        if rel_path.startswith("sapphire/"):
+          for dec in stmt.decorator_list:
+            dec_src = ast.unparse(dec)
+            if "dataclass" in dec_src and "slots=True" not in dec_src:
+              unslotted_dataclasses.append(qual)
+        _walk(stmt.body, qual)
+      elif isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
+        base_qual = f"{prefix}.{stmt.name}" if prefix else stmt.name
+        idx = seen_counts.get(base_qual, 0)
+        seen_counts[base_qual] = idx + 1
+        qual = base_qual if idx == 0 else f"{base_qual}#{idx}"
+        start = stmt.lineno
+        end = stmt.end_lineno or start
+        lines = end - start + 1
+        c_in = sum(1 for ln in comment_lines if start <= ln <= end)
+        functions.append(
+          FunctionMetrics(
+            qualname=qual,
+            lines=lines,
+            complexity=_cyclomatic_complexity(stmt),
+            inline_comments=c_in,
+            isinstance_node_types=_count_isinstance_node_types(stmt),
+            is_visitor=stmt.name.startswith("visit_"),
+          )
+        )
+        _walk(stmt.body, qual)
+
+  _walk(tree.body, "")
+  return total_loc, functions, unslotted_dataclasses
+
+
+def collect_repo_violations(repo_root: Path = _REPO_ROOT) -> dict[str, object]:
+  """Scans production files and returns current metrics exceeding limits."""
+  module_loc: dict[str, int] = {}
+  function_loc: dict[str, int] = {}
+  undocumented_complex: list[str] = []
+  mega_ast_walkers: dict[str, int] = {}
+  unslotted_dataclasses: list[str] = []
+
+  for path in iter_production_files(repo_root):
+    rel = path.relative_to(repo_root).as_posix()
+    source = path.read_text(encoding="utf-8")
+    loc, funcs, unslotted = analyze_source(source, rel)
+
+    if rel not in EXEMPT_MODULE_LOC_FILES and loc > MODULE_LOC_HARD_LIMIT:
+      module_loc[rel] = loc
+
+    for cls_name in unslotted:
+      unslotted_dataclasses.append(f"{rel}:{cls_name}")
+
+    for fn in funcs:
+      key = f"{rel}:{fn.qualname}"
+      limit = VISITOR_FUNC_LOC_LIMIT if fn.is_visitor else HELPER_FUNC_LOC_LIMIT
+      if fn.lines > limit:
+        function_loc[key] = fn.lines
+      if (
+        fn.lines >= COMMENT_MIN_LOC
+        and fn.complexity >= COMMENT_MIN_CC
+        and fn.inline_comments == 0
+      ):
+        undocumented_complex.append(key)
+      if fn.isinstance_node_types >= MEGA_WALKER_NODE_LIMIT:
+        mega_ast_walkers[key] = fn.isinstance_node_types
+
+  return {
+    "module_loc": dict(sorted(module_loc.items())),
+    "function_loc": dict(sorted(function_loc.items())),
+    "undocumented_complex": sorted(undocumented_complex),
+    "mega_ast_walkers": dict(sorted(mega_ast_walkers.items())),
+    "unslotted_dataclasses": sorted(unslotted_dataclasses),
+  }
+
+
+def compare_against_baseline(
+  current: dict[str, object], baseline: dict[str, object]
+) -> list[str]:
+  """Compares live scan results against a shrinking baseline.
+
+  Returns a list of human-readable failure messages (empty when clean).
+  """
+  failures: list[str] = []
+
+  unslotted = current.get("unslotted_dataclasses", [])
+  assert isinstance(unslotted, list)
+  for entry in unslotted:
+    failures.append(f"Dataclass missing slots=True: {entry}")
+
+  # Check numeric-budget maps (module_loc, function_loc, mega_ast_walkers).
+  for section, label in (
+    ("module_loc", "Module LOC"),
+    ("function_loc", "Function LOC"),
+    ("mega_ast_walkers", "Ad-hoc AST walker node count"),
+  ):
+    cur_map = current.get(section, {})
+    base_map = baseline.get(section, {})
+    assert isinstance(cur_map, dict) and isinstance(base_map, dict)
+    for key, val in cur_map.items():
+      if key not in base_map:
+        failures.append(f"New {label} violation: {key} ({val})")
+      elif val > base_map[key]:
+        failures.append(
+          f"{label} regressed for {key}: {val} > baseline {base_map[key]}"
+        )
+    for key in base_map:
+      if key not in cur_map:
+        failures.append(
+          f"Stale {label} baseline entry (remove from "
+          f"tools/code_quality_baseline.json): {key}"
+        )
+
+  # Check undocumented complex functions set.
+  cur_undoc = set(current.get("undocumented_complex", []))  # type: ignore[arg-type]
+  base_undoc = set(baseline.get("undocumented_complex", []))  # type: ignore[arg-type]
+  for key in sorted(cur_undoc - base_undoc):
+    failures.append(
+      f"New undocumented complex function (>= {COMMENT_MIN_LOC} LOC & "
+      f"CC >= {COMMENT_MIN_CC} with 0 inline comments): {key}"
+    )
+  for key in sorted(base_undoc - cur_undoc):
+    failures.append(
+      "Stale undocumented_complex baseline entry (remove from "
+      f"tools/code_quality_baseline.json): {key}"
+    )
+
+  return failures
+
+
+class CodeQualityGuardrailTest(unittest.TestCase):
+  """Enforces codebase size, complexity, comment, and dataclass guardrails."""
+
+  def test_repo_matches_shrinking_quality_baseline(self) -> None:
+    self.assertTrue(
+      _BASELINE_PATH.is_file(),
+      f"Missing quality baseline: {_BASELINE_PATH}",
+    )
+    baseline = json.loads(_BASELINE_PATH.read_text(encoding="utf-8"))
+    current = collect_repo_violations(_REPO_ROOT)
+    failures = compare_against_baseline(current, baseline)
+    self.assertEqual(
+      failures,
+      [],
+      "Code quality guardrails failed:\n" + "\n".join(failures),
+    )
+
+
+class CodeQualityHelpersTest(unittest.TestCase):
+  """Unit tests for the AST/comment guardrail helpers themselves."""
+
+  def test_detects_unslotted_dataclass_in_sapphire(self) -> None:
+    src = (
+      "from dataclasses import dataclass\n"
+      "@dataclass\n"
+      "class Bad:\n"
+      "  x: int\n"
+      "@dataclass(slots=True)\n"
+      "class Good:\n"
+      "  x: int\n"
+    )
+    _, _, unslotted = analyze_source(src, "sapphire/foo.py")
+    self.assertEqual(unslotted, ["Bad"])
+
+  def test_ignores_directive_only_comments(self) -> None:
+    body_lines = "\n".join(f"  if x == {i}: return {i}" for i in range(60))
+    src = f"def big(x):\n  # noqa: C901\n  # pragma: no cover\n{body_lines}\n"
+    _, funcs, _ = analyze_source(src, "sapphire/foo.py")
+    self.assertEqual(len(funcs), 1)
+    self.assertEqual(funcs[0].inline_comments, 0)
+    self.assertGreaterEqual(funcs[0].lines, COMMENT_MIN_LOC)
+    self.assertGreaterEqual(funcs[0].complexity, COMMENT_MIN_CC)
+
+  def test_counts_real_why_comments_and_isinstance_nodes(self) -> None:
+    branches = "\n".join(
+      f"  if isinstance(n, N{i}Node): return {i}" for i in range(12)
+    )
+    src = f"def walk(n):\n  # Why: handle each AST form.\n{branches}\n"
+    _, funcs, _ = analyze_source(src, "sapphire/foo.py")
+    self.assertEqual(funcs[0].inline_comments, 1)
+    self.assertEqual(funcs[0].isinstance_node_types, 12)
+
+  def test_compare_catches_new_regressed_and_stale_entries(self) -> None:
+    baseline = {
+      "module_loc": {"sapphire/a.py": 1200, "sapphire/fixed.py": 1150},
+      "function_loc": {},
+      "undocumented_complex": ["sapphire/old.py:fn"],
+      "mega_ast_walkers": {},
+    }
+    current = {
+      "module_loc": {"sapphire/a.py": 1250, "sapphire/new.py": 1110},
+      "function_loc": {},
+      "undocumented_complex": ["sapphire/new.py:big"],
+      "mega_ast_walkers": {},
+      "unslotted_dataclasses": ["sapphire/a.py:Bad"],
+    }
+    failures = compare_against_baseline(current, baseline)
+    joined = "\n".join(failures)
+    self.assertIn("Dataclass missing slots=True: sapphire/a.py:Bad", joined)
+    self.assertIn("Module LOC regressed for sapphire/a.py", joined)
+    self.assertIn("New Module LOC violation: sapphire/new.py", joined)
+    self.assertIn("Stale Module LOC baseline entry", joined)
+    self.assertIn("New undocumented complex function", joined)
+    self.assertIn("Stale undocumented_complex baseline entry", joined)
+
+
+if __name__ == "__main__":
+  if "--update-baseline" in sys.argv:
+    snapshot = collect_repo_violations(_REPO_ROOT)
+    snapshot.pop("unslotted_dataclasses", None)
+    _BASELINE_PATH.write_text(
+      json.dumps(snapshot, indent=2) + "\n", encoding="utf-8"
+    )
+    print(f"Wrote {_BASELINE_PATH}")
+    sys.exit(0)
+  unittest.main()

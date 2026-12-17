@@ -371,27 +371,28 @@ def extract_document_symbols(
   doc_lines = doc_text.splitlines() if isinstance(doc_text, str) else None
 
   for decl in ast.declarations:
-    if isinstance(decl, StructDeclNode):
-      symbols.append(_build_struct_symbol(decl, doc_lines))
-    elif isinstance(decl, EnumDeclNode):
-      symbols.append(_build_enum_symbol(decl, doc_lines))
-    elif isinstance(decl, TraitDeclNode):
-      symbols.append(_build_trait_symbol(decl, doc_lines))
-    elif isinstance(decl, ImplBlockNode):
-      symbols.append(_build_impl_symbol(decl, doc_lines))
-    elif isinstance(decl, FuncDeclNode):
-      full_range, sel_range = _decl_ranges(decl, decl.name, doc_lines)
-      symbols.append(
-        DocumentSymbol(
-          name=decl.name,
-          kind=SymbolKind.Function,
-          range=full_range,
-          selection_range=sel_range,
-          detail=_format_func_signature(decl.parameters, decl.return_types),
+    match decl:
+      case StructDeclNode():
+        symbols.append(_build_struct_symbol(decl, doc_lines))
+      case EnumDeclNode():
+        symbols.append(_build_enum_symbol(decl, doc_lines))
+      case TraitDeclNode():
+        symbols.append(_build_trait_symbol(decl, doc_lines))
+      case ImplBlockNode():
+        symbols.append(_build_impl_symbol(decl, doc_lines))
+      case FuncDeclNode():
+        full_range, sel_range = _decl_ranges(decl, decl.name, doc_lines)
+        symbols.append(
+          DocumentSymbol(
+            name=decl.name,
+            kind=SymbolKind.Function,
+            range=full_range,
+            selection_range=sel_range,
+            detail=_format_func_signature(decl.parameters, decl.return_types),
+          )
         )
-      )
-    elif isinstance(decl, VarDeclNode):
-      symbols.extend(_build_var_symbols(decl, doc_lines))
+      case VarDeclNode():
+        symbols.extend(_build_var_symbols(decl, doc_lines))
 
   def _is_valid_symbol_name(name: str | None) -> bool:
     return bool(name and name.strip() and not name.startswith("<missing "))

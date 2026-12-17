@@ -122,7 +122,7 @@ class StructLayoutPass:
                 node=st.ast_decl,
               )
           elif target_st.name not in fully_checked:
-            dfs(target_st, path + [target_st.name])
+            dfs(target_st, [*path, target_st.name])
 
     for st in struct_types:
       if (
@@ -137,368 +137,7 @@ class StructLayoutPass:
   def resolve_struct_layouts(checker: Any, program: ProgramNode) -> None:
     """Resolves struct layouts and module-level let constants in source order.
     """
-    initial_decls = list(program.declarations)
-    decl_index_map: dict[int, int] = {
-      id(d): idx for idx, d in enumerate(initial_decls)
-    }
-    structs_to_process = [
-      d
-      for d in initial_decls
-      if isinstance(d, StructDeclNode)
-      and not d.type_params
-      and not d.is_monomorphized
-    ]
-    struct_decl_map: dict[str, StructDeclNode] = {}
-    for d in initial_decls:
-      if (
-        isinstance(d, StructDeclNode)
-        and not d.is_monomorphized
-        and d.name not in struct_decl_map
-      ):
-        struct_decl_map[d.name] = d
-
-    processed: set[str] = set()
-    visiting: set[str] = set()
-    prechecked_restores: list[tuple[str, Any]] = []
-    visited_let_decls: set[int] = set()
-
-    def _precheck_let_decl(let_decl: VarDeclNode) -> None:
-      if id(let_decl) in visited_let_decls:
-        cached_syms = checker.context.prechecked_symbols.get(let_decl)
-        if cached_syms:
-          for b_name, b_sym in cached_syms.items():
-            if b_sym is not None:
-              checker.symbol_table.current_scope.symbols[b_name] = b_sym
-        return
-      visited_let_decls.add(id(let_decl))
-      for m_decl in list(program.declarations):
-        if isinstance(m_decl, StructDeclNode) and m_decl.is_monomorphized:
-          backfill_mono(m_decl)
-      prior_map = {
-        name: checker.symbol_table.lookup_current_scope(name)
-        for name in let_decl.names
-      }
-      checker.visit(let_decl)
-      checker.context.prechecked_module_consts.add(let_decl)
-      checker.context.prechecked_symbols[let_decl] = {
-        name: checker.symbol_table.lookup_current_scope(name)
-        for name in let_decl.names
-      }
-      for name, prior_sym in prior_map.items():
-        prechecked_restores.append((name, prior_sym))
-
-    def _ensure_lets_before(limit_idx: int) -> dict[str, Any]:
-      """Exposes module `let` constants declared before *limit_idx*."""
-      saved_syms = dict(checker.symbol_table.current_scope.symbols)
-      for idx, d in enumerate(initial_decls):
-        if idx >= limit_idx:
-          break
-        if (
-          isinstance(d, VarDeclNode)
-          and not d.is_mutable
-          and not any(a.name == "extern" for a in d.annotations)
-        ):
-          _precheck_let_decl(d)
-      return saved_syms
-
-    def process_struct(node: StructDeclNode) -> None:
-      if node.name in processed:
-        return
-      if node.name in visiting:
-        checker.error(
-          f"Circular inheritance detected involving struct '{node.name}'.",
-          node=node,
-        )
-        return
-      visiting.add(node.name)
-
-      struct_type = checker.symbol_table.lookup_type(node.name)
-      if not isinstance(struct_type, StructType):
-        visiting.remove(node.name)
-        return
-
-      is_generic = bool(node.type_params)
-      inherited_fields: set[str] = set()
-
-      if node.parent_names:
-        struct_type.parent_types = []
-        for parent_name in node.parent_names:
-          parent_type = checker.symbol_table.lookup_type(parent_name)
-          if not parent_type:
-            checker.error(
-              f"Parent struct '{parent_name}' not found for '{node.name}'.",
-              node=node,
-            )
-          elif not isinstance(parent_type, StructType):
-            checker.error(
-              f"Parent '{parent_name}' of '{node.name}' is not a struct type.",
-              node=node,
-            )
-          elif parent_name in visiting:
-            checker.error(
-              f"Circular inheritance detected involving struct "
-              f"'{parent_name}'.",
-              node=node,
-            )
-          elif parent_type.type_params:
-            kind_label = "Proto" if struct_type.is_prototype else "Struct"
-            parent_kind = "proto" if parent_type.is_prototype else "struct"
-            checker.error(
-              f"{kind_label} '{node.name}' cannot inherit from uninstantiated "
-              f"generic {parent_kind} '{parent_name}'; generic parent types "
-              "require concrete type arguments.",
-              node=node,
-              code="E_INVALID_GENERIC",
-            )
-            # Still traverse the generic parent so cycles involving generic
-            # structs are detected regardless of declaration order.
-            parent_node = struct_decl_map.get(parent_name)
-            if parent_node is not None and parent_name not in processed:
-              process_struct(parent_node)
-          elif struct_type.is_prototype != parent_type.is_prototype:
-            if struct_type.is_prototype:
-              checker.error(
-                f"Proto '{node.name}' cannot inherit from non-proto struct "
-                f"'{parent_name}'; 'proto' types may only inherit from other "
-                "'proto' types (compose plain structs as fields instead).",
-                node=node,
-                code="E_INVALID_PROTO",
-              )
-            else:
-              checker.error(
-                f"Struct '{node.name}' cannot inherit from proto "
-                f"'{parent_name}'; 'struct' types may only inherit from "
-                "other 'struct' types.",
-                node=node,
-                code="E_INVALID_PROTO",
-              )
-          else:
-            parent_node = struct_decl_map.get(parent_name)
-            if parent_node is not None:
-              process_struct(parent_node)
-            if parent_type not in struct_type.parent_types:
-              struct_type.parent_types.append(parent_type)
-            for field_name, field_obj in parent_type.fields.items():
-              if field_name in inherited_fields:
-                checker.error(
-                  f"Duplicate field '{field_name}' in struct '{node.name}' "
-                  "inherited from multiple parents.",
-                  node=node,
-                )
-              else:
-                inherited_fields.add(field_name)
-                if not is_generic:
-                  struct_type.fields[field_name] = field_obj
-
-      # Ensure module-level `let` constants declared before this struct are
-      # visible when resolving field types/defaults (e.g. when this struct is
-      # visited early via forward inheritance), without leaking them to earlier
-      # structs (PG-19).
-      node_idx = decl_index_map.get(id(node))
-      saved_scope_syms = (
-        _ensure_lets_before(node_idx) if node_idx is not None else None
-      )
-      own_instance_fields: set[str] = set()
-      type_param_set = set(node.type_params)
-
-      try:
-        for f in node.fields:
-          if f.is_static:
-            if f.is_mutable:
-              checker.error(
-                f"Static field '{f.name}' in struct '{node.name}' must be "
-                "immutable ('static let'); 'static var' is not permitted.",
-                node=f,
-              )
-              continue
-            if f.default_expr is None:
-              checker.error(
-                f"Static field '{f.name}' in struct '{node.name}' requires a "
-                "compile-time constant initializer.",
-                node=f,
-              )
-              continue
-            is_const, const_err = is_constant_expression(
-              f.default_expr, checker.symbol_table
-            )
-            if not is_const:
-              checker.error(
-                const_err
-                or f"Static field '{f.name}' in struct '{node.name}' must be "
-                "initialized with a compile-time constant expression.",
-                node=f,
-              )
-            if is_generic:
-              bad_tp = StructLayoutPass._find_type_param_in_type_node(
-                f.field_type, type_param_set
-              )
-              if bad_tp is not None:
-                checker.error(
-                  f"Static field '{f.name}' in generic struct '{node.name}' "
-                  f"cannot depend on type parameter '{bad_tp}'.",
-                  node=f,
-                )
-                continue
-            ftype = checker._resolve_field_type(f, node.name)
-            if (
-              f.name in struct_type.static_fields
-              or f.name in own_instance_fields
-              or f.name in inherited_fields
-            ):
-              checker.error(
-                f"Duplicate field '{f.name}' in struct '{node.name}'.",
-                node=f,
-              )
-            struct_type.static_fields[f.name] = StructField(
-              f.name,
-              ftype,
-              False,
-              has_default=True,
-              has_explicit_default=True,
-              is_static=True,
-            )
-            continue
-
-          if f.name in inherited_fields:
-            checker.error(
-              f"Field '{f.name}' in struct '{node.name}' shadows inherited "
-              "parent field.",
-              node=f,
-            )
-          elif (
-            f.name in own_instance_fields
-            or f.name in struct_type.static_fields
-          ):
-            checker.error(
-              f"Duplicate field '{f.name}' in struct '{node.name}'.",
-              node=f,
-            )
-          own_instance_fields.add(f.name)
-
-          if not is_generic:
-            ftype = checker._resolve_field_type(f, node.name)
-            has_default = (
-              f.default_expr is not None
-              or checker._has_implicit_default_value(ftype)
-            )
-            struct_type.fields[f.name] = StructField(
-              f.name,
-              ftype,
-              f.is_mutable,
-              has_default=has_default,
-              has_explicit_default=f.default_expr is not None,
-            )
-      finally:
-        if saved_scope_syms is not None:
-          checker.symbol_table.current_scope.symbols = saved_scope_syms
-
-      if not is_generic:
-        canonical_fields = [
-          (
-            f_name,
-            isinstance(f_obj.field_type, OptionalType)
-            and f_obj.has_explicit_default,
-          )
-          for f_name, f_obj in struct_type.fields.items()
-        ]
-        checker.context.canonical_struct_fields[node] = canonical_fields
-      visiting.remove(node.name)
-      processed.add(node.name)
-
-    backfilled: set[str] = set()
-
-    def backfill_mono(decl: StructDeclNode) -> StructType | None:
-      mono_st = checker.symbol_table.lookup_type(decl.name)
-      if not isinstance(mono_st, StructType):
-        return None
-      if decl.name in backfilled:
-        return mono_st
-      if decl.parent_names:
-        for p_type in mono_st.parent_types:
-          if p_type.type_params:
-            continue
-          if p_type.name in struct_decl_map and p_type.name not in processed:
-            return None
-        merged_fields: dict[str, StructField] = {}
-        own_field_nodes = {f.name: f for f in decl.fields if not f.is_static}
-        for p_type in mono_st.parent_types:
-          if p_type.type_params:
-            continue
-          for p_fname, p_fobj in p_type.fields.items():
-            if p_fname in merged_fields:
-              checker.error(
-                f"Duplicate field '{p_fname}' in struct '{decl.name}' "
-                "inherited from multiple parents.",
-                node=decl,
-              )
-            else:
-              merged_fields[p_fname] = p_fobj
-        for s_fname in mono_st.static_fields:
-          if s_fname in merged_fields:
-            static_node = next(
-              (f for f in decl.fields if f.is_static and f.name == s_fname),
-              decl,
-            )
-            checker.error(
-              f"Duplicate field '{s_fname}' in struct '{decl.name}'.",
-              node=static_node,
-            )
-        for own_fname, own_fobj in mono_st.fields.items():
-          if own_fname in merged_fields:
-            if own_fname in own_field_nodes:
-              checker.error(
-                f"Field '{own_fname}' in struct '{decl.name}' shadows "
-                "inherited parent field.",
-                node=own_field_nodes[own_fname],
-              )
-          else:
-            merged_fields[own_fname] = own_fobj
-        mono_st.fields = merged_fields
-        checker.context.canonical_struct_fields[decl] = [
-          (
-            f_name,
-            isinstance(f_obj.field_type, OptionalType)
-            and f_obj.has_explicit_default,
-          )
-          for f_name, f_obj in mono_st.fields.items()
-        ]
-      backfilled.add(decl.name)
-      return mono_st
-
-    for decl in initial_decls:
-      if isinstance(decl, StructDeclNode) and not decl.is_monomorphized:
-        process_struct(decl)
-      elif (
-        isinstance(decl, VarDeclNode)
-        and not decl.is_mutable
-        and not any(a.name == "extern" for a in decl.annotations)
-      ):
-        _precheck_let_decl(decl)
-
-    # Restore top-level scope bindings so Pass 4 enforces lexical source order
-    # while re-exposing each pre-checked let constant at its declaration point.
-    for name, prior_sym in reversed(prechecked_restores):
-      if prior_sym is None:
-        checker.symbol_table.current_scope.symbols.pop(name, None)
-      else:
-        checker.symbol_table.current_scope.symbols[name] = prior_sym
-
-    # Backfill inherited parent fields and validate any generic structs that
-    # were monomorphized during Pass 1/2/3 before concrete layouts finished.
-    mono_types: list[StructType] = []
-    for decl in program.declarations:
-      if not (isinstance(decl, StructDeclNode) and decl.is_monomorphized):
-        continue
-      mono_st = backfill_mono(decl)
-      if mono_st is not None:
-        mono_types.append(mono_st)
-
-    resolved_types = [
-      checker.symbol_table.lookup_type(s.name) for s in structs_to_process
-    ] + mono_types
-    StructLayoutPass.check_unboxed_recursion(checker, resolved_types)
-    StructLayoutPass.check_arena_field_ordering(checker, resolved_types)
-    StructLayoutPass.check_proto_fields(checker, resolved_types)
+    _StructLayoutResolver(checker, program).run()
 
   @staticmethod
   def _type_contains_proto(t: Type, seen: set[str] | None = None) -> bool:
@@ -565,24 +204,25 @@ class StructLayoutPass:
       first_proto_field: str | None = None
       has_destructible_proto_field = False
       for field_name, field in st.fields.items():
-        if StructLayoutPass._type_contains_arena(field.field_type):
-          if first_proto_field is not None and (
-            field.is_mutable or has_destructible_proto_field
-          ):
-            field_node = (
-              next(
-                (f for f in st.ast_decl.fields if f.name == field_name),
-                st.ast_decl,
-              )
-              if isinstance(st.ast_decl, StructDeclNode)
-              else None
+        if (
+          StructLayoutPass._type_contains_arena(field.field_type)
+          and first_proto_field is not None
+          and (field.is_mutable or has_destructible_proto_field)
+        ):
+          field_node = (
+            next(
+              (f for f in st.ast_decl.fields if f.name == field_name),
+              st.ast_decl,
             )
-            checker.error(
-              f"In struct '{st.name}', Arena field '{field_name}' must be "
-              f"declared before prototype-referencing field "
-              f"'{first_proto_field}' to ensure safe LIFO teardown.",
-              node=field_node,
-            )
+            if isinstance(st.ast_decl, StructDeclNode)
+            else None
+          )
+          checker.error(
+            f"In struct '{st.name}', Arena field '{field_name}' must be "
+            f"declared before prototype-referencing field "
+            f"'{first_proto_field}' to ensure safe LIFO teardown.",
+            node=field_node,
+          )
         if StructLayoutPass._type_contains_proto(field.field_type):
           if first_proto_field is None:
             first_proto_field = field_name
@@ -606,3 +246,442 @@ class StructLayoutPass:
             node=st.ast_decl,
             code="E_INVALID_PROTO",
           )
+
+
+class _StructLayoutResolver:
+  """Stateful resolver for Pass 3 struct inheritance, fields, and `let` consts.
+  """
+
+  __slots__ = (
+    "backfilled",
+    "checker",
+    "decl_index_map",
+    "initial_decls",
+    "prechecked_restores",
+    "processed",
+    "program",
+    "struct_decl_map",
+    "structs_to_process",
+    "visited_let_decls",
+    "visiting",
+  )
+
+  def __init__(self, checker: Any, program: ProgramNode) -> None:
+    self.checker = checker
+    self.program = program
+    self.initial_decls = list(program.declarations)
+    self.decl_index_map: dict[int, int] = {
+      id(d): idx for idx, d in enumerate(self.initial_decls)
+    }
+    self.structs_to_process = [
+      d
+      for d in self.initial_decls
+      if isinstance(d, StructDeclNode)
+      and not d.type_params
+      and not d.is_monomorphized
+    ]
+    self.struct_decl_map: dict[str, StructDeclNode] = {}
+    for decl in self.initial_decls:
+      if (
+        isinstance(decl, StructDeclNode)
+        and not decl.is_monomorphized
+        and decl.name not in self.struct_decl_map
+      ):
+        self.struct_decl_map[decl.name] = decl
+    self.processed: set[str] = set()
+    self.visiting: set[str] = set()
+    self.prechecked_restores: list[tuple[str, Any]] = []
+    self.visited_let_decls: set[int] = set()
+    self.backfilled: set[str] = set()
+
+  def _precheck_let_decl(self, let_decl: VarDeclNode) -> None:
+    if id(let_decl) in self.visited_let_decls:
+      cached_syms = self.checker.context.prechecked_symbols.get(let_decl)
+      if cached_syms:
+        for b_name, b_sym in cached_syms.items():
+          if b_sym is not None:
+            self.checker.symbol_table.current_scope.symbols[b_name] = b_sym
+      return
+    self.visited_let_decls.add(id(let_decl))
+    for m_decl in list(self.program.declarations):
+      if isinstance(m_decl, StructDeclNode) and m_decl.is_monomorphized:
+        self._backfill_mono(m_decl)
+    prior_map = {
+      name: self.checker.symbol_table.lookup_current_scope(name)
+      for name in let_decl.names
+    }
+    self.checker.visit(let_decl)
+    self.checker.context.prechecked_module_consts.add(let_decl)
+    self.checker.context.prechecked_symbols[let_decl] = {
+      name: self.checker.symbol_table.lookup_current_scope(name)
+      for name in let_decl.names
+    }
+    for name, prior_sym in prior_map.items():
+      self.prechecked_restores.append((name, prior_sym))
+
+  def _ensure_lets_before(self, limit_idx: int) -> dict[str, Any]:
+    """Exposes module `let` constants declared before *limit_idx*."""
+    saved_syms = dict(self.checker.symbol_table.current_scope.symbols)
+    for idx, decl in enumerate(self.initial_decls):
+      if idx >= limit_idx:
+        break
+      if (
+        isinstance(decl, VarDeclNode)
+        and not decl.is_mutable
+        and not any(a.name == "extern" for a in decl.annotations)
+      ):
+        self._precheck_let_decl(decl)
+    return saved_syms
+
+  def _resolve_parents(
+    self,
+    node: StructDeclNode,
+    struct_type: StructType,
+    is_generic: bool,
+  ) -> set[str]:
+    inherited_fields: set[str] = set()
+    if not node.parent_names:
+      return inherited_fields
+    struct_type.parent_types = []
+    for parent_name in node.parent_names:
+      parent_type = self.checker.symbol_table.lookup_type(parent_name)
+      if not parent_type:
+        self.checker.error(
+          f"Parent struct '{parent_name}' not found for '{node.name}'.",
+          node=node,
+        )
+      elif not isinstance(parent_type, StructType):
+        self.checker.error(
+          f"Parent '{parent_name}' of '{node.name}' is not a struct type.",
+          node=node,
+        )
+      elif parent_name in self.visiting:
+        self.checker.error(
+          f"Circular inheritance detected involving struct '{parent_name}'.",
+          node=node,
+        )
+      elif parent_type.type_params:
+        kind_label = "Proto" if struct_type.is_prototype else "Struct"
+        parent_kind = "proto" if parent_type.is_prototype else "struct"
+        self.checker.error(
+          f"{kind_label} '{node.name}' cannot inherit from uninstantiated "
+          f"generic {parent_kind} '{parent_name}'; generic parent types "
+          "require concrete type arguments.",
+          node=node,
+          code="E_INVALID_GENERIC",
+        )
+        # Still traverse the generic parent so cycles involving generic
+        # structs are detected regardless of declaration order.
+        parent_node = self.struct_decl_map.get(parent_name)
+        if parent_node is not None and parent_name not in self.processed:
+          self._process_struct(parent_node)
+      elif struct_type.is_prototype != parent_type.is_prototype:
+        self._report_proto_inheritance_mismatch(
+          node, struct_type, parent_name
+        )
+      else:
+        self._inherit_parent_fields(
+          node, struct_type, parent_name, parent_type, inherited_fields,
+          is_generic=is_generic,
+        )
+    return inherited_fields
+
+  def _report_proto_inheritance_mismatch(
+    self,
+    node: StructDeclNode,
+    struct_type: StructType,
+    parent_name: str,
+  ) -> None:
+    if struct_type.is_prototype:
+      self.checker.error(
+        f"Proto '{node.name}' cannot inherit from non-proto struct "
+        f"'{parent_name}'; 'proto' types may only inherit from other "
+        "'proto' types (compose plain structs as fields instead).",
+        node=node,
+        code="E_INVALID_PROTO",
+      )
+    else:
+      self.checker.error(
+        f"Struct '{node.name}' cannot inherit from proto "
+        f"'{parent_name}'; 'struct' types may only inherit from "
+        "other 'struct' types.",
+        node=node,
+        code="E_INVALID_PROTO",
+      )
+
+  def _inherit_parent_fields(
+    self,
+    node: StructDeclNode,
+    struct_type: StructType,
+    parent_name: str,
+    parent_type: StructType,
+    inherited_fields: set[str],
+    *,
+    is_generic: bool,
+  ) -> None:
+    parent_node = self.struct_decl_map.get(parent_name)
+    if parent_node is not None:
+      self._process_struct(parent_node)
+    if parent_type not in struct_type.parent_types:
+      struct_type.parent_types.append(parent_type)
+    for field_name, field_obj in parent_type.fields.items():
+      if field_name in inherited_fields:
+        self.checker.error(
+          f"Duplicate field '{field_name}' in struct '{node.name}' "
+          "inherited from multiple parents.",
+          node=node,
+        )
+      else:
+        inherited_fields.add(field_name)
+        if not is_generic:
+          struct_type.fields[field_name] = field_obj
+
+  def _process_static_field(
+    self,
+    field_node: Any,
+    node: StructDeclNode,
+    struct_type: StructType,
+    own_instance_fields: set[str],
+    inherited_fields: set[str],
+    type_param_set: set[str],
+    *,
+    is_generic: bool,
+  ) -> None:
+    if field_node.is_mutable:
+      self.checker.error(
+        f"Static field '{field_node.name}' in struct '{node.name}' must be "
+        "immutable ('static let'); 'static var' is not permitted.",
+        node=field_node,
+      )
+      return
+    if field_node.default_expr is None:
+      self.checker.error(
+        f"Static field '{field_node.name}' in struct '{node.name}' requires a "
+        "compile-time constant initializer.",
+        node=field_node,
+      )
+      return
+    is_const, const_err = is_constant_expression(
+      field_node.default_expr, self.checker.symbol_table
+    )
+    if not is_const:
+      self.checker.error(
+        const_err
+        or f"Static field '{field_node.name}' in struct '{node.name}' must be "
+        "initialized with a compile-time constant expression.",
+        node=field_node,
+      )
+    if is_generic:
+      bad_tp = StructLayoutPass._find_type_param_in_type_node(
+        field_node.field_type, type_param_set
+      )
+      if bad_tp is not None:
+        self.checker.error(
+          f"Static field '{field_node.name}' in generic struct '{node.name}' "
+          f"cannot depend on type parameter '{bad_tp}'.",
+          node=field_node,
+        )
+        return
+    ftype = self.checker._resolve_field_type(field_node, node.name)
+    if (
+      field_node.name in struct_type.static_fields
+      or field_node.name in own_instance_fields
+      or field_node.name in inherited_fields
+    ):
+      self.checker.error(
+        f"Duplicate field '{field_node.name}' in struct '{node.name}'.",
+        node=field_node,
+      )
+    struct_type.static_fields[field_node.name] = StructField(
+      field_node.name,
+      ftype,
+      False,
+      has_default=True,
+      has_explicit_default=True,
+      is_static=True,
+    )
+
+  def _process_struct(self, node: StructDeclNode) -> None:
+    if node.name in self.processed:
+      return
+    if node.name in self.visiting:
+      self.checker.error(
+        f"Circular inheritance detected involving struct '{node.name}'.",
+        node=node,
+      )
+      return
+    self.visiting.add(node.name)
+
+    struct_type = self.checker.symbol_table.lookup_type(node.name)
+    if not isinstance(struct_type, StructType):
+      self.visiting.remove(node.name)
+      return
+
+    is_generic = bool(node.type_params)
+    inherited_fields = self._resolve_parents(node, struct_type, is_generic)
+
+    # Ensure module-level `let` constants declared before this struct are
+    # visible when resolving field types/defaults (e.g. when this struct is
+    # visited early via forward inheritance), without leaking them to earlier
+    # structs.
+    node_idx = self.decl_index_map.get(id(node))
+    saved_scope_syms = (
+      self._ensure_lets_before(node_idx) if node_idx is not None else None
+    )
+    own_instance_fields: set[str] = set()
+    type_param_set = set(node.type_params)
+
+    try:
+      for field_node in node.fields:
+        if field_node.is_static:
+          self._process_static_field(
+            field_node,
+            node,
+            struct_type,
+            own_instance_fields,
+            inherited_fields,
+            type_param_set,
+            is_generic=is_generic,
+          )
+          continue
+        if field_node.name in inherited_fields:
+          self.checker.error(
+            f"Field '{field_node.name}' in struct '{node.name}' shadows "
+            "inherited parent field.",
+            node=field_node,
+          )
+        elif (
+          field_node.name in own_instance_fields
+          or field_node.name in struct_type.static_fields
+        ):
+          self.checker.error(
+            f"Duplicate field '{field_node.name}' in struct '{node.name}'.",
+            node=field_node,
+          )
+        own_instance_fields.add(field_node.name)
+        if not is_generic:
+          ftype = self.checker._resolve_field_type(field_node, node.name)
+          has_default = (
+            field_node.default_expr is not None
+            or self.checker._has_implicit_default_value(ftype)
+          )
+          struct_type.fields[field_node.name] = StructField(
+            field_node.name,
+            ftype,
+            field_node.is_mutable,
+            has_default=has_default,
+            has_explicit_default=field_node.default_expr is not None,
+          )
+    finally:
+      if saved_scope_syms is not None:
+        self.checker.symbol_table.current_scope.symbols = saved_scope_syms
+
+    if not is_generic:
+      self.checker.context.canonical_struct_fields[node] = [
+        (
+          f_name,
+          isinstance(f_obj.field_type, OptionalType)
+          and f_obj.has_explicit_default,
+        )
+        for f_name, f_obj in struct_type.fields.items()
+      ]
+    self.visiting.remove(node.name)
+    self.processed.add(node.name)
+
+  def _backfill_mono(self, decl: StructDeclNode) -> StructType | None:
+    mono_st = self.checker.symbol_table.lookup_type(decl.name)
+    if not isinstance(mono_st, StructType):
+      return None
+    if decl.name in self.backfilled:
+      return mono_st
+    if decl.parent_names:
+      for p_type in mono_st.parent_types:
+        if p_type.type_params:
+          continue
+        if (
+          p_type.name in self.struct_decl_map
+          and p_type.name not in self.processed
+        ):
+          return None
+      merged_fields: dict[str, StructField] = {}
+      own_field_nodes = {f.name: f for f in decl.fields if not f.is_static}
+      for p_type in mono_st.parent_types:
+        if p_type.type_params:
+          continue
+        for p_fname, p_fobj in p_type.fields.items():
+          if p_fname in merged_fields:
+            self.checker.error(
+              f"Duplicate field '{p_fname}' in struct '{decl.name}' "
+              "inherited from multiple parents.",
+              node=decl,
+            )
+          else:
+            merged_fields[p_fname] = p_fobj
+      for s_fname in mono_st.static_fields:
+        if s_fname in merged_fields:
+          static_node = next(
+            (f for f in decl.fields if f.is_static and f.name == s_fname),
+            decl,
+          )
+          self.checker.error(
+            f"Duplicate field '{s_fname}' in struct '{decl.name}'.",
+            node=static_node,
+          )
+      for own_fname, own_fobj in mono_st.fields.items():
+        if own_fname in merged_fields:
+          if own_fname in own_field_nodes:
+            self.checker.error(
+              f"Field '{own_fname}' in struct '{decl.name}' shadows "
+              "inherited parent field.",
+              node=own_field_nodes[own_fname],
+            )
+        else:
+          merged_fields[own_fname] = own_fobj
+      mono_st.fields = merged_fields
+      self.checker.context.canonical_struct_fields[decl] = [
+        (
+          f_name,
+          isinstance(f_obj.field_type, OptionalType)
+          and f_obj.has_explicit_default,
+        )
+        for f_name, f_obj in mono_st.fields.items()
+      ]
+    self.backfilled.add(decl.name)
+    return mono_st
+
+  def run(self) -> None:
+    for decl in self.initial_decls:
+      if isinstance(decl, StructDeclNode) and not decl.is_monomorphized:
+        self._process_struct(decl)
+      elif (
+        isinstance(decl, VarDeclNode)
+        and not decl.is_mutable
+        and not any(a.name == "extern" for a in decl.annotations)
+      ):
+        self._precheck_let_decl(decl)
+
+    # Restore top-level scope bindings so Pass 4 enforces lexical source order
+    # while re-exposing each pre-checked let constant at its declaration point.
+    for name, prior_sym in reversed(self.prechecked_restores):
+      if prior_sym is None:
+        self.checker.symbol_table.current_scope.symbols.pop(name, None)
+      else:
+        self.checker.symbol_table.current_scope.symbols[name] = prior_sym
+
+    # Backfill inherited parent fields and validate any generic structs that
+    # were monomorphized during Pass 1/2/3 before concrete layouts finished.
+    mono_types: list[StructType] = []
+    for decl in self.program.declarations:
+      if not (isinstance(decl, StructDeclNode) and decl.is_monomorphized):
+        continue
+      mono_st = self._backfill_mono(decl)
+      if mono_st is not None:
+        mono_types.append(mono_st)
+
+    resolved_types = [
+      self.checker.symbol_table.lookup_type(s.name)
+      for s in self.structs_to_process
+    ] + mono_types
+    StructLayoutPass.check_unboxed_recursion(self.checker, resolved_types)
+    StructLayoutPass.check_arena_field_ordering(self.checker, resolved_types)
+    StructLayoutPass.check_proto_fields(self.checker, resolved_types)

@@ -172,7 +172,7 @@ pipenv run test
 # Parallel per-module runner (used by CI and fast local iteration)
 pipenv run test-fast
 
-# Static lint and type checks (ruff + pyright)
+# Static lint and type checks (ruff + pyright across sapphire/, tools/, testing/)
 pipenv run lint
 pipenv run typecheck
 
@@ -216,7 +216,7 @@ pipenv run coverage-ci
 ```
 
 To measure Lua 5.1 line coverage across `sapphire/lib/std/*.lua` while running
-the native Lua test suite (enforcing the `>=85%` coverage floor using Lua's
+the native Lua test suite (enforcing the `>=95%` coverage floor using Lua's
 built-in `debug.sethook`, no external tools required):
 
 ```bash

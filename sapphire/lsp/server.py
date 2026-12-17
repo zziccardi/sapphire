@@ -3,11 +3,11 @@
 This server provides diagnostics (syntax and semantic errors) and semantic
 tokens for accurate syntax highlighting in Visual Studio Code.
 """
-
+import contextlib
 import os
 from dataclasses import fields as dataclass_fields
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 from antlr4 import CommonTokenStream, InputStream
 from antlr4.error.ErrorListener import ErrorListener
@@ -108,6 +108,7 @@ class SapphireLanguageServer(LanguageServer):
     return self.store.mtime_cache
 
   @property
+  @override
   def workspace(self):
     if self._custom_workspace is not None:
       return self._custom_workspace
@@ -122,6 +123,7 @@ class ANTLRDiagnosticListener(ErrorListener):
     self.diagnostics = []
     self._lines = doc_text.splitlines() if isinstance(doc_text, str) else None
 
+  @override
   def syntaxError(self, recognizer, offendingSymbol, line, column, msg, e):
     from sapphire.parser.error_listener import rewrite_syntax_error
 
@@ -205,8 +207,8 @@ def _preload_module_dependencies(
   for s_decl in ast.imports:
     if s_decl.path:
       mod_path_fs = _resolve_module_path(doc_uri, s_decl.path, ws_root)
-      if mod_path_fs and os.path.isfile(mod_path_fs):
-        abs_mod_path = os.path.abspath(mod_path_fs)
+      if mod_path_fs and Path(mod_path_fs).is_file():
+        abs_mod_path = str(Path(mod_path_fs).resolve())
         mod_uri = from_fs_path(abs_mod_path)
         if not mod_uri:
           continue
@@ -215,7 +217,7 @@ def _preload_module_dependencies(
         if ls.store.is_open(mod_uri) and mod_uri in ls.store.ast_cache:
           continue
         try:
-          stat_res = os.stat(abs_mod_path)
+          stat_res = Path(abs_mod_path).stat()
           mtime_key = (stat_res.st_mtime_ns, stat_res.st_size)
         except OSError:
           mtime_key = None
@@ -225,7 +227,7 @@ def _preload_module_dependencies(
           mtime_key is not None and cached_mtime != mtime_key
         ):
           try:
-            with open(mod_path_fs, encoding="utf-8") as f:
+            with Path(mod_path_fs).open(encoding="utf-8") as f:
               sub_code = f.read()
             sub_stream = InputStream(sub_code)
             sub_lexer = SapphireLexer(sub_stream)
@@ -241,10 +243,8 @@ def _preload_module_dependencies(
                 source_file_path=mod_path_fs,
                 source_overrides=_collect_open_source_overrides(ls),
               )
-              try:
+              with contextlib.suppress(Exception):
                 sub_checker.check(sub_ast)
-              except Exception:
-                pass
               ls.store.update_analysis(
                 mod_uri,
                 sub_ast,
@@ -452,7 +452,7 @@ def validate_source(
           rel_uri = rel_fp
         else:
           try:
-            rel_uri = Path(os.path.abspath(str(rel_fp))).as_uri()
+            rel_uri = Path(str(rel_fp)).resolve().as_uri()
           except Exception:  # pragma: no cover
             rel_uri = doc_uri
         rel_range = Range(

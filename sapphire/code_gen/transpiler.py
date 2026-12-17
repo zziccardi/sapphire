@@ -7,6 +7,7 @@ generation dispatch to target backends (Python or Lua 5.1).
 
 import os
 import sys
+from pathlib import Path
 from typing import Any
 
 from antlr4 import CommonTokenStream, FileStream
@@ -42,13 +43,13 @@ from sapphire.parser.gen.SapphireParser import SapphireParser
 from sapphire.semantics.type_checker import TypeChecker
 
 __all__ = [
-  "CustomErrorListener",
   "LUA_RUNTIME_MODULE_EXPORTS",
   "LUA_RUNTIME_PREAMBLE",
-  "LuaTranspiler",
   "PYTHON_RUNTIME_PREAMBLE",
-  "PythonTranspiler",
   "RUNTIME_PREAMBLE",
+  "CustomErrorListener",
+  "LuaTranspiler",
+  "PythonTranspiler",
   "SapphireError",
   "SapphireSyntaxError",
   "SapphireTranspileError",
@@ -66,20 +67,20 @@ def emit_runtime_module(output_dir: str, target: str = "python") -> str:
   """Writes the shared Sapphire runtime module (`_sapphire_runtime.py` or
   `_sapphire_runtime.lua`) to `output_dir`.
   """
-  os.makedirs(output_dir, exist_ok=True)
+  Path(output_dir).mkdir(parents=True, exist_ok=True)
   target_lower = target.lower()
   if target_lower in ("lua", "lua5.1", "love2d", "love"):
-    rt_path = os.path.join(output_dir, "_sapphire_runtime.lua")
-    with open(rt_path, "w", encoding="utf-8") as f:
+    rt_path = str(Path(output_dir) / "_sapphire_runtime.lua")
+    with Path(rt_path).open( "w", encoding="utf-8") as f:
       f.write(LUA_RUNTIME_PREAMBLE + "\n" + LUA_RUNTIME_MODULE_EXPORTS)
     return rt_path
-  rt_path = os.path.join(output_dir, "_sapphire_runtime.py")
+  rt_path = str(Path(output_dir) / "_sapphire_runtime.py")
   # Export all symbols including leading-underscore helpers so `from
   # _sapphire_runtime import *` imports them
   all_line = (
     "\n__all__ = [name for name in globals() if not name.startswith('__')]\n"
   )
-  with open(rt_path, "w", encoding="utf-8") as f:
+  with Path(rt_path).open( "w", encoding="utf-8") as f:
     f.write(PYTHON_RUNTIME_PREAMBLE + all_line)
   return rt_path
 
@@ -117,11 +118,11 @@ def is_stdlib_stub(
   lib_dir = find_sapphire_lib_dir()
   if not lib_dir:
     return False
-  std_dir = os.path.join(lib_dir, "std")
+  std_dir = str(Path(lib_dir) / "std")
   if not _is_path_under(resolved_path, std_dir):
     return False
-  stem = os.path.splitext(os.path.abspath(resolved_path))[0]
-  return os.path.exists(stem + ".lua") or os.path.exists(stem + ".py")
+  stem = str(Path(resolved_path).resolve().with_suffix(""))
+  return Path(stem + ".lua").exists() or Path(stem + ".py").exists()
 
 
 def _is_prebuilt_lib_module(resolved_path: str, ext: str) -> bool:
@@ -130,17 +131,17 @@ def _is_prebuilt_lib_module(resolved_path: str, ext: str) -> bool:
   """
   if not _is_under_sapphire_lib(resolved_path):
     return False
-  abs_src = os.path.abspath(resolved_path)
-  prebuilt_path = os.path.splitext(abs_src)[0] + ext
-  if not os.path.exists(prebuilt_path):
+  abs_src = str(Path(resolved_path).resolve())
+  prebuilt_path = str(Path(abs_src).with_suffix("")) + ext
+  if not Path(prebuilt_path).exists():
     return False
   try:
-    return os.path.getmtime(prebuilt_path) >= os.path.getmtime(abs_src)
+    return Path(prebuilt_path).stat().st_mtime >= Path(abs_src).stat().st_mtime
   except OSError:
     return False
 
 
-def _parse_and_check(
+def _parse_and_check(  # noqa: C901
   input_file: str,
   quiet: bool,
   raise_on_error: bool,
@@ -246,17 +247,17 @@ def _ensure_isolated_python_packages(
   shadow stale prebuilt files in the repo's regular lib/ package while still
   allowing hand-written stdlib modules (e.g. lib/std/testing.py) to resolve.
   """
-  abs_root = os.path.abspath(isolated_root)
-  curr = os.path.dirname(os.path.abspath(sub_output))
+  abs_root = str(Path(isolated_root).resolve())
+  curr = str(Path(sub_output).resolve().parent)
   while curr != abs_root and _is_path_under(curr, abs_root):
-    init_py = os.path.join(curr, "__init__.py")
-    if not os.path.exists(init_py):
-      with open(init_py, "w", encoding="utf-8") as f:
+    init_py = str(Path(curr) / "__init__.py")
+    if not Path(init_py).exists():
+      with Path(init_py).open( "w", encoding="utf-8") as f:
         f.write(
           "from pkgutil import extend_path\n"
           "__path__ = extend_path(__path__, __name__)\n"
         )
-    parent = os.path.dirname(curr)
+    parent = str(Path(curr).parent)
     if parent == curr:
       break
     curr = parent
@@ -301,24 +302,24 @@ def _transpile_imports(
         and parts[-1] in sys.stdlib_module_names
       ):
         parts[-1] = f"_sp_mod_{parts[-1]}"
-      sub_output = os.path.join(emit_root, *parts) + ext
-      os.makedirs(os.path.dirname(sub_output), exist_ok=True)
+      sub_output = str(Path(emit_root).joinpath(*parts)) + ext
+      Path(sub_output).parent.mkdir(parents=True, exist_ok=True)
       if ext == ".py" and (
         is_lib_module or imp.path.startswith(("std.", "lib."))
       ):
         _ensure_isolated_python_packages(emit_root, sub_output)
       sub_output_root: str | None = emit_root
     else:
-      src_stem = os.path.splitext(os.path.basename(sub_source))[0]
+      src_stem = Path(sub_source).stem
       if (
         ext == ".py"
         and not imp.path.startswith(("std.", "lib."))
         and src_stem in sys.stdlib_module_names
       ):
-        src_dir = os.path.dirname(sub_source)
-        sub_output = os.path.join(src_dir, f"_sp_mod_{src_stem}{ext}")
+        src_dir = str(Path(sub_source).parent)
+        sub_output = str(Path(src_dir) / f"_sp_mod_{src_stem}{ext}")
       else:
-        sub_output = os.path.splitext(sub_source)[0] + ext
+        sub_output = str(Path(sub_source).with_suffix("")) + ext
       sub_output_root = None
     transpile_file(
       sub_source,
@@ -424,14 +425,14 @@ def transpile_file(
 
   # Isolate build outputs whenever writing to a different directory than the
   # input file (including nested build directories such as `-o out/main.lua`).
-  abs_input_file = os.path.abspath(input_file)
+  abs_input_file = str(Path(input_file).resolve())
   if not output_file:
-    output_file = os.path.splitext(input_file)[0] + ext
-  output_dir = os.path.dirname(os.path.abspath(output_file)) or "."
+    output_file = str(Path(input_file).with_suffix("")) + ext
+  output_dir = str(Path(output_file).resolve().parent) or "."
 
   isolated_root = _output_root
   if isolated_root is None:
-    input_dir = os.path.dirname(abs_input_file)
+    input_dir = str(Path(abs_input_file).parent)
     if os.path.normcase(os.path.realpath(output_dir)) != os.path.normcase(
       os.path.realpath(input_dir)
     ):
@@ -485,7 +486,7 @@ def transpile_file(
   )
 
   sm_builder = None
-  src_filename = os.path.basename(input_file)
+  src_filename = Path(input_file).name
   if target_info.name in ("lua", "love2d", "love") and sourcemap:
     sm_builder = SourceMapBuilder(src_filename, src_content)
   transpiler = _instantiate_transpiler(
@@ -510,16 +511,16 @@ def transpile_file(
       "love2d",
       "love",
     ):
-      out_dir = os.path.dirname(os.path.abspath(output_file)) or "."
+      out_dir = str(Path(output_file).resolve().parent) or "."
       emit_runtime_module(out_dir, target=target)
 
-    with open(output_file, "w", encoding="utf-8") as f:
+    with Path(output_file).open( "w", encoding="utf-8") as f:
       f.write(generated_code)
 
     if sm_builder and sourcemap:
       map_output_file = output_file + ".map"
-      with open(map_output_file, "w", encoding="utf-8") as f:
-        f.write(sm_builder.to_v3_json(os.path.basename(output_file)))
+      with Path(map_output_file).open( "w", encoding="utf-8") as f:
+        f.write(sm_builder.to_v3_json(Path(output_file).name))
       if verbose and not quiet:
         print(f"Source map generated at: {map_output_file}")
 

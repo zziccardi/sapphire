@@ -1,5 +1,6 @@
 """Unit tests for GenericsChecker in src/semantics/generics_checker.py."""
 
+import contextlib
 import unittest
 
 from sapphire.parser.ast import BasicTypeNode
@@ -359,10 +360,8 @@ class TestGenericsChecker(unittest.TestCase):
       self.assertEqual(parser.getNumberOfSyntaxErrors(), 0)
       ast = ASTBuilder().visit(tree)
       checker = TypeChecker(source_file_path="gen.sp", source_content=code)
-      try:
+      with contextlib.suppress(SemanticError):
         checker.check(ast)
-      except SemanticError:
-        pass
       return checker
 
     # 1. Generic function instantiation error attaches call-site Note and no cascading return error.

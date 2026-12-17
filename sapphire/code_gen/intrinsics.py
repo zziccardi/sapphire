@@ -6,7 +6,7 @@ and Lua backends.
 """
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, ClassVar
 
 from sapphire.parser.ast import (
   ASTNode,
@@ -152,7 +152,9 @@ class IntrinsicRegistry:
   operations.
   """
 
-  _handlers: dict[tuple[str, str, str], Callable[[Any, CallNode], None]] = {}
+  _handlers: ClassVar[
+    dict[tuple[str, str, str], Callable[[Any, CallNode], None]]
+  ] = {}
 
   @classmethod
   def register(cls, category: str, method: str, target: str):
@@ -167,7 +169,7 @@ class IntrinsicRegistry:
     return decorator
 
   @classmethod
-  def try_emit(cls, target: str, transpiler: Any, node: CallNode) -> bool:
+  def try_emit(cls, target: str, transpiler: Any, node: CallNode) -> bool:  # noqa: C901
     """Attempts to match an intrinsic call and invoke its registered emitter.
 
     Returns True if an intrinsic was handled and emitted, False otherwise.

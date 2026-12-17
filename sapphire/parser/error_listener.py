@@ -1,14 +1,67 @@
 """Centralized ANTLR error listener and syntax diagnostic formatter for
 Sapphire.
 """
-
 import sys
-from typing import Any
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, override
 
 from antlr4.error.ErrorListener import ErrorListener
 from antlr4.Token import Token
 
 from sapphire.common.diagnostics import Diagnostic, format_diagnostic
+
+type SyntaxRewriteResult = tuple[str, int, int, int | None]
+
+_MATCH_EXPR_PREFIX_TOKENS = frozenset(
+  {
+    "=",
+    "return",
+    "yield",
+    "(",
+    "[",
+    ",",
+    "->",
+    "?",
+    ":",
+    "??",
+    "&&",
+    "||",
+    "==",
+    "!=",
+    "+",
+    "-",
+    "*",
+    "/",
+    "%",
+    "+=",
+    "-=",
+    "*=",
+    "/=",
+    "%=",
+  }
+)
+_DECL_START_PREV_TOKENS = (None, ";", "{", "}", "static", "var")
+_EXPR_AFTER_TOKENS = frozenset(
+  {"=", "return", "yield", "+=", "-=", "*=", "/=", "%="}
+)
+
+
+@dataclass(slots=True)
+class _SyntaxErrorContext:
+  """Normalized token-stream window around a raw ANTLR syntax error."""
+
+  offending_symbol: Any
+  line: int
+  column: int
+  msg: str
+  tok_text: str
+  stream: Any
+  prev_tok: Any
+  prev_idx: int
+  prev_text: str | None
+  next_tok: Any
+  next_text: str | None
 
 
 def _find_prev_visible_token_with_index(
@@ -36,6 +89,249 @@ def _find_next_visible_token(stream: Any, idx: int) -> Any | None:
   return stream.get(next_idx) if next_idx < size else None
 
 
+def _tokens_adjacent(first_tok: Any, second_tok: Any) -> bool:
+  return (
+    isinstance(first_tok, Token)
+    and isinstance(second_tok, Token)
+    and first_tok.stop is not None
+    and second_tok.start is not None
+    and first_tok.stop + 1 == second_tok.start
+  )
+
+
+def _rewrite_missing_match_semicolon(
+  ctx: _SyntaxErrorContext,
+) -> SyntaxRewriteResult | None:
+  """Detects a missing `;` after the closing `}` of a `match` expression."""
+  if (
+    ctx.stream is None
+    or not isinstance(ctx.offending_symbol, Token)
+    or ctx.offending_symbol.tokenIndex is None
+    or ctx.tok_text == ";"
+    or ctx.prev_tok is None
+    or ctx.prev_text != "}"
+  ):
+    return None
+  try:
+    depth = 1
+    curr = ctx.prev_idx - 1
+    while curr >= 0 and depth > 0:
+      tok = ctx.stream.get(curr)
+      if tok.channel == 0:
+        if tok.text == "}":
+          depth += 1
+        elif tok.text == "{":
+          depth -= 1
+      curr -= 1
+    if depth != 0:
+      return None
+    search_limit = max(0, curr - 30)
+    while curr >= search_limit:
+      tok = ctx.stream.get(curr)
+      if tok.channel != 0:
+        curr -= 1
+        continue
+      if tok.text in (";", "{", "}", "->"):
+        return None
+      if tok.text == "match":
+        before_match = _find_prev_visible_token(ctx.stream, curr)
+        before_text = before_match.text if before_match is not None else None
+        if before_text in _MATCH_EXPR_PREFIX_TOKENS:
+          return (
+            "Missing semicolon ';' after closing brace '}' of match "
+            "expression. "
+            "Match expressions (e.g. in variable declarations or "
+            "returns) must end with a semicolon ';' "
+            "(e.g. 'let x = match ... };').",
+            ctx.line,
+            ctx.column,
+            None,
+          )
+        return None
+      curr -= 1
+  except Exception:  # pragma: no cover
+    return None
+  return None
+
+
+def _rewrite_prev_line_missing_semicolon(
+  ctx: _SyntaxErrorContext,
+) -> SyntaxRewriteResult | None:
+  """Points `missing ';' at ...` back to the end of the previous line."""
+  if (
+    ctx.msg.startswith("missing ';' at ")
+    and ctx.prev_tok is not None
+    and isinstance(ctx.prev_tok.line, int)
+    and ctx.prev_tok.line > 0
+    and ctx.line > 0
+    and ctx.prev_tok.line < ctx.line
+  ):
+    prev_len = len(ctx.prev_tok.text or "")
+    new_col = ctx.prev_tok.column + prev_len
+    return (
+      f"Expected ';' at end of statement (before '{ctx.tok_text}' on line "
+      f"{ctx.line}).",
+      ctx.prev_tok.line,
+      new_col,
+      1,
+    )
+  return None
+
+
+def _rewrite_cross_language_keyword(
+  ctx: _SyntaxErrorContext,
+) -> SyntaxRewriteResult | None:
+  """Suggests Sapphire keywords for common `fn`/`def`/`class` typos."""
+  prev2_tok = (
+    _find_prev_visible_token(ctx.stream, ctx.prev_idx)
+    if ctx.stream is not None and ctx.prev_idx >= 0
+    else None
+  )
+  prev2_text = prev2_tok.text if prev2_tok is not None else None
+
+  if (
+    ctx.prev_text in _DECL_START_PREV_TOKENS
+    and ctx.tok_text in ("fn", "def")
+    and ctx.next_text
+    and ctx.next_text.isidentifier()
+  ):
+    return (
+      f"Unexpected '{ctx.tok_text}'. Use 'func' to declare functions in "
+      f"Sapphire (e.g. 'func {ctx.next_text}(...)').",
+      ctx.line,
+      ctx.column,
+      len(ctx.tok_text),
+    )
+  if (
+    prev2_text in _DECL_START_PREV_TOKENS
+    and ctx.prev_text in ("fn", "def")
+    and ctx.tok_text
+    and ctx.tok_text.isidentifier()
+  ):
+    return (
+      f"Unexpected '{ctx.prev_text}'. Use 'func' to declare functions in "
+      f"Sapphire (e.g. 'func {ctx.tok_text}(...)').",
+      ctx.prev_tok.line if ctx.prev_tok and ctx.prev_tok.line > 0 else ctx.line,
+      ctx.prev_tok.column if ctx.prev_tok else ctx.column,
+      len(ctx.prev_text),
+    )
+  if (
+    ctx.prev_text in _DECL_START_PREV_TOKENS
+    and ctx.tok_text == "class"
+    and ctx.next_text
+    and ctx.next_text.isidentifier()
+  ):
+    return (
+      f"Unexpected 'class'. Use 'struct' (or 'proto') to declare types in "
+      f"Sapphire (e.g. 'struct {ctx.next_text} {{ ... }}').",
+      ctx.line,
+      ctx.column,
+      len(ctx.tok_text),
+    )
+  if (
+    prev2_text in _DECL_START_PREV_TOKENS
+    and ctx.prev_text == "class"
+    and ctx.tok_text
+    and ctx.tok_text.isidentifier()
+  ):
+    return (
+      f"Unexpected 'class'. Use 'struct' (or 'proto') to declare types in "
+      f"Sapphire (e.g. 'struct {ctx.tok_text} {{ ... }}').",
+      ctx.prev_tok.line if ctx.prev_tok and ctx.prev_tok.line > 0 else ctx.line,
+      ctx.prev_tok.column if ctx.prev_tok else ctx.column,
+      len(ctx.prev_text),
+    )
+  return None
+
+
+def _rewrite_fat_arrow_typo(
+  ctx: _SyntaxErrorContext,
+) -> SyntaxRewriteResult | None:
+  """Detects `=>` typos where Sapphire expects `->`."""
+  if (
+    ctx.tok_text == "=>"
+    or (
+      ctx.prev_text == "="
+      and ctx.tok_text == ">"
+      and _tokens_adjacent(ctx.prev_tok, ctx.offending_symbol)
+    )
+    or (
+      ctx.tok_text == "="
+      and ctx.next_text == ">"
+      and _tokens_adjacent(ctx.offending_symbol, ctx.next_tok)
+    )
+  ):
+    return (
+      "Unexpected '=>'. Use '->' in Sapphire match arms and function/lambda "
+      "signatures.",
+      ctx.line,
+      ctx.column,
+      None,
+    )
+  return None
+
+
+def _rewrite_missing_return_colon(
+  ctx: _SyntaxErrorContext,
+) -> SyntaxRewriteResult | None:
+  """Detects `func foo() int {` missing `:` before the return type."""
+  if (
+    ctx.prev_text == ")"
+    and ctx.next_text == "{"
+    and ctx.tok_text
+    and ctx.tok_text.isidentifier()
+    and "expecting" in ctx.msg
+    and "':'" in ctx.msg
+  ):
+    return (
+      f"Missing ':' before return type '{ctx.tok_text}' "
+      f"(e.g. 'func name(): {ctx.tok_text} {{').",
+      ctx.line,
+      ctx.column,
+      len(ctx.tok_text),
+    )
+  return None
+
+
+def _rewrite_expected_expression(
+  ctx: _SyntaxErrorContext,
+) -> SyntaxRewriteResult | None:
+  """Replaces noisy ANTLR expression-starter token dumps with concise text."""
+  if (
+    "expecting {" in ctx.msg
+    and "'clone'" in ctx.msg
+    and "'move'" in ctx.msg
+    and "IDENTIFIER" in ctx.msg
+  ):
+    if ctx.prev_text in _EXPR_AFTER_TOKENS:
+      return (
+        f"Expected an expression after '{ctx.prev_text}' "
+        f"(found '{ctx.tok_text}').",
+        ctx.line,
+        ctx.column,
+        None,
+      )
+    return (
+      f"Expected an expression before '{ctx.tok_text}'.",
+      ctx.line,
+      ctx.column,
+      None,
+    )
+  return None
+
+
+_SYNTAX_ERROR_REWRITE_RULES: tuple[
+  Callable[[_SyntaxErrorContext], SyntaxRewriteResult | None], ...
+] = (
+  _rewrite_missing_match_semicolon,
+  _rewrite_prev_line_missing_semicolon,
+  _rewrite_cross_language_keyword,
+  _rewrite_fat_arrow_typo,
+  _rewrite_missing_return_colon,
+  _rewrite_expected_expression,
+)
+
+
 def format_syntax_error_message(
   recognizer: Any, offendingSymbol: Any, msg: str
 ) -> str:
@@ -52,7 +348,7 @@ def rewrite_syntax_error(
   line: int,
   column: int,
   msg: str,
-) -> tuple[str, int, int, int | None]:
+) -> SyntaxRewriteResult:
   """Rewrites raw ANTLR syntax errors into clearer messages and caret spans.
 
   Returns `(message, line, column, length_override)`.
@@ -79,231 +375,23 @@ def rewrite_syntax_error(
     except Exception:  # pragma: no cover
       stream = None
 
-  prev_text = prev_tok_obj.text if prev_tok_obj is not None else None
-  next_text = next_tok_obj.text if next_tok_obj is not None else None
-
-  # 1. Missing semicolon after closing brace '}' of a `match` expression.
-  if (
-    stream is not None
-    and isinstance(offendingSymbol, Token)
-    and offendingSymbol.tokenIndex is not None
-    and tok_text != ";"
-    and prev_tok_obj is not None
-    and prev_text == "}"
-  ):
-    try:
-      depth = 1
-      curr = prev_idx - 1
-      while curr >= 0 and depth > 0:
-        tok = stream.get(curr)
-        if tok.channel == 0:
-          if tok.text == "}":
-            depth += 1
-          elif tok.text == "{":
-            depth -= 1
-        curr -= 1
-      if depth == 0:
-        search_limit = max(0, curr - 30)
-        while curr >= search_limit:
-          tok = stream.get(curr)
-          if tok.channel != 0:
-            curr -= 1
-            continue
-          if tok.text in (";", "{", "}", "->"):
-            break
-          if tok.text == "match":
-            before_match = _find_prev_visible_token(stream, curr)
-            before_text = (
-              before_match.text if before_match is not None else None
-            )
-            if before_text in (
-              "=",
-              "return",
-              "yield",
-              "(",
-              "[",
-              ",",
-              "->",
-              "?",
-              ":",
-              "??",
-              "&&",
-              "||",
-              "==",
-              "!=",
-              "+",
-              "-",
-              "*",
-              "/",
-              "%",
-              "+=",
-              "-=",
-              "*=",
-              "/=",
-              "%=",
-            ):
-              return (
-                "Missing semicolon ';' after closing brace '}' of match "
-                "expression. "
-                "Match expressions (e.g. in variable declarations or "
-                "returns) must end with a semicolon ';' "
-                "(e.g. 'let x = match ... };').",
-                line,
-                column,
-                None,
-              )
-            break
-          curr -= 1
-    except Exception:  # pragma: no cover
-      pass
-
-  # 2. Missing semicolon at end of previous line (`missing ';' at '...'`).
-  if (
-    msg.startswith("missing ';' at ")
-    and prev_tok_obj is not None
-    and isinstance(prev_tok_obj.line, int)
-    and prev_tok_obj.line > 0
-    and line > 0
-    and prev_tok_obj.line < line
-  ):
-    prev_len = len(prev_tok_obj.text or "")
-    new_col = prev_tok_obj.column + prev_len
-    return (
-      f"Expected ';' at end of statement (before '{tok_text}' on line {line}).",
-      prev_tok_obj.line,
-      new_col,
-      1,
-    )
-
-  # 3. Cross-language keyword mistakes (`fn`/`def` -> `func`, `class`).
-  _decl_start_prev = (None, ";", "{", "}", "static", "var")
-  prev2_tok = (
-    _find_prev_visible_token(stream, prev_idx)
-    if stream is not None and prev_idx >= 0
-    else None
+  ctx = _SyntaxErrorContext(
+    offending_symbol=offendingSymbol,
+    line=line,
+    column=column,
+    msg=msg,
+    tok_text=tok_text,
+    stream=stream,
+    prev_tok=prev_tok_obj,
+    prev_idx=prev_idx,
+    prev_text=prev_tok_obj.text if prev_tok_obj is not None else None,
+    next_tok=next_tok_obj,
+    next_text=next_tok_obj.text if next_tok_obj is not None else None,
   )
-  prev2_text = prev2_tok.text if prev2_tok is not None else None
-  if (
-    prev_text in _decl_start_prev
-    and tok_text in ("fn", "def")
-    and next_text
-    and next_text.isidentifier()
-  ):
-    return (
-      f"Unexpected '{tok_text}'. Use 'func' to declare functions in Sapphire "
-      f"(e.g. 'func {next_text}(...)').",
-      line,
-      column,
-      len(tok_text),
-    )
-  if (
-    prev2_text in _decl_start_prev
-    and prev_text in ("fn", "def")
-    and tok_text
-    and tok_text.isidentifier()
-  ):
-    return (
-      f"Unexpected '{prev_text}'. Use 'func' to declare functions in Sapphire "
-      f"(e.g. 'func {tok_text}(...)').",
-      prev_tok_obj.line if prev_tok_obj and prev_tok_obj.line > 0 else line,
-      prev_tok_obj.column if prev_tok_obj else column,
-      len(prev_text),
-    )
-  if (
-    prev_text in _decl_start_prev
-    and tok_text == "class"
-    and next_text
-    and next_text.isidentifier()
-  ):
-    return (
-      f"Unexpected 'class'. Use 'struct' (or 'proto') to declare types in "
-      f"Sapphire (e.g. 'struct {next_text} {{ ... }}').",
-      line,
-      column,
-      len(tok_text),
-    )
-  if (
-    prev2_text in _decl_start_prev
-    and prev_text == "class"
-    and tok_text
-    and tok_text.isidentifier()
-  ):
-    return (
-      f"Unexpected 'class'. Use 'struct' (or 'proto') to declare types in "
-      f"Sapphire (e.g. 'struct {tok_text} {{ ... }}').",
-      prev_tok_obj.line if prev_tok_obj and prev_tok_obj.line > 0 else line,
-      prev_tok_obj.column if prev_tok_obj else column,
-      len(prev_text),
-    )
-
-  # 4. Arrow typo `=>` instead of `->` (require adjacent tokens when split).
-  def _adjacent(first_tok: Any, second_tok: Any) -> bool:
-    return (
-      isinstance(first_tok, Token)
-      and isinstance(second_tok, Token)
-      and first_tok.stop is not None
-      and second_tok.start is not None
-      and first_tok.stop + 1 == second_tok.start
-    )
-
-  if (
-    tok_text == "=>"
-    or (
-      prev_text == "="
-      and tok_text == ">"
-      and _adjacent(prev_tok_obj, offendingSymbol)
-    )
-    or (
-      tok_text == "="
-      and next_text == ">"
-      and _adjacent(offendingSymbol, next_tok_obj)
-    )
-  ):
-    return (
-      "Unexpected '=>'. Use '->' in Sapphire match arms and function/lambda "
-      "signatures.",
-      line,
-      column,
-      None,
-    )
-
-  # 5. Missing ':' before function return type (`func foo() int {`).
-  if (
-    prev_text == ")"
-    and next_text == "{"
-    and tok_text
-    and tok_text.isidentifier()
-    and "expecting" in msg
-    and "':'" in msg
-  ):
-    return (
-      f"Missing ':' before return type '{tok_text}' "
-      f"(e.g. 'func name(): {tok_text} {{').",
-      line,
-      column,
-      len(tok_text),
-    )
-
-  # 6. Raw ANTLR expression-starter token dump (`expecting {'clone', ...}`).
-  if (
-    "expecting {" in msg
-    and "'clone'" in msg
-    and "'move'" in msg
-    and "IDENTIFIER" in msg
-  ):
-    if prev_text in ("=", "return", "yield", "+=", "-=", "*=", "/=", "%="):
-      return (
-        f"Expected an expression after '{prev_text}' (found '{tok_text}').",
-        line,
-        column,
-        None,
-      )
-    return (
-      f"Expected an expression before '{tok_text}'.",
-      line,
-      column,
-      None,
-    )
+  for rule in _SYNTAX_ERROR_REWRITE_RULES:
+    rewritten = rule(ctx)
+    if rewritten is not None:
+      return rewritten
 
   return msg, line, column, None
 
@@ -325,6 +413,7 @@ class CustomErrorListener(ErrorListener):
     self.error_messages = []
     self.diagnostics: list[Diagnostic] = []
 
+  @override
   def syntaxError(self, recognizer, offendingSymbol, line, column, msg, e):
     self.errors += 1
     custom_msg, err_line, err_col, len_override = rewrite_syntax_error(

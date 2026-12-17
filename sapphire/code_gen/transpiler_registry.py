@@ -4,7 +4,7 @@ Principle).
 
 import contextlib
 from collections.abc import Callable, Iterator
-from typing import Any
+from typing import Any, ClassVar
 
 from sapphire.common.errors import SapphireTranspileError
 
@@ -74,13 +74,13 @@ class ScopedTranspilerRegistry:
 
   def list_targets(self) -> list[str]:
     """Returns a list of all registered target alias names."""
-    return sorted(list(self._targets.keys()))
+    return sorted(self._targets.keys())
 
 
 class TranspilerRegistry:
   """Default process-wide registry managing available transpiler backends."""
 
-  _targets: dict[str, TranspilerTarget] = {}
+  _targets: ClassVar[dict[str, TranspilerTarget]] = {}
 
   @classmethod
   def register(
@@ -122,7 +122,7 @@ class TranspilerRegistry:
   @classmethod
   def list_targets(cls) -> list[str]:
     """Returns a list of all registered target alias names."""
-    return sorted(list(cls._targets.keys()))
+    return sorted(cls._targets.keys())
 
   @classmethod
   def create_isolated(

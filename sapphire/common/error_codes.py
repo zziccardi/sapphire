@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ErrorExplanation:
   """Human-readable explanation for a stable Sapphire ErrorCode."""
 
@@ -529,8 +529,7 @@ def format_error_explanation(code: str) -> str | None:
   ]
   if exp.example:
     lines.extend(["", "Example:"])
-    for ex_line in exp.example.splitlines():
-      lines.append(f"  {ex_line}")
+    lines.extend(f"  {ex_line}" for ex_line in exp.example.splitlines())
   if exp.doc_ref:
     lines.extend(["", f"See also: {exp.doc_ref}"])
   return "\n".join(lines)
