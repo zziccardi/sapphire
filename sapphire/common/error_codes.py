@@ -114,13 +114,14 @@ ERROR_EXPLANATIONS: dict[ErrorCode, ErrorExplanation] = {
     ),
     why=(
       "Sapphire keeps expensive copies and ownership hand-offs visible at "
-      "the call site. Move-only types (RAII structs and Ref<T>), SharedRef "
-      "clones, and borrowed parameters cannot be copied silently."
+      "the call site. Move-only types (RAII structs, Ref<T>, Arena, and "
+      "Coroutine<T>), SharedRef handles, and borrowed parameters cannot be "
+      "copied silently."
     ),
     how_to_fix=(
       "Write 'move x' to hand off ownership of a local variable (owned "
       "non-RAII locals move implicitly into sinks), 'copy x' to make an "
-      "independent duplicate of a borrowed parameter/field, 'if var v ?= "
+      "independent duplicate of a borrowed parameter or field, 'if var v ?= "
       "map.get(k)' to mutate a container entry in place, or 's.share()' to "
       "increment a SharedRef's reference count."
     ),
@@ -138,14 +139,14 @@ ERROR_EXPLANATIONS: dict[ErrorCode, ErrorExplanation] = {
     ),
     why=(
       "Under scope-bound exclusivity, a value cannot be modified while a "
-      "local alias ('let b = a;'), a 'for-in' loop, or an active 'if var' / "
-      "'guard var' unwrap is still using it. This prevents iterator "
+      "local alias ('let b = a;'), a 'for-in' loop, an active 'if'/'guard' "
+      "unwrap, or a live coroutine is still using it. This prevents iterator "
       "invalidation and surprise aliasing bugs without lifetime annotations."
     ),
     how_to_fix=(
       "Finish using the borrow before mutating the source, bind 'copy a' for "
       "an independent duplicate, or for loops use 'arr.filter(fn, in_place = "
-      "true)' or stage new items in a second array."
+      "true)' on dynamic arrays or stage changes in a separate collection."
     ),
     example=(
       "var a = Pos { x = 1 };\n"
@@ -165,9 +166,10 @@ ERROR_EXPLANATIONS: dict[ErrorCode, ErrorExplanation] = {
     how_to_fix=(
       "Pass distinct variables, disjoint fields of the parent struct, or "
       "distinct constant indices ('arr[0], arr[1]'); use 'arr.swap(i, j)' "
-      "or pass '(idx, var container)' instead of borrowing both a container "
-      "and one of its elements simultaneously. Use 'copy x' only when a "
-      "read-only snapshot suffices."
+      "or accept the index and mutable container as separate parameters "
+      "('func f(idx: int, var items: [T])') instead of borrowing both a "
+      "container and one of its elements simultaneously. Use 'copy x' only "
+      "when a read-only snapshot suffices."
     ),
     example="players.swap(i, j); // safe built-in swap for dynamic indices",
     doc_ref="docs/ownership.md#scope-bound-exclusivity-at-call-sites",
@@ -177,13 +179,15 @@ ERROR_EXPLANATIONS: dict[ErrorCode, ErrorExplanation] = {
     title="Scoped borrow or local variable would outlive its declaring scope",
     why=(
       "Returned closures and stored coroutines can outlive the stack frame "
-      "that created them. Capturing a mutable 'var' local or a non-copyable "
-      "stack reference by borrow would leave a dangling reference."
+      "that created them. Capturing a mutable 'var' local or borrowing a "
+      "non-primitive stack value (such as a struct, array, or map) would "
+      "leave a dangling reference."
     ),
     how_to_fix=(
-      "Capture copyable 'let' values (primitives, String, enum, Range), wrap "
-      "shared immutable state in 'SharedRef<T>', or pass data via a trait "
-      "object or function parameters."
+      "Capture immutable value types ('int', 'float', 'bool', 'String', "
+      "enums, 'Range', 'WeakRef<T>'), wrap shared immutable state in "
+      "'SharedRef<T>', or pass data via function parameters or a struct "
+      "implementing a 'trait'."
     ),
     doc_ref="docs/ownership.md#closures-and-coroutines",
   ),
@@ -222,9 +226,9 @@ ERROR_EXPLANATIONS: dict[ErrorCode, ErrorExplanation] = {
     title="Direct mutation of an encapsulated struct field is disallowed",
     why=(
       "When a struct defines an '__init__' constructor, Sapphire enforces "
-      "invariant encapsulation: external code cannot mutate its fields "
-      "directly because doing so could violate invariants established by "
-      "'__init__'."
+      "invariant encapsulation: code outside its defining module cannot "
+      "mutate its fields directly because doing so could violate invariants "
+      "established by '__init__'."
     ),
     how_to_fix=(
       "Expose a 'var func' method inside 'impl StructName { ... }' that "
@@ -336,8 +340,8 @@ ERROR_EXPLANATIONS: dict[ErrorCode, ErrorExplanation] = {
       "conversions or enum-to-underlying-type casts)."
     ),
     how_to_fix=(
-      "Use an explicit conversion constructor or method (such as "
-      "'String.from(x)') instead of 'as'."
+      "Use an explicit conversion method (such as 'String.from(x)', "
+      "'s.to_int()', 's.to_float()', or 's.to_bool()') instead of 'as'."
     ),
   ),
   ErrorCode.E_INVALID_OPTIONAL: ErrorExplanation(
@@ -448,12 +452,14 @@ ERROR_EXPLANATIONS: dict[ErrorCode, ErrorExplanation] = {
     title="Invalid coroutine declaration, 'yield', or '.step()' usage",
     why=(
       "'yield' can only appear inside a function returning 'Coroutine<T>', "
-      "and RAII resources with '__del__' cannot remain live across a 'yield' "
-      "point because a suspended coroutine might never be resumed."
+      "coroutines cannot take 'var' parameters, and RAII resources with "
+      "'__del__' cannot remain live across a 'yield' point because a "
+      "suspended coroutine might never be resumed."
     ),
     how_to_fix=(
-      "Declare the function as ': Coroutine<T>', and scope RAII values inside "
-      "an inner '{ ... }' block so they clean up before yielding."
+      "Declare the function as ': Coroutine<T>', use a 'var func' method on "
+      "a struct or yield values instead of 'var' parameters, and scope RAII "
+      "values inside an inner '{ ... }' block so they clean up before yielding."
     ),
     doc_ref="docs/ownership.md#closures-and-coroutines",
   ),
@@ -463,8 +469,9 @@ ERROR_EXPLANATIONS: dict[ErrorCode, ErrorExplanation] = {
       "Non-constant expression used where a compile-time constant is required"
     ),
     why=(
-      "Fixed-size array lengths, enum values, and static 'let' fields require "
-      "compile-time constant expressions."
+      "Module-level variable initializers, fixed-size array lengths, enum "
+      "values, and static 'let' fields require compile-time constant "
+      "expressions."
     ),
     how_to_fix=(
       "Replace runtime expressions with literals or compile-time constant "
@@ -535,7 +542,12 @@ def format_error_explanation(code: str) -> str | None:
   return "\n".join(lines)
 
 
-_QUOTED_NON_KEYWORD_RE = re.compile(r"'(?!break'|continue')[^']*'")
+# Strip quoted user identifiers before keyword classification so names like
+# `'battle_arena'` or `'escape_key'` cannot trigger unrelated rules, while
+# preserving Sapphire control-flow keywords that appear in diagnostics.
+_QUOTED_NON_KEYWORD_RE = re.compile(
+  r"'(?!break'|continue'|yield'|return'|clone')[^']*'"
+)
 
 
 def _compile_rule_pattern(needles: tuple[str, ...]) -> re.Pattern[str]:
@@ -555,14 +567,22 @@ _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
     ErrorCode.E_FROZEN_LVALUE,
   ),
   (
-    ("use of moved", "after move", "moved value", "cannot move variable"),
+    (
+      "use of moved",
+      "after move",
+      "moved value",
+      "moved variable",
+      "cannot move variable",
+    ),
     ErrorCode.E_USE_AFTER_MOVE,
   ),
   (
     (
       "cannot implicitly copy",
       "cannot copy move-only",
+      "cannot copy or take ownership",
       "inside destructor",
+      "from destructor",
       "cannot copy or partially move",
       "cannot move borrowed",
       "cannot move receiver",
@@ -571,6 +591,9 @@ _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
       "cannot move outer-loop",
       "cannot move out of",
       "cannot return borrowed",
+      "cannot return receiver",
+      "cannot return captured",
+      "cannot return module-level",
     ),
     ErrorCode.E_OWNERSHIP_TRANSFER,
   ),
@@ -582,15 +605,37 @@ _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
     (
       "cannot assign to immutable",
       "cannot assign to constant",
+      "cannot assign to read-only",
+      "cannot assign to index of constant",
+      "cannot assign to key of constant",
+      "cannot assign to field",
       "cannot mutate immutable",
       "cannot mutate constant",
+      "cannot mutate field",
+      "cannot mutate collection",
+      "cannot mutate through deeply immutable",
+      "cannot mutably borrow through deeply immutable",
+      "cannot mutably borrow immutable",
       "cannot pass constant",
+      "cannot pass field of deeply immutable",
+      "cannot invoke mutating",
+      "cannot invoke in-place",
+      "cannot call mutating",
+      "cannot borrow through deeply immutable",
+      "cannot borrow through read-only",
+      "cannot borrow through constant",
+      "cannot reassign",
+      "is not a mutable variable",
+      "is immutable",
       "immutable variable",
       "immutable field",
       "immutable receiver",
+      "immutable method",
       "cannot modify immutable",
       "mutating method",
       "requires mutable",
+      "requires a mutable",
+      "invalid assignment target",
     ),
     ErrorCode.E_IMMUTABLE_ASSIGN,
   ),
@@ -631,8 +676,13 @@ _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
       "type mismatch",
       "cannot assign",
       "incompatible type",
+      "incompatible types",
       "not compatible with expected",
+      "not compatible with parameter",
+      "not compatible with field",
       "must be of type",
+      "must resolve to",
+      "cannot compare",
     ),
     ErrorCode.E_TYPE_MISMATCH,
   ),
@@ -645,17 +695,19 @@ _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
       "guard ",
       "match case",
       "match expression",
+      "match pattern",
+      "nested ternary",
     ),
     ErrorCode.E_INVALID_CONTROL_FLOW,
   ),
-  (("coroutine", "yield", "resume"), ErrorCode.E_INVALID_COROUTINE),
+  (("coroutine", "yield", "'yield'", "resume"), ErrorCode.E_INVALID_COROUTINE),
   (
-    ("return ", "must return", "cannot return", "missing return"),
+    ("return ", "'return'", "must return", "cannot return", "missing return"),
     ErrorCode.E_INVALID_RETURN,
   ),
   (("compile-time constant",), ErrorCode.E_INVALID_CONST),
   (("trait", "impl "), ErrorCode.E_INVALID_TRAIT_IMPL),
-  (("proto", "clone"), ErrorCode.E_INVALID_PROTO),
+  (("proto", "clone", "'clone'"), ErrorCode.E_INVALID_PROTO),
   (("import", "export", "module"), ErrorCode.E_INVALID_MODULE),
   (("generic", "type argument", "type parameter"), ErrorCode.E_INVALID_GENERIC),
   (
@@ -669,10 +721,19 @@ _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
       "not enough arguments",
       "expected at least",
       "expected at most",
+      "takes no arguments",
+      "takes at most",
+      "requires exactly",
+      "requires at least",
+      "requires mandatory",
       "missing required argument",
       "missing required parameter",
       "unexpected keyword argument",
+      "unexpected named argument",
+      "unknown named argument",
       "unexpected positional argument",
+      "positional argument cannot follow",
+      "multiple values provided",
       "got 0 arguments",
     ),
     ErrorCode.E_ARITY_MISMATCH,
@@ -681,7 +742,10 @@ _CLASSIFICATION_RULES: tuple[tuple[tuple[str, ...], ErrorCode], ...] = (
   (("not callable", "cannot call"), ErrorCode.E_INVALID_CALL),
   (("constant", "const "), ErrorCode.E_INVALID_CONST),
   (("array", "map", "index"), ErrorCode.E_INVALID_COLLECTION),
-  (("struct",), ErrorCode.E_INVALID_STRUCT),
+  (
+    ("struct", "destructor", "constructor", "copy hook", "base initializer"),
+    ErrorCode.E_INVALID_STRUCT,
+  ),
   (
     ("operator", "operand", "cannot apply", "invalid binary", "invalid unary"),
     ErrorCode.E_INVALID_OPERATION,

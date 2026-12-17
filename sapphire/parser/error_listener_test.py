@@ -325,3 +325,27 @@ class TestErrorListener(unittest.TestCase):
         msg=f"{src!r} -> {[d.message for d in diags]}",
       )
 
+  def test_audited_syntax_rewrites_const_function_switch_new_eq_and_eof(self):
+    """Covers rewrites for function/const/switch/new, ===/!==, and EOF."""
+    cases = [
+      ("function greet() {}\n", "Use 'func'"),
+      ("func main() { const x = 1; }\n", "Use 'let'"),
+      ("func main() { switch 1 { case 1: break; } }\n", "Use 'match'"),
+      (
+        "struct P { var x: int = 0; }\nfunc main() { let p = new P(); }\n",
+        "Sapphire does not use 'new'",
+      ),
+      ("func main() { let b = 1 === 1; }\n", "Unexpected '==='"),
+      ("func main() { let b = 1 !== 1; }\n", "Unexpected '!=='"),
+      ("func main() {\n  let x = 1;\n", "Unclosed '{'"),
+      ("func main() {\n  print(1\n", "Unclosed '('"),
+    ]
+    for src, expected in cases:
+      with self.subTest(src=src):
+        diags = self._parse_diagnostics(src)
+        self.assertTrue(len(diags) > 0, msg=src)
+        self.assertTrue(
+          any(expected in d.message for d in diags),
+          msg=f"{src!r} -> {[d.message for d in diags]}",
+        )
+

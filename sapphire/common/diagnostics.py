@@ -5,8 +5,9 @@ formatting shared across the parser, semantic analyzer, and CLI. Terminal
 styling and CLI-specific presentation live in `src.cli.diagnostics`.
 """
 
+import difflib
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -260,3 +261,31 @@ def format_diagnostic(
     lines_out.append(f"  Hint: {hint}")
 
   return "\n".join(lines_out)
+
+
+def suggest_close_match(
+  name: str, candidates: Iterable[str], *, cutoff: float = 0.65
+) -> str | None:
+  """Returns the closest matching candidate name for a typo, or None."""
+  if not name:
+    return None
+  include_dunder = name.startswith("__")
+  pool = sorted(
+    {
+      cand
+      for cand in candidates
+      if cand and cand != name and (include_dunder or not cand.startswith("__"))
+    }
+  )
+  if not pool:
+    return None
+  matches = difflib.get_close_matches(name, pool, n=1, cutoff=cutoff)
+  return matches[0] if matches else None
+
+
+def format_did_you_mean_hint(
+  name: str, candidates: Iterable[str], *, cutoff: float = 0.65
+) -> str | None:
+  """Returns a `'Did you mean ...?'` hint string when a close match exists."""
+  suggestion = suggest_close_match(name, candidates, cutoff=cutoff)
+  return f"Did you mean '{suggestion}'?" if suggestion else None

@@ -153,30 +153,13 @@ class ExprVisitorMixin(LambdaAndInitMixin):
       if sym in self.uninitialized_symbols:
         self.error(f"Use of uninitialized variable '{node.name}'.", node=node)
       if sym in self.moved_symbols:
-        imp_line = sym.implicit_move_line
-        exp_line = sym.move_line
-        if imp_line is not None:
-          hint = (
-            f"Value '{node.name}' was implicitly moved at line {imp_line}. "
-            f"Use it before the move, borrow it from its new owner, or use "
-            f"'copy {node.name}' at line {imp_line} if you need an independent "
-            "duplicate."
-          )
-        elif exp_line is not None:
-          hint = (
-            f"Value '{node.name}' was moved at line {exp_line}. Use it before "
-            f"the move, or use 'copy {node.name}' at line {exp_line} if the "
-            "type is copyable."
-          )
-        else:
-          hint = None
         rel_span = self.make_related_span(
           f"value '{node.name}' moved here", sym.move_node
         )
         self.error(
           f"Use of moved variable '{node.name}'.",
           node=node,
-          hint=hint,
+          hint=self.format_use_after_move_hint(sym),
           related=[rel_span] if rel_span is not None else None,
         )
       ArenaChecker.check_use_validity(
@@ -503,7 +486,13 @@ class ExprVisitorMixin(LambdaAndInitMixin):
     ):
       self.error(
         f"Cannot cast 'String' to '{target_type.name}' using 'as'. Use "
-        f"'.to_{target_type.name}()' instance method instead."
+        f"'.to_{target_type.name}()' instead.",
+        node=node,
+        code="E_INVALID_CAST",
+        hint=(
+          f"'.to_{target_type.name}()' parses the string and returns an "
+          f"optional '{target_type.name}?'."
+        ),
       )
       return target_type
 
@@ -533,8 +522,13 @@ class ExprVisitorMixin(LambdaAndInitMixin):
       )
       return ErrorType()
     if not isinstance(expr_type, StructType):
-      self.error("Clone expression target must be a struct instance.")
-      return PrimitiveType("none")
+      self.error(
+        f"Cannot clone value of type '{expr_type}'; 'clone' requires a "
+        "'proto' instance.",
+        node=node,
+        code="E_INVALID_PROTO",
+      )
+      return ErrorType()
 
     if not expr_type.is_prototype:
       self.error(
@@ -669,23 +663,15 @@ class ExprVisitorMixin(LambdaAndInitMixin):
       self.error(f"Use of uninitialized variable '{node.name}'.", node=node)
       return sym.symbol_type
     if sym in self.moved_symbols:
-      imp_line = sym.implicit_move_line
-      exp_line = sym.move_line
-      if imp_line is not None:
-        hint = (
-          f"Value '{node.name}' was implicitly moved at line {imp_line}. "
-          f"Use it before the move, borrow it from its new owner, or use "
-          f"'copy {node.name}' at line {imp_line} if you need an independent "
-          "duplicate."
-        )
-      elif exp_line is not None:
-        hint = (
-          f"Value '{node.name}' was already moved at line {exp_line}. "
-          f"Reassign '{node.name}' before moving it again."
-        )
-      else:
-        hint = None
-      self.error(f"Use of moved variable '{node.name}'.", node=node, hint=hint)
+      rel_span = self.make_related_span(
+        f"value '{node.name}' moved here", sym.move_node
+      )
+      self.error(
+        f"Use of moved variable '{node.name}'.",
+        node=node,
+        hint=self.format_use_after_move_hint(sym, is_move_expr=True),
+        related=[rel_span] if rel_span is not None else None,
+      )
       return sym.symbol_type
 
     sym.is_moved = True

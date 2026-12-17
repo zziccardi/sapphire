@@ -17,10 +17,12 @@ from sapphire.parser.ast import (
   CloneNode,
   CopyNode,
   IdentifierNode,
+  IndexExprNode,
   InterpolatedStringNode,
   LambdaNode,
   LiteralNode,
   MapLiteralNode,
+  MatchExprNode,
   MemberAccessNode,
   MoveNode,
   StructDeclNode,
@@ -109,6 +111,13 @@ _DISALLOWED_CONST_NODES = {
   ),
   LambdaNode: (
     "Lambda expressions cannot be used in a compile-time constant expression."
+  ),
+  MatchExprNode: (
+    "Match expressions cannot be used in a compile-time constant expression."
+  ),
+  IndexExprNode: (
+    "Indexing expressions cannot be evaluated in a compile-time constant "
+    "expression."
   ),
 }
 
@@ -417,6 +426,5 @@ def is_constant_expression(
     return False, disallowed_msg
 
   return False, (
-    f"Expression of type '{type(node).__name__}' is not permitted in a "
-    "compile-time constant expression."
+    "This expression cannot be evaluated as a compile-time constant."
   )

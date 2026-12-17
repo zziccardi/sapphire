@@ -245,6 +245,18 @@ class NllUnwrapMixin(_TypeCheckerBase):
       return None
     return ArenaChecker.get_lvalue_path(self.symbol_table, recv)
 
+  def _error_temp_unwrap(self, node: ASTNode) -> None:
+    """Reports a mutable optional unwrap targeting a temporary expression."""
+    self.error(
+      "Mutable optional unwrap ('if var' / 'guard var') requires a mutable "
+      "variable, field, or collection element, not a temporary value.",
+      node=node,
+      hint=(
+        "Use 'if let' / 'guard let' for temporary values, or bind to a "
+        "'var' variable first."
+      ),
+    )
+
   def _register_unwrap_binding_freeze(
     self,
     binding: HeaderBindingNode,
@@ -340,12 +352,7 @@ class NllUnwrapMixin(_TypeCheckerBase):
             node=binding.expr,
           )
         return []
-      self.error(
-        "Mutable optional unwrap ('if var' / 'guard var') binds an in-place "
-        "reference and requires a mutable lvalue. Use 'if let' / 'guard let' "
-        "for non-lvalue temporaries.",
-        node=binding.expr,
-      )
+      self._error_temp_unwrap(binding.expr)
       return []
     if self.has_shared_ref_base(target_lvalue_node):
       self.error(
@@ -360,7 +367,7 @@ class NllUnwrapMixin(_TypeCheckerBase):
     if isinstance(root_sym, VariableSymbol) and not root_sym.is_mutable:
       self.error(
         f"Mutable optional unwrap ('if var' / 'guard var') requires a mutable "
-        f"source lvalue, but '{b_res[0]}' is immutable.",
+        f"source variable, but '{b_res[0]}' is immutable.",
         node=binding.expr,
       )
       return []

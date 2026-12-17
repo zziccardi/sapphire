@@ -124,16 +124,11 @@ class CollectionArrayMixin:
           )
       frozen = checker.get_frozen_lvalue(r, path)
       if frozen is not None:
-        hint: str | None = None
-        if include_iteration_hint or frozen.kind in ("for_in", "callback"):
-          hint = checker.format_frozen_lvalue_hint(frozen)
-        else:
-          hint = checker.format_frozen_lvalue_hint(frozen)
         checker.error(
           f"Cannot invoke {action_desc} '{method_label}' on '{r}' "
           f"while it is frozen ({frozen.reason}).",
           code="E_FROZEN_LVALUE",
-          hint=hint,
+          hint=checker.format_frozen_lvalue_hint(frozen),
           related=checker.build_frozen_lvalue_related(frozen),
         )
     elif isinstance(receiver, IdentifierNode):
@@ -153,8 +148,8 @@ class CollectionArrayMixin:
         )
       elif not has_shared:
         checker.error(
-          f"Cannot invoke {action_desc} '{method_label}' on non-lvalue "
-          "temporary expression."
+          f"Cannot invoke {action_desc} '{method_label}' on a temporary value.",
+          hint="Assign the collection to a 'var' variable before mutating it.",
         )
 
   @staticmethod

@@ -604,7 +604,7 @@ class TestGenerics(unittest.TestCase):
         mutate_g(g, 1);
       }
       """)
-    self.assertIn("reentrant global aliasing hazard", str(ctx1.exception))
+    self.assertIn("mutable global aliasing conflict", str(ctx1.exception))
 
     # 2. Generic struct method mutating aliased module global
     with self.assertRaises(SemanticError) as ctx2:
@@ -622,7 +622,7 @@ class TestGenerics(unittest.TestCase):
         b.touch(g);
       }
       """)
-    self.assertIn("reentrant global aliasing hazard", str(ctx2.exception))
+    self.assertIn("mutable global aliasing conflict", str(ctx2.exception))
 
     # 3. Trait default method mutating aliased module global
     with self.assertRaises(SemanticError) as ctx3:
@@ -641,7 +641,7 @@ class TestGenerics(unittest.TestCase):
         s.wipe(g);
       }
       """)
-    self.assertIn("reentrant global aliasing hazard", str(ctx3.exception))
+    self.assertIn("mutable global aliasing conflict", str(ctx3.exception))
 
     # 4. Lambda `var alias = outer_arr; alias.clear();` rejected in call-site aliasing
     with self.assertRaises(SemanticError) as ctx4:

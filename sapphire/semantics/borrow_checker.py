@@ -232,6 +232,16 @@ class BorrowChecker(BorrowStackMixin):
     return not isinstance(type_obj, NoneType)
 
   @staticmethod
+  def _error_temp_borrow(checker: Any, action: str, node: ASTNode) -> None:
+    """Reports mutating a temporary value with an actionable hint."""
+    checker.error(
+      f"Cannot {action} a temporary value.",
+      node=node,
+      code="E_IMMUTABLE_ASSIGN",
+      hint="Assign the value to a 'var' variable before mutating it.",
+    )
+
+  @staticmethod
   def _collect_receiver_borrow(
     checker: Any,
     node: CallNode,
@@ -317,10 +327,8 @@ class BorrowChecker(BorrowStackMixin):
             node=node,
           )
         elif not is_shared_ref:
-          checker.error(
-            f"Cannot invoke mutating method '{node.callee.member}' "
-            "on non-lvalue temporary expression.",
-            node=node,
+          BorrowChecker._error_temp_borrow(
+            checker, f"invoke mutating method '{node.callee.member}' on", node
           )
       return
 
@@ -457,9 +465,9 @@ class BorrowChecker(BorrowStackMixin):
             ),
           ):
             checker.error(
-              "Cannot pass non-lvalue temporary expression to mutable 'var' "
-              "parameter.",
-              node=node,
+              "Cannot pass a temporary value to mutable 'var' parameter.",
+              node=node, code="E_IMMUTABLE_ASSIGN",
+              hint="Assign the value to a 'var' variable first.",
             )
         continue
 
@@ -852,6 +860,26 @@ class BorrowChecker(BorrowStackMixin):
       borrows.append((c_root, c_path, False))
 
   @staticmethod
+  def _format_field_alias_hint(
+    r1: str, field_path: str, *, is_method: bool
+  ) -> str:
+    """Formats the aliasing hint when a parent and its field overlap."""
+    lead = (
+      f"Invoking a mutating method on '{r1}' conflicts with borrowing its "
+      f"field '{r1}.{field_path}'."
+      if is_method
+      else (
+        f"Mutably borrowing '{r1}' conflicts with also borrowing its field "
+        f"'{r1}.{field_path}' in the same call."
+      )
+    )
+    return (
+      f"{lead} Snapshot the field first with "
+      f"'let tmp = copy {r1}.{field_path};' (or 'let tmp = {r1}.{field_path};' "
+      "for primitives), or pass disjoint fields directly."
+    )
+
+  @staticmethod
   def _check_borrow_conflicts(
     checker: Any,
     node: CallNode,
@@ -896,31 +924,23 @@ class BorrowChecker(BorrowStackMixin):
               or (i < receiver_count and bool(p2) and not has_idx2)
             ):
               sub_parts = p2 or p1
+              msg = (
+                f"Aliasing conflict: variable '{r1}' (or a sub-field) "
+                "is mutably borrowed and cannot be borrowed again in the "
+                "same call."
+              )
               if any(s.startswith("[") for s in sub_parts):
-                msg = (
-                  f"Aliasing conflict: variable '{r1}' (or a sub-field) "
-                  "is mutably borrowed and cannot be borrowed again in the "
-                  "same call."
-                )
                 hint = (
                   f"Mutating '{r1}' (such as pushing or resizing) conflicts "
                   f"with borrowing one of its elements in the same call. "
-                  f"Pass disjoint fields of '{r1}', pass '(idx, var {r1})', "
-                  "or bind a local 'copy' only if a read-only snapshot "
-                  "suffices."
+                  f"Pass disjoint fields of '{r1}', accept the index and "
+                  "mutable container as separate parameters (e.g. "
+                  "'func f(idx: int, var items: ...)'), or bind a local "
+                  "'copy' if a read-only snapshot suffices."
                 )
               else:
-                field_path = ".".join(sub_parts)
-                msg = (
-                  f"Aliasing conflict: variable '{r1}' (or a sub-field) "
-                  "is mutably borrowed and cannot be borrowed again in the "
-                  "same call."
-                )
-                hint = (
-                  f"Invoking a mutating method on '{r1}' conflicts with "
-                  f"borrowing its field '{r1}.{field_path}'. Bind the field "
-                  "to a local variable before the call, or pass individual "
-                  "fields directly."
+                hint = BorrowChecker._format_field_alias_hint(
+                  r1, ".".join(sub_parts), is_method=i < receiver_count
                 )
             else:
               msg = (

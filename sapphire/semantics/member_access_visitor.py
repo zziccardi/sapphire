@@ -3,6 +3,7 @@
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from sapphire.common.diagnostics import format_did_you_mean_hint
 from sapphire.parser.ast import (
   ASTNode,
   IdentifierNode,
@@ -180,6 +181,72 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
     if node.member in ("push", "pop", "insert", "remove", "clear"):
       self._widen_dynamic_array_sizes_for_lvalue(node.receiver)
 
+  def _error_no_member(
+    self,
+    owner_desc: str,
+    member: str,
+    node: ASTNode,
+    candidates: Any,
+    *,
+    noun: str = "member",
+  ) -> Type:
+    """Reports a missing field/method with an optional typo suggestion."""
+    self.error(
+      f"{owner_desc} has no {noun} '{member}'.",
+      node=node,
+      hint=format_did_you_mean_hint(member, candidates),
+    )
+    return PrimitiveType("none")
+
+  def _resolve_coroutine_member(
+    self, node: MemberAccessNode, receiver_type: CoroutineType
+  ) -> Type:
+    """Resolves `.step()`, `.is_done()`, and `.reset()` on a coroutine."""
+    if self._is_type_expression(node.receiver):
+      self.error(
+        f"Cannot access instance method '{node.member}' on coroutine type.",
+        node=node,
+      )
+      return ErrorType()
+    if node.member in COROUTINE_METHODS:
+      res = self.context.get_or_create_member(node)
+      res.is_coroutine_method = True
+      res.coroutine_method = node.member
+      res.coroutine_receiver_type = receiver_type
+      y_type = receiver_type.yield_type
+      if node.member == "step":
+        if isinstance(y_type, OptionalType):
+          res.target_name = "step_opt"
+        ret_t = (
+          VOID_TYPE if isinstance(y_type, NoneType) else OptionalType(y_type)
+        )
+        return FunctionType(
+          [receiver_type],
+          ret_t,
+          param_mutabilities=[True],
+          param_names=["self"],
+          has_self=True,
+        )
+      if node.member == "is_done":
+        return FunctionType(
+          [receiver_type],
+          PrimitiveType("bool"),
+          param_mutabilities=[False],
+          param_names=["self"],
+          has_self=True,
+        )
+      if node.member == "reset":
+        return FunctionType(
+          [receiver_type],
+          VOID_TYPE,
+          param_mutabilities=[True],
+          param_names=["self"],
+          has_self=True,
+        )
+    return self._error_no_member(
+      "Coroutine", node.member, node, COROUTINE_METHODS, noun="method"
+    )
+
   def _resolve_builtin_receiver_member(
     self, node: MemberAccessNode, receiver_type: Type
   ) -> Type | None:
@@ -206,8 +273,9 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
       if method:
         self.context.get_or_create_member(node).is_string_method = True
         return method
-      self.error(f"String has no method '{node.member}'.")
-      return PrimitiveType("none")
+      return self._error_no_member(
+        "String", node.member, node, STRING_METHODS, noun="method"
+      )
 
     if isinstance(receiver_type, ArrayType):
       if self._is_type_expression(node.receiver):
@@ -229,49 +297,7 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
       return CollectionChecker.resolve_map_member(self, node, receiver_type)
 
     if isinstance(receiver_type, CoroutineType):
-      if self._is_type_expression(node.receiver):
-        self.error(
-          f"Cannot access instance method '{node.member}' on coroutine type.",
-          node=node,
-        )
-        return ErrorType()
-      if node.member in COROUTINE_METHODS:
-        res = self.context.get_or_create_member(node)
-        res.is_coroutine_method = True
-        res.coroutine_method = node.member
-        res.coroutine_receiver_type = receiver_type
-        y_type = receiver_type.yield_type
-        if node.member == "step":
-          if isinstance(y_type, OptionalType):
-            res.target_name = "step_opt"
-          ret_t = (
-            VOID_TYPE if isinstance(y_type, NoneType) else OptionalType(y_type)
-          )
-          return FunctionType(
-            [receiver_type],
-            ret_t,
-            param_mutabilities=[True],
-            param_names=["self"],
-            has_self=True,
-          )
-        if node.member == "is_done":
-          return FunctionType(
-            [receiver_type],
-            PrimitiveType("bool"),
-            param_mutabilities=[False],
-            param_names=["self"],
-            has_self=True,
-          )
-        if node.member == "reset":
-          return FunctionType(
-            [receiver_type],
-            VOID_TYPE,
-            param_mutabilities=[True],
-            param_names=["self"],
-            has_self=True,
-          )
-      self.error(f"Coroutine has no method '{node.member}'.")
-      return PrimitiveType("none")
+      return self._resolve_coroutine_member(node, receiver_type)
 
     if isinstance(receiver_type, ModuleType):
       if isinstance(node.receiver, IdentifierNode):
@@ -317,8 +343,12 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
         return FunctionType([StringType()], OptionalType(receiver_type))
       if node.member in receiver_type.variants:
         return receiver_type
-      self.error(f"Enum '{receiver_type.name}' has no member '{node.member}'.")
-      return PrimitiveType("none")
+      return self._error_no_member(
+        f"Enum '{receiver_type.name}'",
+        node.member,
+        node,
+        receiver_type.variants,
+      )
 
     if isinstance(receiver_type, TraitType):
       is_type_recv = self._is_type_expression(node.receiver)
@@ -363,8 +393,12 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
       ):
         self.context.get_or_create_member(node).is_instance_method = True
         return make_testing_assertion_type(node.member)
-      self.error(f"Trait '{receiver_type.name}' has no member '{node.member}'.")
-      return PrimitiveType("none")
+      return self._error_no_member(
+        f"Trait '{receiver_type.name}'",
+        node.member,
+        node,
+        receiver_type.methods,
+      )
 
     if (
       node.member in _ASSERTION_NAMES
@@ -514,36 +548,13 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
         return builtin_res
 
     if not isinstance(receiver_type, StructType):
-      self.error("Member access receiver is not a struct or trait.")
-      return PrimitiveType("none")
-
-    if node.member == "__proto__":
-      if self._is_struct_type_receiver(node.receiver):
-        self.error(
-          f"Cannot access '__proto__' on type '{receiver_type.name}'; "
-          "'__proto__' is only available on instances.",
-          node=node,
-        )
-        return ErrorType()
-      if not receiver_type.is_prototype:
-        self.error(
-          f"Cannot access '__proto__' on standard struct "
-          f"'{receiver_type.name}'; '__proto__' is only available on "
-          "'proto' instances.",
-          node=node,
-        )
-        return PrimitiveType("none")
-      return OptionalType(receiver_type)
-
-    if node.member == "__del__":
-      self.error("Destructor '__del__' cannot be manually invoked.")
-      return PrimitiveType("none")
-
-    if node.member == "__copy__":
-      self.error(
-        "Copy hook '__copy__' cannot be manually invoked; use 'copy <expr>'."
+      return self._error_no_member(
+        f"Type '{receiver_type}'", node.member, node, ()
       )
-      return PrimitiveType("none")
+
+    special = self._check_special_struct_member(node, receiver_type)
+    if special is not None:
+      return special
 
     if self._is_struct_type_receiver(node.receiver):
       return self._resolve_struct_type_member_access(node, receiver_type)
@@ -603,8 +614,43 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
       res.is_instance_method = True
       return method.method_type
 
-    self.error(f"Struct '{receiver_type.name}' has no member '{node.member}'.")
-    return PrimitiveType("none")
+    return self._error_no_member(
+      f"Struct '{receiver_type.name}'",
+      node.member,
+      node,
+      (*receiver_type.fields, *receiver_type.methods),
+    )
+
+  def _check_special_struct_member(
+    self, node: MemberAccessNode, receiver_type: StructType
+  ) -> Type | None:
+    """Validates access to `__proto__`, `__del__`, and `__copy__`."""
+    if node.member == "__proto__":
+      if self._is_struct_type_receiver(node.receiver):
+        self.error(
+          f"Cannot access '__proto__' on type '{receiver_type.name}'; "
+          "'__proto__' is only available on instances.",
+          node=node,
+        )
+        return ErrorType()
+      if not receiver_type.is_prototype:
+        self.error(
+          f"Cannot access '__proto__' on standard struct "
+          f"'{receiver_type.name}'; '__proto__' is only available on "
+          "'proto' instances.",
+          node=node,
+        )
+        return PrimitiveType("none")
+      return OptionalType(receiver_type)
+    if node.member == "__del__":
+      self.error("Destructor '__del__' cannot be manually invoked.")
+      return PrimitiveType("none")
+    if node.member == "__copy__":
+      self.error(
+        "Copy hook '__copy__' cannot be manually invoked; use 'copy <expr>'."
+      )
+      return PrimitiveType("none")
+    return None
 
   def _is_type_expression(self, expr: ASTNode) -> bool:
     """Returns True if *expr* denotes a compile-time type (struct, enum, trait,
@@ -778,10 +824,10 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
 
     method = receiver_type.get_method(node.member, self.symbol_table)
     if not method:
-      self.error(
-        f"Struct '{receiver_type.name}' has no member '{node.member}'."
+      cands = (*receiver_type.static_fields, *receiver_type.methods)
+      return self._error_no_member(
+        f"Struct '{receiver_type.name}'", node.member, node, cands
       )
-      return PrimitiveType("none")
 
     if method.modifier == "static":
       res = self.context.get_or_create_member(node)

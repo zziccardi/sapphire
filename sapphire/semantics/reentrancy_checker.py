@@ -127,6 +127,19 @@ def _extract_param_metadata(
   return expected_mutabilities, expected_param_names
 
 
+def _emit_global_alias_error(
+  checker: Any,
+  msg: str,
+  node: CallNode,
+  hint: str,
+  related: Any = None,
+) -> None:
+  """Emits a global reentrancy aliasing diagnostic with E_BORROW_ALIAS."""
+  checker.error(
+    msg, node=node, code="E_BORROW_ALIAS", hint=hint, related=related
+  )
+
+
 def _check_arg_reentrancy(
   checker: Any,
   node: CallNode,
@@ -160,52 +173,49 @@ def _check_arg_reentrancy(
   )
 
   if root in checker.exported_var_globals:
-    checker.error(
+    _emit_global_alias_error(
+      checker,
       f"Cannot pass exported mutable global '{root}' by reference.",
-      node=node,
+      node,
+      f"Pass 'copy {root}' for a snapshot, or keep '{root}' private to this "
+      "module.",
     )
   elif has_dynamic_callee:
-    checker.error(
-      f"Cannot pass mutable global '{root}' by reference to "
-      "dynamic or higher-order callee.",
-      node=node,
+    _emit_global_alias_error(
+      checker,
+      f"Cannot pass mutable global '{root}' by reference to a dynamic or "
+      "higher-order function.",
+      node,
+      f"The compiler cannot prove the dynamic callee does not also access "
+      f"'{root}'. Pass 'copy {root}' for a snapshot or call a concrete "
+      "function directly.",
     )
   elif is_mut_param and any(
     root in checker.func_transitive_globals.get(k, set()) for k in matching_keys
   ):
-    checker.error(
-      f"Cannot pass mutable global '{root}' by reference: callee "
-      f"accesses '{root}' in its call graph (reentrant global "
-      "aliasing hazard).",
-      node=node,
-      code="E_BORROW_ALIAS",
-      hint=(
-        f"Pass 'copy {root}' if a snapshot is sufficient, or avoid "
-        f"accessing '{root}' directly inside the callee while borrowing "
-        "it via a parameter."
-      ),
-      related=_global_related_span(
-        checker, matching_keys, root, writes_only=False
-      ),
+    _emit_global_alias_error(
+      checker,
+      f"Cannot pass mutable global '{root}' by reference: the callee also "
+      f"accesses '{root}' directly (mutable global aliasing conflict).",
+      node,
+      f"Pass 'copy {root}' if a snapshot is sufficient, or avoid accessing "
+      f"'{root}' directly inside the callee while borrowing it via a "
+      "parameter.",
+      _global_related_span(checker, matching_keys, root, writes_only=False),
     )
   elif not is_mut_param and any(
     root in checker.func_transitive_global_writes.get(k, set())
     for k in matching_keys
   ):
-    checker.error(
-      f"Cannot pass mutable global '{root}' by reference: callee "
-      f"mutates '{root}' in its call graph (reentrant global "
-      "aliasing hazard).",
-      node=node,
-      code="E_BORROW_ALIAS",
-      hint=(
-        f"Pass 'copy {root}' if a snapshot is sufficient, or avoid "
-        f"mutating '{root}' directly inside the callee while borrowing "
-        "it via a parameter."
-      ),
-      related=_global_related_span(
-        checker, matching_keys, root, writes_only=True
-      ),
+    _emit_global_alias_error(
+      checker,
+      f"Cannot pass mutable global '{root}' by reference: the callee also "
+      f"mutates '{root}' directly (mutable global aliasing conflict).",
+      node,
+      f"Pass 'copy {root}' if a snapshot is sufficient, or avoid mutating "
+      f"'{root}' directly inside the callee while borrowing it via a "
+      "parameter.",
+      _global_related_span(checker, matching_keys, root, writes_only=True),
     )
 
 
@@ -253,16 +263,22 @@ def _check_receiver_reentrancy(
   if has_dynamic_callee:
     checker.error(
       f"Cannot invoke method '{callee.member}' on mutable "
-      f"global '{root}' via dynamic or higher-order callee.",
+      f"global '{root}' through a dynamic or higher-order callee.",
       node=node,
+      code="E_BORROW_ALIAS",
+      hint=(
+        f"The compiler cannot prove the dynamic call does not also access "
+        f"'{root}'. Copy '{root}' into a local variable or avoid dynamic "
+        "dispatch on the global."
+      ),
     )
   elif is_mut_recv and any(
     root in checker.func_transitive_globals.get(k, set()) for k in matching_keys
   ):
     checker.error(
       f"Cannot invoke method '{callee.member}' on mutable "
-      f"global '{root}': method accesses '{root}' in its call "
-      "graph (reentrant global aliasing hazard).",
+      f"global '{root}': the method also accesses '{root}' directly "
+      "(mutable global aliasing conflict).",
       node=node,
       code="E_BORROW_ALIAS",
       hint=(
@@ -279,8 +295,8 @@ def _check_receiver_reentrancy(
   ):
     checker.error(
       f"Cannot invoke method '{callee.member}' on mutable "
-      f"global '{root}': method mutates '{root}' in its call "
-      "graph (reentrant global aliasing hazard).",
+      f"global '{root}': the method also mutates '{root}' directly "
+      "(mutable global aliasing conflict).",
       node=node,
       code="E_BORROW_ALIAS",
       hint=(

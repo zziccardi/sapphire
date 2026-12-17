@@ -851,7 +851,7 @@ class SapphireCLITest(unittest.TestCase):
             main()
       self.assertEqual(cm.exception.code, 1)
       self.assertEqual(
-          stderr_buf.getvalue().count("Cannot implicitly copy borrowed or global value"),
+          stderr_buf.getvalue().count("Cannot implicitly copy borrowed parameter"),
           1,
       )
 

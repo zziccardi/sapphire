@@ -385,6 +385,19 @@ class ControlFlowVisitorMixin(MatchVisitorMixin, NllUnwrapMixin):
       self.uninitialized_symbols = set(pre_uninit)
       self.initialized_fields = set(pre_init_fields)
 
+  def _check_if_bool_condition(
+    self, cond_node: ASTNode | None, cond_type: Type
+  ) -> None:
+    """Reports a non-boolean `if` condition with its source span."""
+    c_node = (
+      cond_node
+      if cond_node is not None and isinstance(cond_node.start_line, int)
+      else None
+    )
+    self.error(
+      f"If condition must resolve to 'bool', got '{cond_type}'.", node=c_node
+    )
+
   def visit_IfNode(self, node: IfNode) -> None:
     """Type-checks `if` statements, optional-unwrap bindings, and NLL freezes.
     """
@@ -418,12 +431,7 @@ class ControlFlowVisitorMixin(MatchVisitorMixin, NllUnwrapMixin):
       if node.condition:
         cond_type = self.visit(node.condition)
         if cond_type != PrimitiveType("bool"):
-          c_node = (
-            node.condition
-            if isinstance(node.condition.start_line, int)
-            else None
-          )
-          self.error("If condition must resolve to 'bool'.", node=c_node)
+          self._check_if_bool_condition(node.condition, cond_type)
       elif not has_unwrap:
         self.error(
           "Init-statement in 'if' must be followed by a condition unless "
@@ -502,13 +510,7 @@ class ControlFlowVisitorMixin(MatchVisitorMixin, NllUnwrapMixin):
 
     cond_type = self.visit(node.condition)
     if cond_type != PrimitiveType("bool"):
-      c_node = (
-        node.condition
-        if node.condition is not None
-        and isinstance(node.condition.start_line, int)
-        else None
-      )
-      self.error("If condition must resolve to 'bool'.", node=c_node)
+      self._check_if_bool_condition(node.condition, cond_type)
 
     pre_branch_moved = set(self.moved_symbols)
     pre_uninit = set(self.uninitialized_symbols)
@@ -559,7 +561,9 @@ class ControlFlowVisitorMixin(MatchVisitorMixin, NllUnwrapMixin):
     try:
       cond_type = self.visit(node.condition)
       if cond_type != PrimitiveType("bool"):
-        self.error("While condition must resolve to 'bool'.")
+        self.error(
+          f"While condition must resolve to 'bool', got '{cond_type}'."
+        )
       post_cond_moved = set(self.moved_symbols)
       self.visit(node.block)
       body_terminates = isinstance(
@@ -575,10 +579,7 @@ class ControlFlowVisitorMixin(MatchVisitorMixin, NllUnwrapMixin):
             f"Cannot move variable '{sym.name}' inside a loop without "
             "re-assigning it before the next iteration.",
             node=sym.move_node or node,
-            hint=(
-              f"Reassign '{sym.name}' before the next iteration, or pass "
-              f"'copy {sym.name}' if you need to reuse it across iterations."
-            ),
+            hint=self.format_loop_move_hint(sym),
           )
     finally:
       self._loop_context_stack.pop()
@@ -646,9 +647,13 @@ class ControlFlowVisitorMixin(MatchVisitorMixin, NllUnwrapMixin):
           )
         return
       self.error(
-        "Mutable 'for var' loop binds in-place references and requires a "
-        "mutable lvalue collection.",
+        "Mutable 'for var' loop requires a mutable collection variable or "
+        "field, not a temporary value.",
         node=node.iterable,
+        hint=(
+          "Assign the collection to a 'var' variable first, or use "
+          "'for elem in ...' for read-only iteration."
+        ),
       )
       return
     root_sym = BorrowChecker.lookup_lvalue_root_symbol(
@@ -894,10 +899,7 @@ class ControlFlowVisitorMixin(MatchVisitorMixin, NllUnwrapMixin):
           f"Cannot move variable '{sym.name}' inside a loop without "
           "re-assigning it before the next iteration.",
           node=sym.move_node or node,
-          hint=(
-            f"Reassign '{sym.name}' before the next iteration, or pass "
-            f"'copy {sym.name}' if you need to reuse it across iterations."
-          ),
+          hint=self.format_loop_move_hint(sym),
         )
     finally:
       self._loop_context_stack.pop()
@@ -962,8 +964,5 @@ class ControlFlowVisitorMixin(MatchVisitorMixin, NllUnwrapMixin):
             f"Cannot move variable '{sym.name}' before 'continue' without "
             "re-assigning it before the next iteration.",
             node=sym.move_node or node,
-            hint=(
-              f"Reassign '{sym.name}' before 'continue', or use "
-              f"'copy {sym.name}' instead of moving it."
-            ),
+            hint=self.format_loop_move_hint(sym, before_continue=True),
           )

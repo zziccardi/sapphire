@@ -749,7 +749,7 @@ class TestTypeCheckerModules(TypeCheckerTestBase, unittest.TestCase):
     with self.assertRaises(SemanticError) as ctx1:
       self._check(direct_access_reject)
     self.assertIn(
-        "callee mutates 'g_player' in its call graph", str(ctx1.exception)
+        "callee also mutates 'g_player' directly", str(ctx1.exception)
     )
 
     transitive_access_reject = """
@@ -768,7 +768,7 @@ class TestTypeCheckerModules(TypeCheckerTestBase, unittest.TestCase):
     with self.assertRaises(SemanticError) as ctx2:
       self._check(transitive_access_reject)
     self.assertIn(
-        "callee mutates 'g_player' in its call graph", str(ctx2.exception)
+        "callee also mutates 'g_player' directly", str(ctx2.exception)
     )
 
     # Read-only const-ref argument + read-only global access is safe.
@@ -799,7 +799,7 @@ class TestTypeCheckerModules(TypeCheckerTestBase, unittest.TestCase):
     with self.assertRaises(SemanticError) as ctx_mut_read:
       self._check(mut_param_read_global_reject)
     self.assertIn(
-        "callee accesses 'g_player' in its call graph",
+        "callee also accesses 'g_player' directly",
         str(ctx_mut_read.exception),
     )
 
@@ -845,7 +845,7 @@ class TestTypeCheckerModules(TypeCheckerTestBase, unittest.TestCase):
     with self.assertRaises(SemanticError) as ctx4:
       self._check(dynamic_callee_reject)
     self.assertIn(
-        "Cannot pass mutable global 'g_player' by reference to dynamic",
+        "Cannot pass mutable global 'g_player' by reference to a dynamic",
         str(ctx4.exception),
     )
 
@@ -977,7 +977,7 @@ class TestTypeCheckerModules(TypeCheckerTestBase, unittest.TestCase):
         helper(G);
       }
       """)
-    self.assertIn("accesses 'G' in its call graph", str(ctx_real.exception))
+    self.assertIn("also accesses 'G' directly", str(ctx_real.exception))
 
     # 5. Negative: inherited Parent.tick() mutates G -> helper(G_CHILD) rejected
     with self.assertRaises(SemanticError) as ctx_inh:
@@ -997,9 +997,7 @@ class TestTypeCheckerModules(TypeCheckerTestBase, unittest.TestCase):
         helper(G_CHILD);
       }
       """)
-    self.assertIn(
-      "accesses 'G_CHILD' in its call graph", str(ctx_inh.exception)
-    )
+    self.assertIn("also accesses 'G_CHILD' directly", str(ctx_inh.exception))
 
     # 6. Negative: trait dispatch d.tick() conservatively catches Other.tick()
     with self.assertRaises(SemanticError) as ctx_trait:
@@ -1027,7 +1025,7 @@ class TestTypeCheckerModules(TypeCheckerTestBase, unittest.TestCase):
         helper(G);
       }
       """)
-    self.assertIn("accesses 'G' in its call graph", str(ctx_trait.exception))
+    self.assertIn("also accesses 'G' directly", str(ctx_trait.exception))
 
   def test_qualified_import_diagnostic(self):
     """Verifies helpful diagnostics for full package paths of imported modules."""

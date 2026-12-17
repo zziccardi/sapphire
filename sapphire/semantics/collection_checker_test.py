@@ -304,7 +304,7 @@ class TestCollectionChecker(unittest.TestCase):
       (flag ? a : b).push(99);
     }
     """)
-    self.assertIn("non-lvalue", err_ternary)
+    self.assertIn("temporary value", err_ternary)
 
   def test_sem11_arena_generation_bumps_and_inplace_map_escape(self):
     err_filter = self._check_error("""

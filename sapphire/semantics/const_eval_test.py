@@ -109,7 +109,7 @@ class TestConstEval(unittest.TestCase):
     range_node = ASTNode()
     ok, err = is_constant_expression(range_node, self.table)
     self.assertFalse(ok)
-    self.assertIn("not permitted", err)
+    self.assertIn("cannot be evaluated as a compile-time constant", err)
 
   def test_enums_types_and_member_access(self):
     self.table.define_type("Color", EnumType("Color", {"Red": 0}))

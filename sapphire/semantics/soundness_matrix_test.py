@@ -1592,7 +1592,7 @@ class TestSoundnessMatrix(unittest.TestCase):
         set_none(y);
       }
       """,
-      "invariant",
+      "exact optional type",
     )
     # Concrete -> var Trait? must be rejected
     self._assert_compile_error(
@@ -1606,7 +1606,7 @@ class TestSoundnessMatrix(unittest.TestCase):
         set_none(r);
       }
       """,
-      "invariant",
+      "exact optional type",
     )
     # Direct reassignment of var Trait parameter must be rejected
     self._assert_compile_error(
@@ -1705,7 +1705,7 @@ class TestSoundnessMatrix(unittest.TestCase):
         (true ? a : b).x = 99;
       }
       """,
-      "non-lvalue",
+      "temporary value",
     )
     self._assert_compile_error(
       """
@@ -1716,7 +1716,7 @@ class TestSoundnessMatrix(unittest.TestCase):
         (opt ?? b).x = 99;
       }
       """,
-      "non-lvalue",
+      "temporary value",
     )
     self._assert_compile_error(
       """
@@ -1724,7 +1724,7 @@ class TestSoundnessMatrix(unittest.TestCase):
       func make(): Box { return Box { x = 1 }; }
       func main() { make().x = 99; }
       """,
-      "non-lvalue",
+      "temporary value",
     )
     self._assert_compile_error(
       """
@@ -1734,7 +1734,7 @@ class TestSoundnessMatrix(unittest.TestCase):
         (true ? a : b)[0] = 99;
       }
       """,
-      "non-lvalue",
+      "temporary value",
     )
     self._assert_compile_error(
       """
@@ -1907,7 +1907,7 @@ class TestSoundnessMatrix(unittest.TestCase):
         animals.push(Cat { purr = 5 });
       }
       """,
-      "invariant",
+      "exact same element type",
     )
     self._assert_compile_error(
       """
@@ -1917,7 +1917,7 @@ class TestSoundnessMatrix(unittest.TestCase):
         opts.push(none);
       }
       """,
-      "invariant",
+      "exact same element type",
     )
     self._assert_compile_error(
       base
@@ -1928,7 +1928,7 @@ class TestSoundnessMatrix(unittest.TestCase):
         let _ = m2.size();
       }
       """,
-      "invariant",
+      "exact same key and value types",
     )
     self._assert_compile_error(
       base
@@ -2441,7 +2441,7 @@ class TestSoundnessMatrix(unittest.TestCase):
         bump(make_counter());
       }
       """,
-      "Cannot pass non-lvalue temporary expression to mutable 'var' parameter.",
+      "Cannot pass a temporary value to mutable 'var' parameter.",
     )
     # Valid: passing a mutable lvalue variable.
     self._assert_compiles(
@@ -2575,8 +2575,8 @@ class TestSoundnessMatrix(unittest.TestCase):
         }
       }
       """,
-      "Mutable 'for var' loop binds in-place references and requires a "
-      "mutable lvalue collection.",
+      "Mutable 'for var' loop requires a mutable collection variable or "
+      "field, not a temporary value.",
     )
     self._assert_compile_error(
       """
@@ -2722,7 +2722,7 @@ class TestSoundnessMatrix(unittest.TestCase):
         make_node().value = 5;
       }
       """,
-      "Cannot assign to field 'value' on non-lvalue expression.",
+      "Cannot assign to field 'value' on a temporary value.",
     )
     self._assert_compile_error(
       """
@@ -3108,7 +3108,7 @@ class TestSoundnessMatrix(unittest.TestCase):
         rebind(move x);
       }
       """,
-      "Cannot pass non-lvalue",
+      "Cannot pass a temporary value",
     )
 
   def test_sem40_fstring_interpolation_type_validation(self):

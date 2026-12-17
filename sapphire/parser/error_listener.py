@@ -181,65 +181,173 @@ def _rewrite_prev_line_missing_semicolon(
 def _rewrite_cross_language_keyword(
   ctx: _SyntaxErrorContext,
 ) -> SyntaxRewriteResult | None:
-  """Suggests Sapphire keywords for common `fn`/`def`/`class` typos."""
+  """Suggests Sapphire keywords for common `fn`/`def`/`class`/`const`/etc."""
   prev2_tok = (
     _find_prev_visible_token(ctx.stream, ctx.prev_idx)
     if ctx.stream is not None and ctx.prev_idx >= 0
     else None
   )
   prev2_text = prev2_tok.text if prev2_tok is not None else None
+  prev_line = (
+    ctx.prev_tok.line if ctx.prev_tok and ctx.prev_tok.line > 0 else ctx.line
+  )
+  prev_col = ctx.prev_tok.column if ctx.prev_tok else ctx.column
+
+  # Match `<kw> <ident>` whether the parser flagged `<kw>` or `<ident>`.
+  candidates = (
+    (ctx.prev_text, ctx.tok_text, ctx.next_text, ctx.line, ctx.column),
+    (prev2_text, ctx.prev_text, ctx.tok_text, prev_line, prev_col),
+  )
+  for before, kw, name, line, col in candidates:
+    if before not in _DECL_START_PREV_TOKENS:
+      continue
+    if not (name and name.isidentifier()):
+      continue
+    if kw in ("fn", "def", "function"):
+      return (
+        f"Unexpected '{kw}'. Use 'func' to declare functions in "
+        f"Sapphire (e.g. 'func {name}(...)').",
+        line,
+        col,
+        len(kw),
+      )
+    if kw == "class":
+      return (
+        f"Unexpected 'class'. Use 'struct' (or 'proto') to declare types in "
+        f"Sapphire (e.g. 'struct {name} {{ ... }}').",
+        line,
+        col,
+        len(kw),
+      )
+  return None
+
+
+def _rewrite_cross_language_stmt_keyword(
+  ctx: _SyntaxErrorContext,
+) -> SyntaxRewriteResult | None:
+  """Suggests Sapphire idioms for foreign `const`/`switch`/`new` keywords."""
+  prev2_tok = (
+    _find_prev_visible_token(ctx.stream, ctx.prev_idx)
+    if ctx.stream is not None and ctx.prev_idx >= 0
+    else None
+  )
+  prev2_text = prev2_tok.text if prev2_tok is not None else None
+  line = (
+    ctx.prev_tok.line if ctx.prev_tok and ctx.prev_tok.line > 0 else ctx.line
+  )
+  col = ctx.prev_tok.column if ctx.prev_tok else ctx.column
 
   if (
-    ctx.prev_text in _DECL_START_PREV_TOKENS
-    and ctx.tok_text in ("fn", "def")
-    and ctx.next_text
-    and ctx.next_text.isidentifier()
-  ):
-    return (
-      f"Unexpected '{ctx.tok_text}'. Use 'func' to declare functions in "
-      f"Sapphire (e.g. 'func {ctx.next_text}(...)').",
-      ctx.line,
-      ctx.column,
-      len(ctx.tok_text),
-    )
-  if (
     prev2_text in _DECL_START_PREV_TOKENS
-    and ctx.prev_text in ("fn", "def")
+    and ctx.prev_text == "const"
     and ctx.tok_text
     and ctx.tok_text.isidentifier()
   ):
     return (
-      f"Unexpected '{ctx.prev_text}'. Use 'func' to declare functions in "
-      f"Sapphire (e.g. 'func {ctx.tok_text}(...)').",
-      ctx.prev_tok.line if ctx.prev_tok and ctx.prev_tok.line > 0 else ctx.line,
-      ctx.prev_tok.column if ctx.prev_tok else ctx.column,
+      f"Unexpected 'const'. Use 'let' to declare immutable bindings in "
+      f"Sapphire (e.g. 'let {ctx.tok_text} = ...;').",
+      line,
+      col,
       len(ctx.prev_text),
     )
-  if (
-    ctx.prev_text in _DECL_START_PREV_TOKENS
-    and ctx.tok_text == "class"
-    and ctx.next_text
-    and ctx.next_text.isidentifier()
-  ):
-    return (
-      f"Unexpected 'class'. Use 'struct' (or 'proto') to declare types in "
-      f"Sapphire (e.g. 'struct {ctx.next_text} {{ ... }}').",
-      ctx.line,
-      ctx.column,
-      len(ctx.tok_text),
-    )
+
   if (
     prev2_text in _DECL_START_PREV_TOKENS
-    and ctx.prev_text == "class"
+    and ctx.prev_text == "switch"
     and ctx.tok_text
-    and ctx.tok_text.isidentifier()
   ):
     return (
-      f"Unexpected 'class'. Use 'struct' (or 'proto') to declare types in "
-      f"Sapphire (e.g. 'struct {ctx.tok_text} {{ ... }}').",
+      "Unexpected 'switch'. Use 'match' for pattern matching in Sapphire "
+      "(e.g. 'match value { ... }').",
+      line,
+      col,
+      len(ctx.prev_text),
+    )
+
+  if (
+    ctx.prev_text == "new"
+    and ctx.tok_text
+    and ctx.tok_text.isidentifier()
+    and prev2_text in _EXPR_AFTER_TOKENS | {"(", "[", ",", "->"}
+  ):
+    return (
+      f"Unexpected 'new'. Sapphire does not use 'new'; construct "
+      f"'{ctx.tok_text}' with '{ctx.tok_text} {{ ... }}' or "
+      f"'{ctx.tok_text}(...)' (if '__init__' is defined).",
+      line,
+      col,
+      len(ctx.prev_text),
+    )
+  return None
+
+
+def _rewrite_strict_equality_typo(
+  ctx: _SyntaxErrorContext,
+) -> SyntaxRewriteResult | None:
+  """Detects `===` or `!==` typos from JS/TS."""
+  if (
+    ctx.tok_text == "="
+    and ctx.prev_text in ("==", "!=")
+    and _tokens_adjacent(ctx.prev_tok, ctx.offending_symbol)
+  ):
+    bad = f"{ctx.prev_text}="
+    good = ctx.prev_text
+    return (
+      f"Unexpected '{bad}'. Sapphire is statically typed; use '{good}' "
+      "instead.",
       ctx.prev_tok.line if ctx.prev_tok and ctx.prev_tok.line > 0 else ctx.line,
       ctx.prev_tok.column if ctx.prev_tok else ctx.column,
-      len(ctx.prev_text),
+      len(bad),
+    )
+  return None
+
+
+_OPENER_TO_CLOSER = {"{": "}", "(": ")", "[": "]"}
+_CLOSER_TO_OPENER = {"}": "{", ")": "(", "]": "["}
+
+
+def _rewrite_unclosed_delimiter_eof(
+  ctx: _SyntaxErrorContext,
+) -> SyntaxRewriteResult | None:
+  """Detects unclosed `{`, `(`, or `[` when the parser hits `<EOF>`."""
+  if ctx.tok_text != "<EOF>":
+    return None
+  for closer, opener in _CLOSER_TO_OPENER.items():
+    if f"missing '{closer}' at '<EOF>'" in ctx.msg:
+      return (
+        f"Unclosed '{opener}': reached end of file before finding matching "
+        f"'{closer}'.",
+        ctx.line,
+        ctx.column,
+        1,
+      )
+  if ctx.stream is None or not isinstance(ctx.offending_symbol, Token):
+    return None
+  end_idx = ctx.offending_symbol.tokenIndex
+  if end_idx is None:
+    return None
+  stack: list[str] = []
+  for idx in range(end_idx):
+    tok = ctx.stream.get(idx)
+    if tok.channel != 0:
+      continue
+    if tok.text in _OPENER_TO_CLOSER:
+      stack.append(tok.text)
+    elif (
+      tok.text in _CLOSER_TO_OPENER
+      and stack
+      and stack[-1] == _CLOSER_TO_OPENER[tok.text]
+    ):
+      stack.pop()
+  if stack:
+    opener = stack[-1]
+    closer = _OPENER_TO_CLOSER[opener]
+    return (
+      f"Unclosed '{opener}': reached end of file before finding matching "
+      f"'{closer}'.",
+      ctx.line,
+      ctx.column,
+      1,
     )
   return None
 
@@ -326,6 +434,9 @@ _SYNTAX_ERROR_REWRITE_RULES: tuple[
   _rewrite_missing_match_semicolon,
   _rewrite_prev_line_missing_semicolon,
   _rewrite_cross_language_keyword,
+  _rewrite_cross_language_stmt_keyword,
+  _rewrite_strict_equality_typo,
+  _rewrite_unclosed_delimiter_eof,
   _rewrite_fat_arrow_typo,
   _rewrite_missing_return_colon,
   _rewrite_expected_expression,

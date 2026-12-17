@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from sapphire.common.diagnostics import format_did_you_mean_hint
 from sapphire.parser.ast import (
   ASTNode,
   BinaryOpNode,
@@ -284,7 +285,18 @@ class CollectionChecker(CollectionArrayMixin):
           param_names=["self", "i", "j"],
           has_self=True,
         )
-    checker.error(f"Array has no method '{node.member}'.")
+    return CollectionChecker._err_method(checker, "Array", node, ARRAY_METHODS)
+
+  @staticmethod
+  def _err_method(
+    checker: Any, kind: str, node: MemberAccessNode, methods: Any
+  ) -> Type:
+    """Reports an unknown builtin method on Array or Map with a typo hint."""
+    checker.error(
+      f"{kind} has no method '{node.member}'.",
+      node=node,
+      hint=format_did_you_mean_hint(node.member, methods),
+    )
     return PrimitiveType("none")
 
   @staticmethod
@@ -380,8 +392,7 @@ class CollectionChecker(CollectionArrayMixin):
           param_names=["self"],
           has_self=True,
         )
-    checker.error(f"Map has no method '{node.member}'.")
-    return PrimitiveType("none")
+    return CollectionChecker._err_method(checker, "Map", node, MAP_METHODS)
 
   @staticmethod
   def _check_map_insert(

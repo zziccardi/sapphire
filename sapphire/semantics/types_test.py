@@ -169,11 +169,19 @@ class TestTypes(unittest.TestCase):
     fixed = ArrayType(INT, size=2, is_fixed_size=True)
     cases = (
       (fixed, ArrayType(INT), "fixed-size"),
-      (ArrayType(INT), STR_ARRAY, "arrays are invariant"),
-      (MapType(INT, INT), MapType(INT, STR_ARRAY), "maps are invariant"),
+      (
+        ArrayType(INT),
+        STR_ARRAY,
+        "arrays must have the exact same element type",
+      ),
+      (
+        MapType(INT, INT),
+        MapType(INT, STR_ARRAY),
+        "maps must have the exact same key and value types",
+      ),
       (INT, OptionalType(INT), "optional bindings"),
       (INT, PrimitiveType("float"), "primitive bindings"),
-      (RefType(INT), SharedRefType(INT), "bindings require an exact"),
+      (RefType(INT), SharedRefType(INT), "bindings must match the exact type"),
       (INT, INT, None),
     )
     for src, dst, text in cases:

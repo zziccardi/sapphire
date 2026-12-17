@@ -427,16 +427,26 @@ class DeclVisitorMixin(_TypeCheckerBase):
             if self._export_var_param_is_reassigned(decl.body, p.name):
               self.error(
                 f"Cannot reassign 'var' parameter '{p.name}' in '@export' "
-                f"{kind_label} '{decl.name}': host callbacks mutate "
-                "containers in place without a Sapphire reference box.",
+                f"{kind_label} '{decl.name}'; external host callbacks only "
+                "support in-place mutation of fields or elements.",
                 node=p,
+                code="E_INVALID_MODULE",
+                hint=(
+                  f"Mutate fields or elements of '{p.name}' in place instead "
+                  f"of reassigning '{p.name}'."
+                ),
               )
             continue
         self.error(
-          f"Cannot use 'var' parameter '{p.name}' in '@export' {kind_label} "
-          f"'{decl.name}': host callbacks cannot accept Sapphire 'var' "
-          "reference-box parameters.",
+          f"Cannot declare parameter '{p.name}' as 'var' in '@export' "
+          f"{kind_label} '{decl.name}'; external host callbacks cannot pass "
+          "this type by mutable reference.",
           node=p,
+          code="E_INVALID_MODULE",
+          hint=(
+            "Remove 'var' and return the updated value instead, or pass a "
+            "mutable struct, array, or map."
+          ),
         )
 
   def visit_ImplBlockNode(self, node: ImplBlockNode) -> None:
@@ -668,7 +678,11 @@ class DeclVisitorMixin(_TypeCheckerBase):
           "mutations inside a suspended coroutine cannot write back to the "
           "caller's stack variable.",
           node=p,
-          hint="Pass a 'Ref<T>' or mutable struct handle instead.",
+          code="E_INVALID_COROUTINE",
+          hint=(
+            "Use a 'var func' method on a struct to mutate 'self' across "
+            "yields, or yield updated values back to the caller."
+          ),
         )
 
   def visit_ImplMemberNode(self, node: ImplMemberNode) -> None:
