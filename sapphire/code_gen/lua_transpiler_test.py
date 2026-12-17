@@ -3077,6 +3077,43 @@ class TestLuaTranspiler(unittest.TestCase):
     proc = self._run_lua_code(driver)
     self.assertEqual(proc.stdout.strip(), "false")
 
+  def test_lua_dev_mode_refreshes_let_constants_and_preserves_var_state(self):
+    """Verifies dev_mode refreshes top-level `let` constants while preserving `var` state."""
+    code_v1 = """
+    let SPEED: float = 140.0;
+    var score: int = 0;
+    var active_id: int?;
+    """
+    code_v2 = """
+    let SPEED: float = 280.0;
+    var score: int = 0;
+    var active_id: int?;
+    """
+
+    def _compile_dev(src: str) -> str:
+      lexer = SapphireLexer(InputStream(src))
+      parser = SapphireParser(CommonTokenStream(lexer))
+      ast = ASTBuilder().visit(parser.program())
+      TypeChecker().check(ast)
+      return LuaTranspiler(dev_mode=True).transpile(ast)
+
+    out_v1 = _compile_dev(code_v1)
+    out_v2 = _compile_dev(code_v2)
+    self.assertIn("SPEED = 140.0", out_v1)
+    self.assertNotIn("if SPEED == nil", out_v1)
+    self.assertIn("if score == nil then score = 0 end", out_v1)
+    self.assertIn("if active_id == nil then active_id = nil end", out_v1)
+
+    driver = (
+      f"assert((loadstring or load)({out_v1!r}))()\n"
+      "score = 42\n"
+      "active_id = 7\n"
+      f"assert((loadstring or load)({out_v2!r}))()\n"
+      'print(string.format("%.1f,%d,%d", SPEED, score, active_id))\n'
+    )
+    proc = self._run_lua_code(driver)
+    self.assertEqual(proc.stdout.strip(), "280.0,42,7")
+
   def test_lua_200_local_limit_stress(self):
     """Verifies _SP_RT consolidation and @test filtering keep large modules under Lua 5.1's 200-local limit."""
     lines = []

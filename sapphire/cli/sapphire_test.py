@@ -301,7 +301,39 @@ class SapphireCLITest(unittest.TestCase):
             marker_path = os.path.join(self.temp_dir.name, ".sapphire_reload")
             self.assertTrue(os.path.exists(marker_path))
             with open(marker_path, encoding="utf-8") as f:
-              self.assertIn("main.lua", f.read())
+              self.assertEqual(f.read().strip(), "main.lua")
+
+  def test_run_dev_watcher_love2d_marker_symlinked_output_dir(self):
+    """Verifies .sapphire_reload writes clean relative filename when output dir is symlinked."""
+    real_dir = os.path.join(self.temp_dir.name, "real_out")
+    link_dir = os.path.join(self.temp_dir.name, "link_out")
+    os.makedirs(real_dir)
+    os.symlink(real_dir, link_dir)
+
+    proc = MagicMock()
+    proc.poll.side_effect = [None, None]
+    proc.returncode = 0
+    with patch("subprocess.Popen", return_value=proc):
+      with patch("time.sleep", side_effect=[None, KeyboardInterrupt]):
+        with patch("sapphire.cli.sapphire.transpile_file") as mock_transpile:
+          with patch(
+            "sapphire.cli.sapphire._collect_sp_watch_files",
+            side_effect=[{self.sp_file: 1.0}, {self.sp_file: 2.0}],
+          ):
+            out_lua = os.path.join(link_dir, "main.lua")
+            with self.assertRaises(SystemExit) as cm:
+              with suppress_output():
+                _run_dev_watcher(
+                  self.sp_file, out_lua, "love2d", False, ["love", "."]
+                )
+            self.assertEqual(cm.exception.code, 0)
+            mock_transpile.assert_called_once()
+            marker_path = os.path.join(real_dir, ".sapphire_reload")
+            self.assertTrue(os.path.exists(marker_path))
+            with open(marker_path, encoding="utf-8") as f:
+              content = f.read().strip()
+            self.assertEqual(content, "main.lua")
+            self.assertNotIn("..", content)
 
   def test_run_dev_watcher_keyboard_interrupt_timeout(self):
     proc = MagicMock()

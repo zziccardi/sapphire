@@ -808,6 +808,15 @@ mtimes["hotmod.lua"] = 2
 _SP_DEV_WATCHER.check(0.2)
 mtimes[".sapphire_reload"] = 2
 _SP_DEV_WATCHER.check(0.2)
+-- Simultaneous .sapphire_reload + hotmod.lua update on one tick reloads once.
+mtimes["hotmod.lua"] = 3
+mtimes[".sapphire_reload"] = 3
+_SP_DEV_WATCHER.check(0.2)
+-- Re-running LUA_DEV_RELOAD_WATCHER preserves watcher state across reloads.
+assert((loadstring or load)("""
+          + repr(LUA_DEV_RELOAD_WATCHER)
+          + """))()
+assert(_G._SP_DEV_WATCHER.last_modified["hotmod.lua"] == 3, "lost mtime state")
 print("RELOADS=" .. tostring(reloads))
 """
         )
@@ -815,7 +824,7 @@ print("RELOADS=" .. tostring(reloads))
         [lua_bin, driver_path], capture_output=True, text=True, timeout=10
       )
       self.assertEqual(proc.returncode, 0, proc.stderr)
-      self.assertIn("RELOADS=2", proc.stdout)
+      self.assertIn("RELOADS=3", proc.stdout)
 
 
 if __name__ == "__main__":

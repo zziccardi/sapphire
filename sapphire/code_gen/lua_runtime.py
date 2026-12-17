@@ -453,12 +453,18 @@ end
 """
 
 LUA_DEV_RELOAD_WATCHER = """-- Sapphire Dev Mode: High-Performance Live Hot-Reloading Hook
-local _SP_DEV_WATCHER = {
-  last_modified = {},
-  tracked_files = { "main.lua", ".sapphire_reload" },
-  poll_interval = 0.1,
-  elapsed = 0
-}
+-- Persist watcher state on _G so reloading main.lua retains last_modified
+-- timestamps and registered dependency paths across reloads.
+local _SP_DEV_WATCHER = _G._SP_DEV_WATCHER
+if not _SP_DEV_WATCHER then
+  _SP_DEV_WATCHER = {
+    last_modified = {},
+    tracked_files = { "main.lua", ".sapphire_reload" },
+    poll_interval = 0.1,
+    elapsed = 0
+  }
+  _G._SP_DEV_WATCHER = _SP_DEV_WATCHER
+end
 
 function _SP_DEV_WATCHER.register_file(path)
   if not path then return end
@@ -490,6 +496,10 @@ function _SP_DEV_WATCHER.check(dt)
   if _SP_DEV_WATCHER.elapsed < _SP_DEV_WATCHER.poll_interval then return end
   _SP_DEV_WATCHER.elapsed = 0
 
+  -- Track files reloaded from .sapphire_reload in this tick so mtime polling
+  -- below does not trigger a duplicate reload on the same save.
+  local reloaded = {}
+
   -- 1. Check direct signal trigger file (.sapphire_reload)
   local sig_info = love.filesystem.getInfo(".sapphire_reload")
   if sig_info and sig_info.modtime then
@@ -499,7 +509,12 @@ function _SP_DEV_WATCHER.check(dt)
       if content then
         for target_file in content:gmatch("[^\\r\\n]+") do
           local clean_file = target_file:match("^%s*(.-)%s*$")
-          if clean_file and clean_file ~= "" then
+          if clean_file and clean_file ~= "" and not reloaded[clean_file] then
+            reloaded[clean_file] = true
+            local f_info = love.filesystem.getInfo(clean_file)
+            if f_info and f_info.modtime then
+              _SP_DEV_WATCHER.last_modified[clean_file] = f_info.modtime
+            end
             _sp_reload_file(clean_file)
           end
         end
@@ -511,7 +526,7 @@ function _SP_DEV_WATCHER.check(dt)
 
   -- 2. Check tracked game files directly without directory traversal
   for _, file in ipairs(_SP_DEV_WATCHER.tracked_files) do
-    if file ~= ".sapphire_reload" then
+    if file ~= ".sapphire_reload" and not reloaded[file] then
       local info = love.filesystem.getInfo(file)
       if info and info.modtime then
         if _SP_DEV_WATCHER.last_modified[file] and _SP_DEV_WATCHER.last_modified[file] ~= info.modtime then
