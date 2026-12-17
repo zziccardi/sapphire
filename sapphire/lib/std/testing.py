@@ -109,10 +109,14 @@ class TestCase:
     assert_ne(actual, expected, msg, _caller=_caller)
 
   def assert_almost_eq(
-    self, a: float, b: float, eps: float = 1e-5, msg: str = ""
+    self,
+    actual: float,
+    expected: float,
+    epsilon: float = 1e-5,
+    msg: str = "",
   ):
     _caller = _caller_frame(1)
-    assert_almost_eq(a, b, eps, msg, _caller=_caller)
+    assert_almost_eq(actual, expected, epsilon, msg, _caller=_caller)
 
   def assert_none(self, opt, msg: str = ""):
     _caller = _caller_frame(1)
@@ -143,10 +147,14 @@ class TestCase:
     expect_ne(actual, expected, msg, _caller=_caller)
 
   def expect_almost_eq(
-    self, a: float, b: float, eps: float = 1e-5, msg: str = ""
+    self,
+    actual: float,
+    expected: float,
+    epsilon: float = 1e-5,
+    msg: str = "",
   ):
     _caller = _caller_frame(1)
-    expect_almost_eq(a, b, eps, msg, _caller=_caller)
+    expect_almost_eq(actual, expected, epsilon, msg, _caller=_caller)
 
   def expect_none(self, opt, msg: str = ""):
     _caller = _caller_frame(1)
@@ -338,17 +346,24 @@ def assert_ne(actual, expected, msg: str = "", _caller=None):
 
 
 def assert_almost_eq(
-  a: float, b: float, eps: float = 1e-5, msg: str = "", _caller=None
+  actual: float,
+  expected: float,
+  epsilon: float = 1e-5,
+  msg: str = "",
+  _caller=None,
 ):
   ctx = get_active_context()
-  if not (abs(a - b) <= eps):
+  if not (abs(actual - expected) <= epsilon):
     ctx.record_failure(
-      _format_msg(f"Expected {a} to almost equal {b} (eps={eps})", msg),
+      _format_msg(
+        f"Expected {actual} to almost equal {expected} (epsilon={epsilon})",
+        msg,
+      ),
       fatal=True,
       caller_frame=_caller or _caller_frame(1),
       kind="almost_eq",
-      expected=b,
-      actual=a,
+      expected=expected,
+      actual=actual,
       user_message=msg,
     )
   else:
@@ -464,17 +479,24 @@ def expect_ne(actual, expected, msg: str = "", _caller=None):
 
 
 def expect_almost_eq(
-  a: float, b: float, eps: float = 1e-5, msg: str = "", _caller=None
+  actual: float,
+  expected: float,
+  epsilon: float = 1e-5,
+  msg: str = "",
+  _caller=None,
 ):
   ctx = get_active_context()
-  if not (abs(a - b) <= eps):
+  if not (abs(actual - expected) <= epsilon):
     ctx.record_failure(
-      _format_msg(f"Expected {a} to almost equal {b} (eps={eps})", msg),
+      _format_msg(
+        f"Expected {actual} to almost equal {expected} (epsilon={epsilon})",
+        msg,
+      ),
       fatal=False,
       caller_frame=_caller or _caller_frame(1),
       kind="almost_eq",
-      expected=b,
-      actual=a,
+      expected=expected,
+      actual=actual,
       user_message=msg,
     )
   else:

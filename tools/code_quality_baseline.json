@@ -158,7 +158,6 @@
     "sapphire/semantics/stmt_visitor.py:StmtVisitorMixin.visit_VarDeclNode": 250,
     "sapphire/semantics/stmt_visitor.py:StmtVisitorMixin.visit_YieldNode": 134,
     "sapphire/semantics/struct_layout_pass.py:_StructLayoutResolver._process_struct": 86,
-    "sapphire/semantics/symbol_table.py:SymbolTable.__init__": 91,
     "sapphire/semantics/type_resolver.py:TypeResolverMixin._do_resolve_type_node": 155,
     "sapphire/semantics/type_resolver.py:TypeResolverMixin._instantiate_trait_type": 85,
     "tools/vscode-extension/scripts/generate_grammar.py:main": 178

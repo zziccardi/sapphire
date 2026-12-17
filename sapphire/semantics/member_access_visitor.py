@@ -40,24 +40,12 @@ from sapphire.semantics.symbol_table import (
   VariableSymbol,
   WeakRefType,
 )
-
-_ASSERTION_NAMES = (
-  "assert_true",
-  "assert_false",
-  "assert_eq",
-  "assert_ne",
-  "assert_almost_eq",
-  "assert_none",
-  "assert_not_none",
-  "fail",
-  "expect_true",
-  "expect_false",
-  "expect_eq",
-  "expect_ne",
-  "expect_almost_eq",
-  "expect_none",
-  "expect_not_none",
+from sapphire.semantics.testing_assertions import (
+  TESTING_ASSERTION_SPECS,
+  make_testing_assertion_type,
 )
+
+_ASSERTION_NAMES = tuple(TESTING_ASSERTION_SPECS.keys())
 
 
 if TYPE_CHECKING:
@@ -300,9 +288,7 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
             or mod_path == "testing"
             or mod_path.endswith(".testing")
           ):
-            fn_t = FunctionType([], VOID_TYPE)
-            fn_t.is_testing_assertion = True
-            return fn_t
+            return make_testing_assertion_type(node.member)
           if mod_sym.has_parse_error:
             # Suppress cascading missing-export diagnostics when the imported
             # module failed to parse; the root E_SYNTAX error is reported.
@@ -376,9 +362,7 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
         )
       ):
         self.context.get_or_create_member(node).is_instance_method = True
-        fn_t = FunctionType([], VOID_TYPE)
-        fn_t.is_testing_assertion = True
-        return fn_t
+        return make_testing_assertion_type(node.member)
       self.error(f"Trait '{receiver_type.name}' has no member '{node.member}'.")
       return PrimitiveType("none")
 
@@ -394,9 +378,7 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
       )
     ):
       self.context.get_or_create_member(node).is_instance_method = True
-      fn_t = FunctionType([], VOID_TYPE)
-      fn_t.is_testing_assertion = True
-      return fn_t
+      return make_testing_assertion_type(node.member)
 
     return None
 

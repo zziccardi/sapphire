@@ -84,7 +84,7 @@ function testing.TestCase:assert_true(cond, msg) testing.assert_true(cond, msg) 
 function testing.TestCase:assert_false(cond, msg) testing.assert_false(cond, msg) end
 function testing.TestCase:assert_eq(actual, expected, msg) testing.assert_eq(actual, expected, msg) end
 function testing.TestCase:assert_ne(actual, expected, msg) testing.assert_ne(actual, expected, msg) end
-function testing.TestCase:assert_almost_eq(a, b, eps, msg) testing.assert_almost_eq(a, b, eps, msg) end
+function testing.TestCase:assert_almost_eq(actual, expected, epsilon, msg) testing.assert_almost_eq(actual, expected, epsilon, msg) end
 function testing.TestCase:assert_none(opt, msg) testing.assert_none(opt, msg) end
 function testing.TestCase:assert_not_none(opt, msg) return testing.assert_not_none(opt, msg) end
 function testing.TestCase:fail(msg) testing.fail(msg) end
@@ -93,7 +93,7 @@ function testing.TestCase:expect_true(cond, msg) testing.expect_true(cond, msg) 
 function testing.TestCase:expect_false(cond, msg) testing.expect_false(cond, msg) end
 function testing.TestCase:expect_eq(actual, expected, msg) testing.expect_eq(actual, expected, msg) end
 function testing.TestCase:expect_ne(actual, expected, msg) testing.expect_ne(actual, expected, msg) end
-function testing.TestCase:expect_almost_eq(a, b, eps, msg) testing.expect_almost_eq(a, b, eps, msg) end
+function testing.TestCase:expect_almost_eq(actual, expected, epsilon, msg) testing.expect_almost_eq(actual, expected, epsilon, msg) end
 function testing.TestCase:expect_none(opt, msg) testing.expect_none(opt, msg) end
 function testing.TestCase:expect_not_none(opt, msg) testing.expect_not_none(opt, msg) end
 
@@ -253,14 +253,14 @@ function testing.assert_ne(actual, expected, msg, extra)
   end
 end
 
-function testing.assert_almost_eq(a, b, eps, msg, extra)
-  if a == testing then a = b; b = eps; eps = msg; msg = extra end
-  eps = eps or 1e-5
-  a = unwrap(a)
-  b = unwrap(b)
+function testing.assert_almost_eq(actual, expected, epsilon, msg, extra)
+  if actual == testing then actual = expected; expected = epsilon; epsilon = msg; msg = extra end
+  if epsilon == nil then epsilon = 1e-5 end
+  actual = unwrap(actual)
+  expected = unwrap(expected)
   local ctx = testing.get_active_context()
-  if not (math.abs(a - b) <= eps) then
-    ctx:record_failure(format_msg("Expected " .. tostring(a) .. " to almost equal " .. tostring(b), msg), true, "almost_eq", b, a, msg)
+  if not (math.abs(actual - expected) <= epsilon) then
+    ctx:record_failure(format_msg("Expected " .. tostring(actual) .. " to almost equal " .. tostring(expected) .. " (epsilon=" .. tostring(epsilon) .. ")", msg), true, "almost_eq", expected, actual, msg)
   else
     ctx.passed_assertions = ctx.passed_assertions + 1
   end
@@ -344,14 +344,14 @@ function testing.expect_ne(actual, expected, msg, extra)
   end
 end
 
-function testing.expect_almost_eq(a, b, eps, msg, extra)
-  if a == testing then a = b; b = eps; eps = msg; msg = extra end
-  eps = eps or 1e-5
-  a = unwrap(a)
-  b = unwrap(b)
+function testing.expect_almost_eq(actual, expected, epsilon, msg, extra)
+  if actual == testing then actual = expected; expected = epsilon; epsilon = msg; msg = extra end
+  if epsilon == nil then epsilon = 1e-5 end
+  actual = unwrap(actual)
+  expected = unwrap(expected)
   local ctx = testing.get_active_context()
-  if not (math.abs(a - b) <= eps) then
-    ctx:record_failure(format_msg("Expected " .. tostring(a) .. " to almost equal " .. tostring(b), msg), false, "almost_eq", b, a, msg)
+  if not (math.abs(actual - expected) <= epsilon) then
+    ctx:record_failure(format_msg("Expected " .. tostring(actual) .. " to almost equal " .. tostring(expected) .. " (epsilon=" .. tostring(epsilon) .. ")", msg), false, "almost_eq", expected, actual, msg)
   else
     ctx.passed_assertions = ctx.passed_assertions + 1
   end

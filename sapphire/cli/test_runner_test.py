@@ -1365,6 +1365,92 @@ func test_spoof_stdout() {
         hp = json.loads(buf_hooks.getvalue())
         self.assertEqual(hp["failed"], 2)
 
+  def test_named_testing_assertion_args_cross_backend_parity(self):
+    """Named/reordered/skipped-optional testing args work identically on Python & Lua."""
+    import io
+    import json
+    from contextlib import redirect_stderr, redirect_stdout
+
+    from sapphire.code_gen.transpiler import transpile_file
+
+    with tempfile.TemporaryDirectory() as tmp:
+      pass_sp = os.path.join(tmp, "named_pass_test.sp")
+      with open(pass_sp, "w", encoding="utf-8") as fh:
+        fh.write(
+          "import std.testing;\n"
+          "struct S { var v: float; }\n"
+          "impl testing.TestCase for S {\n"
+          "  var func set_up() { self.v = 1.005; }\n"
+          "  @test\n"
+          "  func test_tc_named() {\n"
+          '    self.assert_almost_eq(1.0, self.v, epsilon = 0.01, msg = "ok");\n'
+          '    self.expect_almost_eq(1.0, 1.000001, msg = "default eps");\n'
+          "  }\n"
+          "}\n"
+          "func push_get(var seq: [int], n: int): int {\n"
+          "  seq.push(n);\n"
+          "  return n;\n"
+          "}\n"
+          "@test\n"
+          "func test_reordered_and_epsilon_zero() {\n"
+          "  testing.assert_almost_eq(1.0, 1.0, epsilon = 0.0);\n"
+          "  testing.assert_eq(expected = 2, actual = 2);\n"
+          '  testing.assert_true(msg = "ok", cond = true);\n'
+          "  var seq: [int] = [];\n"
+          "  testing.assert_ne(expected = push_get(seq, 10), actual = push_get(seq, 20));\n"
+          "  testing.assert_eq(seq[0], 10);\n"
+          "  testing.assert_eq(seq[1], 20);\n"
+          "}\n"
+        )
+
+      fail_sp = os.path.join(tmp, "named_fail_test.sp")
+      with open(fail_sp, "w", encoding="utf-8") as fh:
+        fh.write(
+          "import std.testing;\n"
+          "@test\n"
+          "func test_reordered_bool_fails() {\n"
+          '  testing.assert_true(msg = "must fail", cond = false);\n'
+          "}\n"
+          "@test\n"
+          "func test_skipped_epsilon_failure_message() {\n"
+          '  testing.expect_almost_eq(1.0, 2.0, msg = "custom note");\n'
+          "}\n"
+          "@test\n"
+          "func test_epsilon_zero_rejects_tiny_delta() {\n"
+          "  testing.assert_almost_eq(1.0, 1.0000001, epsilon = 0.0);\n"
+          "}\n"
+        )
+
+      # Verify Lua lowers reordered impure calls without FNEW IIFE closures.
+      lua_out = os.path.join(tmp, "named_pass_test.lua")
+      transpile_file(pass_sp, lua_out, target="lua", test_mode=True, quiet=True)
+      with open(lua_out, encoding="utf-8") as fh:
+        lua_code = fh.read()
+      self.assertIn("expect_almost_eq(1.0, 1.000001, nil,", lua_code)
+      self.assertNotIn("(function() local _f = testing.assert_ne", lua_code)
+
+      for target in ("python", "lua"):
+        buf_ok = io.StringIO()
+        with redirect_stdout(buf_ok):
+          rc_ok = run_tests(pass_sp, target=target)
+        self.assertEqual(rc_ok, 0, f"{target} pass failed:\n{buf_ok.getvalue()}")
+
+        buf_fail = io.StringIO()
+        with redirect_stdout(buf_fail), redirect_stderr(io.StringIO()):
+          rc_fail = run_tests(fail_sp, target=target, json_output=True)
+        self.assertEqual(rc_fail, 1, f"{target} fail unexpectedly passed")
+        payload = json.loads(buf_fail.getvalue())
+        self.assertEqual(payload["failed"], 3)
+        by_name = {t["name"].split(" ")[0]: t for t in payload["tests"]}
+        self.assertEqual(by_name["test_reordered_bool_fails"]["status"], "fail")
+        details_text = "\n".join(
+          by_name["test_skipped_epsilon_failure_message"].get("details", [])
+        )
+        self.assertIn("custom note", details_text)
+        self.assertEqual(
+          by_name["test_epsilon_zero_rejects_tiny_delta"]["status"], "fail"
+        )
+
 
 if __name__ == "__main__":
   unittest.main()
