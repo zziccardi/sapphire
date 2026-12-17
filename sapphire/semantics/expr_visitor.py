@@ -207,7 +207,59 @@ class ExprVisitorMixin(LambdaAndInitMixin):
       and left == right
     )
 
-  def visit_BinaryOpNode(self, node: BinaryOpNode) -> Type:  # noqa: C901
+  def _check_nil_coalesce_op(
+    self, node: BinaryOpNode, left: Type, right: Type
+  ) -> Type:
+    """Type-checks `left ?? right` and preserves single-level unboxing depth."""
+    if not isinstance(left, OptionalType):
+      self.error(
+        f"Left operand of '??' must be an optional type, got '{left}'."
+      )
+      return left
+    base_type = left.base_type
+    if is_void_type(right):
+      self.error(
+        "Fallback operand of '??' cannot have type 'void'.",
+        node=node.right,
+      )
+      return base_type
+    if isinstance(right, NoneType) or (
+      isinstance(right, PrimitiveType) and right.name == "none"
+    ):
+      # Codegen always unboxes one optional layer of `left`; if `base_type`
+      # is already optional (e.g., `int?? ?? none`), `none` inhabits
+      # `base_type` directly without re-wrapping an extra optional layer.
+      return base_type if isinstance(base_type, OptionalType) else left
+    if isinstance(right, OptionalType):
+      widened = self._widen_types(base_type, right.base_type)
+      if widened is None:
+        self.error(
+          f"Fallback type '{right}' is not compatible with the optional's "
+          f"base type '{base_type}'."
+        )
+        return left
+      return OptionalType(widened)
+    if (
+      isinstance(base_type, PrimitiveType)
+      and base_type.name == "int"
+      and isinstance(right, PrimitiveType)
+      and right.name == "float"
+    ):
+      self.error(
+        f"Fallback type '{right}' is not compatible with the optional's "
+        f"base type '{base_type}'."
+      )
+      return base_type
+    widened = self._widen_types(base_type, right)
+    if widened is None:
+      self.error(
+        f"Fallback type '{right}' is not compatible with the optional's "
+        f"base type '{base_type}'."
+      )
+      return base_type
+    return widened
+
+  def visit_BinaryOpNode(self, node: BinaryOpNode) -> Type:
     left = self.visit(node.left)
     right = self.visit(node.right)
     if isinstance(left, ErrorType) or isinstance(right, ErrorType):
@@ -227,50 +279,7 @@ class ExprVisitorMixin(LambdaAndInitMixin):
 
     # Coalescing operator
     if node.op == "??":
-      if not isinstance(left, OptionalType):
-        self.error(
-          f"Left operand of '??' must be an optional type, got '{left}'."
-        )
-        return left
-      base_type = left.base_type
-      if is_void_type(right):
-        self.error(
-          "Fallback operand of '??' cannot have type 'void'.",
-          node=node.right,
-        )
-        return base_type
-      if isinstance(right, NoneType) or (
-        isinstance(right, PrimitiveType) and right.name == "none"
-      ):
-        return left
-      if isinstance(right, OptionalType):
-        widened = self._widen_types(base_type, right.base_type)
-        if widened is None:
-          self.error(
-            f"Fallback type '{right}' is not compatible with the optional's "
-            f"base type '{base_type}'."
-          )
-          return left
-        return OptionalType(widened)
-      if (
-        isinstance(base_type, PrimitiveType)
-        and base_type.name == "int"
-        and isinstance(right, PrimitiveType)
-        and right.name == "float"
-      ):
-        self.error(
-          f"Fallback type '{right}' is not compatible with the optional's "
-          f"base type '{base_type}'."
-        )
-        return base_type
-      widened = self._widen_types(base_type, right)
-      if widened is None:
-        self.error(
-          f"Fallback type '{right}' is not compatible with the optional's "
-          f"base type '{base_type}'."
-        )
-        return base_type
-      return widened
+      return self._check_nil_coalesce_op(node, left, right)
 
     # Boolean operators
     if node.op in ("&&", "||"):
