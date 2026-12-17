@@ -272,62 +272,20 @@ sapphire lsp
 
 ## Repository structure
 
-* `docs/`: Core documentation (see
-  [docs/README.md](https://github.com/zziccardi/sapphire/blob/main/docs/README.md))
-  including the [quickstart guide](https://sapphire-lang.org/docs/quickstart),
-  [core design ideas](https://sapphire-lang.org/docs/design),
-  [ownership, borrowing, and arenas](https://sapphire-lang.org/docs/ownership),
-  [host interop and Love2D guide](https://sapphire-lang.org/docs/host-interop),
-  [language spec](https://sapphire-lang.org/docs/spec),
-  [style guide](https://sapphire-lang.org/docs/style-guide),
-  [C++ comparison](https://sapphire-lang.org/compare/cpp),
-  [C# comparison](https://sapphire-lang.org/compare/csharp),
-  [Go comparison](https://sapphire-lang.org/compare/go),
-  [Lua comparison](https://sapphire-lang.org/compare/lua),
-  [Python comparison](https://sapphire-lang.org/compare/python),
-  [Rust comparison](https://sapphire-lang.org/compare/rust),
-  [Swift comparison](https://sapphire-lang.org/compare/swift),
-  [TypeScript comparison](https://sapphire-lang.org/compare/typescript),
-  [compiler architecture](https://sapphire-lang.org/docs/compiler),
-  [roadmap and native backend](https://sapphire-lang.org/docs/roadmap),
-  [proposals and design decisions](https://sapphire-lang.org/docs/proposals),
-  [development guide](https://sapphire-lang.org/docs/development),
-  [builtins](https://sapphire-lang.org/docs/builtins),
-  [standard library](https://sapphire-lang.org/docs/stdlib),
-  [testing guide](https://sapphire-lang.org/docs/testing),
-  [AI agents and readability](https://sapphire-lang.org/docs/ai-agents), and
-  [v0.1.0 release notes](https://github.com/zziccardi/sapphire/blob/main/docs/releases/v0.1.0.md).
-* `grammar/`: ANTLR4 grammar specification (`Sapphire.g4`).
-* `samples/`: Example scripts demonstrating core language features (see
-  [samples/README.md](https://github.com/zziccardi/sapphire/blob/main/samples/README.md)).
+* `docs/`: Language specification, design docs, language comparisons, roadmap,
+  and guides.
+* `grammar/`: ANTLR4 grammar specification.
+* `samples/`: Example Sapphire programs demonstrating core language features.
 * `sapphire/`: Compiler pipeline, standard library, and tooling:
-  * `cli/`: Unified `sapphire` CLI entry point (`sapphire.py`) and test runner
-    (`test_runner.py`).
-  * `common/`: Core diagnostic model (`diagnostics.py`), stable error codes
-    (`error_codes.py`), and domain exception hierarchy (`errors.py`).
-  * `lib/`: Sapphire standard library (`sapphire/lib/std/`) and host-engine
-    bindings (`sapphire/lib/love2d/`).
-  * `parser/`: AST definitions (`ast.py`), visitor builder (`ast_builder.py`),
-    centralized error listener (`error_listener.py`), and ANTLR-generated
-    parser.
-  * `semantics/`: Symbol tables (`symbol_table.py`), type checker
-    (`type_checker.py`), borrow/aliasing checker (`borrow_checker.py`), arena
-    escape checks (`arena_checker.py`), layout & const evaluation
-    (`struct_layout_pass.py`, `const_eval.py`), generics
-    (`generics_checker.py`), lowering planner (`lowering_planner.py`), and
-    static lints (`lints.py`).
-  * `code_gen/`: Transpiler driver (`transpiler.py`), target backend registry
-    (`transpiler_registry.py`), shared lowering mixin
-    (`base_transpiler_lowering.py`), Python generator (`python_transpiler.py`),
-    Lua 5.1 generator (`lua_transpiler.py`), experimental LLVM IR generator
-    (`llvm_transpiler.py`), and source-map generator (`source_map.py`).
-  * `lsp/`: Language Server Protocol (LSP) server providing diagnostics,
-    autocompletion, hover info, go-to-definition, signature help, document
-    symbols, semantic tokens, and quick-fix code actions.
-* `testing/`: Cross-backend integration and end-to-end tests (`testing/e2e/`),
-  diagnostic golden fixtures (`testing/diagnostics/`), benchmarks
-  (`testing/perf/`), and shared test utilities (`test_utils.py`).
-* `tools/`: Development tools including the
-  [VS Code extension](https://github.com/zziccardi/sapphire/tree/main/tools/vscode-extension).
-* `web/`: Astro documentation website and browser playground deployed at
-  [sapphire-lang.org](https://sapphire-lang.org/).
+  * `cli/`: Unified `sapphire` CLI and native test runner.
+  * `common/`: Core diagnostic model, error codes, and exception hierarchy.
+  * `lib/`: Standard library (`std/`) and Love2D host bindings (`love2d/`).
+  * `parser/`: AST definitions, AST builder, and ANTLR-generated parser.
+  * `semantics/`: Type, borrow, arena, ownership, generics, and lint passes.
+  * `code_gen/`: Python, Lua 5.1/LuaJIT, and experimental LLVM IR transpilers,
+    plus source-map generation.
+  * `lsp/`: Language Server Protocol server.
+* `testing/`: Cross-backend E2E tests, diagnostic golden fixtures, and
+  benchmarks.
+* `tools/`: Development tools and the VS Code extension.
+* `web/`: Astro documentation website and browser playground.
