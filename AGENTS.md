@@ -47,8 +47,9 @@ pipenv run test
 # Lint, typecheck & coverage (Python statement+branch gate and Lua stdlib report)
 pipenv run lint
 pipenv run typecheck
-pipenv run coverage      # parallel unit tests + >=93% coverage + HTML report
+pipenv run coverage      # parallel unit tests + >=94% coverage + HTML report
 pipenv run coverage-ci   # same without HTML generation (used by CI)
+pipenv run coverage-diff # >=95% line coverage on changed Python lines vs main
 pipenv run coverage-lua
 # Note: invoke raw coverage CLI via `pipenv run python -m coverage ...`
 # (`pipenv run coverage` executes the Pipfile script above).

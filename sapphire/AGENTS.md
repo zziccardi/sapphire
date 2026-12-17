@@ -178,7 +178,8 @@ For detailed task checklists, load the relevant skill on demand:
   `sapphire/` Python code (subprocess `sapphire run` calls do not record Python
   coverage). Run `pipenv run coverage-ci` before pushing PRs with substantial
   `sapphire/` changes and inspect `pipenv run python -m coverage report
-  --precision=2` so Python 3.14 CI clears the `93%` gate with margin.
+  --precision=2` so Python 3.14 CI clears the `94%` gate with margin (and
+  `pipenv run coverage-diff` clears `>=95%` on changed Python lines).
 * **Parallel runner & multi-target compilation invariants**:
   * Keep `run_tests(..., jobs=1)` as the default so in-process
     `unittest.mock.patch` tests remain valid; pass `-j 0` for parallel `.sp`
@@ -193,7 +194,8 @@ For detailed task checklists, load the relevant skill on demand:
 * **Verification commands**:
   ```bash
   pipenv run lint && pipenv run typecheck
-  pipenv run coverage-ci        # parallel unit/sample tests + >=93% coverage
+  pipenv run coverage-ci        # parallel unit/sample tests + >=94% coverage
+  pipenv run coverage-diff      # >=95% line coverage on changed Python lines
   pipenv run sapphire test -j 0
   pipenv run coverage-lua       # runs `sapphire test -t lua -j 0` + >=95% Lua cov
   ```

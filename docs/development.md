@@ -207,12 +207,14 @@ pipenv run check-samples
 
 Run the following to execute all Python unit tests in parallel with statement +
 branch coverage across `sapphire/`, `tools/`, and `testing/` (enforcing the
-`>=93%` CI coverage floor and generating an HTML report in `htmlcov/`):
+`>=94%` CI coverage floor and generating an HTML report in `htmlcov/`):
 
 ```bash
 pipenv run coverage
 # Or skip HTML report generation (used by CI):
 pipenv run coverage-ci
+# Verify >=95% line coverage on added/modified Python lines vs origin/main:
+pipenv run coverage-diff
 ```
 
 To measure Lua 5.1 line coverage across `sapphire/lib/std/*.lua` while running
