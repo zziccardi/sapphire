@@ -543,5 +543,162 @@ func trigger(): int {
     )
 
 
+class TestConstEvalGenericTraitsAndArenaTypes(unittest.TestCase):
+  """Exercises const_eval, generic trait cache keys, and @arena_safe types."""
+
+  def test_generic_trait_compound_type_args_and_partial_substitution(self):
+    """Covers _contains_generic_type_param, _trait_arg_cache_key, _substitute."""
+    code = """
+trait Tag<T> {
+  func tag_id(): int;
+}
+
+trait Sink<T> {
+  func accept(v: T): int;
+}
+
+struct Box<T> {
+  var item: T;
+}
+
+struct Outer<T> {
+  var boxed: Box<T>;
+  var opt_v: T?;
+  var arr_v: [T];
+  var map_v: [String: T];
+  var fn_v: (T) -> int;
+  var ref_v: Ref<T>?;
+  var sref_v: SharedRef<T>?;
+  var wref_v: WeakRef<T>?;
+  var co_v: Coroutine<T>?;
+}
+
+impl Outer<T> {
+  func pair(x: T): T, int {
+    return x, 1;
+  }
+}
+
+struct OptSink<T> { var k: int; }
+struct ArrSink<T> { var k: int; }
+struct MapSink<T> { var k: int; }
+struct FnSink<T> { var k: int; }
+
+impl Sink<T?> for OptSink<T> {
+  func accept(v: T?): int { return self.k; }
+}
+
+impl Sink<[T]> for ArrSink<T> {
+  func accept(v: [T]): int { return self.k; }
+}
+
+impl Sink<[String: T]> for MapSink<T> {
+  func accept(v: [String: T]): int { return self.k; }
+}
+
+impl Sink<(T) -> int> for FnSink<T> {
+  func accept(v: (T) -> int): int { return self.k; }
+}
+
+func use_compound(): int {
+  let o = Outer<int> {
+    boxed = Box<int> { item = 1 },
+    opt_v = 2,
+    arr_v = [3],
+    map_v = {"a": 4},
+    fn_v = (x: int) -> x + 1,
+    ref_v = none,
+    sref_v = none,
+    wref_v = none,
+    co_v = none,
+  };
+  let p1, p2 = o.pair(5);
+  let s1 = OptSink<int> { k = 1 };
+  let s2 = ArrSink<int> { k = 2 };
+  let s3 = MapSink<int> { k = 3 };
+  let s4 = FnSink<int> { k = 4 };
+  let a = s1.accept(1);
+  let b = s2.accept([2]);
+  let c = s3.accept({"x": 3});
+  let d = s4.accept((x: int) -> x);
+  return o.boxed.item + p1 + p2 + a + b + c + d;
+}
+"""
+    self.assertEqual(check_source(code).errors, [])
+
+  def test_const_eval_numeric_expressions_and_errors(self):
+    """Covers eval_const_int/number arithmetic, casts, unary ops, and errors."""
+    code = """
+let A, B = 2, 3;
+let SUM: int = +A + -(-B) * 2;
+let DIV_I: int = (10 / 3) + (10 % 3);
+let FLT_A: float = (3 as float) + (7.5 % 2.0);
+let CAST_I: int = 4.9 as int;
+let INF_POS: float = 1.0 / 0.0;
+let INF_NEG: float = -1.0 / 0.0;
+let NAN_VAL: float = 0.0 / 0.0;
+
+struct Cfg {
+  static let LIMIT: int = 4;
+  var dynamic_v: int;
+}
+
+let FROM_STATIC: int = Cfg.LIMIT;
+var BAD_MUT: int = 1;
+let BAD_USE: int = BAD_MUT;
+let BAD_FIELD: int = Cfg.dynamic_v;
+
+func ok_arr(): int {
+  var fixed: [int; SUM] = [1, 2, 3, 4, 5, 6, 7, 8];
+  return fixed[0] + DIV_I + CAST_I + FROM_STATIC + (FLT_A as int);
+}
+"""
+    errors = _collect_semantic_errors(code)
+    joined = "\n".join(errors)
+    self.assertIn("BAD_MUT", joined)
+    self.assertIn("Cfg.dynamic_v", joined)
+
+  def test_arena_safe_trait_and_compound_arena_transfer_checks(self):
+    """Exercises @arena_safe reachability across functions, coroutines, maps."""
+    code = """
+@arena_safe
+trait SafeBox {
+  func id(): int;
+}
+
+proto SafeProto {
+  var tag: int;
+}
+
+impl SafeBox for SafeProto {
+  func id(): int {
+    return self.tag;
+  }
+}
+
+struct SafeWrap {
+  var item: SafeBox;
+}
+
+func make_safe(flag: bool): [String: SafeBox] {
+  var local_a = Arena();
+  let sp = SafeProto { tag = 7 } in local_a;
+  let m: [String: SafeBox] = {"k": sp};
+  return m;
+}
+
+func make_safe_coro(): Coroutine<SafeBox> {
+  var local_a = Arena();
+  let sp = SafeProto { tag = 9 } in local_a;
+  yield sp;
+}
+"""
+    errors = _collect_semantic_errors(code)
+    self.assertTrue(
+      any("arena" in e.lower() or "escape" in e.lower() for e in errors),
+      f"Expected arena escape errors for @arena_safe trait, got: {errors}",
+    )
+
+
 if __name__ == "__main__":
   unittest.main()

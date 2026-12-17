@@ -331,6 +331,143 @@ func main() {
     }
     self._assert_parity(files, "main.sp", "50|1")
 
+  def test_multireturn_reordered_calls_export_varargs_and_nested_closures(self):
+    """Covers multi-return reordered args, @export opt defaults, nested closures."""
+    files = {
+      "main.sp": """
+var ORDER_LOG: [int] = [];
+
+func tag(id: int, val: int): int {
+  ORDER_LOG.push(id);
+  return val;
+}
+
+struct MultiCalc {
+  var offset: int;
+}
+
+impl MultiCalc {
+  func split(a: int, b: int, bonus: int? = 4): int, int {
+    return self.offset + a, b + (bonus ?? 0);
+  }
+
+  static func static_split(a: int, b: int, bonus: int? = 2): int, int {
+    return a * 10, b + (bonus ?? 0);
+  }
+}
+
+@export
+func host_opt_default(a: int? = 7, b: int = 3): int {
+  return (a ?? -1) * 10 + b;
+}
+
+func run_nested_mutator(flag: bool, opt: int?): int {
+  var acc = 1;
+  let outer = () -> int {
+    let inner = () -> int {
+      if flag {
+        acc += 2;
+      }
+      var i = 0;
+      while i < 2 {
+        acc += 1;
+        i += 1;
+      }
+      for k in [1, 2] {
+        acc += k;
+      }
+      guard let v ?= opt else {
+        return acc;
+      }
+      let extra = match v {
+        5 -> {
+          acc += v;
+          yield acc;
+        },
+        ... -> 0,
+      };
+      return extra;
+    };
+    return inner();
+  };
+  return outer();
+}
+
+func main() {
+  let mc = MultiCalc { offset = 10 };
+  let x1, y1 = mc.split(b = tag(1, 5), a = tag(2, 3));
+  let s_ref = SharedRef(MultiCalc { offset = 20 });
+  let x2, y2 = s_ref.split(b = tag(3, 6), a = tag(4, 2));
+  let x3, y3 = MultiCalc.static_split(b = tag(5, 8), a = tag(6, 4));
+  let e1 = host_opt_default();
+  let e2 = host_opt_default(none, 4);
+  let m_res = run_nested_mutator(true, 5);
+  let ok_order = (
+    ORDER_LOG.size() == 6
+    && ORDER_LOG[0] == 1
+    && ORDER_LOG[5] == 6
+  ) ? 1 : 0;
+  print(
+    f"{x1}|{y1}|{x2}|{y2}|{x3}|{y3}|{e1}|{e2}|{m_res}|{ok_order}"
+  );
+}
+""",
+    }
+    self._assert_parity(files, "main.sp", "13|9|22|10|40|10|73|-6|13|1")
+
+  def test_transpiler_driver_helpers_and_error_paths(self):
+    """Covers is_stdlib_stub, _is_prebuilt_lib_module, and raise_on_error=False."""
+    from sapphire.code_gen.transpiler import (
+      _is_prebuilt_lib_module,
+      is_stdlib_stub,
+    )
+    from testing.test_utils import suppress_output
+
+    self.assertFalse(is_stdlib_stub("my_local_mod", None))
+    self.assertFalse(is_stdlib_stub("my_local_mod", "/nonexistent/mod.sp"))
+    self.assertFalse(_is_prebuilt_lib_module("/nonexistent/mod.sp", ".py"))
+
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      # AST-builder SapphireSyntaxError (invalid escape in f-string).
+      bad_escape = root / "bad_esc.sp"
+      bad_escape.write_text(
+        'func main() { let s = f"bad {1"; }\n', encoding="utf-8"
+      )
+      with (
+        suppress_output(),
+        self.assertRaises(SystemExit) as cm_syn,
+      ):
+        transpile_file(
+          str(bad_escape),
+          output_file=str(root / "bad_esc.py"),
+          quiet=False,
+          raise_on_error=False,
+        )
+      self.assertEqual(cm_syn.exception.code, 1)
+
+      # Semantic error with a warning emitted before failure.
+      warn_err = root / "warn_err.sp"
+      warn_err.write_text(
+        "import std.testing;\n"
+        "func main() {\n"
+        "  testing.assert_true(1 == 1);\n"
+        '  let bad: int = "oops";\n'
+        "}\n",
+        encoding="utf-8",
+      )
+      with (
+        suppress_output(),
+        self.assertRaises(SystemExit) as cm_sem,
+      ):
+        transpile_file(
+          str(warn_err),
+          output_file=str(root / "warn_err.py"),
+          quiet=False,
+          raise_on_error=False,
+        )
+      self.assertEqual(cm_sem.exception.code, 1)
+
 
 if __name__ == "__main__":
   unittest.main()
