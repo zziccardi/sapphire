@@ -224,16 +224,18 @@ pipx install sapphire-lang
 
 ### VS Code extension
 
-Download the `.vsix` asset from
-[GitHub releases](https://github.com/zziccardi/sapphire/releases) and install it
-via the command line:
+Install the official extension from the
+[Visual Studio Code Marketplace](https://marketplace.visualstudio.com/items?itemName=zziccardi.sapphire)
+or via the command line:
 
 ```bash
-code --install-extension sapphire-<version>.vsix
+code --install-extension zziccardi.sapphire
 ```
 
-Alternatively, open VS Code, navigate to the Extensions pane, click `...` (More
-Actions), and select **Install from VSIX...**.
+For offline installation, download the `.vsix` asset from
+[GitHub releases](https://github.com/zziccardi/sapphire/releases) and run
+`code --install-extension sapphire-<version>.vsix` (or choose **Install from
+VSIX...** in the Extensions pane).
 
 ## CLI overview
 
