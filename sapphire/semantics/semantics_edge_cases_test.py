@@ -533,11 +533,11 @@ func trigger(): int {
 """
     errors = _collect_semantic_errors(code)
     self.assertTrue(
-      any("reentrant global aliasing hazard" in e for e in errors),
-      f"Expected reentrant global aliasing errors, got: {errors}",
+      any("mutable global aliasing conflict" in e for e in errors),
+      f"Expected mutable global aliasing errors, got: {errors}",
     )
     self.assertGreaterEqual(
-      sum("reentrant global aliasing hazard" in e for e in errors),
+      sum("mutable global aliasing conflict" in e for e in errors),
       3,
       f"Expected multiple reentrancy errors, got: {errors}",
     )

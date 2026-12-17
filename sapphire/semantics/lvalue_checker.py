@@ -5,6 +5,7 @@ Extracted from `sapphire/semantics/stmt_visitor.py`.
 
 from __future__ import annotations
 
+from sapphire.common.diagnostics import format_did_you_mean_hint
 from sapphire.parser.ast import (
   ASTNode,
   IdentifierNode,
@@ -85,7 +86,11 @@ class LvalueCheckerMixin(ControlFlowVisitorMixin):
       receiver_type = receiver_type.inner_type
 
     if not isinstance(receiver_type, StructType):
-      self.error("Property access target is not a struct.", node=node)
+      self.error(
+        f"Cannot assign to member '{node.member}' on value of type "
+        f"'{receiver_type}'.",
+        node=node,
+      )
       return PrimitiveType("none")
 
     if node.member == "__proto__":
@@ -110,6 +115,7 @@ class LvalueCheckerMixin(ControlFlowVisitorMixin):
       self.error(
         f"Struct '{receiver_type.name}' has no field '{node.member}'.",
         node=node,
+        hint=format_did_you_mean_hint(node.member, receiver_type.fields),
       )
       return PrimitiveType("none")
 
@@ -143,38 +149,81 @@ class LvalueCheckerMixin(ControlFlowVisitorMixin):
         node=node,
       )
     else:
-      lval = ArenaChecker.get_lvalue_path(self.symbol_table, node.receiver)
-      if lval is None:
-        self.error(
-          f"Cannot assign to field '{node.member}' on non-lvalue expression.",
-          node=node,
-        )
-      else:
-        root_name = lval[0]
-        if root_name == "self":
-          self_sym = self.symbol_table.lookup("self")
-          if isinstance(self_sym, VariableSymbol) and not self_sym.is_mutable:
-            self.error(
-              f"Cannot mutate field '{node.member}' within an immutable "
-              "method. Declare the method with 'var func' to allow mutation "
-              "of 'self'.",
-              node=node,
-            )
-        else:
-          root_sym = BorrowChecker.lookup_lvalue_root_symbol(
-            self.symbol_table, root_name
-          )
-          if isinstance(root_sym, VariableSymbol) and not root_sym.is_mutable:
-            kind = (
-              "Ref " if isinstance(root_sym.symbol_type, RefType) else "struct "
-            )
-            self.error(
-              f"Cannot mutate field '{node.member}' of constant {kind}"
-              f"variable '{root_name}'.",
-              node=node,
-            )
+      self._check_member_root_mutability(node)
 
     return field.field_type
+
+  def _check_member_root_mutability(self, node: MemberAccessNode) -> None:
+    """Checks that the root binding of a field assignment is mutable."""
+    lval = ArenaChecker.get_lvalue_path(self.symbol_table, node.receiver)
+    if lval is None:
+      self._error_temp_mutation(f"field '{node.member}'", node)
+      return
+    root_name = lval[0]
+    if root_name == "self":
+      self_sym = self.symbol_table.lookup("self")
+      if isinstance(self_sym, VariableSymbol) and not self_sym.is_mutable:
+        self.error(
+          f"Cannot mutate field '{node.member}' within an immutable "
+          "method. Declare the method with 'var func' to allow mutation "
+          "of 'self'.",
+          node=node,
+        )
+      return
+    root_sym = BorrowChecker.lookup_lvalue_root_symbol(
+      self.symbol_table, root_name
+    )
+    if isinstance(root_sym, VariableSymbol) and not root_sym.is_mutable:
+      kind = "Ref " if isinstance(root_sym.symbol_type, RefType) else "struct "
+      self.error(
+        f"Cannot mutate field '{node.member}' of constant {kind}"
+        f"variable '{root_name}'.",
+        node=node,
+      )
+
+  def _error_temp_mutation(
+    self, target_desc: str, node: ASTNode, *, noun: str = "value"
+  ) -> None:
+    """Reports an attempted mutation on a temporary expression."""
+    prep = "on" if noun == "value" else "of"
+    self.error(
+      f"Cannot assign to {target_desc} {prep} a temporary value.",
+      node=node,
+      hint=f"Assign the {noun} to a 'var' variable before mutating it.",
+    )
+
+  def _check_index_root_mutability(
+    self, node: IndexExprNode, is_array: bool
+  ) -> None:
+    """Checks that the container root of an index assignment is mutable."""
+    lval = ArenaChecker.get_lvalue_path(self.symbol_table, node.array)
+    if lval is None:
+      self._error_temp_mutation(
+        "index" if is_array else "key", node, noun="collection"
+      )
+      return
+    root_name = lval[0]
+    root_sym = BorrowChecker.lookup_lvalue_root_symbol(
+      self.symbol_table, root_name
+    )
+    if not (isinstance(root_sym, VariableSymbol) and not root_sym.is_mutable):
+      return
+    if root_name == "self":
+      self.error(
+        "Cannot mutate collection element within an immutable method. "
+        "Declare the method with 'var func' to allow mutation of 'self'.",
+        node=node,
+      )
+      return
+    noun = "index" if is_array else "key"
+    default_kind = "array " if is_array else "map "
+    kind = (
+      "Ref " if isinstance(root_sym.symbol_type, RefType) else default_kind
+    )
+    self.error(
+      f"Cannot assign to {noun} of constant {kind}'{root_name}'.",
+      node=node,
+    )
 
   def _check_index_lvalue(self, node: IndexExprNode) -> Type:
     """Validates mutability and index types for an Array or Map subscript
@@ -212,43 +261,14 @@ class LvalueCheckerMixin(ControlFlowVisitorMixin):
           node=node,
         )
       else:
-        lval = ArenaChecker.get_lvalue_path(self.symbol_table, node.array)
-        if lval is None:
-          noun = "index" if is_array else "key"
-          self.error(
-            f"Cannot assign to {noun} of non-lvalue expression.",
-            node=node,
-          )
-        else:
-          root_name = lval[0]
-          root_sym = BorrowChecker.lookup_lvalue_root_symbol(
-            self.symbol_table, root_name
-          )
-          if isinstance(root_sym, VariableSymbol) and not root_sym.is_mutable:
-            if root_name == "self":
-              self.error(
-                "Cannot mutate collection element within an immutable method. "
-                "Declare the method with 'var func' to allow mutation of "
-                "'self'.",
-                node=node,
-              )
-            else:
-              noun = "index" if is_array else "key"
-              default_kind = "array " if is_array else "map "
-              kind = (
-                "Ref "
-                if isinstance(root_sym.symbol_type, RefType)
-                else default_kind
-              )
-              self.error(
-                f"Cannot assign to {noun} of constant {kind}'{root_name}'.",
-                node=node,
-              )
+        self._check_index_root_mutability(node, is_array)
 
       index_type = self.visit(node.index)
       if is_array:
         if index_type != PrimitiveType("int"):
-          self.error("Array index must be of type 'int'.", node=node)
+          self.error(
+            f"Array index must be of type 'int', got '{index_type}'.", node=node
+          )
         self._check_array_bounds(node, container_type)
         return container_type.element_type
       if not index_type.is_compatible(container_type.key_type):
@@ -259,7 +279,11 @@ class LvalueCheckerMixin(ControlFlowVisitorMixin):
         )
       return container_type.value_type
 
-    self.error("Cannot index non-array type.", node=node)
+    self.error(
+      f"Cannot index into value of type '{container_type}'; "
+      "only arrays and maps support indexing.",
+      node=node,
+    )
     return PrimitiveType("none")
 
   def _check_lvalue(
@@ -331,5 +355,9 @@ class LvalueCheckerMixin(ControlFlowVisitorMixin):
     if isinstance(node, IndexExprNode):
       return self._check_index_lvalue(node)
 
-    self.error("Invalid assignment target (not an lvalue).", node=node)
+    self.error(
+      "Invalid assignment target; left-hand side must be a mutable variable, "
+      "field, or collection element.",
+      node=node,
+    )
     return PrimitiveType("none")

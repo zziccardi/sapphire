@@ -232,7 +232,7 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
         'func i(v: int) { let x = match v { 1 -> 10, ... -> "str" }; }'
       )
     self.assertIn(
-      "Incompatible return types in match branches", str(ctx.exception)
+      "Incompatible types in match branches", str(ctx.exception)
     )
 
     # Enum member access pattern
@@ -653,7 +653,7 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
         }
       }
       """)
-    self.assertIn("requires a mutable lvalue", str(ctx1.exception))
+    self.assertIn("requires a mutable variable", str(ctx1.exception))
 
     # Mutable map.get(k) and arr.get(i) are allowed, freeze the container while
     # live, and unfreeze via NLL after the unwrapped binding's last use.
@@ -695,7 +695,7 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
         }
       }
       """)
-    self.assertIn("requires a mutable source lvalue", str(ctx3.exception))
+    self.assertIn("requires a mutable source variable", str(ctx3.exception))
 
     with self.assertRaises(SemanticError) as ctx4:
       self._check("""
@@ -706,7 +706,7 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
         }
       }
       """)
-    self.assertIn("requires a mutable source lvalue", str(ctx4.exception))
+    self.assertIn("requires a mutable source variable", str(ctx4.exception))
 
   def test_optional_chain_flattens_nested_optional(self):
     code = """
@@ -1184,7 +1184,7 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
         for var item in [Box { v = 1 }] { item.v = 999; }
       }
       """)
-    self.assertIn("mutable lvalue collection", str(ctx_rval.exception))
+    self.assertIn("requires a mutable collection variable", str(ctx_rval.exception))
 
     # 5. `static let` collection rejected
     with self.assertRaises(SemanticError) as ctx_static:
@@ -1442,7 +1442,7 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
       func update(var dt: float) { dt += 1.0; }
       """)
     self.assertIn(
-      "Cannot use 'var' parameter 'dt' in '@export' function 'update'",
+      "Cannot declare parameter 'dt' as 'var' in '@export' function 'update'",
       str(ctx_fn.exception),
     )
 
@@ -1453,7 +1453,7 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
       func cb<T>(var x: T) {}
       """)
     self.assertIn(
-      "Cannot use 'var' parameter 'x' in '@export' function 'cb'",
+      "Cannot declare parameter 'x' as 'var' in '@export' function 'cb'",
       str(ctx_gen.exception),
     )
 
@@ -1466,7 +1466,7 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
       }
       """)
     self.assertIn(
-      "Cannot use 'var' parameter 'x' in '@export' trait method 'set'",
+      "Cannot declare parameter 'x' as 'var' in '@export' trait method 'set'",
       str(ctx_trait.exception),
     )
 
@@ -1480,7 +1480,7 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
       }
       """)
     self.assertIn(
-      "Cannot use 'var' parameter 'x' in '@export' method 'set'",
+      "Cannot declare parameter 'x' as 'var' in '@export' method 'set'",
       str(ctx_impl.exception),
     )
 
@@ -1543,7 +1543,7 @@ class TestTypeCheckerControlFlow(TypeCheckerTestBase, unittest.TestCase):
       func maybe_cfg(var t: Cfg?) {}
       """)
     self.assertIn(
-      "Cannot use 'var' parameter 't' in '@export' function 'maybe_cfg'",
+      "Cannot declare parameter 't' as 'var' in '@export' function 'maybe_cfg'",
       str(ctx_opt.exception),
     )
 

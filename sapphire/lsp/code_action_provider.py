@@ -376,8 +376,8 @@ class CodeActionProvider:
     # 1. Immutable variable / param / Arena -> `let` to `var` (or add `var`).
     var_match = re.search(
       r"(?:Cannot (?:assign to|mutate|re-?assign) constant variable "
-      r"|Cannot mutate field '[^']+' of constant struct variable "
-      r"|Cannot mutate element of constant [a-z]+ variable "
+      r"|Cannot (?:mutate field '[^']+' of|assign to (?:index|key) of) "
+      r"constant [A-Za-z]+(?: variable)? "
       r"|Cannot (?:call|invoke) mutating method '[^']+' on constant variable "
       r"|Cannot pass constant variable "
       r"|Cannot allocate into constant Arena "
@@ -579,7 +579,7 @@ class CodeActionProvider:
 
     # 7. Scoped local borrow freeze -> insert `copy ` in the borrow declaration.
     if code == "E_FROZEN_LVALUE" and diag.related_information:
-      copy_hint = re.search(r"'copy ([A-Za-z_][A-Za-z0-9_]*)'", msg)
+      copy_hint = re.search(r"'copy ([A-Za-z_][A-Za-z0-9_]*)(?:\.[^']*)?'", msg)
       if copy_hint:
         root_name = copy_hint.group(1)
         for info in diag.related_information:

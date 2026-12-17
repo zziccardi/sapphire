@@ -477,40 +477,39 @@ class OwnershipCheckerMixin(_TypeCheckerBase):
           sym.scope_defined, self.current_function_scope
         )
       )
-      is_non_owned = (
-        ret_expr.name == "self"
-        or is_captured_outer
-        or (
-          isinstance(sym, VariableSymbol)
-          and (
-            sym.is_parameter
-            or sym.is_borrowed_unwrap
-            or (
-              sym.scope_defined is not None and sym.scope_defined.parent is None
-            )
-          )
-        )
-      )
-      if not is_non_owned:
+      non_owned_label: str | None = None
+      if ret_expr.name == "self":
+        non_owned_label = "receiver"
+      elif is_captured_outer:
+        non_owned_label = "captured outer variable"
+      elif isinstance(sym, VariableSymbol):
+        if sym.is_parameter:
+          non_owned_label = "borrowed parameter"
+        elif sym.is_borrowed_unwrap:
+          non_owned_label = "borrowed unwrap binding"
+        elif (
+          sym.scope_defined is not None and sym.scope_defined.parent is None
+        ):
+          non_owned_label = "module-level global"
+      if non_owned_label is None:
         return
       if ret_type.is_move_only_type(self.symbol_table):
         self.error(
-          f"Cannot return borrowed or global move-only value "
-          f"'{ret_expr.name}' of type '{ret_type}'.",
+          f"Cannot return {non_owned_label} '{ret_expr.name}' of move-only "
+          f"type '{ret_type}'.",
           node=diag_node,
         )
       elif ret_type.is_shared_ref_lvalue_type():
         self.error(
           f"Cannot implicitly copy 'SharedRef' variable '{ret_expr.name}' on "
-          "return; "
-          f"call '{ret_expr.name}.share()'.",
+          f"return; call '{ret_expr.name}.share()'.",
           node=diag_node,
         )
       elif not ret_type.is_implicitly_copyable_type(self.symbol_table):
         self.error(
-          f"Cannot implicitly copy borrowed or global value "
-          f"'{ret_expr.name}' of non-trivial type '{ret_type}' on return; "
-          f"use 'copy {ret_expr.name}' explicitly.",
+          f"Cannot implicitly copy {non_owned_label} '{ret_expr.name}' of "
+          f"type '{ret_type}' on return; use 'copy {ret_expr.name}' "
+          "explicitly.",
           node=diag_node,
         )
       return

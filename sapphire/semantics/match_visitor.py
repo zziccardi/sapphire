@@ -339,6 +339,20 @@ class MatchVisitorMixin(_TypeCheckerBase):
     case_types.append(expr_type)
     return False, False
 
+  def _report_missing_match_cases(
+    self, subject_desc: str, missing: list[str], hint: str
+  ) -> bool:
+    """Reports missing match cases deterministically; returns False if any."""
+    if not missing:
+      return True
+    label = "Missing case" if len(missing) == 1 else "Missing cases"
+    self.error(
+      f"Match expression for {subject_desc} is not exhaustive. "
+      f"{label}: {', '.join(missing)}.",
+      hint=hint,
+    )
+    return False
+
   def _verify_match_exhaustiveness(
     self,
     subject_type: Type,
@@ -350,36 +364,52 @@ class MatchVisitorMixin(_TypeCheckerBase):
     if opt_flags[2]:
       return True
     if isinstance(subject_type, EnumType):
-      missing = set(subject_type.variants.keys()) - seen_enum_variants
-      if missing:
-        self.error(
-          f"Match expression for enum '{subject_type.name}' is not "
-          f"exhaustive. Missing case: '{next(iter(missing))}'."
-        )
-        return False
-      return True
+      missing = [
+        f"'{v}'" for v in subject_type.variants if v not in seen_enum_variants
+      ]
+      return self._report_missing_match_cases(
+        f"enum '{subject_type.name}'",
+        missing,
+        f"Add arms for the missing '{subject_type.name}' variant(s) or "
+        "a wildcard fallback arm ('... -> ...').",
+      )
     if isinstance(subject_type, PrimitiveType) and subject_type.name == "bool":
-      if not (bool_flags[0] and bool_flags[1]):
-        self.error("Match expression for bool is not exhaustive.")
-        return False
-      return True
+      missing_bool = [
+        lbl
+        for idx, lbl in enumerate(("'true'", "'false'"))
+        if not bool_flags[idx]
+      ]
+      return self._report_missing_match_cases(
+        "bool",
+        missing_bool,
+        "Cover both 'true' and 'false' or add a wildcard '...' arm.",
+      )
     if isinstance(subject_type, OptionalType):
       base = subject_type.base_type
+      # Optional enums and bools enumerate exact missing cases; open types
+      # require a wildcard arm.
       if isinstance(base, EnumType):
-        missing = set(base.variants.keys()) - seen_enum_variants
-        if not opt_flags[0] or missing:
-          self.error(
-            f"Match expression for optional '{subject_type}' is not exhaustive."
-          )
-          return False
-        return True
+        missing_opt = (["'none'"] if not opt_flags[0] else []) + [
+          f"'{base.name}.{v}'"
+          for v in base.variants
+          if v not in seen_enum_variants
+        ]
+        return self._report_missing_match_cases(
+          f"optional '{subject_type}'",
+          missing_opt,
+          "Add the missing case(s) or a wildcard '...' arm.",
+        )
       if isinstance(base, PrimitiveType) and base.name == "bool":
-        if not (opt_flags[0] and bool_flags[0] and bool_flags[1]):
-          self.error(
-            f"Match expression for optional '{subject_type}' is not exhaustive."
-          )
-          return False
-        return True
+        missing_opt_bool = (["'none'"] if not opt_flags[0] else []) + [
+          lbl
+          for idx, lbl in enumerate(("'true'", "'false'"))
+          if not bool_flags[idx]
+        ]
+        return self._report_missing_match_cases(
+          f"optional '{subject_type}'",
+          missing_opt_bool,
+          "Add the missing case(s) or a wildcard '...' arm.",
+        )
       self.error(
         f"Match expression for optional '{subject_type}' is not "
         "exhaustive. Add a wildcard '...' arm."
@@ -419,8 +449,8 @@ class MatchVisitorMixin(_TypeCheckerBase):
       widened = self._widen_types(result_type, t)
       if widened is None:
         self.error(
-          f"Incompatible return types in match branches: '{result_type}' and "
-          f"'{t}'."
+          f"Incompatible types in match branches: '{result_type}' and '{t}'.",
+          code="E_TYPE_MISMATCH",
         )
       else:
         result_type = widened

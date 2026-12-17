@@ -45,7 +45,7 @@ class TestTypeCheckerCollections(TypeCheckerTestBase, unittest.TestCase):
     """
     with self.assertRaises(SemanticError) as context:
       self._check(code)
-    self.assertIn("Cannot index non-array type", str(context.exception))
+    self.assertIn("Cannot index into value of type 'int'", str(context.exception))
 
   def test_assign_index_const_array(self):
     """Enforces that indexing assignment requires a mutable array variable."""

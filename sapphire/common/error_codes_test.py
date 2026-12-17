@@ -405,6 +405,182 @@ class TestErrorCodes(unittest.TestCase):
           checker.check(ast)
         self.assertEqual(checker.diagnostics[0].code, expected_code)
 
+  def test_audited_error_codes_and_accurate_hints(self):
+    """Verifies audited error codes, hint accuracy, and typo suggestions."""
+    from sapphire.semantics.type_checker import SemanticError, TypeChecker
+
+    def _check_diags(source: str):
+      checker = TypeChecker(source_content=source)
+      with self.assertRaises(SemanticError):
+        checker.check(parse_source(source))
+      return checker.diagnostics
+
+    # 1. Immutable mutations classify as E_IMMUTABLE_ASSIGN (not E_INVALID_CONST / E_SEMANTIC).
+    for src in (
+      "struct Box { var x: int = 0; }\n"
+      "func f(r: Ref<Box>) { r.x = 1; }",
+      "func f() { let xs = [1, 2]; xs.push(3); }",
+      "func f() { let xs = [1, 2]; xs[0] = 3; }",
+      "struct S { var x: int = 0; }\n"
+      "impl S { func bad() { self.x = 1; } }",
+      "struct S { var x: int = 0; }\n"
+      "func f() { let sr = SharedRef(S {}); sr.x = 1; }",
+    ):
+      diags = _check_diags(src)
+      self.assertEqual(diags[0].code, ErrorCode.E_IMMUTABLE_ASSIGN, msg=src)
+
+    # 2. Coroutine var param and RAII across yield -> E_INVALID_COROUTINE with accurate hints.
+    coro_var_diags = _check_diags(
+      "func steps(var n: int): Coroutine<int> { yield n; }"
+    )
+    self.assertEqual(coro_var_diags[0].code, ErrorCode.E_INVALID_COROUTINE)
+    self.assertNotIn("Ref<T>", coro_var_diags[0].hint or "")
+    self.assertIn("var func", coro_var_diags[0].hint or "")
+
+    coro_param_raii_diags = _check_diags(
+      "struct Box { var x: int = 0; }\n"
+      "func steps(r: Ref<Box>): Coroutine<int> { yield r.x; }"
+    )
+    self.assertEqual(coro_param_raii_diags[0].code, ErrorCode.E_INVALID_COROUTINE)
+    self.assertIn("Parameter 'r'", coro_param_raii_diags[0].hint or "")
+    self.assertNotIn("Wrap 'r'", coro_param_raii_diags[0].hint or "")
+
+    coro_local_raii_diags = _check_diags(
+      "struct Guard { var x: int = 0; }\n"
+      "impl Guard { func __del__() {} }\n"
+      "func steps(): Coroutine<int> { let g = Guard {}; yield g.x; }"
+    )
+    self.assertEqual(coro_local_raii_diags[0].code, ErrorCode.E_INVALID_COROUTINE)
+    self.assertIn("Wrap 'g'", coro_local_raii_diags[0].hint or "")
+
+    # 3. Map & fixed-size array for-in freeze hints never suggest .filter(in_place=true).
+    map_frozen = _check_diags(
+      'func main() { var m = {"a": 1}; for k, v in m { m.remove(k); } }'
+    )
+    self.assertEqual(map_frozen[0].code, ErrorCode.E_FROZEN_LVALUE)
+    self.assertNotIn(".filter(", map_frozen[0].hint or "")
+    self.assertIn("Maps are frozen", map_frozen[0].hint or "")
+
+    fixed_frozen = _check_diags(
+      "func main() { var a: [int; 2] = [1, 2]; for x in a { a[0] = 9; } }"
+    )
+    self.assertEqual(fixed_frozen[0].code, ErrorCode.E_FROZEN_LVALUE)
+    self.assertNotIn(".filter(", fixed_frozen[0].hint or "")
+    self.assertIn("Fixed-size arrays are frozen", fixed_frozen[0].hint or "")
+
+    # 4. Field-borrow freeze and method/free-fn aliasing suggest copying the field path.
+    field_alias = _check_diags(
+      "struct Inner { var v: int = 1; }\n"
+      "struct Outer { var inner: Inner; }\n"
+      "impl Outer { var func bump(i: Inner) { self.inner.v += i.v; } }\n"
+      "func main() { var o = Outer { inner = Inner {} }; o.bump(o.inner); }"
+    )
+    self.assertEqual(field_alias[0].code, ErrorCode.E_BORROW_ALIAS)
+    self.assertIn("copy o.inner", field_alias[0].hint or "")
+
+    free_alias = _check_diags(
+      "struct Inner { var v: int = 1; }\n"
+      "struct Outer { var inner: Inner; }\n"
+      "func bump(var o: Outer, i: Inner) { o.inner.v += i.v; }\n"
+      "func main() { var o = Outer { inner = Inner {} }; bump(o, o.inner); }"
+    )
+    self.assertEqual(free_alias[0].code, ErrorCode.E_BORROW_ALIAS)
+    self.assertIn("Mutably borrowing 'o'", free_alias[0].hint or "")
+    self.assertIn("copy o.inner", free_alias[0].hint or "")
+
+    # 5. Type-aware use-after-move and loop-move hints (SharedRef, copyable, move-only).
+    sr_uam = _check_diags(
+      "struct Box { var v: int = 1; }\n"
+      "func main() { let s = SharedRef(Box {}); let t = move s; let _ = s.v; }"
+    )
+    self.assertIn("s.share()", sr_uam[0].hint or "")
+
+    raii_uam = _check_diags(
+      "struct R { var v: int = 1; }\n"
+      "impl R { func __del__() {} }\n"
+      "func main() { let r = R {}; let t = move r; let _ = r.v; }"
+    )
+    self.assertNotIn("copy r", raii_uam[0].hint or "")
+
+    sr_loop = _check_diags(
+      "struct Box { var v: int = 1; }\n"
+      "func main() { let s = SharedRef(Box {}); while true { let _ = move s; } }"
+    )
+    self.assertIn("s.share()", sr_loop[0].hint or "")
+
+    raii_loop = _check_diags(
+      "struct R { var v: int = 1; }\n"
+      "impl R { func __del__() {} }\n"
+      "func main() { let r = R {}; while true { let _ = move r; } }"
+    )
+    self.assertNotIn("copy r", raii_loop[0].hint or "")
+
+    # 6. Moved-var member/index access -> E_USE_AFTER_MOVE; destructor self escape -> E_OWNERSHIP_TRANSFER.
+    moved_idx = _check_diags(
+      "func main() { let xs = [1, 2]; let ys = move xs; let _ = xs[0]; }"
+    )
+    self.assertTrue(any(d.code == ErrorCode.E_USE_AFTER_MOVE for d in moved_idx))
+
+    dtor_escape = _check_diags(
+      "struct R { var v: int = 1; }\n"
+      "func peek(r: R) {}\n"
+      "impl R { func __del__() { peek(self); } }"
+    )
+    self.assertEqual(dtor_escape[0].code, ErrorCode.E_OWNERSHIP_TRANSFER)
+
+    # 7. const_eval hides AST node names; clone 42 gives single E_INVALID_PROTO error.
+    const_match = _check_diags(
+      "let X = match 1 { 1 -> 2, ... -> 3 };\nfunc main() {}"
+    )
+    self.assertNotIn("MatchExprNode", const_match[0].message)
+    self.assertIn("Match expressions", const_match[0].message)
+
+    clone_int = _check_diags("func main() { let x = clone 42; }")
+    self.assertEqual(len(clone_int), 1)
+    self.assertEqual(clone_int[0].code, ErrorCode.E_INVALID_PROTO)
+    self.assertIn("'proto' instance", clone_int[0].message)
+
+    # 8. Deterministic exhaustiveness listing and struct-without-__init__ hint.
+    ex_enum = _check_diags(
+      "enum Color { Red, Green, Blue }\n"
+      "func f(c: Color): int { return match c { Color.Red -> 1 }; }"
+    )
+    self.assertIn("Missing cases: 'Green', 'Blue'", ex_enum[0].message)
+    self.assertIsNotNone(ex_enum[0].hint)
+
+    ex_opt_bool = _check_diags(
+      "func f(b: bool?): int { return match b { true -> 1 }; }"
+    )
+    self.assertIn("Missing cases: 'none', 'false'", ex_opt_bool[0].message)
+
+    no_init = _check_diags(
+      "struct Pt { var x: int = 0; }\nfunc main() { let p = Pt(); }"
+    )
+    self.assertEqual(no_init[0].code, ErrorCode.E_INVALID_STRUCT)
+    self.assertIn("Pt { field = value", no_init[0].hint or "")
+
+    # 9. Close-match typo hints on String, Array, Map, Enum, Trait, and Struct.
+    for src, expected_hint in (
+      ('func f() { let _ = "hi".siez(); }', "Did you mean 'size'?"),
+      ("func f() { var a = [1]; a.pus(2); }", "Did you mean 'push'?"),
+      ('func f() { var m = {"a": 1}; let _ = m.contians("a"); }', "Did you mean 'contains'?"),
+      ("enum Dir { North, South }\nfunc f() { let _ = Dir.Norht; }", "Did you mean 'North'?"),
+      (
+        "struct Pt { var alpha: int = 0; }\nfunc f() { let p = Pt { alhpa = 1 }; }",
+        "Did you mean 'alpha'?",
+      ),
+      (
+        "struct Pt { var alpha: int = 0; }\nfunc f() { var p = Pt {}; p.alhpa = 1; }",
+        "Did you mean 'alpha'?",
+      ),
+      (
+        "struct Pt { var alpha: int = 0; }\nfunc f() { let p = Pt {}; let _ = p.alhpa; }",
+        "Did you mean 'alpha'?",
+      ),
+    ):
+      diags = _check_diags(src)
+      self.assertEqual(diags[0].hint, expected_hint, msg=src)
+
 
 if __name__ == "__main__":
   unittest.main()

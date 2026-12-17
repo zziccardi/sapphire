@@ -169,7 +169,7 @@ class TestBorrowCheckerSoundness(TypeCheckerTestBase, unittest.TestCase):
         f(n);
       }
       """,
-      "invariant",
+      "must match the exact type",
     )
     self._expect_error(
       """
@@ -384,7 +384,7 @@ class TestBorrowCheckerSoundness(TypeCheckerTestBase, unittest.TestCase):
         (flag ? a : b).bump();
       }
       """,
-      "non-lvalue",
+      "temporary value",
     )
 
     self._expect_error(
@@ -397,7 +397,7 @@ class TestBorrowCheckerSoundness(TypeCheckerTestBase, unittest.TestCase):
         mutate(flag ? a : b);
       }
       """,
-      "non-lvalue",
+      "temporary value",
     )
 
     # Imported module `let` export cannot be mutated via method, push, or var
@@ -921,7 +921,7 @@ class TestBorrowCheckerSoundness(TypeCheckerTestBase, unittest.TestCase):
           mk().bump();
         }
         """,
-        "on non-lvalue temporary expression",
+        "on a temporary value",
       ),
       (
         """

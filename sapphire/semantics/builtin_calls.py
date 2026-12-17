@@ -283,9 +283,8 @@ def check_constructor_call(
   if callee_type.is_prototype:
     checker.error(
       f"Proto '{callee_type.name}' cannot be instantiated with constructor "
-      f"call syntax '{callee_type.name}(...)'. Use literal syntax "
-      f"'{callee_type.name} {{ ... }} in <arena>' or a 'static func' "
-      "factory instead.",
+      f"call syntax '{callee_type.name}(...)' because prototypes do not "
+      "support '__init__'.",
       node=node,
       code="E_INVALID_PROTO",
       hint=(
@@ -300,7 +299,14 @@ def check_constructor_call(
   init_method = callee_type.methods.get("__init__")
   if not init_method:
     checker.error(
-      f"Struct '{callee_type.name}' has no '__init__' constructor defined."
+      f"Struct '{callee_type.name}' has no '__init__' constructor defined.",
+      node=node,
+      code="E_INVALID_STRUCT",
+      hint=(
+        f"Use struct literal syntax '{callee_type.name} {{ field = value, "
+        f"... }}' or define 'func __init__(...)' inside "
+        f"'impl {callee_type.name}'."
+      ),
     )
     return callee_type, None
 

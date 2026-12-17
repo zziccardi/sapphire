@@ -942,19 +942,19 @@ def describe_invariance_mismatch(src: Type, dst: Type) -> str | None:
         "cannot mutably bind fixed-size array to dynamic 'var' array or "
         "vice versa"
       )
-    return "mutable 'var' arrays are invariant in their element type"
+    return "mutable 'var' arrays must have the exact same element type"
   if isinstance(src, MapType) and isinstance(dst, MapType):
-    return "mutable 'var' maps are invariant in their key/value types"
+    return "mutable 'var' maps must have the exact same key and value types"
   if isinstance(dst, OptionalType) and not isinstance(src, OptionalType):
-    return "mutable 'var' optional bindings require an exact invariant type"
+    return "mutable 'var' optional bindings must match the exact optional type"
   if isinstance(dst, TraitType) and isinstance(src, StructType):
     return (
       "mutable 'var' trait bindings require an exact trait type (cannot bind "
       f"concrete struct '{src}' to 'var {dst}')"
     )
   if isinstance(src, PrimitiveType) and isinstance(dst, PrimitiveType):
-    return "mutable 'var' primitive bindings require an exact invariant type"
-  return "mutable 'var' bindings require an exact invariant type"
+    return "mutable 'var' primitive bindings must match the exact type"
+  return "mutable 'var' bindings must match the exact type"
 
 
 # Re-exported after core types are defined to preserve the public `types` API

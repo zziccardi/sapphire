@@ -335,7 +335,7 @@ class StmtVisitorMixin(LvalueCheckerMixin):
               self.error(
                 f"Cannot mutably borrow expression of type '{expr_type}' as "
                 f"'var {name}: {declared_val_type}'{suffix}.",
-                node=node,
+                node=node, code="E_TYPE_MISMATCH",
               )
           canon_root, canon_path = self.canonicalize_lvalue_path(
             lval_path[0], lval_path[1]
@@ -903,34 +903,10 @@ class StmtVisitorMixin(LvalueCheckerMixin):
       )
       return
 
+    # Coroutines suspend their stack frame across `yield`, so move-only RAII
+    # values cannot stay live and yielded values cannot carry local borrows.
     self.context.coroutine_yields.add(node)
-    # Move-only RAII bindings cannot remain live across a coroutine suspension.
-    curr_scope = self.symbol_table.current_scope
-    while curr_scope is not None:
-      for sym in curr_scope.symbols.values():
-        if (
-          (
-            isinstance(sym, VariableSymbol)
-            and not sym.is_moved
-            and sym not in self.moved_symbols
-            and sym not in self.uninitialized_symbols
-          )
-          and sym.symbol_type
-          and sym.symbol_type.is_move_only_type(self.symbol_table)
-        ):
-          self.error(
-            f"Variable '{sym.name}' of move-only RAII type "
-            f"'{sym.symbol_type}' cannot remain live across 'yield'.",
-            node=node,
-            hint=(
-              f"Wrap '{sym.name}' in an inner '{{ ... }}' block so its "
-              "destructor runs before 'yield', or move it out before "
-              "suspending."
-            ),
-          )
-      if curr_scope is self.current_function_scope:
-        break
-      curr_scope = curr_scope.parent
+    self._check_raii_live_across_yield(node)
 
     expected_yield = coro_type.yield_type
     expr_nodes = node.expressions or (
@@ -987,3 +963,40 @@ class StmtVisitorMixin(LvalueCheckerMixin):
           f"Cannot yield multiple values in Coroutine<{expected_yield}>.",
           node=node,
         )
+
+  def _check_raii_live_across_yield(self, node: YieldNode) -> None:
+    """Rejects live move-only RAII bindings across a coroutine `yield`."""
+    curr_scope = self.symbol_table.current_scope
+    while curr_scope is not None:
+      for sym in curr_scope.symbols.values():
+        if (
+          isinstance(sym, VariableSymbol)
+          and not sym.is_moved
+          and sym not in self.moved_symbols
+          and sym not in self.uninitialized_symbols
+          and sym.symbol_type
+          and sym.symbol_type.is_move_only_type(self.symbol_table)
+        ):
+          if sym.is_parameter:
+            yield_hint = (
+              f"Parameter '{sym.name}' is borrowed for the whole coroutine "
+              "and cannot be held across 'yield'. Extract the needed data "
+              "before starting the coroutine, or pass a non-RAII value or "
+              "'SharedRef<T>'."
+            )
+          else:
+            yield_hint = (
+              f"Wrap '{sym.name}' in an inner '{{ ... }}' block so its "
+              "destructor runs before 'yield', or move it out before "
+              "suspending."
+            )
+          self.error(
+            f"Variable '{sym.name}' of move-only RAII type "
+            f"'{sym.symbol_type}' cannot remain live across 'yield'.",
+            node=node,
+            code="E_INVALID_COROUTINE",
+            hint=yield_hint,
+          )
+      if curr_scope is self.current_function_scope:
+        break
+      curr_scope = curr_scope.parent

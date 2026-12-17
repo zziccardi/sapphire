@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from sapphire.common.diagnostics import format_did_you_mean_hint
 from sapphire.parser.ast import (
   ArrayLiteralNode,
   ASTNode,
@@ -619,7 +620,9 @@ class LambdaAndInitMixin(_TypeCheckerBase):
 
     if isinstance(container_type, ArrayType):
       if index_type != PrimitiveType("int"):
-        self.error("Array index must be an 'int'.")
+        self.error(
+          f"Array index must be 'int', got '{index_type}'.", node=node.index
+        )
       const_idx = self._get_const_int_value(node.index)
       if const_idx is not None:
         self._check_array_bounds(node, container_type)
@@ -634,8 +637,55 @@ class LambdaAndInitMixin(_TypeCheckerBase):
         self._check_map_literal_key(node)
       return container_type.value_type
     else:
-      self.error("Cannot index non-array type.", node=node)
+      self.error(
+        f"Cannot index into value of type '{container_type}'; only arrays and "
+        "maps support indexing.",
+        node=node,
+      )
       return PrimitiveType("none")
+
+  def _validate_struct_init_arena(
+    self, node: StructInitializerNode, struct_type: StructType
+  ) -> None:
+    """Validates `in <arena>` requirements for struct and proto initializers."""
+    if struct_type.is_prototype and not node.arena_expr:
+      self.error(
+        f"Proto instantiation of '{node.struct_name}' requires an explicit "
+        "arena via 'in <arena>'.",
+        node=node,
+        code="E_INVALID_PROTO",
+      )
+    if not node.arena_expr:
+      return
+    if not struct_type.is_prototype:
+      self.error(
+        f"Standard struct '{node.struct_name}' cannot be allocated with "
+        "'in <arena>'; 'in <arena>' is only permitted for 'proto' types.",
+        node=node,
+        code="E_INVALID_PROTO",
+        hint=(
+          "Remove 'in <arena>' to allocate on the stack, wrap in 'Ref(...)' "
+          "or 'SharedRef(...)' for heap allocation, or declare the type "
+          "with 'proto'."
+        ),
+      )
+    arena_type = self.visit(node.arena_expr)
+    if not isinstance(arena_type, ArenaType):
+      self.error("Explicit arena target must be an instance of Arena.")
+    elif struct_type.is_prototype:
+      ArenaChecker.validate_arena_mutability(
+        self.symbol_table,
+        node.arena_expr,
+        lambda msg: self.error(msg, node=node),
+        checker=self,
+      )
+      if (
+        self.is_in_init
+        and isinstance(node.arena_expr, MemberAccessNode)
+        and isinstance(node.arena_expr.receiver, IdentifierNode)
+        and node.arena_expr.receiver.name == "self"
+      ):
+        self._init_used_arena_fields.add(node.arena_expr.member)
 
   def visit_StructInitializerNode(self, node: StructInitializerNode) -> Type:
     struct_type = self.symbol_table.lookup_type(node.struct_name)
@@ -679,44 +729,7 @@ class LambdaAndInitMixin(_TypeCheckerBase):
       )
       return struct_type
 
-    # Validate explicit arena target
-    if struct_type.is_prototype and not node.arena_expr:
-      self.error(
-        f"Proto instantiation of '{node.struct_name}' requires an explicit "
-        "arena via 'in <arena>'.",
-        node=node,
-        code="E_INVALID_PROTO",
-      )
-    if node.arena_expr:
-      if not struct_type.is_prototype:
-        self.error(
-          f"Standard struct '{node.struct_name}' cannot be allocated with "
-          "'in <arena>'; 'in <arena>' is only permitted for 'proto' types.",
-          node=node,
-          code="E_INVALID_PROTO",
-          hint=(
-            "Remove 'in <arena>' to allocate on the stack, wrap in 'Ref(...)' "
-            "or 'SharedRef(...)' for heap allocation, or declare the type "
-            "with 'proto'."
-          ),
-        )
-      arena_type = self.visit(node.arena_expr)
-      if not isinstance(arena_type, ArenaType):
-        self.error("Explicit arena target must be an instance of Arena.")
-      elif struct_type.is_prototype:
-        ArenaChecker.validate_arena_mutability(
-          self.symbol_table,
-          node.arena_expr,
-          lambda msg: self.error(msg, node=node),
-          checker=self,
-        )
-        if (
-          self.is_in_init
-          and isinstance(node.arena_expr, MemberAccessNode)
-          and isinstance(node.arena_expr.receiver, IdentifierNode)
-          and node.arena_expr.receiver.name == "self"
-        ):
-          self._init_used_arena_fields.add(node.arena_expr.member)
+    self._validate_struct_init_arena(node, struct_type)
 
     initialized: dict[str, ASTNode] = {}
     has_binding_error = False
@@ -736,7 +749,11 @@ class LambdaAndInitMixin(_TypeCheckerBase):
         continue
 
       if field_name not in struct_type.fields:
-        self.error(f"Struct '{node.struct_name}' has no field '{field_name}'.")
+        hint = format_did_you_mean_hint(field_name, struct_type.fields)
+        self.error(
+          f"Struct '{node.struct_name}' has no field '{field_name}'.",
+          node=field_arg, hint=hint,
+        )
         has_binding_error = True
         continue
 

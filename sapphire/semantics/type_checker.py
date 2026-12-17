@@ -45,6 +45,7 @@ from sapphire.semantics.symbol_table import (
   NoneType,
   OptionalType,
   PrimitiveType,
+  RefType,
   SharedRefType,
   StructType,
   SymbolTable,
@@ -383,6 +384,26 @@ class TypeChecker(
       and not f_obj.has_explicit_default
     ]
 
+  def _lookup_unwrapped_type(self, name: str) -> Type | None:
+    """Resolves a variable's underlying type past Optional/Ref wrappers."""
+    sym = self.symbol_table.lookup(name)
+    if not isinstance(sym, VariableSymbol):
+      return None
+    sym_t = sym.symbol_type
+    while isinstance(sym_t, (OptionalType, RefType, SharedRefType)):
+      sym_t = (
+        sym_t.base_type if isinstance(sym_t, OptionalType) else sym_t.inner_type
+      )
+    return sym_t
+
+  def _format_frozen_borrow_expr(self, frozen: FrozenLvalue) -> str:
+    """Formats the borrowed expression path (e.g. `o.inner`) when clean."""
+    if not frozen.path:
+      return frozen.root
+    if any(seg.startswith("[") for seg in frozen.path):
+      return frozen.root
+    return f"{frozen.root}.{'.'.join(frozen.path)}"
+
   def format_frozen_lvalue_hint(self, frozen: FrozenLvalue) -> str:
     """Returns a context-specific fix-it hint for a frozen-lvalue error."""
     if frozen.kind == "local_borrow":
@@ -390,24 +411,44 @@ class TypeChecker(
       at_bind = (
         f" (line {frozen.bind_line})" if frozen.bind_line is not None else ""
       )
+      borrow_expr = self._format_frozen_borrow_expr(frozen)
       if frozen.last_use_line is not None:
         return (
           f"Variable {holder}{at_bind} holds a scoped borrow of "
-          f"'{frozen.root}' until its last use at line {frozen.last_use_line}. "
-          f"Mutate '{frozen.root}' after line {frozen.last_use_line}, or bind "
-          f"'copy {frozen.root}' for an independent duplicate."
+          f"'{borrow_expr}' until its last use at line "
+          f"{frozen.last_use_line}. Mutate '{frozen.root}' after line "
+          f"{frozen.last_use_line}, or bind 'copy {borrow_expr}' for an "
+          "independent duplicate."
         )
       return (
         f"Variable {holder}{at_bind} holds a scoped borrow of "
-        f"'{frozen.root}'. Mutate '{frozen.root}' after {holder}'s last use, "
-        f"or bind 'copy {frozen.root}' for an independent duplicate."
+        f"'{borrow_expr}'. Mutate '{frozen.root}' after {holder}'s last use, "
+        f"or bind 'copy {borrow_expr}' for an independent duplicate."
       )
     if frozen.kind in ("for_in", "callback"):
+      # Tailor iteration advice to the container kind so maps and fixed-size
+      # arrays never receive invalid dynamic-array `.filter(..., in_place=true)`
+      # suggestions.
+      coll_t = self._lookup_unwrapped_type(frozen.root)
+      if isinstance(coll_t, MapType):
+        return (
+          "Maps are frozen during iteration to prevent iterator invalidation. "
+          "Collect keys to remove or entries to insert in a separate array or "
+          "map, then apply those changes after the loop."
+        )
+      if isinstance(coll_t, ArrayType) and coll_t.is_fixed_size:
+        return (
+          "Fixed-size arrays are frozen during iteration to prevent aliasing "
+          "hazards. Use 'for var elem in "
+          f"{frozen.root}' or an index loop 'for i in range("
+          f"{frozen.root}.size())' to update elements in place."
+        )
       return (
         "Collections are frozen during iteration to prevent iterator "
         "invalidation. To remove elements matching a predicate, use "
-        f"'{frozen.root}.filter(fn, in_place = true)'. To spawn or insert "
-        "elements, stage them in a separate array and append after the loop."
+        f"'{frozen.root}.filter(fn, in_place = true)'. To add or insert "
+        "elements, stage them in a separate array and append them after the "
+        "loop."
       )
     if frozen.kind == "coroutine_borrow":
       holder = (
@@ -431,6 +472,74 @@ class TypeChecker(
     return (
       f"Capture any needed state before the last use of {holder_desc}, "
       f"or mutate '{frozen.root}' after the unwrap block ends."
+    )
+
+  def format_use_after_move_hint(
+    self, sym: VariableSymbol, *, is_move_expr: bool = False
+  ) -> str | None:
+    """Returns a type-aware hint explaining how to fix a use-after-move."""
+    imp_line = sym.implicit_move_line
+    exp_line = sym.move_line
+    sym_t = sym.symbol_type
+    if imp_line is not None:
+      return (
+        f"Value '{sym.name}' was implicitly moved at line {imp_line}. "
+        f"Use it before the move, borrow it from its new owner, or use "
+        f"'copy {sym.name}' at line {imp_line} if you need an independent "
+        "duplicate."
+      )
+    if exp_line is None:
+      return None
+    if is_move_expr:
+      return (
+        f"Value '{sym.name}' was already moved at line {exp_line}. "
+        f"Reassign '{sym.name}' before moving it again."
+      )
+    if isinstance(sym_t, SharedRefType) or (
+      isinstance(sym_t, OptionalType)
+      and isinstance(sym_t.base_type, SharedRefType)
+    ):
+      return (
+        f"Value '{sym.name}' was moved at line {exp_line}. Use "
+        f"'{sym.name}.share()' at line {exp_line} to keep sharing ownership."
+      )
+    ok_copy, _ = sym_t.is_explicitly_copyable_type(self.symbol_table)
+    if ok_copy:
+      return (
+        f"Value '{sym.name}' was moved at line {exp_line}. Use it before the "
+        f"move, or use 'copy {sym.name}' at line {exp_line} for an independent "
+        "duplicate."
+      )
+    return (
+      f"Value '{sym.name}' was moved at line {exp_line}. Use it before the "
+      "move, or borrow it from its new owner instead."
+    )
+
+  def format_loop_move_hint(
+    self, sym: VariableSymbol, *, before_continue: bool = False
+  ) -> str:
+    """Returns a type-aware hint for moving an outer variable inside a loop."""
+    when = (
+      "before 'continue'" if before_continue else "before the next iteration"
+    )
+    sym_t = sym.symbol_type
+    if isinstance(sym_t, SharedRefType) or (
+      isinstance(sym_t, OptionalType)
+      and isinstance(sym_t.base_type, SharedRefType)
+    ):
+      return (
+        f"Reassign '{sym.name}' {when}, or pass '{sym.name}.share()' to share "
+        "ownership across iterations."
+      )
+    ok_copy, _ = sym_t.is_explicitly_copyable_type(self.symbol_table)
+    if ok_copy:
+      return (
+        f"Reassign '{sym.name}' {when}, or use 'copy {sym.name}' if you need "
+        "to reuse it across iterations."
+      )
+    return (
+      f"Reassign '{sym.name}' {when}, borrow it instead of moving, or create "
+      "it inside the loop body."
     )
 
   def make_related_span(
@@ -558,15 +667,17 @@ class TypeChecker(
     """Infers default error code and fix-it hint for known error patterns."""
     if (
       "cannot escape to" in message
+      or "cannot escape into" in message
       or "Cannot return closure" in message
       or "Cannot return coroutine" in message
       or "capturing local stack borrow" in message
     ):
       return (
         "E_BORROW_ESCAPE",
-        "Escaping closures and stored coroutines cannot borrow local "
-        "non-copyable values or 'var' bindings. Pass a behavioral 'trait' "
-        "adapter, use 'SharedRef<T>', or yield data instead.",
+        "Escaping closures and stored coroutines cannot borrow local 'var' "
+        "bindings or non-primitive stack values (structs, arrays, maps). "
+        "Capture immutable value types, wrap shared state in 'SharedRef<T>', "
+        "or pass data via parameters or a 'struct' implementing a 'trait'.",
       )
     if "allocated in later-declared arena" in message:
       return (
@@ -602,8 +713,12 @@ class TypeChecker(
     line = diag_node.start_line if diag_node else None
     column = diag_node.start_column if diag_node else None
     length = diag_node.length if diag_node else None
-    if hint is None and code is None and severity == "error":
-      code, hint = self._infer_diagnostic_metadata(message)
+    if severity == "error" and (hint is None or code is None):
+      inferred_code, inferred_hint = self._infer_diagnostic_metadata(message)
+      if code is None:
+        code = inferred_code
+      if hint is None:
+        hint = inferred_hint
     if code is None and severity == "error":
       from sapphire.common.error_codes import classify_error_code
 

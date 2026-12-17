@@ -175,7 +175,7 @@ class TestTypeCheckerBasics(TypeCheckerTestBase, unittest.TestCase):
     """
     with self.assertRaises(SemanticError) as context:
       self._check(code)
-    self.assertIn("Array index must be an 'int'", str(context.exception))
+    self.assertIn("Array index must be 'int'", str(context.exception))
 
   def test_call_non_callable(self):
     """Enforces that you cannot call a non-callable expression."""

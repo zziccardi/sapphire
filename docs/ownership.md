@@ -439,16 +439,16 @@ Because of that:
    it cleans up *before* yielding.
 2. A coroutine cannot take `var` parameters (mutations across suspensions
    cannot write back to a caller's stack slot; use a `var func` method receiver
-   or `Ref<T>` instead), nor borrow a local stack variable or arena-backed
-   `proto` and outlive the scope or `Arena` that owns it (`E_BORROW_ESCAPE` /
-   `E_ARENA_ESCAPE`), nor be boxed into `Ref<T>` / `SharedRef<T>` while holding
-   one. While a local coroutine holds a borrow, that source variable is frozen
-   until the coroutine's last use. Arena-free copyable values (`int`, `float`,
-   `bool`, `String`, `enum`, `Range`, `WeakRef<T>`, and optionals thereof)
-   passed to non-`var` parameters are copied by value into the coroutine
-   frame—even from a local `var`—and non-`var` `SharedRef<T>` / `SharedRef<T>?`
-   parameters are implicitly retained (`.share()`) on creation and released on
-   drop.
+   or yield updated values back to the caller instead), nor borrow a local
+   stack variable or arena-backed `proto` and outlive the scope or `Arena` that
+   owns it (`E_BORROW_ESCAPE` / `E_ARENA_ESCAPE`), nor be boxed into `Ref<T>` /
+   `SharedRef<T>` while holding one. While a local coroutine holds a borrow,
+   that source variable is frozen until the coroutine's last use. Arena-free
+   copyable values (`int`, `float`, `bool`, `String`, `enum`, `Range`,
+   `WeakRef<T>`, and optionals thereof) passed to non-`var` parameters are
+   copied by value into the coroutine frame—even from a local `var`—and
+   non-`var` `SharedRef<T>` / `SharedRef<T>?` parameters are implicitly retained
+   (`.share()`) on creation and released on drop.
 
 ```sapphire
 struct ScopeLog {

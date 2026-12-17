@@ -192,6 +192,26 @@ class TestCommonDiagnostics(unittest.TestCase):
     self.assertIn("related without col", rendered_rel)
     self.assertIn("related without line", rendered_rel)
 
+  def test_suggest_close_match_and_did_you_mean_hint(self):
+    """Covers close-match suggestions, empty inputs, and dunder filtering."""
+    from sapphire.common.diagnostics import (
+      format_did_you_mean_hint,
+      suggest_close_match,
+    )
+
+    self.assertIsNone(suggest_close_match("", ["size", "empty"]))
+    self.assertIsNone(suggest_close_match("foo", []))
+    self.assertIsNone(suggest_close_match("xyzzy", ["size", "empty"]))
+    self.assertEqual(suggest_close_match("pus", ["push", "pop"]), "push")
+    self.assertEqual(
+      format_did_you_mean_hint("siez", ["size", "empty"]),
+      "Did you mean 'size'?",
+    )
+    self.assertIsNone(format_did_you_mean_hint("zzz", ["size", "empty"]))
+    # Dunder names are hidden unless the user started typing `__`.
+    self.assertIsNone(suggest_close_match("init", ["__init__"]))
+    self.assertEqual(suggest_close_match("__ini__", ["__init__"]), "__init__")
+
 
 if __name__ == "__main__":
   unittest.main()
