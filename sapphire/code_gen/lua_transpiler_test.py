@@ -3314,10 +3314,10 @@ class TestLuaTranspiler(unittest.TestCase):
       'print("CAPTURED=" .. tostring(captured))\n'
     )
     proc = self._run_lua_code(driver)
-    self.assertIn(
-      "game.sp:175: (at main.lua:42) -> `let d = drones[99];`",
-      proc.stdout,
-    )
+    self.assertIn("game.sp:175: Array index out of bounds", proc.stdout)
+    self.assertIn("(at main.lua:42)", proc.stdout)
+    self.assertIn("-> `let d = drones[99];`", proc.stdout)
+    self.assertNotIn("stack traceback:", proc.stdout)
 
   def test_lua_sourcemap_demangler_updates_map_on_hot_reload(self):
     """Verifies reloading @main.lua refreshes _G._SP_LINE_MAPS for the installed hook."""
@@ -3340,11 +3340,62 @@ class TestLuaTranspiler(unittest.TestCase):
       'print("CAPTURED=" .. tostring(captured))\n'
     )
     proc = self._run_lua_code(driver)
-    self.assertIn(
-      "game.sp:175: (at main.lua:42) -> `let x = drones[99];`",
-      proc.stdout,
-    )
+    self.assertIn("game.sp:175: boom", proc.stdout)
+    self.assertIn("(at main.lua:42)", proc.stdout)
+    self.assertIn("-> `let x = drones[99];`", proc.stdout)
     self.assertNotIn("old_line();", proc.stdout)
+
+  def test_lua_sourcemap_demangler_formats_clean_love_error_without_duplicates(self):
+    """Verifies Love2D crash text strips runtime prefix and omits raw Lua/boot noise."""
+    from sapphire.code_gen.lua_runtime import LUA_SOURCEMAP_DEMANGLER
+
+    chunk_src = (
+      'local _SP_LINE_MAP = {\n'
+      '  [120] = { file = "game.sp", line = 55, text = "let x = arr[99];" },\n'
+      '  [432] = { file = "game.sp", line = 175, text = "step();" },\n'
+      '}\n'
+      "local orig_tb = debug.traceback\n"
+      "debug.traceback = function()\n"
+      '  return "stack traceback:\\n'
+      '\\t[love \\"boot.lua\\"]:352: in function <[love \\"boot.lua\\"]:348>\\n'
+      '\\t[C]: in function \'_error\'\\n'
+      '\\t_sapphire_runtime.lua:1194: in function \'_sapphire_array_at_val\'\\n'
+      '\\tmain.lua:120: in function \'step\'\\n'
+      '\\tmain.lua:432: in function \'update\'\\n'
+      '\\t[love \\"callbacks.lua\\"]:162: in function <[love \\"callbacks.lua\\"]:144>"\n'
+      "end\n"
+      f"{LUA_SOURCEMAP_DEMANGLER}\n"
+      "debug.traceback = orig_tb\n"
+    )
+    driver = (
+      "local captured = nil\n"
+      "love = { errhand = function(m) captured = m; return m end }\n"
+      "local orig_tb = debug.traceback\n"
+      f'assert((loadstring or load)({chunk_src!r}, "@main.lua"))()\n'
+      "debug.traceback = function()\n"
+      '  return "stack traceback:\\n'
+      '\\t[love \\"boot.lua\\"]:352: in function <[love \\"boot.lua\\"]:348>\\n'
+      '\\t[C]: in function \'_error\'\\n'
+      '\\t_sapphire_runtime.lua:1194: in function \'_sapphire_array_at_val\'\\n'
+      '\\tmain.lua:120: in function \'step\'\\n'
+      '\\tmain.lua:432: in function \'update\'\\n'
+      '\\t[love \\"callbacks.lua\\"]:162: in function <[love \\"callbacks.lua\\"]:144>"\n'
+      "end\n"
+      'love.errorhandler("_sapphire_runtime.lua:1194: Array index out of bounds: 99 (size 4)")\n'
+      "debug.traceback = orig_tb\n"
+      'print(captured)\n'
+    )
+    proc = self._run_lua_code(driver)
+    out = proc.stdout
+    self.assertIn("game.sp:55: Array index out of bounds: 99 (size 4)", out)
+    self.assertIn("-> `let x = arr[99];`", out)
+    self.assertIn("Sapphire Traceback", out)
+    self.assertIn("game.sp:55: in function 'step' (at main.lua:120)", out)
+    self.assertIn("game.sp:175: in function 'update' (at main.lua:432)", out)
+    self.assertNotIn("stack traceback:", out)
+    self.assertNotIn('[love "boot.lua"]', out)
+    self.assertNotIn('[love "callbacks.lua"]', out)
+    self.assertNotIn("_sapphire_runtime.lua:1194", out)
 
   def test_lua_sourcemap_demangler_does_not_misattribute_runtime_or_love_frames(self):
     """Verifies runtime and Love2D internal frames never fall back to main.lua's map."""
