@@ -382,37 +382,53 @@ if not _sp_maps then
   _sp_maps = {}
   _G._SP_LINE_MAPS = _sp_maps
 end
+-- Strip Lua's leading '@' chunk marker and normalize path separators so
+-- Love2D's '@main.lua' registers under 'main.lua' and hot-reloads overwrite
+-- the active map in place.
+local _sp_chunk_src = nil
 if _SP_LINE_MAP then
   local _info = _sp_debug_getinfo and _sp_debug_getinfo(1, "S")
-  local _src = _info and _info.source and _info.source:match("([^/\\\\]+%.lua)$")
+  local _raw_src = _info and _info.source and _info.source:gsub("^@", ""):gsub("\\\\", "/")
+  local _src = _raw_src and _raw_src:match("([^/]+%.lua)$")
   if _src then
+    _sp_chunk_src = _src
     _sp_maps[_src] = _SP_LINE_MAP
+    if _raw_src ~= _src then
+      _sp_maps[_raw_src] = _SP_LINE_MAP
+    end
   end
 end
-local function _sapphire_demangle_traceback(msg)
+local function _sapphire_demangle_traceback(msg, level)
   local err_msg = _sp_tostring(msg or "Runtime Error")
-  local traceback = _sp_debug and _sp_debug.traceback("", 2) or ""
+  local traceback = _sp_debug and _sp_debug.traceback("", level or 2) or ""
   local demangled_lines = {}
   local full_text = err_msg .. "\\n" .. traceback
 
   for line in full_text:gmatch("[^\\r\\n]+") do
     local cur_line = line
-    local lua_file, line_num = cur_line:match("([^:%s]+%.lua):(%d+):")
-    if not line_num then
-      lua_file, line_num = cur_line:match("([^:%s]+):(%d+):")
-    end
-    if line_num then
+    -- Only match real .lua file frames; skip [love "..."], [C], [string "..."]
+    -- and Sapphire's own _sapphire_runtime.lua frames so they are never
+    -- mis-attributed to user .sp lines.
+    local lua_file, line_num = cur_line:match('([^:%s"%[%]%(%)]+%.lua):(%d+):')
+    if line_num and lua_file then
       local n = _sp_tonumber(line_num)
-      local base_file = lua_file and lua_file:match("([^/\\\\]+%.lua)$") or lua_file
-      local lmap = (base_file and _sp_maps[base_file]) or _SP_LINE_MAP
-      if lmap and lmap[n] then
-        local info = lmap[n]
-        local sp_info = _sp_string.format("%s:%d: (at %s:%d)", info.file, info.line, lua_file or "lua", n)
-        if info.text and info.text ~= "" then
-          sp_info = sp_info .. " -> `" .. info.text .. "`"
+      local norm_file = lua_file:gsub("^@", ""):gsub("\\\\", "/")
+      local base_file = norm_file:match("([^/]+%.lua)$") or norm_file
+      if base_file ~= "_sapphire_runtime.lua" then
+        local lmap = _sp_maps[norm_file] or _sp_maps[base_file]
+        if not lmap and not _sp_chunk_src then
+          lmap = _SP_LINE_MAP
         end
-        local safe_sp_info = sp_info:gsub("%%", "%%%%")
-        cur_line = cur_line:gsub("([^:%s]+%.?l?u?a?):" .. line_num .. ":", safe_sp_info)
+        if lmap and lmap[n] then
+          local info = lmap[n]
+          local sp_info = _sp_string.format("%s:%d: (at %s:%d)", info.file, info.line, lua_file, n)
+          if info.text and info.text ~= "" then
+            sp_info = sp_info .. " -> `" .. info.text .. "`"
+          end
+          local safe_sp_info = sp_info:gsub("%%", "%%%%")
+          local escaped_file = lua_file:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
+          cur_line = cur_line:gsub(escaped_file .. ":" .. line_num .. ":", safe_sp_info, 1)
+        end
       end
     end
     _sp_table.insert(demangled_lines, cur_line)
@@ -420,16 +436,18 @@ local function _sapphire_demangle_traceback(msg)
   return _sp_table.concat(demangled_lines, "\\n")
 end
 
-if love and love.errorhandler and not _G._SP_ERRORHANDLER_INSTALLED then
+-- In Love2D 11.x love.errorhandler is nil by default (built-in default is
+-- love.errhand); in Love2D 12.x love.errorhandler is defined directly.
+local _orig_errorhandler = love and (love.errorhandler or love.errhand)
+if _orig_errorhandler and not _G._SP_ERRORHANDLER_INSTALLED then
   _G._SP_ERRORHANDLER_INSTALLED = true
-  local original_errorhandler = love.errorhandler
   love.errorhandler = function(msg)
-    local demangled = _sapphire_demangle_traceback(msg)
+    local demangled = _sapphire_demangle_traceback(msg, 3)
     _sp_print("========================================")
     _sp_print("SAPPHIRE RUNTIME ERROR (Love2D)")
     _sp_print(demangled)
     _sp_print("========================================")
-    return original_errorhandler(demangled)
+    return _orig_errorhandler(demangled)
   end
 end
 """
