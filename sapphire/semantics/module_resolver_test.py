@@ -17,7 +17,7 @@ class ModuleResolverTest(unittest.TestCase):
 
   def setUp(self):
     self.temp_dir = tempfile.TemporaryDirectory()
-    self.base_dir = self.temp_dir.name
+    self.base_dir = os.path.realpath(self.temp_dir.name)
     # Create parent and nested child directories:
     # <base_dir>/
     #   parent_mod.sp

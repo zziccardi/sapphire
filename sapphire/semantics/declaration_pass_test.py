@@ -358,8 +358,10 @@ class TestDeclarationPass(unittest.TestCase):
       main_code = "import mid;\nfunc main(): int { return mid.get_v(); }\n"
       checker1 = TypeChecker(source_file_path=main_sp, source_content=main_code)
       checker1.check(_parse_program(main_code))
-      self.assertIn(os.path.abspath(leaf_sp), DeclarationPass._module_cache)
-      self.assertIn(os.path.abspath(mid_sp), DeclarationPass._module_cache)
+      real_leaf = os.path.realpath(leaf_sp)
+      real_mid = os.path.realpath(mid_sp)
+      self.assertIn(real_leaf, DeclarationPass._module_cache)
+      self.assertIn(real_mid, DeclarationPass._module_cache)
 
       # Break leaf.sp with a different file size/content; cached mid must invalidate.
       with open(leaf_sp, "w", encoding="utf-8") as f:
@@ -369,8 +371,8 @@ class TestDeclarationPass(unittest.TestCase):
       with self.assertRaises(SemanticError) as ctx:
         checker2.check(_parse_program(main_code))
       self.assertIn("leaf.sp", str(ctx.exception))
-      self.assertNotIn(os.path.abspath(leaf_sp), DeclarationPass._module_cache)
-      self.assertNotIn(os.path.abspath(mid_sp), DeclarationPass._module_cache)
+      self.assertNotIn(real_leaf, DeclarationPass._module_cache)
+      self.assertNotIn(real_mid, DeclarationPass._module_cache)
 
   def test_pg16_builtin_shadowing_rejected(self):
     """PG-16: Import aliases, lets, and funcs cannot shadow built-in types/funcs."""
@@ -442,7 +444,8 @@ class TestDeclarationPass(unittest.TestCase):
       TypeChecker(source_file_path=app_sp, source_content=app_src).check(
         _parse_program(app_src)
       )
-      self.assertIn(os.path.abspath(lib_sp), DeclarationPass._module_cache)
+      real_lib = os.path.realpath(lib_sp)
+      self.assertIn(real_lib, DeclarationPass._module_cache)
 
       # Override in-memory buffer with incompatible return type; must bypass cache
       override_src = 'export { val }\nfunc val(): String { return "x"; }\n'
@@ -450,7 +453,7 @@ class TestDeclarationPass(unittest.TestCase):
         TypeChecker(
           source_file_path=app_sp,
           source_content=app_src,
-          source_overrides={os.path.abspath(lib_sp): override_src},
+          source_overrides={real_lib: override_src},
         ).check(_parse_program(app_src))
       self.assertIn("E_INVALID_RETURN", str(ctx.exception))
 

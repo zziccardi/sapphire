@@ -591,7 +591,7 @@ class TestDefinitionProvider(unittest.TestCase):
       loc = DefinitionProvider.provide_definition(ls, params)
       self.assertIsNotNone(loc)
       assert loc is not None
-      self.assertEqual(loc.uri, a_path.as_uri())
+      self.assertEqual(loc.uri, a_path.resolve().as_uri())
       self.assertEqual(loc.range.start.line, 1)
 
   def test_unsaved_open_buffer_updates_dependent_diagnostics(self):

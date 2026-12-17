@@ -780,7 +780,7 @@ func test_fail_case() {
     paths = _build_python_search_paths(self.sample_sp, out_dir)
     self.assertEqual(sys.path, orig_path)
     self.assertEqual(paths[0], out_dir)
-    self.assertIn(os.path.dirname(os.path.abspath(self.sample_sp)), paths)
+    self.assertIn(os.path.dirname(os.path.realpath(self.sample_sp)), paths)
     self.assertEqual(len(paths), len(set(paths)))
 
   def test_keyword_mangled_tests_execute_instead_of_false_pass(self):

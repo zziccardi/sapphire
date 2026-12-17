@@ -226,7 +226,7 @@ class SapphireCLITest(unittest.TestCase):
 
   def test_collect_sp_watch_files(self):
     files = _collect_sp_watch_files(self.sp_file)
-    self.assertIn(os.path.abspath(self.sp_file), files)
+    self.assertIn(os.path.realpath(self.sp_file), files)
 
     # Test OSError handling when reading mtime
     with patch("pathlib.Path.stat", side_effect=OSError("Permission denied")):
@@ -562,7 +562,8 @@ class SapphireCLITest(unittest.TestCase):
             main()
         self.assertEqual(cm.exception.code, 0)
 
-    expected_prefix = f"{os.path.abspath(out_dir)}/?.lua;{os.path.abspath(out_dir)}/?/init.lua;"
+    real_out = os.path.realpath(out_dir)
+    expected_prefix = f"{real_out}/?.lua;{real_out}/?/init.lua;"
     self.assertTrue(captured_env["LUA_PATH"].startswith(expected_prefix))
 
   def test_check_subcommand_json_success_and_error(self):
@@ -1038,9 +1039,8 @@ class SapphireCLITest(unittest.TestCase):
                   with suppress_output():
                     main()
         self.assertEqual(cm.exception.code, 0)
-        expected_prefix = (
-            f"{os.path.abspath(out_dir)}/?.lua;{os.path.abspath(out_dir)}/?/init.lua;"
-        )
+        real_out = os.path.realpath(out_dir)
+        expected_prefix = f"{real_out}/?.lua;{real_out}/?/init.lua;"
         self.assertTrue(captured_env["LUA_PATH"].startswith(expected_prefix))
 
         # 3. `sapphire run -t lua game.sp` runs via temp dir and leaves ro_lib & proj_dir clean
