@@ -1,9 +1,10 @@
-"""Semantic validation for `std.testing` assertion calls.
+"""Semantic validation and canonical signatures for `std.testing` assertions.
 
-Assertions in `std.testing` accept flexible named/positional aliases
-(`actual`/`a`, `expected`/`b`, `tol`/`epsilon`, `msg`) and perform special
-type narrowing (`assert_not_none(x)` narrows `T?` to `T`). Keeping this
-logic in a dedicated module isolates it from general call resolution.
+Assertions in `std.testing` use canonical parameter names (`cond`, `opt`,
+`actual`, `expected`, `epsilon`, `msg`), perform special type narrowing
+(`assert_not_none(x)` narrows `T?` to `T`), and populate `CallResolution`
+through `_finalize_call_eval_order` so both Python and Lua backends handle
+named, reordered, and skipped-optional arguments consistently.
 """
 
 from __future__ import annotations
@@ -23,6 +24,8 @@ from sapphire.parser.ast import (
 from sapphire.semantics.types import (
   VOID_TYPE,
   ErrorType,
+  FunctionType,
+  GenericTypeParameter,
   InferredType,
   NoneType,
   OptionalType,
@@ -33,10 +36,103 @@ from sapphire.semantics.types import (
 )
 
 type VisitedArg = tuple[ArgumentNode, Type]
+type BoundArgs = dict[int, VisitedArg]
 type AssertionHandler = Callable[
-  [Any, str, list[VisitedArg], MemberAccessNode, CallNode | None],
+  [Any, str, BoundArgs, MemberAccessNode, CallNode | None],
   Type,
 ]
+
+_TESTING_T = GenericTypeParameter("T")
+_OPT_STR = OptionalType(StringType())
+_BOOL_T = PrimitiveType("bool")
+_FLOAT_T = PrimitiveType("float")
+
+# Canonical specs for all `std.testing` assertions:
+# name -> (param_names, param_types, num_defaults, return_type)
+TESTING_ASSERTION_SPECS: dict[
+  str, tuple[list[str], list[Type], int, Type]
+] = {
+  "assert_true": (["cond", "msg"], [_BOOL_T, _OPT_STR], 1, VOID_TYPE),
+  "assert_false": (["cond", "msg"], [_BOOL_T, _OPT_STR], 1, VOID_TYPE),
+  "assert_eq": (
+    ["actual", "expected", "msg"],
+    [_TESTING_T, _TESTING_T, _OPT_STR],
+    1,
+    VOID_TYPE,
+  ),
+  "assert_ne": (
+    ["actual", "expected", "msg"],
+    [_TESTING_T, _TESTING_T, _OPT_STR],
+    1,
+    VOID_TYPE,
+  ),
+  "assert_almost_eq": (
+    ["actual", "expected", "epsilon", "msg"],
+    [_FLOAT_T, _FLOAT_T, _FLOAT_T, _OPT_STR],
+    2,
+    VOID_TYPE,
+  ),
+  "assert_none": (
+    ["opt", "msg"],
+    [OptionalType(_TESTING_T), _OPT_STR],
+    1,
+    VOID_TYPE,
+  ),
+  "assert_not_none": (
+    ["opt", "msg"],
+    [OptionalType(_TESTING_T), _OPT_STR],
+    1,
+    _TESTING_T,
+  ),
+  "fail": (["msg"], [_OPT_STR], 1, VOID_TYPE),
+  "expect_true": (["cond", "msg"], [_BOOL_T, _OPT_STR], 1, VOID_TYPE),
+  "expect_false": (["cond", "msg"], [_BOOL_T, _OPT_STR], 1, VOID_TYPE),
+  "expect_eq": (
+    ["actual", "expected", "msg"],
+    [_TESTING_T, _TESTING_T, _OPT_STR],
+    1,
+    VOID_TYPE,
+  ),
+  "expect_ne": (
+    ["actual", "expected", "msg"],
+    [_TESTING_T, _TESTING_T, _OPT_STR],
+    1,
+    VOID_TYPE,
+  ),
+  "expect_almost_eq": (
+    ["actual", "expected", "epsilon", "msg"],
+    [_FLOAT_T, _FLOAT_T, _FLOAT_T, _OPT_STR],
+    2,
+    VOID_TYPE,
+  ),
+  "expect_none": (
+    ["opt", "msg"],
+    [OptionalType(_TESTING_T), _OPT_STR],
+    1,
+    VOID_TYPE,
+  ),
+  "expect_not_none": (
+    ["opt", "msg"],
+    [OptionalType(_TESTING_T), _OPT_STR],
+    1,
+    VOID_TYPE,
+  ),
+}
+
+
+def make_testing_assertion_type(name: str) -> FunctionType:
+  """Builds the canonical `FunctionType` for a `std.testing` assertion."""
+  param_names, param_types, num_defaults, return_type = (
+    TESTING_ASSERTION_SPECS[name]
+  )
+  fn_t = FunctionType(
+    param_types=list(param_types),
+    return_type=return_type,
+    param_names=list(param_names),
+    num_defaults=num_defaults,
+  )
+  fn_t.is_testing_assertion = True
+  return fn_t
 
 
 def _is_str_or_none(t: Type) -> bool:
@@ -61,60 +157,102 @@ def _check_msg(checker: Any, member: str, entry: VisitedArg | None) -> None:
     )
 
 
-def _check_unknown_named_args(
+def _check_testing_arity(
+  checker: Any,
+  member: str,
+  arg_count: int,
+  min_required: int,
+  num_params: int,
+  call_node: CallNode | None,
+) -> bool:
+  """Validates argument count for a `std.testing` assertion call."""
+  if min_required >= 2 and (arg_count < min_required or arg_count > num_params):
+    checker.error(
+      f"'{member}' expects {min_required} to {num_params} arguments, "
+      f"got {arg_count}.",
+      node=call_node,
+    )
+    return True
+  if min_required < 2 and arg_count > num_params:
+    plural = "argument" if num_params == 1 else "arguments"
+    checker.error(
+      f"'{member}' takes at most {num_params} {plural}, got {arg_count}.",
+      node=call_node,
+    )
+    return True
+  return False
+
+
+def _bind_testing_args(
   checker: Any,
   member: str,
   visited: list[VisitedArg],
-  allowed: frozenset[str],
-) -> None:
-  for arg, _ in visited:
-    if arg.name is not None and arg.name not in allowed:
-      checker.error(
-        f"Unknown named argument '{arg.name}' for '{member}'.",
-        node=arg,
-      )
-
-
-def _pick_arg(
-  visited: list[VisitedArg],
-  positional: list[VisitedArg],
-  names: tuple[str, ...],
-  pos_index: int,
-) -> VisitedArg | None:
-  """Resolves an assertion argument by alias name, falling back to position."""
-  return next(
-    ((arg, typ) for arg, typ in visited if arg.name in names),
-    positional[pos_index] if len(positional) > pos_index else None,
+  param_names: list[str],
+  num_defaults: int,
+  call_node: CallNode | None,
+) -> tuple[BoundArgs, list[int | None], bool]:
+  """Binds positional and canonical named args into parameter slots."""
+  num_params = len(param_names)
+  min_required = num_params - num_defaults
+  has_binding_error = _check_testing_arity(
+    checker, member, len(visited), min_required, num_params, call_node
   )
+
+  # Map each positional or canonical named argument to its target slot so
+  # both semantic checks and Lua call lowering see identical slot bindings.
+  bound: BoundArgs = {}
+  arg_param_indices: list[int | None] = []
+  pos_idx = 0
+  for arg, arg_t in visited:
+    slot: int | None = None
+    if arg.name is not None:
+      if arg.name not in param_names:
+        checker.error(
+          f"Unknown named argument '{arg.name}' for '{member}'.",
+          node=arg,
+        )
+        has_binding_error = True
+      else:
+        cand = param_names.index(arg.name)
+        if cand in bound:
+          checker.error(
+            f"Multiple values provided for parameter '{arg.name}' in "
+            f"'{member}'.",
+            node=arg,
+          )
+          has_binding_error = True
+        else:
+          slot = cand
+          bound[slot] = (arg, arg_t)
+    else:
+      if pos_idx < num_params:
+        slot = pos_idx
+        bound[slot] = (arg, arg_t)
+      pos_idx += 1
+    arg_param_indices.append(slot)
+
+  if not has_binding_error:
+    for req_idx in range(min_required):
+      if req_idx not in bound:
+        checker.error(
+          f"Missing required argument '{param_names[req_idx]}' for '{member}'.",
+          node=call_node,
+        )
+        has_binding_error = True
+
+  return bound, arg_param_indices, has_binding_error
 
 
 def _check_optional_assertion(
   checker: Any,
   member: str,
-  visited: list[VisitedArg],
+  bound: BoundArgs,
   _callee_node: MemberAccessNode,
-  call_node: CallNode | None,
+  _call_node: CallNode | None,
 ) -> Type:
-  if len(visited) > 2:
-    checker.error(
-      f"'{member}' takes at most 2 arguments, got {len(visited)}.",
-      node=call_node,
-    )
-  opt_entry = next(
-    ((a, t) for a, t in visited if a.name == "opt"),
-    visited[0] if visited and visited[0][0].name is None else None,
-  )
-  msg_entry = next(
-    ((a, t) for a, t in visited if a.name == "msg"),
-    visited[1] if len(visited) >= 2 and visited[1][0].name is None else None,
-  )
-  _check_unknown_named_args(checker, member, visited, frozenset({"opt", "msg"}))
-  _check_msg(checker, member, msg_entry)
+  opt_entry = bound.get(0)
+  _check_msg(checker, member, bound.get(1))
   if opt_entry is None:
-    checker.error(
-      f"'{member}' requires an optional argument.",
-      node=call_node,
-    )
     return VOID_TYPE
   opt_arg, opt_type = opt_entry
   is_none_type = isinstance(opt_type, NoneType) or (
@@ -170,31 +308,13 @@ def _warn_unidiomatic_bool_assertion(
 def _check_bool_assertion(
   checker: Any,
   member: str,
-  visited: list[VisitedArg],
+  bound: BoundArgs,
   callee_node: MemberAccessNode,
   call_node: CallNode | None,
 ) -> Type:
-  if len(visited) > 2:
-    checker.error(
-      f"'{member}' takes at most 2 arguments, got {len(visited)}.",
-      node=call_node,
-    )
-  cond_entry = next(
-    ((a, t) for a, t in visited if a.name == "cond"),
-    visited[0] if visited and visited[0][0].name is None else None,
-  )
-  msg_entry = next(
-    ((a, t) for a, t in visited if a.name == "msg"),
-    visited[1] if len(visited) >= 2 and visited[1][0].name is None else None,
-  )
-  _check_unknown_named_args(
-    checker, member, visited, frozenset({"cond", "msg"})
-  )
-  _check_msg(checker, member, msg_entry)
+  cond_entry = bound.get(0)
+  _check_msg(checker, member, bound.get(1))
   if cond_entry is None:
-    checker.error(
-      f"'{member}' requires a boolean condition argument.", node=call_node
-    )
     return VOID_TYPE
   if not isinstance(cond_entry[1], (ErrorType, InferredType)) and (
     cond_entry[1] != PrimitiveType("bool")
@@ -216,26 +336,13 @@ def _check_bool_assertion(
 def _check_equality_assertion(
   checker: Any,
   member: str,
-  visited: list[VisitedArg],
+  bound: BoundArgs,
   _callee_node: MemberAccessNode,
   call_node: CallNode | None,
 ) -> Type:
-  if len(visited) < 2 or len(visited) > 3:
-    checker.error(
-      f"'{member}' expects 2 to 3 arguments, got {len(visited)}.",
-      node=call_node,
-    )
-  _check_unknown_named_args(
-    checker,
-    member,
-    visited,
-    frozenset({"actual", "expected", "a", "b", "msg"}),
-  )
-  pos = [entry for entry in visited if entry[0].name is None]
-  a_entry = _pick_arg(visited, pos, ("actual", "a"), 0)
-  b_entry = _pick_arg(visited, pos, ("expected", "b"), 1)
-  msg_entry = _pick_arg(visited, pos, ("msg",), 2)
-  _check_msg(checker, member, msg_entry)
+  a_entry = bound.get(0)
+  b_entry = bound.get(1)
+  _check_msg(checker, member, bound.get(2))
   if a_entry is not None and b_entry is not None:
     at, bt = a_entry[1], b_entry[1]
     if (
@@ -254,55 +361,36 @@ def _check_equality_assertion(
 def _check_almost_eq_assertion(
   checker: Any,
   member: str,
-  visited: list[VisitedArg],
+  bound: BoundArgs,
   _callee_node: MemberAccessNode,
-  call_node: CallNode | None,
+  _call_node: CallNode | None,
 ) -> Type:
-  if len(visited) < 2 or len(visited) > 4:
-    checker.error(
-      f"'{member}' expects 2 to 4 arguments, got {len(visited)}.",
-      node=call_node,
-    )
-  _check_unknown_named_args(
-    checker,
-    member,
-    visited,
-    frozenset({"actual", "expected", "a", "b", "tol", "epsilon", "msg"}),
-  )
-  pos = [entry for entry in visited if entry[0].name is None]
-  a_entry = _pick_arg(visited, pos, ("actual", "a"), 0)
-  b_entry = _pick_arg(visited, pos, ("expected", "b"), 1)
-  tol_entry = _pick_arg(visited, pos, ("tol", "epsilon"), 2)
-  msg_entry = _pick_arg(visited, pos, ("msg",), 3)
+  a_entry = bound.get(0)
+  b_entry = bound.get(1)
+  eps_entry = bound.get(2)
   for label, entry in (("actual", a_entry), ("expected", b_entry)):
     if entry is not None and not _is_numeric(entry[1]):
       checker.error(
         f"'{member}' {label} argument expects 'float', got '{entry[1]}'.",
         node=entry[0].expr,
       )
-  if tol_entry is not None and not _is_numeric(tol_entry[1]):
+  if eps_entry is not None and not _is_numeric(eps_entry[1]):
     checker.error(
-      f"'{member}' tolerance argument expects 'float', got '{tol_entry[1]}'.",
-      node=tol_entry[0].expr,
+      f"'{member}' epsilon argument expects 'float', got '{eps_entry[1]}'.",
+      node=eps_entry[0].expr,
     )
-  _check_msg(checker, member, msg_entry)
+  _check_msg(checker, member, bound.get(3))
   return VOID_TYPE
 
 
 def _check_fail_assertion(
   checker: Any,
   member: str,
-  visited: list[VisitedArg],
+  bound: BoundArgs,
   _callee_node: MemberAccessNode,
-  call_node: CallNode | None,
+  _call_node: CallNode | None,
 ) -> Type:
-  if len(visited) > 1:
-    checker.error(
-      f"'fail' takes at most 1 argument, got {len(visited)}.",
-      node=call_node,
-    )
-  _check_unknown_named_args(checker, member, visited, frozenset({"msg"}))
-  _check_msg(checker, member, visited[0] if visited else None)
+  _check_msg(checker, member, bound.get(0))
   return VOID_TYPE
 
 
@@ -333,6 +421,7 @@ def check_testing_assertion_call(
 ) -> Type:
   """Validates `std.testing` assertion calls and resolves their return type."""
   seen_named = False
+  has_order_error = False
   visited: list[VisitedArg] = []
   for arg in arguments:
     if arg.name:
@@ -342,6 +431,7 @@ def check_testing_assertion_call(
         "Positional argument cannot follow a named argument.",
         node=arg,
       )
+      has_order_error = True
     arg_type = checker._visit_call_arg_expr(arg.expr, None)
     if checker._is_type_expression(arg.expr):
       checker.error(
@@ -358,7 +448,31 @@ def check_testing_assertion_call(
   if not isinstance(callee_node, MemberAccessNode):
     return VOID_TYPE
 
-  handler = ASSERTION_HANDLERS.get(callee_node.member)
-  if handler is None:
+  member = callee_node.member
+  spec = TESTING_ASSERTION_SPECS.get(member)
+  handler = ASSERTION_HANDLERS.get(member)
+  if spec is None or handler is None:
     return VOID_TYPE
-  return handler(checker, callee_node.member, visited, callee_node, call_node)
+
+  param_names, _, num_defaults, _ = spec
+  bound, arg_param_indices, has_binding_error = _bind_testing_args(
+    checker, member, visited, param_names, num_defaults, call_node
+  )
+  ret_type = handler(checker, member, bound, callee_node, call_node)
+
+  if call_node is not None and not has_order_error and not has_binding_error:
+    # Populate CallResolution (resolved_arguments, omitted_arg_slots,
+    # eval_order_slots) so Lua emits canonical positional args with nil-padded
+    # omitted optional slots and lifts reordered impure args to straight-line
+    # local temps (avoiding LuaJIT FNEW IIFEs).
+    bound_nodes = {slot: entry[0] for slot, entry in bound.items()}
+    checker._finalize_call_eval_order(
+      call_node,
+      arguments,
+      callee_node,
+      bound_nodes,
+      arg_param_indices,
+      is_extern_callee=True,
+    )
+
+  return ret_type

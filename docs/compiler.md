@@ -202,6 +202,13 @@ flowchart TD
   creation time (releasing on teardown) to avoid dangling handles after scope
   exit. Unqualified enum member patterns inside `match` arms resolve against the
   subject `EnumType` to canonical values on both Python and Lua backends.
+- **Canonical `std.testing` assertion lowering**: `std.testing` assertions
+  share a single canonical parameter registry (`TESTING_ASSERTION_SPECS`) and
+  populate `CallResolution` via `_finalize_call_eval_order`, ensuring Python
+  keyword arguments match `std/testing.py` 1:1 while Lua emits canonical
+  positional slots with `nil`-padded omitted optionals and lifts reordered
+  impure arguments to straight-line `local` temporaries (avoiding LuaJIT `FNEW`
+  IIFEs).
 
 ### Python target
 

@@ -151,10 +151,15 @@ failure occurs.
 | `assert_false` | `assert_false(cond: bool, msg: String = "")` | Asserts `cond` is `false`. |
 | `assert_eq` | `assert_eq<T>(actual: T, expected: T, msg: String = "")` | Asserts `actual == expected`. |
 | `assert_ne` | `assert_ne<T>(actual: T, expected: T, msg: String = "")` | Asserts `actual != expected`. |
-| `assert_almost_eq` | `assert_almost_eq(a: float, b: float, tol: float = 0.00001, msg: String = "")` | Asserts float equality within tolerance (`tol` / `epsilon`). |
+| `assert_almost_eq` | `assert_almost_eq(actual: float, expected: float, epsilon: float = 0.00001, msg: String = "")` | Asserts float equality within `epsilon`. |
 | `assert_none` | `assert_none<T>(opt: T?, msg: String = "")` | Asserts optional `T?` is `none`. |
 | `assert_not_none` | `assert_not_none<T>(opt: T?, msg: String = ""): T` | Asserts optional `T?` is not `none` and returns the unwrapped `T`. |
 | `fail` | `fail(msg: String = "")` | Immediately fails the test with an optional diagnostic message. |
+
+All assertions accept positional or named arguments matching their canonical
+parameter names (for example,
+`testing.assert_almost_eq(val, 0.3, epsilon = 0.001, msg = "approx")` or
+`testing.assert_almost_eq(val, 0.3, msg = "uses default epsilon")`).
 
 `assert_not_none` unwraps and returns the inner `T`, avoiding `if let`
 boilerplate in tests:
@@ -186,7 +191,7 @@ multiple failures can be reported in a single test run.
 | `expect_false` | `expect_false(cond: bool, msg: String = "")` | Softly expects `cond` to be `false`. |
 | `expect_eq` | `expect_eq<T>(actual: T, expected: T, msg: String = "")` | Softly expects `actual == expected`. |
 | `expect_ne` | `expect_ne<T>(actual: T, expected: T, msg: String = "")` | Softly expects `actual != expected`. |
-| `expect_almost_eq` | `expect_almost_eq(a: float, b: float, tol: float = 0.00001, msg: String = "")` | Softly expects float equality within tolerance (`tol` / `epsilon`). |
+| `expect_almost_eq` | `expect_almost_eq(actual: float, expected: float, epsilon: float = 0.00001, msg: String = "")` | Softly expects float equality within `epsilon`. |
 | `expect_none` | `expect_none<T>(opt: T?, msg: String = "")` | Softly expects optional `T?` to be `none`. |
 | `expect_not_none` | `expect_not_none<T>(opt: T?, msg: String = "")` | Softly expects optional `T?` to not be `none`. |
 

@@ -434,33 +434,15 @@ class SymbolTable:
       ),
     )
     # Register TestCase trait for std.testing framework
+    from sapphire.semantics.testing_assertions import (
+      TESTING_ASSERTION_SPECS,
+      make_testing_assertion_type,
+    )
+
     testcase_trait = TraitType("TestCase")
-    # Register default assertion and expectation method signatures
-    assertion_names = [
-      "assert_true",
-      "assert_false",
-      "assert_eq",
-      "assert_ne",
-      "assert_almost_eq",
-      "assert_none",
-      "assert_not_none",
-      "fail",
-      "expect_true",
-      "expect_false",
-      "expect_eq",
-      "expect_ne",
-      "expect_almost_eq",
-      "expect_none",
-      "expect_not_none",
-    ]
-    for name in assertion_names:
-      fn_t = FunctionType(
-        [NoneType(), NoneType(), StringType(), StringType()],
-        NoneType(),
-        num_defaults=4,
-      )
-      fn_t.is_testing_assertion = True
-      testcase_trait.methods[name] = fn_t
+    # Register canonical assertion and expectation method signatures
+    for name in TESTING_ASSERTION_SPECS:
+      testcase_trait.methods[name] = make_testing_assertion_type(name)
     self.testcase_trait = testcase_trait
 
   def enter_scope(self) -> None:

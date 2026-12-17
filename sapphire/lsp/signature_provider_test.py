@@ -336,6 +336,35 @@ class TestSignatureProviderIntegration(unittest.TestCase):
       self.assertEqual(res.active_parameter, 1)
       self.assertIn("add(a: int, b: String)", res.signatures[0].label)
 
+  def test_testcase_assertion_canonical_signature_help(self):
+    """TestCase assertions expose canonical parameter names (actual, expected, epsilon, msg)."""
+    code = (
+      "import std.testing;\n"
+      "struct Suite { var x: int; }\n"
+      "impl testing.TestCase for Suite {\n"
+      "  @test\n"
+      "  func test_eps() {\n"
+      "    self.assert_almost_eq(1.0, 1.01, 0.05);\n"
+      "  }\n"
+      "}\n"
+    )
+    uri = "file:///sig_testing.sp"
+    ls = self._make_server_with_doc(uri, code)
+    # Inside self.assert_almost_eq(1.0, 1.01, |) -> line 5 (0-indexed), col 37
+    res = SignatureProvider.provide_signature_help(
+      ls,
+      SignatureHelpParams(
+        text_document=TextDocumentIdentifier(uri=uri),
+        position=Position(line=5, character=37),
+      ),
+    )
+    self.assertIsNotNone(res)
+    self.assertEqual(res.active_parameter, 2)
+    self.assertIn(
+      "assert_almost_eq(actual: float, expected: float, epsilon: float, msg: String?)",
+      res.signatures[0].label,
+    )
+
 
 if __name__ == "__main__":
   unittest.main()
