@@ -279,6 +279,58 @@ func main() {
     }
     self._assert_parity(files, "main.sp", "-4|-3|-3|-3|42|2|1|0|1|1")
 
+  def test_trait_default_coroutine_method_parity(self):
+    """Default coroutine methods on traits work identically in Python and Lua."""
+    files = {
+      "main.sp": """
+trait Streamable {
+  func values(start: int = 2): Coroutine<int> {
+    yield start;
+    yield start + 3;
+  }
+
+  static func fixed_pair(): Coroutine<int> {
+    yield 10;
+    yield 20;
+  }
+}
+
+struct Source {
+  var id: int;
+}
+
+impl Streamable for Source {}
+
+func main() {
+  let src = Source { id = 1 };
+  var c1 = src.values();
+  var c2 = src.values(5);
+  var sum = 0;
+  while true {
+    guard let v ?= c1.step() else {
+      break;
+    }
+    sum += v;
+  }
+  while true {
+    guard let v ?= c2.step() else {
+      break;
+    }
+    sum += v;
+  }
+  var c3 = Source.fixed_pair();
+  while true {
+    guard let v ?= c3.step() else {
+      break;
+    }
+    sum += v;
+  }
+  print(f"{sum}|{src.id}");
+}
+""",
+    }
+    self._assert_parity(files, "main.sp", "50|1")
+
 
 if __name__ == "__main__":
   unittest.main()
