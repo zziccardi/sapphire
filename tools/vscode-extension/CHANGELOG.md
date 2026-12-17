@@ -3,7 +3,7 @@
 All notable changes to the **Sapphire** VS Code extension will be documented in
 this file.
 
-## [0.1.0] - 2026-12-18
+## [0.1.0] - 2026-12-16
 
 Initial public release of the Sapphire VS Code extension.
 
