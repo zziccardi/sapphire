@@ -8,6 +8,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-17
+
+See [docs/releases/v0.1.1.md](docs/releases/v0.1.1.md) for full release notes.
+
+### Fixed
+
+* **Love2D 11.x crash-screen demangler**: Hook `love.errorhandler or
+  love.errhand` (since Love2D 11.x leaves `love.errorhandler` `nil` by
+  default), normalize `@`-prefixed chunk names in `_G._SP_LINE_MAPS` so
+  hot-reloads refresh line maps in place, avoid mis-attributing
+  `_sapphire_runtime.lua` or engine frames, and render a concise Sapphire error
+  summary without duplicating Love2D's raw Lua traceback.
+* **`--dev` live hot-reloading**:
+  * Resolve symlinked output paths (such as macOS `/tmp` -> `/private/tmp`)
+    when writing `.sapphire_reload`.
+  * Re-evaluate top-level `let` constants on reload while preserving both
+    initialized and uninitialized top-level `var` state.
+  * Persist `_SP_DEV_WATCHER` state on `_G`, deduplicate single-tick reloads,
+    and reload modified dependency modules before `main.lua` while patching
+    cached `_sp_mod_` export tables in place.
+  * Gate `@on_reload` hooks so they run only on subsequent reloads rather than
+    on initial module load.
+* **macOS test portability**: Normalize temporary directory assertions across
+  CLI, LSP, and semantics tests using `realpath` / `Path.resolve()`.
+
 ## [0.1.0] - 2026-12-16
 
 See [docs/releases/v0.1.0.md](docs/releases/v0.1.0.md) for the full initial
