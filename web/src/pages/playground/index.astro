@@ -21,12 +21,12 @@ const bundleUrl = withBase('/sapphire-compiler.json');
   description="Compile and run Sapphire code directly in your browser via Pyodide WebAssembly."
 >
   <section
-    class="mx-auto max-w-screen-2xl px-4 py-8 sm:px-6 lg:px-8"
+    class="mx-auto flex w-full max-w-screen-2xl flex-col px-4 py-8 sm:px-6 lg:h-[calc(100dvh-4rem-1px)] lg:min-h-[44rem] lg:px-8 lg:py-6"
     id="playground-root"
     data-worker-url={workerUrl}
     data-bundle-url={bundleUrl}
   >
-    <div class="flex flex-col justify-between gap-4 border-b border-[var(--border-subtle)] pb-5 lg:flex-row lg:items-center">
+    <div class="flex shrink-0 flex-col justify-between gap-4 border-b border-[var(--border-subtle)] pb-5 lg:flex-row lg:items-center">
       <div class="min-w-0">
         <h1 class="text-2xl font-extrabold tracking-tight sm:text-3xl">
           Sapphire browser playground
@@ -86,16 +86,16 @@ const bundleUrl = withBase('/sapphire-compiler.json');
       </div>
     </div>
 
-    <div class="mt-6 grid gap-6 lg:grid-cols-[minmax(0,1.12fr)_minmax(0,0.88fr)]">
+    <div class="mt-6 grid flex-1 gap-6 lg:min-h-0 lg:grid-cols-[minmax(0,1.12fr)_minmax(0,0.88fr)] lg:grid-rows-[minmax(0,1fr)]">
       <!-- Editor Pane -->
-      <div class="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-code)]">
-        <div class="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs font-semibold text-[var(--text-secondary)]">
+      <div class="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-code)] lg:min-h-0">
+        <div class="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs font-semibold text-[var(--text-secondary)]">
           <span>playground.sp</span>
           <span class="text-[var(--text-muted)]">
             Sapphire source<span class="hidden sm:inline"> (Esc to leave editor)</span>
           </span>
         </div>
-        <div class="relative min-h-[30rem] flex-1 overflow-hidden">
+        <div class="relative min-h-[30rem] flex-1 overflow-hidden lg:min-h-0">
           <pre
             id="pg-highlight"
             aria-hidden="true"
@@ -109,15 +109,15 @@ const bundleUrl = withBase('/sapphire-compiler.json');
             autocorrect="off"
             wrap="off"
             aria-label="Sapphire source code editor"
-            class="pg-editor-layer relative z-10 h-full min-h-[30rem] w-full resize-none overflow-auto whitespace-pre bg-transparent p-4 text-transparent caret-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-primary)] focus-visible:outline-none"
+            class="pg-editor-layer absolute inset-0 z-10 h-full w-full resize-none overflow-auto whitespace-pre bg-transparent p-4 text-transparent caret-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-primary)] focus-visible:outline-none"
           >{defaultSource}</textarea>
         </div>
       </div>
 
       <!-- Output Pane -->
-      <div class="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-code)]">
+      <div class="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-code)] lg:min-h-0">
         <div
-          class="flex items-center gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2"
+          class="flex shrink-0 items-center gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2"
           role="tablist"
           aria-label="Playground output views"
         >
@@ -161,7 +161,7 @@ const bundleUrl = withBase('/sapphire-compiler.json');
           role="tabpanel"
           aria-labelledby="pg-tab-output"
           data-out-panel="output"
-          class="min-h-[30rem] flex-1 overflow-auto p-4 font-mono text-sm leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap"
+          class="min-h-[20rem] max-h-[32rem] flex-1 overflow-auto p-4 font-mono text-sm leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap lg:min-h-0 lg:max-h-none"
         >Loading Pyodide WebAssembly compiler. Code will run automatically once ready.</pre>
 
         <pre
@@ -169,7 +169,7 @@ const bundleUrl = withBase('/sapphire-compiler.json');
           role="tabpanel"
           aria-labelledby="pg-tab-python"
           data-out-panel="python"
-          class="hidden min-h-[30rem] flex-1 overflow-auto p-4 font-mono text-xs leading-relaxed text-[var(--text-secondary)]"
+          class="hidden min-h-[20rem] max-h-[32rem] flex-1 overflow-auto p-4 font-mono text-xs leading-relaxed text-[var(--text-secondary)] lg:min-h-0 lg:max-h-none"
         ></pre>
 
         <pre
@@ -177,7 +177,7 @@ const bundleUrl = withBase('/sapphire-compiler.json');
           role="tabpanel"
           aria-labelledby="pg-tab-lua"
           data-out-panel="lua"
-          class="hidden min-h-[30rem] flex-1 overflow-auto p-4 font-mono text-xs leading-relaxed text-[var(--text-secondary)]"
+          class="hidden min-h-[20rem] max-h-[32rem] flex-1 overflow-auto p-4 font-mono text-xs leading-relaxed text-[var(--text-secondary)] lg:min-h-0 lg:max-h-none"
         ></pre>
       </div>
     </div>
