@@ -149,10 +149,6 @@ class _MirExprLoweringMixin:
         self._interner.get(expected_tid), OptionalType
       ):
         return ConstOperand(NoneConst(), expected_tid), expected_tid
-      sema_t = self._ctx.get_type(expr)
-      if self._is_optional_sema_type(sema_t):
-        opt_tid = self._intern_sema_type(sema_t, expr)
-        return ConstOperand(NoneConst(), opt_tid), opt_tid
       fallback_tid = self._interner.intern(
         OptionalType(inner=self._interner.void_id)
       )

@@ -782,8 +782,6 @@ class _MirStmtLoweringMixin:
           getattr(recv_t, "name", ""),
           getattr(recv_t, "defining_module", None),
         )
-      elif isinstance(pat.receiver, IdentifierNode):
-        enum_entry = self._lookup_enum_entry(pat.receiver.name)
       if enum_entry is not None and pat.member in enum_entry[1]:
         td = self._type_defs[enum_entry[0]]
         if isinstance(td.kind, EnumDef):

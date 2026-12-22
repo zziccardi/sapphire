@@ -519,15 +519,6 @@ class _MirOptionalsLoweringMixin:
       projections=(*opt_lv.projections, UnwrapOptionalProj()),
       global_id=opt_lv.global_id,
     )
-    if dest_lvalue is not None:
-      fb.emit(
-        AssignStmt(
-          lvalue=dest_lvalue,
-          rvalue=UseRvalue(CopyOperand(unwrapped_lv)),
-          span=span,
-        )
-      )
-      return CopyOperand(dest_lvalue), inner_tid
     return CopyOperand(unwrapped_lv), inner_tid
 
   def _lower_header_binding(

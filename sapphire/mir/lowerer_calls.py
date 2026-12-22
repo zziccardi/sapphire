@@ -412,12 +412,6 @@ class _MirCallsLoweringMixin:
         slot_ops[param_idx] = lower_one_slot(
           param_idx, call_res.resolved_arguments[raw_slot]
         )
-    else:
-      for raw_idx, arg in enumerate(call.arguments):
-        if raw_idx < arg_slot_offset:
-          continue
-        param_idx = raw_idx - arg_slot_offset
-        slot_ops[param_idx] = lower_one_slot(param_idx, arg.expr)
 
     # Evaluate omitted default parameter expressions in the callee's module.
     with self._in_module(entry.module_key):

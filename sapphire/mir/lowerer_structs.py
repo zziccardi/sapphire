@@ -163,13 +163,10 @@ class _MirStructsLoweringMixin:
   ) -> str | None:
     if not defining_module:
       return None
-    if defining_module in self._path_to_module_key:
-      return self._path_to_module_key[defining_module]
-    try:
-      resolved = str(Path(defining_module).resolve())
-    except OSError:
-      return None
-    return self._path_to_module_key.get(resolved)
+    direct = self._path_to_module_key.get(defining_module)
+    if direct is not None:
+      return direct
+    return self._path_to_module_key.get(str(Path(defining_module).resolve()))
 
   def _module_key_for_module_type(
     self, mod_type: SemaModuleType, receiver_node: ASTNode
@@ -178,50 +175,25 @@ class _MirStructsLoweringMixin:
     if isinstance(receiver_node, IdentifierNode):
       sym = self._ctx.symbol_table.lookup(receiver_node.name)
       if isinstance(sym, ModuleSymbol) and sym.file_path:
-        key = self._module_key_for_defining_module(sym.file_path)
-        if key is not None:
-          return key
-    for sess in self._sessions.values():
-      if sess.key and Path(sess.file_path).stem == mod_type.path.split(".")[-1]:
-        return sess.key
+        return self._module_key_for_defining_module(sym.file_path)
     return None
 
   def _lookup_enum_entry(
     self, name: str, defining_module: str | None = None
   ) -> tuple[TypeDefId, dict[str, int]] | None:
     mod_key = self._module_key_for_defining_module(defining_module)
-    if mod_key is not None:
-      entry = self._enum_defs.get((mod_key, name))
-      if entry is not None:
-        return entry
-    entry = self._enum_defs.get((self._current_module_key, name))
-    if entry is not None:
-      return entry
-    entry = self._enum_defs.get(("", name))
-    if entry is not None:
-      return entry
-    for (_mk, ename), val in self._enum_defs.items():
-      if ename == name:
-        return val
+    for key in (mod_key, self._current_module_key, ""):
+      if key is not None and (key, name) in self._enum_defs:
+        return self._enum_defs[(key, name)]
     return None
 
   def _lookup_struct_info(
     self, sema_struct: SemaStructType, node: ASTNode | None = None
   ) -> _StructInfo:
     mod_key = self._module_key_for_defining_module(sema_struct.defining_module)
-    if mod_key is not None:
-      info = self._struct_by_key.get((mod_key, sema_struct.name))
-      if info is not None:
-        return info
-    info = self._struct_by_key.get((self._current_module_key, sema_struct.name))
-    if info is not None:
-      return info
-    info = self._struct_by_key.get(("", sema_struct.name))
-    if info is not None:
-      return info
-    for (_mk, sname), candidate in self._struct_by_key.items():
-      if sname == sema_struct.name:
-        return candidate
+    for key in (mod_key, self._current_module_key, ""):
+      if key is not None and (key, sema_struct.name) in self._struct_by_key:
+        return self._struct_by_key[(key, sema_struct.name)]
     raise self._error(f"Unregistered struct type '{sema_struct.name}'", node)
 
   def _register_struct_shell(
@@ -611,10 +583,6 @@ class _MirStructsLoweringMixin:
         sc_expr, sc_tid, sc_mod = sc
         with self._in_module(sc_mod):
           return self._try_eval_const_expr(sc_expr, sc_tid)
-    if isinstance(expr.receiver, IdentifierNode):
-      entry = self._lookup_enum_entry(expr.receiver.name)
-      if entry is not None and expr.member in entry[1]:
-        return EnumVariantConst(def_id=entry[0], variant=expr.member)
     return None
 
   def _zero_const_for_type(self, tid: TypeId, node: ASTNode) -> Operand:
@@ -701,12 +669,6 @@ class _MirStructsLoweringMixin:
           continue
         ftid = info.field_types[fname]
         field_ops[fname] = self._materialize_arg(fb, fexpr, ftid, span)
-    else:
-      for arg in expr.fields:
-        if arg.name is None:
-          continue
-        ftid = info.field_types[arg.name]
-        field_ops[arg.name] = self._materialize_arg(fb, arg.expr, ftid, span)
 
     # Populate omitted fields from their declared default expressions.
     ordered_ops: list[Operand] = []

@@ -139,6 +139,37 @@ class MirLowererOptionalsVarTest(unittest.TestCase):
     self.assertIn("borrow var", text)
     self.assertIn("func __sapphire_init_globals(): void", text)
 
+  def test_if_let_else_if_wildcard_assert_not_none_and_none_eq(self) -> None:
+    src = """
+    import std.testing;
+
+    func branch_chain(a: int?, b: int?): int {
+      if let x ?= a {
+        return x;
+      } else if let y ?= b {
+        return y;
+      } else {
+        return 0;
+      }
+    }
+
+    func check_misc(opt: int?): int {
+      var res = 0;
+      let explicit_none = none as int?;
+      if let _ ?= opt {
+        let unwrapped = testing.assert_not_none(opt);
+        res = unwrapped;
+      } else {
+        res = (none == opt && none == explicit_none) ? 1 : 2;
+      }
+      return res + branch_chain(opt, 5 as int?);
+    }
+    """
+    prog = lower_source(src)
+    text = self._assert_python_and_rust_parity(prog)
+    self.assertIn("unreachable;", text)
+    self.assertIn("assert_not_none failed", text)
+
 
 if __name__ == "__main__":
   unittest.main()

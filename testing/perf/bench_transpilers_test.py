@@ -265,6 +265,29 @@ class TestBenchTranspilersMarkdown(unittest.TestCase):
         res[bench_name]["native"].checksum,
       )
 
+  def test_native_bench_skips_unsupported_and_validates_ir_exports(self):
+    import tempfile
+    from pathlib import Path
+
+    from testing.perf.native_bench import (
+      _append_bench_exports,
+      run_native_bench,
+    )
+
+    with self.assertRaises(RuntimeError):
+      _append_bench_exports("define internal i64 @other() { ret i64 0 }\n")
+
+    with tempfile.TemporaryDirectory() as tmp:
+      sp_path = Path(tmp) / "unsupported.sp"
+      sp_path.write_text(
+        'func run_bench(): int { let s = "hi"; return s.size(); }\n',
+        encoding="utf-8",
+      )
+      out = run_native_bench(
+        "unused-bin", str(sp_path), tmp, "unsupported", runs=1
+      )
+      self.assertIsNone(out)
+
 
 if __name__ == "__main__":
   unittest.main()

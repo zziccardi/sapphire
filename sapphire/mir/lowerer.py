@@ -339,32 +339,9 @@ class _MirLowerer(
   @override
   def _intern_type_node(self, type_node: ASTNode) -> TypeId:
     """Resolves an explicit AST `TypeNode` annotation (e.g. `int?`)."""
-    from sapphire.parser.ast import BasicTypeNode, OptionalTypeNode
-
     recorded = self._ctx.get_type(type_node)
     if recorded is not None:
       return self._intern_sema_type(recorded, type_node)
-    if isinstance(type_node, OptionalTypeNode):
-      inner_tid = self._intern_type_node(type_node.base_type)
-      return self._interner.intern(OptionalType(inner=inner_tid))
-    if isinstance(type_node, BasicTypeNode):
-      prim_map = {
-        "int": self._interner.int_id,
-        "float": self._interner.float_id,
-        "bool": self._interner.bool_id,
-        "void": self._interner.void_id,
-      }
-      if type_node.name in prim_map:
-        return prim_map[type_node.name]
-      sym_t = self._ctx.symbol_table.lookup_type(type_node.name)
-      if sym_t is not None:
-        return self._intern_sema_type(sym_t, type_node)
-      info = self._struct_by_key.get((self._current_module_key, type_node.name))
-      if info is not None:
-        return info.type_id
-      enum_entry = self._lookup_enum_entry(type_node.name)
-      if enum_entry is not None:
-        return self._interner.intern(EnumType(def_id=enum_entry[0]))
     raise self._error(
       f"Could not resolve type annotation '{type(type_node).__name__}'",
       type_node,

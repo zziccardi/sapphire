@@ -260,6 +260,126 @@ class MirLowererStructsTest(unittest.TestCase):
     with self.assertRaises(MirLoweringError):
       lower_source(src)
 
+  def test_struct_init_zero_defaults_rvalue_copy_and_const_folding(
+    self,
+  ) -> None:
+    src = """
+    enum Mode { A = 1, B = 2 }
+
+    let MOD_CONST: int = (+17 % 5) + (true ? 10 : 20);
+    let FLAG_CONST: bool = (true && !false) || false;
+
+    struct Inner {
+      var n: int;
+    }
+
+    struct Full {
+      var a: int;
+      var b: float;
+      var c: bool;
+      var d: int?;
+      var e: Mode;
+      var sub: Inner;
+    }
+
+    impl Full {
+      func __init__(a: int) {
+        self.a = a;
+        self.b = 1.5;
+        self.c = true;
+        self.e = Mode.A;
+        self.sub = Inner { n = a };
+      }
+    }
+
+    struct Base {
+      var v: int = 2;
+    }
+
+    impl Base {
+      func get(): int {
+        return self.v;
+      }
+    }
+
+    struct Child: Base {
+      var opt: int?;
+    }
+
+    impl Child {
+      func double_base(): int {
+        return Base.get(self) + Base.get(self);
+      }
+    }
+
+    func make_child(): Child {
+      return Child { v = 4 };
+    }
+
+    func main(): int {
+      let full = Full(MOD_CONST);
+      let cpy = copy make_child();
+      return full.a + cpy.double_base() + (FLAG_CONST ? 1 : 0);
+    }
+    """
+    prog = lower_source(src)
+    text = self._assert_python_and_rust_parity(prog)
+    self.assertIn("Full.__init__", text)
+    self.assertIn("copy ", text)
+
+  def test_proto_rejected_and_imported_static_struct_const(self) -> None:
+    with self.assertRaises(MirLoweringError):
+      lower_source(
+        "proto P { var x: int = 1; }\nfunc main(): int { return 0; }"
+      )
+
+    with tempfile.TemporaryDirectory() as tmp:
+      mod_path = os.path.join(tmp, "cfg.sp")
+      main_path = os.path.join(tmp, "main.sp")
+      with open(mod_path, "w", encoding="utf-8") as handle:
+        handle.write(
+          """
+          export { Limits }
+          struct Limits {
+            static let MAX: int = 64;
+            var cur: int = 0;
+          }
+          """
+        )
+      with open(main_path, "w", encoding="utf-8") as handle:
+        handle.write(
+          """
+          import cfg;
+          func main(): int {
+            let lim = cfg.Limits {};
+            return lim.cur + cfg.Limits.MAX;
+          }
+          """
+        )
+      prog = lower_file(main_path)
+      text = self._assert_python_and_rust_parity(prog)
+      self.assertIn("struct cfg.Limits", text)
+
+      # Two imported modules sharing the same filename stem get unique keys.
+      dir_a = os.path.join(tmp, "a")
+      dir_b = os.path.join(tmp, "b")
+      os.makedirs(dir_a)
+      os.makedirs(dir_b)
+      with open(os.path.join(dir_a, "util.sp"), "w", encoding="utf-8") as h:
+        h.write("export { val }\nfunc val(): int { return 1; }\n")
+      with open(os.path.join(dir_b, "util.sp"), "w", encoding="utf-8") as h:
+        h.write("export { val }\nfunc val(): int { return 2; }\n")
+      dup_main = os.path.join(tmp, "dup_main.sp")
+      with open(dup_main, "w", encoding="utf-8") as h:
+        h.write(
+          "import a.util as ua;\n"
+          "import b.util as ub;\n"
+          "func main(): int { return ua.val() + ub.val(); }\n"
+        )
+      dup_prog = lower_file(dup_main)
+      dup_text = self._assert_python_and_rust_parity(dup_prog)
+      self.assertIn("util_1.val", dup_text)
+
 
 if __name__ == "__main__":
   unittest.main()
