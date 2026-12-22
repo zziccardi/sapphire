@@ -9,6 +9,12 @@ use crate::types::{
 /// Current `SemVer` version of the Sapphire MIR schema.
 pub const MIR_SCHEMA_VERSION: &str = "0.1.0";
 
+/// Expected `SemVer` major version corresponding to `MIR_SCHEMA_VERSION`.
+///
+/// Kept as a typed constant so the verifier can reject incompatible major
+/// versions without runtime string-parsing fallbacks.
+pub const MIR_SCHEMA_MAJOR: u32 = 0;
+
 /// Source file and line/column range for diagnostics, panics, and debug info.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MirSpan {
@@ -22,6 +28,20 @@ pub struct MirSpan {
     pub end_line: u32,
     #[serde(default)]
     pub end_column: u32,
+}
+
+impl MirSpan {
+    /// Constructs an empty synthetic span in `const` contexts.
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            file: String::new(),
+            start_line: 0,
+            start_column: 0,
+            end_line: 0,
+            end_column: 0,
+        }
+    }
 }
 
 /// Module-level `let` or `var` constant global.
@@ -70,6 +90,36 @@ pub struct LocalDecl {
     pub span: MirSpan,
 }
 
+impl LocalDecl {
+    /// Constructs an anonymous mutable temporary or return slot (`_0`, `_1`, ...).
+    #[must_use]
+    pub const fn temp(id: LocalId, type_id: TypeId) -> Self {
+        Self {
+            id,
+            name: None,
+            type_id,
+            mutable: true,
+            is_borrowed_local: false,
+            needs_drop: false,
+            span: MirSpan::empty(),
+        }
+    }
+
+    /// Constructs a named local variable or parameter with default drop/borrow flags.
+    #[must_use]
+    pub fn named(id: LocalId, name: impl Into<String>, type_id: TypeId, mutable: bool) -> Self {
+        Self {
+            id,
+            name: Some(name.into()),
+            type_id,
+            mutable,
+            is_borrowed_local: false,
+            needs_drop: false,
+            span: MirSpan::empty(),
+        }
+    }
+}
+
 /// One navigation step applied to a base local variable to reach a nested
 /// sub-location in memory.
 ///
@@ -102,7 +152,8 @@ pub struct Lvalue {
 
 impl Lvalue {
     /// Constructs a plain local lvalue with no projections.
-    pub fn local(id: LocalId) -> Self {
+    #[must_use]
+    pub const fn local(id: LocalId) -> Self {
         Self {
             local: id,
             projections: Vec::new(),
@@ -111,7 +162,8 @@ impl Lvalue {
     }
 
     /// Constructs a module-global lvalue with no projections.
-    pub fn global(id: GlobalId) -> Self {
+    #[must_use]
+    pub const fn global(id: GlobalId) -> Self {
         Self {
             local: 0,
             projections: Vec::new(),
