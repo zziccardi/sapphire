@@ -55,7 +55,9 @@ For detailed phase checklists and parity workflows, load the
   names across struct fields, parameters, and locals (e.g., prefer `codegen`
   over `cg`, `type_id` over `tid`, `return_type` over `ret_ty`; short names
   like `i` are fine when obviously an index). Include concise inline `//`
-  "why" comments on non-obvious ABI, dataflow, or safety invariants.
+  "why" comments on non-obvious ABI, dataflow, or safety invariants, and spell
+  out opaque compiler/LLVM acronyms (e.g., `getelementptr` rather than bare
+  `GEP`) so comments stay self-explanatory.
 
 ## 3. Testing & Verification Standards
 
