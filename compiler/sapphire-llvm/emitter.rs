@@ -288,7 +288,7 @@ fn emit_globals(program: &MirProgram, out: &mut String) -> Result<(), LlvmCodege
             "internal constant"
         };
         let init_str = match &global.initializer {
-            None => "zeroinitializer".to_string(),
+            None | Some(ConstValue::None) => "zeroinitializer".to_string(),
             Some(ConstValue::Int { value }) => value.to_string(),
             Some(ConstValue::Float { value }) => llvm_float_hex(*value),
             Some(ConstValue::Bool { value }) => {

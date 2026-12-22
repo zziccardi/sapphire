@@ -64,7 +64,9 @@ from .schema import (
   Lvalue,
   MirSpan,
   MirTypeDef,
+  NoneConst,
   Operand,
+  OptionalType,
   StructAggregate,
   StructDef,
   StructType,
@@ -525,41 +527,57 @@ class _MirStructsLoweringMixin:
     }
     return BoolConst(cmp_ops[op]) if op in cmp_ops else None
 
+  def _try_eval_literal_const(
+    self, expr: LiteralNode, expected: Any
+  ) -> ConstValue | None:
+    if expr.lit_type == "int":
+      val = int(expr.value)
+      return (
+        FloatConst(float(val))
+        if isinstance(expected, FloatType)
+        else IntConst(val)
+      )
+    if expr.lit_type == "float":
+      return FloatConst(float(expr.value))
+    if expr.lit_type == "bool":
+      return BoolConst(bool(expr.value))
+    return None
+
+  def _try_eval_unary_const(
+    self, expr: UnaryOpNode, expected_tid: TypeId
+  ) -> ConstValue | None:
+    inner = self._try_eval_const_expr(expr.expr, expected_tid)
+    if inner is None:
+      return None
+    if expr.op == "+":
+      return inner
+    if expr.op == "-" and isinstance(inner, IntConst):
+      return IntConst(-inner.value)
+    if expr.op == "-" and isinstance(inner, FloatConst):
+      return FloatConst(-inner.value)
+    if expr.op == "!" and isinstance(inner, BoolConst):
+      return BoolConst(not inner.value)
+    return None
+
   def _try_eval_const_expr(
     self, expr: ASTNode, expected_tid: TypeId
   ) -> ConstValue | None:
-    """Attempts compile-time constant folding for scalar/enum globals."""
+    """Attempts compile-time constant folding for scalar/enum/none globals."""
     expected = self._interner.get(expected_tid)
+    if isinstance(expected, OptionalType):
+      if isinstance(expr, LiteralNode) and expr.lit_type == "none":
+        return NoneConst()
+      return None
     if not isinstance(expected, (IntType, FloatType, BoolType, EnumType)):
       return None
     if isinstance(expr, LiteralNode):
-      if expr.lit_type == "int":
-        val = int(expr.value)
-        if isinstance(expected, FloatType):
-          return FloatConst(float(val))
-        return IntConst(val)
-      if expr.lit_type == "float":
-        return FloatConst(float(expr.value))
-      if expr.lit_type == "bool":
-        return BoolConst(bool(expr.value))
-      return None
+      return self._try_eval_literal_const(expr, expected)
     if isinstance(expr, IdentifierNode):
       return self._const_global_values.get(
         (self._current_module_key, expr.name)
       )
     if isinstance(expr, UnaryOpNode):
-      inner = self._try_eval_const_expr(expr.expr, expected_tid)
-      if inner is None:
-        return None
-      if expr.op == "+":
-        return inner
-      if expr.op == "-" and isinstance(inner, IntConst):
-        return IntConst(-inner.value)
-      if expr.op == "-" and isinstance(inner, FloatConst):
-        return FloatConst(-inner.value)
-      if expr.op == "!" and isinstance(inner, BoolConst):
-        return BoolConst(not inner.value)
-      return None
+      return self._try_eval_unary_const(expr, expected_tid)
     if isinstance(expr, BinaryOpNode):
       lhs_tid = self._intern_sema_type(self._ctx.get_type(expr.left), expr.left)
       rhs_tid = self._intern_sema_type(
@@ -607,6 +625,8 @@ class _MirStructsLoweringMixin:
       return ConstOperand(FloatConst(0.0), tid)
     if isinstance(mir_t, BoolType):
       return ConstOperand(BoolConst(False), tid)
+    if isinstance(mir_t, OptionalType):
+      return ConstOperand(NoneConst(), tid)
     if isinstance(mir_t, EnumType):
       td = self._type_defs[mir_t.def_id]
       if isinstance(td.kind, EnumDef) and td.kind.variants:
@@ -697,6 +717,9 @@ class _MirStructsLoweringMixin:
       ftid = info.field_types[fname]
       default_expr = info.field_default_exprs[fname]
       if default_expr is None:
+        if isinstance(self._interner.get(ftid), OptionalType):
+          ordered_ops.append(ConstOperand(NoneConst(), ftid))
+          continue
         raise self._error(
           f"Missing value and default for field '{fname}' on '{info.mir_name}'",
           expr,

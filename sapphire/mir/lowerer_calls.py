@@ -152,6 +152,24 @@ class _MirCallsLoweringMixin:
       node: ASTNode,
       span: MirSpan,
     ) -> None: ...
+    def _lower_optional_member_access(
+      self, fb: _FunctionBuilder, expr: MemberAccessNode, span: MirSpan
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_optional_method_call(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      callee: MemberAccessNode,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_assert_not_none_call(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
 
   def _try_resolve_lvalue(
     self, fb: _FunctionBuilder, expr: ASTNode
@@ -207,31 +225,39 @@ class _MirCallsLoweringMixin:
     *,
     mutable: bool,
     span: MirSpan,
+    expected_inner_tid: TypeId | None = None,
   ) -> Operand:
     """Borrows *expr* as `borrow T` or `borrow var T`, forwarding borrows."""
     if isinstance(expr, IdentifierNode):
       lid = fb.lookup_local(expr.name)
       if lid is not None:
         lt = self._interner.get(fb.locals[lid].type_id)
-        if isinstance(lt, BorrowType):
+        if isinstance(lt, BorrowType) and (
+          expected_inner_tid is None or lt.inner == expected_inner_tid
+        ):
           if lt.mutable == mutable:
             return CopyOperand(Lvalue(local=lid))
           if lt.mutable and not mutable:
             return BorrowOperand(Lvalue(local=lid, projections=(DerefProj(),)))
     resolved = self._try_resolve_lvalue(fb, expr)
     if resolved is not None:
-      lv, _ = resolved
-      return BorrowVarOperand(lv) if mutable else BorrowOperand(lv)
-    if mutable:
-      raise self._error(
-        "Mutable borrow / 'var' argument requires an addressable lvalue", expr
-      )
-    op, tid = self._lower_expr(fb, expr)
-    tmp = fb.alloc_local(tid, mutable=False, span=span)
+      lv, actual_tid = resolved
+      if expected_inner_tid is None or actual_tid == expected_inner_tid:
+        return BorrowVarOperand(lv) if mutable else BorrowOperand(lv)
+    # Materialize rvalues or coerced values (e.g. `OptBox {}` or `none` passed
+    # to `var box: OptBox?`) into a temporary local slot before borrowing.
+    op, tid = self._lower_expr(fb, expr, expected_tid=expected_inner_tid)
+    if expected_inner_tid is not None:
+      op, tid = self._coerce_operand(fb, op, tid, expected_inner_tid, span)
+    tmp = fb.alloc_local(tid, mutable=mutable, span=span)
     fb.emit(
       AssignStmt(lvalue=Lvalue(local=tmp), rvalue=UseRvalue(op), span=span)
     )
-    return BorrowOperand(Lvalue(local=tmp))
+    return (
+      BorrowVarOperand(Lvalue(local=tmp))
+      if mutable
+      else BorrowOperand(Lvalue(local=tmp))
+    )
 
   def _lower_copy_expr(
     self, fb: _FunctionBuilder, expr: CopyNode, span: MirSpan
@@ -292,9 +318,7 @@ class _MirCallsLoweringMixin:
     self, fb: _FunctionBuilder, expr: MemberAccessNode, span: MirSpan
   ) -> tuple[Operand, TypeId]:
     if expr.is_optional:
-      raise self._error(
-        "Optional chaining '?.' is scheduled for Phase 2B", expr
-      )
+      return self._lower_optional_member_access(fb, expr, span)
     recv_t = self._ctx.get_type(expr.receiver)
 
     # Enum variant access (`Status.OK` or `types.Status.OK`).
@@ -345,7 +369,7 @@ class _MirCallsLoweringMixin:
         )
 
     raise self._error(
-      f"Member access '.{expr.member}' is not supported in Phase 2A", expr
+      f"Member access '.{expr.member}' is not supported in Phase 2", expr
     )
 
   def _lower_ordered_call_args(
@@ -367,7 +391,13 @@ class _MirCallsLoweringMixin:
 
     def lower_one_slot(param_idx: int, arg_expr: ASTNode) -> Operand:
       if fn_decl.parameters[param_idx].is_mutable:
-        return self._borrow_expr(fb, arg_expr, mutable=True, span=span)
+        return self._borrow_expr(
+          fb,
+          arg_expr,
+          mutable=True,
+          span=span,
+          expected_inner_tid=param_tids[param_idx],
+        )
       return self._materialize_arg(fb, arg_expr, param_tids[param_idx], span)
 
     if (
@@ -540,6 +570,10 @@ class _MirCallsLoweringMixin:
     dest_lvalue: Lvalue | None,
     span: MirSpan,
   ) -> tuple[Operand, TypeId]:
+    if callee.is_optional:
+      return self._lower_optional_method_call(
+        fb, call, callee, dest_lvalue, span
+      )
     m_res = self._ctx.get_member(callee)
     recv_t = self._ctx.get_type(callee.receiver)
 
@@ -565,6 +599,10 @@ class _MirCallsLoweringMixin:
         return self._lower_std_math_call(
           fb, call, callee.member, dest_lvalue, span
         )
+      if recv_t.path == "std.testing" and callee.member.startswith(
+        "assert_not_none"
+      ):
+        return self._lower_assert_not_none_call(fb, call, dest_lvalue, span)
       mod_key = self._module_key_for_module_type(recv_t, callee.receiver)
       if mod_key is not None:
         mod_entry = self._func_by_key.get((mod_key, callee.member))
@@ -597,7 +635,7 @@ class _MirCallsLoweringMixin:
       )
 
     raise self._error(
-      f"Method call '.{callee.member}()' is not supported in Phase 2A", call
+      f"Method call '.{callee.member}()' is not supported in Phase 2", call
     )
 
   def _lower_call_2a(

@@ -129,7 +129,9 @@ fn rejects_invalid_type_id_string_enum_unknown_variant_and_unsupported_global_in
             name: "BAD".to_string(),
             type_id: 0,
             mutable: false,
-            initializer: Some(ConstValue::None),
+            initializer: Some(ConstValue::String {
+                value: "hi".to_string(),
+            }),
             span: MirSpan::default(),
         }],
         init_globals: None,

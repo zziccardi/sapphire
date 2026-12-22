@@ -1,6 +1,7 @@
-//! Function-level MIR-to-LLVM 18 IR code generation (scalars, structs, borrows & CFG).
+//! Function-level MIR-to-LLVM 18 IR code generation (scalars, structs, optionals & CFG).
 
 mod ops;
+mod optionals;
 mod terminator;
 
 use std::fmt::{self, Write};
@@ -238,8 +239,9 @@ impl<'a> FunctionCodegen<'a> {
             Projection::Field { index } => {
                 self.emit_field_projection_ptr(base_ptr, current_type_id, *index)
             }
+            Projection::UnwrapOptional => self.emit_unwrap_optional_ptr(base_ptr, current_type_id),
             other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
-                "Lvalue projection {other:?} is not supported in Phase 2A"
+                "Lvalue projection {other:?} is not supported in Phase 2"
             ))),
         }
     }
@@ -328,11 +330,12 @@ impl<'a> FunctionCodegen<'a> {
             ConstValue::Float { value } => Ok(llvm_float_hex(*value)),
             ConstValue::Bool { value } => Ok(if *value { "true" } else { "false" }.to_string()),
             ConstValue::Void => Ok(String::new()),
+            ConstValue::None => Ok("zeroinitializer".to_string()),
             ConstValue::EnumVariant { def_id, variant } => {
                 Ok(resolve_enum_int_value(self.program, *def_id, variant)?.to_string())
             }
             other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
-                "Constant {other:?} is not supported in Phase 2A LLVM codegen"
+                "Constant {other:?} is not supported in Phase 2 LLVM codegen"
             ))),
         }
     }
@@ -389,11 +392,16 @@ impl<'a> FunctionCodegen<'a> {
                 aggregate_kind: AggregateKind::Struct { def_id },
                 fields,
             } => self.emit_struct_aggregate(*def_id, fields, dest_ptr, dest_type_id),
+            Rvalue::Aggregate {
+                aggregate_kind: AggregateKind::Optional { .. },
+                fields,
+            } => self.emit_optional_aggregate(fields, dest_ptr, dest_type_id),
+            Rvalue::Tag { lvalue } => self.emit_optional_tag(lvalue, dest_ptr, dest_type_id),
             Rvalue::ExplicitCopy { lvalue } => {
                 self.emit_explicit_copy(lvalue, dest_ptr, dest_type_id)
             }
             other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
-                "Rvalue {other:?} is not supported in Phase 2A LLVM codegen"
+                "Rvalue {other:?} is not supported in Phase 2 LLVM codegen"
             ))),
         }
     }
@@ -509,3 +517,7 @@ mod tests;
 #[cfg(test)]
 #[path = "../codegen_structs_test.rs"]
 mod structs_tests;
+
+#[cfg(test)]
+#[path = "../codegen_optionals_test.rs"]
+mod optionals_tests;

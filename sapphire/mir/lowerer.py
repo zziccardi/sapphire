@@ -45,12 +45,14 @@ from sapphire.semantics.types import EnumType as SemaEnumType
 from sapphire.semantics.types import FunctionType as SemaFunctionType
 from sapphire.semantics.types import MultiReturnType as SemaMultiReturnType
 from sapphire.semantics.types import NoneType as SemaNoneType
+from sapphire.semantics.types import OptionalType as SemaOptionalType
 from sapphire.semantics.types import PrimitiveType as SemaPrimitiveType
 from sapphire.semantics.types import StructType as SemaStructType
 from sapphire.semantics.types import Type as SemaType
 
 from .lowerer_calls import _MirCallsLoweringMixin
 from .lowerer_expr import _MirExprLoweringMixin
+from .lowerer_optionals import _MirOptionalsLoweringMixin
 from .lowerer_state import (
   MirLoweringError,
   _collect_ast_names,
@@ -64,6 +66,7 @@ from .lowerer_state import (
 from .lowerer_stmt import _MirStmtLoweringMixin
 from .lowerer_structs import _is_stdlib_file, _MirStructsLoweringMixin, _qualify
 from .schema import (
+  AggregateRvalue,
   AssignStmt,
   BorrowType,
   CastRvalue,
@@ -87,8 +90,11 @@ from .schema import (
   MirSpan,
   MirTypeDef,
   MultiReturnType,
+  NoneConst,
   NormalFunc,
   Operand,
+  OptionalAggregate,
+  OptionalType,
   ReturnTerm,
   TestFunc,
   TypeDefId,
@@ -105,6 +111,8 @@ def _collect_sema_type_names(sema_type: SemaType | None, out: set[str]) -> None:
     if isinstance(sema_type, SemaStructType):
       for parent in sema_type.parent_types:
         _collect_sema_type_names(parent, out)
+  elif isinstance(sema_type, SemaOptionalType):
+    _collect_sema_type_names(sema_type.base_type, out)
   elif isinstance(sema_type, SemaMultiReturnType):
     for sub in sema_type.types:
       _collect_sema_type_names(sub, out)
@@ -130,6 +138,7 @@ def _collect_ctx_type_names(
 class _MirLowerer(
   _MirStructsLoweringMixin,
   _MirCallsLoweringMixin,
+  _MirOptionalsLoweringMixin,
   _MirStmtLoweringMixin,
   _MirExprLoweringMixin,
 ):
@@ -307,6 +316,9 @@ class _MirLowerer(
       return self._interner.intern(EnumType(def_id=entry[0]))
     if isinstance(sema_type, SemaStructType):
       return self._lookup_struct_info(sema_type, node).type_id
+    if isinstance(sema_type, SemaOptionalType):
+      inner_tid = self._intern_sema_type(sema_type.base_type, node)
+      return self._interner.intern(OptionalType(inner=inner_tid))
     if isinstance(sema_type, SemaMultiReturnType):
       sub_ids = tuple(
         self._intern_sema_type(sub, node) for sub in sema_type.types
@@ -322,6 +334,40 @@ class _MirLowerer(
       )
     raise self._error(
       f"Type '{sema_type}' is not supported in Phase 2A MIR lowering", node
+    )
+
+  @override
+  def _intern_type_node(self, type_node: ASTNode) -> TypeId:
+    """Resolves an explicit AST `TypeNode` annotation (e.g. `int?`)."""
+    from sapphire.parser.ast import BasicTypeNode, OptionalTypeNode
+
+    recorded = self._ctx.get_type(type_node)
+    if recorded is not None:
+      return self._intern_sema_type(recorded, type_node)
+    if isinstance(type_node, OptionalTypeNode):
+      inner_tid = self._intern_type_node(type_node.base_type)
+      return self._interner.intern(OptionalType(inner=inner_tid))
+    if isinstance(type_node, BasicTypeNode):
+      prim_map = {
+        "int": self._interner.int_id,
+        "float": self._interner.float_id,
+        "bool": self._interner.bool_id,
+        "void": self._interner.void_id,
+      }
+      if type_node.name in prim_map:
+        return prim_map[type_node.name]
+      sym_t = self._ctx.symbol_table.lookup_type(type_node.name)
+      if sym_t is not None:
+        return self._intern_sema_type(sym_t, type_node)
+      info = self._struct_by_key.get((self._current_module_key, type_node.name))
+      if info is not None:
+        return info.type_id
+      enum_entry = self._lookup_enum_entry(type_node.name)
+      if enum_entry is not None:
+        return self._interner.intern(EnumType(def_id=enum_entry[0]))
+    raise self._error(
+      f"Could not resolve type annotation '{type(type_node).__name__}'",
+      type_node,
     )
 
   def _register_enum_decl(
@@ -490,6 +536,24 @@ class _MirLowerer(
       return op, actual_tid
     actual_t = self._interner.get(actual_tid)
     expected_t = self._interner.get(expected_tid)
+    if isinstance(expected_t, OptionalType):
+      if isinstance(op, ConstOperand) and isinstance(op.value, NoneConst):
+        return ConstOperand(NoneConst(), expected_tid), expected_tid
+      inner_op, _ = self._coerce_operand(
+        fb, op, actual_tid, expected_t.inner, span
+      )
+      tmp = fb.alloc_local(expected_tid, mutable=False, span=span)
+      fb.emit(
+        AssignStmt(
+          lvalue=Lvalue(local=tmp),
+          rvalue=AggregateRvalue(
+            aggregate_kind=OptionalAggregate(inner_type=expected_t.inner),
+            fields=(inner_op,),
+          ),
+          span=span,
+        )
+      )
+      return CopyOperand(Lvalue(local=tmp)), expected_tid
     if isinstance(actual_t, IntType) and isinstance(expected_t, FloatType):
       if isinstance(op, ConstOperand) and isinstance(op.value, IntConst):
         return (

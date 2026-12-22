@@ -398,9 +398,7 @@ class MirLowererScalarsTest(unittest.TestCase):
       "func f() { let a: [int] = [1, 2]; }\n",
       "func f(x: float): int { return match x { ... -> 1, }; }\n",
       "func f() { let xs: [int] = [1]; for x in xs { let _ = x; } }\n",
-      "func f(x: int?) { if let v ?= x { let _ = v; } }\n",
       "func f(cb: (int) -> int): int { return cb(1); }\n",
-      "func f(x: int) { guard x > 0 else { return; } }\n",
     ]
     for src in unsupported_cases:
       with self.subTest(src=src.strip()):

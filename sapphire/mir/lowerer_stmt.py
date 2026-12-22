@@ -14,6 +14,7 @@ from sapphire.parser.ast import (
   EllipsisPatternNode,
   ExprStmtNode,
   ForNode,
+  GuardStmtNode,
   IdentifierNode,
   IfNode,
   LiteralNode,
@@ -94,6 +95,7 @@ class _MirStmtLoweringMixin:
     def _intern_sema_type(
       self, sema_type: SemaType | None, node: ASTNode | None = None
     ) -> TypeId: ...
+    def _intern_type_node(self, type_node: ASTNode) -> TypeId: ...
     def _coerce_operand(
       self,
       fb: _FunctionBuilder,
@@ -111,6 +113,12 @@ class _MirStmtLoweringMixin:
     def _lookup_enum_entry(
       self, name: str, defining_module: str | None = None
     ) -> tuple[TypeDefId, dict[str, int]] | None: ...
+    def _lower_if_with_bindings(
+      self, fb: _FunctionBuilder, stmt: IfNode
+    ) -> None: ...
+    def _lower_guard(
+      self, fb: _FunctionBuilder, stmt: GuardStmtNode
+    ) -> None: ...
     def _lower_expr(
       self,
       fb: _FunctionBuilder,
@@ -155,6 +163,8 @@ class _MirStmtLoweringMixin:
         self._lower_yield(fb, stmt)
       case IfNode():
         self._lower_if(fb, stmt)
+      case GuardStmtNode():
+        self._lower_guard(fb, stmt)
       case WhileNode():
         self._lower_while(fb, stmt)
       case ForNode():
@@ -171,7 +181,7 @@ class _MirStmtLoweringMixin:
         self._lower_match(fb, stmt, dest_lvalues=None, dest_type_ids=None)
       case _:
         raise self._error(
-          f"Statement '{type(stmt).__name__}' is not supported in Phase 1", stmt
+          f"Statement '{type(stmt).__name__}' is not supported in Phase 2", stmt
         )
 
   def _lower_expr_stmt(self, fb: _FunctionBuilder, stmt: ExprStmtNode) -> None:
@@ -185,6 +195,10 @@ class _MirStmtLoweringMixin:
   ) -> TypeId:
     if name in decl.binding_types and decl.binding_types[name] is not None:
       return self._intern_sema_type(decl.binding_types[name], decl)
+    if idx < len(decl.val_types):
+      val_type = decl.val_types[idx]
+      if val_type is not None:
+        return self._intern_type_node(val_type)
     if len(decl.names) == 1:
       node_t = self._ctx.get_type(decl)
       if node_t is not None:
@@ -471,9 +485,8 @@ class _MirStmtLoweringMixin:
 
   def _lower_if(self, fb: _FunctionBuilder, stmt: IfNode) -> None:
     if stmt.bindings:
-      raise self._error(
-        "'if let' / 'if var' unwrap bindings are scheduled for Phase 2B", stmt
-      )
+      self._lower_if_with_bindings(fb, stmt)
+      return
     if stmt.condition is None or stmt.then_block is None:
       raise self._error("Malformed 'if' statement", stmt)
 

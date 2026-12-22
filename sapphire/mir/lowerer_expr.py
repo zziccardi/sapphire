@@ -34,7 +34,9 @@ from .schema import (
   IntConst,
   Lvalue,
   MirSpan,
+  NoneConst,
   Operand,
+  OptionalType,
   PanicTerm,
   SwitchTarget,
   SwitchTerm,
@@ -69,7 +71,7 @@ _CMP_BINOPS: frozenset[BinOp] = frozenset(
 
 
 class _MirExprLoweringMixin:
-  """Lowers Sapphire scalar, enum, struct, ternary, and call expressions."""
+  """Lowers Sapphire scalar, enum, struct, optional, and call expressions."""
 
   if TYPE_CHECKING:
     _ctx: SemanticContext
@@ -109,6 +111,18 @@ class _MirExprLoweringMixin:
       *,
       dest_lvalue: Lvalue | None,
     ) -> tuple[Operand, TypeId]: ...
+    def _lower_coalesce(
+      self,
+      fb: _FunctionBuilder,
+      expr: BinaryOpNode,
+      expected_tid: TypeId | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _is_none_literal(self, node: ASTNode) -> bool: ...
+    def _is_optional_sema_type(self, sema_t: SemaType | None) -> bool: ...
+    def _lower_optional_eq(
+      self, fb: _FunctionBuilder, expr: BinaryOpNode, span: MirSpan
+    ) -> tuple[Operand, TypeId]: ...
     def _lower_match(
       self,
       fb: _FunctionBuilder,
@@ -118,7 +132,9 @@ class _MirExprLoweringMixin:
       dest_type_ids: list[TypeId] | None,
     ) -> None: ...
 
-  def _lower_literal_expr(self, expr: LiteralNode) -> tuple[Operand, TypeId]:
+  def _lower_literal_expr(
+    self, expr: LiteralNode, *, expected_tid: TypeId | None = None
+  ) -> tuple[Operand, TypeId]:
     if expr.lit_type == "int":
       int_id = self._interner.int_id
       return ConstOperand(IntConst(int(expr.value)), int_id), int_id
@@ -128,8 +144,21 @@ class _MirExprLoweringMixin:
     if expr.lit_type == "bool":
       bool_id = self._interner.bool_id
       return ConstOperand(BoolConst(bool(expr.value)), bool_id), bool_id
+    if expr.lit_type == "none":
+      if expected_tid is not None and isinstance(
+        self._interner.get(expected_tid), OptionalType
+      ):
+        return ConstOperand(NoneConst(), expected_tid), expected_tid
+      sema_t = self._ctx.get_type(expr)
+      if self._is_optional_sema_type(sema_t):
+        opt_tid = self._intern_sema_type(sema_t, expr)
+        return ConstOperand(NoneConst(), opt_tid), opt_tid
+      fallback_tid = self._interner.intern(
+        OptionalType(inner=self._interner.void_id)
+      )
+      return ConstOperand(NoneConst(), fallback_tid), fallback_tid
     raise self._error(
-      f"Literal type '{expr.lit_type}' is not supported in Phase 2A", expr
+      f"Literal type '{expr.lit_type}' is not supported in Phase 2", expr
     )
 
   def _lower_identifier_expr(
@@ -169,16 +198,18 @@ class _MirExprLoweringMixin:
       )
       return CopyOperand(Lvalue(local=tmp)), bool_id
     raise self._error(
-      f"Unary operator '{expr.op}' is not supported in Phase 2A", expr
+      f"Unary operator '{expr.op}' is not supported in Phase 2", expr
     )
 
   def _lower_cast_expr(
     self, fb: _FunctionBuilder, expr: CastExprNode, span: MirSpan
   ) -> tuple[Operand, TypeId]:
     target_tid = self._intern_sema_type(self._ctx.get_type(expr), expr)
-    src_op, src_tid = self._lower_expr(fb, expr.expr)
+    src_op, src_tid = self._lower_expr(fb, expr.expr, expected_tid=target_tid)
     if src_tid == target_tid:
       return src_op, target_tid
+    if isinstance(self._interner.get(target_tid), OptionalType):
+      return self._coerce_operand(fb, src_op, src_tid, target_tid, span)
     tmp = fb.alloc_local(target_tid, mutable=False, span=span)
     fb.emit(
       AssignStmt(
@@ -220,13 +251,13 @@ class _MirExprLoweringMixin:
     span = self._span(expr)
     match expr:
       case LiteralNode():
-        return self._lower_literal_expr(expr)
+        return self._lower_literal_expr(expr, expected_tid=expected_tid)
       case IdentifierNode():
         return self._lower_identifier_expr(fb, expr)
       case UnaryOpNode():
         return self._lower_unary_expr(fb, expr, span)
       case BinaryOpNode():
-        return self._lower_binary_op(fb, expr)
+        return self._lower_binary_op(fb, expr, expected_tid=expected_tid)
       case TernaryExprNode():
         return self._lower_ternary(fb, expr, expected_tid=expected_tid)
       case CastExprNode():
@@ -243,7 +274,7 @@ class _MirExprLoweringMixin:
         return self._lower_match_expr(fb, expr, expected_tid, span)
       case _:
         raise self._error(
-          f"Expression '{type(expr).__name__}' is not supported in Phase 2A",
+          f"Expression '{type(expr).__name__}' is not supported in Phase 2",
           expr,
         )
 
@@ -292,16 +323,29 @@ class _MirExprLoweringMixin:
     return CopyOperand(Lvalue(local=res_loc)), bool_id
 
   def _lower_binary_op(
-    self, fb: _FunctionBuilder, expr: BinaryOpNode
+    self,
+    fb: _FunctionBuilder,
+    expr: BinaryOpNode,
+    *,
+    expected_tid: TypeId | None = None,
   ) -> tuple[Operand, TypeId]:
     span = self._span(expr)
+    if expr.op == "??":
+      return self._lower_coalesce(fb, expr, expected_tid, span)
     if expr.op in ("&&", "||"):
       return self._lower_short_circuit_op(fb, expr, span)
+    if expr.op in ("==", "!=") and (
+      self._is_none_literal(expr.left)
+      or self._is_none_literal(expr.right)
+      or self._is_optional_sema_type(self._ctx.get_type(expr.left))
+      or self._is_optional_sema_type(self._ctx.get_type(expr.right))
+    ):
+      return self._lower_optional_eq(fb, expr, span)
 
     bin_op = _BINOP_MAP.get(expr.op)
     if bin_op is None:
       raise self._error(
-        f"Binary operator '{expr.op}' is not supported in Phase 1", expr
+        f"Binary operator '{expr.op}' is not supported in Phase 2", expr
       )
 
     lhs_op, lhs_tid = self._lower_expr(fb, expr.left)

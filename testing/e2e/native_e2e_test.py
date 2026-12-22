@@ -118,6 +118,38 @@ PHASE_2_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
       "test_const_in_func_default",
     },
   ),
+  (
+    "expressions_and_casting_test.sp",
+    {
+      "test_float_to_int_cast",
+      "test_enum_to_int_cast",
+      "test_ternary_expression",
+      "test_optional_chaining",
+      "test_optional_chaining_none",
+    },
+  ),
+  ("guards_and_traits_test.sp", None),
+  (
+    "var_params_test.sp",
+    {
+      "test_var_primitive_and_forwarding",
+      "test_var_in_expr_and_multi_return",
+    },
+  ),
+  (
+    "optionals_test.sp",
+    {
+      "test_coalesce_none",
+      "test_coalesce_value",
+      "test_optional_unwrap_taken",
+      "test_optional_unwrap_missed",
+      "test_multi_optional_unwrap",
+      "test_multi_optional_unwrap_failure",
+      "test_if_var_module_global",
+      "test_if_var_optional_param",
+      "test_assert_not_none_unwraps_value",
+    },
+  ),
 ]
 
 
@@ -361,6 +393,70 @@ class NativePhase2E2ETest(unittest.TestCase):
         self.native_bin, source_path=app_path, opt_level="2"
       )
       self.assertEqual(actual, {"test_ctor_copy_and_xmod_inheritance": 243})
+
+  def test_nested_optionals_short_circuit_optional_methods_and_var_field(
+    self,
+  ) -> None:
+    src = """
+    var rhs_calls: int = 0;
+
+    func fallback_val(): int {
+      rhs_calls += 1;
+      return 99;
+    }
+
+    struct Counter {
+      var value: int = 0;
+    }
+
+    impl Counter {
+      var func bump(delta: int): int {
+        self.value += delta;
+        return self.value;
+      }
+    }
+
+    func bump_int(var n: int) {
+      n += 1;
+    }
+
+    @test
+    func test_nested_opt_and_eq(): int {
+      let a: int?? = 12;
+      let b: int?? = none;
+      var sum = 0;
+      if let inner_a ?= a {
+        sum += inner_a ?? 0;
+      }
+      if let inner_b ?= b {
+        sum += inner_b ?? 1000;
+      }
+      let c = 7 as int?;
+      let d: int? = 12;
+      let eq_ok = (d == (12 as int?)) && (c != none);
+      return sum + (c ?? 0) + (eq_ok ? 100 : 0);
+    }
+
+    @test
+    func test_coalesce_short_circuit_and_opt_method(): int {
+      rhs_calls = 0;
+      let present: int? = 5;
+      let v1 = present ?? fallback_val();
+      let absent: int? = none;
+      let v2 = absent ?? fallback_val();
+      var opt_c: Counter? = Counter { value = 10 };
+      let m1 = opt_c?.bump(4) ?? -1;
+      var c = Counter { value = 20 };
+      bump_int(n = c.value);
+      // v1=5, v2=99, rhs_calls=1, m1=14, opt_c.value=14, c.value=21 -> 154
+      return v1 + v2 + rhs_calls + m1 + (opt_c?.value ?? 0) + c.value;
+    }
+    """
+    actual = compile_and_run_native_tests(
+      self.native_bin, source_text=src, opt_level="2"
+    )
+    self.assertEqual(actual["test_nested_opt_and_eq"], 119)
+    self.assertEqual(actual["test_coalesce_short_circuit_and_opt_method"], 154)
 
 
 if __name__ == "__main__":
