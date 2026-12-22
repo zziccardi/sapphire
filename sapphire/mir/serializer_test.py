@@ -275,17 +275,28 @@ def build_comprehensive_program() -> MirProgram:
       LocalDecl(id=1, name="x", type_id=0, mutable=False, span=span),
       LocalDecl(id=2, name="flag", type_id=2, mutable=False, span=span),
       LocalDecl(id=3, name="opt", type_id=5, mutable=True, span=span),
-      LocalDecl(id=4, name="st", type_id=8, mutable=True, needs_drop=True, span=span),
+      LocalDecl(
+        id=4, name="st", type_id=8, mutable=True, needs_drop=True, span=span
+      ),
       LocalDecl(id=5, name="arr", type_id=11, mutable=True, span=span),
       LocalDecl(id=6, name="farr", type_id=12, mutable=True, span=span),
       LocalDecl(id=7, name="mp", type_id=13, mutable=True, span=span),
-      LocalDecl(id=8, name="arena", type_id=14, mutable=True, needs_drop=True, span=span),
+      LocalDecl(
+        id=8, name="arena", type_id=14, mutable=True, needs_drop=True, span=span
+      ),
       LocalDecl(id=9, name="gob", type_id=9, mutable=True, span=span),
       LocalDecl(id=10, name="tu", type_id=20, mutable=True, span=span),
       LocalDecl(id=11, name="dt", type_id=21, mutable=True, span=span),
       LocalDecl(id=12, name="fnv", type_id=7, mutable=True, span=span),
       LocalDecl(id=13, name="mr", type_id=6, mutable=True, span=span),
-      LocalDecl(id=14, name="bref", type_id=22, mutable=False, is_borrowed_local=True, span=span),
+      LocalDecl(
+        id=14,
+        name="bref",
+        type_id=22,
+        mutable=False,
+        is_borrowed_local=True,
+        span=span,
+      ),
       LocalDecl(id=15, name="tag", type_id=0, mutable=True, span=span),
       LocalDecl(id=16, name="df", type_id=2, mutable=True, span=span),
       LocalDecl(id=17, name="flt", type_id=1, mutable=True, span=span),

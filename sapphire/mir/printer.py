@@ -137,6 +137,17 @@ _UNOP_TEXT: dict[UnOp, str] = {
 }
 
 
+_SIMPLE_TYPE_NAMES: dict[type[MirType], str] = {
+  IntType: "int",
+  FloatType: "float",
+  BoolType: "bool",
+  VoidType: "void",
+  StringType: "String",
+  ArenaType: "Arena",
+  RangeType: "Range",
+}
+
+
 class _MirPrinter:
   """Internal formatter keeping symbol lookup tables for one `MirProgram`."""
 
@@ -166,17 +177,10 @@ class _MirPrinter:
     typ = self._get_type(type_id)
     if typ is None:
       return f"<type#{type_id}>"
+    simple = _SIMPLE_TYPE_NAMES.get(type(typ))
+    if simple is not None:
+      return simple
     match typ:
-      case IntType():
-        return "int"
-      case FloatType():
-        return "float"
-      case BoolType():
-        return "bool"
-      case VoidType():
-        return "void"
-      case StringType():
-        return "String"
       case OptionalType(inner=inner):
         return f"{self._format_type(inner)}?"
       case MultiReturnType(types=types):
@@ -184,11 +188,12 @@ class _MirPrinter:
       case FunctionType(params=params, return_type=ret):
         p_str = ", ".join(self._format_type(p) for p in params)
         return f"({p_str}) -> {self._format_type(ret)}"
-      case StructType(def_id=did):
-        return self._type_def_name(did)
-      case ProtoType(def_id=did):
-        return self._type_def_name(did)
-      case EnumType(def_id=did):
+      case (
+        StructType(def_id=did)
+        | ProtoType(def_id=did)
+        | EnumType(def_id=did)
+        | TraitUnionType(def_id=did)
+      ):
         return self._type_def_name(did)
       case ArrayType(elem=elem):
         return f"[{self._format_type(elem)}]"
@@ -196,10 +201,6 @@ class _MirPrinter:
         return f"[{self._format_type(elem)}; {length}]"
       case MapType(key=key, value=val):
         return f"[{self._format_type(key)}: {self._format_type(val)}]"
-      case ArenaType():
-        return "Arena"
-      case RangeType():
-        return "Range"
       case CoroutineType(yield_type=yt):
         return f"Coroutine<{self._format_type(yt)}>"
       case RefType(inner=inner):
@@ -208,13 +209,12 @@ class _MirPrinter:
         return f"SharedRef<{self._format_type(inner)}>"
       case WeakRefType(inner=inner):
         return f"WeakRef<{self._format_type(inner)}>"
-      case TraitUnionType(def_id=did):
-        return self._type_def_name(did)
       case DynamicTraitType(def_id=did):
         return f"Dynamic<{self._type_def_name(did)}>"
       case BorrowType(inner=inner, mutable=mutable):
         prefix = "borrow var" if mutable else "borrow"
         return f"{prefix} {self._format_type(inner)}"
+    return f"<type#{type_id}>"  # pragma: no cover
 
   def _format_const(self, val: ConstValue) -> str:
     match val:
@@ -240,13 +240,17 @@ class _MirPrinter:
   ) -> tuple[str, MirType | None]:
     if isinstance(current_type, (StructType, ProtoType)):
       td = self._type_defs.get(current_type.def_id)
-      if td is not None and isinstance(td.kind, (StructDef, ProtoDef)):
-        if 0 <= index < len(td.kind.fields):
-          fld = td.kind.fields[index]
-          return fld.name, self._get_type(fld.type_id)
-    if isinstance(current_type, MultiReturnType):
-      if 0 <= index < len(current_type.types):
-        return str(index), self._get_type(current_type.types[index])
+      if (
+        td is not None
+        and isinstance(td.kind, (StructDef, ProtoDef))
+        and 0 <= index < len(td.kind.fields)
+      ):
+        fld = td.kind.fields[index]
+        return fld.name, self._get_type(fld.type_id)
+    if isinstance(current_type, MultiReturnType) and 0 <= index < len(
+      current_type.types
+    ):
+      return str(index), self._get_type(current_type.types[index])
     return str(index), None
 
   def _format_lvalue(self, lv: Lvalue, fn: MirFunction) -> str:
@@ -285,15 +289,18 @@ class _MirPrinter:
           next_type: MirType | None = None
           if isinstance(cur_type, TraitUnionType):
             td = self._type_defs.get(cur_type.def_id)
-            if td is not None and isinstance(td.kind, TraitDef):
-              if 0 <= idx < len(td.kind.implementors):
-                impl_id = td.kind.implementors[idx]
-                variant_name = self._type_def_name(impl_id)
-                impl_td = self._type_defs.get(impl_id)
-                if impl_td is not None and isinstance(impl_td.kind, ProtoDef):
-                  next_type = ProtoType(def_id=impl_id)
-                else:
-                  next_type = StructType(def_id=impl_id)
+            if (
+              td is not None
+              and isinstance(td.kind, TraitDef)
+              and 0 <= idx < len(td.kind.implementors)
+            ):
+              impl_id = td.kind.implementors[idx]
+              variant_name = self._type_def_name(impl_id)
+              impl_td = self._type_defs.get(impl_id)
+              if impl_td is not None and isinstance(impl_td.kind, ProtoDef):
+                next_type = ProtoType(def_id=impl_id)
+              else:
+                next_type = StructType(def_id=impl_id)
           text = f"({text} as {variant_name})"
           cur_type = next_type
     return text
@@ -549,9 +556,7 @@ class _MirPrinter:
         if trd.is_arena_safe:
           attrs.append("arena_safe")
         if trd.implementors:
-          impls = ", ".join(
-            self._type_def_name(i) for i in trd.implementors
-          )
+          impls = ", ".join(self._type_def_name(i) for i in trd.implementors)
           attrs.append(f"impls: {impls}")
         attr_str = f" [{', '.join(attrs)}]" if attrs else ""
         lines = [f"trait {td.name}{attr_str} {{"]
@@ -623,8 +628,9 @@ class _MirPrinter:
     for bb in fn.blocks:
       lines.append("")
       lines.append(f"  bb{bb.id}: {{")
-      for stmt in bb.statements:
-        lines.append(f"    {self._format_stmt(stmt, fn)}")
+      lines.extend(
+        f"    {self._format_stmt(stmt, fn)}" for stmt in bb.statements
+      )
       lines.append(f"    {self._format_term(bb.terminator, fn)}")
       lines.append("  }")
 
@@ -642,8 +648,9 @@ class _MirPrinter:
       sections.append(
         "\n".join(self._format_global(g) for g in self._program.globals)
       )
-    for fn in self._program.functions:
-      sections.append("\n".join(self._format_function(fn)))
+    sections.extend(
+      "\n".join(self._format_function(fn)) for fn in self._program.functions
+    )
     return "\n\n".join(sections) + "\n"
 
 

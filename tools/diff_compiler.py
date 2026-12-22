@@ -21,8 +21,9 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 
-_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+_REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 if _REPO_ROOT not in sys.path:
   sys.path.insert(0, _REPO_ROOT)
 
@@ -79,6 +80,81 @@ class ParityFixture:
   name: str
   program: MirProgram
   expect_valid: bool = True
+
+
+def _build_worked_process_blocks() -> tuple[BasicBlock, ...]:
+  """Builds the 6 CFG blocks for the worked `process()` drop-flag example."""
+  return (
+    BasicBlock(
+      id=0,
+      statements=(
+        StartLocalStmt(3),
+        SetDropFlagStmt(flag=6, active=False),
+        StartLocalStmt(4),
+        AssignStmt(
+          Lvalue(4), UseRvalue(ConstOperand(StringConst("log.txt"), type_id=2))
+        ),
+      ),
+      terminator=CallTerm(
+        callee=DirectCallee(0),
+        args=(BorrowOperand(Lvalue(4)),),
+        dest=Lvalue(3),
+        next_block=1,
+      ),
+    ),
+    BasicBlock(
+      id=1,
+      statements=(
+        SetDropFlagStmt(flag=6, active=True),
+        DropStmt(Lvalue(4)),
+        EndLocalStmt(4),
+      ),
+      terminator=SwitchTerm(
+        value=CopyOperand(Lvalue(1)),
+        targets=(SwitchTarget(value=1, target=3),),
+        otherwise=2,
+      ),
+    ),
+    BasicBlock(
+      id=2,
+      statements=(
+        AssignStmt(
+          Lvalue(0), UseRvalue(ConstOperand(IntConst(-1), type_id=0))
+        ),
+        DropStmt(Lvalue(3)),
+        EndLocalStmt(3),
+      ),
+      terminator=ReturnTerm(),
+    ),
+    BasicBlock(
+      id=3,
+      statements=(),
+      terminator=SwitchTerm(
+        value=CopyOperand(Lvalue(2)),
+        targets=(SwitchTarget(value=1, target=4),),
+        otherwise=5,
+      ),
+    ),
+    BasicBlock(
+      id=4,
+      statements=(SetDropFlagStmt(flag=6, active=False), StartLocalStmt(5)),
+      terminator=CallTerm(
+        callee=DirectCallee(1),
+        args=(MoveOperand(Lvalue(3)),),
+        dest=Lvalue(5),
+        next_block=5,
+      ),
+    ),
+    BasicBlock(
+      id=5,
+      statements=(
+        AssignStmt(Lvalue(0), UseRvalue(ConstOperand(IntConst(0), type_id=0))),
+        DropStmt(Lvalue(3), flag=6),
+        EndLocalStmt(3),
+      ),
+      terminator=ReturnTerm(),
+    ),
+  )
 
 
 def _build_worked_process_fixture() -> MirProgram:
@@ -148,85 +224,7 @@ def _build_worked_process_fixture() -> MirProgram:
       LocalDecl(id=5, name=None, type_id=3),
       LocalDecl(id=6, name=None, type_id=1, mutable=True),
     ),
-    blocks=(
-      BasicBlock(
-        id=0,
-        statements=(
-          StartLocalStmt(local=3),
-          SetDropFlagStmt(flag=6, active=False),
-          StartLocalStmt(local=4),
-          AssignStmt(
-            lvalue=Lvalue(local=4),
-            rvalue=UseRvalue(ConstOperand(StringConst("log.txt"), type_id=2)),
-          ),
-        ),
-        terminator=CallTerm(
-          callee=DirectCallee(func_id=0),
-          args=(BorrowOperand(Lvalue(local=4)),),
-          dest=Lvalue(local=3),
-          next_block=1,
-        ),
-      ),
-      BasicBlock(
-        id=1,
-        statements=(
-          SetDropFlagStmt(flag=6, active=True),
-          DropStmt(lvalue=Lvalue(local=4)),
-          EndLocalStmt(local=4),
-        ),
-        terminator=SwitchTerm(
-          value=CopyOperand(Lvalue(local=1)),
-          targets=(SwitchTarget(value=1, target=3),),
-          otherwise=2,
-        ),
-      ),
-      BasicBlock(
-        id=2,
-        statements=(
-          AssignStmt(
-            lvalue=Lvalue(local=0),
-            rvalue=UseRvalue(ConstOperand(IntConst(-1), type_id=0)),
-          ),
-          DropStmt(lvalue=Lvalue(local=3)),
-          EndLocalStmt(local=3),
-        ),
-        terminator=ReturnTerm(),
-      ),
-      BasicBlock(
-        id=3,
-        statements=(),
-        terminator=SwitchTerm(
-          value=CopyOperand(Lvalue(local=2)),
-          targets=(SwitchTarget(value=1, target=4),),
-          otherwise=5,
-        ),
-      ),
-      BasicBlock(
-        id=4,
-        statements=(
-          SetDropFlagStmt(flag=6, active=False),
-          StartLocalStmt(local=5),
-        ),
-        terminator=CallTerm(
-          callee=DirectCallee(func_id=1),
-          args=(MoveOperand(Lvalue(local=3)),),
-          dest=Lvalue(local=5),
-          next_block=5,
-        ),
-      ),
-      BasicBlock(
-        id=5,
-        statements=(
-          AssignStmt(
-            lvalue=Lvalue(local=0),
-            rvalue=UseRvalue(ConstOperand(IntConst(0), type_id=0)),
-          ),
-          DropStmt(lvalue=Lvalue(local=3), flag=6),
-          EndLocalStmt(local=3),
-        ),
-        terminator=ReturnTerm(),
-      ),
-    ),
+    blocks=_build_worked_process_blocks(),
   )
   return MirProgram(
     types=types,
@@ -324,7 +322,8 @@ def resolve_native_binary(
   """Builds (if needed) and returns the path to the `sapphire-native` binary."""
   if binary_override:
     return binary_override
-  manifest = os.path.join(repo_root, "compiler", "Cargo.toml")
+  root_path = Path(repo_root)
+  manifest = str(root_path / "compiler" / "Cargo.toml")
   proc = subprocess.run(
     ["cargo", "build", "--manifest-path", manifest, "-p", "sapphire-native"],
     cwd=repo_root,
@@ -336,7 +335,7 @@ def resolve_native_binary(
       f"Failed to build sapphire-native:\n{proc.stdout}\n{proc.stderr}"
     )
   exe_name = "sapphire-native.exe" if os.name == "nt" else "sapphire-native"
-  return os.path.join(repo_root, "compiler", "target", "debug", exe_name)
+  return str(root_path / "compiler" / "target" / "debug" / exe_name)
 
 
 def _run_native(
@@ -349,6 +348,69 @@ def _run_native(
   )
 
 
+def _check_print_parity(
+  fixture: ParityFixture, native_bin: str, smir_path: str
+) -> list[str]:
+  py_text = print_mir(fixture.program)
+  print_proc = _run_native(native_bin, "print", smir_path)
+  if print_proc.returncode != 0:
+    return [
+      f"{fixture.name}: sapphire-native print failed: "
+      f"{print_proc.stderr.strip()}"
+    ]
+  if print_proc.stdout != py_text:
+    diff = "".join(
+      difflib.unified_diff(
+        py_text.splitlines(keepends=True),
+        print_proc.stdout.splitlines(keepends=True),
+        fromfile=f"python/{fixture.name}.smir",
+        tofile=f"rust/{fixture.name}.smir",
+      )
+    )
+    return [f"{fixture.name}: Python vs Rust MIR text mismatch:\n{diff}"]
+  return []
+
+
+def _check_roundtrip_parity(
+  fixture: ParityFixture, native_bin: str, smir_path: str
+) -> list[str]:
+  rt_proc = _run_native(native_bin, "roundtrip", smir_path)
+  if rt_proc.returncode != 0:
+    return [
+      f"{fixture.name}: sapphire-native roundtrip failed: "
+      f"{rt_proc.stderr.strip()}"
+    ]
+  try:
+    reloaded = loads_mir_json(rt_proc.stdout)
+  except Exception as exc:
+    return [
+      f"{fixture.name}: Python failed to parse Rust roundtrip JSON: {exc}"
+    ]
+  if reloaded != fixture.program:
+    return [
+      f"{fixture.name}: Python -> Rust -> Python MIR roundtrip "
+      "altered MirProgram equality"
+    ]
+  return []
+
+
+def _check_emit_ll_parity(
+  fixture: ParityFixture, native_bin: str, smir_path: str
+) -> list[str]:
+  ll_proc = _run_native(native_bin, "emit-ll", smir_path)
+  if ll_proc.returncode != 0:
+    return [
+      f"{fixture.name}: sapphire-native emit-ll failed: "
+      f"{ll_proc.stderr.strip()}"
+    ]
+  expected_header = f'sapphire_mir_version = "{fixture.program.schema_version}"'
+  if expected_header not in ll_proc.stdout:
+    return [
+      f"{fixture.name}: emit-ll output missing sapphire_mir_version header"
+    ]
+  return []
+
+
 def check_fixture(fixture: ParityFixture, native_bin: str) -> list[str]:
   """Runs all Phase 0 parity checks for a single *fixture*.
 
@@ -359,9 +421,9 @@ def check_fixture(fixture: ParityFixture, native_bin: str) -> list[str]:
   json_text = dumps_mir_json(fixture.program)
 
   with tempfile.TemporaryDirectory() as tmpdir:
-    smir_path = os.path.join(tmpdir, f"{fixture.name}.smir.json")
-    with open(smir_path, "w", encoding="utf-8") as fh:
-      fh.write(json_text)
+    smir_file = Path(tmpdir) / f"{fixture.name}.smir.json"
+    smir_file.write_text(json_text, encoding="utf-8")
+    smir_path = str(smir_file)
 
     verify_proc = _run_native(native_bin, "verify", smir_path)
 
@@ -386,61 +448,9 @@ def check_fixture(fixture: ParityFixture, native_bin: str) -> list[str]:
         f"{verify_proc.stderr.strip()}"
       )
 
-    # Byte-for-byte textual MIR parity.
-    py_text = print_mir(fixture.program)
-    print_proc = _run_native(native_bin, "print", smir_path)
-    if print_proc.returncode != 0:
-      failures.append(
-        f"{fixture.name}: sapphire-native print failed: "
-        f"{print_proc.stderr.strip()}"
-      )
-    elif print_proc.stdout != py_text:
-      diff = "".join(
-        difflib.unified_diff(
-          py_text.splitlines(keepends=True),
-          print_proc.stdout.splitlines(keepends=True),
-          fromfile=f"python/{fixture.name}.smir",
-          tofile=f"rust/{fixture.name}.smir",
-        )
-      )
-      failures.append(
-        f"{fixture.name}: Python vs Rust MIR text mismatch:\n{diff}"
-      )
-
-    # JSON round-trip parity: Python -> JSON -> Rust -> JSON -> Python.
-    rt_proc = _run_native(native_bin, "roundtrip", smir_path)
-    if rt_proc.returncode != 0:
-      failures.append(
-        f"{fixture.name}: sapphire-native roundtrip failed: "
-        f"{rt_proc.stderr.strip()}"
-      )
-    else:
-      try:
-        reloaded = loads_mir_json(rt_proc.stdout)
-      except Exception as exc:
-        failures.append(
-          f"{fixture.name}: Python failed to parse Rust roundtrip JSON: {exc}"
-        )
-      else:
-        if reloaded != fixture.program:
-          failures.append(
-            f"{fixture.name}: Python -> Rust -> Python MIR roundtrip "
-            "altered MirProgram equality"
-          )
-
-    # Phase 0 LLVM skeleton emission check.
-    ll_proc = _run_native(native_bin, "emit-ll", smir_path)
-    if ll_proc.returncode != 0:
-      failures.append(
-        f"{fixture.name}: sapphire-native emit-ll failed: "
-        f"{ll_proc.stderr.strip()}"
-      )
-    elif f'sapphire_mir_version = "{fixture.program.schema_version}"' not in (
-      ll_proc.stdout
-    ):
-      failures.append(
-        f"{fixture.name}: emit-ll output missing sapphire_mir_version header"
-      )
+    failures.extend(_check_print_parity(fixture, native_bin, smir_path))
+    failures.extend(_check_roundtrip_parity(fixture, native_bin, smir_path))
+    failures.extend(_check_emit_ll_parity(fixture, native_bin, smir_path))
 
   return failures
 

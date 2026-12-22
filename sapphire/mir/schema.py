@@ -659,11 +659,7 @@ class BorrowVarOperand:
 
 
 Operand = (
-  CopyOperand
-  | MoveOperand
-  | ConstOperand
-  | BorrowOperand
-  | BorrowVarOperand
+  CopyOperand | MoveOperand | ConstOperand | BorrowOperand | BorrowVarOperand
 )
 
 

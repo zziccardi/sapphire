@@ -148,70 +148,93 @@ def _span_from_dict(data: dict[str, Any]) -> MirSpan:
   )
 
 
+_UNIT_TYPE_TO_KIND: dict[type[MirType], str] = {
+  IntType: "Int",
+  FloatType: "Float",
+  BoolType: "Bool",
+  VoidType: "Void",
+  StringType: "String",
+  ArenaType: "Arena",
+  RangeType: "Range",
+}
+_UNIT_TYPE_FROM_KIND: dict[str, Any] = {
+  "Int": IntType,
+  "Float": FloatType,
+  "Bool": BoolType,
+  "Void": VoidType,
+  "String": StringType,
+  "Arena": ArenaType,
+  "Range": RangeType,
+}
+
+_INNER_TYPE_TO_KIND: dict[type[MirType], str] = {
+  OptionalType: "Optional",
+  RefType: "Ref",
+  SharedRefType: "SharedRef",
+  WeakRefType: "WeakRef",
+}
+_INNER_TYPE_FROM_KIND: dict[str, Any] = {
+  "Optional": OptionalType,
+  "Ref": RefType,
+  "SharedRef": SharedRefType,
+  "WeakRef": WeakRefType,
+}
+
+_DEF_ID_TYPE_TO_KIND: dict[type[MirType], str] = {
+  StructType: "Struct",
+  ProtoType: "Proto",
+  EnumType: "Enum",
+  TraitUnionType: "TraitUnion",
+  DynamicTraitType: "DynamicTrait",
+}
+_DEF_ID_TYPE_FROM_KIND: dict[str, Any] = {
+  "Struct": StructType,
+  "Proto": ProtoType,
+  "Enum": EnumType,
+  "TraitUnion": TraitUnionType,
+  "DynamicTrait": DynamicTraitType,
+}
+
+
 def _type_to_dict(typ: MirType) -> dict[str, Any]:
+  # Fast-path unit, single-inner, and def_id types via lookup tables so the
+  # tag mapping stays synchronized with Rust's `#[serde(tag = "kind")]` enum.
+  unit_kind = _UNIT_TYPE_TO_KIND.get(type(typ))
+  if unit_kind is not None:
+    return {"kind": unit_kind}
+  if isinstance(typ, (OptionalType, RefType, SharedRefType, WeakRefType)):
+    return {"kind": _INNER_TYPE_TO_KIND[type(typ)], "inner": typ.inner}
+  if isinstance(
+    typ, (StructType, ProtoType, EnumType, TraitUnionType, DynamicTraitType)
+  ):
+    return {"kind": _DEF_ID_TYPE_TO_KIND[type(typ)], "def_id": typ.def_id}
+
   match typ:
-    case IntType():
-      return {"kind": "Int"}
-    case FloatType():
-      return {"kind": "Float"}
-    case BoolType():
-      return {"kind": "Bool"}
-    case VoidType():
-      return {"kind": "Void"}
-    case StringType():
-      return {"kind": "String"}
-    case OptionalType(inner=inner):
-      return {"kind": "Optional", "inner": inner}
     case MultiReturnType(types=types):
       return {"kind": "MultiReturn", "types": list(types)}
     case FunctionType(params=params, return_type=ret):
       return {"kind": "Function", "params": list(params), "return_type": ret}
-    case StructType(def_id=def_id):
-      return {"kind": "Struct", "def_id": def_id}
-    case ProtoType(def_id=def_id):
-      return {"kind": "Proto", "def_id": def_id}
-    case EnumType(def_id=def_id):
-      return {"kind": "Enum", "def_id": def_id}
     case ArrayType(elem=elem):
       return {"kind": "Array", "elem": elem}
     case FixedArrayType(elem=elem, length=length):
       return {"kind": "FixedArray", "elem": elem, "length": length}
     case MapType(key=key, value=value):
       return {"kind": "Map", "key": key, "value": value}
-    case ArenaType():
-      return {"kind": "Arena"}
-    case RangeType():
-      return {"kind": "Range"}
     case CoroutineType(coroutine_id=cid, yield_type=yt):
       return {"kind": "Coroutine", "coroutine_id": cid, "yield_type": yt}
-    case RefType(inner=inner):
-      return {"kind": "Ref", "inner": inner}
-    case SharedRefType(inner=inner):
-      return {"kind": "SharedRef", "inner": inner}
-    case WeakRefType(inner=inner):
-      return {"kind": "WeakRef", "inner": inner}
-    case TraitUnionType(def_id=def_id):
-      return {"kind": "TraitUnion", "def_id": def_id}
-    case DynamicTraitType(def_id=def_id):
-      return {"kind": "DynamicTrait", "def_id": def_id}
     case BorrowType(inner=inner, mutable=mutable):
       return {"kind": "Borrow", "inner": inner, "mutable": mutable}
+  raise ValueError(f"Unsupported MirType: {typ!r}")  # pragma: no cover
 
 
 def _type_from_dict(data: dict[str, Any]) -> MirType:
   kind = data["kind"]
-  if kind == "Int":
-    return IntType()
-  if kind == "Float":
-    return FloatType()
-  if kind == "Bool":
-    return BoolType()
-  if kind == "Void":
-    return VoidType()
-  if kind == "String":
-    return StringType()
-  if kind == "Optional":
-    return OptionalType(inner=int(data["inner"]))
+  if kind in _UNIT_TYPE_FROM_KIND:
+    return _UNIT_TYPE_FROM_KIND[kind]()
+  if kind in _INNER_TYPE_FROM_KIND:
+    return _INNER_TYPE_FROM_KIND[kind](inner=int(data["inner"]))
+  if kind in _DEF_ID_TYPE_FROM_KIND:
+    return _DEF_ID_TYPE_FROM_KIND[kind](def_id=int(data["def_id"]))
   if kind == "MultiReturn":
     return MultiReturnType(types=tuple(int(t) for t in data["types"]))
   if kind == "Function":
@@ -219,37 +242,17 @@ def _type_from_dict(data: dict[str, Any]) -> MirType:
       params=tuple(int(p) for p in data["params"]),
       return_type=int(data["return_type"]),
     )
-  if kind == "Struct":
-    return StructType(def_id=int(data["def_id"]))
-  if kind == "Proto":
-    return ProtoType(def_id=int(data["def_id"]))
-  if kind == "Enum":
-    return EnumType(def_id=int(data["def_id"]))
   if kind == "Array":
     return ArrayType(elem=int(data["elem"]))
   if kind == "FixedArray":
     return FixedArrayType(elem=int(data["elem"]), length=int(data["length"]))
   if kind == "Map":
     return MapType(key=int(data["key"]), value=int(data["value"]))
-  if kind == "Arena":
-    return ArenaType()
-  if kind == "Range":
-    return RangeType()
   if kind == "Coroutine":
     return CoroutineType(
       coroutine_id=int(data["coroutine_id"]),
       yield_type=int(data["yield_type"]),
     )
-  if kind == "Ref":
-    return RefType(inner=int(data["inner"]))
-  if kind == "SharedRef":
-    return SharedRefType(inner=int(data["inner"]))
-  if kind == "WeakRef":
-    return WeakRefType(inner=int(data["inner"]))
-  if kind == "TraitUnion":
-    return TraitUnionType(def_id=int(data["def_id"]))
-  if kind == "DynamicTrait":
-    return DynamicTraitType(def_id=int(data["def_id"]))
   if kind == "Borrow":
     return BorrowType(inner=int(data["inner"]), mutable=bool(data["mutable"]))
   raise ValueError(f"Unknown MirType kind: {kind!r}")
@@ -395,9 +398,7 @@ def _typedef_kind_from_dict(data: dict[str, Any]) -> TypeDefKind:
     return EnumDef(
       is_string_backed=bool(data["is_string_backed"]),
       variants=tuple(
-        EnumVariantDef(
-          name=str(v["name"]), value=_const_from_dict(v["value"])
-        )
+        EnumVariantDef(name=str(v["name"]), value=_const_from_dict(v["value"]))
         for v in data["variants"]
       ),
     )
@@ -573,6 +574,7 @@ def _agg_kind_from_dict(data: dict[str, Any]) -> AggregateKind:
 
 
 def _rvalue_to_dict(rv: Rvalue) -> dict[str, Any]:
+  # Tag names and field keys mirror Rust `Rvalue` (`#[serde(tag = "kind")]`).
   match rv:
     case UseRvalue(operand=op):
       return {"kind": "Use", "operand": _operand_to_dict(op)}
@@ -641,6 +643,7 @@ def _rvalue_to_dict(rv: Rvalue) -> dict[str, Any]:
 
 
 def _rvalue_from_dict(data: dict[str, Any]) -> Rvalue:
+  # Keep branch order aligned with `_rvalue_to_dict` for 1:1 round-trip parity.
   kind = data["kind"]
   if kind == "Use":
     return UseRvalue(operand=_operand_from_dict(data["operand"]))
@@ -808,9 +811,7 @@ def _term_to_dict(term: Terminator) -> dict[str, Any]:
       return {
         "kind": "Switch",
         "value": _operand_to_dict(val),
-        "targets": [
-          {"value": st.value, "target": st.target} for st in targets
-        ],
+        "targets": [{"value": st.value, "target": st.target} for st in targets],
         "otherwise": other,
       }
     case CallTerm(callee=c, args=args, dest=dest, next_block=nxt, span=span):
@@ -880,6 +881,68 @@ def _term_from_dict(data: dict[str, Any]) -> Terminator:
   raise ValueError(f"Unknown Terminator kind: {kind!r}")
 
 
+def _function_to_dict(fn: MirFunction) -> dict[str, Any]:
+  return {
+    "id": fn.id,
+    "name": fn.name,
+    "kind": _func_kind_to_dict(fn.kind),
+    "params": list(fn.params),
+    "return_type": fn.return_type,
+    "locals": [
+      {
+        "id": loc.id,
+        "name": loc.name,
+        "type_id": loc.type_id,
+        "mutable": loc.mutable,
+        "is_borrowed_local": loc.is_borrowed_local,
+        "needs_drop": loc.needs_drop,
+        "span": _span_to_dict(loc.span),
+      }
+      for loc in fn.locals
+    ],
+    "blocks": [
+      {
+        "id": bb.id,
+        "statements": [_stmt_to_dict(s) for s in bb.statements],
+        "terminator": _term_to_dict(bb.terminator),
+      }
+      for bb in fn.blocks
+    ],
+    "span": _span_to_dict(fn.span),
+  }
+
+
+def _function_from_dict(fn: dict[str, Any]) -> MirFunction:
+  return MirFunction(
+    id=int(fn["id"]),
+    name=str(fn["name"]),
+    kind=_func_kind_from_dict(fn["kind"]),
+    params=tuple(int(p) for p in fn["params"]),
+    return_type=int(fn["return_type"]),
+    locals=tuple(
+      LocalDecl(
+        id=int(loc["id"]),
+        name=str(loc["name"]) if loc["name"] is not None else None,
+        type_id=int(loc["type_id"]),
+        mutable=bool(loc["mutable"]),
+        is_borrowed_local=bool(loc["is_borrowed_local"]),
+        needs_drop=bool(loc["needs_drop"]),
+        span=_span_from_dict(loc["span"]),
+      )
+      for loc in fn["locals"]
+    ),
+    blocks=tuple(
+      BasicBlock(
+        id=int(bb["id"]),
+        statements=tuple(_stmt_from_dict(s) for s in bb["statements"]),
+        terminator=_term_from_dict(bb["terminator"]),
+      )
+      for bb in fn["blocks"]
+    ),
+    span=_span_from_dict(fn["span"]),
+  )
+
+
 def program_to_dict(program: MirProgram) -> dict[str, Any]:
   """Converts a `MirProgram` into a JSON-serializable dictionary."""
   return {
@@ -907,37 +970,7 @@ def program_to_dict(program: MirProgram) -> dict[str, Any]:
       for g in program.globals
     ],
     "init_globals": program.init_globals,
-    "functions": [
-      {
-        "id": fn.id,
-        "name": fn.name,
-        "kind": _func_kind_to_dict(fn.kind),
-        "params": list(fn.params),
-        "return_type": fn.return_type,
-        "locals": [
-          {
-            "id": loc.id,
-            "name": loc.name,
-            "type_id": loc.type_id,
-            "mutable": loc.mutable,
-            "is_borrowed_local": loc.is_borrowed_local,
-            "needs_drop": loc.needs_drop,
-            "span": _span_to_dict(loc.span),
-          }
-          for loc in fn.locals
-        ],
-        "blocks": [
-          {
-            "id": bb.id,
-            "statements": [_stmt_to_dict(s) for s in bb.statements],
-            "terminator": _term_to_dict(bb.terminator),
-          }
-          for bb in fn.blocks
-        ],
-        "span": _span_to_dict(fn.span),
-      }
-      for fn in program.functions
-    ],
+    "functions": [_function_to_dict(fn) for fn in program.functions],
     "entry_point": program.entry_point,
   }
 
@@ -973,37 +1006,7 @@ def program_from_dict(data: dict[str, Any]) -> MirProgram:
     init_globals=(
       int(data["init_globals"]) if data["init_globals"] is not None else None
     ),
-    functions=tuple(
-      MirFunction(
-        id=int(fn["id"]),
-        name=str(fn["name"]),
-        kind=_func_kind_from_dict(fn["kind"]),
-        params=tuple(int(p) for p in fn["params"]),
-        return_type=int(fn["return_type"]),
-        locals=tuple(
-          LocalDecl(
-            id=int(loc["id"]),
-            name=str(loc["name"]) if loc["name"] is not None else None,
-            type_id=int(loc["type_id"]),
-            mutable=bool(loc["mutable"]),
-            is_borrowed_local=bool(loc["is_borrowed_local"]),
-            needs_drop=bool(loc["needs_drop"]),
-            span=_span_from_dict(loc["span"]),
-          )
-          for loc in fn["locals"]
-        ),
-        blocks=tuple(
-          BasicBlock(
-            id=int(bb["id"]),
-            statements=tuple(_stmt_from_dict(s) for s in bb["statements"]),
-            terminator=_term_from_dict(bb["terminator"]),
-          )
-          for bb in fn["blocks"]
-        ),
-        span=_span_from_dict(fn["span"]),
-      )
-      for fn in data["functions"]
-    ),
+    functions=tuple(_function_from_dict(fn) for fn in data["functions"]),
     entry_point=(
       int(data["entry_point"]) if data["entry_point"] is not None else None
     ),

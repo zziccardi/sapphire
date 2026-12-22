@@ -91,7 +91,9 @@ class MirVerifierTest(unittest.TestCase):
     bad_fmt = verify_mir(MirProgram(schema_version="v1"))
     self.assertTrue(any("invalid SemVer" in e for e in bad_fmt))
     bad_major = verify_mir(MirProgram(schema_version="2.0.0"))
-    self.assertTrue(any("incompatible schema_version major" in e for e in bad_major))
+    self.assertTrue(
+      any("incompatible schema_version major" in e for e in bad_major)
+    )
     # Compatible minor bump passes cleanly
     self.assertEqual(verify_mir(MirProgram(schema_version="0.2.0")), [])
 

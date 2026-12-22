@@ -479,14 +479,14 @@ def dump_mir_command(args):
   from sapphire.mir.verifier import MirVerificationError, assert_valid_mir
 
   source_file = args.source
-  if not os.path.exists(source_file):
+  source_path = Path(source_file)
+  if not source_path.exists():
     print(f"Error: File '{source_file}' not found.", file=sys.stderr)
     sys.exit(1)
 
   if source_file.endswith(".smir.json"):
     try:
-      with open(source_file, encoding="utf-8") as f:
-        program = loads_mir_json(f.read())
+      program = loads_mir_json(source_path.read_text(encoding="utf-8"))
       assert_valid_mir(program)
     except (OSError, ValueError, KeyError, MirVerificationError) as e:
       print(f"Error: {e}", file=sys.stderr)

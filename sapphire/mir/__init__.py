@@ -139,6 +139,8 @@ from sapphire.mir.verifier import (
 )
 
 __all__ = [
+  "KNOWN_INTRINSICS",
+  "MIR_SCHEMA_VERSION",
   "AggregateKind",
   "AggregateRvalue",
   "ArenaRegisterStmt",
@@ -193,10 +195,8 @@ __all__ = [
   "IntConst",
   "IntType",
   "IntrinsicCallee",
-  "KNOWN_INTRINSICS",
   "LocalDecl",
   "Lvalue",
-  "MIR_SCHEMA_VERSION",
   "MakeClosureRvalue",
   "MakeDynamicTraitRvalue",
   "MakeTraitUnionRvalue",
