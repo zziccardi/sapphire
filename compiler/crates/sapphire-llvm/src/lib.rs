@@ -8,9 +8,11 @@
 
 mod codegen;
 pub mod emitter;
+pub mod error;
 mod test_harness;
 
 pub use emitter::{IrEmitter, TextLlvmEmitter};
+pub use error::LlvmCodegenError;
 
 #[cfg(test)]
 #[path = "lib_test.rs"]

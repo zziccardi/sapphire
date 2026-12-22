@@ -51,7 +51,9 @@ fn run_emit_ll(args: &[String]) -> Result<String, String> {
         target_triple: None,
         emit_test_harness: emit_test,
     };
-    emitter.emit_module(&program, &path)
+    emitter
+        .emit_module(&program, &path)
+        .map_err(|error| error.to_string())
 }
 
 fn run_build(args: &[String]) -> Result<String, String> {
@@ -115,7 +117,9 @@ fn run_build(args: &[String]) -> Result<String, String> {
         target_triple: None,
         emit_test_harness: emit_test,
     };
-    let ir = emitter.emit_module(&program, &input)?;
+    let ir = emitter
+        .emit_module(&program, &input)
+        .map_err(|error| error.to_string())?;
 
     let (ll_path, remove_temp) = if let Some(p) = emit_ll_path {
         (PathBuf::from(p), false)

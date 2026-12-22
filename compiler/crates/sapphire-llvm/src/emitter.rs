@@ -12,12 +12,17 @@ use sapphire_mir::{
 };
 
 use crate::codegen::emit_function;
+use crate::error::LlvmCodegenError;
 use crate::test_harness::{emit_entry_main, emit_test_harness};
 
 /// Backend abstraction lowering a verified `MirProgram` into LLVM IR text.
 pub trait IrEmitter {
     /// Emits an LLVM 18 module header and lowered definitions for `program`.
-    fn emit_module(&self, program: &MirProgram, module_name: &str) -> Result<String, String>;
+    fn emit_module(
+        &self,
+        program: &MirProgram,
+        module_name: &str,
+    ) -> Result<String, LlvmCodegenError>;
 }
 
 /// Textual LLVM 18 IR emitter (opaque pointers, scalar & control-flow codegen).
@@ -30,7 +35,11 @@ pub struct TextLlvmEmitter {
 }
 
 impl IrEmitter for TextLlvmEmitter {
-    fn emit_module(&self, program: &MirProgram, module_name: &str) -> Result<String, String> {
+    fn emit_module(
+        &self,
+        program: &MirProgram,
+        module_name: &str,
+    ) -> Result<String, LlvmCodegenError> {
         let mut header = format!(
             "; ModuleID = \"{module_name}\"\n; sapphire_mir_version = \"{}\"\n",
             program.schema_version
@@ -82,18 +91,18 @@ impl StringPool {
         Self::default()
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub(crate) const fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
     /// Interns `text` as a NUL-terminated private global and returns its `@name`.
     pub(crate) fn intern(&mut self, text: &str) -> String {
-        if let Some(&idx) = self.index.get(text) {
-            return self.entries[idx].0.clone();
+        if let Some(&entry_index) = self.index.get(text) {
+            return self.entries[entry_index].0.clone();
         }
-        let idx = self.entries.len();
-        let name = format!("@.str.{idx}");
-        self.index.insert(text.to_string(), idx);
+        let entry_index = self.entries.len();
+        let name = format!("@.str.{entry_index}");
+        self.index.insert(text.to_string(), entry_index);
         self.entries.push((name.clone(), text.to_string()));
         name
     }
@@ -145,16 +154,22 @@ pub(crate) fn global_symbol(global: &MirGlobal) -> String {
 }
 
 /// Formats an IEEE-754 `f64` as an exact LLVM hex double constant (`0x...`).
+///
+/// Emitting the raw 64-bit IEEE-754 bit pattern guarantees bit-exact fidelity
+/// for `-0.0`, subnormals, and edge constants without decimal rounding drift.
 pub(crate) fn llvm_float_hex(value: f64) -> String {
     format!("0x{:016X}", value.to_bits())
 }
 
 /// Maps a MIR type to its LLVM SSA value type (`Bool` is `i1`).
-pub(crate) fn llvm_ssa_type(program: &MirProgram, type_id: TypeId) -> Result<String, String> {
+pub(crate) fn llvm_ssa_type(
+    program: &MirProgram,
+    type_id: TypeId,
+) -> Result<String, LlvmCodegenError> {
     let mir_type = program
         .types
         .get(type_id as usize)
-        .ok_or_else(|| format!("invalid TypeId {type_id}"))?;
+        .ok_or_else(|| LlvmCodegenError::InvalidMirRef(format!("invalid TypeId {type_id}")))?;
     match mir_type {
         MirType::Int | MirType::Enum { .. } => Ok("i64".to_string()),
         MirType::Float => Ok("double".to_string()),
@@ -167,18 +182,24 @@ pub(crate) fn llvm_ssa_type(program: &MirProgram, type_id: TypeId) -> Result<Str
             }
             Ok(format!("{{ {} }}", parts.join(", ")))
         }
-        other => Err(format!(
+        other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
             "MIR type {other:?} is not supported by Phase 1B LLVM codegen"
-        )),
+        ))),
     }
 }
 
 /// Maps a MIR type to its LLVM in-memory storage type (`Bool` is stored as `i8`).
-pub(crate) fn llvm_mem_type(program: &MirProgram, type_id: TypeId) -> Result<String, String> {
+///
+/// LLVM SSA comparisons produce `i1`, but byte-addressable storage in stack
+/// slots, globals, and aggregates uses `i8` for stable C-ABI layout.
+pub(crate) fn llvm_mem_type(
+    program: &MirProgram,
+    type_id: TypeId,
+) -> Result<String, LlvmCodegenError> {
     let mir_type = program
         .types
         .get(type_id as usize)
-        .ok_or_else(|| format!("invalid TypeId {type_id}"))?;
+        .ok_or_else(|| LlvmCodegenError::InvalidMirRef(format!("invalid TypeId {type_id}")))?;
     match mir_type {
         MirType::Bool => Ok("i8".to_string()),
         _ => llvm_ssa_type(program, type_id),
@@ -190,21 +211,23 @@ pub(crate) fn resolve_enum_int_value(
     program: &MirProgram,
     def_id: u32,
     variant: &str,
-) -> Result<i64, String> {
+) -> Result<i64, LlvmCodegenError> {
     let type_def = program
         .type_defs
         .iter()
         .find(|entry| entry.id == def_id)
-        .ok_or_else(|| format!("invalid enum TypeDefId {def_id}"))?;
+        .ok_or_else(|| {
+            LlvmCodegenError::InvalidMirRef(format!("invalid enum TypeDefId {def_id}"))
+        })?;
     let TypeDefKind::Enum {
         is_string_backed: false,
         variants,
     } = &type_def.kind
     else {
-        return Err(format!(
+        return Err(LlvmCodegenError::UnsupportedConstruct(format!(
             "type '{}' is not an int-backed enum",
             type_def.name
-        ));
+        )));
     };
     for variant_def in variants {
         if variant_def.name == variant {
@@ -213,13 +236,15 @@ pub(crate) fn resolve_enum_int_value(
             }
         }
     }
-    Err(format!(
+    Err(LlvmCodegenError::InvalidMirRef(format!(
         "unknown variant '{variant}' on enum '{}'",
         type_def.name
-    ))
+    )))
 }
 
 fn emit_runtime_decls(out: &mut String, pool: &mut StringPool) {
+    // Use POSIX `dprintf(2, ...)` rather than `fprintf(stderr, ...)` so the
+    // generated IR stays portable across glibc (`stderr`) and macOS (`__stderrp`).
     let panic_format = pool.intern("Sapphire panic: %s\n");
     out.push_str("declare i32 @printf(ptr, ...)\n");
     out.push_str("declare i32 @dprintf(i32, ptr, ...)\n");
@@ -236,7 +261,7 @@ fn emit_runtime_decls(out: &mut String, pool: &mut StringPool) {
     out.push_str("}\n\n");
 }
 
-fn emit_globals(program: &MirProgram, out: &mut String) -> Result<(), String> {
+fn emit_globals(program: &MirProgram, out: &mut String) -> Result<(), LlvmCodegenError> {
     if program.globals.is_empty() {
         return Ok(());
     }
@@ -263,9 +288,9 @@ fn emit_globals(program: &MirProgram, out: &mut String) -> Result<(), String> {
                 resolve_enum_int_value(program, *def_id, variant)?.to_string()
             }
             Some(other) => {
-                return Err(format!(
+                return Err(LlvmCodegenError::UnsupportedConstruct(format!(
                     "global initializer {other:?} is not supported in Phase 1B"
-                ));
+                )));
             }
         };
         let _ = writeln!(out, "{symbol} = {linkage} {mem_type} {init_str}");
