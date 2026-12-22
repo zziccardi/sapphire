@@ -30,12 +30,13 @@ For full syntax, types, and Love2D bindings, consult the `sapphire-lang` skill (
 ## 3. Repository & Documentation Map
 
 * `grammar/Sapphire.g4` — ANTLR4 grammar specification.
-* `sapphire/` — Compiler, AST, semantic analyzer, transpilers, CLI, and LSP (see `sapphire/AGENTS.md` and [`docs/compiler.md`](docs/compiler.md)).
+* `sapphire/` — Compiler, AST, semantic analyzer, MIR bridge, transpilers, CLI, and LSP (see `sapphire/AGENTS.md` and [`docs/compiler.md`](docs/compiler.md)).
+* `compiler/` — Rust MIR passes, LLVM backend, and native runtime (`sapphire-runtime`) workspace (see `compiler/AGENTS.md` and [`docs/mir_design.md`](docs/mir_design.md)).
 * `sapphire/lib/` — Sapphire standard library (`sapphire/lib/std/`) and Love2D bindings (`sapphire/lib/love2d/`).
 * `samples/` & `testing/` — Sample programs (see [`samples/AGENTS.md`](samples/AGENTS.md)) and cross-backend E2E tests.
-* `docs/` — Language docs (see [`docs/README.md`](docs/README.md), [`SPEC.md`](docs/SPEC.md), [`design.md`](docs/design.md), [`ownership.md`](docs/ownership.md), [`quickstart.md`](docs/quickstart.md), [`style_guide.md`](docs/style_guide.md), [`development.md`](docs/development.md), [`builtins.md`](docs/builtins.md), [`stdlib.md`](docs/stdlib.md), [`host_interop.md`](docs/host_interop.md), [`testing.md`](docs/testing.md), [`roadmap.md`](docs/roadmap.md), [`proposals.md`](docs/proposals.md), [`ai_agents.md`](docs/ai_agents.md), `*_comparison.md`, and [`docs/AGENTS.md`](docs/AGENTS.md)).
+* `docs/` — Language docs (see [`docs/README.md`](docs/README.md), [`SPEC.md`](docs/SPEC.md), [`design.md`](docs/design.md), [`ownership.md`](docs/ownership.md), [`quickstart.md`](docs/quickstart.md), [`style_guide.md`](docs/style_guide.md), [`development.md`](docs/development.md), [`builtins.md`](docs/builtins.md), [`stdlib.md`](docs/stdlib.md), [`host_interop.md`](docs/host_interop.md), [`testing.md`](docs/testing.md), [`compiler.md`](docs/compiler.md), [`mir_design.md`](docs/mir_design.md), [`roadmap.md`](docs/roadmap.md), [`proposals.md`](docs/proposals.md), [`ai_agents.md`](docs/ai_agents.md), `*_comparison.md`, and [`docs/AGENTS.md`](docs/AGENTS.md)).
 * `web/` — Astro documentation & playground site ([`web/AGENTS.md`](web/AGENTS.md)).
-* `.agents/skills/` — On-demand agent skills: `sapphire-lang` (writing `.sp` code), `sapphire-compiler-feature` (end-to-end compiler/grammar/stdlib checklist), `sapphire-luajit-perf` (LuaJIT profiling and hot-path codegen invariants), `sapphire-lsp` (LSP and VS Code extension), and `sapphire-web` (Astro site and Pyodide playground).
+* `.agents/skills/` — On-demand agent skills: `sapphire-lang` (writing `.sp` code), `sapphire-compiler-feature` (end-to-end compiler/grammar/stdlib checklist), `sapphire-rust-compiler` (Rust MIR/LLVM/runtime workspace conventions and parity workflow), `sapphire-luajit-perf` (LuaJIT profiling and hot-path codegen invariants), `sapphire-lsp` (LSP and VS Code extension), and `sapphire-web` (Astro site and Pyodide playground).
 
 ## 4. Essential Commands
 
@@ -71,9 +72,10 @@ pipenv run sapphire samples/overview.sp -t lua
 * **Test coverage before refactoring**: Before refactoring code, verify that existing tests sufficiently cover the affected behavior (and add missing unit/integration tests or pin deterministic baselines first) so refactors are validated safely.
 * **Preserve documentation & comments**: Do not delete or mangle docstrings,
   inline architectural comments, or existing specs. Update `docs/SPEC.md`,
-  `docs/ownership.md`, `docs/compiler.md`, or `docs/builtins.md` when modifying
-  language semantics or built-ins, and record deferred or rejected language
-  features in `docs/proposals.md` (summary table + dedicated subsection).
+  `docs/ownership.md`, `docs/compiler.md`, `docs/mir_design.md`, or
+  `docs/builtins.md` when modifying language semantics or built-ins, and record
+  deferred or rejected language features in `docs/proposals.md` (summary table +
+  dedicated subsection).
 * **Markdown conventions**: Keep lines ≤ 80 characters (except links and
   `docs/releases/*.md`, where unwrapped paragraphs and bullets avoid hard
   `<br>` breaks on GitHub Releases), use sentence case for headings, avoid

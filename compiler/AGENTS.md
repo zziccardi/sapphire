@@ -1,0 +1,56 @@
+# Rust Compiler Workspace Guidelines (`compiler/`)
+
+These rules supplement the root `AGENTS.md` when working on the Rust MIR,
+LLVM backend, native runtime, and future frontend crates in `compiler/`.
+
+For detailed phase checklists and parity workflows, load the
+`sapphire-rust-compiler` skill
+(`.agents/skills/sapphire-rust-compiler/SKILL.md`) and consult
+[`docs/mir_design.md`](../docs/mir_design.md).
+
+## 1. Crate Boundaries & Safety Rules
+
+* **Workspace layout**: Standard Cargo `src/` layout inside every crate under
+  `compiler/crates/sapphire-*`.
+* **`#![forbid(unsafe_code)]`**: Mandatory at crate root (`src/lib.rs`) for all
+  pure compiler crates (`sapphire-mir`, `sapphire-mir-passes`,
+  `sapphire-parser`, `sapphire-semantics`, `sapphire-frontend-mir`).
+* **Isolate `unsafe` to `sapphire-runtime`**: Only `sapphire-runtime` (C-ABI
+  FFI, bump `SpArena`, `SpProto`, CoW buffers, smart-ref control blocks) may
+  use `unsafe`. Every `unsafe` block must carry a concise `// SAFETY:` comment
+  explaining the upheld invariants, and pure-Rust runtime data structures must
+  pass `cargo miri test -p sapphire-runtime`.
+* **MIR contract**: Keep Rust `sapphire-mir` IR definitions, SemVer checks
+  (`MIR_SCHEMA_VERSION`), JSON serialization, canonical Sapphire-aligned
+  printer, and verifier strictly synchronized with Python's `sapphire/mir/`.
+
+## 2. Rust Code Quality & Style Standards
+
+* **Google Rust Style Guide**: Follow the
+  [Google Rust Style Guide](https://google.github.io/styleguide/rustguide.html)
+  across all crates (formatting via `rustfmt`, idiomatic naming, clear `///`
+  rustdoc on public types/functions, explicit error handling with `Result`, no
+  silent `unwrap()` on user-controlled inputs).
+* **No accidental Rust carryovers in Sapphire MIR**: Use Sapphire's own
+  terminology (`Void`, `Lvalue`, `Projection`, `MultiReturn`, `TraitUnion`,
+  `StartLocal`/`EndLocal`, `NoOp`, `Switch`, `borrow var`, `test func`,
+  `optional(...)`) as defined in `docs/mir_design.md`.
+* **Modularity & file size**: Target `<= 400` lines per non-test source file
+  and keep helpers short and focused. Spell out `type` in field names
+  (`return_type`, `yield_type`, `target_type`, `type_id`) rather than cryptic
+  abbreviations.
+
+## 3. Testing & Verification Standards
+
+* **Colocated unit tests**: Place unit tests alongside each module using
+  `#[cfg(test)] #[path = "<module>_test.rs"] mod tests;` inside `src/`
+  (mirroring Sapphire's Python `*_test.py` convention). Test negative/rejection
+  paths (invalid MIR, verifier errors, OOB/panic guards) as thoroughly as happy
+  paths.
+* **Verification commands**:
+  ```bash
+  cargo fmt --manifest-path compiler/Cargo.toml --check
+  cargo clippy --manifest-path compiler/Cargo.toml --all-targets -- -D warnings
+  cargo test --manifest-path compiler/Cargo.toml --workspace
+  cargo miri test --manifest-path compiler/Cargo.toml -p sapphire-runtime
+  ```

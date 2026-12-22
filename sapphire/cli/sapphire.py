@@ -472,6 +472,39 @@ def dump_ast_command(args):
     print(ast_json)
 
 
+def dump_mir_command(args):
+  """Handles `dump-mir` subcommand: prints or serializes verified MIR."""
+  from sapphire.mir.printer import print_mir
+  from sapphire.mir.serializer import dumps_mir_json, loads_mir_json
+  from sapphire.mir.verifier import MirVerificationError, assert_valid_mir
+
+  source_file = args.source
+  source_path = Path(source_file)
+  if not source_path.exists():
+    print(f"Error: File '{source_file}' not found.", file=sys.stderr)
+    sys.exit(1)
+
+  if source_file.endswith(".smir.json"):
+    try:
+      program = loads_mir_json(source_path.read_text(encoding="utf-8"))
+      assert_valid_mir(program)
+    except (OSError, ValueError, KeyError, MirVerificationError) as e:
+      print(f"Error: {e}", file=sys.stderr)
+      sys.exit(1)
+    if args.json:
+      print(dumps_mir_json(program), end="")
+    else:
+      print(print_mir(program), end="")
+    return
+
+  print(
+    "Error: `.sp` to MIR lowering is scheduled for Phase 1A; pass a "
+    "`.smir.json` file to inspect and verify MIR in Phase 0.",
+    file=sys.stderr,
+  )
+  sys.exit(1)
+
+
 def _validate_target_lowering(
   ast: Any,
   file_path: str,
@@ -951,6 +984,22 @@ def _add_misc_subparsers(subparsers: Any) -> None:
   )
   dump_ast_parser.set_defaults(func=dump_ast_command)
 
+  # `dump-mir` subcommand
+  dump_mir_parser = subparsers.add_parser(
+    "dump-mir",
+    help="Verify and dump Sapphire MIR in canonical text or JSON format",
+  )
+  dump_mir_parser.add_argument(
+    "source", help="Path to MIR (.smir.json) or Sapphire source (.sp) file"
+  )
+  dump_mir_parser.add_argument(
+    "--json",
+    action="store_true",
+    help="Emit canonical .smir.json instead of textual MIR",
+  )
+  dump_mir_parser.set_defaults(func=dump_mir_command)
+
+  # `check` subcommand
   check_parser = subparsers.add_parser(
     "check",
     help="Run semantic analysis and type checking without generating code",
@@ -1022,6 +1071,7 @@ def main() -> None:
     "lsp",
     "parse",
     "dump-ast",
+    "dump-mir",
     "check",
     "explain",
   }

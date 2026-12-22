@@ -1,0 +1,12 @@
+[package]
+name = "sapphire-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "sapphire_runtime"
+crate-type = ["staticlib", "rlib"]
+
+[lints]
+workspace = true
