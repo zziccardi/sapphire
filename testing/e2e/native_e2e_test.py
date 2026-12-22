@@ -79,6 +79,47 @@ PHASE_1_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
   ),
 ]
 
+# Phase 2 unlocked E2E fixtures: structs, delegation, generics, modules,
+# constants (2A), plus optionals/guards/var-params (2B).
+PHASE_2_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
+  (
+    "structs_and_methods_test.sp",
+    {
+      "test_default_fields",
+      "test_method_call",
+      "test_static_method",
+      "test_struct_alias_static_method",
+      "test_static_let_struct_constants",
+    },
+  ),
+  (
+    "inheritance_test.sp",
+    {
+      "test_qualified_ancestor_static_dispatch",
+    },
+  ),
+  (
+    "generics_test.sp",
+    {
+      "test_generic_struct_int",
+      "test_generic_function_specialization",
+      "test_generic_function_type_param_and_inference",
+      "test_generic_struct_passed_across_functions",
+    },
+  ),
+  ("stdlib_collision_test.sp", None),
+  (
+    "module_constants_test.sp",
+    {
+      "test_integer_constant_expr",
+      "test_float_constant_expr",
+      "test_struct_constant_expr",
+      "test_module_var_state",
+      "test_const_in_func_default",
+    },
+  ),
+]
+
 
 def compile_and_run_native_tests(
   native_bin: str,
@@ -135,6 +176,37 @@ def compile_and_run_native_tests(
     return json.loads(run_proc.stdout)
 
 
+def _assert_fixtures_match(
+  test_case: unittest.TestCase,
+  native_bin: str,
+  fixtures: list[tuple[str, set[str] | None]],
+) -> None:
+  for filename, only_funcs in fixtures:
+    expected_map = EXPECTATIONS[filename]
+    target_names = (
+      sorted(only_funcs)
+      if only_funcs is not None
+      else sorted(expected_map.keys())
+    )
+    sp_path = os.path.join(_E2E_DIR, filename)
+
+    for opt in ("0", "2"):
+      with test_case.subTest(file=filename, opt=f"-O{opt}"):
+        actual = compile_and_run_native_tests(
+          native_bin,
+          source_path=sp_path,
+          only_functions=only_funcs,
+          opt_level=opt,
+        )
+        test_case.assertEqual(sorted(actual.keys()), target_names)
+        for fn_name in target_names:
+          test_case.assertEqual(
+            actual[fn_name],
+            expected_map[fn_name],
+            msg=f"{filename}::{fn_name} (-O{opt}) mismatch",
+          )
+
+
 class NativePhase1E2ETest(unittest.TestCase):
   native_bin: str = ""
 
@@ -143,30 +215,7 @@ class NativePhase1E2ETest(unittest.TestCase):
     cls.native_bin = resolve_native_binary(repo_root=_REPO_ROOT)
 
   def test_phase_1_e2e_fixtures_match_expectations_at_o0_and_o2(self) -> None:
-    for filename, only_funcs in PHASE_1_E2E_FIXTURES:
-      expected_map = EXPECTATIONS[filename]
-      target_names = (
-        sorted(only_funcs)
-        if only_funcs is not None
-        else sorted(expected_map.keys())
-      )
-      sp_path = os.path.join(_E2E_DIR, filename)
-
-      for opt in ("0", "2"):
-        with self.subTest(file=filename, opt=f"-O{opt}"):
-          actual = compile_and_run_native_tests(
-            self.native_bin,
-            source_path=sp_path,
-            only_functions=only_funcs,
-            opt_level=opt,
-          )
-          self.assertEqual(sorted(actual.keys()), target_names)
-          for fn_name in target_names:
-            self.assertEqual(
-              actual[fn_name],
-              expected_map[fn_name],
-              msg=f"{filename}::{fn_name} (-O{opt}) mismatch",
-            )
+    _assert_fixtures_match(self, self.native_bin, PHASE_1_E2E_FIXTURES)
 
   def test_truncating_neg_div_mod_floats_short_circuit_and_neg_range(
     self,
@@ -230,6 +279,88 @@ class NativePhase1E2ETest(unittest.TestCase):
       filter_test="test_neg_div_mod",
     )
     self.assertEqual(filtered, {"test_neg_div_mod": -31})
+
+
+class NativePhase2E2ETest(unittest.TestCase):
+  native_bin: str = ""
+
+  @classmethod
+  def setUpClass(cls) -> None:
+    cls.native_bin = resolve_native_binary(repo_root=_REPO_ROOT)
+
+  def test_phase_2_e2e_fixtures_match_expectations_at_o0_and_o2(self) -> None:
+    _assert_fixtures_match(self, self.native_bin, PHASE_2_E2E_FIXTURES)
+
+  def test_constructors_copy_hooks_inherited_methods_and_cross_module(
+    self,
+  ) -> None:
+    with tempfile.TemporaryDirectory(prefix="sapphire_xmod_") as tmpdir:
+      base_path = os.path.join(tmpdir, "base_mod.sp")
+      app_path = os.path.join(tmpdir, "app_test.sp")
+      with open(base_path, "w", encoding="utf-8") as fh:
+        fh.write(
+          """
+          export { Scale, BasePoint, BASE_OFFSET }
+
+          enum Scale { One = 1, Ten = 10 }
+          let BASE_OFFSET: int = 5;
+
+          struct BasePoint {
+            var x: int = BASE_OFFSET;
+          }
+
+          impl BasePoint {
+            var func add_x(dx: int) {
+              self.x += dx;
+            }
+
+            func get_x(): int {
+              return self.x;
+            }
+          }
+          """
+        )
+      with open(app_path, "w", encoding="utf-8") as fh:
+        fh.write(
+          """
+          import base_mod;
+          import std.math;
+
+          struct Empty {}
+
+          struct Point2D: base_mod.BasePoint {
+            var y: int = 2;
+          }
+
+          impl Point2D {
+            func __init__(x: int, y: int) {
+              self.x = x;
+              self.y = y;
+            }
+
+            func __copy__(): Point2D {
+              return Point2D(self.x + 100, self.y + 100);
+            }
+          }
+
+          @test
+          func test_ctor_copy_and_xmod_inheritance(): int {
+            let _e = Empty {};
+            var p = Point2D(3, 4);
+            p.add_x(math.abs(-7));
+            let c = copy p;
+            let f_abs = math.abs(-2.5);
+            // p.get_x() = 10, p.y = 4, c.x = 110, c.y = 104,
+            // (f_abs * 2.0) as int = 5, Scale.Ten = 10 -> 243
+            return p.get_x() + p.y + c.x + c.y + ((f_abs * 2.0) as int) +
+                   (base_mod.Scale.Ten as int);
+          }
+          """
+        )
+      actual = compile_and_run_native_tests(
+        self.native_bin, source_path=app_path, opt_level="2"
+      )
+      self.assertEqual(actual, {"test_ctor_copy_and_xmod_inheritance": 243})
 
 
 if __name__ == "__main__":

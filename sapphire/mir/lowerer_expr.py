@@ -9,11 +9,12 @@ from sapphire.parser.ast import (
   BinaryOpNode,
   CallNode,
   CastExprNode,
-  FuncDeclNode,
+  CopyNode,
   IdentifierNode,
   LiteralNode,
   MatchExprNode,
   MemberAccessNode,
+  StructInitializerNode,
   TernaryExprNode,
   UnaryOpNode,
 )
@@ -24,17 +25,11 @@ from .schema import (
   BinaryOpRvalue,
   BinOp,
   BoolConst,
-  CallTerm,
   CastRvalue,
   ConstOperand,
   CopyOperand,
-  DirectCallee,
-  EnumType,
-  EnumVariantConst,
   FloatConst,
   FloatType,
-  FuncId,
-  GlobalId,
   GotoTerm,
   IntConst,
   Lvalue,
@@ -43,7 +38,6 @@ from .schema import (
   PanicTerm,
   SwitchTarget,
   SwitchTerm,
-  TypeDefId,
   TypeId,
   UnaryOpRvalue,
   UnOp,
@@ -53,7 +47,6 @@ from .schema import (
 
 if TYPE_CHECKING:
   from sapphire.semantics.semantic_context import SemanticContext
-  from sapphire.semantics.types import FunctionType as SemaFunctionType
   from sapphire.semantics.types import Type as SemaType
 
 _BINOP_MAP: dict[str, BinOp] = {
@@ -76,14 +69,11 @@ _CMP_BINOPS: frozenset[BinOp] = frozenset(
 
 
 class _MirExprLoweringMixin:
-  """Lowers Sapphire scalar, enum, ternary, and direct-call expressions."""
+  """Lowers Sapphire scalar, enum, struct, ternary, and call expressions."""
 
   if TYPE_CHECKING:
     _ctx: SemanticContext
     _interner: _TypeInterner
-    _enum_defs: dict[str, tuple[TypeDefId, dict[str, int]]]
-    _global_by_name: dict[str, tuple[GlobalId, TypeId, bool]]
-    _func_by_name: dict[str, tuple[FuncId, FuncDeclNode, SemaFunctionType]]
 
     def _span(self, node: ASTNode | None) -> MirSpan: ...
     def _error(
@@ -99,6 +89,25 @@ class _MirExprLoweringMixin:
       actual_tid: TypeId,
       expected_tid: TypeId | None,
       span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _try_resolve_lvalue(
+      self, fb: _FunctionBuilder, expr: ASTNode
+    ) -> tuple[Lvalue, TypeId] | None: ...
+    def _lower_member_access_2a(
+      self, fb: _FunctionBuilder, expr: MemberAccessNode, span: MirSpan
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_struct_init(
+      self, fb: _FunctionBuilder, expr: StructInitializerNode, span: MirSpan
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_copy_expr(
+      self, fb: _FunctionBuilder, expr: CopyNode, span: MirSpan
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_call_2a(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      *,
+      dest_lvalue: Lvalue | None,
     ) -> tuple[Operand, TypeId]: ...
     def _lower_match(
       self,
@@ -120,18 +129,16 @@ class _MirExprLoweringMixin:
       bool_id = self._interner.bool_id
       return ConstOperand(BoolConst(bool(expr.value)), bool_id), bool_id
     raise self._error(
-      f"Literal type '{expr.lit_type}' is not supported in Phase 1", expr
+      f"Literal type '{expr.lit_type}' is not supported in Phase 2A", expr
     )
 
   def _lower_identifier_expr(
     self, fb: _FunctionBuilder, expr: IdentifierNode
   ) -> tuple[Operand, TypeId]:
-    lid = fb.lookup_local(expr.name)
-    if lid is not None:
-      return CopyOperand(Lvalue(local=lid)), fb.locals[lid].type_id
-    glob = self._global_by_name.get(expr.name)
-    if glob is not None:
-      return CopyOperand(Lvalue(local=0, global_id=glob[0])), glob[1]
+    resolved = self._try_resolve_lvalue(fb, expr)
+    if resolved is not None:
+      lv, tid = resolved
+      return CopyOperand(lv), tid
     raise self._error(f"Unknown identifier '{expr.name}'", expr)
 
   def _lower_unary_expr(
@@ -162,7 +169,7 @@ class _MirExprLoweringMixin:
       )
       return CopyOperand(Lvalue(local=tmp)), bool_id
     raise self._error(
-      f"Unary operator '{expr.op}' is not supported in Phase 1", expr
+      f"Unary operator '{expr.op}' is not supported in Phase 2A", expr
     )
 
   def _lower_cast_expr(
@@ -181,24 +188,6 @@ class _MirExprLoweringMixin:
       )
     )
     return CopyOperand(Lvalue(local=tmp)), target_tid
-
-  def _lower_member_access_expr(
-    self, expr: MemberAccessNode
-  ) -> tuple[Operand, TypeId]:
-    if isinstance(expr.receiver, IdentifierNode):
-      enum_entry = self._enum_defs.get(expr.receiver.name)
-      if enum_entry is not None and expr.member in enum_entry[1]:
-        enum_tid = self._interner.intern(EnumType(def_id=enum_entry[0]))
-        return (
-          ConstOperand(
-            EnumVariantConst(def_id=enum_entry[0], variant=expr.member),
-            enum_tid,
-          ),
-          enum_tid,
-        )
-    raise self._error(
-      f"Member access '.{expr.member}' is not supported in Phase 1", expr
-    )
 
   def _lower_match_expr(
     self,
@@ -243,14 +232,18 @@ class _MirExprLoweringMixin:
       case CastExprNode():
         return self._lower_cast_expr(fb, expr, span)
       case MemberAccessNode():
-        return self._lower_member_access_expr(expr)
+        return self._lower_member_access_2a(fb, expr, span)
+      case StructInitializerNode():
+        return self._lower_struct_init(fb, expr, span)
+      case CopyNode():
+        return self._lower_copy_expr(fb, expr, span)
       case CallNode():
         return self._lower_call(fb, expr, dest_lvalue=None)
       case MatchExprNode():
         return self._lower_match_expr(fb, expr, expected_tid, span)
       case _:
         raise self._error(
-          f"Expression '{type(expr).__name__}' is not supported in Phase 1",
+          f"Expression '{type(expr).__name__}' is not supported in Phase 2A",
           expr,
         )
 
@@ -437,52 +430,6 @@ class _MirExprLoweringMixin:
       return CopyOperand(Lvalue(local=tmp))
     return op
 
-  def _lower_call_args(
-    self,
-    fb: _FunctionBuilder,
-    call: CallNode,
-    callee_name: str,
-    fn_decl: FuncDeclNode,
-    param_tids: list[TypeId],
-    span: MirSpan,
-  ) -> tuple[Operand, ...]:
-    call_res = self._ctx.get_call(call)
-    slot_ops: dict[int, Operand] = {}
-
-    if (
-      call_res is not None
-      and call_res.resolved_arguments is not None
-      and call_res.eval_order_slots
-    ):
-      for slot in call_res.eval_order_slots:
-        arg_expr = call_res.resolved_arguments[slot]
-        slot_ops[slot] = self._materialize_arg(
-          fb, arg_expr, param_tids[slot], span
-        )
-    else:
-      for idx, arg in enumerate(call.arguments):
-        slot_ops[idx] = self._materialize_arg(
-          fb, arg.expr, param_tids[idx], span
-        )
-
-    # Fill omitted default parameters in declaration order.
-    for slot, param_node in enumerate(fn_decl.parameters):
-      if slot in slot_ops:
-        continue
-      if param_node.default_expr is None:
-        raise self._error(
-          f"Missing argument for parameter '{param_node.name}' in call to "
-          f"'{callee_name}'",
-          call,
-        )
-      op, actual_tid = self._lower_expr(
-        fb, param_node.default_expr, expected_tid=param_tids[slot]
-      )
-      op, _ = self._coerce_operand(fb, op, actual_tid, param_tids[slot], span)
-      slot_ops[slot] = op
-
-    return tuple(slot_ops[i] for i in range(len(param_tids)))
-
   def _lower_call(
     self,
     fb: _FunctionBuilder,
@@ -490,44 +437,4 @@ class _MirExprLoweringMixin:
     *,
     dest_lvalue: Lvalue | None,
   ) -> tuple[Operand, TypeId]:
-    span = self._span(call)
-    if not isinstance(call.callee, IdentifierNode):
-      raise self._error(
-        "Only direct free-function calls and built-in assert() are supported "
-        "in Phase 1",
-        call,
-      )
-    callee_name = call.callee.name
-    if callee_name == "assert":
-      return self._lower_assert(fb, call)
-
-    fn_entry = self._func_by_name.get(callee_name)
-    if fn_entry is None:
-      raise self._error(
-        f"Callee '{callee_name}' is not supported in Phase 1", call
-      )
-    fid, fn_decl, sema_fn = fn_entry
-    param_tids = [
-      self._intern_sema_type(pt, fn_decl) for pt in sema_fn.param_types
-    ]
-    ret_tid = self._intern_sema_type(sema_fn.return_type, fn_decl)
-    ordered_args = self._lower_call_args(
-      fb, call, callee_name, fn_decl, param_tids, span
-    )
-
-    dest = dest_lvalue
-    if dest is None:
-      dest_loc = fb.alloc_local(ret_tid, mutable=True, span=span)
-      dest = Lvalue(local=dest_loc)
-    next_bb = fb.new_block()
-    fb.terminate(
-      CallTerm(
-        callee=DirectCallee(func_id=fid),
-        args=ordered_args,
-        dest=dest,
-        next_block=next_bb,
-        span=span,
-      )
-    )
-    fb.switch_to(next_bb)
-    return CopyOperand(dest), ret_tid
+    return self._lower_call_2a(fb, call, dest_lvalue=dest_lvalue)

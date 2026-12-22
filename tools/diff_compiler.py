@@ -473,17 +473,15 @@ def run_phase_0_parity(
   return all_failures
 
 
-def run_phase_1_parity(
+def _run_native_e2e_parity(
+  fixtures: list[tuple[str, set[str] | None]],
   *,
   repo_root: str = _REPO_ROOT,
   binary_override: str | None = None,
 ) -> tuple[list[str], int]:
-  """Executes all Phase 1 E2E `.sp` fixtures on Native -O2 vs EXPECTATIONS."""
+  """Runs a list of native E2E `.sp` fixtures at `-O2` against EXPECTATIONS."""
   from testing.e2e._expectations import EXPECTATIONS
-  from testing.e2e.native_e2e_test import (
-    PHASE_1_E2E_FIXTURES,
-    compile_and_run_native_tests,
-  )
+  from testing.e2e.native_e2e_test import compile_and_run_native_tests
 
   native_bin = resolve_native_binary(
     repo_root=repo_root,
@@ -492,7 +490,7 @@ def run_phase_1_parity(
   e2e_dir = Path(repo_root) / "testing" / "e2e"
   failures: list[str] = []
   total_tests = 0
-  for filename, only_funcs in PHASE_1_E2E_FIXTURES:
+  for filename, only_funcs in fixtures:
     sp_path = str(e2e_dir / filename)
     expected_map = EXPECTATIONS[filename]
     target_names = (
@@ -522,6 +520,36 @@ def run_phase_1_parity(
   return failures, total_tests
 
 
+def run_phase_1_parity(
+  *,
+  repo_root: str = _REPO_ROOT,
+  binary_override: str | None = None,
+) -> tuple[list[str], int]:
+  """Executes all Phase 1 E2E `.sp` fixtures on Native -O2 vs EXPECTATIONS."""
+  from testing.e2e.native_e2e_test import PHASE_1_E2E_FIXTURES
+
+  return _run_native_e2e_parity(
+    PHASE_1_E2E_FIXTURES,
+    repo_root=repo_root,
+    binary_override=binary_override,
+  )
+
+
+def run_phase_2_parity(
+  *,
+  repo_root: str = _REPO_ROOT,
+  binary_override: str | None = None,
+) -> tuple[list[str], int]:
+  """Executes all Phase 2 E2E `.sp` fixtures on Native -O2 vs EXPECTATIONS."""
+  from testing.e2e.native_e2e_test import PHASE_2_E2E_FIXTURES
+
+  return _run_native_e2e_parity(
+    PHASE_2_E2E_FIXTURES,
+    repo_root=repo_root,
+    binary_override=binary_override,
+  )
+
+
 def main(argv: list[str] | None = None) -> int:
   parser = argparse.ArgumentParser(
     description="Differential parity harness for Python vs Rust Sapphire MIR."
@@ -530,7 +558,7 @@ def main(argv: list[str] | None = None) -> int:
     "--phase",
     type=int,
     default=0,
-    choices=[0, 1],
+    choices=[0, 1, 2],
     help="Migration phase parity suite to run (default: 0).",
   )
   parser.add_argument(
@@ -545,8 +573,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.phase == 0:
       failures = run_phase_0_parity(binary_override=args.binary)
       count_label = f"{len(build_phase_0_fixtures())} fixtures"
-    else:
+    elif args.phase == 1:
       failures, total_tests = run_phase_1_parity(binary_override=args.binary)
+      count_label = f"{total_tests} native E2E tests"
+    else:
+      failures, total_tests = run_phase_2_parity(binary_override=args.binary)
       count_label = f"{total_tests} native E2E tests"
   except RuntimeError as exc:
     print(f"ERROR: {exc}", file=sys.stderr)

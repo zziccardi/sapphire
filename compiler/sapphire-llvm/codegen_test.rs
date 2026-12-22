@@ -422,18 +422,10 @@ fn rejects_unsupported_constructs_with_typed_errors() {
         assign(
             Lvalue {
                 local: 1,
-                projections: vec![Projection::Deref],
+                projections: vec![Projection::Index { local: 1 }],
                 global_id: None,
             },
             Rvalue::Use { operand: int_one },
-        ),
-        assign(
-            Lvalue::local(1),
-            Rvalue::Use {
-                operand: Operand::Borrow {
-                    lvalue: Lvalue::local(1),
-                },
-            },
         ),
         Statement::Drop {
             lvalue: Lvalue::local(1),
@@ -442,8 +434,10 @@ fn rejects_unsupported_constructs_with_typed_errors() {
         },
         assign(
             Lvalue::local(1),
-            Rvalue::ExplicitCopy {
-                lvalue: Lvalue::local(1),
+            Rvalue::MakeDynamicTrait {
+                value: copy_local(1),
+                trait_def: 0,
+                concrete_def: 0,
             },
         ),
         assign(

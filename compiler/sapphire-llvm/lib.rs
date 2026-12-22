@@ -9,10 +9,12 @@
 mod codegen;
 pub mod emitter;
 pub mod error;
+pub mod layout;
 mod test_harness;
 
 pub use emitter::{IrEmitter, TextLlvmEmitter};
 pub use error::LlvmCodegenError;
+pub use layout::{compute_type_layout, TypeLayout};
 
 #[cfg(test)]
 #[path = "lib_test.rs"]

@@ -1,25 +1,25 @@
-"""AST-to-MIR lowerer for Sapphire (Phase 1A: scalars, enums & control flow).
+"""AST-to-MIR lowerer for Sapphire (Phases 1A-2A: scalars, structs & modules).
 
-Lowers type-checked Sapphire `ProgramNode` + `SemanticContext` into a verified
-`MirProgram`. Phase 1A covers:
+Lowers type-checked Sapphire `ProgramNode` + `SemanticContext` (plus any
+transitively imported user modules from `TypeChecker._imported_module_sessions`)
+into a verified `MirProgram`. Covers:
 
-- Module-level scalar / integer-enum `let` and `var` globals (`@name` lvalues)
-- Free functions (including direct/mutual recursion) and `@test` functions
-- Primitive types (`int`, `float`, `bool`, `void`), integer-backed `enum`s,
-  and `MultiReturn` return values
-- Arithmetic, comparison, unary, short-circuit `&&`/`||`, ternary `?:`,
-  primitive/enum `as` casts, and automatic `int -> float` widening
-- `if`/`else`, `while`, `for i in range(...)`, `break`, `continue`, `match`
-  statements & expressions (multi-pattern arms, block arms with single or
-  multi-value `yield`, nested `match`), and `assert(cond[, msg])`
-- Named and default function arguments honoring
-  `CallResolution.eval_order_slots`
+- Scalars (`int`, `float`, `bool`, `void`), integer-backed `enum`s, and
+  `MultiReturn` return values
+- Module-level `let`/`var` globals (compile-time folded or initialized via
+  synthesized `__sapphire_init_globals`) and static `let` struct constants
+- Structs, inline C-ABI layouts, inheritance/delegation, qualified ancestor
+  dispatch (`Parent.method(self, ...)`), monomorphized generics, `impl` &
+  concrete `impl Trait for Struct` methods, `copy`, and cross-module imports
+- Control flow (`if`/`else`, `while`, `for i in range(...)`, `match`),
+  named/default arguments, and `assert(cond[, msg])`
 """
 
 from __future__ import annotations
 
+from contextlib import suppress
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 from antlr4 import CommonTokenStream, InputStream
 
@@ -28,11 +28,10 @@ from sapphire.parser.ast import (
   ASTNode,
   EnumDeclNode,
   FuncDeclNode,
-  IdentifierNode,
-  LiteralNode,
-  MemberAccessNode,
+  ImplBlockNode,
   ProgramNode,
-  UnaryOpNode,
+  StructDeclNode,
+  TraitDeclNode,
   VarDeclNode,
 )
 from sapphire.parser.ast_builder import ASTBuilder
@@ -40,33 +39,39 @@ from sapphire.parser.error_listener import CustomErrorListener
 from sapphire.parser.gen.SapphireLexer import SapphireLexer
 from sapphire.parser.gen.SapphireParser import SapphireParser
 from sapphire.semantics.semantic_context import SemanticContext
+from sapphire.semantics.symbol_table import VariableSymbol
 from sapphire.semantics.type_checker import SemanticError, TypeChecker
 from sapphire.semantics.types import EnumType as SemaEnumType
 from sapphire.semantics.types import FunctionType as SemaFunctionType
 from sapphire.semantics.types import MultiReturnType as SemaMultiReturnType
 from sapphire.semantics.types import NoneType as SemaNoneType
 from sapphire.semantics.types import PrimitiveType as SemaPrimitiveType
+from sapphire.semantics.types import StructType as SemaStructType
 from sapphire.semantics.types import Type as SemaType
 
+from .lowerer_calls import _MirCallsLoweringMixin
 from .lowerer_expr import _MirExprLoweringMixin
 from .lowerer_state import (
   MirLoweringError,
   _collect_ast_names,
+  _FuncEntry,
   _FunctionBuilder,
   _make_span,
+  _ModuleSession,
+  _StructInfo,
   _TypeInterner,
 )
 from .lowerer_stmt import _MirStmtLoweringMixin
+from .lowerer_structs import _is_stdlib_file, _MirStructsLoweringMixin, _qualify
 from .schema import (
   AssignStmt,
-  BoolConst,
+  BorrowType,
   CastRvalue,
   ConstOperand,
   ConstValue,
   CopyOperand,
   EnumDef,
   EnumType,
-  EnumVariantConst,
   EnumVariantDef,
   FloatConst,
   FloatType,
@@ -93,7 +98,41 @@ from .schema import (
 )
 
 
-class _MirLowerer(_MirStmtLoweringMixin, _MirExprLoweringMixin):
+def _collect_sema_type_names(sema_type: SemaType | None, out: set[str]) -> None:
+  """Collects concrete struct and enum names reachable from *sema_type*."""
+  if isinstance(sema_type, (SemaStructType, SemaEnumType)):
+    out.add(sema_type.name)
+    if isinstance(sema_type, SemaStructType):
+      for parent in sema_type.parent_types:
+        _collect_sema_type_names(parent, out)
+  elif isinstance(sema_type, SemaMultiReturnType):
+    for sub in sema_type.types:
+      _collect_sema_type_names(sub, out)
+  elif isinstance(sema_type, SemaFunctionType):
+    for param in sema_type.param_types:
+      _collect_sema_type_names(param, out)
+    _collect_sema_type_names(sema_type.return_type, out)
+
+
+def _collect_ctx_type_names(
+  node: Any, ctx: SemanticContext, out: set[str]
+) -> None:
+  """Collects semantic type names recorded on AST nodes under *node*."""
+  if isinstance(node, ASTNode):
+    _collect_sema_type_names(ctx.get_type(node), out)
+    for _fname, val in node.iter_fields():
+      _collect_ctx_type_names(val, ctx, out)
+  elif isinstance(node, (list, tuple)):
+    for item in node:
+      _collect_ctx_type_names(item, ctx, out)
+
+
+class _MirLowerer(
+  _MirStructsLoweringMixin,
+  _MirCallsLoweringMixin,
+  _MirStmtLoweringMixin,
+  _MirExprLoweringMixin,
+):
   """Lowers a type-checked Sapphire `ProgramNode` into a `MirProgram`."""
 
   def __init__(
@@ -103,21 +142,68 @@ class _MirLowerer(_MirStmtLoweringMixin, _MirExprLoweringMixin):
     *,
     source_file: str,
     only_functions: set[str] | None = None,
+    imported_sessions: dict[str, tuple[ProgramNode, str, Any]] | None = None,
   ) -> None:
     self._program = program
     self._ctx = ctx
     self._source_file = source_file
     self._only_functions = only_functions
+    self._current_module_key = ""
+
+    self._sessions: dict[str, _ModuleSession] = {}
+    self._path_to_module_key: dict[str, str] = {}
+    self._init_module_sessions(program, ctx, source_file, imported_sessions)
 
     self._interner = _TypeInterner()
     self._type_defs: list[MirTypeDef] = []
-    self._enum_defs: dict[str, tuple[TypeDefId, dict[str, int]]] = {}
-    self._globals: list[MirGlobal] = []
-    self._global_by_name: dict[str, tuple[GlobalId, TypeId, bool]] = {}
-    self._func_entries: list[tuple[FuncId, FuncDeclNode, SemaFunctionType]] = []
-    self._func_by_name: dict[
-      str, tuple[FuncId, FuncDeclNode, SemaFunctionType]
+    self._enum_defs: dict[
+      tuple[str, str], tuple[TypeDefId, dict[str, int]]
     ] = {}
+    self._struct_by_key: dict[tuple[str, str], _StructInfo] = {}
+    self._struct_by_def_id: dict[TypeDefId, _StructInfo] = {}
+    self._globals: list[MirGlobal] = []
+    self._global_by_key: dict[
+      tuple[str, str], tuple[GlobalId, TypeId, bool]
+    ] = {}
+    self._const_global_values: dict[tuple[str, str], ConstValue] = {}
+    self._type_aliases: set[tuple[str, str]] = set()
+    self._runtime_global_inits: list[tuple[GlobalId, TypeId, ASTNode, str]] = []
+    self._func_entries: list[_FuncEntry] = []
+    self._func_by_key: dict[tuple[str, str], _FuncEntry] = {}
+
+  def _init_module_sessions(
+    self,
+    program: ProgramNode,
+    ctx: SemanticContext,
+    source_file: str,
+    imported_sessions: dict[str, tuple[ProgramNode, str, Any]] | None,
+  ) -> None:
+    root_session = _ModuleSession(
+      key="", file_path=source_file, program=program, ctx=ctx
+    )
+    self._sessions[""] = root_session
+    self._path_to_module_key[source_file] = ""
+    with suppress(OSError):
+      self._path_to_module_key[str(Path(source_file).resolve())] = ""
+    if not imported_sessions:
+      return
+    used_keys: set[str] = {""}
+    for mod_path, (mod_ast, _src, sub_checker) in imported_sessions.items():
+      if _is_stdlib_file(mod_path):
+        continue
+      base_key = Path(mod_path).stem or "mod"
+      key = base_key
+      suffix = 1
+      while key in used_keys:
+        key = f"{base_key}_{suffix}"
+        suffix += 1
+      used_keys.add(key)
+      self._sessions[key] = _ModuleSession(
+        key=key, file_path=mod_path, program=mod_ast, ctx=sub_checker.context
+      )
+      self._path_to_module_key[mod_path] = key
+      with suppress(OSError):
+        self._path_to_module_key[str(Path(mod_path).resolve())] = key
 
   @override
   def _span(self, node: ASTNode | None) -> MirSpan:
@@ -132,13 +218,36 @@ class _MirLowerer(_MirStmtLoweringMixin, _MirExprLoweringMixin):
       loc = f"{self._source_file}:{node.start_line}:{node.start_column or 0}: "
     return MirLoweringError(f"{loc}{message}")
 
+  def _index_root_declarations(
+    self,
+  ) -> tuple[
+    dict[str, FuncDeclNode],
+    dict[str, StructDeclNode],
+    dict[str, list[ImplBlockNode]],
+    dict[str, VarDeclNode],
+  ]:
+    decl_funcs: dict[str, FuncDeclNode] = {}
+    decl_structs: dict[str, StructDeclNode] = {}
+    decl_impls: dict[str, list[ImplBlockNode]] = {}
+    decl_globals: dict[str, VarDeclNode] = {}
+    for decl in self._program.declarations:
+      if isinstance(decl, FuncDeclNode) and not decl.type_params:
+        decl_funcs[decl.name] = decl
+      elif isinstance(decl, StructDeclNode) and not decl.type_params:
+        decl_structs[decl.name] = decl
+      elif isinstance(decl, ImplBlockNode) and not decl.type_params:
+        decl_impls.setdefault(decl.struct_name, []).append(decl)
+      elif isinstance(decl, VarDeclNode):
+        for gname in decl.names:
+          decl_globals[gname] = decl
+    return decl_funcs, decl_structs, decl_impls, decl_globals
+
   def _compute_reachable_names(self) -> set[str] | None:
     if self._only_functions is None:
       return None
-    decl_funcs: dict[str, FuncDeclNode] = {}
-    for decl in self._program.declarations:
-      if isinstance(decl, FuncDeclNode):
-        decl_funcs[decl.name] = decl
+    decl_funcs, decl_structs, decl_impls, decl_globals = (
+      self._index_root_declarations()
+    )
     missing = self._only_functions - set(decl_funcs.keys())
     if missing:
       names = ", ".join(sorted(missing))
@@ -151,11 +260,23 @@ class _MirLowerer(_MirStmtLoweringMixin, _MirExprLoweringMixin):
       if name in reachable:
         continue
       reachable.add(name)
-      fn_decl = decl_funcs.get(name)
-      if fn_decl is None:
-        continue
       refs: set[str] = set()
-      _collect_ast_names(fn_decl, refs)
+      if name in decl_funcs:
+        _collect_ast_names(decl_funcs[name], refs)
+        _collect_ctx_type_names(decl_funcs[name], self._ctx, refs)
+      if name in decl_structs:
+        sdecl = decl_structs[name]
+        _collect_ast_names(sdecl, refs)
+        _collect_ctx_type_names(sdecl, self._ctx, refs)
+        for cfield in self._ctx.canonical_struct_fields.get(sdecl, ()):
+          _collect_ast_names(cfield, refs)
+          _collect_ctx_type_names(cfield, self._ctx, refs)
+        for impl in decl_impls.get(name, ()):
+          _collect_ast_names(impl, refs)
+          _collect_ctx_type_names(impl, self._ctx, refs)
+      if name in decl_globals:
+        _collect_ast_names(decl_globals[name], refs)
+        _collect_ctx_type_names(decl_globals[name], self._ctx, refs)
       worklist.extend(ref for ref in refs if ref not in reachable)
     return reachable
 
@@ -177,13 +298,15 @@ class _MirLowerer(_MirStmtLoweringMixin, _MirExprLoweringMixin):
     if isinstance(sema_type, SemaEnumType):
       if sema_type.value_type != "int":
         raise self._error(
-          f"String-backed enum '{sema_type.name}' is not supported in Phase 1",
+          f"String-backed enum '{sema_type.name}' is scheduled for Phase 4A",
           node,
         )
-      entry = self._enum_defs.get(sema_type.name)
+      entry = self._lookup_enum_entry(sema_type.name, sema_type.defining_module)
       if entry is None:
         raise self._error(f"Unregistered enum type '{sema_type.name}'", node)
       return self._interner.intern(EnumType(def_id=entry[0]))
+    if isinstance(sema_type, SemaStructType):
+      return self._lookup_struct_info(sema_type, node).type_id
     if isinstance(sema_type, SemaMultiReturnType):
       sub_ids = tuple(
         self._intern_sema_type(sub, node) for sub in sema_type.types
@@ -198,47 +321,18 @@ class _MirLowerer(_MirStmtLoweringMixin, _MirExprLoweringMixin):
         FunctionType(params=param_ids, return_type=ret_id)
       )
     raise self._error(
-      f"Type '{sema_type}' is not supported in Phase 1 MIR lowering", node
-    )
-
-  def _eval_const_expr(self, expr: ASTNode, expected_tid: TypeId) -> ConstValue:
-    expected = self._interner.get(expected_tid)
-    if isinstance(expr, LiteralNode):
-      if expr.lit_type == "int":
-        val = int(expr.value)
-        if isinstance(expected, FloatType):
-          return FloatConst(float(val))
-        return IntConst(val)
-      if expr.lit_type == "float":
-        return FloatConst(float(expr.value))
-      if expr.lit_type == "bool":
-        return BoolConst(bool(expr.value))
-    if isinstance(expr, UnaryOpNode) and expr.op == "-":
-      inner = self._eval_const_expr(expr.expr, expected_tid)
-      if isinstance(inner, IntConst):
-        return IntConst(-inner.value)
-      if isinstance(inner, FloatConst):
-        return FloatConst(-inner.value)
-    if isinstance(expr, UnaryOpNode) and expr.op == "!":
-      inner = self._eval_const_expr(expr.expr, self._interner.bool_id)
-      if isinstance(inner, BoolConst):
-        return BoolConst(not inner.value)
-    if isinstance(expr, MemberAccessNode) and isinstance(
-      expr.receiver, IdentifierNode
-    ):
-      enum_entry = self._enum_defs.get(expr.receiver.name)
-      if enum_entry is not None and expr.member in enum_entry[1]:
-        return EnumVariantConst(def_id=enum_entry[0], variant=expr.member)
-    raise self._error(
-      "Module global initializer must be a scalar or int-enum constant in "
-      "Phase 1",
-      expr,
+      f"Type '{sema_type}' is not supported in Phase 2A MIR lowering", node
     )
 
   def _register_enum_decl(
-    self, decl: EnumDeclNode, reachable: set[str] | None
+    self,
+    decl: EnumDeclNode,
+    module_key: str,
+    reachable: set[str] | None,
   ) -> None:
-    if reachable is not None and decl.name not in reachable:
+    if (
+      module_key == "" and reachable is not None and decl.name not in reachable
+    ):
       return
     sema_sym = self._ctx.symbol_table.lookup(decl.name)
     sema_enum = sema_sym.symbol_type if sema_sym is not None else None
@@ -264,52 +358,65 @@ class _MirLowerer(_MirStmtLoweringMixin, _MirExprLoweringMixin):
     self._type_defs.append(
       MirTypeDef(
         id=def_id,
-        name=decl.name,
+        name=_qualify(module_key, decl.name),
         kind=EnumDef(is_string_backed=False, variants=tuple(variants)),
       )
     )
-    self._enum_defs[decl.name] = (def_id, variant_idx_map)
+    self._enum_defs[(module_key, decl.name)] = (def_id, variant_idx_map)
 
   def _register_global_decl(
-    self, decl: VarDeclNode, reachable: set[str] | None
+    self,
+    decl: VarDeclNode,
+    module_key: str,
+    reachable: set[str] | None,
   ) -> None:
     for idx, gname in enumerate(decl.names):
-      if reachable is not None and gname not in reachable:
+      if module_key == "" and reachable is not None and gname not in reachable:
         continue
       sym = self._ctx.symbol_table.lookup(gname)
+      if isinstance(sym, VariableSymbol) and sym.is_type_alias:
+        self._type_aliases.add((module_key, gname))
+        continue
       sema_t = sym.symbol_type if sym is not None else None
       tid = self._intern_sema_type(sema_t, decl)
       init_expr = decl.exprs[idx] if idx < len(decl.exprs) else None
-      init_const = (
-        self._eval_const_expr(init_expr, tid) if init_expr is not None else None
-      )
+      init_const: ConstValue | None = None
+      if init_expr is not None:
+        init_const = self._try_eval_const_expr(init_expr, tid)
       gid = len(self._globals)
       self._globals.append(
         MirGlobal(
           id=gid,
-          name=gname,
+          name=_qualify(module_key, gname),
           type_id=tid,
           mutable=decl.is_mutable,
           initializer=init_const,
           span=self._span(decl),
         )
       )
-      self._global_by_name[gname] = (gid, tid, decl.is_mutable)
+      self._global_by_key[(module_key, gname)] = (gid, tid, decl.is_mutable)
+      if init_const is not None and not decl.is_mutable:
+        self._const_global_values[(module_key, gname)] = init_const
+      elif init_expr is not None and init_const is None:
+        self._runtime_global_inits.append((gid, tid, init_expr, module_key))
 
   def _register_func_decl(
-    self, decl: FuncDeclNode, reachable: set[str] | None
+    self,
+    decl: FuncDeclNode,
+    module_key: str,
+    reachable: set[str] | None,
   ) -> None:
-    if reachable is not None and decl.name not in reachable:
-      return
     if decl.type_params:
-      raise self._error(
-        f"Generic function '{decl.name}' is scheduled for Phase 2A", decl
-      )
+      return
+    if (
+      module_key == "" and reachable is not None and decl.name not in reachable
+    ):
+      return
     for ann in decl.annotations:
       if ann.name != "test":
         raise self._error(
           f"Annotation '@{ann.name}' on '{decl.name}' is not supported "
-          "in Phase 1",
+          "in Phase 2A",
           decl,
         )
     sym = self._ctx.symbol_table.lookup(decl.name)
@@ -318,36 +425,57 @@ class _MirLowerer(_MirStmtLoweringMixin, _MirExprLoweringMixin):
       raise self._error(
         f"Missing resolved signature for function '{decl.name}'", decl
       )
+    is_test = module_key == "" and any(
+      ann.name == "test" for ann in decl.annotations
+    )
     fid = len(self._func_entries)
-    entry = (fid, decl, sema_fn)
+    entry = _FuncEntry(
+      func_id=fid,
+      mir_name=_qualify(module_key, decl.name),
+      decl=decl,
+      sema_fn=sema_fn,
+      module_key=module_key,
+      is_test=is_test,
+    )
     self._func_entries.append(entry)
-    self._func_by_name[decl.name] = entry
+    self._func_by_key[(module_key, decl.name)] = entry
 
   def _register_declarations(self, reachable: set[str] | None) -> None:
-    if self._program.imports and reachable is None:
-      raise self._error(
-        "Cross-module imports are scheduled for Phase 2A",
-        self._program.imports[0],
-      )
+    # Order imported modules before root so cross-module types and constants
+    # are registered before the root module references them.
+    ordered_keys = [k for k in self._sessions if k != ""] + [""]
 
-    # Pass 1a: integer-backed enums (must precede globals/functions using them).
-    for decl in self._program.declarations:
-      if isinstance(decl, EnumDeclNode):
-        self._register_enum_decl(decl, reachable)
+    # Pass 1a: integer-backed enums and struct shells across all modules.
+    for mod_key in ordered_keys:
+      with self._in_module(mod_key):
+        for decl in self._sessions[mod_key].program.declarations:
+          if isinstance(decl, EnumDeclNode):
+            self._register_enum_decl(decl, mod_key, reachable)
+          elif isinstance(decl, StructDeclNode):
+            self._register_struct_shell(decl, mod_key, reachable)
 
-    # Pass 1b: module-level scalar/enum globals & top-level functions.
-    for decl in self._program.declarations:
-      if isinstance(decl, EnumDeclNode):
-        continue
-      if isinstance(decl, VarDeclNode):
-        self._register_global_decl(decl, reachable)
-      elif isinstance(decl, FuncDeclNode):
-        self._register_func_decl(decl, reachable)
-      elif reachable is None:
-        raise self._error(
-          f"Declaration '{type(decl).__name__}' is not supported in Phase 1",
-          decl,
-        )
+    # Pass 1b: populate canonical flattened struct fields and static constants.
+    for info in list(self._struct_by_key.values()):
+      self._populate_struct_fields(info)
+
+    # Pass 1c: module globals, free functions, and impl block methods.
+    for mod_key in ordered_keys:
+      with self._in_module(mod_key):
+        for decl in self._sessions[mod_key].program.declarations:
+          if isinstance(decl, (EnumDeclNode, StructDeclNode, TraitDeclNode)):
+            continue
+          if isinstance(decl, VarDeclNode):
+            self._register_global_decl(decl, mod_key, reachable)
+          elif isinstance(decl, FuncDeclNode):
+            self._register_func_decl(decl, mod_key, reachable)
+          elif isinstance(decl, ImplBlockNode):
+            self._register_impl_block(decl, mod_key)
+          elif reachable is None:
+            raise self._error(
+              f"Declaration '{type(decl).__name__}' is not supported "
+              "in Phase 2A",
+              decl,
+            )
 
   @override
   def _coerce_operand(
@@ -379,55 +507,72 @@ class _MirLowerer(_MirStmtLoweringMixin, _MirExprLoweringMixin):
       return CopyOperand(Lvalue(local=tmp)), expected_tid
     return op, actual_tid
 
-  def _lower_function(
-    self, fid: FuncId, decl: FuncDeclNode, sema_fn: SemaFunctionType
-  ) -> MirFunction:
-    is_test = any(ann.name == "test" for ann in decl.annotations)
-    ret_tid = self._intern_sema_type(sema_fn.return_type, decl)
-    fb = _FunctionBuilder(
-      func_id=fid,
-      name=decl.name,
-      kind=TestFunc() if is_test else NormalFunc(),
-      return_type=ret_tid,
-      span=self._span(decl),
-    )
-    for param, p_sema_t in zip(
-      decl.parameters, sema_fn.param_types, strict=True
-    ):
-      p_tid = self._intern_sema_type(p_sema_t, param)
-      fb.add_param(
-        param.name, p_tid, mutable=param.is_mutable, span=self._span(param)
+  def _lower_function(self, entry: _FuncEntry) -> MirFunction:
+    with self._in_module(entry.module_key):
+      decl = entry.decl
+      ret_tid = self._intern_sema_type(entry.sema_fn.return_type, decl)
+      fb = _FunctionBuilder(
+        func_id=entry.func_id,
+        name=entry.mir_name,
+        kind=TestFunc() if entry.is_test else NormalFunc(),
+        return_type=ret_tid,
+        span=self._span(decl),
       )
+      if entry.self_struct is not None:
+        self_tid = self._interner.intern(
+          BorrowType(
+            inner=entry.self_struct.type_id, mutable=entry.self_mutable
+          )
+        )
+        fb.add_param("self", self_tid, mutable=False, span=self._span(decl))
 
-    if decl.body is not None:
-      self._lower_block_stmts(fb, decl.body.statements)
+      for param, p_sema_t in zip(
+        decl.parameters, entry.sema_fn.param_types, strict=True
+      ):
+        p_tid = self._intern_sema_type(p_sema_t, param)
+        if param.is_mutable:
+          p_tid = self._interner.intern(BorrowType(inner=p_tid, mutable=True))
+        fb.add_param(param.name, p_tid, mutable=False, span=self._span(param))
 
-    if not fb.is_terminated():
-      if isinstance(self._interner.get(ret_tid), VoidType):
-        fb.terminate(ReturnTerm())
-      else:
-        fb.terminate(UnreachableTerm())
+      if decl.body is not None:
+        self._lower_block_stmts(fb, decl.body.statements)
 
-    return fb.build()
+      if not fb.is_terminated():
+        if isinstance(self._interner.get(ret_tid), VoidType):
+          fb.terminate(ReturnTerm())
+        else:
+          fb.terminate(UnreachableTerm())
+
+      return fb.build()
 
   def lower(self) -> MirProgram:
     reachable = self._compute_reachable_names()
     self._register_declarations(reachable)
-    functions = tuple(
-      self._lower_function(fid, decl, sema_fn)
-      for fid, decl, sema_fn in self._func_entries
-    )
+
+    # Lower in a queue loop so lazily specialized inherited/ancestor methods
+    # discovered while lowering bodies are also emitted.
+    lowered_functions: list[MirFunction] = []
+    idx = 0
+    while idx < len(self._func_entries):
+      lowered_functions.append(self._lower_function(self._func_entries[idx]))
+      idx += 1
+
+    init_globals_fid: FuncId | None = None
+    if self._runtime_global_inits:
+      init_globals_fid = len(lowered_functions)
+      lowered_functions.append(self._lower_init_globals(init_globals_fid))
+
     entry_point: FuncId | None = None
-    for fid, decl, _ in self._func_entries:
-      if decl.name == "main":
-        entry_point = fid
+    for entry in self._func_entries:
+      if entry.module_key == "" and entry.decl.name == "main":
+        entry_point = entry.func_id
         break
     return MirProgram(
       types=tuple(self._interner.types),
       type_defs=tuple(self._type_defs),
       globals=tuple(self._globals),
-      init_globals=None,
-      functions=functions,
+      init_globals=init_globals_fid,
+      functions=tuple(lowered_functions),
       entry_point=entry_point,
     )
 
@@ -438,20 +583,22 @@ def lower_program(
   *,
   source_file: str = "<input>",
   only_functions: set[str] | None = None,
+  imported_sessions: dict[str, tuple[ProgramNode, str, Any]] | None = None,
 ) -> MirProgram:
   """Lowers a type-checked Sapphire `ProgramNode` into a `MirProgram`."""
   return _MirLowerer(
-    program, ctx, source_file=source_file, only_functions=only_functions
+    program,
+    ctx,
+    source_file=source_file,
+    only_functions=only_functions,
+    imported_sessions=imported_sessions,
   ).lower()
 
 
-def lower_source(
-  source: str,
-  *,
-  source_file: str = "<input>",
-  only_functions: set[str] | None = None,
-) -> MirProgram:
-  """Parses, type-checks, and lowers Sapphire source into a `MirProgram`."""
+def _parse_and_check_source(
+  source: str, *, source_file: str
+) -> tuple[ProgramNode, TypeChecker]:
+  """Parses and type-checks Sapphire source, raising on syntax/type errors."""
   stream = InputStream(source)
   lexer = SapphireLexer(stream)
   listener = CustomErrorListener(
@@ -475,12 +622,57 @@ def lower_source(
   checker.check(ast)
   if checker.errors:
     raise SemanticError("\n".join(checker.errors))
+  return ast, checker
 
+
+def _collect_missing_sessions(
+  root_ctx: SemanticContext,
+  sessions: dict[str, tuple[ProgramNode, str, Any]],
+) -> None:
+  """Backfills imported module ASTs skipped by `ImportLoaderMixin` cache."""
+  from sapphire.semantics.symbol_table import ModuleSymbol
+
+  queue = [root_ctx]
+  seen_ctx: set[int] = set()
+  while queue:
+    cur_ctx = queue.pop()
+    if id(cur_ctx) in seen_ctx:
+      continue
+    seen_ctx.add(id(cur_ctx))
+    for sym in cur_ctx.symbol_table.current_scope.symbols.values():
+      if not isinstance(sym, ModuleSymbol) or not sym.file_path:
+        continue
+      if _is_stdlib_file(sym.file_path):
+        continue
+      if sym.file_path not in sessions:
+        sub_src = Path(sym.file_path).read_text(encoding="utf-8")
+        sub_ast, sub_checker = _parse_and_check_source(
+          sub_src, source_file=sym.file_path
+        )
+        sessions[sym.file_path] = (sub_ast, sub_src, sub_checker)
+        for k, v in sub_checker._imported_module_sessions.items():
+          sessions.setdefault(k, v)
+      queue.append(sessions[sym.file_path][2].context)
+
+
+def lower_source(
+  source: str,
+  *,
+  source_file: str = "<input>",
+  only_functions: set[str] | None = None,
+) -> MirProgram:
+  """Parses, type-checks, and lowers Sapphire source into a `MirProgram`."""
+  ast, checker = _parse_and_check_source(source, source_file=source_file)
+  sessions: dict[str, tuple[ProgramNode, str, Any]] = dict(
+    checker._imported_module_sessions
+  )
+  _collect_missing_sessions(checker.context, sessions)
   return lower_program(
     ast,
     checker.context,
     source_file=source_file,
     only_functions=only_functions,
+    imported_sessions=sessions,
   )
 
 

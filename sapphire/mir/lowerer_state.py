@@ -10,7 +10,19 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from sapphire.parser.ast import ASTNode, BasicTypeNode, IdentifierNode
+from sapphire.parser.ast import (
+  ASTNode,
+  BasicTypeNode,
+  FuncDeclNode,
+  IdentifierNode,
+  ImplBlockNode,
+  ProgramNode,
+  StructDeclNode,
+  StructInitializerNode,
+)
+from sapphire.semantics.semantic_context import SemanticContext
+from sapphire.semantics.types import FunctionType as SemaFunctionType
+from sapphire.semantics.types import StructType as SemaStructType
 
 from .schema import (
   BasicBlock,
@@ -29,6 +41,7 @@ from .schema import (
   Statement,
   Terminator,
   TestFunc,
+  TypeDefId,
   TypeId,
   UnreachableTerm,
   VoidType,
@@ -74,6 +87,54 @@ class _TypeInterner:
 
   def get(self, type_id: TypeId) -> MirType:
     return self.types[type_id]
+
+
+@dataclass(slots=True)
+class _ModuleSession:
+  """Parsed and type-checked module participating in whole-program MIR."""
+
+  key: str
+  file_path: str
+  program: ProgramNode
+  ctx: SemanticContext
+
+
+@dataclass(slots=True)
+class _StructInfo:
+  """Lowered metadata and method/field dispatch tables for one MIR struct."""
+
+  def_id: TypeDefId
+  type_id: TypeId
+  mir_name: str
+  module_key: str
+  decl: StructDeclNode
+  sema_struct: SemaStructType
+  field_order: list[str] = field(default_factory=list)
+  field_index: dict[str, int] = field(default_factory=dict)
+  field_types: dict[str, TypeId] = field(default_factory=dict)
+  field_default_exprs: dict[str, ASTNode | None] = field(default_factory=dict)
+  field_default_modules: dict[str, str] = field(default_factory=dict)
+  static_const_exprs: dict[str, tuple[ASTNode, TypeId, str]] = field(
+    default_factory=dict
+  )
+  methods: dict[str, FuncId] = field(default_factory=dict)
+  ancestor_methods: dict[tuple[str, str], FuncId] = field(default_factory=dict)
+  init_func_id: FuncId | None = None
+  copy_func_id: FuncId | None = None
+
+
+@dataclass(slots=True)
+class _FuncEntry:
+  """Registered function or method queued for AST-to-MIR body lowering."""
+
+  func_id: FuncId
+  mir_name: str
+  decl: FuncDeclNode
+  sema_fn: SemaFunctionType
+  module_key: str
+  self_struct: _StructInfo | None = None
+  self_mutable: bool = False
+  is_test: bool = False
 
 
 @dataclass(slots=True)
@@ -125,6 +186,7 @@ class _FunctionBuilder:
     self.blocks: list[_MutableBlock] = [_MutableBlock(block_id=0)]
     self.current_bb: BlockId = 0
     self.scopes: list[dict[str, LocalId]] = [{}]
+    self.type_aliases: set[str] = set()
     self.loop_stack: list[tuple[BlockId, BlockId]] = []
     self.match_stack: list[_MatchYieldTarget] = []
 
@@ -214,7 +276,7 @@ class _FunctionBuilder:
 
 
 def _collect_ast_names(node: Any, out: set[str]) -> None:
-  """Collects identifier, member-receiver, and basic-type names under *node*."""
+  """Collects identifier, type, struct, and impl names under *node*."""
   if node is None:
     return
   if isinstance(node, IdentifierNode):
@@ -222,6 +284,13 @@ def _collect_ast_names(node: Any, out: set[str]) -> None:
     return
   if isinstance(node, BasicTypeNode):
     out.add(node.name)
+  elif isinstance(node, StructInitializerNode):
+    out.add(node.struct_name)
+  elif isinstance(node, StructDeclNode):
+    out.add(node.name)
+    out.update(node.parent_names)
+  elif isinstance(node, ImplBlockNode):
+    out.add(node.struct_name)
   if isinstance(node, ASTNode):
     for _fname, val in node.iter_fields():
       _collect_ast_names(val, out)

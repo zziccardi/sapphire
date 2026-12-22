@@ -46,7 +46,6 @@ from .schema import (
   EnumDef,
   EnumType,
   FieldProj,
-  GlobalId,
   GotoTerm,
   IntConst,
   IntType,
@@ -87,8 +86,6 @@ class _MirStmtLoweringMixin:
     _ctx: SemanticContext
     _interner: _TypeInterner
     _type_defs: list[MirTypeDef]
-    _enum_defs: dict[str, tuple[TypeDefId, dict[str, int]]]
-    _global_by_name: dict[str, tuple[GlobalId, TypeId, bool]]
 
     def _span(self, node: ASTNode | None) -> MirSpan: ...
     def _error(
@@ -105,6 +102,15 @@ class _MirStmtLoweringMixin:
       expected_tid: TypeId | None,
       span: MirSpan,
     ) -> tuple[Operand, TypeId]: ...
+    def _try_resolve_lvalue(
+      self, fb: _FunctionBuilder, expr: ASTNode
+    ) -> tuple[Lvalue, TypeId] | None: ...
+    def _is_type_reference_expr(
+      self, fb: _FunctionBuilder, expr: ASTNode
+    ) -> bool: ...
+    def _lookup_enum_entry(
+      self, name: str, defining_module: str | None = None
+    ) -> tuple[TypeDefId, dict[str, int]] | None: ...
     def _lower_expr(
       self,
       fb: _FunctionBuilder,
@@ -198,6 +204,13 @@ class _MirStmtLoweringMixin:
     raise self._error(f"Could not resolve type for variable '{name}'", decl)
 
   def _lower_var_decl(self, fb: _FunctionBuilder, decl: VarDeclNode) -> None:
+    if (
+      len(decl.names) == 1
+      and len(decl.exprs) == 1
+      and self._is_type_reference_expr(fb, decl.exprs[0])
+    ):
+      fb.type_aliases.add(decl.names[0])
+      return
     span = self._span(decl)
     # Multi-variable destructuring from a single multi-return expression.
     if len(decl.names) > 1 and len(decl.exprs) == 1:
@@ -244,17 +257,12 @@ class _MirStmtLoweringMixin:
   def _resolve_target_lvalue(
     self, fb: _FunctionBuilder, target: ASTNode
   ) -> tuple[Lvalue, TypeId]:
-    if isinstance(target, IdentifierNode):
-      lid = fb.lookup_local(target.name)
-      if lid is not None:
-        return Lvalue(local=lid), fb.locals[lid].type_id
-      glob = self._global_by_name.get(target.name)
-      if glob is not None:
-        return Lvalue(local=0, global_id=glob[0]), glob[1]
-      raise self._error(f"Unknown assignment target '{target.name}'", target)
+    resolved = self._try_resolve_lvalue(fb, target)
+    if resolved is not None:
+      return resolved
     raise self._error(
       f"Assignment target '{type(target).__name__}' is not supported "
-      "in Phase 1",
+      "in Phase 2A",
       target,
     )
 
@@ -753,10 +761,16 @@ class _MirStmtLoweringMixin:
         return 1 if pat.value else 0
     if isinstance(pat, UnaryOpNode) and pat.op == "-":
       return -self._eval_switch_pattern_value(pat.expr)
-    if isinstance(pat, MemberAccessNode) and isinstance(
-      pat.receiver, IdentifierNode
-    ):
-      enum_entry = self._enum_defs.get(pat.receiver.name)
+    if isinstance(pat, MemberAccessNode):
+      recv_t = self._ctx.get_type(pat.receiver)
+      enum_entry = None
+      if recv_t is not None and hasattr(recv_t, "value_type"):
+        enum_entry = self._lookup_enum_entry(
+          getattr(recv_t, "name", ""),
+          getattr(recv_t, "defining_module", None),
+        )
+      elif isinstance(pat.receiver, IdentifierNode):
+        enum_entry = self._lookup_enum_entry(pat.receiver.name)
       if enum_entry is not None and pat.member in enum_entry[1]:
         td = self._type_defs[enum_entry[0]]
         if isinstance(td.kind, EnumDef):
@@ -764,7 +778,7 @@ class _MirStmtLoweringMixin:
           if isinstance(variant.value, IntConst):
             return variant.value.value
     raise self._error(
-      f"Match pattern '{type(pat).__name__}' is not supported in Phase 1", pat
+      f"Match pattern '{type(pat).__name__}' is not supported in Phase 2A", pat
     )
 
   def _lower_match_arm(

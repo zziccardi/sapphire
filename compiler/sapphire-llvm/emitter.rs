@@ -13,6 +13,7 @@ use sapphire_mir::{
 
 use crate::codegen::emit_function;
 use crate::error::LlvmCodegenError;
+use crate::layout::{emit_struct_type_defs, lookup_struct_def, struct_type_symbol};
 use crate::test_harness::{emit_entry_main, emit_test_harness};
 
 /// Backend abstraction lowering a verified `MirProgram` into LLVM IR text.
@@ -25,7 +26,7 @@ pub trait IrEmitter {
     ) -> Result<String, LlvmCodegenError>;
 }
 
-/// Textual LLVM 18 IR emitter (opaque pointers, scalar & control-flow codegen).
+/// Textual LLVM 18 IR emitter (opaque pointers, scalar, struct & control-flow codegen).
 #[derive(Debug, Default, Clone)]
 pub struct TextLlvmEmitter {
     pub target_triple: Option<String>,
@@ -53,6 +54,7 @@ impl IrEmitter for TextLlvmEmitter {
         let mut body = String::new();
 
         emit_runtime_decls(&mut body, &mut pool);
+        emit_struct_type_defs(program, &mut body)?;
         emit_globals(program, &mut body)?;
 
         for func in &program.functions {
@@ -175,6 +177,15 @@ pub(crate) fn llvm_ssa_type(
         MirType::Float => Ok("double".to_string()),
         MirType::Bool => Ok("i1".to_string()),
         MirType::Void => Ok("void".to_string()),
+        MirType::Borrow { .. } => Ok("ptr".to_string()),
+        MirType::Struct { def_id } => {
+            let type_def = lookup_struct_def(program, *def_id)?;
+            Ok(struct_type_symbol(type_def))
+        }
+        MirType::Optional { inner } => {
+            let inner_mem_type = llvm_mem_type(program, *inner)?;
+            Ok(format!("{{ i8, {inner_mem_type} }}"))
+        }
         MirType::MultiReturn { types } => {
             let mut parts = Vec::with_capacity(types.len());
             for &sub_type_id in types {
@@ -183,7 +194,7 @@ pub(crate) fn llvm_ssa_type(
             Ok(format!("{{ {} }}", parts.join(", ")))
         }
         other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
-            "MIR type {other:?} is not supported by Phase 1B LLVM codegen"
+            "MIR type {other:?} is not supported by Phase 2 LLVM codegen"
         ))),
     }
 }
@@ -268,7 +279,10 @@ fn emit_globals(program: &MirProgram, out: &mut String) -> Result<(), LlvmCodege
     for global in &program.globals {
         let symbol = global_symbol(global);
         let mem_type = llvm_mem_type(program, global.type_id)?;
-        let linkage = if global.mutable {
+        // Globals without a compile-time constant initializer are populated at
+        // startup by `init_globals`, so they must live in writable storage even
+        // when declared `let` in Sapphire.
+        let linkage = if global.mutable || global.initializer.is_none() {
             "internal global"
         } else {
             "internal constant"

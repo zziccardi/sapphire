@@ -1,4 +1,4 @@
-//! Function-level MIR-to-LLVM 18 IR code generation (Phase 1B scalars & CFG).
+//! Function-level MIR-to-LLVM 18 IR code generation (scalars, structs, borrows & CFG).
 
 mod ops;
 mod terminator;
@@ -7,7 +7,7 @@ use std::fmt::{self, Write};
 
 use sapphire_mir::{
     AggregateKind, ConstValue, Lvalue, MirFunction, MirProgram, MirType, Operand, Projection,
-    Rvalue, Statement, TypeId,
+    Rvalue, Statement, TypeDefKind, TypeId,
 };
 
 use crate::emitter::{
@@ -15,6 +15,14 @@ use crate::emitter::{
     resolve_enum_int_value, StringPool,
 };
 use crate::error::LlvmCodegenError;
+use crate::layout::lookup_struct_def;
+
+/// Lowered SSA value paired with its LLVM IR type string and MIR `TypeId`.
+pub(super) struct OperandValue {
+    pub(super) ssa: String,
+    pub(super) llvm_type: String,
+    pub(super) type_id: TypeId,
+}
 
 /// Emits the full LLVM 18 function definition for `func` into `out`.
 pub(crate) fn emit_function(
@@ -201,72 +209,130 @@ impl<'a> FunctionCodegen<'a> {
         };
 
         for projection in &lvalue.projections {
-            match projection {
-                Projection::Field { index } => {
-                    let current_type = self.mir_type(current_type_id)?;
-                    let MirType::MultiReturn { types } = current_type else {
-                        return Err(LlvmCodegenError::UnsupportedConstruct(format!(
-                            "Field projection on {current_type:?} is not supported in Phase 1B"
-                        )));
-                    };
-                    let field_type_id = *types.get(*index as usize).ok_or_else(|| {
-                        LlvmCodegenError::InvalidMirRef(format!(
-                            "MultiReturn field index {index} out of range"
-                        ))
-                    })?;
-                    let aggregate_type = llvm_mem_type(self.program, current_type_id)?;
-                    let field_ptr = self.next_temp("gep");
-                    self.emit_line(format_args!(
-                        "  {field_ptr} = getelementptr inbounds {aggregate_type}, ptr {ptr}, i32 0, i32 {index}"
-                    ));
-                    ptr = field_ptr;
-                    current_type_id = field_type_id;
-                }
-                other => {
-                    return Err(LlvmCodegenError::UnsupportedConstruct(format!(
-                        "Lvalue projection {other:?} is not supported in Phase 1B"
-                    )));
-                }
-            }
+            (ptr, current_type_id) = self.emit_projection_ptr(&ptr, current_type_id, projection)?;
         }
         Ok((ptr, current_type_id))
+    }
+
+    fn emit_projection_ptr(
+        &mut self,
+        base_ptr: &str,
+        current_type_id: TypeId,
+        projection: &Projection,
+    ) -> Result<(String, TypeId), LlvmCodegenError> {
+        match projection {
+            Projection::Deref => {
+                let MirType::Borrow { inner, .. } = *self.mir_type(current_type_id)? else {
+                    return Err(LlvmCodegenError::UnsupportedConstruct(format!(
+                        "Deref projection on {:?} is not supported in Phase 2",
+                        self.mir_type(current_type_id)?
+                    )));
+                };
+                // A borrowed local holds the target address inside its `alloca ptr`
+                // slot, so dereferencing loads that pointer before further field
+                // `getelementptr` steps or loads/stores.
+                let deref_ptr = self.next_temp("deref");
+                self.emit_line(format_args!("  {deref_ptr} = load ptr, ptr {base_ptr}"));
+                Ok((deref_ptr, inner))
+            }
+            Projection::Field { index } => {
+                self.emit_field_projection_ptr(base_ptr, current_type_id, *index)
+            }
+            other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
+                "Lvalue projection {other:?} is not supported in Phase 2A"
+            ))),
+        }
+    }
+
+    fn emit_field_projection_ptr(
+        &mut self,
+        base_ptr: &str,
+        current_type_id: TypeId,
+        index: u32,
+    ) -> Result<(String, TypeId), LlvmCodegenError> {
+        let field_type_id = match self.mir_type(current_type_id)? {
+            MirType::MultiReturn { types } => *types.get(index as usize).ok_or_else(|| {
+                LlvmCodegenError::InvalidMirRef(format!(
+                    "MultiReturn field index {index} out of range"
+                ))
+            })?,
+            MirType::Struct { def_id } => {
+                let type_def = lookup_struct_def(self.program, *def_id)?;
+                let TypeDefKind::Struct { fields, .. } = &type_def.kind else {
+                    unreachable!();
+                };
+                fields
+                    .get(index as usize)
+                    .ok_or_else(|| {
+                        LlvmCodegenError::InvalidMirRef(format!(
+                            "Struct '{}' field index {index} out of range",
+                            type_def.name
+                        ))
+                    })?
+                    .type_id
+            }
+            other => {
+                return Err(LlvmCodegenError::UnsupportedConstruct(format!(
+                    "Field projection on {other:?} is not supported in Phase 2"
+                )));
+            }
+        };
+        // Use `getelementptr inbounds` with the named struct or aggregate type so
+        // LLVM computes exact target-ABI byte offsets for each field.
+        let aggregate_type = llvm_mem_type(self.program, current_type_id)?;
+        let field_ptr = self.next_temp("field_ptr");
+        self.emit_line(format_args!(
+            "  {field_ptr} = getelementptr inbounds {aggregate_type}, ptr {base_ptr}, i32 0, i32 {index}"
+        ));
+        Ok((field_ptr, field_type_id))
     }
 
     pub(super) fn emit_operand(
         &mut self,
         operand: &Operand,
-    ) -> Result<(String, TypeId), LlvmCodegenError> {
+    ) -> Result<OperandValue, LlvmCodegenError> {
         match operand {
             Operand::Copy { lvalue } | Operand::Move { lvalue } => {
                 let (ptr, type_id) = self.emit_lvalue_ptr(lvalue)?;
-                let value = self.load_ssa_from_ptr(&ptr, type_id)?;
-                Ok((value, type_id))
+                let ssa = self.load_ssa_from_ptr(&ptr, type_id)?;
+                let llvm_type = llvm_ssa_type(self.program, type_id)?;
+                Ok(OperandValue {
+                    ssa,
+                    llvm_type,
+                    type_id,
+                })
+            }
+            Operand::Borrow { lvalue } | Operand::BorrowVar { lvalue } => {
+                let (ptr, inner_type_id) = self.emit_lvalue_ptr(lvalue)?;
+                Ok(OperandValue {
+                    ssa: ptr,
+                    llvm_type: "ptr".to_string(),
+                    type_id: inner_type_id,
+                })
             }
             Operand::Const { value, type_id } => {
-                let const_str = match value {
-                    ConstValue::Int { value } => value.to_string(),
-                    ConstValue::Float { value } => llvm_float_hex(*value),
-                    ConstValue::Bool { value } => {
-                        if *value {
-                            "true".to_string()
-                        } else {
-                            "false".to_string()
-                        }
-                    }
-                    ConstValue::Void => String::new(),
-                    ConstValue::EnumVariant { def_id, variant } => {
-                        resolve_enum_int_value(self.program, *def_id, variant)?.to_string()
-                    }
-                    other => {
-                        return Err(LlvmCodegenError::UnsupportedConstruct(format!(
-                            "Constant {other:?} is not supported in Phase 1B LLVM codegen"
-                        )));
-                    }
-                };
-                Ok((const_str, *type_id))
+                let ssa = self.emit_const_value(value)?;
+                let llvm_type = llvm_ssa_type(self.program, *type_id)?;
+                Ok(OperandValue {
+                    ssa,
+                    llvm_type,
+                    type_id: *type_id,
+                })
+            }
+        }
+    }
+
+    fn emit_const_value(&self, value: &ConstValue) -> Result<String, LlvmCodegenError> {
+        match value {
+            ConstValue::Int { value } => Ok(value.to_string()),
+            ConstValue::Float { value } => Ok(llvm_float_hex(*value)),
+            ConstValue::Bool { value } => Ok(if *value { "true" } else { "false" }.to_string()),
+            ConstValue::Void => Ok(String::new()),
+            ConstValue::EnumVariant { def_id, variant } => {
+                Ok(resolve_enum_int_value(self.program, *def_id, variant)?.to_string())
             }
             other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
-                "Operand {other:?} is not supported in Phase 1B LLVM codegen"
+                "Constant {other:?} is not supported in Phase 2A LLVM codegen"
             ))),
         }
     }
@@ -279,7 +345,7 @@ impl<'a> FunctionCodegen<'a> {
             }
             Statement::StartLocal { .. } | Statement::EndLocal { .. } | Statement::NoOp => Ok(()),
             other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
-                "Statement {other:?} is not supported in Phase 1B LLVM codegen"
+                "Statement {other:?} is not supported in Phase 2 LLVM codegen"
             ))),
         }
     }
@@ -292,36 +358,121 @@ impl<'a> FunctionCodegen<'a> {
     ) -> Result<(), LlvmCodegenError> {
         match rvalue {
             Rvalue::Use { operand } => {
-                let (value, _type_id) = self.emit_operand(operand)?;
-                self.store_ssa_to_ptr(&value, dest_ptr, dest_type_id)
+                let value = self.emit_operand(operand)?;
+                self.store_ssa_to_ptr(&value.ssa, dest_ptr, dest_type_id)
             }
             Rvalue::UnaryOp { op, operand } => {
-                let (value, type_id) = self.emit_operand(operand)?;
-                let result = self.emit_unary_op(*op, &value, type_id)?;
+                let value = self.emit_operand(operand)?;
+                let result = self.emit_unary_op(*op, &value.ssa, value.type_id)?;
                 self.store_ssa_to_ptr(&result, dest_ptr, dest_type_id)
             }
             Rvalue::BinaryOp { op, lhs, rhs } => {
-                let (lhs_value, lhs_type_id) = self.emit_operand(lhs)?;
-                let (rhs_value, _rhs_type_id) = self.emit_operand(rhs)?;
-                let result = self.emit_binary_op(*op, &lhs_value, &rhs_value, lhs_type_id)?;
+                let lhs_value = self.emit_operand(lhs)?;
+                let rhs_value = self.emit_operand(rhs)?;
+                let result =
+                    self.emit_binary_op(*op, &lhs_value.ssa, &rhs_value.ssa, lhs_value.type_id)?;
                 self.store_ssa_to_ptr(&result, dest_ptr, dest_type_id)
             }
             Rvalue::Cast {
                 operand,
                 target_type,
             } => {
-                let (value, source_type_id) = self.emit_operand(operand)?;
-                let result = self.emit_cast(&value, source_type_id, *target_type)?;
+                let value = self.emit_operand(operand)?;
+                let result = self.emit_cast(&value.ssa, value.type_id, *target_type)?;
                 self.store_ssa_to_ptr(&result, dest_ptr, dest_type_id)
             }
             Rvalue::Aggregate {
                 aggregate_kind: AggregateKind::MultiReturn,
                 fields,
             } => self.emit_multireturn_aggregate(fields, dest_ptr, dest_type_id),
+            Rvalue::Aggregate {
+                aggregate_kind: AggregateKind::Struct { def_id },
+                fields,
+            } => self.emit_struct_aggregate(*def_id, fields, dest_ptr, dest_type_id),
+            Rvalue::ExplicitCopy { lvalue } => {
+                self.emit_explicit_copy(lvalue, dest_ptr, dest_type_id)
+            }
             other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
-                "Rvalue {other:?} is not supported in Phase 1B LLVM codegen"
+                "Rvalue {other:?} is not supported in Phase 2A LLVM codegen"
             ))),
         }
+    }
+
+    fn emit_struct_aggregate(
+        &mut self,
+        def_id: u32,
+        fields: &[Operand],
+        dest_ptr: &str,
+        dest_type_id: TypeId,
+    ) -> Result<(), LlvmCodegenError> {
+        let type_def = lookup_struct_def(self.program, def_id)?;
+        let TypeDefKind::Struct {
+            fields: field_defs, ..
+        } = &type_def.kind
+        else {
+            unreachable!();
+        };
+        if fields.len() != field_defs.len() {
+            return Err(LlvmCodegenError::InvalidMirRef(format!(
+                "Struct '{}' aggregate expects {} fields, got {}",
+                type_def.name,
+                field_defs.len(),
+                fields.len()
+            )));
+        }
+        // Write each field directly into `dest_ptr` via `getelementptr inbounds`
+        // so large structs avoid intermediate `insertvalue` copies while LLVM's
+        // SROA pass still promotes small structs to scalar registers at `-O2`.
+        let struct_llvm_type = llvm_mem_type(self.program, dest_type_id)?;
+        for (i, (field_operand, field_def)) in fields.iter().zip(field_defs.iter()).enumerate() {
+            let value = self.emit_operand(field_operand)?;
+            let field_ptr = self.next_temp("sinit");
+            self.emit_line(format_args!(
+                "  {field_ptr} = getelementptr inbounds {struct_llvm_type}, ptr {dest_ptr}, i32 0, i32 {i}"
+            ));
+            self.store_ssa_to_ptr(&value.ssa, &field_ptr, field_def.type_id)?;
+        }
+        Ok(())
+    }
+
+    fn emit_explicit_copy(
+        &mut self,
+        lvalue: &Lvalue,
+        dest_ptr: &str,
+        dest_type_id: TypeId,
+    ) -> Result<(), LlvmCodegenError> {
+        let (src_ptr, src_type_id) = self.emit_lvalue_ptr(lvalue)?;
+        if let MirType::Struct { def_id } = *self.mir_type(src_type_id)? {
+            let type_def = lookup_struct_def(self.program, def_id)?;
+            if let TypeDefKind::Struct {
+                copy_hook: Some(copy_func_id),
+                ..
+            } = type_def.kind
+            {
+                let copy_func = self
+                    .program
+                    .functions
+                    .iter()
+                    .find(|func| func.id == copy_func_id)
+                    .ok_or_else(|| {
+                        LlvmCodegenError::InvalidMirRef(format!(
+                            "invalid copy_hook FuncId {copy_func_id}"
+                        ))
+                    })?;
+                let copy_symbol = func_symbol(copy_func);
+                let return_type = llvm_ssa_type(self.program, dest_type_id)?;
+                let copied = self.next_temp("copy");
+                self.emit_line(format_args!(
+                    "  {copied} = call {return_type} {copy_symbol}(ptr {src_ptr})"
+                ));
+                return self.store_ssa_to_ptr(&copied, dest_ptr, dest_type_id);
+            }
+        }
+        // Flat value structs and scalars contain no heap handles in Phase 2,
+        // so loading the aggregate/scalar value and storing into `dest_ptr`
+        // yields an independent deep value copy.
+        let loaded = self.load_ssa_from_ptr(&src_ptr, src_type_id)?;
+        self.store_ssa_to_ptr(&loaded, dest_ptr, dest_type_id)
     }
 
     fn emit_multireturn_aggregate(
@@ -333,13 +484,13 @@ impl<'a> FunctionCodegen<'a> {
         let aggregate_type = llvm_mem_type(self.program, dest_type_id)?;
         let mut current = "undef".to_string();
         for (i, field_operand) in fields.iter().enumerate() {
-            let (value, type_id) = self.emit_operand(field_operand)?;
-            let (slot_type, slot_value) = if self.is_bool(type_id) {
+            let value = self.emit_operand(field_operand)?;
+            let (slot_type, slot_value) = if self.is_bool(value.type_id) {
                 let extended = self.next_temp("mbext");
-                self.emit_line(format_args!("  {extended} = zext i1 {value} to i8"));
+                self.emit_line(format_args!("  {extended} = zext i1 {} to i8", value.ssa));
                 ("i8".to_string(), extended)
             } else {
-                (llvm_mem_type(self.program, type_id)?, value)
+                (llvm_mem_type(self.program, value.type_id)?, value.ssa)
             };
             let next = self.next_temp("mr");
             self.emit_line(format_args!(
@@ -354,3 +505,7 @@ impl<'a> FunctionCodegen<'a> {
 #[cfg(test)]
 #[path = "../codegen_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../codegen_structs_test.rs"]
+mod structs_tests;
