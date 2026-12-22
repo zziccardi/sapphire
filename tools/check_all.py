@@ -32,11 +32,47 @@ def _resolve_tool(name: str) -> str:
   return name
 
 
+def _build_rust_steps(root_path: Path, repo_root: str) -> list[CheckStep]:
+  """Returns Rust format, Clippy, and workspace test steps when available."""
+  cargo = shutil.which("cargo")
+  cargo_manifest = root_path / "compiler" / "Cargo.toml"
+  if not cargo or not cargo_manifest.is_file():
+    return []
+  manifest_arg = str(cargo_manifest)
+  return [
+    CheckStep(
+      "Rust format check (cargo fmt)",
+      [cargo, "fmt", "--manifest-path", manifest_arg, "--check"],
+      repo_root,
+    ),
+    CheckStep(
+      "Rust lint (cargo clippy)",
+      [
+        cargo,
+        "clippy",
+        "--manifest-path",
+        manifest_arg,
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+      ],
+      repo_root,
+    ),
+    CheckStep(
+      "Rust unit tests (cargo test)",
+      [cargo, "test", "--manifest-path", manifest_arg, "--workspace"],
+      repo_root,
+    ),
+  ]
+
+
 def build_steps(
   *,
   full: bool = False,
   skip_web: bool = False,
   skip_vscode: bool = False,
+  skip_rust: bool = False,
   repo_root: str = _REPO_ROOT,
 ) -> list[CheckStep]:
   """Builds the ordered list of verification steps."""
@@ -73,8 +109,11 @@ def build_steps(
       ]
     )
 
-  npm = shutil.which("npm")
   root_path = Path(repo_root)
+  if not skip_rust:
+    steps.extend(_build_rust_steps(root_path, repo_root))
+
+  npm = shutil.which("npm")
   web_dir = root_path / "web"
   if not skip_web and npm and (web_dir / "node_modules").is_dir():
     steps.append(
@@ -118,7 +157,7 @@ def run_steps(steps: list[CheckStep]) -> int:
 
 def main(argv: list[str] | None = None) -> int:
   parser = argparse.ArgumentParser(
-    description="Run unified Python, Web, and VS Code verification checks."
+    description="Run unified Python, Rust, Web, and VS Code checks."
   )
   parser.add_argument(
     "--full",
@@ -137,11 +176,17 @@ def main(argv: list[str] | None = None) -> int:
     action="store_true",
     help="Skip tools/vscode-extension/ compile and test checks.",
   )
+  parser.add_argument(
+    "--skip-rust",
+    action="store_true",
+    help="Skip compiler/ cargo fmt, clippy, and workspace tests.",
+  )
   args = parser.parse_args(argv)
   steps = build_steps(
     full=args.full,
     skip_web=args.skip_web,
     skip_vscode=args.skip_vscode,
+    skip_rust=args.skip_rust,
   )
   return run_steps(steps)
 

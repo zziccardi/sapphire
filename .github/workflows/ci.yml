@@ -104,8 +104,21 @@ jobs:
           cache: "pip"
           cache-dependency-path: Pipfile.lock
 
-      - name: Install system dependencies (Lua)
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends lua5.1
+      - name: Install system dependencies (Lua & Clang)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends lua5.1 clang
+
+      - name: Cache Cargo dependencies and build artifacts
+        if: matrix.python-version == '3.14'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            compiler/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('compiler/Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
 
       - name: Cache Pipenv virtualenv
         id: venv-cache
@@ -145,6 +158,49 @@ jobs:
       - name: Run Sapphire native E2E test runner (Lua)
         if: matrix.python-version != '3.14'
         run: pipenv run sapphire test -t lua -j 0
+
+      - name: Run Python <-> Rust MIR & native differential parity (Phase 0 & 1)
+        if: matrix.python-version == '3.14'
+        run: |
+          pipenv run python tools/diff_compiler.py --phase 0
+          pipenv run python tools/diff_compiler.py --phase 1
+
+  rust-compiler:
+    name: Rust Compiler (fmt, clippy, test)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Ensure rustfmt and clippy components
+        run: rustup component add rustfmt clippy
+
+      - name: Ensure Clang is installed for native build tests
+        run: |
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang
+          fi
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            compiler/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('compiler/Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
+
+      - name: Check Rust formatting
+        run: cargo fmt --manifest-path compiler/Cargo.toml --check
+
+      - name: Run Clippy lints
+        run: cargo clippy --manifest-path compiler/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run Rust workspace tests
+        run: cargo test --manifest-path compiler/Cargo.toml --workspace
 
   vscode-extension:
     name: Test VS Code Extension

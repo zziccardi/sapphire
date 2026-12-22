@@ -25,19 +25,7 @@ impl MirVerifier<'_> {
             MirType::Function {
                 params,
                 return_type,
-            } => {
-                for &param_type in params {
-                    if matches!(
-                        self.check_type_id(param_type, context),
-                        Some(MirType::MultiReturn { .. })
-                    ) {
-                        self.record_error(format!(
-                            "{context}: MultiReturn cannot be a parameter type"
-                        ));
-                    }
-                }
-                self.check_type_id(*return_type, context);
-            }
+            } => self.verify_function_type(params, *return_type, context),
             MirType::Struct { def_id } => self.verify_typed_def_ref(
                 *def_id,
                 "StructType",
@@ -66,15 +54,7 @@ impl MirVerifier<'_> {
                     self.record_error(format!("{context}: FixedArray length must be non-negative"));
                 }
             }
-            MirType::Map { key, value } => {
-                let key_type = self.check_type_id(*key, context);
-                let value_type = self.check_type_id(*value, context);
-                if matches!(key_type, Some(MirType::MultiReturn { .. }))
-                    || matches!(value_type, Some(MirType::MultiReturn { .. }))
-                {
-                    self.record_error(format!("{context}: MultiReturn cannot appear in Map type"));
-                }
-            }
+            MirType::Map { key, value } => self.verify_map_type(*key, *value, context),
             MirType::Coroutine { yield_type, .. } => {
                 self.check_type_id(*yield_type, context);
             }
@@ -109,6 +89,28 @@ impl MirVerifier<'_> {
             | MirType::String
             | MirType::Arena
             | MirType::Range => {}
+        }
+    }
+
+    fn verify_function_type(&mut self, params: &[TypeId], return_type: TypeId, context: &str) {
+        for &param_type in params {
+            if matches!(
+                self.check_type_id(param_type, context),
+                Some(MirType::MultiReturn { .. })
+            ) {
+                self.record_error(format!("{context}: MultiReturn cannot be a parameter type"));
+            }
+        }
+        self.check_type_id(return_type, context);
+    }
+
+    fn verify_map_type(&mut self, key: TypeId, value: TypeId, context: &str) {
+        let key_type = self.check_type_id(key, context);
+        let value_type = self.check_type_id(value, context);
+        if matches!(key_type, Some(MirType::MultiReturn { .. }))
+            || matches!(value_type, Some(MirType::MultiReturn { .. }))
+        {
+            self.record_error(format!("{context}: MultiReturn cannot appear in Map type"));
         }
     }
 

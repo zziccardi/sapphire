@@ -389,6 +389,23 @@ fn rejects_yield_outside_coroutine_and_post_coroutine_transform() {
         .any(|error| error.contains("Yield remains after coroutine_transform")));
 }
 
+fn assign_zero(local: u32, projections: Vec<Projection>) -> Statement {
+    Statement::Assign {
+        lvalue: Lvalue {
+            local,
+            projections,
+            global_id: None,
+        },
+        rvalue: Rvalue::Use {
+            operand: Operand::Const {
+                value: ConstValue::Int { value: 0 },
+                type_id: 1,
+            },
+        },
+        span: MirSpan::default(),
+    }
+}
+
 #[test]
 fn rejects_invalid_projections() {
     let program = MirProgram {
@@ -447,76 +464,11 @@ fn rejects_invalid_projections() {
             blocks: vec![BasicBlock {
                 id: 0,
                 statements: vec![
-                    Statement::Assign {
-                        lvalue: Lvalue {
-                            local: 1,
-                            projections: vec![Projection::Deref],
-                            global_id: None,
-                        },
-                        rvalue: Rvalue::Use {
-                            operand: Operand::Const {
-                                value: ConstValue::Int { value: 0 },
-                                type_id: 1,
-                            },
-                        },
-                        span: MirSpan::default(),
-                    },
-                    Statement::Assign {
-                        lvalue: Lvalue {
-                            local: 3,
-                            projections: vec![Projection::Field { index: 5 }],
-                            global_id: None,
-                        },
-                        rvalue: Rvalue::Use {
-                            operand: Operand::Const {
-                                value: ConstValue::Int { value: 0 },
-                                type_id: 1,
-                            },
-                        },
-                        span: MirSpan::default(),
-                    },
-                    Statement::Assign {
-                        lvalue: Lvalue {
-                            local: 4,
-                            projections: vec![Projection::Index { local: 2 }],
-                            global_id: None,
-                        },
-                        rvalue: Rvalue::Use {
-                            operand: Operand::Const {
-                                value: ConstValue::Int { value: 0 },
-                                type_id: 1,
-                            },
-                        },
-                        span: MirSpan::default(),
-                    },
-                    Statement::Assign {
-                        lvalue: Lvalue {
-                            local: 1,
-                            projections: vec![Projection::UnwrapOptional],
-                            global_id: None,
-                        },
-                        rvalue: Rvalue::Use {
-                            operand: Operand::Const {
-                                value: ConstValue::Int { value: 0 },
-                                type_id: 1,
-                            },
-                        },
-                        span: MirSpan::default(),
-                    },
-                    Statement::Assign {
-                        lvalue: Lvalue {
-                            local: 5,
-                            projections: vec![Projection::TraitVariant { index: 3 }],
-                            global_id: None,
-                        },
-                        rvalue: Rvalue::Use {
-                            operand: Operand::Const {
-                                value: ConstValue::Int { value: 0 },
-                                type_id: 1,
-                            },
-                        },
-                        span: MirSpan::default(),
-                    },
+                    assign_zero(1, vec![Projection::Deref]),
+                    assign_zero(3, vec![Projection::Field { index: 5 }]),
+                    assign_zero(4, vec![Projection::Index { local: 2 }]),
+                    assign_zero(1, vec![Projection::UnwrapOptional]),
+                    assign_zero(5, vec![Projection::TraitVariant { index: 3 }]),
                 ],
                 terminator: Terminator::Return,
             }],
@@ -525,131 +477,124 @@ fn rejects_invalid_projections() {
         entry_point: None,
     };
     let errors = verify_mir(&program, VerifyOptions::default());
-    assert!(errors
-        .iter()
-        .any(|error| error.contains("Deref applied to non-reference")));
-    assert!(errors
-        .iter()
-        .any(|error| error.contains("field index 5 out of range for Point")));
-    assert!(errors
-        .iter()
-        .any(|error| error.contains("Index projection local _2 must be Int")));
-    assert!(errors
-        .iter()
-        .any(|error| error.contains("UnwrapOptional requires Optional")));
-    assert!(errors
-        .iter()
-        .any(|error| error.contains("TraitVariant index 3 out of bounds for Drawable")));
+    for needle in [
+        "Deref applied to non-reference",
+        "field index 5 out of range for Point",
+        "Index projection local _2 must be Int",
+        "UnwrapOptional requires Optional",
+        "TraitVariant index 3 out of bounds for Drawable",
+    ] {
+        assert!(errors.iter().any(|error| error.contains(needle)));
+    }
 }
 
 #[test]
-fn rejects_bad_drop_flags_arena_switch_intrinsic_and_extern_blocks() {
+fn rejects_bad_drop_flags_arena_switch_and_intrinsic() {
     let program = MirProgram {
         schema_version: MIR_SCHEMA_VERSION.to_string(),
         types: vec![MirType::Void, MirType::Int],
-        type_defs: vec![],
-        globals: vec![],
-        init_globals: None,
-        functions: vec![
-            MirFunction {
-                id: 0,
-                name: "bad_ops".to_string(),
-                kind: FuncKind::Normal,
-                params: vec![],
-                return_type: 0,
-                locals: vec![LocalDecl::temp(0, 0), LocalDecl::named(1, "num", 1, true)],
-                blocks: vec![
-                    BasicBlock {
-                        id: 0,
-                        statements: vec![
-                            Statement::Drop {
-                                lvalue: Lvalue::local(1),
-                                flag: Some(99),
-                                span: MirSpan::default(),
-                            },
-                            Statement::SetDropFlag {
-                                flag: 1,
-                                active: true,
-                            },
-                            Statement::ArenaRegister {
-                                arena: Lvalue::local(1),
-                                value: Lvalue::local(1),
-                                destructor: None,
-                            },
-                        ],
-                        terminator: Terminator::Switch {
-                            value: Operand::Copy {
-                                lvalue: Lvalue::local(1),
-                            },
-                            targets: vec![
-                                SwitchTarget {
-                                    value: 1,
-                                    target: 1,
-                                },
-                                SwitchTarget {
-                                    value: 1,
-                                    target: 1,
-                                },
-                            ],
-                            otherwise: 1,
-                        },
-                    },
-                    BasicBlock {
-                        id: 1,
-                        statements: vec![],
-                        terminator: Terminator::Call {
-                            callee: Callee::Intrinsic {
-                                name: "NotARealIntrinsic".to_string(),
-                            },
-                            args: vec![],
-                            dest: Lvalue::local(0),
-                            next_block: 2,
+        functions: vec![MirFunction {
+            id: 0,
+            name: "bad_ops".to_string(),
+            kind: FuncKind::Normal,
+            params: vec![],
+            return_type: 0,
+            locals: vec![LocalDecl::temp(0, 0), LocalDecl::named(1, "num", 1, true)],
+            blocks: vec![
+                BasicBlock {
+                    id: 0,
+                    statements: vec![
+                        Statement::Drop {
+                            lvalue: Lvalue::local(1),
+                            flag: Some(99),
                             span: MirSpan::default(),
                         },
+                        Statement::SetDropFlag {
+                            flag: 1,
+                            active: true,
+                        },
+                        Statement::ArenaRegister {
+                            arena: Lvalue::local(1),
+                            value: Lvalue::local(1),
+                            destructor: None,
+                        },
+                    ],
+                    terminator: Terminator::Switch {
+                        value: Operand::Copy {
+                            lvalue: Lvalue::local(1),
+                        },
+                        targets: vec![
+                            SwitchTarget {
+                                value: 1,
+                                target: 1,
+                            },
+                            SwitchTarget {
+                                value: 1,
+                                target: 1,
+                            },
+                        ],
+                        otherwise: 1,
                     },
-                    BasicBlock {
-                        id: 2,
-                        statements: vec![],
-                        terminator: Terminator::Return,
-                    },
-                ],
-                span: MirSpan::default(),
-            },
-            MirFunction {
-                id: 1,
-                name: "bad_extern".to_string(),
-                kind: FuncKind::ExternC {
-                    symbol: "puts".to_string(),
                 },
-                params: vec![],
-                return_type: 0,
-                locals: vec![],
-                blocks: vec![BasicBlock {
-                    id: 0,
+                BasicBlock {
+                    id: 1,
+                    statements: vec![],
+                    terminator: Terminator::Call {
+                        callee: Callee::Intrinsic {
+                            name: "NotARealIntrinsic".to_string(),
+                        },
+                        args: vec![],
+                        dest: Lvalue::local(0),
+                        next_block: 2,
+                        span: MirSpan::default(),
+                    },
+                },
+                BasicBlock {
+                    id: 2,
                     statements: vec![],
                     terminator: Terminator::Return,
-                }],
-                span: MirSpan::default(),
-            },
-        ],
-        entry_point: None,
+                },
+            ],
+            span: MirSpan::default(),
+        }],
+        ..Default::default()
     };
     let errors = verify_mir(&program, VerifyOptions::default());
-    assert!(errors
-        .iter()
-        .any(|error| error.contains("invalid drop flag LocalId _99")));
-    assert!(errors
-        .iter()
-        .any(|error| error.contains("drop flag _1 must have Bool type")));
-    assert!(errors
-        .iter()
-        .any(|error| error.contains("ArenaRegister arena must be Arena")));
-    assert!(errors
-        .iter()
-        .any(|error| error.contains("duplicate switch case value 1")));
-    assert!(errors
-        .iter()
-        .any(|error| error.contains("unknown intrinsic 'NotARealIntrinsic'")));
+    for needle in [
+        "invalid drop flag LocalId _99",
+        "drop flag _1 must have Bool type",
+        "ArenaRegister arena must be Arena",
+        "duplicate switch case value 1",
+        "unknown intrinsic 'NotARealIntrinsic'",
+    ] {
+        assert!(errors.iter().any(|error| error.contains(needle)));
+    }
+}
+
+#[test]
+fn rejects_extern_c_function_with_basic_blocks() {
+    let program = MirProgram {
+        schema_version: MIR_SCHEMA_VERSION.to_string(),
+        types: vec![MirType::Void],
+        functions: vec![MirFunction {
+            id: 0,
+            name: "bad_extern".to_string(),
+            kind: FuncKind::ExternC {
+                symbol: "puts".to_string(),
+            },
+            params: vec![],
+            return_type: 0,
+            locals: vec![],
+            blocks: vec![BasicBlock {
+                id: 0,
+                statements: vec![],
+                terminator: Terminator::Return,
+            }],
+            span: MirSpan::default(),
+        }],
+        ..Default::default()
+    };
+    let errors = verify_mir(&program, VerifyOptions::default());
     assert!(errors
         .iter()
         .any(|error| error.contains("ExternC function must not have basic blocks")));

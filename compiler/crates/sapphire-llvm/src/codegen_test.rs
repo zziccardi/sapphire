@@ -7,10 +7,22 @@ use sapphire_mir::{
 use crate::emitter::{IrEmitter, TextLlvmEmitter};
 use crate::error::LlvmCodegenError;
 
-#[test]
-fn emits_checked_div_checked_fptosi_and_multi_return() {
-    // types: 0=int, 1=float, 2=bool, 3=(int, bool)
-    let pair_fn = MirFunction {
+fn assign(lvalue: Lvalue, rvalue: Rvalue) -> Statement {
+    Statement::Assign {
+        lvalue,
+        rvalue,
+        span: MirSpan::default(),
+    }
+}
+
+fn copy_local(local: u32) -> Operand {
+    Operand::Copy {
+        lvalue: Lvalue::local(local),
+    }
+}
+
+fn build_make_pair_fn() -> MirFunction {
+    MirFunction {
         id: 0,
         name: "make_pair".to_string(),
         kind: FuncKind::Normal,
@@ -26,61 +38,49 @@ fn emits_checked_div_checked_fptosi_and_multi_return() {
         blocks: vec![BasicBlock {
             id: 0,
             statements: vec![
-                Statement::Assign {
-                    lvalue: Lvalue::local(3),
-                    rvalue: Rvalue::Cast {
-                        operand: Operand::Copy {
-                            lvalue: Lvalue::local(2),
-                        },
+                assign(
+                    Lvalue::local(3),
+                    Rvalue::Cast {
+                        operand: copy_local(2),
                         target_type: 0,
                     },
-                    span: MirSpan::default(),
-                },
-                Statement::Assign {
-                    lvalue: Lvalue::local(4),
-                    rvalue: Rvalue::BinaryOp {
+                ),
+                assign(
+                    Lvalue::local(4),
+                    Rvalue::BinaryOp {
                         op: BinOp::Div,
-                        lhs: Operand::Copy {
-                            lvalue: Lvalue::local(1),
-                        },
-                        rhs: Operand::Copy {
-                            lvalue: Lvalue::local(3),
-                        },
+                        lhs: copy_local(1),
+                        rhs: copy_local(3),
                     },
-                    span: MirSpan::default(),
-                },
-                Statement::Assign {
-                    lvalue: Lvalue::global(0),
-                    rvalue: Rvalue::Use {
-                        operand: Operand::Copy {
-                            lvalue: Lvalue::local(4),
-                        },
+                ),
+                assign(
+                    Lvalue::global(0),
+                    Rvalue::Use {
+                        operand: copy_local(4),
                     },
-                    span: MirSpan::default(),
-                },
-                Statement::Assign {
-                    lvalue: Lvalue::local(0),
-                    rvalue: Rvalue::Aggregate {
+                ),
+                assign(
+                    Lvalue::local(0),
+                    Rvalue::Aggregate {
                         aggregate_kind: AggregateKind::MultiReturn,
                         fields: vec![
-                            Operand::Copy {
-                                lvalue: Lvalue::local(4),
-                            },
+                            copy_local(4),
                             Operand::Const {
                                 value: ConstValue::Bool { value: true },
                                 type_id: 2,
                             },
                         ],
                     },
-                    span: MirSpan::default(),
-                },
+                ),
             ],
             terminator: Terminator::Return,
         }],
         span: MirSpan::default(),
-    };
+    }
+}
 
-    let caller_fn = MirFunction {
+fn build_use_pair_fn() -> MirFunction {
+    MirFunction {
         id: 1,
         name: "use_pair".to_string(),
         kind: FuncKind::Test,
@@ -110,9 +110,9 @@ fn emits_checked_div_checked_fptosi_and_multi_return() {
             },
             BasicBlock {
                 id: 1,
-                statements: vec![Statement::Assign {
-                    lvalue: Lvalue::local(0),
-                    rvalue: Rvalue::Use {
+                statements: vec![assign(
+                    Lvalue::local(0),
+                    Rvalue::Use {
                         operand: Operand::Copy {
                             lvalue: Lvalue {
                                 local: 1,
@@ -121,8 +121,7 @@ fn emits_checked_div_checked_fptosi_and_multi_return() {
                             },
                         },
                     },
-                    span: MirSpan::default(),
-                }],
+                )],
                 terminator: Terminator::Switch {
                     value: Operand::Copy {
                         lvalue: Lvalue {
@@ -145,8 +144,11 @@ fn emits_checked_div_checked_fptosi_and_multi_return() {
             },
         ],
         span: MirSpan::default(),
-    };
+    }
+}
 
+#[test]
+fn emits_checked_div_checked_fptosi_and_multi_return() {
     let program = MirProgram {
         schema_version: MIR_SCHEMA_VERSION.to_string(),
         types: vec![
@@ -155,7 +157,6 @@ fn emits_checked_div_checked_fptosi_and_multi_return() {
             MirType::Bool,
             MirType::MultiReturn { types: vec![0, 2] },
         ],
-        type_defs: vec![],
         globals: vec![MirGlobal {
             id: 0,
             name: "last_q".to_string(),
@@ -164,43 +165,104 @@ fn emits_checked_div_checked_fptosi_and_multi_return() {
             initializer: Some(ConstValue::Int { value: 0 }),
             span: MirSpan::default(),
         }],
-        init_globals: None,
-        functions: vec![pair_fn, caller_fn],
-        entry_point: None,
+        functions: vec![build_make_pair_fn(), build_use_pair_fn()],
+        ..Default::default()
     };
 
     let ir = TextLlvmEmitter::default()
         .emit_module(&program, "codegen_demo")
         .expect("emit module");
-    assert!(ir.contains("fcmp uno double"));
-    assert!(ir.contains("fptosi double"));
-    assert!(ir.contains("icmp eq i64"));
-    assert!(ir.contains("sdiv i64"));
-    assert!(ir.contains("insertvalue { i64, i8 }"));
-    assert!(ir.contains("getelementptr inbounds { i64, i8 }"));
-    assert!(ir.contains("store i64"));
-    assert!(ir.contains("@sp_g_0_last_q"));
+    for expected in [
+        "fcmp uno double",
+        "fptosi double",
+        "icmp eq i64",
+        "sdiv i64",
+        "insertvalue { i64, i8 }",
+        "getelementptr inbounds { i64, i8 }",
+        "store i64",
+        "@sp_g_0_last_q",
+    ] {
+        assert!(ir.contains(expected), "missing `{expected}` in:\n{ir}");
+    }
 }
 
-#[test]
-fn emits_unary_float_bool_enum_casts_switches_and_void_calls() {
-    // types: 0=void, 1=int, 2=float, 3=bool, 4=Enum(0)
-    let noop_fn = MirFunction {
-        id: 0,
-        name: "noop_helper".to_string(),
-        kind: FuncKind::Normal,
-        params: vec![],
-        return_type: 0,
-        locals: vec![LocalDecl::temp(0, 0)],
-        blocks: vec![BasicBlock {
-            id: 0,
-            statements: vec![Statement::StartLocal { local: 0 }, Statement::NoOp],
-            terminator: Terminator::Return,
-        }],
-        span: MirSpan::default(),
+fn build_scalar_ops_statements() -> Vec<Statement> {
+    let enum_one = || Operand::Const {
+        value: ConstValue::EnumVariant {
+            def_id: 0,
+            variant: "One".to_string(),
+        },
+        type_id: 4,
     };
+    let cast = |dest: u32, src: u32, target_type: u32| {
+        assign(
+            Lvalue::local(dest),
+            Rvalue::Cast {
+                operand: copy_local(src),
+                target_type,
+            },
+        )
+    };
+    vec![
+        assign(
+            Lvalue::local(0),
+            Rvalue::UnaryOp {
+                op: UnOp::Neg,
+                operand: copy_local(1),
+            },
+        ),
+        assign(
+            Lvalue::local(4),
+            Rvalue::UnaryOp {
+                op: UnOp::Neg,
+                operand: copy_local(2),
+            },
+        ),
+        assign(
+            Lvalue::local(5),
+            Rvalue::UnaryOp {
+                op: UnOp::Not,
+                operand: copy_local(3),
+            },
+        ),
+        assign(
+            Lvalue::local(4),
+            Rvalue::BinaryOp {
+                op: BinOp::Add,
+                lhs: copy_local(4),
+                rhs: Operand::Const {
+                    value: ConstValue::Float { value: 1.0 },
+                    type_id: 2,
+                },
+            },
+        ),
+        assign(
+            Lvalue::local(5),
+            Rvalue::BinaryOp {
+                op: BinOp::Eq,
+                lhs: copy_local(5),
+                rhs: Operand::Const {
+                    value: ConstValue::Bool { value: false },
+                    type_id: 3,
+                },
+            },
+        ),
+        assign(
+            Lvalue::local(5),
+            Rvalue::BinaryOp {
+                op: BinOp::Ne,
+                lhs: enum_one(),
+                rhs: enum_one(),
+            },
+        ),
+        cast(4, 1, 2),
+        cast(0, 3, 1),
+        cast(5, 0, 3),
+    ]
+}
 
-    let ops_fn = MirFunction {
+fn build_all_ops_fn() -> MirFunction {
+    MirFunction {
         id: 1,
         name: "all_ops".to_string(),
         kind: FuncKind::Normal,
@@ -218,117 +280,7 @@ fn emits_unary_float_bool_enum_casts_switches_and_void_calls() {
         blocks: vec![
             BasicBlock {
                 id: 0,
-                statements: vec![
-                    Statement::Assign {
-                        lvalue: Lvalue::local(0),
-                        rvalue: Rvalue::UnaryOp {
-                            op: UnOp::Neg,
-                            operand: Operand::Copy {
-                                lvalue: Lvalue::local(1),
-                            },
-                        },
-                        span: MirSpan::default(),
-                    },
-                    Statement::Assign {
-                        lvalue: Lvalue::local(4),
-                        rvalue: Rvalue::UnaryOp {
-                            op: UnOp::Neg,
-                            operand: Operand::Copy {
-                                lvalue: Lvalue::local(2),
-                            },
-                        },
-                        span: MirSpan::default(),
-                    },
-                    Statement::Assign {
-                        lvalue: Lvalue::local(5),
-                        rvalue: Rvalue::UnaryOp {
-                            op: UnOp::Not,
-                            operand: Operand::Copy {
-                                lvalue: Lvalue::local(3),
-                            },
-                        },
-                        span: MirSpan::default(),
-                    },
-                    Statement::Assign {
-                        lvalue: Lvalue::local(4),
-                        rvalue: Rvalue::BinaryOp {
-                            op: BinOp::Add,
-                            lhs: Operand::Copy {
-                                lvalue: Lvalue::local(4),
-                            },
-                            rhs: Operand::Const {
-                                value: ConstValue::Float { value: 1.0 },
-                                type_id: 2,
-                            },
-                        },
-                        span: MirSpan::default(),
-                    },
-                    Statement::Assign {
-                        lvalue: Lvalue::local(5),
-                        rvalue: Rvalue::BinaryOp {
-                            op: BinOp::Eq,
-                            lhs: Operand::Copy {
-                                lvalue: Lvalue::local(5),
-                            },
-                            rhs: Operand::Const {
-                                value: ConstValue::Bool { value: false },
-                                type_id: 3,
-                            },
-                        },
-                        span: MirSpan::default(),
-                    },
-                    Statement::Assign {
-                        lvalue: Lvalue::local(5),
-                        rvalue: Rvalue::BinaryOp {
-                            op: BinOp::Ne,
-                            lhs: Operand::Const {
-                                value: ConstValue::EnumVariant {
-                                    def_id: 0,
-                                    variant: "One".to_string(),
-                                },
-                                type_id: 4,
-                            },
-                            rhs: Operand::Const {
-                                value: ConstValue::EnumVariant {
-                                    def_id: 0,
-                                    variant: "One".to_string(),
-                                },
-                                type_id: 4,
-                            },
-                        },
-                        span: MirSpan::default(),
-                    },
-                    Statement::Assign {
-                        lvalue: Lvalue::local(4),
-                        rvalue: Rvalue::Cast {
-                            operand: Operand::Copy {
-                                lvalue: Lvalue::local(1),
-                            },
-                            target_type: 2,
-                        },
-                        span: MirSpan::default(),
-                    },
-                    Statement::Assign {
-                        lvalue: Lvalue::local(0),
-                        rvalue: Rvalue::Cast {
-                            operand: Operand::Copy {
-                                lvalue: Lvalue::local(3),
-                            },
-                            target_type: 1,
-                        },
-                        span: MirSpan::default(),
-                    },
-                    Statement::Assign {
-                        lvalue: Lvalue::local(5),
-                        rvalue: Rvalue::Cast {
-                            operand: Operand::Copy {
-                                lvalue: Lvalue::local(0),
-                            },
-                            target_type: 3,
-                        },
-                        span: MirSpan::default(),
-                    },
-                ],
+                statements: build_scalar_ops_statements(),
                 terminator: Terminator::Call {
                     callee: Callee::Direct { func_id: 0 },
                     args: vec![],
@@ -341,9 +293,7 @@ fn emits_unary_float_bool_enum_casts_switches_and_void_calls() {
                 id: 1,
                 statements: vec![],
                 terminator: Terminator::Switch {
-                    value: Operand::Copy {
-                        lvalue: Lvalue::local(0),
-                    },
+                    value: copy_local(0),
                     targets: vec![SwitchTarget {
                         value: 1,
                         target: 2,
@@ -376,8 +326,25 @@ fn emits_unary_float_bool_enum_casts_switches_and_void_calls() {
             },
         ],
         span: MirSpan::default(),
-    };
+    }
+}
 
+#[test]
+fn emits_unary_float_bool_enum_casts_switches_and_void_calls() {
+    let noop_fn = MirFunction {
+        id: 0,
+        name: "noop_helper".to_string(),
+        kind: FuncKind::Normal,
+        params: vec![],
+        return_type: 0,
+        locals: vec![LocalDecl::temp(0, 0)],
+        blocks: vec![BasicBlock {
+            id: 0,
+            statements: vec![Statement::StartLocal { local: 0 }, Statement::NoOp],
+            terminator: Terminator::Return,
+        }],
+        span: MirSpan::default(),
+    };
     let program = MirProgram {
         schema_version: MIR_SCHEMA_VERSION.to_string(),
         types: vec![
@@ -398,37 +365,35 @@ fn emits_unary_float_bool_enum_casts_switches_and_void_calls() {
                 }],
             },
         }],
-        globals: vec![],
-        init_globals: None,
-        functions: vec![noop_fn, ops_fn],
-        entry_point: None,
+        functions: vec![noop_fn, build_all_ops_fn()],
+        ..Default::default()
     };
 
     let ir = TextLlvmEmitter::default()
         .emit_module(&program, "ops_demo")
         .expect("emit module");
-    assert!(ir.contains("sub i64 0,"));
-    assert!(ir.contains("fneg double"));
-    assert!(ir.contains("xor i1"));
-    assert!(ir.contains("fadd double"));
-    assert!(ir.contains("icmp eq i1"));
-    assert!(ir.contains("icmp ne i64"));
-    assert!(ir.contains("sitofp i64"));
-    assert!(ir.contains("zext i1"));
-    assert!(ir.contains("call void @sp_f_0_noop_helper()"));
-    assert!(ir.contains("switch i64"));
-    assert!(ir.contains("call void @sp_panic(ptr"));
-    assert!(ir.contains("unreachable"));
+    for expected in [
+        "sub i64 0,",
+        "fneg double",
+        "xor i1",
+        "fadd double",
+        "icmp eq i1",
+        "icmp ne i64",
+        "sitofp i64",
+        "zext i1",
+        "call void @sp_f_0_noop_helper()",
+        "switch i64",
+        "call void @sp_panic(ptr",
+        "unreachable",
+    ] {
+        assert!(ir.contains(expected), "missing `{expected}` in:\n{ir}");
+    }
 }
 
-#[test]
-fn rejects_unsupported_constructs_and_invalid_refs_with_typed_errors() {
-    let make_single_stmt_program = |statement: Statement| MirProgram {
+fn single_stmt_program(statement: Statement) -> MirProgram {
+    MirProgram {
         schema_version: MIR_SCHEMA_VERSION.to_string(),
         types: vec![MirType::Void, MirType::Int, MirType::Float],
-        type_defs: vec![],
-        globals: vec![],
-        init_globals: None,
         functions: vec![MirFunction {
             id: 0,
             name: "f".to_string(),
@@ -443,129 +408,82 @@ fn rejects_unsupported_constructs_and_invalid_refs_with_typed_errors() {
             }],
             span: MirSpan::default(),
         }],
-        entry_point: None,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn rejects_unsupported_constructs_with_typed_errors() {
+    let int_one = Operand::Const {
+        value: ConstValue::Int { value: 1 },
+        type_id: 1,
     };
-
-    // Unsupported projection (`Deref`).
-    let proj_err = TextLlvmEmitter::default()
-        .emit_module(
-            &make_single_stmt_program(Statement::Assign {
-                lvalue: Lvalue {
-                    local: 1,
-                    projections: vec![Projection::Deref],
-                    global_id: None,
-                },
-                rvalue: Rvalue::Use {
-                    operand: Operand::Const {
-                        value: ConstValue::Int { value: 1 },
-                        type_id: 1,
-                    },
-                },
-                span: MirSpan::default(),
-            }),
-            "bad_proj",
-        )
-        .unwrap_err();
-    assert!(matches!(
-        proj_err,
-        LlvmCodegenError::UnsupportedConstruct(_)
-    ));
-
-    // Unsupported operand (`Borrow`).
-    let op_err = TextLlvmEmitter::default()
-        .emit_module(
-            &make_single_stmt_program(Statement::Assign {
-                lvalue: Lvalue::local(1),
-                rvalue: Rvalue::Use {
-                    operand: Operand::Borrow {
-                        lvalue: Lvalue::local(1),
-                    },
-                },
-                span: MirSpan::default(),
-            }),
-            "bad_op",
-        )
-        .unwrap_err();
-    assert!(matches!(op_err, LlvmCodegenError::UnsupportedConstruct(_)));
-
-    // Unsupported statement (`Drop`).
-    let stmt_err = TextLlvmEmitter::default()
-        .emit_module(
-            &make_single_stmt_program(Statement::Drop {
-                lvalue: Lvalue::local(1),
-                flag: None,
-                span: MirSpan::default(),
-            }),
-            "bad_stmt",
-        )
-        .unwrap_err();
-    assert!(matches!(
-        stmt_err,
-        LlvmCodegenError::UnsupportedConstruct(_)
-    ));
-
-    // Unsupported rvalue (`ExplicitCopy`).
-    let rv_err = TextLlvmEmitter::default()
-        .emit_module(
-            &make_single_stmt_program(Statement::Assign {
-                lvalue: Lvalue::local(1),
-                rvalue: Rvalue::ExplicitCopy {
+    let cases = [
+        assign(
+            Lvalue {
+                local: 1,
+                projections: vec![Projection::Deref],
+                global_id: None,
+            },
+            Rvalue::Use { operand: int_one },
+        ),
+        assign(
+            Lvalue::local(1),
+            Rvalue::Use {
+                operand: Operand::Borrow {
                     lvalue: Lvalue::local(1),
                 },
-                span: MirSpan::default(),
-            }),
-            "bad_rv",
-        )
-        .unwrap_err();
-    assert!(matches!(rv_err, LlvmCodegenError::UnsupportedConstruct(_)));
-
-    // Unsupported cast (`Float -> Void`).
-    let cast_err = TextLlvmEmitter::default()
-        .emit_module(
-            &make_single_stmt_program(Statement::Assign {
-                lvalue: Lvalue::local(0),
-                rvalue: Rvalue::Cast {
-                    operand: Operand::Const {
-                        value: ConstValue::Float { value: 1.5 },
-                        type_id: 2,
-                    },
-                    target_type: 0,
+            },
+        ),
+        Statement::Drop {
+            lvalue: Lvalue::local(1),
+            flag: None,
+            span: MirSpan::default(),
+        },
+        assign(
+            Lvalue::local(1),
+            Rvalue::ExplicitCopy {
+                lvalue: Lvalue::local(1),
+            },
+        ),
+        assign(
+            Lvalue::local(0),
+            Rvalue::Cast {
+                operand: Operand::Const {
+                    value: ConstValue::Float { value: 1.5 },
+                    type_id: 2,
                 },
-                span: MirSpan::default(),
-            }),
-            "bad_cast",
-        )
-        .unwrap_err();
-    assert!(matches!(
-        cast_err,
-        LlvmCodegenError::UnsupportedConstruct(_)
+                target_type: 0,
+            },
+        ),
+    ];
+    for statement in cases {
+        let error = TextLlvmEmitter::default()
+            .emit_module(&single_stmt_program(statement), "bad")
+            .unwrap_err();
+        assert!(matches!(error, LlvmCodegenError::UnsupportedConstruct(_)));
+    }
+}
+
+#[test]
+fn rejects_invalid_mir_references_with_typed_errors() {
+    let bad_global = single_stmt_program(assign(
+        Lvalue::global(99),
+        Rvalue::Use {
+            operand: Operand::Const {
+                value: ConstValue::Int { value: 1 },
+                type_id: 1,
+            },
+        },
     ));
-
-    // Invalid GlobalId reference.
-    let ref_err = TextLlvmEmitter::default()
-        .emit_module(
-            &make_single_stmt_program(Statement::Assign {
-                lvalue: Lvalue::global(99),
-                rvalue: Rvalue::Use {
-                    operand: Operand::Const {
-                        value: ConstValue::Int { value: 1 },
-                        type_id: 1,
-                    },
-                },
-                span: MirSpan::default(),
-            }),
-            "bad_ref",
-        )
+    let global_err = TextLlvmEmitter::default()
+        .emit_module(&bad_global, "bad_global")
         .unwrap_err();
-    assert!(matches!(ref_err, LlvmCodegenError::InvalidMirRef(_)));
+    assert!(matches!(global_err, LlvmCodegenError::InvalidMirRef(_)));
 
-    // Invalid callee FuncId.
-    let bad_call_prog = MirProgram {
+    let bad_call = MirProgram {
         schema_version: MIR_SCHEMA_VERSION.to_string(),
         types: vec![MirType::Void],
-        type_defs: vec![],
-        globals: vec![],
-        init_globals: None,
         functions: vec![MirFunction {
             id: 0,
             name: "bad_call".to_string(),
@@ -586,10 +504,10 @@ fn rejects_unsupported_constructs_and_invalid_refs_with_typed_errors() {
             }],
             span: MirSpan::default(),
         }],
-        entry_point: None,
+        ..Default::default()
     };
     let call_err = TextLlvmEmitter::default()
-        .emit_module(&bad_call_prog, "bad_call")
+        .emit_module(&bad_call, "bad_call")
         .unwrap_err();
     assert!(matches!(call_err, LlvmCodegenError::InvalidMirRef(_)));
 }

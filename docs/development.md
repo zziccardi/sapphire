@@ -176,7 +176,8 @@ pipenv run test-fast
 pipenv run lint
 pipenv run typecheck
 
-# Run Python, Web, and VS Code checks together (--full adds native tests/build)
+# Run Python, Rust, Web, and VS Code checks together (--full adds native tests;
+# pass --skip-rust, --skip-web, or --skip-vscode to skip optional toolchains)
 pipenv run check-all
 pipenv run check-all --full
 ```
@@ -373,7 +374,8 @@ Pushing a `v*` tag triggers `.github/workflows/release.yml`, which:
    the `.vsix` asset.
 2. Runs the verification suite: ANTLR parser and TextMate grammar sync checks,
    `pipenv run lint`, `pipenv run typecheck`, `pipenv run coverage-ci`,
-   `pipenv run sapphire test -j 0`, and `pipenv run coverage-lua`.
+   `pipenv run sapphire test -j 0`, `pipenv run coverage-lua`, Rust
+   `cargo fmt`/`clippy`/`test`, and `tools/diff_compiler.py` parity checks.
 3. Builds the source distribution and wheel via `python -m build`, validates
    them with `twine check dist/*`, and smoke-tests installing and running the
    built wheel across Python, Lua, `sapphire check --json`, `build -t love2d`,

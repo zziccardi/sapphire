@@ -114,8 +114,20 @@ jobs:
           )
           PY
 
-      - name: Install system dependencies (Lua)
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends lua5.1
+      - name: Install system dependencies (Lua & Clang)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends lua5.1 clang
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            compiler/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('compiler/Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
 
       - name: Cache ANTLR 4.13.2
         id: antlr-cache
@@ -178,6 +190,18 @@ jobs:
 
       - name: Run Sapphire native E2E tests (Lua) & stdlib coverage
         run: pipenv run coverage-lua
+
+      - name: Run Rust compiler checks (fmt, clippy, test)
+        run: |
+          rustup component add rustfmt clippy
+          cargo fmt --manifest-path compiler/Cargo.toml --check
+          cargo clippy --manifest-path compiler/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path compiler/Cargo.toml --workspace
+
+      - name: Run Python <-> Rust MIR & native differential parity (Phase 0 & 1)
+        run: |
+          pipenv run python tools/diff_compiler.py --phase 0
+          pipenv run python tools/diff_compiler.py --phase 1
 
       - name: Build Python sdist and wheel
         run: python -m build

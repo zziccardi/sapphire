@@ -9,7 +9,7 @@ pub const SAPPHIRE_RUNTIME_ABI_VERSION: u32 = 1;
 
 /// C-ABI entry point returning `SAPPHIRE_RUNTIME_ABI_VERSION`.
 #[no_mangle]
-pub extern "C" fn sp_runtime_abi_version() -> u32 {
+pub const extern "C" fn sp_runtime_abi_version() -> u32 {
     SAPPHIRE_RUNTIME_ABI_VERSION
 }
 

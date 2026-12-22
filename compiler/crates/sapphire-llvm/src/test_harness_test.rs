@@ -1,128 +1,84 @@
 use sapphire_mir::{
     BasicBlock, ConstValue, FuncKind, LocalDecl, Lvalue, MirFunction, MirProgram, MirSpan, MirType,
-    Operand, Rvalue, Statement, Terminator, MIR_SCHEMA_VERSION,
+    Operand, Rvalue, Statement, Terminator, TypeId, MIR_SCHEMA_VERSION,
 };
 
 use crate::emitter::{IrEmitter, TextLlvmEmitter};
 use crate::error::LlvmCodegenError;
 
+fn const_returning_fn(
+    id: u32,
+    name: &str,
+    kind: FuncKind,
+    return_type: TypeId,
+    value: Option<ConstValue>,
+) -> MirFunction {
+    let statements = value.map_or_else(Vec::new, |const_val| {
+        vec![Statement::Assign {
+            lvalue: Lvalue::local(0),
+            rvalue: Rvalue::Use {
+                operand: Operand::Const {
+                    value: const_val,
+                    type_id: return_type,
+                },
+            },
+            span: MirSpan::default(),
+        }]
+    });
+    MirFunction {
+        id,
+        name: name.to_string(),
+        kind,
+        params: vec![],
+        return_type,
+        locals: vec![LocalDecl::temp(0, return_type)],
+        blocks: vec![BasicBlock {
+            id: 0,
+            statements,
+            terminator: Terminator::Return,
+        }],
+        span: MirSpan::default(),
+    }
+}
+
 #[test]
 fn emits_json_test_harness_for_all_scalar_types_and_entry_main() {
-    let test_int = MirFunction {
-        id: 0,
-        name: "test_answer".to_string(),
-        kind: FuncKind::Test,
-        params: vec![],
-        return_type: 0,
-        locals: vec![LocalDecl::temp(0, 0)],
-        blocks: vec![BasicBlock {
-            id: 0,
-            statements: vec![Statement::Assign {
-                lvalue: Lvalue::local(0),
-                rvalue: Rvalue::Use {
-                    operand: Operand::Const {
-                        value: ConstValue::Int { value: 42 },
-                        type_id: 0,
-                    },
-                },
-                span: MirSpan::default(),
-            }],
-            terminator: Terminator::Return,
-        }],
-        span: MirSpan::default(),
-    };
-    let test_float = MirFunction {
-        id: 1,
-        name: "test_ratio".to_string(),
-        kind: FuncKind::Test,
-        params: vec![],
-        return_type: 2,
-        locals: vec![LocalDecl::temp(0, 2)],
-        blocks: vec![BasicBlock {
-            id: 0,
-            statements: vec![Statement::Assign {
-                lvalue: Lvalue::local(0),
-                rvalue: Rvalue::Use {
-                    operand: Operand::Const {
-                        value: ConstValue::Float { value: 2.5 },
-                        type_id: 2,
-                    },
-                },
-                span: MirSpan::default(),
-            }],
-            terminator: Terminator::Return,
-        }],
-        span: MirSpan::default(),
-    };
-    let test_bool = MirFunction {
-        id: 2,
-        name: "test_ok".to_string(),
-        kind: FuncKind::Test,
-        params: vec![],
-        return_type: 3,
-        locals: vec![LocalDecl::temp(0, 3)],
-        blocks: vec![BasicBlock {
-            id: 0,
-            statements: vec![Statement::Assign {
-                lvalue: Lvalue::local(0),
-                rvalue: Rvalue::Use {
-                    operand: Operand::Const {
-                        value: ConstValue::Bool { value: true },
-                        type_id: 3,
-                    },
-                },
-                span: MirSpan::default(),
-            }],
-            terminator: Terminator::Return,
-        }],
-        span: MirSpan::default(),
-    };
-    let test_void = MirFunction {
-        id: 3,
-        name: "test_void".to_string(),
-        kind: FuncKind::Test,
-        params: vec![],
-        return_type: 1,
-        locals: vec![LocalDecl::temp(0, 1)],
-        blocks: vec![BasicBlock {
-            id: 0,
-            statements: vec![],
-            terminator: Terminator::Return,
-        }],
-        span: MirSpan::default(),
-    };
-    let main_int = MirFunction {
-        id: 4,
-        name: "main".to_string(),
-        kind: FuncKind::Normal,
-        params: vec![],
-        return_type: 0,
-        locals: vec![LocalDecl::temp(0, 0)],
-        blocks: vec![BasicBlock {
-            id: 0,
-            statements: vec![Statement::Assign {
-                lvalue: Lvalue::local(0),
-                rvalue: Rvalue::Use {
-                    operand: Operand::Const {
-                        value: ConstValue::Int { value: 0 },
-                        type_id: 0,
-                    },
-                },
-                span: MirSpan::default(),
-            }],
-            terminator: Terminator::Return,
-        }],
-        span: MirSpan::default(),
-    };
-
     let program = MirProgram {
         schema_version: MIR_SCHEMA_VERSION.to_string(),
         types: vec![MirType::Int, MirType::Void, MirType::Float, MirType::Bool],
-        type_defs: vec![],
-        globals: vec![],
-        init_globals: None,
-        functions: vec![test_int, test_float, test_bool, test_void, main_int],
+        functions: vec![
+            const_returning_fn(
+                0,
+                "test_answer",
+                FuncKind::Test,
+                0,
+                Some(ConstValue::Int { value: 42 }),
+            ),
+            const_returning_fn(
+                1,
+                "test_ratio",
+                FuncKind::Test,
+                2,
+                Some(ConstValue::Float { value: 2.5 }),
+            ),
+            const_returning_fn(
+                2,
+                "test_ok",
+                FuncKind::Test,
+                3,
+                Some(ConstValue::Bool { value: true }),
+            ),
+            const_returning_fn(3, "test_void", FuncKind::Test, 1, None),
+            const_returning_fn(
+                4,
+                "main",
+                FuncKind::Normal,
+                0,
+                Some(ConstValue::Int { value: 0 }),
+            ),
+        ],
         entry_point: Some(4),
+        ..Default::default()
     };
 
     let test_ir = TextLlvmEmitter {
@@ -154,33 +110,15 @@ fn rejects_unsupported_entry_and_test_return_types() {
     let bad_entry = MirProgram {
         schema_version: MIR_SCHEMA_VERSION.to_string(),
         types: vec![MirType::Float],
-        type_defs: vec![],
-        globals: vec![],
-        init_globals: None,
-        functions: vec![MirFunction {
-            id: 0,
-            name: "main".to_string(),
-            kind: FuncKind::Normal,
-            params: vec![],
-            return_type: 0,
-            locals: vec![LocalDecl::temp(0, 0)],
-            blocks: vec![BasicBlock {
-                id: 0,
-                statements: vec![Statement::Assign {
-                    lvalue: Lvalue::local(0),
-                    rvalue: Rvalue::Use {
-                        operand: Operand::Const {
-                            value: ConstValue::Float { value: 1.0 },
-                            type_id: 0,
-                        },
-                    },
-                    span: MirSpan::default(),
-                }],
-                terminator: Terminator::Return,
-            }],
-            span: MirSpan::default(),
-        }],
+        functions: vec![const_returning_fn(
+            0,
+            "main",
+            FuncKind::Normal,
+            0,
+            Some(ConstValue::Float { value: 1.0 }),
+        )],
         entry_point: Some(0),
+        ..Default::default()
     };
     let entry_err = TextLlvmEmitter::default()
         .emit_module(&bad_entry, "bad_entry")
@@ -193,24 +131,8 @@ fn rejects_unsupported_entry_and_test_return_types() {
     let bad_test = MirProgram {
         schema_version: MIR_SCHEMA_VERSION.to_string(),
         types: vec![MirType::Int, MirType::MultiReturn { types: vec![0, 0] }],
-        type_defs: vec![],
-        globals: vec![],
-        init_globals: None,
-        functions: vec![MirFunction {
-            id: 0,
-            name: "test_pair".to_string(),
-            kind: FuncKind::Test,
-            params: vec![],
-            return_type: 1,
-            locals: vec![LocalDecl::temp(0, 1)],
-            blocks: vec![BasicBlock {
-                id: 0,
-                statements: vec![],
-                terminator: Terminator::Return,
-            }],
-            span: MirSpan::default(),
-        }],
-        entry_point: None,
+        functions: vec![const_returning_fn(0, "test_pair", FuncKind::Test, 1, None)],
+        ..Default::default()
     };
     let test_err = TextLlvmEmitter {
         target_triple: None,
