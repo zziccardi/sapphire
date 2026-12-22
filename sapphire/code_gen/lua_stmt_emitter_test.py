@@ -172,7 +172,7 @@ class TestLuaStmtEmitter(unittest.TestCase):
   def test_direct_range_for_lowers_to_numeric_for(self):
     """Verifies direct for-in-range lowers to native Lua numeric for loops."""
     code = """
-    func sum_ranges(dyn_pos: int, dyn_neg: int, dyn_zero: int): int {
+    func sum_ranges(dyn_pos: int, dyn_neg: int): int {
       var total = 0;
       for a in range(5) {
         total += a;
@@ -213,8 +213,48 @@ class TestLuaStmtEmitter(unittest.TestCase):
     self.assertIn("for s in stored do", user_code)
     # 0+1+2+3+4=10, 2+3+4+5=14, 0+3+6+9=18, 10+7+4+1=22,
     # 0+2+4=6, 6+4+2=12, 1+2+3+4=10 => 92
-    out = self._transpile_and_run_lua(code, "print(sum_ranges(2, -2, 0))")
+    out = self._transpile_and_run_lua(code, "print(sum_ranges(2, -2))")
     self.assertEqual(out, "92")
+
+  def test_range_zero_step_panics_in_lua(self):
+    """Verifies Lua fails fast on step == 0 for direct and stored ranges."""
+    code = """
+    func dyn_zero(step: int): int {
+      var total = 0;
+      for i in range(0, 5, step) {
+        total += i;
+      }
+      return total;
+    }
+
+    func const_zero(): int {
+      var total = 0;
+      for i in range(0, 5, 0) {
+        total += i;
+      }
+      return total;
+    }
+
+    func stored_zero(): int {
+      let r = range(0, 5, 0);
+      var total = 0;
+      for i in r {
+        total += i;
+      }
+      return total;
+    }
+    """
+    out = self._transpile_and_run_lua(
+      code,
+      "local ok1, e1 = pcall(dyn_zero, 0)\n"
+      "local ok2, e2 = pcall(const_zero)\n"
+      "local ok3, e3 = pcall(stored_zero)\n"
+      "print(tostring(ok1), tostring(ok2), tostring(ok3), "
+      "tostring(e1):find('step argument must not be zero') ~= nil, "
+      "tostring(e2):find('step argument must not be zero') ~= nil, "
+      "tostring(e3):find('step argument must not be zero') ~= nil)",
+    )
+    self.assertEqual(out, "false\tfalse\tfalse\ttrue\ttrue\ttrue")
 
   def test_lifted_expressions_emit_zero_iifes_and_preserve_short_circuit(self):
     """Verifies ??, ?:, ?., optional cast, and chained map.get emit zero IIFEs."""

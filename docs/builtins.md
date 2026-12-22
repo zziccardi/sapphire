@@ -85,6 +85,7 @@ func range(start: int, stop: int, step: int = 1): Range
 loops for count-based or step-based iteration.
 * **Positive step**: Iterates while `current < stop`.
 * **Negative step**: Iterates while `current > stop`.
+* **Zero step**: Panics / raises a runtime error (`step` must be non-zero).
 
 #### Usage examples
 
