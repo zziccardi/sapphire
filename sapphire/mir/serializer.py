@@ -1,7 +1,7 @@
 """Canonical `.smir.json` serialization for Sapphire MIR.
 
 All sum types encode with an explicit `"kind"` tag field matching Rust's
-`#[serde(tag = "kind")]` enums in `compiler/crates/sapphire-mir`.
+`#[serde(tag = "kind")]` enums in `compiler/sapphire-mir`.
 """
 
 from __future__ import annotations

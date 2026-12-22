@@ -2,7 +2,7 @@
 
 Enforces every invariant specified in `docs/mir_design.md` before and after
 MIR transformation passes, matching the Rust verifier in
-`compiler/crates/sapphire-mir/src/verifier.rs`.
+`compiler/sapphire-mir/verifier/`.
 """
 
 from __future__ import annotations

@@ -10,10 +10,13 @@ For detailed phase checklists and parity workflows, load the
 
 ## 1. Crate Boundaries & Safety Rules
 
-* **Workspace layout**: Standard Cargo `src/` layout inside every crate under
-  `compiler/crates/sapphire-*`.
-* **`#![forbid(unsafe_code)]`**: Mandatory at crate root (`src/lib.rs` /
-  `src/main.rs`) for all non-runtime crates (`sapphire-mir`,
+* **Workspace layout**: Flat crate directories directly under
+  `compiler/sapphire-*` (no intermediate `crates/` or `src/` directories);
+  each crate's `Cargo.toml` sets `[lib] path = "lib.rs"` (or `[[bin]]` with
+  `path = "main.rs"`). Avoid Cargo-reserved root names (`tests/`, `benches/`,
+  `examples/`, `build.rs`) for library submodules.
+* **`#![forbid(unsafe_code)]`**: Mandatory at crate root (`lib.rs` /
+  `main.rs`) for all non-runtime crates (`sapphire-mir`,
   `sapphire-mir-passes`, `sapphire-llvm`, `sapphire-native`, `sapphire-parser`,
   `sapphire-semantics`, `sapphire-frontend-mir`).
 * **Isolate `unsafe` to `sapphire-runtime`**: Only `sapphire-runtime` (C-ABI
@@ -57,11 +60,11 @@ For detailed phase checklists and parity workflows, load the
 ## 3. Testing & Verification Standards
 
 * **Colocated unit tests**: Place unit tests alongside each module using
-  `#[cfg(test)] #[path = "<module>_test.rs"] mod tests;` inside `src/`
-  (mirroring Sapphire's Python `*_test.py` convention). Test negative/rejection
-  paths (invalid MIR, verifier errors, OOB/panic guards) as thoroughly as happy
-  paths, and extract compact fixture helpers (e.g., `LocalDecl::temp`/`named`)
-  so test functions stay `<= 80` LOC under `--all-targets` without
+  `#[cfg(test)] #[path = "<module>_test.rs"] mod tests;` (mirroring Sapphire's
+  Python `*_test.py` convention). Test negative/rejection paths (invalid MIR,
+  verifier errors, OOB/panic guards) as thoroughly as happy paths, and extract
+  compact fixture helpers (e.g., `LocalDecl::temp`/`named`) so test functions
+  stay `<= 80` LOC under `--all-targets` without
   `#[allow(clippy::too_many_lines)]`.
 * **Verification commands**:
   ```bash

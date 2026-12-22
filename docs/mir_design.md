@@ -689,7 +689,7 @@ func process(_1: bool, _2: bool): int {
 ## MIR verification and pass pipeline
 
 Every `MirProgram` passes through a fixed, deterministic sequence of passes in
-`compiler/crates/sapphire-mir-passes/`:
+`compiler/sapphire-mir-passes/`:
 
 ```mermaid
 flowchart TD
@@ -818,12 +818,14 @@ versioned `extern "C"` ABI linked into every native Sapphire binary:
 
 ## Architecture decision records
 
-### ADR-1: Monorepo `compiler/` workspace, `src/` convention, naming, and style
+### ADR-1: Monorepo `compiler/` workspace, flat crate layout, naming, and style
 
 * **Decision:** Place the Rust Cargo workspace at `compiler/Cargo.toml` (with
-  a dedicated `compiler/AGENTS.md` enforcing crate conventions) with standard
-  `src/` directories inside every crate (`compiler/crates/sapphire-*`), name
-  the semantic analyzer crate **`sapphire-semantics`**, name the native runtime
+  a dedicated `compiler/AGENTS.md` enforcing crate conventions) using flat
+  crate directories directly under `compiler/sapphire-*` (no intermediate
+  `crates/` or `src/` directories; each crate's `Cargo.toml` sets explicit
+  `[lib] path = "lib.rs"` or `[[bin]]` `path = "main.rs"` targets), name the
+  semantic analyzer crate **`sapphire-semantics`**, name the native runtime
   crate **`sapphire-runtime`** (output `libsapphire_runtime.a`), and follow the
   [Google Rust Style Guide](https://google.github.io/styleguide/rustguide.html)
   across all Rust crates.
@@ -833,10 +835,14 @@ versioned `extern "C"` ABI linked into every native Sapphire binary:
     scripting transpiler) or whether the Rust workspace eventually becomes the
     sole compiler—unlike `native/`, which would become misleading once the Rust
     workspace also owns the frontend, LSP, or optional Lua/Python emitters.
-  * Keeping standard Cargo `src/` layout gives zero-config Cargo discovery of
-    `src/lib.rs`, `src/main.rs`, `tests/`, and `benches/`, cleanly separates
-    source and colocated `*_test.rs` unit tests from crate metadata, and works
-    out of the box with `rust-analyzer`, `clippy`, and `llvm-cov`.
+  * Placing crates directly at `compiler/sapphire-*` with flat roots matches
+    the two-level depth of `sapphire/<pkg>/` in the monorepo: `compiler/`
+    already isolates the Rust workspace from root directories (`docs/`,
+    `tools/`, `testing/`, `web/`), and explicit `[lib]`/`[[bin]]` paths keep
+    Cargo, `rust-analyzer`, `clippy`, and `rustfmt` working without extra
+    `crates/` or `src/` nesting (while avoiding Cargo-reserved root names such
+    as `tests/`, `benches/`, `examples/`, and `build.rs` for library
+    submodules).
   * `sapphire-semantics` and `sapphire-runtime` avoid cryptic abbreviations and
     align directly with existing repo naming (`sapphire/semantics/`,
     `_sapphire_runtime.py`, `_sapphire_runtime.lua`).

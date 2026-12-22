@@ -1,11 +1,15 @@
 [package]
-name = "sapphire-mir-passes"
+name = "sapphire-mir"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+path = "lib.rs"
+
 [dependencies]
-sapphire-mir = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

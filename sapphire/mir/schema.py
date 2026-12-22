@@ -1,6 +1,6 @@
 """Sapphire MIR data model definitions.
 
-Mirrors the Rust IR definitions in `compiler/crates/sapphire-mir` and the
+Mirrors the Rust IR definitions in `compiler/sapphire-mir` and the
 specification in `docs/mir_design.md`. All nodes are immutable or slotted
 dataclasses using dense zero-based integer IDs (`TypeId`, `TypeDefId`,
 `FuncId`, `GlobalId`, `LocalId`, `BlockId`).
