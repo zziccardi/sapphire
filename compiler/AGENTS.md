@@ -42,10 +42,11 @@ For detailed phase checklists and parity workflows, load the
   terminology (`Void`, `Lvalue`, `Projection`, `MultiReturn`, `TraitUnion`,
   `StartLocal`/`EndLocal`, `NoOp`, `Switch`, `borrow var`, `test func`,
   `optional(...)`) as defined in `docs/mir_design.md`.
-* **Modularity & file size**: Target `<= 400` lines per non-test source file
-  and keep helpers short and focused. Spell out `type` in field names
-  (`return_type`, `yield_type`, `target_type`, `type_id`) rather than cryptic
-  abbreviations.
+* **Modularity & naming clarity**: Target `<= 400` lines per non-test source
+  file and keep helpers short and focused. Avoid needlessly short identifier
+  names across struct fields, parameters, and locals (e.g., prefer `codegen`
+  over `cg`, `type_id` over `tid`, `return_type` over `ret_ty`; short names
+  like `i` are fine when obviously an index).
 
 ## 3. Testing & Verification Standards
 

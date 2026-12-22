@@ -113,11 +113,11 @@ impl StringPool {
 
 fn escape_llvm_bytes(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len());
-    for &b in bytes {
-        if (0x20..=0x7E).contains(&b) && b != b'"' && b != b'\\' {
-            out.push(b as char);
+    for &byte in bytes {
+        if (0x20..=0x7E).contains(&byte) && byte != b'"' && byte != b'\\' {
+            out.push(byte as char);
         } else {
-            let _ = write!(out, "\\{b:02X}");
+            let _ = write!(out, "\\{byte:02X}");
         }
     }
     out
@@ -126,9 +126,9 @@ fn escape_llvm_bytes(bytes: &[u8]) -> String {
 /// Sanitizes a Sapphire identifier for safe use inside an LLVM IR symbol name.
 pub(crate) fn sanitize_symbol(name: &str) -> String {
     name.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' {
-                c
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '_' {
+                ch
             } else {
                 '_'
             }
@@ -140,8 +140,8 @@ pub(crate) fn func_symbol(func: &MirFunction) -> String {
     format!("@sp_f_{}_{}", func.id, sanitize_symbol(&func.name))
 }
 
-pub(crate) fn global_symbol(glob: &MirGlobal) -> String {
-    format!("@sp_g_{}_{}", glob.id, sanitize_symbol(&glob.name))
+pub(crate) fn global_symbol(global: &MirGlobal) -> String {
+    format!("@sp_g_{}_{}", global.id, sanitize_symbol(&global.name))
 }
 
 /// Formats an IEEE-754 `f64` as an exact LLVM hex double constant (`0x...`).
@@ -151,19 +151,19 @@ pub(crate) fn llvm_float_hex(value: f64) -> String {
 
 /// Maps a MIR type to its LLVM SSA value type (`Bool` is `i1`).
 pub(crate) fn llvm_ssa_type(program: &MirProgram, type_id: TypeId) -> Result<String, String> {
-    let typ = program
+    let mir_type = program
         .types
         .get(type_id as usize)
         .ok_or_else(|| format!("invalid TypeId {type_id}"))?;
-    match typ {
+    match mir_type {
         MirType::Int | MirType::Enum { .. } => Ok("i64".to_string()),
         MirType::Float => Ok("double".to_string()),
         MirType::Bool => Ok("i1".to_string()),
         MirType::Void => Ok("void".to_string()),
         MirType::MultiReturn { types } => {
             let mut parts = Vec::with_capacity(types.len());
-            for &sub in types {
-                parts.push(llvm_mem_type(program, sub)?);
+            for &sub_type_id in types {
+                parts.push(llvm_mem_type(program, sub_type_id)?);
             }
             Ok(format!("{{ {} }}", parts.join(", ")))
         }
@@ -175,11 +175,11 @@ pub(crate) fn llvm_ssa_type(program: &MirProgram, type_id: TypeId) -> Result<Str
 
 /// Maps a MIR type to its LLVM in-memory storage type (`Bool` is stored as `i8`).
 pub(crate) fn llvm_mem_type(program: &MirProgram, type_id: TypeId) -> Result<String, String> {
-    let typ = program
+    let mir_type = program
         .types
         .get(type_id as usize)
         .ok_or_else(|| format!("invalid TypeId {type_id}"))?;
-    match typ {
+    match mir_type {
         MirType::Bool => Ok("i8".to_string()),
         _ => llvm_ssa_type(program, type_id),
     }
@@ -191,30 +191,36 @@ pub(crate) fn resolve_enum_int_value(
     def_id: u32,
     variant: &str,
 ) -> Result<i64, String> {
-    let td = program
+    let type_def = program
         .type_defs
         .iter()
-        .find(|d| d.id == def_id)
+        .find(|entry| entry.id == def_id)
         .ok_or_else(|| format!("invalid enum TypeDefId {def_id}"))?;
     let TypeDefKind::Enum {
         is_string_backed: false,
         variants,
-    } = &td.kind
+    } = &type_def.kind
     else {
-        return Err(format!("type '{}' is not an int-backed enum", td.name));
+        return Err(format!(
+            "type '{}' is not an int-backed enum",
+            type_def.name
+        ));
     };
-    for v in variants {
-        if v.name == variant {
-            if let ConstValue::Int { value } = v.value {
+    for variant_def in variants {
+        if variant_def.name == variant {
+            if let ConstValue::Int { value } = variant_def.value {
                 return Ok(value);
             }
         }
     }
-    Err(format!("unknown variant '{variant}' on enum '{}'", td.name))
+    Err(format!(
+        "unknown variant '{variant}' on enum '{}'",
+        type_def.name
+    ))
 }
 
 fn emit_runtime_decls(out: &mut String, pool: &mut StringPool) {
-    let panic_fmt = pool.intern("Sapphire panic: %s\n");
+    let panic_format = pool.intern("Sapphire panic: %s\n");
     out.push_str("declare i32 @printf(ptr, ...)\n");
     out.push_str("declare i32 @dprintf(i32, ptr, ...)\n");
     out.push_str("declare i32 @strcmp(ptr, ptr)\n");
@@ -223,7 +229,7 @@ fn emit_runtime_decls(out: &mut String, pool: &mut StringPool) {
     out.push_str("entry:\n");
     let _ = writeln!(
         out,
-        "  %ignored = call i32 (i32, ptr, ...) @dprintf(i32 2, ptr {panic_fmt}, ptr %msg)"
+        "  %ignored = call i32 (i32, ptr, ...) @dprintf(i32 2, ptr {panic_format}, ptr %msg)"
     );
     out.push_str("  call void @exit(i32 1)\n");
     out.push_str("  unreachable\n");
@@ -234,15 +240,15 @@ fn emit_globals(program: &MirProgram, out: &mut String) -> Result<(), String> {
     if program.globals.is_empty() {
         return Ok(());
     }
-    for glob in &program.globals {
-        let sym = global_symbol(glob);
-        let mem_ty = llvm_mem_type(program, glob.type_id)?;
-        let linkage = if glob.mutable {
+    for global in &program.globals {
+        let symbol = global_symbol(global);
+        let mem_type = llvm_mem_type(program, global.type_id)?;
+        let linkage = if global.mutable {
             "internal global"
         } else {
             "internal constant"
         };
-        let init_str = match &glob.initializer {
+        let init_str = match &global.initializer {
             None => "zeroinitializer".to_string(),
             Some(ConstValue::Int { value }) => value.to_string(),
             Some(ConstValue::Float { value }) => llvm_float_hex(*value),
@@ -262,7 +268,7 @@ fn emit_globals(program: &MirProgram, out: &mut String) -> Result<(), String> {
                 ));
             }
         };
-        let _ = writeln!(out, "{sym} = {linkage} {mem_ty} {init_str}");
+        let _ = writeln!(out, "{symbol} = {linkage} {mem_type} {init_str}");
     }
     out.push('\n');
     Ok(())

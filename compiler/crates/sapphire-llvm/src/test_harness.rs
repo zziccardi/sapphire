@@ -12,25 +12,25 @@ pub(crate) fn emit_entry_main(
     entry_id: FuncId,
     out: &mut String,
 ) -> Result<(), String> {
-    let entry_fn = program
+    let entry_func = program
         .functions
         .iter()
-        .find(|f| f.id == entry_id)
+        .find(|func| func.id == entry_id)
         .ok_or_else(|| format!("invalid entry_point FuncId {entry_id}"))?;
-    let sym = func_symbol(entry_fn);
-    let ret_ty = program
+    let symbol = func_symbol(entry_func);
+    let return_type = program
         .types
-        .get(entry_fn.return_type as usize)
-        .ok_or_else(|| format!("invalid return TypeId {}", entry_fn.return_type))?;
+        .get(entry_func.return_type as usize)
+        .ok_or_else(|| format!("invalid return TypeId {}", entry_func.return_type))?;
 
     out.push_str("define i32 @main() {\nentry:\n");
-    match ret_ty {
+    match return_type {
         MirType::Void => {
-            let _ = writeln!(out, "  call void {sym}()");
+            let _ = writeln!(out, "  call void {symbol}()");
             out.push_str("  ret i32 0\n");
         }
         MirType::Int => {
-            let _ = writeln!(out, "  %ret64 = call i64 {sym}()");
+            let _ = writeln!(out, "  %ret64 = call i64 {symbol}()");
             out.push_str("  %ret32 = trunc i64 %ret64 to i32\n");
             out.push_str("  ret i32 %ret32\n");
         }
@@ -55,7 +55,7 @@ pub(crate) fn emit_test_harness(
     let tests: Vec<_> = program
         .functions
         .iter()
-        .filter(|f| matches!(f.kind, FuncKind::Test) && f.params.is_empty())
+        .filter(|func| matches!(func.kind, FuncKind::Test) && func.params.is_empty())
         .collect();
 
     let open_brace = pool.intern("{");
@@ -63,8 +63,8 @@ pub(crate) fn emit_test_harness(
     let comma = pool.intern(", ");
     let fmt_int = pool.intern("\"%s\": %lld");
     let fmt_float = pool.intern("\"%s\": %.17g");
-    let fmt_bool_t = pool.intern("\"%s\": true");
-    let fmt_bool_f = pool.intern("\"%s\": false");
+    let fmt_bool_true = pool.intern("\"%s\": true");
+    let fmt_bool_false = pool.intern("\"%s\": false");
     let fmt_null = pool.intern("\"%s\": null");
 
     out.push_str("define i32 @main(i32 %argc, ptr %argv) {\nentry:\n");
@@ -83,91 +83,91 @@ pub(crate) fn emit_test_harness(
     let _ = writeln!(out, "  %_o = call i32 (ptr, ...) @printf(ptr {open_brace})");
     out.push_str("  br label %test_0\n");
 
-    for (idx, test_fn) in tests.iter().enumerate() {
-        let next_idx = idx + 1;
-        let name_sym = pool.intern(&test_fn.name);
-        let fn_sym = func_symbol(test_fn);
-        let ret_ty = program
+    for (i, test_func) in tests.iter().enumerate() {
+        let next_index = i + 1;
+        let name_symbol = pool.intern(&test_func.name);
+        let callee_symbol = func_symbol(test_func);
+        let return_type = program
             .types
-            .get(test_fn.return_type as usize)
-            .ok_or_else(|| format!("invalid TypeId {}", test_fn.return_type))?;
-        let ret_llvm = llvm_ssa_type(program, test_fn.return_type)?;
+            .get(test_func.return_type as usize)
+            .ok_or_else(|| format!("invalid TypeId {}", test_func.return_type))?;
+        let return_llvm_type = llvm_ssa_type(program, test_func.return_type)?;
 
-        let _ = writeln!(out, "test_{idx}:");
+        let _ = writeln!(out, "test_{i}:");
         let _ = writeln!(
             out,
-            "  br i1 %has_filter, label %test_{idx}_cmp, label %test_{idx}_run"
+            "  br i1 %has_filter, label %test_{i}_cmp, label %test_{i}_run"
         );
-        let _ = writeln!(out, "test_{idx}_cmp:");
+        let _ = writeln!(out, "test_{i}_cmp:");
         let _ = writeln!(
             out,
-            "  %cmp_{idx} = call i32 @strcmp(ptr %filter, ptr {name_sym})"
+            "  %cmp_{i} = call i32 @strcmp(ptr %filter, ptr {name_symbol})"
         );
-        let _ = writeln!(out, "  %eq_{idx} = icmp eq i32 %cmp_{idx}, 0");
+        let _ = writeln!(out, "  %eq_{i} = icmp eq i32 %cmp_{i}, 0");
         let _ = writeln!(
             out,
-            "  br i1 %eq_{idx}, label %test_{idx}_run, label %test_{next_idx}"
+            "  br i1 %eq_{i}, label %test_{i}_run, label %test_{next_index}"
         );
 
-        let _ = writeln!(out, "test_{idx}_run:");
-        let _ = writeln!(out, "  %cnt_{idx} = load i32, ptr %count_slot");
-        let _ = writeln!(out, "  %need_comma_{idx} = icmp sgt i32 %cnt_{idx}, 0");
+        let _ = writeln!(out, "test_{i}_run:");
+        let _ = writeln!(out, "  %cnt_{i} = load i32, ptr %count_slot");
+        let _ = writeln!(out, "  %need_comma_{i} = icmp sgt i32 %cnt_{i}, 0");
         let _ = writeln!(
             out,
-            "  br i1 %need_comma_{idx}, label %test_{idx}_comma, label %test_{idx}_exec"
+            "  br i1 %need_comma_{i}, label %test_{i}_comma, label %test_{i}_exec"
         );
-        let _ = writeln!(out, "test_{idx}_comma:");
-        let _ = writeln!(
-            out,
-            "  %_c_{idx} = call i32 (ptr, ...) @printf(ptr {comma})"
-        );
-        let _ = writeln!(out, "  br label %test_{idx}_exec");
+        let _ = writeln!(out, "test_{i}_comma:");
+        let _ = writeln!(out, "  %_c_{i} = call i32 (ptr, ...) @printf(ptr {comma})");
+        let _ = writeln!(out, "  br label %test_{i}_exec");
 
-        let _ = writeln!(out, "test_{idx}_exec:");
-        let _ = writeln!(out, "  %cnt_next_{idx} = add i32 %cnt_{idx}, 1");
-        let _ = writeln!(out, "  store i32 %cnt_next_{idx}, ptr %count_slot");
+        let _ = writeln!(out, "test_{i}_exec:");
+        let _ = writeln!(out, "  %cnt_next_{i} = add i32 %cnt_{i}, 1");
+        let _ = writeln!(out, "  store i32 %cnt_next_{i}, ptr %count_slot");
 
-        match ret_ty {
+        match return_type {
             MirType::Int | MirType::Enum { .. } => {
-                let _ = writeln!(out, "  %res_{idx} = call {ret_llvm} {fn_sym}()");
                 let _ = writeln!(
                     out,
-                    "  %_p_{idx} = call i32 (ptr, ...) @printf(ptr {fmt_int}, ptr {name_sym}, i64 %res_{idx})"
+                    "  %res_{i} = call {return_llvm_type} {callee_symbol}()"
+                );
+                let _ = writeln!(
+                    out,
+                    "  %_p_{i} = call i32 (ptr, ...) @printf(ptr {fmt_int}, ptr {name_symbol}, i64 %res_{i})"
                 );
             }
             MirType::Float => {
-                let _ = writeln!(out, "  %res_{idx} = call double {fn_sym}()");
+                let _ = writeln!(out, "  %res_{i} = call double {callee_symbol}()");
                 let _ = writeln!(
                     out,
-                    "  %_p_{idx} = call i32 (ptr, ...) @printf(ptr {fmt_float}, ptr {name_sym}, double %res_{idx})"
+                    "  %_p_{i} = call i32 (ptr, ...) @printf(ptr {fmt_float}, ptr {name_symbol}, double %res_{i})"
                 );
             }
             MirType::Bool => {
-                let _ = writeln!(out, "  %res_{idx} = call i1 {fn_sym}()");
+                let _ = writeln!(out, "  %res_{i} = call i1 {callee_symbol}()");
                 let _ = writeln!(
                     out,
-                    "  %bfmt_{idx} = select i1 %res_{idx}, ptr {fmt_bool_t}, ptr {fmt_bool_f}"
+                    "  %bfmt_{i} = select i1 %res_{i}, ptr {fmt_bool_true}, ptr {fmt_bool_false}"
                 );
                 let _ = writeln!(
                     out,
-                    "  %_p_{idx} = call i32 (ptr, ...) @printf(ptr %bfmt_{idx}, ptr {name_sym})"
+                    "  %_p_{i} = call i32 (ptr, ...) @printf(ptr %bfmt_{i}, ptr {name_symbol})"
                 );
             }
             MirType::Void => {
-                let _ = writeln!(out, "  call void {fn_sym}()");
+                let _ = writeln!(out, "  call void {callee_symbol}()");
                 let _ = writeln!(
                     out,
-                    "  %_p_{idx} = call i32 (ptr, ...) @printf(ptr {fmt_null}, ptr {name_sym})"
+                    "  %_p_{i} = call i32 (ptr, ...) @printf(ptr {fmt_null}, ptr {name_symbol})"
                 );
             }
             other => {
                 return Err(format!(
                     "Test function '{}' return type {other:?} is not supported in Phase 1B",
-                    test_fn.name
+                    test_func.name
                 ));
             }
         }
-        let _ = writeln!(out, "  br label %test_{next_idx}");
+        let _ = writeln!(out, "  br label %test_{next_index}");
     }
 
     let _ = writeln!(out, "test_{}:", tests.len());
