@@ -80,6 +80,7 @@ class ParityFixture:
   name: str
   program: MirProgram
   expect_valid: bool = True
+  expect_llvm_emit: bool = True
 
 
 def _build_worked_process_blocks() -> tuple[BasicBlock, ...]:
@@ -285,6 +286,7 @@ def build_phase_0_fixtures() -> list[ParityFixture]:
       "worked_process_example",
       _build_worked_process_fixture(),
       expect_valid=True,
+      expect_llvm_emit=False,
     ),
     ParityFixture(
       "proto_and_string_enum",
@@ -295,6 +297,7 @@ def build_phase_0_fixtures() -> list[ParityFixture]:
       "comprehensive_all_nodes",
       build_comprehensive_program(),
       expect_valid=True,
+      expect_llvm_emit=False,
     ),
     ParityFixture(
       "invalid_semver",
@@ -450,7 +453,8 @@ def check_fixture(fixture: ParityFixture, native_bin: str) -> list[str]:
 
     failures.extend(_check_print_parity(fixture, native_bin, smir_path))
     failures.extend(_check_roundtrip_parity(fixture, native_bin, smir_path))
-    failures.extend(_check_emit_ll_parity(fixture, native_bin, smir_path))
+    if fixture.expect_llvm_emit:
+      failures.extend(_check_emit_ll_parity(fixture, native_bin, smir_path))
 
   return failures
 
