@@ -179,8 +179,7 @@ class ScalarPanicParityTest(unittest.TestCase):
       "assert_false", assert_src, "x must be positive"
     )
 
-    # Python and Native fail fast on step == 0 (Lua's `_sapphire_range`
-    # intentionally yields 0 iterations per `lua_stmt_emitter_test.py`).
+    # All three backends (Python, Lua, Native) fail fast on step == 0.
     range_src = """
     func bad_range(step: int): int {
       var s = 0;
@@ -195,7 +194,6 @@ class ScalarPanicParityTest(unittest.TestCase):
       "range_zero_step",
       range_src,
       "range() step argument must not be zero",
-      check_lua=False,
     )
 
 

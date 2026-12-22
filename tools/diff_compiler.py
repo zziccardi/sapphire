@@ -119,9 +119,7 @@ def _build_worked_process_blocks() -> tuple[BasicBlock, ...]:
     BasicBlock(
       id=2,
       statements=(
-        AssignStmt(
-          Lvalue(0), UseRvalue(ConstOperand(IntConst(-1), type_id=0))
-        ),
+        AssignStmt(Lvalue(0), UseRvalue(ConstOperand(IntConst(-1), type_id=0))),
         DropStmt(Lvalue(3)),
         EndLocalStmt(3),
       ),
@@ -491,11 +489,11 @@ def run_phase_1_parity(
     repo_root=repo_root,
     binary_override=binary_override,
   )
-  e2e_dir = os.path.join(repo_root, "testing", "e2e")
+  e2e_dir = Path(repo_root) / "testing" / "e2e"
   failures: list[str] = []
   total_tests = 0
   for filename, only_funcs in PHASE_1_E2E_FIXTURES:
-    sp_path = os.path.join(e2e_dir, filename)
+    sp_path = str(e2e_dir / filename)
     expected_map = EXPECTATIONS[filename]
     target_names = (
       sorted(only_funcs)

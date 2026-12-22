@@ -20,6 +20,7 @@ from sapphire.mir import (
   print_mir,
   verify_mir,
 )
+from sapphire.semantics.type_checker import SemanticError
 from tools.diff_compiler import resolve_native_binary
 
 _REPO_ROOT = os.path.abspath(
@@ -149,7 +150,9 @@ class MirLowererScalarsTest(unittest.TestCase):
     """
     prog = lower_source(src)
     text = self._assert_python_and_rust_parity(prog)
-    self.assertIn("enum Dir: int { North = 0, East = 1, South = 2, West = 3 };", text)
+    self.assertIn(
+      "enum Dir: int { North = 0, East = 1, South = 2, West = 3 };", text
+    )
     self.assertIn("func delta(_1: Dir): int, int {", text)
     self.assertIn("test func test_dir(): int {", text)
 
@@ -261,9 +264,7 @@ class MirLowererScalarsTest(unittest.TestCase):
     ]
     for filename, funcs in filtered_cases:
       with self.subTest(file=filename):
-        prog = lower_file(
-          os.path.join(e2e_dir, filename), only_functions=funcs
-        )
+        prog = lower_file(os.path.join(e2e_dir, filename), only_functions=funcs)
         self._assert_python_and_rust_parity(prog)
 
   def test_range_forms_else_if_globals_and_dynamic_assert(self) -> None:
@@ -346,15 +347,73 @@ class MirLowererScalarsTest(unittest.TestCase):
     self.assertIn("global let INIT_FLAG: Flag = Flag.On;", text)
     self.assertIn('panic "must hold";', text)
 
+  def test_match_edge_cases_identity_cast_and_parallel_bindings(self) -> None:
+    src = """
+    let WIDE_F: float = 5;
+
+    func pair(n: int): int, int {
+      return n, n + 1;
+    }
+
+    func sink(v: int) {
+      let _ = v as int;
+    }
+
+    func all_return(x: int): int {
+      match x {
+        1 -> { return 10; },
+        ... -> { return 20; },
+      };
+    }
+
+    func main() {
+      let a, b = 1, 2;
+      let c, d = match a {
+        1 -> pair(b),
+        ... -> pair(0),
+      };
+      let single = match c {
+        1 -> { yield 100; },
+        ... -> { yield 200; },
+      };
+      match d {
+        1 -> sink(single),
+        ... -> sink(0),
+      };
+      let _ = all_return(a) + (WIDE_F as int);
+      return;
+      sink(99);
+    }
+    """
+    prog = lower_source(src)
+    text = self._assert_python_and_rust_parity(prog)
+    self.assertIn("global let WIDE_F: float = 5.0;", text)
+    self.assertIn("unreachable;", text)
+
   def test_unsupported_construct_raises_lowering_error(self) -> None:
-    with self.assertRaises(MirLoweringError):
-      lower_source("struct Point { let x: int; }\n")
-    with self.assertRaises(MirLoweringError):
-      lower_source('enum Color { Red = "red" }\n')
-    with self.assertRaises(MirLoweringError):
-      lower_source("func f() { let a: [int] = [1, 2]; }\n")
+    unsupported_cases = [
+      "struct Point { let x: int; }\n",
+      'enum Color { Red = "red" }\n',
+      "import std.math;\nfunc f() {}\n",
+      "let g = 1 + 2;\nfunc f() {}\n",
+      "func id<T>(x: T): T { return x; }\n",
+      'func f() { let s = "hi"; }\n',
+      "func f() { let a: [int] = [1, 2]; }\n",
+      "func f(x: float): int { return match x { ... -> 1, }; }\n",
+      "func f() { let xs: [int] = [1]; for x in xs { let _ = x; } }\n",
+      "func f(x: int?) { if let v ?= x { let _ = v; } }\n",
+      "func f(cb: (int) -> int): int { return cb(1); }\n",
+      "func f(x: int) { guard x > 0 else { return; } }\n",
+    ]
+    for src in unsupported_cases:
+      with self.subTest(src=src.strip()):
+        with self.assertRaises(MirLoweringError):
+          lower_source(src)
+
     with self.assertRaises(MirLoweringError):
       lower_source("func f() { return; }\n", only_functions={"nonexistent"})
+    with self.assertRaises(SemanticError):
+      lower_source("func f(): int { return true; }\n")
 
 
 if __name__ == "__main__":
