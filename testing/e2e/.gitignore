@@ -2,3 +2,5 @@
 *.lua.map
 *.py
 !_expectations.py
+!native_e2e_test.py
+!panic_parity_test.py

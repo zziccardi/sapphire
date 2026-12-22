@@ -475,6 +475,55 @@ def run_phase_0_parity(
   return all_failures
 
 
+def run_phase_1_parity(
+  *,
+  repo_root: str = _REPO_ROOT,
+  binary_override: str | None = None,
+) -> tuple[list[str], int]:
+  """Executes all Phase 1 E2E `.sp` fixtures on Native -O2 vs EXPECTATIONS."""
+  from testing.e2e._expectations import EXPECTATIONS
+  from testing.e2e.native_e2e_test import (
+    PHASE_1_E2E_FIXTURES,
+    compile_and_run_native_tests,
+  )
+
+  native_bin = resolve_native_binary(
+    repo_root=repo_root,
+    binary_override=binary_override,
+  )
+  e2e_dir = os.path.join(repo_root, "testing", "e2e")
+  failures: list[str] = []
+  total_tests = 0
+  for filename, only_funcs in PHASE_1_E2E_FIXTURES:
+    sp_path = os.path.join(e2e_dir, filename)
+    expected_map = EXPECTATIONS[filename]
+    target_names = (
+      sorted(only_funcs)
+      if only_funcs is not None
+      else sorted(expected_map.keys())
+    )
+    try:
+      actual = compile_and_run_native_tests(
+        native_bin,
+        source_path=sp_path,
+        only_functions=only_funcs,
+        opt_level="2",
+      )
+    except Exception as exc:
+      failures.append(f"{filename}: {exc}")
+      continue
+    for fn_name in target_names:
+      total_tests += 1
+      if fn_name not in actual:
+        failures.append(f"{filename}::{fn_name}: missing from native output")
+      elif actual[fn_name] != expected_map[fn_name]:
+        failures.append(
+          f"{filename}::{fn_name}: expected {expected_map[fn_name]!r}, "
+          f"got {actual[fn_name]!r}"
+        )
+  return failures, total_tests
+
+
 def main(argv: list[str] | None = None) -> int:
   parser = argparse.ArgumentParser(
     description="Differential parity harness for Python vs Rust Sapphire MIR."
@@ -483,7 +532,7 @@ def main(argv: list[str] | None = None) -> int:
     "--phase",
     type=int,
     default=0,
-    choices=[0],
+    choices=[0, 1],
     help="Migration phase parity suite to run (default: 0).",
   )
   parser.add_argument(
@@ -495,7 +544,12 @@ def main(argv: list[str] | None = None) -> int:
   args = parser.parse_args(argv)
 
   try:
-    failures = run_phase_0_parity(binary_override=args.binary)
+    if args.phase == 0:
+      failures = run_phase_0_parity(binary_override=args.binary)
+      count_label = f"{len(build_phase_0_fixtures())} fixtures"
+    else:
+      failures, total_tests = run_phase_1_parity(binary_override=args.binary)
+      count_label = f"{total_tests} native E2E tests"
   except RuntimeError as exc:
     print(f"ERROR: {exc}", file=sys.stderr)
     return 1
@@ -505,10 +559,8 @@ def main(argv: list[str] | None = None) -> int:
       print(f"FAIL: {msg}", file=sys.stderr)
     return 1
 
-  fixtures = build_phase_0_fixtures()
   print(
-    f"OK: Phase {args.phase} Python <-> Rust MIR parity passed "
-    f"({len(fixtures)} fixtures)."
+    f"OK: Phase {args.phase} Python <-> Rust MIR parity passed ({count_label})."
   )
   return 0
 
