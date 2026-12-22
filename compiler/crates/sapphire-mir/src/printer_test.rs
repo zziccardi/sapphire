@@ -105,10 +105,7 @@ fn prints_sapphire_aligned_syntax() {
                     ],
                     terminator: Terminator::Switch {
                         value: Operand::Copy {
-                            lvalue: Lvalue {
-                                local: 2,
-                                projections: vec![],
-                            },
+                            lvalue: Lvalue::local(2),
                         },
                         targets: vec![SwitchTarget {
                             value: 1,
@@ -121,10 +118,7 @@ fn prints_sapphire_aligned_syntax() {
                     id: 1,
                     statements: vec![
                         Statement::Assign {
-                            lvalue: Lvalue {
-                                local: 0,
-                                projections: vec![],
-                            },
+                            lvalue: Lvalue::local(0),
                             rvalue: Rvalue::Use {
                                 operand: Operand::Const {
                                     value: ConstValue::Int { value: 0 },
@@ -134,10 +128,7 @@ fn prints_sapphire_aligned_syntax() {
                             span: MirSpan::default(),
                         },
                         Statement::Drop {
-                            lvalue: Lvalue {
-                                local: 1,
-                                projections: vec![],
-                            },
+                            lvalue: Lvalue::local(1),
                             flag: Some(2),
                             span: MirSpan::default(),
                         },

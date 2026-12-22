@@ -250,6 +250,7 @@ pub struct LocalDecl {
 pub struct Lvalue {
     pub local: LocalId,
     pub projections: Vec<Projection>,
+    pub global_id: Option<GlobalId>,     // When Some(gid), bases lvalue on @global instead of _local
 }
 
 /// One navigation step applied to a base local variable to reach a nested
@@ -499,7 +500,7 @@ extern "C" func c_sin(_1: float): float;
 
 | IR construct | Canonical MIR text |
 | :--- | :--- |
-| Lvalue: local / deref / field / multi-return slot / index / optional unwrap / trait variant | `_n`, `*_p`, `_p.field`, `_p.0`, `_p[_i]`, `(_p as value)`, `(_p as Hero)` |
+| Lvalue: local / global / deref / field / multi-return slot / index / optional unwrap / trait variant | `_n`, `@name`, `*_p`, `_p.field`, `_p.0`, `_p[_i]`, `(_p as value)`, `(_p as Hero)` |
 | Operand: literal | `42`, `3.14`, `true`, `false`, `"hi"`, `none`, `void`, `WeaponType.SWORD` |
 | Operand: copy / move / borrow / mutable borrow | `copy _p`, `move _p`, `borrow _p`, `borrow var _p` |
 | `BinaryOp` (numeric and comparison) | `copy _1 + copy _2`, `-`, `*`, `/`, `%`, `==`, `!=`, `<`, `<=`, `>`, `>=` |

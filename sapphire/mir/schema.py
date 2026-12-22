@@ -613,10 +613,13 @@ Projection = (
 
 @dataclass(frozen=True, slots=True)
 class Lvalue:
-  """Concrete memory location: base local plus zero or more projections."""
+  """Concrete memory location: base local or global plus zero or more
+  projections.
+  """
 
-  local: LocalId
+  local: LocalId = 0
   projections: tuple[Projection, ...] = ()
+  global_id: GlobalId | None = None
 
 
 # ---- Operands & rvalues -----------------------------------------------------

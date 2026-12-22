@@ -7,11 +7,11 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::ir::{
-    AggregateKind, Callee, FuncKind, Lvalue, MirFunction, MirProgram, Operand, Projection, Rvalue,
-    Statement, Terminator, MIR_SCHEMA_VERSION,
+    AggregateKind, Callee, FuncKind, Lvalue, MirFunction, MirGlobal, MirProgram, Operand,
+    Projection, Rvalue, Statement, Terminator, MIR_SCHEMA_VERSION,
 };
 use crate::types::{
-    is_known_intrinsic, ConstValue, MirType, MirTypeDef, TypeDefId, TypeDefKind, TypeId,
+    is_known_intrinsic, ConstValue, GlobalId, MirType, MirTypeDef, TypeDefId, TypeDefKind, TypeId,
 };
 
 /// Options controlling post-pass verification invariants.
@@ -58,6 +58,7 @@ struct MirVerifier<'a> {
     errors: Vec<String>,
     type_defs: HashMap<TypeDefId, &'a MirTypeDef>,
     func_ids: HashSet<u32>,
+    globals: HashMap<GlobalId, &'a MirGlobal>,
 }
 
 impl<'a> MirVerifier<'a> {
@@ -68,6 +69,7 @@ impl<'a> MirVerifier<'a> {
             errors: Vec::new(),
             type_defs: HashMap::new(),
             func_ids: HashSet::new(),
+            globals: HashMap::new(),
         }
     }
 
@@ -133,6 +135,15 @@ impl<'a> MirVerifier<'a> {
                 ));
             }
             self.func_ids.insert(func.id);
+        }
+        for (idx, glob) in self.program.globals.iter().enumerate() {
+            if glob.id as usize != idx {
+                self.err(format!(
+                    "globals[{idx}]: id {} does not match index {idx}",
+                    glob.id
+                ));
+            }
+            self.globals.insert(glob.id, glob);
         }
         if let Some(id) = self.program.init_globals {
             self.check_func_id(id, "program.init_globals");
@@ -434,11 +445,19 @@ impl<'a> MirVerifier<'a> {
     }
 
     fn verify_lvalue(&mut self, lv: &Lvalue, func: &MirFunction, ctx: &str) -> Option<MirType> {
-        let Some(loc) = func.locals.get(lv.local as usize) else {
-            self.err(format!("{ctx}: invalid LocalId _{}", lv.local));
-            return None;
+        let mut cur_type = if let Some(gid) = lv.global_id {
+            let Some(glob) = self.globals.get(&gid).copied() else {
+                self.err(format!("{ctx}: invalid GlobalId @{gid}"));
+                return None;
+            };
+            self.check_type_id(glob.type_id, ctx).cloned()?
+        } else {
+            let Some(loc) = func.locals.get(lv.local as usize) else {
+                self.err(format!("{ctx}: invalid LocalId _{}", lv.local));
+                return None;
+            };
+            self.check_type_id(loc.type_id, ctx).cloned()?
         };
-        let mut cur_type = self.check_type_id(loc.type_id, ctx).cloned()?;
 
         for proj in &lv.projections {
             match proj {
@@ -869,11 +888,16 @@ impl<'a> MirVerifier<'a> {
                     matches!(
                         s,
                         Statement::Assign { lvalue, .. }
-                            if lvalue.local == 0 && lvalue.projections.is_empty()
+                            if lvalue.global_id.is_none()
+                                && lvalue.local == 0
+                                && lvalue.projections.is_empty()
                     )
                 }) || matches!(
                     &bb.terminator,
-                    Terminator::Call { dest, .. } if dest.local == 0 && dest.projections.is_empty()
+                    Terminator::Call { dest, .. }
+                        if dest.global_id.is_none()
+                            && dest.local == 0
+                            && dest.projections.is_empty()
                 );
                 (bb.id, assigned)
             })
@@ -984,7 +1008,11 @@ impl<'a> MirVerifier<'a> {
             .blocks
             .iter()
             .filter_map(|bb| match &bb.terminator {
-                Terminator::Call { dest, .. } if dest.projections.is_empty() => Some(dest.local),
+                Terminator::Call { dest, .. }
+                    if dest.global_id.is_none() && dest.projections.is_empty() =>
+                {
+                    Some(dest.local)
+                }
                 _ => None,
             })
             .collect();

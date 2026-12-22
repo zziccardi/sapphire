@@ -59,6 +59,7 @@ from sapphire.mir.schema import (
   MapAggregate,
   MapType,
   MirFunction,
+  MirGlobal,
   MirProgram,
   MirType,
   MirTypeDef,
@@ -130,6 +131,7 @@ class _MirVerifier:
     self._expected_major = int(_SEMVER_RE.match(MIR_SCHEMA_VERSION).group(1))  # type: ignore[union-attr]
     self._type_defs: dict[TypeDefId, MirTypeDef] = {}
     self._func_ids: set[int] = set()
+    self._globals: dict[int, MirGlobal] = {}
 
   def _err(self, msg: str) -> None:
     self.errors.append(msg)
@@ -174,6 +176,11 @@ class _MirVerifier:
       if fn.id != idx:
         self._err(f"functions[{idx}]: id {fn.id} does not match index {idx}")
       self._func_ids.add(fn.id)
+
+    for idx, glob in enumerate(self._program.globals):
+      if glob.id != idx:
+        self._err(f"globals[{idx}]: id {glob.id} does not match index {idx}")
+      self._globals[glob.id] = glob
 
     if self._program.init_globals is not None:
       self._check_func_id(self._program.init_globals, "program.init_globals")
@@ -381,10 +388,17 @@ class _MirVerifier:
   def _verify_lvalue(
     self, lv: Lvalue, fn: MirFunction, ctx: str
   ) -> MirType | None:
-    if not (0 <= lv.local < len(fn.locals)):
-      self._err(f"{ctx}: invalid LocalId _{lv.local}")
-      return None
-    cur_type = self._check_type_id(fn.locals[lv.local].type_id, ctx)
+    if lv.global_id is not None:
+      glob = self._globals.get(lv.global_id)
+      if glob is None:
+        self._err(f"{ctx}: invalid GlobalId @{lv.global_id}")
+        return None
+      cur_type = self._check_type_id(glob.type_id, ctx)
+    else:
+      if not (0 <= lv.local < len(fn.locals)):
+        self._err(f"{ctx}: invalid LocalId _{lv.local}")
+        return None
+      cur_type = self._check_type_id(fn.locals[lv.local].type_id, ctx)
     # Walk projections left-to-right so each step sees the narrowed result type.
     for proj in lv.projections:
       match proj:
@@ -621,12 +635,14 @@ class _MirVerifier:
       for s in bb.statements:
         if (
           isinstance(s, AssignStmt)
+          and s.lvalue.global_id is None
           and s.lvalue.local == 0
           and not s.lvalue.projections
         ):
           return True
       return (
         isinstance(bb.terminator, CallTerm)
+        and bb.terminator.dest.global_id is None
         and bb.terminator.dest.local == 0
         and not bb.terminator.dest.projections
       )
@@ -687,6 +703,7 @@ class _MirVerifier:
       bb.terminator.dest.local
       for bb in fn.blocks
       if isinstance(bb.terminator, CallTerm)
+      and bb.terminator.dest.global_id is None
       and not bb.terminator.dest.projections
     }
     for loc in fn.locals:

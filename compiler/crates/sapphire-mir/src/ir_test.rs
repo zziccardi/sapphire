@@ -42,10 +42,7 @@ fn program_json_round_trip() {
             blocks: vec![BasicBlock {
                 id: 0,
                 statements: vec![Statement::Assign {
-                    lvalue: Lvalue {
-                        local: 0,
-                        projections: vec![],
-                    },
+                    lvalue: Lvalue::local(0),
                     rvalue: Rvalue::Use {
                         operand: Operand::Const {
                             value: ConstValue::Int { value: 42 },

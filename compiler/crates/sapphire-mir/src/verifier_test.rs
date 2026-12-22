@@ -176,10 +176,7 @@ fn enforces_definite_assignment_of_return_local_zero() {
                     statements: vec![],
                     terminator: Terminator::Switch {
                         value: Operand::Copy {
-                            lvalue: Lvalue {
-                                local: 1,
-                                projections: vec![],
-                            },
+                            lvalue: Lvalue::local(1),
                         },
                         targets: vec![SwitchTarget {
                             value: 1,
@@ -191,10 +188,7 @@ fn enforces_definite_assignment_of_return_local_zero() {
                 BasicBlock {
                     id: 1,
                     statements: vec![Statement::Assign {
-                        lvalue: Lvalue {
-                            local: 0,
-                            projections: vec![],
-                        },
+                        lvalue: Lvalue::local(0),
                         rvalue: Rvalue::Use {
                             operand: Operand::Const {
                                 value: ConstValue::Int { value: 1 },

@@ -473,7 +473,8 @@ def dump_ast_command(args):
 
 
 def dump_mir_command(args):
-  """Handles `dump-mir` subcommand: prints or serializes verified MIR."""
+  """Handles `dump-mir` subcommand: lowers, verifies, and prints MIR."""
+  from sapphire.mir.lowerer import MirLoweringError, lower_file
   from sapphire.mir.printer import print_mir
   from sapphire.mir.serializer import dumps_mir_json, loads_mir_json
   from sapphire.mir.verifier import MirVerificationError, assert_valid_mir
@@ -484,25 +485,27 @@ def dump_mir_command(args):
     print(f"Error: File '{source_file}' not found.", file=sys.stderr)
     sys.exit(1)
 
-  if source_file.endswith(".smir.json"):
-    try:
+  try:
+    if source_file.endswith(".smir.json"):
       program = loads_mir_json(source_path.read_text(encoding="utf-8"))
-      assert_valid_mir(program)
-    except (OSError, ValueError, KeyError, MirVerificationError) as e:
-      print(f"Error: {e}", file=sys.stderr)
-      sys.exit(1)
-    if args.json:
-      print(dumps_mir_json(program), end="")
     else:
-      print(print_mir(program), end="")
-    return
+      program = lower_file(source_file)
+    assert_valid_mir(program)
+  except (
+    OSError,
+    ValueError,
+    KeyError,
+    SapphireError,
+    MirLoweringError,
+    MirVerificationError,
+  ) as e:
+    print(f"Error: {e}", file=sys.stderr)
+    sys.exit(1)
 
-  print(
-    "Error: `.sp` to MIR lowering is scheduled for Phase 1A; pass a "
-    "`.smir.json` file to inspect and verify MIR in Phase 0.",
-    file=sys.stderr,
-  )
-  sys.exit(1)
+  if args.json:
+    print(dumps_mir_json(program), end="")
+  else:
+    print(print_mir(program), end="")
 
 
 def _validate_target_lowering(

@@ -538,7 +538,19 @@ class SapphireCLITest(unittest.TestCase):
           main()
       self.assertEqual(cm.exception.code, 1)
 
-    with patch.object(sys, "argv", ["sapphire", "dump-mir", self.sp_file]):
+    scalar_sp = os.path.join(self.temp_dir.name, "scalar_mir.sp")
+    with open(scalar_sp, "w", encoding="utf-8") as f:
+      f.write("func add(a: int, b: int): int { return a + b; }\n")
+    buf_sp = io.StringIO()
+    with patch.object(sys, "argv", ["sapphire", "dump-mir", scalar_sp]):
+      with redirect_stdout(buf_sp):
+        main()
+    self.assertIn("func add(_1: int, _2: int): int {", buf_sp.getvalue())
+
+    bad_sp = os.path.join(self.temp_dir.name, "bad_mir_syntax.sp")
+    with open(bad_sp, "w", encoding="utf-8") as f:
+      f.write("func broken( {\n")
+    with patch.object(sys, "argv", ["sapphire", "dump-mir", bad_sp]):
       with self.assertRaises(SystemExit) as cm:
         with suppress_output():
           main()

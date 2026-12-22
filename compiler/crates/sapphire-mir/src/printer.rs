@@ -11,7 +11,8 @@ use crate::ir::{
     Projection, Rvalue, Statement, Terminator, UnOp,
 };
 use crate::types::{
-    ConstValue, FieldDef, FuncId, MirType, MirTypeDef, ReceiverKind, TypeDefId, TypeDefKind, TypeId,
+    ConstValue, FieldDef, FuncId, GlobalId, MirType, MirTypeDef, ReceiverKind, TypeDefId,
+    TypeDefKind, TypeId,
 };
 
 fn binop_str(op: BinOp) -> &'static str {
@@ -45,16 +46,19 @@ struct MirPrinter<'a> {
     program: &'a MirProgram,
     type_defs: HashMap<TypeDefId, &'a MirTypeDef>,
     funcs: HashMap<FuncId, &'a MirFunction>,
+    globals: HashMap<GlobalId, &'a MirGlobal>,
 }
 
 impl<'a> MirPrinter<'a> {
     fn new(program: &'a MirProgram) -> Self {
         let type_defs = program.type_defs.iter().map(|td| (td.id, td)).collect();
         let funcs = program.functions.iter().map(|f| (f.id, f)).collect();
+        let globals = program.globals.iter().map(|g| (g.id, g)).collect();
         Self {
             program,
             type_defs,
             funcs,
+            globals,
         }
     }
 
@@ -175,11 +179,23 @@ impl<'a> MirPrinter<'a> {
     }
 
     fn format_lvalue(&self, lv: &Lvalue, func: &MirFunction) -> String {
-        let mut text = format!("_{}", lv.local);
-        let mut cur_type = func
-            .locals
-            .get(lv.local as usize)
-            .and_then(|loc| self.get_type(loc.type_id).cloned());
+        let (mut text, mut cur_type) = if let Some(gid) = lv.global_id {
+            if let Some(glob) = self.globals.get(&gid) {
+                (
+                    format!("@{}", glob.name),
+                    self.get_type(glob.type_id).cloned(),
+                )
+            } else {
+                (format!("@<global#{gid}>"), None)
+            }
+        } else {
+            (
+                format!("_{}", lv.local),
+                func.locals
+                    .get(lv.local as usize)
+                    .and_then(|loc| self.get_type(loc.type_id).cloned()),
+            )
+        };
 
         for proj in &lv.projections {
             match proj {
