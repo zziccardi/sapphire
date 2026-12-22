@@ -52,6 +52,9 @@ rendered docs and try code in the browser at
 
 * [compiler.md](compiler.md) — Compiler pipeline architecture (ANTLR4, AST,
   semantic passes, transpilers, and LSP).
+* [mir_design.md](mir_design.md) — Sapphire Mid-level Intermediate
+  Representation (MIR) specification, pass pipeline, and staged Rust/LLVM
+  architecture.
 * [roadmap.md](roadmap.md) — What is available in `0.1.0` today, the native
   AOT backend roadmap, and post-0.1 language exploration.
 * [proposals.md](proposals.md) — Evaluated post-0.1 language and standard

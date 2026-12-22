@@ -129,4 +129,6 @@ native compilation tomorrow.
   deliberate trade-offs.
 * [Compiler architecture](compiler.md) — Current compiler pipeline, LuaJIT
   performance profile, and experimental LLVM IR backend.
+* [Sapphire MIR design](mir_design.md) — Sapphire-specific MIR specification,
+  pass pipeline, native runtime ABI, and staged Rust/LLVM ADRs.
 * [Language specification](SPEC.md) — Full syntax and semantic rules.

@@ -88,6 +88,13 @@ export const DOC_PAGES: DocPageMeta[] = [
     summary: 'ANTLR4 parser, AST, semantic passes, arena escape checker, and code generators.',
   },
   {
+    slug: 'mir-design',
+    file: 'mir_design.md',
+    title: 'MIR design specification',
+    group: 'Compiler & contributing',
+    summary: 'Sapphire-specific MIR data model, canonical dump-mir syntax, pass pipeline, native runtime ABI, and Rust/LLVM ADRs.',
+  },
+  {
     slug: 'roadmap',
     file: 'roadmap.md',
     title: 'Roadmap & native backend',

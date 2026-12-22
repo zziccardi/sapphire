@@ -16,6 +16,10 @@ describe('markdown helpers', () => {
     expect(rewriteMarkdownHref('roadmap.md#native-aot-backend-roadmap')).toBe(
       '/docs/roadmap#native-aot-backend-roadmap',
     );
+    expect(rewriteMarkdownHref('compiler.md')).toBe('/docs/compiler');
+    expect(rewriteMarkdownHref('mir_design.md#canonical-textual-format')).toBe(
+      '/docs/mir-design#canonical-textual-format',
+    );
     expect(rewriteMarkdownHref('ai_agents.md#common-agent-pitfalls')).toBe('/docs/ai-agents#common-agent-pitfalls');
     expect(rewriteMarkdownHref('host_interop.md#love2d-interop')).toBe('/docs/host-interop#love2d-interop');
     expect(rewriteMarkdownHref('csharp_comparison.md')).toBe('/compare/csharp');

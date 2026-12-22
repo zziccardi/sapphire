@@ -274,8 +274,10 @@ sapphire lsp
 
 ## Repository structure
 
-* `docs/`: Language specification, design docs, language comparisons, roadmap,
-  and guides.
+* `docs/`: Language specification, design docs (including
+  [compiler architecture](docs/compiler.md) and
+  [MIR design](docs/mir_design.md)), language comparisons,
+  roadmap, and guides.
 * `grammar/`: ANTLR4 grammar specification.
 * `samples/`: Example Sapphire programs demonstrating core language features.
 * `sapphire/`: Compiler pipeline, standard library, and tooling:

@@ -170,9 +170,10 @@ When modifying `grammar/Sapphire.g4`:
 ## 6. Documentation and verification
 
 * Update `docs/SPEC.md`, `docs/ownership.md`, `docs/compiler.md`,
-  `docs/builtins.md`, `docs/stdlib.md`, `docs/proposals.md` (for
-  deferred/rejected features), and `.agents/skills/sapphire-lang/SKILL.md` when
-  syntax, semantics, or built-ins change.
+  `docs/mir_design.md`, `docs/builtins.md`, `docs/stdlib.md`,
+  `docs/proposals.md` (for deferred/rejected features), and
+  `.agents/skills/sapphire-lang/SKILL.md` when syntax, semantics, or built-ins
+  change.
 * Run full verification:
 
   ```bash
