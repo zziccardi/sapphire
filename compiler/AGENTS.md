@@ -12,9 +12,10 @@ For detailed phase checklists and parity workflows, load the
 
 * **Workspace layout**: Standard Cargo `src/` layout inside every crate under
   `compiler/crates/sapphire-*`.
-* **`#![forbid(unsafe_code)]`**: Mandatory at crate root (`src/lib.rs`) for all
-  pure compiler crates (`sapphire-mir`, `sapphire-mir-passes`,
-  `sapphire-parser`, `sapphire-semantics`, `sapphire-frontend-mir`).
+* **`#![forbid(unsafe_code)]`**: Mandatory at crate root (`src/lib.rs` /
+  `src/main.rs`) for all non-runtime crates (`sapphire-mir`,
+  `sapphire-mir-passes`, `sapphire-llvm`, `sapphire-native`, `sapphire-parser`,
+  `sapphire-semantics`, `sapphire-frontend-mir`).
 * **Isolate `unsafe` to `sapphire-runtime`**: Only `sapphire-runtime` (C-ABI
   FFI, bump `SpArena`, `SpProto`, CoW buffers, smart-ref control blocks) may
   use `unsafe`. Every `unsafe` block must carry a concise `// SAFETY:` comment
@@ -23,6 +24,8 @@ For detailed phase checklists and parity workflows, load the
 * **MIR contract**: Keep Rust `sapphire-mir` IR definitions, SemVer checks
   (`MIR_SCHEMA_VERSION`), JSON serialization, canonical Sapphire-aligned
   printer, and verifier strictly synchronized with Python's `sapphire/mir/`.
+  When checking return local `_0` or local call destinations on an `Lvalue`,
+  always guard `lvalue.global_id.is_none()` so `@global` ID 0 never aliases `_0`.
 
 ## 2. Rust Code Quality & Style Standards
 
@@ -30,7 +33,11 @@ For detailed phase checklists and parity workflows, load the
   [Google Rust Style Guide](https://google.github.io/styleguide/rustguide.html)
   across all crates (formatting via `rustfmt`, idiomatic naming, clear `///`
   rustdoc on public types/functions, explicit error handling with `Result`, no
-  silent `unwrap()` on user-controlled inputs).
+  silent `unwrap()` on user-controlled inputs). Satisfy workspace
+  `clippy::pedantic` (`-D warnings`): prefer `write!`/`writeln!` over
+  `push_str(&format!(...))`, `assert_eq!` over `assert!(x.is_empty())`, struct
+  update syntax `..Default::default()`, `Option::map_or_default`, and backticks
+  around technical identifiers (`SemVer`, `CoW`) in rustdoc.
 * **No accidental Rust carryovers in Sapphire MIR**: Use Sapphire's own
   terminology (`Void`, `Lvalue`, `Projection`, `MultiReturn`, `TraitUnion`,
   `StartLocal`/`EndLocal`, `NoOp`, `Switch`, `borrow var`, `test func`,
