@@ -6,6 +6,12 @@ serialization, Sapphire-aligned textual printing (`dump-mir`), and structural
 verification.
 """
 
+from sapphire.mir.lowerer import (
+  MirLoweringError,
+  lower_file,
+  lower_program,
+  lower_source,
+)
 from sapphire.mir.printer import print_mir
 from sapphire.mir.schema import (
   KNOWN_INTRINSICS,
@@ -204,6 +210,7 @@ __all__ = [
   "MapType",
   "MirFunction",
   "MirGlobal",
+  "MirLoweringError",
   "MirProgram",
   "MirSpan",
   "MirType",
@@ -260,6 +267,9 @@ __all__ = [
   "assert_valid_mir",
   "dumps_mir_json",
   "loads_mir_json",
+  "lower_file",
+  "lower_program",
+  "lower_source",
   "print_mir",
   "program_from_dict",
   "program_to_dict",

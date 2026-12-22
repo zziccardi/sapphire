@@ -91,11 +91,33 @@ pub enum Projection {
     TraitVariant { index: u32 },
 }
 
-/// Concrete memory location: base local plus zero or more projections.
+/// Concrete memory location: base local or global plus zero or more projections.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lvalue {
     pub local: LocalId,
     pub projections: Vec<Projection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_id: Option<GlobalId>,
+}
+
+impl Lvalue {
+    /// Constructs a plain local lvalue with no projections.
+    pub fn local(id: LocalId) -> Self {
+        Self {
+            local: id,
+            projections: Vec::new(),
+            global_id: None,
+        }
+    }
+
+    /// Constructs a module-global lvalue with no projections.
+    pub fn global(id: GlobalId) -> Self {
+        Self {
+            local: 0,
+            projections: Vec::new(),
+            global_id: Some(id),
+        }
+    }
 }
 
 /// Value input to an rvalue, call, switch, or yield.

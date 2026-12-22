@@ -69,7 +69,13 @@ pipenv run sapphire samples/overview.sp -t lua
 
 ## 5. General Agent Guardrails
 
-* **Test coverage before refactoring**: Before refactoring code, verify that existing tests sufficiently cover the affected behavior (and add missing unit/integration tests or pin deterministic baselines first) so refactors are validated safely.
+* **Sync with `origin/main` first**: Always run `git fetch origin` and branch
+  from the latest `origin/main` (not a stale local `main`) before starting new
+  feature work or opening a PR.
+* **Test coverage before refactoring**: Before refactoring code, verify that
+  existing tests sufficiently cover the affected behavior (and add missing
+  unit/integration tests or pin deterministic baselines first) so refactors are
+  validated safely.
 * **Preserve documentation & comments**: Do not delete or mangle docstrings,
   inline architectural comments, or existing specs. Update `docs/SPEC.md`,
   `docs/ownership.md`, `docs/compiler.md`, `docs/mir_design.md`, or
@@ -94,6 +100,13 @@ pipenv run sapphire samples/overview.sp -t lua
     interaction that affects `.sp` runtime behavior or Python/Lua parity. Never
     treat Python-only unit tests or Lua transpile-only substring checks as
     sufficient runtime parity coverage.
+  * Name all Python test modules `*_test.py` (never `test_*.py`, which
+    `pipenv run test` and `tools/parallel_test.py` do not discover). Because
+    `testing/e2e/.gitignore` ignores generated `*.py` outputs, explicitly
+    whitelist new Python harnesses (`!<name>_test.py`) there.
+  * When cross-backend parity tests uncover a divergence pinned by a legacy test
+    (e.g., silent skip vs. fail-fast panic), flag it for review rather than
+    assuming the legacy test captures desired behavior.
   * Update golden snapshots in `testing/diagnostics/` whenever diagnostic
     wording, error codes, or CLI diagnostic formatting changes.
   * Verify `testing/perf/bench_transpilers.py` benchmarks still compile and
@@ -115,6 +128,9 @@ pipenv run sapphire samples/overview.sp -t lua
   the repository root (`~/.local/share/virtualenvs`, never `.venv`) so
   `sapphire test` workspace scans do not traverse installed packages, and key
   virtualenv caches on OS, exact Python version, and `Pipfile` + `Pipfile.lock`.
+* **Python/Rust coexistence**: Do not assume the Python compiler/transpiler
+  pipeline will be retired; keep docs and plans neutral on long-term
+  coexistence.
 * **Pre-Completion Checklist**:
   * [ ] `pipenv run lint` (`sapphire/`, `tools/`, `testing/`) and
     `pipenv run typecheck` pass with zero errors (or run `pipenv run check-all`
@@ -139,6 +155,9 @@ pipenv run sapphire samples/overview.sp -t lua
 * Before finalizing a plan or cutting a new branch, pull/sync from `main` (when
   the working tree is clean) so file counts, baselines, and affected paths
   reflect upstream.
+* For major new compiler subsystems or IR contracts, draft and sign off on a
+  dedicated design-doc artifact before starting implementation, and break phases
+  into commit-sized sub-phases with colocated unit tests in each commit.
 * Whenever a plan includes open questions or design trade-offs, include an
   explicit recommendation and concise rationale for each option rather than
   listing bare choices.

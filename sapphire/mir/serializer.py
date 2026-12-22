@@ -487,16 +487,21 @@ def _proj_from_dict(data: dict[str, Any]) -> Projection:
 
 
 def _lvalue_to_dict(lv: Lvalue) -> dict[str, Any]:
-  return {
+  out: dict[str, Any] = {
     "local": lv.local,
     "projections": [_proj_to_dict(p) for p in lv.projections],
   }
+  if lv.global_id is not None:
+    out["global_id"] = lv.global_id
+  return out
 
 
 def _lvalue_from_dict(data: dict[str, Any]) -> Lvalue:
+  raw_gid = data.get("global_id")
   return Lvalue(
     local=int(data["local"]),
     projections=tuple(_proj_from_dict(p) for p in data["projections"]),
+    global_id=int(raw_gid) if raw_gid is not None else None,
   )
 
 

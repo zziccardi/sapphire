@@ -159,6 +159,7 @@ class _MirPrinter:
     self._funcs: dict[FuncId, MirFunction] = {
       fn.id: fn for fn in program.functions
     }
+    self._globals: dict[int, MirGlobal] = {g.id: g for g in program.globals}
 
   def _type_def_name(self, def_id: TypeDefId) -> str:
     td = self._type_defs.get(def_id)
@@ -254,10 +255,17 @@ class _MirPrinter:
     return str(index), None
 
   def _format_lvalue(self, lv: Lvalue, fn: MirFunction) -> str:
-    text = f"_{lv.local}"
-    cur_type: MirType | None = None
-    if 0 <= lv.local < len(fn.locals):
-      cur_type = self._get_type(fn.locals[lv.local].type_id)
+    if lv.global_id is not None:
+      glob = self._globals.get(lv.global_id)
+      text = (
+        f"@{glob.name}" if glob is not None else f"@<global#{lv.global_id}>"
+      )
+      cur_type = self._get_type(glob.type_id) if glob is not None else None
+    else:
+      text = f"_{lv.local}"
+      cur_type = None
+      if 0 <= lv.local < len(fn.locals):
+        cur_type = self._get_type(fn.locals[lv.local].type_id)
 
     for proj in lv.projections:
       match proj:
