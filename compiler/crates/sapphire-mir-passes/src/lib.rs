@@ -41,6 +41,7 @@ pub struct PassManager {
 
 impl PassManager {
     /// Creates an empty pass manager.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -51,8 +52,9 @@ impl PassManager {
     }
 
     /// Returns the ordered names of registered passes.
+    #[must_use]
     pub fn pass_names(&self) -> Vec<&'static str> {
-        self.passes.iter().map(|p| p.name()).collect()
+        self.passes.iter().map(|pass| pass.name()).collect()
     }
 
     /// Runs every registered pass in order, stopping on the first error.

@@ -110,6 +110,7 @@ pub const KNOWN_INTRINSICS: &[&str] = &[
 ];
 
 /// Returns `true` if `name` is a registered Sapphire MIR intrinsic.
+#[must_use]
 pub fn is_known_intrinsic(name: &str) -> bool {
     KNOWN_INTRINSICS.contains(&name)
 }

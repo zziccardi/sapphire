@@ -29,24 +29,30 @@ For detailed phase checklists and parity workflows, load the
 
 ## 2. Rust Code Quality & Style Standards
 
-* **Google Rust Style Guide**: Follow the
+* **Google Rust Style Guide & Clippy guardrails**: Follow the
   [Google Rust Style Guide](https://google.github.io/styleguide/rustguide.html)
   across all crates (formatting via `rustfmt`, idiomatic naming, clear `///`
-  rustdoc on public types/functions, explicit error handling with `Result`, no
-  silent `unwrap()` on user-controlled inputs). Satisfy workspace
-  `clippy::pedantic` (`-D warnings`): prefer `write!`/`writeln!` over
-  `push_str(&format!(...))`, `assert_eq!` over `assert!(x.is_empty())`, struct
-  update syntax `..Default::default()`, `Option::map_or_default`, and backticks
-  around technical identifiers (`SemVer`, `CoW`) in rustdoc.
+  rustdoc on public types/functions, structured error enums implementing
+  `Display + std::error::Error` instead of `Result<_, String>`). Satisfy
+  workspace `clippy::pedantic` (`-D warnings`) and `compiler/clippy.toml`
+  thresholds (`<= 80` lines per function, cognitive complexity `<= 20`, no
+  production `unwrap()`/`expect()`, `#[must_use]` and `const fn` where
+  applicable): prefer `write!`/`writeln!` over `push_str(&format!(...))`,
+  `assert_eq!` over `assert!(x.is_empty())`, struct update syntax
+  `..Default::default()`, `Option::map_or_default`, and backticks around
+  technical identifiers (`SemVer`, `CoW`) in rustdoc.
 * **No accidental Rust carryovers in Sapphire MIR**: Use Sapphire's own
   terminology (`Void`, `Lvalue`, `Projection`, `MultiReturn`, `TraitUnion`,
   `StartLocal`/`EndLocal`, `NoOp`, `Switch`, `borrow var`, `test func`,
   `optional(...)`) as defined in `docs/mir_design.md`.
-* **Modularity & naming clarity**: Target `<= 400` lines per non-test source
-  file and keep helpers short and focused. Avoid needlessly short identifier
+* **Modularity & naming clarity**: Aim for a soft target of `<= 600` lines per
+  non-test source file (`tools/code_quality_test.py` enforces a hard ceiling of
+  `<= 1,000` LOC matching Python's soft limit) and keep helpers short and
+  focused (`<= 80` LOC, flat control flow). Avoid needlessly short identifier
   names across struct fields, parameters, and locals (e.g., prefer `codegen`
   over `cg`, `type_id` over `tid`, `return_type` over `ret_ty`; short names
-  like `i` are fine when obviously an index).
+  like `i` are fine when obviously an index). Include concise inline `//`
+  "why" comments on non-obvious ABI, dataflow, or safety invariants.
 
 ## 3. Testing & Verification Standards
 
@@ -54,7 +60,9 @@ For detailed phase checklists and parity workflows, load the
   `#[cfg(test)] #[path = "<module>_test.rs"] mod tests;` inside `src/`
   (mirroring Sapphire's Python `*_test.py` convention). Test negative/rejection
   paths (invalid MIR, verifier errors, OOB/panic guards) as thoroughly as happy
-  paths.
+  paths, and extract compact fixture helpers (e.g., `LocalDecl::temp`/`named`)
+  so test functions stay `<= 80` LOC under `--all-targets` without
+  `#[allow(clippy::too_many_lines)]`.
 * **Verification commands**:
   ```bash
   cargo fmt --manifest-path compiler/Cargo.toml --check

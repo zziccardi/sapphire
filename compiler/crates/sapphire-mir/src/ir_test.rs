@@ -2,16 +2,20 @@ use super::*;
 
 #[test]
 fn default_program_uses_semver_version() {
-    let prog = MirProgram::default();
-    assert_eq!(prog.schema_version, MIR_SCHEMA_VERSION);
-    let parts: Vec<&str> = prog.schema_version.split('.').collect();
+    let program = MirProgram::default();
+    assert_eq!(program.schema_version, MIR_SCHEMA_VERSION);
+    let parts: Vec<&str> = program.schema_version.split('.').collect();
     assert_eq!(parts.len(), 3);
-    assert!(parts.iter().all(|p| p.parse::<u32>().is_ok()));
+    let parsed: Vec<u32> = parts
+        .iter()
+        .map(|part| part.parse::<u32>().expect("numeric SemVer part"))
+        .collect();
+    assert_eq!(parsed[0], MIR_SCHEMA_MAJOR);
 }
 
 #[test]
 fn program_json_round_trip() {
-    let prog = MirProgram {
+    let program = MirProgram {
         schema_version: MIR_SCHEMA_VERSION.to_string(),
         types: vec![MirType::Int],
         type_defs: vec![],
@@ -30,15 +34,7 @@ fn program_json_round_trip() {
             kind: FuncKind::Test,
             params: vec![],
             return_type: 0,
-            locals: vec![LocalDecl {
-                id: 0,
-                name: None,
-                type_id: 0,
-                mutable: true,
-                is_borrowed_local: false,
-                needs_drop: false,
-                span: MirSpan::default(),
-            }],
+            locals: vec![LocalDecl::temp(0, 0)],
             blocks: vec![BasicBlock {
                 id: 0,
                 statements: vec![Statement::Assign {
@@ -57,7 +53,7 @@ fn program_json_round_trip() {
         }],
         entry_point: Some(0),
     };
-    let raw = serde_json::to_string_pretty(&prog).expect("serialize");
+    let raw = serde_json::to_string_pretty(&program).expect("serialize");
     let decoded: MirProgram = serde_json::from_str(&raw).expect("deserialize");
-    assert_eq!(decoded, prog);
+    assert_eq!(decoded, program);
 }

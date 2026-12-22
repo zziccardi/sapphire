@@ -24,6 +24,7 @@ import ast
 import io
 import json
 import sys
+import tempfile
 import tokenize
 import unittest
 from dataclasses import dataclass
@@ -45,6 +46,9 @@ EXEMPT_MODULE_LOC_FILES: frozenset[str] = frozenset(
 
 MODULE_LOC_HARD_LIMIT = 1100
 MODULE_LOC_SOFT_LIMIT = 1000
+# Hard ceiling for non-test Rust source files under `compiler/crates/*/src/`,
+# matching Python's soft target (with `compiler/AGENTS.md` recommending <= 600).
+RUST_MODULE_LOC_HARD_LIMIT = 1000
 HELPER_FUNC_LOC_LIMIT = 80
 VISITOR_FUNC_LOC_LIMIT = 120
 COMMENT_MIN_LOC = 60
@@ -84,6 +88,33 @@ def iter_production_files(repo_root: Path = _REPO_ROOT) -> list[Path]:
         continue
       files.append(path)
   return files
+
+
+def iter_rust_production_files(repo_root: Path = _REPO_ROOT) -> list[Path]:
+  """Returns sorted non-test `.rs` files under `compiler/crates/*/src/`."""
+  crates_dir = repo_root / "compiler" / "crates"
+  if not crates_dir.is_dir():
+    return []
+  files: list[Path] = []
+  for src_dir in sorted(crates_dir.glob("*/src")):
+    for path in sorted(src_dir.rglob("*.rs")):
+      if path.name.endswith("_test.rs"):
+        continue
+      files.append(path)
+  return files
+
+
+def collect_rust_loc_violations(
+  repo_root: Path = _REPO_ROOT,
+  limit: int = RUST_MODULE_LOC_HARD_LIMIT,
+) -> dict[str, int]:
+  """Returns Rust production files whose line count exceeds *limit*."""
+  violations: dict[str, int] = {}
+  for path in iter_rust_production_files(repo_root):
+    loc = len(path.read_text(encoding="utf-8").splitlines())
+    if loc > limit:
+      violations[path.relative_to(repo_root).as_posix()] = loc
+  return violations
 
 
 def _is_non_directive_comment(comment_text: str) -> bool:
@@ -311,6 +342,15 @@ class CodeQualityGuardrailTest(unittest.TestCase):
       "Code quality guardrails failed:\n" + "\n".join(failures),
     )
 
+  def test_rust_modules_match_size_limit(self) -> None:
+    violations = collect_rust_loc_violations(_REPO_ROOT)
+    self.assertEqual(
+      violations,
+      {},
+      "Rust non-test modules exceeding "
+      f"{RUST_MODULE_LOC_HARD_LIMIT} LOC: {violations}",
+    )
+
 
 class CodeQualityHelpersTest(unittest.TestCase):
   """Unit tests for the AST/comment guardrail helpers themselves."""
@@ -368,6 +408,18 @@ class CodeQualityHelpersTest(unittest.TestCase):
     self.assertIn("Stale Module LOC baseline entry", joined)
     self.assertIn("New undocumented complex function", joined)
     self.assertIn("Stale undocumented_complex baseline entry", joined)
+
+  def test_rust_loc_scanner_flags_oversized_and_skips_tests(self) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      self.assertEqual(collect_rust_loc_violations(root, limit=5), {})
+      src_dir = root / "compiler" / "crates" / "demo" / "src"
+      src_dir.mkdir(parents=True)
+      (src_dir / "small.rs").write_text("fn ok() {}\n", encoding="utf-8")
+      (src_dir / "big.rs").write_text("fn a() {}\n" * 6, encoding="utf-8")
+      (src_dir / "big_test.rs").write_text("fn t() {}\n" * 10, encoding="utf-8")
+      violations = collect_rust_loc_violations(root, limit=5)
+      self.assertEqual(violations, {"compiler/crates/demo/src/big.rs": 6})
 
 
 if __name__ == "__main__":

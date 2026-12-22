@@ -13,14 +13,26 @@ MIR specification.
 
 * **Google Rust Style Guide**: Follow
   `https://google.github.io/styleguide/rustguide.html` alongside `cargo fmt`
-  and `cargo clippy --all-targets -- -D warnings`.
-* **File size discipline**: Keep non-test `.rs` modules concise (`<= 400` LOC
-  target). Split passes and codegen emitters by responsibility.
-* **Clear naming**: Spell out `type` (`return_type`, `yield_type`,
-  `target_type`, `type_id`), use Sapphire MIR names (`Void`, `Lvalue`,
-  `Projection`, `MultiReturn`, `TraitUnion`, `StartLocal`/`EndLocal`, `NoOp`,
-  `Switch`, `borrow var`, `test func`), and prefer `Init` over `New` for
-  runtime/intrinsic constructors.
+  and `cargo clippy --all-targets -- -D warnings` (configured by
+  `compiler/clippy.toml`: `<= 80` lines/fn including tests, cognitive
+  complexity `<= 20`, no production `unwrap()`/`expect()`, `#[must_use]`, and
+  `missing_const_for_fn`; use `.is_multiple_of(...)` over `% k == 0`).
+* **File size discipline**: Aim for a soft target of `<= 600` LOC per non-test
+  `.rs` file (`tools/code_quality_test.py` enforces a hard `<= 1,000` LOC
+  ceiling). Split passes, verifiers, printers, and codegen emitters by
+  responsibility.
+* **Typed errors & RAII cleanup**: Use structured error enums implementing
+  `Display + std::error::Error` (e.g., `LlvmCodegenError`, `CliError`) instead
+  of `Result<_, String>`, and wrap temporary build artifacts in RAII `Drop`
+  guards (e.g., `TempFileGuard`).
+* **Clear naming & "why" comments**: Avoid needlessly short abbreviations
+  across fields, parameters, and locals (`codegen` over `cg`, `type_id` over
+  `tid`, `return_type` over `ret_ty`; `i` is fine for obvious indices). Use
+  Sapphire MIR names (`Void`, `Lvalue`, `Projection`, `MultiReturn`,
+  `TraitUnion`, `StartLocal`/`EndLocal`, `NoOp`, `Switch`, `borrow var`,
+  `test func`), prefer `Init` over `New` for runtime/intrinsic constructors,
+  and add concise inline `//` "why" comments on non-obvious ABI, dataflow, or
+  safety invariants.
 * **Safety boundaries**:
   * Put `#![forbid(unsafe_code)]` at crate root of `sapphire-mir`,
     `sapphire-mir-passes`, `sapphire-llvm`, `sapphire-native`,
@@ -38,7 +50,7 @@ verifier rules:
    when altering the wire format).
 2. Update `sapphire/mir/{schema,serializer,printer,verifier}.py` and their
    colocated `*_test.py` files.
-3. Update `compiler/crates/sapphire-mir/src/{ir,types,printer,verifier}.rs`
+3. Update `compiler/crates/sapphire-mir/src/{ir.rs,types.rs,printer/,verifier/}`
    and their colocated `*_test.rs` files.
 4. Run `pipenv run python tools/diff_compiler.py` to confirm byte-identical
    canonical MIR dumps between Python and Rust.
@@ -46,8 +58,11 @@ verifier rules:
 ## 3. Testing & Parity Checklist
 
 * **Colocated unit tests**: Every source file `foo.rs` pairs with a colocated
-  `foo_test.rs` via `#[cfg(test)] #[path = "foo_test.rs"] mod tests;`, and
-  every Python module `foo.py` pairs with `foo_test.py`.
+  `foo_test.rs` via `#[cfg(test)] #[path = "foo_test.rs"] mod tests;` (or
+  `#[path = "../foo_test.rs"]` from a submodule `mod.rs`), and every Python
+  module `foo.py` pairs with `foo_test.py`. Keep test functions `<= 80` LOC
+  using compact builders (`LocalDecl::temp`/`named`, helper factories) instead
+  of `#[allow(clippy::too_many_lines)]`.
 * **Verifier-first testing**: Assert that every lowered or transformed
   `MirProgram` passes `mir_verify` both before and after MIR passes.
 * **Runtime soundness**: Run `cargo miri test -p sapphire-runtime` on pure-Rust
@@ -63,6 +78,10 @@ verifier rules:
   pipenv run python tools/diff_compiler.py --phase 0
   pipenv run python tools/diff_compiler.py --phase 1
   ```
+  (`pipenv run check-all` runs Python + Rust `fmt`/`clippy`/`test` together;
+  pass `--skip-rust` when working without a Rust toolchain. In CI/release jobs
+  that run `sapphire-native` tests, ensure `clang` and
+  `rustup component add rustfmt clippy` are present.)
 
 ## 4. Stage 1 Lowering & LLVM 18 Codegen Cheatsheet
 

@@ -103,6 +103,31 @@ class CheckAllTest(unittest.TestCase):
       self.assertNotIn("Web unit tests (vitest)", names)
       self.assertNotIn("VS Code extension build & tests", names)
 
+  def test_build_steps_includes_and_skips_rust_workspace(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      compiler_dir = os.path.join(tmp, "compiler")
+      os.makedirs(compiler_dir)
+      with open(
+        os.path.join(compiler_dir, "Cargo.toml"), "w", encoding="utf-8"
+      ) as fh:
+        fh.write("[workspace]\n")
+
+      def fake_which(name: str) -> str | None:
+        return "/usr/bin/cargo" if name == "cargo" else None
+
+      with patch.object(check_all.shutil, "which", side_effect=fake_which):
+        steps = check_all.build_steps(repo_root=tmp)
+        names = [s.name for s in steps]
+        self.assertIn("Rust format check (cargo fmt)", names)
+        self.assertIn("Rust lint (cargo clippy)", names)
+        self.assertIn("Rust unit tests (cargo test)", names)
+
+        skipped = check_all.build_steps(skip_rust=True, repo_root=tmp)
+        skipped_names = [s.name for s in skipped]
+        self.assertNotIn("Rust format check (cargo fmt)", skipped_names)
+        self.assertNotIn("Rust lint (cargo clippy)", skipped_names)
+        self.assertNotIn("Rust unit tests (cargo test)", skipped_names)
+
   def test_run_steps_success_and_main_cli(self):
     class OkProc:
       returncode = 0
@@ -118,10 +143,10 @@ class CheckAllTest(unittest.TestCase):
       patch.object(check_all, "build_steps", return_value=steps) as mock_build,
       patch.object(check_all, "run_steps", return_value=0) as mock_run,
     ):
-      rc = check_all.main(["--full", "--skip-web", "--skip-vscode"])
+      rc = check_all.main(["--full", "--skip-web", "--skip-vscode", "--skip-rust"])
     self.assertEqual(rc, 0)
     mock_build.assert_called_once_with(
-      full=True, skip_web=True, skip_vscode=True
+      full=True, skip_web=True, skip_vscode=True, skip_rust=True
     )
     mock_run.assert_called_once_with(steps)
 

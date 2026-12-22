@@ -71,7 +71,9 @@ pipenv run sapphire samples/overview.sp -t lua
 
 * **Sync with `origin/main` first**: Always run `git fetch origin` and branch
   from the latest `origin/main` (not a stale local `main`) before starting new
-  feature work or opening a PR.
+  feature work or opening a PR. Before opening a stacked PR, verify whether the
+  base PR has already merged (`gh pr view <num> --json state`) and rebase onto
+  `origin/main` if so.
 * **Test coverage before refactoring**: Before refactoring code, verify that
   existing tests sufficiently cover the affected behavior (and add missing
   unit/integration tests or pin deterministic baselines first) so refactors are
@@ -81,7 +83,8 @@ pipenv run sapphire samples/overview.sp -t lua
   `docs/ownership.md`, `docs/compiler.md`, `docs/mir_design.md`, or
   `docs/builtins.md` when modifying language semantics or built-ins, and record
   deferred or rejected language features in `docs/proposals.md` (summary table +
-  dedicated subsection).
+  dedicated subsection). Avoid prematurely renaming established documentation
+  files until a transition is finalized.
 * **Markdown conventions**: Keep lines ≤ 80 characters (except links and
   `docs/releases/*.md`, where unwrapped paragraphs and bullets avoid hard
   `<br>` breaks on GitHub Releases), use sentence case for headings, avoid
@@ -134,10 +137,14 @@ pipenv run sapphire samples/overview.sp -t lua
 * **Pre-Completion Checklist**:
   * [ ] `pipenv run lint` (`sapphire/`, `tools/`, `testing/`) and
     `pipenv run typecheck` pass with zero errors (or run `pipenv run check-all`
-    for Python + Web + VS Code together).
+    for Python + Rust + Web + VS Code together).
   * [ ] `pipenv run test-fast` (including `tools/code_quality_test.py`) or
     `pipenv run coverage-ci` passes with zero failures, zero errors, and no
-    unexpected skipped tests.
+    unexpected skipped tests. When `coverage-ci` risks timing out on targeted
+    `tools/`-only changes, pair `pipenv run test-fast` with targeted
+    `pipenv run python -m coverage run --source=tools -m unittest ...` +
+    `tools/diff_coverage.py --base <base> --fail-under=95` (after committing,
+    then remove `.coverage`).
   * [ ] New or modified functions stay small, single-purpose, Python 3.12
     idiomatic, and include "why, not what" inline comments on nontrivial logic.
   * [ ] Affected e2e/integration tests pass across all relevant backends.

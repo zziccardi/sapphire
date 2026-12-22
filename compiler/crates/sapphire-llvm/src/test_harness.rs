@@ -2,26 +2,61 @@
 
 use std::fmt::Write;
 
-use sapphire_mir::{FuncId, FuncKind, MirProgram, MirType};
+use sapphire_mir::{FuncId, FuncKind, MirFunction, MirProgram, MirType};
 
 use crate::emitter::{func_symbol, llvm_ssa_type, StringPool};
+use crate::error::LlvmCodegenError;
+
+/// Interned `printf` format-string global symbols used by the JSON test harness.
+struct HarnessFormats {
+    open_brace: String,
+    close_brace: String,
+    comma: String,
+    fmt_int: String,
+    fmt_float: String,
+    fmt_bool_true: String,
+    fmt_bool_false: String,
+    fmt_null: String,
+}
+
+impl HarnessFormats {
+    fn intern_all(pool: &mut StringPool) -> Self {
+        Self {
+            open_brace: pool.intern("{"),
+            close_brace: pool.intern("}\n"),
+            comma: pool.intern(", "),
+            fmt_int: pool.intern("\"%s\": %lld"),
+            fmt_float: pool.intern("\"%s\": %.17g"),
+            fmt_bool_true: pool.intern("\"%s\": true"),
+            fmt_bool_false: pool.intern("\"%s\": false"),
+            fmt_null: pool.intern("\"%s\": null"),
+        }
+    }
+}
 
 /// Emits a C `main()` wrapper calling `program.entry_point`.
 pub(crate) fn emit_entry_main(
     program: &MirProgram,
     entry_id: FuncId,
     out: &mut String,
-) -> Result<(), String> {
+) -> Result<(), LlvmCodegenError> {
     let entry_func = program
         .functions
         .iter()
         .find(|func| func.id == entry_id)
-        .ok_or_else(|| format!("invalid entry_point FuncId {entry_id}"))?;
+        .ok_or_else(|| {
+            LlvmCodegenError::InvalidMirRef(format!("invalid entry_point FuncId {entry_id}"))
+        })?;
     let symbol = func_symbol(entry_func);
     let return_type = program
         .types
         .get(entry_func.return_type as usize)
-        .ok_or_else(|| format!("invalid return TypeId {}", entry_func.return_type))?;
+        .ok_or_else(|| {
+            LlvmCodegenError::InvalidMirRef(format!(
+                "invalid return TypeId {}",
+                entry_func.return_type
+            ))
+        })?;
 
     out.push_str("define i32 @main() {\nentry:\n");
     match return_type {
@@ -35,41 +70,25 @@ pub(crate) fn emit_entry_main(
             out.push_str("  ret i32 %ret32\n");
         }
         other => {
-            return Err(format!(
+            return Err(LlvmCodegenError::UnsupportedConstruct(format!(
                 "Entry point 'main' return type {other:?} is not supported in Phase 1B"
-            ));
+            )));
         }
     }
     out.push_str("}\n");
     Ok(())
 }
 
-/// Emits a C `main(argc, argv)` test runner that invokes all `FuncKind::Test`
-/// functions (or only the test matching `argv[1]` when `argc > 1`) and prints
-/// their results as a JSON object to stdout.
-pub(crate) fn emit_test_harness(
-    program: &MirProgram,
-    pool: &mut StringPool,
-    out: &mut String,
-) -> Result<(), String> {
-    let tests: Vec<_> = program
-        .functions
-        .iter()
-        .filter(|func| matches!(func.kind, FuncKind::Test) && func.params.is_empty())
-        .collect();
-
-    let open_brace = pool.intern("{");
-    let close_brace = pool.intern("}\n");
-    let comma = pool.intern(", ");
-    let fmt_int = pool.intern("\"%s\": %lld");
-    let fmt_float = pool.intern("\"%s\": %.17g");
-    let fmt_bool_true = pool.intern("\"%s\": true");
-    let fmt_bool_false = pool.intern("\"%s\": false");
-    let fmt_null = pool.intern("\"%s\": null");
-
+/// Emits the C `main(argc, argv)` prologue, optional `argv[1]` filter load,
+/// and opening JSON brace.
+fn emit_harness_preamble(formats: &HarnessFormats, out: &mut String) {
+    // `%count_slot` tracks how many tests have already printed so subsequent
+    // entries emit a leading `, ` even when `argv[1]` filters out earlier tests.
     out.push_str("define i32 @main(i32 %argc, ptr %argv) {\nentry:\n");
     out.push_str("  %count_slot = alloca i32\n");
     out.push_str("  store i32 0, ptr %count_slot\n");
+    // When `argc > 1`, `argv[1]` restricts execution to a single named `@test`
+    // function so `tools/diff_compiler.py` can isolate panic tests per process.
     out.push_str("  %has_filter = icmp sgt i32 %argc, 1\n");
     out.push_str("  br i1 %has_filter, label %load_filter, label %no_filter\n");
     out.push_str("load_filter:\n");
@@ -80,100 +99,168 @@ pub(crate) fn emit_test_harness(
     out.push_str("  br label %start_json\n");
     out.push_str("start_json:\n");
     out.push_str("  %filter = phi ptr [ %filter_val, %load_filter ], [ null, %no_filter ]\n");
-    let _ = writeln!(out, "  %_o = call i32 (ptr, ...) @printf(ptr {open_brace})");
+    let _ = writeln!(
+        out,
+        "  %_o = call i32 (ptr, ...) @printf(ptr {})",
+        formats.open_brace
+    );
     out.push_str("  br label %test_0\n");
+}
 
-    for (i, test_func) in tests.iter().enumerate() {
-        let next_index = i + 1;
-        let name_symbol = pool.intern(&test_func.name);
-        let callee_symbol = func_symbol(test_func);
-        let return_type = program
-            .types
-            .get(test_func.return_type as usize)
-            .ok_or_else(|| format!("invalid TypeId {}", test_func.return_type))?;
-        let return_llvm_type = llvm_ssa_type(program, test_func.return_type)?;
+/// Emits filter check, comma separator, invocation, and JSON formatting for a
+/// single `@test` function.
+fn emit_single_test_case(
+    program: &MirProgram,
+    test_func: &MirFunction,
+    index: usize,
+    formats: &HarnessFormats,
+    pool: &mut StringPool,
+    out: &mut String,
+) -> Result<(), LlvmCodegenError> {
+    let next_index = index + 1;
+    let name_symbol = pool.intern(&test_func.name);
+    let callee_symbol = func_symbol(test_func);
+    let return_type = program
+        .types
+        .get(test_func.return_type as usize)
+        .ok_or_else(|| {
+            LlvmCodegenError::InvalidMirRef(format!("invalid TypeId {}", test_func.return_type))
+        })?;
+    let return_llvm_type = llvm_ssa_type(program, test_func.return_type)?;
 
-        let _ = writeln!(out, "test_{i}:");
-        let _ = writeln!(
-            out,
-            "  br i1 %has_filter, label %test_{i}_cmp, label %test_{i}_run"
-        );
-        let _ = writeln!(out, "test_{i}_cmp:");
-        let _ = writeln!(
-            out,
-            "  %cmp_{i} = call i32 @strcmp(ptr %filter, ptr {name_symbol})"
-        );
-        let _ = writeln!(out, "  %eq_{i} = icmp eq i32 %cmp_{i}, 0");
-        let _ = writeln!(
-            out,
-            "  br i1 %eq_{i}, label %test_{i}_run, label %test_{next_index}"
-        );
+    let _ = writeln!(out, "test_{index}:");
+    let _ = writeln!(
+        out,
+        "  br i1 %has_filter, label %test_{index}_cmp, label %test_{index}_run"
+    );
+    let _ = writeln!(out, "test_{index}_cmp:");
+    let _ = writeln!(
+        out,
+        "  %cmp_{index} = call i32 @strcmp(ptr %filter, ptr {name_symbol})"
+    );
+    let _ = writeln!(out, "  %eq_{index} = icmp eq i32 %cmp_{index}, 0");
+    let _ = writeln!(
+        out,
+        "  br i1 %eq_{index}, label %test_{index}_run, label %test_{next_index}"
+    );
 
-        let _ = writeln!(out, "test_{i}_run:");
-        let _ = writeln!(out, "  %cnt_{i} = load i32, ptr %count_slot");
-        let _ = writeln!(out, "  %need_comma_{i} = icmp sgt i32 %cnt_{i}, 0");
-        let _ = writeln!(
-            out,
-            "  br i1 %need_comma_{i}, label %test_{i}_comma, label %test_{i}_exec"
-        );
-        let _ = writeln!(out, "test_{i}_comma:");
-        let _ = writeln!(out, "  %_c_{i} = call i32 (ptr, ...) @printf(ptr {comma})");
-        let _ = writeln!(out, "  br label %test_{i}_exec");
+    let _ = writeln!(out, "test_{index}_run:");
+    let _ = writeln!(out, "  %cnt_{index} = load i32, ptr %count_slot");
+    let _ = writeln!(out, "  %need_comma_{index} = icmp sgt i32 %cnt_{index}, 0");
+    let _ = writeln!(
+        out,
+        "  br i1 %need_comma_{index}, label %test_{index}_comma, label %test_{index}_exec"
+    );
+    let _ = writeln!(out, "test_{index}_comma:");
+    let _ = writeln!(
+        out,
+        "  %_c_{index} = call i32 (ptr, ...) @printf(ptr {})",
+        formats.comma
+    );
+    let _ = writeln!(out, "  br label %test_{index}_exec");
 
-        let _ = writeln!(out, "test_{i}_exec:");
-        let _ = writeln!(out, "  %cnt_next_{i} = add i32 %cnt_{i}, 1");
-        let _ = writeln!(out, "  store i32 %cnt_next_{i}, ptr %count_slot");
+    let _ = writeln!(out, "test_{index}_exec:");
+    let _ = writeln!(out, "  %cnt_next_{index} = add i32 %cnt_{index}, 1");
+    let _ = writeln!(out, "  store i32 %cnt_next_{index}, ptr %count_slot");
 
-        match return_type {
-            MirType::Int | MirType::Enum { .. } => {
-                let _ = writeln!(
-                    out,
-                    "  %res_{i} = call {return_llvm_type} {callee_symbol}()"
-                );
-                let _ = writeln!(
-                    out,
-                    "  %_p_{i} = call i32 (ptr, ...) @printf(ptr {fmt_int}, ptr {name_symbol}, i64 %res_{i})"
-                );
-            }
-            MirType::Float => {
-                let _ = writeln!(out, "  %res_{i} = call double {callee_symbol}()");
-                let _ = writeln!(
-                    out,
-                    "  %_p_{i} = call i32 (ptr, ...) @printf(ptr {fmt_float}, ptr {name_symbol}, double %res_{i})"
-                );
-            }
-            MirType::Bool => {
-                let _ = writeln!(out, "  %res_{i} = call i1 {callee_symbol}()");
-                let _ = writeln!(
-                    out,
-                    "  %bfmt_{i} = select i1 %res_{i}, ptr {fmt_bool_true}, ptr {fmt_bool_false}"
-                );
-                let _ = writeln!(
-                    out,
-                    "  %_p_{i} = call i32 (ptr, ...) @printf(ptr %bfmt_{i}, ptr {name_symbol})"
-                );
-            }
-            MirType::Void => {
-                let _ = writeln!(out, "  call void {callee_symbol}()");
-                let _ = writeln!(
-                    out,
-                    "  %_p_{i} = call i32 (ptr, ...) @printf(ptr {fmt_null}, ptr {name_symbol})"
-                );
-            }
-            other => {
-                return Err(format!(
-                    "Test function '{}' return type {other:?} is not supported in Phase 1B",
-                    test_func.name
-                ));
-            }
+    emit_test_result_print(
+        test_func,
+        index,
+        return_type,
+        &return_llvm_type,
+        &callee_symbol,
+        &name_symbol,
+        formats,
+        out,
+    )?;
+    let _ = writeln!(out, "  br label %test_{next_index}");
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_test_result_print(
+    test_func: &MirFunction,
+    index: usize,
+    return_type: &MirType,
+    return_llvm_type: &str,
+    callee_symbol: &str,
+    name_symbol: &str,
+    formats: &HarnessFormats,
+    out: &mut String,
+) -> Result<(), LlvmCodegenError> {
+    match return_type {
+        MirType::Int | MirType::Enum { .. } => {
+            let _ = writeln!(
+                out,
+                "  %res_{index} = call {return_llvm_type} {callee_symbol}()"
+            );
+            let _ = writeln!(
+                out,
+                "  %_p_{index} = call i32 (ptr, ...) @printf(ptr {}, ptr {name_symbol}, i64 %res_{index})",
+                formats.fmt_int
+            );
         }
-        let _ = writeln!(out, "  br label %test_{next_index}");
+        MirType::Float => {
+            let _ = writeln!(out, "  %res_{index} = call double {callee_symbol}()");
+            let _ = writeln!(
+                out,
+                "  %_p_{index} = call i32 (ptr, ...) @printf(ptr {}, ptr {name_symbol}, double %res_{index})",
+                formats.fmt_float
+            );
+        }
+        MirType::Bool => {
+            let _ = writeln!(out, "  %res_{index} = call i1 {callee_symbol}()");
+            let _ = writeln!(
+                out,
+                "  %bfmt_{index} = select i1 %res_{index}, ptr {}, ptr {}",
+                formats.fmt_bool_true, formats.fmt_bool_false
+            );
+            let _ = writeln!(
+                out,
+                "  %_p_{index} = call i32 (ptr, ...) @printf(ptr %bfmt_{index}, ptr {name_symbol})"
+            );
+        }
+        MirType::Void => {
+            let _ = writeln!(out, "  call void {callee_symbol}()");
+            let _ = writeln!(
+                out,
+                "  %_p_{index} = call i32 (ptr, ...) @printf(ptr {}, ptr {name_symbol})",
+                formats.fmt_null
+            );
+        }
+        other => {
+            return Err(LlvmCodegenError::UnsupportedConstruct(format!(
+                "Test function '{}' return type {other:?} is not supported in Phase 1B",
+                test_func.name
+            )));
+        }
     }
+    Ok(())
+}
 
+/// Emits a C `main(argc, argv)` test runner that invokes all `FuncKind::Test`
+/// functions (or only the test matching `argv[1]` when `argc > 1`) and prints
+/// their results as a JSON object to stdout.
+pub(crate) fn emit_test_harness(
+    program: &MirProgram,
+    pool: &mut StringPool,
+    out: &mut String,
+) -> Result<(), LlvmCodegenError> {
+    let tests: Vec<_> = program
+        .functions
+        .iter()
+        .filter(|func| matches!(func.kind, FuncKind::Test) && func.params.is_empty())
+        .collect();
+    let formats = HarnessFormats::intern_all(pool);
+    emit_harness_preamble(&formats, out);
+    for (i, test_func) in tests.iter().enumerate() {
+        emit_single_test_case(program, test_func, i, &formats, pool, out)?;
+    }
     let _ = writeln!(out, "test_{}:", tests.len());
     let _ = writeln!(
         out,
-        "  %_end = call i32 (ptr, ...) @printf(ptr {close_brace})"
+        "  %_end = call i32 (ptr, ...) @printf(ptr {})",
+        formats.close_brace
     );
     out.push_str("  ret i32 0\n");
     out.push_str("}\n");

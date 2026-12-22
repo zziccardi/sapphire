@@ -15,7 +15,7 @@ pub mod verifier;
 pub use ir::{
     AggregateKind, BasicBlock, BinOp, Callee, CloneOverride, FuncKind, LocalDecl, Lvalue,
     MirFunction, MirGlobal, MirProgram, MirSpan, Operand, Projection, Rvalue, Statement,
-    SwitchTarget, Terminator, UnOp, MIR_SCHEMA_VERSION,
+    SwitchTarget, Terminator, UnOp, MIR_SCHEMA_MAJOR, MIR_SCHEMA_VERSION,
 };
 pub use printer::print_mir;
 pub use types::{

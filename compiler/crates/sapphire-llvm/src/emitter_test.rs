@@ -8,9 +8,9 @@ use super::*;
 #[test]
 fn string_pool_deduplicates_and_escapes() {
     let mut pool = StringPool::new();
-    let a = pool.intern("hi\n\"x\"");
-    let b = pool.intern("hi\n\"x\"");
-    assert_eq!(a, b);
+    let first = pool.intern("hi\n\"x\"");
+    let second = pool.intern("hi\n\"x\"");
+    assert_eq!(first, second);
     let mut out = String::new();
     pool.emit_definitions(&mut out);
     assert!(out.contains("c\"hi\\0A\\22x\\22\\00\""));
@@ -18,7 +18,7 @@ fn string_pool_deduplicates_and_escapes() {
 
 #[test]
 fn emits_globals_and_runtime_panic_helper() {
-    let prog = MirProgram {
+    let program = MirProgram {
         schema_version: MIR_SCHEMA_VERSION.to_string(),
         types: vec![
             MirType::Int,
@@ -80,11 +80,80 @@ fn emits_globals_and_runtime_panic_helper() {
     };
 
     let ir = TextLlvmEmitter::default()
-        .emit_module(&prog, "globals_demo")
+        .emit_module(&program, "globals_demo")
         .expect("emit module");
     assert!(ir.contains("@sp_g_0_LIMIT = internal constant i64 100"));
     assert!(ir.contains("@sp_g_1_RATIO = internal constant double 0x3FF8000000000000"));
     assert!(ir.contains("@sp_g_2_ACTIVE = internal global i8 1"));
     assert!(ir.contains("@sp_g_3_DIR = internal constant i64 2"));
     assert!(ir.contains("define internal void @sp_panic(ptr %msg) noreturn"));
+}
+
+#[test]
+fn rejects_invalid_type_id_string_enum_unknown_variant_and_unsupported_global_init() {
+    let empty_program = MirProgram::default();
+    let bad_type = llvm_ssa_type(&empty_program, 99).unwrap_err();
+    assert!(matches!(bad_type, LlvmCodegenError::InvalidMirRef(_)));
+
+    let enum_program = MirProgram {
+        schema_version: MIR_SCHEMA_VERSION.to_string(),
+        types: vec![MirType::Int],
+        type_defs: vec![
+            MirTypeDef {
+                id: 0,
+                name: "Color".to_string(),
+                kind: TypeDefKind::Enum {
+                    is_string_backed: true,
+                    variants: vec![EnumVariantDef {
+                        name: "Red".to_string(),
+                        value: ConstValue::String {
+                            value: "red".to_string(),
+                        },
+                    }],
+                },
+            },
+            MirTypeDef {
+                id: 1,
+                name: "Dir".to_string(),
+                kind: TypeDefKind::Enum {
+                    is_string_backed: false,
+                    variants: vec![EnumVariantDef {
+                        name: "North".to_string(),
+                        value: ConstValue::Int { value: 0 },
+                    }],
+                },
+            },
+        ],
+        globals: vec![MirGlobal {
+            id: 0,
+            name: "BAD".to_string(),
+            type_id: 0,
+            mutable: false,
+            initializer: Some(ConstValue::None),
+            span: MirSpan::default(),
+        }],
+        init_globals: None,
+        functions: vec![],
+        entry_point: None,
+    };
+
+    let str_enum_err = resolve_enum_int_value(&enum_program, 0, "Red").unwrap_err();
+    assert!(matches!(
+        str_enum_err,
+        LlvmCodegenError::UnsupportedConstruct(_)
+    ));
+
+    let missing_variant_err = resolve_enum_int_value(&enum_program, 1, "West").unwrap_err();
+    assert!(matches!(
+        missing_variant_err,
+        LlvmCodegenError::InvalidMirRef(_)
+    ));
+
+    let global_init_err = TextLlvmEmitter::default()
+        .emit_module(&enum_program, "bad_global")
+        .unwrap_err();
+    assert!(matches!(
+        global_init_err,
+        LlvmCodegenError::UnsupportedConstruct(_)
+    ));
 }
