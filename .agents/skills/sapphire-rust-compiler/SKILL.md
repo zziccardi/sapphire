@@ -5,12 +5,16 @@ description: Guidelines and workflow for building and modifying the Rust MIR, LL
 # Sapphire Rust Compiler & MIR Workflow
 
 Use this skill whenever adding or modifying code under `sapphire/mir/`,
-`compiler/crates/`, `tools/diff_compiler.py`, or native E2E/panic parity tests.
+`compiler/`, `tools/diff_compiler.py`, or native E2E/panic parity tests.
 Consult [`docs/mir_design.md`](../../../docs/mir_design.md) as the normative
 MIR specification.
 
 ## 1. Style, Modularity & Safety Invariants
 
+* **Flat workspace layout**: Place crates directly under
+  `compiler/sapphire-*` with no `crates/` or `src/` wrappers; configure
+  `[lib] path = "lib.rs"` (or `[[bin]]` with `path = "main.rs"`) in each
+  crate's `Cargo.toml`.
 * **Google Rust Style Guide**: Follow
   `https://google.github.io/styleguide/rustguide.html` alongside `cargo fmt`
   and `cargo clippy --all-targets -- -D warnings` (configured by
@@ -50,7 +54,7 @@ verifier rules:
    when altering the wire format).
 2. Update `sapphire/mir/{schema,serializer,printer,verifier}.py` and their
    colocated `*_test.py` files.
-3. Update `compiler/crates/sapphire-mir/src/{ir.rs,types.rs,printer/,verifier/}`
+3. Update `compiler/sapphire-mir/{ir.rs,types.rs,printer/,verifier/}`
    and their colocated `*_test.rs` files.
 4. Run `pipenv run python tools/diff_compiler.py` to confirm byte-identical
    canonical MIR dumps between Python and Rust.
@@ -94,7 +98,7 @@ verifier rules:
   * Read resolved types from `Symbol.symbol_type` (not `.val_type`); construct
     `EnumVariantConst(def_id=..., variant=<name_str>)` and
     `BinaryOpRvalue(op=..., lhs=..., rhs=...)`.
-* **LLVM 18 textual IR (`compiler/crates/sapphire-llvm/`)**:
+* **LLVM 18 textual IR (`compiler/sapphire-llvm/`)**:
   * Emit LLVM 18 opaque pointers (`ptr`), store `bool` (`i1`) as `i8` in
     `alloca`/globals/aggregates, and format `double` constants as exact IEEE-754
     hex (`0x{:016X}`).

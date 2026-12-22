@@ -1,11 +1,11 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/sapphire-mir",
-    "crates/sapphire-mir-passes",
-    "crates/sapphire-llvm",
-    "crates/sapphire-runtime",
-    "crates/sapphire-native",
+    "sapphire-mir",
+    "sapphire-mir-passes",
+    "sapphire-llvm",
+    "sapphire-runtime",
+    "sapphire-native",
 ]
 
 [workspace.package]
@@ -16,9 +16,9 @@ license = "Apache-2.0"
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-sapphire-mir = { path = "crates/sapphire-mir" }
-sapphire-mir-passes = { path = "crates/sapphire-mir-passes" }
-sapphire-llvm = { path = "crates/sapphire-llvm" }
+sapphire-mir = { path = "sapphire-mir" }
+sapphire-mir-passes = { path = "sapphire-mir-passes" }
+sapphire-llvm = { path = "sapphire-llvm" }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

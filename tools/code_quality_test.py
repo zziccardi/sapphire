@@ -46,7 +46,7 @@ EXEMPT_MODULE_LOC_FILES: frozenset[str] = frozenset(
 
 MODULE_LOC_HARD_LIMIT = 1100
 MODULE_LOC_SOFT_LIMIT = 1000
-# Hard ceiling for non-test Rust source files under `compiler/crates/*/src/`,
+# Hard ceiling for non-test Rust source files under `compiler/<crate>/`,
 # matching Python's soft target (with `compiler/AGENTS.md` recommending <= 600).
 RUST_MODULE_LOC_HARD_LIMIT = 1000
 HELPER_FUNC_LOC_LIMIT = 80
@@ -91,13 +91,16 @@ def iter_production_files(repo_root: Path = _REPO_ROOT) -> list[Path]:
 
 
 def iter_rust_production_files(repo_root: Path = _REPO_ROOT) -> list[Path]:
-  """Returns sorted non-test `.rs` files under `compiler/crates/*/src/`."""
-  crates_dir = repo_root / "compiler" / "crates"
-  if not crates_dir.is_dir():
+  """Returns sorted non-test `.rs` files under `compiler/<crate>/`."""
+  compiler_dir = repo_root / "compiler"
+  if not compiler_dir.is_dir():
     return []
   files: list[Path] = []
-  for src_dir in sorted(crates_dir.glob("*/src")):
-    for path in sorted(src_dir.rglob("*.rs")):
+  for crate_dir in sorted(compiler_dir.iterdir()):
+    # Only scan Cargo crate directories (skips `target/` and non-crate files).
+    if not (crate_dir / "Cargo.toml").is_file():
+      continue
+    for path in sorted(crate_dir.rglob("*.rs")):
       if path.name.endswith("_test.rs"):
         continue
       files.append(path)
@@ -413,13 +416,23 @@ class CodeQualityHelpersTest(unittest.TestCase):
     with tempfile.TemporaryDirectory() as tmp:
       root = Path(tmp)
       self.assertEqual(collect_rust_loc_violations(root, limit=5), {})
-      src_dir = root / "compiler" / "crates" / "demo" / "src"
-      src_dir.mkdir(parents=True)
-      (src_dir / "small.rs").write_text("fn ok() {}\n", encoding="utf-8")
-      (src_dir / "big.rs").write_text("fn a() {}\n" * 6, encoding="utf-8")
-      (src_dir / "big_test.rs").write_text("fn t() {}\n" * 10, encoding="utf-8")
+      crate_dir = root / "compiler" / "demo"
+      crate_dir.mkdir(parents=True)
+      (crate_dir / "Cargo.toml").write_text(
+        '[package]\nname = "demo"\n', encoding="utf-8"
+      )
+      (crate_dir / "small.rs").write_text("fn ok() {}\n", encoding="utf-8")
+      (crate_dir / "big.rs").write_text("fn a() {}\n" * 6, encoding="utf-8")
+      (crate_dir / "big_test.rs").write_text(
+        "fn t() {}\n" * 10, encoding="utf-8"
+      )
+      target_dir = root / "compiler" / "target"
+      target_dir.mkdir(parents=True)
+      (target_dir / "generated.rs").write_text(
+        "fn g() {}\n" * 10, encoding="utf-8"
+      )
       violations = collect_rust_loc_violations(root, limit=5)
-      self.assertEqual(violations, {"compiler/crates/demo/src/big.rs": 6})
+      self.assertEqual(violations, {"compiler/demo/big.rs": 6})
 
 
 if __name__ == "__main__":

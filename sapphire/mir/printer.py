@@ -2,7 +2,7 @@
 
 Produces deterministic, output-only text conforming to `docs/mir_design.md`
 (ADR-5). Output must be byte-for-byte identical to the Rust printer in
-`compiler/crates/sapphire-mir/src/printer.rs`.
+`compiler/sapphire-mir/printer/`.
 """
 
 from __future__ import annotations
