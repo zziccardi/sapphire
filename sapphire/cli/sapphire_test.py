@@ -1,9 +1,11 @@
 import importlib
+import io
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from unittest.mock import MagicMock, patch
 
 from sapphire.cli.sapphire import (
@@ -452,6 +454,91 @@ class SapphireCLITest(unittest.TestCase):
       f.write("let x = ;\n")
     test_args = ["sapphire", "dump-ast", bad_sp]
     with patch.object(sys, "argv", test_args):
+      with self.assertRaises(SystemExit) as cm:
+        with suppress_output():
+          main()
+      self.assertEqual(cm.exception.code, 1)
+
+  def test_dump_mir_subcommand_text_and_json(self):
+    from sapphire.mir import (
+      AssignStmt,
+      BasicBlock,
+      ConstOperand,
+      IntConst,
+      IntType,
+      LocalDecl,
+      Lvalue,
+      MirFunction,
+      MirProgram,
+      NormalFunc,
+      ReturnTerm,
+      UseRvalue,
+      dumps_mir_json,
+    )
+
+    prog = MirProgram(
+      types=(IntType(),),
+      functions=(
+        MirFunction(
+          id=0,
+          name="answer",
+          kind=NormalFunc(),
+          params=(),
+          return_type=0,
+          locals=(LocalDecl(id=0, name=None, type_id=0, mutable=True),),
+          blocks=(
+            BasicBlock(
+              id=0,
+              statements=(
+                AssignStmt(
+                  lvalue=Lvalue(local=0),
+                  rvalue=UseRvalue(ConstOperand(IntConst(42), type_id=0)),
+                ),
+              ),
+              terminator=ReturnTerm(),
+            ),
+          ),
+        ),
+      ),
+    )
+    mir_file = os.path.join(self.temp_dir.name, "answer.smir.json")
+    with open(mir_file, "w", encoding="utf-8") as f:
+      f.write(dumps_mir_json(prog))
+
+    buf = io.StringIO()
+    with patch.object(sys, "argv", ["sapphire", "dump-mir", mir_file]):
+      with redirect_stdout(buf):
+        main()
+    self.assertIn("mir_version 0.1.0;", buf.getvalue())
+    self.assertIn("func answer(): int {", buf.getvalue())
+
+    json_buf = io.StringIO()
+    with patch.object(
+      sys, "argv", ["sapphire", "dump-mir", "--json", mir_file]
+    ):
+      with redirect_stdout(json_buf):
+        main()
+    self.assertIn('"schema_version": "0.1.0"', json_buf.getvalue())
+
+  def test_dump_mir_subcommand_errors(self):
+    with patch.object(
+      sys, "argv", ["sapphire", "dump-mir", "missing.smir.json"]
+    ):
+      with self.assertRaises(SystemExit) as cm:
+        with suppress_output():
+          main()
+      self.assertEqual(cm.exception.code, 1)
+
+    bad_mir = os.path.join(self.temp_dir.name, "bad.smir.json")
+    with open(bad_mir, "w", encoding="utf-8") as f:
+      f.write('{"schema_version": "bad", "types": [], "type_defs": [], "globals": [], "init_globals": null, "functions": [], "entry_point": null}')
+    with patch.object(sys, "argv", ["sapphire", "dump-mir", bad_mir]):
+      with self.assertRaises(SystemExit) as cm:
+        with suppress_output():
+          main()
+      self.assertEqual(cm.exception.code, 1)
+
+    with patch.object(sys, "argv", ["sapphire", "dump-mir", self.sp_file]):
       with self.assertRaises(SystemExit) as cm:
         with suppress_output():
           main()
