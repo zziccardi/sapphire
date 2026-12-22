@@ -281,7 +281,6 @@
     "sapphire/semantics/type_resolver.py:TypeResolverMixin._substitute_type_params",
     "sapphire/semantics/types.py:Type.is_explicitly_copyable_type",
     "sapphire/semantics/types.py:is_invariant_compatible",
-    "testing/perf/bench_transpilers.py:run_suite",
     "tools/lua_coverage.py:run_lua_coverage"
   ],
   "mega_ast_walkers": {
