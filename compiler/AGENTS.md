@@ -60,7 +60,9 @@ For detailed phase checklists and parity workflows, load the
   `#[cfg(test)] #[path = "<module>_test.rs"] mod tests;` inside `src/`
   (mirroring Sapphire's Python `*_test.py` convention). Test negative/rejection
   paths (invalid MIR, verifier errors, OOB/panic guards) as thoroughly as happy
-  paths.
+  paths, and extract compact fixture helpers (e.g., `LocalDecl::temp`/`named`)
+  so test functions stay `<= 80` LOC under `--all-targets` without
+  `#[allow(clippy::too_many_lines)]`.
 * **Verification commands**:
   ```bash
   cargo fmt --manifest-path compiler/Cargo.toml --check
