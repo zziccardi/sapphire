@@ -33,3 +33,6 @@ web/node_modules/
 web/dist/
 web/.astro/
 web/public/sapphire-compiler.json
+
+# Rust compiler workspace build artifacts
+compiler/target/

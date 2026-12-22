@@ -1,0 +1,11 @@
+[package]
+name = "sapphire-llvm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sapphire-mir = { workspace = true }
+
+[lints]
+workspace = true

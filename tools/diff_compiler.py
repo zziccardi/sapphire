@@ -1,0 +1,503 @@
+"""Differential parity harness between Python and Rust Sapphire MIR pipelines.
+
+Phase 0 verifies that Python (`sapphire.mir`) and Rust (`sapphire-native`)
+agree identically on:
+
+- `.smir.json` serialization and deserialization round-trips,
+- canonical Sapphire-aligned textual MIR printing (byte-for-byte),
+- structural MIR verification (both valid acceptance and invalid rejection),
+- Phase 0 LLVM textual module header emission.
+
+Later phases extend this harness to compare executed stdout, stderr, and exit
+codes across Python, Lua, and native AOT binaries.
+"""
+
+from __future__ import annotations
+
+import argparse
+import difflib
+import os
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+
+_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if _REPO_ROOT not in sys.path:
+  sys.path.insert(0, _REPO_ROOT)
+
+from sapphire.mir import (  # noqa: E402
+  AssignStmt,
+  BasicBlock,
+  BoolType,
+  BorrowOperand,
+  BorrowType,
+  CallTerm,
+  ConstOperand,
+  CopyOperand,
+  DirectCallee,
+  DropStmt,
+  EndLocalStmt,
+  EnumDef,
+  EnumVariantDef,
+  FieldDef,
+  IntConst,
+  IntType,
+  LocalDecl,
+  Lvalue,
+  MirFunction,
+  MirProgram,
+  MirTypeDef,
+  MoveOperand,
+  NormalFunc,
+  ProtoDef,
+  ReturnTerm,
+  SetDropFlagStmt,
+  StartLocalStmt,
+  StringConst,
+  StringType,
+  StructDef,
+  StructType,
+  SwitchTarget,
+  SwitchTerm,
+  UseRvalue,
+  VoidType,
+  dumps_mir_json,
+  loads_mir_json,
+  print_mir,
+  verify_mir,
+)
+from sapphire.mir.serializer_test import (  # noqa: E402
+  build_comprehensive_program,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ParityFixture:
+  """Named MIR fixture for Python-vs-Rust differential checks."""
+
+  name: str
+  program: MirProgram
+  expect_valid: bool = True
+
+
+def _build_worked_process_fixture() -> MirProgram:
+  """Builds the worked RAII + drop-flag example from `docs/mir_design.md`."""
+  types = (
+    IntType(),
+    BoolType(),
+    StringType(),
+    VoidType(),
+    StructType(def_id=0),
+    BorrowType(inner=2, mutable=False),
+  )
+  type_defs = (
+    MirTypeDef(
+      id=0,
+      name="Resource",
+      kind=StructDef(fields=(FieldDef(name="fd", type_id=0),)),
+    ),
+  )
+  open_fn = MirFunction(
+    id=0,
+    name="Resource.open",
+    kind=NormalFunc(),
+    params=(1,),
+    return_type=4,
+    locals=(
+      LocalDecl(id=0, name=None, type_id=4, mutable=True),
+      LocalDecl(id=1, name="path", type_id=5),
+    ),
+    blocks=(
+      BasicBlock(
+        id=0,
+        statements=(
+          AssignStmt(
+            lvalue=Lvalue(local=0),
+            rvalue=UseRvalue(ConstOperand(IntConst(0), type_id=0)),
+          ),
+        ),
+        terminator=ReturnTerm(),
+      ),
+    ),
+  )
+  consume_fn = MirFunction(
+    id=1,
+    name="consume",
+    kind=NormalFunc(),
+    params=(1,),
+    return_type=3,
+    locals=(
+      LocalDecl(id=0, name=None, type_id=3, mutable=True),
+      LocalDecl(id=1, name="r", type_id=4),
+    ),
+    blocks=(BasicBlock(id=0, statements=(), terminator=ReturnTerm()),),
+  )
+  process_fn = MirFunction(
+    id=2,
+    name="process",
+    kind=NormalFunc(),
+    params=(1, 2),
+    return_type=0,
+    locals=(
+      LocalDecl(id=0, name=None, type_id=0, mutable=True),
+      LocalDecl(id=1, name="flag", type_id=1),
+      LocalDecl(id=2, name="send", type_id=1),
+      LocalDecl(id=3, name="res", type_id=4, mutable=True, needs_drop=True),
+      LocalDecl(id=4, name=None, type_id=2),
+      LocalDecl(id=5, name=None, type_id=3),
+      LocalDecl(id=6, name=None, type_id=1, mutable=True),
+    ),
+    blocks=(
+      BasicBlock(
+        id=0,
+        statements=(
+          StartLocalStmt(local=3),
+          SetDropFlagStmt(flag=6, active=False),
+          StartLocalStmt(local=4),
+          AssignStmt(
+            lvalue=Lvalue(local=4),
+            rvalue=UseRvalue(ConstOperand(StringConst("log.txt"), type_id=2)),
+          ),
+        ),
+        terminator=CallTerm(
+          callee=DirectCallee(func_id=0),
+          args=(BorrowOperand(Lvalue(local=4)),),
+          dest=Lvalue(local=3),
+          next_block=1,
+        ),
+      ),
+      BasicBlock(
+        id=1,
+        statements=(
+          SetDropFlagStmt(flag=6, active=True),
+          DropStmt(lvalue=Lvalue(local=4)),
+          EndLocalStmt(local=4),
+        ),
+        terminator=SwitchTerm(
+          value=CopyOperand(Lvalue(local=1)),
+          targets=(SwitchTarget(value=1, target=3),),
+          otherwise=2,
+        ),
+      ),
+      BasicBlock(
+        id=2,
+        statements=(
+          AssignStmt(
+            lvalue=Lvalue(local=0),
+            rvalue=UseRvalue(ConstOperand(IntConst(-1), type_id=0)),
+          ),
+          DropStmt(lvalue=Lvalue(local=3)),
+          EndLocalStmt(local=3),
+        ),
+        terminator=ReturnTerm(),
+      ),
+      BasicBlock(
+        id=3,
+        statements=(),
+        terminator=SwitchTerm(
+          value=CopyOperand(Lvalue(local=2)),
+          targets=(SwitchTarget(value=1, target=4),),
+          otherwise=5,
+        ),
+      ),
+      BasicBlock(
+        id=4,
+        statements=(
+          SetDropFlagStmt(flag=6, active=False),
+          StartLocalStmt(local=5),
+        ),
+        terminator=CallTerm(
+          callee=DirectCallee(func_id=1),
+          args=(MoveOperand(Lvalue(local=3)),),
+          dest=Lvalue(local=5),
+          next_block=5,
+        ),
+      ),
+      BasicBlock(
+        id=5,
+        statements=(
+          AssignStmt(
+            lvalue=Lvalue(local=0),
+            rvalue=UseRvalue(ConstOperand(IntConst(0), type_id=0)),
+          ),
+          DropStmt(lvalue=Lvalue(local=3), flag=6),
+          EndLocalStmt(local=3),
+        ),
+        terminator=ReturnTerm(),
+      ),
+    ),
+  )
+  return MirProgram(
+    types=types,
+    type_defs=type_defs,
+    functions=(open_fn, consume_fn, process_fn),
+  )
+
+
+def _build_proto_and_string_enum_fixture() -> MirProgram:
+  """Builds a fixture exercising proto inheritance and string-backed enums."""
+  return MirProgram(
+    types=(IntType(), StringType()),
+    type_defs=(
+      MirTypeDef(id=0, name="Base", kind=ProtoDef()),
+      MirTypeDef(
+        id=1,
+        name="Child",
+        kind=ProtoDef(parent=0, fields=(FieldDef("x", 0),)),
+      ),
+      MirTypeDef(
+        id=2,
+        name="Color",
+        kind=EnumDef(
+          is_string_backed=True,
+          variants=(
+            EnumVariantDef("RED", StringConst("red")),
+            EnumVariantDef("BLUE", StringConst("blue")),
+          ),
+        ),
+      ),
+    ),
+  )
+
+
+def _build_uninitialized_return_fixture() -> MirProgram:
+  """Builds an invalid MIR program missing definite assignment to `_0`."""
+  return MirProgram(
+    types=(IntType(),),
+    functions=(
+      MirFunction(
+        id=0,
+        name="missing_ret",
+        kind=NormalFunc(),
+        params=(),
+        return_type=0,
+        locals=(LocalDecl(id=0, name=None, type_id=0, mutable=True),),
+        blocks=(BasicBlock(id=0, statements=(), terminator=ReturnTerm()),),
+      ),
+    ),
+  )
+
+
+def build_phase_0_fixtures() -> list[ParityFixture]:
+  """Returns the ordered suite of Phase 0 valid and invalid MIR fixtures."""
+  return [
+    ParityFixture("empty_program", MirProgram(), expect_valid=True),
+    ParityFixture(
+      "worked_process_example",
+      _build_worked_process_fixture(),
+      expect_valid=True,
+    ),
+    ParityFixture(
+      "proto_and_string_enum",
+      _build_proto_and_string_enum_fixture(),
+      expect_valid=True,
+    ),
+    ParityFixture(
+      "comprehensive_all_nodes",
+      build_comprehensive_program(),
+      expect_valid=True,
+    ),
+    ParityFixture(
+      "invalid_semver",
+      MirProgram(schema_version="v1"),
+      expect_valid=False,
+    ),
+    ParityFixture(
+      "major_version_mismatch",
+      MirProgram(schema_version="2.0.0"),
+      expect_valid=False,
+    ),
+    ParityFixture(
+      "uninitialized_return_local",
+      _build_uninitialized_return_fixture(),
+      expect_valid=False,
+    ),
+  ]
+
+
+def resolve_native_binary(
+  *,
+  repo_root: str = _REPO_ROOT,
+  binary_override: str | None = None,
+) -> str:
+  """Builds (if needed) and returns the path to the `sapphire-native` binary."""
+  if binary_override:
+    return binary_override
+  manifest = os.path.join(repo_root, "compiler", "Cargo.toml")
+  proc = subprocess.run(
+    ["cargo", "build", "--manifest-path", manifest, "-p", "sapphire-native"],
+    cwd=repo_root,
+    capture_output=True,
+    text=True,
+  )
+  if proc.returncode != 0:
+    raise RuntimeError(
+      f"Failed to build sapphire-native:\n{proc.stdout}\n{proc.stderr}"
+    )
+  exe_name = "sapphire-native.exe" if os.name == "nt" else "sapphire-native"
+  return os.path.join(repo_root, "compiler", "target", "debug", exe_name)
+
+
+def _run_native(
+  native_bin: str, *args: str
+) -> subprocess.CompletedProcess[str]:
+  return subprocess.run(
+    [native_bin, *args],
+    capture_output=True,
+    text=True,
+  )
+
+
+def check_fixture(fixture: ParityFixture, native_bin: str) -> list[str]:
+  """Runs all Phase 0 parity checks for a single *fixture*.
+
+  Returns a list of human-readable failure messages (empty on full parity).
+  """
+  failures: list[str] = []
+  py_errors = verify_mir(fixture.program)
+  json_text = dumps_mir_json(fixture.program)
+
+  with tempfile.TemporaryDirectory() as tmpdir:
+    smir_path = os.path.join(tmpdir, f"{fixture.name}.smir.json")
+    with open(smir_path, "w", encoding="utf-8") as fh:
+      fh.write(json_text)
+
+    verify_proc = _run_native(native_bin, "verify", smir_path)
+
+    if not fixture.expect_valid:
+      if not py_errors:
+        failures.append(
+          f"{fixture.name}: Python verifier unexpectedly accepted invalid MIR"
+        )
+      if verify_proc.returncode == 0:
+        failures.append(
+          f"{fixture.name}: Rust verifier unexpectedly accepted invalid MIR"
+        )
+      return failures
+
+    if py_errors:
+      failures.append(
+        f"{fixture.name}: Python verifier rejected valid MIR: {py_errors}"
+      )
+    if verify_proc.returncode != 0:
+      failures.append(
+        f"{fixture.name}: Rust verifier rejected valid MIR: "
+        f"{verify_proc.stderr.strip()}"
+      )
+
+    # Byte-for-byte textual MIR parity.
+    py_text = print_mir(fixture.program)
+    print_proc = _run_native(native_bin, "print", smir_path)
+    if print_proc.returncode != 0:
+      failures.append(
+        f"{fixture.name}: sapphire-native print failed: "
+        f"{print_proc.stderr.strip()}"
+      )
+    elif print_proc.stdout != py_text:
+      diff = "".join(
+        difflib.unified_diff(
+          py_text.splitlines(keepends=True),
+          print_proc.stdout.splitlines(keepends=True),
+          fromfile=f"python/{fixture.name}.smir",
+          tofile=f"rust/{fixture.name}.smir",
+        )
+      )
+      failures.append(
+        f"{fixture.name}: Python vs Rust MIR text mismatch:\n{diff}"
+      )
+
+    # JSON round-trip parity: Python -> JSON -> Rust -> JSON -> Python.
+    rt_proc = _run_native(native_bin, "roundtrip", smir_path)
+    if rt_proc.returncode != 0:
+      failures.append(
+        f"{fixture.name}: sapphire-native roundtrip failed: "
+        f"{rt_proc.stderr.strip()}"
+      )
+    else:
+      try:
+        reloaded = loads_mir_json(rt_proc.stdout)
+      except Exception as exc:
+        failures.append(
+          f"{fixture.name}: Python failed to parse Rust roundtrip JSON: {exc}"
+        )
+      else:
+        if reloaded != fixture.program:
+          failures.append(
+            f"{fixture.name}: Python -> Rust -> Python MIR roundtrip "
+            "altered MirProgram equality"
+          )
+
+    # Phase 0 LLVM skeleton emission check.
+    ll_proc = _run_native(native_bin, "emit-ll", smir_path)
+    if ll_proc.returncode != 0:
+      failures.append(
+        f"{fixture.name}: sapphire-native emit-ll failed: "
+        f"{ll_proc.stderr.strip()}"
+      )
+    elif f'sapphire_mir_version = "{fixture.program.schema_version}"' not in (
+      ll_proc.stdout
+    ):
+      failures.append(
+        f"{fixture.name}: emit-ll output missing sapphire_mir_version header"
+      )
+
+  return failures
+
+
+def run_phase_0_parity(
+  *,
+  repo_root: str = _REPO_ROOT,
+  binary_override: str | None = None,
+) -> list[str]:
+  """Executes all Phase 0 Python-vs-Rust parity fixtures."""
+  native_bin = resolve_native_binary(
+    repo_root=repo_root,
+    binary_override=binary_override,
+  )
+  all_failures: list[str] = []
+  for fixture in build_phase_0_fixtures():
+    all_failures.extend(check_fixture(fixture, native_bin))
+  return all_failures
+
+
+def main(argv: list[str] | None = None) -> int:
+  parser = argparse.ArgumentParser(
+    description="Differential parity harness for Python vs Rust Sapphire MIR."
+  )
+  parser.add_argument(
+    "--phase",
+    type=int,
+    default=0,
+    choices=[0],
+    help="Migration phase parity suite to run (default: 0).",
+  )
+  parser.add_argument(
+    "--bin",
+    dest="binary",
+    default=None,
+    help="Optional path to a prebuilt sapphire-native executable.",
+  )
+  args = parser.parse_args(argv)
+
+  try:
+    failures = run_phase_0_parity(binary_override=args.binary)
+  except RuntimeError as exc:
+    print(f"ERROR: {exc}", file=sys.stderr)
+    return 1
+
+  if failures:
+    for msg in failures:
+      print(f"FAIL: {msg}", file=sys.stderr)
+    return 1
+
+  fixtures = build_phase_0_fixtures()
+  print(
+    f"OK: Phase {args.phase} Python <-> Rust MIR parity passed "
+    f"({len(fixtures)} fixtures)."
+  )
+  return 0
+
+
+if __name__ == "__main__":
+  raise SystemExit(main())

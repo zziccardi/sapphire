@@ -1,0 +1,282 @@
+//! MIR type system, constant values, type definitions, and intrinsic registry.
+
+use serde::{Deserialize, Serialize};
+
+/// Dense zero-based index into `MirProgram::types`.
+pub type TypeId = u32;
+/// Dense zero-based index into `MirProgram::type_defs`.
+pub type TypeDefId = u32;
+/// Dense zero-based index into `MirProgram::functions`.
+pub type FuncId = u32;
+/// Dense zero-based index into `MirProgram::globals`.
+pub type GlobalId = u32;
+/// Dense zero-based index into `MirFunction::locals`.
+pub type LocalId = u32;
+/// Dense zero-based index into `MirFunction::blocks`.
+pub type BlockId = u32;
+
+/// Built-in compiler, runtime, and standard-library intrinsic allowlist.
+pub const KNOWN_INTRINSICS: &[&str] = &[
+    // Global
+    "Assert",
+    "FormatValue",
+    "StringConcat",
+    "Print",
+    // String
+    "String.eq",
+    "String.size",
+    "String.empty",
+    "String.contains",
+    "String.find",
+    "String.slice",
+    "String.split",
+    "String.strip",
+    "String.upper",
+    "String.lower",
+    "String.to_int",
+    "String.to_float",
+    "String.to_bool",
+    "String.from",
+    // Array
+    "Array.init",
+    "Array.from_fixed",
+    "Array.size",
+    "Array.empty",
+    "Array.push",
+    "Array.pop",
+    "Array.get",
+    "Array.set",
+    "Array.insert",
+    "Array.remove",
+    "Array.clear",
+    "Array.contains",
+    "Array.first",
+    "Array.last",
+    "Array.swap",
+    "Array.slice",
+    "Array.reverse",
+    "Array.sort",
+    "Array.join",
+    "Array.map",
+    "Array.filter",
+    "Array.reduce",
+    // Map
+    "Map.init",
+    "Map.size",
+    "Map.empty",
+    "Map.get",
+    "Map.get_or_insert",
+    "Map.insert",
+    "Map.remove",
+    "Map.clear",
+    "Map.contains",
+    "Map.keys",
+    "Map.values",
+    // Memory / smart refs / arena / proto
+    "ArenaInit",
+    "ArenaReset",
+    "RefInit",
+    "SharedRefInit",
+    "SharedRefShare",
+    "SharedRefDowngrade",
+    "WeakRefUpgrade",
+    "ProtoAlloc",
+    "ProtoGetField",
+    "ProtoSetField",
+    "ProtoGetParent",
+    // Standard library
+    "StdMath.abs",
+    "StdMath.min",
+    "StdMath.max",
+    "StdMath.safe_div",
+    "StdMath.floor",
+    "StdMath.ceil",
+    "StdMath.sqrt",
+    "StdMath.pow",
+    "StdMath.log",
+    "StdFs.read_file",
+    "StdFs.write_file",
+    "StdFs.exists",
+    "StdFs.remove",
+    "StdOs.args",
+    "StdOs.get_env",
+    "StdOs.set_env",
+    "StdTime.now",
+    "StdTime.sleep",
+    "StdUtf8.size",
+    "StdUtf8.offset",
+    "StdUtf8.sub",
+    "StdTesting.fail",
+];
+
+/// Returns `true` if `name` is a registered Sapphire MIR intrinsic.
+pub fn is_known_intrinsic(name: &str) -> bool {
+    KNOWN_INTRINSICS.contains(&name)
+}
+
+/// Concrete monomorphized type in Sapphire MIR.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum MirType {
+    /// 64-bit signed integer (`int`).
+    Int,
+    /// 64-bit IEEE-754 floating-point number (`float`).
+    Float,
+    /// Boolean scalar (`bool`).
+    Bool,
+    /// Zero-sized void type (`void`).
+    Void,
+    /// Immutable UTF-8 string handle (`String`).
+    String,
+    /// Optional wrapper (`T?`).
+    Optional { inner: TypeId },
+    /// Multi-return pack (`T1, T2`), restricted to `_0` and call destinations.
+    MultiReturn { types: Vec<TypeId> },
+    /// First-class function or closure (`(Args...) -> Ret`).
+    Function {
+        params: Vec<TypeId>,
+        return_type: TypeId,
+    },
+    /// Inline value struct referencing a `Struct` type definition.
+    Struct { def_id: TypeDefId },
+    /// Arena-backed prototype handle referencing a `Proto` type definition.
+    Proto { def_id: TypeDefId },
+    /// Nominal integer-backed or string-backed enum.
+    Enum { def_id: TypeDefId },
+    /// Dynamic `CoW` array (`[T]`).
+    Array { elem: TypeId },
+    /// Fixed-size inline array (`[T; N]`).
+    FixedArray { elem: TypeId, length: i64 },
+    /// Dynamic `CoW` map (`[K: V]`).
+    Map { key: TypeId, value: TypeId },
+    /// Lexical bump-allocating memory arena (`Arena`).
+    Arena,
+    /// Integer range (`Range`).
+    Range,
+    /// Stackless coroutine frame (`Coroutine<T>`).
+    Coroutine {
+        coroutine_id: u32,
+        yield_type: TypeId,
+    },
+    /// Unique heap box (`Ref<T>`).
+    Ref { inner: TypeId },
+    /// Non-atomic shared heap reference (`SharedRef<T>`).
+    SharedRef { inner: TypeId },
+    /// Non-owning weak reference (`WeakRef<T>`).
+    WeakRef { inner: TypeId },
+    /// Closed-world tagged union for heterogeneous trait storage (`Trait`).
+    TraitUnion { def_id: TypeDefId },
+    /// Reserved open-boundary dynamic trait fat pointer (`Dynamic<Trait>`).
+    DynamicTrait { def_id: TypeDefId },
+    /// Internal borrowed reference (`borrow T` or `borrow var T`).
+    Borrow { inner: TypeId, mutable: bool },
+}
+
+/// Compile-time constant value in MIR.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum ConstValue {
+    /// Signed 64-bit integer literal.
+    Int { value: i64 },
+    /// 64-bit floating-point literal.
+    Float { value: f64 },
+    /// Boolean literal.
+    Bool { value: bool },
+    /// UTF-8 string literal.
+    String { value: String },
+    /// Void unit constant.
+    Void,
+    /// Empty optional literal (`none`).
+    None,
+    /// Nominal enum variant constant.
+    EnumVariant { def_id: TypeDefId, variant: String },
+    /// Direct function item reference.
+    FuncItem { func_id: FuncId },
+}
+
+/// Receiver mutability mode for trait methods.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReceiverKind {
+    /// Immutable `func`.
+    Immutable,
+    /// Mutable `var func`.
+    Mutable,
+    /// Type-scoped `static func`.
+    Static,
+}
+
+/// Single field in a struct or proto layout.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldDef {
+    pub name: String,
+    pub type_id: TypeId,
+    pub mutable: bool,
+}
+
+/// Mapping from a trait definition to a concrete type's method implementations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraitImplEntry {
+    pub trait_def: TypeDefId,
+    pub methods: Vec<FuncId>,
+}
+
+/// Method signature declared inside a trait definition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraitMethodSig {
+    pub name: String,
+    pub receiver_kind: ReceiverKind,
+    pub params: Vec<TypeId>,
+    pub return_type: TypeId,
+}
+
+/// Single variant in an enum definition.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnumVariantDef {
+    pub name: String,
+    pub value: ConstValue,
+}
+
+/// Kind-specific payload of a `MirTypeDef`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum TypeDefKind {
+    /// Value struct definition.
+    Struct {
+        fields: Vec<FieldDef>,
+        destructor: Option<FuncId>,
+        copy_hook: Option<FuncId>,
+        has_diamond_destructor: bool,
+        parent_destructors: Vec<FuncId>,
+        traits: Vec<TraitImplEntry>,
+    },
+    /// Arena-scoped prototype definition.
+    Proto {
+        fields: Vec<FieldDef>,
+        parent: Option<TypeDefId>,
+        destructor: Option<FuncId>,
+        traits: Vec<TraitImplEntry>,
+    },
+    /// Integer-backed or String-backed enum definition.
+    Enum {
+        is_string_backed: bool,
+        variants: Vec<EnumVariantDef>,
+    },
+    /// Behavioral trait contract with closed-world implementor table.
+    Trait {
+        is_arena_safe: bool,
+        methods: Vec<TraitMethodSig>,
+        implementors: Vec<TypeDefId>,
+    },
+}
+
+/// Named type definition entry in `MirProgram::type_defs`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MirTypeDef {
+    pub id: TypeDefId,
+    pub name: String,
+    pub kind: TypeDefKind,
+}
+
+#[cfg(test)]
+#[path = "types_test.rs"]
+mod tests;
