@@ -135,6 +135,8 @@ KNOWN_INTRINSICS: frozenset[str] = frozenset(
     "SharedRefDowngrade",
     "WeakRefUpgrade",
     "ProtoAlloc",
+    "ProtoFieldPtr",
+    "ProtoFieldPtrMut",
     "ProtoGetField",
     "ProtoSetField",
     "ProtoGetParent",

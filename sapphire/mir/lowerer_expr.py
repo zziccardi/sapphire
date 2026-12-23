@@ -10,6 +10,7 @@ from sapphire.parser.ast import (
   BinaryOpNode,
   CallNode,
   CastExprNode,
+  CloneNode,
   CopyNode,
   IdentifierNode,
   IndexExprNode,
@@ -54,6 +55,7 @@ from .schema import (
   PanicTerm,
   StringConst,
   StringType,
+  StructType,
   SwitchTarget,
   SwitchTerm,
   TypeId,
@@ -217,6 +219,19 @@ class _MirExprLoweringMixin:
       self,
       fb: _FunctionBuilder,
       entry: _FuncEntry,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_clone_expr(
+      self, fb: _FunctionBuilder, expr: CloneNode, span: MirSpan
+    ) -> tuple[Operand, TypeId]: ...
+    def _emit_struct_eq(
+      self,
+      fb: _FunctionBuilder,
+      lhs_op: Operand,
+      rhs_op: Operand,
+      struct_tid: TypeId,
+      *,
+      want_eq: bool,
       span: MirSpan,
     ) -> tuple[Operand, TypeId]: ...
     _current_module_key: str
@@ -400,6 +415,8 @@ class _MirExprLoweringMixin:
         return self._lower_index_expr(fb, expr)
       case CopyNode():
         return self._lower_copy_expr(fb, expr, span)
+      case CloneNode():
+        return self._lower_clone_expr(fb, expr, span)
       case MoveNode():
         return self._lower_move_expr(fb, expr)
       case CallNode():
@@ -505,6 +522,10 @@ class _MirExprLoweringMixin:
       return self._emit_collection_eq(
         fb, lhs_op, lhs_tid, rhs_op, rhs_tid, want_eq=(expr.op == "=="),
         span=span,
+      )
+    if expr.op in ("==", "!=") and isinstance(lhs_t, StructType):
+      return self._emit_struct_eq(
+        fb, lhs_op, rhs_op, lhs_tid, want_eq=(expr.op == "=="), span=span
       )
 
     operand_tid = lhs_tid

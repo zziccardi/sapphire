@@ -98,6 +98,8 @@ pub const KNOWN_INTRINSICS: &[&str] = &[
     "SharedRefDowngrade",
     "WeakRefUpgrade",
     "ProtoAlloc",
+    "ProtoFieldPtr",
+    "ProtoFieldPtrMut",
     "ProtoGetField",
     "ProtoSetField",
     "ProtoGetParent",

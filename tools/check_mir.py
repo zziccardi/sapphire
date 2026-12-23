@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
-_LATEST_PHASE = 4
+_LATEST_PHASE = 5
 
 
 @dataclass(slots=True)
@@ -385,7 +385,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     "--phase",
     type=int,
     default=_LATEST_PHASE,
-    choices=[0, 1, 2, 3, 4],
+    choices=list(range(_LATEST_PHASE + 1)),
     help=f"Differential parity phase to run (default: {_LATEST_PHASE}).",
   )
   parser.add_argument(

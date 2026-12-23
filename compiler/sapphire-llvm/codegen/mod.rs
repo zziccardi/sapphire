@@ -1,5 +1,6 @@
 //! Function-level MIR-to-LLVM 18 IR code generation (scalars, structs, optionals & CFG).
 
+mod arenas;
 mod closures;
 mod collections;
 pub(crate) mod drops;
@@ -40,15 +41,17 @@ pub(crate) fn emit_function(
     type_descs: &mut TypeDescPool,
     out: &mut String,
 ) -> Result<(), LlvmCodegenError> {
+    let mut body_out = String::new();
     let mut codegen = FunctionCodegen {
         program,
         func,
         pool,
         type_descs,
-        out,
+        out: &mut body_out,
+        entry_allocas: String::new(),
         temp_counter: 0,
     };
-    codegen.emit()
+    codegen.emit(out)
 }
 
 pub(super) struct FunctionCodegen<'a> {
@@ -57,6 +60,7 @@ pub(super) struct FunctionCodegen<'a> {
     pub(super) pool: &'a mut StringPool,
     pub(super) type_descs: &'a mut TypeDescPool,
     pub(super) out: &'a mut String,
+    entry_allocas: String,
     temp_counter: u32,
 }
 
@@ -65,6 +69,26 @@ impl<'a> FunctionCodegen<'a> {
         // Writing to an in-memory `String` is infallible (`fmt::Write` never errors).
         let _ = self.out.write_fmt(args);
         self.out.push('\n');
+    }
+
+    /// Emits a temporary `alloca` into the function's entry block so loop bodies
+    /// never accumulate dynamic stack frames at `-O0`.
+    pub(super) fn emit_entry_alloca(
+        &mut self,
+        prefix: &str,
+        llvm_type: &str,
+        align: Option<u64>,
+    ) -> String {
+        let name = self.next_temp(prefix);
+        if let Some(a) = align {
+            let _ = writeln!(
+                self.entry_allocas,
+                "  {name} = alloca {llvm_type}, align {a}"
+            );
+        } else {
+            let _ = writeln!(self.entry_allocas, "  {name} = alloca {llvm_type}");
+        }
+        name
     }
 
     pub(super) fn next_temp(&mut self, prefix: &str) -> String {
@@ -100,7 +124,7 @@ impl<'a> FunctionCodegen<'a> {
         )
     }
 
-    fn emit(&mut self) -> Result<(), LlvmCodegenError> {
+    fn emit(&mut self, module_out: &mut String) -> Result<(), LlvmCodegenError> {
         let return_type = llvm_ssa_type(self.program, self.func.return_type)?;
         let symbol = func_symbol(self.func);
         let mut param_signatures = Vec::with_capacity(self.func.params.len());
@@ -115,11 +139,12 @@ impl<'a> FunctionCodegen<'a> {
             )?);
         }
 
-        self.emit_line(format_args!(
+        let _ = writeln!(
+            module_out,
             "define internal {return_type} {symbol}({}) {{",
             param_signatures.join(", ")
-        ));
-        self.out.push_str("entry:\n");
+        );
+        module_out.push_str("entry:\n");
 
         // Emit entry-block `alloca` slots for all non-void locals rather than
         // building SSA phi nodes directly; LLVM's `mem2reg` promotes them to
@@ -129,7 +154,7 @@ impl<'a> FunctionCodegen<'a> {
                 continue;
             }
             let mem_type = llvm_mem_type(self.program, local.type_id)?;
-            self.emit_line(format_args!("  %loc_{} = alloca {mem_type}", local.id));
+            let _ = writeln!(module_out, "  %loc_{} = alloca {mem_type}", local.id);
         }
 
         for (i, &param_id) in self.func.params.iter().enumerate() {
@@ -153,7 +178,9 @@ impl<'a> FunctionCodegen<'a> {
             self.emit_terminator(&block.terminator)?;
         }
 
-        self.out.push_str("}\n");
+        module_out.push_str(&self.entry_allocas);
+        module_out.push_str(self.out);
+        module_out.push_str("}\n");
         Ok(())
     }
 
@@ -466,8 +493,11 @@ impl<'a> FunctionCodegen<'a> {
             Rvalue::MakeClosure { func_id, env } => {
                 self.emit_make_closure(*func_id, env, dest_ptr, dest_type_id)
             }
+            Rvalue::CloneProto { proto, arena, .. } => {
+                self.emit_clone_proto(proto, arena.as_ref(), dest_ptr, dest_type_id)
+            }
             other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
-                "Rvalue {other:?} is not supported in Phase 5A LLVM codegen"
+                "Rvalue {other:?} is not supported in Phase 5C LLVM codegen"
             ))),
         }
     }
@@ -585,46 +615,8 @@ impl<'a> FunctionCodegen<'a> {
         dest_type_id: TypeId,
     ) -> Result<(), LlvmCodegenError> {
         let (src_ptr, src_type_id) = self.emit_lvalue_ptr(lvalue)?;
-        if matches!(self.mir_type(src_type_id)?, MirType::Ref { .. }) {
-            let handle = self.next_temp("rcopy_h");
-            let copied = self.next_temp("rcopy");
-            self.emit_line(format_args!("  {handle} = load ptr, ptr {src_ptr}"));
-            self.emit_line(format_args!(
-                "  {copied} = call ptr @sp_ref_copy(ptr {handle})"
-            ));
-            return self.store_ssa_to_ptr(&copied, dest_ptr, dest_type_id);
-        }
-        if let MirType::Struct { def_id } = *self.mir_type(src_type_id)? {
-            let type_def = lookup_struct_def(self.program, def_id)?;
-            if let TypeDefKind::Struct {
-                copy_hook: Some(copy_func_id),
-                ..
-            } = type_def.kind
-            {
-                let copy_func = self
-                    .program
-                    .functions
-                    .iter()
-                    .find(|func| func.id == copy_func_id)
-                    .ok_or_else(|| {
-                        LlvmCodegenError::InvalidMirRef(format!(
-                            "invalid copy_hook FuncId {copy_func_id}"
-                        ))
-                    })?;
-                let copy_symbol = func_symbol(copy_func);
-                let return_type = llvm_ssa_type(self.program, dest_type_id)?;
-                let copied = self.next_temp("copy");
-                self.emit_line(format_args!(
-                    "  {copied} = call {return_type} {copy_symbol}(ptr {src_ptr})"
-                ));
-                return self.store_ssa_to_ptr(&copied, dest_ptr, dest_type_id);
-            }
-        }
-        // Retain any embedded RC handles (strings, `CoW` collections) before
-        // copying the aggregate or handle value into `dest_ptr`.
-        self.emit_rc_retain_value(&src_ptr, src_type_id)?;
-        let loaded = self.load_ssa_from_ptr(&src_ptr, src_type_id)?;
-        self.store_ssa_to_ptr(&loaded, dest_ptr, dest_type_id)
+        let _ = dest_type_id;
+        self.emit_explicit_copy_ptr(&src_ptr, dest_ptr, src_type_id)
     }
 
     fn emit_multireturn_aggregate(
@@ -689,3 +681,7 @@ mod closures_tests;
 #[cfg(test)]
 #[path = "../codegen_refs_test.rs"]
 mod refs_tests;
+
+#[cfg(test)]
+#[path = "../codegen_arenas_test.rs"]
+mod arenas_tests;

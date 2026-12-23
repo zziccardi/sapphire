@@ -117,6 +117,25 @@ class LowererClosuresTest(unittest.TestCase):
     self.assertIn("Array.sort_by", intrinsics)
     self.assertIn("Array.reverse", intrinsics)
 
+  def test_mutable_local_capture_and_drop_type_hofs(self) -> None:
+    src = """
+    func exercise(): int {
+      var acc = 1;
+      let bump = (d: int) -> void {
+        acc += d;
+      };
+      bump(4);
+      var nums = [1, 2, 3, 4];
+      nums.filter(x -> x > 2, in_place = true);
+      let words = ["a", "hi", "world"];
+      let long_words = words.filter(s -> s.size() > 1);
+      let joined = long_words.reduce("", (a: String, b: String) -> a + b);
+      return acc + nums.size() + joined.size();
+    }
+    """
+    program = lower_source(src)
+    assert_valid_mir(program)
+
 
 if __name__ == "__main__":
   unittest.main()

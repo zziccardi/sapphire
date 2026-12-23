@@ -221,6 +221,8 @@ pub(crate) fn llvm_ssa_type(
         MirType::String
         | MirType::Array { .. }
         | MirType::Map { .. }
+        | MirType::Arena
+        | MirType::Proto { .. }
         | MirType::Ref { .. }
         | MirType::SharedRef { .. }
         | MirType::WeakRef { .. }
@@ -517,6 +519,19 @@ fn emit_type_desc_runtime_decls(out: &mut String) {
         "declare void @sp_td_weak_retain(ptr)\n",
         "declare void @sp_td_weak_release(ptr)\n",
         "declare ptr @sp_td_weak_fmt(ptr)\n",
+        "declare ptr @sp_arena_init()\n",
+        "declare ptr @sp_arena_alloc(ptr, i64, i64)\n",
+        "declare void @sp_arena_register_dtor(ptr, ptr, ptr)\n",
+        "declare void @sp_arena_reset(ptr)\n",
+        "declare void @sp_arena_drop(ptr)\n",
+        "declare ptr @sp_proto_alloc(ptr, ptr, ptr)\n",
+        "declare ptr @sp_proto_clone(ptr, ptr)\n",
+        "declare ptr @sp_proto_get_parent(ptr)\n",
+        "declare ptr @sp_proto_field_ptr_const(ptr, i32)\n",
+        "declare ptr @sp_proto_field_ptr_mut(ptr, i32)\n",
+        "declare void @sp_proto_set_field(ptr, i32, ptr)\n",
+        "declare i1 @sp_td_proto_eq(ptr, ptr)\n",
+        "declare ptr @sp_td_proto_fmt(ptr)\n",
     ));
 }
 
@@ -547,6 +562,7 @@ fn emit_array_runtime_decls(out: &mut String) {
         "declare ptr @sp_array_reverse(ptr, i1)\n",
         "declare ptr @sp_array_sort(ptr, i1, i1)\n",
         "declare ptr @sp_array_sort_by(ptr, ptr, ptr, ptr, i1, i1)\n",
+        "declare ptr @sp_array_deep_copy(ptr, ptr)\n",
         "declare ptr @sp_array_join(ptr, i1, ptr)\n",
         "declare ptr @sp_array_format(ptr)\n",
         "declare i1 @sp_array_eq(ptr, ptr)\n",

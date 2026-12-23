@@ -800,6 +800,31 @@ def run_phase_4_parity(
   )
 
 
+def run_phase_5_parity(
+  *,
+  repo_root: str = _REPO_ROOT,
+  binary_override: str | None = None,
+  profile: Literal["debug", "release"] = "debug",
+  opt_levels: tuple[str, ...] = ("2",),
+  jobs: int | None = None,
+  asan: bool = False,
+  dump_ll: bool = False,
+) -> tuple[list[str], int]:
+  """Executes all Phase 5 E2E `.sp` fixtures on Native vs EXPECTATIONS."""
+  from testing.e2e.native_e2e_test import PHASE_5_E2E_FIXTURES
+
+  return _run_native_e2e_parity(
+    PHASE_5_E2E_FIXTURES,
+    repo_root=repo_root,
+    binary_override=binary_override,
+    profile=profile,
+    opt_levels=opt_levels,
+    jobs=jobs,
+    asan=asan,
+    dump_ll=dump_ll,
+  )
+
+
 def _build_arg_parser() -> argparse.ArgumentParser:
   parser = argparse.ArgumentParser(
     description="Differential parity harness for Python vs Rust Sapphire MIR."
@@ -808,7 +833,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     "--phase",
     type=int,
     default=0,
-    choices=[0, 1, 2, 3, 4],
+    choices=[0, 1, 2, 3, 4, 5],
     help="Migration phase parity suite to run (default: 0).",
   )
   parser.add_argument(
@@ -869,6 +894,7 @@ def main(argv: list[str] | None = None) -> int:
     2: run_phase_2_parity,
     3: run_phase_3_parity,
     4: run_phase_4_parity,
+    5: run_phase_5_parity,
   }
 
   try:

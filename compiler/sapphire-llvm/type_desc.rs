@@ -9,20 +9,26 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 
-use sapphire_mir::{MirProgram, MirType, TypeDefKind, TypeId};
+use sapphire_mir::{MirProgram, MirType, TypeDefId, TypeDefKind, TypeId};
 
 use crate::codegen::drops::{type_needs_drop, type_needs_rc_retain};
 use crate::emitter::{func_symbol, is_string_backed_enum, llvm_mem_type, StringPool};
 use crate::error::LlvmCodegenError;
-use crate::layout::{compute_type_layout, lookup_struct_def};
+use crate::layout::{
+    compute_proto_payload_layout, compute_type_layout, lookup_proto_def, lookup_struct_def,
+};
 
 const TYPE_DESC_LLVM_TYPE: &str = "{ i64, i64, ptr, ptr, ptr, ptr, ptr, ptr, ptr }";
+const PROTO_FIELD_DESC_LLVM_TYPE: &str = "{ i64, ptr }";
+const PROTO_DESC_LLVM_TYPE: &str = "{ i64, i64, i64, ptr, i8, ptr }";
 
 /// Deduplicated pool of `@sp.td.<type_id>` descriptors and synthesized thunks.
 #[derive(Debug, Default)]
 pub(crate) struct TypeDescPool {
     interned: HashMap<TypeId, String>,
     sort_cmps: HashMap<TypeId, String>,
+    proto_descs: HashMap<TypeDefId, String>,
+    copy_thunks: HashMap<TypeId, String>,
     thunks: String,
     globals: String,
 }
@@ -627,6 +633,15 @@ const WEAK_CB: [&str; 7] = [
     "@sp_td_weak_fmt",
     "@sp_td_weak_fmt",
 ];
+const PROTO_CB: [&str; 7] = [
+    "null",
+    "null",
+    "@sp_td_proto_eq",
+    "null",
+    "null",
+    "@sp_td_proto_fmt",
+    "@sp_td_proto_fmt",
+];
 
 fn static_type_callbacks(
     program: &MirProgram,
@@ -644,6 +659,274 @@ fn static_type_callbacks(
         MirType::Ref { .. } => REF_CB,
         MirType::SharedRef { .. } => SHARED_CB,
         MirType::WeakRef { .. } => WEAK_CB,
+        MirType::Proto { .. } => PROTO_CB,
         _ => NULL_CB,
     })
+}
+
+/// Returns `true` when `copy val` must invoke custom `__copy__()` hooks or
+/// deep-copy `Ref<T>` boxes anywhere inside `type_id`.
+pub(crate) fn type_needs_deep_explicit_copy(program: &MirProgram, type_id: TypeId) -> bool {
+    let mut visiting = std::collections::HashSet::new();
+    type_needs_deep_explicit_copy_inner(program, type_id, &mut visiting)
+}
+
+fn type_needs_deep_explicit_copy_inner(
+    program: &MirProgram,
+    type_id: TypeId,
+    visiting: &mut std::collections::HashSet<TypeId>,
+) -> bool {
+    if !visiting.insert(type_id) {
+        return false;
+    }
+    let Some(mir_type) = program.types.get(type_id as usize) else {
+        return false;
+    };
+    match mir_type {
+        MirType::Ref { .. } => true,
+        MirType::Array { elem }
+        | MirType::FixedArray { elem, .. }
+        | MirType::Optional { inner: elem } => {
+            type_needs_deep_explicit_copy_inner(program, *elem, visiting)
+        }
+        MirType::Struct { def_id } => {
+            let Some(def) = program.type_defs.get(*def_id as usize) else {
+                return false;
+            };
+            let TypeDefKind::Struct {
+                fields, copy_hook, ..
+            } = &def.kind
+            else {
+                return false;
+            };
+            copy_hook.is_some()
+                || fields
+                    .iter()
+                    .any(|f| type_needs_deep_explicit_copy_inner(program, f.type_id, visiting))
+        }
+        _ => false,
+    }
+}
+
+impl TypeDescPool {
+    /// Interns the static `SpProtoDesc` global (`@sp.pdesc.<def_id>`) for a `ProtoDef`.
+    pub(crate) fn intern_proto_desc(
+        &mut self,
+        program: &MirProgram,
+        def_id: TypeDefId,
+        strings: &mut StringPool,
+    ) -> Result<String, LlvmCodegenError> {
+        if let Some(sym) = self.proto_descs.get(&def_id) {
+            return Ok(sym.clone());
+        }
+        let desc_sym = format!("@sp.pdesc.{def_id}");
+        self.proto_descs.insert(def_id, desc_sym.clone());
+
+        let proto_def = lookup_proto_def(program, def_id)?;
+        let TypeDefKind::Proto {
+            fields, destructor, ..
+        } = &proto_def.kind
+        else {
+            unreachable!();
+        };
+        let (payload_layout, field_offsets) = compute_proto_payload_layout(program, def_id)?;
+        let has_any_drop = fields.iter().any(|f| type_needs_drop(program, f.type_id));
+        let user_dtor_sym = if let Some(dtor_id) = destructor {
+            let dtor_func = program
+                .functions
+                .iter()
+                .find(|f| f.id == *dtor_id)
+                .ok_or_else(|| {
+                    LlvmCodegenError::InvalidMirRef(format!("invalid proto dtor FuncId {dtor_id}"))
+                })?;
+            func_symbol(dtor_func)
+        } else {
+            "null".to_string()
+        };
+
+        let fields_ptr = if field_offsets.is_empty() {
+            "null".to_string()
+        } else {
+            let mut entries = Vec::with_capacity(field_offsets.len());
+            for (offset, field_tid) in &field_offsets {
+                let td_sym = self.intern(program, *field_tid, strings)?;
+                entries.push(format!(
+                    "{PROTO_FIELD_DESC_LLVM_TYPE} {{ i64 {offset}, ptr {td_sym} }}"
+                ));
+            }
+            let arr_sym = format!("@sp.pfields.{def_id}");
+            let _ = writeln!(
+                self.globals,
+                "{arr_sym} = private unnamed_addr constant [{} x {PROTO_FIELD_DESC_LLVM_TYPE}] [ {} ]",
+                entries.len(),
+                entries.join(", ")
+            );
+            arr_sym
+        };
+
+        let drop_flag = u8::from(has_any_drop);
+        let _ = writeln!(
+            self.globals,
+            "{desc_sym} = private unnamed_addr constant {PROTO_DESC_LLVM_TYPE} {{ \
+             i64 {}, i64 {}, i64 {}, ptr {fields_ptr}, i8 {drop_flag}, ptr {user_dtor_sym} }}",
+            payload_layout.size,
+            payload_layout.align.max(1),
+            field_offsets.len()
+        );
+        Ok(desc_sym)
+    }
+
+    /// Interns a `void(ptr %src, ptr %dst)` element deep-copy thunk for `sp_array_deep_copy`.
+    pub(crate) fn intern_deep_copy_elem_thunk(
+        &mut self,
+        program: &MirProgram,
+        elem_tid: TypeId,
+        strings: &mut StringPool,
+    ) -> Result<String, LlvmCodegenError> {
+        if let Some(sym) = self.copy_thunks.get(&elem_tid) {
+            return Ok(sym.clone());
+        }
+        let symbol = format!("@sp.copy_elem_{elem_tid}");
+        self.copy_thunks.insert(elem_tid, symbol.clone());
+
+        let mut body = String::new();
+        let mut temp_idx = 0_u32;
+        self.emit_deep_copy_elem_body(
+            program,
+            elem_tid,
+            "%src",
+            "%dst",
+            &mut temp_idx,
+            &mut body,
+            strings,
+        )?;
+        let _ = writeln!(
+            self.thunks,
+            "define internal void {symbol}(ptr %src, ptr %dst) {{\nentry:\n{body}  ret void\n}}\n"
+        );
+        Ok(symbol)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_deep_copy_elem_body(
+        &mut self,
+        program: &MirProgram,
+        type_id: TypeId,
+        src_ptr: &str,
+        dst_ptr: &str,
+        temp_idx: &mut u32,
+        body: &mut String,
+        strings: &mut StringPool,
+    ) -> Result<(), LlvmCodegenError> {
+        let mir_type = program
+            .types
+            .get(type_id as usize)
+            .ok_or_else(|| LlvmCodegenError::InvalidMirRef(format!("invalid TypeId {type_id}")))?
+            .clone();
+        match mir_type {
+            MirType::Ref { .. } => {
+                let id = *temp_idx;
+                *temp_idx += 1;
+                let _ = writeln!(body, "  %h_{id} = load ptr, ptr {src_ptr}");
+                let _ = writeln!(body, "  %c_{id} = call ptr @sp_ref_copy(ptr %h_{id})");
+                let _ = writeln!(body, "  store ptr %c_{id}, ptr {dst_ptr}");
+                Ok(())
+            }
+            MirType::Struct { def_id } => self.emit_deep_copy_struct_elem(
+                program, type_id, def_id, src_ptr, dst_ptr, temp_idx, body, strings,
+            ),
+            MirType::Array { elem } if type_needs_deep_explicit_copy(program, elem) => {
+                let inner_thunk = self.intern_deep_copy_elem_thunk(program, elem, strings)?;
+                let id = *temp_idx;
+                *temp_idx += 1;
+                let _ = writeln!(body, "  %ah_{id} = load ptr, ptr {src_ptr}");
+                let _ = writeln!(
+                    body,
+                    "  %ac_{id} = call ptr @sp_array_deep_copy(ptr %ah_{id}, ptr {inner_thunk})"
+                );
+                let _ = writeln!(body, "  store ptr %ac_{id}, ptr {dst_ptr}");
+                Ok(())
+            }
+            _ => {
+                let mem_ty = llvm_mem_type(program, type_id)?;
+                let id = *temp_idx;
+                *temp_idx += 1;
+                if type_needs_rc_retain(program, type_id) {
+                    let td_sym = self.intern(program, type_id, strings)?;
+                    let _ = writeln!(
+                        body,
+                        "  %rfpp_{id} = getelementptr inbounds {TYPE_DESC_LLVM_TYPE}, ptr {td_sym}, i32 0, i32 2"
+                    );
+                    let _ = writeln!(body, "  %rfp_{id} = load ptr, ptr %rfpp_{id}");
+                    let _ = writeln!(body, "  call void %rfp_{id}(ptr {src_ptr})");
+                }
+                let _ = writeln!(body, "  %v_{id} = load {mem_ty}, ptr {src_ptr}");
+                let _ = writeln!(body, "  store {mem_ty} %v_{id}, ptr {dst_ptr}");
+                Ok(())
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_deep_copy_struct_elem(
+        &mut self,
+        program: &MirProgram,
+        type_id: TypeId,
+        def_id: TypeDefId,
+        src_ptr: &str,
+        dst_ptr: &str,
+        temp_idx: &mut u32,
+        body: &mut String,
+        strings: &mut StringPool,
+    ) -> Result<(), LlvmCodegenError> {
+        let sdef = lookup_struct_def(program, def_id)?;
+        let TypeDefKind::Struct {
+            fields, copy_hook, ..
+        } = &sdef.kind
+        else {
+            unreachable!();
+        };
+        if let Some(copy_fid) = copy_hook {
+            let copy_func = program
+                .functions
+                .iter()
+                .find(|f| f.id == *copy_fid)
+                .ok_or_else(|| {
+                    LlvmCodegenError::InvalidMirRef(format!("invalid copy_hook FuncId {copy_fid}"))
+                })?;
+            let sym = func_symbol(copy_func);
+            let mem_ty = llvm_mem_type(program, type_id)?;
+            let id = *temp_idx;
+            *temp_idx += 1;
+            let _ = writeln!(body, "  %sc_{id} = call {mem_ty} {sym}(ptr {src_ptr})");
+            let _ = writeln!(body, "  store {mem_ty} %sc_{id}, ptr {dst_ptr}");
+            return Ok(());
+        }
+        let struct_ty = llvm_mem_type(program, type_id)?;
+        let fields_cloned = fields.clone();
+        for (fidx, field) in fields_cloned.iter().enumerate() {
+            let id = *temp_idx;
+            *temp_idx += 1;
+            let fs = format!("%fs_{id}");
+            let fd = format!("%fd_{id}");
+            let _ = writeln!(
+                body,
+                "  {fs} = getelementptr inbounds {struct_ty}, ptr {src_ptr}, i32 0, i32 {fidx}"
+            );
+            let _ = writeln!(
+                body,
+                "  {fd} = getelementptr inbounds {struct_ty}, ptr {dst_ptr}, i32 0, i32 {fidx}"
+            );
+            self.emit_deep_copy_elem_body(
+                program,
+                field.type_id,
+                &fs,
+                &fd,
+                temp_idx,
+                body,
+                strings,
+            )?;
+        }
+        Ok(())
+    }
 }

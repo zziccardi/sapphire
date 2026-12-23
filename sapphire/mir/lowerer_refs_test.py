@@ -21,10 +21,14 @@ class LowererRefsTest(unittest.TestCase):
       }
     }
 
+    func make_box(): Ref<Boxed> {
+      return Ref(Boxed { val = 6 });
+    }
+
     func exercise(): int {
       var r = Ref(Boxed { val = 10 });
       let r2 = copy r;
-      let d = r2.doubled();
+      let d = r2.doubled() + make_box().doubled();
       let s1 = SharedRef(move r);
       let s2 = s1.share();
       let w = s1.downgrade();

@@ -75,6 +75,22 @@ impl FunctionCodegen<'_> {
                 ));
                 Ok(result)
             }
+            MirType::Proto { .. } => {
+                let result = self.next_temp("pcmp");
+                let predicate = match bin_op {
+                    BinOp::Eq => "eq",
+                    BinOp::Ne => "ne",
+                    other => {
+                        return Err(LlvmCodegenError::UnsupportedConstruct(format!(
+                            "Unsupported proto binary op {other:?}"
+                        )));
+                    }
+                };
+                self.emit_line(format_args!(
+                    "  {result} = icmp {predicate} ptr {lhs}, {rhs}"
+                ));
+                Ok(result)
+            }
             other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
                 "Unsupported binary op {bin_op:?} on {other:?}"
             ))),

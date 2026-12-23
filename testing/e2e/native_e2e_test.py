@@ -228,7 +228,7 @@ PHASE_4_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
 ]
 
 # Phase 5 unlocked E2E fixtures: closures/HOFs (5A), smart refs (5B), and
-# arenas/protos (5C).
+# arenas/protos/deep explicit_copy (5C).
 PHASE_5_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
   ("closures_test.sp", None),
   ("collections_hof_and_methods_test.sp", None),
@@ -238,6 +238,7 @@ PHASE_5_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
       "test_constant_index_pairwise_mut",
       "test_escaping_closure_copyable_captures",
       "test_readonly_global_and_method_with_hof",
+      "test_same_scope_destructorless_arena_order",
     },
   ),
   ("ownership_and_move_test.sp", None),
@@ -249,23 +250,18 @@ PHASE_5_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
       "test_shared_from_move",
     },
   ),
+  ("soundness_interactions_test.sp", None),
+  ("prototypes_inheritance_and_cow_test.sp", None),
+  ("explicit_copy_test.sp", None),
+  ("raii_and_cleanup_test.sp", None),
   (
-    "soundness_interactions_test.sp",
+    "prototypes_test.sp",
     {
-      "test_loop_reinit_and_conditional_move_drop_flags",
-      "test_shared_weak_ref_upgrade_in_closure",
-    },
-  ),
-  (
-    "prototypes_inheritance_and_cow_test.sp",
-    {
-      "test_smart_refs_on_primitives_collections_and_colliding_fields",
-    },
-  ),
-  (
-    "explicit_copy_test.sp",
-    {
-      "test_explicit_copy_ref_deep_independence",
+      "test_proto_delegation",
+      "test_proto_shadowing",
+      "test_live_proto_mutation",
+      "test_nested_struct_cow_isolation",
+      "test_proto_static_factory_and_clone",
     },
   ),
 ]

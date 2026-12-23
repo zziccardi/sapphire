@@ -328,10 +328,11 @@ class MirLowererStructsTest(unittest.TestCase):
     self.assertIn("Full.__init__", text)
     self.assertIn("copy ", text)
 
-  def test_proto_rejected_and_imported_static_struct_const(self) -> None:
+  def test_trait_rejected_and_imported_static_struct_const(self) -> None:
     with self.assertRaises(MirLoweringError):
       lower_source(
-        "proto P { var x: int = 1; }\nfunc main(): int { return 0; }"
+        "trait T { func f(): int; }\n"
+        "func run(t: T): int { return t.f(); }\n"
       )
 
     with tempfile.TemporaryDirectory() as tmp:

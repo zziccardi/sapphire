@@ -41,6 +41,7 @@ from sapphire.parser.gen.SapphireParser import SapphireParser
 from sapphire.semantics.semantic_context import SemanticContext
 from sapphire.semantics.symbol_table import VariableSymbol
 from sapphire.semantics.type_checker import SemanticError, TypeChecker
+from sapphire.semantics.types import ArenaType as SemaArenaType
 from sapphire.semantics.types import ArrayType as SemaArrayType
 from sapphire.semantics.types import EnumType as SemaEnumType
 from sapphire.semantics.types import FunctionType as SemaFunctionType
@@ -56,6 +57,7 @@ from sapphire.semantics.types import StructType as SemaStructType
 from sapphire.semantics.types import Type as SemaType
 from sapphire.semantics.types import WeakRefType as SemaWeakRefType
 
+from .lowerer_arenas import _MirArenasLoweringMixin
 from .lowerer_calls import _MirCallsLoweringMixin
 from .lowerer_closures import _MirClosuresLoweringMixin
 from .lowerer_collections import _MirCollectionsLoweringMixin
@@ -80,6 +82,7 @@ from .lowerer_strings import _MirStringsLoweringMixin
 from .lowerer_structs import _is_stdlib_file, _MirStructsLoweringMixin, _qualify
 from .schema import (
   AggregateRvalue,
+  ArenaType,
   ArrayType,
   AssignStmt,
   BorrowType,
@@ -172,6 +175,7 @@ class _MirLowerer(
   _MirCallsLoweringMixin,
   _MirClosuresLoweringMixin,
   _MirRefsLoweringMixin,
+  _MirArenasLoweringMixin,
   _MirCollectionsLoweringMixin,
   _MirMapsLoweringMixin,
   _MirStdlibLoweringMixin,
@@ -329,6 +333,17 @@ class _MirLowerer(
       worklist.extend(ref for ref in refs if ref not in reachable)
     return reachable
 
+  def _intern_primitive_type(self, name: str) -> TypeId | None:
+    """Maps a primitive semantic type name to its interned `TypeId`."""
+    prim_map = {
+      "int": self._interner.int_id,
+      "float": self._interner.float_id,
+      "bool": self._interner.bool_id,
+      "void": self._interner.void_id,
+      "none": self._interner.void_id,
+    }
+    return prim_map.get(name)
+
   @override
   def _intern_sema_type(
     self, sema_type: SemaType | None, node: ASTNode | None = None
@@ -336,14 +351,9 @@ class _MirLowerer(
     if sema_type is None or isinstance(sema_type, SemaNoneType):
       return self._interner.void_id
     if isinstance(sema_type, SemaPrimitiveType):
-      if sema_type.name == "int":
-        return self._interner.int_id
-      if sema_type.name == "float":
-        return self._interner.float_id
-      if sema_type.name == "bool":
-        return self._interner.bool_id
-      if sema_type.name in ("void", "none"):
-        return self._interner.void_id
+      prim_tid = self._intern_primitive_type(sema_type.name)
+      if prim_tid is not None:
+        return prim_tid
     if isinstance(sema_type, SemaStringType):
       return self._interner.string_id()
     if isinstance(sema_type, SemaEnumType):
@@ -373,6 +383,8 @@ class _MirLowerer(
     if isinstance(sema_type, SemaSharedRefType):
       inner_tid = self._intern_sema_type(sema_type.inner_type, node)
       return self._interner.intern(SharedRefType(inner=inner_tid))
+    if isinstance(sema_type, SemaArenaType):
+      return self._interner.intern(ArenaType())
     if isinstance(sema_type, SemaWeakRefType):
       inner_tid = self._intern_sema_type(sema_type.inner_type, node)
       return self._interner.intern(WeakRefType(inner=inner_tid))
@@ -575,6 +587,7 @@ class _MirLowerer(
         RefType,
         SharedRefType,
         WeakRefType,
+        ArenaType,
       ),
     ):
       return True

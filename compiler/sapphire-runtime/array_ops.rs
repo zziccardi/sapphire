@@ -499,3 +499,37 @@ pub unsafe extern "C" fn sp_string_split(
         )
     }
 }
+
+/// Element deep-copy callback invoked by `sp_array_deep_copy`.
+pub type SpCopyElemFn = unsafe extern "C" fn(*const u8, *mut u8);
+
+/// Allocates a new array by invoking `copy_fn(src_elem, dst_elem)` per element.
+///
+/// # Safety
+/// `src` must point to a live `SpArrayHeader` and `copy_fn` must initialize `dst_elem`.
+#[no_mangle]
+pub unsafe extern "C" fn sp_array_deep_copy(
+    src: *const SpArrayHeader,
+    copy_fn: SpCopyElemFn,
+) -> *mut SpArrayHeader {
+    assert!(!src.is_null(), "sp_array_deep_copy: null array");
+    // SAFETY: `src` is a live `SpArrayHeader` with valid `desc`.
+    unsafe {
+        let src_ref = &*src;
+        let len = u64_to_usize(src_ref.len);
+        let dst = sp_array_new(src_ref.desc, src_ref.len);
+        let dst_ref = &mut *dst;
+        let stride = (*src_ref.desc).stride();
+        for idx in 0..len {
+            let src_el = elem_ptr_const(src_ref, idx);
+            let dst_el = if stride == 0 {
+                ptr::NonNull::<u8>::dangling().as_ptr()
+            } else {
+                dst_ref.data.add(idx * stride)
+            };
+            copy_fn(src_el, dst_el);
+        }
+        dst_ref.len = src_ref.len;
+        dst
+    }
+}

@@ -19,6 +19,7 @@ from sapphire.parser.ast import (
   IndexExprNode,
   LiteralNode,
   MatchExprNode,
+  MemberAccessNode,
   ReturnNode,
   VarDeclNode,
   WhileNode,
@@ -118,6 +119,13 @@ class _MirStmtLoweringMixin:
     def _try_resolve_mut_lvalue(
       self, fb: _FunctionBuilder, expr: ASTNode
     ) -> tuple[Lvalue, TypeId] | None: ...
+    def _try_lower_proto_field_assign(
+      self,
+      fb: _FunctionBuilder,
+      target: MemberAccessNode,
+      rhs_expr: ASTNode,
+      span: MirSpan,
+    ) -> bool: ...
     def _try_lower_collection_get_mut_unwrap(
       self,
       fb: _FunctionBuilder,
@@ -445,6 +453,14 @@ class _MirStmtLoweringMixin:
   ) -> None:
     if stmt.op == "=" and isinstance(stmt.targets[0], IndexExprNode):
       self._lower_index_assign(fb, stmt.targets[0], stmt.exprs[0], span)
+      return
+    if (
+      stmt.op == "="
+      and isinstance(stmt.targets[0], MemberAccessNode)
+      and self._try_lower_proto_field_assign(
+        fb, stmt.targets[0], stmt.exprs[0], span
+      )
+    ):
       return
     lv, target_tid = self._resolve_target_lvalue(fb, stmt.targets[0])
     rhs_expr = stmt.exprs[0]

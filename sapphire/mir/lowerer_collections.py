@@ -109,6 +109,9 @@ class _MirCollectionsLoweringMixin:
     def _try_resolve_lvalue(
       self, fb: _FunctionBuilder, expr: ASTNode
     ) -> tuple[Lvalue, TypeId] | None: ...
+    def _try_resolve_mut_lvalue(
+      self, fb: _FunctionBuilder, expr: ASTNode
+    ) -> tuple[Lvalue, TypeId] | None: ...
     def _borrow_operand(
       self,
       fb: _FunctionBuilder,
@@ -305,7 +308,7 @@ class _MirCollectionsLoweringMixin:
   ) -> tuple[Lvalue, TypeId]:
     """Resolves `container[idx]` as a mutable lvalue (CoW-unique + checked)."""
     span = self._span(expr)
-    resolved = self._try_resolve_lvalue(fb, expr.array)
+    resolved = self._try_resolve_mut_lvalue(fb, expr.array)
     if resolved is None:
       raise self._error("Cannot mutably index a temporary collection", expr)
     base_lv, base_tid = resolved
@@ -376,10 +379,10 @@ class _MirCollectionsLoweringMixin:
     span: MirSpan,
   ) -> None:
     """Lowers `arr[i] = rhs` or `m[k] = rhs` directly."""
-    resolved = self._try_resolve_lvalue(fb, target.array)
+    resolved = self._try_resolve_mut_lvalue(fb, target.array)
     if resolved is None:
       raise self._error("Cannot assign into a temporary collection", target)
-    base_lv, base_tid = resolved
+    base_lv, base_tid = self._unwrap_smart_ref_lvalue(*resolved)
     base_t = self._interner.get(base_tid)
 
     if isinstance(base_t, FixedArrayType):

@@ -122,6 +122,7 @@ fn type_needs_drop_inner(
         | MirType::Array { .. }
         | MirType::Map { .. }
         | MirType::Function { .. }
+        | MirType::Arena
         | MirType::Ref { .. }
         | MirType::SharedRef { .. }
         | MirType::WeakRef { .. } => true,
@@ -308,6 +309,12 @@ impl FunctionCodegen<'_> {
                 self.emit_line(format_args!(
                     "  call void @sp_closure_env_release(ptr {env_ptr})"
                 ));
+                Ok(())
+            }
+            MirType::Arena => {
+                let handle = self.next_temp("darena");
+                self.emit_line(format_args!("  {handle} = load ptr, ptr {ptr}"));
+                self.emit_line(format_args!("  call void @sp_arena_drop(ptr {handle})"));
                 Ok(())
             }
             MirType::Ref { .. } => {

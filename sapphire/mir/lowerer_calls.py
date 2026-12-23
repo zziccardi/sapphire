@@ -26,6 +26,7 @@ from sapphire.parser.ast import (
   MemberAccessNode,
 )
 from sapphire.semantics.symbol_table import ModuleType as SemaModuleType
+from sapphire.semantics.types import ArenaType as SemaArenaType
 from sapphire.semantics.types import ArrayType as SemaArrayType
 from sapphire.semantics.types import EnumType as SemaEnumType
 from sapphire.semantics.types import MapType as SemaMapType
@@ -68,6 +69,7 @@ from .schema import (
   MoveOperand,
   NormalFunc,
   Operand,
+  ProtoType,
   ReturnTerm,
   StructType,
   TypeDefId,
@@ -274,35 +276,67 @@ class _MirCallsLoweringMixin:
       dest_lvalue: Lvalue | None,
       span: MirSpan,
     ) -> tuple[Operand, TypeId]: ...
+    def _lower_arena_init(
+      self,
+      fb: _FunctionBuilder,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_arena_reset(
+      self,
+      fb: _FunctionBuilder,
+      receiver: ASTNode,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _emit_proto_field_ptr(
+      self,
+      fb: _FunctionBuilder,
+      proto_lv: Lvalue,
+      info: _StructInfo,
+      field_idx: int,
+      *,
+      mutable: bool,
+      span: MirSpan,
+    ) -> tuple[Lvalue, TypeId]: ...
+    def _lower_proto_get_parent(
+      self, fb: _FunctionBuilder, expr: MemberAccessNode, span: MirSpan
+    ) -> tuple[Operand, TypeId]: ...
+
+  def _resolve_ident_lvalue(
+    self, fb: _FunctionBuilder, expr: IdentifierNode
+  ) -> tuple[Lvalue, TypeId] | None:
+    """Resolves a local variable, captured env field, or module global."""
+    lid = fb.lookup_local(expr.name)
+    if lid is not None:
+      ltid = fb.locals[lid].type_id
+      lt = self._interner.get(ltid)
+      if isinstance(lt, BorrowType):
+        # Auto-dereference `borrow` / `borrow var` params and local borrows so
+        # downstream projections address the underlying pointee slot directly.
+        return Lvalue(local=lid, projections=(DerefProj(),)), lt.inner
+      return Lvalue(local=lid), ltid
+    captured = fb.captured_env_fields.get(expr.name)
+    if captured is not None:
+      field_idx, field_tid, is_borrow = captured
+      if is_borrow:
+        field_t = self._interner.get(field_tid)
+        assert isinstance(field_t, BorrowType)
+        projs = (DerefProj(), FieldProj(index=field_idx), DerefProj())
+        return Lvalue(local=1, projections=projs), field_t.inner
+      projs_val = (DerefProj(), FieldProj(index=field_idx))
+      return Lvalue(local=1, projections=projs_val), field_tid
+    glob = self._global_by_key.get((self._current_module_key, expr.name))
+    if glob is not None:
+      return Lvalue(local=0, global_id=glob[0]), glob[1]
+    return None
 
   def _try_resolve_lvalue(
     self, fb: _FunctionBuilder, expr: ASTNode
   ) -> tuple[Lvalue, TypeId] | None:
     """Resolves locals, globals, borrows, fixed indices, and struct fields."""
     if isinstance(expr, IdentifierNode):
-      lid = fb.lookup_local(expr.name)
-      if lid is not None:
-        ltid = fb.locals[lid].type_id
-        lt = self._interner.get(ltid)
-        if isinstance(lt, BorrowType):
-          # Auto-dereference `borrow` / `borrow var` params and local borrows so
-          # downstream projections address the underlying pointee slot directly.
-          return Lvalue(local=lid, projections=(DerefProj(),)), lt.inner
-        return Lvalue(local=lid), ltid
-      captured = fb.captured_env_fields.get(expr.name)
-      if captured is not None:
-        field_idx, field_tid, is_borrow = captured
-        if is_borrow:
-          field_t = self._interner.get(field_tid)
-          assert isinstance(field_t, BorrowType)
-          projs = (DerefProj(), FieldProj(index=field_idx), DerefProj())
-          return Lvalue(local=1, projections=projs), field_t.inner
-        projs_val = (DerefProj(), FieldProj(index=field_idx))
-        return Lvalue(local=1, projections=projs_val), field_tid
-      glob = self._global_by_key.get((self._current_module_key, expr.name))
-      if glob is not None:
-        return Lvalue(local=0, global_id=glob[0]), glob[1]
-      return None
+      return self._resolve_ident_lvalue(fb, expr)
 
     if isinstance(expr, IndexExprNode):
       base = self._try_resolve_lvalue(fb, expr.array)
@@ -338,6 +372,16 @@ class _MirCallsLoweringMixin:
         return None
       base_lv, base_tid = self._unwrap_smart_ref_lvalue(*base)
       base_mir_t = self._interner.get(base_tid)
+      if isinstance(base_mir_t, ProtoType):
+        if expr.member == "__proto__":
+          return None
+        info = self._struct_by_def_id[base_mir_t.def_id]
+        field_idx = info.field_index.get(expr.member)
+        if field_idx is None:
+          return None
+        return self._emit_proto_field_ptr(
+          fb, base_lv, info, field_idx, mutable=False, span=self._span(expr)
+        )
       if not isinstance(base_mir_t, StructType):
         return None
       info = self._struct_by_def_id[base_mir_t.def_id]
@@ -367,6 +411,18 @@ class _MirCallsLoweringMixin:
         if base is not None:
           base_lv, base_tid = self._unwrap_smart_ref_lvalue(*base)
           base_mir_t = self._interner.get(base_tid)
+          if isinstance(base_mir_t, ProtoType):
+            info = self._struct_by_def_id[base_mir_t.def_id]
+            field_idx = info.field_index.get(expr.member)
+            if field_idx is not None:
+              return self._emit_proto_field_ptr(
+                fb,
+                base_lv,
+                info,
+                field_idx,
+                mutable=True,
+                span=self._span(expr),
+              )
           if isinstance(base_mir_t, StructType):
             info = self._struct_by_def_id[base_mir_t.def_id]
             field_idx = info.field_index.get(expr.member)
@@ -531,7 +587,15 @@ class _MirCallsLoweringMixin:
           op, actual_tid = self._lower_expr(fb, sc_expr, expected_tid=sc_tid)
           return self._coerce_operand(fb, op, actual_tid, sc_tid, span)
 
-    # Addressable lvalue chain (struct field or `mod.GLOBAL`).
+    # Prototype parent link (`p.__proto__`).
+    if (
+      isinstance(recv_t, SemaStructType)
+      and recv_t.is_prototype
+      and expr.member == "__proto__"
+    ):
+      return self._lower_proto_get_parent(fb, expr, span)
+
+    # Addressable lvalue chain (struct/proto field or `mod.GLOBAL`).
     resolved = self._try_resolve_lvalue(fb, expr)
     if resolved is not None:
       lv, tid = resolved
@@ -554,6 +618,11 @@ class _MirCallsLoweringMixin:
             lvalue=Lvalue(local=tmp), rvalue=UseRvalue(recv_op), span=span
           )
         )
+        if recv_t.is_prototype:
+          flv, ftid = self._emit_proto_field_ptr(
+            fb, Lvalue(local=tmp), info, field_idx, mutable=False, span=span
+          )
+          return CopyOperand(flv), ftid
         return (
           CopyOperand(Lvalue(local=tmp, projections=(FieldProj(field_idx),))),
           info.field_types[expr.member],
@@ -854,6 +923,38 @@ class _MirCallsLoweringMixin:
         )
     return None
 
+  def _try_lower_builtin_receiver_call(
+    self,
+    fb: _FunctionBuilder,
+    call: CallNode,
+    callee: MemberAccessNode,
+    recv_t: SemaType | None,
+    dest_lvalue: Lvalue | None,
+    span: MirSpan,
+  ) -> tuple[Operand, TypeId] | None:
+    """Dispatches String, collection, Enum, Arena, and smart-ref calls."""
+    if (
+      isinstance(callee.receiver, IdentifierNode)
+      and callee.receiver.name == "String"
+      and callee.member == "from"
+    ):
+      return self._lower_string_from_call(fb, call, dest_lvalue, span)
+    if isinstance(recv_t, SemaStringType):
+      return self._lower_string_method(fb, call, callee, dest_lvalue, span)
+    if isinstance(recv_t, (SemaArrayType, SemaMapType)):
+      return self._lower_collection_member_call(
+        fb, call, callee, recv_t, dest_lvalue, span
+      )
+    if isinstance(recv_t, SemaEnumType) and callee.member == "from":
+      return self._lower_enum_from_call(fb, call, recv_t, dest_lvalue, span)
+    if isinstance(recv_t, SemaArenaType) and callee.member == "reset":
+      return self._lower_arena_reset(fb, callee.receiver, dest_lvalue, span)
+    if isinstance(recv_t, (SemaRefType, SemaSharedRefType, SemaWeakRefType)):
+      return self._lower_smart_ref_member_call(
+        fb, call, callee, recv_t, dest_lvalue, span
+      )
+    return None
+
   def _lower_member_call(
     self,
     fb: _FunctionBuilder,
@@ -892,29 +993,11 @@ class _MirCallsLoweringMixin:
       if mod_res is not None:
         return mod_res
 
-    # `String.from(val)` static conversion and `String.*` instance methods.
-    if (
-      isinstance(callee.receiver, IdentifierNode)
-      and callee.receiver.name == "String"
-      and callee.member == "from"
-    ):
-      return self._lower_string_from_call(fb, call, dest_lvalue, span)
-    if isinstance(recv_t, SemaStringType):
-      return self._lower_string_method(fb, call, callee, dest_lvalue, span)
-
-    if isinstance(recv_t, (SemaArrayType, SemaMapType)):
-      return self._lower_collection_member_call(
-        fb, call, callee, recv_t, dest_lvalue, span
-      )
-
-    # `EnumName.from(val)` fallible enum parsing.
-    if isinstance(recv_t, SemaEnumType) and callee.member == "from":
-      return self._lower_enum_from_call(fb, call, recv_t, dest_lvalue, span)
-
-    if isinstance(recv_t, (SemaRefType, SemaSharedRefType, SemaWeakRefType)):
-      return self._lower_smart_ref_member_call(
-        fb, call, callee, recv_t, dest_lvalue, span
-      )
+    builtin_res = self._try_lower_builtin_receiver_call(
+      fb, call, callee, recv_t, dest_lvalue, span
+    )
+    if builtin_res is not None:
+      return builtin_res
 
     # Struct static/instance method call, or indirect call on a closure field.
     if isinstance(recv_t, SemaStructType):
@@ -931,7 +1014,7 @@ class _MirCallsLoweringMixin:
       )
 
     raise self._error(
-      f"Method call '.{callee.member}()' is not supported in Phase 5B", call
+      f"Method call '.{callee.member}()' is not supported in Phase 5C", call
     )
 
   def _lower_call_2a(
@@ -954,6 +1037,8 @@ class _MirCallsLoweringMixin:
       return self._lower_assert(fb, call)
     if callee_name == "print":
       return self._lower_print_call(fb, call, span)
+    if callee_name == "Arena":
+      return self._lower_arena_init(fb, dest_lvalue, span)
     if callee_name in ("Ref", "SharedRef"):
       return self._lower_ref_constructor_call(
         fb, call, callee_name, dest_lvalue, span
