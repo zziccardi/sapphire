@@ -159,6 +159,10 @@ pipenv run sapphire samples/overview.sp -t lua
 
 * Whenever `/plan` is used, always generate the plan as an artifact rather than
   outputting it only inline in chat.
+* When updating an existing user-facing artifact (such as a plan or design doc),
+  republish it via `write_to_file` (`Overwrite=true` with `ArtifactMetadata`)
+  rather than only editing it in place with `replace_file_content`, so the UI
+  artifact viewer refreshes to show the latest revision.
 * Before finalizing a plan or cutting a new branch, pull/sync from `main` (when
   the working tree is clean) so file counts, baselines, and affected paths
   reflect upstream.
