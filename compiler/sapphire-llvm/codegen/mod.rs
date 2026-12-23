@@ -4,6 +4,7 @@ mod collections;
 pub(crate) mod drops;
 mod ops;
 mod optionals;
+mod stdlib;
 mod strings;
 mod terminator;
 
@@ -645,3 +646,7 @@ mod strings_tests;
 #[cfg(test)]
 #[path = "../codegen_collections_test.rs"]
 mod collections_tests;
+
+#[cfg(test)]
+#[path = "../codegen_stdlib_test.rs"]
+mod stdlib_tests;

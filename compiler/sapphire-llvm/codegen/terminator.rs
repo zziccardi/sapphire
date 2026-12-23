@@ -152,6 +152,9 @@ impl FunctionCodegen<'_> {
         if self.try_emit_collection_intrinsic(name, args, dest, next_block)? {
             return Ok(());
         }
+        if self.try_emit_stdlib_intrinsic(name, args, dest, next_block)? {
+            return Ok(());
+        }
         if name == "StdMath.abs" {
             let arg = args.first().ok_or_else(|| {
                 LlvmCodegenError::InvalidMirRef("StdMath.abs expects 1 argument".to_string())

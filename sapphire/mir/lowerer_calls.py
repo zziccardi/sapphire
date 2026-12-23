@@ -59,7 +59,6 @@ from .schema import (
   FuncId,
   GlobalId,
   IndexProj,
-  IntrinsicCallee,
   Lvalue,
   MirFunction,
   MirSpan,
@@ -75,11 +74,6 @@ from .schema import (
 
 if TYPE_CHECKING:
   from sapphire.semantics.semantic_context import SemanticContext
-
-_STD_MATH_ABS_NAMES: frozenset[str] = frozenset(
-  {"abs", "abs__int", "abs__float"}
-)
-
 
 class _MirCallsLoweringMixin:
   """Lowers lvalues, borrows, member access, calls, and `init_globals`."""
@@ -240,6 +234,15 @@ class _MirCallsLoweringMixin:
       dest_lvalue: Lvalue | None,
       span: MirSpan,
     ) -> tuple[Operand, TypeId]: ...
+    def _lower_stdlib_call(
+      self,
+      fb: _FunctionBuilder,
+      mod_path: str,
+      member_name: str,
+      call: CallNode,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId] | None: ...
 
   def _try_resolve_lvalue(
     self, fb: _FunctionBuilder, expr: ASTNode
@@ -676,37 +679,6 @@ class _MirCallsLoweringMixin:
     )
     return out_op, info.type_id
 
-  def _lower_std_math_call(
-    self,
-    fb: _FunctionBuilder,
-    call: CallNode,
-    member_name: str,
-    dest_lvalue: Lvalue | None,
-    span: MirSpan,
-  ) -> tuple[Operand, TypeId]:
-    if member_name not in _STD_MATH_ABS_NAMES:
-      raise self._error(
-        f"std.math.{member_name} is scheduled for Phase 3/4", call
-      )
-    ret_tid = self._intern_sema_type(self._ctx.get_type(call), call)
-    arg_op = self._materialize_arg(fb, call.arguments[0].expr, ret_tid, span)
-    dest = dest_lvalue
-    if dest is None:
-      dest_loc = fb.alloc_local(ret_tid, mutable=True, span=span)
-      dest = Lvalue(local=dest_loc)
-    next_bb = fb.new_block()
-    fb.terminate(
-      CallTerm(
-        callee=IntrinsicCallee(name="StdMath.abs"),
-        args=(arg_op,),
-        dest=dest,
-        next_block=next_bb,
-        span=span,
-      )
-    )
-    fb.switch_to(next_bb)
-    return CopyOperand(dest), ret_tid
-
   def _lower_ancestor_call(
     self,
     fb: _FunctionBuilder,
@@ -820,15 +792,12 @@ class _MirCallsLoweringMixin:
     dest_lvalue: Lvalue | None,
     span: MirSpan,
   ) -> tuple[Operand, TypeId] | None:
-    """Lowers module-qualified calls (`std.math.*`, user modules, etc.)."""
-    if recv_t.path == "std.math":
-      return self._lower_std_math_call(
-        fb, call, callee.member, dest_lvalue, span
-      )
-    if recv_t.path == "std.testing" and callee.member.startswith(
-      "assert_not_none"
-    ):
-      return self._lower_assert_not_none_call(fb, call, dest_lvalue, span)
+    """Lowers module-qualified calls (`std.*`, user modules, etc.)."""
+    std_res = self._lower_stdlib_call(
+      fb, recv_t.path, callee.member, call, dest_lvalue, span
+    )
+    if std_res is not None:
+      return std_res
     mod_key = self._module_key_for_module_type(recv_t, callee.receiver)
     if mod_key is not None:
       mod_entry = self._func_by_key.get((mod_key, callee.member))

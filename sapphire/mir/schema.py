@@ -154,6 +154,7 @@ KNOWN_INTRINSICS: frozenset[str] = frozenset(
     "StdOs.args",
     "StdOs.get_env",
     "StdOs.set_env",
+    "StdOs.exit",
     "StdTime.now",
     "StdTime.sleep",
     "StdUtf8.size",

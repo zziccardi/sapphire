@@ -212,6 +212,17 @@ PHASE_4_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
       "test_map_keys_values_clear_and_for_var",
     },
   ),
+  ("math_test.sp", None),
+  ("std_fs_test.sp", None),
+  ("std_os_test.sp", None),
+  ("std_time_test.sp", None),
+  ("std_utf8_test.sp", None),
+  (
+    "std_testing_assertions_test.sp",
+    {
+      "test_standalone_none_and_almost_eq",
+    },
+  ),
 ]
 
 

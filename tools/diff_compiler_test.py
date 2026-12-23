@@ -47,6 +47,14 @@ class DiffCompilerPhase0Test(unittest.TestCase):
     self.assertEqual(code, 0, msg=err.getvalue())
     self.assertIn("Phase 3 Python <-> Rust MIR parity passed", out.getvalue())
 
+  def test_cli_main_returns_zero_on_phase_4(self) -> None:
+    out = io.StringIO()
+    err = io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+      code = diff_compiler.main(["--phase", "4"])
+    self.assertEqual(code, 0, msg=err.getvalue())
+    self.assertIn("Phase 4 Python <-> Rust MIR parity passed", out.getvalue())
+
   def test_invalid_fixture_flagged_when_expected_valid(self) -> None:
     native_bin = diff_compiler.resolve_native_binary()
     bad_as_valid = diff_compiler.ParityFixture(

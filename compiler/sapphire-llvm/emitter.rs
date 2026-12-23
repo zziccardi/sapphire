@@ -399,6 +399,8 @@ fn emit_runtime_decls(out: &mut String, pool: &mut StringPool) {
     out.push_str("declare void @sp_test_print_json_string(ptr, ptr)\n");
     // `sapphire-runtime` C-ABI CoW Array, Map & TypeDesc helpers (Phase 4B).
     emit_collection_runtime_decls(out);
+    // `sapphire-runtime` C-ABI std.{math, fs, os, time, utf8, testing} (Phase 4C).
+    emit_stdlib_runtime_decls(out);
     out.push('\n');
     let _ = writeln!(out, "define internal void @sp_panic(ptr %msg) noreturn {{");
     out.push_str("entry:\n");
@@ -409,6 +411,39 @@ fn emit_runtime_decls(out: &mut String, pool: &mut StringPool) {
     out.push_str("  call void @exit(i32 1)\n");
     out.push_str("  unreachable\n");
     out.push_str("}\n\n");
+}
+
+fn emit_stdlib_runtime_decls(out: &mut String) {
+    out.push_str(concat!(
+        "declare i64 @sp_math_abs_int(i64)\n",
+        "declare double @sp_math_abs_float(double)\n",
+        "declare i64 @sp_math_min_int(i64, i64)\n",
+        "declare double @sp_math_min_float(double, double)\n",
+        "declare i64 @sp_math_max_int(i64, i64)\n",
+        "declare double @sp_math_max_float(double, double)\n",
+        "declare i1 @sp_math_sqrt(double, ptr)\n",
+        "declare i1 @sp_math_safe_div_int(i64, i64, ptr)\n",
+        "declare i1 @sp_math_safe_div_float(double, double, ptr)\n",
+        "declare i1 @sp_math_log(double, i1, double, ptr)\n",
+        "declare double @sp_math_pow(double, double)\n",
+        "declare i64 @sp_math_ceil(double)\n",
+        "declare i64 @sp_math_floor(double)\n",
+        "declare ptr @sp_fs_read_file(ptr)\n",
+        "declare i1 @sp_fs_write_file(ptr, ptr)\n",
+        "declare i1 @sp_fs_remove_file(ptr)\n",
+        "declare i1 @sp_fs_exists(ptr)\n",
+        "declare void @sp_os_set_args(i32, ptr)\n",
+        "declare ptr @sp_os_args()\n",
+        "declare ptr @sp_os_get_env(ptr)\n",
+        "declare void @sp_os_set_env(ptr, ptr)\n",
+        "declare void @sp_os_exit(i64) noreturn\n",
+        "declare double @sp_time_now()\n",
+        "declare void @sp_time_sleep(double)\n",
+        "declare i1 @sp_utf8_size(ptr, ptr)\n",
+        "declare i1 @sp_utf8_offset(ptr, i64, i1, i64, ptr)\n",
+        "declare ptr @sp_utf8_sub(ptr, i64, i1, i64)\n",
+        "declare void @sp_testing_fail(ptr) noreturn\n",
+    ));
 }
 
 fn emit_collection_runtime_decls(out: &mut String) {

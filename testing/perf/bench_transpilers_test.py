@@ -280,7 +280,8 @@ class TestBenchTranspilersMarkdown(unittest.TestCase):
     with tempfile.TemporaryDirectory() as tmp:
       sp_path = Path(tmp) / "unsupported.sp"
       sp_path.write_text(
-        'func run_bench(): int { let s = "hi"; return s.size(); }\n',
+        "proto Foo { var x: int = 1; }\n"
+        "func run_bench(): int { return 0; }\n",
         encoding="utf-8",
       )
       out = run_native_bench(

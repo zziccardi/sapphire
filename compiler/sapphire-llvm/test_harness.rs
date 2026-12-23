@@ -74,7 +74,8 @@ pub(crate) fn emit_entry_main(
             ))
         })?;
 
-    out.push_str("define i32 @main() {\nentry:\n");
+    out.push_str("define i32 @main(i32 %argc, ptr %argv) {\nentry:\n");
+    out.push_str("  call void @sp_os_set_args(i32 %argc, ptr %argv)\n");
     emit_init_globals_call(program, out)?;
     match return_type {
         MirType::Void => {
@@ -106,6 +107,7 @@ fn emit_harness_preamble(
     // `%count_slot` tracks how many tests have already printed so subsequent
     // entries emit a leading `, ` even when `argv[1]` filters out earlier tests.
     out.push_str("define i32 @main(i32 %argc, ptr %argv) {\nentry:\n");
+    out.push_str("  call void @sp_os_set_args(i32 %argc, ptr %argv)\n");
     emit_init_globals_call(program, out)?;
     out.push_str("  %count_slot = alloca i32\n");
     out.push_str("  store i32 0, ptr %count_slot\n");

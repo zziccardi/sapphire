@@ -143,6 +143,59 @@ class MirCollectionsLowererTest(unittest.TestCase):
     self.assertIn("@intrinsic(Map.clear)", text)
     self.assertIn("@intrinsic(Array.elem_ptr_mut)", text)
 
+  def test_collection_mut_indexing_inequality_optional_chaining_and_borrows(
+    self,
+  ):
+    """Covers mutable index borrows, !=, fixed-array helpers, and ?."""
+    source = """
+      struct Box {
+        var value: int;
+      }
+
+      impl Box {
+        var func bump(delta: int) {
+          self.value += delta;
+        }
+      }
+
+      func run_cases(): int {
+        var fixed: [Box; 2] = [Box { value = 1 }, Box { value = 2 }];
+        fixed[0].bump(5);
+        let f_size = fixed.size();
+        let f_empty = fixed.empty();
+
+        var groups: [String: [int]] = {"a": [1, 2]};
+        groups["a"].push(3);
+        var alias = groups["a"];
+        alias.push(4);
+
+        var other: [int] = [9];
+        let arr_ne = groups["a"] != other;
+        let map_ne = groups != {"b": [1]};
+
+        var opt_arr: [int]? = [3, 1, 2];
+        opt_arr?.push(0);
+        opt_arr?.sort(in_place = true);
+        let opt_size = opt_arr?.size() ?? 0;
+
+        var opt_map: [String: int]? = {"x": 10};
+        let opt_keys = opt_map?.keys();
+        let key_count = opt_keys?.size() ?? 0;
+
+        if arr_ne && map_ne && !f_empty {
+          return fixed[0].value + f_size + opt_size + key_count;
+        }
+        return 0;
+      }
+    """
+    program = lower_source(source)
+    text = self._assert_python_and_rust_parity(program)
+    self.assertIn("@intrinsic(Map.elem_ptr_mut)", text)
+    self.assertIn("@intrinsic(Array.eq)", text)
+    self.assertIn("@intrinsic(Map.eq)", text)
+    self.assertIn("@intrinsic(Array.sort)", text)
+    self.assertIn("@intrinsic(Map.keys)", text)
+
 
 if __name__ == "__main__":
   unittest.main()

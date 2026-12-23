@@ -258,15 +258,14 @@ fn resolve_runtime_staticlib() -> Option<PathBuf> {
     }
     let exe_path = env::current_exe().ok()?;
     let exe_dir = exe_path.parent()?;
-    let direct = exe_dir.join("libsapphire_runtime.a");
-    if direct.is_file() {
-        return Some(direct);
-    }
-    // During `cargo test`, test binaries run from `target/<profile>/deps/`.
-    let parent_dir = exe_dir.parent()?;
-    let from_parent = parent_dir.join("libsapphire_runtime.a");
-    if from_parent.is_file() {
-        return Some(from_parent);
+    // Search upward from the executable directory so `target/<profile>/`,
+    // `target/<profile>/deps/`, and Cargo's `target/<profile>/build/.../out/`
+    // test binaries all locate `libsapphire_runtime.a`.
+    for dir in exe_dir.ancestors().take(6) {
+        let candidate = dir.join("libsapphire_runtime.a");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
     }
     None
 }

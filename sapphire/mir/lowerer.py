@@ -69,6 +69,7 @@ from .lowerer_state import (
   _StructInfo,
   _TypeInterner,
 )
+from .lowerer_stdlib import _MirStdlibLoweringMixin
 from .lowerer_stmt import _MirStmtLoweringMixin
 from .lowerer_strings import _MirStringsLoweringMixin
 from .lowerer_structs import _is_stdlib_file, _MirStructsLoweringMixin, _qualify
@@ -161,6 +162,7 @@ class _MirLowerer(
   _MirCallsLoweringMixin,
   _MirCollectionsLoweringMixin,
   _MirMapsLoweringMixin,
+  _MirStdlibLoweringMixin,
   _MirStringsLoweringMixin,
   _MirOptionalsLoweringMixin,
   _MirMatchLoweringMixin,
