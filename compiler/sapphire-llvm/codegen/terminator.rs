@@ -159,6 +159,9 @@ impl FunctionCodegen<'_> {
         if self.try_emit_collection_intrinsic(name, args, dest, next_block)? {
             return Ok(());
         }
+        if self.try_emit_ref_intrinsic(name, args, dest, next_block)? {
+            return Ok(());
+        }
         if self.try_emit_stdlib_intrinsic(name, args, dest, next_block)? {
             return Ok(());
         }

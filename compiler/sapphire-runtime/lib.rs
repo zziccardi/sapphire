@@ -9,6 +9,7 @@ pub mod array_ops;
 pub mod closure;
 pub mod map;
 pub mod panic;
+pub mod refs;
 pub mod std_fs;
 pub mod std_math;
 pub mod std_os;

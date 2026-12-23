@@ -218,9 +218,13 @@ pub(crate) fn llvm_ssa_type(
         MirType::Float => Ok("double".to_string()),
         MirType::Bool => Ok("i1".to_string()),
         MirType::Void => Ok("void".to_string()),
-        MirType::String | MirType::Array { .. } | MirType::Map { .. } | MirType::Borrow { .. } => {
-            Ok("ptr".to_string())
-        }
+        MirType::String
+        | MirType::Array { .. }
+        | MirType::Map { .. }
+        | MirType::Ref { .. }
+        | MirType::SharedRef { .. }
+        | MirType::WeakRef { .. }
+        | MirType::Borrow { .. } => Ok("ptr".to_string()),
         MirType::Function { .. } => Ok("{ ptr, ptr }".to_string()),
         MirType::FixedArray { elem, length } => {
             let elem_mem_type = llvm_mem_type(program, *elem)?;
@@ -489,6 +493,30 @@ fn emit_type_desc_runtime_decls(out: &mut String) {
         "declare void @sp_td_closure_retain(ptr)\n",
         "declare void @sp_td_closure_release(ptr)\n",
         "declare ptr @sp_td_closure_fmt(ptr)\n",
+        "declare ptr @sp_ref_init(ptr, ptr)\n",
+        "declare ptr @sp_ref_data(ptr)\n",
+        "declare ptr @sp_ref_copy(ptr)\n",
+        "declare void @sp_ref_drop(ptr)\n",
+        "declare ptr @sp_ref_format(ptr)\n",
+        "declare ptr @sp_shared_init(ptr, ptr)\n",
+        "declare ptr @sp_shared_from_ref(ptr)\n",
+        "declare ptr @sp_shared_data(ptr)\n",
+        "declare ptr @sp_shared_retain(ptr)\n",
+        "declare void @sp_shared_release(ptr)\n",
+        "declare ptr @sp_shared_downgrade(ptr)\n",
+        "declare ptr @sp_shared_format(ptr)\n",
+        "declare ptr @sp_weak_retain(ptr)\n",
+        "declare void @sp_weak_release(ptr)\n",
+        "declare ptr @sp_weak_upgrade(ptr)\n",
+        "declare ptr @sp_weak_format(ptr)\n",
+        "declare void @sp_td_ref_release(ptr)\n",
+        "declare ptr @sp_td_ref_fmt(ptr)\n",
+        "declare void @sp_td_shared_retain(ptr)\n",
+        "declare void @sp_td_shared_release(ptr)\n",
+        "declare ptr @sp_td_shared_fmt(ptr)\n",
+        "declare void @sp_td_weak_retain(ptr)\n",
+        "declare void @sp_td_weak_release(ptr)\n",
+        "declare ptr @sp_td_weak_fmt(ptr)\n",
     ));
 }
 

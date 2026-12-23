@@ -418,7 +418,7 @@ impl FunctionCodegen<'_> {
         self.store_nullable_ptr_as_optional(&raw_ptr, dest)
     }
 
-    fn store_nullable_ptr_as_optional(
+    pub(super) fn store_nullable_ptr_as_optional(
         &mut self,
         raw_ptr: &str,
         dest: &Lvalue,

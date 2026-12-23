@@ -121,7 +121,10 @@ fn type_needs_drop_inner(
         MirType::String
         | MirType::Array { .. }
         | MirType::Map { .. }
-        | MirType::Function { .. } => true,
+        | MirType::Function { .. }
+        | MirType::Ref { .. }
+        | MirType::SharedRef { .. }
+        | MirType::WeakRef { .. } => true,
         MirType::Optional { inner } | MirType::FixedArray { elem: inner, .. } => {
             type_needs_drop_inner(program, *inner, visiting)
         }
@@ -168,7 +171,9 @@ fn type_needs_rc_retain_inner(
         MirType::String
         | MirType::Array { .. }
         | MirType::Map { .. }
-        | MirType::Function { .. } => true,
+        | MirType::Function { .. }
+        | MirType::SharedRef { .. }
+        | MirType::WeakRef { .. } => true,
         MirType::Optional { inner } | MirType::FixedArray { elem: inner, .. } => {
             type_needs_rc_retain_inner(program, *inner, visiting)
         }
@@ -305,6 +310,24 @@ impl FunctionCodegen<'_> {
                 ));
                 Ok(())
             }
+            MirType::Ref { .. } => {
+                let handle = self.next_temp("dref");
+                self.emit_line(format_args!("  {handle} = load ptr, ptr {ptr}"));
+                self.emit_line(format_args!("  call void @sp_ref_drop(ptr {handle})"));
+                Ok(())
+            }
+            MirType::SharedRef { .. } => {
+                let handle = self.next_temp("dsref");
+                self.emit_line(format_args!("  {handle} = load ptr, ptr {ptr}"));
+                self.emit_line(format_args!("  call void @sp_shared_release(ptr {handle})"));
+                Ok(())
+            }
+            MirType::WeakRef { .. } => {
+                let handle = self.next_temp("dwref");
+                self.emit_line(format_args!("  {handle} = load ptr, ptr {ptr}"));
+                self.emit_line(format_args!("  call void @sp_weak_release(ptr {handle})"));
+                Ok(())
+            }
             MirType::FixedArray { elem, length } => {
                 self.emit_drop_fixed_array(ptr, type_id, elem, length)
             }
@@ -366,6 +389,24 @@ impl FunctionCodegen<'_> {
                 self.emit_line(format_args!("  {env_ptr} = load ptr, ptr {env_slot}"));
                 self.emit_line(format_args!(
                     "  call void @sp_closure_env_retain(ptr {env_ptr})"
+                ));
+                Ok(())
+            }
+            MirType::SharedRef { .. } => {
+                let handle = self.next_temp("rsref");
+                let retained = self.next_temp("rsref_ok");
+                self.emit_line(format_args!("  {handle} = load ptr, ptr {ptr}"));
+                self.emit_line(format_args!(
+                    "  {retained} = call ptr @sp_shared_retain(ptr {handle})"
+                ));
+                Ok(())
+            }
+            MirType::WeakRef { .. } => {
+                let handle = self.next_temp("rwref");
+                let retained = self.next_temp("rwref_ok");
+                self.emit_line(format_args!("  {handle} = load ptr, ptr {ptr}"));
+                self.emit_line(format_args!(
+                    "  {retained} = call ptr @sp_weak_retain(ptr {handle})"
                 ));
                 Ok(())
             }

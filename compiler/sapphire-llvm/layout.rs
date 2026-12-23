@@ -75,6 +75,9 @@ pub fn compute_type_layout(
         | MirType::Array { .. }
         | MirType::Map { .. }
         | MirType::Enum { .. }
+        | MirType::Ref { .. }
+        | MirType::SharedRef { .. }
+        | MirType::WeakRef { .. }
         | MirType::Borrow { .. } => Ok(TypeLayout { size: 8, align: 8 }),
         MirType::Bool => Ok(TypeLayout { size: 1, align: 1 }),
         MirType::Void => Ok(TypeLayout { size: 0, align: 1 }),

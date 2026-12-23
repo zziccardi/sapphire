@@ -240,6 +240,34 @@ PHASE_5_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
       "test_readonly_global_and_method_with_hof",
     },
   ),
+  ("ownership_and_move_test.sp", None),
+  (
+    "heap_smart_refs_test.sp",
+    {
+      "test_unique_ref",
+      "test_shared_ref_cycle_breaking",
+      "test_shared_from_move",
+    },
+  ),
+  (
+    "soundness_interactions_test.sp",
+    {
+      "test_loop_reinit_and_conditional_move_drop_flags",
+      "test_shared_weak_ref_upgrade_in_closure",
+    },
+  ),
+  (
+    "prototypes_inheritance_and_cow_test.sp",
+    {
+      "test_smart_refs_on_primitives_collections_and_colliding_fields",
+    },
+  ),
+  (
+    "explicit_copy_test.sp",
+    {
+      "test_explicit_copy_ref_deep_independence",
+    },
+  ),
 ]
 
 

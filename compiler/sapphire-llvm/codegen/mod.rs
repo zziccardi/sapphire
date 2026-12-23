@@ -5,6 +5,7 @@ mod collections;
 pub(crate) mod drops;
 mod ops;
 mod optionals;
+mod refs;
 mod stdlib;
 mod strings;
 mod terminator;
@@ -234,20 +235,37 @@ impl<'a> FunctionCodegen<'a> {
         projection: &Projection,
     ) -> Result<(String, TypeId), LlvmCodegenError> {
         match projection {
-            Projection::Deref => {
-                let MirType::Borrow { inner, .. } = *self.mir_type(current_type_id)? else {
-                    return Err(LlvmCodegenError::UnsupportedConstruct(format!(
-                        "Deref projection on {:?} is not supported in Phase 2",
-                        self.mir_type(current_type_id)?
-                    )));
-                };
-                // A borrowed local holds the target address inside its `alloca ptr`
-                // slot, so dereferencing loads that pointer before further field
-                // `getelementptr` steps or loads/stores.
-                let deref_ptr = self.next_temp("deref");
-                self.emit_line(format_args!("  {deref_ptr} = load ptr, ptr {base_ptr}"));
-                Ok((deref_ptr, inner))
-            }
+            Projection::Deref => match *self.mir_type(current_type_id)? {
+                MirType::Borrow { inner, .. } => {
+                    // A borrowed local holds the target address inside its `alloca ptr`
+                    // slot, so dereferencing loads that pointer before further field
+                    // `getelementptr` steps or loads/stores.
+                    let deref_ptr = self.next_temp("deref");
+                    self.emit_line(format_args!("  {deref_ptr} = load ptr, ptr {base_ptr}"));
+                    Ok((deref_ptr, inner))
+                }
+                MirType::Ref { inner } => {
+                    let handle = self.next_temp("ref_h");
+                    let data_ptr = self.next_temp("ref_data");
+                    self.emit_line(format_args!("  {handle} = load ptr, ptr {base_ptr}"));
+                    self.emit_line(format_args!(
+                        "  {data_ptr} = call ptr @sp_ref_data(ptr {handle})"
+                    ));
+                    Ok((data_ptr, inner))
+                }
+                MirType::SharedRef { inner } => {
+                    let handle = self.next_temp("sref_h");
+                    let data_ptr = self.next_temp("sref_data");
+                    self.emit_line(format_args!("  {handle} = load ptr, ptr {base_ptr}"));
+                    self.emit_line(format_args!(
+                        "  {data_ptr} = call ptr @sp_shared_data(ptr {handle})"
+                    ));
+                    Ok((data_ptr, inner))
+                }
+                ref other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
+                    "Deref projection on {other:?} is not supported in Phase 5B"
+                ))),
+            },
             Projection::Field { index } => {
                 self.emit_field_projection_ptr(base_ptr, current_type_id, *index)
             }
@@ -567,6 +585,15 @@ impl<'a> FunctionCodegen<'a> {
         dest_type_id: TypeId,
     ) -> Result<(), LlvmCodegenError> {
         let (src_ptr, src_type_id) = self.emit_lvalue_ptr(lvalue)?;
+        if matches!(self.mir_type(src_type_id)?, MirType::Ref { .. }) {
+            let handle = self.next_temp("rcopy_h");
+            let copied = self.next_temp("rcopy");
+            self.emit_line(format_args!("  {handle} = load ptr, ptr {src_ptr}"));
+            self.emit_line(format_args!(
+                "  {copied} = call ptr @sp_ref_copy(ptr {handle})"
+            ));
+            return self.store_ssa_to_ptr(&copied, dest_ptr, dest_type_id);
+        }
         if let MirType::Struct { def_id } = *self.mir_type(src_type_id)? {
             let type_def = lookup_struct_def(self.program, def_id)?;
             if let TypeDefKind::Struct {
@@ -658,3 +685,7 @@ mod stdlib_tests;
 #[cfg(test)]
 #[path = "../codegen_closures_test.rs"]
 mod closures_tests;
+
+#[cfg(test)]
+#[path = "../codegen_refs_test.rs"]
+mod refs_tests;

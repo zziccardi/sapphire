@@ -1,0 +1,89 @@
+//! Unit tests for `Ref<T>`, `SharedRef<T>`, and `WeakRef<T>` runtime primitives.
+
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use super::*;
+use crate::string::{sp_string_as_str, sp_string_release};
+use crate::type_desc::sp_td_int_fmt;
+
+static REF_DROPS: AtomicI64 = AtomicI64::new(0);
+
+unsafe extern "C" fn track_i64_drop(ptr: *mut u8) {
+    // SAFETY: test passes an initialized `i64` payload.
+    let val = unsafe { ptr.cast::<i64>().read_unaligned() };
+    REF_DROPS.fetch_add(val, Ordering::SeqCst);
+}
+
+static TRACKED_I64_DESC: SpTypeDesc = SpTypeDesc {
+    elem_size: 8,
+    elem_align: 8,
+    retain_fn: None,
+    release_fn: Some(track_i64_drop),
+    eq_fn: None,
+    hash_fn: None,
+    cmp_fn: None,
+    fmt_repr_fn: Some(sp_td_int_fmt),
+    fmt_str_fn: Some(sp_td_int_fmt),
+};
+
+#[test]
+fn unique_ref_init_copy_format_and_drop() {
+    REF_DROPS.store(0, Ordering::SeqCst);
+    let val: i64 = 21;
+    // SAFETY: `val` matches `TRACKED_I64_DESC`.
+    unsafe {
+        let r1 = sp_ref_init(&raw const TRACKED_I64_DESC, (&raw const val).cast::<u8>());
+        let r2 = sp_ref_copy(r1);
+        sp_ref_data(r2).cast::<i64>().write_unaligned(55);
+        assert_eq!(sp_ref_data(r1).cast::<i64>().read_unaligned(), 21);
+        assert_eq!(sp_ref_data(r2).cast::<i64>().read_unaligned(), 55);
+
+        let fmt = sp_ref_format(r2);
+        assert_eq!(sp_string_as_str(fmt), "55");
+        sp_string_release(fmt);
+
+        sp_ref_drop(r1);
+        assert_eq!(REF_DROPS.load(Ordering::SeqCst), 21);
+        sp_ref_drop(r2);
+        assert_eq!(REF_DROPS.load(Ordering::SeqCst), 76);
+    }
+}
+
+#[test]
+fn shared_and_weak_ref_lifecycle_promotion_and_expiry() {
+    REF_DROPS.store(0, Ordering::SeqCst);
+    let val: i64 = 42;
+    // SAFETY: `val` matches `TRACKED_I64_DESC`.
+    unsafe {
+        let unique = sp_ref_init(&raw const TRACKED_I64_DESC, (&raw const val).cast::<u8>());
+        let s1 = sp_shared_from_ref(unique);
+        // Promoting `Ref` -> `SharedRef` must NOT run payload destructor.
+        assert_eq!(REF_DROPS.load(Ordering::SeqCst), 0);
+        assert_eq!(sp_shared_data(s1).cast::<i64>().read_unaligned(), 42);
+
+        let s2 = sp_shared_retain(s1);
+        let w1 = sp_shared_downgrade(s1);
+        let up = sp_weak_upgrade(w1);
+        assert!(!up.is_null());
+        sp_shared_release(up);
+
+        sp_shared_release(s1);
+        assert_eq!(REF_DROPS.load(Ordering::SeqCst), 0);
+
+        let fmt = sp_shared_format(s2);
+        assert_eq!(sp_string_as_str(fmt), "42");
+        sp_string_release(fmt);
+
+        // Dropping final strong ref runs payload destructor immediately even
+        // while `w1` keeps the control block alive.
+        sp_shared_release(s2);
+        assert_eq!(REF_DROPS.load(Ordering::SeqCst), 42);
+        assert!(sp_weak_upgrade(w1).is_null());
+
+        let wfmt = sp_weak_format(w1);
+        assert_eq!(sp_string_as_str(wfmt), "<weak_ref>");
+        sp_string_release(wfmt);
+
+        sp_weak_release(w1);
+    }
+}

@@ -49,9 +49,12 @@ from sapphire.semantics.types import MultiReturnType as SemaMultiReturnType
 from sapphire.semantics.types import NoneType as SemaNoneType
 from sapphire.semantics.types import OptionalType as SemaOptionalType
 from sapphire.semantics.types import PrimitiveType as SemaPrimitiveType
+from sapphire.semantics.types import RefType as SemaRefType
+from sapphire.semantics.types import SharedRefType as SemaSharedRefType
 from sapphire.semantics.types import StringType as SemaStringType
 from sapphire.semantics.types import StructType as SemaStructType
 from sapphire.semantics.types import Type as SemaType
+from sapphire.semantics.types import WeakRefType as SemaWeakRefType
 
 from .lowerer_calls import _MirCallsLoweringMixin
 from .lowerer_closures import _MirClosuresLoweringMixin
@@ -60,6 +63,7 @@ from .lowerer_expr import _MirExprLoweringMixin
 from .lowerer_maps import _MirMapsLoweringMixin
 from .lowerer_match import _MirMatchLoweringMixin
 from .lowerer_optionals import _MirOptionalsLoweringMixin
+from .lowerer_refs import _MirRefsLoweringMixin
 from .lowerer_state import (
   MirLoweringError,
   _collect_ast_names,
@@ -109,7 +113,9 @@ from .schema import (
   Operand,
   OptionalAggregate,
   OptionalType,
+  RefType,
   ReturnTerm,
+  SharedRefType,
   StringConst,
   StringType,
   StructDef,
@@ -119,6 +125,7 @@ from .schema import (
   TypeId,
   UnreachableTerm,
   VoidType,
+  WeakRefType,
 )
 
 
@@ -131,6 +138,8 @@ def _collect_sema_type_names(sema_type: SemaType | None, out: set[str]) -> None:
         _collect_sema_type_names(parent, out)
   elif isinstance(sema_type, SemaOptionalType):
     _collect_sema_type_names(sema_type.base_type, out)
+  elif isinstance(sema_type, (SemaRefType, SemaSharedRefType, SemaWeakRefType)):
+    _collect_sema_type_names(sema_type.inner_type, out)
   elif isinstance(sema_type, SemaArrayType):
     _collect_sema_type_names(sema_type.element_type, out)
   elif isinstance(sema_type, SemaMapType):
@@ -162,6 +171,7 @@ class _MirLowerer(
   _MirStructsLoweringMixin,
   _MirCallsLoweringMixin,
   _MirClosuresLoweringMixin,
+  _MirRefsLoweringMixin,
   _MirCollectionsLoweringMixin,
   _MirMapsLoweringMixin,
   _MirStdlibLoweringMixin,
@@ -357,6 +367,15 @@ class _MirLowerer(
     if isinstance(sema_type, SemaOptionalType):
       inner_tid = self._intern_sema_type(sema_type.base_type, node)
       return self._interner.intern(OptionalType(inner=inner_tid))
+    if isinstance(sema_type, SemaRefType):
+      inner_tid = self._intern_sema_type(sema_type.inner_type, node)
+      return self._interner.intern(RefType(inner=inner_tid))
+    if isinstance(sema_type, SemaSharedRefType):
+      inner_tid = self._intern_sema_type(sema_type.inner_type, node)
+      return self._interner.intern(SharedRefType(inner=inner_tid))
+    if isinstance(sema_type, SemaWeakRefType):
+      inner_tid = self._intern_sema_type(sema_type.inner_type, node)
+      return self._interner.intern(WeakRefType(inner=inner_tid))
     if isinstance(sema_type, SemaMultiReturnType):
       sub_ids = tuple(
         self._intern_sema_type(sub, node) for sub in sema_type.types
@@ -546,7 +565,18 @@ class _MirLowerer(
       return False
     seen.add(tid)
     mir_t = self._interner.get(tid)
-    if isinstance(mir_t, (StringType, ArrayType, MapType, FunctionType)):
+    if isinstance(
+      mir_t,
+      (
+        StringType,
+        ArrayType,
+        MapType,
+        FunctionType,
+        RefType,
+        SharedRefType,
+        WeakRefType,
+      ),
+    ):
       return True
     if isinstance(mir_t, OptionalType):
       return self._type_needs_drop_seen(mir_t.inner, seen)

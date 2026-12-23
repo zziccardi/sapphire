@@ -144,6 +144,9 @@ class _MirCollectionsLoweringMixin:
       dest_lvalue: Lvalue | None,
       span: MirSpan,
     ) -> tuple[Operand, TypeId]: ...
+    def _unwrap_smart_ref_lvalue(
+      self, lv: Lvalue, tid: TypeId
+    ) -> tuple[Lvalue, TypeId]: ...
 
   def _materialize_temp_local(
     self,
@@ -254,6 +257,7 @@ class _MirCollectionsLoweringMixin:
     else:
       base_op, base_tid = self._lower_expr(fb, expr.array)
       base_lv = self._materialize_temp_local(fb, base_op, base_tid, span)
+    base_lv, base_tid = self._unwrap_smart_ref_lvalue(base_lv, base_tid)
     base_t = self._interner.get(base_tid)
 
     if isinstance(base_t, FixedArrayType):
@@ -305,6 +309,7 @@ class _MirCollectionsLoweringMixin:
     if resolved is None:
       raise self._error("Cannot mutably index a temporary collection", expr)
     base_lv, base_tid = resolved
+    base_lv, base_tid = self._unwrap_smart_ref_lvalue(base_lv, base_tid)
     base_t = self._interner.get(base_tid)
 
     if isinstance(base_t, FixedArrayType):

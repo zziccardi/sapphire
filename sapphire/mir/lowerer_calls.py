@@ -29,10 +29,13 @@ from sapphire.semantics.symbol_table import ModuleType as SemaModuleType
 from sapphire.semantics.types import ArrayType as SemaArrayType
 from sapphire.semantics.types import EnumType as SemaEnumType
 from sapphire.semantics.types import MapType as SemaMapType
+from sapphire.semantics.types import RefType as SemaRefType
+from sapphire.semantics.types import SharedRefType as SemaSharedRefType
 from sapphire.semantics.types import StringType as SemaStringType
 from sapphire.semantics.types import StructMethod as SemaStructMethod
 from sapphire.semantics.types import StructType as SemaStructType
 from sapphire.semantics.types import Type as SemaType
+from sapphire.semantics.types import WeakRefType as SemaWeakRefType
 
 from .lowerer_state import (
   MirLoweringError,
@@ -251,6 +254,26 @@ class _MirCallsLoweringMixin:
       dest_lvalue: Lvalue | None,
       span: MirSpan,
     ) -> tuple[Operand, TypeId]: ...
+    def _unwrap_smart_ref_lvalue(
+      self, lv: Lvalue, tid: TypeId
+    ) -> tuple[Lvalue, TypeId]: ...
+    def _lower_ref_constructor_call(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      callee_name: str,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_smart_ref_member_call(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      callee: MemberAccessNode,
+      recv_t: SemaRefType | SemaSharedRefType | SemaWeakRefType,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
 
   def _try_resolve_lvalue(
     self, fb: _FunctionBuilder, expr: ASTNode
@@ -284,7 +307,7 @@ class _MirCallsLoweringMixin:
     if isinstance(expr, IndexExprNode):
       base = self._try_resolve_lvalue(fb, expr.array)
       if base is not None:
-        base_lv, base_tid = base
+        base_lv, base_tid = self._unwrap_smart_ref_lvalue(*base)
         base_t = self._interner.get(base_tid)
         if isinstance(base_t, FixedArrayType):
           # Stack `[T; N]` slots have inline addresses via IndexProj.
@@ -313,7 +336,7 @@ class _MirCallsLoweringMixin:
       base = self._try_resolve_lvalue(fb, expr.receiver)
       if base is None:
         return None
-      base_lv, base_tid = base
+      base_lv, base_tid = self._unwrap_smart_ref_lvalue(*base)
       base_mir_t = self._interner.get(base_tid)
       if not isinstance(base_mir_t, StructType):
         return None
@@ -342,7 +365,7 @@ class _MirCallsLoweringMixin:
       if not isinstance(recv_t, SemaModuleType):
         base = self._try_resolve_mut_lvalue(fb, expr.receiver)
         if base is not None:
-          base_lv, base_tid = base
+          base_lv, base_tid = self._unwrap_smart_ref_lvalue(*base)
           base_mir_t = self._interner.get(base_tid)
           if isinstance(base_mir_t, StructType):
             info = self._struct_by_def_id[base_mir_t.def_id]
@@ -888,6 +911,11 @@ class _MirCallsLoweringMixin:
     if isinstance(recv_t, SemaEnumType) and callee.member == "from":
       return self._lower_enum_from_call(fb, call, recv_t, dest_lvalue, span)
 
+    if isinstance(recv_t, (SemaRefType, SemaSharedRefType, SemaWeakRefType)):
+      return self._lower_smart_ref_member_call(
+        fb, call, callee, recv_t, dest_lvalue, span
+      )
+
     # Struct static/instance method call, or indirect call on a closure field.
     if isinstance(recv_t, SemaStructType):
       is_static = m_res is not None and m_res.is_static_method
@@ -903,7 +931,7 @@ class _MirCallsLoweringMixin:
       )
 
     raise self._error(
-      f"Method call '.{callee.member}()' is not supported in Phase 5A", call
+      f"Method call '.{callee.member}()' is not supported in Phase 5B", call
     )
 
   def _lower_call_2a(
@@ -926,6 +954,10 @@ class _MirCallsLoweringMixin:
       return self._lower_assert(fb, call)
     if callee_name == "print":
       return self._lower_print_call(fb, call, span)
+    if callee_name in ("Ref", "SharedRef"):
+      return self._lower_ref_constructor_call(
+        fb, call, callee_name, dest_lvalue, span
+      )
     if self._try_resolve_lvalue(fb, call.callee) is not None:
       return self._lower_indirect_call(fb, call, dest_lvalue, span)
     entry = self._func_by_key.get((self._current_module_key, callee_name))
@@ -933,7 +965,7 @@ class _MirCallsLoweringMixin:
       entry = self._func_by_key.get(("", callee_name))
     if entry is None:
       raise self._error(
-        f"Callee '{callee_name}' is not supported in Phase 5A", call
+        f"Callee '{callee_name}' is not supported in Phase 5B", call
       )
     args = self._lower_ordered_call_args(fb, call, entry, span)
     return self._emit_direct_call(fb, entry, tuple(args), dest_lvalue, span)

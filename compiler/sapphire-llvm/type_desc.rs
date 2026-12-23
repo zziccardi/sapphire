@@ -527,83 +527,123 @@ impl TypeDescPool {
     }
 }
 
+const NULL_CB: [&str; 7] = ["null"; 7];
+const INT_CB: [&str; 7] = [
+    "null",
+    "null",
+    "@sp_td_int_eq",
+    "@sp_td_int_hash",
+    "@sp_td_int_cmp",
+    "@sp_td_int_fmt",
+    "@sp_td_int_fmt",
+];
+const FLOAT_CB: [&str; 7] = [
+    "null",
+    "null",
+    "@sp_td_float_eq",
+    "@sp_td_float_hash",
+    "@sp_td_float_cmp",
+    "@sp_td_float_fmt",
+    "@sp_td_float_fmt",
+];
+const BOOL_CB: [&str; 7] = [
+    "null",
+    "null",
+    "@sp_td_bool_eq",
+    "@sp_td_bool_hash",
+    "@sp_td_bool_cmp",
+    "@sp_td_bool_fmt",
+    "@sp_td_bool_fmt",
+];
+const STR_CB: [&str; 7] = [
+    "@sp_td_str_retain",
+    "@sp_td_str_release",
+    "@sp_td_str_eq",
+    "@sp_td_str_hash",
+    "@sp_td_str_cmp",
+    "@sp_td_str_fmt_repr",
+    "@sp_td_str_fmt_str",
+];
+const STR_ENUM_CB: [&str; 7] = [
+    "null",
+    "null",
+    "@sp_td_str_eq",
+    "@sp_td_str_hash",
+    "@sp_td_str_cmp",
+    "@sp_td_str_fmt_repr",
+    "@sp_td_str_fmt_str",
+];
+const ARRAY_CB: [&str; 7] = [
+    "@sp_td_array_retain",
+    "@sp_td_array_release",
+    "@sp_td_array_eq",
+    "null",
+    "null",
+    "@sp_td_array_fmt",
+    "@sp_td_array_fmt",
+];
+const MAP_CB: [&str; 7] = [
+    "@sp_td_map_retain",
+    "@sp_td_map_release",
+    "@sp_td_map_eq",
+    "null",
+    "null",
+    "@sp_td_map_fmt",
+    "@sp_td_map_fmt",
+];
+const CLOSURE_CB: [&str; 7] = [
+    "@sp_td_closure_retain",
+    "@sp_td_closure_release",
+    "null",
+    "null",
+    "null",
+    "@sp_td_closure_fmt",
+    "@sp_td_closure_fmt",
+];
+const REF_CB: [&str; 7] = [
+    "null",
+    "@sp_td_ref_release",
+    "null",
+    "null",
+    "null",
+    "@sp_td_ref_fmt",
+    "@sp_td_ref_fmt",
+];
+const SHARED_CB: [&str; 7] = [
+    "@sp_td_shared_retain",
+    "@sp_td_shared_release",
+    "null",
+    "null",
+    "null",
+    "@sp_td_shared_fmt",
+    "@sp_td_shared_fmt",
+];
+const WEAK_CB: [&str; 7] = [
+    "@sp_td_weak_retain",
+    "@sp_td_weak_release",
+    "null",
+    "null",
+    "null",
+    "@sp_td_weak_fmt",
+    "@sp_td_weak_fmt",
+];
+
 fn static_type_callbacks(
     program: &MirProgram,
     mir_type: &MirType,
 ) -> Result<[&'static str; 7], LlvmCodegenError> {
     Ok(match mir_type {
-        MirType::Enum { def_id } if is_string_backed_enum(program, *def_id)? => [
-            "null",
-            "null",
-            "@sp_td_str_eq",
-            "@sp_td_str_hash",
-            "@sp_td_str_cmp",
-            "@sp_td_str_fmt_repr",
-            "@sp_td_str_fmt_str",
-        ],
-        MirType::Int | MirType::Enum { .. } => [
-            "null",
-            "null",
-            "@sp_td_int_eq",
-            "@sp_td_int_hash",
-            "@sp_td_int_cmp",
-            "@sp_td_int_fmt",
-            "@sp_td_int_fmt",
-        ],
-        MirType::Float => [
-            "null",
-            "null",
-            "@sp_td_float_eq",
-            "@sp_td_float_hash",
-            "@sp_td_float_cmp",
-            "@sp_td_float_fmt",
-            "@sp_td_float_fmt",
-        ],
-        MirType::Bool => [
-            "null",
-            "null",
-            "@sp_td_bool_eq",
-            "@sp_td_bool_hash",
-            "@sp_td_bool_cmp",
-            "@sp_td_bool_fmt",
-            "@sp_td_bool_fmt",
-        ],
-        MirType::String => [
-            "@sp_td_str_retain",
-            "@sp_td_str_release",
-            "@sp_td_str_eq",
-            "@sp_td_str_hash",
-            "@sp_td_str_cmp",
-            "@sp_td_str_fmt_repr",
-            "@sp_td_str_fmt_str",
-        ],
-        MirType::Array { .. } => [
-            "@sp_td_array_retain",
-            "@sp_td_array_release",
-            "@sp_td_array_eq",
-            "null",
-            "null",
-            "@sp_td_array_fmt",
-            "@sp_td_array_fmt",
-        ],
-        MirType::Map { .. } => [
-            "@sp_td_map_retain",
-            "@sp_td_map_release",
-            "@sp_td_map_eq",
-            "null",
-            "null",
-            "@sp_td_map_fmt",
-            "@sp_td_map_fmt",
-        ],
-        MirType::Function { .. } => [
-            "@sp_td_closure_retain",
-            "@sp_td_closure_release",
-            "null",
-            "null",
-            "null",
-            "@sp_td_closure_fmt",
-            "@sp_td_closure_fmt",
-        ],
-        _ => ["null"; 7],
+        MirType::Enum { def_id } if is_string_backed_enum(program, *def_id)? => STR_ENUM_CB,
+        MirType::Int | MirType::Enum { .. } => INT_CB,
+        MirType::Float => FLOAT_CB,
+        MirType::Bool => BOOL_CB,
+        MirType::String => STR_CB,
+        MirType::Array { .. } => ARRAY_CB,
+        MirType::Map { .. } => MAP_CB,
+        MirType::Function { .. } => CLOSURE_CB,
+        MirType::Ref { .. } => REF_CB,
+        MirType::SharedRef { .. } => SHARED_CB,
+        MirType::WeakRef { .. } => WEAK_CB,
+        _ => NULL_CB,
     })
 }

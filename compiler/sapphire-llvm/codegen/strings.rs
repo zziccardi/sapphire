@@ -401,9 +401,12 @@ impl FunctionCodegen<'_> {
             }
             MirType::Array { .. } => ("ptr", "@sp_array_format"),
             MirType::Map { .. } => ("ptr", "@sp_map_format"),
+            MirType::Ref { .. } => ("ptr", "@sp_ref_format"),
+            MirType::SharedRef { .. } => ("ptr", "@sp_shared_format"),
+            MirType::WeakRef { .. } => ("ptr", "@sp_weak_format"),
             other => {
                 return Err(LlvmCodegenError::UnsupportedConstruct(format!(
-                    "FormatValue on {other:?} is not supported in Phase 4B"
+                    "FormatValue on {other:?} is not supported in Phase 5B"
                 )));
             }
         };
