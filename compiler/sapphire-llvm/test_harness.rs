@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use sapphire_mir::{FuncId, FuncKind, MirFunction, MirProgram, MirType};
 
-use crate::emitter::{func_symbol, llvm_ssa_type, StringPool};
+use crate::emitter::{func_symbol, is_string_backed_enum, llvm_ssa_type, StringPool};
 use crate::error::LlvmCodegenError;
 
 /// Interned `printf` format-string global symbols used by the JSON test harness.
@@ -187,6 +187,7 @@ fn emit_single_test_case(
     let _ = writeln!(out, "  store i32 %cnt_next_{index}, ptr %count_slot");
 
     emit_test_result_print(
+        program,
         test_func,
         index,
         return_type,
@@ -202,6 +203,7 @@ fn emit_single_test_case(
 
 #[allow(clippy::too_many_arguments)]
 fn emit_test_result_print(
+    program: &MirProgram,
     test_func: &MirFunction,
     index: usize,
     return_type: &MirType,
@@ -212,7 +214,7 @@ fn emit_test_result_print(
     out: &mut String,
 ) -> Result<(), LlvmCodegenError> {
     match return_type {
-        MirType::Int | MirType::Enum { .. } => {
+        MirType::Int => {
             let _ = writeln!(
                 out,
                 "  %res_{index} = call {return_llvm_type} {callee_symbol}()"
@@ -221,6 +223,29 @@ fn emit_test_result_print(
                 out,
                 "  %_p_{index} = call i32 (ptr, ...) @printf(ptr {}, ptr {name_symbol}, i64 %res_{index})",
                 formats.fmt_int
+            );
+        }
+        MirType::Enum { def_id } => {
+            if is_string_backed_enum(program, *def_id)? {
+                let _ = writeln!(out, "  %res_{index} = call ptr {callee_symbol}()");
+                let _ = writeln!(
+                    out,
+                    "  call void @sp_test_print_json_string(ptr {name_symbol}, ptr %res_{index})"
+                );
+            } else {
+                let _ = writeln!(out, "  %res_{index} = call i64 {callee_symbol}()");
+                let _ = writeln!(
+                    out,
+                    "  %_p_{index} = call i32 (ptr, ...) @printf(ptr {}, ptr {name_symbol}, i64 %res_{index})",
+                    formats.fmt_int
+                );
+            }
+        }
+        MirType::String => {
+            let _ = writeln!(out, "  %res_{index} = call ptr {callee_symbol}()");
+            let _ = writeln!(
+                out,
+                "  call void @sp_test_print_json_string(ptr {name_symbol}, ptr %res_{index})"
             );
         }
         MirType::Float => {
@@ -253,7 +278,7 @@ fn emit_test_result_print(
         }
         other => {
             return Err(LlvmCodegenError::UnsupportedConstruct(format!(
-                "Test function '{}' return type {other:?} is not supported in Phase 1B",
+                "Test function '{}' return type {other:?} is not supported in Phase 4A",
                 test_func.name
             )));
         }

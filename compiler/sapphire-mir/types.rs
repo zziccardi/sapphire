@@ -24,9 +24,12 @@ pub const KNOWN_INTRINSICS: &[&str] = &[
     "Print",
     // String
     "String.eq",
+    "String.cmp",
     "String.size",
     "String.empty",
     "String.contains",
+    "String.starts_with",
+    "String.ends_with",
     "String.find",
     "String.slice",
     "String.split",

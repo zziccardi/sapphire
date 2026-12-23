@@ -47,6 +47,7 @@ from sapphire.semantics.types import MultiReturnType as SemaMultiReturnType
 from sapphire.semantics.types import NoneType as SemaNoneType
 from sapphire.semantics.types import OptionalType as SemaOptionalType
 from sapphire.semantics.types import PrimitiveType as SemaPrimitiveType
+from sapphire.semantics.types import StringType as SemaStringType
 from sapphire.semantics.types import StructType as SemaStructType
 from sapphire.semantics.types import Type as SemaType
 
@@ -64,6 +65,7 @@ from .lowerer_state import (
   _TypeInterner,
 )
 from .lowerer_stmt import _MirStmtLoweringMixin
+from .lowerer_strings import _MirStringsLoweringMixin
 from .lowerer_structs import _is_stdlib_file, _MirStructsLoweringMixin, _qualify
 from .schema import (
   AggregateRvalue,
@@ -98,6 +100,8 @@ from .schema import (
   OptionalAggregate,
   OptionalType,
   ReturnTerm,
+  StringConst,
+  StringType,
   StructDef,
   StructType,
   TestFunc,
@@ -142,6 +146,7 @@ def _collect_ctx_type_names(
 class _MirLowerer(
   _MirStructsLoweringMixin,
   _MirCallsLoweringMixin,
+  _MirStringsLoweringMixin,
   _MirOptionalsLoweringMixin,
   _MirStmtLoweringMixin,
   _MirExprLoweringMixin,
@@ -308,12 +313,9 @@ class _MirLowerer(
         return self._interner.bool_id
       if sema_type.name in ("void", "none"):
         return self._interner.void_id
+    if isinstance(sema_type, SemaStringType):
+      return self._interner.string_id()
     if isinstance(sema_type, SemaEnumType):
-      if sema_type.value_type != "int":
-        raise self._error(
-          f"String-backed enum '{sema_type.name}' is scheduled for Phase 4A",
-          node,
-        )
       entry = self._lookup_enum_entry(sema_type.name, sema_type.defining_module)
       if entry is None:
         raise self._error(f"Unregistered enum type '{sema_type.name}'", node)
@@ -337,7 +339,7 @@ class _MirLowerer(
         FunctionType(params=param_ids, return_type=ret_id)
       )
     raise self._error(
-      f"Type '{sema_type}' is not supported in Phase 2A MIR lowering", node
+      f"Type '{sema_type}' is not supported in Phase 4A MIR lowering", node
     )
 
   @override
@@ -363,30 +365,33 @@ class _MirLowerer(
       return
     sema_sym = self._ctx.symbol_table.lookup(decl.name)
     sema_enum = sema_sym.symbol_type if sema_sym is not None else None
-    if isinstance(sema_enum, SemaEnumType) and sema_enum.value_type != "int":
-      if reachable is not None:
-        return
-      raise self._error(
-        f"String-backed enum '{decl.name}' is scheduled for Phase 4A", decl
-      )
+    is_string_backed = (
+      isinstance(sema_enum, SemaEnumType) and sema_enum.value_type == "String"
+    ) or any(isinstance(m.value, str) for m in decl.members)
     variants: list[EnumVariantDef] = []
     variant_idx_map: dict[str, int] = {}
     next_int = 0
     for idx, member in enumerate(decl.members):
-      if isinstance(member.value, str):
-        raise self._error(
-          f"String-backed enum '{decl.name}' is scheduled for Phase 4A", decl
+      if is_string_backed:
+        str_val = (
+          member.value if isinstance(member.value, str) else member.name
         )
-      val = member.value if member.value is not None else next_int
-      next_int = val + 1
-      variants.append(EnumVariantDef(name=member.name, value=IntConst(val)))
+        variants.append(
+          EnumVariantDef(name=member.name, value=StringConst(str_val))
+        )
+      else:
+        val = member.value if isinstance(member.value, int) else next_int
+        next_int = val + 1
+        variants.append(EnumVariantDef(name=member.name, value=IntConst(val)))
       variant_idx_map[member.name] = idx
     def_id = len(self._type_defs)
     self._type_defs.append(
       MirTypeDef(
         id=def_id,
         name=_qualify(module_key, decl.name),
-        kind=EnumDef(is_string_backed=False, variants=tuple(variants)),
+        kind=EnumDef(
+          is_string_backed=is_string_backed, variants=tuple(variants)
+        ),
       )
     )
     self._enum_defs[(module_key, decl.name)] = (def_id, variant_idx_map)
@@ -515,6 +520,8 @@ class _MirLowerer(
       return False
     seen.add(tid)
     mir_t = self._interner.get(tid)
+    if isinstance(mir_t, StringType):
+      return True
     if isinstance(mir_t, OptionalType):
       return self._type_needs_drop_seen(mir_t.inner, seen)
     if isinstance(mir_t, StructType):

@@ -186,7 +186,8 @@ impl FunctionCodegen<'_> {
             (MirType::Int | MirType::Enum { .. }, MirType::Int)
             | (MirType::Float, MirType::Float)
             | (MirType::Bool, MirType::Bool)
-            | (MirType::Int, MirType::Enum { .. }) => Ok(value.to_string()),
+            | (MirType::Int, MirType::Enum { .. })
+            | (MirType::String, MirType::String) => Ok(value.to_string()),
             (MirType::Int | MirType::Enum { .. }, MirType::Float) => {
                 let result = self.next_temp("itof");
                 self.emit_line(format_args!("  {result} = sitofp i64 {value} to double"));
@@ -203,8 +204,20 @@ impl FunctionCodegen<'_> {
                 self.emit_line(format_args!("  {result} = icmp ne i64 {value}, 0"));
                 Ok(result)
             }
+            (MirType::Enum { def_id }, MirType::String) => {
+                if !crate::emitter::is_string_backed_enum(self.program, *def_id)? {
+                    return Err(LlvmCodegenError::UnsupportedConstruct(
+                        "Cannot cast int-backed enum directly to String".to_string(),
+                    ));
+                }
+                let retained = self.next_temp("etos");
+                self.emit_line(format_args!(
+                    "  {retained} = call ptr @sp_string_retain(ptr {value})"
+                ));
+                Ok(retained)
+            }
             (source, target) => Err(LlvmCodegenError::UnsupportedConstruct(format!(
-                "Unsupported cast from {source:?} to {target:?} in Phase 1B"
+                "Unsupported cast from {source:?} to {target:?} in Phase 4A"
             ))),
         }
     }

@@ -249,6 +249,28 @@ fn make_temp_ll_path() -> PathBuf {
     env::temp_dir().join(format!("sapphire_native_{pid}_{nanos}.ll"))
 }
 
+fn resolve_runtime_staticlib() -> Option<PathBuf> {
+    if let Ok(override_path) = env::var("SAPPHIRE_RUNTIME_LIB") {
+        let candidate = PathBuf::from(override_path.trim());
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    let exe_path = env::current_exe().ok()?;
+    let exe_dir = exe_path.parent()?;
+    let direct = exe_dir.join("libsapphire_runtime.a");
+    if direct.is_file() {
+        return Some(direct);
+    }
+    // During `cargo test`, test binaries run from `target/<profile>/deps/`.
+    let parent_dir = exe_dir.parent()?;
+    let from_parent = parent_dir.join("libsapphire_runtime.a");
+    if from_parent.is_file() {
+        return Some(from_parent);
+    }
+    None
+}
+
 fn invoke_clang(ll_path: &Path, output_path: &str, opt_level: &str) -> Result<(), CliError> {
     // Allow optional overrides for newer local clang binaries and sanitizer
     // verification (e.g. `SAPPHIRE_NATIVE_SANITIZERS=address,undefined`).
@@ -267,11 +289,16 @@ fn invoke_clang(ll_path: &Path, output_path: &str, opt_level: &str) -> Result<()
                 .arg("-fno-omit-frame-pointer");
         }
     }
+    command.arg(ll_path);
+    if let Some(runtime_lib) = resolve_runtime_staticlib() {
+        command.arg(runtime_lib);
+    }
     let output = command
-        .arg(ll_path)
         .arg("-o")
         .arg(output_path)
         .arg("-lm")
+        .arg("-lpthread")
+        .arg("-ldl")
         .output()
         .map_err(CliError::ClangInvoke)?;
     if !output.status.success() {

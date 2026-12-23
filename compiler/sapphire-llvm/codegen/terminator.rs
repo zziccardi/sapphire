@@ -146,6 +146,9 @@ impl FunctionCodegen<'_> {
         dest: &Lvalue,
         next_block: BlockId,
     ) -> Result<(), LlvmCodegenError> {
+        if self.try_emit_string_intrinsic(name, args, dest, next_block)? {
+            return Ok(());
+        }
         if name == "StdMath.abs" {
             let arg = args.first().ok_or_else(|| {
                 LlvmCodegenError::InvalidMirRef("StdMath.abs expects 1 argument".to_string())
@@ -194,7 +197,7 @@ impl FunctionCodegen<'_> {
             return Ok(());
         }
         Err(LlvmCodegenError::UnsupportedConstruct(format!(
-            "Intrinsic '{name}' is not supported in Phase 2 LLVM codegen"
+            "Intrinsic '{name}' is not supported in Phase 4A LLVM codegen"
         )))
     }
 }

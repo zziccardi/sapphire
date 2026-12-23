@@ -69,9 +69,11 @@ pub fn compute_type_layout(
         .get(type_id as usize)
         .ok_or_else(|| LlvmCodegenError::InvalidMirRef(format!("invalid TypeId {type_id}")))?;
     match mir_type {
-        MirType::Int | MirType::Float | MirType::Enum { .. } | MirType::Borrow { .. } => {
-            Ok(TypeLayout { size: 8, align: 8 })
-        }
+        MirType::Int
+        | MirType::Float
+        | MirType::String
+        | MirType::Enum { .. }
+        | MirType::Borrow { .. } => Ok(TypeLayout { size: 8, align: 8 }),
         MirType::Bool => Ok(TypeLayout { size: 1, align: 1 }),
         MirType::Void => Ok(TypeLayout { size: 0, align: 1 }),
         MirType::Struct { def_id } => {

@@ -3,6 +3,7 @@
 mod drops;
 mod ops;
 mod optionals;
+mod strings;
 mod terminator;
 
 use std::fmt::{self, Write};
@@ -13,8 +14,8 @@ use sapphire_mir::{
 };
 
 use crate::emitter::{
-    func_symbol, global_symbol, llvm_float_hex, llvm_mem_type, llvm_ssa_type,
-    resolve_enum_int_value, StringPool,
+    func_symbol, global_symbol, is_string_backed_enum, llvm_float_hex, llvm_mem_type,
+    llvm_ssa_type, resolve_enum_int_value, resolve_enum_string_value, StringPool,
 };
 use crate::error::LlvmCodegenError;
 use crate::layout::lookup_struct_def;
@@ -298,7 +299,21 @@ impl<'a> FunctionCodegen<'a> {
         operand: &Operand,
     ) -> Result<OperandValue, LlvmCodegenError> {
         match operand {
-            Operand::Copy { lvalue } | Operand::Move { lvalue } => {
+            Operand::Copy { lvalue } => {
+                let (ptr, type_id) = self.emit_lvalue_ptr(lvalue)?;
+                // Copying an RC-managed value (`String`, `CoW` collections, or
+                // aggregates containing them) increments refcounts so both source
+                // and destination can be dropped independently.
+                self.emit_rc_retain_value(&ptr, type_id)?;
+                let ssa = self.load_ssa_from_ptr(&ptr, type_id)?;
+                let llvm_type = llvm_ssa_type(self.program, type_id)?;
+                Ok(OperandValue {
+                    ssa,
+                    llvm_type,
+                    type_id,
+                })
+            }
+            Operand::Move { lvalue } => {
                 let (ptr, type_id) = self.emit_lvalue_ptr(lvalue)?;
                 let ssa = self.load_ssa_from_ptr(&ptr, type_id)?;
                 let llvm_type = llvm_ssa_type(self.program, type_id)?;
@@ -328,19 +343,25 @@ impl<'a> FunctionCodegen<'a> {
         }
     }
 
-    fn emit_const_value(&self, value: &ConstValue) -> Result<String, LlvmCodegenError> {
+    fn emit_const_value(&mut self, value: &ConstValue) -> Result<String, LlvmCodegenError> {
         match value {
             ConstValue::Int { value } => Ok(value.to_string()),
             ConstValue::Float { value } => Ok(llvm_float_hex(*value)),
             ConstValue::Bool { value } => Ok(if *value { "true" } else { "false" }.to_string()),
+            ConstValue::String { value } => Ok(self.pool.intern_sp_string(value)),
             ConstValue::Void => Ok(String::new()),
             ConstValue::None => Ok("zeroinitializer".to_string()),
             ConstValue::EnumVariant { def_id, variant } => {
-                Ok(resolve_enum_int_value(self.program, *def_id, variant)?.to_string())
+                if is_string_backed_enum(self.program, *def_id)? {
+                    let text = resolve_enum_string_value(self.program, *def_id, variant)?;
+                    Ok(self.pool.intern_sp_string(&text))
+                } else {
+                    Ok(resolve_enum_int_value(self.program, *def_id, variant)?.to_string())
+                }
             }
-            other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
-                "Constant {other:?} is not supported in Phase 2 LLVM codegen"
-            ))),
+            other @ ConstValue::FuncItem { .. } => Err(LlvmCodegenError::UnsupportedConstruct(
+                format!("Constant {other:?} is not supported in Phase 4A LLVM codegen"),
+            )),
         }
     }
 
@@ -484,9 +505,9 @@ impl<'a> FunctionCodegen<'a> {
                 return self.store_ssa_to_ptr(&copied, dest_ptr, dest_type_id);
             }
         }
-        // Flat value structs and scalars contain no heap handles in Phase 2,
-        // so loading the aggregate/scalar value and storing into `dest_ptr`
-        // yields an independent deep value copy.
+        // Retain any embedded RC handles (strings, `CoW` collections) before
+        // copying the aggregate or handle value into `dest_ptr`.
+        self.emit_rc_retain_value(&src_ptr, src_type_id)?;
         let loaded = self.load_ssa_from_ptr(&src_ptr, src_type_id)?;
         self.store_ssa_to_ptr(&loaded, dest_ptr, dest_type_id)
     }
@@ -533,3 +554,7 @@ mod optionals_tests;
 #[cfg(test)]
 #[path = "../codegen_drop_test.rs"]
 mod drop_tests;
+
+#[cfg(test)]
+#[path = "../codegen_strings_test.rs"]
+mod strings_tests;

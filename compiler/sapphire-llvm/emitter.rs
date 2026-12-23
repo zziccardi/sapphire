@@ -55,7 +55,7 @@ impl IrEmitter for TextLlvmEmitter {
 
         emit_runtime_decls(&mut body, &mut pool);
         emit_struct_type_defs(program, &mut body)?;
-        emit_globals(program, &mut body)?;
+        emit_globals(program, &mut pool, &mut body)?;
 
         for func in &program.functions {
             if matches!(func.kind, FuncKind::ExternC { .. }) {
@@ -81,11 +81,13 @@ impl IrEmitter for TextLlvmEmitter {
     }
 }
 
-/// Deduplicated pool of NUL-terminated private LLVM string constants.
+/// Deduplicated pool of NUL-terminated C strings and immortal `SpString` literals.
 #[derive(Debug, Default)]
 pub(crate) struct StringPool {
     entries: Vec<(String, String)>,
     index: HashMap<String, usize>,
+    sp_entries: Vec<(String, String)>,
+    sp_index: HashMap<String, usize>,
 }
 
 impl StringPool {
@@ -94,10 +96,10 @@ impl StringPool {
     }
 
     pub(crate) const fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.is_empty() && self.sp_entries.is_empty()
     }
 
-    /// Interns `text` as a NUL-terminated private global and returns its `@name`.
+    /// Interns `text` as a NUL-terminated private C string global and returns `@name`.
     pub(crate) fn intern(&mut self, text: &str) -> String {
         if let Some(&entry_index) = self.index.get(text) {
             return self.entries[entry_index].0.clone();
@@ -109,6 +111,22 @@ impl StringPool {
         name
     }
 
+    /// Interns `text` as an immortal static `SpString` constant (`refcount = 0`).
+    ///
+    /// Layout matches `sapphire_runtime::string::SpStringHeader` followed by
+    /// inline UTF-8 bytes and a trailing NUL terminator so retain/release are
+    /// zero-cost no-ops without heap allocation or writes to `.rodata`.
+    pub(crate) fn intern_sp_string(&mut self, text: &str) -> String {
+        if let Some(&entry_index) = self.sp_index.get(text) {
+            return self.sp_entries[entry_index].0.clone();
+        }
+        let entry_index = self.sp_entries.len();
+        let name = format!("@.spstr.{entry_index}");
+        self.sp_index.insert(text.to_string(), entry_index);
+        self.sp_entries.push((name.clone(), text.to_string()));
+        name
+    }
+
     pub(crate) fn emit_definitions(&self, out: &mut String) {
         for (name, text) in &self.entries {
             let bytes = text.as_bytes();
@@ -117,6 +135,16 @@ impl StringPool {
             let _ = writeln!(
                 out,
                 "{name} = private unnamed_addr constant [{len} x i8] c\"{escaped}\\00\", align 1"
+            );
+        }
+        for (name, text) in &self.sp_entries {
+            let bytes = text.as_bytes();
+            let byte_len = bytes.len();
+            let buf_len = byte_len + 1;
+            let escaped = escape_llvm_bytes(bytes);
+            let _ = writeln!(
+                out,
+                "{name} = private unnamed_addr constant {{ i64, i64, [{buf_len} x i8] }} {{ i64 0, i64 {byte_len}, [{buf_len} x i8] c\"{escaped}\\00\" }}, align 8"
             );
         }
     }
@@ -173,11 +201,18 @@ pub(crate) fn llvm_ssa_type(
         .get(type_id as usize)
         .ok_or_else(|| LlvmCodegenError::InvalidMirRef(format!("invalid TypeId {type_id}")))?;
     match mir_type {
-        MirType::Int | MirType::Enum { .. } => Ok("i64".to_string()),
+        MirType::Int => Ok("i64".to_string()),
+        MirType::Enum { def_id } => {
+            if is_string_backed_enum(program, *def_id)? {
+                Ok("ptr".to_string())
+            } else {
+                Ok("i64".to_string())
+            }
+        }
         MirType::Float => Ok("double".to_string()),
         MirType::Bool => Ok("i1".to_string()),
         MirType::Void => Ok("void".to_string()),
-        MirType::Borrow { .. } => Ok("ptr".to_string()),
+        MirType::String | MirType::Borrow { .. } => Ok("ptr".to_string()),
         MirType::Struct { def_id } => {
             let type_def = lookup_struct_def(program, *def_id)?;
             Ok(struct_type_symbol(type_def))
@@ -194,7 +229,7 @@ pub(crate) fn llvm_ssa_type(
             Ok(format!("{{ {} }}", parts.join(", ")))
         }
         other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
-            "MIR type {other:?} is not supported by Phase 2 LLVM codegen"
+            "MIR type {other:?} is not supported by Phase 4A LLVM codegen"
         ))),
     }
 }
@@ -217,7 +252,31 @@ pub(crate) fn llvm_mem_type(
     }
 }
 
-/// Looks up the integer discriminant value of an `EnumVariant` constant.
+/// Returns `true` when enum `def_id` is string-backed rather than integer-backed.
+pub(crate) fn is_string_backed_enum(
+    program: &MirProgram,
+    def_id: u32,
+) -> Result<bool, LlvmCodegenError> {
+    let type_def = program
+        .type_defs
+        .iter()
+        .find(|entry| entry.id == def_id)
+        .ok_or_else(|| {
+            LlvmCodegenError::InvalidMirRef(format!("invalid enum TypeDefId {def_id}"))
+        })?;
+    let TypeDefKind::Enum {
+        is_string_backed, ..
+    } = &type_def.kind
+    else {
+        return Err(LlvmCodegenError::InvalidMirRef(format!(
+            "type '{}' is not an enum",
+            type_def.name
+        )));
+    };
+    Ok(*is_string_backed)
+}
+
+/// Looks up the integer discriminant value of an int-backed `EnumVariant`.
 pub(crate) fn resolve_enum_int_value(
     program: &MirProgram,
     def_id: u32,
@@ -253,6 +312,42 @@ pub(crate) fn resolve_enum_int_value(
     )))
 }
 
+/// Looks up the UTF-8 string value of a string-backed `EnumVariant`.
+pub(crate) fn resolve_enum_string_value(
+    program: &MirProgram,
+    def_id: u32,
+    variant: &str,
+) -> Result<String, LlvmCodegenError> {
+    let type_def = program
+        .type_defs
+        .iter()
+        .find(|entry| entry.id == def_id)
+        .ok_or_else(|| {
+            LlvmCodegenError::InvalidMirRef(format!("invalid enum TypeDefId {def_id}"))
+        })?;
+    let TypeDefKind::Enum {
+        is_string_backed: true,
+        variants,
+    } = &type_def.kind
+    else {
+        return Err(LlvmCodegenError::UnsupportedConstruct(format!(
+            "type '{}' is not a string-backed enum",
+            type_def.name
+        )));
+    };
+    for variant_def in variants {
+        if variant_def.name == variant {
+            if let ConstValue::String { value } = &variant_def.value {
+                return Ok(value.clone());
+            }
+        }
+    }
+    Err(LlvmCodegenError::InvalidMirRef(format!(
+        "unknown variant '{variant}' on enum '{}'",
+        type_def.name
+    )))
+}
+
 fn emit_runtime_decls(out: &mut String, pool: &mut StringPool) {
     // Use POSIX `dprintf(2, ...)` rather than `fprintf(stderr, ...)` so the
     // generated IR stays portable across glibc (`stderr`) and macOS (`__stderrp`).
@@ -262,7 +357,31 @@ fn emit_runtime_decls(out: &mut String, pool: &mut StringPool) {
     out.push_str("declare i32 @strcmp(ptr, ptr)\n");
     out.push_str("declare void @exit(i32) noreturn\n");
     out.push_str("declare void @llvm.lifetime.start.p0(i64 immarg, ptr nocapture)\n");
-    out.push_str("declare void @llvm.lifetime.end.p0(i64 immarg, ptr nocapture)\n\n");
+    out.push_str("declare void @llvm.lifetime.end.p0(i64 immarg, ptr nocapture)\n");
+    // `sapphire-runtime` C-ABI String helpers (Phase 4A).
+    out.push_str("declare ptr @sp_string_retain(ptr)\n");
+    out.push_str("declare void @sp_string_release(ptr)\n");
+    out.push_str("declare ptr @sp_string_concat(ptr, ptr)\n");
+    out.push_str("declare i1 @sp_string_eq(ptr, ptr)\n");
+    out.push_str("declare i64 @sp_string_cmp(ptr, ptr)\n");
+    out.push_str("declare i64 @sp_string_size(ptr)\n");
+    out.push_str("declare i1 @sp_string_empty(ptr)\n");
+    out.push_str("declare i1 @sp_string_contains(ptr, ptr)\n");
+    out.push_str("declare i1 @sp_string_starts_with(ptr, ptr)\n");
+    out.push_str("declare i1 @sp_string_ends_with(ptr, ptr)\n");
+    out.push_str("declare ptr @sp_string_upper(ptr)\n");
+    out.push_str("declare ptr @sp_string_lower(ptr)\n");
+    out.push_str("declare ptr @sp_string_strip(ptr, i1, ptr)\n");
+    out.push_str("declare ptr @sp_string_slice(ptr, i64, i1, i64)\n");
+    out.push_str("declare i64 @sp_string_find(ptr, ptr, i64, i1, ptr)\n");
+    out.push_str("declare i64 @sp_string_to_int(ptr, i64, ptr)\n");
+    out.push_str("declare double @sp_string_to_float(ptr, ptr)\n");
+    out.push_str("declare i8 @sp_string_to_bool(ptr, ptr)\n");
+    out.push_str("declare ptr @sp_string_from_int(i64)\n");
+    out.push_str("declare ptr @sp_string_from_float(double)\n");
+    out.push_str("declare ptr @sp_string_from_bool(i1)\n");
+    out.push_str("declare void @sp_print_string(ptr)\n");
+    out.push_str("declare void @sp_test_print_json_string(ptr, ptr)\n\n");
     let _ = writeln!(out, "define internal void @sp_panic(ptr %msg) noreturn {{");
     out.push_str("entry:\n");
     let _ = writeln!(
@@ -274,7 +393,11 @@ fn emit_runtime_decls(out: &mut String, pool: &mut StringPool) {
     out.push_str("}\n\n");
 }
 
-fn emit_globals(program: &MirProgram, out: &mut String) -> Result<(), LlvmCodegenError> {
+fn emit_globals(
+    program: &MirProgram,
+    pool: &mut StringPool,
+    out: &mut String,
+) -> Result<(), LlvmCodegenError> {
     if program.globals.is_empty() {
         return Ok(());
     }
@@ -300,12 +423,18 @@ fn emit_globals(program: &MirProgram, out: &mut String) -> Result<(), LlvmCodege
                     "0".to_string()
                 }
             }
+            Some(ConstValue::String { value }) => pool.intern_sp_string(value),
             Some(ConstValue::EnumVariant { def_id, variant }) => {
-                resolve_enum_int_value(program, *def_id, variant)?.to_string()
+                if is_string_backed_enum(program, *def_id)? {
+                    let text = resolve_enum_string_value(program, *def_id, variant)?;
+                    pool.intern_sp_string(&text)
+                } else {
+                    resolve_enum_int_value(program, *def_id, variant)?.to_string()
+                }
             }
             Some(other) => {
                 return Err(LlvmCodegenError::UnsupportedConstruct(format!(
-                    "global initializer {other:?} is not supported in Phase 1B"
+                    "global initializer {other:?} is not supported in Phase 4A"
                 )));
             }
         };

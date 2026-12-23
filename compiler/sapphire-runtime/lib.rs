@@ -1,8 +1,11 @@
 //! Native C-ABI static runtime library (`libsapphire_runtime.a`).
 //!
-//! Phase 0 scaffold exposing the runtime ABI version probe. String, `CoW`
-//! collection, `Arena`, `proto`, smart-reference, panic, and `std.*`
-//! implementations land in Phases 4 and 5.
+//! All `unsafe` memory management, FFI, reference counting, and OS/stdlib
+//! runtime operations are isolated to this crate so every compiler crate
+//! retains `#![forbid(unsafe_code)]`.
+
+pub mod panic;
+pub mod string;
 
 /// Current native runtime ABI version.
 pub const SAPPHIRE_RUNTIME_ABI_VERSION: u32 = 1;

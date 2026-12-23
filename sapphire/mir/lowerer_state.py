@@ -44,6 +44,7 @@ from .schema import (
   NormalFunc,
   StartLocalStmt,
   Statement,
+  StringType,
   Terminator,
   TestFunc,
   TypeDefId,
@@ -89,6 +90,10 @@ class _TypeInterner:
     self.types.append(typ)
     self._index[typ] = tid
     return tid
+
+  def string_id(self) -> TypeId:
+    """Lazily interns `StringType` to preserve non-string type tables."""
+    return self.intern(StringType())
 
   def get(self, type_id: TypeId) -> MirType:
     return self.types[type_id]

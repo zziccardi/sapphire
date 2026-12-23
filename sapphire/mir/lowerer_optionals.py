@@ -88,6 +88,18 @@ class _MirOptionalsLoweringMixin:
       self, sema_type: SemaType | None, node: ASTNode | None = None
     ) -> TypeId: ...
     def _type_needs_drop(self, tid: TypeId) -> bool: ...
+    def _is_string_like_tid(self, tid: TypeId) -> bool: ...
+    def _emit_string_eq(
+      self,
+      fb: _FunctionBuilder,
+      lhs_op: Operand,
+      lhs_tid: TypeId,
+      rhs_op: Operand,
+      rhs_tid: TypeId,
+      *,
+      want_eq: bool,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
     def _coerce_operand(
       self,
       fb: _FunctionBuilder,
@@ -297,8 +309,16 @@ class _MirOptionalsLoweringMixin:
     )
     lhs_op, _ = self._coerce_operand(fb, lhs_op, lhs_tid, opt_tid, span)
     rhs_op, _ = self._coerce_operand(fb, rhs_op, rhs_tid, opt_tid, span)
-    lhs_loc = fb.alloc_local(opt_tid, mutable=False, span=span)
-    rhs_loc = fb.alloc_local(opt_tid, mutable=False, span=span)
+    opt_needs_drop = self._type_needs_drop(opt_tid)
+    lhs_loc = fb.alloc_local(
+      opt_tid, mutable=False, needs_drop=opt_needs_drop, span=span
+    )
+    rhs_loc = fb.alloc_local(
+      opt_tid, mutable=False, needs_drop=opt_needs_drop, span=span
+    )
+    if opt_needs_drop:
+      fb.start_temp_local(lhs_loc)
+      fb.start_temp_local(rhs_loc)
     fb.emit(
       AssignStmt(
         lvalue=Lvalue(local=lhs_loc), rvalue=UseRvalue(lhs_op), span=span
@@ -359,25 +379,58 @@ class _MirOptionalsLoweringMixin:
     fb.terminate(GotoTerm(target=merge_bb))
 
     fb.switch_to(both_some_bb)
-    fb.emit(
-      AssignStmt(
-        lvalue=Lvalue(local=res_loc),
-        rvalue=BinaryOpRvalue(
-          op=BinOp.EQ if want_eq else BinOp.NE,
-          lhs=CopyOperand(
-            Lvalue(local=lhs_loc, projections=(UnwrapOptionalProj(),))
-          ),
-          rhs=CopyOperand(
-            Lvalue(local=rhs_loc, projections=(UnwrapOptionalProj(),))
-          ),
-        ),
-        span=span,
-      )
+    self._emit_unwrapped_payload_eq(
+      fb, lhs_loc, rhs_loc, res_loc, want_eq, span
     )
     fb.terminate(GotoTerm(target=merge_bb))
 
     fb.switch_to(merge_bb)
     return CopyOperand(Lvalue(local=res_loc)), bool_id
+
+  def _emit_unwrapped_payload_eq(
+    self,
+    fb: _FunctionBuilder,
+    lhs_loc: int,
+    rhs_loc: int,
+    res_loc: int,
+    want_eq: bool,
+    span: MirSpan,
+  ) -> None:
+    opt_t = self._interner.get(fb.locals[lhs_loc].type_id)
+    inner_tid = opt_t.inner if isinstance(opt_t, OptionalType) else None
+    lhs_unwrapped = CopyOperand(
+      Lvalue(local=lhs_loc, projections=(UnwrapOptionalProj(),))
+    )
+    rhs_unwrapped = CopyOperand(
+      Lvalue(local=rhs_loc, projections=(UnwrapOptionalProj(),))
+    )
+    if inner_tid is not None and self._is_string_like_tid(inner_tid):
+      eq_op, _ = self._emit_string_eq(
+        fb,
+        lhs_unwrapped,
+        inner_tid,
+        rhs_unwrapped,
+        inner_tid,
+        want_eq=want_eq,
+        span=span,
+      )
+      fb.emit(
+        AssignStmt(
+          lvalue=Lvalue(local=res_loc), rvalue=UseRvalue(eq_op), span=span
+        )
+      )
+      return
+    fb.emit(
+      AssignStmt(
+        lvalue=Lvalue(local=res_loc),
+        rvalue=BinaryOpRvalue(
+          op=BinOp.EQ if want_eq else BinOp.NE,
+          lhs=lhs_unwrapped,
+          rhs=rhs_unwrapped,
+        ),
+        span=span,
+      )
+    )
 
   def _lower_optional_member_access(
     self, fb: _FunctionBuilder, expr: MemberAccessNode, span: MirSpan

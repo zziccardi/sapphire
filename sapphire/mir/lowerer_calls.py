@@ -26,6 +26,7 @@ from sapphire.parser.ast import (
 )
 from sapphire.semantics.symbol_table import ModuleType as SemaModuleType
 from sapphire.semantics.types import EnumType as SemaEnumType
+from sapphire.semantics.types import StringType as SemaStringType
 from sapphire.semantics.types import StructMethod as SemaStructMethod
 from sapphire.semantics.types import StructType as SemaStructType
 from sapphire.semantics.types import Type as SemaType
@@ -172,6 +173,32 @@ class _MirCallsLoweringMixin:
       call: CallNode,
       dest_lvalue: Lvalue | None,
       span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_string_from_call(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_string_method(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      callee: MemberAccessNode,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_enum_from_call(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      enum_type: SemaEnumType,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_print_call(
+      self, fb: _FunctionBuilder, call: CallNode, span: MirSpan
     ) -> tuple[Operand, TypeId]: ...
 
   def _try_resolve_lvalue(
@@ -617,6 +644,36 @@ class _MirCallsLoweringMixin:
       fb, entry, (self_op, *extra_args), dest_lvalue, span
     )
 
+  def _lower_struct_member_call(
+    self,
+    fb: _FunctionBuilder,
+    call: CallNode,
+    callee: MemberAccessNode,
+    recv_t: SemaStructType,
+    is_static: bool,
+    dest_lvalue: Lvalue | None,
+    span: MirSpan,
+  ) -> tuple[Operand, TypeId]:
+    info = self._lookup_struct_info(recv_t, call)
+    if is_static:
+      fid = info.methods.get(callee.member)
+      if fid is None:
+        raise self._error(
+          f"Static method '{callee.member}' not found on '{info.mir_name}'",
+          call,
+        )
+      entry = self._func_entries[fid]
+      args = self._lower_ordered_call_args(fb, call, entry, span)
+      return self._emit_direct_call(fb, entry, tuple(args), dest_lvalue, span)
+    entry = self._resolve_instance_method(info, callee.member, call)
+    self_op = self._borrow_expr(
+      fb, callee.receiver, mutable=entry.self_mutable, span=span
+    )
+    args = self._lower_ordered_call_args(fb, call, entry, span)
+    return self._emit_direct_call(
+      fb, entry, (self_op, *args), dest_lvalue, span
+    )
+
   def _lower_member_call(
     self,
     fb: _FunctionBuilder,
@@ -667,30 +724,34 @@ class _MirCallsLoweringMixin:
             fb, mod_entry, tuple(args), dest_lvalue, span
           )
 
+    # `String.from(val)` static conversion and `String.*` instance methods.
+    if (
+      isinstance(callee.receiver, IdentifierNode)
+      and callee.receiver.name == "String"
+      and callee.member == "from"
+    ):
+      return self._lower_string_from_call(fb, call, dest_lvalue, span)
+    if isinstance(recv_t, SemaStringType):
+      return self._lower_string_method(fb, call, callee, dest_lvalue, span)
+
+    # `EnumName.from(val)` fallible enum parsing.
+    if isinstance(recv_t, SemaEnumType) and callee.member == "from":
+      return self._lower_enum_from_call(fb, call, recv_t, dest_lvalue, span)
+
     # Struct static or instance method call.
     if isinstance(recv_t, SemaStructType):
-      info = self._lookup_struct_info(recv_t, call)
-      if m_res is not None and m_res.is_static_method:
-        fid = info.methods.get(callee.member)
-        if fid is None:
-          raise self._error(
-            f"Static method '{callee.member}' not found on '{info.mir_name}'",
-            call,
-          )
-        entry = self._func_entries[fid]
-        args = self._lower_ordered_call_args(fb, call, entry, span)
-        return self._emit_direct_call(fb, entry, tuple(args), dest_lvalue, span)
-      entry = self._resolve_instance_method(info, callee.member, call)
-      self_op = self._borrow_expr(
-        fb, callee.receiver, mutable=entry.self_mutable, span=span
-      )
-      args = self._lower_ordered_call_args(fb, call, entry, span)
-      return self._emit_direct_call(
-        fb, entry, (self_op, *args), dest_lvalue, span
+      return self._lower_struct_member_call(
+        fb,
+        call,
+        callee,
+        recv_t,
+        m_res is not None and m_res.is_static_method,
+        dest_lvalue,
+        span,
       )
 
     raise self._error(
-      f"Method call '.{callee.member}()' is not supported in Phase 2", call
+      f"Method call '.{callee.member}()' is not supported in Phase 4A", call
     )
 
   def _lower_call_2a(
@@ -713,12 +774,14 @@ class _MirCallsLoweringMixin:
     callee_name = call.callee.name
     if callee_name == "assert":
       return self._lower_assert(fb, call)
+    if callee_name == "print":
+      return self._lower_print_call(fb, call, span)
     entry = self._func_by_key.get((self._current_module_key, callee_name))
     if entry is None:
       entry = self._func_by_key.get(("", callee_name))
     if entry is None:
       raise self._error(
-        f"Callee '{callee_name}' is not supported in Phase 2A", call
+        f"Callee '{callee_name}' is not supported in Phase 4A", call
       )
     args = self._lower_ordered_call_args(fb, call, entry, span)
     return self._emit_direct_call(fb, entry, tuple(args), dest_lvalue, span)
@@ -733,7 +796,7 @@ class _MirCallsLoweringMixin:
       span=MirSpan(file=self._source_file),
     )
     for gid, tid, init_expr, mod_key in self._runtime_global_inits:
-      with self._in_module(mod_key):
+      with self._in_module(mod_key), fb.temp_scope():
         span = self._span(init_expr)
         op, actual_tid = self._lower_expr(fb, init_expr, expected_tid=tid)
         op, _ = self._coerce_operand(fb, op, actual_tid, tid, span)

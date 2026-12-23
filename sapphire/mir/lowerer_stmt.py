@@ -60,6 +60,7 @@ from .schema import (
   Operand,
   PanicTerm,
   ReturnTerm,
+  StringType,
   SwitchTarget,
   SwitchTerm,
   TypeDefId,
@@ -98,6 +99,25 @@ class _MirStmtLoweringMixin:
     ) -> TypeId: ...
     def _intern_type_node(self, type_node: ASTNode) -> TypeId: ...
     def _type_needs_drop(self, tid: TypeId) -> bool: ...
+    def _is_string_like_tid(self, tid: TypeId) -> bool: ...
+    def _emit_string_concat(
+      self,
+      fb: _FunctionBuilder,
+      lhs_op: Operand,
+      rhs_op: Operand,
+      span: MirSpan,
+      dest_lvalue: Lvalue | None = None,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_string_match(
+      self,
+      fb: _FunctionBuilder,
+      node: MatchExprNode,
+      subj_op: Operand,
+      subj_tid: TypeId,
+      *,
+      dest_lvalues: list[Lvalue] | None,
+      dest_type_ids: list[TypeId] | None,
+    ) -> None: ...
     def _coerce_operand(
       self,
       fb: _FunctionBuilder,
@@ -352,30 +372,61 @@ class _MirStmtLoweringMixin:
           fb.emit(AssignStmt(lvalue=lv, rvalue=UseRvalue(src_op), span=span))
         return
 
-      lv, target_tid = self._resolve_target_lvalue(fb, stmt.targets[0])
-      rhs_expr = stmt.exprs[0]
-      if stmt.op == "=":
-        op, actual_tid = self._lower_expr(fb, rhs_expr, expected_tid=target_tid)
-        op, _ = self._coerce_operand(fb, op, actual_tid, target_tid, span)
-        fb.emit(AssignStmt(lvalue=lv, rvalue=UseRvalue(op), span=span))
-        return
+      self._lower_single_assignment(fb, stmt, span)
 
-      bin_op = _COMPOUND_OP_MAP.get(stmt.op)
-      if bin_op is None:
-        raise self._error(
-          f"Compound assignment operator '{stmt.op}' is not supported "
-          "in Phase 1",
-          stmt,
+  def _lower_single_assignment(
+    self, fb: _FunctionBuilder, stmt: AssignmentNode, span: MirSpan
+  ) -> None:
+    lv, target_tid = self._resolve_target_lvalue(fb, stmt.targets[0])
+    rhs_expr = stmt.exprs[0]
+    if stmt.op == "=":
+      op, actual_tid = self._lower_expr(fb, rhs_expr, expected_tid=target_tid)
+      op, _ = self._coerce_operand(fb, op, actual_tid, target_tid, span)
+      # Materialize copied `needs_drop` RHS into a temp so self-assignment
+      # (`s = s`) retains before `DropElaborationPass` drops the old value.
+      if self._type_needs_drop(target_tid) and isinstance(op, CopyOperand):
+        tmp = fb.alloc_local(
+          target_tid, mutable=False, needs_drop=True, span=span
         )
-      rhs_op, rhs_tid = self._lower_expr(fb, rhs_expr, expected_tid=target_tid)
-      rhs_op, _ = self._coerce_operand(fb, rhs_op, rhs_tid, target_tid, span)
-      fb.emit(
-        AssignStmt(
-          lvalue=lv,
-          rvalue=BinaryOpRvalue(op=bin_op, lhs=CopyOperand(lv), rhs=rhs_op),
-          span=span,
+        fb.start_temp_local(tmp)
+        fb.emit(
+          AssignStmt(
+            lvalue=Lvalue(local=tmp), rvalue=UseRvalue(op), span=span
+          )
         )
+        op = MoveOperand(Lvalue(local=tmp))
+      fb.emit(AssignStmt(lvalue=lv, rvalue=UseRvalue(op), span=span))
+      return
+
+    if stmt.op == "+=" and isinstance(
+      self._interner.get(target_tid), StringType
+    ):
+      rhs_op, rhs_tid = self._lower_expr(
+        fb, rhs_expr, expected_tid=target_tid
       )
+      rhs_op, _ = self._coerce_operand(fb, rhs_op, rhs_tid, target_tid, span)
+      joined_op, _ = self._emit_string_concat(
+        fb, CopyOperand(lv), rhs_op, span
+      )
+      fb.emit(AssignStmt(lvalue=lv, rvalue=UseRvalue(joined_op), span=span))
+      return
+
+    bin_op = _COMPOUND_OP_MAP.get(stmt.op)
+    if bin_op is None:
+      raise self._error(
+        f"Compound assignment operator '{stmt.op}' is not supported "
+        "in Phase 4A",
+        stmt,
+      )
+    rhs_op, rhs_tid = self._lower_expr(fb, rhs_expr, expected_tid=target_tid)
+    rhs_op, _ = self._coerce_operand(fb, rhs_op, rhs_tid, target_tid, span)
+    fb.emit(
+      AssignStmt(
+        lvalue=lv,
+        rvalue=BinaryOpRvalue(op=bin_op, lhs=CopyOperand(lv), rhs=rhs_op),
+        span=span,
+      )
+    )
 
   def _lower_multi_expr_into(
     self,
@@ -908,6 +959,72 @@ class _MirStmtLoweringMixin:
       return True
     return False
 
+  def _lower_string_match_scoped(
+    self,
+    fb: _FunctionBuilder,
+    node: MatchExprNode,
+    span: MirSpan,
+    *,
+    dest_lvalues: list[Lvalue] | None,
+    dest_type_ids: list[TypeId] | None,
+  ) -> None:
+    fb.push_scope()
+    with fb.temp_scope():
+      subj_op, subj_tid = self._lower_expr(fb, node.subject)
+      subj_needs_drop = self._type_needs_drop(subj_tid)
+      subj_loc = fb.alloc_local(
+        subj_tid, mutable=False, needs_drop=subj_needs_drop, span=span
+      )
+      if subj_needs_drop:
+        fb.start_owned_local(subj_loc)
+      fb.emit(
+        AssignStmt(
+          lvalue=Lvalue(local=subj_loc), rvalue=UseRvalue(subj_op), span=span
+        )
+      )
+    self._lower_string_match(
+      fb,
+      node,
+      CopyOperand(Lvalue(local=subj_loc)),
+      subj_tid,
+      dest_lvalues=dest_lvalues,
+      dest_type_ids=dest_type_ids,
+    )
+    fb.pop_scope()
+
+  def _lower_match_arms_and_merge(
+    self,
+    fb: _FunctionBuilder,
+    arm_blocks: list[tuple[MatchCaseNode, BlockId]],
+    merge_bb: BlockId,
+    dest_lvalues: list[Lvalue] | None,
+    dest_type_ids: list[TypeId] | None,
+  ) -> None:
+    yield_target = (
+      _MatchYieldTarget(
+        dest_lvalues=dest_lvalues,
+        dest_type_ids=dest_type_ids,
+        merge_bb=merge_bb,
+        scope_depth=len(fb.scopes),
+        temp_depth=len(fb.temp_scopes),
+      )
+      if dest_lvalues is not None and dest_type_ids is not None
+      else None
+    )
+    merge_reached = False
+    for case, arm_bb in arm_blocks:
+      if self._lower_match_arm(
+        fb, case, arm_bb, merge_bb, yield_target, dest_lvalues, dest_type_ids
+      ):
+        merge_reached = True
+
+    if yield_target is not None and yield_target.reached:
+      merge_reached = True
+
+    fb.switch_to(merge_bb)
+    if not merge_reached:
+      fb.terminate(UnreachableTerm())
+
   def _lower_match(
     self,
     fb: _FunctionBuilder,
@@ -917,12 +1034,30 @@ class _MirStmtLoweringMixin:
     dest_type_ids: list[TypeId] | None,
   ) -> None:
     span = self._span(node)
+    subj_sema = self._ctx.get_type(node.subject)
+    subj_preview_tid = (
+      self._intern_sema_type(subj_sema, node.subject)
+      if subj_sema is not None
+      else None
+    )
+    if subj_preview_tid is not None and self._is_string_like_tid(
+      subj_preview_tid
+    ):
+      self._lower_string_match_scoped(
+        fb,
+        node,
+        span,
+        dest_lvalues=dest_lvalues,
+        dest_type_ids=dest_type_ids,
+      )
+      return
+
     with fb.temp_scope():
       subj_op, subj_tid = self._lower_expr(fb, node.subject)
     subj_t = self._interner.get(subj_tid)
     if not isinstance(subj_t, (IntType, BoolType, EnumType)):
       raise self._error(
-        f"Match subject type '{subj_t}' is not supported in Phase 1",
+        f"Match subject type '{subj_t}' is not supported in Phase 4A",
         node.subject,
       )
 
@@ -957,27 +1092,6 @@ class _MirStmtLoweringMixin:
       else:
         fb.terminate(PanicTerm(message="non-exhaustive match", span=span))
 
-    yield_target = (
-      _MatchYieldTarget(
-        dest_lvalues=dest_lvalues,
-        dest_type_ids=dest_type_ids,
-        merge_bb=merge_bb,
-        scope_depth=len(fb.scopes),
-        temp_depth=len(fb.temp_scopes),
-      )
-      if dest_lvalues is not None and dest_type_ids is not None
-      else None
+    self._lower_match_arms_and_merge(
+      fb, arm_blocks, merge_bb, dest_lvalues, dest_type_ids
     )
-    merge_reached = False
-    for case, arm_bb in arm_blocks:
-      if self._lower_match_arm(
-        fb, case, arm_bb, merge_bb, yield_target, dest_lvalues, dest_type_ids
-      ):
-        merge_reached = True
-
-    if yield_target is not None and yield_target.reached:
-      merge_reached = True
-
-    fb.switch_to(merge_bb)
-    if not merge_reached:
-      fb.terminate(UnreachableTerm())

@@ -326,7 +326,16 @@ def resolve_native_binary(
   root_path = Path(repo_root)
   manifest = str(root_path / "compiler" / "Cargo.toml")
   proc = subprocess.run(
-    ["cargo", "build", "--manifest-path", manifest, "-p", "sapphire-native"],
+    [
+      "cargo",
+      "build",
+      "--manifest-path",
+      manifest,
+      "-p",
+      "sapphire-native",
+      "-p",
+      "sapphire-runtime",
+    ],
     cwd=repo_root,
     capture_output=True,
     text=True,
