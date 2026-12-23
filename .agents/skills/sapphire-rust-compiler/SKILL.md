@@ -78,16 +78,23 @@ verifier rules:
   Clang 18, ensure `libclang-rt-18-dev` is installed).
 * **Gate commands**:
   ```bash
+  # Fast inner-loop gate: Rust fmt/clippy/build/test, Python lint/typecheck/
+  # code_quality_test, parallel MIR unit tests, and ASan differential parity
+  # (add `--coverage-diff --base origin/main` for isolated >=95% diff coverage):
+  pipenv run check-mir --phase 5 --asan
+  pipenv run check-mir --phase 5 --asan --coverage-diff --base origin/main
+
+  # Single-fixture debug iteration with LLVM IR dump on failure:
+  pipenv run python tools/diff_compiler.py --fixture <file.sp> --func <fn> \
+    --opt both --asan --dump-ll
+
+  # Full pre-PR verification across all phases and backends:
   pipenv run lint && pipenv run typecheck && pipenv run test-fast
   cargo fmt --manifest-path compiler/Cargo.toml --check
   cargo clippy --manifest-path compiler/Cargo.toml --all-targets -- -D warnings
   cargo build --manifest-path compiler/Cargo.toml -p sapphire-runtime
   cargo test --manifest-path compiler/Cargo.toml --workspace
-  pipenv run python tools/diff_compiler.py --phase 0
-  pipenv run python tools/diff_compiler.py --phase 1
-  pipenv run python tools/diff_compiler.py --phase 2
-  pipenv run python tools/diff_compiler.py --phase 3
-  pipenv run python tools/diff_compiler.py --phase 4
+  for p in 0 1 2 3 4 5; do pipenv run python tools/diff_compiler.py --phase $p; done
   SAPPHIRE_NATIVE_SANITIZERS=address,undefined pipenv run python -m unittest testing.e2e.native_e2e_test -v
   ```
   (`pipenv run check-all` runs Python + Rust `fmt`/`clippy`/`test` together;
@@ -137,6 +144,17 @@ verifier rules:
   * Runtime OOB indexing panic parity tests must index with a non-constant
     variable (`var idx = 5; xs[idx]`) because `TypeChecker` rejects constant
     literal out-of-bounds indices statically.
+  * **Mutable base lvalue propagation**: Any mutating operation (index
+    assignment, mutable indexing, `for var`, `if var ?= c.get(k)`, mutating
+    method receivers) must resolve its receiver chain via
+    `_try_resolve_mut_lvalue` + `_unwrap_smart_ref_lvalue`—never read-only
+    `_try_resolve_lvalue`—so `ProtoFieldPtrMut` and `CoW` `ensure_unique`
+    trigger at every nested hop.
+  * **Unlocking new MIR constructs**: When a previously unsupported construct
+    (e.g., `proto`, closures, traits, coroutines) becomes supported, update
+    legacy negative tests that assert `MirLoweringError` on it
+    (`sapphire/mir/lowerer_{scalars,structs}_test.py` and
+    `testing/perf/bench_transpilers_test.py`).
 * **LLVM 18 textual IR (`compiler/sapphire-llvm/`)**:
   * Emit LLVM 18 opaque pointers (`ptr`), store `bool` (`i1`) as `i8` in
     `alloca`/globals/aggregates, and format `double` constants as exact IEEE-754
@@ -149,12 +167,25 @@ verifier rules:
   * Guard `sdiv`/`srem` against `rhs == 0` and `INT64_MIN / -1`, and guard
     `fptosi` against `NaN`, `>= 2^63`, and `< -2^63` before executing the
     instruction.
-  * Emit `noalias noundef nonnull align <A> [dereferenceable(<S>)]` on
-    `borrow var` params (omitting `dereferenceable(0)` on zero-sized structs)
-    and add `readonly` on immutable `borrow` params **only** when
+  * Emit `noalias noundef` on `borrow var` params, adding `nonnull align <A>
+    dereferenceable(<S>)` **only** when `layout.size > 0` (zero-sized borrows
+    such as captureless closure environments may pass `null`). Add `readonly`
+    on immutable `borrow` params **only** when
     `!has_interior_mutability(program, inner)`. Keep `has_interior_mutability`
     exhaustive as heap/aliased MIR types (`Ref`, `SharedRef`, `Arena`, `Proto`,
     `TraitUnion`, `DynamicTrait`, `Coroutine`) gain LLVM layouts.
+  * Allocate temporary spill buffers (`ProtoAlloc`, `ProtoSetField`, etc.) in
+    the function entry block via `FunctionCodegen::emit_entry_alloca`, never
+    inline inside basic blocks, so loops cannot accumulate dynamic stack
+    frames at `-O0` under ASan.
+  * Handle-typed runtime drop thunks (such as `sp_proto_drop_thunk`) calling a
+    compiled Sapphire `__del__(self: borrow var Handle)` must pass a pointer
+    to a local `*mut Handle` slot (`&mut handle_slot`), not the raw header
+    pointer directly.
+  * Recursive `explicit_copy` (`emit_explicit_copy_ptr`) must dispatch custom
+    `__copy__()` hooks and `@sp_ref_copy` through nested structs, arrays
+    (`@sp_array_deep_copy`), fixed arrays, and optionals while preserving
+    `Proto` handle pointer identity.
   * Keep `sapphire-native` `verify`/`print`/`roundtrip` on `VerifyPass` only so
     raw Python-vs-Rust MIR dumps stay byte-identical; run
     `PassManager::standard_pipeline()` (`Verify -> DropElaboration ->
