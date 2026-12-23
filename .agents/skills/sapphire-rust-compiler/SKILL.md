@@ -72,8 +72,10 @@ verifier rules:
   `MirProgram` passes `mir_verify` both before and after MIR passes.
 * **Runtime soundness**: Run `cargo miri test -p sapphire-runtime` on pure-Rust
   unit tests for `SpString`, `SpArray`, `SpMap`, `SpArena`, `SpProto`, and
-  smart references, and run native E2E suites with AddressSanitizer +
-  UndefinedBehaviorSanitizer (`-fsanitize=address,undefined`).
+  smart references. Run native E2E suites under AddressSanitizer +
+  UndefinedBehaviorSanitizer via
+  `SAPPHIRE_NATIVE_SANITIZERS=address,undefined` (on Ubuntu/Debian with
+  Clang 18, ensure `libclang-rt-18-dev` is installed).
 * **Gate commands**:
   ```bash
   pipenv run lint && pipenv run typecheck && pipenv run test-fast
@@ -83,6 +85,8 @@ verifier rules:
   pipenv run python tools/diff_compiler.py --phase 0
   pipenv run python tools/diff_compiler.py --phase 1
   pipenv run python tools/diff_compiler.py --phase 2
+  pipenv run python tools/diff_compiler.py --phase 3
+  SAPPHIRE_NATIVE_SANITIZERS=address,undefined pipenv run python -m unittest testing.e2e.native_e2e_test -v
   ```
   (`pipenv run check-all` runs Python + Rust `fmt`/`clippy`/`test` together;
   pass `--skip-rust` when working without a Rust toolchain. In CI/release jobs
@@ -112,6 +116,13 @@ verifier rules:
     `ModuleSymbol.file_path` sessions from `symbol_table.current_scope.symbols`.
   * Materialize rvalue or coerced `var` arguments (e.g., `OptBox {}` or `none`
     passed to `var box: OptBox?`) into a temporary local before `BorrowVar`.
+  * `MoveNode` stores `.name: str` (not `.expr`). Bind move-into-borrow and
+    expression RAII temporaries with `start_temp_local` inside `temp_scope()`,
+    but bind rvalue optionals unwrapped by `if let`/`guard` with
+    `start_owned_local` so borrowed unwraps cannot outlive them.
+  * Preserve Sapphire's exact destructor order: (1) own `__del__` (early
+    `return` inside `__del__` still runs steps 2–3), (2) statically deduplicated
+    reverse-parent DFS `parent_destructors`, (3) owned fields in reverse order.
 * **LLVM 18 textual IR (`compiler/sapphire-llvm/`)**:
   * Emit LLVM 18 opaque pointers (`ptr`), store `bool` (`i1`) as `i8` in
     `alloca`/globals/aggregates, and format `double` constants as exact IEEE-754
@@ -124,14 +135,29 @@ verifier rules:
   * Guard `sdiv`/`srem` against `rhs == 0` and `INT64_MIN / -1`, and guard
     `fptosi` against `NaN`, `>= 2^63`, and `< -2^63` before executing the
     instruction.
+  * Emit `noalias noundef nonnull align <A> [dereferenceable(<S>)]` on
+    `borrow var` params (omitting `dereferenceable(0)` on zero-sized structs)
+    and add `readonly` on immutable `borrow` params **only** when
+    `!has_interior_mutability(program, inner)`. Keep `has_interior_mutability`
+    exhaustive as heap/aliased MIR types (`Ref`, `SharedRef`, `Arena`, `Proto`,
+    `TraitUnion`, `DynamicTrait`, `Coroutine`) gain LLVM layouts.
+  * Keep `sapphire-native` `verify`/`print`/`roundtrip` on `VerifyPass` only so
+    raw Python-vs-Rust MIR dumps stay byte-identical; run
+    `PassManager::standard_pipeline()` (`Verify -> DropElaboration ->
+    MirSimplify -> Verify`) exclusively in `emit-ll` and `build`.
 * **Differential harness & native `-O2` benchmarks (`tools/diff_compiler.py`,
   `testing/perf/native_bench.py`)**:
   * Run `--phase 0` (MIR verify/print/roundtrip parity) and all implemented
-    native E2E phases (`--phase 1`, `--phase 2`, ...), keeping CI and release
-    workflows in sync.
+    native E2E phases (`--phase 1`, `--phase 2`, `--phase 3`, ...), keeping CI
+    and release workflows in sync.
   * Gate Phase 0 schema fixtures containing unimplemented future-phase IR nodes
     with `expect_llvm_emit=False` so `emit-ll` stays strict on unsupported types.
   * Wrap native steady-state benchmark entrypoints in a `noinline` C-callable
     `@sapphire_bench_entry` so `clang -O2` cannot hoist calls out of the timing
     loop, and use data-dependent recurrences rather than closed-form integer
     sums (which LLVM Scalar Evolution folds to a constant `ret i64`).
+  * At the end of each major native phase (`3C`, `4C`, `5C`, `6B`), run a quick
+    regression check (`pipenv run python testing/perf/bench_transpilers.py
+    --targets python,lua,native --runs 5 --markdown`) and report the table in
+    the PR summary; reserve deep profiling and new benchmark authoring for
+    milestone phases.
