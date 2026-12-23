@@ -198,10 +198,11 @@ jobs:
           cargo clippy --manifest-path compiler/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path compiler/Cargo.toml --workspace
 
-      - name: Run Python <-> Rust MIR & native differential parity (Phase 0 & 1)
+      - name: Run Python <-> Rust MIR & native differential parity (Phase 0, 1 & 2)
         run: |
           pipenv run python tools/diff_compiler.py --phase 0
           pipenv run python tools/diff_compiler.py --phase 1
+          pipenv run python tools/diff_compiler.py --phase 2
 
       - name: Build Python sdist and wheel
         run: python -m build

@@ -14,6 +14,7 @@ from sapphire.parser.ast import (
   EllipsisPatternNode,
   ExprStmtNode,
   ForNode,
+  GuardStmtNode,
   IdentifierNode,
   IfNode,
   LiteralNode,
@@ -46,7 +47,6 @@ from .schema import (
   EnumDef,
   EnumType,
   FieldProj,
-  GlobalId,
   GotoTerm,
   IntConst,
   IntType,
@@ -87,8 +87,6 @@ class _MirStmtLoweringMixin:
     _ctx: SemanticContext
     _interner: _TypeInterner
     _type_defs: list[MirTypeDef]
-    _enum_defs: dict[str, tuple[TypeDefId, dict[str, int]]]
-    _global_by_name: dict[str, tuple[GlobalId, TypeId, bool]]
 
     def _span(self, node: ASTNode | None) -> MirSpan: ...
     def _error(
@@ -97,6 +95,7 @@ class _MirStmtLoweringMixin:
     def _intern_sema_type(
       self, sema_type: SemaType | None, node: ASTNode | None = None
     ) -> TypeId: ...
+    def _intern_type_node(self, type_node: ASTNode) -> TypeId: ...
     def _coerce_operand(
       self,
       fb: _FunctionBuilder,
@@ -105,6 +104,21 @@ class _MirStmtLoweringMixin:
       expected_tid: TypeId | None,
       span: MirSpan,
     ) -> tuple[Operand, TypeId]: ...
+    def _try_resolve_lvalue(
+      self, fb: _FunctionBuilder, expr: ASTNode
+    ) -> tuple[Lvalue, TypeId] | None: ...
+    def _is_type_reference_expr(
+      self, fb: _FunctionBuilder, expr: ASTNode
+    ) -> bool: ...
+    def _lookup_enum_entry(
+      self, name: str, defining_module: str | None = None
+    ) -> tuple[TypeDefId, dict[str, int]] | None: ...
+    def _lower_if_with_bindings(
+      self, fb: _FunctionBuilder, stmt: IfNode
+    ) -> None: ...
+    def _lower_guard(
+      self, fb: _FunctionBuilder, stmt: GuardStmtNode
+    ) -> None: ...
     def _lower_expr(
       self,
       fb: _FunctionBuilder,
@@ -149,6 +163,8 @@ class _MirStmtLoweringMixin:
         self._lower_yield(fb, stmt)
       case IfNode():
         self._lower_if(fb, stmt)
+      case GuardStmtNode():
+        self._lower_guard(fb, stmt)
       case WhileNode():
         self._lower_while(fb, stmt)
       case ForNode():
@@ -165,7 +181,7 @@ class _MirStmtLoweringMixin:
         self._lower_match(fb, stmt, dest_lvalues=None, dest_type_ids=None)
       case _:
         raise self._error(
-          f"Statement '{type(stmt).__name__}' is not supported in Phase 1", stmt
+          f"Statement '{type(stmt).__name__}' is not supported in Phase 2", stmt
         )
 
   def _lower_expr_stmt(self, fb: _FunctionBuilder, stmt: ExprStmtNode) -> None:
@@ -179,6 +195,10 @@ class _MirStmtLoweringMixin:
   ) -> TypeId:
     if name in decl.binding_types and decl.binding_types[name] is not None:
       return self._intern_sema_type(decl.binding_types[name], decl)
+    if idx < len(decl.val_types):
+      val_type = decl.val_types[idx]
+      if val_type is not None:
+        return self._intern_type_node(val_type)
     if len(decl.names) == 1:
       node_t = self._ctx.get_type(decl)
       if node_t is not None:
@@ -198,6 +218,13 @@ class _MirStmtLoweringMixin:
     raise self._error(f"Could not resolve type for variable '{name}'", decl)
 
   def _lower_var_decl(self, fb: _FunctionBuilder, decl: VarDeclNode) -> None:
+    if (
+      len(decl.names) == 1
+      and len(decl.exprs) == 1
+      and self._is_type_reference_expr(fb, decl.exprs[0])
+    ):
+      fb.type_aliases.add(decl.names[0])
+      return
     span = self._span(decl)
     # Multi-variable destructuring from a single multi-return expression.
     if len(decl.names) > 1 and len(decl.exprs) == 1:
@@ -244,17 +271,12 @@ class _MirStmtLoweringMixin:
   def _resolve_target_lvalue(
     self, fb: _FunctionBuilder, target: ASTNode
   ) -> tuple[Lvalue, TypeId]:
-    if isinstance(target, IdentifierNode):
-      lid = fb.lookup_local(target.name)
-      if lid is not None:
-        return Lvalue(local=lid), fb.locals[lid].type_id
-      glob = self._global_by_name.get(target.name)
-      if glob is not None:
-        return Lvalue(local=0, global_id=glob[0]), glob[1]
-      raise self._error(f"Unknown assignment target '{target.name}'", target)
+    resolved = self._try_resolve_lvalue(fb, target)
+    if resolved is not None:
+      return resolved
     raise self._error(
       f"Assignment target '{type(target).__name__}' is not supported "
-      "in Phase 1",
+      "in Phase 2A",
       target,
     )
 
@@ -463,9 +485,8 @@ class _MirStmtLoweringMixin:
 
   def _lower_if(self, fb: _FunctionBuilder, stmt: IfNode) -> None:
     if stmt.bindings:
-      raise self._error(
-        "'if let' / 'if var' unwrap bindings are scheduled for Phase 2B", stmt
-      )
+      self._lower_if_with_bindings(fb, stmt)
+      return
     if stmt.condition is None or stmt.then_block is None:
       raise self._error("Malformed 'if' statement", stmt)
 
@@ -753,10 +774,14 @@ class _MirStmtLoweringMixin:
         return 1 if pat.value else 0
     if isinstance(pat, UnaryOpNode) and pat.op == "-":
       return -self._eval_switch_pattern_value(pat.expr)
-    if isinstance(pat, MemberAccessNode) and isinstance(
-      pat.receiver, IdentifierNode
-    ):
-      enum_entry = self._enum_defs.get(pat.receiver.name)
+    if isinstance(pat, MemberAccessNode):
+      recv_t = self._ctx.get_type(pat.receiver)
+      enum_entry = None
+      if recv_t is not None and hasattr(recv_t, "value_type"):
+        enum_entry = self._lookup_enum_entry(
+          getattr(recv_t, "name", ""),
+          getattr(recv_t, "defining_module", None),
+        )
       if enum_entry is not None and pat.member in enum_entry[1]:
         td = self._type_defs[enum_entry[0]]
         if isinstance(td.kind, EnumDef):
@@ -764,7 +789,7 @@ class _MirStmtLoweringMixin:
           if isinstance(variant.value, IntConst):
             return variant.value.value
     raise self._error(
-      f"Match pattern '{type(pat).__name__}' is not supported in Phase 1", pat
+      f"Match pattern '{type(pat).__name__}' is not supported in Phase 2A", pat
     )
 
   def _lower_match_arm(

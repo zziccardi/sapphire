@@ -34,6 +34,22 @@ impl HarnessFormats {
     }
 }
 
+fn emit_init_globals_call(program: &MirProgram, out: &mut String) -> Result<(), LlvmCodegenError> {
+    let Some(init_id) = program.init_globals else {
+        return Ok(());
+    };
+    let init_func = program
+        .functions
+        .iter()
+        .find(|func| func.id == init_id)
+        .ok_or_else(|| {
+            LlvmCodegenError::InvalidMirRef(format!("invalid init_globals FuncId {init_id}"))
+        })?;
+    let init_symbol = func_symbol(init_func);
+    let _ = writeln!(out, "  call void {init_symbol}()");
+    Ok(())
+}
+
 /// Emits a C `main()` wrapper calling `program.entry_point`.
 pub(crate) fn emit_entry_main(
     program: &MirProgram,
@@ -59,6 +75,7 @@ pub(crate) fn emit_entry_main(
         })?;
 
     out.push_str("define i32 @main() {\nentry:\n");
+    emit_init_globals_call(program, out)?;
     match return_type {
         MirType::Void => {
             let _ = writeln!(out, "  call void {symbol}()");
@@ -71,7 +88,7 @@ pub(crate) fn emit_entry_main(
         }
         other => {
             return Err(LlvmCodegenError::UnsupportedConstruct(format!(
-                "Entry point 'main' return type {other:?} is not supported in Phase 1B"
+                "Entry point 'main' return type {other:?} is not supported in Phase 2"
             )));
         }
     }
@@ -81,10 +98,15 @@ pub(crate) fn emit_entry_main(
 
 /// Emits the C `main(argc, argv)` prologue, optional `argv[1]` filter load,
 /// and opening JSON brace.
-fn emit_harness_preamble(formats: &HarnessFormats, out: &mut String) {
+fn emit_harness_preamble(
+    program: &MirProgram,
+    formats: &HarnessFormats,
+    out: &mut String,
+) -> Result<(), LlvmCodegenError> {
     // `%count_slot` tracks how many tests have already printed so subsequent
     // entries emit a leading `, ` even when `argv[1]` filters out earlier tests.
     out.push_str("define i32 @main(i32 %argc, ptr %argv) {\nentry:\n");
+    emit_init_globals_call(program, out)?;
     out.push_str("  %count_slot = alloca i32\n");
     out.push_str("  store i32 0, ptr %count_slot\n");
     // When `argc > 1`, `argv[1]` restricts execution to a single named `@test`
@@ -105,6 +127,7 @@ fn emit_harness_preamble(formats: &HarnessFormats, out: &mut String) {
         formats.open_brace
     );
     out.push_str("  br label %test_0\n");
+    Ok(())
 }
 
 /// Emits filter check, comma separator, invocation, and JSON formatting for a
@@ -252,7 +275,7 @@ pub(crate) fn emit_test_harness(
         .filter(|func| matches!(func.kind, FuncKind::Test) && func.params.is_empty())
         .collect();
     let formats = HarnessFormats::intern_all(pool);
-    emit_harness_preamble(&formats, out);
+    emit_harness_preamble(program, &formats, out)?;
     for (i, test_func) in tests.iter().enumerate() {
         emit_single_test_case(program, test_func, i, &formats, pool, out)?;
     }

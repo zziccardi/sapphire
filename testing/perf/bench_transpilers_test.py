@@ -77,7 +77,9 @@ class TestBenchTranspilersMarkdown(unittest.TestCase):
         rc = bt.main(["--markdown", "--runs", "1"])
     self.assertEqual(rc, 0)
     output = buf.getvalue()
-    self.assertIn("| `struct_literal_init` | 20.00 | 1.25 | 16.0x | 2 / 0 |", output)
+    self.assertIn(
+      "| `struct_literal_init` | 20.00 | 1.25 | 16.0x | 2 / 0 |", output
+    )
 
   def test_print_report_and_cli_flags(self):
     import json
@@ -170,7 +172,9 @@ class TestBenchTranspilersMarkdown(unittest.TestCase):
     # Missing Lua interpreter raises RuntimeError
     with patch.object(bt.shutil, "which", return_value=None):
       with self.assertRaises(RuntimeError):
-        bt.run_suite(["lua"], runs=1, name_filter="arena_register", collect_traces=False)
+        bt.run_suite(
+          ["lua"], runs=1, name_filter="arena_register", collect_traces=False
+        )
 
     # Checksum mismatch raises AssertionError
     with (
@@ -213,6 +217,76 @@ class TestBenchTranspilersMarkdown(unittest.TestCase):
             results[spec.name]["python"].checksum,
             results[spec.name]["lua"].checksum,
           )
+
+  def test_native_markdown_table_and_phase2_native_parity(self):
+    sample = self._sample_results()
+    sample["struct_literal_init"]["native"] = bt.TargetResult(
+      median_ms=0.100,
+      min_ms=0.095,
+      checksum="42",
+      code_bytes=1200,
+      code_lines=40,
+    )
+    md = bt._format_markdown_report(sample)
+    self.assertIn("Native -O2 (ms)", md)
+    self.assertIn("200.0x", md)
+    self.assertIn("12.5x", md)
+
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+      bt._print_report(sample, baseline=None)
+    self.assertIn("Native (ms)", buf.getvalue())
+
+    with patch.object(bt, "run_suite", return_value=sample) as mock_suite:
+      buf_cli = io.StringIO()
+      with redirect_stdout(buf_cli):
+        rc = bt.main(
+          ["--targets", "python,lua,native", "--runs", "1", "--markdown"]
+        )
+    self.assertEqual(rc, 0)
+    mock_suite.assert_called_once_with(
+      targets=["python", "lua", "native"],
+      runs=1,
+      name_filter=None,
+      collect_traces=True,
+    )
+
+    # Real end-to-end Python vs Lua vs Native parity on Phase 2 workloads.
+    for bench_name in ("optionals_struct_chain", "struct_physics_step"):
+      res = bt.run_suite(
+        targets=["python", "lua", "native"],
+        runs=1,
+        name_filter=bench_name,
+        collect_traces=False,
+      )
+      self.assertIn("native", res[bench_name])
+      self.assertEqual(
+        res[bench_name]["python"].checksum,
+        res[bench_name]["native"].checksum,
+      )
+
+  def test_native_bench_skips_unsupported_and_validates_ir_exports(self):
+    import tempfile
+    from pathlib import Path
+
+    from testing.perf.native_bench import (
+      _append_bench_exports,
+      run_native_bench,
+    )
+
+    with self.assertRaises(RuntimeError):
+      _append_bench_exports("define internal i64 @other() { ret i64 0 }\n")
+
+    with tempfile.TemporaryDirectory() as tmp:
+      sp_path = Path(tmp) / "unsupported.sp"
+      sp_path.write_text(
+        'func run_bench(): int { let s = "hi"; return s.size(); }\n',
+        encoding="utf-8",
+      )
+      out = run_native_bench(
+        "unused-bin", str(sp_path), tmp, "unsupported", runs=1
+      )
+      self.assertIsNone(out)
 
 
 if __name__ == "__main__":

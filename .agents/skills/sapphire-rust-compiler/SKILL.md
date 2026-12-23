@@ -36,7 +36,8 @@ MIR specification.
   `TraitUnion`, `StartLocal`/`EndLocal`, `NoOp`, `Switch`, `borrow var`,
   `test func`), prefer `Init` over `New` for runtime/intrinsic constructors,
   and add concise inline `//` "why" comments on non-obvious ABI, dataflow, or
-  safety invariants.
+  safety invariants—spelling out opaque compiler/LLVM acronyms (e.g.,
+  `getelementptr` instead of bare `GEP`).
 * **Safety boundaries**:
   * Put `#![forbid(unsafe_code)]` at crate root of `sapphire-mir`,
     `sapphire-mir-passes`, `sapphire-llvm`, `sapphire-native`,
@@ -81,6 +82,7 @@ verifier rules:
   cargo test --manifest-path compiler/Cargo.toml --workspace
   pipenv run python tools/diff_compiler.py --phase 0
   pipenv run python tools/diff_compiler.py --phase 1
+  pipenv run python tools/diff_compiler.py --phase 2
   ```
   (`pipenv run check-all` runs Python + Rust `fmt`/`clippy`/`test` together;
   pass `--skip-rust` when working without a Rust toolchain. In CI/release jobs
@@ -98,17 +100,38 @@ verifier rules:
   * Read resolved types from `Symbol.symbol_type` (not `.val_type`); construct
     `EnumVariantConst(def_id=..., variant=<name_str>)` and
     `BinaryOpRvalue(op=..., lhs=..., rhs=...)`.
+  * Import `StructType`/`StructMethod` from `sapphire.semantics.types` (never
+    directly from `composite_types`, which triggers a circular import).
+  * `canonical_struct_fields[decl]` stores `(field_name,
+    has_explicit_opt_default)` tuples; `OptionalType` uses `.base_type` (not
+    `.inner_type`); `StructType.methods` holds only direct methods (walk
+    `parent_types` recursively for inherited methods); explicit `VarDeclNode`
+    annotations (`let x: int? = none;`) live on `decl.val_types[idx]`.
+  * Repeated `lower_file()` calls hit `ImportLoaderMixin`'s export cache and
+    skip `_imported_module_sessions`; backfill missing non-stdlib
+    `ModuleSymbol.file_path` sessions from `symbol_table.current_scope.symbols`.
+  * Materialize rvalue or coerced `var` arguments (e.g., `OptBox {}` or `none`
+    passed to `var box: OptBox?`) into a temporary local before `BorrowVar`.
 * **LLVM 18 textual IR (`compiler/sapphire-llvm/`)**:
   * Emit LLVM 18 opaque pointers (`ptr`), store `bool` (`i1`) as `i8` in
     `alloca`/globals/aggregates, and format `double` constants as exact IEEE-754
     hex (`0x{:016X}`).
+  * Emit `internal global` (writable), never `internal constant`, whenever
+    `global.initializer.is_none()`—even for `let` globals populated at startup
+    by `__sapphire_init_globals`.
   * Emit portable stderr panics via `dprintf(i32 2, ...)` + `exit(i32 1)`
     (`noreturn`) to avoid OS-specific `stderr`/`__stderrp` symbols.
   * Guard `sdiv`/`srem` against `rhs == 0` and `INT64_MIN / -1`, and guard
     `fptosi` against `NaN`, `>= 2^63`, and `< -2^63` before executing the
     instruction.
-* **Differential harness (`tools/diff_compiler.py`)**:
-  * Run both `--phase 0` (MIR verify/print/roundtrip parity) and `--phase 1`
-    (Native `-O2` execution vs. `testing/e2e/_expectations.py`).
+* **Differential harness & native `-O2` benchmarks (`tools/diff_compiler.py`,
+  `testing/perf/native_bench.py`)**:
+  * Run `--phase 0` (MIR verify/print/roundtrip parity) and all implemented
+    native E2E phases (`--phase 1`, `--phase 2`, ...), keeping CI and release
+    workflows in sync.
   * Gate Phase 0 schema fixtures containing unimplemented future-phase IR nodes
     with `expect_llvm_emit=False` so `emit-ll` stays strict on unsupported types.
+  * Wrap native steady-state benchmark entrypoints in a `noinline` C-callable
+    `@sapphire_bench_entry` so `clang -O2` cannot hoist calls out of the timing
+    loop, and use data-dependent recurrences rather than closed-form integer
+    sums (which LLVM Scalar Evolution folds to a constant `ret i64`).

@@ -446,6 +446,107 @@ export { run_bench }
 export { run_bench }
 """,
   ),
+  BenchmarkSpec(
+    name="optionals_struct_chain",
+    description=(
+      "Data-dependent optional struct chaining ?., ??, and guard let"
+    ),
+    source="""struct Payload {
+  var value: int;
+  var bonus: int;
+}
+
+impl Payload {
+  func score(mult: int): int {
+    return self.value * mult + self.bonus;
+  }
+}
+
+struct Node {
+  var payload: Payload?;
+  var fallback: int;
+}
+
+func eval_node(n: Node, mult: int): int {
+  let direct = n.payload?.score(mult) ?? n.fallback;
+  guard let p ?= n.payload; p.value > 25 else {
+    return direct;
+  }
+  return direct + p.bonus;
+}
+
+func run_bench(): int {
+  var state = 1234567;
+  var acc = 0;
+  for i in range(40000) {
+    state = (state * 1103515 + 12345) % 65521;
+    let payload: Payload? = (state % 3 != 0)
+      ? Payload { value = state % 100, bonus = (i % 7) + 1 }
+      : none;
+    let node = Node { payload = payload, fallback = state % 13 };
+    let s = eval_node(node, (state % 4) + 1);
+    acc = (acc + s) % 1000000007;
+    state = (state + s) % 65521;
+  }
+  return acc;
+}
+
+export { run_bench }
+""",
+  ),
+  BenchmarkSpec(
+    name="struct_physics_step",
+    description=(
+      "Stateful 2D struct physics integration with var param mutation"
+    ),
+    source="""struct Vec2 {
+  var x: float;
+  var y: float;
+}
+
+struct Body {
+  var pos: Vec2;
+  var vel: Vec2;
+  var drag: float;
+}
+
+func integrate_step(var body: Body, dt: float) {
+  body.vel.y = body.vel.y - 9.81 * dt;
+  body.vel.x = body.vel.x * body.drag;
+  body.vel.y = body.vel.y * body.drag;
+  body.pos.x = body.pos.x + body.vel.x * dt;
+  body.pos.y = body.pos.y + body.vel.y * dt;
+  if body.pos.y < 0.0 {
+    body.pos.y = -body.pos.y;
+    body.vel.y = -body.vel.y * 0.85 + 4.0;
+  }
+  if body.pos.x > 100.0 || body.pos.x < -100.0 {
+    body.vel.x = -body.vel.x * 0.9;
+  }
+}
+
+func run_bench(): int {
+  var body = Body {
+    pos = Vec2 { x = 0.0, y = 25.0 },
+    vel = Vec2 { x = 12.5, y = 3.2 },
+    drag = 0.9995,
+  };
+  for i in range(60000) {
+    integrate_step(body, 0.016);
+    if i % 500 == 0 {
+      body.vel.x = body.vel.x + 1.25;
+    }
+  }
+  let sx = (body.pos.x * 100.0) as int;
+  let sy = (body.pos.y * 100.0) as int;
+  let vx = (body.vel.x * 100.0) as int;
+  let vy = (body.vel.y * 100.0) as int;
+  return sx + sy + vx + vy;
+}
+
+export { run_bench }
+""",
+  ),
 )
 
 
@@ -573,6 +674,96 @@ def _collect_luajit_traces(
   return traces, aborts, reasons
 
 
+def _check_cross_target_parity(
+  bench_name: str, bench_results: dict[str, TargetResult]
+) -> None:
+  """Asserts every executed target produced the identical benchmark checksum."""
+  items = list(bench_results.items())
+  if len(items) < 2:
+    return
+  ref_target, ref_res = items[0]
+  for tgt, res in items[1:]:
+    if res.checksum != ref_res.checksum:
+      raise AssertionError(
+        f"Parity mismatch in '{bench_name}': "
+        f"{ref_target}={ref_res.checksum} vs {tgt}={res.checksum}"
+      )
+
+
+def _run_single_bench(
+  spec: BenchmarkSpec,
+  targets: list[str],
+  runs: int,
+  tmp_dir: str,
+  luajit_bin: str | None,
+  native_bin: str | None,
+  collect_traces: bool,
+) -> dict[str, TargetResult]:
+  """Compiles and executes one benchmark across all requested targets."""
+  sp_path = str(Path(tmp_dir) / f"{spec.name}.sp")
+  with Path(sp_path).open("w", encoding="utf-8") as f:
+    f.write(spec.source)
+
+  bench_results: dict[str, TargetResult] = {}
+
+  # Run each requested backend independently into the same scratch directory so
+  # generated artifacts share module naming and checksums can be compared below.
+  if "python" in targets:
+    py_path = str(Path(tmp_dir) / f"{spec.name}.py")
+    transpile_file(sp_path, py_path, target="python", quiet=True)
+    with Path(py_path).open(encoding="utf-8") as f:
+      py_src = f.read()
+    times, chk = _run_python_bench(tmp_dir, spec.name, runs)
+    bench_results["python"] = TargetResult(
+      median_ms=statistics.median(times),
+      min_ms=min(times),
+      checksum=chk,
+      code_bytes=len(py_src.encode("utf-8")),
+      code_lines=py_src.count("\n"),
+    )
+
+  if "lua" in targets and luajit_bin:
+    lua_path = str(Path(tmp_dir) / f"{spec.name}.lua")
+    transpile_file(sp_path, lua_path, target="lua", quiet=True)
+    with Path(lua_path).open(encoding="utf-8") as f:
+      lua_src = f.read()
+    times, chk = _run_lua_bench(luajit_bin, tmp_dir, spec.name, runs)
+    traces, aborts, reasons = (0, 0, {})
+    if collect_traces and "luajit" in Path(luajit_bin).name:
+      traces, aborts, reasons = _collect_luajit_traces(
+        luajit_bin, tmp_dir, spec.name
+      )
+    bench_results["lua"] = TargetResult(
+      median_ms=statistics.median(times),
+      min_ms=min(times),
+      checksum=chk,
+      code_bytes=len(lua_src.encode("utf-8")),
+      code_lines=lua_src.count("\n"),
+      jit_traces=traces,
+      jit_aborts=aborts,
+      jit_abort_reasons=reasons,
+    )
+
+  if "native" in targets and native_bin:
+    from testing.perf.native_bench import run_native_bench
+
+    # Native MIR lowering returns None for benchmarks using constructs from
+    # later MIR phases (strings, arrays, protos, etc.), allowing graceful skip.
+    native_out = run_native_bench(native_bin, sp_path, tmp_dir, spec.name, runs)
+    if native_out is not None:
+      n_times, n_chk, ll_src = native_out
+      bench_results["native"] = TargetResult(
+        median_ms=statistics.median(n_times),
+        min_ms=min(n_times),
+        checksum=n_chk,
+        code_bytes=len(ll_src.encode("utf-8")),
+        code_lines=ll_src.count("\n"),
+      )
+
+  _check_cross_target_parity(spec.name, bench_results)
+  return bench_results
+
+
 def run_suite(
   targets: list[str],
   runs: int,
@@ -587,61 +778,22 @@ def run_suite(
     raise RuntimeError(
       "Neither 'luajit', 'lua5.1', nor 'lua' was found on PATH."
     )
+  native_bin: str | None = None
+  if "native" in targets:
+    from tools.diff_compiler import resolve_native_binary
+
+    native_bin = resolve_native_binary(repo_root=REPO_ROOT)
 
   results: dict[str, dict[str, TargetResult]] = {}
   with tempfile.TemporaryDirectory(prefix="sapphire_perf_") as tmp_dir:
     for spec in BENCHMARKS:
       if name_filter and name_filter not in spec.name:
         continue
-      sp_path = str(Path(tmp_dir) / f"{spec.name}.sp")
-      with Path(sp_path).open("w", encoding="utf-8") as f:
-        f.write(spec.source)
-
-      bench_results: dict[str, TargetResult] = {}
-      if "python" in targets:
-        py_path = str(Path(tmp_dir) / f"{spec.name}.py")
-        transpile_file(sp_path, py_path, target="python", quiet=True)
-        with Path(py_path).open(encoding="utf-8") as f:
-          py_src = f.read()
-        times, chk = _run_python_bench(tmp_dir, spec.name, runs)
-        bench_results["python"] = TargetResult(
-          median_ms=statistics.median(times),
-          min_ms=min(times),
-          checksum=chk,
-          code_bytes=len(py_src.encode("utf-8")),
-          code_lines=py_src.count("\n"),
-        )
-
-      if "lua" in targets and luajit_bin:
-        lua_path = str(Path(tmp_dir) / f"{spec.name}.lua")
-        transpile_file(sp_path, lua_path, target="lua", quiet=True)
-        with Path(lua_path).open(encoding="utf-8") as f:
-          lua_src = f.read()
-        times, chk = _run_lua_bench(luajit_bin, tmp_dir, spec.name, runs)
-        traces, aborts, reasons = (0, 0, {})
-        if collect_traces and "luajit" in Path(luajit_bin).name:
-          traces, aborts, reasons = _collect_luajit_traces(
-            luajit_bin, tmp_dir, spec.name
-          )
-        bench_results["lua"] = TargetResult(
-          median_ms=statistics.median(times),
-          min_ms=min(times),
-          checksum=chk,
-          code_bytes=len(lua_src.encode("utf-8")),
-          code_lines=lua_src.count("\n"),
-          jit_traces=traces,
-          jit_aborts=aborts,
-          jit_abort_reasons=reasons,
-        )
-
-      if "python" in bench_results and "lua" in bench_results:
-        py_chk = bench_results["python"].checksum
-        lua_chk = bench_results["lua"].checksum
-        if py_chk != lua_chk:
-          raise AssertionError(
-            f"Parity mismatch in '{spec.name}': py={py_chk} vs lua={lua_chk}"
-          )
-      results[spec.name] = bench_results
+      bench_results = _run_single_bench(
+        spec, targets, runs, tmp_dir, luajit_bin, native_bin, collect_traces
+      )
+      if bench_results:
+        results[spec.name] = bench_results
   return results
 
 
@@ -652,10 +804,62 @@ def _format_delta(cur_ms: float, base_ms: float | None) -> str:
   return f" ({ratio:.2f}x)"
 
 
+def _format_ms_with_delta(
+  res: TargetResult | None,
+  base_entry: dict[str, dict[str, object]],
+  target: str,
+  *,
+  decimals: int = 2,
+) -> str:
+  if res is None:
+    return "-"
+  base_val = base_entry.get(target, {}).get("median_ms")
+  base_f = float(base_val) if isinstance(base_val, (int, float)) else None
+  return f"{res.median_ms:.{decimals}f}{_format_delta(res.median_ms, base_f)}"
+
+
+def _format_speedup(
+  other_res: TargetResult | None, nat_res: TargetResult | None
+) -> str:
+  if other_res and nat_res and nat_res.median_ms > 0:
+    return f"{other_res.median_ms / nat_res.median_ms:.1f}x"
+  return "-"
+
+
+def _print_native_report(
+  results: dict[str, dict[str, TargetResult]],
+  baseline: dict[str, dict[str, dict[str, object]]] | None,
+) -> None:
+  header = (
+    f"{'Benchmark':<25} | {'Py (ms)':>12} | {'LuaJIT (ms)':>12} | "
+    f"{'Native (ms)':>12} | {'vs Py':>9} | {'vs Lua':>9}"
+  )
+  print(header)
+  print("-" * len(header))
+  for name, per_target in results.items():
+    base_entry = baseline.get(name, {}) if baseline else {}
+    py_res = per_target.get("python")
+    lua_res = per_target.get("lua")
+    nat_res = per_target.get("native")
+    py_s = _format_ms_with_delta(py_res, base_entry, "python")
+    lua_s = _format_ms_with_delta(lua_res, base_entry, "lua")
+    nat_s = _format_ms_with_delta(nat_res, base_entry, "native", decimals=3)
+    vs_py = _format_speedup(py_res, nat_res)
+    vs_lua = _format_speedup(lua_res, nat_res)
+    print(
+      f"{name:<25} | {py_s:>12} | {lua_s:>12} | "
+      f"{nat_s:>12} | {vs_py:>9} | {vs_lua:>9}"
+    )
+
+
 def _print_report(
   results: dict[str, dict[str, TargetResult]],
   baseline: dict[str, dict[str, dict[str, object]]] | None,
 ) -> None:
+  if any("native" in per for per in results.values()):
+    _print_native_report(results, baseline)
+    return
+
   header = (
     f"{'Benchmark':<21} | {'Py (ms)':>14} | {'LuaJIT (ms)':>14} | "
     f"{'Traces/Aborts':>13} | {'Top Abort Reason'}"
@@ -667,27 +871,11 @@ def _print_report(
     py_res = per_target.get("python")
     lua_res = per_target.get("lua")
 
-    py_str = "-"
-    if py_res:
-      base_py = base_entry.get("python", {}).get("median_ms")
-      base_py_f = float(base_py) if isinstance(base_py, (int, float)) else None
-      py_str = (
-        f"{py_res.median_ms:.2f}"
-        f"{_format_delta(py_res.median_ms, base_py_f)}"
-      )
-
-    lua_str = "-"
+    py_str = _format_ms_with_delta(py_res, base_entry, "python")
+    lua_str = _format_ms_with_delta(lua_res, base_entry, "lua")
     trace_str = "-"
     top_reason = "-"
     if lua_res:
-      base_lua = base_entry.get("lua", {}).get("median_ms")
-      base_lua_f = (
-        float(base_lua) if isinstance(base_lua, (int, float)) else None
-      )
-      lua_str = (
-        f"{lua_res.median_ms:.2f}"
-        f"{_format_delta(lua_res.median_ms, base_lua_f)}"
-      )
       trace_str = f"{lua_res.jit_traces}/{lua_res.jit_aborts}"
       if lua_res.jit_abort_reasons:
         reason, count = max(
@@ -700,11 +888,39 @@ def _print_report(
     )
 
 
+def _format_native_markdown_report(
+  results: dict[str, dict[str, TargetResult]],
+  baseline: dict[str, dict[str, dict[str, object]]] | None = None,
+) -> str:
+  lines = [
+    "| Benchmark | CPython (ms) | LuaJIT (ms) | Native -O2 (ms) | "
+    "Native vs Py | Native vs LuaJIT |",
+    "| :--- | ---: | ---: | ---: | ---: | ---: |",
+  ]
+  for name, per_target in results.items():
+    base_entry = baseline.get(name, {}) if baseline else {}
+    py_res = per_target.get("python")
+    lua_res = per_target.get("lua")
+    nat_res = per_target.get("native")
+    py_str = _format_ms_with_delta(py_res, base_entry, "python")
+    lua_str = _format_ms_with_delta(lua_res, base_entry, "lua")
+    nat_str = _format_ms_with_delta(nat_res, base_entry, "native", decimals=3)
+    vs_py = _format_speedup(py_res, nat_res)
+    vs_lua = _format_speedup(lua_res, nat_res)
+    lines.append(
+      f"| `{name}` | {py_str} | {lua_str} | {nat_str} | {vs_py} | {vs_lua} |"
+    )
+  return "\n".join(lines)
+
+
 def _format_markdown_report(
   results: dict[str, dict[str, TargetResult]],
   baseline: dict[str, dict[str, dict[str, object]]] | None = None,
 ) -> str:
   """Render benchmark results as a GitHub-flavored Markdown table."""
+  if any("native" in per for per in results.values()):
+    return _format_native_markdown_report(results, baseline)
+
   lines = [
     "| Benchmark | CPython (ms) | LuaJIT (ms) | Speedup | "
     "LuaJIT Traces / Aborts |",
@@ -715,31 +931,12 @@ def _format_markdown_report(
     py_res = per_target.get("python")
     lua_res = per_target.get("lua")
 
-    py_str = "-"
-    if py_res:
-      base_py = base_entry.get("python", {}).get("median_ms")
-      base_py_f = float(base_py) if isinstance(base_py, (int, float)) else None
-      py_str = (
-        f"{py_res.median_ms:.2f}"
-        f"{_format_delta(py_res.median_ms, base_py_f)}"
-      )
-
-    lua_str = "-"
-    trace_str = "-"
-    if lua_res:
-      base_lua = base_entry.get("lua", {}).get("median_ms")
-      base_lua_f = (
-        float(base_lua) if isinstance(base_lua, (int, float)) else None
-      )
-      lua_str = (
-        f"{lua_res.median_ms:.2f}"
-        f"{_format_delta(lua_res.median_ms, base_lua_f)}"
-      )
-      trace_str = f"{lua_res.jit_traces} / {lua_res.jit_aborts}"
-
-    speedup_str = "-"
-    if py_res and lua_res and lua_res.median_ms > 0:
-      speedup_str = f"{py_res.median_ms / lua_res.median_ms:.1f}x"
+    py_str = _format_ms_with_delta(py_res, base_entry, "python")
+    lua_str = _format_ms_with_delta(lua_res, base_entry, "lua")
+    trace_str = (
+      f"{lua_res.jit_traces} / {lua_res.jit_aborts}" if lua_res else "-"
+    )
+    speedup_str = _format_speedup(py_res, lua_res)
 
     lines.append(
       f"| `{name}` | {py_str} | {lua_str} | {speedup_str} | {trace_str} |"
@@ -756,15 +953,23 @@ def _serialize_results(
   }
 
 
-def main(argv: list[str] | None = None) -> int:
+def _build_arg_parser() -> argparse.ArgumentParser:
   parser = argparse.ArgumentParser(
-    description="Benchmark Sapphire Python & LuaJIT transpiler output."
+    description="Benchmark Sapphire Python, LuaJIT & Native LLVM output."
   )
   parser.add_argument(
     "--target",
-    choices=("all", "python", "lua"),
+    choices=("all", "python", "lua", "native"),
     default="all",
-    help="Target backend(s) to benchmark (default: all).",
+    help="Target backend(s) to benchmark (default: all -> python,lua).",
+  )
+  parser.add_argument(
+    "--targets",
+    default=None,
+    help=(
+      "Comma-separated list of targets (e.g. python,lua,native); "
+      "overrides --target."
+    ),
   )
   parser.add_argument(
     "--runs",
@@ -803,9 +1008,19 @@ def main(argv: list[str] | None = None) -> int:
     action="store_true",
     help="Print a GitHub-flavored Markdown results table.",
   )
-  args = parser.parse_args(argv)
+  return parser
 
-  targets = ["python", "lua"] if args.target == "all" else [args.target]
+
+def main(argv: list[str] | None = None) -> int:
+  args = _build_arg_parser().parse_args(argv)
+  if args.targets:
+    targets = [t.strip() for t in args.targets.split(",") if t.strip()]
+    invalid = [t for t in targets if t not in ("python", "lua", "native")]
+    if invalid:
+      raise SystemExit(f"Unsupported target(s): {', '.join(invalid)}")
+  else:
+    targets = ["python", "lua"] if args.target == "all" else [args.target]
+
   baseline = None
   if args.compare:
     with Path(args.compare).open(encoding="utf-8") as f:

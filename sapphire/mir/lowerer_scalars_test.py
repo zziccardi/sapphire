@@ -392,18 +392,13 @@ class MirLowererScalarsTest(unittest.TestCase):
 
   def test_unsupported_construct_raises_lowering_error(self) -> None:
     unsupported_cases = [
-      "struct Point { let x: int; }\n",
+      "proto Entity { var hp: int = 10; }\n",
       'enum Color { Red = "red" }\n',
-      "import std.math;\nfunc f() {}\n",
-      "let g = 1 + 2;\nfunc f() {}\n",
-      "func id<T>(x: T): T { return x; }\n",
       'func f() { let s = "hi"; }\n',
       "func f() { let a: [int] = [1, 2]; }\n",
       "func f(x: float): int { return match x { ... -> 1, }; }\n",
       "func f() { let xs: [int] = [1]; for x in xs { let _ = x; } }\n",
-      "func f(x: int?) { if let v ?= x { let _ = v; } }\n",
       "func f(cb: (int) -> int): int { return cb(1); }\n",
-      "func f(x: int) { guard x > 0 else { return; } }\n",
     ]
     for src in unsupported_cases:
       with self.subTest(src=src.strip()):
