@@ -78,6 +78,7 @@ pub fn compute_type_layout(
         | MirType::Borrow { .. } => Ok(TypeLayout { size: 8, align: 8 }),
         MirType::Bool => Ok(TypeLayout { size: 1, align: 1 }),
         MirType::Void => Ok(TypeLayout { size: 0, align: 1 }),
+        MirType::Function { .. } => Ok(TypeLayout { size: 16, align: 8 }),
         MirType::FixedArray { elem, length } => {
             let elem_layout = compute_type_layout(program, *elem)?;
             let count = u64::try_from(*length).map_err(|_| {

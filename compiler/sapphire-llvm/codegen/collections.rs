@@ -8,7 +8,7 @@ use crate::error::LlvmCodegenError;
 
 impl FunctionCodegen<'_> {
     /// Returns `(ptr_ssa, inner_type_id)` for a borrowed collection operand.
-    fn emit_borrowed_collection_ptr(
+    pub(super) fn emit_borrowed_collection_ptr(
         &mut self,
         operand: &Operand,
     ) -> Result<(String, TypeId), LlvmCodegenError> {
@@ -37,7 +37,7 @@ impl FunctionCodegen<'_> {
     }
 
     /// Spills an arbitrary MIR operand value onto a stack slot and returns `(ptr, type_id)`.
-    fn spill_operand_to_stack(
+    pub(super) fn spill_operand_to_stack(
         &mut self,
         operand: &Operand,
     ) -> Result<(String, TypeId), LlvmCodegenError> {
@@ -98,6 +98,7 @@ impl FunctionCodegen<'_> {
             "Array.slice" => self.emit_array_slice(args, dest)?,
             "Array.reverse" => self.emit_array_reverse(args, dest)?,
             "Array.sort" => self.emit_array_sort(args, dest)?,
+            "Array.sort_by" => self.emit_array_sort_by(args, dest)?,
             "Array.join" => self.emit_array_join(args, dest)?,
             "Array.eq" => self.emit_array_eq(args, dest)?,
             _ => return Ok(false),
@@ -584,14 +585,42 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (arr_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
+        let (arr_slot, recv_id) = self.emit_borrowed_collection_ptr(&args[0])?;
         let in_place = self.emit_operand(&args[1])?;
+        let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
+        if let MirType::FixedArray { elem, length } = *self.mir_type(recv_id)? {
+            let type_desc = self.type_descs.intern(self.program, elem, self.pool)?;
+            let ip_lbl = self.next_label("frev_ip");
+            let cp_lbl = self.next_label("frev_cp");
+            let done_lbl = self.next_label("frev_done");
+            self.emit_line(format_args!(
+                "  br i1 {}, label %{ip_lbl}, label %{cp_lbl}",
+                in_place.ssa
+            ));
+            self.emit_line(format_args!("{ip_lbl}:"));
+            self.emit_line(format_args!(
+                "  call void @sp_raw_array_reverse(ptr {type_desc}, ptr {arr_slot}, i64 {length})"
+            ));
+            self.emit_rc_retain_value(&arr_slot, recv_id)?;
+            let rev_val = self.load_ssa_from_ptr(&arr_slot, recv_id)?;
+            self.store_ssa_to_ptr(&rev_val, &dest_ptr, dest_type_id)?;
+            self.emit_line(format_args!("  br label %{done_lbl}"));
+            self.emit_line(format_args!("{cp_lbl}:"));
+            self.emit_rc_retain_value(&arr_slot, recv_id)?;
+            let orig_val = self.load_ssa_from_ptr(&arr_slot, recv_id)?;
+            self.store_ssa_to_ptr(&orig_val, &dest_ptr, dest_type_id)?;
+            self.emit_line(format_args!(
+                "  call void @sp_raw_array_reverse(ptr {type_desc}, ptr {dest_ptr}, i64 {length})"
+            ));
+            self.emit_line(format_args!("  br label %{done_lbl}"));
+            self.emit_line(format_args!("{done_lbl}:"));
+            return Ok(());
+        }
         let res = self.next_temp("arev");
         self.emit_line(format_args!(
             "  {res} = call ptr @sp_array_reverse(ptr {arr_slot}, i1 {})",
             in_place.ssa
         ));
-        let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
         self.store_ssa_to_ptr(&res, &dest_ptr, dest_type_id)
     }
 

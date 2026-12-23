@@ -29,6 +29,13 @@ impl FunctionCodegen<'_> {
                 ..
             } => self.emit_direct_call(*func_id, args, dest, *next_block),
             Terminator::Call {
+                callee: Callee::Indirect { operand },
+                args,
+                dest,
+                next_block,
+                ..
+            } => self.emit_indirect_call(operand, args, dest, *next_block),
+            Terminator::Call {
                 callee: Callee::Intrinsic { name },
                 args,
                 dest,

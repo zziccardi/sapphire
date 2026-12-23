@@ -125,6 +125,25 @@ class _MirCollectionsLoweringMixin:
       dest_lvalue: Lvalue | None,
       span: MirSpan,
     ) -> tuple[Operand, TypeId]: ...
+    def _lower_array_hof_method(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      method: str,
+      recv_lv: Lvalue,
+      recv_tid: TypeId,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_array_sort_by(
+      self,
+      fb: _FunctionBuilder,
+      bound: dict[str, ASTNode],
+      recv_lv: Lvalue,
+      ret_tid: TypeId,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
 
   def _materialize_temp_local(
     self,
@@ -694,8 +713,12 @@ class _MirCollectionsLoweringMixin:
       return self._lower_array_reverse_or_sort(
         fb, call, method, recv_lv, recv_tid, dest_lvalue, span
       )
+    if method in ("map", "filter", "reduce"):
+      return self._lower_array_hof_method(
+        fb, call, method, recv_lv, recv_tid, dest_lvalue, span
+      )
     raise self._error(
-      f"Array.{method}() is scheduled for Phase 5A (closures/HOFs)", call
+      f"Array.{method}() is not supported in Phase 5A MIR lowering", call
     )
 
   def _lower_array_reverse_or_sort(
@@ -709,6 +732,7 @@ class _MirCollectionsLoweringMixin:
     span: MirSpan,
   ) -> tuple[Operand, TypeId]:
     """Lowers `Array.reverse` and `Array.sort` with CoW in-place support."""
+    ret_tid = self._intern_sema_type(self._ctx.get_type(call), call)
     if method == "reverse":
       bound = _bind_collection_args(call.arguments, ["in_place"])
       in_place_op, is_in_place = self._lower_optional_bool_flag(
@@ -722,15 +746,14 @@ class _MirCollectionsLoweringMixin:
         fb,
         "Array.reverse",
         (recv_arg, in_place_op),
-        recv_tid,
+        ret_tid,
         dest_lvalue,
         span,
       )
     bound = _bind_collection_args(call.arguments, ["by", "reverse", "in_place"])
     if "by" in bound:
-      raise self._error(
-        "Array.sort(by = ...) comparator closures are scheduled for Phase 5A",
-        call,
+      return self._lower_array_sort_by(
+        fb, bound, recv_lv, ret_tid, dest_lvalue, span
       )
     rev_op, _ = self._lower_optional_bool_flag(fb, bound, "reverse", span)
     ip_op, is_in_place = self._lower_optional_bool_flag(
@@ -743,7 +766,7 @@ class _MirCollectionsLoweringMixin:
       fb,
       "Array.sort",
       (recv_arg, rev_op, ip_op),
-      recv_tid,
+      ret_tid,
       dest_lvalue,
       span,
     )

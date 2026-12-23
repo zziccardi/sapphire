@@ -1,5 +1,6 @@
 //! Function-level MIR-to-LLVM 18 IR code generation (scalars, structs, optionals & CFG).
 
+mod closures;
 mod collections;
 pub(crate) mod drops;
 mod ops;
@@ -444,8 +445,11 @@ impl<'a> FunctionCodegen<'a> {
             Rvalue::ExplicitCopy { lvalue } => {
                 self.emit_explicit_copy(lvalue, dest_ptr, dest_type_id)
             }
+            Rvalue::MakeClosure { func_id, env } => {
+                self.emit_make_closure(*func_id, env, dest_ptr, dest_type_id)
+            }
             other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
-                "Rvalue {other:?} is not supported in Phase 2 LLVM codegen"
+                "Rvalue {other:?} is not supported in Phase 5A LLVM codegen"
             ))),
         }
     }
@@ -650,3 +654,7 @@ mod collections_tests;
 #[cfg(test)]
 #[path = "../codegen_stdlib_test.rs"]
 mod stdlib_tests;
+
+#[cfg(test)]
+#[path = "../codegen_closures_test.rs"]
+mod closures_tests;

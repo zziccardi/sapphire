@@ -174,6 +174,7 @@ fn type_needs_drop_recursive(
         MirType::String
         | MirType::Array { .. }
         | MirType::Map { .. }
+        | MirType::Function { .. }
         | MirType::Arena
         | MirType::Ref { .. }
         | MirType::SharedRef { .. }

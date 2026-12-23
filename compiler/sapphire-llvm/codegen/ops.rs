@@ -205,19 +205,41 @@ impl FunctionCodegen<'_> {
                 Ok(result)
             }
             (MirType::Enum { def_id }, MirType::String) => {
-                if !crate::emitter::is_string_backed_enum(self.program, *def_id)? {
-                    return Err(LlvmCodegenError::UnsupportedConstruct(
-                        "Cannot cast int-backed enum directly to String".to_string(),
+                let result = self.next_temp("etos");
+                if crate::emitter::is_string_backed_enum(self.program, *def_id)? {
+                    self.emit_line(format_args!(
+                        "  {result} = call ptr @sp_string_retain(ptr {value})"
+                    ));
+                } else {
+                    self.emit_line(format_args!(
+                        "  {result} = call ptr @sp_string_from_int(i64 {value})"
                     ));
                 }
-                let retained = self.next_temp("etos");
+                Ok(result)
+            }
+            (MirType::Int, MirType::String) => {
+                let result = self.next_temp("itos");
                 self.emit_line(format_args!(
-                    "  {retained} = call ptr @sp_string_retain(ptr {value})"
+                    "  {result} = call ptr @sp_string_from_int(i64 {value})"
                 ));
-                Ok(retained)
+                Ok(result)
+            }
+            (MirType::Float, MirType::String) => {
+                let result = self.next_temp("ftos");
+                self.emit_line(format_args!(
+                    "  {result} = call ptr @sp_string_from_float(double {value})"
+                ));
+                Ok(result)
+            }
+            (MirType::Bool, MirType::String) => {
+                let result = self.next_temp("btos");
+                self.emit_line(format_args!(
+                    "  {result} = call ptr @sp_string_from_bool(i1 {value})"
+                ));
+                Ok(result)
             }
             (source, target) => Err(LlvmCodegenError::UnsupportedConstruct(format!(
-                "Unsupported cast from {source:?} to {target:?} in Phase 4A"
+                "Unsupported cast from {source:?} to {target:?} in Phase 5A"
             ))),
         }
     }

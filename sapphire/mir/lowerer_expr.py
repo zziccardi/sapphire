@@ -14,6 +14,7 @@ from sapphire.parser.ast import (
   IdentifierNode,
   IndexExprNode,
   InterpolatedStringNode,
+  LambdaNode,
   LiteralNode,
   MapLiteralNode,
   MatchExprNode,
@@ -24,7 +25,12 @@ from sapphire.parser.ast import (
   UnaryOpNode,
 )
 
-from .lowerer_state import MirLoweringError, _FunctionBuilder, _TypeInterner
+from .lowerer_state import (
+  MirLoweringError,
+  _FuncEntry,
+  _FunctionBuilder,
+  _TypeInterner,
+)
 from .schema import (
   ArrayType,
   AssignStmt,
@@ -201,6 +207,20 @@ class _MirExprLoweringMixin:
       dest_lvalues: list[Lvalue] | None,
       dest_type_ids: list[TypeId] | None,
     ) -> None: ...
+    def _lower_lambda(
+      self,
+      fb: _FunctionBuilder,
+      node: LambdaNode,
+      expected_tid: TypeId | None = None,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_func_ref_value(
+      self,
+      fb: _FunctionBuilder,
+      entry: _FuncEntry,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    _current_module_key: str
+    _func_by_key: dict[tuple[str, str], _FuncEntry]
 
   def _lower_literal_expr(
     self, expr: LiteralNode, *, expected_tid: TypeId | None = None
@@ -237,6 +257,11 @@ class _MirExprLoweringMixin:
     if resolved is not None:
       lv, tid = resolved
       return CopyOperand(lv), tid
+    entry = self._func_by_key.get(
+      (self._current_module_key, expr.name)
+    ) or self._func_by_key.get(("", expr.name))
+    if entry is not None:
+      return self._lower_func_ref_value(fb, entry, self._span(expr))
     raise self._error(f"Unknown identifier '{expr.name}'", expr)
 
   def _lower_unary_expr(
@@ -369,6 +394,8 @@ class _MirExprLoweringMixin:
         return self._lower_array_literal(fb, expr, expected_tid)
       case MapLiteralNode():
         return self._lower_map_literal(fb, expr, expected_tid)
+      case LambdaNode():
+        return self._lower_lambda(fb, expr, expected_tid)
       case IndexExprNode():
         return self._lower_index_expr(fb, expr)
       case CopyNode():

@@ -6,6 +6,7 @@
 
 pub mod array;
 pub mod array_ops;
+pub mod closure;
 pub mod map;
 pub mod panic;
 pub mod std_fs;

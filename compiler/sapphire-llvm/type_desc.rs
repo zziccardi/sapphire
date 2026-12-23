@@ -22,6 +22,7 @@ const TYPE_DESC_LLVM_TYPE: &str = "{ i64, i64, ptr, ptr, ptr, ptr, ptr, ptr, ptr
 #[derive(Debug, Default)]
 pub(crate) struct TypeDescPool {
     interned: HashMap<TypeId, String>,
+    sort_cmps: HashMap<TypeId, String>,
     thunks: String,
     globals: String,
 }
@@ -45,6 +46,66 @@ impl TypeDescPool {
             out.push_str(&self.thunks);
             out.push('\n');
         }
+    }
+
+    /// Emits a deduplicated `SpSortCmpTrampoline` adapter for comparator closure `fn_type_id`.
+    pub(crate) fn intern_sort_cmp_trampoline(
+        &mut self,
+        program: &MirProgram,
+        fn_type_id: TypeId,
+    ) -> Result<String, LlvmCodegenError> {
+        if let Some(sym) = self.sort_cmps.get(&fn_type_id) {
+            return Ok(sym.clone());
+        }
+        let Some(MirType::Function { params, .. }) = program.types.get(fn_type_id as usize) else {
+            return Err(LlvmCodegenError::InvalidMirRef(format!(
+                "Array.sort_by comparator TypeId {fn_type_id} is not a FunctionType"
+            )));
+        };
+        if params.len() != 2 {
+            return Err(LlvmCodegenError::InvalidMirRef(format!(
+                "Array.sort_by comparator expects 2 params, got {}",
+                params.len()
+            )));
+        }
+        let symbol = format!("@sp.sort_cmp_{fn_type_id}");
+        self.sort_cmps.insert(fn_type_id, symbol.clone());
+
+        let mut body = String::new();
+        let mut call_args = Vec::with_capacity(3);
+        call_args.push("ptr %env_data".to_string());
+        for (idx, &param_tid) in params.iter().enumerate() {
+            let raw_ptr = if idx == 0 { "%a_ptr" } else { "%b_ptr" };
+            let param_mir = program.types.get(param_tid as usize).ok_or_else(|| {
+                LlvmCodegenError::InvalidMirRef(format!(
+                    "invalid comparator param TypeId {param_tid}"
+                ))
+            })?;
+            match param_mir {
+                MirType::Borrow { .. } => call_args.push(format!("ptr {raw_ptr}")),
+                MirType::Bool => {
+                    let _ = writeln!(body, "  %rb_{idx} = load i8, ptr {raw_ptr}");
+                    let _ = writeln!(body, "  %arg_{idx} = trunc i8 %rb_{idx} to i1");
+                    call_args.push(format!("i1 %arg_{idx}"));
+                }
+                _ => {
+                    let mem_ty = llvm_mem_type(program, param_tid)?;
+                    let _ = writeln!(body, "  %arg_{idx} = load {mem_ty}, ptr {raw_ptr}");
+                    call_args.push(format!("{mem_ty} %arg_{idx}"));
+                }
+            }
+        }
+        let _ = writeln!(
+            self.thunks,
+            "define internal i64 {symbol}(ptr %a_ptr, ptr %b_ptr, ptr %fn_ptr, ptr %env_data) {{\n\
+             entry:\n\
+             {body}\
+             \x20 %res = call i64 %fn_ptr({})\n\
+             \x20 ret i64 %res\n\
+             }}",
+            call_args.join(", ")
+        );
+        Ok(symbol)
     }
 
     /// Returns the LLVM global symbol (`@sp.td.<type_id>`) for `type_id`,
@@ -90,83 +151,23 @@ impl TypeDescPool {
         mir_type: &MirType,
         strings: &mut StringPool,
     ) -> Result<(String, String, String, String, String, String, String), LlvmCodegenError> {
-        let static_tuple = match mir_type {
+        match mir_type {
             MirType::Optional { inner } => {
-                return self.emit_optional_callbacks(program, type_id, *inner, strings);
+                self.emit_optional_callbacks(program, type_id, *inner, strings)
             }
             MirType::Struct { def_id } => {
-                return self.emit_struct_callbacks(program, type_id, *def_id, strings);
+                self.emit_struct_callbacks(program, type_id, *def_id, strings)
             }
             MirType::FixedArray { elem, length } => {
-                return self.emit_fixed_array_callbacks(program, type_id, *elem, *length, strings);
+                self.emit_fixed_array_callbacks(program, type_id, *elem, *length, strings)
             }
-            MirType::Enum { def_id } if is_string_backed_enum(program, *def_id)? => [
-                "null",
-                "null",
-                "@sp_td_str_eq",
-                "@sp_td_str_hash",
-                "@sp_td_str_cmp",
-                "@sp_td_str_fmt_repr",
-                "@sp_td_str_fmt_str",
-            ],
-            MirType::Int | MirType::Enum { .. } => [
-                "null",
-                "null",
-                "@sp_td_int_eq",
-                "@sp_td_int_hash",
-                "@sp_td_int_cmp",
-                "@sp_td_int_fmt",
-                "@sp_td_int_fmt",
-            ],
-            MirType::Float => [
-                "null",
-                "null",
-                "@sp_td_float_eq",
-                "@sp_td_float_hash",
-                "@sp_td_float_cmp",
-                "@sp_td_float_fmt",
-                "@sp_td_float_fmt",
-            ],
-            MirType::Bool => [
-                "null",
-                "null",
-                "@sp_td_bool_eq",
-                "@sp_td_bool_hash",
-                "@sp_td_bool_cmp",
-                "@sp_td_bool_fmt",
-                "@sp_td_bool_fmt",
-            ],
-            MirType::String => [
-                "@sp_td_str_retain",
-                "@sp_td_str_release",
-                "@sp_td_str_eq",
-                "@sp_td_str_hash",
-                "@sp_td_str_cmp",
-                "@sp_td_str_fmt_repr",
-                "@sp_td_str_fmt_str",
-            ],
-            MirType::Array { .. } => [
-                "@sp_td_array_retain",
-                "@sp_td_array_release",
-                "@sp_td_array_eq",
-                "null",
-                "null",
-                "@sp_td_array_fmt",
-                "@sp_td_array_fmt",
-            ],
-            MirType::Map { .. } => [
-                "@sp_td_map_retain",
-                "@sp_td_map_release",
-                "@sp_td_map_eq",
-                "null",
-                "null",
-                "@sp_td_map_fmt",
-                "@sp_td_map_fmt",
-            ],
-            _ => ["null"; 7],
-        };
-        let [retain, release, eq, hash, cmp, fmt_repr, fmt_str] = static_tuple.map(str::to_string);
-        Ok((retain, release, eq, hash, cmp, fmt_repr, fmt_str))
+            _ => {
+                let static_tuple = static_type_callbacks(program, mir_type)?;
+                let [retain, release, eq, hash, cmp, fmt_repr, fmt_str] =
+                    static_tuple.map(str::to_string);
+                Ok((retain, release, eq, hash, cmp, fmt_repr, fmt_str))
+            }
+        }
     }
 
     #[allow(clippy::type_complexity)]
@@ -524,4 +525,85 @@ impl TypeDescPool {
             if reverse { -1 } else { 1 },
         );
     }
+}
+
+fn static_type_callbacks(
+    program: &MirProgram,
+    mir_type: &MirType,
+) -> Result<[&'static str; 7], LlvmCodegenError> {
+    Ok(match mir_type {
+        MirType::Enum { def_id } if is_string_backed_enum(program, *def_id)? => [
+            "null",
+            "null",
+            "@sp_td_str_eq",
+            "@sp_td_str_hash",
+            "@sp_td_str_cmp",
+            "@sp_td_str_fmt_repr",
+            "@sp_td_str_fmt_str",
+        ],
+        MirType::Int | MirType::Enum { .. } => [
+            "null",
+            "null",
+            "@sp_td_int_eq",
+            "@sp_td_int_hash",
+            "@sp_td_int_cmp",
+            "@sp_td_int_fmt",
+            "@sp_td_int_fmt",
+        ],
+        MirType::Float => [
+            "null",
+            "null",
+            "@sp_td_float_eq",
+            "@sp_td_float_hash",
+            "@sp_td_float_cmp",
+            "@sp_td_float_fmt",
+            "@sp_td_float_fmt",
+        ],
+        MirType::Bool => [
+            "null",
+            "null",
+            "@sp_td_bool_eq",
+            "@sp_td_bool_hash",
+            "@sp_td_bool_cmp",
+            "@sp_td_bool_fmt",
+            "@sp_td_bool_fmt",
+        ],
+        MirType::String => [
+            "@sp_td_str_retain",
+            "@sp_td_str_release",
+            "@sp_td_str_eq",
+            "@sp_td_str_hash",
+            "@sp_td_str_cmp",
+            "@sp_td_str_fmt_repr",
+            "@sp_td_str_fmt_str",
+        ],
+        MirType::Array { .. } => [
+            "@sp_td_array_retain",
+            "@sp_td_array_release",
+            "@sp_td_array_eq",
+            "null",
+            "null",
+            "@sp_td_array_fmt",
+            "@sp_td_array_fmt",
+        ],
+        MirType::Map { .. } => [
+            "@sp_td_map_retain",
+            "@sp_td_map_release",
+            "@sp_td_map_eq",
+            "null",
+            "null",
+            "@sp_td_map_fmt",
+            "@sp_td_map_fmt",
+        ],
+        MirType::Function { .. } => [
+            "@sp_td_closure_retain",
+            "@sp_td_closure_release",
+            "null",
+            "null",
+            "null",
+            "@sp_td_closure_fmt",
+            "@sp_td_closure_fmt",
+        ],
+        _ => ["null"; 7],
+    })
 }

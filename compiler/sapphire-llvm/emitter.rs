@@ -221,6 +221,7 @@ pub(crate) fn llvm_ssa_type(
         MirType::String | MirType::Array { .. } | MirType::Map { .. } | MirType::Borrow { .. } => {
             Ok("ptr".to_string())
         }
+        MirType::Function { .. } => Ok("{ ptr, ptr }".to_string()),
         MirType::FixedArray { elem, length } => {
             let elem_mem_type = llvm_mem_type(program, *elem)?;
             Ok(format!("[{length} x {elem_mem_type}]"))
@@ -481,6 +482,13 @@ fn emit_type_desc_runtime_decls(out: &mut String) {
         "declare void @sp_td_map_release(ptr)\n",
         "declare i1 @sp_td_map_eq(ptr, ptr)\n",
         "declare ptr @sp_td_map_fmt(ptr)\n",
+        "declare ptr @sp_closure_env_alloc(ptr, ptr)\n",
+        "declare ptr @sp_closure_env_data(ptr)\n",
+        "declare void @sp_closure_env_retain(ptr)\n",
+        "declare void @sp_closure_env_release(ptr)\n",
+        "declare void @sp_td_closure_retain(ptr)\n",
+        "declare void @sp_td_closure_release(ptr)\n",
+        "declare ptr @sp_td_closure_fmt(ptr)\n",
     ));
 }
 
@@ -510,11 +518,13 @@ fn emit_array_runtime_decls(out: &mut String) {
         "declare ptr @sp_array_slice(ptr, i64, i1, i64)\n",
         "declare ptr @sp_array_reverse(ptr, i1)\n",
         "declare ptr @sp_array_sort(ptr, i1, i1)\n",
+        "declare ptr @sp_array_sort_by(ptr, ptr, ptr, ptr, i1, i1)\n",
         "declare ptr @sp_array_join(ptr, i1, ptr)\n",
         "declare ptr @sp_array_format(ptr)\n",
         "declare i1 @sp_array_eq(ptr, ptr)\n",
         "declare i1 @sp_raw_array_contains(ptr, ptr, i64, ptr)\n",
         "declare void @sp_raw_array_swap(ptr, ptr, i64, i64, i64)\n",
+        "declare void @sp_raw_array_reverse(ptr, ptr, i64)\n",
         "declare ptr @sp_raw_array_slice(ptr, ptr, i64, i64, i1, i64)\n",
         "declare ptr @sp_raw_array_join(ptr, ptr, i64, i1, ptr)\n",
         "declare ptr @sp_raw_array_format(ptr, ptr, i64)\n",

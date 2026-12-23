@@ -54,6 +54,7 @@ from sapphire.semantics.types import StructType as SemaStructType
 from sapphire.semantics.types import Type as SemaType
 
 from .lowerer_calls import _MirCallsLoweringMixin
+from .lowerer_closures import _MirClosuresLoweringMixin
 from .lowerer_collections import _MirCollectionsLoweringMixin
 from .lowerer_expr import _MirExprLoweringMixin
 from .lowerer_maps import _MirMapsLoweringMixin
@@ -160,6 +161,7 @@ def _collect_ctx_type_names(
 class _MirLowerer(
   _MirStructsLoweringMixin,
   _MirCallsLoweringMixin,
+  _MirClosuresLoweringMixin,
   _MirCollectionsLoweringMixin,
   _MirMapsLoweringMixin,
   _MirStdlibLoweringMixin,
@@ -206,6 +208,7 @@ class _MirLowerer(
     self._runtime_global_inits: list[tuple[GlobalId, TypeId, ASTNode, str]] = []
     self._func_entries: list[_FuncEntry] = []
     self._func_by_key: dict[tuple[str, str], _FuncEntry] = {}
+    self._closure_counter: int = 0
 
   def _init_module_sessions(
     self,
@@ -360,13 +363,7 @@ class _MirLowerer(
       )
       return self._interner.intern(MultiReturnType(types=sub_ids))
     if isinstance(sema_type, SemaFunctionType):
-      param_ids = tuple(
-        self._intern_sema_type(p, node) for p in sema_type.param_types
-      )
-      ret_id = self._intern_sema_type(sema_type.return_type, node)
-      return self._interner.intern(
-        FunctionType(params=param_ids, return_type=ret_id)
-      )
+      return self._intern_function_type(sema_type, node)
     raise self._error(
       f"Type '{sema_type}' is not supported in Phase 4A MIR lowering", node
     )
@@ -549,7 +546,7 @@ class _MirLowerer(
       return False
     seen.add(tid)
     mir_t = self._interner.get(tid)
-    if isinstance(mir_t, (StringType, ArrayType, MapType)):
+    if isinstance(mir_t, (StringType, ArrayType, MapType, FunctionType)):
       return True
     if isinstance(mir_t, OptionalType):
       return self._type_needs_drop_seen(mir_t.inner, seen)
@@ -699,7 +696,11 @@ class _MirLowerer(
     lowered_functions: list[MirFunction] = []
     idx = 0
     while idx < len(self._func_entries):
-      lowered_functions.append(self._lower_function(self._func_entries[idx]))
+      entry = self._func_entries[idx]
+      if entry.prebuilt_fn is not None:
+        lowered_functions.append(entry.prebuilt_fn)
+      else:
+        lowered_functions.append(self._lower_function(entry))
       idx += 1
 
     init_globals_fid: FuncId | None = None

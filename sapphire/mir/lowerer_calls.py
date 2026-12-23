@@ -244,6 +244,14 @@ class _MirCallsLoweringMixin:
       span: MirSpan,
     ) -> tuple[Operand, TypeId] | None: ...
 
+    def _lower_indirect_call(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+
   def _try_resolve_lvalue(
     self, fb: _FunctionBuilder, expr: ASTNode
   ) -> tuple[Lvalue, TypeId] | None:
@@ -258,6 +266,16 @@ class _MirCallsLoweringMixin:
           # downstream projections address the underlying pointee slot directly.
           return Lvalue(local=lid, projections=(DerefProj(),)), lt.inner
         return Lvalue(local=lid), ltid
+      captured = fb.captured_env_fields.get(expr.name)
+      if captured is not None:
+        field_idx, field_tid, is_borrow = captured
+        if is_borrow:
+          field_t = self._interner.get(field_tid)
+          assert isinstance(field_t, BorrowType)
+          projs = (DerefProj(), FieldProj(index=field_idx), DerefProj())
+          return Lvalue(local=1, projections=projs), field_t.inner
+        projs_val = (DerefProj(), FieldProj(index=field_idx))
+        return Lvalue(local=1, projections=projs_val), field_tid
       glob = self._global_by_key.get((self._current_module_key, expr.name))
       if glob is not None:
         return Lvalue(local=0, global_id=glob[0]), glob[1]
@@ -759,7 +777,12 @@ class _MirCallsLoweringMixin:
     is_mut = (
       isinstance(recv_t, SemaArrayType) and method in mut_array
     ) or (isinstance(recv_t, SemaMapType) and method in mut_map)
-    if isinstance(recv_t, SemaArrayType) and method in ("reverse", "sort"):
+    if isinstance(recv_t, SemaArrayType) and method in (
+      "reverse",
+      "sort",
+      "map",
+      "filter",
+    ):
       # In-place transforms require mutable receiver resolution.
       for arg in call.arguments:
         if arg.name == "in_place":
@@ -865,20 +888,22 @@ class _MirCallsLoweringMixin:
     if isinstance(recv_t, SemaEnumType) and callee.member == "from":
       return self._lower_enum_from_call(fb, call, recv_t, dest_lvalue, span)
 
-    # Struct static or instance method call.
+    # Struct static/instance method call, or indirect call on a closure field.
     if isinstance(recv_t, SemaStructType):
+      is_static = m_res is not None and m_res.is_static_method
+      if not is_static:
+        info = self._lookup_struct_info(recv_t, call)
+        if (
+          callee.member in info.field_index
+          and callee.member not in info.methods
+        ):
+          return self._lower_indirect_call(fb, call, dest_lvalue, span)
       return self._lower_struct_member_call(
-        fb,
-        call,
-        callee,
-        recv_t,
-        m_res is not None and m_res.is_static_method,
-        dest_lvalue,
-        span,
+        fb, call, callee, recv_t, is_static, dest_lvalue, span
       )
 
     raise self._error(
-      f"Method call '.{callee.member}()' is not supported in Phase 4A", call
+      f"Method call '.{callee.member}()' is not supported in Phase 5A", call
     )
 
   def _lower_call_2a(
@@ -895,20 +920,20 @@ class _MirCallsLoweringMixin:
     if isinstance(call.callee, MemberAccessNode):
       return self._lower_member_call(fb, call, call.callee, dest_lvalue, span)
     if not isinstance(call.callee, IdentifierNode):
-      raise self._error(
-        "Indirect or dynamic calls are scheduled for Phase 5/6", call
-      )
+      return self._lower_indirect_call(fb, call, dest_lvalue, span)
     callee_name = call.callee.name
     if callee_name == "assert":
       return self._lower_assert(fb, call)
     if callee_name == "print":
       return self._lower_print_call(fb, call, span)
+    if self._try_resolve_lvalue(fb, call.callee) is not None:
+      return self._lower_indirect_call(fb, call, dest_lvalue, span)
     entry = self._func_by_key.get((self._current_module_key, callee_name))
     if entry is None:
       entry = self._func_by_key.get(("", callee_name))
     if entry is None:
       raise self._error(
-        f"Callee '{callee_name}' is not supported in Phase 4A", call
+        f"Callee '{callee_name}' is not supported in Phase 5A", call
       )
     args = self._lower_ordered_call_args(fb, call, entry, span)
     return self._emit_direct_call(fb, entry, tuple(args), dest_lvalue, span)

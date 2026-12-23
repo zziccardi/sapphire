@@ -99,6 +99,7 @@ KNOWN_INTRINSICS: frozenset[str] = frozenset(
     "Array.slice",
     "Array.reverse",
     "Array.sort",
+    "Array.sort_by",
     "Array.join",
     "Array.eq",
     "Array.map",
