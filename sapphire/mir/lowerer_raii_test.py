@@ -243,6 +243,67 @@ class MirLowererRaiiTest(unittest.TestCase):
     self.assertIn("// borrowed", text)
     self.assertIn("explicit_copy ", text)
 
+  def test_raii_temporaries_defaults_ctors_and_optional_rvalues(self) -> None:
+    src = """
+    var LOG: int = 0;
+
+    struct Plain {
+      var x: int;
+    }
+
+    struct CtorTracer {
+      var id: int = 0;
+    }
+
+    impl CtorTracer {
+      func __init__(id: int) {
+        self.id = id;
+      }
+
+      func __copy__(): CtorTracer {
+        return CtorTracer(self.id + 1);
+      }
+
+      func __del__() {
+        LOG = LOG * 10 + self.id;
+      }
+    }
+
+    func with_default(p: Plain = Plain { x = 5 }): int {
+      return p.x;
+    }
+
+    func make_tracer(id: int): CtorTracer {
+      return CtorTracer(id);
+    }
+
+    func make_opt_tracer(present: bool): CtorTracer? {
+      if present {
+        return CtorTracer(7);
+      }
+      return none;
+    }
+
+    func run_temps(): int {
+      let d = with_default();
+      let copied = copy make_tracer(2);
+      let chained = make_opt_tracer(true)?.id ?? 0;
+      var bound = 0;
+      if let borrowed ?= make_opt_tracer(true) {
+        bound = borrowed.id;
+      }
+      if true {
+        return d + copied.id + chained + bound + CtorTracer(3).id;
+      }
+      return 0;
+    }
+    """
+    prog = lower_source(src)
+    text = self._assert_python_and_rust_parity(prog)
+    self.assertIn("start _", text)
+    self.assertIn("end _", text)
+    self.assertIn("explicit_copy ", text)
+
 
 if __name__ == "__main__":
   unittest.main()
