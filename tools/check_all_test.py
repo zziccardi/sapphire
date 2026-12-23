@@ -120,12 +120,19 @@ class CheckAllTest(unittest.TestCase):
         names = [s.name for s in steps]
         self.assertIn("Rust format check (cargo fmt)", names)
         self.assertIn("Rust lint (cargo clippy)", names)
+        self.assertIn(
+          "Rust runtime staticlib (cargo build -p sapphire-runtime)", names
+        )
         self.assertIn("Rust unit tests (cargo test)", names)
 
         skipped = check_all.build_steps(skip_rust=True, repo_root=tmp)
         skipped_names = [s.name for s in skipped]
         self.assertNotIn("Rust format check (cargo fmt)", skipped_names)
         self.assertNotIn("Rust lint (cargo clippy)", skipped_names)
+        self.assertNotIn(
+          "Rust runtime staticlib (cargo build -p sapphire-runtime)",
+          skipped_names,
+        )
         self.assertNotIn("Rust unit tests (cargo test)", skipped_names)
 
   def test_run_steps_success_and_main_cli(self):

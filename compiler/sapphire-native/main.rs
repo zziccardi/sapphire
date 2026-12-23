@@ -36,6 +36,7 @@ enum CliError {
     },
     Verification(MirVerificationError),
     Codegen(LlvmCodegenError),
+    MissingRuntime,
     ClangInvoke(std::io::Error),
     ClangFailed {
         exit_code: Option<i32>,
@@ -57,6 +58,10 @@ impl fmt::Display for CliError {
             }
             Self::Verification(error) => write!(formatter, "{error}"),
             Self::Codegen(error) => write!(formatter, "{error}"),
+            Self::MissingRuntime => formatter.write_str(
+                "missing libsapphire_runtime.a; build it with `cargo build -p sapphire-runtime` \
+                 or set SAPPHIRE_RUNTIME_LIB",
+            ),
             Self::ClangInvoke(source) => write!(formatter, "failed to invoke clang: {source}"),
             Self::ClangFailed { exit_code, stderr } => {
                 write!(formatter, "clang failed (exit {exit_code:?}):\n{stderr}")
@@ -288,10 +293,8 @@ fn invoke_clang(ll_path: &Path, output_path: &str, opt_level: &str) -> Result<()
                 .arg("-fno-omit-frame-pointer");
         }
     }
-    command.arg(ll_path);
-    if let Some(runtime_lib) = resolve_runtime_staticlib() {
-        command.arg(runtime_lib);
-    }
+    let runtime_lib = resolve_runtime_staticlib().ok_or(CliError::MissingRuntime)?;
+    command.arg(ll_path).arg(runtime_lib);
     let output = command
         .arg("-o")
         .arg(output_path)

@@ -202,6 +202,9 @@ jobs:
       - name: Run Clippy lints
         run: cargo clippy --manifest-path compiler/Cargo.toml --all-targets -- -D warnings
 
+      - name: Build Sapphire runtime staticlib
+        run: cargo build --manifest-path compiler/Cargo.toml -p sapphire-runtime
+
       - name: Run Rust workspace tests
         run: cargo test --manifest-path compiler/Cargo.toml --workspace
 
