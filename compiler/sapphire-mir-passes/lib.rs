@@ -8,6 +8,12 @@
 
 use sapphire_mir::{assert_valid_mir, MirProgram, MirVerificationError, VerifyOptions};
 
+pub mod drop_elaboration;
+pub mod simplify;
+
+pub use drop_elaboration::DropElaborationPass;
+pub use simplify::MirSimplifyPass;
+
 /// A single transformation or verification pass operating on a `MirProgram`.
 pub trait MirPass {
     /// Human-readable pass identifier used in diagnostics and logs.
@@ -44,6 +50,18 @@ impl PassManager {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates the standard pre-codegen MIR pass pipeline:
+    /// `mir_verify` -> `drop_elaboration` -> `mir_simplify` -> `mir_verify`.
+    #[must_use]
+    pub fn standard_pipeline() -> Self {
+        let mut manager = Self::new();
+        manager.add_pass(VerifyPass::default());
+        manager.add_pass(DropElaborationPass);
+        manager.add_pass(MirSimplifyPass);
+        manager.add_pass(VerifyPass::default());
+        manager
     }
 
     /// Appends `pass` to the pipeline.

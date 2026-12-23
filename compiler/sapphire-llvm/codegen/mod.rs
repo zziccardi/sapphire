@@ -1,5 +1,6 @@
 //! Function-level MIR-to-LLVM 18 IR code generation (scalars, structs, optionals & CFG).
 
+mod drops;
 mod ops;
 mod optionals;
 mod terminator;
@@ -98,8 +99,11 @@ impl<'a> FunctionCodegen<'a> {
             let local = self.func.locals.get(param_id as usize).ok_or_else(|| {
                 LlvmCodegenError::InvalidMirRef(format!("invalid param LocalId _{param_id}"))
             })?;
-            let param_type = llvm_ssa_type(self.program, local.type_id)?;
-            param_signatures.push(format!("{param_type} %arg_{i}"));
+            param_signatures.push(drops::format_param_signature(
+                self.program,
+                local.type_id,
+                i,
+            )?);
         }
 
         self.emit_line(format_args!(
@@ -346,10 +350,14 @@ impl<'a> FunctionCodegen<'a> {
                 let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(lvalue)?;
                 self.emit_rvalue_into(rvalue, &dest_ptr, dest_type_id)
             }
-            Statement::StartLocal { .. } | Statement::EndLocal { .. } | Statement::NoOp => Ok(()),
-            other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
-                "Statement {other:?} is not supported in Phase 2 LLVM codegen"
-            ))),
+            Statement::StartLocal { local } => self.emit_lifetime_marker(*local, true),
+            Statement::EndLocal { local } => self.emit_lifetime_marker(*local, false),
+            Statement::SetDropFlag { flag, active } => self.emit_set_drop_flag(*flag, *active),
+            Statement::Drop { lvalue, flag, .. } => self.emit_drop_statement(lvalue, *flag),
+            Statement::NoOp => Ok(()),
+            other @ Statement::ArenaRegister { .. } => Err(LlvmCodegenError::UnsupportedConstruct(
+                format!("Statement {other:?} is scheduled for Phase 5C LLVM codegen"),
+            )),
         }
     }
 
@@ -521,3 +529,7 @@ mod structs_tests;
 #[cfg(test)]
 #[path = "../codegen_optionals_test.rs"]
 mod optionals_tests;
+
+#[cfg(test)]
+#[path = "../codegen_drop_test.rs"]
+mod drop_tests;

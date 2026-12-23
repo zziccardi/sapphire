@@ -40,10 +40,10 @@ For detailed phase checklists and parity workflows, load the
   workspace `clippy::pedantic` (`-D warnings`) and `compiler/clippy.toml`
   thresholds (`<= 80` lines per function, cognitive complexity `<= 20`, no
   production `unwrap()`/`expect()`, `#[must_use]` and `const fn` where
-  applicable): prefer `write!`/`writeln!` over `push_str(&format!(...))`,
-  `assert_eq!` over `assert!(x.is_empty())`, struct update syntax
-  `..Default::default()`, `Option::map_or_default`, and backticks around
-  technical identifiers (`SemVer`, `CoW`) in rustdoc.
+  applicable, and `clippy::similar_names`): prefer `write!`/`writeln!` over
+  `push_str(&format!(...))`, `assert_eq!` over `assert!(x.is_empty())`, struct
+  update syntax `..Default::default()`, `Option::map_or_default`, and backticks
+  around technical identifiers (`SemVer`, `CoW`) in rustdoc.
 * **No accidental Rust carryovers in Sapphire MIR**: Use Sapphire's own
   terminology (`Void`, `Lvalue`, `Projection`, `MultiReturn`, `TraitUnion`,
   `StartLocal`/`EndLocal`, `NoOp`, `Switch`, `borrow var`, `test func`,
@@ -74,4 +74,5 @@ For detailed phase checklists and parity workflows, load the
   cargo clippy --manifest-path compiler/Cargo.toml --all-targets -- -D warnings
   cargo test --manifest-path compiler/Cargo.toml --workspace
   cargo miri test --manifest-path compiler/Cargo.toml -p sapphire-runtime
+  SAPPHIRE_NATIVE_SANITIZERS=address,undefined pipenv run python -m unittest testing.e2e.native_e2e_test -v
   ```

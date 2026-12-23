@@ -152,6 +152,26 @@ PHASE_2_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
   ),
 ]
 
+# Phase 3 unlocked E2E fixtures: ownership moves, `var` RAII overwrites, and
+# full scalar/struct RAII destructors, drop flags, and diamond hierarchies.
+PHASE_3_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
+  (
+    "ownership_and_move_test.sp",
+    {
+      "test_move_assignment",
+      "test_move_into_function",
+      "test_move_reinitialization",
+    },
+  ),
+  (
+    "var_params_test.sp",
+    {
+      "test_var_raii_overwrite_destroys_old",
+    },
+  ),
+  ("raii_ownership_scalar_test.sp", None),
+]
+
 
 def compile_and_run_native_tests(
   native_bin: str,
@@ -457,6 +477,17 @@ class NativePhase2E2ETest(unittest.TestCase):
     )
     self.assertEqual(actual["test_nested_opt_and_eq"], 119)
     self.assertEqual(actual["test_coalesce_short_circuit_and_opt_method"], 154)
+
+
+class NativePhase3E2ETest(unittest.TestCase):
+  native_bin: str = ""
+
+  @classmethod
+  def setUpClass(cls) -> None:
+    cls.native_bin = resolve_native_binary(repo_root=_REPO_ROOT)
+
+  def test_phase_3_e2e_fixtures_match_expectations_at_o0_and_o2(self) -> None:
+    _assert_fixtures_match(self, self.native_bin, PHASE_3_E2E_FIXTURES)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,346 @@
+use sapphire_mir::{
+    assert_valid_mir, print_mir, AggregateKind, BasicBlock, Callee, ConstValue, FieldDef, FuncKind,
+    LocalDecl, Lvalue, MirFunction, MirProgram, MirSpan, MirType, MirTypeDef, Operand, Projection,
+    Rvalue, Statement, SwitchTarget, Terminator, TypeDefKind, VerifyOptions,
+};
+
+use super::DropElaborationPass;
+use crate::MirPass;
+
+/// Builds a minimal MIR program with one destructible `struct Res { id: int }`
+/// and returns `(program, res_type_id, bool_type_id, int_type_id, borrow_var_res_id)`.
+fn base_res_program() -> (MirProgram, u32, u32, u32, u32) {
+    let int_tid = 0;
+    let bool_tid = 1;
+    let void_tid = 2;
+    let res_tid = 3;
+    let borrow_var_res_tid = 4;
+
+    let dtor_fn = MirFunction {
+        id: 0,
+        name: "Res.__del__".to_string(),
+        kind: FuncKind::Destructor { owner: 0 },
+        params: vec![1],
+        return_type: void_tid,
+        locals: vec![
+            LocalDecl::temp(0, void_tid),
+            LocalDecl::named(1, "self", borrow_var_res_tid, false),
+        ],
+        blocks: vec![BasicBlock {
+            id: 0,
+            statements: Vec::new(),
+            terminator: Terminator::Return,
+        }],
+        span: MirSpan::empty(),
+    };
+
+    let program = MirProgram {
+        types: vec![
+            MirType::Int,
+            MirType::Bool,
+            MirType::Void,
+            MirType::Struct { def_id: 0 },
+            MirType::Borrow {
+                inner: res_tid,
+                mutable: true,
+            },
+        ],
+        type_defs: vec![MirTypeDef {
+            id: 0,
+            name: "Res".to_string(),
+            kind: TypeDefKind::Struct {
+                fields: vec![FieldDef {
+                    name: "id".to_string(),
+                    type_id: int_tid,
+                    mutable: true,
+                }],
+                destructor: Some(0),
+                copy_hook: None,
+                has_diamond_destructor: false,
+                parent_destructors: Vec::new(),
+                traits: Vec::new(),
+            },
+        }],
+        functions: vec![dtor_fn],
+        ..Default::default()
+    };
+    (program, res_tid, bool_tid, int_tid, borrow_var_res_tid)
+}
+
+fn make_res_assign(local: u32, id_value: i64, int_tid: u32) -> Statement {
+    Statement::Assign {
+        lvalue: Lvalue::local(local),
+        rvalue: Rvalue::Aggregate {
+            aggregate_kind: AggregateKind::Struct { def_id: 0 },
+            fields: vec![Operand::Const {
+                value: ConstValue::Int { value: id_value },
+                type_id: int_tid,
+            }],
+        },
+        span: MirSpan::empty(),
+    }
+}
+
+fn owned_res_local(id: u32, name: &str, res_tid: u32, mutable: bool) -> LocalDecl {
+    LocalDecl {
+        needs_drop: true,
+        ..LocalDecl::named(id, name, res_tid, mutable)
+    }
+}
+
+#[test]
+fn unconditional_lifo_drops_and_live_var_reassignment_need_no_drop_flags() {
+    let (mut program, res_tid, _bool_tid, int_tid, _bv) = base_res_program();
+    let func = MirFunction {
+        id: 1,
+        name: "lifo_and_reassign".to_string(),
+        kind: FuncKind::Normal,
+        params: Vec::new(),
+        return_type: int_tid,
+        locals: vec![
+            LocalDecl::temp(0, int_tid),
+            owned_res_local(1, "first", res_tid, true),
+            owned_res_local(2, "second", res_tid, false),
+        ],
+        blocks: vec![BasicBlock {
+            id: 0,
+            statements: vec![
+                Statement::StartLocal { local: 1 },
+                make_res_assign(1, 10, int_tid),
+                Statement::StartLocal { local: 2 },
+                make_res_assign(2, 20, int_tid),
+                // Overwrite live `var first` -> must drop old value first.
+                make_res_assign(1, 30, int_tid),
+                Statement::Assign {
+                    lvalue: Lvalue::local(0),
+                    rvalue: Rvalue::Use {
+                        operand: Operand::Const {
+                            value: ConstValue::Int { value: 0 },
+                            type_id: int_tid,
+                        },
+                    },
+                    span: MirSpan::empty(),
+                },
+                Statement::EndLocal { local: 2 },
+                Statement::EndLocal { local: 1 },
+            ],
+            terminator: Terminator::Return,
+        }],
+        span: MirSpan::empty(),
+    };
+    program.functions.push(func);
+
+    DropElaborationPass.run(&mut program).unwrap();
+    assert_valid_mir(&program, VerifyOptions::default()).unwrap();
+
+    let text = print_mir(&program);
+    assert!(!text.contains("drop_flag"));
+    assert_eq!(text.matches("drop _1;").count(), 2);
+    assert_eq!(text.matches("drop _2;").count(), 1);
+    let drop_two_pos = text.find("drop _2;").unwrap();
+    let final_drop_one_pos = text.rfind("drop _1;").unwrap();
+    assert!(drop_two_pos < final_drop_one_pos);
+}
+
+#[test]
+fn conditional_move_synthesizes_minimal_drop_flag() {
+    let (mut program, res_tid, bool_tid, int_tid, _bv) = base_res_program();
+    let func = MirFunction {
+        id: 1,
+        name: "cond_move".to_string(),
+        kind: FuncKind::Normal,
+        params: vec![1],
+        return_type: int_tid,
+        locals: vec![
+            LocalDecl::temp(0, int_tid),
+            LocalDecl::named(1, "take", bool_tid, false),
+            owned_res_local(2, "res", res_tid, false),
+            owned_res_local(3, "sink", res_tid, false),
+        ],
+        blocks: vec![
+            BasicBlock {
+                id: 0,
+                statements: vec![
+                    Statement::StartLocal { local: 2 },
+                    make_res_assign(2, 7, int_tid),
+                ],
+                terminator: Terminator::Switch {
+                    value: Operand::Copy {
+                        lvalue: Lvalue::local(1),
+                    },
+                    targets: vec![SwitchTarget {
+                        value: 1,
+                        target: 1,
+                    }],
+                    otherwise: 2,
+                },
+            },
+            BasicBlock {
+                id: 1,
+                statements: vec![
+                    Statement::StartLocal { local: 3 },
+                    Statement::Assign {
+                        lvalue: Lvalue::local(3),
+                        rvalue: Rvalue::Use {
+                            operand: Operand::Move {
+                                lvalue: Lvalue::local(2),
+                            },
+                        },
+                        span: MirSpan::empty(),
+                    },
+                    Statement::EndLocal { local: 3 },
+                ],
+                terminator: Terminator::Goto { target: 2 },
+            },
+            BasicBlock {
+                id: 2,
+                statements: vec![
+                    Statement::Assign {
+                        lvalue: Lvalue::local(0),
+                        rvalue: Rvalue::Use {
+                            operand: Operand::Const {
+                                value: ConstValue::Int { value: 0 },
+                                type_id: int_tid,
+                            },
+                        },
+                        span: MirSpan::empty(),
+                    },
+                    Statement::EndLocal { local: 2 },
+                ],
+                terminator: Terminator::Return,
+            },
+        ],
+        span: MirSpan::empty(),
+    };
+    program.functions.push(func);
+
+    DropElaborationPass.run(&mut program).unwrap();
+    assert_valid_mir(&program, VerifyOptions::default()).unwrap();
+
+    let text = print_mir(&program);
+    assert!(text.contains("drop_flag _4 = true;"));
+    assert!(text.contains("drop_flag _4 = false;"));
+    assert!(text.contains("drop _3;"));
+    assert!(text.contains("drop _2 if _4;"));
+}
+
+#[test]
+fn var_param_deref_overwrite_drops_old_value() {
+    let (mut program, res_tid, _bool_tid, int_tid, bv_res_tid) = base_res_program();
+    let void_tid = 2;
+    let replace_fn = MirFunction {
+        id: 1,
+        name: "replace".to_string(),
+        kind: FuncKind::Normal,
+        params: vec![1],
+        return_type: void_tid,
+        locals: vec![
+            LocalDecl::temp(0, void_tid),
+            LocalDecl::named(1, "item", bv_res_tid, false),
+            owned_res_local(2, "fresh", res_tid, false),
+        ],
+        blocks: vec![BasicBlock {
+            id: 0,
+            statements: vec![
+                Statement::StartLocal { local: 2 },
+                make_res_assign(2, 99, int_tid),
+                Statement::Assign {
+                    lvalue: Lvalue {
+                        local: 1,
+                        projections: vec![Projection::Deref],
+                        global_id: None,
+                    },
+                    rvalue: Rvalue::Use {
+                        operand: Operand::Move {
+                            lvalue: Lvalue::local(2),
+                        },
+                    },
+                    span: MirSpan::empty(),
+                },
+                Statement::EndLocal { local: 2 },
+            ],
+            terminator: Terminator::Return,
+        }],
+        span: MirSpan::empty(),
+    };
+    program.functions.push(replace_fn);
+
+    DropElaborationPass.run(&mut program).unwrap();
+    assert_valid_mir(&program, VerifyOptions::default()).unwrap();
+
+    let text = print_mir(&program);
+    assert!(text.contains("drop *_1;"));
+}
+
+#[test]
+fn conditional_call_destination_activates_drop_flag_on_return_edge() {
+    let (mut program, res_tid, bool_tid, int_tid, _bv) = base_res_program();
+    let void_tid = 2;
+    let factory_fn = MirFunction {
+        id: 1,
+        name: "make_res".to_string(),
+        kind: FuncKind::Normal,
+        params: Vec::new(),
+        return_type: res_tid,
+        locals: vec![LocalDecl::temp(0, res_tid)],
+        blocks: vec![BasicBlock {
+            id: 0,
+            statements: vec![make_res_assign(0, 1, int_tid)],
+            terminator: Terminator::Return,
+        }],
+        span: MirSpan::empty(),
+    };
+    let caller_fn = MirFunction {
+        id: 2,
+        name: "caller".to_string(),
+        kind: FuncKind::Normal,
+        params: vec![1],
+        return_type: void_tid,
+        locals: vec![
+            LocalDecl::temp(0, void_tid),
+            LocalDecl::named(1, "cond", bool_tid, false),
+            owned_res_local(2, "r", res_tid, true),
+        ],
+        blocks: vec![
+            BasicBlock {
+                id: 0,
+                statements: vec![Statement::StartLocal { local: 2 }],
+                terminator: Terminator::Switch {
+                    value: Operand::Copy {
+                        lvalue: Lvalue::local(1),
+                    },
+                    targets: vec![SwitchTarget {
+                        value: 1,
+                        target: 1,
+                    }],
+                    otherwise: 2,
+                },
+            },
+            BasicBlock {
+                id: 1,
+                statements: Vec::new(),
+                terminator: Terminator::Call {
+                    callee: Callee::Direct { func_id: 1 },
+                    args: Vec::new(),
+                    dest: Lvalue::local(2),
+                    next_block: 2,
+                    span: MirSpan::empty(),
+                },
+            },
+            BasicBlock {
+                id: 2,
+                statements: vec![Statement::EndLocal { local: 2 }],
+                terminator: Terminator::Return,
+            },
+        ],
+        span: MirSpan::empty(),
+    };
+    program.functions.extend([factory_fn, caller_fn]);
+
+    DropElaborationPass.run(&mut program).unwrap();
+    assert_valid_mir(&program, VerifyOptions::default()).unwrap();
+
+    let text = print_mir(&program);
+    assert!(text.contains("drop_flag _3 = true;"));
+    assert!(text.contains("drop _2 if _3;"));
+}

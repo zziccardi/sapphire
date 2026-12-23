@@ -427,10 +427,10 @@ fn rejects_unsupported_constructs_with_typed_errors() {
             },
             Rvalue::Use { operand: int_one },
         ),
-        Statement::Drop {
-            lvalue: Lvalue::local(1),
-            flag: None,
-            span: MirSpan::default(),
+        Statement::ArenaRegister {
+            arena: Lvalue::local(1),
+            value: Lvalue::local(1),
+            destructor: None,
         },
         assign(
             Lvalue::local(1),

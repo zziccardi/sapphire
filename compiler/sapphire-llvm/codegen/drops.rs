@@ -1,0 +1,324 @@
+//! LLVM lowering for RAII drops, lifetime intrinsics, drop flags, and borrow
+//! pointer parameter attributes (`noalias`, `readonly`, `noundef`, `nonnull`,
+//! `align`, `dereferenceable`).
+
+use std::collections::HashSet;
+use std::fmt::Write;
+
+use sapphire_mir::{LocalId, Lvalue, MirProgram, MirType, TypeDefKind, TypeId};
+
+use super::FunctionCodegen;
+use crate::emitter::{func_symbol, llvm_mem_type, llvm_ssa_type};
+use crate::error::LlvmCodegenError;
+use crate::layout::{compute_type_layout, lookup_struct_def};
+
+/// Returns `true` when values of `type_id` may contain interior-mutability or
+/// aliased heap handles where LLVM's transitive `readonly` attribute would be
+/// unsound on an immutable `borrow T` parameter.
+#[must_use]
+pub fn has_interior_mutability(program: &MirProgram, type_id: TypeId) -> bool {
+    let mut visiting = HashSet::new();
+    has_interior_mutability_inner(program, type_id, &mut visiting)
+}
+
+fn has_interior_mutability_inner(
+    program: &MirProgram,
+    type_id: TypeId,
+    visiting: &mut HashSet<TypeId>,
+) -> bool {
+    if !visiting.insert(type_id) {
+        return false;
+    }
+    let Some(mir_type) = program.types.get(type_id as usize) else {
+        return false;
+    };
+    match mir_type {
+        MirType::Optional { inner } | MirType::FixedArray { elem: inner, .. } => {
+            has_interior_mutability_inner(program, *inner, visiting)
+        }
+        MirType::Struct { def_id } => {
+            let Some(def) = program.type_defs.get(*def_id as usize) else {
+                return false;
+            };
+            let TypeDefKind::Struct { fields, .. } = &def.kind else {
+                return false;
+            };
+            fields
+                .iter()
+                .any(|field| has_interior_mutability_inner(program, field.type_id, visiting))
+        }
+        MirType::Ref { .. }
+        | MirType::SharedRef { .. }
+        | MirType::WeakRef { .. }
+        | MirType::Arena
+        | MirType::Proto { .. }
+        | MirType::TraitUnion { .. }
+        | MirType::DynamicTrait { .. }
+        | MirType::Coroutine { .. } => true,
+        _ => false,
+    }
+}
+
+/// Formats one LLVM parameter signature with soundness-backed pointer and
+/// `noundef` attributes derived from Sapphire's borrow exclusivity rules.
+pub(super) fn format_param_signature(
+    program: &MirProgram,
+    type_id: TypeId,
+    arg_index: usize,
+) -> Result<String, LlvmCodegenError> {
+    let mir_type = program
+        .types
+        .get(type_id as usize)
+        .ok_or_else(|| LlvmCodegenError::InvalidMirRef(format!("invalid TypeId {type_id}")))?;
+    if let MirType::Borrow { inner, mutable } = mir_type {
+        let layout = compute_type_layout(program, *inner)?;
+        let mut attrs = String::from("ptr");
+        if *mutable {
+            // Sapphire's borrow checker and effect scanner guarantee exclusive
+            // access for every `borrow var` parameter across args and globals.
+            attrs.push_str(" noalias");
+        } else if !has_interior_mutability(program, *inner) {
+            // Immutable borrows of value/CoW types without interior mutability
+            // cannot be mutated through any alias during the call.
+            attrs.push_str(" noalias readonly");
+        }
+        attrs.push_str(" noundef nonnull");
+        let _ = write!(attrs, " align {}", layout.align.max(1));
+        if layout.size > 0 {
+            let _ = write!(attrs, " dereferenceable({})", layout.size);
+        }
+        let _ = write!(attrs, " %arg_{arg_index}");
+        return Ok(attrs);
+    }
+    let param_type = llvm_ssa_type(program, type_id)?;
+    if matches!(mir_type, MirType::Void) {
+        return Ok(format!("{param_type} %arg_{arg_index}"));
+    }
+    Ok(format!("{param_type} noundef %arg_{arg_index}"))
+}
+
+fn type_needs_drop(program: &MirProgram, type_id: TypeId) -> bool {
+    let mut visiting = HashSet::new();
+    type_needs_drop_inner(program, type_id, &mut visiting)
+}
+
+fn type_needs_drop_inner(
+    program: &MirProgram,
+    type_id: TypeId,
+    visiting: &mut HashSet<TypeId>,
+) -> bool {
+    if !visiting.insert(type_id) {
+        return false;
+    }
+    let Some(mir_type) = program.types.get(type_id as usize) else {
+        return false;
+    };
+    match mir_type {
+        MirType::Optional { inner } | MirType::FixedArray { elem: inner, .. } => {
+            type_needs_drop_inner(program, *inner, visiting)
+        }
+        MirType::Struct { def_id } => {
+            let Some(def) = program.type_defs.get(*def_id as usize) else {
+                return false;
+            };
+            let TypeDefKind::Struct {
+                fields,
+                destructor,
+                parent_destructors,
+                ..
+            } = &def.kind
+            else {
+                return false;
+            };
+            destructor.is_some()
+                || !parent_destructors.is_empty()
+                || fields
+                    .iter()
+                    .any(|field| type_needs_drop_inner(program, field.type_id, visiting))
+        }
+        _ => false,
+    }
+}
+
+impl FunctionCodegen<'_> {
+    /// Emits `@llvm.lifetime.start.p0` or `@llvm.lifetime.end.p0` for `local`.
+    pub(super) fn emit_lifetime_marker(
+        &mut self,
+        local: LocalId,
+        is_start: bool,
+    ) -> Result<(), LlvmCodegenError> {
+        let decl = self.func.locals.get(local as usize).ok_or_else(|| {
+            LlvmCodegenError::InvalidMirRef(format!("invalid LocalId _{local} in lifetime marker"))
+        })?;
+        if self.is_void(decl.type_id) {
+            return Ok(());
+        }
+        let layout = compute_type_layout(self.program, decl.type_id)?;
+        if layout.size == 0 {
+            return Ok(());
+        }
+        let intrinsic = if is_start {
+            "@llvm.lifetime.start.p0"
+        } else {
+            "@llvm.lifetime.end.p0"
+        };
+        self.emit_line(format_args!(
+            "  call void {intrinsic}(i64 {}, ptr %loc_{local})",
+            layout.size
+        ));
+        Ok(())
+    }
+
+    /// Stores `1` or `0` into a synthesized `i8` drop-flag local slot.
+    pub(super) fn emit_set_drop_flag(
+        &mut self,
+        flag: LocalId,
+        active: bool,
+    ) -> Result<(), LlvmCodegenError> {
+        if (flag as usize) >= self.func.locals.len() {
+            return Err(LlvmCodegenError::InvalidMirRef(format!(
+                "invalid drop flag LocalId _{flag}"
+            )));
+        }
+        let byte_val = u8::from(active);
+        self.emit_line(format_args!("  store i8 {byte_val}, ptr %loc_{flag}"));
+        Ok(())
+    }
+
+    /// Emits an unconditional or flag-guarded recursive RAII drop of `lvalue`.
+    pub(super) fn emit_drop_statement(
+        &mut self,
+        lvalue: &Lvalue,
+        flag: Option<LocalId>,
+    ) -> Result<(), LlvmCodegenError> {
+        let (ptr, type_id) = self.emit_lvalue_ptr(lvalue)?;
+        if !type_needs_drop(self.program, type_id) {
+            return Ok(());
+        }
+        if let Some(flag_local) = flag {
+            let flag_val = self.load_ssa_from_ptr(
+                &format!("%loc_{flag_local}"),
+                self.func.locals[flag_local as usize].type_id,
+            )?;
+            let run_label = self.next_label("drop_run");
+            let done_label = self.next_label("drop_done");
+            self.emit_line(format_args!(
+                "  br i1 {flag_val}, label %{run_label}, label %{done_label}"
+            ));
+            self.emit_line(format_args!("{run_label}:"));
+            self.emit_drop_value(&ptr, type_id)?;
+            self.emit_line(format_args!("  br label %{done_label}"));
+            self.emit_line(format_args!("{done_label}:"));
+            return Ok(());
+        }
+        self.emit_drop_value(&ptr, type_id)
+    }
+
+    /// Recursively emits destructor calls for `ptr: *mut T` where `T` is `type_id`.
+    ///
+    /// Struct teardown order matches Sapphire's Python and Lua backends:
+    /// 1. Own `__del__()` (if defined)
+    /// 2. Deduplicated ancestor `__del__()` hooks in reverse parent DFS order
+    /// 3. Destructible fields in reverse declaration order (LIFO)
+    fn emit_drop_value(&mut self, ptr: &str, type_id: TypeId) -> Result<(), LlvmCodegenError> {
+        let mir_type = self
+            .program
+            .types
+            .get(type_id as usize)
+            .ok_or_else(|| LlvmCodegenError::InvalidMirRef(format!("invalid TypeId {type_id}")))?
+            .clone();
+        match mir_type {
+            MirType::Optional { inner } => self.emit_drop_optional(ptr, type_id, inner),
+            MirType::Struct { def_id } => self.emit_drop_struct(ptr, type_id, def_id),
+            _ => Ok(()),
+        }
+    }
+
+    fn emit_drop_optional(
+        &mut self,
+        ptr: &str,
+        opt_type_id: TypeId,
+        inner_type_id: TypeId,
+    ) -> Result<(), LlvmCodegenError> {
+        if !type_needs_drop(self.program, inner_type_id) {
+            return Ok(());
+        }
+        let opt_llvm_type = llvm_mem_type(self.program, opt_type_id)?;
+        let tag_ptr = self.next_temp("dopt_tagp");
+        let tag_val = self.next_temp("dopt_tag");
+        let is_some = self.next_temp("dopt_some");
+        let some_label = self.next_label("opt_drop_some");
+        let done_label = self.next_label("opt_drop_done");
+        // Field 0 of `{ i8, T }` is the presence tag; field 1 is the payload.
+        self.emit_line(format_args!(
+            "  {tag_ptr} = getelementptr inbounds {opt_llvm_type}, ptr {ptr}, i32 0, i32 0"
+        ));
+        self.emit_line(format_args!("  {tag_val} = load i8, ptr {tag_ptr}"));
+        self.emit_line(format_args!("  {is_some} = icmp ne i8 {tag_val}, 0"));
+        self.emit_line(format_args!(
+            "  br i1 {is_some}, label %{some_label}, label %{done_label}"
+        ));
+        self.emit_line(format_args!("{some_label}:"));
+        let payload_ptr = self.next_temp("dopt_valp");
+        self.emit_line(format_args!(
+            "  {payload_ptr} = getelementptr inbounds {opt_llvm_type}, ptr {ptr}, i32 0, i32 1"
+        ));
+        self.emit_drop_value(&payload_ptr, inner_type_id)?;
+        self.emit_line(format_args!("  br label %{done_label}"));
+        self.emit_line(format_args!("{done_label}:"));
+        Ok(())
+    }
+
+    fn emit_drop_struct(
+        &mut self,
+        ptr: &str,
+        struct_type_id: TypeId,
+        def_id: u32,
+    ) -> Result<(), LlvmCodegenError> {
+        let type_def = lookup_struct_def(self.program, def_id)?;
+        let TypeDefKind::Struct {
+            fields,
+            destructor,
+            parent_destructors,
+            ..
+        } = &type_def.kind
+        else {
+            unreachable!();
+        };
+
+        if let Some(dtor_fid) = *destructor {
+            self.emit_dtor_call(dtor_fid, ptr)?;
+        }
+        for &parent_dtor_fid in parent_destructors {
+            self.emit_dtor_call(parent_dtor_fid, ptr)?;
+        }
+
+        let struct_llvm_type = llvm_mem_type(self.program, struct_type_id)?;
+        for (field_index, field) in fields.iter().enumerate().rev() {
+            if !type_needs_drop(self.program, field.type_id) {
+                continue;
+            }
+            let field_ptr = self.next_temp("dfld");
+            // Compute the field address via `getelementptr` in reverse field
+            // order so owned sub-resources tear down in LIFO order.
+            self.emit_line(format_args!(
+                "  {field_ptr} = getelementptr inbounds {struct_llvm_type}, ptr {ptr}, i32 0, i32 {field_index}"
+            ));
+            self.emit_drop_value(&field_ptr, field.type_id)?;
+        }
+        Ok(())
+    }
+
+    fn emit_dtor_call(&mut self, func_id: u32, self_ptr: &str) -> Result<(), LlvmCodegenError> {
+        let dtor_func = self
+            .program
+            .functions
+            .get(func_id as usize)
+            .ok_or_else(|| {
+                LlvmCodegenError::InvalidMirRef(format!("invalid destructor FuncId {func_id}"))
+            })?;
+        let dtor_symbol = func_symbol(dtor_func);
+        self.emit_line(format_args!("  call void {dtor_symbol}(ptr {self_ptr})"));
+        Ok(())
+    }
+}

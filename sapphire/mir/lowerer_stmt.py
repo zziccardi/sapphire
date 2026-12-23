@@ -54,6 +54,7 @@ from .schema import (
   Lvalue,
   MirSpan,
   MirTypeDef,
+  MoveOperand,
   MultiReturnAggregate,
   MultiReturnType,
   Operand,
@@ -96,6 +97,7 @@ class _MirStmtLoweringMixin:
       self, sema_type: SemaType | None, node: ASTNode | None = None
     ) -> TypeId: ...
     def _intern_type_node(self, type_node: ASTNode) -> TypeId: ...
+    def _type_needs_drop(self, tid: TypeId) -> bool: ...
     def _coerce_operand(
       self,
       fb: _FunctionBuilder,
@@ -172,11 +174,17 @@ class _MirStmtLoweringMixin:
       case BreakNode():
         if not fb.loop_stack:
           raise self._error("'break' outside of loop", stmt)
-        fb.terminate(GotoTerm(target=fb.loop_stack[-1][1]))
+        _cont_bb, brk_bb, scope_depth, temp_depth = fb.loop_stack[-1]
+        fb.emit_end_locals_for_temps(temp_depth)
+        fb.emit_end_locals_for_scopes(scope_depth)
+        fb.terminate(GotoTerm(target=brk_bb))
       case ContinueNode():
         if not fb.loop_stack:
           raise self._error("'continue' outside of loop", stmt)
-        fb.terminate(GotoTerm(target=fb.loop_stack[-1][0]))
+        cont_bb, _brk_bb, scope_depth, temp_depth = fb.loop_stack[-1]
+        fb.emit_end_locals_for_temps(temp_depth)
+        fb.emit_end_locals_for_scopes(scope_depth)
+        fb.terminate(GotoTerm(target=cont_bb))
       case MatchExprNode():
         self._lower_match(fb, stmt, dest_lvalues=None, dest_type_ids=None)
       case _:
@@ -188,7 +196,8 @@ class _MirStmtLoweringMixin:
     if isinstance(stmt.expr, MatchExprNode):
       self._lower_match(fb, stmt.expr, dest_lvalues=None, dest_type_ids=None)
       return
-    self._lower_expr(fb, stmt.expr)
+    with fb.temp_scope():
+      self._lower_expr(fb, stmt.expr)
 
   def _resolve_var_binding_type(
     self, decl: VarDeclNode, idx: int, name: str
@@ -235,38 +244,56 @@ class _MirStmtLoweringMixin:
       ]
       dest_lvalues: list[Lvalue] = []
       bound_pairs: list[tuple[str, LocalId]] = []
-      for name, tid in zip(decl.names, slot_tids, strict=True):
-        lid = fb.alloc_local(
-          tid,
-          name=None if name == "_" else name,
-          mutable=decl.is_mutable,
-          span=span,
-        )
-        dest_lvalues.append(Lvalue(local=lid))
-        if name != "_":
-          bound_pairs.append((name, lid))
-      self._lower_multi_expr_into(fb, rhs_expr, dest_lvalues, slot_tids, span)
+      with fb.temp_scope():
+        for name, tid in zip(decl.names, slot_tids, strict=True):
+          needs_drop = self._type_needs_drop(tid)
+          lid = fb.alloc_local(
+            tid,
+            name=None if name == "_" else name,
+            mutable=decl.is_mutable,
+            needs_drop=needs_drop,
+            span=span,
+          )
+          if needs_drop:
+            if name == "_":
+              fb.start_temp_local(lid)
+            else:
+              fb.start_owned_local(lid)
+          dest_lvalues.append(Lvalue(local=lid))
+          if name != "_":
+            bound_pairs.append((name, lid))
+        self._lower_multi_expr_into(fb, rhs_expr, dest_lvalues, slot_tids, span)
       for name, lid in bound_pairs:
         fb.bind_local(name, lid)
       return
 
     # Single or parallel bindings: evaluate all RHS expressions before binding.
-    evaluated: list[tuple[str, TypeId, Operand]] = []
-    for idx, name in enumerate(decl.names):
-      tid = self._resolve_var_binding_type(decl, idx, name)
-      expr = decl.exprs[idx]
-      op, actual_tid = self._lower_expr(fb, expr, expected_tid=tid)
-      op, _ = self._coerce_operand(fb, op, actual_tid, tid, span)
-      evaluated.append((name, tid, op))
+    with fb.temp_scope():
+      evaluated: list[tuple[str, TypeId, Operand]] = []
+      for idx, name in enumerate(decl.names):
+        tid = self._resolve_var_binding_type(decl, idx, name)
+        expr = decl.exprs[idx]
+        op, actual_tid = self._lower_expr(fb, expr, expected_tid=tid)
+        op, _ = self._coerce_operand(fb, op, actual_tid, tid, span)
+        evaluated.append((name, tid, op))
 
-    for name, tid, op in evaluated:
-      if name == "_":
-        continue
-      lid = fb.alloc_local(tid, name=name, mutable=decl.is_mutable, span=span)
-      fb.emit(
-        AssignStmt(lvalue=Lvalue(local=lid), rvalue=UseRvalue(op), span=span)
-      )
-      fb.bind_local(name, lid)
+      for name, tid, op in evaluated:
+        if name == "_":
+          continue
+        needs_drop = self._type_needs_drop(tid)
+        lid = fb.alloc_local(
+          tid,
+          name=name,
+          mutable=decl.is_mutable,
+          needs_drop=needs_drop,
+          span=span,
+        )
+        if needs_drop:
+          fb.start_owned_local(lid)
+        fb.emit(
+          AssignStmt(lvalue=Lvalue(local=lid), rvalue=UseRvalue(op), span=span)
+        )
+        fb.bind_local(name, lid)
 
   def _resolve_target_lvalue(
     self, fb: _FunctionBuilder, target: ASTNode
@@ -284,63 +311,71 @@ class _MirStmtLoweringMixin:
     self, fb: _FunctionBuilder, stmt: AssignmentNode
   ) -> None:
     span = self._span(stmt)
-    # Multi-target destructuring from a single multi-return expression.
-    if len(stmt.targets) > 1 and len(stmt.exprs) == 1:
-      targets_resolved = [
-        self._resolve_target_lvalue(fb, t) for t in stmt.targets
-      ]
-      lvalues = [lv for lv, _ in targets_resolved]
-      tids = [tid for _, tid in targets_resolved]
-      self._lower_multi_expr_into(fb, stmt.exprs[0], lvalues, tids, span)
-      return
+    with fb.temp_scope():
+      # Multi-target destructuring from a single multi-return expression.
+      if len(stmt.targets) > 1 and len(stmt.exprs) == 1:
+        targets_resolved = [
+          self._resolve_target_lvalue(fb, t) for t in stmt.targets
+        ]
+        lvalues = [lv for lv, _ in targets_resolved]
+        tids = [tid for _, tid in targets_resolved]
+        self._lower_multi_expr_into(fb, stmt.exprs[0], lvalues, tids, span)
+        return
 
-    # Parallel multi-target assignment (e.g. `a, b = b, a;`).
-    if len(stmt.targets) > 1:
-      targets_resolved = [
-        self._resolve_target_lvalue(fb, t) for t in stmt.targets
-      ]
-      temps: list[tuple[Lvalue, LocalId]] = []
-      for (lv, tid), expr in zip(targets_resolved, stmt.exprs, strict=True):
-        op, actual_tid = self._lower_expr(fb, expr, expected_tid=tid)
-        op, _ = self._coerce_operand(fb, op, actual_tid, tid, span)
-        tmp = fb.alloc_local(tid, mutable=False, span=span)
-        fb.emit(
-          AssignStmt(lvalue=Lvalue(local=tmp), rvalue=UseRvalue(op), span=span)
-        )
-        temps.append((lv, tmp))
-      for lv, tmp in temps:
-        fb.emit(
-          AssignStmt(
-            lvalue=lv,
-            rvalue=UseRvalue(CopyOperand(Lvalue(local=tmp))),
-            span=span,
+      # Parallel multi-target assignment (e.g. `a, b = b, a;`).
+      if len(stmt.targets) > 1:
+        targets_resolved = [
+          self._resolve_target_lvalue(fb, t) for t in stmt.targets
+        ]
+        temps: list[tuple[Lvalue, LocalId, bool]] = []
+        for (lv, tid), expr in zip(targets_resolved, stmt.exprs, strict=True):
+          op, actual_tid = self._lower_expr(fb, expr, expected_tid=tid)
+          op, _ = self._coerce_operand(fb, op, actual_tid, tid, span)
+          needs_drop = self._type_needs_drop(tid)
+          tmp = fb.alloc_local(
+            tid, mutable=False, needs_drop=needs_drop, span=span
           )
+          if needs_drop:
+            fb.start_temp_local(tmp)
+          fb.emit(
+            AssignStmt(
+              lvalue=Lvalue(local=tmp), rvalue=UseRvalue(op), span=span
+            )
+          )
+          temps.append((lv, tmp, needs_drop))
+        for lv, tmp, needs_drop in temps:
+          src_op: Operand = (
+            MoveOperand(Lvalue(local=tmp))
+            if needs_drop
+            else CopyOperand(Lvalue(local=tmp))
+          )
+          fb.emit(AssignStmt(lvalue=lv, rvalue=UseRvalue(src_op), span=span))
+        return
+
+      lv, target_tid = self._resolve_target_lvalue(fb, stmt.targets[0])
+      rhs_expr = stmt.exprs[0]
+      if stmt.op == "=":
+        op, actual_tid = self._lower_expr(fb, rhs_expr, expected_tid=target_tid)
+        op, _ = self._coerce_operand(fb, op, actual_tid, target_tid, span)
+        fb.emit(AssignStmt(lvalue=lv, rvalue=UseRvalue(op), span=span))
+        return
+
+      bin_op = _COMPOUND_OP_MAP.get(stmt.op)
+      if bin_op is None:
+        raise self._error(
+          f"Compound assignment operator '{stmt.op}' is not supported "
+          "in Phase 1",
+          stmt,
         )
-      return
-
-    lv, target_tid = self._resolve_target_lvalue(fb, stmt.targets[0])
-    rhs_expr = stmt.exprs[0]
-    if stmt.op == "=":
-      op, actual_tid = self._lower_expr(fb, rhs_expr, expected_tid=target_tid)
-      op, _ = self._coerce_operand(fb, op, actual_tid, target_tid, span)
-      fb.emit(AssignStmt(lvalue=lv, rvalue=UseRvalue(op), span=span))
-      return
-
-    bin_op = _COMPOUND_OP_MAP.get(stmt.op)
-    if bin_op is None:
-      raise self._error(
-        f"Compound assignment operator '{stmt.op}' is not supported in Phase 1",
-        stmt,
+      rhs_op, rhs_tid = self._lower_expr(fb, rhs_expr, expected_tid=target_tid)
+      rhs_op, _ = self._coerce_operand(fb, rhs_op, rhs_tid, target_tid, span)
+      fb.emit(
+        AssignStmt(
+          lvalue=lv,
+          rvalue=BinaryOpRvalue(op=bin_op, lhs=CopyOperand(lv), rhs=rhs_op),
+          span=span,
+        )
       )
-    rhs_op, rhs_tid = self._lower_expr(fb, rhs_expr, expected_tid=target_tid)
-    rhs_op, _ = self._coerce_operand(fb, rhs_op, rhs_tid, target_tid, span)
-    fb.emit(
-      AssignStmt(
-        lvalue=lv,
-        rvalue=BinaryOpRvalue(op=bin_op, lhs=CopyOperand(lv), rhs=rhs_op),
-        span=span,
-      )
-    )
 
   def _lower_multi_expr_into(
     self,
@@ -363,8 +398,13 @@ class _MirStmtLoweringMixin:
         zip(dest_lvalues, dest_tids, strict=True)
       ):
         slot_lv = Lvalue(local=call_tmp, projections=(FieldProj(index=idx),))
+        slot_op: Operand = (
+          MoveOperand(slot_lv)
+          if self._type_needs_drop(expected_tid)
+          else CopyOperand(slot_lv)
+        )
         op, _ = self._coerce_operand(
-          fb, CopyOperand(slot_lv), dest_tids[idx], expected_tid, span
+          fb, slot_op, dest_tids[idx], expected_tid, span
         )
         fb.emit(AssignStmt(lvalue=dest_lv, rvalue=UseRvalue(op), span=span))
       return
@@ -374,15 +414,52 @@ class _MirStmtLoweringMixin:
       expr,
     )
 
+  def _finish_return(self, fb: _FunctionBuilder) -> None:
+    """Unwinds all active temp and lexical scopes in LIFO order and returns."""
+    if not fb.is_terminated():
+      fb.emit_end_locals_for_temps(0)
+      fb.emit_end_locals_for_scopes(0)
+      fb.terminate(ReturnTerm())
+
   def _lower_return(self, fb: _FunctionBuilder, stmt: ReturnNode) -> None:
     span = self._span(stmt)
     ret_t = self._interner.get(fb.return_type)
     if not stmt.expressions:
-      fb.terminate(ReturnTerm())
+      self._finish_return(fb)
       return
 
-    if isinstance(ret_t, MultiReturnType):
-      if len(stmt.expressions) == 1:
+    with fb.temp_scope():
+      if isinstance(ret_t, MultiReturnType):
+        if len(stmt.expressions) == 1:
+          expr = stmt.expressions[0]
+          if isinstance(expr, MatchExprNode):
+            self._lower_match(
+              fb,
+              expr,
+              dest_lvalues=[Lvalue(local=0)],
+              dest_type_ids=[fb.return_type],
+            )
+          elif isinstance(expr, CallNode):
+            self._lower_call(fb, expr, dest_lvalue=Lvalue(local=0))
+          else:
+            raise self._error("Unsupported multi-return expression", expr)
+        else:
+          ops: list[Operand] = []
+          for expr, slot_tid in zip(stmt.expressions, ret_t.types, strict=True):
+            op, actual_tid = self._lower_expr(fb, expr, expected_tid=slot_tid)
+            op, _ = self._coerce_operand(fb, op, actual_tid, slot_tid, span)
+            ops.append(op)
+          fb.emit(
+            AssignStmt(
+              lvalue=Lvalue(local=0),
+              rvalue=AggregateRvalue(
+                aggregate_kind=MultiReturnAggregate(),
+                fields=tuple(ops),
+              ),
+              span=span,
+            )
+          )
+      else:
         expr = stmt.expressions[0]
         if isinstance(expr, MatchExprNode):
           self._lower_match(
@@ -391,47 +468,15 @@ class _MirStmtLoweringMixin:
             dest_lvalues=[Lvalue(local=0)],
             dest_type_ids=[fb.return_type],
           )
-          if not fb.is_terminated():
-            fb.terminate(ReturnTerm())
-          return
-        if isinstance(expr, CallNode):
-          self._lower_call(fb, expr, dest_lvalue=Lvalue(local=0))
-          if not fb.is_terminated():
-            fb.terminate(ReturnTerm())
-          return
-      ops: list[Operand] = []
-      for expr, slot_tid in zip(stmt.expressions, ret_t.types, strict=True):
-        op, actual_tid = self._lower_expr(fb, expr, expected_tid=slot_tid)
-        op, _ = self._coerce_operand(fb, op, actual_tid, slot_tid, span)
-        ops.append(op)
-      fb.emit(
-        AssignStmt(
-          lvalue=Lvalue(local=0),
-          rvalue=AggregateRvalue(
-            aggregate_kind=MultiReturnAggregate(),
-            fields=tuple(ops),
-          ),
-          span=span,
-        )
-      )
-      fb.terminate(ReturnTerm())
-      return
-
-    expr = stmt.expressions[0]
-    if isinstance(expr, MatchExprNode):
-      self._lower_match(
-        fb,
-        expr,
-        dest_lvalues=[Lvalue(local=0)],
-        dest_type_ids=[fb.return_type],
-      )
-      if not fb.is_terminated():
-        fb.terminate(ReturnTerm())
-      return
-    op, actual_tid = self._lower_expr(fb, expr, expected_tid=fb.return_type)
-    op, _ = self._coerce_operand(fb, op, actual_tid, fb.return_type, span)
-    fb.emit(AssignStmt(lvalue=Lvalue(local=0), rvalue=UseRvalue(op), span=span))
-    fb.terminate(ReturnTerm())
+        else:
+          op, actual_tid = self._lower_expr(
+            fb, expr, expected_tid=fb.return_type
+          )
+          op, _ = self._coerce_operand(fb, op, actual_tid, fb.return_type, span)
+          fb.emit(
+            AssignStmt(lvalue=Lvalue(local=0), rvalue=UseRvalue(op), span=span)
+          )
+    self._finish_return(fb)
 
   def _lower_yield(self, fb: _FunctionBuilder, stmt: YieldNode) -> None:
     if not fb.match_stack:
@@ -442,44 +487,52 @@ class _MirStmtLoweringMixin:
       )
     span = self._span(stmt)
     target = fb.match_stack[-1]
-    if len(target.dest_lvalues) == 1:
-      dest_tid = target.dest_type_ids[0]
-      dest_t = self._interner.get(dest_tid)
-      if isinstance(dest_t, MultiReturnType) and len(stmt.expressions) > 1:
-        ops: list[Operand] = []
-        for expr, slot_tid in zip(stmt.expressions, dest_t.types, strict=True):
-          op, actual_tid = self._lower_expr(fb, expr, expected_tid=slot_tid)
-          op, _ = self._coerce_operand(fb, op, actual_tid, slot_tid, span)
-          ops.append(op)
-        fb.emit(
-          AssignStmt(
-            lvalue=target.dest_lvalues[0],
-            rvalue=AggregateRvalue(
-              aggregate_kind=MultiReturnAggregate(),
-              fields=tuple(ops),
-            ),
-            span=span,
+    with fb.temp_scope():
+      if len(target.dest_lvalues) == 1:
+        dest_tid = target.dest_type_ids[0]
+        dest_t = self._interner.get(dest_tid)
+        if isinstance(dest_t, MultiReturnType) and len(stmt.expressions) > 1:
+          ops: list[Operand] = []
+          for expr, slot_tid in zip(
+            stmt.expressions, dest_t.types, strict=True
+          ):
+            op, actual_tid = self._lower_expr(fb, expr, expected_tid=slot_tid)
+            op, _ = self._coerce_operand(fb, op, actual_tid, slot_tid, span)
+            ops.append(op)
+          fb.emit(
+            AssignStmt(
+              lvalue=target.dest_lvalues[0],
+              rvalue=AggregateRvalue(
+                aggregate_kind=MultiReturnAggregate(),
+                fields=tuple(ops),
+              ),
+              span=span,
+            )
           )
-        )
-      elif len(stmt.expressions) == 1:
-        op, actual_tid = self._lower_expr(
-          fb, stmt.expressions[0], expected_tid=dest_tid
-        )
-        op, _ = self._coerce_operand(fb, op, actual_tid, dest_tid, span)
-        fb.emit(
-          AssignStmt(
-            lvalue=target.dest_lvalues[0], rvalue=UseRvalue(op), span=span
+        elif len(stmt.expressions) == 1:
+          op, actual_tid = self._lower_expr(
+            fb, stmt.expressions[0], expected_tid=dest_tid
           )
-        )
+          op, _ = self._coerce_operand(fb, op, actual_tid, dest_tid, span)
+          fb.emit(
+            AssignStmt(
+              lvalue=target.dest_lvalues[0], rvalue=UseRvalue(op), span=span
+            )
+          )
+        else:
+          raise self._error("Unsupported match yield arity", stmt)
       else:
-        raise self._error("Unsupported match yield arity", stmt)
-    else:
-      for expr, lv, tid in zip(
-        stmt.expressions, target.dest_lvalues, target.dest_type_ids, strict=True
-      ):
-        op, actual_tid = self._lower_expr(fb, expr, expected_tid=tid)
-        op, _ = self._coerce_operand(fb, op, actual_tid, tid, span)
-        fb.emit(AssignStmt(lvalue=lv, rvalue=UseRvalue(op), span=span))
+        for expr, lv, tid in zip(
+          stmt.expressions,
+          target.dest_lvalues,
+          target.dest_type_ids,
+          strict=True,
+        ):
+          op, actual_tid = self._lower_expr(fb, expr, expected_tid=tid)
+          op, _ = self._coerce_operand(fb, op, actual_tid, tid, span)
+          fb.emit(AssignStmt(lvalue=lv, rvalue=UseRvalue(op), span=span))
+    fb.emit_end_locals_for_temps(target.temp_depth)
+    fb.emit_end_locals_for_scopes(target.scope_depth)
     target.reached = True
     fb.terminate(GotoTerm(target=target.merge_bb))
 
@@ -490,9 +543,10 @@ class _MirStmtLoweringMixin:
     if stmt.condition is None or stmt.then_block is None:
       raise self._error("Malformed 'if' statement", stmt)
 
-    cond_op, _ = self._lower_expr(
-      fb, stmt.condition, expected_tid=self._interner.bool_id
-    )
+    with fb.temp_scope():
+      cond_op, _ = self._lower_expr(
+        fb, stmt.condition, expected_tid=self._interner.bool_id
+      )
     then_bb = fb.new_block()
     else_bb = fb.new_block() if stmt.else_block is not None else None
     merge_bb = fb.new_block()
@@ -535,9 +589,10 @@ class _MirStmtLoweringMixin:
     fb.terminate(GotoTerm(target=cond_bb))
 
     fb.switch_to(cond_bb)
-    cond_op, _ = self._lower_expr(
-      fb, stmt.condition, expected_tid=self._interner.bool_id
-    )
+    with fb.temp_scope():
+      cond_op, _ = self._lower_expr(
+        fb, stmt.condition, expected_tid=self._interner.bool_id
+      )
     fb.terminate(
       SwitchTerm(
         value=cond_op,
@@ -547,7 +602,9 @@ class _MirStmtLoweringMixin:
     )
 
     fb.switch_to(body_bb)
-    fb.loop_stack.append((cond_bb, exit_bb))
+    fb.loop_stack.append(
+      (cond_bb, exit_bb, len(fb.scopes), len(fb.temp_scopes))
+    )
     self._lower_block(fb, stmt.block)
     fb.loop_stack.pop()
     if not fb.is_terminated():
@@ -709,9 +766,10 @@ class _MirStmtLoweringMixin:
     int_id = self._interner.int_id
 
     start_e, stop_e, step_e = self._parse_range_args(stmt.iterable)
-    start_op, _ = self._lower_expr(fb, start_e, expected_tid=int_id)
-    stop_op, _ = self._lower_expr(fb, stop_e, expected_tid=int_id)
-    step_op, _ = self._lower_expr(fb, step_e, expected_tid=int_id)
+    with fb.temp_scope():
+      start_op, _ = self._lower_expr(fb, start_e, expected_tid=int_id)
+      stop_op, _ = self._lower_expr(fb, stop_e, expected_tid=int_id)
+      step_op, _ = self._lower_expr(fb, step_e, expected_tid=int_id)
 
     cur_loc = fb.alloc_local(int_id, mutable=True, span=span)
     stop_loc = fb.alloc_local(int_id, mutable=False, span=span)
@@ -744,7 +802,9 @@ class _MirStmtLoweringMixin:
         )
       )
       fb.bind_local(stmt.loop_var, var_loc)
-    fb.loop_stack.append((step_bb, exit_bb))
+    fb.loop_stack.append(
+      (step_bb, exit_bb, len(fb.scopes) - 1, len(fb.temp_scopes))
+    )
     self._lower_block_stmts(fb, stmt.block.statements)
     fb.loop_stack.pop()
     fb.pop_scope()
@@ -820,25 +880,28 @@ class _MirStmtLoweringMixin:
             dest_type_ids=dest_type_ids,
           )
         else:
-          arm_op, arm_tid = self._lower_expr(
-            fb, case.body, expected_tid=dest_type_ids[0]
-          )
-          arm_op, _ = self._coerce_operand(
-            fb, arm_op, arm_tid, dest_type_ids[0], self._span(case.body)
-          )
-          fb.emit(
-            AssignStmt(
-              lvalue=dest_lvalues[0],
-              rvalue=UseRvalue(arm_op),
-              span=self._span(case.body),
+          with fb.temp_scope():
+            arm_op, arm_tid = self._lower_expr(
+              fb, case.body, expected_tid=dest_type_ids[0]
             )
-          )
+            arm_op, _ = self._coerce_operand(
+              fb, arm_op, arm_tid, dest_type_ids[0], self._span(case.body)
+            )
+            fb.emit(
+              AssignStmt(
+                lvalue=dest_lvalues[0],
+                rvalue=UseRvalue(arm_op),
+                span=self._span(case.body),
+              )
+            )
       else:
-        self._lower_multi_expr_into(
-          fb, case.body, dest_lvalues, dest_type_ids, self._span(case.body)
-        )
+        with fb.temp_scope():
+          self._lower_multi_expr_into(
+            fb, case.body, dest_lvalues, dest_type_ids, self._span(case.body)
+          )
     else:
-      self._lower_expr(fb, case.body)
+      with fb.temp_scope():
+        self._lower_expr(fb, case.body)
 
     if not fb.is_terminated():
       fb.terminate(GotoTerm(target=merge_bb))
@@ -854,7 +917,8 @@ class _MirStmtLoweringMixin:
     dest_type_ids: list[TypeId] | None,
   ) -> None:
     span = self._span(node)
-    subj_op, subj_tid = self._lower_expr(fb, node.subject)
+    with fb.temp_scope():
+      subj_op, subj_tid = self._lower_expr(fb, node.subject)
     subj_t = self._interner.get(subj_tid)
     if not isinstance(subj_t, (IntType, BoolType, EnumType)):
       raise self._error(
@@ -898,6 +962,8 @@ class _MirStmtLoweringMixin:
         dest_lvalues=dest_lvalues,
         dest_type_ids=dest_type_ids,
         merge_bb=merge_bb,
+        scope_depth=len(fb.scopes),
+        temp_depth=len(fb.temp_scopes),
       )
       if dest_lvalues is not None and dest_type_ids is not None
       else None

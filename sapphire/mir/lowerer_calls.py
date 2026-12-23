@@ -57,6 +57,7 @@ from .schema import (
   Lvalue,
   MirFunction,
   MirSpan,
+  MoveOperand,
   NormalFunc,
   Operand,
   ReturnTerm,
@@ -99,6 +100,8 @@ class _MirCallsLoweringMixin:
     def _intern_sema_type(
       self, sema_type: SemaType | None, node: ASTNode | None = None
     ) -> TypeId: ...
+    def _type_needs_drop(self, tid: TypeId) -> bool: ...
+    def _param_passed_by_borrow(self, tid: TypeId) -> bool: ...
     def _coerce_operand(
       self,
       fb: _FunctionBuilder,
@@ -244,12 +247,16 @@ class _MirCallsLoweringMixin:
       lv, actual_tid = resolved
       if expected_inner_tid is None or actual_tid == expected_inner_tid:
         return BorrowVarOperand(lv) if mutable else BorrowOperand(lv)
-    # Materialize rvalues or coerced values (e.g. `OptBox {}` or `none` passed
-    # to `var box: OptBox?`) into a temporary local slot before borrowing.
+    # Materialize rvalues or coerced values (e.g. `OptBox {}`, `none`, or
+    # `move t1` passed to a borrowed parameter) into a statement-scoped temp
+    # so RAII temporaries are destroyed deterministically right after the call.
     op, tid = self._lower_expr(fb, expr, expected_tid=expected_inner_tid)
     if expected_inner_tid is not None:
       op, tid = self._coerce_operand(fb, op, tid, expected_inner_tid, span)
-    tmp = fb.alloc_local(tid, mutable=mutable, span=span)
+    needs_drop = self._type_needs_drop(tid)
+    tmp = fb.alloc_local(tid, mutable=mutable, needs_drop=needs_drop, span=span)
+    if needs_drop:
+      fb.start_temp_local(tmp)
     fb.emit(
       AssignStmt(lvalue=Lvalue(local=tmp), rvalue=UseRvalue(op), span=span)
     )
@@ -267,14 +274,24 @@ class _MirCallsLoweringMixin:
       lv, tid = resolved
     else:
       op, tid = self._lower_expr(fb, expr.expr)
-      src_loc = fb.alloc_local(tid, mutable=False, span=span)
+      src_needs_drop = self._type_needs_drop(tid)
+      src_loc = fb.alloc_local(
+        tid, mutable=False, needs_drop=src_needs_drop, span=span
+      )
+      if src_needs_drop:
+        fb.start_temp_local(src_loc)
       fb.emit(
         AssignStmt(
           lvalue=Lvalue(local=src_loc), rvalue=UseRvalue(op), span=span
         )
       )
       lv = Lvalue(local=src_loc)
-    dest_loc = fb.alloc_local(tid, mutable=True, span=span)
+    dest_needs_drop = self._type_needs_drop(tid)
+    dest_loc = fb.alloc_local(
+      tid, mutable=True, needs_drop=dest_needs_drop, span=span
+    )
+    if dest_needs_drop:
+      fb.start_temp_local(dest_loc)
     fb.emit(
       AssignStmt(
         lvalue=Lvalue(local=dest_loc),
@@ -282,7 +299,12 @@ class _MirCallsLoweringMixin:
         span=span,
       )
     )
-    return CopyOperand(Lvalue(local=dest_loc)), tid
+    out_op: Operand = (
+      MoveOperand(Lvalue(local=dest_loc))
+      if dest_needs_drop
+      else CopyOperand(Lvalue(local=dest_loc))
+    )
+    return out_op, tid
 
   def _is_type_reference_expr(
     self, fb: _FunctionBuilder, expr: ASTNode
@@ -398,6 +420,14 @@ class _MirCallsLoweringMixin:
           span=span,
           expected_inner_tid=param_tids[param_idx],
         )
+      if self._param_passed_by_borrow(param_tids[param_idx]):
+        return self._borrow_expr(
+          fb,
+          arg_expr,
+          mutable=False,
+          span=span,
+          expected_inner_tid=param_tids[param_idx],
+        )
       return self._materialize_arg(fb, arg_expr, param_tids[param_idx], span)
 
     if (
@@ -424,13 +454,24 @@ class _MirCallsLoweringMixin:
             f"'{entry.mir_name}'",
             call,
           )
-        op, actual_tid = self._lower_expr(
-          fb, pnode.default_expr, expected_tid=param_tids[param_idx]
-        )
-        op, _ = self._coerce_operand(
-          fb, op, actual_tid, param_tids[param_idx], span
-        )
-        slot_ops[param_idx] = op
+        if pnode.is_mutable or self._param_passed_by_borrow(
+          param_tids[param_idx]
+        ):
+          slot_ops[param_idx] = self._borrow_expr(
+            fb,
+            pnode.default_expr,
+            mutable=pnode.is_mutable,
+            span=span,
+            expected_inner_tid=param_tids[param_idx],
+          )
+        else:
+          op, actual_tid = self._lower_expr(
+            fb, pnode.default_expr, expected_tid=param_tids[param_idx]
+          )
+          op, _ = self._coerce_operand(
+            fb, op, actual_tid, param_tids[param_idx], span
+          )
+          slot_ops[param_idx] = op
 
     return [slot_ops[i] for i in range(len(param_tids))]
 
@@ -445,8 +486,13 @@ class _MirCallsLoweringMixin:
     with self._in_module(entry.module_key):
       ret_tid = self._intern_sema_type(entry.sema_fn.return_type, entry.decl)
     dest = dest_lvalue
+    needs_drop = self._type_needs_drop(ret_tid)
     if dest is None:
-      dest_loc = fb.alloc_local(ret_tid, mutable=True, span=span)
+      dest_loc = fb.alloc_local(
+        ret_tid, mutable=True, needs_drop=needs_drop, span=span
+      )
+      if needs_drop:
+        fb.start_temp_local(dest_loc)
       dest = Lvalue(local=dest_loc)
     next_bb = fb.new_block()
     fb.terminate(
@@ -459,7 +505,12 @@ class _MirCallsLoweringMixin:
       )
     )
     fb.switch_to(next_bb)
-    return CopyOperand(dest), ret_tid
+    out_op: Operand = (
+      MoveOperand(dest)
+      if dest_lvalue is None and needs_drop
+      else CopyOperand(dest)
+    )
+    return out_op, ret_tid
 
   def _lower_struct_constructor_call(
     self,
@@ -473,8 +524,13 @@ class _MirCallsLoweringMixin:
       raise self._error("Expected struct type on constructor call", call)
     info = self._lookup_struct_info(sema_t, call)
     obj_lv = dest_lvalue
+    needs_drop = self._type_needs_drop(info.type_id)
     if obj_lv is None:
-      obj_loc = fb.alloc_local(info.type_id, mutable=True, span=span)
+      obj_loc = fb.alloc_local(
+        info.type_id, mutable=True, needs_drop=needs_drop, span=span
+      )
+      if needs_drop:
+        fb.start_temp_local(obj_loc)
       obj_lv = Lvalue(local=obj_loc)
     self._emit_default_struct_into(fb, info, obj_lv, call, span)
     if info.init_func_id is not None:
@@ -488,7 +544,12 @@ class _MirCallsLoweringMixin:
         Lvalue(local=void_loc),
         span,
       )
-    return CopyOperand(obj_lv), info.type_id
+    out_op: Operand = (
+      MoveOperand(obj_lv)
+      if dest_lvalue is None and needs_drop
+      else CopyOperand(obj_lv)
+    )
+    return out_op, info.type_id
 
   def _lower_std_math_call(
     self,
