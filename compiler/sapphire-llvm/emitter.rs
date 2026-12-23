@@ -260,7 +260,9 @@ fn emit_runtime_decls(out: &mut String, pool: &mut StringPool) {
     out.push_str("declare i32 @printf(ptr, ...)\n");
     out.push_str("declare i32 @dprintf(i32, ptr, ...)\n");
     out.push_str("declare i32 @strcmp(ptr, ptr)\n");
-    out.push_str("declare void @exit(i32) noreturn\n\n");
+    out.push_str("declare void @exit(i32) noreturn\n");
+    out.push_str("declare void @llvm.lifetime.start.p0(i64 immarg, ptr nocapture)\n");
+    out.push_str("declare void @llvm.lifetime.end.p0(i64 immarg, ptr nocapture)\n\n");
     let _ = writeln!(out, "define internal void @sp_panic(ptr %msg) noreturn {{");
     out.push_str("entry:\n");
     let _ = writeln!(

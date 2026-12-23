@@ -393,4 +393,15 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_impl_instance_and_static_coroutines": 49,
         "test_indexed_and_multi_raii_reassignment": 5,
     },
+    "raii_ownership_scalar_test.sp": {
+        "test_lifo_nested_scopes_and_early_return_pre_capture": 3215454,
+        "test_conditional_move_drop_flag_taken_and_untaken": 17227,
+        "test_match_move_drop_flag": 33993,
+        "test_live_var_reassignment_and_self_read": 2788,
+        "test_loop_break_continue_and_reinit_drop_flags": 123567,
+        "test_borrowed_optional_unwrap_and_nested_optional_drop": 44774,
+        "test_move_into_borrowed_call_destroys_deterministically": 337,
+        "test_inherited_diamond_fields_and_early_del_return": 213764598,
+        "test_multireturn_rvo_and_custom_copy_lifo": 2174,
+    },
 }

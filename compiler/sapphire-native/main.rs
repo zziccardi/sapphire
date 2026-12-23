@@ -202,6 +202,20 @@ fn load_and_verify(path: &str) -> Result<MirProgram, CliError> {
     Ok(program)
 }
 
+fn load_and_elaborate(path: &str) -> Result<MirProgram, CliError> {
+    let raw = fs::read_to_string(path).map_err(|source| CliError::Io {
+        action: "read",
+        path: path.to_string(),
+        source,
+    })?;
+    let mut program: MirProgram = serde_json::from_str(&raw).map_err(|source| CliError::Json {
+        action: "parse",
+        source,
+    })?;
+    PassManager::standard_pipeline().run_all(&mut program)?;
+    Ok(program)
+}
+
 fn run_emit_ll(args: &[String]) -> Result<String, CliError> {
     let mut emit_test = false;
     let mut input_path: Option<String> = None;
@@ -219,7 +233,7 @@ fn run_emit_ll(args: &[String]) -> Result<String, CliError> {
     let path = input_path.ok_or_else(|| {
         CliError::Usage("usage: sapphire-native emit-ll [--test] <file.smir.json>".into())
     })?;
-    let program = load_and_verify(&path)?;
+    let program = load_and_elaborate(&path)?;
     let emitter = TextLlvmEmitter {
         target_triple: None,
         emit_test_harness: emit_test,
@@ -236,11 +250,24 @@ fn make_temp_ll_path() -> PathBuf {
 }
 
 fn invoke_clang(ll_path: &Path, output_path: &str, opt_level: &str) -> Result<(), CliError> {
+    // Allow optional overrides for newer local clang binaries and sanitizer
+    // verification (e.g. `SAPPHIRE_NATIVE_SANITIZERS=address,undefined`).
+    let clang_bin = env::var("SAPPHIRE_CLANG").unwrap_or_else(|_| "clang".to_string());
+    let mut command = Command::new(&clang_bin);
     // Pass `-Wno-override-module` because emitted textual IR intentionally omits
     // host target triple/datalayout so Clang selects the active host ABI cleanly.
-    let output = Command::new("clang")
+    command
         .arg(format!("-O{opt_level}"))
-        .arg("-Wno-override-module")
+        .arg("-Wno-override-module");
+    if let Ok(sanitizers) = env::var("SAPPHIRE_NATIVE_SANITIZERS") {
+        let trimmed = sanitizers.trim();
+        if !trimmed.is_empty() {
+            command
+                .arg(format!("-fsanitize={trimmed}"))
+                .arg("-fno-omit-frame-pointer");
+        }
+    }
+    let output = command
         .arg(ll_path)
         .arg("-o")
         .arg(output_path)
@@ -258,7 +285,7 @@ fn invoke_clang(ll_path: &Path, output_path: &str, opt_level: &str) -> Result<()
 
 fn run_build(args: &[String]) -> Result<String, CliError> {
     let build_args = BuildArgs::parse(args)?;
-    let program = load_and_verify(&build_args.input_path)?;
+    let program = load_and_elaborate(&build_args.input_path)?;
     let emitter = TextLlvmEmitter {
         target_triple: None,
         emit_test_harness: build_args.emit_test,
