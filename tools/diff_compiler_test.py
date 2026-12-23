@@ -170,6 +170,39 @@ class DiffCompilerPhase0Test(unittest.TestCase):
     self.assertIn("--release", seen_cmd)
     self.assertTrue(path.endswith("/compiler/target/release/sapphire-native"))
 
+  def test_check_fixture_result_and_lowering_error_paths(self) -> None:
+    import tempfile
+    from pathlib import Path
+    from unittest.mock import patch
+
+    # Standalone fixture outside EXPECTATIONS returns count of actual outputs.
+    failures, total = diff_compiler._check_fixture_result(
+      "custom.sp", "2", [], None, {"t1": 1, "t2": 2}
+    )
+    self.assertEqual(failures, [])
+    self.assertEqual(total, 2)
+
+    # Missing expected function reports a clear mismatch.
+    miss_failures, miss_total = diff_compiler._check_fixture_result(
+      "arithmetic_test.sp", "2", ["test_a"], {"test_a": 1}, {}
+    )
+    self.assertEqual(miss_total, 1)
+    self.assertIn("missing from native output", miss_failures[0])
+
+    # Standalone file that fails lowering returns failure without crashing.
+    with tempfile.TemporaryDirectory() as tmp:
+      bad_sp = Path(tmp) / "bad_syntax.sp"
+      bad_sp.write_text("func broken( {", encoding="utf-8")
+      with patch.object(
+        diff_compiler, "resolve_native_binary", return_value="fake-bin"
+      ):
+        err_failures, err_total = diff_compiler.run_single_fixture_parity(
+          str(bad_sp), opt="2"
+        )
+    self.assertEqual(err_total, 0)
+    self.assertEqual(len(err_failures), 1)
+    self.assertIn("bad_syntax.sp", err_failures[0])
+
 
 if __name__ == "__main__":
   unittest.main()

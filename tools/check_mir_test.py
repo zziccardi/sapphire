@@ -137,6 +137,83 @@ class CheckMirTest(unittest.TestCase):
       mock_discover.assert_called_with(include_e2e=True)
       mock_cov.assert_called_once_with(["m1"], base_ref="main", jobs=None)
 
+    with (
+      patch.object(check_mir, "build_steps", return_value=steps),
+      patch.object(check_mir, "run_steps", return_value=2),
+    ):
+      self.assertEqual(check_mir.main(["--phase", "4"]), 2)
+
+  def test_tool_resolution_and_error_paths(self) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+      fake_py = Path(tmp) / "python"
+      fake_ruff = Path(tmp) / "ruff"
+      fake_ruff.write_text("#!/bin/sh\n", encoding="utf-8")
+      fake_ruff.chmod(0o755)
+      with (
+        patch.object(check_mir.shutil, "which", return_value=None),
+        patch.object(check_mir.sys, "executable", str(fake_py)),
+      ):
+        self.assertEqual(check_mir._resolve_tool("ruff"), str(fake_ruff))
+        self.assertEqual(check_mir._resolve_tool("missing"), "missing")
+        self.assertEqual(check_mir._build_rust_steps(tmp), [])
+
+    self.assertEqual(check_mir.run_parallel_mir_tests([]), 0)
+    self.assertEqual(check_mir.run_parallel_diff_coverage([]), 0)
+    self.assertGreaterEqual(check_mir._resolve_workers(None, 2), 1)
+
+    with patch.object(
+      check_mir.subprocess,
+      "run",
+      return_value=subprocess.CompletedProcess(["ok"], 0),
+    ):
+      self.assertEqual(
+        check_mir.run_steps([check_mir.MirStep("ok", ["ok"], ".")]), 0
+      )
+
+    with patch.object(
+      check_mir.subprocess,
+      "run",
+      return_value=subprocess.CompletedProcess(["bad"], 1, "", "err"),
+    ):
+      self.assertEqual(check_mir.run_parallel_mir_tests(["m1"], jobs=1), 1)
+      self.assertEqual(
+        check_mir.run_parallel_diff_coverage(["m1"], jobs=1), 1
+      )
+
+    # Shard succeeds -> coverage combine fails -> returns combine exit code.
+    def fake_combine_fail(
+      cmd, *, cwd=None, env=None, capture_output=False, text=False
+    ):
+      if "combine" in cmd:
+        return subprocess.CompletedProcess(cmd, 2, "", "combine err")
+      if env and "COVERAGE_FILE" in env:
+        Path(env["COVERAGE_FILE"]).write_text("shard", encoding="utf-8")
+      return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    with patch.object(
+      check_mir.subprocess, "run", side_effect=fake_combine_fail
+    ):
+      self.assertEqual(
+        check_mir.run_parallel_diff_coverage(["m1"], jobs=1), 2
+      )
+
+    # Shard + combine succeed -> diff_coverage fails -> returns exit code 1.
+    def fake_diff_fail(
+      cmd, *, cwd=None, env=None, capture_output=False, text=False
+    ):
+      if "tools/diff_coverage.py" in cmd:
+        return subprocess.CompletedProcess(cmd, 1, "", "")
+      if env and "COVERAGE_FILE" in env:
+        Path(env["COVERAGE_FILE"]).write_text("shard", encoding="utf-8")
+      return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    with patch.object(
+      check_mir.subprocess, "run", side_effect=fake_diff_fail
+    ):
+      self.assertEqual(
+        check_mir.run_parallel_diff_coverage(["m1"], jobs=1), 1
+      )
+
 
 if __name__ == "__main__":
   unittest.main()
