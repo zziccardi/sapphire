@@ -14,6 +14,7 @@ from sapphire.parser.ast import (
   LiteralNode,
   MatchExprNode,
   MemberAccessNode,
+  MoveNode,
   StructInitializerNode,
   TernaryExprNode,
   UnaryOpNode,
@@ -34,6 +35,7 @@ from .schema import (
   IntConst,
   Lvalue,
   MirSpan,
+  MoveOperand,
   NoneConst,
   Operand,
   OptionalType,
@@ -84,6 +86,7 @@ class _MirExprLoweringMixin:
     def _intern_sema_type(
       self, sema_type: SemaType | None, node: ASTNode | None = None
     ) -> TypeId: ...
+    def _type_needs_drop(self, tid: TypeId) -> bool: ...
     def _coerce_operand(
       self,
       fb: _FunctionBuilder,
@@ -228,14 +231,32 @@ class _MirExprLoweringMixin:
       if expected_tid is not None
       else self._intern_sema_type(self._ctx.get_type(expr), expr)
     )
-    res_loc = fb.alloc_local(res_tid, mutable=True, span=span)
+    needs_drop = self._type_needs_drop(res_tid)
+    res_loc = fb.alloc_local(
+      res_tid, mutable=True, needs_drop=needs_drop, span=span
+    )
+    if needs_drop:
+      fb.start_temp_local(res_loc)
     self._lower_match(
       fb,
       expr,
       dest_lvalues=[Lvalue(local=res_loc)],
       dest_type_ids=[res_tid],
     )
-    return CopyOperand(Lvalue(local=res_loc)), res_tid
+    out_op: Operand = (
+      MoveOperand(Lvalue(local=res_loc))
+      if needs_drop
+      else CopyOperand(Lvalue(local=res_loc))
+    )
+    return out_op, res_tid
+
+  def _lower_move_expr(
+    self, fb: _FunctionBuilder, expr: MoveNode
+  ) -> tuple[Operand, TypeId]:
+    lid = fb.lookup_local(expr.name)
+    if lid is not None:
+      return MoveOperand(Lvalue(local=lid)), fb.locals[lid].type_id
+    raise self._error(f"Unknown local '{expr.name}' in move expression", expr)
 
   def _lower_expr(
     self,
@@ -264,6 +285,8 @@ class _MirExprLoweringMixin:
         return self._lower_struct_init(fb, expr, span)
       case CopyNode():
         return self._lower_copy_expr(fb, expr, span)
+      case MoveNode():
+        return self._lower_move_expr(fb, expr)
       case CallNode():
         return self._lower_call(fb, expr, dest_lvalue=None)
       case MatchExprNode():
@@ -384,7 +407,12 @@ class _MirExprLoweringMixin:
       if expected_tid is not None
       else self._intern_sema_type(res_sema, expr)
     )
-    res_loc = fb.alloc_local(res_tid, mutable=True, span=span)
+    needs_drop = self._type_needs_drop(res_tid)
+    res_loc = fb.alloc_local(
+      res_tid, mutable=True, needs_drop=needs_drop, span=span
+    )
+    if needs_drop:
+      fb.start_temp_local(res_loc)
 
     cond_op, _ = self._lower_expr(
       fb, expr.condition, expected_tid=self._interner.bool_id
@@ -406,17 +434,23 @@ class _MirExprLoweringMixin:
       (false_bb, expr.false_expr),
     ):
       fb.switch_to(arm_bb)
-      arm_op, arm_tid = self._lower_expr(fb, arm_expr, expected_tid=res_tid)
-      arm_op, _ = self._coerce_operand(fb, arm_op, arm_tid, res_tid, span)
-      fb.emit(
-        AssignStmt(
-          lvalue=Lvalue(local=res_loc), rvalue=UseRvalue(arm_op), span=span
+      with fb.temp_scope():
+        arm_op, arm_tid = self._lower_expr(fb, arm_expr, expected_tid=res_tid)
+        arm_op, _ = self._coerce_operand(fb, arm_op, arm_tid, res_tid, span)
+        fb.emit(
+          AssignStmt(
+            lvalue=Lvalue(local=res_loc), rvalue=UseRvalue(arm_op), span=span
+          )
         )
-      )
       fb.terminate(GotoTerm(target=merge_bb))
 
     fb.switch_to(merge_bb)
-    return CopyOperand(Lvalue(local=res_loc)), res_tid
+    out_op: Operand = (
+      MoveOperand(Lvalue(local=res_loc))
+      if needs_drop
+      else CopyOperand(Lvalue(local=res_loc))
+    )
+    return out_op, res_tid
 
   def _lower_assert(
     self, fb: _FunctionBuilder, call: CallNode
@@ -463,11 +497,20 @@ class _MirExprLoweringMixin:
     # Materialize non-constants into a fresh temporary so subsequent
     # side-effecting arguments cannot mutate a local/global before the call.
     if not isinstance(op, ConstOperand):
-      tmp = fb.alloc_local(param_tid, mutable=False, span=span)
+      needs_drop = self._type_needs_drop(param_tid)
+      tmp = fb.alloc_local(
+        param_tid, mutable=False, needs_drop=needs_drop, span=span
+      )
+      if needs_drop:
+        fb.start_temp_local(tmp)
       fb.emit(
         AssignStmt(lvalue=Lvalue(local=tmp), rvalue=UseRvalue(op), span=span)
       )
-      return CopyOperand(Lvalue(local=tmp))
+      return (
+        MoveOperand(Lvalue(local=tmp))
+        if needs_drop
+        else CopyOperand(Lvalue(local=tmp))
+      )
     return op
 
   def _lower_call(

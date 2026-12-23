@@ -59,11 +59,13 @@ from .schema import (
   FieldDef,
   FloatConst,
   FloatType,
+  FuncId,
   IntConst,
   IntType,
   Lvalue,
   MirSpan,
   MirTypeDef,
+  MoveOperand,
   NoneConst,
   Operand,
   OptionalType,
@@ -118,6 +120,7 @@ class _MirStructsLoweringMixin:
     def _intern_sema_type(
       self, sema_type: SemaType | None, node: ASTNode | None = None
     ) -> TypeId: ...
+    def _type_needs_drop(self, tid: TypeId) -> bool: ...
     def _coerce_operand(
       self,
       fb: _FunctionBuilder,
@@ -314,6 +317,42 @@ class _MirStructsLoweringMixin:
         kind=StructDef(fields=tuple(field_defs)),
       )
 
+  def _update_struct_def(
+    self,
+    def_id: TypeDefId,
+    *,
+    destructor: FuncId | None = None,
+    copy_hook: FuncId | None = None,
+    parent_destructors: tuple[FuncId, ...] | None = None,
+    has_diamond_destructor: bool | None = None,
+  ) -> None:
+    """Rebuilds a `StructDef` entry with updated hook/destructor metadata."""
+    td = self._type_defs[def_id]
+    if not isinstance(td.kind, StructDef):
+      return
+    self._type_defs[def_id] = MirTypeDef(
+      id=td.id,
+      name=td.name,
+      kind=StructDef(
+        fields=td.kind.fields,
+        destructor=(
+          destructor if destructor is not None else td.kind.destructor
+        ),
+        parent_destructors=(
+          parent_destructors
+          if parent_destructors is not None
+          else td.kind.parent_destructors
+        ),
+        copy_hook=copy_hook if copy_hook is not None else td.kind.copy_hook,
+        traits=td.kind.traits,
+        has_diamond_destructor=(
+          has_diamond_destructor
+          if has_diamond_destructor is not None
+          else td.kind.has_diamond_destructor
+        ),
+      ),
+    )
+
   def _register_impl_block(self, impl: ImplBlockNode, module_key: str) -> None:
     if impl.type_params:
       return
@@ -328,7 +367,10 @@ class _MirStructsLoweringMixin:
       if sema_method is None:
         continue
       is_static = member.modifier == "static"
-      is_mut_self = member.modifier == "var" or fdecl.name == "__init__"
+      is_dtor = fdecl.name == "__del__"
+      is_mut_self = (
+        member.modifier == "var" or fdecl.name == "__init__" or is_dtor
+      )
       fid = len(self._func_entries)
       entry = _FuncEntry(
         func_id=fid,
@@ -339,6 +381,8 @@ class _MirStructsLoweringMixin:
         self_struct=None if is_static else info,
         self_mutable=is_mut_self,
         is_test=False,
+        is_destructor=is_dtor,
+        dtor_owner_def_id=info.def_id if is_dtor else None,
       )
       self._func_entries.append(entry)
       info.methods[fdecl.name] = fid
@@ -346,20 +390,61 @@ class _MirStructsLoweringMixin:
         info.init_func_id = fid
       elif fdecl.name == "__copy__":
         info.copy_func_id = fid
-        td = self._type_defs[info.def_id]
-        if isinstance(td.kind, StructDef):
-          self._type_defs[info.def_id] = MirTypeDef(
-            id=td.id,
-            name=td.name,
-            kind=StructDef(
-              fields=td.kind.fields,
-              destructor=td.kind.destructor,
-              parent_destructors=td.kind.parent_destructors,
-              copy_hook=fid,
-              traits=td.kind.traits,
-              has_diamond_destructor=td.kind.has_diamond_destructor,
-            ),
+        self._update_struct_def(info.def_id, copy_hook=fid)
+      elif is_dtor:
+        info.dtor_func_id = fid
+        self._update_struct_def(info.def_id, destructor=fid)
+
+  def _collect_parent_destructors(
+    self, info: _StructInfo
+  ) -> tuple[tuple[FuncId, ...], bool]:
+    """Computes deduplicated reverse-DFS ancestor `__del__` order for *info*.
+
+    Sapphire prohibits struct up-casting, so every value struct's concrete
+    destructor chain—including diamond deduplication where a shared base runs
+    once in reverse parent order—is statically determined per concrete child
+    and specialized against the child's flattened field indices.
+    """
+    ordered: list[FuncId] = []
+    visited: set[tuple[str | None, str]] = set()
+    has_diamond = False
+
+    def walk(sema_struct: SemaStructType) -> None:
+      nonlocal has_diamond
+      for parent in reversed(sema_struct.parent_types):
+        pkey = (parent.defining_module, parent.name)
+        if pkey in visited:
+          has_diamond = True
+          continue
+        visited.add(pkey)
+        dtor_method = parent.methods.get("__del__")
+        if dtor_method is not None and isinstance(
+          dtor_method.ast_decl, FuncDeclNode
+        ):
+          entry = self._resolve_ancestor_method(
+            info, parent, "__del__", dtor_method, info.decl
           )
+          entry.is_destructor = True
+          entry.dtor_owner_def_id = info.def_id
+          entry.self_mutable = True
+          ordered.append(entry.func_id)
+        walk(parent)
+
+    walk(info.sema_struct)
+    return tuple(ordered), has_diamond
+
+  def _finalize_struct_destructors(self) -> None:
+    """Populates `parent_destructors` and diamond flags on all structs."""
+    for info in self._struct_by_def_id.values():
+      if not info.sema_struct.parent_types:
+        continue
+      parent_dtors, has_diamond = self._collect_parent_destructors(info)
+      if parent_dtors or has_diamond:
+        self._update_struct_def(
+          info.def_id,
+          parent_destructors=parent_dtors,
+          has_diamond_destructor=has_diamond,
+        )
 
   def _find_method_owner_module(
     self, info: _StructInfo, ast_decl: FuncDeclNode
@@ -691,7 +776,12 @@ class _MirStructsLoweringMixin:
         op, _ = self._coerce_operand(fb, op, actual_tid, ftid, span)
       ordered_ops.append(op)
 
-    dest_loc = fb.alloc_local(info.type_id, mutable=True, span=span)
+    needs_drop = self._type_needs_drop(info.type_id)
+    dest_loc = fb.alloc_local(
+      info.type_id, mutable=True, needs_drop=needs_drop, span=span
+    )
+    if needs_drop:
+      fb.start_temp_local(dest_loc)
     fb.emit(
       AssignStmt(
         lvalue=Lvalue(local=dest_loc),
@@ -702,4 +792,9 @@ class _MirStructsLoweringMixin:
         span=span,
       )
     )
-    return CopyOperand(Lvalue(local=dest_loc)), info.type_id
+    dest_op: Operand = (
+      MoveOperand(Lvalue(local=dest_loc))
+      if needs_drop
+      else CopyOperand(Lvalue(local=dest_loc))
+    )
+    return dest_op, info.type_id

@@ -73,6 +73,7 @@ from .schema import (
   ConstOperand,
   ConstValue,
   CopyOperand,
+  DestructorFunc,
   EnumDef,
   EnumType,
   EnumVariantDef,
@@ -89,6 +90,7 @@ from .schema import (
   MirProgram,
   MirSpan,
   MirTypeDef,
+  MoveOperand,
   MultiReturnType,
   NoneConst,
   NormalFunc,
@@ -96,6 +98,8 @@ from .schema import (
   OptionalAggregate,
   OptionalType,
   ReturnTerm,
+  StructDef,
+  StructType,
   TestFunc,
   TypeDefId,
   TypeId,
@@ -499,6 +503,35 @@ class _MirLowerer(
               "in Phase 2A",
               decl,
             )
+    self._finalize_struct_destructors()
+
+  @override
+  def _type_needs_drop(self, tid: TypeId) -> bool:
+    """Returns True when values of *tid* require deterministic RAII teardown."""
+    return self._type_needs_drop_seen(tid, set())
+
+  def _type_needs_drop_seen(self, tid: TypeId, seen: set[TypeId]) -> bool:
+    if tid in seen:
+      return False
+    seen.add(tid)
+    mir_t = self._interner.get(tid)
+    if isinstance(mir_t, OptionalType):
+      return self._type_needs_drop_seen(mir_t.inner, seen)
+    if isinstance(mir_t, StructType):
+      td = self._type_defs[mir_t.def_id]
+      if isinstance(td.kind, StructDef):
+        if td.kind.destructor is not None or td.kind.parent_destructors:
+          return True
+        return any(
+          self._type_needs_drop_seen(f.type_id, seen) for f in td.kind.fields
+        )
+    return False
+
+  @override
+  def _param_passed_by_borrow(self, tid: TypeId) -> bool:
+    """Returns True when an immutable parameter of *tid* uses `borrow T`."""
+    mir_t = self._interner.get(tid)
+    return isinstance(mir_t, StructType) or self._type_needs_drop(tid)
 
   @override
   def _coerce_operand(
@@ -519,7 +552,12 @@ class _MirLowerer(
       inner_op, _ = self._coerce_operand(
         fb, op, actual_tid, expected_t.inner, span
       )
-      tmp = fb.alloc_local(expected_tid, mutable=False, span=span)
+      needs_drop = self._type_needs_drop(expected_tid)
+      tmp = fb.alloc_local(
+        expected_tid, mutable=False, needs_drop=needs_drop, span=span
+      )
+      if needs_drop:
+        fb.start_temp_local(tmp)
       fb.emit(
         AssignStmt(
           lvalue=Lvalue(local=tmp),
@@ -530,7 +568,12 @@ class _MirLowerer(
           span=span,
         )
       )
-      return CopyOperand(Lvalue(local=tmp)), expected_tid
+      out_op: Operand = (
+        MoveOperand(Lvalue(local=tmp))
+        if needs_drop
+        else CopyOperand(Lvalue(local=tmp))
+      )
+      return out_op, expected_tid
     if isinstance(actual_t, IntType) and isinstance(expected_t, FloatType):
       if isinstance(op, ConstOperand) and isinstance(op.value, IntConst):
         return (
@@ -552,10 +595,18 @@ class _MirLowerer(
     with self._in_module(entry.module_key):
       decl = entry.decl
       ret_tid = self._intern_sema_type(entry.sema_fn.return_type, decl)
+      if entry.is_destructor and entry.dtor_owner_def_id is not None:
+        fn_kind: NormalFunc | TestFunc | DestructorFunc = DestructorFunc(
+          owner=entry.dtor_owner_def_id
+        )
+      elif entry.is_test:
+        fn_kind = TestFunc()
+      else:
+        fn_kind = NormalFunc()
       fb = _FunctionBuilder(
         func_id=entry.func_id,
         name=entry.mir_name,
-        kind=TestFunc() if entry.is_test else NormalFunc(),
+        kind=fn_kind,
         return_type=ret_tid,
         span=self._span(decl),
       )
@@ -573,6 +624,8 @@ class _MirLowerer(
         p_tid = self._intern_sema_type(p_sema_t, param)
         if param.is_mutable:
           p_tid = self._interner.intern(BorrowType(inner=p_tid, mutable=True))
+        elif self._param_passed_by_borrow(p_tid):
+          p_tid = self._interner.intern(BorrowType(inner=p_tid, mutable=False))
         fb.add_param(param.name, p_tid, mutable=False, span=self._span(param))
 
       if decl.body is not None:
@@ -580,6 +633,7 @@ class _MirLowerer(
 
       if not fb.is_terminated():
         if isinstance(self._interner.get(ret_tid), VoidType):
+          fb.emit_end_locals_for_scopes(0)
           fb.terminate(ReturnTerm())
         else:
           fb.terminate(UnreachableTerm())

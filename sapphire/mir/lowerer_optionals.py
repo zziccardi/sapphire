@@ -47,6 +47,7 @@ from .schema import (
   BorrowVarOperand,
   ConstOperand,
   CopyOperand,
+  EndLocalStmt,
   FieldProj,
   GotoTerm,
   IntConst,
@@ -86,6 +87,7 @@ class _MirOptionalsLoweringMixin:
     def _intern_sema_type(
       self, sema_type: SemaType | None, node: ASTNode | None = None
     ) -> TypeId: ...
+    def _type_needs_drop(self, tid: TypeId) -> bool: ...
     def _coerce_operand(
       self,
       fb: _FunctionBuilder,
@@ -131,11 +133,18 @@ class _MirOptionalsLoweringMixin:
     ) -> tuple[Operand, TypeId]: ...
 
   def _materialize_optional_lvalue(
-    self, fb: _FunctionBuilder, expr: ASTNode, span: MirSpan
+    self,
+    fb: _FunctionBuilder,
+    expr: ASTNode,
+    span: MirSpan,
+    *,
+    scope_owned: bool = False,
   ) -> tuple[Lvalue, TypeId, TypeId]:
     """Evaluates an optional expression into an addressable lvalue.
 
-    Returns `(opt_lvalue, opt_type_id, inner_type_id)`.
+    Returns `(opt_lvalue, opt_type_id, inner_type_id)`. When *scope_owned* is
+    True, any synthesized temporary optional is bound to the current lexical
+    scope so borrowed `if let`/`guard` bindings cannot outlive it.
     """
     resolved = self._try_resolve_lvalue(fb, expr)
     if resolved is not None:
@@ -147,7 +156,13 @@ class _MirOptionalsLoweringMixin:
     mir_t = self._interner.get(tid)
     if not isinstance(mir_t, OptionalType):
       raise self._error("Expected optional expression", expr)
-    loc = fb.alloc_local(tid, mutable=True, span=span)
+    needs_drop = self._type_needs_drop(tid)
+    loc = fb.alloc_local(tid, mutable=True, needs_drop=needs_drop, span=span)
+    if needs_drop:
+      if scope_owned:
+        fb.start_owned_local(loc)
+      else:
+        fb.start_temp_local(loc)
     fb.emit(
       AssignStmt(lvalue=Lvalue(local=loc), rvalue=UseRvalue(op), span=span)
     )
@@ -219,13 +234,14 @@ class _MirOptionalsLoweringMixin:
     fb.terminate(GotoTerm(target=merge_bb))
 
     fb.switch_to(none_bb)
-    rhs_op, rhs_tid = self._lower_expr(fb, expr.right, expected_tid=res_tid)
-    rhs_op, _ = self._coerce_operand(fb, rhs_op, rhs_tid, res_tid, span)
-    fb.emit(
-      AssignStmt(
-        lvalue=Lvalue(local=res_loc), rvalue=UseRvalue(rhs_op), span=span
+    with fb.temp_scope():
+      rhs_op, rhs_tid = self._lower_expr(fb, expr.right, expected_tid=res_tid)
+      rhs_op, _ = self._coerce_operand(fb, rhs_op, rhs_tid, res_tid, span)
+      fb.emit(
+        AssignStmt(
+          lvalue=Lvalue(local=res_loc), rvalue=UseRvalue(rhs_op), span=span
+        )
       )
-    )
     fb.terminate(GotoTerm(target=merge_bb))
 
     fb.switch_to(merge_bb)
@@ -521,6 +537,39 @@ class _MirOptionalsLoweringMixin:
     )
     return CopyOperand(unwrapped_lv), inner_tid
 
+  def _bind_borrowed_unwrap(
+    self,
+    fb: _FunctionBuilder,
+    bname: str,
+    inner_tid: TypeId,
+    unwrapped_lv: Lvalue,
+    *,
+    mutable: bool,
+    span: MirSpan,
+  ) -> None:
+    """Binds an unwrapped optional payload as `borrow` or `borrow var`."""
+    borrow_tid = self._interner.intern(
+      BorrowType(inner=inner_tid, mutable=mutable)
+    )
+    lid = fb.alloc_local(
+      borrow_tid,
+      name=bname,
+      mutable=False,
+      is_borrowed_local=True,
+      span=span,
+    )
+    borrow_op: Operand = (
+      BorrowVarOperand(unwrapped_lv) if mutable else BorrowOperand(unwrapped_lv)
+    )
+    fb.emit(
+      AssignStmt(
+        lvalue=Lvalue(local=lid),
+        rvalue=UseRvalue(borrow_op),
+        span=span,
+      )
+    )
+    fb.bind_local(bname, lid)
+
   def _lower_header_binding(
     self,
     fb: _FunctionBuilder,
@@ -535,20 +584,30 @@ class _MirOptionalsLoweringMixin:
         binding.expr
       )
       tid = self._intern_sema_type(sema_t, binding)
-      op, actual_tid = self._lower_expr(fb, binding.expr, expected_tid=tid)
-      op, _ = self._coerce_operand(fb, op, actual_tid, tid, span)
-      if bname != "_":
-        lid = fb.alloc_local(
-          tid, name=bname, mutable=binding.is_mutable, span=span
-        )
-        fb.emit(
-          AssignStmt(lvalue=Lvalue(local=lid), rvalue=UseRvalue(op), span=span)
-        )
-        fb.bind_local(bname, lid)
+      with fb.temp_scope():
+        op, actual_tid = self._lower_expr(fb, binding.expr, expected_tid=tid)
+        op, _ = self._coerce_operand(fb, op, actual_tid, tid, span)
+        if bname != "_":
+          needs_drop = self._type_needs_drop(tid)
+          lid = fb.alloc_local(
+            tid,
+            name=bname,
+            mutable=binding.is_mutable,
+            needs_drop=needs_drop,
+            span=span,
+          )
+          if needs_drop:
+            fb.start_owned_local(lid)
+          fb.emit(
+            AssignStmt(
+              lvalue=Lvalue(local=lid), rvalue=UseRvalue(op), span=span
+            )
+          )
+          fb.bind_local(bname, lid)
       return
 
     opt_lv, _opt_tid, inner_tid = self._materialize_optional_lvalue(
-      fb, binding.expr, span
+      fb, binding.expr, span, scope_owned=True
     )
     ok_bb = fb.new_block()
     self._emit_tag_branch(fb, opt_lv, ok_bb, fail_bb, span)
@@ -562,20 +621,16 @@ class _MirOptionalsLoweringMixin:
       global_id=opt_lv.global_id,
     )
     if binding.is_mutable:
-      # Bind `var b ?= opt` as a mutable borrow pointing directly into the
-      # optional's payload slot so mutations write back in place.
-      borrow_tid = self._interner.intern(
-        BorrowType(inner=inner_tid, mutable=True)
+      self._bind_borrowed_unwrap(
+        fb, bname, inner_tid, unwrapped_lv, mutable=True, span=span
       )
-      lid = fb.alloc_local(borrow_tid, name=bname, mutable=False, span=span)
-      fb.emit(
-        AssignStmt(
-          lvalue=Lvalue(local=lid),
-          rvalue=UseRvalue(BorrowVarOperand(unwrapped_lv)),
-          span=span,
-        )
+      return
+    if self._type_needs_drop(inner_tid):
+      # Borrow RAII/destructible optional payloads without taking ownership so
+      # exiting the `if let` / `guard` scope never double-drops the payload.
+      self._bind_borrowed_unwrap(
+        fb, bname, inner_tid, unwrapped_lv, mutable=False, span=span
       )
-      fb.bind_local(bname, lid)
       return
 
     lid = fb.alloc_local(inner_tid, name=bname, mutable=False, span=span)
@@ -595,31 +650,39 @@ class _MirOptionalsLoweringMixin:
     else_bb = fb.new_block() if stmt.else_block is not None else None
     merge_bb = fb.new_block()
     fail_bb = else_bb if else_bb is not None else merge_bb
+    header_fail_bb = fb.new_block()
     merge_reached = else_bb is None
 
     fb.push_scope()
     for binding in stmt.bindings:
-      self._lower_header_binding(fb, binding, fail_bb)
+      self._lower_header_binding(fb, binding, header_fail_bb)
 
     if stmt.condition is not None:
-      cond_op, _ = self._lower_expr(
-        fb, stmt.condition, expected_tid=self._interner.bool_id
-      )
+      with fb.temp_scope():
+        cond_op, _ = self._lower_expr(
+          fb, stmt.condition, expected_tid=self._interner.bool_id
+        )
       then_bb = fb.new_block()
       fb.terminate(
         SwitchTerm(
           value=cond_op,
           targets=(SwitchTarget(value=1, target=then_bb),),
-          otherwise=fail_bb,
+          otherwise=header_fail_bb,
         )
       )
       fb.switch_to(then_bb)
 
+    header_owned = list(fb.scope_owned[-1])
     self._lower_block(fb, stmt.then_block)
     fb.pop_scope()
     if not fb.is_terminated():
       merge_reached = True
       fb.terminate(GotoTerm(target=merge_bb))
+
+    fb.switch_to(header_fail_bb)
+    for lid in reversed(header_owned):
+      fb.emit(EndLocalStmt(local=lid))
+    fb.terminate(GotoTerm(target=fail_bb))
 
     if else_bb is not None and stmt.else_block is not None:
       fb.switch_to(else_bb)

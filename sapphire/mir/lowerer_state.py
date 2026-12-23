@@ -7,6 +7,8 @@ without circular imports.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -28,6 +30,8 @@ from .schema import (
   BasicBlock,
   BlockId,
   BoolType,
+  DestructorFunc,
+  EndLocalStmt,
   FloatType,
   FuncId,
   IntType,
@@ -38,6 +42,7 @@ from .schema import (
   MirSpan,
   MirType,
   NormalFunc,
+  StartLocalStmt,
   Statement,
   Terminator,
   TestFunc,
@@ -121,6 +126,7 @@ class _StructInfo:
   ancestor_methods: dict[tuple[str, str], FuncId] = field(default_factory=dict)
   init_func_id: FuncId | None = None
   copy_func_id: FuncId | None = None
+  dtor_func_id: FuncId | None = None
 
 
 @dataclass(slots=True)
@@ -135,6 +141,8 @@ class _FuncEntry:
   self_struct: _StructInfo | None = None
   self_mutable: bool = False
   is_test: bool = False
+  is_destructor: bool = False
+  dtor_owner_def_id: TypeDefId | None = None
 
 
 @dataclass(slots=True)
@@ -153,6 +161,8 @@ class _MatchYieldTarget:
   dest_lvalues: list[Lvalue]
   dest_type_ids: list[TypeId]
   merge_bb: BlockId
+  scope_depth: int = 0
+  temp_depth: int = 0
   reached: bool = False
 
 
@@ -164,7 +174,7 @@ class _FunctionBuilder:
     *,
     func_id: FuncId,
     name: str,
-    kind: NormalFunc | TestFunc,
+    kind: NormalFunc | TestFunc | DestructorFunc,
     return_type: TypeId,
     span: MirSpan,
   ) -> None:
@@ -186,8 +196,11 @@ class _FunctionBuilder:
     self.blocks: list[_MutableBlock] = [_MutableBlock(block_id=0)]
     self.current_bb: BlockId = 0
     self.scopes: list[dict[str, LocalId]] = [{}]
+    self.scope_owned: list[list[LocalId]] = [[]]
+    self.temp_scopes: list[list[LocalId]] = []
     self.type_aliases: set[str] = set()
-    self.loop_stack: list[tuple[BlockId, BlockId]] = []
+    # (continue_bb, break_bb, enclosing_scope_depth, enclosing_temp_depth)
+    self.loop_stack: list[tuple[BlockId, BlockId, int, int]] = []
     self.match_stack: list[_MatchYieldTarget] = []
 
   def alloc_local(
@@ -196,6 +209,8 @@ class _FunctionBuilder:
     *,
     name: str | None = None,
     mutable: bool = True,
+    is_borrowed_local: bool = False,
+    needs_drop: bool = False,
     span: MirSpan | None = None,
   ) -> LocalId:
     lid = len(self.locals)
@@ -205,6 +220,8 @@ class _FunctionBuilder:
         name=name,
         type_id=type_id,
         mutable=mutable,
+        is_borrowed_local=is_borrowed_local,
+        needs_drop=needs_drop,
         span=span or self.span,
       )
     )
@@ -220,9 +237,51 @@ class _FunctionBuilder:
 
   def push_scope(self) -> None:
     self.scopes.append({})
+    self.scope_owned.append([])
 
   def pop_scope(self) -> None:
     self.scopes.pop()
+    owned = self.scope_owned.pop()
+    if not self.is_terminated():
+      for lid in reversed(owned):
+        self.emit(EndLocalStmt(local=lid))
+
+  def start_owned_local(self, local_id: LocalId) -> None:
+    """Marks *local_id* live in the current lexical scope for LIFO cleanup."""
+    self.emit(StartLocalStmt(local=local_id))
+    self.scope_owned[-1].append(local_id)
+
+  def start_temp_local(self, local_id: LocalId) -> None:
+    """Marks a temp live until the enclosing `temp_scope` exits."""
+    self.emit(StartLocalStmt(local=local_id))
+    if self.temp_scopes:
+      self.temp_scopes[-1].append(local_id)
+    else:
+      self.scope_owned[-1].append(local_id)
+
+  @contextmanager
+  def temp_scope(self) -> Iterator[None]:
+    """Bounds `needs_drop` expression temporaries to a statement or branch."""
+    self.temp_scopes.append([])
+    try:
+      yield
+    finally:
+      temps = self.temp_scopes.pop()
+      if not self.is_terminated():
+        for lid in reversed(temps):
+          self.emit(EndLocalStmt(local=lid))
+
+  def emit_end_locals_for_scopes(self, from_depth: int) -> None:
+    """Emits LIFO `EndLocal` markers for lexical scopes >= *from_depth*."""
+    for owned in reversed(self.scope_owned[from_depth:]):
+      for lid in reversed(owned):
+        self.emit(EndLocalStmt(local=lid))
+
+  def emit_end_locals_for_temps(self, from_depth: int = 0) -> None:
+    """Emits LIFO `EndLocal` markers for active temp scopes >= *from_depth*."""
+    for temps in reversed(self.temp_scopes[from_depth:]):
+      for lid in reversed(temps):
+        self.emit(EndLocalStmt(local=lid))
 
   def bind_local(self, name: str, local_id: LocalId) -> None:
     self.scopes[-1][name] = local_id
