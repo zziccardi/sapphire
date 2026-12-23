@@ -1,0 +1,117 @@
+"""Colocated unit tests for Phase 4C native `std.*` MIR lowering."""
+
+from __future__ import annotations
+
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from sapphire.mir import (
+  MirProgram,
+  dumps_mir_json,
+  lower_source,
+  print_mir,
+  verify_mir,
+)
+from tools.diff_compiler import resolve_native_binary
+
+
+class MirStdlibLowererTest(unittest.TestCase):
+  native_bin: str = ""
+
+  @classmethod
+  def setUpClass(cls) -> None:
+    cls.native_bin = resolve_native_binary()
+
+  def _assert_python_and_rust_parity(self, program: MirProgram) -> str:
+    errors = verify_mir(program)
+    self.assertEqual(errors, [], msg=f"Python MIR verifier failed: {errors}")
+    py_text = print_mir(program)
+    with tempfile.TemporaryDirectory() as tmpdir:
+      smir_path = Path(tmpdir) / "stdlib.smir.json"
+      smir_path.write_text(dumps_mir_json(program), encoding="utf-8")
+      proc = subprocess.run(
+        [self.native_bin, "print", str(smir_path)],
+        capture_output=True,
+        text=True,
+      )
+      self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+      self.assertEqual(proc.stdout, py_text)
+    return py_text
+
+  def test_std_math_fs_os_time_utf8_and_testing_parity(self) -> None:
+    src = """
+    import std.math as math;
+    import std.fs as fs;
+    import std.os as os;
+    import std.time as time;
+    import std.utf8 as utf8;
+    import std.testing as testing;
+
+    func demo(): int {
+      let m = math.min(1, 2) + math.max(3, 4);
+      let sd = math.safe_div(7, 2) ?? 0;
+      let sq = math.sqrt(9.0) ?? 0.0;
+      let lg = math.log(100.0, 10.0) ?? 0.0;
+      let pw = math.pow(2.0, 3.0);
+      let c = math.ceil(1.2) + math.floor(2.8) + math.ceil(5);
+      let ok_w = fs.write_file("tmp.txt", "abc");
+      let ok_e = fs.exists("tmp.txt");
+      let rd = fs.read_file("tmp.txt") ?? "";
+      let ok_r = fs.remove_file("tmp.txt");
+      let argv = os.args();
+      os.set_env("SP_TEST", "ok");
+      let env_v = os.get_env("SP_TEST") ?? "";
+      let t = time.now();
+      time.sleep(0.0);
+      let u_sz = utf8.size("a💡b") ?? 0;
+      let u_off = utf8.offset("a💡b", 2) ?? 0;
+      let u_sub = utf8.sub("a💡b", 1, 2);
+      testing.assert_true(ok_w || ok_e || ok_r || t >= 0.0);
+      testing.assert_false(false);
+      testing.expect_eq(actual = m, expected = 5);
+      testing.expect_ne(expected = "x", actual = u_sub);
+      testing.assert_almost_eq(sq + lg + pw, 13.0, epsilon = 0.01);
+      let missing: int? = none;
+      testing.assert_none(missing);
+      let present: int? = 7;
+      let unwrapped = testing.assert_not_none(present);
+      if unwrapped < 0 {
+        testing.fail("unreachable");
+        os.exit(1);
+      }
+      return sd + c + argv.size() + rd.size() + env_v.size() + u_sz + u_off;
+    }
+    """
+    prog = lower_source(src)
+    text = self._assert_python_and_rust_parity(prog)
+    for intr in (
+      "StdMath.min",
+      "StdMath.max",
+      "StdMath.safe_div",
+      "StdMath.sqrt",
+      "StdMath.log",
+      "StdMath.pow",
+      "StdMath.ceil",
+      "StdMath.floor",
+      "StdFs.write_file",
+      "StdFs.exists",
+      "StdFs.read_file",
+      "StdFs.remove",
+      "StdOs.args",
+      "StdOs.set_env",
+      "StdOs.get_env",
+      "StdOs.exit",
+      "StdTime.now",
+      "StdTime.sleep",
+      "StdUtf8.size",
+      "StdUtf8.offset",
+      "StdUtf8.sub",
+      "StdTesting.fail",
+    ):
+      self.assertIn(f"@intrinsic({intr})", text)
+
+
+if __name__ == "__main__":
+  unittest.main()

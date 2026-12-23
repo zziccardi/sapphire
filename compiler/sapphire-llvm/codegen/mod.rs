@@ -1,8 +1,11 @@
 //! Function-level MIR-to-LLVM 18 IR code generation (scalars, structs, optionals & CFG).
 
-mod drops;
+mod collections;
+pub(crate) mod drops;
 mod ops;
 mod optionals;
+mod stdlib;
+mod strings;
 mod terminator;
 
 use std::fmt::{self, Write};
@@ -13,11 +16,12 @@ use sapphire_mir::{
 };
 
 use crate::emitter::{
-    func_symbol, global_symbol, llvm_float_hex, llvm_mem_type, llvm_ssa_type,
-    resolve_enum_int_value, StringPool,
+    func_symbol, global_symbol, is_string_backed_enum, llvm_float_hex, llvm_mem_type,
+    llvm_ssa_type, resolve_enum_int_value, resolve_enum_string_value, StringPool,
 };
 use crate::error::LlvmCodegenError;
 use crate::layout::lookup_struct_def;
+use crate::type_desc::TypeDescPool;
 
 /// Lowered SSA value paired with its LLVM IR type string and MIR `TypeId`.
 pub(super) struct OperandValue {
@@ -31,12 +35,14 @@ pub(crate) fn emit_function(
     program: &MirProgram,
     func: &MirFunction,
     pool: &mut StringPool,
+    type_descs: &mut TypeDescPool,
     out: &mut String,
 ) -> Result<(), LlvmCodegenError> {
     let mut codegen = FunctionCodegen {
         program,
         func,
         pool,
+        type_descs,
         out,
         temp_counter: 0,
     };
@@ -47,6 +53,7 @@ pub(super) struct FunctionCodegen<'a> {
     pub(super) program: &'a MirProgram,
     pub(super) func: &'a MirFunction,
     pub(super) pool: &'a mut StringPool,
+    pub(super) type_descs: &'a mut TypeDescPool,
     pub(super) out: &'a mut String,
     temp_counter: u32,
 }
@@ -243,10 +250,13 @@ impl<'a> FunctionCodegen<'a> {
             Projection::Field { index } => {
                 self.emit_field_projection_ptr(base_ptr, current_type_id, *index)
             }
+            Projection::Index { local } => {
+                self.emit_index_projection_ptr(base_ptr, current_type_id, *local)
+            }
             Projection::UnwrapOptional => self.emit_unwrap_optional_ptr(base_ptr, current_type_id),
-            other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
-                "Lvalue projection {other:?} is not supported in Phase 2"
-            ))),
+            other @ Projection::TraitVariant { .. } => Err(LlvmCodegenError::UnsupportedConstruct(
+                format!("Lvalue projection {other:?} is not supported in Phase 4B"),
+            )),
         }
     }
 
@@ -298,7 +308,21 @@ impl<'a> FunctionCodegen<'a> {
         operand: &Operand,
     ) -> Result<OperandValue, LlvmCodegenError> {
         match operand {
-            Operand::Copy { lvalue } | Operand::Move { lvalue } => {
+            Operand::Copy { lvalue } => {
+                let (ptr, type_id) = self.emit_lvalue_ptr(lvalue)?;
+                // Copying an RC-managed value (`String`, `CoW` collections, or
+                // aggregates containing them) increments refcounts so both source
+                // and destination can be dropped independently.
+                self.emit_rc_retain_value(&ptr, type_id)?;
+                let ssa = self.load_ssa_from_ptr(&ptr, type_id)?;
+                let llvm_type = llvm_ssa_type(self.program, type_id)?;
+                Ok(OperandValue {
+                    ssa,
+                    llvm_type,
+                    type_id,
+                })
+            }
+            Operand::Move { lvalue } => {
                 let (ptr, type_id) = self.emit_lvalue_ptr(lvalue)?;
                 let ssa = self.load_ssa_from_ptr(&ptr, type_id)?;
                 let llvm_type = llvm_ssa_type(self.program, type_id)?;
@@ -328,19 +352,25 @@ impl<'a> FunctionCodegen<'a> {
         }
     }
 
-    fn emit_const_value(&self, value: &ConstValue) -> Result<String, LlvmCodegenError> {
+    fn emit_const_value(&mut self, value: &ConstValue) -> Result<String, LlvmCodegenError> {
         match value {
             ConstValue::Int { value } => Ok(value.to_string()),
             ConstValue::Float { value } => Ok(llvm_float_hex(*value)),
             ConstValue::Bool { value } => Ok(if *value { "true" } else { "false" }.to_string()),
+            ConstValue::String { value } => Ok(self.pool.intern_sp_string(value)),
             ConstValue::Void => Ok(String::new()),
             ConstValue::None => Ok("zeroinitializer".to_string()),
             ConstValue::EnumVariant { def_id, variant } => {
-                Ok(resolve_enum_int_value(self.program, *def_id, variant)?.to_string())
+                if is_string_backed_enum(self.program, *def_id)? {
+                    let text = resolve_enum_string_value(self.program, *def_id, variant)?;
+                    Ok(self.pool.intern_sp_string(&text))
+                } else {
+                    Ok(resolve_enum_int_value(self.program, *def_id, variant)?.to_string())
+                }
             }
-            other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
-                "Constant {other:?} is not supported in Phase 2 LLVM codegen"
-            ))),
+            other @ ConstValue::FuncItem { .. } => Err(LlvmCodegenError::UnsupportedConstruct(
+                format!("Constant {other:?} is not supported in Phase 4A LLVM codegen"),
+            )),
         }
     }
 
@@ -404,6 +434,12 @@ impl<'a> FunctionCodegen<'a> {
                 aggregate_kind: AggregateKind::Optional { .. },
                 fields,
             } => self.emit_optional_aggregate(fields, dest_ptr, dest_type_id),
+            Rvalue::Aggregate {
+                aggregate_kind: AggregateKind::FixedArray { elem_type, length },
+                fields,
+            } => {
+                self.emit_fixed_array_aggregate(*elem_type, *length, fields, dest_ptr, dest_type_id)
+            }
             Rvalue::Tag { lvalue } => self.emit_optional_tag(lvalue, dest_ptr, dest_type_id),
             Rvalue::ExplicitCopy { lvalue } => {
                 self.emit_explicit_copy(lvalue, dest_ptr, dest_type_id)
@@ -412,6 +448,75 @@ impl<'a> FunctionCodegen<'a> {
                 "Rvalue {other:?} is not supported in Phase 2 LLVM codegen"
             ))),
         }
+    }
+
+    fn emit_index_projection_ptr(
+        &mut self,
+        base_ptr: &str,
+        current_type_id: TypeId,
+        index_local: u32,
+    ) -> Result<(String, TypeId), LlvmCodegenError> {
+        let MirType::FixedArray { elem, length } = *self.mir_type(current_type_id)? else {
+            return Err(LlvmCodegenError::UnsupportedConstruct(format!(
+                "Index projection on {:?} is not supported",
+                self.mir_type(current_type_id)?
+            )));
+        };
+        let arr_ty = llvm_mem_type(self.program, current_type_id)?;
+        let idx_val = self.next_temp("fidx");
+        let ge0 = self.next_temp("fidx_ge0");
+        let lt_len = self.next_temp("fidx_lt");
+        let in_bounds = self.next_temp("fidx_ok");
+        let ok_lbl = self.next_label("fidx_inb");
+        let oob_lbl = self.next_label("fidx_oob");
+        let msg = self.pool.intern("Array index out of bounds");
+        self.emit_line(format_args!(
+            "  {idx_val} = load i64, ptr %loc_{index_local}"
+        ));
+        self.emit_line(format_args!("  {ge0} = icmp sge i64 {idx_val}, 0"));
+        self.emit_line(format_args!(
+            "  {lt_len} = icmp slt i64 {idx_val}, {length}"
+        ));
+        self.emit_line(format_args!("  {in_bounds} = and i1 {ge0}, {lt_len}"));
+        self.emit_line(format_args!(
+            "  br i1 {in_bounds}, label %{ok_lbl}, label %{oob_lbl}"
+        ));
+        self.emit_line(format_args!("{oob_lbl}:"));
+        self.emit_line(format_args!("  call void @sp_panic(ptr {msg})"));
+        self.emit_line(format_args!("  unreachable"));
+        self.emit_line(format_args!("{ok_lbl}:"));
+        let elem_ptr = self.next_temp("felem");
+        self.emit_line(format_args!(
+            "  {elem_ptr} = getelementptr inbounds {arr_ty}, ptr {base_ptr}, i64 0, i64 {idx_val}"
+        ));
+        Ok((elem_ptr, elem))
+    }
+
+    fn emit_fixed_array_aggregate(
+        &mut self,
+        elem_type: TypeId,
+        length: i64,
+        fields: &[Operand],
+        dest_ptr: &str,
+        dest_type_id: TypeId,
+    ) -> Result<(), LlvmCodegenError> {
+        let arr_ty = llvm_mem_type(self.program, dest_type_id)?;
+        let expected = usize::try_from(length).unwrap_or(0);
+        if fields.len() != expected {
+            return Err(LlvmCodegenError::InvalidMirRef(format!(
+                "FixedArray aggregate expects {expected} elements, got {}",
+                fields.len()
+            )));
+        }
+        for (idx, field_operand) in fields.iter().enumerate() {
+            let value = self.emit_operand(field_operand)?;
+            let slot = self.next_temp("finit");
+            self.emit_line(format_args!(
+                "  {slot} = getelementptr inbounds {arr_ty}, ptr {dest_ptr}, i64 0, i64 {idx}"
+            ));
+            self.store_ssa_to_ptr(&value.ssa, &slot, elem_type)?;
+        }
+        Ok(())
     }
 
     fn emit_struct_aggregate(
@@ -484,9 +589,9 @@ impl<'a> FunctionCodegen<'a> {
                 return self.store_ssa_to_ptr(&copied, dest_ptr, dest_type_id);
             }
         }
-        // Flat value structs and scalars contain no heap handles in Phase 2,
-        // so loading the aggregate/scalar value and storing into `dest_ptr`
-        // yields an independent deep value copy.
+        // Retain any embedded RC handles (strings, `CoW` collections) before
+        // copying the aggregate or handle value into `dest_ptr`.
+        self.emit_rc_retain_value(&src_ptr, src_type_id)?;
         let loaded = self.load_ssa_from_ptr(&src_ptr, src_type_id)?;
         self.store_ssa_to_ptr(&loaded, dest_ptr, dest_type_id)
     }
@@ -533,3 +638,15 @@ mod optionals_tests;
 #[cfg(test)]
 #[path = "../codegen_drop_test.rs"]
 mod drop_tests;
+
+#[cfg(test)]
+#[path = "../codegen_strings_test.rs"]
+mod strings_tests;
+
+#[cfg(test)]
+#[path = "../codegen_collections_test.rs"]
+mod collections_tests;
+
+#[cfg(test)]
+#[path = "../codegen_stdlib_test.rs"]
+mod stdlib_tests;

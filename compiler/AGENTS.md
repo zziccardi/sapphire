@@ -72,6 +72,10 @@ For detailed phase checklists and parity workflows, load the
   ```bash
   cargo fmt --manifest-path compiler/Cargo.toml --check
   cargo clippy --manifest-path compiler/Cargo.toml --all-targets -- -D warnings
+  # Build staticlib (`libsapphire_runtime.a`) before `cargo test`, which only
+  # compiles `rlib`/test targets and otherwise fails cold-cache `sapphire-native`
+  # link tests.
+  cargo build --manifest-path compiler/Cargo.toml -p sapphire-runtime
   cargo test --manifest-path compiler/Cargo.toml --workspace
   cargo miri test --manifest-path compiler/Cargo.toml -p sapphire-runtime
   SAPPHIRE_NATIVE_SANITIZERS=address,undefined pipenv run python -m unittest testing.e2e.native_e2e_test -v

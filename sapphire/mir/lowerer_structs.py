@@ -69,6 +69,8 @@ from .schema import (
   NoneConst,
   Operand,
   OptionalType,
+  StringConst,
+  StringType,
   StructAggregate,
   StructDef,
   StructType,
@@ -598,6 +600,8 @@ class _MirStructsLoweringMixin:
       return FloatConst(float(expr.value))
     if expr.lit_type == "bool":
       return BoolConst(bool(expr.value))
+    if expr.lit_type == "string":
+      return StringConst(str(expr.value))
     return None
 
   def _try_eval_unary_const(
@@ -619,13 +623,15 @@ class _MirStructsLoweringMixin:
   def _try_eval_const_expr(
     self, expr: ASTNode, expected_tid: TypeId
   ) -> ConstValue | None:
-    """Attempts compile-time constant folding for scalar/enum/none globals."""
+    """Attempts compile-time constant folding for scalar/string/enum globals."""
     expected = self._interner.get(expected_tid)
     if isinstance(expected, OptionalType):
       if isinstance(expr, LiteralNode) and expr.lit_type == "none":
         return NoneConst()
       return None
-    if not isinstance(expected, (IntType, FloatType, BoolType, EnumType)):
+    if not isinstance(
+      expected, (IntType, FloatType, BoolType, StringType, EnumType)
+    ):
       return None
     if isinstance(expr, LiteralNode):
       return self._try_eval_literal_const(expr, expected)
@@ -644,6 +650,12 @@ class _MirStructsLoweringMixin:
       rhs = self._try_eval_const_expr(expr.right, rhs_tid)
       if lhs is None or rhs is None:
         return None
+      if (
+        expr.op == "+"
+        and isinstance(lhs, StringConst)
+        and isinstance(rhs, StringConst)
+      ):
+        return StringConst(lhs.value + rhs.value)
       return self._try_eval_binary_const(expr.op, lhs, rhs)
     if isinstance(expr, TernaryExprNode):
       cond = self._try_eval_const_expr(expr.condition, self._interner.bool_id)
@@ -678,6 +690,8 @@ class _MirStructsLoweringMixin:
       return ConstOperand(FloatConst(0.0), tid)
     if isinstance(mir_t, BoolType):
       return ConstOperand(BoolConst(False), tid)
+    if isinstance(mir_t, StringType):
+      return ConstOperand(StringConst(""), tid)
     if isinstance(mir_t, OptionalType):
       return ConstOperand(NoneConst(), tid)
     if isinstance(mir_t, EnumType):

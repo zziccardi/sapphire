@@ -60,6 +60,18 @@ def _build_rust_steps(root_path: Path, repo_root: str) -> list[CheckStep]:
       repo_root,
     ),
     CheckStep(
+      "Rust runtime staticlib (cargo build -p sapphire-runtime)",
+      [
+        cargo,
+        "build",
+        "--manifest-path",
+        manifest_arg,
+        "-p",
+        "sapphire-runtime",
+      ],
+      repo_root,
+    ),
+    CheckStep(
       "Rust unit tests (cargo test)",
       [cargo, "test", "--manifest-path", manifest_arg, "--workspace"],
       repo_root,

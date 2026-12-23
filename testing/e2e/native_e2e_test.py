@@ -172,6 +172,59 @@ PHASE_3_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
   ("raii_ownership_scalar_test.sp", None),
 ]
 
+# Phase 4 unlocked E2E fixtures: runtime SpString, string-backed enums,
+# Enum.from, f-strings (4A), CoW collections, fixed arrays, maps, and scoped
+# `.get()` borrows (4B), followed by native std.* modules (4C).
+PHASE_4_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
+  ("enums_test.sp", None),
+  ("expressions_and_casting_test.sp", None),
+  ("strings_test.sp", None),
+  (
+    "strings_parsing_and_escapes_test.sp",
+    {
+      "test_string_find_utf8_and_patterns",
+      "test_string_parsing_float_bool_and_radix",
+      "test_enum_from_int_and_string",
+    },
+  ),
+  ("arrays_test.sp", None),
+  ("fixed_arrays_test.sp", None),
+  ("maps_test.sp", None),
+  ("generics_test.sp", None),
+  ("module_constants_test.sp", None),
+  ("optionals_test.sp", None),
+  ("control_flow_test.sp", None),
+  ("ownership_get_borrow_test.sp", None),
+  (
+    "var_params_test.sp",
+    {
+      "test_var_primitive_and_forwarding",
+      "test_var_whole_collection_rebind",
+      "test_var_field_and_index_lvalues",
+      "test_var_in_expr_and_multi_return",
+      "test_var_raii_overwrite_destroys_old",
+    },
+  ),
+  (
+    "collections_hof_and_methods_test.sp",
+    {
+      "test_array_pop_and_join",
+      "test_map_keys_values_clear_and_for_var",
+    },
+  ),
+  ("math_test.sp", None),
+  ("std_fs_test.sp", None),
+  ("std_os_test.sp", None),
+  ("std_time_test.sp", None),
+  ("std_utf8_test.sp", None),
+  (
+    "std_testing_assertions_test.sp",
+    {
+      "test_standalone_none_and_almost_eq",
+    },
+  ),
+]
+
 
 def compile_and_run_native_tests(
   native_bin: str,
@@ -488,6 +541,17 @@ class NativePhase3E2ETest(unittest.TestCase):
 
   def test_phase_3_e2e_fixtures_match_expectations_at_o0_and_o2(self) -> None:
     _assert_fixtures_match(self, self.native_bin, PHASE_3_E2E_FIXTURES)
+
+
+class NativePhase4E2ETest(unittest.TestCase):
+  native_bin: str = ""
+
+  @classmethod
+  def setUpClass(cls) -> None:
+    cls.native_bin = resolve_native_binary(repo_root=_REPO_ROOT)
+
+  def test_phase_4_e2e_fixtures_match_expectations_at_o0_and_o2(self) -> None:
+    _assert_fixtures_match(self, self.native_bin, PHASE_4_E2E_FIXTURES)
 
 
 if __name__ == "__main__":

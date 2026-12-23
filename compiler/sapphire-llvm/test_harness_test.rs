@@ -100,7 +100,8 @@ fn emits_json_test_harness_for_all_scalar_types_and_entry_main() {
     }
     .emit_module(&program, "app_test")
     .expect("emit entry main");
-    assert!(app_ir.contains("define i32 @main()"));
+    assert!(app_ir.contains("define i32 @main(i32 %argc, ptr %argv)"));
+    assert!(app_ir.contains("call void @sp_os_set_args(i32 %argc, ptr %argv)"));
     assert!(app_ir.contains("%ret64 = call i64 @sp_f_4_main()"));
     assert!(app_ir.contains("%ret32 = trunc i64 %ret64 to i32"));
 }

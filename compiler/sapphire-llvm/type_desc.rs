@@ -1,0 +1,527 @@
+//! On-demand LLVM `SpTypeDesc` constant and thunk generator for `CoW` collections.
+//!
+//! Each element, key, or value `TypeId` used in an `Array`, `FixedArray`, or
+//! `Map` gets a single deduplicated `@sp.td.<type_id>` constant global matching
+//! `sapphire_runtime::type_desc::SpTypeDesc`. Primitive and handle types bind
+//! directly to exported `sp_td_*` runtime callbacks; composite types
+//! (`Optional`, `Struct`, `FixedArray`) synthesize compact internal LLVM thunks.
+
+use std::collections::HashMap;
+use std::fmt::Write;
+
+use sapphire_mir::{MirProgram, MirType, TypeDefKind, TypeId};
+
+use crate::codegen::drops::{type_needs_drop, type_needs_rc_retain};
+use crate::emitter::{func_symbol, is_string_backed_enum, llvm_mem_type, StringPool};
+use crate::error::LlvmCodegenError;
+use crate::layout::{compute_type_layout, lookup_struct_def};
+
+const TYPE_DESC_LLVM_TYPE: &str = "{ i64, i64, ptr, ptr, ptr, ptr, ptr, ptr, ptr }";
+
+/// Deduplicated pool of `@sp.td.<type_id>` descriptors and synthesized thunks.
+#[derive(Debug, Default)]
+pub(crate) struct TypeDescPool {
+    interned: HashMap<TypeId, String>,
+    thunks: String,
+    globals: String,
+}
+
+impl TypeDescPool {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.thunks.is_empty() && self.globals.is_empty()
+    }
+
+    /// Emits all synthesized thunk definitions and `@sp.td.*` constant globals.
+    pub(crate) fn emit_definitions(&self, out: &mut String) {
+        if !self.globals.is_empty() {
+            out.push_str(&self.globals);
+            out.push('\n');
+        }
+        if !self.thunks.is_empty() {
+            out.push_str(&self.thunks);
+            out.push('\n');
+        }
+    }
+
+    /// Returns the LLVM global symbol (`@sp.td.<type_id>`) for `type_id`,
+    /// emitting its descriptor and any needed composite thunks on first use.
+    pub(crate) fn intern(
+        &mut self,
+        program: &MirProgram,
+        type_id: TypeId,
+        strings: &mut StringPool,
+    ) -> Result<String, LlvmCodegenError> {
+        if let Some(sym) = self.interned.get(&type_id) {
+            return Ok(sym.clone());
+        }
+        let symbol = format!("@sp.td.{type_id}");
+        self.interned.insert(type_id, symbol.clone());
+
+        let layout = compute_type_layout(program, type_id)?;
+        let mir_type = program
+            .types
+            .get(type_id as usize)
+            .ok_or_else(|| LlvmCodegenError::InvalidMirRef(format!("invalid TypeId {type_id}")))?
+            .clone();
+
+        let (retain, release, eq, hash, cmp, fmt_repr, fmt_str) =
+            self.resolve_callbacks(program, type_id, &mir_type, strings)?;
+
+        let _ = writeln!(
+            self.globals,
+            "{symbol} = private unnamed_addr constant {TYPE_DESC_LLVM_TYPE} {{ \
+             i64 {}, i64 {}, ptr {retain}, ptr {release}, ptr {eq}, ptr {hash}, \
+             ptr {cmp}, ptr {fmt_repr}, ptr {fmt_str} }}",
+            layout.size,
+            layout.align.max(1)
+        );
+        Ok(symbol)
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn resolve_callbacks(
+        &mut self,
+        program: &MirProgram,
+        type_id: TypeId,
+        mir_type: &MirType,
+        strings: &mut StringPool,
+    ) -> Result<(String, String, String, String, String, String, String), LlvmCodegenError> {
+        let static_tuple = match mir_type {
+            MirType::Optional { inner } => {
+                return self.emit_optional_callbacks(program, type_id, *inner, strings);
+            }
+            MirType::Struct { def_id } => {
+                return self.emit_struct_callbacks(program, type_id, *def_id, strings);
+            }
+            MirType::FixedArray { elem, length } => {
+                return self.emit_fixed_array_callbacks(program, type_id, *elem, *length, strings);
+            }
+            MirType::Enum { def_id } if is_string_backed_enum(program, *def_id)? => [
+                "null",
+                "null",
+                "@sp_td_str_eq",
+                "@sp_td_str_hash",
+                "@sp_td_str_cmp",
+                "@sp_td_str_fmt_repr",
+                "@sp_td_str_fmt_str",
+            ],
+            MirType::Int | MirType::Enum { .. } => [
+                "null",
+                "null",
+                "@sp_td_int_eq",
+                "@sp_td_int_hash",
+                "@sp_td_int_cmp",
+                "@sp_td_int_fmt",
+                "@sp_td_int_fmt",
+            ],
+            MirType::Float => [
+                "null",
+                "null",
+                "@sp_td_float_eq",
+                "@sp_td_float_hash",
+                "@sp_td_float_cmp",
+                "@sp_td_float_fmt",
+                "@sp_td_float_fmt",
+            ],
+            MirType::Bool => [
+                "null",
+                "null",
+                "@sp_td_bool_eq",
+                "@sp_td_bool_hash",
+                "@sp_td_bool_cmp",
+                "@sp_td_bool_fmt",
+                "@sp_td_bool_fmt",
+            ],
+            MirType::String => [
+                "@sp_td_str_retain",
+                "@sp_td_str_release",
+                "@sp_td_str_eq",
+                "@sp_td_str_hash",
+                "@sp_td_str_cmp",
+                "@sp_td_str_fmt_repr",
+                "@sp_td_str_fmt_str",
+            ],
+            MirType::Array { .. } => [
+                "@sp_td_array_retain",
+                "@sp_td_array_release",
+                "@sp_td_array_eq",
+                "null",
+                "null",
+                "@sp_td_array_fmt",
+                "@sp_td_array_fmt",
+            ],
+            MirType::Map { .. } => [
+                "@sp_td_map_retain",
+                "@sp_td_map_release",
+                "@sp_td_map_eq",
+                "null",
+                "null",
+                "@sp_td_map_fmt",
+                "@sp_td_map_fmt",
+            ],
+            _ => ["null"; 7],
+        };
+        let [retain, release, eq, hash, cmp, fmt_repr, fmt_str] = static_tuple.map(str::to_string);
+        Ok((retain, release, eq, hash, cmp, fmt_repr, fmt_str))
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn emit_optional_callbacks(
+        &mut self,
+        program: &MirProgram,
+        opt_type_id: TypeId,
+        inner_id: TypeId,
+        strings: &mut StringPool,
+    ) -> Result<(String, String, String, String, String, String, String), LlvmCodegenError> {
+        let inner_desc = self.intern(program, inner_id, strings)?;
+        let opt_ty = llvm_mem_type(program, opt_type_id)?;
+        let null = "null".to_string();
+
+        let retain = if type_needs_rc_retain(program, inner_id) {
+            let name = format!("@sp.td_retain_{opt_type_id}");
+            self.emit_opt_lifecycle_thunk(&name, &opt_ty, &inner_desc, 2);
+            name
+        } else {
+            null.clone()
+        };
+        let release = if type_needs_drop(program, inner_id) {
+            let name = format!("@sp.td_release_{opt_type_id}");
+            self.emit_opt_lifecycle_thunk(&name, &opt_ty, &inner_desc, 3);
+            name
+        } else {
+            null.clone()
+        };
+        let eq = format!("@sp.td_eq_{opt_type_id}");
+        self.emit_opt_eq_thunk(&eq, &opt_ty, &inner_desc);
+
+        let fmt_repr = format!("@sp.td_fmt_repr_{opt_type_id}");
+        self.emit_opt_fmt_thunk(&fmt_repr, &opt_ty, &inner_desc, 7);
+        let fmt_str = format!("@sp.td_fmt_str_{opt_type_id}");
+        self.emit_opt_fmt_thunk(&fmt_str, &opt_ty, &inner_desc, 8);
+
+        Ok((retain, release, eq, null.clone(), null, fmt_repr, fmt_str))
+    }
+
+    fn emit_opt_lifecycle_thunk(
+        &mut self,
+        name: &str,
+        opt_ty: &str,
+        inner_desc: &str,
+        field_idx: u32,
+    ) {
+        let _ = writeln!(self.thunks, "define internal void {name}(ptr %p) {{");
+        self.thunks.push_str("entry:\n");
+        let _ = writeln!(
+            self.thunks,
+            "  %tp = getelementptr inbounds {opt_ty}, ptr %p, i32 0, i32 0"
+        );
+        self.thunks.push_str("  %t = load i8, ptr %tp\n");
+        self.thunks.push_str("  %has = icmp ne i8 %t, 0\n");
+        self.thunks
+            .push_str("  br i1 %has, label %some, label %done\n");
+        self.thunks.push_str("some:\n");
+        let _ = writeln!(
+            self.thunks,
+            "  %fpp = getelementptr inbounds {TYPE_DESC_LLVM_TYPE}, ptr {inner_desc}, i32 0, i32 {field_idx}"
+        );
+        self.thunks.push_str("  %fp = load ptr, ptr %fpp\n");
+        self.thunks.push_str("  %ok = icmp ne ptr %fp, null\n");
+        self.thunks
+            .push_str("  br i1 %ok, label %call, label %done\n");
+        self.thunks.push_str("call:\n");
+        let _ = writeln!(
+            self.thunks,
+            "  %vp = getelementptr inbounds {opt_ty}, ptr %p, i32 0, i32 1"
+        );
+        self.thunks.push_str("  call void %fp(ptr %vp)\n");
+        self.thunks.push_str("  br label %done\n");
+        self.thunks.push_str("done:\n  ret void\n}\n");
+    }
+
+    fn emit_opt_eq_thunk(&mut self, name: &str, opt_ty: &str, inner_desc: &str) {
+        let _ = writeln!(self.thunks, "define internal i1 {name}(ptr %a, ptr %b) {{");
+        self.thunks.push_str("entry:\n");
+        let _ = writeln!(
+            self.thunks,
+            "  %ta_p = getelementptr inbounds {opt_ty}, ptr %a, i32 0, i32 0\n  \
+             %tb_p = getelementptr inbounds {opt_ty}, ptr %b, i32 0, i32 0\n  \
+             %ta = load i8, ptr %ta_p\n  %tb = load i8, ptr %tb_p\n  \
+             %same = icmp eq i8 %ta, %tb\n  \
+             br i1 %same, label %tags_eq, label %ret_false\n\
+             tags_eq:\n  %is_none = icmp eq i8 %ta, 0\n  \
+             br i1 %is_none, label %ret_true, label %both_some\n\
+             both_some:\n  \
+             %fpp = getelementptr inbounds {TYPE_DESC_LLVM_TYPE}, ptr {inner_desc}, i32 0, i32 4\n  \
+             %fp = load ptr, ptr %fpp\n  \
+             %has_fp = icmp ne ptr %fp, null\n  \
+             br i1 %has_fp, label %call_eq, label %ret_true\n\
+             call_eq:\n  \
+             %va = getelementptr inbounds {opt_ty}, ptr %a, i32 0, i32 1\n  \
+             %vb = getelementptr inbounds {opt_ty}, ptr %b, i32 0, i32 1\n  \
+             %eq = call i1 %fp(ptr %va, ptr %vb)\n  ret i1 %eq\n\
+             ret_true:\n  ret i1 true\n\
+             ret_false:\n  ret i1 false\n}}\n"
+        );
+    }
+
+    fn emit_opt_fmt_thunk(&mut self, name: &str, opt_ty: &str, inner_desc: &str, field_idx: u32) {
+        let _ = writeln!(self.thunks, "define internal ptr {name}(ptr %p) {{");
+        let _ = writeln!(
+            self.thunks,
+            "entry:\n  \
+             %tp = getelementptr inbounds {opt_ty}, ptr %p, i32 0, i32 0\n  \
+             %t = load i8, ptr %tp\n  %has = icmp ne i8 %t, 0\n  \
+             br i1 %has, label %some, label %none_bb\n\
+             some:\n  \
+             %fpp = getelementptr inbounds {TYPE_DESC_LLVM_TYPE}, ptr {inner_desc}, i32 0, i32 {field_idx}\n  \
+             %fp = load ptr, ptr %fpp\n  %has_fp = icmp ne ptr %fp, null\n  \
+             br i1 %has_fp, label %call, label %none_bb\n\
+             call:\n  \
+             %vp = getelementptr inbounds {opt_ty}, ptr %p, i32 0, i32 1\n  \
+             %s = call ptr %fp(ptr %vp)\n  ret ptr %s\n\
+             none_bb:\n  %ns = call ptr @sp_string_none()\n  ret ptr %ns\n}}\n"
+        );
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn emit_struct_callbacks(
+        &mut self,
+        program: &MirProgram,
+        struct_type_id: TypeId,
+        def_id: u32,
+        strings: &mut StringPool,
+    ) -> Result<(String, String, String, String, String, String, String), LlvmCodegenError> {
+        let struct_def = lookup_struct_def(program, def_id)?;
+        let TypeDefKind::Struct {
+            fields,
+            destructor,
+            parent_destructors,
+            ..
+        } = &struct_def.kind
+        else {
+            unreachable!();
+        };
+        let struct_ty = llvm_mem_type(program, struct_type_id)?;
+        let fields_cloned = fields.clone();
+        let dtor = *destructor;
+        let parent_dtors = parent_destructors.clone();
+        let mut field_descs = Vec::with_capacity(fields_cloned.len());
+        for field in &fields_cloned {
+            field_descs.push(self.intern(program, field.type_id, strings)?);
+        }
+
+        let null = "null".to_string();
+        let retain = if type_needs_rc_retain(program, struct_type_id) {
+            let name = format!("@sp.td_retain_{struct_type_id}");
+            self.emit_struct_retain_thunk(&name, &struct_ty, &fields_cloned, &field_descs, program);
+            name
+        } else {
+            null.clone()
+        };
+        let release = if type_needs_drop(program, struct_type_id) {
+            let name = format!("@sp.td_release_{struct_type_id}");
+            self.emit_struct_release_thunk(
+                &name,
+                &struct_ty,
+                &fields_cloned,
+                &field_descs,
+                dtor,
+                &parent_dtors,
+                program,
+            )?;
+            name
+        } else {
+            null.clone()
+        };
+        let eq = format!("@sp.td_eq_{struct_type_id}");
+        self.emit_struct_eq_thunk(&eq, &struct_ty, &field_descs);
+
+        Ok((
+            retain,
+            release,
+            eq,
+            null.clone(),
+            null.clone(),
+            null.clone(),
+            null,
+        ))
+    }
+
+    fn emit_struct_retain_thunk(
+        &mut self,
+        name: &str,
+        struct_ty: &str,
+        fields: &[sapphire_mir::FieldDef],
+        field_descs: &[String],
+        program: &MirProgram,
+    ) {
+        let _ = writeln!(self.thunks, "define internal void {name}(ptr %p) {{");
+        self.thunks.push_str("entry:\n");
+        for (idx, (field, desc)) in fields.iter().zip(field_descs.iter()).enumerate() {
+            if !type_needs_rc_retain(program, field.type_id) {
+                continue;
+            }
+            let _ = writeln!(
+                self.thunks,
+                "  %fpp_{idx} = getelementptr inbounds {TYPE_DESC_LLVM_TYPE}, ptr {desc}, i32 0, i32 2\n  \
+                 %fp_{idx} = load ptr, ptr %fpp_{idx}\n  \
+                 %ok_{idx} = icmp ne ptr %fp_{idx}, null\n  \
+                 br i1 %ok_{idx}, label %call_{idx}, label %next_{idx}\n\
+                 call_{idx}:\n  \
+                 %fld_{idx} = getelementptr inbounds {struct_ty}, ptr %p, i32 0, i32 {idx}\n  \
+                 call void %fp_{idx}(ptr %fld_{idx})\n  \
+                 br label %next_{idx}\n\
+                 next_{idx}:"
+            );
+        }
+        self.thunks.push_str("  ret void\n}\n");
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_struct_release_thunk(
+        &mut self,
+        name: &str,
+        struct_ty: &str,
+        fields: &[sapphire_mir::FieldDef],
+        field_descs: &[String],
+        destructor: Option<u32>,
+        parent_destructors: &[u32],
+        program: &MirProgram,
+    ) -> Result<(), LlvmCodegenError> {
+        let _ = writeln!(self.thunks, "define internal void {name}(ptr %p) {{");
+        self.thunks.push_str("entry:\n");
+        for dtor_fid in destructor
+            .into_iter()
+            .chain(parent_destructors.iter().copied())
+        {
+            let func = program.functions.get(dtor_fid as usize).ok_or_else(|| {
+                LlvmCodegenError::InvalidMirRef(format!("invalid destructor FuncId {dtor_fid}"))
+            })?;
+            let sym = func_symbol(func);
+            let _ = writeln!(self.thunks, "  call void {sym}(ptr %p)");
+        }
+        for (idx, (field, desc)) in fields.iter().zip(field_descs.iter()).enumerate().rev() {
+            if !type_needs_drop(program, field.type_id) {
+                continue;
+            }
+            let _ = writeln!(
+                self.thunks,
+                "  %fpp_{idx} = getelementptr inbounds {TYPE_DESC_LLVM_TYPE}, ptr {desc}, i32 0, i32 3\n  \
+                 %fp_{idx} = load ptr, ptr %fpp_{idx}\n  \
+                 %ok_{idx} = icmp ne ptr %fp_{idx}, null\n  \
+                 br i1 %ok_{idx}, label %call_{idx}, label %next_{idx}\n\
+                 call_{idx}:\n  \
+                 %fld_{idx} = getelementptr inbounds {struct_ty}, ptr %p, i32 0, i32 {idx}\n  \
+                 call void %fp_{idx}(ptr %fld_{idx})\n  \
+                 br label %next_{idx}\n\
+                 next_{idx}:"
+            );
+        }
+        self.thunks.push_str("  ret void\n}\n");
+        Ok(())
+    }
+
+    fn emit_struct_eq_thunk(&mut self, name: &str, struct_ty: &str, field_descs: &[String]) {
+        let _ = writeln!(self.thunks, "define internal i1 {name}(ptr %a, ptr %b) {{");
+        self.thunks.push_str("entry:\n");
+        for (idx, desc) in field_descs.iter().enumerate() {
+            let _ = writeln!(
+                self.thunks,
+                "  %fpp_{idx} = getelementptr inbounds {TYPE_DESC_LLVM_TYPE}, ptr {desc}, i32 0, i32 4\n  \
+                 %fp_{idx} = load ptr, ptr %fpp_{idx}\n  \
+                 %has_{idx} = icmp ne ptr %fp_{idx}, null\n  \
+                 br i1 %has_{idx}, label %cmp_{idx}, label %next_{idx}\n\
+                 cmp_{idx}:\n  \
+                 %fa_{idx} = getelementptr inbounds {struct_ty}, ptr %a, i32 0, i32 {idx}\n  \
+                 %fb_{idx} = getelementptr inbounds {struct_ty}, ptr %b, i32 0, i32 {idx}\n  \
+                 %eq_{idx} = call i1 %fp_{idx}(ptr %fa_{idx}, ptr %fb_{idx})\n  \
+                 br i1 %eq_{idx}, label %next_{idx}, label %ret_false\n\
+                 next_{idx}:"
+            );
+        }
+        self.thunks
+            .push_str("  ret i1 true\nret_false:\n  ret i1 false\n}\n");
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn emit_fixed_array_callbacks(
+        &mut self,
+        program: &MirProgram,
+        arr_type_id: TypeId,
+        elem_id: TypeId,
+        length: i64,
+        strings: &mut StringPool,
+    ) -> Result<(String, String, String, String, String, String, String), LlvmCodegenError> {
+        let elem_desc = self.intern(program, elem_id, strings)?;
+        let arr_ty = llvm_mem_type(program, arr_type_id)?;
+        let null = "null".to_string();
+
+        let retain = if type_needs_rc_retain(program, elem_id) {
+            let name = format!("@sp.td_retain_{arr_type_id}");
+            self.emit_fixed_loop_thunk(&name, &arr_ty, &elem_desc, length, 2, false);
+            name
+        } else {
+            null.clone()
+        };
+        let release = if type_needs_drop(program, elem_id) {
+            let name = format!("@sp.td_release_{arr_type_id}");
+            self.emit_fixed_loop_thunk(&name, &arr_ty, &elem_desc, length, 3, true);
+            name
+        } else {
+            null.clone()
+        };
+        let fmt = format!("@sp.td_fmt_{arr_type_id}");
+        let _ = writeln!(
+            self.thunks,
+            "define internal ptr {fmt}(ptr %p) {{\nentry:\n  \
+             %s = call ptr @sp_raw_array_format(ptr {elem_desc}, ptr %p, i64 {length})\n  \
+             ret ptr %s\n}}\n"
+        );
+        Ok((
+            retain,
+            release,
+            null.clone(),
+            null.clone(),
+            null,
+            fmt.clone(),
+            fmt,
+        ))
+    }
+
+    fn emit_fixed_loop_thunk(
+        &mut self,
+        name: &str,
+        arr_ty: &str,
+        elem_desc: &str,
+        length: i64,
+        field_idx: u32,
+        reverse: bool,
+    ) {
+        let _ = writeln!(self.thunks, "define internal void {name}(ptr %p) {{");
+        let _ = writeln!(
+            self.thunks,
+            "entry:\n  \
+             %fpp = getelementptr inbounds {TYPE_DESC_LLVM_TYPE}, ptr {elem_desc}, i32 0, i32 {field_idx}\n  \
+             %fp = load ptr, ptr %fpp\n  %has = icmp ne ptr %fp, null\n  \
+             br i1 %has, label %loop_init, label %done\n\
+             loop_init:\n  %idx_slot = alloca i64\n  store i64 {}, ptr %idx_slot\n  \
+             br label %loop_hdr\n\
+             loop_hdr:\n  %idx = load i64, ptr %idx_slot\n  %cond = icmp {} i64 %idx, {}\n  \
+             br i1 %cond, label %loop_body, label %done\n\
+             loop_body:\n  \
+             %ep = getelementptr inbounds {arr_ty}, ptr %p, i64 0, i64 %idx\n  \
+             call void %fp(ptr %ep)\n  \
+             %next = add i64 %idx, {}\n  store i64 %next, ptr %idx_slot\n  \
+             br label %loop_hdr\n\
+             done:\n  ret void\n}}\n",
+            if reverse { length - 1 } else { 0 },
+            if reverse { "sge" } else { "slt" },
+            if reverse { 0 } else { length },
+            if reverse { -1 } else { 1 },
+        );
+    }
+}

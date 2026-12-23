@@ -196,6 +196,74 @@ class ScalarPanicParityTest(unittest.TestCase):
       "range() step argument must not be zero",
     )
 
+  def test_phase_4_stdlib_and_collection_panics(self) -> None:
+    cases = [
+      (
+        "math_ceil_nan",
+        """
+        import std.math as math;
+        func main() { let _ = math.ceil(0.0 / 0.0); }
+        """,
+        "math.ceil: cannot convert non-finite float",
+      ),
+      (
+        "math_floor_inf",
+        """
+        import std.math as math;
+        func main() { let _ = math.floor(1.0 / 0.0); }
+        """,
+        "math.floor: cannot convert non-finite float",
+      ),
+      (
+        "os_set_env_invalid_key",
+        """
+        import std.os as os;
+        func main() { os.set_env("BAD=KEY", "1"); }
+        """,
+        "os.set_env: invalid environment variable name",
+      ),
+      (
+        "time_sleep_non_finite",
+        """
+        import std.time as time;
+        func main() { time.sleep(0.0 / 0.0); }
+        """,
+        "time.sleep: duration must be a finite number",
+      ),
+      (
+        "testing_fail",
+        """
+        import std.testing as testing;
+        func main() { testing.fail("boom from testing"); }
+        """,
+        "boom from testing",
+      ),
+      (
+        "array_oob_index",
+        """
+        func main() {
+          let xs: [int] = [1, 2];
+          var idx = 5;
+          let _ = xs[idx];
+        }
+        """,
+        "out of bounds",
+      ),
+      (
+        "map_missing_key",
+        """
+        func main() {
+          let m: [String: int] = {"a": 1};
+          let _ = m["missing"];
+        }
+        """,
+        "not found in map",
+      ),
+    ]
+    for label, src, expected_substr in cases:
+      with self.subTest(case=label):
+        self._assert_all_backends_panic(label, src, expected_substr)
+
 
 if __name__ == "__main__":
   unittest.main()

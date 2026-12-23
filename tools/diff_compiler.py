@@ -326,7 +326,16 @@ def resolve_native_binary(
   root_path = Path(repo_root)
   manifest = str(root_path / "compiler" / "Cargo.toml")
   proc = subprocess.run(
-    ["cargo", "build", "--manifest-path", manifest, "-p", "sapphire-native"],
+    [
+      "cargo",
+      "build",
+      "--manifest-path",
+      manifest,
+      "-p",
+      "sapphire-native",
+      "-p",
+      "sapphire-runtime",
+    ],
     cwd=repo_root,
     capture_output=True,
     text=True,
@@ -565,6 +574,21 @@ def run_phase_3_parity(
   )
 
 
+def run_phase_4_parity(
+  *,
+  repo_root: str = _REPO_ROOT,
+  binary_override: str | None = None,
+) -> tuple[list[str], int]:
+  """Executes all Phase 4 E2E `.sp` fixtures on Native -O2 vs EXPECTATIONS."""
+  from testing.e2e.native_e2e_test import PHASE_4_E2E_FIXTURES
+
+  return _run_native_e2e_parity(
+    PHASE_4_E2E_FIXTURES,
+    repo_root=repo_root,
+    binary_override=binary_override,
+  )
+
+
 def main(argv: list[str] | None = None) -> int:
   parser = argparse.ArgumentParser(
     description="Differential parity harness for Python vs Rust Sapphire MIR."
@@ -573,7 +597,7 @@ def main(argv: list[str] | None = None) -> int:
     "--phase",
     type=int,
     default=0,
-    choices=[0, 1, 2, 3],
+    choices=[0, 1, 2, 3, 4],
     help="Migration phase parity suite to run (default: 0).",
   )
   parser.add_argument(
@@ -594,8 +618,11 @@ def main(argv: list[str] | None = None) -> int:
     elif args.phase == 2:
       failures, total_tests = run_phase_2_parity(binary_override=args.binary)
       count_label = f"{total_tests} native E2E tests"
-    else:
+    elif args.phase == 3:
       failures, total_tests = run_phase_3_parity(binary_override=args.binary)
+      count_label = f"{total_tests} native E2E tests"
+    else:
+      failures, total_tests = run_phase_4_parity(binary_override=args.binary)
       count_label = f"{total_tests} native E2E tests"
   except RuntimeError as exc:
     print(f"ERROR: {exc}", file=sys.stderr)

@@ -128,15 +128,20 @@ def run_native_bench(
   ll_path.write_text(_append_bench_exports(ll_src), encoding="utf-8")
   driver_path.write_text(_BENCH_DRIVER_C, encoding="utf-8")
 
+  clang_cmd = [
+    "clang",
+    f"-O{opt_level}",
+    "-Wno-override-module",
+    str(ll_path),
+    str(driver_path),
+  ]
+  runtime_lib = Path(native_bin).parent / "libsapphire_runtime.a"
+  if runtime_lib.is_file():
+    clang_cmd.append(str(runtime_lib))
+  clang_cmd.extend(["-lm", "-o", str(exe_path)])
+
   clang_proc = subprocess.run(
-    [
-      "clang",
-      f"-O{opt_level}",
-      str(ll_path),
-      str(driver_path),
-      "-o",
-      str(exe_path),
-    ],
+    clang_cmd,
     capture_output=True,
     text=True,
   )

@@ -97,7 +97,7 @@ pub(super) fn format_param_signature(
     Ok(format!("{param_type} noundef %arg_{arg_index}"))
 }
 
-fn type_needs_drop(program: &MirProgram, type_id: TypeId) -> bool {
+pub(crate) fn type_needs_drop(program: &MirProgram, type_id: TypeId) -> bool {
     let mut visiting = HashSet::new();
     type_needs_drop_inner(program, type_id, &mut visiting)
 }
@@ -114,6 +114,7 @@ fn type_needs_drop_inner(
         return false;
     };
     match mir_type {
+        MirType::String | MirType::Array { .. } | MirType::Map { .. } => true,
         MirType::Optional { inner } | MirType::FixedArray { elem: inner, .. } => {
             type_needs_drop_inner(program, *inner, visiting)
         }
@@ -135,6 +136,42 @@ fn type_needs_drop_inner(
                 || fields
                     .iter()
                     .any(|field| type_needs_drop_inner(program, field.type_id, visiting))
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn type_needs_rc_retain(program: &MirProgram, type_id: TypeId) -> bool {
+    let mut visiting = HashSet::new();
+    type_needs_rc_retain_inner(program, type_id, &mut visiting)
+}
+
+fn type_needs_rc_retain_inner(
+    program: &MirProgram,
+    type_id: TypeId,
+    visiting: &mut HashSet<TypeId>,
+) -> bool {
+    if !visiting.insert(type_id) {
+        return false;
+    }
+    let Some(mir_type) = program.types.get(type_id as usize) else {
+        return false;
+    };
+    match mir_type {
+        MirType::String | MirType::Array { .. } | MirType::Map { .. } => true,
+        MirType::Optional { inner } | MirType::FixedArray { elem: inner, .. } => {
+            type_needs_rc_retain_inner(program, *inner, visiting)
+        }
+        MirType::Struct { def_id } => {
+            let Some(def) = program.type_defs.get(*def_id as usize) else {
+                return false;
+            };
+            let TypeDefKind::Struct { fields, .. } = &def.kind else {
+                return false;
+            };
+            fields
+                .iter()
+                .any(|field| type_needs_rc_retain_inner(program, field.type_id, visiting))
         }
         _ => false,
     }
@@ -228,10 +265,138 @@ impl FunctionCodegen<'_> {
             .ok_or_else(|| LlvmCodegenError::InvalidMirRef(format!("invalid TypeId {type_id}")))?
             .clone();
         match mir_type {
+            MirType::String => {
+                let handle = self.next_temp("dstr");
+                self.emit_line(format_args!("  {handle} = load ptr, ptr {ptr}"));
+                self.emit_line(format_args!("  call void @sp_string_release(ptr {handle})"));
+                Ok(())
+            }
+            MirType::Array { .. } => {
+                let handle = self.next_temp("darr");
+                self.emit_line(format_args!("  {handle} = load ptr, ptr {ptr}"));
+                self.emit_line(format_args!("  call void @sp_array_release(ptr {handle})"));
+                Ok(())
+            }
+            MirType::Map { .. } => {
+                let handle = self.next_temp("dmap");
+                self.emit_line(format_args!("  {handle} = load ptr, ptr {ptr}"));
+                self.emit_line(format_args!("  call void @sp_map_release(ptr {handle})"));
+                Ok(())
+            }
+            MirType::FixedArray { elem, length } => {
+                self.emit_drop_fixed_array(ptr, type_id, elem, length)
+            }
             MirType::Optional { inner } => self.emit_drop_optional(ptr, type_id, inner),
             MirType::Struct { def_id } => self.emit_drop_struct(ptr, type_id, def_id),
             _ => Ok(()),
         }
+    }
+
+    /// Recursively retains all RC handles inside `ptr: *const T` for a copy.
+    pub(super) fn emit_rc_retain_value(
+        &mut self,
+        ptr: &str,
+        type_id: TypeId,
+    ) -> Result<(), LlvmCodegenError> {
+        if !type_needs_rc_retain(self.program, type_id) {
+            return Ok(());
+        }
+        let mir_type = self
+            .program
+            .types
+            .get(type_id as usize)
+            .ok_or_else(|| LlvmCodegenError::InvalidMirRef(format!("invalid TypeId {type_id}")))?
+            .clone();
+        match mir_type {
+            MirType::String => {
+                let handle = self.next_temp("rstr");
+                let retained = self.next_temp("rstr_ok");
+                self.emit_line(format_args!("  {handle} = load ptr, ptr {ptr}"));
+                self.emit_line(format_args!(
+                    "  {retained} = call ptr @sp_string_retain(ptr {handle})"
+                ));
+                Ok(())
+            }
+            MirType::Array { .. } => {
+                let handle = self.next_temp("rarr");
+                let retained = self.next_temp("rarr_ok");
+                self.emit_line(format_args!("  {handle} = load ptr, ptr {ptr}"));
+                self.emit_line(format_args!(
+                    "  {retained} = call ptr @sp_array_retain(ptr {handle})"
+                ));
+                Ok(())
+            }
+            MirType::Map { .. } => {
+                let handle = self.next_temp("rmap");
+                let retained = self.next_temp("rmap_ok");
+                self.emit_line(format_args!("  {handle} = load ptr, ptr {ptr}"));
+                self.emit_line(format_args!(
+                    "  {retained} = call ptr @sp_map_retain(ptr {handle})"
+                ));
+                Ok(())
+            }
+            MirType::FixedArray { elem, length } => {
+                self.emit_retain_fixed_array(ptr, type_id, elem, length)
+            }
+            MirType::Optional { inner } => self.emit_retain_optional(ptr, type_id, inner),
+            MirType::Struct { def_id } => self.emit_retain_struct(ptr, type_id, def_id),
+            _ => Ok(()),
+        }
+    }
+
+    fn emit_retain_optional(
+        &mut self,
+        ptr: &str,
+        type_id: TypeId,
+        inner: TypeId,
+    ) -> Result<(), LlvmCodegenError> {
+        let opt_llvm_type = llvm_mem_type(self.program, type_id)?;
+        let tag_ptr = self.next_temp("ropt_tagp");
+        let tag_val = self.next_temp("ropt_tag");
+        let is_some = self.next_temp("ropt_some");
+        let some_label = self.next_label("opt_ret_some");
+        let done_label = self.next_label("opt_ret_done");
+        self.emit_line(format_args!(
+            "  {tag_ptr} = getelementptr inbounds {opt_llvm_type}, ptr {ptr}, i32 0, i32 0"
+        ));
+        self.emit_line(format_args!("  {tag_val} = load i8, ptr {tag_ptr}"));
+        self.emit_line(format_args!("  {is_some} = icmp ne i8 {tag_val}, 0"));
+        self.emit_line(format_args!(
+            "  br i1 {is_some}, label %{some_label}, label %{done_label}"
+        ));
+        self.emit_line(format_args!("{some_label}:"));
+        let payload_ptr = self.next_temp("ropt_valp");
+        self.emit_line(format_args!(
+            "  {payload_ptr} = getelementptr inbounds {opt_llvm_type}, ptr {ptr}, i32 0, i32 1"
+        ));
+        self.emit_rc_retain_value(&payload_ptr, inner)?;
+        self.emit_line(format_args!("  br label %{done_label}"));
+        self.emit_line(format_args!("{done_label}:"));
+        Ok(())
+    }
+
+    fn emit_retain_struct(
+        &mut self,
+        ptr: &str,
+        type_id: TypeId,
+        def_id: u32,
+    ) -> Result<(), LlvmCodegenError> {
+        let struct_def = lookup_struct_def(self.program, def_id)?;
+        let TypeDefKind::Struct { fields, .. } = &struct_def.kind else {
+            unreachable!();
+        };
+        let struct_llvm_type = llvm_mem_type(self.program, type_id)?;
+        for (index, field) in fields.iter().enumerate() {
+            if !type_needs_rc_retain(self.program, field.type_id) {
+                continue;
+            }
+            let field_ptr = self.next_temp("rfield");
+            self.emit_line(format_args!(
+                "  {field_ptr} = getelementptr inbounds {struct_llvm_type}, ptr {ptr}, i32 0, i32 {index}"
+            ));
+            self.emit_rc_retain_value(&field_ptr, field.type_id)?;
+        }
+        Ok(())
     }
 
     fn emit_drop_optional(
@@ -306,6 +471,86 @@ impl FunctionCodegen<'_> {
             ));
             self.emit_drop_value(&field_ptr, field.type_id)?;
         }
+        Ok(())
+    }
+
+    fn emit_drop_fixed_array(
+        &mut self,
+        ptr: &str,
+        arr_type_id: TypeId,
+        elem_type_id: TypeId,
+        length: i64,
+    ) -> Result<(), LlvmCodegenError> {
+        if length <= 0 || !type_needs_drop(self.program, elem_type_id) {
+            return Ok(());
+        }
+        let arr_ty = llvm_mem_type(self.program, arr_type_id)?;
+        let idx_slot = self.next_temp("dfix_i");
+        let hdr_lbl = self.next_label("dfix_hdr");
+        let body_lbl = self.next_label("dfix_body");
+        let done_lbl = self.next_label("dfix_done");
+        self.emit_line(format_args!("  {idx_slot} = alloca i64"));
+        self.emit_line(format_args!("  store i64 {}, ptr {idx_slot}", length - 1));
+        self.emit_line(format_args!("  br label %{hdr_lbl}"));
+        self.emit_line(format_args!("{hdr_lbl}:"));
+        let idx = self.next_temp("dfix_cur");
+        let cond = self.next_temp("dfix_cond");
+        self.emit_line(format_args!("  {idx} = load i64, ptr {idx_slot}"));
+        self.emit_line(format_args!("  {cond} = icmp sge i64 {idx}, 0"));
+        self.emit_line(format_args!(
+            "  br i1 {cond}, label %{body_lbl}, label %{done_lbl}"
+        ));
+        self.emit_line(format_args!("{body_lbl}:"));
+        let elem_ptr = self.next_temp("dfix_ep");
+        self.emit_line(format_args!(
+            "  {elem_ptr} = getelementptr inbounds {arr_ty}, ptr {ptr}, i64 0, i64 {idx}"
+        ));
+        self.emit_drop_value(&elem_ptr, elem_type_id)?;
+        let next = self.next_temp("dfix_next");
+        self.emit_line(format_args!("  {next} = sub i64 {idx}, 1"));
+        self.emit_line(format_args!("  store i64 {next}, ptr {idx_slot}"));
+        self.emit_line(format_args!("  br label %{hdr_lbl}"));
+        self.emit_line(format_args!("{done_lbl}:"));
+        Ok(())
+    }
+
+    fn emit_retain_fixed_array(
+        &mut self,
+        ptr: &str,
+        arr_type_id: TypeId,
+        elem_type_id: TypeId,
+        length: i64,
+    ) -> Result<(), LlvmCodegenError> {
+        if length <= 0 || !type_needs_rc_retain(self.program, elem_type_id) {
+            return Ok(());
+        }
+        let arr_ty = llvm_mem_type(self.program, arr_type_id)?;
+        let idx_slot = self.next_temp("rfix_i");
+        let hdr_lbl = self.next_label("rfix_hdr");
+        let body_lbl = self.next_label("rfix_body");
+        let done_lbl = self.next_label("rfix_done");
+        self.emit_line(format_args!("  {idx_slot} = alloca i64"));
+        self.emit_line(format_args!("  store i64 0, ptr {idx_slot}"));
+        self.emit_line(format_args!("  br label %{hdr_lbl}"));
+        self.emit_line(format_args!("{hdr_lbl}:"));
+        let idx = self.next_temp("rfix_cur");
+        let cond = self.next_temp("rfix_cond");
+        self.emit_line(format_args!("  {idx} = load i64, ptr {idx_slot}"));
+        self.emit_line(format_args!("  {cond} = icmp slt i64 {idx}, {length}"));
+        self.emit_line(format_args!(
+            "  br i1 {cond}, label %{body_lbl}, label %{done_lbl}"
+        ));
+        self.emit_line(format_args!("{body_lbl}:"));
+        let elem_ptr = self.next_temp("rfix_ep");
+        self.emit_line(format_args!(
+            "  {elem_ptr} = getelementptr inbounds {arr_ty}, ptr {ptr}, i64 0, i64 {idx}"
+        ));
+        self.emit_rc_retain_value(&elem_ptr, elem_type_id)?;
+        let next = self.next_temp("rfix_next");
+        self.emit_line(format_args!("  {next} = add i64 {idx}, 1"));
+        self.emit_line(format_args!("  store i64 {next}, ptr {idx_slot}"));
+        self.emit_line(format_args!("  br label %{hdr_lbl}"));
+        self.emit_line(format_args!("{done_lbl}:"));
         Ok(())
     }
 

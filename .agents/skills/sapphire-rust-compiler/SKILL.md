@@ -81,17 +81,23 @@ verifier rules:
   pipenv run lint && pipenv run typecheck && pipenv run test-fast
   cargo fmt --manifest-path compiler/Cargo.toml --check
   cargo clippy --manifest-path compiler/Cargo.toml --all-targets -- -D warnings
+  cargo build --manifest-path compiler/Cargo.toml -p sapphire-runtime
   cargo test --manifest-path compiler/Cargo.toml --workspace
   pipenv run python tools/diff_compiler.py --phase 0
   pipenv run python tools/diff_compiler.py --phase 1
   pipenv run python tools/diff_compiler.py --phase 2
   pipenv run python tools/diff_compiler.py --phase 3
+  pipenv run python tools/diff_compiler.py --phase 4
   SAPPHIRE_NATIVE_SANITIZERS=address,undefined pipenv run python -m unittest testing.e2e.native_e2e_test -v
   ```
   (`pipenv run check-all` runs Python + Rust `fmt`/`clippy`/`test` together;
   pass `--skip-rust` when working without a Rust toolchain. In CI/release jobs
-  that run `sapphire-native` tests, ensure `clang` and
-  `rustup component add rustfmt clippy` are present.)
+  that run `sapphire-native` tests, ensure `clang`,
+  `rustup component add rustfmt clippy`, and `cargo build -p sapphire-runtime`
+  run before `cargo test --workspace`—`cargo test` does not emit
+  `libsapphire_runtime.a`, and Cargo places unit-test binaries under
+  `target/<profile>/build/<crate>/<hash>/out/`, so runtime lookup must walk
+  ancestor directories.)
 
 ## 4. Stage 1 Lowering & LLVM 18 Codegen Cheatsheet
 
@@ -123,6 +129,14 @@ verifier rules:
   * Preserve Sapphire's exact destructor order: (1) own `__del__` (early
     `return` inside `__del__` still runs steps 2–3), (2) statically deduplicated
     reverse-parent DFS `parent_destructors`, (3) owned fields in reverse order.
+  * Any lowered temporary holding an RC/RAII type (`String`, `[T]`, `[K: V]`,
+    or structs containing them—including temporaries created inside `??`, `?.`,
+    and rvalue member access) must set `needs_drop=True`, call
+    `fb.start_temp_local(loc)`, and move via `MoveOperand`, or LSan will flag
+    memory leaks.
+  * Runtime OOB indexing panic parity tests must index with a non-constant
+    variable (`var idx = 5; xs[idx]`) because `TypeChecker` rejects constant
+    literal out-of-bounds indices statically.
 * **LLVM 18 textual IR (`compiler/sapphire-llvm/`)**:
   * Emit LLVM 18 opaque pointers (`ptr`), store `bool` (`i1`) as `i8` in
     `alloca`/globals/aggregates, and format `double` constants as exact IEEE-754
@@ -145,11 +159,16 @@ verifier rules:
     raw Python-vs-Rust MIR dumps stay byte-identical; run
     `PassManager::standard_pipeline()` (`Verify -> DropElaboration ->
     MirSimplify -> Verify`) exclusively in `emit-ll` and `build`.
+  * Emit runtime `TypeDescPool` (`SpTypeDesc` globals) *after* `%sp.s_*` struct
+    typedefs in `emitter.rs` so LLVM `getelementptr` field-offset computations
+    operate on sized types. When borrowing collection operands in codegen,
+    handle `Operand::Borrow`/`BorrowVar` explicitly because `emit_operand`
+    already unwraps the outer `Borrow` type.
 * **Differential harness & native `-O2` benchmarks (`tools/diff_compiler.py`,
   `testing/perf/native_bench.py`)**:
   * Run `--phase 0` (MIR verify/print/roundtrip parity) and all implemented
-    native E2E phases (`--phase 1`, `--phase 2`, `--phase 3`, ...), keeping CI
-    and release workflows in sync.
+    native E2E phases (`--phase 1`, `--phase 2`, `--phase 3`, `--phase 4`, ...),
+    keeping CI and release workflows in sync.
   * Gate Phase 0 schema fixtures containing unimplemented future-phase IR nodes
     with `expect_llvm_emit=False` so `emit-ll` stays strict on unsupported types.
   * Wrap native steady-state benchmark entrypoints in a `noinline` C-callable
@@ -160,4 +179,6 @@ verifier rules:
     regression check (`pipenv run python testing/perf/bench_transpilers.py
     --targets python,lua,native --runs 5 --markdown`) and report the table in
     the PR summary; reserve deep profiling and new benchmark authoring for
-    milestone phases.
+    milestone phases. Note or select the `release` `libsapphire_runtime.a`
+    profile when reporting runtime-heavy (`SpString`/`SpArray`/`SpMap`) numbers
+    so unoptimized debug Rust runtime calls do not skew results.

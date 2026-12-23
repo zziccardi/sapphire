@@ -41,17 +41,23 @@ from sapphire.parser.gen.SapphireParser import SapphireParser
 from sapphire.semantics.semantic_context import SemanticContext
 from sapphire.semantics.symbol_table import VariableSymbol
 from sapphire.semantics.type_checker import SemanticError, TypeChecker
+from sapphire.semantics.types import ArrayType as SemaArrayType
 from sapphire.semantics.types import EnumType as SemaEnumType
 from sapphire.semantics.types import FunctionType as SemaFunctionType
+from sapphire.semantics.types import MapType as SemaMapType
 from sapphire.semantics.types import MultiReturnType as SemaMultiReturnType
 from sapphire.semantics.types import NoneType as SemaNoneType
 from sapphire.semantics.types import OptionalType as SemaOptionalType
 from sapphire.semantics.types import PrimitiveType as SemaPrimitiveType
+from sapphire.semantics.types import StringType as SemaStringType
 from sapphire.semantics.types import StructType as SemaStructType
 from sapphire.semantics.types import Type as SemaType
 
 from .lowerer_calls import _MirCallsLoweringMixin
+from .lowerer_collections import _MirCollectionsLoweringMixin
 from .lowerer_expr import _MirExprLoweringMixin
+from .lowerer_maps import _MirMapsLoweringMixin
+from .lowerer_match import _MirMatchLoweringMixin
 from .lowerer_optionals import _MirOptionalsLoweringMixin
 from .lowerer_state import (
   MirLoweringError,
@@ -63,10 +69,13 @@ from .lowerer_state import (
   _StructInfo,
   _TypeInterner,
 )
+from .lowerer_stdlib import _MirStdlibLoweringMixin
 from .lowerer_stmt import _MirStmtLoweringMixin
+from .lowerer_strings import _MirStringsLoweringMixin
 from .lowerer_structs import _is_stdlib_file, _MirStructsLoweringMixin, _qualify
 from .schema import (
   AggregateRvalue,
+  ArrayType,
   AssignStmt,
   BorrowType,
   CastRvalue,
@@ -77,6 +86,7 @@ from .schema import (
   EnumDef,
   EnumType,
   EnumVariantDef,
+  FixedArrayType,
   FloatConst,
   FloatType,
   FuncId,
@@ -85,6 +95,7 @@ from .schema import (
   IntConst,
   IntType,
   Lvalue,
+  MapType,
   MirFunction,
   MirGlobal,
   MirProgram,
@@ -98,6 +109,8 @@ from .schema import (
   OptionalAggregate,
   OptionalType,
   ReturnTerm,
+  StringConst,
+  StringType,
   StructDef,
   StructType,
   TestFunc,
@@ -117,6 +130,11 @@ def _collect_sema_type_names(sema_type: SemaType | None, out: set[str]) -> None:
         _collect_sema_type_names(parent, out)
   elif isinstance(sema_type, SemaOptionalType):
     _collect_sema_type_names(sema_type.base_type, out)
+  elif isinstance(sema_type, SemaArrayType):
+    _collect_sema_type_names(sema_type.element_type, out)
+  elif isinstance(sema_type, SemaMapType):
+    _collect_sema_type_names(sema_type.key_type, out)
+    _collect_sema_type_names(sema_type.value_type, out)
   elif isinstance(sema_type, SemaMultiReturnType):
     for sub in sema_type.types:
       _collect_sema_type_names(sub, out)
@@ -142,7 +160,12 @@ def _collect_ctx_type_names(
 class _MirLowerer(
   _MirStructsLoweringMixin,
   _MirCallsLoweringMixin,
+  _MirCollectionsLoweringMixin,
+  _MirMapsLoweringMixin,
+  _MirStdlibLoweringMixin,
+  _MirStringsLoweringMixin,
   _MirOptionalsLoweringMixin,
+  _MirMatchLoweringMixin,
   _MirStmtLoweringMixin,
   _MirExprLoweringMixin,
 ):
@@ -308,18 +331,26 @@ class _MirLowerer(
         return self._interner.bool_id
       if sema_type.name in ("void", "none"):
         return self._interner.void_id
+    if isinstance(sema_type, SemaStringType):
+      return self._interner.string_id()
     if isinstance(sema_type, SemaEnumType):
-      if sema_type.value_type != "int":
-        raise self._error(
-          f"String-backed enum '{sema_type.name}' is scheduled for Phase 4A",
-          node,
-        )
       entry = self._lookup_enum_entry(sema_type.name, sema_type.defining_module)
       if entry is None:
         raise self._error(f"Unregistered enum type '{sema_type.name}'", node)
       return self._interner.intern(EnumType(def_id=entry[0]))
     if isinstance(sema_type, SemaStructType):
       return self._lookup_struct_info(sema_type, node).type_id
+    if isinstance(sema_type, SemaArrayType):
+      elem_tid = self._intern_sema_type(sema_type.element_type, node)
+      if sema_type.is_fixed_size and sema_type.size is not None:
+        return self._interner.intern(
+          FixedArrayType(elem=elem_tid, length=sema_type.size)
+        )
+      return self._interner.intern(ArrayType(elem=elem_tid))
+    if isinstance(sema_type, SemaMapType):
+      key_tid = self._intern_sema_type(sema_type.key_type, node)
+      val_tid = self._intern_sema_type(sema_type.value_type, node)
+      return self._interner.intern(MapType(key=key_tid, value=val_tid))
     if isinstance(sema_type, SemaOptionalType):
       inner_tid = self._intern_sema_type(sema_type.base_type, node)
       return self._interner.intern(OptionalType(inner=inner_tid))
@@ -337,7 +368,7 @@ class _MirLowerer(
         FunctionType(params=param_ids, return_type=ret_id)
       )
     raise self._error(
-      f"Type '{sema_type}' is not supported in Phase 2A MIR lowering", node
+      f"Type '{sema_type}' is not supported in Phase 4A MIR lowering", node
     )
 
   @override
@@ -363,30 +394,33 @@ class _MirLowerer(
       return
     sema_sym = self._ctx.symbol_table.lookup(decl.name)
     sema_enum = sema_sym.symbol_type if sema_sym is not None else None
-    if isinstance(sema_enum, SemaEnumType) and sema_enum.value_type != "int":
-      if reachable is not None:
-        return
-      raise self._error(
-        f"String-backed enum '{decl.name}' is scheduled for Phase 4A", decl
-      )
+    is_string_backed = (
+      isinstance(sema_enum, SemaEnumType) and sema_enum.value_type == "String"
+    ) or any(isinstance(m.value, str) for m in decl.members)
     variants: list[EnumVariantDef] = []
     variant_idx_map: dict[str, int] = {}
     next_int = 0
     for idx, member in enumerate(decl.members):
-      if isinstance(member.value, str):
-        raise self._error(
-          f"String-backed enum '{decl.name}' is scheduled for Phase 4A", decl
+      if is_string_backed:
+        str_val = (
+          member.value if isinstance(member.value, str) else member.name
         )
-      val = member.value if member.value is not None else next_int
-      next_int = val + 1
-      variants.append(EnumVariantDef(name=member.name, value=IntConst(val)))
+        variants.append(
+          EnumVariantDef(name=member.name, value=StringConst(str_val))
+        )
+      else:
+        val = member.value if isinstance(member.value, int) else next_int
+        next_int = val + 1
+        variants.append(EnumVariantDef(name=member.name, value=IntConst(val)))
       variant_idx_map[member.name] = idx
     def_id = len(self._type_defs)
     self._type_defs.append(
       MirTypeDef(
         id=def_id,
         name=_qualify(module_key, decl.name),
-        kind=EnumDef(is_string_backed=False, variants=tuple(variants)),
+        kind=EnumDef(
+          is_string_backed=is_string_backed, variants=tuple(variants)
+        ),
       )
     )
     self._enum_defs[(module_key, decl.name)] = (def_id, variant_idx_map)
@@ -515,8 +549,12 @@ class _MirLowerer(
       return False
     seen.add(tid)
     mir_t = self._interner.get(tid)
+    if isinstance(mir_t, (StringType, ArrayType, MapType)):
+      return True
     if isinstance(mir_t, OptionalType):
       return self._type_needs_drop_seen(mir_t.inner, seen)
+    if isinstance(mir_t, FixedArrayType):
+      return self._type_needs_drop_seen(mir_t.elem, seen)
     if isinstance(mir_t, StructType):
       td = self._type_defs[mir_t.def_id]
       if isinstance(td.kind, StructDef):
@@ -531,7 +569,9 @@ class _MirLowerer(
   def _param_passed_by_borrow(self, tid: TypeId) -> bool:
     """Returns True when an immutable parameter of *tid* uses `borrow T`."""
     mir_t = self._interner.get(tid)
-    return isinstance(mir_t, StructType) or self._type_needs_drop(tid)
+    return isinstance(
+      mir_t, (StructType, FixedArrayType)
+    ) or self._type_needs_drop(tid)
 
   @override
   def _coerce_operand(
@@ -546,12 +586,22 @@ class _MirLowerer(
       return op, actual_tid
     actual_t = self._interner.get(actual_tid)
     expected_t = self._interner.get(expected_tid)
+    if isinstance(actual_t, FixedArrayType) and isinstance(
+      expected_t, ArrayType
+    ):
+      # Assigning or passing a stack `[T; N]` where dynamic `[T]` is expected
+      # allocates an independent CoW `SpArray` retaining any RC elements.
+      fixed_b = self._borrow_operand(fb, op, actual_tid, span)
+      return self._emit_intrinsic_call(
+        fb, "Array.from_fixed", (fixed_b,), expected_tid, None, span
+      )
     if isinstance(expected_t, OptionalType):
       if isinstance(op, ConstOperand) and isinstance(op.value, NoneConst):
         return ConstOperand(NoneConst(), expected_tid), expected_tid
       inner_op, _ = self._coerce_operand(
         fb, op, actual_tid, expected_t.inner, span
       )
+      # Track drop-bearing optional temps so moving them transfers ownership.
       needs_drop = self._type_needs_drop(expected_tid)
       tmp = fb.alloc_local(
         expected_tid, mutable=False, needs_drop=needs_drop, span=span

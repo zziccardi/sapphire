@@ -250,15 +250,16 @@ class MirLowererStructsTest(unittest.TestCase):
       self.assertIn("struct geom.BaseVec", text)
       self.assertIn("@intrinsic(StdMath.abs)", text)
 
-  def test_unsupported_std_math_function_raises_lowering_error(self) -> None:
+  def test_std_math_min_lowers_to_intrinsic(self) -> None:
     src = """
     import std.math;
     func f(): int {
       return math.min(1, 2);
     }
     """
-    with self.assertRaises(MirLoweringError):
-      lower_source(src)
+    prog = lower_source(src)
+    text = self._assert_python_and_rust_parity(prog)
+    self.assertIn("@intrinsic(StdMath.min)", text)
 
   def test_struct_init_zero_defaults_rvalue_copy_and_const_folding(
     self,

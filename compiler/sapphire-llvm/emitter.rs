@@ -15,6 +15,7 @@ use crate::codegen::emit_function;
 use crate::error::LlvmCodegenError;
 use crate::layout::{emit_struct_type_defs, lookup_struct_def, struct_type_symbol};
 use crate::test_harness::{emit_entry_main, emit_test_harness};
+use crate::type_desc::TypeDescPool;
 
 /// Backend abstraction lowering a verified `MirProgram` into LLVM IR text.
 pub trait IrEmitter {
@@ -51,17 +52,18 @@ impl IrEmitter for TextLlvmEmitter {
         header.push('\n');
 
         let mut pool = StringPool::new();
+        let mut type_descs = TypeDescPool::new();
         let mut body = String::new();
 
         emit_runtime_decls(&mut body, &mut pool);
         emit_struct_type_defs(program, &mut body)?;
-        emit_globals(program, &mut body)?;
+        emit_globals(program, &mut pool, &mut body)?;
 
         for func in &program.functions {
             if matches!(func.kind, FuncKind::ExternC { .. }) {
                 continue;
             }
-            emit_function(program, func, &mut pool, &mut body)?;
+            emit_function(program, func, &mut pool, &mut type_descs, &mut body)?;
             body.push('\n');
         }
 
@@ -77,15 +79,21 @@ impl IrEmitter for TextLlvmEmitter {
             out.push('\n');
         }
         out.push_str(&body);
+        if !type_descs.is_empty() {
+            out.push('\n');
+            type_descs.emit_definitions(&mut out);
+        }
         Ok(out)
     }
 }
 
-/// Deduplicated pool of NUL-terminated private LLVM string constants.
+/// Deduplicated pool of NUL-terminated C strings and immortal `SpString` literals.
 #[derive(Debug, Default)]
 pub(crate) struct StringPool {
     entries: Vec<(String, String)>,
     index: HashMap<String, usize>,
+    sp_entries: Vec<(String, String)>,
+    sp_index: HashMap<String, usize>,
 }
 
 impl StringPool {
@@ -94,10 +102,10 @@ impl StringPool {
     }
 
     pub(crate) const fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.is_empty() && self.sp_entries.is_empty()
     }
 
-    /// Interns `text` as a NUL-terminated private global and returns its `@name`.
+    /// Interns `text` as a NUL-terminated private C string global and returns `@name`.
     pub(crate) fn intern(&mut self, text: &str) -> String {
         if let Some(&entry_index) = self.index.get(text) {
             return self.entries[entry_index].0.clone();
@@ -109,6 +117,22 @@ impl StringPool {
         name
     }
 
+    /// Interns `text` as an immortal static `SpString` constant (`refcount = 0`).
+    ///
+    /// Layout matches `sapphire_runtime::string::SpStringHeader` followed by
+    /// inline UTF-8 bytes and a trailing NUL terminator so retain/release are
+    /// zero-cost no-ops without heap allocation or writes to `.rodata`.
+    pub(crate) fn intern_sp_string(&mut self, text: &str) -> String {
+        if let Some(&entry_index) = self.sp_index.get(text) {
+            return self.sp_entries[entry_index].0.clone();
+        }
+        let entry_index = self.sp_entries.len();
+        let name = format!("@.spstr.{entry_index}");
+        self.sp_index.insert(text.to_string(), entry_index);
+        self.sp_entries.push((name.clone(), text.to_string()));
+        name
+    }
+
     pub(crate) fn emit_definitions(&self, out: &mut String) {
         for (name, text) in &self.entries {
             let bytes = text.as_bytes();
@@ -117,6 +141,16 @@ impl StringPool {
             let _ = writeln!(
                 out,
                 "{name} = private unnamed_addr constant [{len} x i8] c\"{escaped}\\00\", align 1"
+            );
+        }
+        for (name, text) in &self.sp_entries {
+            let bytes = text.as_bytes();
+            let byte_len = bytes.len();
+            let buf_len = byte_len + 1;
+            let escaped = escape_llvm_bytes(bytes);
+            let _ = writeln!(
+                out,
+                "{name} = private unnamed_addr constant {{ i64, i64, [{buf_len} x i8] }} {{ i64 0, i64 {byte_len}, [{buf_len} x i8] c\"{escaped}\\00\" }}, align 8"
             );
         }
     }
@@ -173,11 +207,24 @@ pub(crate) fn llvm_ssa_type(
         .get(type_id as usize)
         .ok_or_else(|| LlvmCodegenError::InvalidMirRef(format!("invalid TypeId {type_id}")))?;
     match mir_type {
-        MirType::Int | MirType::Enum { .. } => Ok("i64".to_string()),
+        MirType::Int => Ok("i64".to_string()),
+        MirType::Enum { def_id } => {
+            if is_string_backed_enum(program, *def_id)? {
+                Ok("ptr".to_string())
+            } else {
+                Ok("i64".to_string())
+            }
+        }
         MirType::Float => Ok("double".to_string()),
         MirType::Bool => Ok("i1".to_string()),
         MirType::Void => Ok("void".to_string()),
-        MirType::Borrow { .. } => Ok("ptr".to_string()),
+        MirType::String | MirType::Array { .. } | MirType::Map { .. } | MirType::Borrow { .. } => {
+            Ok("ptr".to_string())
+        }
+        MirType::FixedArray { elem, length } => {
+            let elem_mem_type = llvm_mem_type(program, *elem)?;
+            Ok(format!("[{length} x {elem_mem_type}]"))
+        }
         MirType::Struct { def_id } => {
             let type_def = lookup_struct_def(program, *def_id)?;
             Ok(struct_type_symbol(type_def))
@@ -194,7 +241,7 @@ pub(crate) fn llvm_ssa_type(
             Ok(format!("{{ {} }}", parts.join(", ")))
         }
         other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
-            "MIR type {other:?} is not supported by Phase 2 LLVM codegen"
+            "MIR type {other:?} is not supported by Phase 4A LLVM codegen"
         ))),
     }
 }
@@ -217,7 +264,31 @@ pub(crate) fn llvm_mem_type(
     }
 }
 
-/// Looks up the integer discriminant value of an `EnumVariant` constant.
+/// Returns `true` when enum `def_id` is string-backed rather than integer-backed.
+pub(crate) fn is_string_backed_enum(
+    program: &MirProgram,
+    def_id: u32,
+) -> Result<bool, LlvmCodegenError> {
+    let type_def = program
+        .type_defs
+        .iter()
+        .find(|entry| entry.id == def_id)
+        .ok_or_else(|| {
+            LlvmCodegenError::InvalidMirRef(format!("invalid enum TypeDefId {def_id}"))
+        })?;
+    let TypeDefKind::Enum {
+        is_string_backed, ..
+    } = &type_def.kind
+    else {
+        return Err(LlvmCodegenError::InvalidMirRef(format!(
+            "type '{}' is not an enum",
+            type_def.name
+        )));
+    };
+    Ok(*is_string_backed)
+}
+
+/// Looks up the integer discriminant value of an int-backed `EnumVariant`.
 pub(crate) fn resolve_enum_int_value(
     program: &MirProgram,
     def_id: u32,
@@ -253,6 +324,42 @@ pub(crate) fn resolve_enum_int_value(
     )))
 }
 
+/// Looks up the UTF-8 string value of a string-backed `EnumVariant`.
+pub(crate) fn resolve_enum_string_value(
+    program: &MirProgram,
+    def_id: u32,
+    variant: &str,
+) -> Result<String, LlvmCodegenError> {
+    let type_def = program
+        .type_defs
+        .iter()
+        .find(|entry| entry.id == def_id)
+        .ok_or_else(|| {
+            LlvmCodegenError::InvalidMirRef(format!("invalid enum TypeDefId {def_id}"))
+        })?;
+    let TypeDefKind::Enum {
+        is_string_backed: true,
+        variants,
+    } = &type_def.kind
+    else {
+        return Err(LlvmCodegenError::UnsupportedConstruct(format!(
+            "type '{}' is not a string-backed enum",
+            type_def.name
+        )));
+    };
+    for variant_def in variants {
+        if variant_def.name == variant {
+            if let ConstValue::String { value } = &variant_def.value {
+                return Ok(value.clone());
+            }
+        }
+    }
+    Err(LlvmCodegenError::InvalidMirRef(format!(
+        "unknown variant '{variant}' on enum '{}'",
+        type_def.name
+    )))
+}
+
 fn emit_runtime_decls(out: &mut String, pool: &mut StringPool) {
     // Use POSIX `dprintf(2, ...)` rather than `fprintf(stderr, ...)` so the
     // generated IR stays portable across glibc (`stderr`) and macOS (`__stderrp`).
@@ -262,7 +369,39 @@ fn emit_runtime_decls(out: &mut String, pool: &mut StringPool) {
     out.push_str("declare i32 @strcmp(ptr, ptr)\n");
     out.push_str("declare void @exit(i32) noreturn\n");
     out.push_str("declare void @llvm.lifetime.start.p0(i64 immarg, ptr nocapture)\n");
-    out.push_str("declare void @llvm.lifetime.end.p0(i64 immarg, ptr nocapture)\n\n");
+    out.push_str("declare void @llvm.lifetime.end.p0(i64 immarg, ptr nocapture)\n");
+    // `sapphire-runtime` C-ABI String helpers (Phase 4A).
+    out.push_str("declare ptr @sp_string_retain(ptr)\n");
+    out.push_str("declare void @sp_string_release(ptr)\n");
+    out.push_str("declare ptr @sp_string_concat(ptr, ptr)\n");
+    out.push_str("declare i1 @sp_string_eq(ptr, ptr)\n");
+    out.push_str("declare i64 @sp_string_cmp(ptr, ptr)\n");
+    out.push_str("declare i64 @sp_string_size(ptr)\n");
+    out.push_str("declare i1 @sp_string_empty(ptr)\n");
+    out.push_str("declare i1 @sp_string_contains(ptr, ptr)\n");
+    out.push_str("declare i1 @sp_string_starts_with(ptr, ptr)\n");
+    out.push_str("declare i1 @sp_string_ends_with(ptr, ptr)\n");
+    out.push_str("declare ptr @sp_string_upper(ptr)\n");
+    out.push_str("declare ptr @sp_string_lower(ptr)\n");
+    out.push_str("declare ptr @sp_string_strip(ptr, i1, ptr)\n");
+    out.push_str("declare ptr @sp_string_slice(ptr, i64, i1, i64)\n");
+    out.push_str("declare i64 @sp_string_find(ptr, ptr, i64, i1, ptr)\n");
+    out.push_str("declare i64 @sp_string_to_int(ptr, i64, ptr)\n");
+    out.push_str("declare double @sp_string_to_float(ptr, ptr)\n");
+    out.push_str("declare i8 @sp_string_to_bool(ptr, ptr)\n");
+    out.push_str("declare ptr @sp_string_from_int(i64)\n");
+    out.push_str("declare ptr @sp_string_from_float(double)\n");
+    out.push_str("declare ptr @sp_string_from_bool(i1)\n");
+    out.push_str("declare ptr @sp_string_none()\n");
+    out.push_str("declare ptr @sp_string_split(ptr, i1, ptr)\n");
+    out.push_str("declare ptr @sp_format_repr_string(ptr)\n");
+    out.push_str("declare void @sp_print_string(ptr)\n");
+    out.push_str("declare void @sp_test_print_json_string(ptr, ptr)\n");
+    // `sapphire-runtime` C-ABI CoW Array, Map & TypeDesc helpers (Phase 4B).
+    emit_collection_runtime_decls(out);
+    // `sapphire-runtime` C-ABI std.{math, fs, os, time, utf8, testing} (Phase 4C).
+    emit_stdlib_runtime_decls(out);
+    out.push('\n');
     let _ = writeln!(out, "define internal void @sp_panic(ptr %msg) noreturn {{");
     out.push_str("entry:\n");
     let _ = writeln!(
@@ -274,7 +413,147 @@ fn emit_runtime_decls(out: &mut String, pool: &mut StringPool) {
     out.push_str("}\n\n");
 }
 
-fn emit_globals(program: &MirProgram, out: &mut String) -> Result<(), LlvmCodegenError> {
+fn emit_stdlib_runtime_decls(out: &mut String) {
+    out.push_str(concat!(
+        "declare i64 @sp_math_abs_int(i64)\n",
+        "declare double @sp_math_abs_float(double)\n",
+        "declare i64 @sp_math_min_int(i64, i64)\n",
+        "declare double @sp_math_min_float(double, double)\n",
+        "declare i64 @sp_math_max_int(i64, i64)\n",
+        "declare double @sp_math_max_float(double, double)\n",
+        "declare i1 @sp_math_sqrt(double, ptr)\n",
+        "declare i1 @sp_math_safe_div_int(i64, i64, ptr)\n",
+        "declare i1 @sp_math_safe_div_float(double, double, ptr)\n",
+        "declare i1 @sp_math_log(double, i1, double, ptr)\n",
+        "declare double @sp_math_pow(double, double)\n",
+        "declare i64 @sp_math_ceil(double)\n",
+        "declare i64 @sp_math_floor(double)\n",
+        "declare ptr @sp_fs_read_file(ptr)\n",
+        "declare i1 @sp_fs_write_file(ptr, ptr)\n",
+        "declare i1 @sp_fs_remove_file(ptr)\n",
+        "declare i1 @sp_fs_exists(ptr)\n",
+        "declare void @sp_os_set_args(i32, ptr)\n",
+        "declare ptr @sp_os_args()\n",
+        "declare ptr @sp_os_get_env(ptr)\n",
+        "declare void @sp_os_set_env(ptr, ptr)\n",
+        "declare void @sp_os_exit(i64) noreturn\n",
+        "declare double @sp_time_now()\n",
+        "declare void @sp_time_sleep(double)\n",
+        "declare i1 @sp_utf8_size(ptr, ptr)\n",
+        "declare i1 @sp_utf8_offset(ptr, i64, i1, i64, ptr)\n",
+        "declare ptr @sp_utf8_sub(ptr, i64, i1, i64)\n",
+        "declare void @sp_testing_fail(ptr) noreturn\n",
+    ));
+}
+
+fn emit_collection_runtime_decls(out: &mut String) {
+    emit_type_desc_runtime_decls(out);
+    emit_array_runtime_decls(out);
+    emit_map_runtime_decls(out);
+}
+
+fn emit_type_desc_runtime_decls(out: &mut String) {
+    out.push_str(concat!(
+        "declare i1 @sp_td_int_eq(ptr, ptr)\n",
+        "declare i64 @sp_td_int_hash(ptr)\n",
+        "declare i64 @sp_td_int_cmp(ptr, ptr)\n",
+        "declare ptr @sp_td_int_fmt(ptr)\n",
+        "declare i1 @sp_td_float_eq(ptr, ptr)\n",
+        "declare i64 @sp_td_float_hash(ptr)\n",
+        "declare i64 @sp_td_float_cmp(ptr, ptr)\n",
+        "declare ptr @sp_td_float_fmt(ptr)\n",
+        "declare i1 @sp_td_bool_eq(ptr, ptr)\n",
+        "declare i64 @sp_td_bool_hash(ptr)\n",
+        "declare i64 @sp_td_bool_cmp(ptr, ptr)\n",
+        "declare ptr @sp_td_bool_fmt(ptr)\n",
+        "declare void @sp_td_str_retain(ptr)\n",
+        "declare void @sp_td_str_release(ptr)\n",
+        "declare i1 @sp_td_str_eq(ptr, ptr)\n",
+        "declare i64 @sp_td_str_hash(ptr)\n",
+        "declare i64 @sp_td_str_cmp(ptr, ptr)\n",
+        "declare ptr @sp_td_str_fmt_repr(ptr)\n",
+        "declare ptr @sp_td_str_fmt_str(ptr)\n",
+        "declare void @sp_td_array_retain(ptr)\n",
+        "declare void @sp_td_array_release(ptr)\n",
+        "declare i1 @sp_td_array_eq(ptr, ptr)\n",
+        "declare ptr @sp_td_array_fmt(ptr)\n",
+        "declare void @sp_td_map_retain(ptr)\n",
+        "declare void @sp_td_map_release(ptr)\n",
+        "declare i1 @sp_td_map_eq(ptr, ptr)\n",
+        "declare ptr @sp_td_map_fmt(ptr)\n",
+    ));
+}
+
+fn emit_array_runtime_decls(out: &mut String) {
+    out.push_str(concat!(
+        "declare ptr @sp_array_new(ptr, i64)\n",
+        "declare ptr @sp_array_from_raw(ptr, ptr, i64, i1)\n",
+        "declare ptr @sp_array_retain(ptr)\n",
+        "declare void @sp_array_release(ptr)\n",
+        "declare void @sp_array_ensure_unique(ptr)\n",
+        "declare i64 @sp_array_size(ptr)\n",
+        "declare i1 @sp_array_empty(ptr)\n",
+        "declare void @sp_array_push(ptr, ptr, ptr)\n",
+        "declare i1 @sp_array_pop(ptr, ptr)\n",
+        "declare void @sp_array_get_checked(ptr, i64, ptr)\n",
+        "declare i1 @sp_array_get_opt(ptr, i64, ptr)\n",
+        "declare i1 @sp_array_first(ptr, ptr)\n",
+        "declare i1 @sp_array_last(ptr, ptr)\n",
+        "declare void @sp_array_set_checked(ptr, i64, ptr)\n",
+        "declare ptr @sp_array_elem_ptr_mut(ptr, i64)\n",
+        "declare ptr @sp_array_get_ptr_mut(ptr, i64)\n",
+        "declare void @sp_array_insert(ptr, i64, ptr, ptr)\n",
+        "declare i1 @sp_array_remove(ptr, i64, ptr)\n",
+        "declare void @sp_array_clear(ptr)\n",
+        "declare i1 @sp_array_contains(ptr, ptr)\n",
+        "declare void @sp_array_swap(ptr, i64, i64)\n",
+        "declare ptr @sp_array_slice(ptr, i64, i1, i64)\n",
+        "declare ptr @sp_array_reverse(ptr, i1)\n",
+        "declare ptr @sp_array_sort(ptr, i1, i1)\n",
+        "declare ptr @sp_array_join(ptr, i1, ptr)\n",
+        "declare ptr @sp_array_format(ptr)\n",
+        "declare i1 @sp_array_eq(ptr, ptr)\n",
+        "declare i1 @sp_raw_array_contains(ptr, ptr, i64, ptr)\n",
+        "declare void @sp_raw_array_swap(ptr, ptr, i64, i64, i64)\n",
+        "declare ptr @sp_raw_array_slice(ptr, ptr, i64, i64, i1, i64)\n",
+        "declare ptr @sp_raw_array_join(ptr, ptr, i64, i1, ptr)\n",
+        "declare ptr @sp_raw_array_format(ptr, ptr, i64)\n",
+    ));
+}
+
+fn emit_map_runtime_decls(out: &mut String) {
+    out.push_str(concat!(
+        "declare ptr @sp_map_new(ptr, ptr, i64)\n",
+        "declare ptr @sp_map_retain(ptr)\n",
+        "declare void @sp_map_release(ptr)\n",
+        "declare void @sp_map_ensure_unique(ptr)\n",
+        "declare i64 @sp_map_size(ptr)\n",
+        "declare i1 @sp_map_empty(ptr)\n",
+        "declare i1 @sp_map_contains(ptr, ptr)\n",
+        "declare i1 @sp_map_get_opt(ptr, ptr, ptr)\n",
+        "declare void @sp_map_get_checked(ptr, ptr, ptr)\n",
+        "declare ptr @sp_map_elem_ptr_mut(ptr, ptr)\n",
+        "declare ptr @sp_map_get_ptr_mut(ptr, ptr)\n",
+        "declare void @sp_map_insert(ptr, ptr, ptr, ptr)\n",
+        "declare void @sp_map_get_or_insert(ptr, ptr, ptr, ptr)\n",
+        "declare i1 @sp_map_remove(ptr, ptr, ptr)\n",
+        "declare void @sp_map_clear(ptr)\n",
+        "declare ptr @sp_map_keys(ptr)\n",
+        "declare ptr @sp_map_values(ptr)\n",
+        "declare i64 @sp_map_iter_next_index(ptr, i64)\n",
+        "declare void @sp_map_entry_key(ptr, i64, ptr)\n",
+        "declare void @sp_map_entry_val(ptr, i64, ptr)\n",
+        "declare ptr @sp_map_entry_val_ptr_mut(ptr, i64)\n",
+        "declare ptr @sp_map_format(ptr)\n",
+        "declare i1 @sp_map_eq(ptr, ptr)\n",
+    ));
+}
+
+fn emit_globals(
+    program: &MirProgram,
+    pool: &mut StringPool,
+    out: &mut String,
+) -> Result<(), LlvmCodegenError> {
     if program.globals.is_empty() {
         return Ok(());
     }
@@ -300,12 +579,18 @@ fn emit_globals(program: &MirProgram, out: &mut String) -> Result<(), LlvmCodege
                     "0".to_string()
                 }
             }
+            Some(ConstValue::String { value }) => pool.intern_sp_string(value),
             Some(ConstValue::EnumVariant { def_id, variant }) => {
-                resolve_enum_int_value(program, *def_id, variant)?.to_string()
+                if is_string_backed_enum(program, *def_id)? {
+                    let text = resolve_enum_string_value(program, *def_id, variant)?;
+                    pool.intern_sp_string(&text)
+                } else {
+                    resolve_enum_int_value(program, *def_id, variant)?.to_string()
+                }
             }
             Some(other) => {
                 return Err(LlvmCodegenError::UnsupportedConstruct(format!(
-                    "global initializer {other:?} is not supported in Phase 1B"
+                    "global initializer {other:?} is not supported in Phase 4A"
                 )));
             }
         };

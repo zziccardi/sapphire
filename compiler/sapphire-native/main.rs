@@ -36,6 +36,7 @@ enum CliError {
     },
     Verification(MirVerificationError),
     Codegen(LlvmCodegenError),
+    MissingRuntime,
     ClangInvoke(std::io::Error),
     ClangFailed {
         exit_code: Option<i32>,
@@ -57,6 +58,10 @@ impl fmt::Display for CliError {
             }
             Self::Verification(error) => write!(formatter, "{error}"),
             Self::Codegen(error) => write!(formatter, "{error}"),
+            Self::MissingRuntime => formatter.write_str(
+                "missing libsapphire_runtime.a; build it with `cargo build -p sapphire-runtime` \
+                 or set SAPPHIRE_RUNTIME_LIB",
+            ),
             Self::ClangInvoke(source) => write!(formatter, "failed to invoke clang: {source}"),
             Self::ClangFailed { exit_code, stderr } => {
                 write!(formatter, "clang failed (exit {exit_code:?}):\n{stderr}")
@@ -249,6 +254,27 @@ fn make_temp_ll_path() -> PathBuf {
     env::temp_dir().join(format!("sapphire_native_{pid}_{nanos}.ll"))
 }
 
+fn resolve_runtime_staticlib() -> Option<PathBuf> {
+    if let Ok(override_path) = env::var("SAPPHIRE_RUNTIME_LIB") {
+        let candidate = PathBuf::from(override_path.trim());
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    let exe_path = env::current_exe().ok()?;
+    let exe_dir = exe_path.parent()?;
+    // Search upward from the executable directory so `target/<profile>/`,
+    // `target/<profile>/deps/`, and Cargo's `target/<profile>/build/.../out/`
+    // test binaries all locate `libsapphire_runtime.a`.
+    for dir in exe_dir.ancestors().take(6) {
+        let candidate = dir.join("libsapphire_runtime.a");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 fn invoke_clang(ll_path: &Path, output_path: &str, opt_level: &str) -> Result<(), CliError> {
     // Allow optional overrides for newer local clang binaries and sanitizer
     // verification (e.g. `SAPPHIRE_NATIVE_SANITIZERS=address,undefined`).
@@ -267,11 +293,14 @@ fn invoke_clang(ll_path: &Path, output_path: &str, opt_level: &str) -> Result<()
                 .arg("-fno-omit-frame-pointer");
         }
     }
+    let runtime_lib = resolve_runtime_staticlib().ok_or(CliError::MissingRuntime)?;
+    command.arg(ll_path).arg(runtime_lib);
     let output = command
-        .arg(ll_path)
         .arg("-o")
         .arg(output_path)
         .arg("-lm")
+        .arg("-lpthread")
+        .arg("-ldl")
         .output()
         .map_err(CliError::ClangInvoke)?;
     if !output.status.success() {

@@ -5,13 +5,17 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from sapphire.parser.ast import (
+  ArrayLiteralNode,
   ASTNode,
   BinaryOpNode,
   CallNode,
   CastExprNode,
   CopyNode,
   IdentifierNode,
+  IndexExprNode,
+  InterpolatedStringNode,
   LiteralNode,
+  MapLiteralNode,
   MatchExprNode,
   MemberAccessNode,
   MoveNode,
@@ -22,6 +26,7 @@ from sapphire.parser.ast import (
 
 from .lowerer_state import MirLoweringError, _FunctionBuilder, _TypeInterner
 from .schema import (
+  ArrayType,
   AssignStmt,
   BinaryOpRvalue,
   BinOp,
@@ -34,12 +39,15 @@ from .schema import (
   GotoTerm,
   IntConst,
   Lvalue,
+  MapType,
   MirSpan,
   MoveOperand,
   NoneConst,
   Operand,
   OptionalType,
   PanicTerm,
+  StringConst,
+  StringType,
   SwitchTarget,
   SwitchTerm,
   TypeId,
@@ -87,6 +95,7 @@ class _MirExprLoweringMixin:
       self, sema_type: SemaType | None, node: ASTNode | None = None
     ) -> TypeId: ...
     def _type_needs_drop(self, tid: TypeId) -> bool: ...
+    def _is_string_like_tid(self, tid: TypeId) -> bool: ...
     def _coerce_operand(
       self,
       fb: _FunctionBuilder,
@@ -113,6 +122,64 @@ class _MirExprLoweringMixin:
       call: CallNode,
       *,
       dest_lvalue: Lvalue | None,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_fstring(
+      self, fb: _FunctionBuilder, node: InterpolatedStringNode, span: MirSpan
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_array_literal(
+      self,
+      fb: _FunctionBuilder,
+      expr: ArrayLiteralNode,
+      expected_tid: TypeId | None,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_map_literal(
+      self,
+      fb: _FunctionBuilder,
+      expr: MapLiteralNode,
+      expected_tid: TypeId | None,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_index_expr(
+      self, fb: _FunctionBuilder, expr: IndexExprNode
+    ) -> tuple[Operand, TypeId]: ...
+    def _emit_collection_eq(
+      self,
+      fb: _FunctionBuilder,
+      lhs_op: Operand,
+      lhs_tid: TypeId,
+      rhs_op: Operand,
+      rhs_tid: TypeId,
+      *,
+      want_eq: bool,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _emit_string_concat(
+      self,
+      fb: _FunctionBuilder,
+      lhs_op: Operand,
+      rhs_op: Operand,
+      span: MirSpan,
+      dest_lvalue: Lvalue | None = None,
+    ) -> tuple[Operand, TypeId]: ...
+    def _emit_string_eq(
+      self,
+      fb: _FunctionBuilder,
+      lhs_op: Operand,
+      lhs_tid: TypeId,
+      rhs_op: Operand,
+      rhs_tid: TypeId,
+      *,
+      want_eq: bool,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _emit_string_cmp(
+      self,
+      fb: _FunctionBuilder,
+      bin_op: BinOp,
+      lhs_op: Operand,
+      lhs_tid: TypeId,
+      rhs_op: Operand,
+      rhs_tid: TypeId,
+      span: MirSpan,
     ) -> tuple[Operand, TypeId]: ...
     def _lower_coalesce(
       self,
@@ -147,6 +214,9 @@ class _MirExprLoweringMixin:
     if expr.lit_type == "bool":
       bool_id = self._interner.bool_id
       return ConstOperand(BoolConst(bool(expr.value)), bool_id), bool_id
+    if expr.lit_type == "string":
+      str_id = self._interner.string_id()
+      return ConstOperand(StringConst(str(expr.value)), str_id), str_id
     if expr.lit_type == "none":
       if expected_tid is not None and isinstance(
         self._interner.get(expected_tid), OptionalType
@@ -157,7 +227,7 @@ class _MirExprLoweringMixin:
       )
       return ConstOperand(NoneConst(), fallback_tid), fallback_tid
     raise self._error(
-      f"Literal type '{expr.lit_type}' is not supported in Phase 2", expr
+      f"Literal type '{expr.lit_type}' is not supported in Phase 4A", expr
     )
 
   def _lower_identifier_expr(
@@ -197,7 +267,7 @@ class _MirExprLoweringMixin:
       )
       return CopyOperand(Lvalue(local=tmp)), bool_id
     raise self._error(
-      f"Unary operator '{expr.op}' is not supported in Phase 2", expr
+      f"Unary operator '{expr.op}' is not supported in Phase 4A", expr
     )
 
   def _lower_cast_expr(
@@ -209,7 +279,12 @@ class _MirExprLoweringMixin:
       return src_op, target_tid
     if isinstance(self._interner.get(target_tid), OptionalType):
       return self._coerce_operand(fb, src_op, src_tid, target_tid, span)
-    tmp = fb.alloc_local(target_tid, mutable=False, span=span)
+    needs_drop = self._type_needs_drop(target_tid)
+    tmp = fb.alloc_local(
+      target_tid, mutable=False, needs_drop=needs_drop, span=span
+    )
+    if needs_drop:
+      fb.start_temp_local(tmp)
     fb.emit(
       AssignStmt(
         lvalue=Lvalue(local=tmp),
@@ -217,7 +292,12 @@ class _MirExprLoweringMixin:
         span=span,
       )
     )
-    return CopyOperand(Lvalue(local=tmp)), target_tid
+    out_op: Operand = (
+      MoveOperand(Lvalue(local=tmp))
+      if needs_drop
+      else CopyOperand(Lvalue(local=tmp))
+    )
+    return out_op, target_tid
 
   def _lower_match_expr(
     self,
@@ -269,6 +349,8 @@ class _MirExprLoweringMixin:
     match expr:
       case LiteralNode():
         return self._lower_literal_expr(expr, expected_tid=expected_tid)
+      case InterpolatedStringNode():
+        return self._lower_fstring(fb, expr, span)
       case IdentifierNode():
         return self._lower_identifier_expr(fb, expr)
       case UnaryOpNode():
@@ -283,6 +365,12 @@ class _MirExprLoweringMixin:
         return self._lower_member_access_2a(fb, expr, span)
       case StructInitializerNode():
         return self._lower_struct_init(fb, expr, span)
+      case ArrayLiteralNode():
+        return self._lower_array_literal(fb, expr, expected_tid)
+      case MapLiteralNode():
+        return self._lower_map_literal(fb, expr, expected_tid)
+      case IndexExprNode():
+        return self._lower_index_expr(fb, expr)
       case CopyNode():
         return self._lower_copy_expr(fb, expr, span)
       case MoveNode():
@@ -293,7 +381,7 @@ class _MirExprLoweringMixin:
         return self._lower_match_expr(fb, expr, expected_tid, span)
       case _:
         raise self._error(
-          f"Expression '{type(expr).__name__}' is not supported in Phase 2",
+          f"Expression '{type(expr).__name__}' is not supported in Phase 4A",
           expr,
         )
 
@@ -364,13 +452,33 @@ class _MirExprLoweringMixin:
     bin_op = _BINOP_MAP.get(expr.op)
     if bin_op is None:
       raise self._error(
-        f"Binary operator '{expr.op}' is not supported in Phase 2", expr
+        f"Binary operator '{expr.op}' is not supported in Phase 4A", expr
       )
 
     lhs_op, lhs_tid = self._lower_expr(fb, expr.left)
     rhs_op, rhs_tid = self._lower_expr(fb, expr.right)
     lhs_t = self._interner.get(lhs_tid)
     rhs_t = self._interner.get(rhs_tid)
+
+    # String concatenation and string/string-enum comparisons lower to runtime
+    # intrinsics rather than MIR `BinOp` (which is reserved for scalar values).
+    if isinstance(lhs_t, StringType) and expr.op == "+":
+      return self._emit_string_concat(fb, lhs_op, rhs_op, span)
+    if self._is_string_like_tid(lhs_tid) and self._is_string_like_tid(rhs_tid):
+      if expr.op in ("==", "!="):
+        return self._emit_string_eq(
+          fb, lhs_op, lhs_tid, rhs_op, rhs_tid, want_eq=(expr.op == "=="),
+          span=span,
+        )
+      if bin_op in _CMP_BINOPS:
+        return self._emit_string_cmp(
+          fb, bin_op, lhs_op, lhs_tid, rhs_op, rhs_tid, span
+        )
+    if expr.op in ("==", "!=") and isinstance(lhs_t, (ArrayType, MapType)):
+      return self._emit_collection_eq(
+        fb, lhs_op, lhs_tid, rhs_op, rhs_tid, want_eq=(expr.op == "=="),
+        span=span,
+      )
 
     operand_tid = lhs_tid
     if isinstance(lhs_t, FloatType) or isinstance(rhs_t, FloatType):
