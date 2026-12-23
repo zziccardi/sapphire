@@ -47,6 +47,8 @@ from .lowerer_state import (
 )
 from .schema import (
   AggregateRvalue,
+  ArenaType,
+  ArrayType,
   AssignStmt,
   BoolConst,
   BoolType,
@@ -60,15 +62,21 @@ from .schema import (
   FloatConst,
   FloatType,
   FuncId,
+  FunctionType,
   IntConst,
   IntType,
   Lvalue,
+  MapType,
   MirSpan,
   MirTypeDef,
   MoveOperand,
   NoneConst,
   Operand,
   OptionalType,
+  ProtoDef,
+  ProtoType,
+  RefType,
+  SharedRefType,
   StringConst,
   StringType,
   StructAggregate,
@@ -76,6 +84,7 @@ from .schema import (
   StructType,
   TypeDefId,
   TypeId,
+  WeakRefType,
 )
 
 if TYPE_CHECKING:
@@ -145,6 +154,14 @@ class _MirStructsLoweringMixin:
       param_tid: TypeId,
       span: MirSpan,
     ) -> Operand: ...
+    def _lower_proto_alloc(
+      self,
+      fb: _FunctionBuilder,
+      expr: StructInitializerNode,
+      info: _StructInfo,
+      ordered_ops: tuple[Operand, ...],
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
 
   @contextmanager
   def _in_module(self, module_key: str) -> Iterator[None]:
@@ -213,12 +230,6 @@ class _MirStructsLoweringMixin:
       module_key == "" and reachable is not None and decl.name not in reachable
     ):
       return
-    if decl.is_prototype:
-      if reachable is not None:
-        return
-      raise self._error(
-        f"Prototype '{decl.name}' is scheduled for Phase 5", decl
-      )
     sym = self._ctx.symbol_table.lookup(decl.name)
     sema_struct = sym.symbol_type if sym is not None else None
     if not isinstance(sema_struct, SemaStructType):
@@ -229,10 +240,16 @@ class _MirStructsLoweringMixin:
       return
     def_id = len(self._type_defs)
     mir_name = _qualify(module_key, decl.name)
-    self._type_defs.append(
-      MirTypeDef(id=def_id, name=mir_name, kind=StructDef(fields=()))
-    )
-    tid = self._interner.intern(StructType(def_id=def_id))
+    if decl.is_prototype:
+      self._type_defs.append(
+        MirTypeDef(id=def_id, name=mir_name, kind=ProtoDef(fields=()))
+      )
+      tid = self._interner.intern(ProtoType(def_id=def_id))
+    else:
+      self._type_defs.append(
+        MirTypeDef(id=def_id, name=mir_name, kind=StructDef(fields=()))
+      )
+      tid = self._interner.intern(StructType(def_id=def_id))
     info = _StructInfo(
       def_id=def_id,
       type_id=tid,
@@ -313,11 +330,28 @@ class _MirStructsLoweringMixin:
           FieldDef(name=fname, type_id=ftid, mutable=sfield.is_mutable)
         )
       info.static_const_exprs = self._collect_static_consts(info)
-      self._type_defs[info.def_id] = MirTypeDef(
-        id=info.def_id,
-        name=info.mir_name,
-        kind=StructDef(fields=tuple(field_defs)),
-      )
+      if info.decl.is_prototype:
+        parent_def_id: TypeDefId | None = None
+        if info.sema_struct.parent_types:
+          p_sema = info.sema_struct.parent_types[0]
+          p_mod = (
+            self._module_key_for_defining_module(p_sema.defining_module)
+            or info.module_key
+          )
+          p_info = self._struct_by_key.get((p_mod, p_sema.name))
+          if p_info is not None:
+            parent_def_id = p_info.def_id
+        self._type_defs[info.def_id] = MirTypeDef(
+          id=info.def_id,
+          name=info.mir_name,
+          kind=ProtoDef(fields=tuple(field_defs), parent=parent_def_id),
+        )
+      else:
+        self._type_defs[info.def_id] = MirTypeDef(
+          id=info.def_id,
+          name=info.mir_name,
+          kind=StructDef(fields=tuple(field_defs)),
+        )
 
   def _update_struct_def(
     self,
@@ -328,8 +362,22 @@ class _MirStructsLoweringMixin:
     parent_destructors: tuple[FuncId, ...] | None = None,
     has_diamond_destructor: bool | None = None,
   ) -> None:
-    """Rebuilds a `StructDef` entry with updated hook/destructor metadata."""
+    """Rebuilds a `StructDef`/`ProtoDef` entry with updated hook metadata."""
     td = self._type_defs[def_id]
+    if isinstance(td.kind, ProtoDef):
+      self._type_defs[def_id] = MirTypeDef(
+        id=td.id,
+        name=td.name,
+        kind=ProtoDef(
+          fields=td.kind.fields,
+          parent=td.kind.parent,
+          destructor=(
+            destructor if destructor is not None else td.kind.destructor
+          ),
+          traits=td.kind.traits,
+        ),
+      )
+      return
     if not isinstance(td.kind, StructDef):
       return
     self._type_defs[def_id] = MirTypeDef(
@@ -692,7 +740,20 @@ class _MirStructsLoweringMixin:
       return ConstOperand(BoolConst(False), tid)
     if isinstance(mir_t, StringType):
       return ConstOperand(StringConst(""), tid)
-    if isinstance(mir_t, OptionalType):
+    if isinstance(
+      mir_t,
+      (
+        OptionalType,
+        ArenaType,
+        ProtoType,
+        ArrayType,
+        MapType,
+        RefType,
+        SharedRefType,
+        WeakRefType,
+        FunctionType,
+      ),
+    ):
       return ConstOperand(NoneConst(), tid)
     if isinstance(mir_t, EnumType):
       td = self._type_defs[mir_t.def_id]
@@ -789,6 +850,9 @@ class _MirStructsLoweringMixin:
         op, actual_tid = self._lower_expr(fb, default_expr, expected_tid=ftid)
         op, _ = self._coerce_operand(fb, op, actual_tid, ftid, span)
       ordered_ops.append(op)
+
+    if isinstance(self._interner.get(info.type_id), ProtoType):
+      return self._lower_proto_alloc(fb, expr, info, tuple(ordered_ops), span)
 
     needs_drop = self._type_needs_drop(info.type_id)
     dest_loc = fb.alloc_local(

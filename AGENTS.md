@@ -169,6 +169,10 @@ pipenv run sapphire samples/overview.sp -t lua
 * For major new compiler subsystems or IR contracts, draft and sign off on a
   dedicated design-doc artifact before starting implementation, and break phases
   into commit-sized sub-phases with colocated unit tests in each commit.
+* Split distinct, large follow-on initiatives requiring their own design
+  sign-off (such as separate compiler stages) into dedicated plan artifacts
+  with approach trade-offs rather than bundling them into an active execution
+  roadmap.
 * Whenever a plan includes open questions or design trade-offs, include an
   explicit recommendation and concise rationale for each option rather than
   listing bare choices.

@@ -401,9 +401,16 @@ impl FunctionCodegen<'_> {
             }
             MirType::Array { .. } => ("ptr", "@sp_array_format"),
             MirType::Map { .. } => ("ptr", "@sp_map_format"),
+            MirType::Ref { .. } => ("ptr", "@sp_ref_format"),
+            MirType::SharedRef { .. } => ("ptr", "@sp_shared_format"),
+            MirType::WeakRef { .. } => ("ptr", "@sp_weak_format"),
+            MirType::Proto { .. } => {
+                let sym = self.pool.intern_sp_string("<proto>");
+                return self.store_ssa_to_ptr(&sym, dest_ptr, dest_type_id);
+            }
             other => {
                 return Err(LlvmCodegenError::UnsupportedConstruct(format!(
-                    "FormatValue on {other:?} is not supported in Phase 4B"
+                    "FormatValue on {other:?} is not supported in Phase 5C"
                 )));
             }
         };

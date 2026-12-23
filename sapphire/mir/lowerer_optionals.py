@@ -62,6 +62,7 @@ from .schema import (
   Operand,
   OptionalType,
   PanicTerm,
+  ProtoType,
   StructType,
   SwitchTarget,
   SwitchTerm,
@@ -103,6 +104,35 @@ class _MirOptionalsLoweringMixin:
       rhs_tid: TypeId,
       *,
       want_eq: bool,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _emit_struct_eq(
+      self,
+      fb: _FunctionBuilder,
+      lhs_op: Operand,
+      rhs_op: Operand,
+      struct_tid: TypeId,
+      *,
+      want_eq: bool,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _emit_proto_field_ptr(
+      self,
+      fb: _FunctionBuilder,
+      proto_lv: Lvalue,
+      info: _StructInfo,
+      field_idx: int,
+      *,
+      mutable: bool,
+      span: MirSpan,
+    ) -> tuple[Lvalue, TypeId]: ...
+    def _emit_intrinsic_call(
+      self,
+      fb: _FunctionBuilder,
+      intrinsic_name: str,
+      args: tuple[Operand, ...],
+      ret_tid: TypeId,
+      dest_lvalue: Lvalue | None,
       span: MirSpan,
     ) -> tuple[Operand, TypeId]: ...
     def _coerce_operand(
@@ -492,6 +522,23 @@ class _MirOptionalsLoweringMixin:
         )
       )
       return
+    if inner_tid is not None and isinstance(
+      self._interner.get(inner_tid), StructType
+    ):
+      eq_op, _ = self._emit_struct_eq(
+        fb,
+        lhs_unwrapped,
+        rhs_unwrapped,
+        inner_tid,
+        want_eq=want_eq,
+        span=span,
+      )
+      fb.emit(
+        AssignStmt(
+          lvalue=Lvalue(local=res_loc), rvalue=UseRvalue(eq_op), span=span
+        )
+      )
+      return
     fb.emit(
       AssignStmt(
         lvalue=Lvalue(local=res_loc),
@@ -504,18 +551,24 @@ class _MirOptionalsLoweringMixin:
       )
     )
 
-  def _lower_optional_member_access(
-    self, fb: _FunctionBuilder, expr: MemberAccessNode, span: MirSpan
+  def _lower_optional_member_some(
+    self,
+    fb: _FunctionBuilder,
+    expr: MemberAccessNode,
+    unwrapped_lv: Lvalue,
+    inner_tid: TypeId,
+    inner_mir_t: StructType | ProtoType,
+    span: MirSpan,
   ) -> tuple[Operand, TypeId]:
-    """Lowers optional field chaining `receiver?.field`."""
-    opt_lv, _opt_tid, inner_tid = self._materialize_optional_lvalue(
-      fb, expr.receiver, span
-    )
-    inner_mir_t = self._interner.get(inner_tid)
-    if not isinstance(inner_mir_t, StructType):
-      raise self._error(
-        f"Optional field access '.{expr.member}' requires Optional<Struct>",
-        expr,
+    """Reads `expr.member` from an already-unwrapped Struct or Proto lvalue."""
+    if isinstance(inner_mir_t, ProtoType) and expr.member == "__proto__":
+      return self._emit_intrinsic_call(
+        fb,
+        "ProtoGetParent",
+        (BorrowOperand(unwrapped_lv),),
+        self._interner.intern(OptionalType(inner=inner_tid)),
+        None,
+        span,
       )
     info = self._struct_by_def_id[inner_mir_t.def_id]
     field_idx = info.field_index.get(expr.member)
@@ -524,6 +577,31 @@ class _MirOptionalsLoweringMixin:
         f"Field '{expr.member}' not found on struct '{info.mir_name}'", expr
       )
     field_tid = info.field_types[expr.member]
+    if isinstance(inner_mir_t, ProtoType):
+      field_lv, field_tid = self._emit_proto_field_ptr(
+        fb, unwrapped_lv, info, field_idx, mutable=False, span=span
+      )
+    else:
+      field_lv = Lvalue(
+        local=unwrapped_lv.local,
+        projections=(*unwrapped_lv.projections, FieldProj(index=field_idx)),
+        global_id=unwrapped_lv.global_id,
+      )
+    return CopyOperand(field_lv), field_tid
+
+  def _lower_optional_member_access(
+    self, fb: _FunctionBuilder, expr: MemberAccessNode, span: MirSpan
+  ) -> tuple[Operand, TypeId]:
+    """Lowers optional field chaining `receiver?.field`."""
+    opt_lv, _opt_tid, inner_tid = self._materialize_optional_lvalue(
+      fb, expr.receiver, span
+    )
+    inner_mir_t = self._interner.get(inner_tid)
+    if not isinstance(inner_mir_t, (StructType, ProtoType)):
+      raise self._error(
+        f"Optional field access '.{expr.member}' requires Optional<Struct>",
+        expr,
+      )
     res_tid = self._intern_sema_type(self._ctx.get_type(expr), expr)
     res_needs_drop = self._type_needs_drop(res_tid)
     res_loc = fb.alloc_local(
@@ -538,18 +616,15 @@ class _MirOptionalsLoweringMixin:
     self._emit_tag_branch(fb, opt_lv, some_bb, none_bb, span)
 
     fb.switch_to(some_bb)
-    field_lv = Lvalue(
+    unwrapped_lv = Lvalue(
       local=opt_lv.local,
-      projections=(
-        *opt_lv.projections,
-        UnwrapOptionalProj(),
-        FieldProj(index=field_idx),
-      ),
+      projections=(*opt_lv.projections, UnwrapOptionalProj()),
       global_id=opt_lv.global_id,
     )
-    val_op, _ = self._coerce_operand(
-      fb, CopyOperand(field_lv), field_tid, res_tid, span
+    val_op, field_tid = self._lower_optional_member_some(
+      fb, expr, unwrapped_lv, inner_tid, inner_mir_t, span
     )
+    val_op, _ = self._coerce_operand(fb, val_op, field_tid, res_tid, span)
     fb.emit(
       AssignStmt(
         lvalue=Lvalue(local=res_loc), rvalue=UseRvalue(val_op), span=span
@@ -613,7 +688,7 @@ class _MirOptionalsLoweringMixin:
   ) -> tuple[Operand, TypeId]:
     """Dispatches the inner method call inside the `some` branch of `?.`."""
     inner_mir_t = self._interner.get(inner_tid)
-    if isinstance(inner_mir_t, StructType):
+    if isinstance(inner_mir_t, (StructType, ProtoType)):
       info = self._struct_by_def_id[inner_mir_t.def_id]
       entry = self._resolve_instance_method(info, callee.member, call)
       self_op: Operand = (

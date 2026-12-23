@@ -308,7 +308,7 @@ class TestBenchTranspilersMarkdown(unittest.TestCase):
     with tempfile.TemporaryDirectory() as tmp:
       sp_path = Path(tmp) / "unsupported.sp"
       sp_path.write_text(
-        "proto Foo { var x: int = 1; }\n"
+        "func gen(): Coroutine<int> { yield 1; }\n"
         "func run_bench(): int { return 0; }\n",
         encoding="utf-8",
       )

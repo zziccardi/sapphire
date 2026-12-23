@@ -50,6 +50,7 @@ fn has_interior_mutability_inner(
         MirType::Ref { .. }
         | MirType::SharedRef { .. }
         | MirType::WeakRef { .. }
+        | MirType::Function { .. }
         | MirType::Arena
         | MirType::Proto { .. }
         | MirType::TraitUnion { .. }
@@ -82,9 +83,12 @@ pub(super) fn format_param_signature(
             // cannot be mutated through any alias during the call.
             attrs.push_str(" noalias readonly");
         }
-        attrs.push_str(" noundef nonnull");
-        let _ = write!(attrs, " align {}", layout.align.max(1));
+        attrs.push_str(" noundef");
+        // Zero-sized borrows (e.g. captureless closure environments) may pass
+        // `null`, so only emit `nonnull` / `dereferenceable` when `size > 0`.
         if layout.size > 0 {
+            attrs.push_str(" nonnull");
+            let _ = write!(attrs, " align {}", layout.align.max(1));
             let _ = write!(attrs, " dereferenceable({})", layout.size);
         }
         let _ = write!(attrs, " %arg_{arg_index}");
@@ -114,7 +118,14 @@ fn type_needs_drop_inner(
         return false;
     };
     match mir_type {
-        MirType::String | MirType::Array { .. } | MirType::Map { .. } => true,
+        MirType::String
+        | MirType::Array { .. }
+        | MirType::Map { .. }
+        | MirType::Function { .. }
+        | MirType::Arena
+        | MirType::Ref { .. }
+        | MirType::SharedRef { .. }
+        | MirType::WeakRef { .. } => true,
         MirType::Optional { inner } | MirType::FixedArray { elem: inner, .. } => {
             type_needs_drop_inner(program, *inner, visiting)
         }
@@ -158,7 +169,12 @@ fn type_needs_rc_retain_inner(
         return false;
     };
     match mir_type {
-        MirType::String | MirType::Array { .. } | MirType::Map { .. } => true,
+        MirType::String
+        | MirType::Array { .. }
+        | MirType::Map { .. }
+        | MirType::Function { .. }
+        | MirType::SharedRef { .. }
+        | MirType::WeakRef { .. } => true,
         MirType::Optional { inner } | MirType::FixedArray { elem: inner, .. } => {
             type_needs_rc_retain_inner(program, *inner, visiting)
         }
@@ -283,6 +299,42 @@ impl FunctionCodegen<'_> {
                 self.emit_line(format_args!("  call void @sp_map_release(ptr {handle})"));
                 Ok(())
             }
+            MirType::Function { .. } => {
+                let env_slot = self.next_temp("dfne");
+                let env_ptr = self.next_temp("dfn_env");
+                self.emit_line(format_args!(
+                    "  {env_slot} = getelementptr inbounds {{ ptr, ptr }}, ptr {ptr}, i32 0, i32 1"
+                ));
+                self.emit_line(format_args!("  {env_ptr} = load ptr, ptr {env_slot}"));
+                self.emit_line(format_args!(
+                    "  call void @sp_closure_env_release(ptr {env_ptr})"
+                ));
+                Ok(())
+            }
+            MirType::Arena => {
+                let handle = self.next_temp("darena");
+                self.emit_line(format_args!("  {handle} = load ptr, ptr {ptr}"));
+                self.emit_line(format_args!("  call void @sp_arena_drop(ptr {handle})"));
+                Ok(())
+            }
+            MirType::Ref { .. } => {
+                let handle = self.next_temp("dref");
+                self.emit_line(format_args!("  {handle} = load ptr, ptr {ptr}"));
+                self.emit_line(format_args!("  call void @sp_ref_drop(ptr {handle})"));
+                Ok(())
+            }
+            MirType::SharedRef { .. } => {
+                let handle = self.next_temp("dsref");
+                self.emit_line(format_args!("  {handle} = load ptr, ptr {ptr}"));
+                self.emit_line(format_args!("  call void @sp_shared_release(ptr {handle})"));
+                Ok(())
+            }
+            MirType::WeakRef { .. } => {
+                let handle = self.next_temp("dwref");
+                self.emit_line(format_args!("  {handle} = load ptr, ptr {ptr}"));
+                self.emit_line(format_args!("  call void @sp_weak_release(ptr {handle})"));
+                Ok(())
+            }
             MirType::FixedArray { elem, length } => {
                 self.emit_drop_fixed_array(ptr, type_id, elem, length)
             }
@@ -332,6 +384,36 @@ impl FunctionCodegen<'_> {
                 self.emit_line(format_args!("  {handle} = load ptr, ptr {ptr}"));
                 self.emit_line(format_args!(
                     "  {retained} = call ptr @sp_map_retain(ptr {handle})"
+                ));
+                Ok(())
+            }
+            MirType::Function { .. } => {
+                let env_slot = self.next_temp("rfne");
+                let env_ptr = self.next_temp("rfn_env");
+                self.emit_line(format_args!(
+                    "  {env_slot} = getelementptr inbounds {{ ptr, ptr }}, ptr {ptr}, i32 0, i32 1"
+                ));
+                self.emit_line(format_args!("  {env_ptr} = load ptr, ptr {env_slot}"));
+                self.emit_line(format_args!(
+                    "  call void @sp_closure_env_retain(ptr {env_ptr})"
+                ));
+                Ok(())
+            }
+            MirType::SharedRef { .. } => {
+                let handle = self.next_temp("rsref");
+                let retained = self.next_temp("rsref_ok");
+                self.emit_line(format_args!("  {handle} = load ptr, ptr {ptr}"));
+                self.emit_line(format_args!(
+                    "  {retained} = call ptr @sp_shared_retain(ptr {handle})"
+                ));
+                Ok(())
+            }
+            MirType::WeakRef { .. } => {
+                let handle = self.next_temp("rwref");
+                let retained = self.next_temp("rwref_ok");
+                self.emit_line(format_args!("  {handle} = load ptr, ptr {ptr}"));
+                self.emit_line(format_args!(
+                    "  {retained} = call ptr @sp_weak_retain(ptr {handle})"
                 ));
                 Ok(())
             }

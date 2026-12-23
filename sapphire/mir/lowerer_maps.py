@@ -94,6 +94,12 @@ class _MirMapsLoweringMixin:
     def _try_resolve_lvalue(
       self, fb: _FunctionBuilder, expr: ASTNode
     ) -> tuple[Lvalue, TypeId] | None: ...
+    def _try_resolve_mut_lvalue(
+      self, fb: _FunctionBuilder, expr: ASTNode
+    ) -> tuple[Lvalue, TypeId] | None: ...
+    def _unwrap_smart_ref_lvalue(
+      self, lv: Lvalue, tid: TypeId
+    ) -> tuple[Lvalue, TypeId]: ...
     def _borrow_operand(
       self,
       fb: _FunctionBuilder,
@@ -287,10 +293,10 @@ class _MirMapsLoweringMixin:
       and expr.callee.member == "get"
     ):
       return None
-    resolved = self._try_resolve_lvalue(fb, expr.callee.receiver)
+    resolved = self._try_resolve_mut_lvalue(fb, expr.callee.receiver)
     if resolved is None:
       return None
-    base_lv, base_tid = resolved
+    base_lv, base_tid = self._unwrap_smart_ref_lvalue(*resolved)
     base_t = self._interner.get(base_tid)
 
     if isinstance(base_t, ArrayType):
@@ -442,19 +448,24 @@ class _MirMapsLoweringMixin:
     """Lowers `for [var] x in arr` and `for [var] k, v in map` loops."""
     span = self._span(stmt)
     fb.push_scope()
-    resolved = self._try_resolve_lvalue(fb, stmt.iterable)
+    resolved = (
+      self._try_resolve_mut_lvalue(fb, stmt.iterable)
+      if stmt.is_mutable
+      else self._try_resolve_lvalue(fb, stmt.iterable)
+    )
     if stmt.is_mutable:
       if resolved is None:
         raise self._error("Cannot mutably iterate a temporary collection", stmt)
-      coll_lv, coll_tid = resolved
+      coll_lv, coll_tid = self._unwrap_smart_ref_lvalue(*resolved)
     elif resolved is not None:
-      coll_lv, coll_tid = resolved
+      coll_lv, coll_tid = self._unwrap_smart_ref_lvalue(*resolved)
     else:
       with fb.temp_scope():
         coll_op, coll_tid = self._lower_expr(fb, stmt.iterable)
         coll_lv = self._materialize_temp_local(
           fb, coll_op, coll_tid, span, scope_owned=True
         )
+        coll_lv, coll_tid = self._unwrap_smart_ref_lvalue(coll_lv, coll_tid)
     coll_t = self._interner.get(coll_tid)
     if isinstance(coll_t, (ArrayType, FixedArrayType)):
       self._lower_for_array(fb, stmt, coll_lv, coll_t, span)

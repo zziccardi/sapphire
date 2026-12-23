@@ -62,42 +62,21 @@ pub unsafe extern "C" fn sp_array_reverse(
     }
 }
 
-/// Stable-sorts `*arr_slot` using `desc.cmp_fn` (default ordering).
-///
-/// # Safety
-/// `arr_slot` must point to a live array handle (writable when `in_place` is `true`).
-#[no_mangle]
-pub unsafe extern "C" fn sp_array_sort(
+unsafe fn apply_sort_order(
     arr_slot: *mut *mut SpArrayHeader,
-    reverse: bool,
+    order: &[usize],
     in_place: bool,
 ) -> *mut SpArrayHeader {
-    assert!(!arr_slot.is_null(), "sp_array_sort: null slot");
-    if in_place {
-        // SAFETY: caller guarantees writable `arr_slot`.
-        unsafe { sp_array_ensure_unique(arr_slot) };
-    }
-    // SAFETY: `*arr_slot` is a live `SpArrayHeader`.
+    // SAFETY: caller guarantees `*arr_slot` is a live `SpArrayHeader` and
+    // uniquely owned when `in_place` is `true`.
     let src_hdr = unsafe { &**arr_slot };
     let len = u64_to_usize(src_hdr.len);
     let desc = unsafe { &*src_hdr.desc };
-    let mut order: Vec<usize> = (0..len).collect();
-    order.sort_by(|&a, &b| {
-        // SAFETY: `a` and `b` are valid indices into `src_hdr`.
-        let cmp = unsafe { desc.cmp_elem(elem_ptr_const(src_hdr, a), elem_ptr_const(src_hdr, b)) };
-        let ord = cmp.cmp(&0);
-        if reverse {
-            ord.reverse()
-        } else {
-            ord
-        }
-    });
-
     let stride = desc.stride();
     if in_place {
         if stride > 0 && len > 1 {
             let tmp_buf = alloc_buffer(desc, len);
-            // SAFETY: `tmp_buf` has `len * stride` bytes; moves elements without retain/release.
+            // SAFETY: `tmp_buf` holds `len * stride` bytes; moves elements without retain/release.
             unsafe {
                 for (dst_idx, &src_idx) in order.iter().enumerate() {
                     ptr::copy_nonoverlapping(
@@ -129,6 +108,111 @@ pub unsafe extern "C" fn sp_array_sort(
         }
         out_hdr.len = src_hdr.len;
         out
+    }
+}
+
+/// Stable-sorts `*arr_slot` using `desc.cmp_fn` (default ordering).
+///
+/// # Safety
+/// `arr_slot` must point to a live array handle (writable when `in_place` is `true`).
+#[no_mangle]
+pub unsafe extern "C" fn sp_array_sort(
+    arr_slot: *mut *mut SpArrayHeader,
+    reverse: bool,
+    in_place: bool,
+) -> *mut SpArrayHeader {
+    assert!(!arr_slot.is_null(), "sp_array_sort: null slot");
+    if in_place {
+        // SAFETY: caller guarantees writable `arr_slot`.
+        unsafe { sp_array_ensure_unique(arr_slot) };
+    }
+    // SAFETY: `*arr_slot` is a live `SpArrayHeader`.
+    let src_hdr = unsafe { &**arr_slot };
+    let len = u64_to_usize(src_hdr.len);
+    let desc = unsafe { &*src_hdr.desc };
+    let mut order: Vec<usize> = (0..len).collect();
+    order.sort_by(|&a, &b| {
+        // SAFETY: `a` and `b` are valid indices into `src_hdr`.
+        let cmp = unsafe { desc.cmp_elem(elem_ptr_const(src_hdr, a), elem_ptr_const(src_hdr, b)) };
+        let ord = cmp.cmp(&0);
+        if reverse {
+            ord.reverse()
+        } else {
+            ord
+        }
+    });
+    // SAFETY: `order` is a permutation of `0..len` and `*arr_slot` is valid.
+    unsafe { apply_sort_order(arr_slot, &order, in_place) }
+}
+
+/// Comparator trampoline signature passed to `sp_array_sort_by`.
+pub type SpSortCmpTrampoline =
+    unsafe extern "C" fn(*const u8, *const u8, *const u8, *mut u8) -> i64;
+
+/// Stable-sorts `*arr_slot` using a Sapphire closure comparator trampoline.
+///
+/// # Safety
+/// `arr_slot` must point to a live array handle (writable when `in_place` is `true`),
+/// and `trampoline` must be valid to invoke with `(elem_a, elem_b, fn_ptr, env_ptr)`.
+#[no_mangle]
+pub unsafe extern "C" fn sp_array_sort_by(
+    arr_slot: *mut *mut SpArrayHeader,
+    trampoline: SpSortCmpTrampoline,
+    fn_ptr: *const u8,
+    env_ptr: *mut u8,
+    reverse: bool,
+    in_place: bool,
+) -> *mut SpArrayHeader {
+    assert!(!arr_slot.is_null(), "sp_array_sort_by: null slot");
+    if in_place {
+        // SAFETY: caller guarantees writable `arr_slot`.
+        unsafe { sp_array_ensure_unique(arr_slot) };
+    }
+    // SAFETY: `*arr_slot` is a live `SpArrayHeader`.
+    let src_hdr = unsafe { &**arr_slot };
+    let len = u64_to_usize(src_hdr.len);
+    let mut order: Vec<usize> = (0..len).collect();
+    order.sort_by(|&a, &b| {
+        // SAFETY: `a` and `b` are valid indices into `src_hdr`; `trampoline` is valid.
+        let cmp = unsafe {
+            trampoline(
+                elem_ptr_const(src_hdr, a),
+                elem_ptr_const(src_hdr, b),
+                fn_ptr,
+                env_ptr,
+            )
+        };
+        let ord = cmp.cmp(&0);
+        if reverse {
+            ord.reverse()
+        } else {
+            ord
+        }
+    });
+    // SAFETY: `order` is a permutation of `0..len` and `*arr_slot` is valid.
+    unsafe { apply_sort_order(arr_slot, &order, in_place) }
+}
+
+/// Reverses a fixed-size array buffer in place.
+///
+/// # Safety
+/// `desc` must be valid; `elems` must hold `count` writable initialized elements.
+#[no_mangle]
+pub unsafe extern "C" fn sp_raw_array_reverse(desc: *const SpTypeDesc, elems: *mut u8, count: u64) {
+    assert!(!desc.is_null(), "sp_raw_array_reverse: null desc");
+    let len = u64_to_usize(count);
+    // SAFETY: `desc` is valid and `elems` is writable for `len * stride` bytes.
+    unsafe {
+        let stride = (*desc).stride();
+        if stride > 0 {
+            for idx in 0..(len / 2) {
+                ptr::swap_nonoverlapping(
+                    elems.add(idx * stride),
+                    elems.add((len - 1 - idx) * stride),
+                    stride,
+                );
+            }
+        }
     }
 }
 
@@ -413,5 +497,39 @@ pub unsafe extern "C" fn sp_string_split(
             count,
             false,
         )
+    }
+}
+
+/// Element deep-copy callback invoked by `sp_array_deep_copy`.
+pub type SpCopyElemFn = unsafe extern "C" fn(*const u8, *mut u8);
+
+/// Allocates a new array by invoking `copy_fn(src_elem, dst_elem)` per element.
+///
+/// # Safety
+/// `src` must point to a live `SpArrayHeader` and `copy_fn` must initialize `dst_elem`.
+#[no_mangle]
+pub unsafe extern "C" fn sp_array_deep_copy(
+    src: *const SpArrayHeader,
+    copy_fn: SpCopyElemFn,
+) -> *mut SpArrayHeader {
+    assert!(!src.is_null(), "sp_array_deep_copy: null array");
+    // SAFETY: `src` is a live `SpArrayHeader` with valid `desc`.
+    unsafe {
+        let src_ref = &*src;
+        let len = u64_to_usize(src_ref.len);
+        let dst = sp_array_new(src_ref.desc, src_ref.len);
+        let dst_ref = &mut *dst;
+        let stride = (*src_ref.desc).stride();
+        for idx in 0..len {
+            let src_el = elem_ptr_const(src_ref, idx);
+            let dst_el = if stride == 0 {
+                ptr::NonNull::<u8>::dangling().as_ptr()
+            } else {
+                dst_ref.data.add(idx * stride)
+            };
+            copy_fn(src_el, dst_el);
+        }
+        dst_ref.len = src_ref.len;
+        dst
     }
 }

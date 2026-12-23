@@ -4,10 +4,14 @@
 //! runtime operations are isolated to this crate so every compiler crate
 //! retains `#![forbid(unsafe_code)]`.
 
+pub mod arena;
 pub mod array;
 pub mod array_ops;
+pub mod closure;
 pub mod map;
 pub mod panic;
+pub mod proto;
+pub mod refs;
 pub mod std_fs;
 pub mod std_math;
 pub mod std_os;

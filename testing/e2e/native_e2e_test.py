@@ -227,6 +227,45 @@ PHASE_4_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
   ),
 ]
 
+# Phase 5 unlocked E2E fixtures: closures/HOFs (5A), smart refs (5B), and
+# arenas/protos/deep explicit_copy (5C).
+PHASE_5_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
+  ("closures_test.sp", None),
+  ("collections_hof_and_methods_test.sp", None),
+  (
+    "ergonomics_safety_test.sp",
+    {
+      "test_constant_index_pairwise_mut",
+      "test_escaping_closure_copyable_captures",
+      "test_readonly_global_and_method_with_hof",
+      "test_same_scope_destructorless_arena_order",
+    },
+  ),
+  ("ownership_and_move_test.sp", None),
+  (
+    "heap_smart_refs_test.sp",
+    {
+      "test_unique_ref",
+      "test_shared_ref_cycle_breaking",
+      "test_shared_from_move",
+    },
+  ),
+  ("soundness_interactions_test.sp", None),
+  ("prototypes_inheritance_and_cow_test.sp", None),
+  ("explicit_copy_test.sp", None),
+  ("raii_and_cleanup_test.sp", None),
+  (
+    "prototypes_test.sp",
+    {
+      "test_proto_delegation",
+      "test_proto_shadowing",
+      "test_live_proto_mutation",
+      "test_nested_struct_cow_isolation",
+      "test_proto_static_factory_and_clone",
+    },
+  ),
+]
+
 
 def resolve_native_jobs(jobs: int | None = None) -> int:
   """Resolves parallel worker count for native E2E Clang builds."""
@@ -621,6 +660,17 @@ class NativePhase4E2ETest(unittest.TestCase):
 
   def test_phase_4_e2e_fixtures_match_expectations_at_o0_and_o2(self) -> None:
     _assert_fixtures_match(self, self.native_bin, PHASE_4_E2E_FIXTURES)
+
+
+class NativePhase5E2ETest(unittest.TestCase):
+  native_bin: str = ""
+
+  @classmethod
+  def setUpClass(cls) -> None:
+    cls.native_bin = resolve_native_binary(repo_root=_REPO_ROOT)
+
+  def test_phase_5_e2e_fixtures_match_expectations_at_o0_and_o2(self) -> None:
+    _assert_fixtures_match(self, self.native_bin, PHASE_5_E2E_FIXTURES)
 
 
 class NativeRunnerHelpersTest(unittest.TestCase):

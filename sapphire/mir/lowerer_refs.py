@@ -1,0 +1,288 @@
+"""Heap smart-reference MIR lowering (`Ref<T>`, `SharedRef<T>`, `WeakRef<T>`).
+
+Provides `_MirRefsLoweringMixin` for Phase 5B:
+
+- `Ref(val)` (`@intrinsic(RefInit)`), `SharedRef(val)` / `SharedRef(move r)`
+  (`@intrinsic(SharedRefInit)`).
+- `SharedRef.share()` (`@intrinsic(SharedRefShare)`), `SharedRef.downgrade()`
+  (`@intrinsic(SharedRefDowngrade)`), and `WeakRef.upgrade()`
+  (`@intrinsic(WeakRefUpgrade)`).
+- Transparent auto-deref (`DerefProj`) for field access, indexing, and method
+  dispatch on `Ref<T>` and `SharedRef<T>`.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from sapphire.parser.ast import ASTNode, CallNode, MemberAccessNode
+from sapphire.semantics.types import ArrayType as SemaArrayType
+from sapphire.semantics.types import MapType as SemaMapType
+from sapphire.semantics.types import RefType as SemaRefType
+from sapphire.semantics.types import SharedRefType as SemaSharedRefType
+from sapphire.semantics.types import StructType as SemaStructType
+from sapphire.semantics.types import Type as SemaType
+from sapphire.semantics.types import WeakRefType as SemaWeakRefType
+
+from .lowerer_state import (
+  MirLoweringError,
+  _FuncEntry,
+  _FunctionBuilder,
+  _StructInfo,
+  _TypeInterner,
+)
+from .schema import (
+  BorrowOperand,
+  BorrowVarOperand,
+  DerefProj,
+  Lvalue,
+  MirSpan,
+  Operand,
+  OptionalType,
+  RefType,
+  SharedRefType,
+  TypeId,
+  WeakRefType,
+)
+
+if TYPE_CHECKING:
+  from sapphire.semantics.semantic_context import SemanticContext
+
+
+class _MirRefsLoweringMixin:
+  """Lowers `Ref<T>`, `SharedRef<T>`, and `WeakRef<T>` operations into MIR."""
+
+  if TYPE_CHECKING:
+    _ctx: SemanticContext
+    _interner: _TypeInterner
+
+    def _span(self, node: ASTNode | None) -> MirSpan: ...
+    def _error(
+      self, message: str, node: ASTNode | None = None
+    ) -> MirLoweringError: ...
+    def _intern_sema_type(
+      self, sema_type: SemaType | None, node: ASTNode | None = None
+    ) -> TypeId: ...
+    def _coerce_operand(
+      self,
+      fb: _FunctionBuilder,
+      op: Operand,
+      actual_tid: TypeId,
+      expected_tid: TypeId | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_expr(
+      self,
+      fb: _FunctionBuilder,
+      expr: ASTNode,
+      *,
+      expected_tid: TypeId | None = None,
+    ) -> tuple[Operand, TypeId]: ...
+    def _try_resolve_lvalue(
+      self, fb: _FunctionBuilder, expr: ASTNode
+    ) -> tuple[Lvalue, TypeId] | None: ...
+    def _borrow_expr(
+      self,
+      fb: _FunctionBuilder,
+      expr: ASTNode,
+      *,
+      mutable: bool,
+      span: MirSpan,
+      expected_inner_tid: TypeId | None = None,
+    ) -> Operand: ...
+    def _materialize_temp_local(
+      self,
+      fb: _FunctionBuilder,
+      op: Operand,
+      tid: TypeId,
+      span: MirSpan,
+      *,
+      scope_owned: bool = False,
+    ) -> Lvalue: ...
+    def _emit_intrinsic_call(
+      self,
+      fb: _FunctionBuilder,
+      intrinsic_name: str,
+      args: tuple[Operand, ...],
+      ret_tid: TypeId,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lookup_struct_info(
+      self, sema_struct: SemaStructType, node: ASTNode | None = None
+    ) -> _StructInfo: ...
+    def _resolve_instance_method(
+      self, info: _StructInfo, method_name: str, node: ASTNode
+    ) -> _FuncEntry: ...
+    def _lower_ordered_call_args(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      entry: _FuncEntry,
+      span: MirSpan,
+      *,
+      arg_slot_offset: int = 0,
+    ) -> list[Operand]: ...
+    def _emit_direct_call(
+      self,
+      fb: _FunctionBuilder,
+      entry: _FuncEntry,
+      args: tuple[Operand, ...],
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_array_method_on_lvalue(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      method: str,
+      recv_lv: Lvalue,
+      recv_tid: TypeId,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_map_method_on_lvalue(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      method: str,
+      recv_lv: Lvalue,
+      recv_tid: TypeId,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+
+  def _unwrap_smart_ref_lvalue(
+    self, lv: Lvalue, tid: TypeId
+  ) -> tuple[Lvalue, TypeId]:
+    """Appends `DerefProj()` while *tid* is `RefType` or `SharedRefType`."""
+    cur_lv = lv
+    cur_tid = tid
+    while True:
+      cur_t = self._interner.get(cur_tid)
+      if not isinstance(cur_t, (RefType, SharedRefType)):
+        return cur_lv, cur_tid
+      cur_lv = Lvalue(
+        local=cur_lv.local,
+        projections=(*cur_lv.projections, DerefProj()),
+        global_id=cur_lv.global_id,
+      )
+      cur_tid = cur_t.inner
+
+  def _lower_ref_constructor_call(
+    self,
+    fb: _FunctionBuilder,
+    call: CallNode,
+    callee_name: str,
+    dest_lvalue: Lvalue | None,
+    span: MirSpan,
+  ) -> tuple[Operand, TypeId]:
+    """Lowers `Ref(val)` and `SharedRef(val | move ref)` constructors."""
+    if not call.arguments:
+      raise self._error(f"{callee_name}() expects 1 argument", call)
+    res_tid = self._intern_sema_type(self._ctx.get_type(call), call)
+    res_t = self._interner.get(res_tid)
+    arg_expr = call.arguments[0].expr
+
+    if callee_name == "Ref":
+      assert isinstance(res_t, RefType)
+      val_op, val_tid = self._lower_expr(
+        fb, arg_expr, expected_tid=res_t.inner
+      )
+      val_op, _ = self._coerce_operand(fb, val_op, val_tid, res_t.inner, span)
+      return self._emit_intrinsic_call(
+        fb, "RefInit", (val_op,), res_tid, dest_lvalue, span
+      )
+
+    assert isinstance(res_t, SharedRefType)
+    arg_sema = self._ctx.get_type(arg_expr)
+    expected_arg_tid = (
+      self._interner.intern(RefType(inner=res_t.inner))
+      if isinstance(arg_sema, SemaRefType)
+      else res_t.inner
+    )
+    val_op, val_tid = self._lower_expr(
+      fb, arg_expr, expected_tid=expected_arg_tid
+    )
+    val_op, _ = self._coerce_operand(
+      fb, val_op, val_tid, expected_arg_tid, span
+    )
+    return self._emit_intrinsic_call(
+      fb, "SharedRefInit", (val_op,), res_tid, dest_lvalue, span
+    )
+
+  def _lower_smart_ref_member_call(
+    self,
+    fb: _FunctionBuilder,
+    call: CallNode,
+    callee: MemberAccessNode,
+    recv_t: SemaRefType | SemaSharedRefType | SemaWeakRefType,
+    dest_lvalue: Lvalue | None,
+    span: MirSpan,
+  ) -> tuple[Operand, TypeId]:
+    """Lowers `.share()`, `.downgrade()`, `.upgrade()`, and auto-deref calls."""
+    method = callee.member
+    if isinstance(recv_t, SemaWeakRefType):
+      if method != "upgrade":
+        raise self._error(f"WeakRef.{method}() is not supported", call)
+      recv_b = self._borrow_expr(fb, callee.receiver, mutable=False, span=span)
+      inner_tid = self._intern_sema_type(recv_t.inner_type, call)
+      opt_shared = self._interner.intern(
+        OptionalType(inner=self._interner.intern(SharedRefType(inner=inner_tid)))
+      )
+      return self._emit_intrinsic_call(
+        fb, "WeakRefUpgrade", (recv_b,), opt_shared, dest_lvalue, span
+      )
+
+    if isinstance(recv_t, SemaSharedRefType):
+      inner_tid = self._intern_sema_type(recv_t.inner_type, call)
+      if method == "share":
+        recv_b = self._borrow_expr(
+          fb, callee.receiver, mutable=False, span=span
+        )
+        shared_tid = self._interner.intern(SharedRefType(inner=inner_tid))
+        return self._emit_intrinsic_call(
+          fb, "SharedRefShare", (recv_b,), shared_tid, dest_lvalue, span
+        )
+      if method == "downgrade":
+        recv_b = self._borrow_expr(
+          fb, callee.receiver, mutable=False, span=span
+        )
+        weak_tid = self._interner.intern(WeakRefType(inner=inner_tid))
+        return self._emit_intrinsic_call(
+          fb, "SharedRefDowngrade", (recv_b,), weak_tid, dest_lvalue, span
+        )
+
+    # Auto-deref method call on `Ref<T>` or `SharedRef<T>` pointee.
+    resolved = self._try_resolve_lvalue(fb, callee.receiver)
+    if resolved is not None:
+      base_lv, base_tid = resolved
+    else:
+      recv_op, base_tid = self._lower_expr(fb, callee.receiver)
+      base_lv = self._materialize_temp_local(fb, recv_op, base_tid, span)
+    deref_lv, inner_tid = self._unwrap_smart_ref_lvalue(base_lv, base_tid)
+
+    inner_sema = recv_t.inner_type
+    if isinstance(inner_sema, SemaStructType):
+      info = self._lookup_struct_info(inner_sema, call)
+      entry = self._resolve_instance_method(info, method, call)
+      self_op: Operand = (
+        BorrowVarOperand(deref_lv)
+        if entry.self_mutable
+        else BorrowOperand(deref_lv)
+      )
+      args = self._lower_ordered_call_args(fb, call, entry, span)
+      return self._emit_direct_call(
+        fb, entry, (self_op, *args), dest_lvalue, span
+      )
+    if isinstance(inner_sema, SemaArrayType):
+      return self._lower_array_method_on_lvalue(
+        fb, call, method, deref_lv, inner_tid, dest_lvalue, span
+      )
+    if isinstance(inner_sema, SemaMapType):
+      return self._lower_map_method_on_lvalue(
+        fb, call, method, deref_lv, inner_tid, dest_lvalue, span
+      )
+    raise self._error(
+      f"Auto-deref method '.{method}()' on '{recv_t}' is not supported", call
+    )

@@ -41,6 +41,7 @@ from sapphire.parser.gen.SapphireParser import SapphireParser
 from sapphire.semantics.semantic_context import SemanticContext
 from sapphire.semantics.symbol_table import VariableSymbol
 from sapphire.semantics.type_checker import SemanticError, TypeChecker
+from sapphire.semantics.types import ArenaType as SemaArenaType
 from sapphire.semantics.types import ArrayType as SemaArrayType
 from sapphire.semantics.types import EnumType as SemaEnumType
 from sapphire.semantics.types import FunctionType as SemaFunctionType
@@ -49,16 +50,22 @@ from sapphire.semantics.types import MultiReturnType as SemaMultiReturnType
 from sapphire.semantics.types import NoneType as SemaNoneType
 from sapphire.semantics.types import OptionalType as SemaOptionalType
 from sapphire.semantics.types import PrimitiveType as SemaPrimitiveType
+from sapphire.semantics.types import RefType as SemaRefType
+from sapphire.semantics.types import SharedRefType as SemaSharedRefType
 from sapphire.semantics.types import StringType as SemaStringType
 from sapphire.semantics.types import StructType as SemaStructType
 from sapphire.semantics.types import Type as SemaType
+from sapphire.semantics.types import WeakRefType as SemaWeakRefType
 
+from .lowerer_arenas import _MirArenasLoweringMixin
 from .lowerer_calls import _MirCallsLoweringMixin
+from .lowerer_closures import _MirClosuresLoweringMixin
 from .lowerer_collections import _MirCollectionsLoweringMixin
 from .lowerer_expr import _MirExprLoweringMixin
 from .lowerer_maps import _MirMapsLoweringMixin
 from .lowerer_match import _MirMatchLoweringMixin
 from .lowerer_optionals import _MirOptionalsLoweringMixin
+from .lowerer_refs import _MirRefsLoweringMixin
 from .lowerer_state import (
   MirLoweringError,
   _collect_ast_names,
@@ -75,6 +82,7 @@ from .lowerer_strings import _MirStringsLoweringMixin
 from .lowerer_structs import _is_stdlib_file, _MirStructsLoweringMixin, _qualify
 from .schema import (
   AggregateRvalue,
+  ArenaType,
   ArrayType,
   AssignStmt,
   BorrowType,
@@ -108,7 +116,9 @@ from .schema import (
   Operand,
   OptionalAggregate,
   OptionalType,
+  RefType,
   ReturnTerm,
+  SharedRefType,
   StringConst,
   StringType,
   StructDef,
@@ -118,6 +128,7 @@ from .schema import (
   TypeId,
   UnreachableTerm,
   VoidType,
+  WeakRefType,
 )
 
 
@@ -130,6 +141,8 @@ def _collect_sema_type_names(sema_type: SemaType | None, out: set[str]) -> None:
         _collect_sema_type_names(parent, out)
   elif isinstance(sema_type, SemaOptionalType):
     _collect_sema_type_names(sema_type.base_type, out)
+  elif isinstance(sema_type, (SemaRefType, SemaSharedRefType, SemaWeakRefType)):
+    _collect_sema_type_names(sema_type.inner_type, out)
   elif isinstance(sema_type, SemaArrayType):
     _collect_sema_type_names(sema_type.element_type, out)
   elif isinstance(sema_type, SemaMapType):
@@ -160,6 +173,9 @@ def _collect_ctx_type_names(
 class _MirLowerer(
   _MirStructsLoweringMixin,
   _MirCallsLoweringMixin,
+  _MirClosuresLoweringMixin,
+  _MirRefsLoweringMixin,
+  _MirArenasLoweringMixin,
   _MirCollectionsLoweringMixin,
   _MirMapsLoweringMixin,
   _MirStdlibLoweringMixin,
@@ -206,6 +222,7 @@ class _MirLowerer(
     self._runtime_global_inits: list[tuple[GlobalId, TypeId, ASTNode, str]] = []
     self._func_entries: list[_FuncEntry] = []
     self._func_by_key: dict[tuple[str, str], _FuncEntry] = {}
+    self._closure_counter: int = 0
 
   def _init_module_sessions(
     self,
@@ -316,6 +333,17 @@ class _MirLowerer(
       worklist.extend(ref for ref in refs if ref not in reachable)
     return reachable
 
+  def _intern_primitive_type(self, name: str) -> TypeId | None:
+    """Maps a primitive semantic type name to its interned `TypeId`."""
+    prim_map = {
+      "int": self._interner.int_id,
+      "float": self._interner.float_id,
+      "bool": self._interner.bool_id,
+      "void": self._interner.void_id,
+      "none": self._interner.void_id,
+    }
+    return prim_map.get(name)
+
   @override
   def _intern_sema_type(
     self, sema_type: SemaType | None, node: ASTNode | None = None
@@ -323,14 +351,9 @@ class _MirLowerer(
     if sema_type is None or isinstance(sema_type, SemaNoneType):
       return self._interner.void_id
     if isinstance(sema_type, SemaPrimitiveType):
-      if sema_type.name == "int":
-        return self._interner.int_id
-      if sema_type.name == "float":
-        return self._interner.float_id
-      if sema_type.name == "bool":
-        return self._interner.bool_id
-      if sema_type.name in ("void", "none"):
-        return self._interner.void_id
+      prim_tid = self._intern_primitive_type(sema_type.name)
+      if prim_tid is not None:
+        return prim_tid
     if isinstance(sema_type, SemaStringType):
       return self._interner.string_id()
     if isinstance(sema_type, SemaEnumType):
@@ -354,19 +377,24 @@ class _MirLowerer(
     if isinstance(sema_type, SemaOptionalType):
       inner_tid = self._intern_sema_type(sema_type.base_type, node)
       return self._interner.intern(OptionalType(inner=inner_tid))
+    if isinstance(sema_type, SemaRefType):
+      inner_tid = self._intern_sema_type(sema_type.inner_type, node)
+      return self._interner.intern(RefType(inner=inner_tid))
+    if isinstance(sema_type, SemaSharedRefType):
+      inner_tid = self._intern_sema_type(sema_type.inner_type, node)
+      return self._interner.intern(SharedRefType(inner=inner_tid))
+    if isinstance(sema_type, SemaArenaType):
+      return self._interner.intern(ArenaType())
+    if isinstance(sema_type, SemaWeakRefType):
+      inner_tid = self._intern_sema_type(sema_type.inner_type, node)
+      return self._interner.intern(WeakRefType(inner=inner_tid))
     if isinstance(sema_type, SemaMultiReturnType):
       sub_ids = tuple(
         self._intern_sema_type(sub, node) for sub in sema_type.types
       )
       return self._interner.intern(MultiReturnType(types=sub_ids))
     if isinstance(sema_type, SemaFunctionType):
-      param_ids = tuple(
-        self._intern_sema_type(p, node) for p in sema_type.param_types
-      )
-      ret_id = self._intern_sema_type(sema_type.return_type, node)
-      return self._interner.intern(
-        FunctionType(params=param_ids, return_type=ret_id)
-      )
+      return self._intern_function_type(sema_type, node)
     raise self._error(
       f"Type '{sema_type}' is not supported in Phase 4A MIR lowering", node
     )
@@ -549,7 +577,19 @@ class _MirLowerer(
       return False
     seen.add(tid)
     mir_t = self._interner.get(tid)
-    if isinstance(mir_t, (StringType, ArrayType, MapType)):
+    if isinstance(
+      mir_t,
+      (
+        StringType,
+        ArrayType,
+        MapType,
+        FunctionType,
+        RefType,
+        SharedRefType,
+        WeakRefType,
+        ArenaType,
+      ),
+    ):
       return True
     if isinstance(mir_t, OptionalType):
       return self._type_needs_drop_seen(mir_t.inner, seen)
@@ -699,7 +739,11 @@ class _MirLowerer(
     lowered_functions: list[MirFunction] = []
     idx = 0
     while idx < len(self._func_entries):
-      lowered_functions.append(self._lower_function(self._func_entries[idx]))
+      entry = self._func_entries[idx]
+      if entry.prebuilt_fn is not None:
+        lowered_functions.append(entry.prebuilt_fn)
+      else:
+        lowered_functions.append(self._lower_function(entry))
       idx += 1
 
     init_globals_fid: FuncId | None = None

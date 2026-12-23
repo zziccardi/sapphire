@@ -29,6 +29,13 @@ impl FunctionCodegen<'_> {
                 ..
             } => self.emit_direct_call(*func_id, args, dest, *next_block),
             Terminator::Call {
+                callee: Callee::Indirect { operand },
+                args,
+                dest,
+                next_block,
+                ..
+            } => self.emit_indirect_call(operand, args, dest, *next_block),
+            Terminator::Call {
                 callee: Callee::Intrinsic { name },
                 args,
                 dest,
@@ -150,6 +157,12 @@ impl FunctionCodegen<'_> {
             return Ok(());
         }
         if self.try_emit_collection_intrinsic(name, args, dest, next_block)? {
+            return Ok(());
+        }
+        if self.try_emit_ref_intrinsic(name, args, dest, next_block)? {
+            return Ok(());
+        }
+        if self.try_emit_arena_or_proto_intrinsic(name, args, dest, next_block)? {
             return Ok(());
         }
         if self.try_emit_stdlib_intrinsic(name, args, dest, next_block)? {

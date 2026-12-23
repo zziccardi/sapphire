@@ -218,9 +218,16 @@ pub(crate) fn llvm_ssa_type(
         MirType::Float => Ok("double".to_string()),
         MirType::Bool => Ok("i1".to_string()),
         MirType::Void => Ok("void".to_string()),
-        MirType::String | MirType::Array { .. } | MirType::Map { .. } | MirType::Borrow { .. } => {
-            Ok("ptr".to_string())
-        }
+        MirType::String
+        | MirType::Array { .. }
+        | MirType::Map { .. }
+        | MirType::Arena
+        | MirType::Proto { .. }
+        | MirType::Ref { .. }
+        | MirType::SharedRef { .. }
+        | MirType::WeakRef { .. }
+        | MirType::Borrow { .. } => Ok("ptr".to_string()),
+        MirType::Function { .. } => Ok("{ ptr, ptr }".to_string()),
         MirType::FixedArray { elem, length } => {
             let elem_mem_type = llvm_mem_type(program, *elem)?;
             Ok(format!("[{length} x {elem_mem_type}]"))
@@ -481,6 +488,50 @@ fn emit_type_desc_runtime_decls(out: &mut String) {
         "declare void @sp_td_map_release(ptr)\n",
         "declare i1 @sp_td_map_eq(ptr, ptr)\n",
         "declare ptr @sp_td_map_fmt(ptr)\n",
+        "declare ptr @sp_closure_env_alloc(ptr, ptr)\n",
+        "declare ptr @sp_closure_env_data(ptr)\n",
+        "declare void @sp_closure_env_retain(ptr)\n",
+        "declare void @sp_closure_env_release(ptr)\n",
+        "declare void @sp_td_closure_retain(ptr)\n",
+        "declare void @sp_td_closure_release(ptr)\n",
+        "declare ptr @sp_td_closure_fmt(ptr)\n",
+        "declare ptr @sp_ref_init(ptr, ptr)\n",
+        "declare ptr @sp_ref_data(ptr)\n",
+        "declare ptr @sp_ref_copy(ptr)\n",
+        "declare void @sp_ref_drop(ptr)\n",
+        "declare ptr @sp_ref_format(ptr)\n",
+        "declare ptr @sp_shared_init(ptr, ptr)\n",
+        "declare ptr @sp_shared_from_ref(ptr)\n",
+        "declare ptr @sp_shared_data(ptr)\n",
+        "declare ptr @sp_shared_retain(ptr)\n",
+        "declare void @sp_shared_release(ptr)\n",
+        "declare ptr @sp_shared_downgrade(ptr)\n",
+        "declare ptr @sp_shared_format(ptr)\n",
+        "declare ptr @sp_weak_retain(ptr)\n",
+        "declare void @sp_weak_release(ptr)\n",
+        "declare ptr @sp_weak_upgrade(ptr)\n",
+        "declare ptr @sp_weak_format(ptr)\n",
+        "declare void @sp_td_ref_release(ptr)\n",
+        "declare ptr @sp_td_ref_fmt(ptr)\n",
+        "declare void @sp_td_shared_retain(ptr)\n",
+        "declare void @sp_td_shared_release(ptr)\n",
+        "declare ptr @sp_td_shared_fmt(ptr)\n",
+        "declare void @sp_td_weak_retain(ptr)\n",
+        "declare void @sp_td_weak_release(ptr)\n",
+        "declare ptr @sp_td_weak_fmt(ptr)\n",
+        "declare ptr @sp_arena_init()\n",
+        "declare ptr @sp_arena_alloc(ptr, i64, i64)\n",
+        "declare void @sp_arena_register_dtor(ptr, ptr, ptr)\n",
+        "declare void @sp_arena_reset(ptr)\n",
+        "declare void @sp_arena_drop(ptr)\n",
+        "declare ptr @sp_proto_alloc(ptr, ptr, ptr)\n",
+        "declare ptr @sp_proto_clone(ptr, ptr)\n",
+        "declare ptr @sp_proto_get_parent(ptr)\n",
+        "declare ptr @sp_proto_field_ptr_const(ptr, i32)\n",
+        "declare ptr @sp_proto_field_ptr_mut(ptr, i32)\n",
+        "declare void @sp_proto_set_field(ptr, i32, ptr)\n",
+        "declare i1 @sp_td_proto_eq(ptr, ptr)\n",
+        "declare ptr @sp_td_proto_fmt(ptr)\n",
     ));
 }
 
@@ -510,11 +561,14 @@ fn emit_array_runtime_decls(out: &mut String) {
         "declare ptr @sp_array_slice(ptr, i64, i1, i64)\n",
         "declare ptr @sp_array_reverse(ptr, i1)\n",
         "declare ptr @sp_array_sort(ptr, i1, i1)\n",
+        "declare ptr @sp_array_sort_by(ptr, ptr, ptr, ptr, i1, i1)\n",
+        "declare ptr @sp_array_deep_copy(ptr, ptr)\n",
         "declare ptr @sp_array_join(ptr, i1, ptr)\n",
         "declare ptr @sp_array_format(ptr)\n",
         "declare i1 @sp_array_eq(ptr, ptr)\n",
         "declare i1 @sp_raw_array_contains(ptr, ptr, i64, ptr)\n",
         "declare void @sp_raw_array_swap(ptr, ptr, i64, i64, i64)\n",
+        "declare void @sp_raw_array_reverse(ptr, ptr, i64)\n",
         "declare ptr @sp_raw_array_slice(ptr, ptr, i64, i64, i1, i64)\n",
         "declare ptr @sp_raw_array_join(ptr, ptr, i64, i1, ptr)\n",
         "declare ptr @sp_raw_array_format(ptr, ptr, i64)\n",

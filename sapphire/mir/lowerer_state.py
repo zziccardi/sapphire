@@ -30,6 +30,7 @@ from .schema import (
   BasicBlock,
   BlockId,
   BoolType,
+  ClosureFunc,
   DestructorFunc,
   EndLocalStmt,
   FloatType,
@@ -148,6 +149,7 @@ class _FuncEntry:
   is_test: bool = False
   is_destructor: bool = False
   dtor_owner_def_id: TypeDefId | None = None
+  prebuilt_fn: MirFunction | None = None
 
 
 @dataclass(slots=True)
@@ -179,7 +181,7 @@ class _FunctionBuilder:
     *,
     func_id: FuncId,
     name: str,
-    kind: NormalFunc | TestFunc | DestructorFunc,
+    kind: NormalFunc | TestFunc | DestructorFunc | ClosureFunc,
     return_type: TypeId,
     span: MirSpan,
   ) -> None:
@@ -204,6 +206,9 @@ class _FunctionBuilder:
     self.scope_owned: list[list[LocalId]] = [[]]
     self.temp_scopes: list[list[LocalId]] = []
     self.type_aliases: set[str] = set()
+    # Maps captured outer names inside a `ClosureFunc` to
+    # `(field_idx, field_tid, is_borrow)`.
+    self.captured_env_fields: dict[str, tuple[int, TypeId, bool]] = {}
     # (continue_bb, break_bb, enclosing_scope_depth, enclosing_temp_depth)
     self.loop_stack: list[tuple[BlockId, BlockId, int, int]] = []
     self.match_stack: list[_MatchYieldTarget] = []

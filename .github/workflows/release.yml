@@ -206,6 +206,7 @@ jobs:
           pipenv run python tools/diff_compiler.py --phase 2
           pipenv run python tools/diff_compiler.py --phase 3
           pipenv run python tools/diff_compiler.py --phase 4
+          pipenv run python tools/diff_compiler.py --phase 5
 
       - name: Build Python sdist and wheel
         run: python -m build

@@ -54,6 +54,56 @@ pub(crate) fn lookup_struct_def(
     Ok(type_def)
 }
 
+/// Looks up a `TypeDefKind::Proto` entry by `def_id`.
+pub(crate) fn lookup_proto_def(
+    program: &MirProgram,
+    def_id: TypeDefId,
+) -> Result<&MirTypeDef, LlvmCodegenError> {
+    let type_def = program
+        .type_defs
+        .iter()
+        .find(|entry| entry.id == def_id)
+        .ok_or_else(|| {
+            LlvmCodegenError::InvalidMirRef(format!("invalid proto TypeDefId {def_id}"))
+        })?;
+    if !matches!(type_def.kind, TypeDefKind::Proto { .. }) {
+        return Err(LlvmCodegenError::InvalidMirRef(format!(
+            "TypeDefId {def_id} ('{}') is not a Proto",
+            type_def.name
+        )));
+    }
+    Ok(type_def)
+}
+
+/// Computes the C-ABI payload layout and per-field byte offsets for `Proto` `def_id`.
+pub(crate) fn compute_proto_payload_layout(
+    program: &MirProgram,
+    def_id: TypeDefId,
+) -> Result<(TypeLayout, Vec<(u64, TypeId)>), LlvmCodegenError> {
+    let type_def = lookup_proto_def(program, def_id)?;
+    let TypeDefKind::Proto { fields, .. } = &type_def.kind else {
+        unreachable!();
+    };
+    let mut offset = 0_u64;
+    let mut max_align = 1_u64;
+    let mut field_offsets = Vec::with_capacity(fields.len());
+    for field in fields {
+        let field_layout = compute_type_layout(program, field.type_id)?;
+        let field_align = field_layout.align.max(1);
+        let field_offset = align_up(offset, field_align);
+        field_offsets.push((field_offset, field.type_id));
+        offset = field_offset + field_layout.size;
+        max_align = max_align.max(field_align);
+    }
+    Ok((
+        TypeLayout {
+            size: align_up(offset, max_align),
+            align: max_align,
+        },
+        field_offsets,
+    ))
+}
+
 /// Computes the C-ABI size and alignment of `type_id` in memory.
 ///
 /// # Errors
@@ -75,9 +125,15 @@ pub fn compute_type_layout(
         | MirType::Array { .. }
         | MirType::Map { .. }
         | MirType::Enum { .. }
+        | MirType::Arena
+        | MirType::Proto { .. }
+        | MirType::Ref { .. }
+        | MirType::SharedRef { .. }
+        | MirType::WeakRef { .. }
         | MirType::Borrow { .. } => Ok(TypeLayout { size: 8, align: 8 }),
         MirType::Bool => Ok(TypeLayout { size: 1, align: 1 }),
         MirType::Void => Ok(TypeLayout { size: 0, align: 1 }),
+        MirType::Function { .. } => Ok(TypeLayout { size: 16, align: 8 }),
         MirType::FixedArray { elem, length } => {
             let elem_layout = compute_type_layout(program, *elem)?;
             let count = u64::try_from(*length).map_err(|_| {
@@ -107,7 +163,7 @@ pub fn compute_type_layout(
         }
         MirType::MultiReturn { types } => compute_sequential_layout(program, types),
         other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
-            "Layout for MIR type {other:?} is not supported in Phase 2"
+            "Layout for MIR type {other:?} is not supported in Phase 5C"
         ))),
     }
 }
