@@ -23,6 +23,7 @@ import sys
 import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Literal
 
 REPO_ROOT = str(Path(__file__).resolve().parent.parent.parent)
 if REPO_ROOT not in sys.path:
@@ -769,6 +770,8 @@ def run_suite(
   runs: int,
   name_filter: str | None,
   collect_traces: bool,
+  *,
+  native_profile: Literal["debug", "release"] = "release",
 ) -> dict[str, dict[str, TargetResult]]:
   """Compiles and executes selected benchmarks, returning measured results."""
   luajit_bin = (
@@ -782,7 +785,9 @@ def run_suite(
   if "native" in targets:
     from tools.diff_compiler import resolve_native_binary
 
-    native_bin = resolve_native_binary(repo_root=REPO_ROOT)
+    native_bin = resolve_native_binary(
+      repo_root=REPO_ROOT, profile=native_profile
+    )
 
   results: dict[str, dict[str, TargetResult]] = {}
   with tempfile.TemporaryDirectory(prefix="sapphire_perf_") as tmp_dir:
@@ -829,10 +834,13 @@ def _format_speedup(
 def _print_native_report(
   results: dict[str, dict[str, TargetResult]],
   baseline: dict[str, dict[str, dict[str, object]]] | None,
+  *,
+  native_profile: str = "release",
 ) -> None:
+  nat_col = f"Native ({native_profile}, ms)"
   header = (
     f"{'Benchmark':<25} | {'Py (ms)':>12} | {'LuaJIT (ms)':>12} | "
-    f"{'Native (ms)':>12} | {'vs Py':>9} | {'vs Lua':>9}"
+    f"{nat_col:>20} | {'vs Py':>9} | {'vs Lua':>9}"
   )
   print(header)
   print("-" * len(header))
@@ -848,16 +856,18 @@ def _print_native_report(
     vs_lua = _format_speedup(lua_res, nat_res)
     print(
       f"{name:<25} | {py_s:>12} | {lua_s:>12} | "
-      f"{nat_s:>12} | {vs_py:>9} | {vs_lua:>9}"
+      f"{nat_s:>20} | {vs_py:>9} | {vs_lua:>9}"
     )
 
 
 def _print_report(
   results: dict[str, dict[str, TargetResult]],
   baseline: dict[str, dict[str, dict[str, object]]] | None,
+  *,
+  native_profile: str = "release",
 ) -> None:
   if any("native" in per for per in results.values()):
-    _print_native_report(results, baseline)
+    _print_native_report(results, baseline, native_profile=native_profile)
     return
 
   header = (
@@ -891,9 +901,12 @@ def _print_report(
 def _format_native_markdown_report(
   results: dict[str, dict[str, TargetResult]],
   baseline: dict[str, dict[str, dict[str, object]]] | None = None,
+  *,
+  native_profile: str = "release",
 ) -> str:
   lines = [
-    "| Benchmark | CPython (ms) | LuaJIT (ms) | Native -O2 (ms) | "
+    f"| Benchmark | CPython (ms) | LuaJIT (ms) | "
+    f"Native -O2 ({native_profile}, ms) | "
     "Native vs Py | Native vs LuaJIT |",
     "| :--- | ---: | ---: | ---: | ---: | ---: |",
   ]
@@ -916,10 +929,14 @@ def _format_native_markdown_report(
 def _format_markdown_report(
   results: dict[str, dict[str, TargetResult]],
   baseline: dict[str, dict[str, dict[str, object]]] | None = None,
+  *,
+  native_profile: str = "release",
 ) -> str:
   """Render benchmark results as a GitHub-flavored Markdown table."""
   if any("native" in per for per in results.values()):
-    return _format_native_markdown_report(results, baseline)
+    return _format_native_markdown_report(
+      results, baseline, native_profile=native_profile
+    )
 
   lines = [
     "| Benchmark | CPython (ms) | LuaJIT (ms) | Speedup | "
@@ -989,6 +1006,15 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     help="Skip luajit -jv trace abort collection.",
   )
   parser.add_argument(
+    "--native-profile",
+    choices=("release", "debug"),
+    default="release",
+    help=(
+      "Cargo build profile for sapphire-native and libsapphire_runtime.a "
+      "(default: release)."
+    ),
+  )
+  parser.add_argument(
     "--save-baseline",
     default=None,
     help="Write JSON results to this file path.",
@@ -1031,6 +1057,7 @@ def main(argv: list[str] | None = None) -> int:
     runs=args.runs,
     name_filter=args.name_filter,
     collect_traces=not args.no_trace,
+    native_profile=args.native_profile,
   )
   payload = _serialize_results(results)
 
@@ -1041,9 +1068,13 @@ def main(argv: list[str] | None = None) -> int:
   if args.json:
     print(json.dumps(payload, indent=2))
   elif args.markdown:
-    print(_format_markdown_report(results, baseline))
+    print(
+      _format_markdown_report(
+        results, baseline, native_profile=args.native_profile
+      )
+    )
   else:
-    _print_report(results, baseline)
+    _print_report(results, baseline, native_profile=args.native_profile)
   return 0
 
 

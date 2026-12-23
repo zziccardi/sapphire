@@ -137,6 +137,7 @@ class TestBenchTranspilersMarkdown(unittest.TestCase):
         runs=1,
         name_filter="struct",
         collect_traces=False,
+        native_profile="release",
       )
       parsed = json.loads(buf_json.getvalue())
       self.assertIn("struct_literal_init", parsed)
@@ -228,14 +229,14 @@ class TestBenchTranspilersMarkdown(unittest.TestCase):
       code_lines=40,
     )
     md = bt._format_markdown_report(sample)
-    self.assertIn("Native -O2 (ms)", md)
+    self.assertIn("Native -O2 (release, ms)", md)
     self.assertIn("200.0x", md)
     self.assertIn("12.5x", md)
 
     buf = io.StringIO()
     with redirect_stdout(buf):
-      bt._print_report(sample, baseline=None)
-    self.assertIn("Native (ms)", buf.getvalue())
+      bt._print_report(sample, baseline=None, native_profile="debug")
+    self.assertIn("Native (debug, ms)", buf.getvalue())
 
     with patch.object(bt, "run_suite", return_value=sample) as mock_suite:
       buf_cli = io.StringIO()
@@ -249,21 +250,48 @@ class TestBenchTranspilersMarkdown(unittest.TestCase):
       runs=1,
       name_filter=None,
       collect_traces=True,
+      native_profile="release",
     )
 
-    # Real end-to-end Python vs Lua vs Native parity on Phase 2 workloads.
+    # Real end-to-end Python vs Lua vs Native parity on Phase 2 workloads
+    # (uses debug profile in unit tests so CI avoids a release Rust build).
     for bench_name in ("optionals_struct_chain", "struct_physics_step"):
       res = bt.run_suite(
         targets=["python", "lua", "native"],
         runs=1,
         name_filter=bench_name,
         collect_traces=False,
+        native_profile="debug",
       )
       self.assertIn("native", res[bench_name])
       self.assertEqual(
         res[bench_name]["python"].checksum,
         res[bench_name]["native"].checksum,
       )
+
+  def test_native_profile_forwarding_to_resolve_native_binary(self):
+    from tools import diff_compiler
+
+    with (
+      patch.object(
+        diff_compiler, "resolve_native_binary", return_value="/fake/native"
+      ) as mock_resolve,
+      patch(
+        "testing.perf.native_bench.run_native_bench",
+        return_value=([0.05], "123", "define i64 @f() { ret i64 0 }\n"),
+      ),
+    ):
+      res = bt.run_suite(
+        targets=["native"],
+        runs=1,
+        name_filter="struct_literal_init",
+        collect_traces=False,
+        native_profile="release",
+      )
+    mock_resolve.assert_called_once_with(
+      repo_root=bt.REPO_ROOT, profile="release"
+    )
+    self.assertIn("struct_literal_init", res)
 
   def test_native_bench_skips_unsupported_and_validates_ir_exports(self):
     import tempfile
