@@ -15,6 +15,8 @@ import os
 import subprocess
 import tempfile
 import unittest
+from collections.abc import Mapping
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any
 
 from sapphire.mir import dumps_mir_json, lower_file, lower_source
@@ -226,43 +228,60 @@ PHASE_4_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
 ]
 
 
-def compile_and_run_native_tests(
+def resolve_native_jobs(jobs: int | None = None) -> int:
+  """Resolves parallel worker count for native E2E Clang builds."""
+  if jobs is not None and jobs > 0:
+    return jobs
+  raw = os.environ.get("SAPPHIRE_NATIVE_JOBS", "").strip()
+  if raw.isdigit() and int(raw) > 0:
+    return int(raw)
+  return min(os.cpu_count() or 4, 8)
+
+
+def build_and_run_mir_json(
   native_bin: str,
+  mir_json: str,
   *,
-  source_path: str | None = None,
-  source_text: str | None = None,
-  only_functions: set[str] | None = None,
   opt_level: str = "2",
   filter_test: str | None = None,
+  env_overrides: Mapping[str, str] | None = None,
+  dump_ll_out: list[str] | None = None,
 ) -> dict[str, Any]:
-  """Compiles a `.sp` file or snippet into a native test binary and runs it."""
-  if source_path is not None:
-    program = lower_file(source_path, only_functions=only_functions)
-  elif source_text is not None:
-    program = lower_source(source_text, only_functions=only_functions)
-  else:
-    raise ValueError("Provide either source_path or source_text")
-
+  """Compiles serialized MIR JSON to a native test binary and runs it."""
   with tempfile.TemporaryDirectory(prefix="sapphire_native_e2e_") as tmpdir:
     mir_path = os.path.join(tmpdir, "module.smir.json")
     bin_path = os.path.join(tmpdir, "test_runner")
+    ll_path = os.path.join(tmpdir, "module.ll")
     with open(mir_path, "w", encoding="utf-8") as fh:
-      fh.write(dumps_mir_json(program))
+      fh.write(mir_json)
+
+    build_cmd = [
+      native_bin,
+      "build",
+      mir_path,
+      "-o",
+      bin_path,
+      "--test",
+      "--opt",
+      opt_level,
+    ]
+    if dump_ll_out is not None:
+      build_cmd.extend(["--emit-ll", ll_path])
+
+    env = None
+    if env_overrides:
+      env = os.environ.copy()
+      env.update(env_overrides)
 
     build_proc = subprocess.run(
-      [
-        native_bin,
-        "build",
-        mir_path,
-        "-o",
-        bin_path,
-        "--test",
-        "--opt",
-        opt_level,
-      ],
+      build_cmd,
       capture_output=True,
       text=True,
+      env=env,
     )
+    if dump_ll_out is not None and os.path.isfile(ll_path):
+      with open(ll_path, encoding="utf-8") as ll_fh:
+        dump_ll_out.append(ll_fh.read())
     if build_proc.returncode != 0:
       raise AssertionError(
         f"sapphire-native build failed (opt={opt_level}):\n"
@@ -272,7 +291,13 @@ def compile_and_run_native_tests(
     cmd = [bin_path]
     if filter_test is not None:
       cmd.append(filter_test)
-    run_proc = subprocess.run(cmd, capture_output=True, text=True)
+    # Run inside tmpdir so parallel std_fs tests never collide on relative files.
+    run_proc = subprocess.run(
+      cmd,
+      capture_output=True,
+      text=True,
+      cwd=tmpdir,
+    )
     if run_proc.returncode != 0:
       raise AssertionError(
         f"Native test binary exited with {run_proc.returncode}:\n"
@@ -281,11 +306,42 @@ def compile_and_run_native_tests(
     return json.loads(run_proc.stdout)
 
 
+def compile_and_run_native_tests(
+  native_bin: str,
+  *,
+  source_path: str | None = None,
+  source_text: str | None = None,
+  only_functions: set[str] | None = None,
+  opt_level: str = "2",
+  filter_test: str | None = None,
+  env_overrides: Mapping[str, str] | None = None,
+  dump_ll_out: list[str] | None = None,
+) -> dict[str, Any]:
+  """Compiles a `.sp` file or snippet into a native test binary and runs it."""
+  if source_path is not None:
+    program = lower_file(source_path, only_functions=only_functions)
+  elif source_text is not None:
+    program = lower_source(source_text, only_functions=only_functions)
+  else:
+    raise ValueError("Provide either source_path or source_text")
+  return build_and_run_mir_json(
+    native_bin,
+    dumps_mir_json(program),
+    opt_level=opt_level,
+    filter_test=filter_test,
+    env_overrides=env_overrides,
+    dump_ll_out=dump_ll_out,
+  )
+
+
 def _assert_fixtures_match(
   test_case: unittest.TestCase,
   native_bin: str,
   fixtures: list[tuple[str, set[str] | None]],
 ) -> None:
+  # Lower each `.sp` file once on the main thread (ImportLoaderMixin caches are
+  # shared), then parallelize Clang `-O0`/`-O2` builds and binary runs.
+  prepared: list[tuple[str, list[str], dict[str, Any], str]] = []
   for filename, only_funcs in fixtures:
     expected_map = EXPECTATIONS[filename]
     target_names = (
@@ -294,15 +350,28 @@ def _assert_fixtures_match(
       else sorted(expected_map.keys())
     )
     sp_path = os.path.join(_E2E_DIR, filename)
+    mir_json = dumps_mir_json(lower_file(sp_path, only_functions=only_funcs))
+    prepared.append((filename, target_names, expected_map, mir_json))
 
-    for opt in ("0", "2"):
-      with test_case.subTest(file=filename, opt=f"-O{opt}"):
-        actual = compile_and_run_native_tests(
+  tasks: list[
+    tuple[str, str, list[str], dict[str, Any], Future[dict[str, Any]]]
+  ] = []
+  max_workers = min(resolve_native_jobs(), max(1, len(prepared) * 2))
+  with ThreadPoolExecutor(max_workers=max_workers) as pool:
+    for filename, target_names, expected_map, mir_json in prepared:
+      for opt in ("0", "2"):
+        fut = pool.submit(
+          build_and_run_mir_json,
           native_bin,
-          source_path=sp_path,
-          only_functions=only_funcs,
+          mir_json,
           opt_level=opt,
         )
+        tasks.append((filename, opt, target_names, expected_map, fut))
+
+    # Assert in deterministic fixture/opt order on the main unittest thread.
+    for filename, opt, target_names, expected_map, fut in tasks:
+      with test_case.subTest(file=filename, opt=f"-O{opt}"):
+        actual = fut.result()
         test_case.assertEqual(sorted(actual.keys()), target_names)
         for fn_name in target_names:
           test_case.assertEqual(
@@ -552,6 +621,79 @@ class NativePhase4E2ETest(unittest.TestCase):
 
   def test_phase_4_e2e_fixtures_match_expectations_at_o0_and_o2(self) -> None:
     _assert_fixtures_match(self, self.native_bin, PHASE_4_E2E_FIXTURES)
+
+
+class NativeRunnerHelpersTest(unittest.TestCase):
+  def test_resolve_native_jobs_respects_arg_and_env(self) -> None:
+    from unittest.mock import patch
+
+    self.assertEqual(resolve_native_jobs(3), 3)
+    with patch.dict(os.environ, {"SAPPHIRE_NATIVE_JOBS": "5"}, clear=False):
+      self.assertEqual(resolve_native_jobs(), 5)
+    with patch.dict(os.environ, {"SAPPHIRE_NATIVE_JOBS": ""}, clear=False):
+      self.assertGreaterEqual(resolve_native_jobs(), 1)
+
+  def test_assert_fixtures_lowers_once_and_runs_isolated_cwd(self) -> None:
+    from unittest.mock import patch
+
+    lower_calls: list[str] = []
+    build_opts: list[str] = []
+
+    def fake_lower(path: str, only_functions=None):
+      lower_calls.append(os.path.basename(path))
+      return object()
+
+    def fake_build(native_bin, mir_json, *, opt_level="2", **kwargs):
+      build_opts.append(opt_level)
+      return dict(EXPECTATIONS["arithmetic_test.sp"])
+
+    with (
+      patch("testing.e2e.native_e2e_test.lower_file", side_effect=fake_lower),
+      patch(
+        "testing.e2e.native_e2e_test.dumps_mir_json", return_value="{}"
+      ),
+      patch(
+        "testing.e2e.native_e2e_test.build_and_run_mir_json",
+        side_effect=fake_build,
+      ),
+    ):
+      _assert_fixtures_match(self, "fake-bin", [("arithmetic_test.sp", None)])
+
+    self.assertEqual(lower_calls, ["arithmetic_test.sp"])
+    self.assertEqual(sorted(build_opts), ["0", "2"])
+
+  def test_build_and_run_mir_json_passes_cwd_env_and_dump_ll(self) -> None:
+    from unittest.mock import patch
+
+    seen_calls: list[tuple[list[str], str | None, dict[str, str] | None]] = []
+
+    def fake_run(cmd, *, capture_output, text, env=None, cwd=None):
+      seen_calls.append((list(cmd), cwd, env))
+      if "--emit-ll" in cmd:
+        ll_idx = cmd.index("--emit-ll") + 1
+        with open(cmd[ll_idx], "w", encoding="utf-8") as fh:
+          fh.write("; fake llvm ir\n")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+      return subprocess.CompletedProcess(cmd, 0, '{"t": 1}', "")
+
+    dumped: list[str] = []
+    with patch("testing.e2e.native_e2e_test.subprocess.run", side_effect=fake_run):
+      res = build_and_run_mir_json(
+        "fake-native",
+        "{}",
+        opt_level="2",
+        env_overrides={"SAPPHIRE_NATIVE_SANITIZERS": "address,undefined"},
+        dump_ll_out=dumped,
+      )
+    self.assertEqual(res, {"t": 1})
+    self.assertEqual(dumped, ["; fake llvm ir\n"])
+    self.assertEqual(len(seen_calls), 2)
+    build_env = seen_calls[0][2]
+    assert build_env is not None
+    self.assertEqual(
+      build_env["SAPPHIRE_NATIVE_SANITIZERS"], "address,undefined"
+    )
+    self.assertIsNotNone(seen_calls[1][1])
 
 
 if __name__ == "__main__":

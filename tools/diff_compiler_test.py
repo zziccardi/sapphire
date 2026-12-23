@@ -66,6 +66,143 @@ class DiffCompilerPhase0Test(unittest.TestCase):
     self.assertTrue(any("Python verifier rejected" in f for f in failures))
     self.assertTrue(any("Rust verifier rejected" in f for f in failures))
 
+  def test_cli_single_fixture_with_func_opt_and_asan(self) -> None:
+    out = io.StringIO()
+    err = io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+      code = diff_compiler.main(
+        [
+          "--fixture",
+          "maps_test.sp",
+          "--func",
+          "test_map_lookup",
+          "--opt",
+          "both",
+          "--asan",
+          "-j",
+          "2",
+        ]
+      )
+    self.assertEqual(code, 0, msg=err.getvalue())
+    self.assertIn("Fixture 'maps_test.sp'", out.getvalue())
+    self.assertIn("2 native E2E tests", out.getvalue())
+
+  def test_single_fixture_rejects_missing_file_or_unknown_func(self) -> None:
+    err = io.StringIO()
+    with redirect_stderr(err):
+      code = diff_compiler.main(["--fixture", "does_not_exist_test.sp"])
+    self.assertEqual(code, 1)
+    self.assertIn("Fixture file not found", err.getvalue())
+
+    err = io.StringIO()
+    with redirect_stderr(err):
+      code = diff_compiler.main(
+        ["--fixture", "maps_test.sp", "--func", "nonexistent_fn"]
+      )
+    self.assertEqual(code, 1)
+    self.assertIn("not found in EXPECTATIONS", err.getvalue())
+
+  def test_parallel_failures_are_deterministic_and_include_dump_ll(
+    self,
+  ) -> None:
+    from unittest.mock import patch
+
+    def fake_build(
+      native_bin,
+      mir_json,
+      *,
+      opt_level="2",
+      env_overrides=None,
+      dump_ll_out=None,
+    ):
+      if dump_ll_out is not None:
+        dump_ll_out.append(f"; ir opt={opt_level}\n")
+      if opt_level == "0":
+        return {"test_integer_arithmetic": -999}
+      raise AssertionError("boom at -O2")
+
+    with (
+      patch.object(
+        diff_compiler, "resolve_native_binary", return_value="fake-bin"
+      ),
+      patch(
+        "testing.e2e.native_e2e_test.build_and_run_mir_json",
+        side_effect=fake_build,
+      ),
+    ):
+      failures, total = diff_compiler.run_single_fixture_parity(
+        "arithmetic_test.sp",
+        func="test_integer_arithmetic",
+        opt="both",
+        jobs=2,
+        dump_ll=True,
+      )
+    self.assertEqual(total, 1)
+    self.assertEqual(len(failures), 2)
+    self.assertIn("(-O0)", failures[0])
+    self.assertIn("; ir opt=0", failures[0])
+    self.assertIn("(-O2): boom at -O2", failures[1])
+    self.assertIn("; ir opt=2", failures[1])
+
+  def test_resolve_native_binary_profile_and_env_override(self) -> None:
+    import os
+    import subprocess
+    from unittest.mock import patch
+
+    with patch.dict(
+      os.environ, {"SAPPHIRE_NATIVE_BIN": "/custom/sapphire-native"}
+    ):
+      self.assertEqual(
+        diff_compiler.resolve_native_binary(), "/custom/sapphire-native"
+      )
+
+    seen_cmd: list[str] = []
+
+    def fake_run(cmd, *, cwd, capture_output, text):
+      seen_cmd.extend(cmd)
+      return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    with (
+      patch.dict(os.environ, {"SAPPHIRE_NATIVE_BIN": ""}, clear=False),
+      patch.object(diff_compiler.subprocess, "run", side_effect=fake_run),
+    ):
+      path = diff_compiler.resolve_native_binary(profile="release")
+    self.assertIn("--release", seen_cmd)
+    self.assertTrue(path.endswith("/compiler/target/release/sapphire-native"))
+
+  def test_check_fixture_result_and_lowering_error_paths(self) -> None:
+    import tempfile
+    from pathlib import Path
+    from unittest.mock import patch
+
+    # Standalone fixture outside EXPECTATIONS returns count of actual outputs.
+    failures, total = diff_compiler._check_fixture_result(
+      "custom.sp", "2", [], None, {"t1": 1, "t2": 2}
+    )
+    self.assertEqual(failures, [])
+    self.assertEqual(total, 2)
+
+    # Missing expected function reports a clear mismatch.
+    miss_failures, miss_total = diff_compiler._check_fixture_result(
+      "arithmetic_test.sp", "2", ["test_a"], {"test_a": 1}, {}
+    )
+    self.assertEqual(miss_total, 1)
+    self.assertIn("missing from native output", miss_failures[0])
+
+    # Standalone file that fails lowering returns failure without crashing.
+    with tempfile.TemporaryDirectory() as tmp:
+      bad_sp = Path(tmp) / "bad_syntax.sp"
+      bad_sp.write_text("func broken( {", encoding="utf-8")
+      with patch.object(
+        diff_compiler, "resolve_native_binary", return_value="fake-bin"
+      ):
+        err_failures, err_total = diff_compiler.run_single_fixture_parity(
+          str(bad_sp), opt="2"
+        )
+    self.assertEqual(err_total, 0)
+    self.assertEqual(len(err_failures), 1)
+    self.assertIn("bad_syntax.sp", err_failures[0])
+
 
 if __name__ == "__main__":
   unittest.main()

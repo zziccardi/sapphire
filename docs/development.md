@@ -180,6 +180,12 @@ pipenv run typecheck
 # pass --skip-rust, --skip-web, or --skip-vscode to skip optional toolchains)
 pipenv run check-all
 pipenv run check-all --full
+
+# Fast inner-loop MIR/native compiler check (Rust + Python MIR + parity;
+# supports --fixture <file.sp>, --func <name>, --asan, and --coverage-diff)
+pipenv run check-mir --phase 4
+pipenv run check-mir --fixture maps_test.sp --asan
+pipenv run check-mir --phase 4 --coverage-diff
 ```
 
 ### Running native Sapphire E2E tests
