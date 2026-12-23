@@ -4,8 +4,12 @@
 //! runtime operations are isolated to this crate so every compiler crate
 //! retains `#![forbid(unsafe_code)]`.
 
+pub mod array;
+pub mod array_ops;
+pub mod map;
 pub mod panic;
 pub mod string;
+pub mod type_desc;
 
 /// Current native runtime ABI version.
 pub const SAPPHIRE_RUNTIME_ABI_VERSION: u32 = 1;

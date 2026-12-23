@@ -37,6 +37,7 @@ from .lowerer_state import (
 )
 from .schema import (
   AggregateRvalue,
+  ArrayType,
   AssignStmt,
   BinaryOpRvalue,
   BinOp,
@@ -428,6 +429,64 @@ class _MirStringsLoweringMixin:
       dest_lvalue, span,
     )
 
+  def _lower_string_parse_or_split(
+    self,
+    fb: _FunctionBuilder,
+    call: CallNode,
+    method: str,
+    recv_b: Operand,
+    dest_lvalue: Lvalue | None,
+    span: MirSpan,
+  ) -> tuple[Operand, TypeId]:
+    """Lowers `String.{split, to_int, to_float, to_bool}` intrinsics."""
+    str_tid = self._interner.string_id()
+    int_tid = self._interner.int_id
+    if method == "split":
+      opt_str_tid = self._interner.intern(OptionalType(inner=str_tid))
+      str_arr_tid = self._interner.intern(ArrayType(elem=str_tid))
+      slots = self._bind_named_args(call, ("sep",))
+      if slots[0] is None:
+        sep_op: Operand = ConstOperand(NoneConst(), opt_str_tid)
+      else:
+        raw_sep, raw_sep_tid = self._lower_expr(
+          fb, slots[0], expected_tid=opt_str_tid
+        )
+        sep_op, _ = self._coerce_operand(
+          fb, raw_sep, raw_sep_tid, opt_str_tid, span
+        )
+      sep_b = self._borrow_operand(fb, sep_op, opt_str_tid, span)
+      return self._emit_intrinsic_call(
+        fb, "String.split", (recv_b, sep_b), str_arr_tid, dest_lvalue, span
+      )
+    if method == "to_int":
+      opt_int_tid = self._interner.intern(OptionalType(inner=int_tid))
+      slots = self._bind_named_args(call, ("radix",))
+      radix_op = (
+        self._lower_expr(fb, slots[0], expected_tid=int_tid)[0]
+        if slots[0] is not None
+        else ConstOperand(IntConst(10), int_tid)
+      )
+      return self._emit_intrinsic_call(
+        fb, "String.to_int", (recv_b, radix_op), opt_int_tid, dest_lvalue, span
+      )
+    if method == "to_float":
+      opt_float_tid = self._interner.intern(
+        OptionalType(inner=self._interner.float_id)
+      )
+      return self._emit_intrinsic_call(
+        fb, "String.to_float", (recv_b,), opt_float_tid, dest_lvalue, span
+      )
+    if method == "to_bool":
+      opt_bool_tid = self._interner.intern(
+        OptionalType(inner=self._interner.bool_id)
+      )
+      return self._emit_intrinsic_call(
+        fb, "String.to_bool", (recv_b,), opt_bool_tid, dest_lvalue, span
+      )
+    raise self._error(
+      f"String method '.{method}()' is not supported in Phase 4A", call
+    )
+
   def _lower_string_method(
     self,
     fb: _FunctionBuilder,
@@ -438,8 +497,8 @@ class _MirStringsLoweringMixin:
   ) -> tuple[Operand, TypeId]:
     str_tid = self._interner.string_id()
     int_tid = self._interner.int_id
-    float_tid = self._interner.float_id
     bool_tid = self._interner.bool_id
+    # Borrow receiver immutably because all String methods are pure.
     recv_b = self._borrow_expr(
       fb, callee.receiver, mutable=False, span=span, expected_inner_tid=str_tid
     )
@@ -459,7 +518,10 @@ class _MirStringsLoweringMixin:
       )
     if method in ("contains", "starts_with", "ends_with"):
       arg_b = self._borrow_expr(
-        fb, call.arguments[0].expr, mutable=False, span=span,
+        fb,
+        call.arguments[0].expr,
+        mutable=False,
+        span=span,
         expected_inner_tid=str_tid,
       )
       return self._emit_intrinsic_call(
@@ -469,29 +531,8 @@ class _MirStringsLoweringMixin:
       return self._lower_string_strip_slice_find(
         fb, call, method, recv_b, dest_lvalue, span
       )
-    if method == "to_int":
-      opt_int_tid = self._interner.intern(OptionalType(inner=int_tid))
-      slots = self._bind_named_args(call, ("radix",))
-      radix_op = (
-        self._lower_expr(fb, slots[0], expected_tid=int_tid)[0]
-        if slots[0] is not None
-        else ConstOperand(IntConst(10), int_tid)
-      )
-      return self._emit_intrinsic_call(
-        fb, "String.to_int", (recv_b, radix_op), opt_int_tid, dest_lvalue, span
-      )
-    if method == "to_float":
-      opt_float_tid = self._interner.intern(OptionalType(inner=float_tid))
-      return self._emit_intrinsic_call(
-        fb, "String.to_float", (recv_b,), opt_float_tid, dest_lvalue, span
-      )
-    if method == "to_bool":
-      opt_bool_tid = self._interner.intern(OptionalType(inner=bool_tid))
-      return self._emit_intrinsic_call(
-        fb, "String.to_bool", (recv_b,), opt_bool_tid, dest_lvalue, span
-      )
-    raise self._error(
-      f"String method '.{method}()' is not supported in Phase 4A", call
+    return self._lower_string_parse_or_split(
+      fb, call, method, recv_b, dest_lvalue, span
     )
 
   def _lower_enum_from_int(

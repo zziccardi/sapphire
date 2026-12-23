@@ -72,10 +72,22 @@ pub fn compute_type_layout(
         MirType::Int
         | MirType::Float
         | MirType::String
+        | MirType::Array { .. }
+        | MirType::Map { .. }
         | MirType::Enum { .. }
         | MirType::Borrow { .. } => Ok(TypeLayout { size: 8, align: 8 }),
         MirType::Bool => Ok(TypeLayout { size: 1, align: 1 }),
         MirType::Void => Ok(TypeLayout { size: 0, align: 1 }),
+        MirType::FixedArray { elem, length } => {
+            let elem_layout = compute_type_layout(program, *elem)?;
+            let count = u64::try_from(*length).map_err(|_| {
+                LlvmCodegenError::InvalidMirRef(format!("negative FixedArray length {length}"))
+            })?;
+            Ok(TypeLayout {
+                size: elem_layout.size.saturating_mul(count),
+                align: elem_layout.align.max(1),
+            })
+        }
         MirType::Struct { def_id } => {
             let type_def = lookup_struct_def(program, *def_id)?;
             let TypeDefKind::Struct { fields, .. } = &type_def.kind else {

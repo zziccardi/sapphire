@@ -173,26 +173,12 @@ PHASE_3_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
 ]
 
 # Phase 4 unlocked E2E fixtures: runtime SpString, string-backed enums,
-# Enum.from, f-strings (4A), followed by CoW collections (4B) and std.* (4C).
+# Enum.from, f-strings (4A), CoW collections, fixed arrays, maps, and scoped
+# `.get()` borrows (4B), followed by native std.* modules (4C).
 PHASE_4_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
   ("enums_test.sp", None),
   ("expressions_and_casting_test.sp", None),
-  (
-    "strings_test.sp",
-    {
-      "test_interpolation",
-      "test_size",
-      "test_empty_false",
-      "test_empty_true",
-      "test_contains",
-      "test_upper",
-      "test_lower",
-      "test_to_int_valid",
-      "test_to_int_invalid",
-      "test_slice_positive_and_negative",
-      "test_starts_with_and_ends_with",
-    },
-  ),
+  ("strings_test.sp", None),
   (
     "strings_parsing_and_escapes_test.sp",
     {
@@ -201,10 +187,29 @@ PHASE_4_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
       "test_enum_from_int_and_string",
     },
   ),
+  ("arrays_test.sp", None),
+  ("fixed_arrays_test.sp", None),
+  ("maps_test.sp", None),
+  ("generics_test.sp", None),
+  ("module_constants_test.sp", None),
+  ("optionals_test.sp", None),
+  ("control_flow_test.sp", None),
+  ("ownership_get_borrow_test.sp", None),
   (
-    "module_constants_test.sp",
+    "var_params_test.sp",
     {
-      "test_string_constant_expr",
+      "test_var_primitive_and_forwarding",
+      "test_var_whole_collection_rebind",
+      "test_var_field_and_index_lvalues",
+      "test_var_in_expr_and_multi_return",
+      "test_var_raii_overwrite_destroys_old",
+    },
+  ),
+  (
+    "collections_hof_and_methods_test.sp",
+    {
+      "test_array_pop_and_join",
+      "test_map_keys_values_clear_and_for_var",
     },
   ),
 ]

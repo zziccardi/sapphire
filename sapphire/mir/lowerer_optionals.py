@@ -37,6 +37,7 @@ from .lowerer_state import (
   _TypeInterner,
 )
 from .schema import (
+  ArrayType,
   AssignStmt,
   BinaryOpRvalue,
   BinOp,
@@ -47,12 +48,16 @@ from .schema import (
   BorrowVarOperand,
   ConstOperand,
   CopyOperand,
+  DerefProj,
   EndLocalStmt,
   FieldProj,
+  FixedArrayType,
   GotoTerm,
   IntConst,
   Lvalue,
+  MapType,
   MirSpan,
+  MoveOperand,
   NoneConst,
   Operand,
   OptionalType,
@@ -120,6 +125,9 @@ class _MirOptionalsLoweringMixin:
     def _try_resolve_lvalue(
       self, fb: _FunctionBuilder, expr: ASTNode
     ) -> tuple[Lvalue, TypeId] | None: ...
+    def _try_resolve_mut_lvalue(
+      self, fb: _FunctionBuilder, expr: ASTNode
+    ) -> tuple[Lvalue, TypeId] | None: ...
     def _lookup_struct_info(
       self, sema_struct: SemaStructType, node: ASTNode | None = None
     ) -> _StructInfo: ...
@@ -143,6 +151,53 @@ class _MirOptionalsLoweringMixin:
       dest_lvalue: Lvalue | None,
       span: MirSpan,
     ) -> tuple[Operand, TypeId]: ...
+    def _lower_array_method_on_lvalue(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      method: str,
+      recv_lv: Lvalue,
+      recv_tid: TypeId,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_map_method_on_lvalue(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      method: str,
+      recv_lv: Lvalue,
+      recv_tid: TypeId,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _try_lower_collection_get_mut_unwrap(
+      self,
+      fb: _FunctionBuilder,
+      expr: ASTNode,
+      span: MirSpan,
+    ) -> tuple[Lvalue, TypeId, TypeId] | None: ...
+
+  def _unwrap_optional_payload(
+    self, opt_lv: Lvalue, inner_tid: TypeId
+  ) -> tuple[Lvalue, TypeId]:
+    """Unwraps `opt_lv`, dereferencing through `Optional<borrow var V>`."""
+    unwrapped = Lvalue(
+      local=opt_lv.local,
+      projections=(*opt_lv.projections, UnwrapOptionalProj()),
+      global_id=opt_lv.global_id,
+    )
+    inner_t = self._interner.get(inner_tid)
+    if isinstance(inner_t, BorrowType):
+      return (
+        Lvalue(
+          local=unwrapped.local,
+          projections=(*unwrapped.projections, DerefProj()),
+          global_id=unwrapped.global_id,
+        ),
+        inner_t.inner,
+      )
+    return unwrapped, inner_tid
 
   def _materialize_optional_lvalue(
     self,
@@ -151,6 +206,7 @@ class _MirOptionalsLoweringMixin:
     span: MirSpan,
     *,
     scope_owned: bool = False,
+    prefer_mut: bool = False,
   ) -> tuple[Lvalue, TypeId, TypeId]:
     """Evaluates an optional expression into an addressable lvalue.
 
@@ -158,7 +214,13 @@ class _MirOptionalsLoweringMixin:
     True, any synthesized temporary optional is bound to the current lexical
     scope so borrowed `if let`/`guard` bindings cannot outlive it.
     """
-    resolved = self._try_resolve_lvalue(fb, expr)
+    resolved = (
+      self._try_resolve_mut_lvalue(fb, expr)
+      if prefer_mut
+      else self._try_resolve_lvalue(fb, expr)
+    )
+    if resolved is None and prefer_mut:
+      resolved = self._try_resolve_lvalue(fb, expr)
     if resolved is not None:
       lv, tid = resolved
       mir_t = self._interner.get(tid)
@@ -222,7 +284,12 @@ class _MirOptionalsLoweringMixin:
       if res_sema is not None
       else (expected_tid if expected_tid is not None else inner_tid)
     )
-    res_loc = fb.alloc_local(res_tid, mutable=True, span=span)
+    res_needs_drop = self._type_needs_drop(res_tid)
+    res_loc = fb.alloc_local(
+      res_tid, mutable=True, needs_drop=res_needs_drop, span=span
+    )
+    if res_needs_drop:
+      fb.start_temp_local(res_loc)
 
     some_bb = fb.new_block()
     none_bb = fb.new_block()
@@ -257,7 +324,12 @@ class _MirOptionalsLoweringMixin:
     fb.terminate(GotoTerm(target=merge_bb))
 
     fb.switch_to(merge_bb)
-    return CopyOperand(Lvalue(local=res_loc)), res_tid
+    out_op: Operand = (
+      MoveOperand(Lvalue(local=res_loc))
+      if res_needs_drop
+      else CopyOperand(Lvalue(local=res_loc))
+    )
+    return out_op, res_tid
 
   def _is_none_literal(self, node: ASTNode) -> bool:
     return isinstance(node, LiteralNode) and node.lit_type == "none"
@@ -453,7 +525,12 @@ class _MirOptionalsLoweringMixin:
       )
     field_tid = info.field_types[expr.member]
     res_tid = self._intern_sema_type(self._ctx.get_type(expr), expr)
-    res_loc = fb.alloc_local(res_tid, mutable=True, span=span)
+    res_needs_drop = self._type_needs_drop(res_tid)
+    res_loc = fb.alloc_local(
+      res_tid, mutable=True, needs_drop=res_needs_drop, span=span
+    )
+    if res_needs_drop:
+      fb.start_temp_local(res_loc)
 
     some_bb = fb.new_block()
     none_bb = fb.new_block()
@@ -491,7 +568,74 @@ class _MirOptionalsLoweringMixin:
     fb.terminate(GotoTerm(target=merge_bb))
 
     fb.switch_to(merge_bb)
-    return CopyOperand(Lvalue(local=res_loc)), res_tid
+    out_op: Operand = (
+      MoveOperand(Lvalue(local=res_loc))
+      if res_needs_drop
+      else CopyOperand(Lvalue(local=res_loc))
+    )
+    return out_op, res_tid
+
+  def _is_mutating_optional_method(
+    self, callee: MemberAccessNode, call: CallNode
+  ) -> bool:
+    """Returns True when `receiver?.method(...)` mutates its receiver."""
+    recv_sema = self._ctx.get_type(callee.receiver)
+    inner_sema = (
+      recv_sema.base_type if isinstance(recv_sema, SemaOptionalType) else None
+    )
+    if isinstance(inner_sema, SemaStructType):
+      info = self._lookup_struct_info(inner_sema, call)
+      entry = self._resolve_instance_method(info, callee.member, call)
+      return entry.self_mutable
+    mut_methods = {
+      "push",
+      "pop",
+      "insert",
+      "remove",
+      "clear",
+      "swap",
+      "get_or_insert",
+    }
+    if callee.member in mut_methods:
+      return True
+    if callee.member in ("reverse", "sort"):
+      return any(arg.name == "in_place" for arg in call.arguments)
+    return False
+
+  def _dispatch_optional_receiver_method(
+    self,
+    fb: _FunctionBuilder,
+    call: CallNode,
+    callee: MemberAccessNode,
+    unwrapped_lv: Lvalue,
+    inner_tid: TypeId,
+    span: MirSpan,
+  ) -> tuple[Operand, TypeId]:
+    """Dispatches the inner method call inside the `some` branch of `?.`."""
+    inner_mir_t = self._interner.get(inner_tid)
+    if isinstance(inner_mir_t, StructType):
+      info = self._struct_by_def_id[inner_mir_t.def_id]
+      entry = self._resolve_instance_method(info, callee.member, call)
+      self_op: Operand = (
+        BorrowVarOperand(unwrapped_lv)
+        if entry.self_mutable
+        else BorrowOperand(unwrapped_lv)
+      )
+      args = self._lower_ordered_call_args(fb, call, entry, span)
+      return self._emit_direct_call(fb, entry, (self_op, *args), None, span)
+    if isinstance(inner_mir_t, (ArrayType, FixedArrayType)):
+      return self._lower_array_method_on_lvalue(
+        fb, call, callee.member, unwrapped_lv, inner_tid, None, span
+      )
+    if isinstance(inner_mir_t, MapType):
+      return self._lower_map_method_on_lvalue(
+        fb, call, callee.member, unwrapped_lv, inner_tid, None, span
+      )
+    raise self._error(
+      f"Optional method call '.{callee.member}()' is not supported on "
+      f"'{inner_mir_t}'",
+      call,
+    )
 
   def _lower_optional_method_call(
     self,
@@ -502,23 +646,21 @@ class _MirOptionalsLoweringMixin:
     span: MirSpan,
   ) -> tuple[Operand, TypeId]:
     """Lowers optional method chaining `receiver?.method(args...)`."""
-    opt_lv, _opt_tid, inner_tid = self._materialize_optional_lvalue(
-      fb, callee.receiver, span
+    prefer_mut = self._is_mutating_optional_method(callee, call)
+    opt_lv, _opt_tid, raw_inner_tid = self._materialize_optional_lvalue(
+      fb, callee.receiver, span, prefer_mut=prefer_mut
     )
-    inner_mir_t = self._interner.get(inner_tid)
-    if not isinstance(inner_mir_t, StructType):
-      raise self._error(
-        f"Optional method call '.{callee.member}()' requires Optional<Struct>",
-        call,
-      )
-    info = self._struct_by_def_id[inner_mir_t.def_id]
-    entry = self._resolve_instance_method(info, callee.member, call)
     res_tid = self._intern_sema_type(self._ctx.get_type(call), call)
-    dest = (
-      dest_lvalue
-      if dest_lvalue is not None
-      else Lvalue(local=fb.alloc_local(res_tid, mutable=True, span=span))
-    )
+    res_needs_drop = self._type_needs_drop(res_tid)
+    if dest_lvalue is not None:
+      dest = dest_lvalue
+    else:
+      dest_loc = fb.alloc_local(
+        res_tid, mutable=True, needs_drop=res_needs_drop, span=span
+      )
+      if res_needs_drop:
+        fb.start_temp_local(dest_loc)
+      dest = Lvalue(local=dest_loc)
 
     some_bb = fb.new_block()
     none_bb = fb.new_block()
@@ -526,19 +668,11 @@ class _MirOptionalsLoweringMixin:
     self._emit_tag_branch(fb, opt_lv, some_bb, none_bb, span)
 
     fb.switch_to(some_bb)
-    unwrapped_lv = Lvalue(
-      local=opt_lv.local,
-      projections=(*opt_lv.projections, UnwrapOptionalProj()),
-      global_id=opt_lv.global_id,
+    unwrapped_lv, inner_tid = self._unwrap_optional_payload(
+      opt_lv, raw_inner_tid
     )
-    self_op: Operand = (
-      BorrowVarOperand(unwrapped_lv)
-      if entry.self_mutable
-      else BorrowOperand(unwrapped_lv)
-    )
-    args = self._lower_ordered_call_args(fb, call, entry, span)
-    ret_op, ret_tid = self._emit_direct_call(
-      fb, entry, (self_op, *args), None, span
+    ret_op, ret_tid = self._dispatch_optional_receiver_method(
+      fb, call, callee, unwrapped_lv, inner_tid, span
     )
     if isinstance(self._interner.get(res_tid), OptionalType):
       coerced_op, _ = self._coerce_operand(fb, ret_op, ret_tid, res_tid, span)
@@ -557,7 +691,12 @@ class _MirOptionalsLoweringMixin:
     fb.terminate(GotoTerm(target=merge_bb))
 
     fb.switch_to(merge_bb)
-    return CopyOperand(dest), res_tid
+    out_op: Operand = (
+      MoveOperand(dest)
+      if dest_lvalue is None and res_needs_drop
+      else CopyOperand(dest)
+    )
+    return out_op, res_tid
 
   def _lower_assert_not_none_call(
     self,
@@ -623,6 +762,75 @@ class _MirOptionalsLoweringMixin:
     )
     fb.bind_local(bname, lid)
 
+  def _bind_opt_borrow_unwrap(
+    self,
+    fb: _FunctionBuilder,
+    bname: str,
+    opt_borrow_lv: Lvalue,
+    borrow_tid: TypeId,
+    fail_bb: BlockId,
+    span: MirSpan,
+  ) -> None:
+    """Unwraps `Optional<borrow var V>` directly into a borrowed local."""
+    ok_bb = fb.new_block()
+    self._emit_tag_branch(fb, opt_borrow_lv, ok_bb, fail_bb, span)
+    fb.switch_to(ok_bb)
+    if bname == "_":
+      return
+    unwrapped_ptr = Lvalue(
+      local=opt_borrow_lv.local,
+      projections=(*opt_borrow_lv.projections, UnwrapOptionalProj()),
+      global_id=opt_borrow_lv.global_id,
+    )
+    lid = fb.alloc_local(
+      borrow_tid,
+      name=bname,
+      mutable=False,
+      is_borrowed_local=True,
+      span=span,
+    )
+    fb.emit(
+      AssignStmt(
+        lvalue=Lvalue(local=lid),
+        rvalue=UseRvalue(CopyOperand(unwrapped_ptr)),
+        span=span,
+      )
+    )
+    fb.bind_local(bname, lid)
+
+  def _lower_non_unwrap_header_binding(
+    self,
+    fb: _FunctionBuilder,
+    binding: HeaderBindingNode,
+    span: MirSpan,
+  ) -> None:
+    """Lowers a plain `let`/`var` binding inside an `if`/`guard` header."""
+    bname = binding.let_name
+    sema_t = binding.binding_types.get(bname) or self._ctx.get_type(
+      binding.expr
+    )
+    tid = self._intern_sema_type(sema_t, binding)
+    with fb.temp_scope():
+      op, actual_tid = self._lower_expr(fb, binding.expr, expected_tid=tid)
+      op, _ = self._coerce_operand(fb, op, actual_tid, tid, span)
+      if bname != "_":
+        needs_drop = self._type_needs_drop(tid)
+        lid = fb.alloc_local(
+          tid,
+          name=bname,
+          mutable=binding.is_mutable,
+          needs_drop=needs_drop,
+          span=span,
+        )
+        if needs_drop:
+          fb.start_owned_local(lid)
+        fb.emit(
+          AssignStmt(
+            lvalue=Lvalue(local=lid), rvalue=UseRvalue(op), span=span
+          )
+        )
+        fb.bind_local(bname, lid)
+
   def _lower_header_binding(
     self,
     fb: _FunctionBuilder,
@@ -633,35 +841,27 @@ class _MirOptionalsLoweringMixin:
     span = self._span(binding)
     bname = binding.let_name
     if not binding.is_unwrap:
-      sema_t = binding.binding_types.get(bname) or self._ctx.get_type(
-        binding.expr
-      )
-      tid = self._intern_sema_type(sema_t, binding)
-      with fb.temp_scope():
-        op, actual_tid = self._lower_expr(fb, binding.expr, expected_tid=tid)
-        op, _ = self._coerce_operand(fb, op, actual_tid, tid, span)
-        if bname != "_":
-          needs_drop = self._type_needs_drop(tid)
-          lid = fb.alloc_local(
-            tid,
-            name=bname,
-            mutable=binding.is_mutable,
-            needs_drop=needs_drop,
-            span=span,
-          )
-          if needs_drop:
-            fb.start_owned_local(lid)
-          fb.emit(
-            AssignStmt(
-              lvalue=Lvalue(local=lid), rvalue=UseRvalue(op), span=span
-            )
-          )
-          fb.bind_local(bname, lid)
+      self._lower_non_unwrap_header_binding(fb, binding, span)
       return
+
+    if binding.is_mutable:
+      coll_mut = self._try_lower_collection_get_mut_unwrap(
+        fb, binding.expr, span
+      )
+      if coll_mut is not None:
+        opt_borrow_lv, _opt_tid, borrow_tid = coll_mut
+        self._bind_opt_borrow_unwrap(
+          fb, bname, opt_borrow_lv, borrow_tid, fail_bb, span
+        )
+        return
 
     opt_lv, _opt_tid, inner_tid = self._materialize_optional_lvalue(
       fb, binding.expr, span, scope_owned=True
     )
+    if isinstance(self._interner.get(inner_tid), BorrowType):
+      self._bind_opt_borrow_unwrap(fb, bname, opt_lv, inner_tid, fail_bb, span)
+      return
+
     ok_bb = fb.new_block()
     self._emit_tag_branch(fb, opt_lv, ok_bb, fail_bb, span)
 
@@ -673,16 +873,16 @@ class _MirOptionalsLoweringMixin:
       projections=(*opt_lv.projections, UnwrapOptionalProj()),
       global_id=opt_lv.global_id,
     )
-    if binding.is_mutable:
+    if binding.is_mutable or self._type_needs_drop(inner_tid):
+      # Borrow mutable or RAII/RC optional payloads without taking ownership so
+      # exiting the `if`/`guard` scope never double-drops the inner value.
       self._bind_borrowed_unwrap(
-        fb, bname, inner_tid, unwrapped_lv, mutable=True, span=span
-      )
-      return
-    if self._type_needs_drop(inner_tid):
-      # Borrow RAII/destructible optional payloads without taking ownership so
-      # exiting the `if let` / `guard` scope never double-drops the payload.
-      self._bind_borrowed_unwrap(
-        fb, bname, inner_tid, unwrapped_lv, mutable=False, span=span
+        fb,
+        bname,
+        inner_tid,
+        unwrapped_lv,
+        mutable=binding.is_mutable,
+        span=span,
       )
       return
 

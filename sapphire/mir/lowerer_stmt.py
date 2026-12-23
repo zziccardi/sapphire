@@ -11,18 +11,15 @@ from sapphire.parser.ast import (
   BreakNode,
   CallNode,
   ContinueNode,
-  EllipsisPatternNode,
   ExprStmtNode,
   ForNode,
   GuardStmtNode,
   IdentifierNode,
   IfNode,
+  IndexExprNode,
   LiteralNode,
-  MatchCaseNode,
   MatchExprNode,
-  MemberAccessNode,
   ReturnNode,
-  UnaryOpNode,
   VarDeclNode,
   WhileNode,
   YieldNode,
@@ -32,7 +29,6 @@ from sapphire.semantics.types import MultiReturnType as SemaMultiReturnType
 from .lowerer_state import (
   MirLoweringError,
   _FunctionBuilder,
-  _MatchYieldTarget,
   _TypeInterner,
 )
 from .schema import (
@@ -41,19 +37,16 @@ from .schema import (
   BinaryOpRvalue,
   BinOp,
   BlockId,
-  BoolType,
+  BorrowType,
+  BorrowVarOperand,
   ConstOperand,
   CopyOperand,
-  EnumDef,
-  EnumType,
   FieldProj,
   GotoTerm,
   IntConst,
-  IntType,
   LocalId,
   Lvalue,
   MirSpan,
-  MirTypeDef,
   MoveOperand,
   MultiReturnAggregate,
   MultiReturnType,
@@ -63,7 +56,6 @@ from .schema import (
   StringType,
   SwitchTarget,
   SwitchTerm,
-  TypeDefId,
   TypeId,
   UnreachableTerm,
   UseRvalue,
@@ -83,12 +75,11 @@ _COMPOUND_OP_MAP: dict[str, BinOp] = {
 
 
 class _MirStmtLoweringMixin:
-  """Lowers Sapphire statements, loops, and `match` control flow to MIR."""
+  """Lowers Sapphire statements and loop control flow to MIR."""
 
   if TYPE_CHECKING:
     _ctx: SemanticContext
     _interner: _TypeInterner
-    _type_defs: list[MirTypeDef]
 
     def _span(self, node: ASTNode | None) -> MirSpan: ...
     def _error(
@@ -108,12 +99,10 @@ class _MirStmtLoweringMixin:
       span: MirSpan,
       dest_lvalue: Lvalue | None = None,
     ) -> tuple[Operand, TypeId]: ...
-    def _lower_string_match(
+    def _lower_match(
       self,
       fb: _FunctionBuilder,
       node: MatchExprNode,
-      subj_op: Operand,
-      subj_tid: TypeId,
       *,
       dest_lvalues: list[Lvalue] | None,
       dest_type_ids: list[TypeId] | None,
@@ -126,15 +115,31 @@ class _MirStmtLoweringMixin:
       expected_tid: TypeId | None,
       span: MirSpan,
     ) -> tuple[Operand, TypeId]: ...
+    def _try_resolve_mut_lvalue(
+      self, fb: _FunctionBuilder, expr: ASTNode
+    ) -> tuple[Lvalue, TypeId] | None: ...
+    def _try_lower_collection_get_mut_unwrap(
+      self,
+      fb: _FunctionBuilder,
+      expr: ASTNode,
+      span: MirSpan,
+    ) -> tuple[Lvalue, TypeId, TypeId] | None: ...
+    def _lower_index_assign(
+      self,
+      fb: _FunctionBuilder,
+      target: IndexExprNode,
+      rhs_expr: ASTNode,
+      span: MirSpan,
+    ) -> None: ...
+    def _lower_for_collection(
+      self, fb: _FunctionBuilder, stmt: ForNode
+    ) -> None: ...
     def _try_resolve_lvalue(
       self, fb: _FunctionBuilder, expr: ASTNode
     ) -> tuple[Lvalue, TypeId] | None: ...
     def _is_type_reference_expr(
       self, fb: _FunctionBuilder, expr: ASTNode
     ) -> bool: ...
-    def _lookup_enum_entry(
-      self, name: str, defining_module: str | None = None
-    ) -> tuple[TypeDefId, dict[str, int]] | None: ...
     def _lower_if_with_bindings(
       self, fb: _FunctionBuilder, stmt: IfNode
     ) -> None: ...
@@ -246,6 +251,65 @@ class _MirStmtLoweringMixin:
         return self._intern_sema_type(expr_t, decl)
     raise self._error(f"Could not resolve type for variable '{name}'", decl)
 
+  def _try_lower_mut_borrowed_var_decl(
+    self, fb: _FunctionBuilder, decl: VarDeclNode, span: MirSpan
+  ) -> bool:
+    """Lowers `var` declarations marked as scoped local borrows in-place."""
+    if not (
+      decl.is_mutable
+      and decl in self._ctx.borrowed_decls
+      and len(decl.names) == 1
+      and len(decl.exprs) == 1
+      and decl.names[0] != "_"
+    ):
+      return False
+    name = decl.names[0]
+    expr = decl.exprs[0]
+    with fb.temp_scope():
+      # `var opt = container.get(k)` yields `Optional<borrow var V>` directly.
+      coll_mut = self._try_lower_collection_get_mut_unwrap(fb, expr, span)
+      if coll_mut is not None:
+        opt_borrow_lv, opt_borrow_tid, _ = coll_mut
+        lid = fb.alloc_local(
+          opt_borrow_tid,
+          name=name,
+          mutable=False,
+          is_borrowed_local=True,
+          span=span,
+        )
+        fb.emit(
+          AssignStmt(
+            lvalue=Lvalue(local=lid),
+            rvalue=UseRvalue(CopyOperand(opt_borrow_lv)),
+            span=span,
+          )
+        )
+        fb.bind_local(name, lid)
+        return True
+      mut_lv = self._try_resolve_mut_lvalue(fb, expr)
+      if mut_lv is not None:
+        target_lv, inner_tid = mut_lv
+        borrow_tid = self._interner.intern(
+          BorrowType(inner=inner_tid, mutable=True)
+        )
+        lid = fb.alloc_local(
+          borrow_tid,
+          name=name,
+          mutable=False,
+          is_borrowed_local=True,
+          span=span,
+        )
+        fb.emit(
+          AssignStmt(
+            lvalue=Lvalue(local=lid),
+            rvalue=UseRvalue(BorrowVarOperand(target_lv)),
+            span=span,
+          )
+        )
+        fb.bind_local(name, lid)
+        return True
+    return False
+
   def _lower_var_decl(self, fb: _FunctionBuilder, decl: VarDeclNode) -> None:
     if (
       len(decl.names) == 1
@@ -255,6 +319,8 @@ class _MirStmtLoweringMixin:
       fb.type_aliases.add(decl.names[0])
       return
     span = self._span(decl)
+    if self._try_lower_mut_borrowed_var_decl(fb, decl, span):
+      return
     # Multi-variable destructuring from a single multi-return expression.
     if len(decl.names) > 1 and len(decl.exprs) == 1:
       rhs_expr = decl.exprs[0]
@@ -318,12 +384,12 @@ class _MirStmtLoweringMixin:
   def _resolve_target_lvalue(
     self, fb: _FunctionBuilder, target: ASTNode
   ) -> tuple[Lvalue, TypeId]:
-    resolved = self._try_resolve_lvalue(fb, target)
+    resolved = self._try_resolve_mut_lvalue(fb, target)
     if resolved is not None:
       return resolved
     raise self._error(
       f"Assignment target '{type(target).__name__}' is not supported "
-      "in Phase 2A",
+      "in Phase 4B",
       target,
     )
 
@@ -377,6 +443,9 @@ class _MirStmtLoweringMixin:
   def _lower_single_assignment(
     self, fb: _FunctionBuilder, stmt: AssignmentNode, span: MirSpan
   ) -> None:
+    if stmt.op == "=" and isinstance(stmt.targets[0], IndexExprNode):
+      self._lower_index_assign(fb, stmt.targets[0], stmt.exprs[0], span)
+      return
     lv, target_tid = self._resolve_target_lvalue(fb, stmt.targets[0])
     rhs_expr = stmt.exprs[0]
     if stmt.op == "=":
@@ -808,11 +877,8 @@ class _MirStmtLoweringMixin:
       and isinstance(stmt.iterable.callee, IdentifierNode)
       and stmt.iterable.callee.name == "range"
     ):
-      raise self._error(
-        "Only 'for ... in range(...)' is supported in Phase 1 "
-        "(array/map iteration is scheduled for Phase 4B)",
-        stmt,
-      )
+      self._lower_for_collection(fb, stmt)
+      return
     span = self._span(stmt)
     int_id = self._interner.int_id
 
@@ -876,222 +942,3 @@ class _MirStmtLoweringMixin:
     )
     fb.terminate(GotoTerm(target=check_bb))
     fb.switch_to(exit_bb)
-
-  def _eval_switch_pattern_value(self, pat: ASTNode) -> int:
-    if isinstance(pat, LiteralNode):
-      if pat.lit_type == "int":
-        return int(pat.value)
-      if pat.lit_type == "bool":
-        return 1 if pat.value else 0
-    if isinstance(pat, UnaryOpNode) and pat.op == "-":
-      return -self._eval_switch_pattern_value(pat.expr)
-    if isinstance(pat, MemberAccessNode):
-      recv_t = self._ctx.get_type(pat.receiver)
-      enum_entry = None
-      if recv_t is not None and hasattr(recv_t, "value_type"):
-        enum_entry = self._lookup_enum_entry(
-          getattr(recv_t, "name", ""),
-          getattr(recv_t, "defining_module", None),
-        )
-      if enum_entry is not None and pat.member in enum_entry[1]:
-        td = self._type_defs[enum_entry[0]]
-        if isinstance(td.kind, EnumDef):
-          variant = td.kind.variants[enum_entry[1][pat.member]]
-          if isinstance(variant.value, IntConst):
-            return variant.value.value
-    raise self._error(
-      f"Match pattern '{type(pat).__name__}' is not supported in Phase 2A", pat
-    )
-
-  def _lower_match_arm(
-    self,
-    fb: _FunctionBuilder,
-    case: MatchCaseNode,
-    arm_bb: BlockId,
-    merge_bb: BlockId,
-    yield_target: _MatchYieldTarget | None,
-    dest_lvalues: list[Lvalue] | None,
-    dest_type_ids: list[TypeId] | None,
-  ) -> bool:
-    fb.switch_to(arm_bb)
-    if isinstance(case.body, BlockNode):
-      if yield_target is not None:
-        fb.match_stack.append(yield_target)
-        self._lower_block(fb, case.body)
-        fb.match_stack.pop()
-      else:
-        self._lower_block(fb, case.body)
-    elif dest_lvalues is not None and dest_type_ids is not None:
-      if len(dest_lvalues) == 1:
-        if isinstance(case.body, MatchExprNode):
-          self._lower_match(
-            fb,
-            case.body,
-            dest_lvalues=dest_lvalues,
-            dest_type_ids=dest_type_ids,
-          )
-        else:
-          with fb.temp_scope():
-            arm_op, arm_tid = self._lower_expr(
-              fb, case.body, expected_tid=dest_type_ids[0]
-            )
-            arm_op, _ = self._coerce_operand(
-              fb, arm_op, arm_tid, dest_type_ids[0], self._span(case.body)
-            )
-            fb.emit(
-              AssignStmt(
-                lvalue=dest_lvalues[0],
-                rvalue=UseRvalue(arm_op),
-                span=self._span(case.body),
-              )
-            )
-      else:
-        with fb.temp_scope():
-          self._lower_multi_expr_into(
-            fb, case.body, dest_lvalues, dest_type_ids, self._span(case.body)
-          )
-    else:
-      with fb.temp_scope():
-        self._lower_expr(fb, case.body)
-
-    if not fb.is_terminated():
-      fb.terminate(GotoTerm(target=merge_bb))
-      return True
-    return False
-
-  def _lower_string_match_scoped(
-    self,
-    fb: _FunctionBuilder,
-    node: MatchExprNode,
-    span: MirSpan,
-    *,
-    dest_lvalues: list[Lvalue] | None,
-    dest_type_ids: list[TypeId] | None,
-  ) -> None:
-    fb.push_scope()
-    with fb.temp_scope():
-      subj_op, subj_tid = self._lower_expr(fb, node.subject)
-      subj_needs_drop = self._type_needs_drop(subj_tid)
-      subj_loc = fb.alloc_local(
-        subj_tid, mutable=False, needs_drop=subj_needs_drop, span=span
-      )
-      if subj_needs_drop:
-        fb.start_owned_local(subj_loc)
-      fb.emit(
-        AssignStmt(
-          lvalue=Lvalue(local=subj_loc), rvalue=UseRvalue(subj_op), span=span
-        )
-      )
-    self._lower_string_match(
-      fb,
-      node,
-      CopyOperand(Lvalue(local=subj_loc)),
-      subj_tid,
-      dest_lvalues=dest_lvalues,
-      dest_type_ids=dest_type_ids,
-    )
-    fb.pop_scope()
-
-  def _lower_match_arms_and_merge(
-    self,
-    fb: _FunctionBuilder,
-    arm_blocks: list[tuple[MatchCaseNode, BlockId]],
-    merge_bb: BlockId,
-    dest_lvalues: list[Lvalue] | None,
-    dest_type_ids: list[TypeId] | None,
-  ) -> None:
-    yield_target = (
-      _MatchYieldTarget(
-        dest_lvalues=dest_lvalues,
-        dest_type_ids=dest_type_ids,
-        merge_bb=merge_bb,
-        scope_depth=len(fb.scopes),
-        temp_depth=len(fb.temp_scopes),
-      )
-      if dest_lvalues is not None and dest_type_ids is not None
-      else None
-    )
-    merge_reached = False
-    for case, arm_bb in arm_blocks:
-      if self._lower_match_arm(
-        fb, case, arm_bb, merge_bb, yield_target, dest_lvalues, dest_type_ids
-      ):
-        merge_reached = True
-
-    if yield_target is not None and yield_target.reached:
-      merge_reached = True
-
-    fb.switch_to(merge_bb)
-    if not merge_reached:
-      fb.terminate(UnreachableTerm())
-
-  def _lower_match(
-    self,
-    fb: _FunctionBuilder,
-    node: MatchExprNode,
-    *,
-    dest_lvalues: list[Lvalue] | None,
-    dest_type_ids: list[TypeId] | None,
-  ) -> None:
-    span = self._span(node)
-    subj_sema = self._ctx.get_type(node.subject)
-    subj_preview_tid = (
-      self._intern_sema_type(subj_sema, node.subject)
-      if subj_sema is not None
-      else None
-    )
-    if subj_preview_tid is not None and self._is_string_like_tid(
-      subj_preview_tid
-    ):
-      self._lower_string_match_scoped(
-        fb,
-        node,
-        span,
-        dest_lvalues=dest_lvalues,
-        dest_type_ids=dest_type_ids,
-      )
-      return
-
-    with fb.temp_scope():
-      subj_op, subj_tid = self._lower_expr(fb, node.subject)
-    subj_t = self._interner.get(subj_tid)
-    if not isinstance(subj_t, (IntType, BoolType, EnumType)):
-      raise self._error(
-        f"Match subject type '{subj_t}' is not supported in Phase 4A",
-        node.subject,
-      )
-
-    merge_bb = fb.new_block()
-    arm_blocks: list[tuple[MatchCaseNode, BlockId]] = []
-    targets: list[SwitchTarget] = []
-    wildcard_bb: BlockId | None = None
-
-    for case in node.cases:
-      arm_bb = fb.new_block()
-      arm_blocks.append((case, arm_bb))
-      if any(isinstance(p, EllipsisPatternNode) for p in case.patterns):
-        if wildcard_bb is None:
-          wildcard_bb = arm_bb
-      else:
-        for pat in case.patterns:
-          val = self._eval_switch_pattern_value(pat)
-          targets.append(SwitchTarget(value=val, target=arm_bb))
-
-    # Exhaustive matches without `...` terminate fallback with `unreachable;`
-    # so LLVM can prove no dead edge escapes; non-exhaustive matches panic.
-    fallback_bb = fb.new_block() if wildcard_bb is None else None
-    otherwise_bb = fallback_bb if fallback_bb is not None else wildcard_bb
-    assert otherwise_bb is not None
-    fb.terminate(
-      SwitchTerm(value=subj_op, targets=tuple(targets), otherwise=otherwise_bb)
-    )
-    if fallback_bb is not None:
-      fb.switch_to(fallback_bb)
-      if self._ctx.is_exhaustive_match(node):
-        fb.terminate(UnreachableTerm())
-      else:
-        fb.terminate(PanicTerm(message="non-exhaustive match", span=span))
-
-    self._lower_match_arms_and_merge(
-      fb, arm_blocks, merge_bb, dest_lvalues, dest_type_ids
-    )

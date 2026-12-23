@@ -50,6 +50,7 @@ impl FunctionCodegen<'_> {
             "String.upper" => self.emit_str_unary("@sp_string_upper", "ptr", args, dest)?,
             "String.lower" => self.emit_str_unary("@sp_string_lower", "ptr", args, dest)?,
             "String.strip" => self.emit_str_strip(args, dest)?,
+            "String.split" => self.emit_str_split(args, dest)?,
             "String.slice" => self.emit_str_slice(args, dest)?,
             "String.find" => self.emit_str_find(args, dest)?,
             "String.to_int" => self.emit_str_to_int(args, dest)?,
@@ -159,6 +160,38 @@ impl FunctionCodegen<'_> {
         self.emit_line(format_args!("  {chars_handle} = load ptr, ptr {val_ptr}"));
         self.emit_line(format_args!(
             "  {result} = call ptr @sp_string_strip(ptr {text_handle}, i1 {has_chars}, ptr {chars_handle})"
+        ));
+        let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
+        self.store_ssa_to_ptr(&result, &dest_ptr, dest_type_id)
+    }
+
+    fn emit_str_split(&mut self, args: &[Operand], dest: &Lvalue) -> Result<(), LlvmCodegenError> {
+        if args.len() < 2 {
+            return Err(LlvmCodegenError::InvalidMirRef(
+                "String.split expects 2 arguments".to_string(),
+            ));
+        }
+        let text_handle = self.emit_sp_string_handle(&args[0])?;
+        let sep_opt = self.emit_operand(&args[1])?;
+        let tag_ptr = self.next_temp("split_tagp");
+        let tag_byte = self.next_temp("split_tagb");
+        let has_sep = self.next_temp("split_has");
+        let val_ptr = self.next_temp("split_valp");
+        let sep_handle = self.next_temp("split_sep");
+        let result = self.next_temp("split_res");
+        self.emit_line(format_args!(
+            "  {tag_ptr} = getelementptr inbounds {{ i8, ptr }}, ptr {}, i32 0, i32 0",
+            sep_opt.ssa
+        ));
+        self.emit_line(format_args!("  {tag_byte} = load i8, ptr {tag_ptr}"));
+        self.emit_line(format_args!("  {has_sep} = icmp ne i8 {tag_byte}, 0"));
+        self.emit_line(format_args!(
+            "  {val_ptr} = getelementptr inbounds {{ i8, ptr }}, ptr {}, i32 0, i32 1",
+            sep_opt.ssa
+        ));
+        self.emit_line(format_args!("  {sep_handle} = load ptr, ptr {val_ptr}"));
+        self.emit_line(format_args!(
+            "  {result} = call ptr @sp_string_split(ptr {text_handle}, i1 {has_sep}, ptr {sep_handle})"
         ));
         let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
         self.store_ssa_to_ptr(&result, &dest_ptr, dest_type_id)
@@ -343,80 +376,47 @@ impl FunctionCodegen<'_> {
         dest_type_id: TypeId,
     ) -> Result<(), LlvmCodegenError> {
         let mir_type = self.mir_type(type_id)?.clone();
-        match mir_type {
+        let (arg_type, callee) = match mir_type {
             MirType::Optional { inner } => {
-                self.emit_format_optional_into(ssa, type_id, inner, dest_ptr, dest_type_id)
+                return self.emit_format_optional_into(ssa, type_id, inner, dest_ptr, dest_type_id);
             }
-            MirType::Int => {
-                let val = if is_indirect {
-                    self.load_ssa_from_ptr(ssa, type_id)?
-                } else {
-                    ssa.to_string()
-                };
-                let formatted = self.next_temp("fmt_i");
+            MirType::FixedArray { elem, length } => {
+                let type_desc = self.type_descs.intern(self.program, elem, self.pool)?;
+                let formatted = self.next_temp("fmt_fix");
                 self.emit_line(format_args!(
-                    "  {formatted} = call ptr @sp_string_from_int(i64 {val})"
+                    "  {formatted} = call ptr @sp_raw_array_format(ptr {type_desc}, ptr {ssa}, i64 {length})"
                 ));
-                self.store_ssa_to_ptr(&formatted, dest_ptr, dest_type_id)
+                return self.store_ssa_to_ptr(&formatted, dest_ptr, dest_type_id);
             }
-            MirType::Float => {
-                let val = if is_indirect {
-                    self.load_ssa_from_ptr(ssa, type_id)?
-                } else {
-                    ssa.to_string()
-                };
-                let formatted = self.next_temp("fmt_f");
-                self.emit_line(format_args!(
-                    "  {formatted} = call ptr @sp_string_from_float(double {val})"
-                ));
-                self.store_ssa_to_ptr(&formatted, dest_ptr, dest_type_id)
-            }
-            MirType::Bool => {
-                let val = if is_indirect {
-                    self.load_ssa_from_ptr(ssa, type_id)?
-                } else {
-                    ssa.to_string()
-                };
-                let formatted = self.next_temp("fmt_b");
-                self.emit_line(format_args!(
-                    "  {formatted} = call ptr @sp_string_from_bool(i1 {val})"
-                ));
-                self.store_ssa_to_ptr(&formatted, dest_ptr, dest_type_id)
-            }
-            MirType::String => {
-                let handle = if is_indirect {
-                    self.load_ssa_from_ptr(ssa, type_id)?
-                } else {
-                    ssa.to_string()
-                };
-                let retained = self.next_temp("fmt_s");
-                self.emit_line(format_args!(
-                    "  {retained} = call ptr @sp_string_retain(ptr {handle})"
-                ));
-                self.store_ssa_to_ptr(&retained, dest_ptr, dest_type_id)
-            }
+            MirType::Int => ("i64", "@sp_string_from_int"),
+            MirType::Float => ("double", "@sp_string_from_float"),
+            MirType::Bool => ("i1", "@sp_string_from_bool"),
+            MirType::String => ("ptr", "@sp_string_retain"),
             MirType::Enum { def_id } => {
-                let val = if is_indirect {
-                    self.load_ssa_from_ptr(ssa, type_id)?
-                } else {
-                    ssa.to_string()
-                };
-                let formatted = self.next_temp("fmt_e");
                 if is_string_backed_enum(self.program, def_id)? {
-                    self.emit_line(format_args!(
-                        "  {formatted} = call ptr @sp_string_retain(ptr {val})"
-                    ));
+                    ("ptr", "@sp_string_retain")
                 } else {
-                    self.emit_line(format_args!(
-                        "  {formatted} = call ptr @sp_string_from_int(i64 {val})"
-                    ));
+                    ("i64", "@sp_string_from_int")
                 }
-                self.store_ssa_to_ptr(&formatted, dest_ptr, dest_type_id)
             }
-            other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
-                "FormatValue on {other:?} is not supported in Phase 4A"
-            ))),
-        }
+            MirType::Array { .. } => ("ptr", "@sp_array_format"),
+            MirType::Map { .. } => ("ptr", "@sp_map_format"),
+            other => {
+                return Err(LlvmCodegenError::UnsupportedConstruct(format!(
+                    "FormatValue on {other:?} is not supported in Phase 4B"
+                )));
+            }
+        };
+        let value = if is_indirect {
+            self.load_ssa_from_ptr(ssa, type_id)?
+        } else {
+            ssa.to_string()
+        };
+        let formatted = self.next_temp("fmt");
+        self.emit_line(format_args!(
+            "  {formatted} = call ptr {callee}({arg_type} {value})"
+        ));
+        self.store_ssa_to_ptr(&formatted, dest_ptr, dest_type_id)
     }
 
     fn emit_format_optional_into(

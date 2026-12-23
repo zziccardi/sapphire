@@ -11,6 +11,7 @@ pub mod emitter;
 pub mod error;
 pub mod layout;
 mod test_harness;
+mod type_desc;
 
 pub use emitter::{IrEmitter, TextLlvmEmitter};
 pub use error::LlvmCodegenError;

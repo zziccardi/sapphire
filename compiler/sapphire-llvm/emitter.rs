@@ -15,6 +15,7 @@ use crate::codegen::emit_function;
 use crate::error::LlvmCodegenError;
 use crate::layout::{emit_struct_type_defs, lookup_struct_def, struct_type_symbol};
 use crate::test_harness::{emit_entry_main, emit_test_harness};
+use crate::type_desc::TypeDescPool;
 
 /// Backend abstraction lowering a verified `MirProgram` into LLVM IR text.
 pub trait IrEmitter {
@@ -51,6 +52,7 @@ impl IrEmitter for TextLlvmEmitter {
         header.push('\n');
 
         let mut pool = StringPool::new();
+        let mut type_descs = TypeDescPool::new();
         let mut body = String::new();
 
         emit_runtime_decls(&mut body, &mut pool);
@@ -61,7 +63,7 @@ impl IrEmitter for TextLlvmEmitter {
             if matches!(func.kind, FuncKind::ExternC { .. }) {
                 continue;
             }
-            emit_function(program, func, &mut pool, &mut body)?;
+            emit_function(program, func, &mut pool, &mut type_descs, &mut body)?;
             body.push('\n');
         }
 
@@ -77,6 +79,10 @@ impl IrEmitter for TextLlvmEmitter {
             out.push('\n');
         }
         out.push_str(&body);
+        if !type_descs.is_empty() {
+            out.push('\n');
+            type_descs.emit_definitions(&mut out);
+        }
         Ok(out)
     }
 }
@@ -212,7 +218,13 @@ pub(crate) fn llvm_ssa_type(
         MirType::Float => Ok("double".to_string()),
         MirType::Bool => Ok("i1".to_string()),
         MirType::Void => Ok("void".to_string()),
-        MirType::String | MirType::Borrow { .. } => Ok("ptr".to_string()),
+        MirType::String | MirType::Array { .. } | MirType::Map { .. } | MirType::Borrow { .. } => {
+            Ok("ptr".to_string())
+        }
+        MirType::FixedArray { elem, length } => {
+            let elem_mem_type = llvm_mem_type(program, *elem)?;
+            Ok(format!("[{length} x {elem_mem_type}]"))
+        }
         MirType::Struct { def_id } => {
             let type_def = lookup_struct_def(program, *def_id)?;
             Ok(struct_type_symbol(type_def))
@@ -380,8 +392,14 @@ fn emit_runtime_decls(out: &mut String, pool: &mut StringPool) {
     out.push_str("declare ptr @sp_string_from_int(i64)\n");
     out.push_str("declare ptr @sp_string_from_float(double)\n");
     out.push_str("declare ptr @sp_string_from_bool(i1)\n");
+    out.push_str("declare ptr @sp_string_none()\n");
+    out.push_str("declare ptr @sp_string_split(ptr, i1, ptr)\n");
+    out.push_str("declare ptr @sp_format_repr_string(ptr)\n");
     out.push_str("declare void @sp_print_string(ptr)\n");
-    out.push_str("declare void @sp_test_print_json_string(ptr, ptr)\n\n");
+    out.push_str("declare void @sp_test_print_json_string(ptr, ptr)\n");
+    // `sapphire-runtime` C-ABI CoW Array, Map & TypeDesc helpers (Phase 4B).
+    emit_collection_runtime_decls(out);
+    out.push('\n');
     let _ = writeln!(out, "define internal void @sp_panic(ptr %msg) noreturn {{");
     out.push_str("entry:\n");
     let _ = writeln!(
@@ -391,6 +409,109 @@ fn emit_runtime_decls(out: &mut String, pool: &mut StringPool) {
     out.push_str("  call void @exit(i32 1)\n");
     out.push_str("  unreachable\n");
     out.push_str("}\n\n");
+}
+
+fn emit_collection_runtime_decls(out: &mut String) {
+    emit_type_desc_runtime_decls(out);
+    emit_array_runtime_decls(out);
+    emit_map_runtime_decls(out);
+}
+
+fn emit_type_desc_runtime_decls(out: &mut String) {
+    out.push_str(concat!(
+        "declare i1 @sp_td_int_eq(ptr, ptr)\n",
+        "declare i64 @sp_td_int_hash(ptr)\n",
+        "declare i64 @sp_td_int_cmp(ptr, ptr)\n",
+        "declare ptr @sp_td_int_fmt(ptr)\n",
+        "declare i1 @sp_td_float_eq(ptr, ptr)\n",
+        "declare i64 @sp_td_float_hash(ptr)\n",
+        "declare i64 @sp_td_float_cmp(ptr, ptr)\n",
+        "declare ptr @sp_td_float_fmt(ptr)\n",
+        "declare i1 @sp_td_bool_eq(ptr, ptr)\n",
+        "declare i64 @sp_td_bool_hash(ptr)\n",
+        "declare i64 @sp_td_bool_cmp(ptr, ptr)\n",
+        "declare ptr @sp_td_bool_fmt(ptr)\n",
+        "declare void @sp_td_str_retain(ptr)\n",
+        "declare void @sp_td_str_release(ptr)\n",
+        "declare i1 @sp_td_str_eq(ptr, ptr)\n",
+        "declare i64 @sp_td_str_hash(ptr)\n",
+        "declare i64 @sp_td_str_cmp(ptr, ptr)\n",
+        "declare ptr @sp_td_str_fmt_repr(ptr)\n",
+        "declare ptr @sp_td_str_fmt_str(ptr)\n",
+        "declare void @sp_td_array_retain(ptr)\n",
+        "declare void @sp_td_array_release(ptr)\n",
+        "declare i1 @sp_td_array_eq(ptr, ptr)\n",
+        "declare ptr @sp_td_array_fmt(ptr)\n",
+        "declare void @sp_td_map_retain(ptr)\n",
+        "declare void @sp_td_map_release(ptr)\n",
+        "declare i1 @sp_td_map_eq(ptr, ptr)\n",
+        "declare ptr @sp_td_map_fmt(ptr)\n",
+    ));
+}
+
+fn emit_array_runtime_decls(out: &mut String) {
+    out.push_str(concat!(
+        "declare ptr @sp_array_new(ptr, i64)\n",
+        "declare ptr @sp_array_from_raw(ptr, ptr, i64, i1)\n",
+        "declare ptr @sp_array_retain(ptr)\n",
+        "declare void @sp_array_release(ptr)\n",
+        "declare void @sp_array_ensure_unique(ptr)\n",
+        "declare i64 @sp_array_size(ptr)\n",
+        "declare i1 @sp_array_empty(ptr)\n",
+        "declare void @sp_array_push(ptr, ptr, ptr)\n",
+        "declare i1 @sp_array_pop(ptr, ptr)\n",
+        "declare void @sp_array_get_checked(ptr, i64, ptr)\n",
+        "declare i1 @sp_array_get_opt(ptr, i64, ptr)\n",
+        "declare i1 @sp_array_first(ptr, ptr)\n",
+        "declare i1 @sp_array_last(ptr, ptr)\n",
+        "declare void @sp_array_set_checked(ptr, i64, ptr)\n",
+        "declare ptr @sp_array_elem_ptr_mut(ptr, i64)\n",
+        "declare ptr @sp_array_get_ptr_mut(ptr, i64)\n",
+        "declare void @sp_array_insert(ptr, i64, ptr, ptr)\n",
+        "declare i1 @sp_array_remove(ptr, i64, ptr)\n",
+        "declare void @sp_array_clear(ptr)\n",
+        "declare i1 @sp_array_contains(ptr, ptr)\n",
+        "declare void @sp_array_swap(ptr, i64, i64)\n",
+        "declare ptr @sp_array_slice(ptr, i64, i1, i64)\n",
+        "declare ptr @sp_array_reverse(ptr, i1)\n",
+        "declare ptr @sp_array_sort(ptr, i1, i1)\n",
+        "declare ptr @sp_array_join(ptr, i1, ptr)\n",
+        "declare ptr @sp_array_format(ptr)\n",
+        "declare i1 @sp_array_eq(ptr, ptr)\n",
+        "declare i1 @sp_raw_array_contains(ptr, ptr, i64, ptr)\n",
+        "declare void @sp_raw_array_swap(ptr, ptr, i64, i64, i64)\n",
+        "declare ptr @sp_raw_array_slice(ptr, ptr, i64, i64, i1, i64)\n",
+        "declare ptr @sp_raw_array_join(ptr, ptr, i64, i1, ptr)\n",
+        "declare ptr @sp_raw_array_format(ptr, ptr, i64)\n",
+    ));
+}
+
+fn emit_map_runtime_decls(out: &mut String) {
+    out.push_str(concat!(
+        "declare ptr @sp_map_new(ptr, ptr, i64)\n",
+        "declare ptr @sp_map_retain(ptr)\n",
+        "declare void @sp_map_release(ptr)\n",
+        "declare void @sp_map_ensure_unique(ptr)\n",
+        "declare i64 @sp_map_size(ptr)\n",
+        "declare i1 @sp_map_empty(ptr)\n",
+        "declare i1 @sp_map_contains(ptr, ptr)\n",
+        "declare i1 @sp_map_get_opt(ptr, ptr, ptr)\n",
+        "declare void @sp_map_get_checked(ptr, ptr, ptr)\n",
+        "declare ptr @sp_map_elem_ptr_mut(ptr, ptr)\n",
+        "declare ptr @sp_map_get_ptr_mut(ptr, ptr)\n",
+        "declare void @sp_map_insert(ptr, ptr, ptr, ptr)\n",
+        "declare void @sp_map_get_or_insert(ptr, ptr, ptr, ptr)\n",
+        "declare i1 @sp_map_remove(ptr, ptr, ptr)\n",
+        "declare void @sp_map_clear(ptr)\n",
+        "declare ptr @sp_map_keys(ptr)\n",
+        "declare ptr @sp_map_values(ptr)\n",
+        "declare i64 @sp_map_iter_next_index(ptr, i64)\n",
+        "declare void @sp_map_entry_key(ptr, i64, ptr)\n",
+        "declare void @sp_map_entry_val(ptr, i64, ptr)\n",
+        "declare ptr @sp_map_entry_val_ptr_mut(ptr, i64)\n",
+        "declare ptr @sp_map_format(ptr)\n",
+        "declare i1 @sp_map_eq(ptr, ptr)\n",
+    ));
 }
 
 fn emit_globals(

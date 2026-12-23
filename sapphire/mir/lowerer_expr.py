@@ -5,14 +5,17 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from sapphire.parser.ast import (
+  ArrayLiteralNode,
   ASTNode,
   BinaryOpNode,
   CallNode,
   CastExprNode,
   CopyNode,
   IdentifierNode,
+  IndexExprNode,
   InterpolatedStringNode,
   LiteralNode,
+  MapLiteralNode,
   MatchExprNode,
   MemberAccessNode,
   MoveNode,
@@ -23,6 +26,7 @@ from sapphire.parser.ast import (
 
 from .lowerer_state import MirLoweringError, _FunctionBuilder, _TypeInterner
 from .schema import (
+  ArrayType,
   AssignStmt,
   BinaryOpRvalue,
   BinOp,
@@ -35,6 +39,7 @@ from .schema import (
   GotoTerm,
   IntConst,
   Lvalue,
+  MapType,
   MirSpan,
   MoveOperand,
   NoneConst,
@@ -120,6 +125,32 @@ class _MirExprLoweringMixin:
     ) -> tuple[Operand, TypeId]: ...
     def _lower_fstring(
       self, fb: _FunctionBuilder, node: InterpolatedStringNode, span: MirSpan
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_array_literal(
+      self,
+      fb: _FunctionBuilder,
+      expr: ArrayLiteralNode,
+      expected_tid: TypeId | None,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_map_literal(
+      self,
+      fb: _FunctionBuilder,
+      expr: MapLiteralNode,
+      expected_tid: TypeId | None,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_index_expr(
+      self, fb: _FunctionBuilder, expr: IndexExprNode
+    ) -> tuple[Operand, TypeId]: ...
+    def _emit_collection_eq(
+      self,
+      fb: _FunctionBuilder,
+      lhs_op: Operand,
+      lhs_tid: TypeId,
+      rhs_op: Operand,
+      rhs_tid: TypeId,
+      *,
+      want_eq: bool,
+      span: MirSpan,
     ) -> tuple[Operand, TypeId]: ...
     def _emit_string_concat(
       self,
@@ -334,6 +365,12 @@ class _MirExprLoweringMixin:
         return self._lower_member_access_2a(fb, expr, span)
       case StructInitializerNode():
         return self._lower_struct_init(fb, expr, span)
+      case ArrayLiteralNode():
+        return self._lower_array_literal(fb, expr, expected_tid)
+      case MapLiteralNode():
+        return self._lower_map_literal(fb, expr, expected_tid)
+      case IndexExprNode():
+        return self._lower_index_expr(fb, expr)
       case CopyNode():
         return self._lower_copy_expr(fb, expr, span)
       case MoveNode():
@@ -437,6 +474,11 @@ class _MirExprLoweringMixin:
         return self._emit_string_cmp(
           fb, bin_op, lhs_op, lhs_tid, rhs_op, rhs_tid, span
         )
+    if expr.op in ("==", "!=") and isinstance(lhs_t, (ArrayType, MapType)):
+      return self._emit_collection_eq(
+        fb, lhs_op, lhs_tid, rhs_op, rhs_tid, want_eq=(expr.op == "=="),
+        span=span,
+      )
 
     operand_tid = lhs_tid
     if isinstance(lhs_t, FloatType) or isinstance(rhs_t, FloatType):

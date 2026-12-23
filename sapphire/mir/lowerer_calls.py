@@ -22,10 +22,13 @@ from sapphire.parser.ast import (
   CallNode,
   CopyNode,
   IdentifierNode,
+  IndexExprNode,
   MemberAccessNode,
 )
 from sapphire.semantics.symbol_table import ModuleType as SemaModuleType
+from sapphire.semantics.types import ArrayType as SemaArrayType
 from sapphire.semantics.types import EnumType as SemaEnumType
+from sapphire.semantics.types import MapType as SemaMapType
 from sapphire.semantics.types import StringType as SemaStringType
 from sapphire.semantics.types import StructMethod as SemaStructMethod
 from sapphire.semantics.types import StructType as SemaStructType
@@ -52,8 +55,10 @@ from .schema import (
   EnumVariantConst,
   ExplicitCopyRvalue,
   FieldProj,
+  FixedArrayType,
   FuncId,
   GlobalId,
+  IndexProj,
   IntrinsicCallee,
   Lvalue,
   MirFunction,
@@ -200,22 +205,79 @@ class _MirCallsLoweringMixin:
     def _lower_print_call(
       self, fb: _FunctionBuilder, call: CallNode, span: MirSpan
     ) -> tuple[Operand, TypeId]: ...
+    def _lower_index_to_local(
+      self, fb: _FunctionBuilder, idx_expr: ASTNode, span: MirSpan
+    ) -> int: ...
+    def _resolve_index_mut_lvalue(
+      self, fb: _FunctionBuilder, expr: IndexExprNode
+    ) -> tuple[Lvalue, TypeId]: ...
+    def _materialize_temp_local(
+      self,
+      fb: _FunctionBuilder,
+      op: Operand,
+      tid: TypeId,
+      span: MirSpan,
+      *,
+      scope_owned: bool = False,
+    ) -> Lvalue: ...
+    def _lower_array_method_on_lvalue(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      method: str,
+      recv_lv: Lvalue,
+      recv_tid: TypeId,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_map_method_on_lvalue(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      method: str,
+      recv_lv: Lvalue,
+      recv_tid: TypeId,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
 
   def _try_resolve_lvalue(
     self, fb: _FunctionBuilder, expr: ASTNode
   ) -> tuple[Lvalue, TypeId] | None:
-    """Resolves locals, globals, borrows, and nested struct field lvalues."""
+    """Resolves locals, globals, borrows, fixed indices, and struct fields."""
     if isinstance(expr, IdentifierNode):
       lid = fb.lookup_local(expr.name)
       if lid is not None:
         ltid = fb.locals[lid].type_id
         lt = self._interner.get(ltid)
         if isinstance(lt, BorrowType):
+          # Auto-dereference `borrow` / `borrow var` params and local borrows so
+          # downstream projections address the underlying pointee slot directly.
           return Lvalue(local=lid, projections=(DerefProj(),)), lt.inner
         return Lvalue(local=lid), ltid
       glob = self._global_by_key.get((self._current_module_key, expr.name))
       if glob is not None:
         return Lvalue(local=0, global_id=glob[0]), glob[1]
+      return None
+
+    if isinstance(expr, IndexExprNode):
+      base = self._try_resolve_lvalue(fb, expr.array)
+      if base is not None:
+        base_lv, base_tid = base
+        base_t = self._interner.get(base_tid)
+        if isinstance(base_t, FixedArrayType):
+          # Stack `[T; N]` slots have inline addresses via IndexProj.
+          idx_loc = self._lower_index_to_local(
+            fb, expr.index, self._span(expr)
+          )
+          return (
+            Lvalue(
+              local=base_lv.local,
+              projections=(*base_lv.projections, IndexProj(local=idx_loc)),
+              global_id=base_lv.global_id,
+            ),
+            base_t.elem,
+          )
       return None
 
     if isinstance(expr, MemberAccessNode) and not expr.is_optional:
@@ -248,6 +310,33 @@ class _MirCallsLoweringMixin:
       )
     return None
 
+  def _try_resolve_mut_lvalue(
+    self, fb: _FunctionBuilder, expr: ASTNode
+  ) -> tuple[Lvalue, TypeId] | None:
+    """Resolves a mutable lvalue, including dynamic `arr[i]` and `m[k]`."""
+    if isinstance(expr, IndexExprNode):
+      return self._resolve_index_mut_lvalue(fb, expr)
+    if isinstance(expr, MemberAccessNode) and not expr.is_optional:
+      recv_t = self._ctx.get_type(expr.receiver)
+      if not isinstance(recv_t, SemaModuleType):
+        base = self._try_resolve_mut_lvalue(fb, expr.receiver)
+        if base is not None:
+          base_lv, base_tid = base
+          base_mir_t = self._interner.get(base_tid)
+          if isinstance(base_mir_t, StructType):
+            info = self._struct_by_def_id[base_mir_t.def_id]
+            field_idx = info.field_index.get(expr.member)
+            if field_idx is not None:
+              return (
+                Lvalue(
+                  local=base_lv.local,
+                  projections=(*base_lv.projections, FieldProj(field_idx)),
+                  global_id=base_lv.global_id,
+                ),
+                info.field_types[expr.member],
+              )
+    return self._try_resolve_lvalue(fb, expr)
+
   def _borrow_expr(
     self,
     fb: _FunctionBuilder,
@@ -269,7 +358,11 @@ class _MirCallsLoweringMixin:
             return CopyOperand(Lvalue(local=lid))
           if lt.mutable and not mutable:
             return BorrowOperand(Lvalue(local=lid, projections=(DerefProj(),)))
-    resolved = self._try_resolve_lvalue(fb, expr)
+    resolved = (
+      self._try_resolve_mut_lvalue(fb, expr)
+      if mutable
+      else self._try_resolve_lvalue(fb, expr)
+    )
     if resolved is not None:
       lv, actual_tid = resolved
       if expected_inner_tid is None or actual_tid == expected_inner_tid:
@@ -406,7 +499,12 @@ class _MirCallsLoweringMixin:
       field_idx = info.field_index.get(expr.member)
       if field_idx is not None:
         recv_op, recv_tid = self._lower_expr(fb, expr.receiver)
-        tmp = fb.alloc_local(recv_tid, mutable=False, span=span)
+        recv_needs_drop = self._type_needs_drop(recv_tid)
+        tmp = fb.alloc_local(
+          recv_tid, mutable=False, needs_drop=recv_needs_drop, span=span
+        )
+        if recv_needs_drop:
+          fb.start_temp_local(tmp)
         fb.emit(
           AssignStmt(
             lvalue=Lvalue(local=tmp), rvalue=UseRvalue(recv_op), span=span
@@ -674,6 +772,73 @@ class _MirCallsLoweringMixin:
       fb, entry, (self_op, *args), dest_lvalue, span
     )
 
+  def _lower_collection_member_call(
+    self,
+    fb: _FunctionBuilder,
+    call: CallNode,
+    callee: MemberAccessNode,
+    recv_t: SemaArrayType | SemaMapType,
+    dest_lvalue: Lvalue | None,
+    span: MirSpan,
+  ) -> tuple[Operand, TypeId]:
+    method = callee.member
+    mut_array = {"push", "pop", "insert", "remove", "clear", "swap"}
+    mut_map = {"insert", "get_or_insert", "remove", "clear"}
+    is_mut = (
+      isinstance(recv_t, SemaArrayType) and method in mut_array
+    ) or (isinstance(recv_t, SemaMapType) and method in mut_map)
+    if isinstance(recv_t, SemaArrayType) and method in ("reverse", "sort"):
+      # In-place transforms require mutable receiver resolution.
+      for arg in call.arguments:
+        if arg.name == "in_place":
+          is_mut = True
+          break
+    resolved = (
+      self._try_resolve_mut_lvalue(fb, callee.receiver)
+      if is_mut
+      else self._try_resolve_lvalue(fb, callee.receiver)
+    )
+    if resolved is not None:
+      recv_lv, recv_tid = resolved
+    else:
+      recv_op, recv_tid = self._lower_expr(fb, callee.receiver)
+      recv_lv = self._materialize_temp_local(fb, recv_op, recv_tid, span)
+    if isinstance(recv_t, SemaArrayType):
+      return self._lower_array_method_on_lvalue(
+        fb, call, method, recv_lv, recv_tid, dest_lvalue, span
+      )
+    return self._lower_map_method_on_lvalue(
+      fb, call, method, recv_lv, recv_tid, dest_lvalue, span
+    )
+
+  def _lower_module_member_call(
+    self,
+    fb: _FunctionBuilder,
+    call: CallNode,
+    callee: MemberAccessNode,
+    recv_t: SemaModuleType,
+    dest_lvalue: Lvalue | None,
+    span: MirSpan,
+  ) -> tuple[Operand, TypeId] | None:
+    """Lowers module-qualified calls (`std.math.*`, user modules, etc.)."""
+    if recv_t.path == "std.math":
+      return self._lower_std_math_call(
+        fb, call, callee.member, dest_lvalue, span
+      )
+    if recv_t.path == "std.testing" and callee.member.startswith(
+      "assert_not_none"
+    ):
+      return self._lower_assert_not_none_call(fb, call, dest_lvalue, span)
+    mod_key = self._module_key_for_module_type(recv_t, callee.receiver)
+    if mod_key is not None:
+      mod_entry = self._func_by_key.get((mod_key, callee.member))
+      if mod_entry is not None:
+        args = self._lower_ordered_call_args(fb, call, mod_entry, span)
+        return self._emit_direct_call(
+          fb, mod_entry, tuple(args), dest_lvalue, span
+        )
+    return None
+
   def _lower_member_call(
     self,
     fb: _FunctionBuilder,
@@ -705,24 +870,12 @@ class _MirCallsLoweringMixin:
         span,
       )
 
-    # Module-qualified function call (`types.status_code(...)` / `math.abs`).
     if isinstance(recv_t, SemaModuleType):
-      if recv_t.path == "std.math":
-        return self._lower_std_math_call(
-          fb, call, callee.member, dest_lvalue, span
-        )
-      if recv_t.path == "std.testing" and callee.member.startswith(
-        "assert_not_none"
-      ):
-        return self._lower_assert_not_none_call(fb, call, dest_lvalue, span)
-      mod_key = self._module_key_for_module_type(recv_t, callee.receiver)
-      if mod_key is not None:
-        mod_entry = self._func_by_key.get((mod_key, callee.member))
-        if mod_entry is not None:
-          args = self._lower_ordered_call_args(fb, call, mod_entry, span)
-          return self._emit_direct_call(
-            fb, mod_entry, tuple(args), dest_lvalue, span
-          )
+      mod_res = self._lower_module_member_call(
+        fb, call, callee, recv_t, dest_lvalue, span
+      )
+      if mod_res is not None:
+        return mod_res
 
     # `String.from(val)` static conversion and `String.*` instance methods.
     if (
@@ -733,6 +886,11 @@ class _MirCallsLoweringMixin:
       return self._lower_string_from_call(fb, call, dest_lvalue, span)
     if isinstance(recv_t, SemaStringType):
       return self._lower_string_method(fb, call, callee, dest_lvalue, span)
+
+    if isinstance(recv_t, (SemaArrayType, SemaMapType)):
+      return self._lower_collection_member_call(
+        fb, call, callee, recv_t, dest_lvalue, span
+      )
 
     # `EnumName.from(val)` fallible enum parsing.
     if isinstance(recv_t, SemaEnumType) and callee.member == "from":
