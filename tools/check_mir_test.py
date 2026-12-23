@@ -143,6 +143,11 @@ class CheckMirTest(unittest.TestCase):
     ):
       self.assertEqual(check_mir.main(["--phase", "4"]), 2)
 
+  def test_arg_parser_format_help_escapes_percent(self) -> None:
+    help_text = " ".join(check_mir._build_arg_parser().format_help().split())
+    self.assertIn("--coverage-diff", help_text)
+    self.assertIn(">=95% diff coverage.", help_text)
+
   def test_tool_resolution_and_error_paths(self) -> None:
     with tempfile.TemporaryDirectory() as tmp:
       fake_py = Path(tmp) / "python"

@@ -429,7 +429,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
   parser.add_argument(
     "--coverage-diff",
     action="store_true",
-    help="Run targeted parallel coverage and enforce >=95% diff coverage.",
+    help="Run targeted parallel coverage and enforce >=95%% diff coverage.",
   )
   parser.add_argument(
     "--base",
