@@ -61,7 +61,10 @@ fn shared_and_weak_ref_lifecycle_promotion_and_expiry() {
         assert_eq!(REF_DROPS.load(Ordering::SeqCst), 0);
         assert_eq!(sp_shared_data(s1).cast::<i64>().read_unaligned(), 42);
 
-        let s2 = sp_shared_retain(s1);
+        let Some(s2_nn) = ptr::NonNull::new(sp_shared_retain(s1)) else {
+            panic!("expected non-null retained SharedRef");
+        };
+        let s2 = s2_nn.as_ptr();
         let w1 = sp_shared_downgrade(s1);
         let up = sp_weak_upgrade(w1);
         assert!(!up.is_null());
@@ -85,5 +88,54 @@ fn shared_and_weak_ref_lifecycle_promotion_and_expiry() {
         sp_string_release(wfmt);
 
         sp_weak_release(w1);
+    }
+}
+
+#[test]
+#[should_panic(expected = "sp_shared_format: null shared ref")]
+fn shared_format_rejects_null_pointer() {
+    // SAFETY: verifying defensive null panic in `shared_format_checked`.
+    unsafe {
+        let _ = shared_format_checked(ptr::null());
+    }
+}
+
+#[test]
+#[should_panic(expected = "sp_shared_format: expired shared ref")]
+fn shared_format_rejects_expired_control_block() {
+    struct WeakGuard(*mut SpSharedBlock);
+    impl Drop for WeakGuard {
+        fn drop(&mut self) {
+            // SAFETY: owns the single weak reference created below.
+            unsafe { sp_weak_release(self.0) };
+        }
+    }
+    let val: i64 = 9;
+    // SAFETY: `weak` keeps the control block allocated while `strong == 0`;
+    // leak is avoided via an RAII guard on unwind.
+    unsafe {
+        let shared = sp_shared_init(&raw const TRACKED_I64_DESC, (&raw const val).cast::<u8>());
+        let weak = sp_shared_downgrade(shared);
+        let _guard = WeakGuard(weak);
+        sp_shared_release(shared);
+        let _ = shared_format_checked(weak);
+    }
+}
+
+#[test]
+#[should_panic(expected = "sp_shared_data: null shared ref")]
+fn shared_data_rejects_null_pointer() {
+    // SAFETY: verifying defensive null panic in `shared_data_checked`.
+    unsafe {
+        let _ = shared_data_checked(ptr::null_mut());
+    }
+}
+
+#[test]
+#[should_panic(expected = "sp_ref_format: null ref")]
+fn ref_format_rejects_null_pointer() {
+    // SAFETY: verifying defensive null panic in `ref_format_checked`.
+    unsafe {
+        let _ = ref_format_checked(ptr::null());
     }
 }

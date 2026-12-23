@@ -56,9 +56,16 @@ fn capturing_env_retains_reads_and_runs_drop_once_at_zero() {
     let initial: i64 = 77;
     // SAFETY: `initial` is a valid initialized `i64` matching `I64_DROP_DESC`.
     unsafe {
-        let env = sp_closure_env_alloc(&raw const I64_DROP_DESC, (&raw const initial).cast::<u8>());
-        assert!(!env.is_null());
-        let data = sp_closure_env_data(env);
+        let Some(env_nn) = ptr::NonNull::new(sp_closure_env_alloc(
+            &raw const I64_DROP_DESC,
+            (&raw const initial).cast::<u8>(),
+        )) else {
+            panic!("expected non-null closure environment");
+        };
+        let env = env_nn.as_ptr();
+        let Some(data) = ptr::NonNull::new(sp_closure_env_data(env)) else {
+            panic!("expected non-null closure environment payload");
+        };
         assert_eq!(data.cast::<i64>().read_unaligned(), 77);
 
         let mut val = SpClosureValue {
@@ -75,5 +82,23 @@ fn capturing_env_retains_reads_and_runs_drop_once_at_zero() {
         let formatted = sp_td_closure_fmt(ptr::null());
         assert_eq!(sp_string_as_str(formatted), "<closure>");
         sp_string_release(formatted);
+    }
+}
+
+#[test]
+#[should_panic(expected = "sp_closure_env_alloc: null desc")]
+fn closure_env_alloc_rejects_null_desc() {
+    // SAFETY: verifying null-desc defensive panic path.
+    unsafe {
+        let _ = closure_env_alloc_checked(ptr::null(), ptr::null());
+    }
+}
+
+#[test]
+#[should_panic(expected = "sp_closure_env_alloc: null init_data")]
+fn closure_env_alloc_rejects_null_init_data_for_non_empty_env() {
+    // SAFETY: verifying null-init_data defensive panic path for non-zero payload.
+    unsafe {
+        let _ = closure_env_alloc_checked(&raw const I64_DROP_DESC, ptr::null());
     }
 }

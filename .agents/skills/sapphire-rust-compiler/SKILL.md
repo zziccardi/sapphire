@@ -44,7 +44,16 @@ MIR specification.
     `sapphire-parser`, `sapphire-semantics`, and `sapphire-frontend-mir`.
   * Keep all `unsafe` code strictly inside `sapphire-runtime` with explicit
     `// SAFETY:` comments justifying every pointer, alignment, and aliasing
-    invariant.
+    invariant. At FFI boundaries, prefer `ptr.as_ref()` / `ptr.as_mut()` or
+    `ptr::NonNull::new(...)` (avoiding `assert!(!ptr.is_null())` + raw `*ptr`
+    derefs flagged by CodeQL `rust/access-invalid-pointer` and `if ptr.is_null()
+    { panic! }` flagged by `clippy::manual_assert`), pair `SharedRef` payload
+    reads/formatting with `assert!(blk.strong != 0, ...)` expiry checks, and
+    unwrap nullable FFI returns (`sp_closure_env_data`, `sp_shared_retain`,
+    `sp_weak_upgrade`) via `NonNull::new` before reading them in runtime code
+    and tests. Because `extern "C"` functions cannot unwind (`SIGABRT` on
+    panic), delegate defensive FFI checks to a private Rust-ABI helper when
+    writing `#[should_panic]` regression tests.
 
 ## 2. Synchronizing Python & Rust MIR Contracts (Stage 1)
 

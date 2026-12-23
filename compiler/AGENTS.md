@@ -23,7 +23,13 @@ For detailed phase checklists and parity workflows, load the
   FFI, bump `SpArena`, `SpProto`, CoW buffers, smart-ref control blocks) may
   use `unsafe`. Every `unsafe` block must carry a concise `// SAFETY:` comment
   explaining the upheld invariants, and pure-Rust runtime data structures must
-  pass `cargo miri test -p sapphire-runtime`.
+  pass `cargo miri test -p sapphire-runtime`. At FFI boundaries, convert raw
+  pointers via `ptr.as_ref()` / `ptr.as_mut()` or `ptr::NonNull::new(...)`
+  (rather than `assert!(!ptr.is_null())` + raw `*ptr` dereferences, which
+  CodeQL `rust/access-invalid-pointer` flags, or `if ptr.is_null() { panic! }`,
+  which `clippy::manual_assert` rejects) and explicitly unwrap nullable FFI
+  return values with `NonNull::new` before reading them in runtime code and
+  tests.
 * **MIR contract**: Keep Rust `sapphire-mir` IR definitions, SemVer checks
   (`MIR_SCHEMA_VERSION`), JSON serialization, canonical Sapphire-aligned
   printer, and verifier strictly synchronized with Python's `sapphire/mir/`.

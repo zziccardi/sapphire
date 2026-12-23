@@ -127,9 +127,10 @@ pub extern "C" fn sp_arena_init() -> *mut SpArena {
 /// `arena` must point to a live `SpArena`.
 #[no_mangle]
 pub unsafe extern "C" fn sp_arena_alloc(arena: *mut SpArena, size: u64, align: u64) -> *mut u8 {
-    assert!(!arena.is_null(), "sp_arena_alloc: null arena");
-    // SAFETY: `arena` points to a live exclusively borrowed `SpArena`.
-    let arena_ref = unsafe { &mut *arena };
+    // SAFETY: caller guarantees `arena` is either null or a live exclusively borrowed `SpArena`.
+    let Some(arena_ref) = (unsafe { arena.as_mut() }) else {
+        panic!("sp_arena_alloc: null arena");
+    };
     arena_ref.alloc_bytes(u64_to_usize(size), u64_to_usize(align))
 }
 
@@ -143,9 +144,10 @@ pub unsafe extern "C" fn sp_arena_register_dtor(
     ptr: *mut u8,
     dtor: SpArenaDtorFn,
 ) {
-    assert!(!arena.is_null(), "sp_arena_register_dtor: null arena");
-    // SAFETY: `arena` points to a live `SpArena`.
-    let arena_ref = unsafe { &mut *arena };
+    // SAFETY: caller guarantees `arena` is either null or a live `SpArena`.
+    let Some(arena_ref) = (unsafe { arena.as_mut() }) else {
+        panic!("sp_arena_register_dtor: null arena");
+    };
     arena_ref.dtors.push((ptr, dtor));
 }
 
@@ -155,11 +157,10 @@ pub unsafe extern "C" fn sp_arena_register_dtor(
 /// If non-null, `arena` must point to a live `SpArena`.
 #[no_mangle]
 pub unsafe extern "C" fn sp_arena_reset(arena: *mut SpArena) {
-    if arena.is_null() {
+    // SAFETY: caller guarantees `arena` is either null or a live `SpArena`.
+    let Some(arena_ref) = (unsafe { arena.as_mut() }) else {
         return;
-    }
-    // SAFETY: `arena` points to a live `SpArena`.
-    let arena_ref = unsafe { &mut *arena };
+    };
     arena_ref.run_dtors_lifo();
     if arena_ref.chunks.len() > 1 {
         arena_ref.chunks.truncate(1);
