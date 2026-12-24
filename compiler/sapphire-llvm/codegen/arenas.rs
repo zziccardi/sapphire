@@ -190,13 +190,24 @@ impl FunctionCodegen<'_> {
             return self.store_ssa_to_ptr(&loaded, dest_ptr, type_id);
         }
         match self.mir_type(type_id)?.clone() {
-            MirType::Ref { .. } => {
+            MirType::Ref { inner } => {
                 let handle = self.next_temp("cp_ref_h");
                 let copied = self.next_temp("cp_ref");
                 self.emit_line(format_args!("  {handle} = load ptr, ptr {src_ptr}"));
-                self.emit_line(format_args!(
-                    "  {copied} = call ptr @sp_ref_copy(ptr {handle})"
-                ));
+                if type_needs_deep_explicit_copy(self.program, inner) {
+                    let copy_thunk = self.type_descs.intern_deep_copy_elem_thunk(
+                        self.program,
+                        inner,
+                        self.pool,
+                    )?;
+                    self.emit_line(format_args!(
+                        "  {copied} = call ptr @sp_ref_deep_copy(ptr {handle}, ptr {copy_thunk})"
+                    ));
+                } else {
+                    self.emit_line(format_args!(
+                        "  {copied} = call ptr @sp_ref_copy(ptr {handle})"
+                    ));
+                }
                 self.store_ssa_to_ptr(&copied, dest_ptr, type_id)
             }
             MirType::Array { elem } => {

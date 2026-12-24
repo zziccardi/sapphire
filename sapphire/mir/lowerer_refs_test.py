@@ -64,6 +64,94 @@ class LowererRefsTest(unittest.TestCase):
       }.issubset(intrinsics)
     )
 
+  def test_smart_ref_borrow_auto_deref_and_optional_view(self) -> None:
+    """Verifies Ref/SharedRef auto-deref for borrow T, borrow var T, T?."""
+    src = """
+    struct Node {
+      var val: int;
+    }
+
+    func read_node(n: Node): int {
+      return n.val;
+    }
+
+    func bump_node(var n: Node) {
+      n.val += 1;
+    }
+
+    func read_opt(n: Node?): int {
+      if let inner ?= n {
+        return inner.val;
+      }
+      return 0;
+    }
+
+    func make_node(): Ref<Node> {
+      return Ref(Node { val = 9 });
+    }
+
+    func exercise(): int {
+      var r = Ref(Node { val = 5 });
+      bump_node(r);
+      let a = read_node(r);
+      let b = read_opt(r);
+      let c = read_node(make_node()) + read_opt(make_node());
+      let s = SharedRef(move r);
+      return a + b + c + read_node(s) + read_opt(s);
+    }
+    """
+    program = lower_source(src)
+    assert_valid_mir(program)
+    fn = next(f for f in program.functions if f.name == "exercise")
+    # Ensure no temporary Optional local created for borrow view owns a drop.
+    from sapphire.mir.schema import OptionalType
+
+    opt_locals = [
+      loc
+      for loc in fn.locals
+      if isinstance(program.types[loc.type_id], OptionalType)
+    ]
+    self.assertTrue(opt_locals)
+    self.assertTrue(all(not loc.needs_drop for loc in opt_locals))
+
+  def test_for_loop_borrows_unique_owned_elements(self) -> None:
+    """Verifies immutable loops over structs holding Ref<T> borrow in place."""
+    src = """
+    struct Box {
+      var val: int;
+    }
+
+    struct Holder {
+      var item: Ref<Box>?;
+    }
+
+    func sum_holders(arr: [Holder], by_key: Map<String, Holder>): int {
+      var total = 0;
+      for h in arr {
+        if let v ?= h.item {
+          total += v.val;
+        }
+      }
+      for _, h in by_key {
+        if let v ?= h.item {
+          total += v.val;
+        }
+      }
+      return total;
+    }
+    """
+    program = lower_source(src)
+    assert_valid_mir(program)
+    fn = next(f for f in program.functions if f.name == "sum_holders")
+    intrinsics = {
+      bb.terminator.callee.name
+      for bb in fn.blocks
+      if isinstance(bb.terminator, CallTerm)
+      and isinstance(bb.terminator.callee, IntrinsicCallee)
+    }
+    self.assertIn("Array.elem_ptr", intrinsics)
+    self.assertIn("Map.entry_val_ptr", intrinsics)
+
 
 if __name__ == "__main__":
   unittest.main()

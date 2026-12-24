@@ -153,6 +153,9 @@ impl BuildArgs {
                     }
                     opt_level.clone_from(value);
                 }
+                "--release" => {
+                    opt_level = "2".to_string();
+                }
                 "--test" => {
                     emit_test = true;
                 }

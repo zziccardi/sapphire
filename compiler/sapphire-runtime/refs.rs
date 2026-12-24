@@ -121,6 +121,48 @@ pub unsafe extern "C" fn sp_ref_copy(ptr: *const SpRefHeader) -> *mut SpRefHeade
     }
 }
 
+/// Deep-copies a unique `Ref<T>` using a compiler-generated element copy thunk
+/// so nested `Ref<U>` fields and custom `__copy__()` hooks are cloned deeply.
+///
+/// # Safety
+/// `ptr` must point to a live `SpRefHeader`; when `copy_fn` is `Some`, it must
+/// initialize `dst` from `src` for `(*ptr).desc`.
+#[no_mangle]
+#[allow(clippy::cast_ptr_alignment)]
+pub unsafe extern "C" fn sp_ref_deep_copy(
+    ptr: *const SpRefHeader,
+    copy_fn: Option<unsafe extern "C" fn(*const u8, *mut u8)>,
+) -> *mut SpRefHeader {
+    let Some(copy_elem) = copy_fn else {
+        // SAFETY: delegated to `sp_ref_copy` with identical precondition.
+        return unsafe { sp_ref_copy(ptr) };
+    };
+    // SAFETY: caller guarantees `ptr` points to a live `SpRefHeader`.
+    let Some(hdr) = (unsafe { ptr.as_ref() }) else {
+        panic!("sp_ref_deep_copy: null ref");
+    };
+    let desc = hdr.desc;
+    // SAFETY: `desc` points to a valid static `SpTypeDesc`.
+    let Some(desc_ref) = (unsafe { desc.as_ref() }) else {
+        panic!("sp_ref_deep_copy: null type descriptor");
+    };
+    let (layout, payload_offset) = block_layout::<SpRefHeader>(desc_ref);
+    // SAFETY: `layout` has non-zero size (`SpRefHeader` holds a pointer).
+    let raw = unsafe { alloc(layout) };
+    if raw.is_null() {
+        handle_alloc_error(layout);
+    }
+    let new_hdr = raw.cast::<SpRefHeader>();
+    // SAFETY: `new_hdr` is freshly allocated and `payload_offset` is in bounds.
+    unsafe {
+        (*new_hdr).desc = desc;
+        let src_payload = ptr.cast::<u8>().add(payload_offset);
+        let dst_payload = raw.add(payload_offset);
+        copy_elem(src_payload, dst_payload);
+    }
+    new_hdr
+}
+
 /// Drops the payload of a unique `Ref<T>` and frees its heap allocation.
 ///
 /// # Safety

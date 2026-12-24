@@ -567,6 +567,18 @@ class _MirStmtLoweringMixin:
       fb.emit_end_locals_for_scopes(0)
       fb.terminate(ReturnTerm())
 
+  def _rvo_move_operand(self, fb: _FunctionBuilder, op: Operand) -> Operand:
+    """Transfers ownership of a returned owned local for RVO drop elision."""
+    if not isinstance(op, CopyOperand):
+      return op
+    lv = op.lvalue
+    if lv.global_id is not None or lv.projections:
+      return op
+    decl = fb.locals[lv.local]
+    if decl.needs_drop and not decl.is_borrowed_local:
+      return MoveOperand(lv)
+    return op
+
   def _lower_return(self, fb: _FunctionBuilder, stmt: ReturnNode) -> None:
     span = self._span(stmt)
     ret_t = self._interner.get(fb.return_type)
@@ -593,6 +605,7 @@ class _MirStmtLoweringMixin:
           ops: list[Operand] = []
           for expr, slot_tid in zip(stmt.expressions, ret_t.types, strict=True):
             op, actual_tid = self._lower_expr(fb, expr, expected_tid=slot_tid)
+            op = self._rvo_move_operand(fb, op)
             op, _ = self._coerce_operand(fb, op, actual_tid, slot_tid, span)
             ops.append(op)
           fb.emit(
@@ -618,6 +631,7 @@ class _MirStmtLoweringMixin:
           op, actual_tid = self._lower_expr(
             fb, expr, expected_tid=fb.return_type
           )
+          op = self._rvo_move_operand(fb, op)
           op, _ = self._coerce_operand(fb, op, actual_tid, fb.return_type, span)
           fb.emit(
             AssignStmt(lvalue=Lvalue(local=0), rvalue=UseRvalue(op), span=span)

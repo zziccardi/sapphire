@@ -125,6 +125,7 @@ KNOWN_INTRINSICS: frozenset[str] = frozenset(
     "Map.iter_next_index",
     "Map.entry_key",
     "Map.entry_val",
+    "Map.entry_val_ptr",
     "Map.entry_val_ptr_mut",
     "Map.eq",
     # Memory / smart refs / arena / proto

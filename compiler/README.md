@@ -19,19 +19,19 @@ safety rules inside this workspace, see [`compiler/AGENTS.md`](AGENTS.md).
   MIR JSON (.smir.json)
          │
          ▼  sapphire-mir          (deserialize, verify, canonical print)
-         ▼  sapphire-mir-passes   (mir_verify -> drop_elaboration -> mir_simplify -> mir_verify)
+         ▼  sapphire-mir-passes   (verify -> drop_elaboration -> trait_lowering -> coroutine_transform -> mir_simplify -> verify)
          ▼  sapphire-llvm         (lower MIR -> LLVM 18 textual IR .ll)
          │
-         ▼  sapphire-native CLI   (invokes clang + links libsapphire_runtime.a)
+         ▼  sapphire-native CLI   (invoked via `sapphire -t native` / `-t llvm`; calls clang + links libsapphire_runtime.a)
   Native executable
 ```
 
 | Crate | Role | `unsafe` allowed? |
 | :--- | :--- | :--- |
 | [`sapphire-mir`](sapphire-mir/lib.rs) | MIR data structures, `.smir.json` serde, canonical printer, and structural/dataflow verifier | No (`#![forbid(unsafe_code)]`) |
-| [`sapphire-mir-passes`](sapphire-mir-passes/lib.rs) | Pre-codegen MIR passes (`DropElaborationPass`, `MirSimplifyPass`, `VerifyPass`) | No (`#![forbid(unsafe_code)]`) |
+| [`sapphire-mir-passes`](sapphire-mir-passes/lib.rs) | Pre-codegen MIR passes (`DropElaborationPass`, `TraitLoweringPass`, `CoroutineTransformPass`, `MirSimplifyPass`, `VerifyPass`) | No (`#![forbid(unsafe_code)]`) |
 | [`sapphire-llvm`](sapphire-llvm/lib.rs) | Textual LLVM 18 IR backend behind the `IrEmitter` trait | No (`#![forbid(unsafe_code)]`) |
-| [`sapphire-native`](sapphire-native/main.rs) | CLI driver (`verify`, `print`, `roundtrip`, `emit-ll`, `build`) | No (`#![forbid(unsafe_code)]`) |
+| [`sapphire-native`](sapphire-native/main.rs) | CLI driver (`verify`, `print`, `roundtrip`, `emit-ll`, `build [--release]`) | No (`#![forbid(unsafe_code)]`) |
 | [`sapphire-runtime`](sapphire-runtime/lib.rs) | Static C-ABI runtime (`libsapphire_runtime.a`): strings, CoW arrays/maps, closures, smart refs, arenas/protos, panics, and `std.*` | Yes (isolated here, Miri-checked) |
 
 ## Inside `sapphire-llvm`

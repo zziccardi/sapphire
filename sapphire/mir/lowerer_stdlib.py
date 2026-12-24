@@ -16,18 +16,30 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from sapphire.parser.ast import ASTNode, CallNode
+from sapphire.parser.ast import ASTNode, CallNode, ImplBlockNode
+from sapphire.semantics.testing_assertions import TESTING_ASSERTION_SPECS
+from sapphire.semantics.types import FunctionType as SemaFunctionType
 from sapphire.semantics.types import Type as SemaType
 
-from .lowerer_state import MirLoweringError, _FunctionBuilder, _TypeInterner
+from .lowerer_state import (
+  MirLoweringError,
+  _FuncEntry,
+  _FunctionBuilder,
+  _ModuleSession,
+  _StructInfo,
+  _TypeInterner,
+)
 from .schema import (
   ArrayType,
   AssignStmt,
   BinaryOpRvalue,
   BinOp,
   BlockId,
+  BorrowOperand,
+  BorrowVarOperand,
   ConstOperand,
   CopyOperand,
+  ExplicitCopyRvalue,
   FloatConst,
   FloatType,
   GotoTerm,
@@ -36,17 +48,22 @@ from .schema import (
   Lvalue,
   MapType,
   MirSpan,
+  MoveOperand,
   NoneConst,
   Operand,
   OptionalType,
+  ReturnTerm,
   StringConst,
   SwitchTarget,
   SwitchTerm,
+  TestFunc,
   TypeId,
   UseRvalue,
 )
 
 if TYPE_CHECKING:
+  from contextlib import AbstractContextManager
+
   from sapphire.semantics.semantic_context import SemanticContext
 
 
@@ -76,8 +93,31 @@ class _MirStdlibLoweringMixin:
   if TYPE_CHECKING:
     _ctx: SemanticContext
     _interner: _TypeInterner
+    _sessions: dict[str, _ModuleSession]
+    _struct_by_key: dict[tuple[str, str], _StructInfo]
+    _func_entries: list[_FuncEntry]
 
+    def _in_module(self, module_key: str) -> AbstractContextManager[None]: ...
     def _span(self, node: ASTNode | None) -> MirSpan: ...
+    def _emit_default_struct_into(
+      self,
+      fb: _FunctionBuilder,
+      info: _StructInfo,
+      dest_lv: Lvalue,
+      node: ASTNode,
+      span: MirSpan,
+    ) -> None: ...
+    def _emit_direct_call(
+      self,
+      fb: _FunctionBuilder,
+      entry: _FuncEntry,
+      args: tuple[Operand, ...],
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _resolve_instance_method(
+      self, info: _StructInfo, method_name: str, node: ASTNode
+    ) -> _FuncEntry: ...
     def _error(
       self, message: str, node: ASTNode | None = None
     ) -> MirLoweringError: ...
@@ -550,6 +590,14 @@ class _MirStdlibLoweringMixin:
     if isinstance(lhs_t, (ArrayType, MapType)) or isinstance(
       rhs_t, (ArrayType, MapType)
     ):
+      if isinstance(lhs_t, ArrayType) and not isinstance(rhs_t, ArrayType):
+        rhs_op, rhs_tid = self._coerce_operand(
+          fb, rhs_op, rhs_tid, lhs_tid, span
+        )
+      elif isinstance(rhs_t, ArrayType) and not isinstance(lhs_t, ArrayType):
+        lhs_op, lhs_tid = self._coerce_operand(
+          fb, lhs_op, lhs_tid, rhs_tid, span
+        )
       return self._emit_collection_eq(
         fb, lhs_op, lhs_tid, rhs_op, rhs_tid, want_eq=want_eq, span=span
       )[0]
@@ -569,6 +617,38 @@ class _MirStdlibLoweringMixin:
       )
     )
     return CopyOperand(Lvalue(local=res_loc))
+
+  def _infer_testing_eq_expected_tids(
+    self, call: CallNode, str_tid: TypeId
+  ) -> dict[str, TypeId | None]:
+    """Propagates concrete sibling array/map types to empty `[]`/`{}`."""
+    from sapphire.parser.ast import ArrayLiteralNode, MapLiteralNode
+
+    ordered = dict(_order_named_args(call, ("actual", "expected", "msg")))
+    exp_map: dict[str, TypeId | None] = {
+      "actual": None,
+      "expected": None,
+      "msg": str_tid,
+    }
+    act_e = ordered.get("actual")
+    exp_e = ordered.get("expected")
+    if act_e is None or exp_e is None:
+      return exp_map
+    act_empty = (
+      isinstance(act_e, ArrayLiteralNode) and not act_e.elements
+    ) or (isinstance(act_e, MapLiteralNode) and not act_e.entries)
+    exp_empty = (
+      isinstance(exp_e, ArrayLiteralNode) and not exp_e.elements
+    ) or (isinstance(exp_e, MapLiteralNode) and not exp_e.entries)
+    if exp_empty and not act_empty:
+      act_sema = self._ctx.get_type(act_e)
+      if act_sema is not None:
+        exp_map["expected"] = self._intern_sema_type(act_sema, act_e)
+    elif act_empty and not exp_empty:
+      exp_sema = self._ctx.get_type(exp_e)
+      if exp_sema is not None:
+        exp_map["actual"] = self._intern_sema_type(exp_sema, exp_e)
+    return exp_map
 
   def _lower_std_testing_call(
     self,
@@ -619,7 +699,7 @@ class _MirStdlibLoweringMixin:
         fb,
         call,
         ("actual", "expected", "msg"),
-        {"actual": None, "expected": None, "msg": str_tid},
+        self._infer_testing_eq_expected_tids(call, str_tid),
         span,
       )
       want_eq = base.endswith("_eq")
@@ -732,18 +812,24 @@ class _MirStdlibLoweringMixin:
     opt_t = self._interner.get(opt_tid)
     if not isinstance(opt_t, OptionalType):
       raise self._error(f"{base} expects an optional argument", call)
-    needs_drop = self._type_needs_drop(opt_tid)
-    opt_loc = fb.alloc_local(
-      opt_tid, mutable=True, needs_drop=needs_drop, span=span
-    )
-    if needs_drop:
-      fb.start_temp_local(opt_loc)
-    fb.emit(
-      AssignStmt(
-        lvalue=Lvalue(local=opt_loc), rvalue=UseRvalue(opt_op), span=span
+    borrowed = isinstance(opt_op, CopyOperand)
+    if borrowed:
+      opt_lv = opt_op.lvalue
+    else:
+      # On `assert_not_none`, ownership transfers out of the unwrapped payload
+      # on `ok_bb` while `fail_bb` panics, so the wrapper temp must not drop.
+      needs_drop = base != "assert_not_none" and self._type_needs_drop(opt_tid)
+      opt_loc = fb.alloc_local(
+        opt_tid, mutable=True, needs_drop=needs_drop, span=span
       )
-    )
-    opt_lv = Lvalue(local=opt_loc)
+      if needs_drop:
+        fb.start_temp_local(opt_loc)
+      fb.emit(
+        AssignStmt(
+          lvalue=Lvalue(local=opt_loc), rvalue=UseRvalue(opt_op), span=span
+        )
+      )
+      opt_lv = Lvalue(local=opt_loc)
     msg_op = self._msg_or_default(ev, f"{base} failed")
 
     ok_bb = fb.new_block()
@@ -765,14 +851,152 @@ class _MirStdlibLoweringMixin:
       unwrapped_lv, inner_tid = self._unwrap_optional_payload(
         opt_lv, opt_t.inner
       )
+      # Borrowed optionals remain owned by the caller; deep-copy the payload so
+      # unique Ref<T> values do not alias and double-free.
+      rval = (
+        ExplicitCopyRvalue(lvalue=unwrapped_lv)
+        if borrowed
+        else UseRvalue(MoveOperand(unwrapped_lv))
+      )
       if dest_lvalue is not None:
-        fb.emit(
-          AssignStmt(
-            lvalue=dest_lvalue,
-            rvalue=UseRvalue(CopyOperand(unwrapped_lv)),
-            span=span,
-          )
-        )
+        fb.emit(AssignStmt(lvalue=dest_lvalue, rvalue=rval, span=span))
         return CopyOperand(dest_lvalue), inner_tid
-      return CopyOperand(unwrapped_lv), inner_tid
+      inner_drop = self._type_needs_drop(inner_tid)
+      res_loc = fb.alloc_local(
+        inner_tid, mutable=False, needs_drop=inner_drop, span=span
+      )
+      if inner_drop:
+        fb.start_temp_local(res_loc)
+      fb.emit(AssignStmt(lvalue=Lvalue(local=res_loc), rvalue=rval, span=span))
+      return MoveOperand(Lvalue(local=res_loc)), inner_tid
     return ConstOperand(NoneConst(), void_id), void_id
+
+  def _try_lower_testcase_method_call(
+    self,
+    fb: _FunctionBuilder,
+    info: _StructInfo,
+    member_name: str,
+    call: CallNode,
+    dest_lvalue: Lvalue | None,
+    span: MirSpan,
+  ) -> tuple[Operand, TypeId] | None:
+    """Lowers `self.assert_*`/`self.expect_*` inside `TestCase` suites."""
+    if member_name not in TESTING_ASSERTION_SPECS:
+      return None
+    implements_tc = any(
+      t.name == "TestCase" and "assert_eq" in t.methods
+      for t in info.sema_struct.implemented_trait_types.values()
+    )
+    if not implements_tc:
+      return None
+    sema_method = info.sema_struct.methods.get(member_name)
+    if sema_method is not None and sema_method.ast_decl is not None:
+      return None
+    return self._lower_std_testing_call(
+      fb, call, member_name, dest_lvalue, span
+    )
+
+  def _synthesize_test_suite_wrapper(
+    self,
+    suite_info: _StructInfo,
+    impl: ImplBlockNode,
+    test_entry: _FuncEntry,
+    wrapper_name: str,
+    setup_entry: _FuncEntry | None,
+    teardown_entry: _FuncEntry | None,
+  ) -> _FuncEntry:
+    """Synthesizes a zero-arg `TestFunc` calling `set_up`/test/`tear_down`."""
+    span = self._span(test_entry.decl)
+    void_id = self._interner.void_id
+    fid = len(self._func_entries)
+    fb = _FunctionBuilder(
+      func_id=fid,
+      name=wrapper_name,
+      kind=TestFunc(),
+      return_type=void_id,
+      span=span,
+    )
+    fb.push_scope()
+    needs_drop = self._type_needs_drop(suite_info.type_id)
+    suite_loc = fb.alloc_local(
+      suite_info.type_id,
+      name="suite",
+      mutable=True,
+      needs_drop=needs_drop,
+      span=span,
+    )
+    fb.start_owned_local(suite_loc)
+    suite_lv = Lvalue(local=suite_loc)
+    self._emit_default_struct_into(fb, suite_info, suite_lv, impl, span)
+
+    def _call_member(entry: _FuncEntry) -> None:
+      self_op: Operand = (
+        BorrowVarOperand(suite_lv)
+        if entry.self_mutable
+        else BorrowOperand(suite_lv)
+      )
+      self._emit_direct_call(fb, entry, (self_op,), None, span)
+
+    if setup_entry is not None:
+      _call_member(setup_entry)
+    _call_member(test_entry)
+    if teardown_entry is not None:
+      _call_member(teardown_entry)
+
+    fb.pop_scope()
+    fb.terminate(ReturnTerm())
+    return _FuncEntry(
+      func_id=fid,
+      mir_name=wrapper_name,
+      decl=test_entry.decl,
+      sema_fn=SemaFunctionType([], test_entry.sema_fn.return_type),
+      module_key="",
+      is_test=True,
+      prebuilt_fn=fb.build(),
+    )
+
+  def _register_test_suite_wrappers(self) -> None:
+    """Synthesizes zero-arg `TestFunc` entries for root `TestCase` suites."""
+    root_session = self._sessions.get("")
+    if root_session is None:
+      return
+    with self._in_module(""):
+      for decl in root_session.program.declarations:
+        if not isinstance(decl, ImplBlockNode) or decl.type_params:
+          continue
+        if decl.trait_name is None or not (
+          decl.trait_name == "TestCase"
+          or decl.trait_name.endswith(".TestCase")
+        ):
+          continue
+        suite_info = self._struct_by_key.get(("", decl.struct_name))
+        if suite_info is None:
+          continue
+        setup_entry = (
+          self._resolve_instance_method(suite_info, "set_up", decl)
+          if "set_up" in suite_info.sema_struct.methods
+          and suite_info.sema_struct.methods["set_up"].ast_decl is not None
+          else None
+        )
+        teardown_entry = (
+          self._resolve_instance_method(suite_info, "tear_down", decl)
+          if "tear_down" in suite_info.sema_struct.methods
+          and suite_info.sema_struct.methods["tear_down"].ast_decl is not None
+          else None
+        )
+        for member in decl.members:
+          fdecl = member.func_decl
+          if not any(ann.name == "test" for ann in fdecl.annotations):
+            continue
+          test_fid = suite_info.methods.get(fdecl.name)
+          if test_fid is None:
+            continue
+          wrapper = self._synthesize_test_suite_wrapper(
+            suite_info,
+            decl,
+            self._func_entries[test_fid],
+            f"{suite_info.mir_name}.{fdecl.name}",
+            setup_entry,
+            teardown_entry,
+          )
+          self._func_entries.append(wrapper)

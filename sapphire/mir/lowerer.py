@@ -620,6 +620,7 @@ class _MirLowerer(
             )
     self._finalize_struct_destructors()
     self._finalize_traits()
+    self._register_test_suite_wrappers()
 
   @override
   def _type_needs_drop(self, tid: TypeId) -> bool:
@@ -670,6 +671,40 @@ class _MirLowerer(
     return False
 
   @override
+  def _type_has_unique_ownership(self, tid: TypeId) -> bool:
+    """True when shallow-copying *tid* would alias unique RAII/Ref handles."""
+    return self._type_has_unique_seen(tid, set())
+
+  def _type_has_unique_seen(self, tid: TypeId, seen: set[TypeId]) -> bool:
+    if tid in seen:
+      return False
+    seen.add(tid)
+    mir_t = self._interner.get(tid)
+    if isinstance(mir_t, (RefType, ArenaType, CoroutineType)):
+      return True
+    if isinstance(mir_t, OptionalType):
+      return self._type_has_unique_seen(mir_t.inner, seen)
+    if isinstance(mir_t, FixedArrayType):
+      return self._type_has_unique_seen(mir_t.elem, seen)
+    if isinstance(mir_t, StructType):
+      td = self._type_defs[mir_t.def_id]
+      if isinstance(td.kind, StructDef):
+        if td.kind.destructor is not None or td.kind.parent_destructors:
+          return True
+        return any(
+          self._type_has_unique_seen(f.type_id, seen) for f in td.kind.fields
+        )
+    if isinstance(mir_t, TraitUnionType):
+      td = self._type_defs[mir_t.def_id]
+      if isinstance(td.kind, TraitDef):
+        return any(
+          (info := self._struct_by_def_id.get(impl_id)) is not None
+          and self._type_has_unique_seen(info.type_id, seen)
+          for impl_id in td.kind.implementors
+        )
+    return False
+
+  @override
   def _param_passed_by_borrow(self, tid: TypeId) -> bool:
     """Returns True when an immutable parameter of *tid* uses `borrow T`."""
     mir_t = self._interner.get(tid)
@@ -708,6 +743,12 @@ class _MirLowerer(
     if isinstance(expected_t, OptionalType):
       if isinstance(op, ConstOperand) and isinstance(op.value, NoneConst):
         return ConstOperand(NoneConst(), expected_tid), expected_tid
+      # Distinguish `T? -> T??` wrapping (`actual_tid == expected_t.inner`, e.g.
+      # `Some(none)`) from inner-type coercion (`Circle? -> Describable?`).
+      if isinstance(actual_t, OptionalType) and actual_tid != expected_t.inner:
+        return self._coerce_optional_to_optional(
+          fb, op, actual_tid, actual_t, expected_tid, expected_t, span
+        )
       inner_op, _ = self._coerce_operand(
         fb, op, actual_tid, expected_t.inner, span
       )

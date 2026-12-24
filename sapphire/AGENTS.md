@@ -27,7 +27,8 @@ For detailed task checklists, load the relevant skill on demand:
      ▼ (sapphire/code_gen/transpiler_registry.py)
      ├──> Python Transpiler (python_transpiler.py) ──> [.py file]
      ├──> Lua Transpiler (lua_transpiler.py)       ──> [.lua file + .lua.map]
-     └──> LLVM Transpiler (llvm_transpiler.py)     ──> [.ll IR] (experimental placeholder)
+     ├──> Native AOT / LLVM IR (sapphire/mir/ → compiler/) ──> [native bin / .ll]
+     └──> Legacy llvmlite Transpiler (llvm_transpiler.py)  ──> [opt-in internal only]
 ```
 
 * **Adding a target backend**: Decorate with
@@ -209,5 +210,6 @@ For detailed task checklists, load the relevant skill on demand:
   pipenv run coverage-ci        # parallel unit/sample tests + >=94% coverage
   pipenv run coverage-diff      # >=95% line coverage on changed Python lines
   pipenv run sapphire test -j 0
+  pipenv run sapphire test -t native -j 0
   pipenv run coverage-lua       # runs `sapphire test -t lua -j 0` + >=95% Lua cov
   ```

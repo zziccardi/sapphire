@@ -143,6 +143,9 @@ fn get_or_insert_remove_order_and_iteration() {
             }
             sp_map_entry_key(map_a, idx, (&raw mut out_k).cast::<u8>());
             sp_map_entry_val(map_a, idx, (&raw mut out_v).cast::<u8>());
+            #[allow(clippy::cast_ptr_alignment)]
+            let val_ptr = sp_map_entry_val_ptr_const(map_a, idx).cast::<i64>();
+            assert_eq!(val_ptr.read(), out_v);
             iter_sum += out_v;
             sp_string_release(out_k);
             cursor = idx + 1;

@@ -360,6 +360,8 @@ class _MirTraitsLoweringMixin:
     for t_obj in raw:
       if t_obj.type_params and not t_obj.type_args:
         continue
+      if t_obj.name == "TestCase" and "assert_eq" in t_obj.methods:
+        continue
       key = self._trait_canonical_key(t_obj)
       if key in seen:
         continue

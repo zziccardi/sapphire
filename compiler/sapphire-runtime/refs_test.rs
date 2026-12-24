@@ -139,3 +139,27 @@ fn ref_format_rejects_null_pointer() {
         let _ = ref_format_checked(ptr::null());
     }
 }
+
+#[test]
+#[allow(clippy::cast_ptr_alignment)]
+fn ref_deep_copy_invokes_custom_copy_thunk() {
+    unsafe extern "C" fn add_one_copy(src: *const u8, dst: *mut u8) {
+        // SAFETY: both pointers reference aligned `i64` payloads.
+        unsafe {
+            let val = src.cast::<i64>().read();
+            dst.cast::<i64>().write(val + 1);
+        }
+    }
+    let init_val: i64 = 41;
+    // SAFETY: valid descriptor and initialized `i64` payload.
+    unsafe {
+        let orig = sp_ref_init(&raw const TRACKED_I64_DESC, (&raw const init_val).cast());
+        let cloned = sp_ref_deep_copy(orig, Some(add_one_copy));
+        assert_eq!(sp_ref_data(cloned).cast::<i64>().read(), 42);
+        let shallow = sp_ref_deep_copy(orig, None);
+        assert_eq!(sp_ref_data(shallow).cast::<i64>().read(), 41);
+        sp_ref_drop(shallow);
+        sp_ref_drop(cloned);
+        sp_ref_drop(orig);
+    }
+}

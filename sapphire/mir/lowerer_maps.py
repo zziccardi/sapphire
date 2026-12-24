@@ -73,6 +73,7 @@ class _MirMapsLoweringMixin:
       self, sema_type: SemaType | None, node: ASTNode | None = None
     ) -> TypeId: ...
     def _type_needs_drop(self, tid: TypeId) -> bool: ...
+    def _type_has_unique_ownership(self, tid: TypeId) -> bool: ...
     def _coerce_operand(
       self,
       fb: _FunctionBuilder,
@@ -569,6 +570,49 @@ class _MirMapsLoweringMixin:
     self._emit_loop_step_add_one(fb, idx_loc, idx_loc, check_bb, span)
     fb.switch_to(exit_bb)
 
+  def _bind_borrowed_array_elem(
+    self,
+    fb: _FunctionBuilder,
+    vname: str,
+    arr_lv: Lvalue,
+    arr_t: ArrayType | FixedArrayType,
+    idx_loc: LocalId,
+    *,
+    mutable: bool,
+    span: MirSpan,
+  ) -> None:
+    """Binds a loop element as an in-place `borrow [var]` local."""
+    borrow_tid = self._interner.intern(
+      BorrowType(inner=arr_t.elem, mutable=mutable)
+    )
+    var_loc = fb.alloc_local(
+      borrow_tid, name=vname, mutable=False, is_borrowed_local=True, span=span
+    )
+    if isinstance(arr_t, FixedArrayType):
+      elem_lv = Lvalue(
+        local=arr_lv.local,
+        projections=(*arr_lv.projections, IndexProj(local=idx_loc)),
+        global_id=arr_lv.global_id,
+      )
+      b_op = BorrowVarOperand(elem_lv) if mutable else BorrowOperand(elem_lv)
+      fb.emit(
+        AssignStmt(
+          lvalue=Lvalue(local=var_loc), rvalue=UseRvalue(b_op), span=span
+        )
+      )
+    else:
+      intr = "Array.elem_ptr_mut" if mutable else "Array.elem_ptr"
+      arr_b = BorrowVarOperand(arr_lv) if mutable else BorrowOperand(arr_lv)
+      self._emit_intrinsic_call(
+        fb,
+        intr,
+        (arr_b, CopyOperand(Lvalue(local=idx_loc))),
+        borrow_tid,
+        Lvalue(local=var_loc),
+        span,
+      )
+    fb.bind_local(vname, var_loc)
+
   def _bind_for_array_elem(
     self,
     fb: _FunctionBuilder,
@@ -578,45 +622,17 @@ class _MirMapsLoweringMixin:
     idx_loc: LocalId,
     span: MirSpan,
   ) -> None:
-    """Binds loop element as a value copy or an in-place `borrow var`."""
+    """Binds loop element as a value copy or an in-place `borrow [var]`."""
     vname = stmt.loop_var
     if vname == "_":
       return
     elem_tid = arr_t.elem
-    if stmt.is_mutable:
-      borrow_tid = self._interner.intern(
-        BorrowType(inner=elem_tid, mutable=True)
+    # Mutable loops and immutable loops over unique Ref<T>/RAII types borrow in
+    # place so iteration never creates a shallow copy that frees owned handles.
+    if stmt.is_mutable or self._type_has_unique_ownership(elem_tid):
+      self._bind_borrowed_array_elem(
+        fb, vname, arr_lv, arr_t, idx_loc, mutable=stmt.is_mutable, span=span
       )
-      var_loc = fb.alloc_local(
-        borrow_tid,
-        name=vname,
-        mutable=False,
-        is_borrowed_local=True,
-        span=span,
-      )
-      if isinstance(arr_t, FixedArrayType):
-        elem_lv = Lvalue(
-          local=arr_lv.local,
-          projections=(*arr_lv.projections, IndexProj(local=idx_loc)),
-          global_id=arr_lv.global_id,
-        )
-        fb.emit(
-          AssignStmt(
-            lvalue=Lvalue(local=var_loc),
-            rvalue=UseRvalue(BorrowVarOperand(elem_lv)),
-            span=span,
-          )
-        )
-      else:
-        self._emit_intrinsic_call(
-          fb,
-          "Array.elem_ptr_mut",
-          (BorrowVarOperand(arr_lv), CopyOperand(Lvalue(local=idx_loc))),
-          borrow_tid,
-          Lvalue(local=var_loc),
-          span,
-        )
-      fb.bind_local(vname, var_loc)
       return
 
     needs_drop = self._type_needs_drop(elem_tid)
@@ -733,64 +749,59 @@ class _MirMapsLoweringMixin:
     """Binds key and optional value variables for the current map entry."""
     k_name = stmt.key_var if stmt.key_var is not None else stmt.loop_var
     v_name = stmt.val_var if stmt.key_var is not None else None
+    entry_op = CopyOperand(Lvalue(local=entry_loc))
     if k_name != "_":
-      k_needs_drop = self._type_needs_drop(map_t.key)
+      k_drop = self._type_needs_drop(map_t.key)
       k_loc = fb.alloc_local(
-        map_t.key,
-        name=k_name,
-        mutable=False,
-        needs_drop=k_needs_drop,
-        span=span,
+        map_t.key, name=k_name, mutable=False, needs_drop=k_drop, span=span
       )
-      if k_needs_drop:
+      if k_drop:
         fb.start_owned_local(k_loc)
       self._emit_intrinsic_call(
         fb,
         "Map.entry_key",
-        (BorrowOperand(map_lv), CopyOperand(Lvalue(local=entry_loc))),
+        (BorrowOperand(map_lv), entry_op),
         map_t.key,
         Lvalue(local=k_loc),
         span,
       )
       fb.bind_local(k_name, k_loc)
-    if v_name is not None and v_name != "_":
-      if stmt.is_mutable:
-        borrow_tid = self._interner.intern(
-          BorrowType(inner=map_t.value, mutable=True)
-        )
-        v_loc = fb.alloc_local(
-          borrow_tid,
-          name=v_name,
-          mutable=False,
-          is_borrowed_local=True,
-          span=span,
-        )
-        self._emit_intrinsic_call(
-          fb,
-          "Map.entry_val_ptr_mut",
-          (BorrowVarOperand(map_lv), CopyOperand(Lvalue(local=entry_loc))),
-          borrow_tid,
-          Lvalue(local=v_loc),
-          span,
-        )
-        fb.bind_local(v_name, v_loc)
-      else:
-        v_needs_drop = self._type_needs_drop(map_t.value)
-        v_loc = fb.alloc_local(
-          map_t.value,
-          name=v_name,
-          mutable=False,
-          needs_drop=v_needs_drop,
-          span=span,
-        )
-        if v_needs_drop:
-          fb.start_owned_local(v_loc)
-        self._emit_intrinsic_call(
-          fb,
-          "Map.entry_val",
-          (BorrowOperand(map_lv), CopyOperand(Lvalue(local=entry_loc))),
-          map_t.value,
-          Lvalue(local=v_loc),
-          span,
-        )
-        fb.bind_local(v_name, v_loc)
+    if v_name is None or v_name == "_":
+      return
+    # Mutable loops and immutable loops over unique Ref<T>/RAII values borrow
+    # in place so iteration does not shallow-copy and double-free owned handles.
+    if stmt.is_mutable or self._type_has_unique_ownership(map_t.value):
+      borrow_tid = self._interner.intern(
+        BorrowType(inner=map_t.value, mutable=stmt.is_mutable)
+      )
+      v_loc = fb.alloc_local(
+        borrow_tid,
+        name=v_name,
+        mutable=False,
+        is_borrowed_local=True,
+        span=span,
+      )
+      intr = "Map.entry_val_ptr_mut" if stmt.is_mutable else "Map.entry_val_ptr"
+      map_b = (
+        BorrowVarOperand(map_lv) if stmt.is_mutable else BorrowOperand(map_lv)
+      )
+      self._emit_intrinsic_call(
+        fb, intr, (map_b, entry_op), borrow_tid, Lvalue(local=v_loc), span
+      )
+      fb.bind_local(v_name, v_loc)
+      return
+    v_drop = self._type_needs_drop(map_t.value)
+    v_loc = fb.alloc_local(
+      map_t.value, name=v_name, mutable=False, needs_drop=v_drop, span=span
+    )
+    if v_drop:
+      fb.start_owned_local(v_loc)
+    self._emit_intrinsic_call(
+      fb,
+      "Map.entry_val",
+      (BorrowOperand(map_lv), entry_op),
+      map_t.value,
+      Lvalue(local=v_loc),
+      span,
+    )
+    fb.bind_local(v_name, v_loc)

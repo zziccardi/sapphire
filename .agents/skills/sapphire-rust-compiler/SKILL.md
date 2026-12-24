@@ -84,14 +84,19 @@ verifier rules:
   smart references. Run native E2E suites under AddressSanitizer +
   UndefinedBehaviorSanitizer via
   `SAPPHIRE_NATIVE_SANITIZERS=address,undefined` (on Ubuntu/Debian with
-  Clang 18, ensure `libclang-rt-18-dev` is installed).
+  Clang 18, ensure `libclang-rt-18-dev` is installed). When ASan/LSan reports
+  unsymbolized or frame-omitted stacks, rerun with
+  `ASAN_OPTIONS=fast_unwind_on_malloc=0` and resolve `+0x<offset>` addresses
+  via `addr2line -e <binary> -f`. Keep native test binaries inheriting the
+  caller's CWD (never `cwd=tmp_dir`) so relative fixture paths match Python
+  and Lua.
 * **Gate commands**:
   ```bash
   # Fast inner-loop gate: Rust fmt/clippy/build/test, Python lint/typecheck/
   # code_quality_test, parallel MIR unit tests, and ASan differential parity
   # (add `--coverage-diff --base origin/main` for isolated >=95% diff coverage):
-  pipenv run check-mir --phase 6 --asan
-  pipenv run check-mir --phase 6 --asan --coverage-diff --base origin/main
+  pipenv run check-mir --phase 7 --asan
+  pipenv run check-mir --phase 7 --asan --coverage-diff --base origin/main
 
   # Single-fixture debug iteration with LLVM IR dump on failure:
   pipenv run python tools/diff_compiler.py --fixture <file.sp> --func <fn> \
@@ -106,7 +111,8 @@ verifier rules:
   cargo clippy --manifest-path compiler/Cargo.toml --all-targets -- -D warnings
   cargo build --manifest-path compiler/Cargo.toml -p sapphire-runtime
   cargo test --manifest-path compiler/Cargo.toml --workspace
-  for p in 0 1 2 3 4 5 6; do pipenv run python tools/diff_compiler.py --phase $p; done
+  for p in 0 1 2 3 4 5 6 7; do pipenv run python tools/diff_compiler.py --phase $p; done
+  pipenv run sapphire test -t native -j 0
   SAPPHIRE_NATIVE_SANITIZERS=address,undefined pipenv run python -m unittest testing.e2e.native_e2e_test -v
   ```
   (`pipenv run check-all` runs Python + Rust `fmt`/`clippy`/`test` together;
@@ -185,10 +191,28 @@ verifier rules:
     elements; conversely, snapshot read-only `String`/`Array`/`Map` method
     receivers into a temporary local before evaluating arguments so mutating
     arguments cannot observe a modified receiver.
+  * **Unique-ownership loops, non-owning views, RVO & optional coercions**:
+    * Immutable `for` loops over types with unique `Ref<T>`/RAII ownership
+      (`_type_has_unique_ownership`) must borrow in place (`Array.elem_ptr` /
+      `Map.entry_val_ptr`) instead of copying+dropping elements.
+    * Borrowed `CopyOperand` optionals passed to `std.testing.assert_not_none`
+      must inspect the caller's lvalue directly and deep-copy via
+      `ExplicitCopyRvalue` (`@sp_ref_deep_copy` for recursive `Ref<T>` /
+      `Optional<T>` payloads) rather than copying into a `needs_drop=True` temp.
+    * Non-owning stack `Optional<T>` views synthesized for dereferenced smart
+      refs passed to immutable `borrow T?` must use `MoveOperand(cur_lv)`
+      (requiring a `DerefProj` so `drop_elaboration` leaves the smart ref live)
+      with `is_borrowed_local=True, needs_drop=False`, avoiding RC retains that
+      the non-owning view would never release.
+    * Convert returned plain owned locals in `_lower_return` to `MoveOperand`
+      for RVO drop elision, and guard `T? -> U?` coercion
+      (`_coerce_optional_to_optional`) with `actual_tid != expected_t.inner`
+      so `T? -> T??` wrapping (`Some(none)`) is preserved.
 * **LLVM 18 textual IR (`compiler/sapphire-llvm/`)**:
   * Emit LLVM 18 opaque pointers (`ptr`), store `bool` (`i1`) as `i8` in
     `alloca`/globals/aggregates, and format `double` constants as exact IEEE-754
-    hex (`0x{:016X}`).
+    hex (`0x{:016X}`). Map `FixedArray` with `Void` element type to `[0 x i8]`
+    (LLVM rejects `[0 x void]`).
   * Emit `internal global` (writable), never `internal constant`, whenever
     `global.initializer.is_none()`—even for `let` globals populated at startup
     by `__sapphire_init_globals`.
@@ -215,9 +239,9 @@ verifier rules:
     to a local `*mut Handle` slot (`&mut handle_slot`), not the raw header
     pointer directly.
   * Recursive `explicit_copy` (`emit_explicit_copy_ptr`) must dispatch custom
-    `__copy__()` hooks and `@sp_ref_copy` through nested structs, arrays
-    (`@sp_array_deep_copy`), fixed arrays, and optionals while preserving
-    `Proto` handle pointer identity. Likewise, `@sp.td_retain_<id>` in
+    `__copy__()` hooks and `@sp_ref_copy` / `@sp_ref_deep_copy` through nested
+    structs, arrays (`@sp_array_deep_copy`), fixed arrays, and optionals while
+    preserving `Proto` handle pointer identity. Likewise, `@sp.td_retain_<id>` in
     `type_desc.rs` must invoke custom `copy_hook` (`__copy__`) for `proto` CoW
     shadowing and collection clones, and runtime helpers copying entries into a
     new output buffer (`sp_map_keys`/`sp_map_values`) must retain the copied

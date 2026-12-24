@@ -163,7 +163,7 @@ func main() {
   non-RAII locals, explicit ownership transfer (`move x`) for move-only RAII
   resources with compile-time use-after-move checks and conditional-move drop
   flags, explicit deep duplication (`copy x` / `func __copy__()`), and
-  value-return elision (RVO in the planned native backend).
+  value-return elision (RVO in the Stage 1 native backend).
 * **Smart references & arenas**: Exclusive heap ownership (`Ref<T>`),
   read-only reference-counted sharing (`SharedRef<T>`), cycle-safe weak handles
   (`WeakRef<T>`), and lexically scoped `Arena` teardown.
@@ -243,8 +243,13 @@ VSIX...** in the Extensions pane).
 ## CLI overview
 
 ```bash
-# Run a Sapphire script (transpiling to Python by default):
+# Run a Sapphire script (transpiling to Python by default, or Lua / native):
 sapphire samples/overview.sp
+sapphire samples/overview.sp -t native --release
+
+# Build a standalone native binary or inspect emitted LLVM 18 IR:
+sapphire build samples/overview.sp -t native --release -o overview
+sapphire build samples/overview.sp -t llvm -o overview.ll
 
 # Run with live hot-reloading / dev mode (watches files and reloads in-place):
 sapphire run samples/overview.sp --dev
@@ -262,13 +267,15 @@ love .
 # Run a Love2D game directly with live hot-reloading:
 sapphire run samples/love2d_demo.sp -t love2d -o main.lua --dev
 
-# Run native test suites (or emit machine-readable JSON for tooling/agents):
+# Run @test suites across Python, Lua, or native (or emit JSON for tooling):
 sapphire test
+sapphire test -t native
 sapphire test --json
 
-# Inspect parse tree, AST, type-check, explain error codes, or launch LSP:
+# Inspect parse tree, AST, MIR, type-check, explain error codes, or launch LSP:
 sapphire parse samples/overview.sp
 sapphire dump-ast samples/overview.sp
+sapphire dump-mir samples/overview.sp
 sapphire check samples/overview.sp
 sapphire check samples/overview.sp -t lua --json
 sapphire explain E_FROZEN_LVALUE
@@ -277,20 +284,25 @@ sapphire lsp
 
 ## Repository structure
 
+* `compiler/`: Stage 1 native Rust/LLVM 18 compiler workspace (`sapphire-mir`,
+  `sapphire-mir-passes`, `sapphire-llvm`, `sapphire-native`, and the
+  Miri-tested `sapphire-runtime` C-ABI staticlib).
 * `docs/`: Language specification, design docs (including
-  [compiler architecture](docs/compiler.md) and
-  [MIR design](docs/mir_design.md)), language comparisons,
-  roadmap, and guides.
+  [compiler architecture](docs/compiler.md),
+  [native compiler verification](docs/native_compiler.md), and
+  [MIR design](docs/mir_design.md)), language comparisons, roadmap, and guides.
 * `grammar/`: ANTLR4 grammar specification.
 * `samples/`: Example Sapphire programs demonstrating core language features.
-* `sapphire/`: Compiler pipeline, standard library, and tooling:
-  * `cli/`: Unified `sapphire` CLI and native test runner.
+* `sapphire/`: Python frontend, transpilers, standard library, and tooling:
+  * `cli/`: Unified `sapphire` CLI and `@test` runner (Python, Lua, and native).
   * `common/`: Core diagnostic model, error codes, and exception hierarchy.
   * `lib/`: Standard library (`std/`) and Love2D host bindings (`love2d/`).
   * `parser/`: AST definitions, AST builder, and ANTLR-generated parser.
   * `semantics/`: Type, borrow, arena, ownership, generics, and lint passes.
-  * `code_gen/`: Python, Lua 5.1/LuaJIT, and experimental LLVM IR transpilers,
-    plus source-map generation.
+  * `mir/`: Checked AST-to-MIR lowering, verifier, canonical printer, and
+    `.smir.json` serializer feeding `compiler/`.
+  * `code_gen/`: Python and Lua 5.1/LuaJIT transpilers, plus source-map
+    generation.
   * `lsp/`: Language Server Protocol server.
 * `testing/`: Cross-backend E2E tests, diagnostic golden fixtures, and
   benchmarks.

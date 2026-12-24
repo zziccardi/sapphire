@@ -19,7 +19,9 @@ SemVer-versioned MIR contract:
    parser and semantic analyzer ([compiler.md](compiler.md)) lower the
    typed AST and `SemanticContext` into a canonical `.smir.json` file. The Rust
    workspace under `compiler/` verifies the MIR, executes mid-level passes,
-   emits LLVM 18 IR, and links against `libsapphire_runtime.a`.
+   emits LLVM 18 IR, and links against `libsapphire_runtime.a`. The `sapphire`
+   CLI integrates this pipeline directly via `-t native`, `-t llvm`,
+   `--release`, `sapphire dump-mir`, and `sapphire test -t native`.
 2. **Stage 2 (Pure Rust compiler):** The frontend (`sapphire-parser`,
    `sapphire-semantics`, and `sapphire-frontend-mir`) is ported to Rust and
    produces the exact same `MirProgram` in memory with zero serialization.

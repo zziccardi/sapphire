@@ -200,3 +200,25 @@ fn cli_rejects_bad_usage_and_invalid_options_with_typed_errors() {
         .to_string()
         .contains("unexpected argument 'extra.smir.json'"));
 }
+
+#[test]
+fn cli_build_parses_release_flag_as_opt_two() {
+    let parsed = BuildArgs::parse(&[
+        "input.smir.json".to_string(),
+        "-o".to_string(),
+        "out_bin".to_string(),
+        "--release".to_string(),
+    ])
+    .expect("parse --release");
+    assert_eq!(parsed.opt_level, "2");
+    assert_eq!(parsed.output_path, "out_bin");
+    assert!(!parsed.emit_test);
+
+    let default_parsed = BuildArgs::parse(&[
+        "input.smir.json".to_string(),
+        "-o".to_string(),
+        "out_bin".to_string(),
+    ])
+    .expect("parse default opt");
+    assert_eq!(default_parsed.opt_level, "0");
+}

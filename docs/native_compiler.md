@@ -54,10 +54,13 @@ flowchart LR
 
 * **Stage 1 (implemented in `compiler/`):** The Python frontend
   ([compiler.md](compiler.md)) lowers checked ASTs and `SemanticContext`
-  side-tables into `.smir.json` (`sapphire dump-mir --json`). The Rust
-  workspace (`sapphire-mir`, `sapphire-mir-passes`, `sapphire-llvm`,
-  `sapphire-native`, and `sapphire-runtime`) verifies the MIR, runs mid-level
-  passes (`drop_elaboration`, `trait_lowering`, `coroutine_transform`,
+  side-tables into `.smir.json` (`sapphire dump-mir --json`), driven directly
+  through the unified CLI (`sapphire run -t native`,
+  `sapphire build -t native [--release]`, `sapphire build -t llvm`, and
+  `sapphire test -t native`). The Rust workspace (`sapphire-mir`,
+  `sapphire-mir-passes`, `sapphire-llvm`, `sapphire-native`, and
+  `sapphire-runtime`) verifies the MIR, runs mid-level passes
+  (`drop_elaboration`, `trait_lowering`, `coroutine_transform`,
   `mir_simplify`), emits LLVM 18 textual IR (`.ll`), and invokes `clang` to
   optimize and link against `libsapphire_runtime.a`. For an LLVM 18 IR primer
   and a worked Sapphire-to-MIR-to-`.ll` example, see
@@ -78,7 +81,7 @@ or optimizer bugs often pass unoptimized `-O0` tests and silently miscompile at
 | :--- | :--- | :--- |
 | **1. MIR contract parity** | Dual Python and Rust MIR verifiers, canonical printer round-trips ([diff_compiler.py](../tools/diff_compiler.py)), and pre-/post-pass `mir_verify` | Malformed CFGs, type mismatches, missing drops, schema drift between Python and Rust, and broken MIR transforms |
 | **2. Safe compiler and Miri runtime** | `#![forbid(unsafe_code)]` in all compiler crates; `unsafe` isolated to `sapphire-runtime` and tested with `cargo miri test` | Compiler memory corruption, raw-pointer aliasing UB, unaligned reads, and leaks inside CoW arrays, maps, strings, arenas, protos, and smart refs |
-| **3. Four-way execution oracle** | Shared E2E expectations ([native_e2e_test.py](../testing/e2e/native_e2e_test.py)) and fail-fast [panic_parity_test.py](../testing/e2e/panic_parity_test.py) across Python, Lua, Native `-O0`, and Native `-O2` | Semantic drift, wrong evaluation order, drop-order bugs, and fail-fast panic mismatches (`div/0`, `NaN as int`, OOB indexing, `range` step 0) |
+| **3. Four-way execution oracle** | Shared E2E expectations ([native_e2e_test.py](../testing/e2e/native_e2e_test.py)), all 353 `@test` cases (`sapphire test -t native -j 0`), all 30 portable samples ([diff_compiler.py](../tools/diff_compiler.py) `--phase 7 --asan`), and fail-fast [panic_parity_test.py](../testing/e2e/panic_parity_test.py) across Python, Lua, Native `-O0`, and Native `-O2` | Semantic drift, wrong evaluation order, drop-order bugs, and fail-fast panic mismatches (`div/0`, `NaN as int`, OOB indexing, `range` step 0) |
 | **4. Sanitizer matrix** | Compiling and executing E2E binaries at both `-O0` and `-O2` under AddressSanitizer and UndefinedBehaviorSanitizer (`ASan` + `UBSan`) | Use-after-free, buffer overflows, stack-use-after-scope, signed-overflow UB, and IR bugs exposed by `mem2reg`, SROA, or `@llvm.lifetime.*` |
 | **5. Grammar-guided differential fuzzing** | Deterministic generator ([fuzz_diff.py](../testing/e2e/fuzz_diff.py)) combining nested `match`, RAII `__del__`, CoW collections, closures, closed-world traits, and coroutines | Cross-feature interaction bugs that hand-written unit fixtures rarely combine, verified for exact parity between Python and Native (plus optional ASan/UBSan) |
 
@@ -96,8 +99,36 @@ legacy transpilers that had been hidden when only dynamic backends existed:
   value structs structurally (`Pair { x = 3, y = 4 } == Pair { x = 3, y = 4 }`),
   highlighting where legacy Python/Lua fell back to host object identity.
 
-Surfacing these divergences explicitly prevents host-VM quirks from quietly
-becoming accidental parts of the Sapphire specification.
+Both divergences were subsequently fixed across Python and Lua so all three
+backends agree—preventing host-VM quirks from quietly becoming accidental parts
+of the Sapphire specification.
+
+## Measured performance snapshot
+
+Across the 17-benchmark suite in
+[bench_transpilers.py](../testing/perf/bench_transpilers.py) (`--release` /
+`-O2` with `clang` 18.1.3 vs. CPython 3.12 and LuaJIT 2.1, verifying identical
+checksums across all three targets):
+
+* **Unboxed structs, RAII, arenas, and CoW prototypes:** Native `-O2` runs
+  **11x–244x faster than LuaJIT** and **128x–999x faster than CPython** on
+  non-folded workloads such as `raii_multi_return` (244x vs. LuaJIT),
+  `composite_struct_copy` (150x), `arena_register` (20.6x),
+  `optionals_struct_chain` (19.1x), and `proto_clone_read` (11.5x). Two pure
+  integer constructor loops (`struct_ctor_init` and `named_arg_reordered_init`)
+  constant-fold at compile time via LLVM scalar evolution (`~0.000 ms`).
+* **Collection and numeric loops:** Native `-O2` runs **2x–7x faster than
+  LuaJIT** on `array_index_loop` (7.1x), `array_sort_lambda` (4.1x),
+  `std_utf8_ops` (3.8x), `optionals_casts_div` (2.5x), and
+  `struct_physics_step` (2.1x).
+* **Current runtime-boundary gaps:** LuaJIT currently beats Stage 1 Native `-O2`
+  on `string_ops` (1.69 ms vs. 3.70 ms) and `map_iter_stateless` (0.79 ms vs.
+  1.15 ms) because `SpString` and `SpMap` calls cross a non-inlined C-ABI
+  boundary into `libsapphire_runtime.a` without cross-language LTO or string
+  interning yet.
+
+See the full 17-row table, environment details, and harness commands in
+[Measured backend performance](compiler.md#measured-backend-performance).
 
 ## Trade-offs, current limitations, and next frontiers
 
@@ -114,10 +145,12 @@ current Stage 1 limits keeps future work focused on real risks:
   C++ binding version churn and keeps `sapphire-llvm` 100% safe Rust. The cost
   is extra compile-time latency (JSON serialization, `.ll` formatting/parsing,
   and external `clang` spawns) and deferred integration for features like
-  in-process JIT execution, link-time optimization (LTO), and full **DWARF**
-  debug info (the standard native debug-information format used by debuggers
-  such as `lldb` and `gdb` to map compiled machine code back to `.sp` source
-  lines and local variables).
+  in-process JIT execution, cross-language link-time optimization (LTO) across
+  `libsapphire_runtime.a` (which leaves `string_ops` and `map_iter_stateless`
+  paying non-inlined C-ABI call overhead today), and full **DWARF** debug info
+  (the standard native debug-information format used by debuggers such as
+  `lldb` and `gdb` to map compiled machine code back to `.sp` source lines and
+  local variables).
 * **Hardcoded LP64 layout assumptions and ABI matrix:** Struct sizes and field
   alignments in [layout.rs](../compiler/sapphire-llvm/layout.rs) and manual
   `declare` prototypes for `sapphire-runtime` currently assume an **LP64**
