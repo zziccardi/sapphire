@@ -232,26 +232,8 @@ class PythonExprMixin(_PythonTranspilerBase):
         self.emit(")")
       return
 
-    if node.op in ("==", "!="):
-      lt = self.get_inferred_type(node.left)
-      rt = self.get_inferred_type(node.right)
-      l_wraps = self._nested_opt_wraps(node.left, rt)
-      r_wraps = self._nested_opt_wraps(node.right, lt)
-      if l_wraps > 0 or r_wraps > 0:
-        self.emit("(")
-        if l_wraps > 0:
-          self.emit("_SapphireSome(" * l_wraps)
-        self.visit(node.left)
-        if l_wraps > 0:
-          self.emit(")" * l_wraps)
-        self.emit(f" {node.op} ")
-        if r_wraps > 0:
-          self.emit("_SapphireSome(" * r_wraps)
-        self.visit(node.right)
-        if r_wraps > 0:
-          self.emit(")" * r_wraps)
-        self.emit(")")
-        return
+    if node.op in ("==", "!=") and self._try_emit_equality_op(node):
+      return
 
     op_map = {"&&": "and", "||": "or"}
     op = op_map.get(node.op, node.op)
@@ -260,6 +242,85 @@ class PythonExprMixin(_PythonTranspilerBase):
     self.emit(f" {op} ")
     self.visit(node.right)
     self.emit(")")
+
+  def _try_emit_equality_op(self, node: BinaryOpNode) -> bool:
+    """Emits `_sapphire_eq` for containers, structs, traits, and optionals."""
+    from sapphire.semantics.types import (
+      ArrayType,
+      GenericTypeParameter,
+      MapType,
+      OptionalType,
+      StructType,
+      TraitType,
+    )
+
+    lt = self.get_inferred_type(node.left)
+    rt = self.get_inferred_type(node.right)
+    l_wraps = self._nested_opt_wraps(node.left, rt)
+    r_wraps = self._nested_opt_wraps(node.right, lt)
+    is_none_lit = (
+      isinstance(node.left, LiteralNode) and node.left.lit_type == "none"
+    ) or (isinstance(node.right, LiteralNode) and node.right.lit_type == "none")
+    u_lt = lt
+    while isinstance(u_lt, OptionalType):
+      u_lt = u_lt.base_type
+    u_rt = rt
+    while isinstance(u_rt, OptionalType):
+      u_rt = u_rt.base_type
+    eq_types = (
+      ArrayType,
+      MapType,
+      StructType,
+      TraitType,
+      GenericTypeParameter,
+    )
+    if not (
+      l_wraps > 0
+      or r_wraps > 0
+      or (
+        not is_none_lit
+        and (isinstance(u_lt, eq_types) or isinstance(u_rt, eq_types))
+      )
+    ):
+      return False
+    self.emit("(not _sapphire_eq(" if node.op == "!=" else "_sapphire_eq(")
+    if l_wraps > 0:
+      self.emit("_SapphireSome(" * l_wraps)
+    self.visit(node.left)
+    if l_wraps > 0:
+      self.emit(")" * l_wraps)
+    self.emit(", ")
+    if r_wraps > 0:
+      self.emit("_SapphireSome(" * r_wraps)
+    self.visit(node.right)
+    if r_wraps > 0:
+      self.emit(")" * r_wraps)
+    self.emit("))" if node.op == "!=" else ")")
+    return True
+
+  def _format_const_field_default(self, d_expr: Any, field_type: Any) -> str:
+    """Formats a struct/proto field default with nested optional wraps."""
+    wraps = (
+      self._nested_opt_wraps(d_expr, None, field_type)
+      if field_type is not None
+      else 0
+    )
+    expr_s = self.capture_expr(d_expr)
+    return f"{'_SapphireSome(' * wraps}{expr_s}{')' * wraps}"
+
+  def _field_sig_default(self, m_f: str, f: Any) -> tuple[str, Any | None]:
+    """Formats an `__init__` parameter default and returns any deferred expr."""
+    from sapphire.code_gen.base_transpiler import (
+      get_default_value_for_type_node,
+    )
+
+    d_expr = f.default_expr or get_default_value_for_type_node(f.field_type)
+    if d_expr is None:
+      return f"{m_f}=None", None
+    if self._is_const_default_expr(d_expr):
+      val_s = self._format_const_field_default(d_expr, f.field_type)
+      return f"{m_f}={val_s}", None
+    return f"{m_f}=_SP_UNSET", (d_expr, f.field_type)
 
   def visit_TernaryExprNode(self, node: TernaryExprNode) -> None:
     if id(node) in self._lifted_short_circuits:

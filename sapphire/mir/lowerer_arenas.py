@@ -32,6 +32,7 @@ from .lowerer_state import (
   MirLoweringError,
   _FunctionBuilder,
   _StructInfo,
+  _TraitInfo,
   _TypeInterner,
 )
 from .schema import (
@@ -59,6 +60,9 @@ from .schema import (
   StructType,
   SwitchTarget,
   SwitchTerm,
+  TagRvalue,
+  TraitUnionType,
+  TraitVariantProj,
   TypeDefId,
   TypeId,
   UnaryOpRvalue,
@@ -77,6 +81,7 @@ class _MirArenasLoweringMixin:
     _ctx: SemanticContext
     _interner: _TypeInterner
     _struct_by_def_id: dict[TypeDefId, _StructInfo]
+    _trait_by_def_id: dict[TypeDefId, _TraitInfo]
 
     def _span(self, node: ASTNode | None) -> MirSpan: ...
     def _error(
@@ -431,6 +436,80 @@ class _MirArenasLoweringMixin:
       )
     )
     return CopyOperand(Lvalue(local=inv_loc)), bool_id
+
+  def _emit_trait_union_eq(
+    self,
+    fb: _FunctionBuilder,
+    lhs_op: Operand,
+    rhs_op: Operand,
+    trait_tid: TypeId,
+    *,
+    want_eq: bool,
+    span: MirSpan,
+  ) -> tuple[Operand, TypeId]:
+    """Lowers structural `==` / `!=` on closed-world `TraitUnionType`."""
+    bool_id = self._interner.bool_id
+    int_id = self._interner.int_id
+    trait_t = self._interner.get(trait_tid)
+    assert isinstance(trait_t, TraitUnionType)
+    t_info = self._trait_by_def_id[trait_t.def_id]
+
+    lhs_lv = self._materialize_temp_local(fb, lhs_op, trait_tid, span)
+    rhs_lv = self._materialize_temp_local(fb, rhs_op, trait_tid, span)
+    res_loc = fb.alloc_local(bool_id, mutable=True, span=span)
+    false_c = ConstOperand(BoolConst(False), bool_id)
+    fb.emit(AssignStmt(Lvalue(res_loc), UseRvalue(false_c), span=span))
+    l_tag = fb.alloc_local(int_id, mutable=False, span=span)
+    r_tag = fb.alloc_local(int_id, mutable=False, span=span)
+    fb.emit(AssignStmt(Lvalue(l_tag), TagRvalue(lhs_lv), span=span))
+    fb.emit(AssignStmt(Lvalue(r_tag), TagRvalue(rhs_lv), span=span))
+    same_tag = fb.alloc_local(bool_id, mutable=False, span=span)
+    tag_eq = BinaryOpRvalue(
+      BinOp.EQ, CopyOperand(Lvalue(l_tag)), CopyOperand(Lvalue(r_tag))
+    )
+    fb.emit(AssignStmt(Lvalue(same_tag), tag_eq, span=span))
+    done_bb = fb.new_block()
+    dispatch_bb = fb.new_block()
+    fb.terminate(
+      SwitchTerm(
+        CopyOperand(Lvalue(same_tag)),
+        (SwitchTarget(1, dispatch_bb),),
+        done_bb,
+      )
+    )
+    fb.switch_to(dispatch_bb)
+    arm_bbs = [fb.new_block() for _ in t_info.implementors]
+    targets = tuple(SwitchTarget(i, bb) for i, bb in enumerate(arm_bbs))
+    fb.terminate(SwitchTerm(CopyOperand(Lvalue(l_tag)), targets, done_bb))
+    for idx, (impl_def_id, arm_bb) in enumerate(
+      zip(t_info.implementors, arm_bbs, strict=True)
+    ):
+      fb.switch_to(arm_bb)
+      impl_tid = self._struct_by_def_id[impl_def_id].type_id
+      lhs_v = CopyOperand(
+        Lvalue(
+          lhs_lv.local, (*lhs_lv.projections, TraitVariantProj(idx)),
+          lhs_lv.global_id,
+        )
+      )
+      rhs_v = CopyOperand(
+        Lvalue(
+          rhs_lv.local, (*rhs_lv.projections, TraitVariantProj(idx)),
+          rhs_lv.global_id,
+        )
+      )
+      with fb.temp_scope():
+        eq_op = self._emit_field_eq_value(fb, lhs_v, rhs_v, impl_tid, span)
+      fb.emit(AssignStmt(Lvalue(res_loc), UseRvalue(eq_op), span=span))
+      fb.terminate(GotoTerm(target=done_bb))
+
+    fb.switch_to(done_bb)
+    if want_eq:
+      return CopyOperand(Lvalue(res_loc)), bool_id
+    inv_loc = fb.alloc_local(bool_id, mutable=False, span=span)
+    inv_rv = UnaryOpRvalue(UnOp.NOT, CopyOperand(Lvalue(res_loc)))
+    fb.emit(AssignStmt(Lvalue(inv_loc), inv_rv, span=span))
+    return CopyOperand(Lvalue(inv_loc)), bool_id
 
   def _emit_field_eq_value(
     self,

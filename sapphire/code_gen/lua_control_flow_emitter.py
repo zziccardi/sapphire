@@ -25,6 +25,17 @@ from sapphire.parser.ast import (
   YieldNode,
 )
 from sapphire.semantics.symbol_table import RangeType
+from sapphire.semantics.types import (
+  ArrayType,
+  GenericTypeParameter,
+  MapType,
+  StructType,
+  TraitType,
+)
+
+_LUA_MATCH_EQ_TYPES = (
+  ArrayType, MapType, StructType, TraitType, GenericTypeParameter
+)
 
 
 def _extract_const_int(expr: Any) -> int | None:
@@ -125,7 +136,7 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
 
     from sapphire.code_gen.base_transpiler import optional_depth
     from sapphire.code_gen.lua_expr_emitter import _unwrap_ref_opt_type
-    from sapphire.semantics.types import ArrayType, MapType
+    from sapphire.semantics.types import ArrayType
 
     raw_subj_t = self.get_inferred_type(node.subject)
     subj_t = _unwrap_ref_opt_type(raw_subj_t)
@@ -178,8 +189,8 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
               )
               if (
                 is_nested_opt_cmp
-                or isinstance(subj_t, (ArrayType, MapType))
-                or isinstance(pat_t, (ArrayType, MapType))
+                or isinstance(subj_t, _LUA_MATCH_EQ_TYPES)
+                or isinstance(pat_t, _LUA_MATCH_EQ_TYPES)
               ):
                 eq_fn = (
                   "_SP_RT._sapphire_array_eq"

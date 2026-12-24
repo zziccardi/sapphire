@@ -857,8 +857,17 @@ _LUA_RUNTIME_COLLECTIONS = """  -- UTF-8 code-point utilities (Lua 5.1/LuaJIT sa
 
   _SP_RT._sapphire_array_clear = function(arr)
     arr = _unwrap_write(arr)
-    for i = #arr, 1, -1 do
+    local items = {}
+    local n = #arr
+    for i = 1, n do
+      items[i] = arr[i]
       arr[i] = nil
+    end
+    for i = n, 1, -1 do
+      local v = items[i]
+      if v ~= nil and v ~= _SP_NONE then
+        _sapphire_del(v)
+      end
     end
   end
 
@@ -997,7 +1006,14 @@ _LUA_RUNTIME_COLLECTIONS = """  -- UTF-8 code-point utilities (Lua 5.1/LuaJIT sa
   _SP_RT._sapphire_map_set = function(m, k, v)
     m = _unwrap_write(m)
     v = _unwrap_cow(v)
+    local old = m[k]
     m[k] = _wrap_opt(v)
+    if old ~= nil and old ~= _SP_NONE then
+      local old_u = _unwrap_opt(old)
+      if old_u ~= v then
+        _sapphire_del(old_u)
+      end
+    end
     return v
   end
 
@@ -1042,7 +1058,14 @@ _LUA_RUNTIME_COLLECTIONS = """  -- UTF-8 code-point utilities (Lua 5.1/LuaJIT sa
   _SP_RT._sapphire_map_insert = function(m, k, v)
     m = _unwrap_write(m)
     v = _unwrap_cow(v)
+    local old = m[k]
     m[k] = _wrap_opt(v)
+    if old ~= nil and old ~= _SP_NONE then
+      local old_u = _unwrap_opt(old)
+      if old_u ~= v then
+        _sapphire_del(old_u)
+      end
+    end
     return v
   end
 
@@ -1074,8 +1097,23 @@ _LUA_RUNTIME_COLLECTIONS = """  -- UTF-8 code-point utilities (Lua 5.1/LuaJIT sa
 
   _SP_RT._sapphire_map_clear = function(m)
     m = _unwrap_write(m)
+    local vals = {}
+    local count = 0
+    local keys = {}
     for k in _pairs(m) do
+      keys[#keys + 1] = k
+    end
+    for i = 1, #keys do
+      local k = keys[i]
+      local v = m[k]
       m[k] = nil
+      if v ~= nil and v ~= _SP_NONE then
+        count = count + 1
+        vals[count] = v
+      end
+    end
+    for i = count, 1, -1 do
+      _sapphire_del(vals[i])
     end
   end
 

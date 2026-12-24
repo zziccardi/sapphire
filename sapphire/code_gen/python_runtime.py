@@ -97,7 +97,9 @@ class _SapphireSome:
     self.v = v
 
   def __eq__(self, other):
-    return _sp_builtins.isinstance(other, _SapphireSome) and self.v == other.v
+    if _sp_builtins.type(other) is _LazyCoWProxy:
+      other = other._sapphire_get_active_()
+    return _sp_builtins.isinstance(other, _SapphireSome) and _sapphire_eq(self.v, other.v)
 
   def __repr__(self):
     return _sp_builtins.repr(self.v)
@@ -210,7 +212,7 @@ class Arena:
           if k in ('__proto__', '__arena__', '_sapphire_disposed_'):
             continue
           val = obj_dict.pop(k, None) if is_clone else obj_dict.get(k)
-          if _sp_builtins.isinstance(val, (_SapphireSharedRef, _SapphireRef, Arena)):
+          if _sp_builtins.isinstance(val, (_SapphireSharedRef, _SapphireRef, Arena, _sp_builtins.list, _sp_builtins.dict, _SapphireSome)):
             obj_dict.pop(k, None)
             _sapphire_del(val)
           elif val is not None and (
@@ -289,8 +291,10 @@ def _sapphire_del_item(container, key):
     if key in c:
       _sapphire_del(c[key])
   elif _sp_builtins.isinstance(c, _sp_builtins.list):
-    if 0 <= key < _sp_builtins.len(c):
-      _sapphire_del(c[key])
+    n = _sp_builtins.len(c)
+    idx = n + key if key < 0 else key
+    if 0 <= idx < n:
+      _sapphire_del(c[idx])
 
 def _iter_slots(cls):
   for base in cls.__mro__:
@@ -303,6 +307,31 @@ def _iter_slots(cls):
 
 _SP_INTERNAL_STRUCT_FIELDS = ('_sapphire_disposed_', '_sapphire_destroyed_classes_')
 
+def _sapphire_eq(a, b):
+  if _sp_builtins.type(a) is _LazyCoWProxy:
+    a = a._sapphire_get_active_()
+  if _sp_builtins.type(b) is _LazyCoWProxy:
+    b = b._sapphire_get_active_()
+  ta = _sp_builtins.type(a)
+  tb = _sp_builtins.type(b)
+  if ta is _SapphireSome or tb is _SapphireSome:
+    return ta is _SapphireSome and tb is _SapphireSome and _sapphire_eq(a.v, b.v)
+  if ta is _sp_builtins.list and tb is _sp_builtins.list:
+    if _sp_builtins.len(a) != _sp_builtins.len(b):
+      return False
+    for i in _sp_builtins.range(_sp_builtins.len(a)):
+      if not _sapphire_eq(a[i], b[i]):
+        return False
+    return True
+  if ta is _sp_builtins.dict and tb is _sp_builtins.dict:
+    if _sp_builtins.len(a) != _sp_builtins.len(b):
+      return False
+    for k, va in a.items():
+      if k not in b or not _sapphire_eq(va, b[k]):
+        return False
+    return True
+  return a == b
+
 def _sapphire_struct_eq(a, b):
   d_a = _sp_builtins.getattr(a, '__dict__', None)
   if d_a is not None:
@@ -310,7 +339,7 @@ def _sapphire_struct_eq(a, b):
     for k, va in d_a.items():
       if k in _SP_INTERNAL_STRUCT_FIELDS:
         continue
-      if k not in d_b or va != d_b[k]:
+      if k not in d_b or not _sapphire_eq(va, d_b[k]):
         return False
     for k in d_b:
       if k not in _SP_INTERNAL_STRUCT_FIELDS and k not in d_a:
@@ -318,7 +347,7 @@ def _sapphire_struct_eq(a, b):
   for slot in _iter_slots(_sp_builtins.type(a)):
     if slot in _SP_INTERNAL_STRUCT_FIELDS:
       continue
-    if _sp_builtins.getattr(a, slot, _SP_UNSET) != _sp_builtins.getattr(b, slot, _SP_UNSET):
+    if not _sapphire_eq(_sp_builtins.getattr(a, slot, _SP_UNSET), _sp_builtins.getattr(b, slot, _SP_UNSET)):
       return False
   return True
 
@@ -543,7 +572,7 @@ class _LazyCoWProxy:
     return item in self._sapphire_get_active_()
 
   def __eq__(self, other):
-    return self._sapphire_get_active_() == (other._sapphire_get_active_() if _sp_builtins.isinstance(other, _LazyCoWProxy) else other)
+    return _sapphire_eq(self._sapphire_get_active_(), other._sapphire_get_active_() if _sp_builtins.isinstance(other, _LazyCoWProxy) else other)
 
   def __ne__(self, other):
     return not (self == other)
@@ -963,7 +992,10 @@ def _sapphire_array_remove(arr, index):
 
 def _sapphire_array_clear(arr):
   arr = _sapphire_unwrap_write(arr)
+  items = _sp_builtins.list(arr)
   arr.clear()
+  for item in _sp_builtins.reversed(items):
+    _sapphire_del(item)
 
 def _sapphire_array_swap(arr, i, j):
   arr = _sapphire_unwrap_write(arr)
@@ -997,7 +1029,11 @@ def _sapphire_map_insert(m, k, v):
   m = _sapphire_unwrap_write(m)
   if _sp_builtins.type(v) is _LazyCoWProxy:
     v = v._sapphire_get_active_()
+  had_old = k in m
+  old = m[k] if had_old else None
   m[k] = v
+  if had_old and old is not v:
+    _sapphire_del(old)
   return v
 
 def _sapphire_map_get_or_insert(m, k, default):
@@ -1100,9 +1136,13 @@ def _sapphire_map_get_opt(m, key):
 def _sapphire_map_clear(m):
   m = _sapphire_unwrap_write(m)
   if _sp_builtins.isinstance(m, _sp_builtins.dict):
+    vals = _sp_builtins.list(_sp_builtins.dict.values(m))
     _sp_builtins.dict.clear(m)
   else:
+    vals = _sp_builtins.list(m.values())
     m.clear()
+  for val in _sp_builtins.reversed(vals):
+    _sapphire_del(val)
 
 class _SapphireRef:
   __slots__ = ('_sapphire_ref_value_', '_sapphire_disposed_')

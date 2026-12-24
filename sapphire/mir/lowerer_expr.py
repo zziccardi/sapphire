@@ -66,6 +66,7 @@ from .schema import (
   SwitchTarget,
   SwitchTerm,
   TagRvalue,
+  TraitUnionType,
   TypeId,
   UnaryOpRvalue,
   UnOp,
@@ -251,6 +252,16 @@ class _MirExprLoweringMixin:
       lhs_op: Operand,
       rhs_op: Operand,
       struct_tid: TypeId,
+      *,
+      want_eq: bool,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _emit_trait_union_eq(
+      self,
+      fb: _FunctionBuilder,
+      lhs_op: Operand,
+      rhs_op: Operand,
+      trait_tid: TypeId,
       *,
       want_eq: bool,
       span: MirSpan,
@@ -739,7 +750,7 @@ class _MirExprLoweringMixin:
         fb, lhs_op, lhs_tid, rhs_op, rhs_tid, want_eq=want_eq, span=span
       )
     if expr.op in ("==", "!=") and isinstance(
-      lhs_t, (StructType, FixedArrayType)
+      lhs_t, (StructType, FixedArrayType, TraitUnionType)
     ):
       return self._emit_value_eq(
         fb, lhs_op, rhs_op, lhs_tid, want_eq=want_eq, span=span
@@ -954,10 +965,15 @@ class _MirExprLoweringMixin:
       return self._emit_struct_eq(
         fb, lhs_op, rhs_op, tid, want_eq=want_eq, span=span
       )
+    if isinstance(mir_t, TraitUnionType):
+      return self._emit_trait_union_eq(
+        fb, lhs_op, rhs_op, tid, want_eq=want_eq, span=span
+      )
     if isinstance(mir_t, FixedArrayType):
       return self._emit_fixed_array_eq(
         fb, lhs_op, rhs_op, tid, want_eq=want_eq, span=span
       )
+    # Materialize optional operands before comparing tags and inner payloads.
     if isinstance(mir_t, OptionalType):
       if isinstance(lhs_op, CopyOperand):
         lhs_lv = lhs_op.lvalue

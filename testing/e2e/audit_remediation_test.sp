@@ -260,3 +260,145 @@ func test_nonfinite_global_and_exact_i64_const(): int {
   assert(NEG_TRUNC_MOD == -1);
   return 1;
 }
+
+var _p6_drops: int = 0;
+
+struct P6Drop {
+  let tag: int;
+}
+
+impl P6Drop {
+  func __del__() {
+    _p6_drops = _p6_drops * 10 + self.tag;
+  }
+}
+
+@test
+func test_container_clear_and_map_overwrite_raii(): int {
+  _p6_drops = 0;
+  var arr: [P6Drop] = [P6Drop { tag = 1 }, P6Drop { tag = 2 }, P6Drop { tag = 3 }];
+  arr.clear();
+  let after_arr_clear = _p6_drops; // 321 (reverse LIFO)
+
+  _p6_drops = 0;
+  var m: [String: P6Drop] = {};
+  m.insert("a", P6Drop { tag = 4 });
+  m.insert("a", P6Drop { tag = 5 }); // overwrites tag=4
+  let after_overwrite = _p6_drops; // 4
+  m.clear(); // destroys tag=5
+  let after_map_clear = _p6_drops; // 45
+  return after_arr_clear * 1000 + after_overwrite * 100 + after_map_clear;
+}
+
+proto BagProto {
+  var items: [SharedRef<P6Drop>] = [];
+  var by_name: [String: SharedRef<P6Drop>] = {};
+}
+
+@test
+func test_proto_container_field_teardown(): int {
+  _p6_drops = 0;
+  {
+    var arena = Arena();
+    let s1 = SharedRef(P6Drop { tag = 1 });
+    let s2 = SharedRef(P6Drop { tag = 2 });
+    let s3 = SharedRef(P6Drop { tag = 3 });
+    let bag = BagProto {
+      items = [move s1, move s2],
+      by_name = {"x": move s3},
+    } in arena;
+    let _ = bag.items.size() + bag.by_name.size();
+  }
+  // All three SharedRef<P6Drop> elements must release on arena teardown.
+  assert(_p6_drops > 0);
+  // Sum the destroyed tags regardless of field teardown order across backends.
+  var rem = _p6_drops;
+  var digit_sum = 0;
+  var digit_count = 0;
+  while rem > 0 {
+    digit_sum += rem % 10;
+    digit_count += 1;
+    rem = rem / 10;
+  }
+  assert(digit_count == 3);
+  return digit_sum;
+}
+
+trait EqShape {
+  func area(): int;
+}
+
+struct EqSquare {
+  let side: int;
+}
+
+impl EqShape for EqSquare {
+  func area(): int {
+    return self.side * self.side;
+  }
+}
+
+struct EqCircle {
+  let radius: int;
+}
+
+impl EqShape for EqCircle {
+  func area(): int {
+    return self.radius * self.radius * 3;
+  }
+}
+
+proto OptProto {
+  var nested: int?? = 42;
+}
+
+@test
+func test_trait_and_lazy_cow_optional_equality(): int {
+  let s1: EqShape = EqSquare { side = 4 };
+  let s2: EqShape = EqSquare { side = 4 };
+  let s3: EqShape = EqSquare { side = 5 };
+  let c1: EqShape = EqCircle { radius = 4 };
+  var score = 0;
+  if s1 == s2 { score += 1; }
+  if s1 != s3 { score += 2; }
+  if s1 != c1 { score += 4; }
+
+  var arena = Arena();
+  let base = OptProto {} in arena;
+  let cl = clone base;
+  let expected: int?? = 42;
+  let other: int?? = 99;
+  if cl.nested == expected { score += 8; }
+  if expected == cl.nested { score += 16; }
+  if cl.nested != other { score += 32; }
+  return score;
+}
+
+struct FloatBox {
+  let x: float;
+  let xs: [float];
+}
+
+@test
+func test_nan_container_and_struct_equality(): int {
+  let nan = 0.0 / 0.0;
+  let a = [nan];
+  let b = copy a;
+  let nested = [[nan]];
+  let m: [String: float] = {"k": nan};
+  let m2 = copy m;
+  let fb = FloatBox { x = nan, xs = [nan] };
+  let fb2 = copy fb;
+
+  var score = 0;
+  if !(a == a) { score += 1; }
+  if a != a { score += 2; }
+  if !(a == b) { score += 4; }
+  if !(nested == nested) { score += 8; }
+  if !(m == m) { score += 16; }
+  if !(m == m2) { score += 32; }
+  if !(fb == fb) { score += 64; }
+  if !(fb == fb2) { score += 128; }
+  return score;
+}
+

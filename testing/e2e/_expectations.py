@@ -416,5 +416,9 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_ref_auto_deref_optional_value_and_if_var": 32,
         "test_yield_temp_cleanup_and_coro_fnref": 8,
         "test_nonfinite_global_and_exact_i64_const": 1,
+        "test_container_clear_and_map_overwrite_raii": 321445,
+        "test_proto_container_field_teardown": 6,
+        "test_trait_and_lazy_cow_optional_equality": 63,
+        "test_nan_container_and_struct_equality": 255,
     },
 }

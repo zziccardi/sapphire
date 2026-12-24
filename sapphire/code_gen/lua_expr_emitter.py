@@ -258,7 +258,7 @@ class LuaExprMixin(LuaCallMixin):
         self._record_move(name)
       self.emit(name)
 
-  def visit_BinaryOpNode(self, node: BinaryOpNode) -> None:  # noqa: C901
+  def visit_BinaryOpNode(self, node: BinaryOpNode) -> None:
     if id(node) in self._lifted_short_circuits:
       self.emit(self._lifted_short_circuits[id(node)])
       return
@@ -312,70 +312,8 @@ class LuaExprMixin(LuaCallMixin):
         self.emit(")")
         return
 
-    if node.op in ("==", "!="):
-      from sapphire.code_gen.base_transpiler import optional_depth
-      from sapphire.semantics.types import StructType
-
-      raw_lt = self.get_inferred_type(node.left)
-      raw_rt = self.get_inferred_type(node.right)
-      lt = _unwrap_opt_type(raw_lt)
-      rt = _unwrap_opt_type(raw_rt)
-      is_nested_opt_eq = (
-        optional_depth(raw_lt) >= 2 or optional_depth(raw_rt) >= 2
-      )
-      is_struct_eq = (
-        (isinstance(lt, StructType) or isinstance(rt, StructType))
-        and not (
-          isinstance(node.left, LiteralNode) and node.left.lit_type == "none"
-        )
-        and not (
-          isinstance(node.right, LiteralNode) and node.right.lit_type == "none"
-        )
-      )
-      if (
-        is_nested_opt_eq
-        or is_struct_eq
-        or isinstance(lt, (ArrayType, MapType))
-        or isinstance(rt, (ArrayType, MapType))
-      ):
-        eq_fn = (
-          "_SP_RT._sapphire_array_eq"
-          if not is_nested_opt_eq
-          and isinstance(lt, ArrayType)
-          and isinstance(rt, ArrayType)
-          else "_SP_RT._sapphire_eq"
-        )
-        l_wraps = self._nested_opt_wraps(node.left, raw_rt)
-        r_wraps = self._nested_opt_wraps(node.right, raw_lt)
-        if node.op == "!=":
-          self.emit(f"(not {eq_fn}(")
-          if l_wraps > 0:
-            self.emit("_SP_RT._some(" * l_wraps)
-          self.visit(node.left)
-          if l_wraps > 0:
-            self.emit(")" * l_wraps)
-          self.emit(", ")
-          if r_wraps > 0:
-            self.emit("_SP_RT._some(" * r_wraps)
-          self.visit(node.right)
-          if r_wraps > 0:
-            self.emit(")" * r_wraps)
-          self.emit("))")
-        else:
-          self.emit(f"{eq_fn}(")
-          if l_wraps > 0:
-            self.emit("_SP_RT._some(" * l_wraps)
-          self.visit(node.left)
-          if l_wraps > 0:
-            self.emit(")" * l_wraps)
-          self.emit(", ")
-          if r_wraps > 0:
-            self.emit("_SP_RT._some(" * r_wraps)
-          self.visit(node.right)
-          if r_wraps > 0:
-            self.emit(")" * r_wraps)
-          self.emit(")")
-        return
+    if node.op in ("==", "!=") and self._try_emit_equality_op(node):
+      return
 
     op_map = {"&&": "and", "||": "or", "!=": "~="}
     op = op_map.get(node.op, node.op)
@@ -396,6 +334,60 @@ class LuaExprMixin(LuaCallMixin):
     self.emit(f" {op} ")
     self._visit_concat_operand(node.right, is_string_concat=(op == ".."))
     self.emit(")")
+
+  def _try_emit_equality_op(self, node: BinaryOpNode) -> bool:
+    """Emits structural equality for Lua structs, traits, and collections."""
+    from sapphire.code_gen.base_transpiler import optional_depth
+    from sapphire.semantics.types import (
+      GenericTypeParameter,
+      StructType,
+      TraitType,
+    )
+
+    raw_lt = self.get_inferred_type(node.left)
+    raw_rt = self.get_inferred_type(node.right)
+    lt = _unwrap_opt_type(raw_lt)
+    rt = _unwrap_opt_type(raw_rt)
+    is_nested_opt_eq = (
+      optional_depth(raw_lt) >= 2 or optional_depth(raw_rt) >= 2
+    )
+    eq_types = (StructType, TraitType, GenericTypeParameter)
+    is_none_lit = (
+      isinstance(node.left, LiteralNode) and node.left.lit_type == "none"
+    ) or (isinstance(node.right, LiteralNode) and node.right.lit_type == "none")
+    is_struct_eq = not is_none_lit and (
+      isinstance(lt, eq_types) or isinstance(rt, eq_types)
+    )
+    if not (
+      is_nested_opt_eq
+      or is_struct_eq
+      or isinstance(lt, (ArrayType, MapType))
+      or isinstance(rt, (ArrayType, MapType))
+    ):
+      return False
+    eq_fn = (
+      "_SP_RT._sapphire_array_eq"
+      if not is_nested_opt_eq
+      and isinstance(lt, ArrayType)
+      and isinstance(rt, ArrayType)
+      else "_SP_RT._sapphire_eq"
+    )
+    l_wraps = self._nested_opt_wraps(node.left, raw_rt)
+    r_wraps = self._nested_opt_wraps(node.right, raw_lt)
+    self.emit(f"(not {eq_fn}(" if node.op == "!=" else f"{eq_fn}(")
+    if l_wraps > 0:
+      self.emit("_SP_RT._some(" * l_wraps)
+    self.visit(node.left)
+    if l_wraps > 0:
+      self.emit(")" * l_wraps)
+    self.emit(", ")
+    if r_wraps > 0:
+      self.emit("_SP_RT._some(" * r_wraps)
+    self.visit(node.right)
+    if r_wraps > 0:
+      self.emit(")" * r_wraps)
+    self.emit("))" if node.op == "!=" else ")")
+    return True
 
   def _is_string_concat_binop(self, node: BinaryOpNode) -> bool:
     """Returns True if *node* is a string concatenation `+` BinaryOpNode."""
