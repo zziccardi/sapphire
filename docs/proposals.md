@@ -36,34 +36,34 @@ is worth adding), and **`Rejected`** (deliberately omitted).
 
 | Priority | Proposal | Status |
 | :--- | :--- | :--- |
-| P0 | [Consuming parameters and consuming optional unwraps](#consuming-parameters-and-consuming-optional-unwraps) | Needs design |
 | P0 | [Non-owning `Ref<T>` borrows in function parameters](#non-owning-reft-borrows-in-function-parameters) | Ready |
+| P0 | [Branch-aware `if` and `else` NLL unfreezing](#branch-aware-if-and-else-nll-unfreezing) | Ready |
+| P0 | [Field-path closure capture aliasing and local constant index disjointness](#field-path-closure-capture-aliasing-and-local-constant-index-disjointness) | Ready |
+| P0 | [Consuming parameters and consuming optional unwraps](#consuming-parameters-and-consuming-optional-unwraps) | Needs design |
 | P0 | [Optional ownership extraction (`opt.take()`)](#optional-ownership-extraction-opttake) | Needs design |
 | P0 | [Move-only traits (`Trait` move-only by default vs. `@move_only trait`)](#move-only-traits) | Needs design |
 | P0 | [Escaping closure value and move captures](#escaping-closure-value-and-move-captures) | Needs design |
 | P0 | [Lazy and in-place `map.get_or_insert`](#lazy-and-in-place-mapget_or_insert) | Needs design |
-| P0 | [Branch-aware `if` and `else` NLL unfreezing](#branch-aware-if-and-else-nll-unfreezing) | Ready |
-| P0 | [Field-path closure capture aliasing and local constant index disjointness](#field-path-closure-capture-aliasing-and-local-constant-index-disjointness) | Ready |
+| P1 | [First-class `Set<T>` collection](#first-class-set-collection) | Ready |
+| P1 | [`std.random` seedable PRNG](#seedable-random-number-generator) | Ready |
+| P1 | [CLI argument passthrough in `sapphire run`](#cli-argument-passthrough-in-sapphire-run) | Ready |
 | P1 | [Tagged sum types (`union`)](#tagged-sum-types-union) | Needs design |
 | P1 | [Generic trait bounds](#generic-trait-bounds) | Needs design |
-| P1 | [First-class `Set<T>` collection](#first-class-set-collection) | Ready |
 | P1 | [Value-type struct map and set keys](#value-type-struct-map-and-set-keys) | Needs design |
 | P1 | [Dynamic pairwise mutable collection access](#dynamic-pairwise-mutable-collection-access) | Needs design |
 | P1 | [Ternary scoped `let` borrows](#ternary-scoped-let-borrows) | Needs design |
 | P1 | [AOT UTF-8 string scanning (`chars()` and byte cursors)](#aot-utf-8-string-scanning-chars-and-byte-cursors) | Needs design |
-| P1 | [`std.random` seedable PRNG](#seedable-random-number-generator) | Ready |
 | P1 | [Expanded `std.math` trigonometry and numeric helpers](#expanded-math-trigonometry-and-numeric-helpers) | Needs design |
 | P1 | [Directory and path utilities (`std.fs` / `std.path`)](#directory-and-path-utilities) | Needs design |
-| P1 | [CLI argument passthrough in `sapphire run`](#cli-argument-passthrough-in-sapphire-run) | Ready |
 | P2 | [Zero-allocation lowering for `map.keys()` and `map.values()` loops](#zero-allocation-lowering-for-mapkeys-and-mapvalues-loops) | Ready |
 | P2 | [Opaque `@extern` host handles](#opaque-extern-host-handles) | Needs design |
-| P2 | [Explicit `copy` on null-coalescing borrows](#explicit-copy-on-null-coalescing-borrows) | Under evaluation |
 | P2 | [Static partial field moves and move-only local borrows](#static-partial-field-moves-and-move-only-local-borrows) | Needs design |
 | P2 | [Iterative mutable cursor rebinding](#iterative-mutable-cursor-rebinding) | Needs design |
 | P2 | [Generic trait methods](#generic-trait-methods) | Needs design |
 | P2 | [Concrete `impl` specialization (`impl Box<int>`)](#concrete-impl-specialization-impl-boxint) | Needs design |
-| P2 | [In-place mutating filter (`filter` with `var` callback; `retain_mut` rejected)](#in-place-mutating-filter) | Under evaluation |
 | P2 | [Sub-second `std.time.now()` on Lua 5.1](#sub-second-stdtimenow-on-lua-51) | Needs design |
+| P2 | [Explicit `copy` on null-coalescing borrows](#explicit-copy-on-null-coalescing-borrows) | Under evaluation |
+| P2 | [In-place mutating filter (`filter` with `var` callback; `retain_mut` rejected)](#in-place-mutating-filter) | Under evaluation |
 | P3 | [Native C ABI interoperability](#native-c-abi-interoperability) | Needs design |
 | P3 | [Open-boundary dynamic trait objects (`Dynamic<Trait>`)](#open-boundary-dynamic-trait-objects) | Needs design |
 | P3 | [Share-nothing isolate concurrency](#share-nothing-isolate-concurrency) | Needs design |
