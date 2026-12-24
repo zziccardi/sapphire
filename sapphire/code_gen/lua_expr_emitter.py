@@ -42,6 +42,15 @@ def _unwrap_ref_opt_type(t: Any) -> Any:
   return t
 
 
+def _unwrap_opt_type(t: Any) -> Any:
+  """Unwraps only `OptionalType` wrappers, preserving smart-ref handles."""
+  from sapphire.semantics.types import OptionalType
+
+  while isinstance(t, OptionalType):
+    t = t.base_type
+  return t
+
+
 if TYPE_CHECKING:
   from sapphire.code_gen.lua_transpiler import (
     LuaTranspiler as _LuaTranspilerBase,
@@ -309,8 +318,8 @@ class LuaExprMixin(LuaCallMixin):
 
       raw_lt = self.get_inferred_type(node.left)
       raw_rt = self.get_inferred_type(node.right)
-      lt = _unwrap_ref_opt_type(raw_lt)
-      rt = _unwrap_ref_opt_type(raw_rt)
+      lt = _unwrap_opt_type(raw_lt)
+      rt = _unwrap_opt_type(raw_rt)
       is_nested_opt_eq = (
         optional_depth(raw_lt) >= 2 or optional_depth(raw_rt) >= 2
       )

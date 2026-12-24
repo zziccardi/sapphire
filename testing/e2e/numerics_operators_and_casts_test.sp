@@ -86,7 +86,11 @@ func test_structural_eq_short_circuit_ternary_and_multivar(): int {
   let map_eq = {"a": 1, "b": 2} == {"b": 2, "a": 1};
   let p1 = Pair { left = 3, right = 4 };
   let p2 = p1;
-  let pair_eq = p1 == p2 && p1 != Pair { left = 3, right = 4 };
+  let pair_eq = (
+    p1 == p2
+    && p1 == Pair { left = 3, right = 4 }
+    && p1 != Pair { left = 3, right = 5 }
+  );
 
   SIDE_HITS = 0;
   let sc1 = false && hit_bool(true);

@@ -196,6 +196,9 @@ _LUA_RUNTIME_REFS_AND_CORO = """  local function _sapphire_del_proto_val(v, seen
 
   local _WEAK_REF_MT = {
     __is_weak_ref = true,
+    __eq = function(a, b)
+      return _rawget(a, "_cb") == _rawget(b, "_cb")
+    end,
     __index = { upgrade = _weak_ref_upgrade },
   }
 
@@ -217,6 +220,9 @@ _LUA_RUNTIME_REFS_AND_CORO = """  local function _sapphire_del_proto_val(v, seen
 
   local _SHARED_REF_MT = {
     __is_shared_ref = true,
+    __eq = function(a, b)
+      return _rawget(a, "_cb") == _rawget(b, "_cb")
+    end,
     __index = function(t, k)
       if k == "share" then return _shared_ref_share end
       if k == "downgrade" then return _shared_ref_downgrade end

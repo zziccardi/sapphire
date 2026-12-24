@@ -293,16 +293,7 @@ PHASE_6_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
   ("cross_module_generics_test.sp", None),
   ("codegen_parity_test.sp", None),
   ("non_lifted_expr_parity_test.sp", None),
-  # Excludes `test_structural_eq_short_circuit_ternary_and_multivar` where
-  # native uses structural equality on value structs (`Pair { 3, 4 } == Pair { 3, 4 }`)
-  # while legacy Python/Lua compare plain structs by host object identity.
-  (
-    "numerics_operators_and_casts_test.sp",
-    {
-      "test_negative_div_mod_float_compound_and_casts",
-      "test_match_lifting_guards_writebacks_and_nested_optionals",
-    },
-  ),
+  ("numerics_operators_and_casts_test.sp", None),
 ]
 
 

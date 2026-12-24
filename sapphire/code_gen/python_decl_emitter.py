@@ -711,8 +711,7 @@ class PythonDeclMixin(_PythonTranspilerBase):
         self.dedent()
         self.dedent()
 
-    if node.name in self._copyable_structs:
-      self._emit_python_struct_copy_helper(node, cls_name, flat_fields)
+    self._emit_struct_helpers(node, cls_name, flat_fields, all_parents_local)
 
     has_explicit_del = any(m.func_decl.name == "__del__" for m in methods)
     destructible_parents = [

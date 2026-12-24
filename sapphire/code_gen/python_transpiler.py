@@ -1040,5 +1040,50 @@ class PythonTranspiler(
     self.emit("return c")
     self.dedent()
 
+  def _emit_struct_helpers(
+    self,
+    node: StructDeclNode,
+    cls_name: str,
+    flat_fields: list[Any],
+    all_parents_local: bool,
+  ) -> None:
+    """Emits `_sp_copy` and structural `__eq__` on Python structs."""
+    if node.name in self._copyable_structs:
+      self._emit_python_struct_copy_helper(node, cls_name, flat_fields)
+    if not node.is_prototype:
+      self._emit_python_struct_eq_method(
+        cls_name, flat_fields, all_parents_local
+      )
+
+  def _emit_python_struct_eq_method(
+    self,
+    cls_name: str,
+    flat_fields: list[Any],
+    all_parents_local: bool,
+  ) -> None:
+    """Emits structural `__eq__` for value structs (protos keep identity)."""
+    if all_parents_local:
+      if flat_fields:
+        cmps = " and ".join(
+          f"self.{self._mangle_name(f.name)} == "
+          f"other.{self._mangle_name(f.name)}"
+          for f in flat_fields
+        )
+        ret_expr = f"({cmps})"
+      else:
+        ret_expr = "True"
+    else:
+      ret_expr = "_sapphire_struct_eq(self, other)"
+    pad = "  " * self.indent_level
+    lines = (
+      "def __eq__(self, other):",
+      "  if _sp_builtins.type(other) is _LazyCoWProxy:",
+      "    other = other._sapphire_get_active_()",
+      f"  if _sp_builtins.type(other) is not {cls_name}:",
+      "    return False",
+      f"  return {ret_expr}",
+    )
+    self.emit("".join(f"\n{pad}{line}" for line in lines))
+
 
 Transpiler = PythonTranspiler

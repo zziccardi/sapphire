@@ -3279,10 +3279,13 @@ class TestLuaTranspiler(unittest.TestCase):
       print(String.from(a + b + drops + c1 + c2 + c3));
     }
     """
+    from sapphire.code_gen.lua_runtime import LUA_RUNTIME_PREAMBLE
+
     lua_code = self._transpile(source)
+    user_lua = lua_code.replace(LUA_RUNTIME_PREAMBLE, "", 1)
     self.assertNotIn("(table.unpack or unpack)", lua_code)
     self.assertIn("function add_opt(a, b)", lua_code)
-    self.assertNotIn("_sapphire_destroyed_classes_", lua_code)
+    self.assertNotIn("_sapphire_destroyed_classes_", user_lua)
     proc = self._run_lua_code(lua_code)
     # a=11, b=12, drops=10, c1=43, c2=1, c3=6 -> 83
     self.assertEqual(proc.stdout.strip(), "83")

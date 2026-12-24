@@ -526,6 +526,9 @@ class LuaDeclMixin(_LuaTranspilerBase):
     self.newline()
     self.emit(f"{struct_name}.__index = {struct_name}")
     self.newline()
+    if not is_proto:
+      self.emit(f"{struct_name}.__sp_value_struct = true")
+      self.newline()
 
     if node.parent_names:
       mangled_parents = [self._mangle_dotted(p) for p in node.parent_names]

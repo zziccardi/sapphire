@@ -218,7 +218,10 @@ flowchart TD
   lazy Copy-on-Write on nested mutations.
 - **Structs and deterministic RAII**: Eligible structs emit `__slots__`,
   fixed-signature constructors (inlined when neither subclassed nor exported),
-  and type-directed copy fast paths. User destructors lower to deterministic
+  type-directed copy fast paths, and synthesized structural `__eq__` methods on
+  plain value structs (unwrapping `_LazyCoWProxy` and falling back to
+  `_sapphire_struct_eq` for cross-module inheritance, while keeping identity on
+  `proto` and reference types). User destructors lower to deterministic
   teardown methods invoked at scope exit rather than Python's `__del__`, keeping
   structs off CPython's GC finalizer queue; diamond-destruction guards are
   emitted only for diamond-eligible hierarchies. Containers transitively owning
@@ -240,8 +243,10 @@ flowchart TD
   zero-allocation UTF-8 sizing.
 - **Structs and constructors**: Emits fixed-arity presized table constructors
   for compiled Sapphire calls (while keeping vararg `init` entry points for
-  external Lua callers), flat multi-parent method inheritance, and conditional
-  diamond destructor guards.
+  external Lua callers), flat multi-parent method inheritance, conditional
+  diamond destructor guards, and `__sp_value_struct = true` on plain value
+  struct metatables so `_sapphire_eq` compares fields structurally (matching
+  Python and Native AOT while preserving identity on `proto` and ref handles).
 - **Collections and indexing**: Translates Sapphire's 0-based indexing to Lua's
   1-based tables with non-optional fast paths, direct `#arr` length checks on
   plain locals, single-lookup compound index assignments, and numeric `for`

@@ -303,10 +303,14 @@ strictly statements in Sapphire rather than value-producing expressions.
 * **Unary**: `-` (negation), `+` (unary plus), `!` (logical NOT).
 * **Comparison**: `==` (equality), `!=` (inequality), `<` (less than),
   `<=` (less or equal), `>` (greater than), `>=` (greater or equal). Operands
-  must have compatible types. Floating-point `NaN` follows IEEE-754 (`NaN !=
-  NaN` is `true`; all ordered comparisons with `NaN` are `false`). Default
-  `Array.sort()` uses a canonical total order placing `NaN` strictly after
-  `+inf` (at the end for ascending sort, at the start for descending sort).
+  must have compatible types. `==` and `!=` compare primitives, strings, enums,
+  optionals, arrays, maps, and plain value `struct`s structurally (field by
+  field), while reference and handle types (`proto`, `Ref<T>`, `SharedRef<T>`,
+  `WeakRef<T>`) compare by identity. Floating-point `NaN` follows IEEE-754
+  (`NaN != NaN` is `true`, including inside value structs; all ordered
+  comparisons with `NaN` are `false`). Default `Array.sort()` uses a canonical
+  total order placing `NaN` strictly after `+inf` (at the end for ascending
+  sort, at the start for descending sort).
 * **Logical**: `&&` (short-circuiting AND), `||` (short-circuiting OR).
 
 ### Ternary expressions (the `? :` operator)
