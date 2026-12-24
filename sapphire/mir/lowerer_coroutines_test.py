@@ -13,7 +13,9 @@ from sapphire.mir.verifier import assert_valid_mir
 class MirCoroutinesLoweringTest(unittest.TestCase):
   """Tests AST-to-MIR lowering for coroutines, Range values, and structural match."""
 
-  def test_yielding_coroutine_step_is_done_reset_and_optional_chain(self) -> None:
+  def test_yielding_coroutine_step_is_done_reset_and_optional_chain(
+    self,
+  ) -> None:
     src = """
     func counter(start: int, label: String): Coroutine<int> {
       var idx = start;
@@ -66,7 +68,9 @@ class MirCoroutinesLoweringTest(unittest.TestCase):
     """
     prog = lower_source(src)
     assert_valid_mir(prog)
-    coro_names = [f.name for f in prog.functions if isinstance(f.kind, CoroutineFunc)]
+    coro_names = [
+      f.name for f in prog.functions if isinstance(f.kind, CoroutineFunc)
+    ]
     self.assertIn("stepper", coro_names)
     self.assertTrue(any(n.startswith("__closure_") for n in coro_names))
 
@@ -101,6 +105,34 @@ class MirCoroutinesLoweringTest(unittest.TestCase):
     self.assertIn("@intrinsic(Range.init)", text)
     self.assertIn("@intrinsic(Range.start)", text)
     self.assertIn("@intrinsic(Array.eq)", text)
+
+  def test_capturing_coroutine_lambda_struct_param_and_rvalue_receiver(
+    self,
+  ) -> None:
+    src = """
+    struct Box { var n: int; }
+
+    func oneshot(val: int): Coroutine<int> {
+      yield val;
+    }
+
+    func main(): int {
+      let scale = 3;
+      let label = "tag";
+      let make_gen = (b: Box) -> Coroutine<int> {
+        yield b.n + scale + label.size();
+      };
+      let bx = Box { n = 4 };
+      var co = make_gen(bx);
+      let v = co.step() ?? 0;
+      let done = oneshot(1).is_done();
+      return done ? 0 : v + bx.n;
+    }
+    """
+    prog = lower_source(src)
+    assert_valid_mir(prog)
+    text = print_mir(prog)
+    self.assertIn("@intrinsic(Coroutine.is_done)", text)
 
 
 if __name__ == "__main__":

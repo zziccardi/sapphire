@@ -74,9 +74,7 @@ func test_counters(): int {
     prog = lower_source(src)
     assert_valid_mir(prog)
 
-    trait_defs = [
-      td for td in prog.type_defs if isinstance(td.kind, TraitDef)
-    ]
+    trait_defs = [td for td in prog.type_defs if isinstance(td.kind, TraitDef)]
     self.assertEqual(len(trait_defs), 1)
     tr_def = trait_defs[0].kind
     assert isinstance(tr_def, TraitDef)
@@ -88,9 +86,7 @@ func test_counters(): int {
     self.assertEqual(tr_def.methods[0].receiver_kind, ReceiverKind.MUTABLE)
     self.assertEqual(tr_def.methods[1].receiver_kind, ReceiverKind.IMMUTABLE)
 
-    self.assertTrue(
-      any(isinstance(t, TraitUnionType) for t in prog.types)
-    )
+    self.assertTrue(any(isinstance(t, TraitUnionType) for t in prog.types))
     self.assertGreaterEqual(len(_find_rvalues(prog, MakeTraitUnionRvalue)), 2)
     self.assertGreaterEqual(len(_find_trait_calls(prog)), 3)
 
@@ -129,9 +125,7 @@ func test_default(): int {
 """
     prog = lower_source(src)
     assert_valid_mir(prog)
-    child_defs = [
-      td for td in prog.type_defs if td.name == "Child"
-    ]
+    child_defs = [td for td in prog.type_defs if td.name == "Child"]
     self.assertEqual(len(child_defs), 1)
     assert isinstance(child_defs[0].kind, StructDef)
     self.assertEqual(len(child_defs[0].kind.traits), 1)
@@ -145,6 +139,128 @@ func test_default(): int {
     ):
       prog = lower_file(os.path.join(_E2E_DIR, fname))
       assert_valid_mir(prog)
+
+  def test_filtered_only_functions_pulls_in_reachable_traits(self) -> None:
+    prog = lower_file(
+      os.path.join(_E2E_DIR, "traits_polymorphism_test.sp"),
+      only_functions={"test_polymorphic_trait_call"},
+    )
+    assert_valid_mir(prog)
+    self.assertTrue(
+      any(td.name == "Greeter" for td in prog.type_defs),
+      "Filtered lowering should retain reachable TraitType definitions",
+    )
+
+  def test_cross_module_reexport_function_alias_lowers(self) -> None:
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory(prefix="sapphire_reexport_") as tmpdir:
+      root = Path(tmpdir)
+      (root / "leaf.sp").write_text(
+        "export { compute }\nfunc compute(x: int): int { return x + 7; }\n",
+        encoding="utf-8",
+      )
+      (root / "mid.sp").write_text(
+        "import leaf;\nexport { leaf.compute as forwarded }\n",
+        encoding="utf-8",
+      )
+      main_sp = root / "entry.sp"
+      main_sp.write_text(
+        "import mid;\nfunc main(): int { return mid.forwarded(5); }\n",
+        encoding="utf-8",
+      )
+      prog = lower_file(str(main_sp))
+      assert_valid_mir(prog)
+
+  def test_mangle_type_arg_handles_all_sema_type_variants(self) -> None:
+    from sapphire.mir.lowerer_traits import _mangle_type_arg
+    from sapphire.semantics.types import (
+      ArrayType as SemaArrayType,
+    )
+    from sapphire.semantics.types import (
+      EnumType as SemaEnumType,
+    )
+    from sapphire.semantics.types import (
+      FunctionType as SemaFunctionType,
+    )
+    from sapphire.semantics.types import (
+      MapType as SemaMapType,
+    )
+    from sapphire.semantics.types import (
+      OptionalType as SemaOptionalType,
+    )
+    from sapphire.semantics.types import (
+      PrimitiveType as SemaPrimitiveType,
+    )
+    from sapphire.semantics.types import (
+      RefType as SemaRefType,
+    )
+    from sapphire.semantics.types import (
+      SharedRefType as SemaSharedRefType,
+    )
+    from sapphire.semantics.types import (
+      StringType as SemaStringType,
+    )
+    from sapphire.semantics.types import (
+      StructType as SemaStructType,
+    )
+    from sapphire.semantics.types import (
+      TraitType as SemaTraitType,
+    )
+    from sapphire.semantics.types import (
+      WeakRefType as SemaWeakRefType,
+    )
+
+    int_t = SemaPrimitiveType("int")
+    str_t = SemaStringType()
+    st_t = SemaStructType("Hero")
+    en_t = SemaEnumType("Mode", int_t)
+    tr_plain = SemaTraitType("Drawable")
+    tr_gen = SemaTraitType("Mapper", type_args=(int_t, str_t))
+
+    self.assertEqual(_mangle_type_arg(int_t), "int")
+    self.assertEqual(_mangle_type_arg(str_t), "String")
+    self.assertEqual(_mangle_type_arg(st_t), "Hero")
+    self.assertEqual(_mangle_type_arg(en_t), "Mode")
+    self.assertEqual(_mangle_type_arg(tr_plain), "Drawable")
+    self.assertEqual(_mangle_type_arg(tr_gen), "Mapper__int_String")
+    self.assertEqual(_mangle_type_arg(SemaOptionalType(int_t)), "Opt_int")
+    self.assertEqual(_mangle_type_arg(SemaArrayType(str_t)), "Arr_String")
+    self.assertEqual(
+      _mangle_type_arg(SemaMapType(str_t, int_t)), "Map_String_int"
+    )
+    self.assertEqual(_mangle_type_arg(SemaRefType(st_t)), "Ref_Hero")
+    self.assertEqual(_mangle_type_arg(SemaSharedRefType(st_t)), "Shared_Hero")
+    self.assertEqual(_mangle_type_arg(SemaWeakRefType(st_t)), "Weak_Hero")
+    fn_mangled = _mangle_type_arg(SemaFunctionType([int_t], int_t))
+    self.assertNotIn(" ", fn_mangled)
+
+  def test_trait_param_specialization_cache_and_boxed_dispatch(self) -> None:
+    src = """
+trait Val {
+  func get(): int;
+}
+struct BoxA { var x: int; }
+impl Val for BoxA { func get(): int { return self.x; } }
+struct BoxB { var x: int; }
+impl Val for BoxB { func get(): int { return self.x * 2; } }
+
+func read_val(v: Val): int { return v.get(); }
+
+@test
+func test_spec_and_boxed(): int {
+  let a1 = BoxA { x = 3 };
+  let a2 = BoxA { x = 4 };
+  let boxed: Val = BoxB { x = 5 };
+  // First call specializes for BoxA; second hits cache; third uses TraitUnion.
+  return read_val(a1) + read_val(a2) + read_val(boxed);
+}
+"""
+    prog = lower_source(src)
+    assert_valid_mir(prog)
+    spec_fns = [f for f in prog.functions if "__spec_BoxA" in f.name]
+    self.assertEqual(len(spec_fns), 1)
 
 
 if __name__ == "__main__":

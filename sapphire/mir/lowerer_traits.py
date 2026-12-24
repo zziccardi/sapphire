@@ -207,20 +207,12 @@ class _MirTraitsLoweringMixin:
     return mod_key, sema_trait.name
 
   def _find_trait_decl(
-    self, sema_trait: SemaTraitType, mod_key: str
+    self, sema_trait: SemaTraitType, _mod_key: str
   ) -> TraitDeclNode | None:
-    if isinstance(sema_trait.ast_decl, TraitDeclNode):
-      return sema_trait.ast_decl
-    if sema_trait.generic_base is not None and isinstance(
-      sema_trait.generic_base.ast_decl, TraitDeclNode
-    ):
-      return sema_trait.generic_base.ast_decl
-    sess = self._sessions.get(mod_key)
-    if sess is not None:
-      for decl in sess.program.declarations:
-        if isinstance(decl, TraitDeclNode) and decl.name == sema_trait.name:
-          return decl
-    return None
+    decl = sema_trait.ast_decl
+    if decl is None and sema_trait.generic_base is not None:
+      decl = sema_trait.generic_base.ast_decl
+    return decl if isinstance(decl, TraitDeclNode) else None
 
   def _ensure_trait_info(
     self, sema_trait: SemaTraitType, node: ASTNode | None = None
@@ -408,9 +400,7 @@ class _MirTraitsLoweringMixin:
           entry = self._resolve_instance_method(sinfo, m_name, sinfo.decl)
           method_fids.append(entry.func_id)
         impl_entries.append(
-          TraitImplEntry(
-            trait_def=t_info.def_id, methods=tuple(method_fids)
-          )
+          TraitImplEntry(trait_def=t_info.def_id, methods=tuple(method_fids))
         )
         if sinfo.def_id not in t_info.implementors:
           t_info.implementors.append(sinfo.def_id)
@@ -481,21 +471,11 @@ class _MirTraitsLoweringMixin:
         )
         if arg_expr is not None and idx < len(params)
       }
-    param_index = {p.name: idx for idx, p in enumerate(params)}
-    expr_by_slot: dict[int, ASTNode] = {}
-    next_pos = 0
-    for arg in call.arguments[arg_slot_offset:]:
-      if arg.name is not None:
-        slot = param_index.get(arg.name)
-        if slot is not None:
-          expr_by_slot[slot] = arg.expr
-      else:
-        while next_pos in expr_by_slot:
-          next_pos += 1
-        if next_pos < len(params):
-          expr_by_slot[next_pos] = arg.expr
-          next_pos += 1
-    return expr_by_slot
+    return {
+      idx: arg.expr
+      for idx, arg in enumerate(call.arguments[arg_slot_offset:])
+      if idx < len(params)
+    }
 
   def _maybe_specialize_trait_param_call(
     self,

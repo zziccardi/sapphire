@@ -64,6 +64,7 @@ def discover_mir_test_modules(
     for extra in (
       "testing.e2e.native_e2e_test",
       "testing.e2e.panic_parity_test",
+      "testing.e2e.fuzz_diff_test",
       "testing.perf.bench_transpilers_test",
     ):
       rel = Path(*extra.split(".")).with_suffix(".py")
