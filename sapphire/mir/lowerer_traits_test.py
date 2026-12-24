@@ -307,20 +307,21 @@ func test_ancestor_trait(): int {
     """Verifies `Circle?` coerces to `Describable?` via tag branch + union."""
     src = """
 trait Describable { func tag(): int; }
-struct Circle { var r: int; }
+struct Circle { var r: int; var label: String = "c"; }
 impl Describable for Circle { func tag(): int { return self.r; } }
+func make_opt(r: int): Circle? { return Circle { r = r }; }
 func inspect(item: Describable?): int {
   if let u ?= item { return u.tag(); }
   return 0;
 }
 func run(c: Circle): int {
   let c_opt: Circle? = c;
-  return inspect(c_opt);
+  return inspect(c_opt) + inspect(make_opt(3));
 }
 """
     prog = lower_source(src)
     assert_valid_mir(prog)
-    self.assertGreaterEqual(len(_find_rvalues(prog, MakeTraitUnionRvalue)), 1)
+    self.assertGreaterEqual(len(_find_rvalues(prog, MakeTraitUnionRvalue)), 2)
 
 
 if __name__ == "__main__":

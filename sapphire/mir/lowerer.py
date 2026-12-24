@@ -743,7 +743,9 @@ class _MirLowerer(
     if isinstance(expected_t, OptionalType):
       if isinstance(op, ConstOperand) and isinstance(op.value, NoneConst):
         return ConstOperand(NoneConst(), expected_tid), expected_tid
-      if isinstance(actual_t, OptionalType):
+      # Distinguish `T? -> T??` wrapping (`actual_tid == expected_t.inner`, e.g.
+      # `Some(none)`) from inner-type coercion (`Circle? -> Describable?`).
+      if isinstance(actual_t, OptionalType) and actual_tid != expected_t.inner:
         return self._coerce_optional_to_optional(
           fb, op, actual_tid, actual_t, expected_tid, expected_t, span
         )

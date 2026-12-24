@@ -104,7 +104,9 @@ class NativeTargetCliTest(unittest.TestCase):
         ),
         mock.patch(
           "shutil.which",
-          side_effect=lambda name: "/usr/bin/cargo" if name == "cargo" else None,
+          side_effect=lambda name: (
+            "/usr/bin/cargo" if name == "cargo" else None
+          ),
         ),
         mock.patch("subprocess.run", return_value=fail_res),
         self.assertRaises(SapphireTranspileError) as build_ctx,
@@ -351,8 +353,12 @@ class NativeTargetCliTest(unittest.TestCase):
       # 4. `test_command` forwards `--release` and parallel `-j 2` across files.
       ok_sp1 = root / "a_test.sp"
       ok_sp2 = root / "b_test.sp"
-      ok_sp1.write_text("@test func test_a(): int { return 1; }\n", encoding="utf-8")
-      ok_sp2.write_text("@test func test_b(): int { return 2; }\n", encoding="utf-8")
+      ok_sp1.write_text(
+        "@test func test_a(): int { return 1; }\n", encoding="utf-8"
+      )
+      ok_sp2.write_text(
+        "@test func test_b(): int { return 2; }\n", encoding="utf-8"
+      )
       out_buf = io.StringIO()
       with (
         contextlib.redirect_stdout(out_buf),
@@ -373,6 +379,180 @@ class NativeTargetCliTest(unittest.TestCase):
       par_payload = json.loads(out_buf.getvalue())
       self.assertEqual(par_payload["passed"], 2)
       self.assertEqual(par_payload["failed"], 0)
+
+  def test_dev_watcher_and_error_paths(self) -> None:
+    from sapphire.cli.native_target import _run_native_dev_watcher
+    from sapphire.cli.sapphire import run_command
+    from sapphire.common.errors import SapphireTranspileError
+
+    # 1. `build_native_command` and `run_native_command` handle compile errors.
+    with tempfile.TemporaryDirectory() as tmp:
+      sp_file = Path(tmp) / "err.sp"
+      sp_file.write_text("func main() {}\n", encoding="utf-8")
+      out_path = str(Path(tmp) / "out_bin")
+
+      with (
+        mock.patch(
+          "sapphire.cli.native_target.compile_native_file",
+          side_effect=SapphireTranspileError("boom"),
+        ),
+        contextlib.redirect_stderr(io.StringIO()),
+        self.assertRaises(SystemExit) as b_exit,
+      ):
+        build_native_command(
+          SimpleNamespace(
+            source=str(sp_file),
+            output=out_path,
+            target="native",
+            release=False,
+            verbose=False,
+          )
+        )
+      self.assertEqual(b_exit.exception.code, 1)
+
+      with (
+        mock.patch(
+          "sapphire.cli.native_target.compile_native_file",
+          side_effect=SapphireTranspileError("boom"),
+        ),
+        contextlib.redirect_stderr(io.StringIO()),
+        self.assertRaises(SystemExit) as r_exit,
+      ):
+        run_native_command(
+          SimpleNamespace(
+            source=str(sp_file),
+            output=out_path,
+            target="native",
+            release=False,
+            dev=False,
+            verbose=False,
+          )
+        )
+      self.assertEqual(r_exit.exception.code, 1)
+
+      # 2. `run_tests_native` records compilation failure cleanly.
+      recs: list[dict[str, object]] = []
+      with (
+        mock.patch(
+          "sapphire.cli.native_target.compile_native_file",
+          side_effect=SapphireTranspileError("bad mir\nline 2"),
+        ),
+        contextlib.redirect_stdout(io.StringIO()),
+      ):
+        passed, failed, errs = run_tests_native(
+          str(sp_file), ["test_one"], {}, records_out=recs
+        )
+      self.assertEqual((passed, failed), (0, 1))
+      self.assertEqual(len(errs), 1)
+      self.assertEqual(recs[0]["status"], "fail")
+
+      # 3. `run_command` routes `-t native` to `run_native_command`, and
+      # `check_command` reports MIR lowering errors in JSON mode.
+      with mock.patch(
+        "sapphire.cli.sapphire.run_native_command"
+      ) as run_mock:
+        run_command(
+          SimpleNamespace(
+            source=str(sp_file),
+            target="native",
+            output=None,
+            dev=False,
+            verbose=False,
+            release=False,
+          )
+        )
+      run_mock.assert_called_once()
+
+      out_buf = io.StringIO()
+      with (
+        mock.patch(
+          "sapphire.cli.sapphire.validate_native_lowering",
+          side_effect=SapphireTranspileError("unsupported mir"),
+        ),
+        contextlib.redirect_stdout(out_buf),
+        self.assertRaises(SystemExit) as chk_exit,
+      ):
+        check_command(
+          SimpleNamespace(
+            source=str(sp_file),
+            target="native",
+            json=True,
+            no_transitive=False,
+          )
+        )
+      self.assertEqual(chk_exit.exception.code, 1)
+      self.assertFalse(json.loads(out_buf.getvalue())["ok"])
+
+      # 4. `_run_native_dev_watcher` handles unchanged poll, rebuild + timeout
+      # kill, compile error, and clean Ctrl+C shutdown.
+      proc1 = mock.MagicMock()
+      proc1.poll.return_value = None
+      proc1.wait.side_effect = subprocess.TimeoutExpired(["bin"], 1.0)
+      proc2 = mock.MagicMock()
+      proc2.poll.return_value = None
+      proc2.wait.side_effect = subprocess.TimeoutExpired(["bin"], 1.0)
+      watch_seq = [
+        {"a.sp": 1.0},
+        {"a.sp": 1.0},
+        {"a.sp": 2.0},
+        {"a.sp": 3.0},
+      ]
+      sleep_calls = 0
+
+      def fake_sleep(_sec: float) -> None:
+        nonlocal sleep_calls
+        sleep_calls += 1
+        if sleep_calls >= 4:
+          raise KeyboardInterrupt()
+
+      with (
+        mock.patch(
+          "sapphire.cli.sapphire._collect_sp_watch_files",
+          side_effect=watch_seq,
+        ),
+        mock.patch(
+          "sapphire.cli.native_target.subprocess.Popen",
+          side_effect=[proc1, proc2],
+        ),
+        mock.patch(
+          "sapphire.cli.native_target.compile_native_file",
+          side_effect=[out_path, SapphireTranspileError("edit error")],
+        ),
+        mock.patch(
+          "sapphire.cli.native_target.time.sleep", side_effect=fake_sleep
+        ),
+        contextlib.redirect_stdout(io.StringIO()),
+        contextlib.redirect_stderr(io.StringIO()),
+        self.assertRaises(SystemExit) as dev_exit,
+      ):
+        _run_native_dev_watcher(
+          str(sp_file), out_path, release=False, verbose=False
+        )
+      self.assertEqual(dev_exit.exception.code, 0)
+      proc1.kill.assert_called_once()
+      proc2.kill.assert_called_once()
+
+      # 5. `run_native_command --dev` delegates to `_run_native_dev_watcher`.
+      with (
+        mock.patch(
+          "sapphire.cli.native_target.compile_native_file",
+          return_value=out_path,
+        ),
+        mock.patch(
+          "sapphire.cli.native_target._run_native_dev_watcher"
+        ) as dev_mock,
+      ):
+        run_native_command(
+          SimpleNamespace(
+            source=str(sp_file),
+            output=out_path,
+            target="native",
+            release=False,
+            dev=True,
+            verbose=False,
+          )
+        )
+      dev_mock.assert_called_once()
 
 
 if __name__ == "__main__":

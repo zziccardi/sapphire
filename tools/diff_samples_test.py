@@ -94,6 +94,154 @@ class DiffSamplesTest(unittest.TestCase):
     self.assertEqual(failures, [])
     self.assertEqual(total, 2)
 
+  def test_compile_and_run_and_cli_error_branches(self) -> None:
+    from tools.diff_compiler import run_phase_7_parity as dc_phase_7
+    from tools.diff_samples import (
+      _compile_and_run_native_sample,
+      _run_sapphire_cli,
+    )
+
+    spec = SampleParitySpec("samples/array_demo.sp")
+
+    # 1. `_run_sapphire_cli` passes `-t lua` only for non-python targets.
+    ok_proc = subprocess.CompletedProcess([], 0, stdout="ok\n", stderr="")
+    with mock.patch(
+      "tools.diff_samples.subprocess.run", return_value=ok_proc
+    ) as m:
+      _run_sapphire_cli("samples/array_demo.sp", "python", repo_root=".")
+      _run_sapphire_cli("samples/array_demo.sp", "lua", repo_root=".")
+    self.assertNotIn("-t", m.call_args_list[0].args[0])
+    self.assertIn("lua", m.call_args_list[1].args[0])
+
+    # 2. `_compile_and_run_native_sample` handles lowering errors, build errors
+    # (with `--dump-ll` preview), and clean ASan runs.
+    with mock.patch(
+      "tools.diff_samples.lower_file", side_effect=RuntimeError("bad")
+    ):
+      run_res, err = _compile_and_run_native_sample(
+        spec,
+        Path("/fake/bin"),
+        repo_root=".",
+        opt_level="2",
+        asan=True,
+        dump_ll=False,
+      )
+    self.assertIsNone(run_res)
+    self.assertIn("MIR lowering failed", err or "")
+
+    def fake_build_fail(
+      cmd: list[str], **_kw: object
+    ) -> subprocess.CompletedProcess[str]:
+      if "--emit-ll" in cmd:
+        Path(cmd[cmd.index("--emit-ll") + 1]).write_text(
+          "; fake ir", encoding="utf-8"
+        )
+      return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="clang err")
+
+    with (
+      mock.patch(
+        "tools.diff_samples.lower_file", return_value=mock.MagicMock()
+      ),
+      mock.patch("tools.diff_samples.dumps_mir_json", return_value="{}"),
+      mock.patch(
+        "tools.diff_samples.subprocess.run", side_effect=fake_build_fail
+      ),
+    ):
+      run_res, err = _compile_and_run_native_sample(
+        spec,
+        Path("/fake/bin"),
+        repo_root=".",
+        opt_level="2",
+        asan=True,
+        dump_ll=True,
+      )
+    self.assertIsNone(run_res)
+    self.assertIn("fake ir", err or "")
+
+    with (
+      mock.patch(
+        "tools.diff_samples.lower_file", return_value=mock.MagicMock()
+      ),
+      mock.patch("tools.diff_samples.dumps_mir_json", return_value="{}"),
+      mock.patch(
+        "tools.diff_samples.subprocess.run",
+        side_effect=[ok_proc, ok_proc],
+      ),
+    ):
+      run_res, err = _compile_and_run_native_sample(
+        spec,
+        Path("/fake/bin"),
+        repo_root=".",
+        opt_level="2",
+        asan=False,
+        dump_ll=False,
+      )
+    self.assertIsNone(err)
+    self.assertIsNotNone(run_res)
+
+    # 3. `_check_one_sample` reports python fail, lua fail, lua diff, build err.
+    fail_py = subprocess.CompletedProcess([], 1, stdout="", stderr="py err")
+    with mock.patch(
+      "tools.diff_samples._run_sapphire_cli", return_value=fail_py
+    ):
+      errs = _check_one_sample(
+        spec,
+        Path("/b"),
+        repo_root=".",
+        opt_levels=("2",),
+        asan=False,
+        dump_ll=False,
+      )
+    self.assertIn("python run failed", errs[0])
+
+    fail_lua = subprocess.CompletedProcess([], 1, stdout="", stderr="lua err")
+    diff_lua = subprocess.CompletedProcess([], 0, stdout="other\n", stderr="")
+    with (
+      mock.patch(
+        "tools.diff_samples._run_sapphire_cli", side_effect=[ok_proc, fail_lua]
+      ),
+      mock.patch(
+        "tools.diff_samples._compile_and_run_native_sample",
+        return_value=(None, "build boom"),
+      ),
+    ):
+      errs = _check_one_sample(
+        spec,
+        Path("/b"),
+        repo_root=".",
+        opt_levels=("2",),
+        asan=False,
+        dump_ll=False,
+      )
+    self.assertEqual(len(errs), 2)
+
+    with (
+      mock.patch(
+        "tools.diff_samples._run_sapphire_cli", side_effect=[ok_proc, diff_lua]
+      ),
+      mock.patch(
+        "tools.diff_samples._compile_and_run_native_sample",
+        return_value=(ok_proc, None),
+      ),
+    ):
+      errs = _check_one_sample(
+        spec,
+        Path("/b"),
+        repo_root=".",
+        opt_levels=("2",),
+        asan=False,
+        dump_ll=False,
+      )
+    self.assertIn("python vs lua stdout diff", errs[0])
+
+    # 4. `diff_compiler.run_phase_7_parity` forwards to `diff_samples`.
+    with mock.patch(
+      "tools.diff_samples.run_phase_7_parity", return_value=([], 30)
+    ) as fwd:
+      res = dc_phase_7(binary_override="/fake/bin")
+    self.assertEqual(res, ([], 30))
+    fwd.assert_called_once()
+
 
 if __name__ == "__main__":
   unittest.main()

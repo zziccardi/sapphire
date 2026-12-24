@@ -86,13 +86,18 @@ class LowererRefsTest(unittest.TestCase):
       return 0;
     }
 
+    func make_node(): Ref<Node> {
+      return Ref(Node { val = 9 });
+    }
+
     func exercise(): int {
       var r = Ref(Node { val = 5 });
       bump_node(r);
       let a = read_node(r);
       let b = read_opt(r);
+      let c = read_node(make_node()) + read_opt(make_node());
       let s = SharedRef(move r);
-      return a + b + read_node(s) + read_opt(s);
+      return a + b + c + read_node(s) + read_opt(s);
     }
     """
     program = lower_source(src)
