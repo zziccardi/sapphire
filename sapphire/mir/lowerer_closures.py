@@ -25,6 +25,7 @@ from sapphire.parser.ast import (
   FuncDeclNode,
   LambdaNode,
 )
+from sapphire.semantics.types import CoroutineType as SemaCoroutineType
 from sapphire.semantics.types import FunctionType as SemaFunctionType
 from sapphire.semantics.types import Type as SemaType
 
@@ -161,6 +162,15 @@ class _MirClosuresLoweringMixin:
       name: str,
       span: MirSpan,
     ) -> tuple[Operand, bool]: ...
+    def _lower_coroutine_lambda(
+      self,
+      fb: _FunctionBuilder,
+      node: LambdaNode,
+      sema_t: SemaFunctionType,
+      fn_tid: TypeId,
+      fn_mir_t: FunctionType,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
 
   def _intern_function_type(
     self, sema_fn: SemaFunctionType, node: ASTNode | None = None
@@ -354,6 +364,10 @@ class _MirClosuresLoweringMixin:
     fn_tid = self._intern_function_type(sema_t, node)
     fn_mir_t = self._interner.get(fn_tid)
     assert isinstance(fn_mir_t, FunctionType)
+    if isinstance(sema_t.return_type, SemaCoroutineType):
+      return self._lower_coroutine_lambda(
+        fb, node, sema_t, fn_tid, fn_mir_t, span
+      )
 
     captured = self._collect_lambda_captures(fb, node)
     cid = self._closure_counter

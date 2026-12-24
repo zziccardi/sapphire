@@ -247,6 +247,11 @@ impl FunctionCodegen<'_> {
                 ));
                 Ok(result)
             }
+            (MirType::Bool, MirType::Float) => {
+                let result = self.next_temp("btof");
+                self.emit_line(format_args!("  {result} = uitofp i1 {value} to double"));
+                Ok(result)
+            }
             (MirType::Bool, MirType::String) => {
                 let result = self.next_temp("btos");
                 self.emit_line(format_args!(

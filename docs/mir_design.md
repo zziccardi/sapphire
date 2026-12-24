@@ -758,22 +758,23 @@ passes:
 
 ### `coroutine_transform`
 
-* Operates on `FuncKind::Coroutine` functions containing `Terminator::Yield`.
-* Computes exact liveness across every `Yield` point (Sapphire's semantic
-  analyzer already guarantees no move-only RAII resource is live across a
-  `yield`).
-* Synthesizes a flat state-machine struct `{ u32 state, saved_params...,
-  live_locals... }` whose size is known at compile time. Dropping or resetting
-  a suspended coroutine drops any active RC fields stored in the frame struct.
-* Rewrites the coroutine into three ordinary MIR functions:
-  * `__coro_init(...) -> StateStruct` (saves initial parameters for `.reset()`
-    and sets `state = 0`).
-  * `__coro_step(var self: StateStruct) -> Optional<YieldType>` (entry `Switch`
-    on `self.state` jumping to each resume block; marks `state = DONE` on
-    `Return`).
-  * `__coro_reset(var self: StateStruct)` (drops active live locals, restores
-    saved parameters, and sets `state = 0`) plus inline `is_done()` check
-    (`self.state == DONE`).
+* Operates on `FuncKind::Coroutine` functions containing `Terminator::Yield`
+  and `@intrinsic(Coroutine.{step,is_done,reset})` calls.
+* Computes exact backward liveness across every `Yield` point (Sapphire's
+  semantic analyzer already guarantees no move-only RAII resource is live
+  across a `yield`).
+* Synthesizes a flat state-machine struct `__CoroState_<name>` holding
+  `__state: int`, saved parameters (for `.reset()`), direct scalar fields,
+  and `Optional<T>` slots for cross-yield RC/aggregate locals. Dropping or
+  resetting a suspended coroutine drops any active optional slots cleanly.
+* Groups all coroutine producers sharing a `yield_type` `Y` into a closed
+  tagged union struct `__CoroUnion_<Y> { __kind: int, __c0: __CoroState_0?, ... }`
+  so variables and fields of nominal type `Coroutine<Y>` remain stack-allocated
+  with zero heap allocation and automatic active-variant RAII teardown.
+* Rewrites each `FuncKind::Coroutine` in place into its constructor returning
+  `__CoroUnion_<Y>`, synthesizes `__coro_step_<name>`, `__coro_is_done_<name>`,
+  and `__coro_reset_<name>`, and lowers `@intrinsic(Coroutine.*)` calls into
+  closed-world `Switch` dispatch on `__kind`.
 
 ### `mir_simplify`
 

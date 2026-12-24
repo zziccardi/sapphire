@@ -316,6 +316,52 @@ class _MirCollectionsLoweringMixin:
 
     raise self._error(f"Indexing type '{base_t}' is not supported", expr)
 
+  def _try_resolve_const_index_lvalue(
+    self, fb: _FunctionBuilder, expr: IndexExprNode
+  ) -> tuple[Lvalue, TypeId] | None:
+    """Resolves read-only `arr[idx]` in place for `[T; N]` and `[T]`."""
+    base = self._try_resolve_lvalue(fb, expr.array)
+    if base is None:
+      return None
+    base_lv, base_tid = self._unwrap_smart_ref_lvalue(*base)
+    base_t = self._interner.get(base_tid)
+    span = self._span(expr)
+    if isinstance(base_t, FixedArrayType):
+      idx_loc = self._lower_index_to_local(fb, expr.index, span)
+      return (
+        Lvalue(
+          local=base_lv.local,
+          projections=(*base_lv.projections, IndexProj(local=idx_loc)),
+          global_id=base_lv.global_id,
+        ),
+        base_t.elem,
+      )
+    if isinstance(base_t, ArrayType):
+      # Borrow the element pointer directly so `arr[i].field` on move-only
+      # RAII structs never copies or double-drops the element.
+      idx_op, idx_tid = self._lower_expr(
+        fb, expr.index, expected_tid=self._interner.int_id
+      )
+      idx_op, _ = self._coerce_operand(
+        fb, idx_op, idx_tid, self._interner.int_id, span
+      )
+      borrow_tid = self._interner.intern(
+        BorrowType(inner=base_t.elem, mutable=False)
+      )
+      ptr_loc = fb.alloc_local(
+        borrow_tid, mutable=False, is_borrowed_local=True, span=span
+      )
+      self._emit_intrinsic_call(
+        fb,
+        "Array.elem_ptr",
+        (BorrowOperand(base_lv), idx_op),
+        borrow_tid,
+        Lvalue(local=ptr_loc),
+        span,
+      )
+      return Lvalue(local=ptr_loc, projections=(DerefProj(),)), base_t.elem
+    return None
+
   def _resolve_index_mut_lvalue(
     self, fb: _FunctionBuilder, expr: IndexExprNode
   ) -> tuple[Lvalue, TypeId]:
@@ -819,16 +865,22 @@ class _MirCollectionsLoweringMixin:
         if arg.name == "in_place":
           is_mut = True
           break
-    resolved = (
-      self._try_resolve_mut_lvalue(fb, callee.receiver)
-      if is_mut
-      else self._try_resolve_lvalue(fb, callee.receiver)
-    )
-    if resolved is not None:
-      recv_lv, recv_tid = resolved
-    else:
+    # Snapshot read-only receivers when arguments exist so side-effecting args
+    # (e.g. `MAP_STATE.contains(mutate_map())`) observe the pre-call handle.
+    if not is_mut and call.arguments:
       recv_op, recv_tid = self._lower_expr(fb, callee.receiver)
       recv_lv = self._materialize_temp_local(fb, recv_op, recv_tid, span)
+    else:
+      resolved = (
+        self._try_resolve_mut_lvalue(fb, callee.receiver)
+        if is_mut
+        else self._try_resolve_lvalue(fb, callee.receiver)
+      )
+      if resolved is not None:
+        recv_lv, recv_tid = resolved
+      else:
+        recv_op, recv_tid = self._lower_expr(fb, callee.receiver)
+        recv_lv = self._materialize_temp_local(fb, recv_op, recv_tid, span)
     if isinstance(recv_t, SemaArrayType):
       return self._lower_array_method_on_lvalue(
         fb, call, method, recv_lv, recv_tid, dest_lvalue, span

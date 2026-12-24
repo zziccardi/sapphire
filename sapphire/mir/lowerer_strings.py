@@ -496,14 +496,47 @@ class _MirStringsLoweringMixin:
     span: MirSpan,
   ) -> tuple[Operand, TypeId]:
     str_tid = self._interner.string_id()
+    # Snapshot the receiver before evaluating arguments when arguments exist so
+    # side-effecting args (e.g. mutating a global String) preserve L-to-R order.
+    if call.arguments:
+      recv_op, recv_tid = self._lower_expr(
+        fb, callee.receiver, expected_tid=str_tid
+      )
+      recv_op, _ = self._coerce_operand(fb, recv_op, recv_tid, str_tid, span)
+      recv_loc = fb.alloc_local(
+        str_tid, mutable=False, needs_drop=True, span=span
+      )
+      fb.start_temp_local(recv_loc)
+      fb.emit(
+        AssignStmt(
+          lvalue=Lvalue(local=recv_loc), rvalue=UseRvalue(recv_op), span=span
+        )
+      )
+      recv_b: Operand = BorrowOperand(Lvalue(local=recv_loc))
+    else:
+      recv_b = self._borrow_expr(
+        fb,
+        callee.receiver,
+        mutable=False,
+        span=span,
+        expected_inner_tid=str_tid,
+      )
+    return self._lower_string_method_on_borrow(
+      fb, call, callee.member, recv_b, dest_lvalue, span
+    )
+
+  def _lower_string_method_on_borrow(
+    self,
+    fb: _FunctionBuilder,
+    call: CallNode,
+    method: str,
+    recv_b: Operand,
+    dest_lvalue: Lvalue | None,
+    span: MirSpan,
+  ) -> tuple[Operand, TypeId]:
+    str_tid = self._interner.string_id()
     int_tid = self._interner.int_id
     bool_tid = self._interner.bool_id
-    # Borrow receiver immutably because all String methods are pure.
-    recv_b = self._borrow_expr(
-      fb, callee.receiver, mutable=False, span=span, expected_inner_tid=str_tid
-    )
-    method = callee.member
-
     if method == "size":
       return self._emit_intrinsic_call(
         fb, "String.size", (recv_b,), int_tid, dest_lvalue, span
@@ -693,7 +726,9 @@ class _MirStringsLoweringMixin:
 
   def _eval_string_pattern_const(self, pat: ASTNode) -> str:
     if isinstance(pat, LiteralNode) and pat.lit_type == "string":
-      return str(pat.value)
+      from sapphire.common.string_escapes import decode_sapphire_string
+
+      return decode_sapphire_string(str(pat.value))
     if isinstance(pat, MemberAccessNode):
       recv_t = self._ctx.get_type(pat.receiver)
       if isinstance(recv_t, SemaEnumType):

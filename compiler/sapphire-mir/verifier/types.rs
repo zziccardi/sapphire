@@ -56,6 +56,11 @@ impl MirVerifier<'_> {
             }
             MirType::Map { key, value } => self.verify_map_type(*key, *value, context),
             MirType::Coroutine { yield_type, .. } => {
+                if self.options.post_coroutine_transform {
+                    self.record_error(format!(
+                        "{context}: Coroutine type remains after coroutine_transform"
+                    ));
+                }
                 self.check_type_id(*yield_type, context);
             }
             MirType::Ref { inner } | MirType::SharedRef { inner } => {

@@ -140,7 +140,8 @@ impl MirVerifier<'_> {
         if matches!(
             self.check_type_id(func.return_type, context),
             Some(MirType::Void)
-        ) || func.blocks.is_empty()
+        ) || matches!(func.kind, FuncKind::Coroutine { .. })
+            || func.blocks.is_empty()
         {
             return;
         }

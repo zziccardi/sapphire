@@ -623,7 +623,11 @@ class _MirVerifier:
   ) -> None:
     """Checks that `_0` is definitely assigned on every path to `Return`."""
     ret_type = self._check_type_id(fn.return_type, ctx)
-    if isinstance(ret_type, VoidType) or not fn.blocks:
+    if (
+      isinstance(ret_type, VoidType)
+      or isinstance(fn.kind, CoroutineFunc)
+      or not fn.blocks
+    ):
       return
 
     # Forward definite-assignment dataflow for local _0.

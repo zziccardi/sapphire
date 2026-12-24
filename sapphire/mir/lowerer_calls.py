@@ -29,6 +29,7 @@ from sapphire.parser.ast import (
 from sapphire.semantics.symbol_table import ModuleType as SemaModuleType
 from sapphire.semantics.types import ArenaType as SemaArenaType
 from sapphire.semantics.types import ArrayType as SemaArrayType
+from sapphire.semantics.types import CoroutineType as SemaCoroutineType
 from sapphire.semantics.types import EnumType as SemaEnumType
 from sapphire.semantics.types import MapType as SemaMapType
 from sapphire.semantics.types import RefType as SemaRefType
@@ -61,9 +62,7 @@ from .schema import (
   EnumVariantConst,
   ExplicitCopyRvalue,
   FieldProj,
-  FixedArrayType,
   GlobalId,
-  IndexProj,
   Lvalue,
   MirSpan,
   MoveOperand,
@@ -125,6 +124,13 @@ class _MirCallsLoweringMixin:
     def _lower_assert(
       self, fb: _FunctionBuilder, call: CallNode
     ) -> tuple[Operand, TypeId]: ...
+    def _lower_range_call(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
     def _materialize_arg(
       self,
       fb: _FunctionBuilder,
@@ -141,6 +147,9 @@ class _MirCallsLoweringMixin:
     def _lookup_struct_info(
       self, sema_struct: SemaStructType, node: ASTNode | None = None
     ) -> _StructInfo: ...
+    def _lookup_static_const(
+      self, sema_struct: SemaStructType, member: str, node: ASTNode
+    ) -> tuple[ASTNode, TypeId, str] | None: ...
     def _resolve_instance_method(
       self, info: _StructInfo, method_name: str, node: ASTNode
     ) -> _FuncEntry: ...
@@ -207,6 +216,9 @@ class _MirCallsLoweringMixin:
     def _lower_index_to_local(
       self, fb: _FunctionBuilder, idx_expr: ASTNode, span: MirSpan
     ) -> int: ...
+    def _try_resolve_const_index_lvalue(
+      self, fb: _FunctionBuilder, expr: IndexExprNode
+    ) -> tuple[Lvalue, TypeId] | None: ...
     def _resolve_index_mut_lvalue(
       self, fb: _FunctionBuilder, expr: IndexExprNode
     ) -> tuple[Lvalue, TypeId]: ...
@@ -262,6 +274,14 @@ class _MirCallsLoweringMixin:
       call: CallNode,
       callee: MemberAccessNode,
       sema_trait: SemaTraitType,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_coroutine_member_call(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      callee: MemberAccessNode,
       dest_lvalue: Lvalue | None,
       span: MirSpan,
     ) -> tuple[Operand, TypeId]: ...
@@ -348,24 +368,7 @@ class _MirCallsLoweringMixin:
       return self._resolve_ident_lvalue(fb, expr)
 
     if isinstance(expr, IndexExprNode):
-      base = self._try_resolve_lvalue(fb, expr.array)
-      if base is not None:
-        base_lv, base_tid = self._unwrap_smart_ref_lvalue(*base)
-        base_t = self._interner.get(base_tid)
-        if isinstance(base_t, FixedArrayType):
-          # Stack `[T; N]` slots have inline addresses via IndexProj.
-          idx_loc = self._lower_index_to_local(
-            fb, expr.index, self._span(expr)
-          )
-          return (
-            Lvalue(
-              local=base_lv.local,
-              projections=(*base_lv.projections, IndexProj(local=idx_loc)),
-              global_id=base_lv.global_id,
-            ),
-            base_t.elem,
-          )
-      return None
+      return self._try_resolve_const_index_lvalue(fb, expr)
 
     if isinstance(expr, MemberAccessNode) and not expr.is_optional:
       recv_t = self._ctx.get_type(expr.receiver)
@@ -551,6 +554,7 @@ class _MirCallsLoweringMixin:
         key in self._type_aliases
         or key in self._struct_by_key
         or key in self._enum_defs
+        or isinstance(self._ctx.get_type(expr), (SemaStructType, SemaEnumType))
       )
     if isinstance(expr, MemberAccessNode):
       recv_t = self._ctx.get_type(expr.receiver)
@@ -558,10 +562,15 @@ class _MirCallsLoweringMixin:
         mod_key = self._module_key_for_module_type(recv_t, expr.receiver)
         if mod_key is not None:
           key = (mod_key, expr.member)
+          if key in self._global_by_key or key in self._func_by_key:
+            return False
           return (
             key in self._struct_by_key
             or key in self._enum_defs
             or key in self._type_aliases
+            or isinstance(
+              self._ctx.get_type(expr), (SemaStructType, SemaEnumType)
+            )
           )
     return False
 
@@ -584,12 +593,12 @@ class _MirCallsLoweringMixin:
           enum_tid,
         )
 
-    # Static `let` struct constant (`CombatConstants.SPEED_THRESHOLD`).
+    # Static `let` struct constant (`CombatConstants.SPEED_THRESHOLD` or
+    # `gen_lib.Cell.DEFAULT_SCALE`).
     if isinstance(recv_t, SemaStructType) and self._is_type_reference_expr(
       fb, expr.receiver
     ):
-      info = self._lookup_struct_info(recv_t, expr)
-      sc = info.static_const_exprs.get(expr.member)
+      sc = self._lookup_static_const(recv_t, expr.member, expr)
       if sc is not None:
         sc_expr, sc_tid, sc_mod = sc
         with self._in_module(sc_mod):
@@ -648,6 +657,7 @@ class _MirCallsLoweringMixin:
     param_tid: TypeId,
     *,
     is_mutable: bool,
+    force_by_value: bool = False,
     span: MirSpan,
   ) -> Operand:
     """Lowers one argument expression according to its parameter convention."""
@@ -655,7 +665,7 @@ class _MirCallsLoweringMixin:
       return self._borrow_expr(
         fb, arg_expr, mutable=True, span=span, expected_inner_tid=param_tid
       )
-    if self._param_passed_by_borrow(param_tid):
+    if not force_by_value and self._param_passed_by_borrow(param_tid):
       return self._borrow_expr(
         fb, arg_expr, mutable=False, span=span, expected_inner_tid=param_tid
       )
@@ -672,6 +682,7 @@ class _MirCallsLoweringMixin:
     *,
     arg_slot_offset: int = 0,
     callee_label: str = "<trait method>",
+    force_by_value: bool = False,
   ) -> list[Operand]:
     """Lowers positional, named, reordered, default, and `var` arguments."""
     call_res = self._ctx.get_call(call)
@@ -696,6 +707,7 @@ class _MirCallsLoweringMixin:
           call_res.resolved_arguments[raw_slot],
           param_tids[param_idx],
           is_mutable=is_mut,
+          force_by_value=force_by_value,
           span=span,
         )
 
@@ -715,6 +727,7 @@ class _MirCallsLoweringMixin:
           pnode.default_expr,
           param_tids[param_idx],
           is_mutable=pnode.is_mutable,
+          force_by_value=force_by_value,
           span=span,
         )
 
@@ -746,6 +759,7 @@ class _MirCallsLoweringMixin:
       span,
       arg_slot_offset=arg_slot_offset,
       callee_label=entry.mir_name,
+      force_by_value=entry.is_coroutine,
     )
 
   def _emit_direct_call(
@@ -953,6 +967,10 @@ class _MirCallsLoweringMixin:
       return self._lower_smart_ref_member_call(
         fb, call, callee, recv_t, dest_lvalue, span
       )
+    if isinstance(recv_t, SemaCoroutineType):
+      return self._lower_coroutine_member_call(
+        fb, call, callee, dest_lvalue, span
+      )
     return None
 
   def _lower_member_call(
@@ -1044,6 +1062,8 @@ class _MirCallsLoweringMixin:
       return self._lower_print_call(fb, call, span)
     if callee_name == "Arena":
       return self._lower_arena_init(fb, dest_lvalue, span)
+    if callee_name == "range":
+      return self._lower_range_call(fb, call, dest_lvalue, span)
     if callee_name in ("Ref", "SharedRef"):
       return self._lower_ref_constructor_call(
         fb, call, callee_name, dest_lvalue, span

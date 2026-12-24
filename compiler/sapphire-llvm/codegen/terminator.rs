@@ -168,6 +168,9 @@ impl FunctionCodegen<'_> {
         if self.try_emit_stdlib_intrinsic(name, args, dest, next_block)? {
             return Ok(());
         }
+        if self.try_emit_range_intrinsic(name, args, dest, next_block)? {
+            return Ok(());
+        }
         if name == "StdMath.abs" {
             let arg = args.first().ok_or_else(|| {
                 LlvmCodegenError::InvalidMirRef("StdMath.abs expects 1 argument".to_string())
@@ -218,5 +221,83 @@ impl FunctionCodegen<'_> {
         Err(LlvmCodegenError::UnsupportedConstruct(format!(
             "Intrinsic '{name}' is not supported in Phase 4A LLVM codegen"
         )))
+    }
+
+    fn try_emit_range_intrinsic(
+        &mut self,
+        name: &str,
+        args: &[Operand],
+        dest: &Lvalue,
+        next_block: BlockId,
+    ) -> Result<bool, LlvmCodegenError> {
+        match name {
+            "Range.init" => {
+                if args.len() != 3 {
+                    return Err(LlvmCodegenError::InvalidMirRef(
+                        "Range.init expects 3 arguments".to_string(),
+                    ));
+                }
+                let start_val = self.emit_operand(&args[0])?;
+                let end_val = self.emit_operand(&args[1])?;
+                let stride_val = self.emit_operand(&args[2])?;
+                let is_zero = self.next_temp("r_z");
+                let ok_lbl = self.next_label("r_ok");
+                let bad_lbl = self.next_label("r_bad");
+                self.emit_line(format_args!(
+                    "  {is_zero} = icmp eq i64 {}, 0",
+                    stride_val.ssa
+                ));
+                self.emit_line(format_args!(
+                    "  br i1 {is_zero}, label %{bad_lbl}, label %{ok_lbl}"
+                ));
+                self.emit_line(format_args!("{bad_lbl}:"));
+                let msg_sym = self.pool.intern("range() step argument must not be zero");
+                self.emit_line(format_args!("  call void @sp_panic(ptr {msg_sym})"));
+                self.out.push_str("  unreachable\n");
+                self.emit_line(format_args!("{ok_lbl}:"));
+                let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
+                let r1 = self.next_temp("rng1");
+                let r2 = self.next_temp("rng2");
+                let r3 = self.next_temp("rng3");
+                self.emit_line(format_args!(
+                    "  {r1} = insertvalue {{ i64, i64, i64 }} poison, i64 {}, 0",
+                    start_val.ssa
+                ));
+                self.emit_line(format_args!(
+                    "  {r2} = insertvalue {{ i64, i64, i64 }} {r1}, i64 {}, 1",
+                    end_val.ssa
+                ));
+                self.emit_line(format_args!(
+                    "  {r3} = insertvalue {{ i64, i64, i64 }} {r2}, i64 {}, 2",
+                    stride_val.ssa
+                ));
+                self.store_ssa_to_ptr(&r3, &dest_ptr, dest_type_id)?;
+                self.emit_line(format_args!("  br label %bb{next_block}"));
+                Ok(true)
+            }
+            "Range.start" | "Range.stop" | "Range.step" => {
+                let Some(arg) = args.first() else {
+                    return Err(LlvmCodegenError::InvalidMirRef(format!(
+                        "{name} expects 1 argument"
+                    )));
+                };
+                let idx = match name {
+                    "Range.start" => 0,
+                    "Range.stop" => 1,
+                    _ => 2,
+                };
+                let val = self.emit_operand(arg)?;
+                let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
+                let extracted = self.next_temp("rng_f");
+                self.emit_line(format_args!(
+                    "  {extracted} = extractvalue {{ i64, i64, i64 }} {}, {idx}",
+                    val.ssa
+                ));
+                self.store_ssa_to_ptr(&extracted, &dest_ptr, dest_type_id)?;
+                self.emit_line(format_args!("  br label %bb{next_block}"));
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
     }
 }

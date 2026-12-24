@@ -17,7 +17,7 @@ fn pass_manager_runs_verify_pass() {
 }
 
 #[test]
-fn standard_pipeline_registers_verify_drop_trait_simplify_verify() {
+fn standard_pipeline_registers_verify_drop_trait_coro_simplify_verify() {
     let pipeline = PassManager::standard_pipeline();
     assert_eq!(
         pipeline.pass_names(),
@@ -25,6 +25,7 @@ fn standard_pipeline_registers_verify_drop_trait_simplify_verify() {
             "mir_verify",
             "drop_elaboration",
             "trait_lowering",
+            "coroutine_transform",
             "mir_simplify",
             "mir_verify"
         ]

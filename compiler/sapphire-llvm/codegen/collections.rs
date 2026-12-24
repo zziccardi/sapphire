@@ -88,6 +88,7 @@ impl FunctionCodegen<'_> {
             "Array.first" => self.emit_array_first_last(true, args, dest)?,
             "Array.last" => self.emit_array_first_last(false, args, dest)?,
             "Array.set" => self.emit_array_set(args)?,
+            "Array.elem_ptr" => self.emit_array_elem_ptr_const(args, dest)?,
             "Array.elem_ptr_mut" => self.emit_array_elem_ptr_mut(args, dest)?,
             "Array.get_ptr_mut" => self.emit_array_get_ptr_mut(args, dest)?,
             "Array.insert" => self.emit_array_insert(args, dest)?,
@@ -385,6 +386,24 @@ impl FunctionCodegen<'_> {
             idx.ssa
         ));
         Ok(())
+    }
+
+    fn emit_array_elem_ptr_const(
+        &mut self,
+        args: &[Operand],
+        dest: &Lvalue,
+    ) -> Result<(), LlvmCodegenError> {
+        let (arr_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
+        let idx = self.emit_operand(&args[1])?;
+        let arr_hdr = self.next_temp("aepc_h");
+        let ptr_res = self.next_temp("aepc");
+        self.emit_line(format_args!("  {arr_hdr} = load ptr, ptr {arr_slot}"));
+        self.emit_line(format_args!(
+            "  {ptr_res} = call ptr @sp_array_elem_ptr_const(ptr {arr_hdr}, i64 {})",
+            idx.ssa
+        ));
+        let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
+        self.store_ssa_to_ptr(&ptr_res, &dest_ptr, dest_type_id)
     }
 
     fn emit_array_elem_ptr_mut(

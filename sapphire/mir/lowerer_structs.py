@@ -34,6 +34,7 @@ from sapphire.parser.ast import (
 )
 from sapphire.semantics.symbol_table import ModuleSymbol
 from sapphire.semantics.symbol_table import ModuleType as SemaModuleType
+from sapphire.semantics.types import CoroutineType as SemaCoroutineType
 from sapphire.semantics.types import EnumType as SemaEnumType
 from sapphire.semantics.types import StructMethod as SemaStructMethod
 from sapphire.semantics.types import StructType as SemaStructType
@@ -459,6 +460,9 @@ class _MirStructsLoweringMixin:
         self_mutable=is_mut_self,
         is_test=False,
         is_destructor=is_dtor,
+        is_coroutine=isinstance(
+          sema_method.method_type.return_type, SemaCoroutineType
+        ),
         dtor_owner_def_id=info.def_id if is_dtor else None,
       )
       self._func_entries.append(entry)
@@ -577,6 +581,9 @@ class _MirStructsLoweringMixin:
       self_struct=info,
       self_mutable=sema_method.modifier == "var",
       is_test=False,
+      is_coroutine=isinstance(
+        sema_method.method_type.return_type, SemaCoroutineType
+      ),
     )
     self._func_entries.append(entry)
     info.methods[method_name] = fid
@@ -680,7 +687,9 @@ class _MirStructsLoweringMixin:
     if expr.lit_type == "bool":
       return BoolConst(bool(expr.value))
     if expr.lit_type == "string":
-      return StringConst(str(expr.value))
+      from sapphire.common.string_escapes import decode_sapphire_string
+
+      return StringConst(decode_sapphire_string(str(expr.value)))
     return None
 
   def _try_eval_unary_const(
@@ -746,6 +755,37 @@ class _MirStructsLoweringMixin:
       return self._try_eval_member_const(expr)
     return None
 
+  def _lookup_static_const(
+    self, sema_struct: SemaStructType, member: str, node: ASTNode
+  ) -> tuple[ASTNode, TypeId, str] | None:
+    """Resolves a `static let` on a concrete struct or generic template."""
+    mod_key = self._module_key_for_defining_module(sema_struct.defining_module)
+    for key in (mod_key, self._current_module_key, ""):
+      if key is not None and (key, sema_struct.name) in self._struct_by_key:
+        info = self._struct_by_key[(key, sema_struct.name)]
+        return info.static_const_exprs.get(member)
+    # Generic struct templates are not instantiated into `_struct_by_key`, so
+    # resolve their `static let` field directly from the defining module AST.
+    target_mod = mod_key if mod_key is not None else self._current_module_key
+    sess = self._sessions.get(target_mod)
+    if sess is None:
+      return None
+    for stmt in sess.program.declarations:
+      if not isinstance(stmt, StructDeclNode) or stmt.name != sema_struct.name:
+        continue
+      for fnode in stmt.fields:
+        if (
+          fnode.is_static
+          and fnode.name == member
+          and fnode.default_expr is not None
+        ):
+          sfield = sema_struct.static_fields.get(member)
+          sema_t = sfield.field_type if sfield is not None else None
+          with self._in_module(target_mod):
+            tid = self._intern_sema_type(sema_t, fnode)
+          return fnode.default_expr, tid, target_mod
+    return None
+
   def _try_eval_member_const(self, expr: MemberAccessNode) -> ConstValue | None:
     recv_t = self._ctx.get_type(expr.receiver)
     if isinstance(recv_t, SemaEnumType):
@@ -753,8 +793,7 @@ class _MirStructsLoweringMixin:
       if entry is not None and expr.member in entry[1]:
         return EnumVariantConst(def_id=entry[0], variant=expr.member)
     if isinstance(recv_t, SemaStructType):
-      info = self._lookup_struct_info(recv_t, expr)
-      sc = info.static_const_exprs.get(expr.member)
+      sc = self._lookup_static_const(recv_t, expr.member, expr)
       if sc is not None:
         sc_expr, sc_tid, sc_mod = sc
         with self._in_module(sc_mod):

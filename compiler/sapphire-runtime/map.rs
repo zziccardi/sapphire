@@ -746,8 +746,10 @@ pub unsafe extern "C" fn sp_map_keys(map: *const SpMapHeader) -> *mut SpArrayHea
                 continue;
             }
             let src = entry_key_const(hdr, idx);
-            key_desc.retain_elem(src);
             sp_array_push(&raw mut arr, src, ptr::null_mut());
+            let dst_idx = u64_to_usize((*arr).len - 1);
+            let dst = (*arr).data.add(dst_idx * key_desc.stride());
+            key_desc.retain_elem(dst);
         }
         arr
     }
@@ -770,8 +772,10 @@ pub unsafe extern "C" fn sp_map_values(map: *const SpMapHeader) -> *mut SpArrayH
                 continue;
             }
             let src = entry_val_const(hdr, idx);
-            val_desc.retain_elem(src);
             sp_array_push(&raw mut arr, src, ptr::null_mut());
+            let dst_idx = u64_to_usize((*arr).len - 1);
+            let dst = (*arr).data.add(dst_idx * val_desc.stride());
+            val_desc.retain_elem(dst);
         }
         arr
     }

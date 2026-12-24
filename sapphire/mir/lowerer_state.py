@@ -34,6 +34,7 @@ from .schema import (
   BlockId,
   BoolType,
   ClosureFunc,
+  CoroutineFunc,
   DestructorFunc,
   EndLocalStmt,
   FloatType,
@@ -171,6 +172,7 @@ class _FuncEntry:
   self_mutable: bool = False
   is_test: bool = False
   is_destructor: bool = False
+  is_coroutine: bool = False
   dtor_owner_def_id: TypeDefId | None = None
   prebuilt_fn: MirFunction | None = None
   param_type_overrides: dict[str, SemaType] = field(default_factory=dict)
@@ -205,11 +207,12 @@ class _FunctionBuilder:
     *,
     func_id: FuncId,
     name: str,
-    kind: NormalFunc | TestFunc | DestructorFunc | ClosureFunc,
+    kind: NormalFunc | TestFunc | DestructorFunc | ClosureFunc | CoroutineFunc,
     return_type: TypeId,
     span: MirSpan,
     self_struct: _StructInfo | None = None,
     param_sema_overrides: dict[str, SemaType] | None = None,
+    coroutine_yield_tid: TypeId | None = None,
   ) -> None:
     self.func_id = func_id
     self.name = name
@@ -220,6 +223,7 @@ class _FunctionBuilder:
     self.param_sema_overrides: dict[str, SemaType] = dict(
       param_sema_overrides or {}
     )
+    self.coroutine_yield_tid: TypeId | None = coroutine_yield_tid
     self.locals: list[LocalDecl] = [
       LocalDecl(
         id=0,

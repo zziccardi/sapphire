@@ -228,6 +228,7 @@ pub(crate) fn llvm_ssa_type(
         | MirType::WeakRef { .. }
         | MirType::Borrow { .. } => Ok("ptr".to_string()),
         MirType::Function { .. } => Ok("{ ptr, ptr }".to_string()),
+        MirType::Range => Ok("{ i64, i64, i64 }".to_string()),
         MirType::FixedArray { elem, length } => {
             let elem_mem_type = llvm_mem_type(program, *elem)?;
             Ok(format!("[{length} x {elem_mem_type}]"))
@@ -551,6 +552,7 @@ fn emit_array_runtime_decls(out: &mut String) {
         "declare i1 @sp_array_first(ptr, ptr)\n",
         "declare i1 @sp_array_last(ptr, ptr)\n",
         "declare void @sp_array_set_checked(ptr, i64, ptr)\n",
+        "declare ptr @sp_array_elem_ptr_const(ptr, i64)\n",
         "declare ptr @sp_array_elem_ptr_mut(ptr, i64)\n",
         "declare ptr @sp_array_get_ptr_mut(ptr, i64)\n",
         "declare void @sp_array_insert(ptr, i64, ptr, ptr)\n",

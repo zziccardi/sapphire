@@ -305,16 +305,23 @@ class TestBenchTranspilersMarkdown(unittest.TestCase):
     with self.assertRaises(RuntimeError):
       _append_bench_exports("define internal i64 @other() { ret i64 0 }\n")
 
+    from unittest.mock import patch
+
+    from sapphire.mir.lowerer_state import MirLoweringError
+
     with tempfile.TemporaryDirectory() as tmp:
       sp_path = Path(tmp) / "unsupported.sp"
       sp_path.write_text(
-        "func gen(): Coroutine<int> { yield 1; }\n"
         "func run_bench(): int { return 0; }\n",
         encoding="utf-8",
       )
-      out = run_native_bench(
-        "unused-bin", str(sp_path), tmp, "unsupported", runs=1
-      )
+      with patch(
+        "testing.perf.native_bench.lower_file",
+        side_effect=MirLoweringError("unsupported construct"),
+      ):
+        out = run_native_bench(
+          "unused-bin", str(sp_path), tmp, "unsupported", runs=1
+        )
       self.assertIsNone(out)
 
 

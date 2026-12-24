@@ -22,9 +22,9 @@ from sapphire.parser.ast import (
   GuardStmtNode,
   HeaderBindingNode,
   IfNode,
-  LiteralNode,
   MemberAccessNode,
 )
+from sapphire.semantics.types import CoroutineType as SemaCoroutineType
 from sapphire.semantics.types import OptionalType as SemaOptionalType
 from sapphire.semantics.types import StructType as SemaStructType
 from sapphire.semantics.types import TraitType as SemaTraitType
@@ -41,21 +41,18 @@ from .lowerer_state import (
 from .schema import (
   ArrayType,
   AssignStmt,
-  BinaryOpRvalue,
-  BinOp,
   BlockId,
-  BoolConst,
   BorrowOperand,
   BorrowType,
   BorrowVarOperand,
   ConstOperand,
   CopyOperand,
+  CoroutineType,
   DerefProj,
   EndLocalStmt,
   FieldProj,
   FixedArrayType,
   GotoTerm,
-  IntConst,
   Lvalue,
   MapType,
   MirSpan,
@@ -102,6 +99,25 @@ class _MirOptionalsLoweringMixin:
       method_name: str,
       recv_lv: Lvalue,
       trait_def_id: TypeDefId,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_coroutine_method_on_lvalue(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      method: str,
+      recv_lv: Lvalue,
+      recv_tid: TypeId,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_string_method_on_borrow(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      method: str,
+      recv_b: Operand,
       dest_lvalue: Lvalue | None,
       span: MirSpan,
     ) -> tuple[Operand, TypeId]: ...
@@ -380,196 +396,6 @@ class _MirOptionalsLoweringMixin:
     )
     return out_op, res_tid
 
-  def _is_none_literal(self, node: ASTNode) -> bool:
-    return isinstance(node, LiteralNode) and node.lit_type == "none"
-
-  def _lower_optional_eq(
-    self, fb: _FunctionBuilder, expr: BinaryOpNode, span: MirSpan
-  ) -> tuple[Operand, TypeId]:
-    """Lowers `==` and `!=` when at least one operand is optional or `none`."""
-    bool_id = self._interner.bool_id
-    int_id = self._interner.int_id
-    want_eq = expr.op == "=="
-
-    # Fast path: `opt == none` / `none == opt` / `none == none`.
-    if self._is_none_literal(expr.left) and self._is_none_literal(expr.right):
-      return ConstOperand(BoolConst(want_eq), bool_id), bool_id
-    if self._is_none_literal(expr.right) or self._is_none_literal(expr.left):
-      opt_node = expr.left if self._is_none_literal(expr.right) else expr.right
-      opt_lv, _, _ = self._materialize_optional_lvalue(fb, opt_node, span)
-      tag_loc = fb.alloc_local(int_id, mutable=False, span=span)
-      fb.emit(
-        AssignStmt(
-          lvalue=Lvalue(local=tag_loc),
-          rvalue=TagRvalue(lvalue=opt_lv),
-          span=span,
-        )
-      )
-      res_loc = fb.alloc_local(bool_id, mutable=False, span=span)
-      fb.emit(
-        AssignStmt(
-          lvalue=Lvalue(local=res_loc),
-          rvalue=BinaryOpRvalue(
-            op=BinOp.EQ if want_eq else BinOp.NE,
-            lhs=CopyOperand(Lvalue(local=tag_loc)),
-            rhs=ConstOperand(IntConst(0), int_id),
-          ),
-          span=span,
-        )
-      )
-      return CopyOperand(Lvalue(local=res_loc)), bool_id
-
-    # General path: coerce both sides to a common Optional<T>, compare tags,
-    # then compare unwrapped payloads only when both are present.
-    lhs_op, lhs_tid = self._lower_expr(fb, expr.left)
-    rhs_op, rhs_tid = self._lower_expr(fb, expr.right)
-    opt_tid = (
-      lhs_tid
-      if isinstance(self._interner.get(lhs_tid), OptionalType)
-      else rhs_tid
-    )
-    lhs_op, _ = self._coerce_operand(fb, lhs_op, lhs_tid, opt_tid, span)
-    rhs_op, _ = self._coerce_operand(fb, rhs_op, rhs_tid, opt_tid, span)
-    opt_needs_drop = self._type_needs_drop(opt_tid)
-    lhs_loc = fb.alloc_local(
-      opt_tid, mutable=False, needs_drop=opt_needs_drop, span=span
-    )
-    rhs_loc = fb.alloc_local(
-      opt_tid, mutable=False, needs_drop=opt_needs_drop, span=span
-    )
-    if opt_needs_drop:
-      fb.start_temp_local(lhs_loc)
-      fb.start_temp_local(rhs_loc)
-    fb.emit(
-      AssignStmt(
-        lvalue=Lvalue(local=lhs_loc), rvalue=UseRvalue(lhs_op), span=span
-      )
-    )
-    fb.emit(
-      AssignStmt(
-        lvalue=Lvalue(local=rhs_loc), rvalue=UseRvalue(rhs_op), span=span
-      )
-    )
-    return self._emit_two_optional_eq(fb, lhs_loc, rhs_loc, want_eq, span)
-
-  def _emit_two_optional_eq(
-    self,
-    fb: _FunctionBuilder,
-    lhs_loc: int,
-    rhs_loc: int,
-    want_eq: bool,
-    span: MirSpan,
-  ) -> tuple[Operand, TypeId]:
-    bool_id = self._interner.bool_id
-    res_loc = fb.alloc_local(bool_id, mutable=True, span=span)
-    l_some_bb = fb.new_block()
-    l_none_bb = fb.new_block()
-    both_some_bb = fb.new_block()
-    diff_bb = fb.new_block()
-    both_none_bb = fb.new_block()
-    merge_bb = fb.new_block()
-
-    self._emit_tag_branch(fb, Lvalue(local=lhs_loc), l_some_bb, l_none_bb, span)
-    fb.switch_to(l_some_bb)
-    self._emit_tag_branch(
-      fb, Lvalue(local=rhs_loc), both_some_bb, diff_bb, span
-    )
-    fb.switch_to(l_none_bb)
-    self._emit_tag_branch(
-      fb, Lvalue(local=rhs_loc), diff_bb, both_none_bb, span
-    )
-
-    fb.switch_to(both_none_bb)
-    fb.emit(
-      AssignStmt(
-        lvalue=Lvalue(local=res_loc),
-        rvalue=UseRvalue(ConstOperand(BoolConst(want_eq), bool_id)),
-        span=span,
-      )
-    )
-    fb.terminate(GotoTerm(target=merge_bb))
-
-    fb.switch_to(diff_bb)
-    fb.emit(
-      AssignStmt(
-        lvalue=Lvalue(local=res_loc),
-        rvalue=UseRvalue(ConstOperand(BoolConst(not want_eq), bool_id)),
-        span=span,
-      )
-    )
-    fb.terminate(GotoTerm(target=merge_bb))
-
-    fb.switch_to(both_some_bb)
-    self._emit_unwrapped_payload_eq(
-      fb, lhs_loc, rhs_loc, res_loc, want_eq, span
-    )
-    fb.terminate(GotoTerm(target=merge_bb))
-
-    fb.switch_to(merge_bb)
-    return CopyOperand(Lvalue(local=res_loc)), bool_id
-
-  def _emit_unwrapped_payload_eq(
-    self,
-    fb: _FunctionBuilder,
-    lhs_loc: int,
-    rhs_loc: int,
-    res_loc: int,
-    want_eq: bool,
-    span: MirSpan,
-  ) -> None:
-    opt_t = self._interner.get(fb.locals[lhs_loc].type_id)
-    inner_tid = opt_t.inner if isinstance(opt_t, OptionalType) else None
-    lhs_unwrapped = CopyOperand(
-      Lvalue(local=lhs_loc, projections=(UnwrapOptionalProj(),))
-    )
-    rhs_unwrapped = CopyOperand(
-      Lvalue(local=rhs_loc, projections=(UnwrapOptionalProj(),))
-    )
-    if inner_tid is not None and self._is_string_like_tid(inner_tid):
-      eq_op, _ = self._emit_string_eq(
-        fb,
-        lhs_unwrapped,
-        inner_tid,
-        rhs_unwrapped,
-        inner_tid,
-        want_eq=want_eq,
-        span=span,
-      )
-      fb.emit(
-        AssignStmt(
-          lvalue=Lvalue(local=res_loc), rvalue=UseRvalue(eq_op), span=span
-        )
-      )
-      return
-    if inner_tid is not None and isinstance(
-      self._interner.get(inner_tid), StructType
-    ):
-      eq_op, _ = self._emit_struct_eq(
-        fb,
-        lhs_unwrapped,
-        rhs_unwrapped,
-        inner_tid,
-        want_eq=want_eq,
-        span=span,
-      )
-      fb.emit(
-        AssignStmt(
-          lvalue=Lvalue(local=res_loc), rvalue=UseRvalue(eq_op), span=span
-        )
-      )
-      return
-    fb.emit(
-      AssignStmt(
-        lvalue=Lvalue(local=res_loc),
-        rvalue=BinaryOpRvalue(
-          op=BinOp.EQ if want_eq else BinOp.NE,
-          lhs=lhs_unwrapped,
-          rhs=rhs_unwrapped,
-        ),
-        span=span,
-      )
-    )
-
   def _lower_optional_member_some(
     self,
     fb: _FunctionBuilder,
@@ -688,6 +514,8 @@ class _MirOptionalsLoweringMixin:
       if m_idx is not None:
         return t_info.method_sigs[m_idx].receiver_kind == ReceiverKind.MUTABLE
       return False
+    if isinstance(inner_sema, SemaCoroutineType):
+      return callee.member in ("step", "reset")
     mut_methods = {
       "push",
       "pop",
@@ -728,6 +556,10 @@ class _MirOptionalsLoweringMixin:
       return self._lower_trait_method_on_lvalue(
         fb, call, callee.member, unwrapped_lv, inner_mir_t.def_id, None, span
       )
+    if isinstance(inner_mir_t, CoroutineType):
+      return self._lower_coroutine_method_on_lvalue(
+        fb, call, callee.member, unwrapped_lv, inner_tid, None, span
+      )
     if isinstance(inner_mir_t, (ArrayType, FixedArrayType)):
       return self._lower_array_method_on_lvalue(
         fb, call, callee.member, unwrapped_lv, inner_tid, None, span
@@ -735,6 +567,12 @@ class _MirOptionalsLoweringMixin:
     if isinstance(inner_mir_t, MapType):
       return self._lower_map_method_on_lvalue(
         fb, call, callee.member, unwrapped_lv, inner_tid, None, span
+      )
+    from .schema import StringType
+
+    if isinstance(inner_mir_t, StringType):
+      return self._lower_string_method_on_borrow(
+        fb, call, callee.member, BorrowOperand(unwrapped_lv), None, span
       )
     raise self._error(
       f"Optional method call '.{callee.member}()' is not supported on "
@@ -1061,6 +899,9 @@ class _MirOptionalsLoweringMixin:
     if stmt.else_block is None:
       raise self._error("Malformed 'guard' statement without else block", stmt)
     else_bb = fb.new_block()
+    # Snapshot outer scope names so the diverging `else` block cannot observe
+    # bindings introduced by earlier guard clauses (e.g. `guard let x ?= opt`).
+    outer_names = dict(fb.scopes[-1])
 
     for clause in stmt.clauses:
       if clause.binding is not None:
@@ -1081,15 +922,18 @@ class _MirOptionalsLoweringMixin:
 
     # All guard clauses succeeded; preserve promoted bindings in current scope
     # and jump over the diverging else block into the continuation block.
+    promoted_names = dict(fb.scopes[-1])
     after_bb = fb.new_block()
     fb.terminate(GotoTerm(target=after_bb))
 
     fb.switch_to(else_bb)
+    fb.scopes[-1] = outer_names
     self._lower_block(fb, stmt.else_block)
     if not fb.is_terminated():
       fb.terminate(UnreachableTerm())
 
     fb.switch_to(after_bb)
+    fb.scopes[-1] = promoted_names
 
   def _is_optional_sema_type(self, sema_t: SemaType | None) -> bool:
     return isinstance(sema_t, SemaOptionalType)

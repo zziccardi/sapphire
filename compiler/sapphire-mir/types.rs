@@ -49,6 +49,7 @@ pub const KNOWN_INTRINSICS: &[&str] = &[
     "Array.pop",
     "Array.get",
     "Array.get_checked",
+    "Array.elem_ptr",
     "Array.elem_ptr_mut",
     "Array.get_ptr_mut",
     "Array.set",
@@ -103,6 +104,15 @@ pub const KNOWN_INTRINSICS: &[&str] = &[
     "ProtoGetField",
     "ProtoSetField",
     "ProtoGetParent",
+    // Coroutines
+    "Coroutine.step",
+    "Coroutine.is_done",
+    "Coroutine.reset",
+    // First-class Range values
+    "Range.init",
+    "Range.start",
+    "Range.stop",
+    "Range.step",
     // Standard library
     "StdMath.abs",
     "StdMath.min",
