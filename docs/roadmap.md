@@ -36,7 +36,9 @@ Most core native lowering mechanisms specified in [docs/SPEC.md](SPEC.md) are
 now implemented in Stage 1 (`compiler/`), with Stage 2 focusing on the
 pure-Rust frontend, CLI integration, concurrency, and broader platform support:
 
-### Unboxed stack layout and RVO (Stage 1 implemented)
+### Unboxed stack layout and guaranteed RVO
+
+**Status:** Stage 1 implemented.
 
 * Standard `struct` values lower directly to inline stack allocations and flat
   aggregate fields rather than heap-allocated runtime objects or tables.
@@ -44,7 +46,9 @@ pure-Rust frontend, CLI integration, concurrency, and broader platform support:
   scalars and aggregates into registers, with return-slot lowering for
   aggregates.
 
-### Zero-vtable heterogeneous traits and plugin boundaries (Stage 1 implemented)
+### Zero-vtable heterogeneous traits and plugin boundaries
+
+**Status:** Stage 1 implemented (closed-world traits).
 
 * In the transpilers, traits are statically verified and erased at runtime.
 * In the native backend, direct trait calls monomorphize per concrete
@@ -55,7 +59,9 @@ pure-Rust frontend, CLI integration, concurrency, and broader platform support:
   a post-0.1 proposal in
   [Language proposals and design decisions](proposals.md#open-boundary-dynamic-trait-objects).
 
-### Native lexical arenas and CoW buffers (Stage 1 implemented)
+### Native lexical arenas and CoW buffers
+
+**Status:** Stage 1 implemented.
 
 * Lexical `Arena`s lower to `SpArena` contiguous bump-allocated chunks paired
   with a compact LIFO destructor list—reclaiming `proto` graphs in `O(1)` bulk
@@ -64,13 +70,17 @@ pure-Rust frontend, CLI integration, concurrency, and broader platform support:
   reference-counted CoW buffers (`SpArray`, `SpMap`), and `proto` instances use
   arena-backed `SpProto` headers with shadow bitmasks and path-copying CoW.
 
-### Stackless coroutine state machines (Stage 1 implemented)
+### Stackless coroutine state machines
+
+**Status:** Stage 1 implemented.
 
 * `Coroutine<T>` functions lower in MIR (`coroutine_transform`) into flat,
   self-contained state-machine structs with `.step()`, `.is_done()`, and
   `.reset()`—requiring no auxiliary OS stack or hidden heap frame.
 
-### Pure-Rust frontend and unified CLI (Stage 2 planned)
+### Pure-Rust frontend and unified CLI
+
+**Status:** Stage 2 planned.
 
 * Port `sapphire-parser`, `sapphire-semantics`, and `sapphire-frontend-mir` to
   Rust so Stage 2 compiles `.sp` directly to `MirProgram` in memory with zero
@@ -80,7 +90,9 @@ pure-Rust frontend, CLI integration, concurrency, and broader platform support:
   LLVM emission and DWARF native debug info (the standard format used by `lldb`
   and `gdb` to map native instructions back to `.sp` source lines).
 
-### Share-nothing isolate concurrency (Stage 2 planned)
+### Share-nothing isolate concurrency
+
+**Status:** Stage 2 planned.
 
 * `Arena`s, `SharedRef<T>`/`WeakRef<T>` reference counts, CoW buffers,
   coroutines, and module-level `var` globals remain strictly thread-local with
@@ -90,7 +102,9 @@ pure-Rust frontend, CLI integration, concurrency, and broader platform support:
   unique ownership of self-contained `Ref<T>` payloads across isolate
   boundaries.
 
-### C ABI interoperability and multi-platform targets (Stage 2 planned)
+### C ABI interoperability and standalone targets
+
+**Status:** Stage 2 planned.
 
 * Direct C ABI bindings for calling native libraries without glue layers.
 * Expand beyond current 64-bit Unix (LP64, where pointers and `long` integers
