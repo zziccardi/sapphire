@@ -32,12 +32,16 @@ from .lowerer_state import (
   _TypeInterner,
 )
 from .schema import (
+  AggregateRvalue,
+  AssignStmt,
   BorrowOperand,
   BorrowVarOperand,
+  CopyOperand,
   DerefProj,
   Lvalue,
   MirSpan,
   Operand,
+  OptionalAggregate,
   OptionalType,
   RefType,
   SharedRefType,
@@ -168,6 +172,49 @@ class _MirRefsLoweringMixin:
         global_id=cur_lv.global_id,
       )
       cur_tid = cur_t.inner
+
+  def _try_borrow_coerced_lvalue(
+    self,
+    fb: _FunctionBuilder,
+    lv: Lvalue,
+    actual_tid: TypeId,
+    expected_inner_tid: TypeId | None,
+    *,
+    mutable: bool,
+    span: MirSpan,
+  ) -> Operand | None:
+    """Borrows *lv*, auto-dereferencing smart refs or viewing `T` as `T?`."""
+    if expected_inner_tid is None or actual_tid == expected_inner_tid:
+      return BorrowVarOperand(lv) if mutable else BorrowOperand(lv)
+    # Auto-deref `Ref<T>` / `SharedRef<T>` lvalues passed where `T` or `T?` is
+    # expected without copying or taking ownership of the smart-ref handle.
+    cur_lv, cur_tid = self._unwrap_smart_ref_lvalue(lv, actual_tid)
+    if cur_tid == expected_inner_tid:
+      return BorrowVarOperand(cur_lv) if mutable else BorrowOperand(cur_lv)
+    expected_t = self._interner.get(expected_inner_tid)
+    if (
+      not mutable
+      and isinstance(expected_t, OptionalType)
+      and cur_tid == expected_t.inner
+    ):
+      # Synthesize a non-owning stack `Optional<T>` view (`needs_drop=False`)
+      # for an immutable `borrow T?` call so the caller retains ownership of
+      # any move-only or RC fields inside `*cur_lv` without double-dropping.
+      tmp = fb.alloc_local(
+        expected_inner_tid, mutable=False, needs_drop=False, span=span
+      )
+      fb.emit(
+        AssignStmt(
+          lvalue=Lvalue(local=tmp),
+          rvalue=AggregateRvalue(
+            aggregate_kind=OptionalAggregate(inner_type=expected_t.inner),
+            fields=(CopyOperand(cur_lv),),
+          ),
+          span=span,
+        )
+      )
+      return BorrowOperand(Lvalue(local=tmp))
+    return None
 
   def _lower_ref_constructor_call(
     self,

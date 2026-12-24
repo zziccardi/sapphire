@@ -157,3 +157,18 @@ fn rejects_invalid_type_id_string_enum_unknown_variant_and_unsupported_global_in
         LlvmCodegenError::UnsupportedConstruct(_)
     ));
 }
+
+#[test]
+fn void_fixed_array_maps_to_zero_byte_array() {
+    let program = MirProgram {
+        schema_version: MIR_SCHEMA_VERSION.to_string(),
+        types: vec![MirType::Void, MirType::FixedArray { elem: 0, length: 0 }],
+        type_defs: vec![],
+        globals: vec![],
+        init_globals: None,
+        functions: vec![],
+        entry_point: None,
+    };
+    let ssa_type = llvm_ssa_type(&program, 1).expect("void fixed array type");
+    assert_eq!(ssa_type, "[0 x i8]");
+}

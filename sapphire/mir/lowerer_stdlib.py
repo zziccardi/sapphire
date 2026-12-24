@@ -39,6 +39,7 @@ from .schema import (
   BorrowVarOperand,
   ConstOperand,
   CopyOperand,
+  ExplicitCopyRvalue,
   FloatConst,
   FloatType,
   GotoTerm,
@@ -47,6 +48,7 @@ from .schema import (
   Lvalue,
   MapType,
   MirSpan,
+  MoveOperand,
   NoneConst,
   Operand,
   OptionalType,
@@ -588,6 +590,14 @@ class _MirStdlibLoweringMixin:
     if isinstance(lhs_t, (ArrayType, MapType)) or isinstance(
       rhs_t, (ArrayType, MapType)
     ):
+      if isinstance(lhs_t, ArrayType) and not isinstance(rhs_t, ArrayType):
+        rhs_op, rhs_tid = self._coerce_operand(
+          fb, rhs_op, rhs_tid, lhs_tid, span
+        )
+      elif isinstance(rhs_t, ArrayType) and not isinstance(lhs_t, ArrayType):
+        lhs_op, lhs_tid = self._coerce_operand(
+          fb, lhs_op, lhs_tid, rhs_tid, span
+        )
       return self._emit_collection_eq(
         fb, lhs_op, lhs_tid, rhs_op, rhs_tid, want_eq=want_eq, span=span
       )[0]
@@ -607,6 +617,38 @@ class _MirStdlibLoweringMixin:
       )
     )
     return CopyOperand(Lvalue(local=res_loc))
+
+  def _infer_testing_eq_expected_tids(
+    self, call: CallNode, str_tid: TypeId
+  ) -> dict[str, TypeId | None]:
+    """Propagates concrete sibling array/map types to empty `[]`/`{}`."""
+    from sapphire.parser.ast import ArrayLiteralNode, MapLiteralNode
+
+    ordered = dict(_order_named_args(call, ("actual", "expected", "msg")))
+    exp_map: dict[str, TypeId | None] = {
+      "actual": None,
+      "expected": None,
+      "msg": str_tid,
+    }
+    act_e = ordered.get("actual")
+    exp_e = ordered.get("expected")
+    if act_e is None or exp_e is None:
+      return exp_map
+    act_empty = (
+      isinstance(act_e, ArrayLiteralNode) and not act_e.elements
+    ) or (isinstance(act_e, MapLiteralNode) and not act_e.entries)
+    exp_empty = (
+      isinstance(exp_e, ArrayLiteralNode) and not exp_e.elements
+    ) or (isinstance(exp_e, MapLiteralNode) and not exp_e.entries)
+    if exp_empty and not act_empty:
+      act_sema = self._ctx.get_type(act_e)
+      if act_sema is not None:
+        exp_map["expected"] = self._intern_sema_type(act_sema, act_e)
+    elif act_empty and not exp_empty:
+      exp_sema = self._ctx.get_type(exp_e)
+      if exp_sema is not None:
+        exp_map["actual"] = self._intern_sema_type(exp_sema, exp_e)
+    return exp_map
 
   def _lower_std_testing_call(
     self,
@@ -657,7 +699,7 @@ class _MirStdlibLoweringMixin:
         fb,
         call,
         ("actual", "expected", "msg"),
-        {"actual": None, "expected": None, "msg": str_tid},
+        self._infer_testing_eq_expected_tids(call, str_tid),
         span,
       )
       want_eq = base.endswith("_eq")
@@ -770,18 +812,24 @@ class _MirStdlibLoweringMixin:
     opt_t = self._interner.get(opt_tid)
     if not isinstance(opt_t, OptionalType):
       raise self._error(f"{base} expects an optional argument", call)
-    needs_drop = self._type_needs_drop(opt_tid)
-    opt_loc = fb.alloc_local(
-      opt_tid, mutable=True, needs_drop=needs_drop, span=span
-    )
-    if needs_drop:
-      fb.start_temp_local(opt_loc)
-    fb.emit(
-      AssignStmt(
-        lvalue=Lvalue(local=opt_loc), rvalue=UseRvalue(opt_op), span=span
+    borrowed = isinstance(opt_op, CopyOperand)
+    if borrowed:
+      opt_lv = opt_op.lvalue
+    else:
+      # On `assert_not_none`, ownership transfers out of the unwrapped payload
+      # on `ok_bb` while `fail_bb` panics, so the wrapper temp must not drop.
+      needs_drop = base != "assert_not_none" and self._type_needs_drop(opt_tid)
+      opt_loc = fb.alloc_local(
+        opt_tid, mutable=True, needs_drop=needs_drop, span=span
       )
-    )
-    opt_lv = Lvalue(local=opt_loc)
+      if needs_drop:
+        fb.start_temp_local(opt_loc)
+      fb.emit(
+        AssignStmt(
+          lvalue=Lvalue(local=opt_loc), rvalue=UseRvalue(opt_op), span=span
+        )
+      )
+      opt_lv = Lvalue(local=opt_loc)
     msg_op = self._msg_or_default(ev, f"{base} failed")
 
     ok_bb = fb.new_block()
@@ -803,16 +851,24 @@ class _MirStdlibLoweringMixin:
       unwrapped_lv, inner_tid = self._unwrap_optional_payload(
         opt_lv, opt_t.inner
       )
+      # Borrowed optionals remain owned by the caller; deep-copy the payload so
+      # unique Ref<T> values do not alias and double-free.
+      rval = (
+        ExplicitCopyRvalue(lvalue=unwrapped_lv)
+        if borrowed
+        else UseRvalue(MoveOperand(unwrapped_lv))
+      )
       if dest_lvalue is not None:
-        fb.emit(
-          AssignStmt(
-            lvalue=dest_lvalue,
-            rvalue=UseRvalue(CopyOperand(unwrapped_lv)),
-            span=span,
-          )
-        )
+        fb.emit(AssignStmt(lvalue=dest_lvalue, rvalue=rval, span=span))
         return CopyOperand(dest_lvalue), inner_tid
-      return CopyOperand(unwrapped_lv), inner_tid
+      inner_drop = self._type_needs_drop(inner_tid)
+      res_loc = fb.alloc_local(
+        inner_tid, mutable=False, needs_drop=inner_drop, span=span
+      )
+      if inner_drop:
+        fb.start_temp_local(res_loc)
+      fb.emit(AssignStmt(lvalue=Lvalue(local=res_loc), rvalue=rval, span=span))
+      return MoveOperand(Lvalue(local=res_loc)), inner_tid
     return ConstOperand(NoneConst(), void_id), void_id
 
   def _try_lower_testcase_method_call(

@@ -151,6 +151,26 @@ class MirStdlibLowererTest(unittest.TestCase):
     self.assertIn("MathSuite.tear_down(", text)
     self.assertIn("@intrinsic(StdTesting.fail)", text)
 
+  def test_testing_assert_eq_propagates_empty_collection_types(self) -> None:
+    """Verifies untyped `[]`/`{}` inherit sibling types in `assert_eq`."""
+    src = """
+    import std.testing;
+
+    @test
+    func test_empty_collections() {
+      let nums: [int] = [];
+      let counts: Map<String, int> = {};
+      testing.assert_eq(nums, []);
+      testing.assert_eq([], nums);
+      testing.assert_eq(counts, {});
+      testing.assert_ne(nums, [1]);
+    }
+    """
+    prog = lower_source(src)
+    text = self._assert_python_and_rust_parity(prog)
+    self.assertIn("@intrinsic(Array.eq)", text)
+    self.assertIn("@intrinsic(Map.eq)", text)
+
 
 if __name__ == "__main__":
   unittest.main()

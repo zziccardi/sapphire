@@ -854,6 +854,23 @@ pub unsafe extern "C" fn sp_map_entry_val_ptr_mut(
     unsafe { entry_val_mut(&**map_slot, pos) }
 }
 
+/// Returns a direct read-only pointer to the value slot of live entry `idx`
+/// without copying or cloning unique/RAII elements.
+///
+/// # Safety
+/// `map` must point to a live `SpMapHeader` and `idx` must be a live entry
+/// index returned by [`sp_map_iter_next_index`].
+#[no_mangle]
+pub unsafe extern "C" fn sp_map_entry_val_ptr_const(
+    map: *const SpMapHeader,
+    idx: i64,
+) -> *const u8 {
+    assert!(!map.is_null(), "sp_map_entry_val_ptr_const: null map");
+    let pos = usize::try_from(idx).unwrap_or_else(|_| panic_with_str("invalid map entry index"));
+    // SAFETY: `map` is live and `pos` is a live entry index.
+    unsafe { entry_val_const(&*map, pos) }
+}
+
 /// Formats `map` as `"{'a': 7, 'b': 8}"` for `FormatValue` / f-string interpolation.
 ///
 /// # Safety

@@ -132,6 +132,7 @@ impl FunctionCodegen<'_> {
             "Map.iter_next_index" => self.emit_map_iter_next_index(args, dest)?,
             "Map.entry_key" => self.emit_map_entry_read("@sp_map_entry_key", args, dest)?,
             "Map.entry_val" => self.emit_map_entry_read("@sp_map_entry_val", args, dest)?,
+            "Map.entry_val_ptr" => self.emit_map_entry_val_ptr_const(args, dest)?,
             "Map.entry_val_ptr_mut" => self.emit_map_entry_val_ptr_mut(args, dest)?,
             "Map.eq" => self.emit_map_eq(args, dest)?,
             _ => return Ok(false),
@@ -919,6 +920,22 @@ impl FunctionCodegen<'_> {
             idx.ssa
         ));
         Ok(())
+    }
+
+    fn emit_map_entry_val_ptr_const(
+        &mut self,
+        args: &[Operand],
+        dest: &Lvalue,
+    ) -> Result<(), LlvmCodegenError> {
+        let (map_hdr, _) = self.load_collection_handle(&args[0])?;
+        let idx = self.emit_operand(&args[1])?;
+        let res = self.next_temp("mevpc");
+        self.emit_line(format_args!(
+            "  {res} = call ptr @sp_map_entry_val_ptr_const(ptr {map_hdr}, i64 {})",
+            idx.ssa
+        ));
+        let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
+        self.store_ssa_to_ptr(&res, &dest_ptr, dest_type_id)
     }
 
     fn emit_map_entry_val_ptr_mut(

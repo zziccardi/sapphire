@@ -231,6 +231,9 @@ pub(crate) fn llvm_ssa_type(
         MirType::Range => Ok("{ i64, i64, i64 }".to_string()),
         MirType::FixedArray { elem, length } => {
             let elem_mem_type = llvm_mem_type(program, *elem)?;
+            if elem_mem_type == "void" {
+                return Ok("[0 x i8]".to_string());
+            }
             Ok(format!("[{length} x {elem_mem_type}]"))
         }
         MirType::Struct { def_id } => {
@@ -499,6 +502,7 @@ fn emit_type_desc_runtime_decls(out: &mut String) {
         "declare ptr @sp_ref_init(ptr, ptr)\n",
         "declare ptr @sp_ref_data(ptr)\n",
         "declare ptr @sp_ref_copy(ptr)\n",
+        "declare ptr @sp_ref_deep_copy(ptr, ptr)\n",
         "declare void @sp_ref_drop(ptr)\n",
         "declare ptr @sp_ref_format(ptr)\n",
         "declare ptr @sp_shared_init(ptr, ptr)\n",
@@ -599,6 +603,7 @@ fn emit_map_runtime_decls(out: &mut String) {
         "declare i64 @sp_map_iter_next_index(ptr, i64)\n",
         "declare void @sp_map_entry_key(ptr, i64, ptr)\n",
         "declare void @sp_map_entry_val(ptr, i64, ptr)\n",
+        "declare ptr @sp_map_entry_val_ptr_const(ptr, i64)\n",
         "declare ptr @sp_map_entry_val_ptr_mut(ptr, i64)\n",
         "declare ptr @sp_map_format(ptr)\n",
         "declare i1 @sp_map_eq(ptr, ptr)\n",

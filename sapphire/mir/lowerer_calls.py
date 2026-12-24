@@ -162,22 +162,17 @@ class _MirCallsLoweringMixin:
       node: ASTNode,
     ) -> _FuncEntry: ...
     def _emit_default_struct_into(
-      self,
-      fb: _FunctionBuilder,
-      info: _StructInfo,
-      dest_lv: Lvalue,
-      node: ASTNode,
-      span: MirSpan,
+      self, fb: _FunctionBuilder, info: _StructInfo, dest_lv: Lvalue,
+      node: ASTNode, span: MirSpan,
     ) -> None: ...
     def _try_lower_testcase_method_call(
-      self,
-      fb: _FunctionBuilder,
-      info: _StructInfo,
-      member_name: str,
-      call: CallNode,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
+      self, fb: _FunctionBuilder, info: _StructInfo, member_name: str,
+      call: CallNode, dest_lvalue: Lvalue | None, span: MirSpan,
     ) -> tuple[Operand, TypeId] | None: ...
+    def _try_borrow_coerced_lvalue(
+      self, fb: _FunctionBuilder, lv: Lvalue, actual_tid: TypeId,
+      expected_inner_tid: TypeId | None, *, mutable: bool, span: MirSpan,
+    ) -> Operand | None: ...
     def _lower_optional_member_access(
       self, fb: _FunctionBuilder, expr: MemberAccessNode, span: MirSpan
     ) -> tuple[Operand, TypeId]: ...
@@ -486,8 +481,11 @@ class _MirCallsLoweringMixin:
     )
     if resolved is not None:
       lv, actual_tid = resolved
-      if expected_inner_tid is None or actual_tid == expected_inner_tid:
-        return BorrowVarOperand(lv) if mutable else BorrowOperand(lv)
+      coerced = self._try_borrow_coerced_lvalue(
+        fb, lv, actual_tid, expected_inner_tid, mutable=mutable, span=span
+      )
+      if coerced is not None:
+        return coerced
     # Materialize rvalues or coerced values (e.g. `OptBox {}`, `none`, or
     # `move t1` passed to a borrowed parameter) into a statement-scoped temp
     # so RAII temporaries are destroyed deterministically right after the call.
@@ -501,11 +499,13 @@ class _MirCallsLoweringMixin:
     fb.emit(
       AssignStmt(lvalue=Lvalue(local=tmp), rvalue=UseRvalue(op), span=span)
     )
-    return (
-      BorrowVarOperand(Lvalue(local=tmp))
-      if mutable
-      else BorrowOperand(Lvalue(local=tmp))
+    coerced = self._try_borrow_coerced_lvalue(
+      fb, Lvalue(local=tmp), tid, expected_inner_tid, mutable=mutable, span=span
     )
+    if coerced is not None:
+      return coerced
+    lv = Lvalue(local=tmp)
+    return BorrowVarOperand(lv) if mutable else BorrowOperand(lv)
 
   def _lower_copy_expr(
     self, fb: _FunctionBuilder, expr: CopyNode, span: MirSpan

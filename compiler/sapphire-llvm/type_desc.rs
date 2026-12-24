@@ -843,12 +843,40 @@ impl TypeDescPool {
             .ok_or_else(|| LlvmCodegenError::InvalidMirRef(format!("invalid TypeId {type_id}")))?
             .clone();
         match mir_type {
-            MirType::Ref { .. } => {
+            MirType::Ref { inner } => {
                 let id = *temp_idx;
                 *temp_idx += 1;
                 let _ = writeln!(body, "  %h_{id} = load ptr, ptr {src_ptr}");
-                let _ = writeln!(body, "  %c_{id} = call ptr @sp_ref_copy(ptr %h_{id})");
+                if type_needs_deep_explicit_copy(program, inner) {
+                    let inner_thunk = self.intern_deep_copy_elem_thunk(program, inner, strings)?;
+                    let _ = writeln!(
+                        body,
+                        "  %c_{id} = call ptr @sp_ref_deep_copy(ptr %h_{id}, ptr {inner_thunk})"
+                    );
+                } else {
+                    let _ = writeln!(body, "  %c_{id} = call ptr @sp_ref_copy(ptr %h_{id})");
+                }
                 let _ = writeln!(body, "  store ptr %c_{id}, ptr {dst_ptr}");
+                Ok(())
+            }
+            MirType::Optional { inner } if type_needs_deep_explicit_copy(program, inner) => {
+                let opt_ty = llvm_mem_type(program, type_id)?;
+                let id = *temp_idx;
+                *temp_idx += 1;
+                let _ = writeln!(
+                    body,
+                    "  %stp_{id} = getelementptr inbounds {opt_ty}, ptr {src_ptr}, i32 0, i32 0\n  \
+                     %dtp_{id} = getelementptr inbounds {opt_ty}, ptr {dst_ptr}, i32 0, i32 0\n  \
+                     %tag_{id} = load i8, ptr %stp_{id}\n  store i8 %tag_{id}, ptr %dtp_{id}\n  \
+                     %has_{id} = icmp ne i8 %tag_{id}, 0\n  \
+                     br i1 %has_{id}, label %os_{id}, label %od_{id}\nos_{id}:\n  \
+                     %svp_{id} = getelementptr inbounds {opt_ty}, ptr {src_ptr}, i32 0, i32 1\n  \
+                     %dvp_{id} = getelementptr inbounds {opt_ty}, ptr {dst_ptr}, i32 0, i32 1"
+                );
+                let svp = format!("%svp_{id}");
+                let dvp = format!("%dvp_{id}");
+                self.emit_deep_copy_elem_body(program, inner, &svp, &dvp, temp_idx, body, strings)?;
+                let _ = writeln!(body, "  br label %od_{id}\nod_{id}:");
                 Ok(())
             }
             MirType::Struct { def_id } => self.emit_deep_copy_struct_elem(

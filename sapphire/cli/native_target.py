@@ -408,9 +408,7 @@ def _run_native_test_cases(
   # Execute each test in its own process so a failing `std.testing` panic does
   # not abort sibling tests in the same file.
   for label in labels:
-    res = subprocess.run(
-      [bin_path, label], capture_output=True, text=True, cwd=tmp_dir
-    )
+    res = subprocess.run([bin_path, label], capture_output=True, text=True)
     if res.returncode == 0:
       passed += 1
       print(f"[ PASS ] {label} ({base_name})")
