@@ -54,8 +54,13 @@ impl MirVerifier<'_> {
             Projection::Deref => match current_type {
                 MirType::Borrow { inner, .. }
                 | MirType::Ref { inner }
-                | MirType::SharedRef { inner }
-                | MirType::WeakRef { inner } => self.check_type_id(inner, context).cloned(),
+                | MirType::SharedRef { inner } => self.check_type_id(inner, context).cloned(),
+                MirType::WeakRef { .. } => {
+                    self.record_error(format!(
+                        "{context}: Deref cannot be applied directly to WeakRef (use WeakRef.upgrade)"
+                    ));
+                    None
+                }
                 other => {
                     self.record_error(format!(
                         "{context}: Deref applied to non-reference {other:?}"
@@ -161,6 +166,11 @@ impl MirVerifier<'_> {
         index: u32,
         context: &str,
     ) -> Option<MirType> {
+        if self.options.post_trait_lowering {
+            self.record_error(format!(
+                "{context}: TraitVariant projection remains after trait_lowering"
+            ));
+        }
         let MirType::TraitUnion { def_id } = current_type else {
             self.record_error(format!(
                 "{context}: TraitVariant requires TraitUnion, got {current_type:?}"
@@ -251,21 +261,7 @@ impl MirVerifier<'_> {
                 proto,
                 arena,
                 overrides,
-            } => {
-                self.verify_operand(proto, func, context);
-                if let Some(arena_lvalue) = arena {
-                    if let Some(arena_type) = self.verify_lvalue(arena_lvalue, func, context) {
-                        if !matches!(arena_type, MirType::Arena) {
-                            self.record_error(format!(
-                                "{context}: CloneProto arena must be Arena, got {arena_type:?}"
-                            ));
-                        }
-                    }
-                }
-                for field_override in overrides {
-                    self.verify_operand(&field_override.value, func, context);
-                }
-            }
+            } => self.verify_clone_proto(proto, arena.as_ref(), overrides, func, context),
             Rvalue::ExplicitCopy { lvalue } => {
                 self.verify_lvalue(lvalue, func, context);
             }
@@ -277,8 +273,17 @@ impl MirVerifier<'_> {
                 value,
                 trait_def,
                 concrete_def,
+            } => {
+                if self.options.post_trait_lowering {
+                    self.record_error(format!(
+                        "{context}: MakeTraitUnion remains after trait_lowering"
+                    ));
+                }
+                self.verify_operand(value, func, context);
+                self.check_typedef_id(*trait_def, context);
+                self.check_typedef_id(*concrete_def, context);
             }
-            | Rvalue::MakeDynamicTrait {
+            Rvalue::MakeDynamicTrait {
                 value,
                 trait_def,
                 concrete_def,
@@ -287,6 +292,29 @@ impl MirVerifier<'_> {
                 self.check_typedef_id(*trait_def, context);
                 self.check_typedef_id(*concrete_def, context);
             }
+        }
+    }
+
+    fn verify_clone_proto(
+        &mut self,
+        proto: &Operand,
+        arena: Option<&Lvalue>,
+        overrides: &[crate::ir::CloneOverride],
+        func: &MirFunction,
+        context: &str,
+    ) {
+        self.verify_operand(proto, func, context);
+        if let Some(arena_lvalue) = arena {
+            if let Some(arena_type) = self.verify_lvalue(arena_lvalue, func, context) {
+                if !matches!(arena_type, MirType::Arena) {
+                    self.record_error(format!(
+                        "{context}: CloneProto arena must be Arena, got {arena_type:?}"
+                    ));
+                }
+            }
+        }
+        for field_override in overrides {
+            self.verify_operand(&field_override.value, func, context);
         }
     }
 
@@ -438,6 +466,10 @@ impl MirVerifier<'_> {
             Callee::Intrinsic { name } => {
                 if !is_known_intrinsic(name) {
                     self.record_error(format!("{context}: unknown intrinsic '{name}'"));
+                } else if self.options.post_coroutine_transform && name.starts_with("Coroutine.") {
+                    self.record_error(format!(
+                        "{context}: Coroutine intrinsic '{name}' remains after coroutine_transform"
+                    ));
                 }
             }
             Callee::ExternC { .. } => {}

@@ -69,6 +69,11 @@ impl MirVerifier<'_> {
                 yield_type,
                 state_def,
             } => {
+                if self.options.post_coroutine_transform {
+                    self.record_error(format!(
+                        "{context}: Coroutine function remains after coroutine_transform"
+                    ));
+                }
                 self.check_type_id(yield_type, &format!("{context}.kind"));
                 if let Some(state_def_id) = state_def {
                     self.check_typedef_id(state_def_id, &format!("{context}.kind"));

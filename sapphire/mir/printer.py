@@ -175,20 +175,50 @@ class _MirPrinter:
     return None
 
   def _format_type(self, type_id: TypeId) -> str:
+    return self._format_type_bounded(type_id, 0, set(), [4096])
+
+  def _format_type_bounded(
+    self,
+    type_id: TypeId,
+    depth: int,
+    visiting: set[TypeId],
+    budget: list[int],
+  ) -> str:
     typ = self._get_type(type_id)
     if typ is None:
       return f"<type#{type_id}>"
+    if depth > 128 or budget[0] <= 0:
+      return f"<type#{type_id}:truncated>"
+    if type_id in visiting:
+      return f"<cycle#{type_id}>"
+    budget[0] -= 1
     simple = _SIMPLE_TYPE_NAMES.get(type(typ))
     if simple is not None:
       return simple
+    visiting.add(type_id)
+    try:
+      return self._format_compound_type(typ, type_id, depth, visiting, budget)
+    finally:
+      visiting.discard(type_id)
+
+  def _format_compound_type(
+    self,
+    typ: MirType,
+    type_id: TypeId,
+    depth: int,
+    visiting: set[TypeId],
+    budget: list[int],
+  ) -> str:
+    def fmt(tid: TypeId) -> str:
+      return self._format_type_bounded(tid, depth + 1, visiting, budget)
     match typ:
       case OptionalType(inner=inner):
-        return f"{self._format_type(inner)}?"
+        return f"{fmt(inner)}?"
       case MultiReturnType(types=types):
-        return ", ".join(self._format_type(t) for t in types)
+        return ", ".join(fmt(t) for t in types)
       case FunctionType(params=params, return_type=ret):
-        p_str = ", ".join(self._format_type(p) for p in params)
-        return f"({p_str}) -> {self._format_type(ret)}"
+        p_str = ", ".join(fmt(p) for p in params)
+        return f"({p_str}) -> {fmt(ret)}"
       case (
         StructType(def_id=did)
         | ProtoType(def_id=did)
@@ -197,24 +227,24 @@ class _MirPrinter:
       ):
         return self._type_def_name(did)
       case ArrayType(elem=elem):
-        return f"[{self._format_type(elem)}]"
+        return f"[{fmt(elem)}]"
       case FixedArrayType(elem=elem, length=length):
-        return f"[{self._format_type(elem)}; {length}]"
+        return f"[{fmt(elem)}; {length}]"
       case MapType(key=key, value=val):
-        return f"[{self._format_type(key)}: {self._format_type(val)}]"
+        return f"[{fmt(key)}: {fmt(val)}]"
       case CoroutineType(yield_type=yt):
-        return f"Coroutine<{self._format_type(yt)}>"
+        return f"Coroutine<{fmt(yt)}>"
       case RefType(inner=inner):
-        return f"Ref<{self._format_type(inner)}>"
+        return f"Ref<{fmt(inner)}>"
       case SharedRefType(inner=inner):
-        return f"SharedRef<{self._format_type(inner)}>"
+        return f"SharedRef<{fmt(inner)}>"
       case WeakRefType(inner=inner):
-        return f"WeakRef<{self._format_type(inner)}>"
+        return f"WeakRef<{fmt(inner)}>"
       case DynamicTraitType(def_id=did):
         return f"Dynamic<{self._type_def_name(did)}>"
       case BorrowType(inner=inner, mutable=mutable):
         prefix = "borrow var" if mutable else "borrow"
-        return f"{prefix} {self._format_type(inner)}"
+        return f"{prefix} {fmt(inner)}"
     return f"<type#{type_id}>"  # pragma: no cover
 
   def _format_const(self, val: ConstValue) -> str:
@@ -376,9 +406,15 @@ class _MirPrinter:
     if isinstance(
       op, (CopyOperand, MoveOperand, BorrowOperand, BorrowVarOperand)
     ):
-      loc = op.lvalue.local
-      if 0 <= loc < len(fn.locals):
-        typ = self._get_type(fn.locals[loc].type_id)
+      base_tid: int | None = None
+      if op.lvalue.global_id is not None:
+        glob = self._globals.get(op.lvalue.global_id)
+        if glob is not None:
+          base_tid = glob.type_id
+      elif 0 <= op.lvalue.local < len(fn.locals):
+        base_tid = fn.locals[op.lvalue.local].type_id
+      if base_tid is not None:
+        typ = self._get_type(base_tid)
         if isinstance(typ, BorrowType):
           typ = self._get_type(typ.inner)
         if isinstance(typ, ProtoType):
@@ -487,9 +523,14 @@ class _MirPrinter:
   def _is_bool_operand(self, op: Operand, fn: MirFunction) -> bool:
     if isinstance(op, ConstOperand):
       return isinstance(op.value, BoolConst)
-    if isinstance(op, (CopyOperand, MoveOperand)):
+    if isinstance(op, (CopyOperand, MoveOperand)) and not op.lvalue.projections:
+      if op.lvalue.global_id is not None:
+        glob = self._globals.get(op.lvalue.global_id)
+        return glob is not None and isinstance(
+          self._get_type(glob.type_id), BoolType
+        )
       loc = op.lvalue.local
-      if 0 <= loc < len(fn.locals) and not op.lvalue.projections:
+      if 0 <= loc < len(fn.locals):
         return isinstance(self._get_type(fn.locals[loc].type_id), BoolType)
     return False
 

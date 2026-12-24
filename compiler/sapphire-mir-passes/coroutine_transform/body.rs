@@ -4,15 +4,15 @@
 use std::collections::HashMap;
 
 use sapphire_mir::{
-    AggregateKind, BasicBlock, BinOp, BlockId, Callee, ConstValue, FuncId, FuncKind, LocalDecl,
-    LocalId, Lvalue, MirFunction, MirSpan, MirType, Operand, Projection, Rvalue, Statement,
-    SwitchTarget, Terminator, TypeId,
+    AggregateKind, BasicBlock, BlockId, Callee, ConstValue, FuncId, FuncKind, LocalDecl, LocalId,
+    Lvalue, MirFunction, MirSpan, Operand, Projection, Rvalue, Statement, SwitchTarget, Terminator,
+    TypeId,
 };
 
 /// How an original coroutine local maps into the state-machine frame or stack.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum LocalStorage {
-    /// Original parameter saved in frame field `field_idx` for `.reset()`.
+    /// Original immutable parameter saved in frame field `field_idx` for `.reset()`.
     Param { field_idx: u32 },
     /// Scalar (`int`/`float`/`bool`) live across a `yield`, stored directly in
     /// frame field `field_idx`.
@@ -43,10 +43,14 @@ pub(super) struct CoroutineFrameLayout {
     pub state_borrow_imm_tid: TypeId,
     pub storage: HashMap<LocalId, LocalStorage>,
     pub optional_slots: Vec<(u32, TypeId)>,
+    pub direct_scalar_slots: Vec<(u32, Operand)>,
     pub drop_flag_slots: Vec<(u32, LocalId)>,
+    /// `(saved_init_param_field, working_storage)` copied on state `0` entry so
+    /// parameter mutations drop cleanly and `.reset()` restores original values.
+    pub param_copies: Vec<(u32, LocalStorage)>,
 }
 
-fn frame_field_lvalue(field_idx: u32, tail: &[Projection]) -> Lvalue {
+pub(super) fn frame_field_lvalue(field_idx: u32, tail: &[Projection]) -> Lvalue {
     let mut projections = Vec::with_capacity(tail.len() + 2);
     projections.push(Projection::Deref);
     projections.push(Projection::Field { index: field_idx });
@@ -166,7 +170,7 @@ impl StepRewriter<'_> {
         &mut self,
         op: Operand,
         pre_stmts: &mut Vec<Statement>,
-        post_clear: &mut Vec<(u32, TypeId)>,
+        post_clear: &mut Vec<(u32, TypeId, TypeId)>,
         span: &MirSpan,
     ) -> Operand {
         match op {
@@ -190,11 +194,11 @@ impl StepRewriter<'_> {
                         }
                         Some(LocalStorage::OptionalSlot {
                             field_idx,
+                            inner_type,
                             opt_type,
-                            ..
                         }) => {
                             // Clear slot tag after move so early drop/reset does not double-free.
-                            post_clear.push((field_idx, opt_type));
+                            post_clear.push((field_idx, inner_type, opt_type));
                             return Operand::Move {
                                 lvalue: frame_unwrapped_lvalue(field_idx, &[]),
                             };
@@ -214,7 +218,7 @@ impl StepRewriter<'_> {
         &mut self,
         rv: Rvalue,
         pre_stmts: &mut Vec<Statement>,
-        post_clear: &mut Vec<(u32, TypeId)>,
+        post_clear: &mut Vec<(u32, TypeId, TypeId)>,
         span: &MirSpan,
     ) -> Rvalue {
         match rv {
@@ -290,7 +294,7 @@ impl StepRewriter<'_> {
         arena: Option<Lvalue>,
         mut overrides: Vec<sapphire_mir::CloneOverride>,
         pre_stmts: &mut Vec<Statement>,
-        post_clear: &mut Vec<(u32, TypeId)>,
+        post_clear: &mut Vec<(u32, TypeId, TypeId)>,
         span: &MirSpan,
     ) -> Rvalue {
         let proto = self.rewrite_operand(proto, pre_stmts, post_clear, span);
@@ -312,8 +316,12 @@ impl StepRewriter<'_> {
         }
     }
 
-    fn emit_post_clears(out: &mut Vec<Statement>, clears: Vec<(u32, TypeId)>, span: &MirSpan) {
-        for (field_idx, opt_tid) in clears {
+    fn emit_post_clears(
+        out: &mut Vec<Statement>,
+        clears: Vec<(u32, TypeId, TypeId)>,
+        span: &MirSpan,
+    ) {
+        for (field_idx, _, opt_tid) in clears {
             out.push(Statement::Assign {
                 lvalue: frame_field_lvalue(field_idx, &[]),
                 rvalue: Rvalue::Use {
@@ -507,8 +515,21 @@ impl StepRewriter<'_> {
                 otherwise,
             } => {
                 let mut post_clear = Vec::new();
-                let value = self.rewrite_operand(value, out_stmts, &mut post_clear, &empty);
-                Self::emit_post_clears(out_stmts, post_clear, &empty);
+                let mut value = self.rewrite_operand(value, out_stmts, &mut post_clear, &empty);
+                if let Some(&(_, inner_type, _)) = post_clear.first() {
+                    // Load the discriminant before clearing the moved OptionalSlot
+                    // so Switch never reads a zeroed slot.
+                    let tmp = self.alloc_temp(inner_type);
+                    out_stmts.push(Statement::Assign {
+                        lvalue: Lvalue::local(tmp),
+                        rvalue: Rvalue::Use { operand: value },
+                        span: empty.clone(),
+                    });
+                    Self::emit_post_clears(out_stmts, post_clear, &empty);
+                    value = Operand::Copy {
+                        lvalue: Lvalue::local(tmp),
+                    };
+                }
                 let shifted_targets = targets
                     .into_iter()
                     .map(|t| SwitchTarget {
@@ -744,6 +765,65 @@ fn build_step_dispatch_block(
     }
 }
 
+fn emit_param_copy_prologue(rewriter: &mut StepRewriter<'_>, span: &MirSpan) -> Option<BlockId> {
+    if rewriter.layout.param_copies.is_empty() {
+        return None;
+    }
+    let init_bb_id = rewriter.next_block_id;
+    rewriter.next_block_id += 1;
+    let mut stmts = Vec::with_capacity(rewriter.layout.param_copies.len() * 2);
+    for &(init_field_idx, working) in &rewriter.layout.param_copies {
+        let src_op = Operand::Copy {
+            lvalue: frame_field_lvalue(init_field_idx, &[]),
+        };
+        match working {
+            LocalStorage::DirectScalar { field_idx } => {
+                stmts.push(Statement::Assign {
+                    lvalue: frame_field_lvalue(field_idx, &[]),
+                    rvalue: Rvalue::Use { operand: src_op },
+                    span: span.clone(),
+                });
+            }
+            LocalStorage::OptionalSlot {
+                field_idx,
+                inner_type,
+                ..
+            } => {
+                let tmp = rewriter.alloc_temp(inner_type);
+                stmts.push(Statement::Assign {
+                    lvalue: Lvalue::local(tmp),
+                    rvalue: Rvalue::Use { operand: src_op },
+                    span: span.clone(),
+                });
+                stmts.push(Statement::Assign {
+                    lvalue: frame_field_lvalue(field_idx, &[]),
+                    rvalue: Rvalue::Aggregate {
+                        aggregate_kind: AggregateKind::Optional { inner_type },
+                        fields: vec![Operand::Move {
+                            lvalue: Lvalue::local(tmp),
+                        }],
+                    },
+                    span: span.clone(),
+                });
+            }
+            LocalStorage::Stack { local_id } => {
+                stmts.push(Statement::Assign {
+                    lvalue: Lvalue::local(local_id),
+                    rvalue: Rvalue::Use { operand: src_op },
+                    span: span.clone(),
+                });
+            }
+            LocalStorage::Param { .. } | LocalStorage::DropFlag { .. } => {}
+        }
+    }
+    rewriter.extra_blocks.push(BasicBlock {
+        id: init_bb_id,
+        statements: stmts,
+        terminator: Terminator::Goto { target: 1 },
+    });
+    Some(init_bb_id)
+}
+
 /// Builds `__coro_step_<name>(self: borrow var State) -> StepRet`.
 pub(super) fn build_coro_step_fn(
     step_func_id: FuncId,
@@ -751,7 +831,7 @@ pub(super) fn build_coro_step_fn(
     layout: &CoroutineFrameLayout,
     initial_locals: Vec<LocalDecl>,
 ) -> MirFunction {
-    let (yield_states, resume_targets) = collect_yield_states(orig_func);
+    let (yield_states, mut resume_targets) = collect_yield_states(orig_func);
     let orig_len = u32::try_from(orig_func.blocks.len()).unwrap_or(0);
     let done_bb_id = orig_len + 1;
     let mut rewriter = StepRewriter {
@@ -760,6 +840,12 @@ pub(super) fn build_coro_step_fn(
         extra_blocks: Vec::new(),
         next_block_id: done_bb_id + 1,
     };
+
+    if let Some(init_bb_id) = emit_param_copy_prologue(&mut rewriter, &orig_func.span) {
+        if let Some(entry_arm) = resume_targets.first_mut() {
+            entry_arm.target = init_bb_id;
+        }
+    }
 
     let mut blocks = Vec::with_capacity(orig_func.blocks.len() + 2);
     blocks.push(build_step_dispatch_block(
@@ -813,120 +899,4 @@ pub(super) fn build_coro_step_fn(
         blocks,
         span: orig_func.span.clone(),
     }
-}
-
-/// Builds `__coro_is_done_<name>(self: borrow State) -> bool`.
-pub(super) fn build_coro_is_done_fn(
-    func_id: FuncId,
-    orig_name: &str,
-    layout: &CoroutineFrameLayout,
-    span: MirSpan,
-) -> MirFunction {
-    MirFunction {
-        id: func_id,
-        name: format!("__coro_is_done_{orig_name}"),
-        kind: FuncKind::Normal,
-        params: vec![1],
-        return_type: layout.bool_type_id,
-        locals: vec![
-            LocalDecl::temp(0, layout.bool_type_id),
-            LocalDecl::named(1, "self", layout.state_borrow_imm_tid, false),
-        ],
-        blocks: vec![BasicBlock {
-            id: 0,
-            statements: vec![Statement::Assign {
-                lvalue: Lvalue::local(0),
-                rvalue: Rvalue::BinaryOp {
-                    op: BinOp::Eq,
-                    lhs: Operand::Copy {
-                        lvalue: frame_field_lvalue(0, &[]),
-                    },
-                    rhs: Operand::Const {
-                        value: ConstValue::Int { value: -1 },
-                        type_id: layout.int_type_id,
-                    },
-                },
-                span: span.clone(),
-            }],
-            terminator: Terminator::Return,
-        }],
-        span,
-    }
-}
-
-/// Builds `__coro_reset_<name>(self: borrow var State) -> void`.
-pub(super) fn build_coro_reset_fn(
-    func_id: FuncId,
-    orig_name: &str,
-    layout: &CoroutineFrameLayout,
-    span: MirSpan,
-) -> MirFunction {
-    let mut stmts = Vec::new();
-    for &(field_idx, opt_tid) in &layout.optional_slots {
-        let slot_lv = frame_field_lvalue(field_idx, &[]);
-        stmts.push(Statement::Drop {
-            lvalue: slot_lv.clone(),
-            flag: None,
-            span: span.clone(),
-        });
-        stmts.push(Statement::Assign {
-            lvalue: slot_lv,
-            rvalue: Rvalue::Use {
-                operand: Operand::Const {
-                    value: ConstValue::None,
-                    type_id: opt_tid,
-                },
-            },
-            span: span.clone(),
-        });
-    }
-    for &(field_idx, _) in &layout.drop_flag_slots {
-        stmts.push(Statement::Assign {
-            lvalue: frame_field_lvalue(field_idx, &[]),
-            rvalue: Rvalue::Use {
-                operand: Operand::Const {
-                    value: ConstValue::Bool { value: false },
-                    type_id: layout.bool_type_id,
-                },
-            },
-            span: span.clone(),
-        });
-    }
-    stmts.push(Statement::Assign {
-        lvalue: frame_field_lvalue(0, &[]),
-        rvalue: Rvalue::Use {
-            operand: Operand::Const {
-                value: ConstValue::Int { value: 0 },
-                type_id: layout.int_type_id,
-            },
-        },
-        span: span.clone(),
-    });
-    MirFunction {
-        id: func_id,
-        name: format!("__coro_reset_{orig_name}"),
-        kind: FuncKind::Normal,
-        params: vec![1],
-        return_type: layout.void_type_id,
-        locals: vec![
-            LocalDecl::temp(0, layout.void_type_id),
-            LocalDecl::named(1, "self", layout.state_borrow_mut_tid, false),
-        ],
-        blocks: vec![BasicBlock {
-            id: 0,
-            statements: stmts,
-            terminator: Terminator::Return,
-        }],
-        span,
-    }
-}
-
-/// Returns a zero constant operand for a `DirectScalar` (`int`/`float`/`bool`).
-pub(super) const fn scalar_zero_const(mir_type: &MirType, type_id: TypeId) -> Operand {
-    let value = match mir_type {
-        MirType::Float => ConstValue::Float { value: 0.0 },
-        MirType::Bool => ConstValue::Bool { value: false },
-        _ => ConstValue::Int { value: 0 },
-    };
-    Operand::Const { value, type_id }
 }

@@ -19,6 +19,7 @@
 
 mod body;
 mod dispatch;
+mod helpers;
 mod liveness;
 
 use std::collections::HashMap;
@@ -31,11 +32,13 @@ use sapphire_mir::{
 
 use crate::MirPass;
 
-use self::body::{
-    build_coro_is_done_fn, build_coro_reset_fn, build_coro_step_fn, scalar_zero_const,
-    CoroutineFrameLayout, LocalStorage,
-};
+use self::body::{build_coro_step_fn, CoroutineFrameLayout, LocalStorage};
 use self::dispatch::{lower_coro_intrinsics, DispatchLookup};
+use self::helpers::{
+    analyze_param_usage, build_coro_is_done_fn, build_coro_reset_fn,
+    collect_by_value_coro_yield_types, scalar_zero_const, type_contains_borrow,
+    type_is_unique_ownership, verify_no_coroutine_layout_cycles,
+};
 use self::liveness::analyze_coroutine_liveness;
 
 /// Initial value emitted in `__coro_init` for one non-param `__CoroState` field,
@@ -57,6 +60,7 @@ pub(super) struct LoweredCoroutine {
     pub step_func_id: FuncId,
     pub is_done_func_id: FuncId,
     pub reset_func_id: FuncId,
+    param_opt_wrappers: Vec<Option<(TypeId, TypeId)>>,
     init_slots: Vec<InitSlotKind>,
 }
 
@@ -107,14 +111,16 @@ impl MirPass for CoroutineTransformPass {
 
         let mut groups: HashMap<TypeId, LoweredYieldGroup> = HashMap::new();
         let mut by_union_def: HashMap<TypeDefId, TypeId> = HashMap::new();
+        let mut group_coro_deps: HashMap<TypeId, Vec<TypeId>> = HashMap::new();
         let mut synth_functions: Vec<MirFunction> = Vec::new();
         let mut next_func_id = u32::try_from(program.functions.len()).unwrap_or(0);
 
-        for yield_type in yield_order {
+        for &yield_type in &yield_order {
             let producers = producers_by_yield
                 .get(&yield_type)
                 .cloned()
                 .unwrap_or_default();
+            let mut deps = Vec::new();
             let group = build_yield_group(
                 program,
                 yield_type,
@@ -122,10 +128,14 @@ impl MirPass for CoroutineTransformPass {
                 prims,
                 &mut next_func_id,
                 &mut synth_functions,
+                &mut deps,
             )?;
+            group_coro_deps.insert(yield_type, deps);
             by_union_def.insert(group.union_def_id, yield_type);
             groups.insert(yield_type, group);
         }
+
+        verify_no_coroutine_layout_cycles(program, &yield_order, &group_coro_deps)?;
 
         rewrite_coroutine_types(program, &groups);
         rewrite_init_functions(program, &groups, prims);
@@ -198,6 +208,7 @@ fn collect_coroutines(program: &MirProgram) -> Result<CoroutineCollection, MirVe
     Ok((yield_order, producers))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_yield_group(
     program: &mut MirProgram,
     yield_type: TypeId,
@@ -205,6 +216,7 @@ fn build_yield_group(
     prims: PrimitiveTypes,
     next_func_id: &mut FuncId,
     synth_functions: &mut Vec<MirFunction>,
+    coro_deps: &mut Vec<TypeId>,
 ) -> Result<LoweredYieldGroup, MirVerificationError> {
     let yield_is_void = matches!(program.types.get(yield_type as usize), Some(MirType::Void));
     let step_return_type = if yield_is_void {
@@ -232,7 +244,8 @@ fn build_yield_group(
             prims,
             next_func_id,
             synth_functions,
-        );
+            coro_deps,
+        )?;
         variants.push(variant);
     }
 
@@ -318,23 +331,29 @@ fn lower_single_coroutine(
     prims: PrimitiveTypes,
     next_func_id: &mut FuncId,
     synth_functions: &mut Vec<MirFunction>,
-) -> LoweredCoroutine {
+    coro_deps: &mut Vec<TypeId>,
+) -> Result<LoweredCoroutine, MirVerificationError> {
     let liveness = analyze_coroutine_liveness(orig_func);
     let state_def_id = u32::try_from(program.type_defs.len()).unwrap_or(0);
     let (state_type_id, state_opt_tid, state_borrow_mut_tid, state_borrow_imm_tid) =
         intern_state_types(program, state_def_id);
 
-    let (state_fields, layout, initial_locals, init_slots) = build_frame_layout(
-        program,
-        orig_func,
-        &liveness,
-        yield_type,
-        yield_is_void,
-        step_return_type,
-        prims,
-        state_borrow_mut_tid,
-        state_borrow_imm_tid,
-    );
+    let (state_fields, layout, initial_locals, param_opt_wrappers, init_slots) =
+        build_frame_layout(
+            program,
+            orig_func,
+            &liveness,
+            yield_type,
+            yield_is_void,
+            step_return_type,
+            prims,
+            state_borrow_mut_tid,
+            state_borrow_imm_tid,
+        )?;
+
+    for field in &state_fields {
+        collect_by_value_coro_yield_types(program, field.type_id, coro_deps);
+    }
 
     program.type_defs.push(MirTypeDef {
         id: state_def_id,
@@ -373,7 +392,7 @@ fn lower_single_coroutine(
         orig_func.span.clone(),
     ));
 
-    LoweredCoroutine {
+    Ok(LoweredCoroutine {
         func_id: orig_func.id,
         kind_index,
         state_def_id,
@@ -382,27 +401,70 @@ fn lower_single_coroutine(
         step_func_id,
         is_done_func_id,
         reset_func_id,
+        param_opt_wrappers,
         init_slots,
-    }
+    })
 }
 
 struct FrameBuilder {
     fields: Vec<FieldDef>,
     storage: HashMap<LocalId, LocalStorage>,
+    param_opt_wrappers: Vec<Option<(TypeId, TypeId)>>,
     init_slots: Vec<InitSlotKind>,
     optional_slots: Vec<(u32, TypeId)>,
+    direct_scalar_slots: Vec<(u32, Operand)>,
     drop_flag_slots: Vec<(u32, LocalId)>,
+    param_copies: Vec<(u32, LocalStorage)>,
     initial_locals: Vec<LocalDecl>,
 }
 
 impl FrameBuilder {
+    fn alloc_working_slot(
+        &mut self,
+        program: &mut MirProgram,
+        name: String,
+        type_id: TypeId,
+        needs_drop: bool,
+    ) -> LocalStorage {
+        let field_idx = u32::try_from(self.fields.len()).unwrap_or(0);
+        let mir_ty = program.types.get(type_id as usize).cloned();
+        let is_direct_scalar =
+            !needs_drop && matches!(mir_ty, Some(MirType::Int | MirType::Float | MirType::Bool));
+        if is_direct_scalar {
+            let zero_op = scalar_zero_const(mir_ty.as_ref().unwrap_or(&MirType::Int), type_id);
+            self.fields.push(FieldDef {
+                name,
+                type_id,
+                mutable: true,
+            });
+            self.direct_scalar_slots.push((field_idx, zero_op));
+            self.init_slots.push(InitSlotKind::ScalarZero(type_id));
+            LocalStorage::DirectScalar { field_idx }
+        } else {
+            let opt_type = intern_type(program, MirType::Optional { inner: type_id });
+            self.fields.push(FieldDef {
+                name,
+                type_id: opt_type,
+                mutable: true,
+            });
+            self.optional_slots.push((field_idx, opt_type));
+            self.init_slots.push(InitSlotKind::OptionalNone(opt_type));
+            LocalStorage::OptionalSlot {
+                field_idx,
+                inner_type: type_id,
+                opt_type,
+            }
+        }
+    }
+
     fn classify_local(
         &mut self,
         program: &mut MirProgram,
+        orig_func_name: &str,
         local: &LocalDecl,
         liveness: &liveness::CoroutineLiveness,
         bool_tid: TypeId,
-    ) {
+    ) -> Result<(), MirVerificationError> {
         if !liveness.live_across_yield.contains(&local.id) {
             let new_id = u32::try_from(self.initial_locals.len()).unwrap_or(0);
             let mut cloned = local.clone();
@@ -410,10 +472,18 @@ impl FrameBuilder {
             self.initial_locals.push(cloned);
             self.storage
                 .insert(local.id, LocalStorage::Stack { local_id: new_id });
-            return;
+            return Ok(());
         }
-        let field_idx = u32::try_from(self.fields.len()).unwrap_or(0);
+        if type_contains_borrow(program, local.type_id) {
+            return Err(MirVerificationError {
+                errors: vec![format!(
+                    "coroutine_transform: local _{} in '{}' has Borrow type live across yield",
+                    local.id, orig_func_name
+                )],
+            });
+        }
         if liveness.drop_flag_locals.contains(&local.id) {
+            let field_idx = u32::try_from(self.fields.len()).unwrap_or(0);
             self.fields.push(FieldDef {
                 name: format!("__f{}", local.id),
                 type_id: bool_tid,
@@ -426,48 +496,79 @@ impl FrameBuilder {
             self.init_slots.push(InitSlotKind::BoolFalse);
             self.storage
                 .insert(local.id, LocalStorage::DropFlag { shadow_local });
-            return;
+            return Ok(());
         }
-        let is_direct_scalar = !local.needs_drop
-            && matches!(
-                program.types.get(local.type_id as usize),
-                Some(MirType::Int | MirType::Float | MirType::Bool)
-            );
-        if is_direct_scalar {
-            self.fields.push(FieldDef {
-                name: format!("__l{}", local.id),
-                type_id: local.type_id,
-                mutable: true,
-            });
-            self.init_slots
-                .push(InitSlotKind::ScalarZero(local.type_id));
-            self.storage
-                .insert(local.id, LocalStorage::DirectScalar { field_idx });
-        } else {
-            let opt_type = intern_type(
-                program,
-                MirType::Optional {
-                    inner: local.type_id,
-                },
-            );
-            self.fields.push(FieldDef {
-                name: format!("__l{}", local.id),
-                type_id: opt_type,
-                mutable: true,
-            });
-            self.optional_slots.push((field_idx, opt_type));
-            self.init_slots.push(InitSlotKind::OptionalNone(opt_type));
-            self.storage.insert(
-                local.id,
-                LocalStorage::OptionalSlot {
-                    field_idx,
-                    inner_type: local.type_id,
-                    opt_type,
-                },
-            );
+        let slot = self.alloc_working_slot(
+            program,
+            format!("__l{}", local.id),
+            local.type_id,
+            local.needs_drop,
+        );
+        self.storage.insert(local.id, slot);
+        Ok(())
+    }
+    fn register_params(
+        &mut self,
+        program: &mut MirProgram,
+        orig_func: &MirFunction,
+        void_tid: TypeId,
+    ) {
+        let param_usage = analyze_param_usage(orig_func);
+        let mut working_params: Vec<(LocalId, usize, u32, TypeId, bool)> = Vec::new();
+        for (idx, &param_id) in orig_func.params.iter().enumerate() {
+            let param_decl = orig_func.locals.get(param_id as usize);
+            let param_ty = param_decl.map_or(void_tid, |loc| loc.type_id);
+            let param_needs_drop = param_decl.is_some_and(|loc| loc.needs_drop);
+            let usage = param_usage.get(&param_id).copied().unwrap_or_default();
+            let field_idx = u32::try_from(self.fields.len()).unwrap_or(0);
+
+            if (usage.mutated || usage.moved) && type_is_unique_ownership(program, param_ty) {
+                let opt_type = intern_type(program, MirType::Optional { inner: param_ty });
+                self.fields.push(FieldDef {
+                    name: format!("__p{idx}"),
+                    type_id: opt_type,
+                    mutable: true,
+                });
+                self.param_opt_wrappers.push(Some((param_ty, opt_type)));
+                self.storage.insert(
+                    param_id,
+                    LocalStorage::OptionalSlot {
+                        field_idx,
+                        inner_type: param_ty,
+                        opt_type,
+                    },
+                );
+            } else {
+                self.fields.push(FieldDef {
+                    name: format!("__p{idx}"),
+                    type_id: param_ty,
+                    mutable: false,
+                });
+                self.param_opt_wrappers.push(None);
+                if usage.mutated || usage.moved {
+                    working_params.push((param_id, idx, field_idx, param_ty, param_needs_drop));
+                } else {
+                    self.storage
+                        .insert(param_id, LocalStorage::Param { field_idx });
+                }
+            }
+        }
+        for (param_id, idx, init_field_idx, param_ty, param_needs_drop) in working_params {
+            let working =
+                self.alloc_working_slot(program, format!("__pw{idx}"), param_ty, param_needs_drop);
+            self.param_copies.push((init_field_idx, working));
+            self.storage.insert(param_id, working);
         }
     }
 }
+
+type FrameBuildResult = (
+    Vec<FieldDef>,
+    CoroutineFrameLayout,
+    Vec<LocalDecl>,
+    Vec<Option<(TypeId, TypeId)>>,
+    Vec<InitSlotKind>,
+);
 
 #[allow(clippy::too_many_arguments)]
 fn build_frame_layout(
@@ -480,12 +581,7 @@ fn build_frame_layout(
     prims: PrimitiveTypes,
     state_borrow_mut_tid: TypeId,
     state_borrow_imm_tid: TypeId,
-) -> (
-    Vec<FieldDef>,
-    CoroutineFrameLayout,
-    Vec<LocalDecl>,
-    Vec<InitSlotKind>,
-) {
+) -> Result<FrameBuildResult, MirVerificationError> {
     let mut builder = FrameBuilder {
         fields: vec![FieldDef {
             name: "__state".to_string(),
@@ -493,36 +589,25 @@ fn build_frame_layout(
             mutable: true,
         }],
         storage: HashMap::new(),
+        param_opt_wrappers: Vec::with_capacity(orig_func.params.len()),
         init_slots: Vec::new(),
         optional_slots: Vec::new(),
+        direct_scalar_slots: Vec::new(),
         drop_flag_slots: Vec::new(),
+        param_copies: Vec::new(),
         initial_locals: vec![
             LocalDecl::temp(0, step_return_type),
             LocalDecl::named(1, "self", state_borrow_mut_tid, false),
         ],
     };
 
-    for (idx, &param_id) in orig_func.params.iter().enumerate() {
-        let param_ty = orig_func
-            .locals
-            .get(param_id as usize)
-            .map_or(prims.void, |loc| loc.type_id);
-        let field_idx = u32::try_from(builder.fields.len()).unwrap_or(0);
-        builder.fields.push(FieldDef {
-            name: format!("__p{idx}"),
-            type_id: param_ty,
-            mutable: true,
-        });
-        builder
-            .storage
-            .insert(param_id, LocalStorage::Param { field_idx });
-    }
+    builder.register_params(program, orig_func, prims.void);
 
     for local in &orig_func.locals {
         if local.id == 0 || builder.storage.contains_key(&local.id) {
             continue;
         }
-        builder.classify_local(program, local, liveness, prims.bool);
+        builder.classify_local(program, &orig_func.name, local, liveness, prims.bool)?;
     }
 
     let layout = CoroutineFrameLayout {
@@ -536,14 +621,17 @@ fn build_frame_layout(
         state_borrow_imm_tid,
         storage: builder.storage,
         optional_slots: builder.optional_slots,
+        direct_scalar_slots: builder.direct_scalar_slots,
         drop_flag_slots: builder.drop_flag_slots,
+        param_copies: builder.param_copies,
     };
-    (
+    Ok((
         builder.fields,
         layout,
         builder.initial_locals,
+        builder.param_opt_wrappers,
         builder.init_slots,
-    )
+    ))
 }
 
 fn rewrite_coroutine_types(program: &mut MirProgram, groups: &HashMap<TypeId, LoweredYieldGroup>) {
@@ -601,66 +689,99 @@ fn rewrite_single_init_fn(
     let opt_state_local = u32::try_from(new_locals.len()).unwrap_or(0);
     new_locals.push(LocalDecl::temp(opt_state_local, variant.state_opt_tid));
 
-    let state_fields = build_init_state_fields(&new_params, variant, types, prims);
+    let mut init_stmts = Vec::new();
+    let state_fields = build_init_state_fields(
+        &new_params,
+        &mut new_locals,
+        &mut init_stmts,
+        variant,
+        types,
+        prims,
+        &span,
+    );
     let union_fields = build_init_union_fields(group, variant, opt_state_local, prims.int);
+
+    init_stmts.extend([
+        Statement::Assign {
+            lvalue: Lvalue::local(state_local),
+            rvalue: Rvalue::Aggregate {
+                aggregate_kind: AggregateKind::Struct {
+                    def_id: variant.state_def_id,
+                },
+                fields: state_fields,
+            },
+            span: span.clone(),
+        },
+        Statement::Assign {
+            lvalue: Lvalue::local(opt_state_local),
+            rvalue: Rvalue::Aggregate {
+                aggregate_kind: AggregateKind::Optional {
+                    inner_type: variant.state_type_id,
+                },
+                fields: vec![Operand::Move {
+                    lvalue: Lvalue::local(state_local),
+                }],
+            },
+            span: span.clone(),
+        },
+        Statement::Assign {
+            lvalue: Lvalue::local(0),
+            rvalue: Rvalue::Aggregate {
+                aggregate_kind: AggregateKind::Struct {
+                    def_id: group.union_def_id,
+                },
+                fields: union_fields,
+            },
+            span,
+        },
+    ]);
 
     func.kind = FuncKind::Normal;
     func.params = new_params;
     func.locals = new_locals;
     func.blocks = vec![BasicBlock {
         id: 0,
-        statements: vec![
-            Statement::Assign {
-                lvalue: Lvalue::local(state_local),
-                rvalue: Rvalue::Aggregate {
-                    aggregate_kind: AggregateKind::Struct {
-                        def_id: variant.state_def_id,
-                    },
-                    fields: state_fields,
-                },
-                span: span.clone(),
-            },
-            Statement::Assign {
-                lvalue: Lvalue::local(opt_state_local),
-                rvalue: Rvalue::Aggregate {
-                    aggregate_kind: AggregateKind::Optional {
-                        inner_type: variant.state_type_id,
-                    },
-                    fields: vec![Operand::Move {
-                        lvalue: Lvalue::local(state_local),
-                    }],
-                },
-                span: span.clone(),
-            },
-            Statement::Assign {
-                lvalue: Lvalue::local(0),
-                rvalue: Rvalue::Aggregate {
-                    aggregate_kind: AggregateKind::Struct {
-                        def_id: group.union_def_id,
-                    },
-                    fields: union_fields,
-                },
-                span,
-            },
-        ],
+        statements: init_stmts,
         terminator: Terminator::Return,
     }];
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_init_state_fields(
     new_params: &[LocalId],
+    new_locals: &mut Vec<LocalDecl>,
+    init_stmts: &mut Vec<Statement>,
     variant: &LoweredCoroutine,
     types: &[MirType],
     prims: PrimitiveTypes,
+    span: &sapphire_mir::MirSpan,
 ) -> Vec<Operand> {
     let mut fields = vec![Operand::Const {
         value: ConstValue::Int { value: 0 },
         type_id: prims.int,
     }];
-    for &param_id in new_params {
-        fields.push(Operand::Move {
-            lvalue: Lvalue::local(param_id),
-        });
+    for (idx, &param_id) in new_params.iter().enumerate() {
+        if let Some(Some((inner_type, opt_type))) = variant.param_opt_wrappers.get(idx).copied() {
+            let opt_tmp = u32::try_from(new_locals.len()).unwrap_or(0);
+            new_locals.push(LocalDecl::temp(opt_tmp, opt_type));
+            init_stmts.push(Statement::Assign {
+                lvalue: Lvalue::local(opt_tmp),
+                rvalue: Rvalue::Aggregate {
+                    aggregate_kind: AggregateKind::Optional { inner_type },
+                    fields: vec![Operand::Move {
+                        lvalue: Lvalue::local(param_id),
+                    }],
+                },
+                span: span.clone(),
+            });
+            fields.push(Operand::Move {
+                lvalue: Lvalue::local(opt_tmp),
+            });
+        } else {
+            fields.push(Operand::Move {
+                lvalue: Lvalue::local(param_id),
+            });
+        }
     }
     for &slot in &variant.init_slots {
         match slot {

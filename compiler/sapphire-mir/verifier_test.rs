@@ -599,3 +599,103 @@ fn rejects_extern_c_function_with_basic_blocks() {
         .iter()
         .any(|error| error.contains("ExternC function must not have basic blocks")));
 }
+
+fn build_malformed_cycle_program() -> MirProgram {
+    let mut types = vec![
+        MirType::Void,
+        MirType::Optional { inner: 1 }, // cycle
+        MirType::Proto { def_id: 0 },
+        MirType::Optional { inner: 2 },
+        MirType::Ref { inner: 3 },     // Ref<Optional<Proto>>
+        MirType::WeakRef { inner: 0 }, // WeakRef<Void>
+    ];
+    let dag_base = u32::try_from(types.len()).unwrap();
+    types.push(MirType::Int);
+    for i in 0..33_u32 {
+        let prev = dag_base + i;
+        types.push(MirType::Map {
+            key: prev,
+            value: prev,
+        });
+    }
+    MirProgram {
+        schema_version: MIR_SCHEMA_VERSION.to_string(),
+        types,
+        type_defs: vec![
+            MirTypeDef {
+                id: 0,
+                name: "BadProto".to_string(),
+                kind: TypeDefKind::Proto {
+                    fields: vec![],
+                    parent: Some(0),
+                    destructor: None,
+                    traits: vec![],
+                },
+            },
+            MirTypeDef {
+                id: 1,
+                name: "CyclicStruct".to_string(),
+                kind: TypeDefKind::Struct {
+                    fields: vec![FieldDef {
+                        name: "self_val".to_string(),
+                        type_id: 1,
+                        mutable: false,
+                    }],
+                    destructor: None,
+                    copy_hook: None,
+                    has_diamond_destructor: false,
+                    parent_destructors: vec![],
+                    traits: vec![],
+                },
+            },
+        ],
+        functions: vec![MirFunction {
+            id: 0,
+            name: "weak_deref".to_string(),
+            kind: FuncKind::Normal,
+            params: vec![1],
+            return_type: 0,
+            locals: vec![LocalDecl::temp(0, 0), LocalDecl::named(1, "w", 5, false)],
+            blocks: vec![BasicBlock {
+                id: 0,
+                statements: vec![Statement::Assign {
+                    lvalue: Lvalue::local(0),
+                    rvalue: Rvalue::Use {
+                        operand: Operand::Copy {
+                            lvalue: Lvalue {
+                                local: 1,
+                                projections: vec![Projection::Deref],
+                                global_id: None,
+                            },
+                        },
+                    },
+                    span: MirSpan::default(),
+                }],
+                terminator: Terminator::Return,
+            }],
+            span: MirSpan::default(),
+        }],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn rejects_cyclic_types_dag_explosion_recursive_ref_proto_and_weak_deref() {
+    let program = build_malformed_cycle_program();
+    let errors = verify_mir(&program, VerifyOptions::default());
+    for needle in [
+        "cyclic MirType definition",
+        "DAG node limit",
+        "Proto cannot be boxed in Ref/SharedRef",
+        "cyclic Proto parent chain",
+        "Deref cannot be applied directly to WeakRef",
+    ] {
+        assert!(
+            errors.iter().any(|e| e.contains(needle)),
+            "expected '{needle}' in {errors:?}"
+        );
+    }
+    // Printing cyclic/DAG MIR must terminate cleanly without stack overflow or OOM.
+    let printed = crate::print_mir(&program);
+    assert!(printed.contains("mir_version"));
+}

@@ -6,12 +6,70 @@ use crate::types::{
     TypeId,
 };
 
+const MAX_TYPE_DEPTH: usize = 128;
+const MAX_TYPE_DAG_NODES: usize = 4096;
+
 impl MirVerifier<'_> {
     pub(super) fn verify_types(&mut self) {
         for (index, mir_type) in self.program.types.iter().enumerate() {
             let context = format!("types[{index}]");
             self.verify_single_type(mir_type, &context);
         }
+        self.verify_type_cycles_and_depth();
+    }
+
+    fn verify_type_cycles_and_depth(&mut self) {
+        let mut color = vec![0_u8; self.program.types.len()];
+        for idx in 0..self.program.types.len() {
+            let Some(tid) = u32::try_from(idx).ok() else {
+                break;
+            };
+            if color[idx] == 0 {
+                let mut budget = MAX_TYPE_DAG_NODES;
+                self.dfs_type_acyclic(tid, 0, &mut color, &mut budget);
+            }
+        }
+    }
+
+    fn dfs_type_acyclic(
+        &mut self,
+        tid: TypeId,
+        depth: usize,
+        color: &mut [u8],
+        budget: &mut usize,
+    ) {
+        let Some(idx) = usize::try_from(tid).ok() else {
+            return;
+        };
+        if idx >= self.program.types.len() {
+            return;
+        }
+        if depth > MAX_TYPE_DEPTH {
+            self.record_error(format!(
+                "types[{tid}]: type nesting depth exceeds limit ({MAX_TYPE_DEPTH})"
+            ));
+            return;
+        }
+        if *budget == 0 {
+            self.record_error(format!(
+                "types[{tid}]: type expansion exceeds DAG node limit ({MAX_TYPE_DAG_NODES})"
+            ));
+            return;
+        }
+        *budget -= 1;
+        if color[idx] == 1 {
+            self.record_error(format!("types[{tid}]: cyclic MirType definition"));
+            return;
+        }
+        if color[idx] == 2 && depth == 0 {
+            return;
+        }
+        color[idx] = 1;
+        let children = type_children(&self.program.types[idx]);
+        for child in children {
+            self.dfs_type_acyclic(child, depth + 1, color, budget);
+        }
+        color[idx] = 2;
     }
 
     fn verify_single_type(&mut self, mir_type: &MirType, context: &str) {
@@ -162,30 +220,70 @@ impl MirVerifier<'_> {
 
     fn verify_ref_target(&mut self, inner: TypeId, context: &str) {
         // Heap boxes (`Ref`/`SharedRef`) may outlive any lexical `Arena`, so
-        // arena-allocated `Proto` handles and `arena_safe` traits (which can
-        // hold a `Proto` variant) are forbidden inside heap smart references.
-        match self.check_type_id(inner, context) {
-            Some(MirType::MultiReturn { .. }) => {
-                self.record_error(format!(
-                    "{context}: MultiReturn cannot be boxed in Ref/SharedRef"
-                ));
-            }
-            Some(MirType::Proto { .. }) => {
+        // arena-allocated `Proto` handles and `arena_safe` traits (including
+        // transitively inside containers/structs/optionals) are forbidden.
+        if matches!(
+            self.check_type_id(inner, context),
+            Some(MirType::MultiReturn { .. })
+        ) {
+            self.record_error(format!(
+                "{context}: MultiReturn cannot be boxed in Ref/SharedRef"
+            ));
+            return;
+        }
+        let mut visiting = std::collections::HashSet::new();
+        self.verify_ref_target_recursive(inner, context, &mut visiting);
+    }
+
+    fn verify_ref_target_recursive(
+        &mut self,
+        tid: TypeId,
+        context: &str,
+        visiting: &mut std::collections::HashSet<TypeId>,
+    ) {
+        if !visiting.insert(tid) {
+            return;
+        }
+        let Some(mir_type) = self.program.types.get(tid as usize).cloned() else {
+            return;
+        };
+        match mir_type {
+            MirType::Proto { .. } => {
                 self.record_error(format!("{context}: Proto cannot be boxed in Ref/SharedRef"));
             }
-            Some(MirType::TraitUnion { def_id }) => {
-                let Some(type_def) = self.type_defs.get(def_id) else {
-                    return;
-                };
-                if let TypeDefKind::Trait {
-                    is_arena_safe: true,
-                    ..
-                } = type_def.kind
-                {
-                    self.record_error(format!(
-                        "{context}: arena_safe trait '{}' cannot be boxed in Ref/SharedRef",
-                        type_def.name
-                    ));
+            MirType::TraitUnion { def_id } | MirType::DynamicTrait { def_id } => {
+                if let Some(type_def) = self.type_defs.get(&def_id) {
+                    if let TypeDefKind::Trait {
+                        is_arena_safe: true,
+                        ..
+                    } = type_def.kind
+                    {
+                        self.record_error(format!(
+                            "{context}: arena_safe trait '{}' cannot be boxed in Ref/SharedRef",
+                            type_def.name
+                        ));
+                    }
+                }
+            }
+            MirType::Optional { inner }
+            | MirType::Array { elem: inner }
+            | MirType::FixedArray { elem: inner, .. }
+            | MirType::WeakRef { inner }
+            | MirType::Ref { inner }
+            | MirType::SharedRef { inner } => {
+                self.verify_ref_target_recursive(inner, context, visiting);
+            }
+            MirType::Map { key, value } => {
+                self.verify_ref_target_recursive(key, context, visiting);
+                self.verify_ref_target_recursive(value, context, visiting);
+            }
+            MirType::Struct { def_id } => {
+                if let Some(type_def) = self.type_defs.get(&def_id).copied() {
+                    if let TypeDefKind::Struct { fields, .. } = &type_def.kind {
+                        for field in fields {
+                            self.verify_ref_target_recursive(field.type_id, context, visiting);
+                        }
+                    }
                 }
             }
             _ => {}
@@ -224,6 +322,81 @@ impl MirVerifier<'_> {
                     implementors,
                 } => self.verify_trait_def(*is_arena_safe, methods, implementors, &context),
             }
+        }
+        self.verify_struct_and_proto_cycles();
+    }
+
+    fn verify_struct_and_proto_cycles(&mut self) {
+        let mut struct_color: std::collections::HashMap<TypeDefId, u8> =
+            std::collections::HashMap::new();
+        for type_def in &self.program.type_defs {
+            if matches!(type_def.kind, TypeDefKind::Struct { .. })
+                && !struct_color.contains_key(&type_def.id)
+            {
+                self.dfs_struct_by_value_cycle(type_def.id, &mut struct_color);
+            }
+            if matches!(type_def.kind, TypeDefKind::Proto { .. }) {
+                self.check_proto_parent_cycle(type_def.id);
+            }
+        }
+    }
+
+    fn dfs_struct_by_value_cycle(
+        &mut self,
+        def_id: TypeDefId,
+        color: &mut std::collections::HashMap<TypeDefId, u8>,
+    ) {
+        match color.get(&def_id).copied() {
+            Some(1) => {
+                self.record_error(format!(
+                    "type_defs[{def_id}]: cyclic by-value Struct layout"
+                ));
+                return;
+            }
+            Some(2) => return,
+            _ => {}
+        }
+        color.insert(def_id, 1);
+        let field_tids: Vec<TypeId> = self
+            .type_defs
+            .get(&def_id)
+            .and_then(|td| match &td.kind {
+                TypeDefKind::Struct { fields, .. } => {
+                    Some(fields.iter().map(|f| f.type_id).collect())
+                }
+                _ => None,
+            })
+            .unwrap_or_default();
+        for tid in field_tids {
+            let mut visited_types = std::collections::HashSet::new();
+            let mut inline_structs = Vec::new();
+            collect_inline_struct_defs(
+                &self.program.types,
+                tid,
+                &mut visited_types,
+                &mut inline_structs,
+            );
+            for child_def in inline_structs {
+                self.dfs_struct_by_value_cycle(child_def, color);
+            }
+        }
+        color.insert(def_id, 2);
+    }
+
+    fn check_proto_parent_cycle(&mut self, start_id: TypeDefId) {
+        let mut seen = std::collections::HashSet::new();
+        let mut cur = Some(start_id);
+        while let Some(id) = cur {
+            if !seen.insert(id) {
+                self.record_error(format!(
+                    "type_defs[{start_id}]: cyclic Proto parent chain involving {id}"
+                ));
+                return;
+            }
+            cur = self.type_defs.get(&id).and_then(|td| match td.kind {
+                TypeDefKind::Proto { parent, .. } => parent,
+                _ => None,
+            });
         }
     }
 
@@ -376,5 +549,50 @@ impl MirVerifier<'_> {
                 _ => {}
             }
         }
+    }
+}
+
+fn type_children(mir_type: &MirType) -> Vec<TypeId> {
+    match mir_type {
+        MirType::Optional { inner }
+        | MirType::Array { elem: inner }
+        | MirType::FixedArray { elem: inner, .. }
+        | MirType::Ref { inner }
+        | MirType::SharedRef { inner }
+        | MirType::WeakRef { inner }
+        | MirType::Borrow { inner, .. }
+        | MirType::Coroutine {
+            yield_type: inner, ..
+        } => vec![*inner],
+        MirType::Map { key, value } => vec![*key, *value],
+        MirType::MultiReturn { types } => types.clone(),
+        MirType::Function {
+            params,
+            return_type,
+        } => {
+            let mut out = Vec::with_capacity(params.len() + 1);
+            out.extend_from_slice(params);
+            out.push(*return_type);
+            out
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn collect_inline_struct_defs(
+    types: &[MirType],
+    tid: TypeId,
+    visited: &mut std::collections::HashSet<TypeId>,
+    out: &mut Vec<TypeDefId>,
+) {
+    if !visited.insert(tid) {
+        return;
+    }
+    match types.get(tid as usize) {
+        Some(MirType::Struct { def_id }) => out.push(*def_id),
+        Some(MirType::Optional { inner } | MirType::FixedArray { elem: inner, .. }) => {
+            collect_inline_struct_defs(types, *inner, visited, out);
+        }
+        _ => {}
     }
 }

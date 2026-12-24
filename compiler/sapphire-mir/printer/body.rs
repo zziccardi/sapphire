@@ -167,7 +167,12 @@ impl<'a> MirPrinter<'a> {
             | Operand::BorrowVar { lvalue } => lvalue,
             Operand::Const { .. } => return None,
         };
-        let mut mir_type = self.get_type(func.locals.get(lvalue.local as usize)?.type_id)?;
+        let base_tid = if let Some(global_id) = lvalue.global_id {
+            self.globals.get(&global_id)?.type_id
+        } else {
+            func.locals.get(lvalue.local as usize)?.type_id
+        };
+        let mut mir_type = self.get_type(base_tid)?;
         if let MirType::Borrow { inner, .. } = mir_type {
             mir_type = self.get_type(*inner)?;
         }
@@ -419,9 +424,12 @@ impl<'a> MirPrinter<'a> {
             Operand::Copy { lvalue } | Operand::Move { lvalue }
                 if lvalue.projections.is_empty() =>
             {
-                func.locals
-                    .get(lvalue.local as usize)
-                    .and_then(|local| self.get_type(local.type_id))
+                let tid = if let Some(global_id) = lvalue.global_id {
+                    self.globals.get(&global_id).map(|g| g.type_id)
+                } else {
+                    func.locals.get(lvalue.local as usize).map(|l| l.type_id)
+                };
+                tid.and_then(|t| self.get_type(t))
                     .is_some_and(|mir_type| matches!(mir_type, MirType::Bool))
             }
             _ => false,

@@ -289,3 +289,55 @@ fn lowers_tag_and_trait_variant_projection_and_empty_trait_cleanly() {
         Terminator::Panic { .. }
     ));
 }
+
+#[test]
+fn lowers_global_trait_union_tag_and_rejects_unmatched_make_trait_union() {
+    let mut program = build_two_impl_trait_program();
+    program.globals.push(sapphire_mir::MirGlobal {
+        id: 0,
+        name: "G_DRAW".to_string(),
+        type_id: 3,
+        mutable: false,
+        initializer: None,
+        span: MirSpan::empty(),
+    });
+    program.functions.push(MirFunction {
+        id: 3,
+        name: "read_global_tag".to_string(),
+        kind: FuncKind::Normal,
+        params: Vec::new(),
+        return_type: 0,
+        locals: vec![LocalDecl::temp(0, 0)],
+        blocks: vec![BasicBlock {
+            id: 0,
+            statements: vec![Statement::Assign {
+                lvalue: Lvalue::local(0),
+                rvalue: Rvalue::Tag {
+                    lvalue: Lvalue::global(0),
+                },
+                span: MirSpan::empty(),
+            }],
+            terminator: Terminator::Return,
+        }],
+        span: MirSpan::empty(),
+    });
+
+    TraitLoweringPass.run(&mut program).unwrap();
+    assert_valid_mir(
+        &program,
+        VerifyOptions {
+            post_trait_lowering: true,
+            post_coroutine_transform: false,
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        &program.functions[3].blocks[0].statements[0],
+        Statement::Assign {
+            rvalue: Rvalue::Use {
+                operand: Operand::Copy { lvalue }
+            },
+            ..
+        } if lvalue.global_id == Some(0) && lvalue.projections == vec![Projection::Field { index: 0 }]
+    ));
+}

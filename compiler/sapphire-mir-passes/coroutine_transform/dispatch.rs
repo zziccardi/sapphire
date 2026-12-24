@@ -70,7 +70,7 @@ pub(super) fn lower_coro_intrinsics(
     let mut next_block_id = u32::try_from(func.blocks.len()).unwrap_or(0);
 
     for block in &mut func.blocks {
-        let Some(site) = extract_coro_call_site(&mut block.terminator) else {
+        let Some(site) = extract_coro_call_site(&mut block.terminator)? else {
             continue;
         };
         let (recv_lvalue, needs_deref, union_def_id) =
@@ -184,14 +184,28 @@ fn emit_coro_dispatch_arms(
     (targets, panic_bb_id)
 }
 
-fn extract_coro_call_site(term: &mut Terminator) -> Option<CoroCallSite> {
+fn extract_coro_call_site(
+    term: &mut Terminator,
+) -> Result<Option<CoroCallSite>, MirVerificationError> {
     let method = match term {
         Terminator::Call {
             callee: Callee::Intrinsic { name },
             args,
             ..
-        } if !args.is_empty() => CoroMethod::from_intrinsic(name)?,
-        _ => return None,
+        } => {
+            let Some(m) = CoroMethod::from_intrinsic(name) else {
+                return Ok(None);
+            };
+            if args.is_empty() {
+                return Err(MirVerificationError {
+                    errors: vec![format!(
+                        "coroutine_transform: intrinsic '{name}' requires receiver argument"
+                    )],
+                });
+            }
+            m
+        }
+        _ => return Ok(None),
     };
     let old = std::mem::replace(term, Terminator::Unreachable);
     let Terminator::Call {
@@ -202,16 +216,16 @@ fn extract_coro_call_site(term: &mut Terminator) -> Option<CoroCallSite> {
         ..
     } = old
     else {
-        return None;
+        return Ok(None);
     };
     let receiver = args.remove(0);
-    Some(CoroCallSite {
+    Ok(Some(CoroCallSite {
         method,
         receiver,
         dest,
         next_block,
         span,
-    })
+    }))
 }
 
 fn resolve_coro_receiver(
@@ -303,9 +317,14 @@ fn step_projection_tid(
             Some(MirType::Array { elem } | MirType::FixedArray { elem, .. }),
             Projection::Index { .. },
         ) => Ok(*elem),
-        (Some(MirType::Struct { def_id }), Projection::Field { index }) => {
+        (
+            Some(MirType::Struct { def_id } | MirType::Proto { def_id }),
+            Projection::Field { index },
+        ) => {
             if let Some(def) = lookup.type_defs.get(*def_id as usize) {
-                if let TypeDefKind::Struct { fields, .. } = &def.kind {
+                if let TypeDefKind::Struct { fields, .. } | TypeDefKind::Proto { fields, .. } =
+                    &def.kind
+                {
                     if let Some(field) = fields.get(*index as usize) {
                         return Ok(field.type_id);
                     }
@@ -313,10 +332,18 @@ fn step_projection_tid(
             }
             Err(MirVerificationError {
                 errors: vec![format!(
-                    "coroutine_transform: invalid field index {index} on struct def {def_id}"
+                    "coroutine_transform: invalid field index {index} on def {def_id}"
                 )],
             })
         }
+        (Some(MirType::MultiReturn { types }), Projection::Field { index }) => types
+            .get(*index as usize)
+            .copied()
+            .ok_or_else(|| MirVerificationError {
+                errors: vec![format!(
+                    "coroutine_transform: invalid MultiReturn field index {index}"
+                )],
+            }),
         _ => Err(MirVerificationError {
             errors: vec![format!(
                 "coroutine_transform: unsupported projection {proj:?} on type {cur_tid}"

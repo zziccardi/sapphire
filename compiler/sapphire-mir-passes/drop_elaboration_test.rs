@@ -344,3 +344,189 @@ fn conditional_call_destination_activates_drop_flag_on_return_edge() {
     assert!(text.contains("drop_flag _3 = true;"));
     assert!(text.contains("drop _2 if _3;"));
 }
+
+fn make_holder_init_fn(borrow_holder_tid: u32, bool_tid: u32, int_tid: u32) -> MirFunction {
+    let self_r = Lvalue {
+        local: 1,
+        projections: vec![Projection::Deref, Projection::Field { index: 0 }],
+        global_id: None,
+    };
+    let make_arm = |id: u32, val: i64| BasicBlock {
+        id,
+        statements: vec![Statement::Assign {
+            lvalue: self_r.clone(),
+            rvalue: Rvalue::Aggregate {
+                aggregate_kind: AggregateKind::Struct { def_id: 0 },
+                fields: vec![Operand::Const {
+                    value: ConstValue::Int { value: val },
+                    type_id: int_tid,
+                }],
+            },
+            span: MirSpan::empty(),
+        }],
+        terminator: Terminator::Goto { target: 3 },
+    };
+    MirFunction {
+        id: 1,
+        name: "Holder.__init__".to_string(),
+        kind: FuncKind::Normal,
+        params: vec![1, 2],
+        return_type: 2,
+        locals: vec![
+            LocalDecl::temp(0, 2),
+            LocalDecl::named(1, "self", borrow_holder_tid, false),
+            LocalDecl::named(2, "cond", bool_tid, false),
+        ],
+        blocks: vec![
+            BasicBlock {
+                id: 0,
+                statements: Vec::new(),
+                terminator: Terminator::Switch {
+                    value: Operand::Copy {
+                        lvalue: Lvalue::local(2),
+                    },
+                    targets: vec![SwitchTarget {
+                        value: 1,
+                        target: 1,
+                    }],
+                    otherwise: 2,
+                },
+            },
+            make_arm(1, 1),
+            make_arm(2, 2),
+            BasicBlock {
+                id: 3,
+                statements: Vec::new(),
+                terminator: Terminator::Return,
+            },
+        ],
+        span: MirSpan::empty(),
+    }
+}
+
+#[test]
+fn init_if_else_skips_uninitialized_field_drops() {
+    let (mut program, res_tid, bool_tid, int_tid, _bv) = base_res_program();
+    let holder_def_id = u32::try_from(program.type_defs.len()).unwrap();
+    program.type_defs.push(MirTypeDef {
+        id: holder_def_id,
+        name: "Holder".to_string(),
+        kind: TypeDefKind::Struct {
+            fields: vec![FieldDef {
+                name: "r".to_string(),
+                type_id: res_tid,
+                mutable: true,
+            }],
+            destructor: None,
+            copy_hook: None,
+            has_diamond_destructor: false,
+            parent_destructors: Vec::new(),
+            traits: Vec::new(),
+        },
+    });
+    let holder_tid = u32::try_from(program.types.len()).unwrap();
+    program.types.push(MirType::Struct {
+        def_id: holder_def_id,
+    });
+    let borrow_holder_tid = u32::try_from(program.types.len()).unwrap();
+    program.types.push(MirType::Borrow {
+        inner: holder_tid,
+        mutable: true,
+    });
+    program
+        .functions
+        .push(make_holder_init_fn(borrow_holder_tid, bool_tid, int_tid));
+
+    DropElaborationPass.run(&mut program).unwrap();
+    assert_valid_mir(&program, VerifyOptions::default()).unwrap();
+    assert!(
+        !program.functions[1]
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .any(|s| matches!(s, Statement::Drop { .. })),
+        "Holder.__init__ must not drop uninitialized self fields"
+    );
+}
+
+#[test]
+fn init_globals_skips_first_write_drop_and_defers_self_copy_drop() {
+    let (mut program, res_tid, _bool_tid, int_tid, _bv) = base_res_program();
+    program.globals.push(sapphire_mir::MirGlobal {
+        id: 0,
+        name: "G".to_string(),
+        type_id: res_tid,
+        mutable: true,
+        initializer: None,
+        span: MirSpan::empty(),
+    });
+    program.functions.push(MirFunction {
+        id: 1,
+        name: "__sapphire_init_globals".to_string(),
+        kind: FuncKind::Normal,
+        params: Vec::new(),
+        return_type: 2,
+        locals: vec![
+            LocalDecl::temp(0, 2),
+            owned_res_local(1, "x", res_tid, true),
+        ],
+        blocks: vec![BasicBlock {
+            id: 0,
+            statements: vec![
+                Statement::Assign {
+                    lvalue: Lvalue::global(0),
+                    rvalue: Rvalue::Aggregate {
+                        aggregate_kind: AggregateKind::Struct { def_id: 0 },
+                        fields: vec![Operand::Const {
+                            value: ConstValue::Int { value: 7 },
+                            type_id: int_tid,
+                        }],
+                    },
+                    span: MirSpan::empty(),
+                },
+                Statement::StartLocal { local: 1 },
+                make_res_assign(1, 9, int_tid),
+                Statement::Assign {
+                    lvalue: Lvalue::local(1),
+                    rvalue: Rvalue::ExplicitCopy {
+                        lvalue: Lvalue::local(1),
+                    },
+                    span: MirSpan::empty(),
+                },
+                Statement::EndLocal { local: 1 },
+            ],
+            terminator: Terminator::Return,
+        }],
+        span: MirSpan::empty(),
+    });
+    program.init_globals = Some(1);
+
+    DropElaborationPass.run(&mut program).unwrap();
+    assert_valid_mir(&program, VerifyOptions::default()).unwrap();
+
+    let stmts = &program.functions[1].blocks[0].statements;
+    assert!(!stmts.iter().any(|s| matches!(
+        s,
+        Statement::Drop { lvalue, .. } if lvalue.global_id == Some(0)
+    )));
+    let copy_pos = stmts
+        .iter()
+        .position(|s| {
+            matches!(
+                s,
+                Statement::Assign {
+                    rvalue: Rvalue::ExplicitCopy { .. },
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    let drop_pos = stmts
+        .iter()
+        .position(|s| matches!(s, Statement::Drop { lvalue, .. } if lvalue.local == 1))
+        .unwrap();
+    assert!(
+        copy_pos < drop_pos,
+        "self-copy must evaluate before dropping dest"
+    );
+}

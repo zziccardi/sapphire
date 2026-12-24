@@ -253,3 +253,70 @@ fn liveness_excludes_intra_step_temporaries_from_frame() {
     assert!(liveness.live_across_yield.contains(&2));
     assert!(!liveness.live_across_yield.contains(&3));
 }
+
+#[test]
+fn reset_clears_direct_scalars_and_rejects_live_borrow_across_yield() {
+    let mut program = make_two_yield_program();
+    PassManager::standard_pipeline()
+        .run_all(&mut program)
+        .unwrap();
+    let reset_fn = program
+        .functions
+        .iter()
+        .find(|f| f.name == "__coro_reset_counter")
+        .unwrap();
+    // DirectScalar `x` (field 2) must be reset to 0 alongside `__state` (field 0).
+    let zero_writes = reset_fn.blocks[0]
+        .statements
+        .iter()
+        .filter(|s| matches!(s, Statement::Assign { .. }))
+        .count();
+    assert!(
+        zero_writes >= 2,
+        "expected __coro_reset to zero both DirectScalar fields and __state"
+    );
+
+    // Non-param Borrow local live across yield must be rejected.
+    let mut bad = make_two_yield_program();
+    let borrow_int_tid = u32::try_from(bad.types.len()).unwrap();
+    bad.types.push(MirType::Borrow {
+        inner: 0,
+        mutable: false,
+    });
+    bad.functions[0]
+        .locals
+        .push(LocalDecl::named(4, "b", borrow_int_tid, false));
+    bad.functions[0].blocks[0]
+        .statements
+        .push(Statement::Assign {
+            lvalue: Lvalue::local(4),
+            rvalue: Rvalue::Use {
+                operand: Operand::Borrow {
+                    lvalue: Lvalue::local(2),
+                },
+            },
+            span: MirSpan::empty(),
+        });
+    bad.functions[0].blocks[1]
+        .statements
+        .push(Statement::Assign {
+            lvalue: Lvalue::local(3),
+            rvalue: Rvalue::Use {
+                operand: Operand::Copy {
+                    lvalue: Lvalue {
+                        local: 4,
+                        projections: vec![sapphire_mir::Projection::Deref],
+                        global_id: None,
+                    },
+                },
+            },
+            span: MirSpan::empty(),
+        });
+    let err = CoroutineTransformPass
+        .run(&mut bad)
+        .expect_err("live Borrow local across yield must be rejected");
+    assert!(err
+        .errors
+        .iter()
+        .any(|e| e.contains("Borrow type live across yield")));
+}
