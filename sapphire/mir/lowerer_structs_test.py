@@ -8,7 +8,6 @@ import tempfile
 import unittest
 
 from sapphire.mir import (
-  MirLoweringError,
   MirProgram,
   dumps_mir_json,
   lower_file,
@@ -328,12 +327,11 @@ class MirLowererStructsTest(unittest.TestCase):
     self.assertIn("Full.__init__", text)
     self.assertIn("copy ", text)
 
-  def test_trait_rejected_and_imported_static_struct_const(self) -> None:
-    with self.assertRaises(MirLoweringError):
-      lower_source(
-        "trait T { func f(): int; }\n"
-        "func run(t: T): int { return t.f(); }\n"
-      )
+  def test_empty_trait_and_imported_static_struct_const(self) -> None:
+    trait_prog = lower_source(
+      "trait T { func f(): int; }\nfunc run(t: T): int { return t.f(); }\n"
+    )
+    self._assert_python_and_rust_parity(trait_prog)
 
     with tempfile.TemporaryDirectory() as tmp:
       mod_path = os.path.join(tmp, "cfg.sp")

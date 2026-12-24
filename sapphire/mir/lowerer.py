@@ -43,6 +43,7 @@ from sapphire.semantics.symbol_table import VariableSymbol
 from sapphire.semantics.type_checker import SemanticError, TypeChecker
 from sapphire.semantics.types import ArenaType as SemaArenaType
 from sapphire.semantics.types import ArrayType as SemaArrayType
+from sapphire.semantics.types import CoroutineType as SemaCoroutineType
 from sapphire.semantics.types import EnumType as SemaEnumType
 from sapphire.semantics.types import FunctionType as SemaFunctionType
 from sapphire.semantics.types import MapType as SemaMapType
@@ -50,10 +51,12 @@ from sapphire.semantics.types import MultiReturnType as SemaMultiReturnType
 from sapphire.semantics.types import NoneType as SemaNoneType
 from sapphire.semantics.types import OptionalType as SemaOptionalType
 from sapphire.semantics.types import PrimitiveType as SemaPrimitiveType
+from sapphire.semantics.types import RangeType as SemaRangeType
 from sapphire.semantics.types import RefType as SemaRefType
 from sapphire.semantics.types import SharedRefType as SemaSharedRefType
 from sapphire.semantics.types import StringType as SemaStringType
 from sapphire.semantics.types import StructType as SemaStructType
+from sapphire.semantics.types import TraitType as SemaTraitType
 from sapphire.semantics.types import Type as SemaType
 from sapphire.semantics.types import WeakRefType as SemaWeakRefType
 
@@ -61,6 +64,7 @@ from .lowerer_arenas import _MirArenasLoweringMixin
 from .lowerer_calls import _MirCallsLoweringMixin
 from .lowerer_closures import _MirClosuresLoweringMixin
 from .lowerer_collections import _MirCollectionsLoweringMixin
+from .lowerer_coroutines import _MirCoroutinesLoweringMixin
 from .lowerer_expr import _MirExprLoweringMixin
 from .lowerer_maps import _MirMapsLoweringMixin
 from .lowerer_match import _MirMatchLoweringMixin
@@ -74,12 +78,14 @@ from .lowerer_state import (
   _make_span,
   _ModuleSession,
   _StructInfo,
+  _TraitInfo,
   _TypeInterner,
 )
 from .lowerer_stdlib import _MirStdlibLoweringMixin
 from .lowerer_stmt import _MirStmtLoweringMixin
 from .lowerer_strings import _MirStringsLoweringMixin
 from .lowerer_structs import _is_stdlib_file, _MirStructsLoweringMixin, _qualify
+from .lowerer_traits import _MirTraitsLoweringMixin
 from .schema import (
   AggregateRvalue,
   ArenaType,
@@ -90,6 +96,8 @@ from .schema import (
   ConstOperand,
   ConstValue,
   CopyOperand,
+  CoroutineFunc,
+  CoroutineType,
   DestructorFunc,
   EnumDef,
   EnumType,
@@ -116,6 +124,8 @@ from .schema import (
   Operand,
   OptionalAggregate,
   OptionalType,
+  ProtoType,
+  RangeType,
   RefType,
   ReturnTerm,
   SharedRefType,
@@ -124,21 +134,30 @@ from .schema import (
   StructDef,
   StructType,
   TestFunc,
+  TraitDef,
+  TraitUnionType,
   TypeDefId,
   TypeId,
   UnreachableTerm,
+  UseRvalue,
   VoidType,
   WeakRefType,
 )
 
 
 def _collect_sema_type_names(sema_type: SemaType | None, out: set[str]) -> None:
-  """Collects concrete struct and enum names reachable from *sema_type*."""
+  """Collects struct, enum, and trait names reachable from *sema_type*."""
   if isinstance(sema_type, (SemaStructType, SemaEnumType)):
     out.add(sema_type.name)
     if isinstance(sema_type, SemaStructType):
       for parent in sema_type.parent_types:
         _collect_sema_type_names(parent, out)
+  elif isinstance(sema_type, SemaTraitType):
+    out.add(sema_type.name)
+    for impl_st in sema_type.implementors:
+      _collect_sema_type_names(impl_st, out)
+  elif isinstance(sema_type, SemaCoroutineType):
+    _collect_sema_type_names(sema_type.yield_type, out)
   elif isinstance(sema_type, SemaOptionalType):
     _collect_sema_type_names(sema_type.base_type, out)
   elif isinstance(sema_type, (SemaRefType, SemaSharedRefType, SemaWeakRefType)):
@@ -173,6 +192,8 @@ def _collect_ctx_type_names(
 class _MirLowerer(
   _MirStructsLoweringMixin,
   _MirCallsLoweringMixin,
+  _MirTraitsLoweringMixin,
+  _MirCoroutinesLoweringMixin,
   _MirClosuresLoweringMixin,
   _MirRefsLoweringMixin,
   _MirArenasLoweringMixin,
@@ -213,6 +234,11 @@ class _MirLowerer(
     ] = {}
     self._struct_by_key: dict[tuple[str, str], _StructInfo] = {}
     self._struct_by_def_id: dict[TypeDefId, _StructInfo] = {}
+    self._trait_by_key: dict[tuple[str, str], _TraitInfo] = {}
+    self._trait_by_def_id: dict[TypeDefId, _TraitInfo] = {}
+    self._trait_param_specs: dict[
+      tuple[FuncId, tuple[tuple[str, TypeDefId], ...]], _FuncEntry
+    ] = {}
     self._globals: list[MirGlobal] = []
     self._global_by_key: dict[
       tuple[str, str], tuple[GlobalId, TypeId, bool]
@@ -278,11 +304,13 @@ class _MirLowerer(
     dict[str, StructDeclNode],
     dict[str, list[ImplBlockNode]],
     dict[str, VarDeclNode],
+    dict[str, TraitDeclNode],
   ]:
     decl_funcs: dict[str, FuncDeclNode] = {}
     decl_structs: dict[str, StructDeclNode] = {}
     decl_impls: dict[str, list[ImplBlockNode]] = {}
     decl_globals: dict[str, VarDeclNode] = {}
+    decl_traits: dict[str, TraitDeclNode] = {}
     for decl in self._program.declarations:
       if isinstance(decl, FuncDeclNode) and not decl.type_params:
         decl_funcs[decl.name] = decl
@@ -293,12 +321,14 @@ class _MirLowerer(
       elif isinstance(decl, VarDeclNode):
         for gname in decl.names:
           decl_globals[gname] = decl
-    return decl_funcs, decl_structs, decl_impls, decl_globals
+      elif isinstance(decl, TraitDeclNode) and not decl.type_params:
+        decl_traits[decl.name] = decl
+    return decl_funcs, decl_structs, decl_impls, decl_globals, decl_traits
 
   def _compute_reachable_names(self) -> set[str] | None:
     if self._only_functions is None:
       return None
-    decl_funcs, decl_structs, decl_impls, decl_globals = (
+    decl_funcs, decl_structs, decl_impls, decl_globals, decl_traits = (
       self._index_root_declarations()
     )
     missing = self._only_functions - set(decl_funcs.keys())
@@ -327,6 +357,14 @@ class _MirLowerer(
         for impl in decl_impls.get(name, ()):
           _collect_ast_names(impl, refs)
           _collect_ctx_type_names(impl, self._ctx, refs)
+      if name in decl_traits:
+        tdecl = decl_traits[name]
+        _collect_ast_names(tdecl, refs)
+        _collect_ctx_type_names(tdecl, self._ctx, refs)
+        tsym = self._ctx.symbol_table.lookup(name)
+        if tsym is not None and isinstance(tsym.symbol_type, SemaTraitType):
+          for impl_st in tsym.symbol_type.implementors:
+            refs.add(impl_st.name)
       if name in decl_globals:
         _collect_ast_names(decl_globals[name], refs)
         _collect_ctx_type_names(decl_globals[name], self._ctx, refs)
@@ -363,6 +401,15 @@ class _MirLowerer(
       return self._interner.intern(EnumType(def_id=entry[0]))
     if isinstance(sema_type, SemaStructType):
       return self._lookup_struct_info(sema_type, node).type_id
+    if isinstance(sema_type, SemaTraitType):
+      return self._ensure_trait_info(sema_type, node).type_id
+    if isinstance(sema_type, SemaCoroutineType):
+      return self._intern_coroutine_type(sema_type, node)
+    return self._intern_composite_sema_type(sema_type, node)
+
+  def _intern_composite_sema_type(
+    self, sema_type: SemaType, node: ASTNode | None
+  ) -> TypeId:
     if isinstance(sema_type, SemaArrayType):
       elem_tid = self._intern_sema_type(sema_type.element_type, node)
       if sema_type.is_fixed_size and sema_type.size is not None:
@@ -385,6 +432,8 @@ class _MirLowerer(
       return self._interner.intern(SharedRefType(inner=inner_tid))
     if isinstance(sema_type, SemaArenaType):
       return self._interner.intern(ArenaType())
+    if isinstance(sema_type, SemaRangeType):
+      return self._interner.intern(RangeType())
     if isinstance(sema_type, SemaWeakRefType):
       inner_tid = self._intern_sema_type(sema_type.inner_type, node)
       return self._interner.intern(WeakRefType(inner=inner_tid))
@@ -396,7 +445,7 @@ class _MirLowerer(
     if isinstance(sema_type, SemaFunctionType):
       return self._intern_function_type(sema_type, node)
     raise self._error(
-      f"Type '{sema_type}' is not supported in Phase 4A MIR lowering", node
+      f"Type '{sema_type}' is not supported in Phase 6B MIR lowering", node
     )
 
   @override
@@ -502,10 +551,10 @@ class _MirLowerer(
     ):
       return
     for ann in decl.annotations:
-      if ann.name != "test":
+      if ann.name not in ("test", "export"):
         raise self._error(
           f"Annotation '@{ann.name}' on '{decl.name}' is not supported "
-          "in Phase 2A",
+          "in Phase 6A",
           decl,
         )
     sym = self._ctx.symbol_table.lookup(decl.name)
@@ -517,6 +566,7 @@ class _MirLowerer(
     is_test = module_key == "" and any(
       ann.name == "test" for ann in decl.annotations
     )
+    is_coro = isinstance(sema_fn.return_type, SemaCoroutineType)
     fid = len(self._func_entries)
     entry = _FuncEntry(
       func_id=fid,
@@ -525,6 +575,7 @@ class _MirLowerer(
       sema_fn=sema_fn,
       module_key=module_key,
       is_test=is_test,
+      is_coroutine=is_coro,
     )
     self._func_entries.append(entry)
     self._func_by_key[(module_key, decl.name)] = entry
@@ -534,12 +585,14 @@ class _MirLowerer(
     # are registered before the root module references them.
     ordered_keys = [k for k in self._sessions if k != ""] + [""]
 
-    # Pass 1a: integer-backed enums and struct shells across all modules.
+    # Pass 1a: enums, trait shells, and struct/proto shells across all modules.
     for mod_key in ordered_keys:
       with self._in_module(mod_key):
         for decl in self._sessions[mod_key].program.declarations:
           if isinstance(decl, EnumDeclNode):
             self._register_enum_decl(decl, mod_key, reachable)
+          elif isinstance(decl, TraitDeclNode):
+            self._register_trait_shell(decl, mod_key, reachable)
           elif isinstance(decl, StructDeclNode):
             self._register_struct_shell(decl, mod_key, reachable)
 
@@ -562,10 +615,11 @@ class _MirLowerer(
           elif reachable is None:
             raise self._error(
               f"Declaration '{type(decl).__name__}' is not supported "
-              "in Phase 2A",
+              "in Phase 6B",
               decl,
             )
     self._finalize_struct_destructors()
+    self._finalize_traits()
 
   @override
   def _type_needs_drop(self, tid: TypeId) -> bool:
@@ -584,6 +638,7 @@ class _MirLowerer(
         ArrayType,
         MapType,
         FunctionType,
+        CoroutineType,
         RefType,
         SharedRefType,
         WeakRefType,
@@ -603,6 +658,15 @@ class _MirLowerer(
         return any(
           self._type_needs_drop_seen(f.type_id, seen) for f in td.kind.fields
         )
+    if isinstance(mir_t, TraitUnionType):
+      td = self._type_defs[mir_t.def_id]
+      if isinstance(td.kind, TraitDef):
+        for impl_def_id in td.kind.implementors:
+          impl_info = self._struct_by_def_id.get(impl_def_id)
+          if impl_info is not None and self._type_needs_drop_seen(
+            impl_info.type_id, seen
+          ):
+            return True
     return False
 
   @override
@@ -610,7 +674,7 @@ class _MirLowerer(
     """Returns True when an immutable parameter of *tid* uses `borrow T`."""
     mir_t = self._interner.get(tid)
     return isinstance(
-      mir_t, (StructType, FixedArrayType)
+      mir_t, (StructType, FixedArrayType, TraitUnionType, CoroutineType)
     ) or self._type_needs_drop(tid)
 
   @override
@@ -626,6 +690,12 @@ class _MirLowerer(
       return op, actual_tid
     actual_t = self._interner.get(actual_tid)
     expected_t = self._interner.get(expected_tid)
+    if isinstance(expected_t, TraitUnionType) and isinstance(
+      actual_t, (StructType, ProtoType)
+    ):
+      return self._coerce_to_trait_union(
+        fb, op, actual_t, expected_tid, expected_t, span
+      )
     if isinstance(actual_t, FixedArrayType) and isinstance(
       expected_t, ArrayType
     ):
@@ -685,10 +755,16 @@ class _MirLowerer(
     with self._in_module(entry.module_key):
       decl = entry.decl
       ret_tid = self._intern_sema_type(entry.sema_fn.return_type, decl)
-      if entry.is_destructor and entry.dtor_owner_def_id is not None:
-        fn_kind: NormalFunc | TestFunc | DestructorFunc = DestructorFunc(
-          owner=entry.dtor_owner_def_id
-        )
+      coro_yield_tid: TypeId | None = None
+      if entry.is_coroutine:
+        coro_mir_t = self._interner.get(ret_tid)
+        assert isinstance(coro_mir_t, CoroutineType)
+        coro_yield_tid = coro_mir_t.yield_type
+        fn_kind: (
+          NormalFunc | TestFunc | DestructorFunc | CoroutineFunc
+        ) = CoroutineFunc(yield_type=coro_yield_tid)
+      elif entry.is_destructor and entry.dtor_owner_def_id is not None:
+        fn_kind = DestructorFunc(owner=entry.dtor_owner_def_id)
       elif entry.is_test:
         fn_kind = TestFunc()
       else:
@@ -699,8 +775,12 @@ class _MirLowerer(
         kind=fn_kind,
         return_type=ret_tid,
         span=self._span(decl),
+        self_struct=entry.self_struct,
+        param_sema_overrides=entry.param_type_overrides,
+        coroutine_yield_tid=coro_yield_tid,
       )
       if entry.self_struct is not None:
+        # Instance methods receive `self` as a borrow matching mutability.
         self_tid = self._interner.intern(
           BorrowType(
             inner=entry.self_struct.type_id, mutable=entry.self_mutable
@@ -708,27 +788,118 @@ class _MirLowerer(
         )
         fb.add_param("self", self_tid, mutable=False, span=self._span(decl))
 
-      for param, p_sema_t in zip(
+      for param, orig_p_sema_t in zip(
         decl.parameters, entry.sema_fn.param_types, strict=True
       ):
+        # Monomorphized trait-param specializations replace Trait with Struct.
+        p_sema_t = entry.param_type_overrides.get(param.name, orig_p_sema_t)
         p_tid = self._intern_sema_type(p_sema_t, param)
         if param.is_mutable:
           p_tid = self._interner.intern(BorrowType(inner=p_tid, mutable=True))
-        elif self._param_passed_by_borrow(p_tid):
+        elif not entry.is_coroutine and self._param_passed_by_borrow(p_tid):
+          # Coroutines capture immutable parameters by value so frames can
+          # safely outlive the caller's stack frame.
           p_tid = self._interner.intern(BorrowType(inner=p_tid, mutable=False))
         fb.add_param(param.name, p_tid, mutable=False, span=self._span(param))
+
+      if (
+        isinstance(decl, FuncDeclNode)
+        and decl.base_initializers
+        and entry.self_struct is not None
+      ):
+        self._lower_base_initializers(
+          fb, entry.self_struct, decl.base_initializers
+        )
 
       if decl.body is not None:
         self._lower_block_stmts(fb, decl.body.statements)
 
       if not fb.is_terminated():
-        if isinstance(self._interner.get(ret_tid), VoidType):
+        if entry.is_coroutine or isinstance(
+          self._interner.get(ret_tid), VoidType
+        ):
           fb.emit_end_locals_for_scopes(0)
           fb.terminate(ReturnTerm())
         else:
           fb.terminate(UnreachableTerm())
 
       return fb.build()
+
+  def _lower_base_initializers(
+    self,
+    fb: _FunctionBuilder,
+    child_info: _StructInfo,
+    base_calls: list[Any],
+  ) -> None:
+    """Lowers `: Parent1(...), Parent2(...)` base init chains in `__init__`."""
+    self_lid = fb.lookup_local("self")
+    if self_lid is None:
+      return
+    for base_call in base_calls:
+      span = self._span(base_call)
+      parent_sema = self._ctx.get_type(base_call)
+      if not isinstance(parent_sema, SemaStructType):
+        parent_sema = self._ctx.get_type(base_call.callee)
+      if not isinstance(parent_sema, SemaStructType):
+        callee_name = getattr(base_call.callee, "name", None)
+        if isinstance(callee_name, str):
+          for pt in child_info.sema_struct.parent_types:
+            if pt.name == callee_name:
+              parent_sema = pt
+              break
+          if not isinstance(parent_sema, SemaStructType):
+            looked = self._ctx.symbol_table.lookup_type(callee_name)
+            if isinstance(looked, SemaStructType):
+              parent_sema = looked
+      if not isinstance(parent_sema, SemaStructType):
+        raise self._error(
+          "Expected parent struct in base initializer", base_call
+        )
+      parent_init = parent_sema.methods.get("__init__")
+      if parent_init is None:
+        continue
+      init_entry = self._resolve_ancestor_method(
+        child_info, parent_sema, "__init__", parent_init, base_call
+      )
+      init_entry.self_mutable = True
+      init_entry = self._maybe_specialize_trait_param_call(
+        fb, base_call, init_entry
+      )
+      args = self._lower_ordered_call_args(fb, base_call, init_entry, span)
+      void_loc = fb.alloc_local(
+        self._interner.void_id, mutable=True, span=span
+      )
+      self._emit_direct_call(
+        fb,
+        init_entry,
+        (CopyOperand(Lvalue(local=self_lid)), *args),
+        Lvalue(local=void_loc),
+        span,
+      )
+
+  def _lower_init_globals(self, fid: FuncId) -> MirFunction:
+    """Synthesizes `__sapphire_init_globals()` for non-const module globals."""
+    fb = _FunctionBuilder(
+      func_id=fid,
+      name="__sapphire_init_globals",
+      kind=NormalFunc(),
+      return_type=self._interner.void_id,
+      span=MirSpan(file=self._source_file),
+    )
+    for gid, tid, init_expr, mod_key in self._runtime_global_inits:
+      with self._in_module(mod_key), fb.temp_scope():
+        span = self._span(init_expr)
+        op, actual_tid = self._lower_expr(fb, init_expr, expected_tid=tid)
+        op, _ = self._coerce_operand(fb, op, actual_tid, tid, span)
+        fb.emit(
+          AssignStmt(
+            lvalue=Lvalue(local=0, global_id=gid),
+            rvalue=UseRvalue(op),
+            span=span,
+          )
+        )
+    fb.terminate(ReturnTerm())
+    return fb.build()
 
   def lower(self) -> MirProgram:
     reachable = self._compute_reachable_names()

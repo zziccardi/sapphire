@@ -306,6 +306,7 @@ impl TypeDescPool {
         let TypeDefKind::Struct {
             fields,
             destructor,
+            copy_hook,
             parent_destructors,
             ..
         } = &struct_def.kind
@@ -315,6 +316,7 @@ impl TypeDescPool {
         let struct_ty = llvm_mem_type(program, struct_type_id)?;
         let fields_cloned = fields.clone();
         let dtor = *destructor;
+        let copy_fn = *copy_hook;
         let parent_dtors = parent_destructors.clone();
         let mut field_descs = Vec::with_capacity(fields_cloned.len());
         for field in &fields_cloned {
@@ -322,7 +324,24 @@ impl TypeDescPool {
         }
 
         let null = "null".to_string();
-        let retain = if type_needs_rc_retain(program, struct_type_id) {
+        let retain = if let Some(copy_fid) = copy_fn {
+            let name = format!("@sp.td_retain_{struct_type_id}");
+            let func = program.functions.get(copy_fid as usize).ok_or_else(|| {
+                LlvmCodegenError::InvalidMirRef(format!("invalid copy_hook FuncId {copy_fid}"))
+            })?;
+            let sym = func_symbol(func);
+            // Custom `__copy__` produces a fresh owned value (including any
+            // user side effects and nested RC retains); overwrite the CoW copy
+            // slot in place with the returned struct.
+            let _ = writeln!(
+                self.thunks,
+                "define internal void {name}(ptr %p) {{\nentry:\n  \
+                 %copied = call {struct_ty} {sym}(ptr %p)\n  \
+                 store {struct_ty} %copied, ptr %p\n  \
+                 ret void\n}}\n"
+            );
+            name
+        } else if type_needs_rc_retain(program, struct_type_id) {
             let name = format!("@sp.td_retain_{struct_type_id}");
             self.emit_struct_retain_thunk(&name, &struct_ty, &fields_cloned, &field_descs, program);
             name

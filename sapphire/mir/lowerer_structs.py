@@ -28,10 +28,13 @@ from sapphire.parser.ast import (
   StructDeclNode,
   StructInitializerNode,
   TernaryExprNode,
+  TraitDeclNode,
+  TraitMemberNode,
   UnaryOpNode,
 )
 from sapphire.semantics.symbol_table import ModuleSymbol
 from sapphire.semantics.symbol_table import ModuleType as SemaModuleType
+from sapphire.semantics.types import CoroutineType as SemaCoroutineType
 from sapphire.semantics.types import EnumType as SemaEnumType
 from sapphire.semantics.types import StructMethod as SemaStructMethod
 from sapphire.semantics.types import StructType as SemaStructType
@@ -82,6 +85,7 @@ from .schema import (
   StructAggregate,
   StructDef,
   StructType,
+  TraitImplEntry,
   TypeDefId,
   TypeId,
   WeakRefType,
@@ -123,6 +127,7 @@ class _MirStructsLoweringMixin:
     _struct_by_def_id: dict[TypeDefId, _StructInfo]
     _const_global_values: dict[tuple[str, str], ConstValue]
     _func_entries: list[_FuncEntry]
+    _func_by_key: dict[tuple[str, str], _FuncEntry]
 
     def _span(self, node: ASTNode | None) -> MirSpan: ...
     def _error(
@@ -198,6 +203,28 @@ class _MirStructsLoweringMixin:
       sym = self._ctx.symbol_table.lookup(receiver_node.name)
       if isinstance(sym, ModuleSymbol) and sym.file_path:
         return self._module_key_for_defining_module(sym.file_path)
+    return None
+
+  def _resolve_module_func_entry(
+    self, mod_key: str, member_name: str
+  ) -> _FuncEntry | None:
+    """Resolves a module function, following `export { sym as alias }` links."""
+    direct = self._func_by_key.get((mod_key, member_name))
+    if direct is not None:
+      return direct
+    sess = self._sessions.get(mod_key)
+    if sess is None or sess.program.export_block is None:
+      return None
+    for spec in sess.program.export_block.specifiers:
+      if spec.exported_name != member_name:
+        continue
+      if spec.module_prefix is None:
+        return self._func_by_key.get((mod_key, spec.symbol))
+      mod_sym = sess.ctx.symbol_table.lookup(spec.module_prefix)
+      if isinstance(mod_sym, ModuleSymbol) and mod_sym.file_path:
+        target_key = self._module_key_for_defining_module(mod_sym.file_path)
+        if target_key is not None:
+          return self._resolve_module_func_entry(target_key, spec.symbol)
     return None
 
   def _lookup_enum_entry(
@@ -361,6 +388,7 @@ class _MirStructsLoweringMixin:
     copy_hook: FuncId | None = None,
     parent_destructors: tuple[FuncId, ...] | None = None,
     has_diamond_destructor: bool | None = None,
+    traits: tuple[TraitImplEntry, ...] | None = None,
   ) -> None:
     """Rebuilds a `StructDef`/`ProtoDef` entry with updated hook metadata."""
     td = self._type_defs[def_id]
@@ -374,7 +402,7 @@ class _MirStructsLoweringMixin:
           destructor=(
             destructor if destructor is not None else td.kind.destructor
           ),
-          traits=td.kind.traits,
+          traits=traits if traits is not None else td.kind.traits,
         ),
       )
       return
@@ -394,7 +422,7 @@ class _MirStructsLoweringMixin:
           else td.kind.parent_destructors
         ),
         copy_hook=copy_hook if copy_hook is not None else td.kind.copy_hook,
-        traits=td.kind.traits,
+        traits=traits if traits is not None else td.kind.traits,
         has_diamond_destructor=(
           has_diamond_destructor
           if has_diamond_destructor is not None
@@ -432,6 +460,9 @@ class _MirStructsLoweringMixin:
         self_mutable=is_mut_self,
         is_test=False,
         is_destructor=is_dtor,
+        is_coroutine=isinstance(
+          sema_method.method_type.return_type, SemaCoroutineType
+        ),
         dtor_owner_def_id=info.def_id if is_dtor else None,
       )
       self._func_entries.append(entry)
@@ -497,7 +528,7 @@ class _MirStructsLoweringMixin:
         )
 
   def _find_method_owner_module(
-    self, info: _StructInfo, ast_decl: FuncDeclNode
+    self, info: _StructInfo, ast_decl: FuncDeclNode | TraitMemberNode
   ) -> str:
     """Finds the module key that defined *ast_decl* along *info*'s hierarchy."""
     for sess in self._sessions.values():
@@ -505,6 +536,10 @@ class _MirStructsLoweringMixin:
         if isinstance(decl, ImplBlockNode):
           for member in decl.members:
             if member.func_decl is ast_decl:
+              return sess.key
+        elif isinstance(decl, TraitDeclNode):
+          for tmember in decl.members:
+            if tmember is ast_decl:
               return sess.key
     return info.module_key
 
@@ -524,13 +559,13 @@ class _MirStructsLoweringMixin:
   def _resolve_instance_method(
     self, info: _StructInfo, method_name: str, node: ASTNode
   ) -> _FuncEntry:
-    """Returns a method `_FuncEntry`, specializing inherited methods lazily."""
+    """Returns a method `_FuncEntry`, specializing inherited/default methods."""
     existing_fid = info.methods.get(method_name)
     if existing_fid is not None:
       return self._func_entries[existing_fid]
     sema_method = self._lookup_sema_method(info.sema_struct, method_name)
     if sema_method is None or not isinstance(
-      sema_method.ast_decl, FuncDeclNode
+      sema_method.ast_decl, (FuncDeclNode, TraitMemberNode)
     ):
       raise self._error(
         f"Method '{method_name}' not found on struct '{info.mir_name}'", node
@@ -546,6 +581,9 @@ class _MirStructsLoweringMixin:
       self_struct=info,
       self_mutable=sema_method.modifier == "var",
       is_test=False,
+      is_coroutine=isinstance(
+        sema_method.method_type.return_type, SemaCoroutineType
+      ),
     )
     self._func_entries.append(entry)
     info.methods[method_name] = fid
@@ -649,7 +687,9 @@ class _MirStructsLoweringMixin:
     if expr.lit_type == "bool":
       return BoolConst(bool(expr.value))
     if expr.lit_type == "string":
-      return StringConst(str(expr.value))
+      from sapphire.common.string_escapes import decode_sapphire_string
+
+      return StringConst(decode_sapphire_string(str(expr.value)))
     return None
 
   def _try_eval_unary_const(
@@ -715,6 +755,37 @@ class _MirStructsLoweringMixin:
       return self._try_eval_member_const(expr)
     return None
 
+  def _lookup_static_const(
+    self, sema_struct: SemaStructType, member: str, node: ASTNode
+  ) -> tuple[ASTNode, TypeId, str] | None:
+    """Resolves a `static let` on a concrete struct or generic template."""
+    mod_key = self._module_key_for_defining_module(sema_struct.defining_module)
+    for key in (mod_key, self._current_module_key, ""):
+      if key is not None and (key, sema_struct.name) in self._struct_by_key:
+        info = self._struct_by_key[(key, sema_struct.name)]
+        return info.static_const_exprs.get(member)
+    # Generic struct templates are not instantiated into `_struct_by_key`, so
+    # resolve their `static let` field directly from the defining module AST.
+    target_mod = mod_key if mod_key is not None else self._current_module_key
+    sess = self._sessions.get(target_mod)
+    if sess is None:
+      return None
+    for stmt in sess.program.declarations:
+      if not isinstance(stmt, StructDeclNode) or stmt.name != sema_struct.name:
+        continue
+      for fnode in stmt.fields:
+        if (
+          fnode.is_static
+          and fnode.name == member
+          and fnode.default_expr is not None
+        ):
+          sfield = sema_struct.static_fields.get(member)
+          sema_t = sfield.field_type if sfield is not None else None
+          with self._in_module(target_mod):
+            tid = self._intern_sema_type(sema_t, fnode)
+          return fnode.default_expr, tid, target_mod
+    return None
+
   def _try_eval_member_const(self, expr: MemberAccessNode) -> ConstValue | None:
     recv_t = self._ctx.get_type(expr.receiver)
     if isinstance(recv_t, SemaEnumType):
@@ -722,8 +793,7 @@ class _MirStructsLoweringMixin:
       if entry is not None and expr.member in entry[1]:
         return EnumVariantConst(def_id=entry[0], variant=expr.member)
     if isinstance(recv_t, SemaStructType):
-      info = self._lookup_struct_info(recv_t, expr)
-      sc = info.static_const_exprs.get(expr.member)
+      sc = self._lookup_static_const(recv_t, expr.member, expr)
       if sc is not None:
         sc_expr, sc_tid, sc_mod = sc
         with self._in_module(sc_mod):

@@ -154,6 +154,19 @@ class _MirStmtLoweringMixin:
     def _lower_guard(
       self, fb: _FunctionBuilder, stmt: GuardStmtNode
     ) -> None: ...
+    def _lower_coroutine_yield(
+      self, fb: _FunctionBuilder, stmt: YieldNode
+    ) -> None: ...
+    def _zero_const_for_type(self, tid: TypeId, node: ASTNode) -> Operand: ...
+    def _emit_intrinsic_call(
+      self,
+      fb: _FunctionBuilder,
+      intrinsic_name: str,
+      args: tuple[Operand, ...],
+      ret_tid: TypeId,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
     def _lower_expr(
       self,
       fb: _FunctionBuilder,
@@ -366,9 +379,12 @@ class _MirStmtLoweringMixin:
       evaluated: list[tuple[str, TypeId, Operand]] = []
       for idx, name in enumerate(decl.names):
         tid = self._resolve_var_binding_type(decl, idx, name)
-        expr = decl.exprs[idx]
-        op, actual_tid = self._lower_expr(fb, expr, expected_tid=tid)
-        op, _ = self._coerce_operand(fb, op, actual_tid, tid, span)
+        if idx < len(decl.exprs):
+          expr = decl.exprs[idx]
+          op, actual_tid = self._lower_expr(fb, expr, expected_tid=tid)
+          op, _ = self._coerce_operand(fb, op, actual_tid, tid, span)
+        else:
+          op = self._zero_const_for_type(tid, decl)
         evaluated.append((name, tid, op))
 
       for name, tid, op in evaluated:
@@ -475,9 +491,7 @@ class _MirStmtLoweringMixin:
         )
         fb.start_temp_local(tmp)
         fb.emit(
-          AssignStmt(
-            lvalue=Lvalue(local=tmp), rvalue=UseRvalue(op), span=span
-          )
+          AssignStmt(lvalue=Lvalue(local=tmp), rvalue=UseRvalue(op), span=span)
         )
         op = MoveOperand(Lvalue(local=tmp))
       fb.emit(AssignStmt(lvalue=lv, rvalue=UseRvalue(op), span=span))
@@ -486,13 +500,9 @@ class _MirStmtLoweringMixin:
     if stmt.op == "+=" and isinstance(
       self._interner.get(target_tid), StringType
     ):
-      rhs_op, rhs_tid = self._lower_expr(
-        fb, rhs_expr, expected_tid=target_tid
-      )
+      rhs_op, rhs_tid = self._lower_expr(fb, rhs_expr, expected_tid=target_tid)
       rhs_op, _ = self._coerce_operand(fb, rhs_op, rhs_tid, target_tid, span)
-      joined_op, _ = self._emit_string_concat(
-        fb, CopyOperand(lv), rhs_op, span
-      )
+      joined_op, _ = self._emit_string_concat(fb, CopyOperand(lv), rhs_op, span)
       fb.emit(AssignStmt(lvalue=lv, rvalue=UseRvalue(joined_op), span=span))
       return
 
@@ -616,9 +626,11 @@ class _MirStmtLoweringMixin:
 
   def _lower_yield(self, fb: _FunctionBuilder, stmt: YieldNode) -> None:
     if not fb.match_stack:
+      if fb.coroutine_yield_tid is not None:
+        self._lower_coroutine_yield(fb, stmt)
+        return
       raise self._error(
-        "Coroutine 'yield' is scheduled for Phase 6B; only match-block "
-        "'yield' is supported in Phase 1",
+        "Coroutine 'yield' is only valid inside a Coroutine function",
         stmt,
       )
     span = self._span(stmt)
@@ -887,22 +899,80 @@ class _MirStmtLoweringMixin:
     )
     return check_bb
 
+  def _lower_range_call(
+    self,
+    fb: _FunctionBuilder,
+    call: CallNode,
+    dest_lvalue: Lvalue | None,
+    span: MirSpan,
+  ) -> tuple[Operand, TypeId]:
+    """Lowers standalone `range(...)` into `@intrinsic(Range.init)`."""
+    from .schema import RangeType
+
+    int_id = self._interner.int_id
+    rng_tid = self._interner.intern(RangeType())
+    start_e, stop_e, step_e = self._parse_range_args(call)
+    start_op, _ = self._lower_expr(fb, start_e, expected_tid=int_id)
+    stop_op, _ = self._lower_expr(fb, stop_e, expected_tid=int_id)
+    step_op, _ = self._lower_expr(fb, step_e, expected_tid=int_id)
+    return self._emit_intrinsic_call(
+      fb, "Range.init", (start_op, stop_op, step_op), rng_tid, dest_lvalue, span
+    )
+
+  def _lower_for_range_bounds(
+    self,
+    fb: _FunctionBuilder,
+    iterable: ASTNode,
+    is_direct_range: bool,
+    span: MirSpan,
+  ) -> tuple[Operand, Operand, Operand]:
+    """Lowers `range(...)` or a `Range` value into `(start, stop, step)`."""
+    int_id = self._interner.int_id
+    with fb.temp_scope():
+      if is_direct_range:
+        assert isinstance(iterable, CallNode)
+        start_e, stop_e, step_e = self._parse_range_args(iterable)
+        start_op, _ = self._lower_expr(fb, start_e, expected_tid=int_id)
+        stop_op, _ = self._lower_expr(fb, stop_e, expected_tid=int_id)
+        step_op, _ = self._lower_expr(fb, step_e, expected_tid=int_id)
+        return start_op, stop_op, step_op
+      rng_op, rng_tid = self._lower_expr(fb, iterable)
+      rng_loc = fb.alloc_local(rng_tid, mutable=False, span=span)
+      fb.emit(
+        AssignStmt(
+          lvalue=Lvalue(local=rng_loc), rvalue=UseRvalue(rng_op), span=span
+        )
+      )
+      rng_copy = CopyOperand(Lvalue(local=rng_loc))
+      start_op, _ = self._emit_intrinsic_call(
+        fb, "Range.start", (rng_copy,), int_id, None, span
+      )
+      stop_op, _ = self._emit_intrinsic_call(
+        fb, "Range.stop", (rng_copy,), int_id, None, span
+      )
+      step_op, _ = self._emit_intrinsic_call(
+        fb, "Range.step", (rng_copy,), int_id, None, span
+      )
+      return start_op, stop_op, step_op
+
   def _lower_for(self, fb: _FunctionBuilder, stmt: ForNode) -> None:
-    if not (
+    span = self._span(stmt)
+    int_id = self._interner.int_id
+    is_direct_range = (
       isinstance(stmt.iterable, CallNode)
       and isinstance(stmt.iterable.callee, IdentifierNode)
       and stmt.iterable.callee.name == "range"
-    ):
+    )
+    iter_sema = self._ctx.get_type(stmt.iterable)
+    from sapphire.semantics.types import RangeType as SemaRangeType
+
+    if not is_direct_range and not isinstance(iter_sema, SemaRangeType):
       self._lower_for_collection(fb, stmt)
       return
-    span = self._span(stmt)
-    int_id = self._interner.int_id
 
-    start_e, stop_e, step_e = self._parse_range_args(stmt.iterable)
-    with fb.temp_scope():
-      start_op, _ = self._lower_expr(fb, start_e, expected_tid=int_id)
-      stop_op, _ = self._lower_expr(fb, stop_e, expected_tid=int_id)
-      step_op, _ = self._lower_expr(fb, step_e, expected_tid=int_id)
+    start_op, stop_op, step_op = self._lower_for_range_bounds(
+      fb, stmt.iterable, is_direct_range, span
+    )
 
     cur_loc = fb.alloc_local(int_id, mutable=True, span=span)
     stop_loc = fb.alloc_local(int_id, mutable=False, span=span)

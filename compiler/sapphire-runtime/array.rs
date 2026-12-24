@@ -465,6 +465,28 @@ pub unsafe extern "C" fn sp_array_set_checked(
     }
 }
 
+/// Bounds-checks `index` (panicking if OOB) and returns a read-only pointer to
+/// element `index` without triggering `CoW` cloning or copying the element.
+///
+/// # Safety
+/// `arr` must point to a live `SpArrayHeader`.
+#[no_mangle]
+pub unsafe extern "C" fn sp_array_elem_ptr_const(
+    arr: *const SpArrayHeader,
+    index: i64,
+) -> *const u8 {
+    assert!(!arr.is_null(), "sp_array_elem_ptr_const: null array");
+    // SAFETY: `arr` is a live `SpArrayHeader`.
+    unsafe {
+        let hdr = &*arr;
+        let len = u64_to_usize(hdr.len);
+        let Some(pos) = checked_index(index, len) else {
+            panic_with_str(&format!("Array index out of bounds: {index} (size {len})"));
+        };
+        elem_ptr_const(hdr, pos)
+    }
+}
+
 /// Ensures `*arr_slot` is unique, bounds-checks `index` (panicking if OOB),
 /// and returns a mutable pointer to element `index` for in-place mutation.
 ///

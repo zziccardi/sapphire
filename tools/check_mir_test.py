@@ -17,7 +17,9 @@ class CheckMirTest(unittest.TestCase):
     with tempfile.TemporaryDirectory() as tmp:
       compiler_dir = Path(tmp) / "compiler"
       compiler_dir.mkdir()
-      (compiler_dir / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+      (compiler_dir / "Cargo.toml").write_text(
+        "[workspace]\n", encoding="utf-8"
+      )
 
       with patch.object(
         check_mir.shutil, "which", return_value="/usr/bin/cargo"
@@ -38,6 +40,15 @@ class CheckMirTest(unittest.TestCase):
       self.assertIn("Rust native/runtime build (cargo build)", names)
       self.assertIn("Rust workspace tests (cargo test)", names)
       self.assertIn("Differential parity (--fixture maps_test.sp)", names)
+      # Fail-fast order: ruff and code_quality_test must precede pyright.
+      self.assertLess(
+        names.index("Python lint (ruff)"),
+        names.index("Code quality guardrails"),
+      )
+      self.assertLess(
+        names.index("Code quality guardrails"),
+        names.index("Python typecheck (pyright)"),
+      )
       parity_cmd = steps[-1].cmd
       self.assertIn("--fixture", parity_cmd)
       self.assertIn("maps_test.sp", parity_cmd)
@@ -51,9 +62,10 @@ class CheckMirTest(unittest.TestCase):
       self.assertIn("--dump-ll", parity_cmd)
 
       skipped = check_mir.build_steps(
-        phase=3, skip_rust=True, repo_root=tmp
+        phase=3, skip_rust=True, skip_pyright=True, repo_root=tmp
       )
       self.assertFalse(any(s.name.startswith("Rust ") for s in skipped))
+      self.assertNotIn("Python typecheck (pyright)", [s.name for s in skipped])
       self.assertIn("--phase", skipped[-1].cmd)
       self.assertIn("3", skipped[-1].cmd)
 
@@ -67,7 +79,14 @@ class CheckMirTest(unittest.TestCase):
     with_e2e = check_mir.discover_mir_test_modules(include_e2e=True)
     self.assertIn("testing.e2e.native_e2e_test", with_e2e)
     self.assertIn("testing.e2e.panic_parity_test", with_e2e)
+    self.assertIn("testing.e2e.fuzz_diff_test", with_e2e)
     self.assertIn("testing.perf.bench_transpilers_test", with_e2e)
+
+    scoped = check_mir.discover_mir_test_modules(include_e2e=True, phase=6)
+    self.assertNotIn("testing.e2e.native_e2e_test", scoped)
+    self.assertIn("testing.e2e.native_e2e_test.NativePhase6E2ETest", scoped)
+    self.assertIn("testing.e2e.native_e2e_test.NativeRunnerHelpersTest", scoped)
+    self.assertIn("testing.e2e.fuzz_diff_test", scoped)
 
   def test_run_steps_stops_on_first_failure(self) -> None:
     calls: list[list[str]] = []
@@ -114,7 +133,7 @@ class CheckMirTest(unittest.TestCase):
   def test_main_routes_coverage_diff_and_normal_modes(self) -> None:
     steps = [check_mir.MirStep("ok", ["true"], ".")]
     with (
-      patch.object(check_mir, "build_steps", return_value=steps),
+      patch.object(check_mir, "build_steps", return_value=steps) as mock_build,
       patch.object(check_mir, "run_steps", return_value=0),
       patch.object(
         check_mir, "discover_mir_test_modules", return_value=["m1"]
@@ -126,7 +145,8 @@ class CheckMirTest(unittest.TestCase):
         check_mir, "run_parallel_diff_coverage", return_value=0
       ) as mock_cov,
     ):
-      self.assertEqual(check_mir.main(["--phase", "4"]), 0)
+      self.assertEqual(check_mir.main(["--phase", "4", "--skip-pyright"]), 0)
+      self.assertTrue(mock_build.call_args.kwargs["skip_pyright"])
       mock_discover.assert_called_with(include_e2e=False)
       mock_par.assert_called_once()
       mock_cov.assert_not_called()
@@ -134,8 +154,23 @@ class CheckMirTest(unittest.TestCase):
       self.assertEqual(
         check_mir.main(["--phase", "4", "--coverage-diff", "--base", "main"]), 0
       )
-      mock_discover.assert_called_with(include_e2e=True)
+      mock_discover.assert_called_with(include_e2e=True, phase=4)
       mock_cov.assert_called_once_with(["m1"], base_ref="main", jobs=None)
+
+      self.assertEqual(
+        check_mir.main(
+          [
+            "--phase",
+            "4",
+            "--coverage-diff",
+            "--full-e2e-coverage",
+            "--base",
+            "main",
+          ]
+        ),
+        0,
+      )
+      mock_discover.assert_called_with(include_e2e=True, phase=None)
 
     with (
       patch.object(check_mir, "build_steps", return_value=steps),
@@ -147,6 +182,8 @@ class CheckMirTest(unittest.TestCase):
     help_text = " ".join(check_mir._build_arg_parser().format_help().split())
     self.assertIn("--coverage-diff", help_text)
     self.assertIn(">=95% diff coverage.", help_text)
+    self.assertIn("--skip-pyright", help_text)
+    self.assertIn("--full-e2e-coverage", help_text)
 
   def test_tool_resolution_and_error_paths(self) -> None:
     with tempfile.TemporaryDirectory() as tmp:
@@ -181,9 +218,7 @@ class CheckMirTest(unittest.TestCase):
       return_value=subprocess.CompletedProcess(["bad"], 1, "", "err"),
     ):
       self.assertEqual(check_mir.run_parallel_mir_tests(["m1"], jobs=1), 1)
-      self.assertEqual(
-        check_mir.run_parallel_diff_coverage(["m1"], jobs=1), 1
-      )
+      self.assertEqual(check_mir.run_parallel_diff_coverage(["m1"], jobs=1), 1)
 
     # Shard succeeds -> coverage combine fails -> returns combine exit code.
     def fake_combine_fail(
@@ -198,9 +233,7 @@ class CheckMirTest(unittest.TestCase):
     with patch.object(
       check_mir.subprocess, "run", side_effect=fake_combine_fail
     ):
-      self.assertEqual(
-        check_mir.run_parallel_diff_coverage(["m1"], jobs=1), 2
-      )
+      self.assertEqual(check_mir.run_parallel_diff_coverage(["m1"], jobs=1), 2)
 
     # Shard + combine succeed -> diff_coverage fails -> returns exit code 1.
     def fake_diff_fail(
@@ -212,12 +245,8 @@ class CheckMirTest(unittest.TestCase):
         Path(env["COVERAGE_FILE"]).write_text("shard", encoding="utf-8")
       return subprocess.CompletedProcess(cmd, 0, "", "")
 
-    with patch.object(
-      check_mir.subprocess, "run", side_effect=fake_diff_fail
-    ):
-      self.assertEqual(
-        check_mir.run_parallel_diff_coverage(["m1"], jobs=1), 1
-      )
+    with patch.object(check_mir.subprocess, "run", side_effect=fake_diff_fail):
+      self.assertEqual(check_mir.run_parallel_diff_coverage(["m1"], jobs=1), 1)
 
 
 if __name__ == "__main__":

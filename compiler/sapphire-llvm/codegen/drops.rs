@@ -47,7 +47,8 @@ fn has_interior_mutability_inner(
                 .iter()
                 .any(|field| has_interior_mutability_inner(program, field.type_id, visiting))
         }
-        MirType::Ref { .. }
+        MirType::Borrow { mutable: true, .. }
+        | MirType::Ref { .. }
         | MirType::SharedRef { .. }
         | MirType::WeakRef { .. }
         | MirType::Function { .. }

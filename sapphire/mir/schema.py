@@ -86,6 +86,7 @@ KNOWN_INTRINSICS: frozenset[str] = frozenset(
     "Array.pop",
     "Array.get",
     "Array.get_checked",
+    "Array.elem_ptr",
     "Array.elem_ptr_mut",
     "Array.get_ptr_mut",
     "Array.set",
@@ -140,6 +141,10 @@ KNOWN_INTRINSICS: frozenset[str] = frozenset(
     "ProtoGetField",
     "ProtoSetField",
     "ProtoGetParent",
+    # Coroutines
+    "Coroutine.step",
+    "Coroutine.is_done",
+    "Coroutine.reset",
     # Standard library
     "StdMath.abs",
     "StdMath.min",
@@ -163,6 +168,10 @@ KNOWN_INTRINSICS: frozenset[str] = frozenset(
     "StdUtf8.size",
     "StdUtf8.offset",
     "StdUtf8.sub",
+    "Range.init",
+    "Range.start",
+    "Range.stop",
+    "Range.step",
     "StdTesting.fail",
   }
 )

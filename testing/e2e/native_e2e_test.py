@@ -266,6 +266,59 @@ PHASE_5_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
   ),
 ]
 
+# Phase 6 unlocked E2E fixtures: closed-world traits (6A) and stackless
+# coroutines + remaining full-suite parity (6B).
+PHASE_6_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
+  ("traits_polymorphism_test.sp", None),
+  ("generics_traits_and_modules_test.sp", None),
+  ("inheritance_test.sp", None),
+  ("cross_module_test.sp", None),
+  ("prototypes_test.sp", None),
+  ("heap_smart_refs_test.sp", None),
+  ("feature_interactions_test.sp", None),
+  ("functions_and_returns_test.sp", None),
+  ("match_expressions_test.sp", None),
+  ("recursion_test.sp", None),
+  ("structs_and_methods_test.sp", None),
+  ("var_params_test.sp", None),
+  ("export_var_struct_test.sp", None),
+  # Phase 6B: stackless coroutine state machines & remaining parity fixtures
+  ("coroutines_test.sp", None),
+  ("coroutines_advanced_test.sp", None),
+  ("real_world_patterns_test.sp", None),
+  ("ergonomics_safety_test.sp", None),
+  ("negative_runtime_test.sp", None),
+  ("raii_inheritance_and_control_flow_test.sp", None),
+  ("strings_parsing_and_escapes_test.sp", None),
+  ("cross_module_generics_test.sp", None),
+  ("codegen_parity_test.sp", None),
+  # Excludes `test_indexed_and_multi_raii_reassignment` where native runs
+  # `[GuardedRes]` element `__del__` on scope exit (7, matching test comment)
+  # while legacy Python/Lua skip array-element teardown (5).
+  (
+    "non_lifted_expr_parity_test.sp",
+    {
+      "test_lambda_ternary_and_coalesce",
+      "test_lambda_optional_member_and_calls",
+      "test_lambda_casts_and_nested_opt_eq",
+      "test_lambda_reordered_ctors_inits_and_refs",
+      "test_lambda_clone_with_initializer_and_arena",
+      "test_liftable_defaults_and_reordered_base_init",
+      "test_impl_instance_and_static_coroutines",
+    },
+  ),
+  # Excludes `test_structural_eq_short_circuit_ternary_and_multivar` where
+  # native uses structural equality on value structs (`Pair { 3, 4 } == Pair { 3, 4 }`)
+  # while legacy Python/Lua compare plain structs by host object identity.
+  (
+    "numerics_operators_and_casts_test.sp",
+    {
+      "test_negative_div_mod_float_compound_and_casts",
+      "test_match_lifting_guards_writebacks_and_nested_optionals",
+    },
+  ),
+]
+
 
 def resolve_native_jobs(jobs: int | None = None) -> int:
   """Resolves parallel worker count for native E2E Clang builds."""
@@ -671,6 +724,17 @@ class NativePhase5E2ETest(unittest.TestCase):
 
   def test_phase_5_e2e_fixtures_match_expectations_at_o0_and_o2(self) -> None:
     _assert_fixtures_match(self, self.native_bin, PHASE_5_E2E_FIXTURES)
+
+
+class NativePhase6E2ETest(unittest.TestCase):
+  native_bin: str = ""
+
+  @classmethod
+  def setUpClass(cls) -> None:
+    cls.native_bin = resolve_native_binary(repo_root=_REPO_ROOT)
+
+  def test_phase_6_e2e_fixtures_match_expectations_at_o0_and_o2(self) -> None:
+    _assert_fixtures_match(self, self.native_bin, PHASE_6_E2E_FIXTURES)
 
 
 class NativeRunnerHelpersTest(unittest.TestCase):

@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
-_LATEST_PHASE = 5
+_LATEST_PHASE = 6
 
 
 @dataclass(slots=True)
@@ -47,8 +47,9 @@ def discover_mir_test_modules(
   repo_root: str = _REPO_ROOT,
   *,
   include_e2e: bool = False,
+  phase: int | None = None,
 ) -> list[str]:
-  """Discovers focused MIR/tooling Python unittest module dotted paths."""
+  """Discovers focused MIR/tooling Python unittest module or class targets."""
   root = Path(repo_root)
   modules: list[str] = []
   mir_dir = root / "sapphire" / "mir"
@@ -61,9 +62,18 @@ def discover_mir_test_modules(
     if (root / rel).is_file():
       modules.append(extra)
   if include_e2e:
+    native_e2e = root / "testing" / "e2e" / "native_e2e_test.py"
+    if native_e2e.is_file():
+      # Scope to the requested phase's TestCase so `--coverage-diff` does not
+      # re-compile all 6 phases (~361 binaries) inside a single coverage shard.
+      if phase is not None and 1 <= phase <= _LATEST_PHASE:
+        modules.append(f"testing.e2e.native_e2e_test.NativePhase{phase}E2ETest")
+        modules.append("testing.e2e.native_e2e_test.NativeRunnerHelpersTest")
+      else:
+        modules.append("testing.e2e.native_e2e_test")
     for extra in (
-      "testing.e2e.native_e2e_test",
       "testing.e2e.panic_parity_test",
+      "testing.e2e.fuzz_diff_test",
       "testing.perf.bench_transpilers_test",
     ):
       rel = Path(*extra.split(".")).with_suffix(".py")
@@ -163,12 +173,15 @@ def build_steps(
   asan: bool = False,
   dump_ll: bool = False,
   skip_rust: bool = False,
+  skip_pyright: bool = False,
   repo_root: str = _REPO_ROOT,
 ) -> list[MirStep]:
   """Builds the ordered MIR/native inner-loop verification steps."""
   steps: list[MirStep] = []
   if not skip_rust:
     steps.extend(_build_rust_steps(repo_root))
+  # Run fast Python static/LOC checks before pyright (~35-60s) so formatting
+  # or function-length violations fail in seconds rather than after typecheck.
   steps.extend(
     [
       MirStep(
@@ -177,26 +190,31 @@ def build_steps(
         repo_root,
       ),
       MirStep(
-        "Python typecheck (pyright)",
-        [_resolve_tool("pyright")],
-        repo_root,
-      ),
-      MirStep(
         "Code quality guardrails",
         [sys.executable, "-m", "unittest", "tools.code_quality_test"],
         repo_root,
       ),
-      _build_parity_step(
-        repo_root,
-        phase=phase,
-        fixture=fixture,
-        func=func,
-        opt=opt,
-        jobs=jobs,
-        asan=asan,
-        dump_ll=dump_ll,
-      ),
     ]
+  )
+  if not skip_pyright:
+    steps.append(
+      MirStep(
+        "Python typecheck (pyright)",
+        [_resolve_tool("pyright")],
+        repo_root,
+      )
+    )
+  steps.append(
+    _build_parity_step(
+      repo_root,
+      phase=phase,
+      fixture=fixture,
+      func=func,
+      opt=opt,
+      jobs=jobs,
+      asan=asan,
+      dump_ll=dump_ll,
+    )
   )
   return steps
 
@@ -427,9 +445,19 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     help="Skip Rust fmt/clippy/build/test steps.",
   )
   parser.add_argument(
+    "--skip-pyright",
+    action="store_true",
+    help="Skip pyright for rapid inner-loop retries (run full check pre-PR).",
+  )
+  parser.add_argument(
     "--coverage-diff",
     action="store_true",
     help="Run targeted parallel coverage and enforce >=95%% diff coverage.",
+  )
+  parser.add_argument(
+    "--full-e2e-coverage",
+    action="store_true",
+    help="Run all native_e2e_test phases during `--coverage-diff`.",
   )
   parser.add_argument(
     "--base",
@@ -450,12 +478,14 @@ def main(argv: list[str] | None = None) -> int:
     asan=args.asan,
     dump_ll=args.dump_ll,
     skip_rust=args.skip_rust,
+    skip_pyright=args.skip_pyright,
   )
   rc = run_steps(steps)
   if rc != 0:
     return rc
   if args.coverage_diff:
-    modules = discover_mir_test_modules(include_e2e=True)
+    cov_phase = None if args.full_e2e_coverage else args.phase
+    modules = discover_mir_test_modules(include_e2e=True, phase=cov_phase)
     return run_parallel_diff_coverage(
       modules, base_ref=args.base, jobs=args.jobs
     )

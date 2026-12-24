@@ -13,6 +13,7 @@ from sapphire.parser.ast import (
   ASTNode,
   BlockNode,
   EllipsisPatternNode,
+  IdentifierNode,
   LiteralNode,
   MatchCaseNode,
   MatchExprNode,
@@ -108,15 +109,33 @@ class _MirMatchLoweringMixin:
       dest_lvalues: list[Lvalue] | None,
       dest_type_ids: list[TypeId] | None,
     ) -> None: ...
+    def _emit_value_eq(
+      self,
+      fb: _FunctionBuilder,
+      lhs_op: Operand,
+      rhs_op: Operand,
+      tid: TypeId,
+      *,
+      want_eq: bool,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
 
-  def _eval_switch_pattern_value(self, pat: ASTNode) -> int:
+  def _eval_switch_pattern_value(
+    self, pat: ASTNode, subj_enum_def: TypeDefId | None = None
+  ) -> int:
     if isinstance(pat, LiteralNode):
       if pat.lit_type == "int":
         return int(pat.value)
       if pat.lit_type == "bool":
         return 1 if pat.value else 0
     if isinstance(pat, UnaryOpNode) and pat.op == "-":
-      return -self._eval_switch_pattern_value(pat.expr)
+      return -self._eval_switch_pattern_value(pat.expr, subj_enum_def)
+    if isinstance(pat, IdentifierNode) and subj_enum_def is not None:
+      td = self._type_defs[subj_enum_def]
+      if isinstance(td.kind, EnumDef):
+        for variant in td.kind.variants:
+          if variant.name == pat.name and isinstance(variant.value, IntConst):
+            return variant.value.value
     if isinstance(pat, MemberAccessNode):
       recv_t = self._ctx.get_type(pat.receiver)
       enum_entry = None
@@ -224,6 +243,78 @@ class _MirMatchLoweringMixin:
     )
     fb.pop_scope()
 
+  def _lower_eq_match_scoped(
+    self,
+    fb: _FunctionBuilder,
+    node: MatchExprNode,
+    subj_op: Operand,
+    subj_tid: TypeId,
+    span: MirSpan,
+    *,
+    dest_lvalues: list[Lvalue] | None,
+    dest_type_ids: list[TypeId] | None,
+  ) -> None:
+    """Lowers `match` on structural/optional/float subjects via `==` chains."""
+    fb.push_scope()
+    subj_needs_drop = self._type_needs_drop(subj_tid)
+    subj_loc = fb.alloc_local(
+      subj_tid, mutable=False, needs_drop=subj_needs_drop, span=span
+    )
+    if subj_needs_drop:
+      fb.start_owned_local(subj_loc)
+    fb.emit(
+      AssignStmt(
+        lvalue=Lvalue(local=subj_loc), rvalue=UseRvalue(subj_op), span=span
+      )
+    )
+
+    merge_bb = fb.new_block()
+    arm_blocks: list[tuple[MatchCaseNode, BlockId]] = []
+    wildcard_bb: BlockId | None = None
+    for case in node.cases:
+      arm_bb = fb.new_block()
+      arm_blocks.append((case, arm_bb))
+      if any(isinstance(p, EllipsisPatternNode) for p in case.patterns):
+        if wildcard_bb is None:
+          wildcard_bb = arm_bb
+        continue
+      for pat in case.patterns:
+        pat_span = self._span(pat)
+        with fb.temp_scope():
+          pat_op, pat_tid = self._lower_expr(fb, pat, expected_tid=subj_tid)
+          pat_op, _ = self._coerce_operand(
+            fb, pat_op, pat_tid, subj_tid, pat_span
+          )
+          eq_op, _ = self._emit_value_eq(
+            fb,
+            CopyOperand(Lvalue(local=subj_loc)),
+            pat_op,
+            subj_tid,
+            want_eq=True,
+            span=pat_span,
+          )
+        next_bb = fb.new_block()
+        fb.terminate(
+          SwitchTerm(
+            value=eq_op,
+            targets=(SwitchTarget(value=1, target=arm_bb),),
+            otherwise=next_bb,
+          )
+        )
+        fb.switch_to(next_bb)
+
+    if wildcard_bb is not None:
+      fb.terminate(GotoTerm(target=wildcard_bb))
+    elif self._ctx.is_exhaustive_match(node):
+      fb.terminate(UnreachableTerm())
+    else:
+      fb.terminate(PanicTerm(message="non-exhaustive match", span=span))
+
+    self._lower_match_arms_and_merge(
+      fb, arm_blocks, merge_bb, dest_lvalues, dest_type_ids
+    )
+    fb.pop_scope()
+
   def _lower_match_arms_and_merge(
     self,
     fb: _FunctionBuilder,
@@ -288,11 +379,18 @@ class _MirMatchLoweringMixin:
       subj_op, subj_tid = self._lower_expr(fb, node.subject)
     subj_t = self._interner.get(subj_tid)
     if not isinstance(subj_t, (IntType, BoolType, EnumType)):
-      raise self._error(
-        f"Match subject type '{subj_t}' is not supported in Phase 4A",
-        node.subject,
+      self._lower_eq_match_scoped(
+        fb,
+        node,
+        subj_op,
+        subj_tid,
+        span,
+        dest_lvalues=dest_lvalues,
+        dest_type_ids=dest_type_ids,
       )
+      return
 
+    subj_enum_def = subj_t.def_id if isinstance(subj_t, EnumType) else None
     merge_bb = fb.new_block()
     arm_blocks: list[tuple[MatchCaseNode, BlockId]] = []
     targets: list[SwitchTarget] = []
@@ -306,7 +404,7 @@ class _MirMatchLoweringMixin:
           wildcard_bb = arm_bb
       else:
         for pat in case.patterns:
-          val = self._eval_switch_pattern_value(pat)
+          val = self._eval_switch_pattern_value(pat, subj_enum_def)
           targets.append(SwitchTarget(value=val, target=arm_bb))
 
     # Exhaustive matches without `...` terminate fallback with `unreachable;`

@@ -391,17 +391,6 @@ class MirLowererScalarsTest(unittest.TestCase):
     self.assertIn("unreachable;", text)
 
   def test_unsupported_construct_raises_lowering_error(self) -> None:
-    unsupported_cases = [
-      "trait Speak { func say(): int; }\n"
-      "func f(s: Speak): int { return s.say(); }\n",
-      "func f(x: float): int { return match x { ... -> 1, }; }\n",
-      "func gen(): Coroutine<int> { yield 1; }\n",
-    ]
-    for src in unsupported_cases:
-      with self.subTest(src=src.strip()):
-        with self.assertRaises(MirLoweringError):
-          lower_source(src)
-
     with self.assertRaises(MirLoweringError):
       lower_source("func f() { return; }\n", only_functions={"nonexistent"})
     with self.assertRaises(SemanticError):

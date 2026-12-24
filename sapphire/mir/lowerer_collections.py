@@ -25,7 +25,10 @@ from sapphire.parser.ast import (
   ASTNode,
   CallNode,
   IndexExprNode,
+  MemberAccessNode,
 )
+from sapphire.semantics.types import ArrayType as SemaArrayType
+from sapphire.semantics.types import MapType as SemaMapType
 from sapphire.semantics.types import Type as SemaType
 
 from .lowerer_state import MirLoweringError, _FunctionBuilder, _TypeInterner
@@ -144,6 +147,16 @@ class _MirCollectionsLoweringMixin:
       bound: dict[str, ASTNode],
       recv_lv: Lvalue,
       ret_tid: TypeId,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_map_method_on_lvalue(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      method: str,
+      recv_lv: Lvalue,
+      recv_tid: TypeId,
       dest_lvalue: Lvalue | None,
       span: MirSpan,
     ) -> tuple[Operand, TypeId]: ...
@@ -302,6 +315,52 @@ class _MirCollectionsLoweringMixin:
       )
 
     raise self._error(f"Indexing type '{base_t}' is not supported", expr)
+
+  def _try_resolve_const_index_lvalue(
+    self, fb: _FunctionBuilder, expr: IndexExprNode
+  ) -> tuple[Lvalue, TypeId] | None:
+    """Resolves read-only `arr[idx]` in place for `[T; N]` and `[T]`."""
+    base = self._try_resolve_lvalue(fb, expr.array)
+    if base is None:
+      return None
+    base_lv, base_tid = self._unwrap_smart_ref_lvalue(*base)
+    base_t = self._interner.get(base_tid)
+    span = self._span(expr)
+    if isinstance(base_t, FixedArrayType):
+      idx_loc = self._lower_index_to_local(fb, expr.index, span)
+      return (
+        Lvalue(
+          local=base_lv.local,
+          projections=(*base_lv.projections, IndexProj(local=idx_loc)),
+          global_id=base_lv.global_id,
+        ),
+        base_t.elem,
+      )
+    if isinstance(base_t, ArrayType):
+      # Borrow the element pointer directly so `arr[i].field` on move-only
+      # RAII structs never copies or double-drops the element.
+      idx_op, idx_tid = self._lower_expr(
+        fb, expr.index, expected_tid=self._interner.int_id
+      )
+      idx_op, _ = self._coerce_operand(
+        fb, idx_op, idx_tid, self._interner.int_id, span
+      )
+      borrow_tid = self._interner.intern(
+        BorrowType(inner=base_t.elem, mutable=False)
+      )
+      ptr_loc = fb.alloc_local(
+        borrow_tid, mutable=False, is_borrowed_local=True, span=span
+      )
+      self._emit_intrinsic_call(
+        fb,
+        "Array.elem_ptr",
+        (BorrowOperand(base_lv), idx_op),
+        borrow_tid,
+        Lvalue(local=ptr_loc),
+        span,
+      )
+      return Lvalue(local=ptr_loc, projections=(DerefProj(),)), base_t.elem
+    return None
 
   def _resolve_index_mut_lvalue(
     self, fb: _FunctionBuilder, expr: IndexExprNode
@@ -777,4 +836,55 @@ class _MirCollectionsLoweringMixin:
       ret_tid,
       dest_lvalue,
       span,
+    )
+
+  def _lower_collection_member_call(
+    self,
+    fb: _FunctionBuilder,
+    call: CallNode,
+    callee: MemberAccessNode,
+    recv_t: SemaArrayType | SemaMapType,
+    dest_lvalue: Lvalue | None,
+    span: MirSpan,
+  ) -> tuple[Operand, TypeId]:
+    """Lowers `.method(...)` calls on `Array` or `Map` receivers."""
+    method = callee.member
+    mut_array = {"push", "pop", "insert", "remove", "clear", "swap"}
+    mut_map = {"insert", "get_or_insert", "remove", "clear"}
+    is_mut = (
+      isinstance(recv_t, SemaArrayType) and method in mut_array
+    ) or (isinstance(recv_t, SemaMapType) and method in mut_map)
+    if isinstance(recv_t, SemaArrayType) and method in (
+      "reverse",
+      "sort",
+      "map",
+      "filter",
+    ):
+      # In-place transforms require mutable receiver resolution.
+      for arg in call.arguments:
+        if arg.name == "in_place":
+          is_mut = True
+          break
+    # Snapshot read-only receivers when arguments exist so side-effecting args
+    # (e.g. `MAP_STATE.contains(mutate_map())`) observe the pre-call handle.
+    if not is_mut and call.arguments:
+      recv_op, recv_tid = self._lower_expr(fb, callee.receiver)
+      recv_lv = self._materialize_temp_local(fb, recv_op, recv_tid, span)
+    else:
+      resolved = (
+        self._try_resolve_mut_lvalue(fb, callee.receiver)
+        if is_mut
+        else self._try_resolve_lvalue(fb, callee.receiver)
+      )
+      if resolved is not None:
+        recv_lv, recv_tid = resolved
+      else:
+        recv_op, recv_tid = self._lower_expr(fb, callee.receiver)
+        recv_lv = self._materialize_temp_local(fb, recv_op, recv_tid, span)
+    if isinstance(recv_t, SemaArrayType):
+      return self._lower_array_method_on_lvalue(
+        fb, call, method, recv_lv, recv_tid, dest_lvalue, span
+      )
+    return self._lower_map_method_on_lvalue(
+      fb, call, method, recv_lv, recv_tid, dest_lvalue, span
     )

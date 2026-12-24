@@ -90,12 +90,15 @@ verifier rules:
   # Fast inner-loop gate: Rust fmt/clippy/build/test, Python lint/typecheck/
   # code_quality_test, parallel MIR unit tests, and ASan differential parity
   # (add `--coverage-diff --base origin/main` for isolated >=95% diff coverage):
-  pipenv run check-mir --phase 5 --asan
-  pipenv run check-mir --phase 5 --asan --coverage-diff --base origin/main
+  pipenv run check-mir --phase 6 --asan
+  pipenv run check-mir --phase 6 --asan --coverage-diff --base origin/main
 
   # Single-fixture debug iteration with LLVM IR dump on failure:
   pipenv run python tools/diff_compiler.py --fixture <file.sp> --func <fn> \
     --opt both --asan --dump-ll
+
+  # Grammar-guided Python vs. Native differential fuzzer under ASan/UBSan:
+  pipenv run python testing/e2e/fuzz_diff.py --cases 50 --asan
 
   # Full pre-PR verification across all phases and backends:
   pipenv run lint && pipenv run typecheck && pipenv run test-fast
@@ -103,7 +106,7 @@ verifier rules:
   cargo clippy --manifest-path compiler/Cargo.toml --all-targets -- -D warnings
   cargo build --manifest-path compiler/Cargo.toml -p sapphire-runtime
   cargo test --manifest-path compiler/Cargo.toml --workspace
-  for p in 0 1 2 3 4 5; do pipenv run python tools/diff_compiler.py --phase $p; done
+  for p in 0 1 2 3 4 5 6; do pipenv run python tools/diff_compiler.py --phase $p; done
   SAPPHIRE_NATIVE_SANITIZERS=address,undefined pipenv run python -m unittest testing.e2e.native_e2e_test -v
   ```
   (`pipenv run check-all` runs Python + Rust `fmt`/`clippy`/`test` together;
@@ -114,6 +117,13 @@ verifier rules:
   `libsapphire_runtime.a`, and Cargo places unit-test binaries under
   `target/<profile>/build/<crate>/<hash>/out/`, so runtime lookup must walk
   ancestor directories.)
+* **New Python E2E harnesses & coverage discovery**: When adding a Python
+  harness or fuzzer under `testing/e2e/`, whitelist both the module and its
+  `*_test.py` in `testing/e2e/.gitignore`, register the test module in
+  `tools/check_mir.py:discover_mir_test_modules(include_e2e=True)` so
+  `check-mir --coverage-diff` measures it, and pass `test_mode=True` to
+  `transpile_file(...)` whenever executing `@test` functions on the Python
+  backend.
 
 ## 4. Stage 1 Lowering & LLVM 18 Codegen Cheatsheet
 
@@ -164,6 +174,17 @@ verifier rules:
     legacy negative tests that assert `MirLoweringError` on it
     (`sapphire/mir/lowerer_{scalars,structs}_test.py` and
     `testing/perf/bench_transpilers_test.py`).
+  * Route MIR string literal, pattern, and constant unescaping through
+    `sapphire.common.string_escapes.decode_sapphire_string`, and look up static
+    constants on generic struct templates (`mod.Cell.DEFAULT_SCALE`) in
+    `sess.program.declarations`.
+  * **Read-only element borrows vs. L-to-R receiver snapshotting**: Lower
+    read-only field access on indexed array elements (`arr[0].id` on
+    `[GuardedRes]`) via zero-copy `@intrinsic(Array.elem_ptr)`
+    (`sp_array_elem_ptr_const`) to avoid copying/double-dropping move-only
+    elements; conversely, snapshot read-only `String`/`Array`/`Map` method
+    receivers into a temporary local before evaluating arguments so mutating
+    arguments cannot observe a modified receiver.
 * **LLVM 18 textual IR (`compiler/sapphire-llvm/`)**:
   * Emit LLVM 18 opaque pointers (`ptr`), store `bool` (`i1`) as `i8` in
     `alloca`/globals/aggregates, and format `double` constants as exact IEEE-754
@@ -180,9 +201,11 @@ verifier rules:
     dereferenceable(<S>)` **only** when `layout.size > 0` (zero-sized borrows
     such as captureless closure environments may pass `null`). Add `readonly`
     on immutable `borrow` params **only** when
-    `!has_interior_mutability(program, inner)`. Keep `has_interior_mutability`
-    exhaustive as heap/aliased MIR types (`Ref`, `SharedRef`, `Arena`, `Proto`,
-    `TraitUnion`, `DynamicTrait`, `Coroutine`) gain LLVM layouts.
+    `!has_interior_mutability(program, inner)`—treat only `Borrow { mutable:
+    true, .. }` (not immutable `Borrow { mutable: false, .. }`) as interior
+    mutability, and keep the check exhaustive across heap/aliased MIR types
+    (`Ref`, `SharedRef`, `Arena`, `Proto`, `TraitUnion`, `DynamicTrait`,
+    `Coroutine`).
   * Allocate temporary spill buffers (`ProtoAlloc`, `ProtoSetField`, etc.) in
     the function entry block via `FunctionCodegen::emit_entry_alloca`, never
     inline inside basic blocks, so loops cannot accumulate dynamic stack
@@ -194,11 +217,20 @@ verifier rules:
   * Recursive `explicit_copy` (`emit_explicit_copy_ptr`) must dispatch custom
     `__copy__()` hooks and `@sp_ref_copy` through nested structs, arrays
     (`@sp_array_deep_copy`), fixed arrays, and optionals while preserving
-    `Proto` handle pointer identity.
+    `Proto` handle pointer identity. Likewise, `@sp.td_retain_<id>` in
+    `type_desc.rs` must invoke custom `copy_hook` (`__copy__`) for `proto` CoW
+    shadowing and collection clones, and runtime helpers copying entries into a
+    new output buffer (`sp_map_keys`/`sp_map_values`) must retain the copied
+    destination slot rather than mutating the source container's entry.
   * Keep `sapphire-native` `verify`/`print`/`roundtrip` on `VerifyPass` only so
     raw Python-vs-Rust MIR dumps stay byte-identical; run
     `PassManager::standard_pipeline()` (`Verify -> DropElaboration ->
-    MirSimplify -> Verify`) exclusively in `emit-ll` and `build`.
+    TraitLowering -> CoroutineTransform -> MirSimplify -> Verify`, with
+    post-pass `VerifyOptions`) exclusively in `emit-ll` and `build`. In
+    `CoroutineTransformPass`, ignore bare `Drop` on `LocalStorage::Param` so
+    saved frame parameters stay alive for `.reset()` and drop once when
+    `__CoroState` drops, and skip `_0` return-assigned checks on raw
+    `FuncKind::Coroutine`.
   * Emit runtime `TypeDescPool` (`SpTypeDesc` globals) *after* `%sp.s_*` struct
     typedefs in `emitter.rs` so LLVM `getelementptr` field-offset computations
     operate on sized types. When borrowing collection operands in codegen,

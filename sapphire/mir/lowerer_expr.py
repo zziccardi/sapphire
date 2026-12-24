@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from sapphire.common.string_escapes import decode_sapphire_string
 from sapphire.parser.ast import (
   ArrayLiteralNode,
   ASTNode,
@@ -58,9 +59,11 @@ from .schema import (
   StructType,
   SwitchTarget,
   SwitchTerm,
+  TagRvalue,
   TypeId,
   UnaryOpRvalue,
   UnOp,
+  UnwrapOptionalProj,
   UseRvalue,
   VoidConst,
 )
@@ -196,11 +199,23 @@ class _MirExprLoweringMixin:
       expected_tid: TypeId | None,
       span: MirSpan,
     ) -> tuple[Operand, TypeId]: ...
-    def _is_none_literal(self, node: ASTNode) -> bool: ...
     def _is_optional_sema_type(self, sema_t: SemaType | None) -> bool: ...
-    def _lower_optional_eq(
-      self, fb: _FunctionBuilder, expr: BinaryOpNode, span: MirSpan
-    ) -> tuple[Operand, TypeId]: ...
+    def _materialize_optional_lvalue(
+      self,
+      fb: _FunctionBuilder,
+      expr: ASTNode,
+      span: MirSpan,
+      *,
+      scope_owned: bool = False,
+    ) -> tuple[Lvalue, TypeId, TypeId]: ...
+    def _emit_tag_branch(
+      self,
+      fb: _FunctionBuilder,
+      opt_lv: Lvalue,
+      some_bb: int,
+      none_bb: int,
+      span: MirSpan,
+    ) -> None: ...
     def _lower_match(
       self,
       fb: _FunctionBuilder,
@@ -251,7 +266,8 @@ class _MirExprLoweringMixin:
       return ConstOperand(BoolConst(bool(expr.value)), bool_id), bool_id
     if expr.lit_type == "string":
       str_id = self._interner.string_id()
-      return ConstOperand(StringConst(str(expr.value)), str_id), str_id
+      decoded = decode_sapphire_string(str(expr.value))
+      return ConstOperand(StringConst(decoded), str_id), str_id
     if expr.lit_type == "none":
       if expected_tid is not None and isinstance(
         self._interner.get(expected_tid), OptionalType
@@ -315,9 +331,29 @@ class _MirExprLoweringMixin:
   ) -> tuple[Operand, TypeId]:
     target_tid = self._intern_sema_type(self._ctx.get_type(expr), expr)
     src_op, src_tid = self._lower_expr(fb, expr.expr, expected_tid=target_tid)
+    return self._emit_cast_value(fb, src_op, src_tid, target_tid, span)
+
+  def _emit_cast_value(
+    self,
+    fb: _FunctionBuilder,
+    src_op: Operand,
+    src_tid: TypeId,
+    target_tid: TypeId,
+    span: MirSpan,
+  ) -> tuple[Operand, TypeId]:
     if src_tid == target_tid:
       return src_op, target_tid
-    if isinstance(self._interner.get(target_tid), OptionalType):
+    src_t = self._interner.get(src_tid)
+    target_t = self._interner.get(target_tid)
+    if (
+      isinstance(src_t, OptionalType)
+      and isinstance(target_t, OptionalType)
+      and self._optional_depth(src_tid) == self._optional_depth(target_tid)
+    ):
+      return self._emit_optional_map_cast(
+        fb, src_op, src_tid, src_t.inner, target_tid, target_t.inner, span
+      )
+    if isinstance(target_t, OptionalType):
       return self._coerce_operand(fb, src_op, src_tid, target_tid, span)
     needs_drop = self._type_needs_drop(target_tid)
     tmp = fb.alloc_local(
@@ -336,6 +372,78 @@ class _MirExprLoweringMixin:
       MoveOperand(Lvalue(local=tmp))
       if needs_drop
       else CopyOperand(Lvalue(local=tmp))
+    )
+    return out_op, target_tid
+
+  def _emit_optional_map_cast(
+    self,
+    fb: _FunctionBuilder,
+    src_op: Operand,
+    src_tid: TypeId,
+    src_inner: TypeId,
+    target_tid: TypeId,
+    target_inner: TypeId,
+    span: MirSpan,
+  ) -> tuple[Operand, TypeId]:
+    """Maps a value cast across `Optional<A>` -> `Optional<B>`."""
+    from .schema import AggregateRvalue, OptionalAggregate
+
+    src_needs_drop = self._type_needs_drop(src_tid)
+    src_loc = fb.alloc_local(
+      src_tid, mutable=False, needs_drop=src_needs_drop, span=span
+    )
+    if src_needs_drop:
+      fb.start_temp_local(src_loc)
+    fb.emit(
+      AssignStmt(
+        lvalue=Lvalue(local=src_loc), rvalue=UseRvalue(src_op), span=span
+      )
+    )
+    res_needs_drop = self._type_needs_drop(target_tid)
+    res_loc = fb.alloc_local(
+      target_tid, mutable=True, needs_drop=res_needs_drop, span=span
+    )
+    if res_needs_drop:
+      fb.start_temp_local(res_loc)
+    some_bb = fb.new_block()
+    none_bb = fb.new_block()
+    merge_bb = fb.new_block()
+    self._emit_tag_branch(fb, Lvalue(local=src_loc), some_bb, none_bb, span)
+
+    fb.switch_to(some_bb)
+    unwrapped = CopyOperand(
+      Lvalue(local=src_loc, projections=(UnwrapOptionalProj(),))
+    )
+    cast_inner, _ = self._emit_cast_value(
+      fb, unwrapped, src_inner, target_inner, span
+    )
+    fb.emit(
+      AssignStmt(
+        lvalue=Lvalue(local=res_loc),
+        rvalue=AggregateRvalue(
+          aggregate_kind=OptionalAggregate(inner_type=target_inner),
+          fields=(cast_inner,),
+        ),
+        span=span,
+      )
+    )
+    fb.terminate(GotoTerm(target=merge_bb))
+
+    fb.switch_to(none_bb)
+    fb.emit(
+      AssignStmt(
+        lvalue=Lvalue(local=res_loc),
+        rvalue=UseRvalue(ConstOperand(NoneConst(), target_tid)),
+        span=span,
+      )
+    )
+    fb.terminate(GotoTerm(target=merge_bb))
+
+    fb.switch_to(merge_bb)
+    out_op: Operand = (
+      MoveOperand(Lvalue(local=res_loc))
+      if res_needs_drop
+      else CopyOperand(Lvalue(local=res_loc))
     )
     return out_op, target_tid
 
@@ -616,7 +724,7 @@ class _MirExprLoweringMixin:
     if len(call.arguments) >= 2:
       msg_expr = call.arguments[1].expr
       if isinstance(msg_expr, LiteralNode) and msg_expr.lit_type == "string":
-        msg = str(msg_expr.value)
+        msg = decode_sapphire_string(str(msg_expr.value))
     cond_expr = call.arguments[0].expr
     void_const = ConstOperand(VoidConst(), self._interner.void_id)
     if isinstance(cond_expr, LiteralNode) and cond_expr.lit_type == "bool":
@@ -677,3 +785,206 @@ class _MirExprLoweringMixin:
     dest_lvalue: Lvalue | None,
   ) -> tuple[Operand, TypeId]:
     return self._lower_call_2a(fb, call, dest_lvalue=dest_lvalue)
+
+  def _is_none_literal(self, node: ASTNode) -> bool:
+    return isinstance(node, LiteralNode) and node.lit_type == "none"
+
+  def _emit_value_eq(
+    self,
+    fb: _FunctionBuilder,
+    lhs_op: Operand,
+    rhs_op: Operand,
+    tid: TypeId,
+    *,
+    want_eq: bool,
+    span: MirSpan,
+  ) -> tuple[Operand, TypeId]:
+    """Emits structural/value equality (`==` or `!=`) for any Sapphire type."""
+    mir_t = self._interner.get(tid)
+    if self._is_string_like_tid(tid):
+      return self._emit_string_eq(
+        fb, lhs_op, tid, rhs_op, tid, want_eq=want_eq, span=span
+      )
+    if isinstance(mir_t, (ArrayType, MapType)):
+      return self._emit_collection_eq(
+        fb, lhs_op, tid, rhs_op, tid, want_eq=want_eq, span=span
+      )
+    if isinstance(mir_t, StructType):
+      return self._emit_struct_eq(
+        fb, lhs_op, rhs_op, tid, want_eq=want_eq, span=span
+      )
+    if isinstance(mir_t, OptionalType):
+      needs_drop = self._type_needs_drop(tid)
+      lhs_loc = fb.alloc_local(
+        tid, mutable=False, needs_drop=needs_drop, span=span
+      )
+      rhs_loc = fb.alloc_local(
+        tid, mutable=False, needs_drop=needs_drop, span=span
+      )
+      if needs_drop:
+        fb.start_temp_local(lhs_loc)
+        fb.start_temp_local(rhs_loc)
+      fb.emit(
+        AssignStmt(
+          lvalue=Lvalue(local=lhs_loc), rvalue=UseRvalue(lhs_op), span=span
+        )
+      )
+      fb.emit(
+        AssignStmt(
+          lvalue=Lvalue(local=rhs_loc), rvalue=UseRvalue(rhs_op), span=span
+        )
+      )
+      return self._emit_two_optional_eq(fb, lhs_loc, rhs_loc, want_eq, span)
+    bool_id = self._interner.bool_id
+    res_loc = fb.alloc_local(bool_id, mutable=False, span=span)
+    fb.emit(
+      AssignStmt(
+        lvalue=Lvalue(local=res_loc),
+        rvalue=BinaryOpRvalue(
+          op=BinOp.EQ if want_eq else BinOp.NE, lhs=lhs_op, rhs=rhs_op
+        ),
+        span=span,
+      )
+    )
+    return CopyOperand(Lvalue(local=res_loc)), bool_id
+
+  def _lower_optional_eq(
+    self, fb: _FunctionBuilder, expr: BinaryOpNode, span: MirSpan
+  ) -> tuple[Operand, TypeId]:
+    """Lowers `==` and `!=` when at least one operand is optional or `none`."""
+    bool_id = self._interner.bool_id
+    int_id = self._interner.int_id
+    want_eq = expr.op == "=="
+
+    # Fast path: `opt == none` / `none == opt` / `none == none`.
+    if self._is_none_literal(expr.left) and self._is_none_literal(expr.right):
+      return ConstOperand(BoolConst(want_eq), bool_id), bool_id
+    if self._is_none_literal(expr.right) or self._is_none_literal(expr.left):
+      opt_node = expr.left if self._is_none_literal(expr.right) else expr.right
+      opt_lv, _, _ = self._materialize_optional_lvalue(fb, opt_node, span)
+      tag_loc = fb.alloc_local(int_id, mutable=False, span=span)
+      fb.emit(
+        AssignStmt(
+          lvalue=Lvalue(local=tag_loc),
+          rvalue=TagRvalue(lvalue=opt_lv),
+          span=span,
+        )
+      )
+      res_loc = fb.alloc_local(bool_id, mutable=False, span=span)
+      fb.emit(
+        AssignStmt(
+          lvalue=Lvalue(local=res_loc),
+          rvalue=BinaryOpRvalue(
+            op=BinOp.EQ if want_eq else BinOp.NE,
+            lhs=CopyOperand(Lvalue(local=tag_loc)),
+            rhs=ConstOperand(IntConst(0), int_id),
+          ),
+          span=span,
+        )
+      )
+      return CopyOperand(Lvalue(local=res_loc)), bool_id
+
+    # General path: coerce both sides to the deeper Optional<T> (e.g. int? vs
+    # int?? promotes to int??), compare tags, then compare unwrapped payloads.
+    lhs_op, lhs_tid = self._lower_expr(fb, expr.left)
+    rhs_op, rhs_tid = self._lower_expr(fb, expr.right)
+    opt_tid = (
+      lhs_tid
+      if self._optional_depth(lhs_tid) >= self._optional_depth(rhs_tid)
+      else rhs_tid
+    )
+    lhs_op, _ = self._coerce_operand(fb, lhs_op, lhs_tid, opt_tid, span)
+    rhs_op, _ = self._coerce_operand(fb, rhs_op, rhs_tid, opt_tid, span)
+    return self._emit_value_eq(
+      fb, lhs_op, rhs_op, opt_tid, want_eq=want_eq, span=span
+    )
+
+  def _optional_depth(self, tid: TypeId) -> int:
+    depth = 0
+    cur = self._interner.get(tid)
+    while isinstance(cur, OptionalType):
+      depth += 1
+      cur = self._interner.get(cur.inner)
+    return depth
+
+  def _emit_two_optional_eq(
+    self,
+    fb: _FunctionBuilder,
+    lhs_loc: int,
+    rhs_loc: int,
+    want_eq: bool,
+    span: MirSpan,
+  ) -> tuple[Operand, TypeId]:
+    bool_id = self._interner.bool_id
+    res_loc = fb.alloc_local(bool_id, mutable=True, span=span)
+    l_some_bb = fb.new_block()
+    l_none_bb = fb.new_block()
+    both_some_bb = fb.new_block()
+    diff_bb = fb.new_block()
+    both_none_bb = fb.new_block()
+    merge_bb = fb.new_block()
+
+    self._emit_tag_branch(fb, Lvalue(local=lhs_loc), l_some_bb, l_none_bb, span)
+    fb.switch_to(l_some_bb)
+    self._emit_tag_branch(
+      fb, Lvalue(local=rhs_loc), both_some_bb, diff_bb, span
+    )
+    fb.switch_to(l_none_bb)
+    self._emit_tag_branch(
+      fb, Lvalue(local=rhs_loc), diff_bb, both_none_bb, span
+    )
+
+    fb.switch_to(both_none_bb)
+    fb.emit(
+      AssignStmt(
+        lvalue=Lvalue(local=res_loc),
+        rvalue=UseRvalue(ConstOperand(BoolConst(want_eq), bool_id)),
+        span=span,
+      )
+    )
+    fb.terminate(GotoTerm(target=merge_bb))
+
+    fb.switch_to(diff_bb)
+    fb.emit(
+      AssignStmt(
+        lvalue=Lvalue(local=res_loc),
+        rvalue=UseRvalue(ConstOperand(BoolConst(not want_eq), bool_id)),
+        span=span,
+      )
+    )
+    fb.terminate(GotoTerm(target=merge_bb))
+
+    fb.switch_to(both_some_bb)
+    self._emit_unwrapped_payload_eq(
+      fb, lhs_loc, rhs_loc, res_loc, want_eq, span
+    )
+    fb.terminate(GotoTerm(target=merge_bb))
+
+    fb.switch_to(merge_bb)
+    return CopyOperand(Lvalue(local=res_loc)), bool_id
+
+  def _emit_unwrapped_payload_eq(
+    self,
+    fb: _FunctionBuilder,
+    lhs_loc: int,
+    rhs_loc: int,
+    res_loc: int,
+    want_eq: bool,
+    span: MirSpan,
+  ) -> None:
+    opt_t = self._interner.get(fb.locals[lhs_loc].type_id)
+    assert isinstance(opt_t, OptionalType)
+    lhs_unwrapped = CopyOperand(
+      Lvalue(local=lhs_loc, projections=(UnwrapOptionalProj(),))
+    )
+    rhs_unwrapped = CopyOperand(
+      Lvalue(local=rhs_loc, projections=(UnwrapOptionalProj(),))
+    )
+    eq_op, _ = self._emit_value_eq(
+      fb, lhs_unwrapped, rhs_unwrapped, opt_t.inner, want_eq=want_eq, span=span
+    )
+    fb.emit(
+      AssignStmt(
+        lvalue=Lvalue(local=res_loc), rvalue=UseRvalue(eq_op), span=span
+      )
+    )
