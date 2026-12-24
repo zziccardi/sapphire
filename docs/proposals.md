@@ -3,76 +3,82 @@
 This page tracks evaluated post-`0.1` language, standard library, and ergonomics
 proposals along with their current verdicts grounded in Sapphire's core design
 principles ([Core design ideas](design.md) and
-[Language specification](SPEC.md)). Recording rejected and deferred decisions
-here prevents duplicated RFC work and clarifies what belongs in `0.1.x`,
-post-`0.1`, or the Phase 2 native AOT compiler.
+[Language specification](SPEC.md)). Recording evaluated and rejected decisions
+here prevents duplicated design work and clarifies implementation priorities.
 
 ## Summary of verdicts
 
-Recommended priorities weigh **real-world developer experience**—especially
-removing ownership and scope-bound exclusivity friction—against **native
+All non-rejected proposals remain uncommitted until implemented. Recommended
+priorities weigh **real-world developer experience**—especially removing
+ownership and scope-bound exclusivity friction—against **native
 MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 * **`P0` (Immediate DX and ownership wins):** Eliminates sharp real-world
   ownership or scope-bound exclusivity walls and false positives with zero or
   minimal MIR and native backend work (primarily frontend).
-* **`P1` (High-value post-0.1 ergonomics and expressiveness):** Major
-  everyday data-modeling, ergonomics, or standard-library multipliers with
-  strong real-world demand and zero to moderate native backend work.
+* **`P1` (High-value ergonomics and expressiveness):** Major everyday
+  data-modeling, ergonomics, or standard-library multipliers with strong
+  real-world demand and zero to moderate native backend work.
 * **`P2` (Medium-priority polish and niche ergonomics):** Useful optimizations,
   targeted host/stdlib improvements, or higher-complexity ownership extensions
   that have clean workarounds or are largely superseded by `P0` primitives.
-* **`P3` (Phase 2 native platform capabilities and deferred exploration):**
-  Large native-only subsystems requiring dedicated Phase 2 MIR/LLVM/runtime
-  design, or uncommitted/deferred ideas not currently planned.
+* **`P3` (Native platform capabilities and deferred exploration):** Large
+  native-only subsystems requiring dedicated MIR/LLVM/runtime design, or
+  exploratory ideas not currently planned.
 * **`—` (Rejected):** Deliberately omitted as incompatible with Sapphire's
   core design principles.
 
-| Proposal | Status | Priority | Target phase |
-| :--- | :--- | :--- | :--- |
-| [Generic trait bounds](#generic-trait-bounds) | Approved (needs RFC) | P1 | Post-0.1 |
-| [Generic trait methods](#generic-trait-methods) | Deferred (needs RFC) | P2 | Post-0.1 |
-| [Concrete `impl` specialization (`impl Box<int>`)](#concrete-impl-specialization-impl-boxint) | Deferred (needs RFC) | P2 | Post-0.1 |
-| [Move-only traits (`Trait` move-only by default vs. `@move_only trait`)](#move-only-traits) | Leaning approved (needs RFC) | P0 | Post-0.1 |
-| [Operator overloading](#operator-overloading) | Deferred (not planned) | P3 | Post-0.1 (if revisited) |
-| [Tagged sum types (`union`)](#tagged-sum-types-union) | Leaning approved (needs RFC) | P1 | Post-0.1 |
-| [Leading-underscore privacy (`_field`) and `__init__`](#leading-underscore-privacy-_field-and-__init__) | Proposal (uncommitted) | P3 | Post-0.1 |
-| [Value-type struct map and set keys](#value-type-struct-map-and-set-keys) | Deferred (needs RFC) | P1 | Post-0.1 |
-| [Composite tuple map keys](#composite-tuple-map-keys) | Rejected | — | Never |
-| [Zero-allocation lowering for `map.keys()` and `map.values()` loops](#zero-allocation-lowering-for-mapkeys-and-mapvalues-loops) | Approved (needs RFC) | P2 | Post-0.1 |
-| [Lazy and in-place `map.get_or_insert`](#lazy-and-in-place-mapget_or_insert) | Proposal (needs RFC) | P0 | Post-0.1 |
-| [Opaque `@extern` host handles](#opaque-extern-host-handles) | Proposal (needs RFC) | P2 | Post-0.1 |
-| [Explicit `copy` on null-coalescing borrows](#explicit-copy-on-null-coalescing-borrows) | Proposal (uncommitted) | P2 | Post-0.1 |
-| [AOT UTF-8 string scanning (`chars()` and byte cursors)](#aot-utf-8-string-scanning-chars-and-byte-cursors) | Proposal (needs design) | P1 | Post-0.1 |
-| [Optional ownership extraction (`opt.take()`)](#optional-ownership-extraction-opttake) | Approved (needs RFC) | P0 | Post-0.1 |
-| [Consuming parameters and consuming optional unwraps](#consuming-parameters-and-consuming-optional-unwraps) | Approved (needs RFC) | P0 | Post-0.1 |
-| [Static partial field moves and move-only local borrows](#static-partial-field-moves-and-move-only-local-borrows) | Deferred (needs RFC) | P2 | Post-0.1 |
-| [Escaping closure value and move captures](#escaping-closure-value-and-move-captures) | Proposal (needs RFC) | P0 | Post-0.1 |
-| [Non-owning `Ref<T>` borrows in function parameters](#non-owning-reft-borrows-in-function-parameters) | Proposal (uncommitted) | P0 | Post-0.1 |
-| [Iterative mutable cursor rebinding](#iterative-mutable-cursor-rebinding) | Deferred | P2 | Ergonomics backlog |
-| [Ternary scoped `let` borrows](#ternary-scoped-let-borrows) | Deferred | P1 | Ergonomics backlog |
-| [Dynamic pairwise mutable collection access](#dynamic-pairwise-mutable-collection-access) | Proposal (uncommitted) | P1 | Ergonomics backlog |
-| [Branch-aware `if` and `else` NLL unfreezing](#branch-aware-if-and-else-nll-unfreezing) | Proposal (uncommitted) | P0 | Ergonomics backlog |
-| [Field-path closure capture aliasing and local constant index disjointness](#field-path-closure-capture-aliasing-and-local-constant-index-disjointness) | Proposal (uncommitted) | P0 | Ergonomics backlog |
-| [Trailing commas in call argument lists](#trailing-commas-in-call-argument-lists) | Rejected | — | Never |
-| [F-string format specifiers](#f-string-format-specifiers) | Rejected (not planned) | — | Never |
-| [First-class `Set<T>` collection](#first-class-set-collection) | Approved | P1 | Post-0.1 |
-| [In-place mutating filter (`retain_mut`)](#in-place-mutating-filter) | Rejected as new method | P2 | Optional polish |
-| [`std.random` seedable PRNG](#seedable-random-number-generator) | Approved | P1 | `0.1.x` candidate |
-| [Expanded `std.math` trigonometry and numeric helpers](#expanded-math-trigonometry-and-numeric-helpers) | Proposal (needs design) | P1 | `0.1.x` / Post-0.1 |
-| [Directory and path utilities (`std.fs` / `std.path`)](#directory-and-path-utilities) | Proposal (needs design) | P1 | Post-0.1 |
-| [Sub-second `std.time.now()` on Lua 5.1](#sub-second-stdtimenow-on-lua-51) | Proposal (uncommitted) | P2 | Post-0.1 |
-| [`std.net.url` parser](#url-parser-module) | Rejected for `0.1.x` stdlib | — | User-space / `@extern` |
-| [CLI argument passthrough in `sapphire run`](#cli-argument-passthrough-in-sapphire-run) | Proposal (uncommitted) | P1 | Post-0.1 |
-| [Open-boundary dynamic trait objects (`Dynamic<Trait>`)](#open-boundary-dynamic-trait-objects) | Deferred | P3 | Phase 2 (Native AOT) |
-| [Share-nothing isolate concurrency](#share-nothing-isolate-concurrency) | Deferred | P3 | Phase 2 (Native AOT) |
-| [Native C ABI interoperability](#native-c-abi-interoperability) | Proposal (needs RFC) | P3 | Phase 2 (Native AOT) |
+Status labels track design readiness independently of priority: **`Ready`**
+(direction and semantics are clear enough to implement directly), **`Needs
+design`** (direction is desired, but syntax, edge cases, or lowering need a
+design pass first), **`Under evaluation`** (still weighing whether the change
+is worth adding), and **`Rejected`** (deliberately omitted).
+
+| Priority | Proposal | Status |
+| :--- | :--- | :--- |
+| P0 | [Non-owning `Ref<T>` borrows in function parameters](#non-owning-reft-borrows-in-function-parameters) | Ready |
+| P0 | [Branch-aware `if` and `else` NLL unfreezing](#branch-aware-if-and-else-nll-unfreezing) | Ready |
+| P0 | [Field-path closure capture aliasing and local constant index disjointness](#field-path-closure-capture-aliasing-and-local-constant-index-disjointness) | Ready |
+| P0 | [Consuming parameters and consuming optional unwraps](#consuming-parameters-and-consuming-optional-unwraps) | Needs design |
+| P0 | [Optional ownership extraction (`opt.take()`)](#optional-ownership-extraction-opttake) | Needs design |
+| P0 | [Move-only traits (`Trait` move-only by default vs. `@move_only trait`)](#move-only-traits) | Needs design |
+| P0 | [Escaping closure value and move captures](#escaping-closure-value-and-move-captures) | Needs design |
+| P0 | [Lazy and in-place `map.get_or_insert`](#lazy-and-in-place-mapget_or_insert) | Needs design |
+| P1 | [First-class `Set<T>` collection](#first-class-set-collection) | Ready |
+| P1 | [`std.random` seedable PRNG](#seedable-random-number-generator) | Ready |
+| P1 | [CLI argument passthrough in `sapphire run`](#cli-argument-passthrough-in-sapphire-run) | Ready |
+| P1 | [Tagged sum types (`union`)](#tagged-sum-types-union) | Needs design |
+| P1 | [Generic trait bounds](#generic-trait-bounds) | Needs design |
+| P1 | [Value-type struct map and set keys](#value-type-struct-map-and-set-keys) | Needs design |
+| P1 | [Dynamic pairwise mutable collection access](#dynamic-pairwise-mutable-collection-access) | Needs design |
+| P1 | [Ternary scoped `let` borrows](#ternary-scoped-let-borrows) | Needs design |
+| P1 | [AOT UTF-8 string scanning (`chars()` and byte cursors)](#aot-utf-8-string-scanning-chars-and-byte-cursors) | Needs design |
+| P1 | [Expanded `std.math` trigonometry and numeric helpers](#expanded-math-trigonometry-and-numeric-helpers) | Needs design |
+| P1 | [Directory and path utilities (`std.fs` / `std.path`)](#directory-and-path-utilities) | Needs design |
+| P2 | [Zero-allocation lowering for `map.keys()` and `map.values()` loops](#zero-allocation-lowering-for-mapkeys-and-mapvalues-loops) | Ready |
+| P2 | [Opaque `@extern` host handles](#opaque-extern-host-handles) | Needs design |
+| P2 | [Static partial field moves and move-only local borrows](#static-partial-field-moves-and-move-only-local-borrows) | Needs design |
+| P2 | [Iterative mutable cursor rebinding](#iterative-mutable-cursor-rebinding) | Needs design |
+| P2 | [Generic trait methods](#generic-trait-methods) | Needs design |
+| P2 | [Concrete `impl` specialization (`impl Box<int>`)](#concrete-impl-specialization-impl-boxint) | Needs design |
+| P2 | [Sub-second `std.time.now()` on Lua 5.1](#sub-second-stdtimenow-on-lua-51) | Needs design |
+| P2 | [Explicit `copy` on null-coalescing borrows](#explicit-copy-on-null-coalescing-borrows) | Under evaluation |
+| P2 | [In-place mutating filter (`filter` with `var` callback; `retain_mut` rejected)](#in-place-mutating-filter) | Under evaluation |
+| P3 | [Native C ABI interoperability](#native-c-abi-interoperability) | Needs design |
+| P3 | [Open-boundary dynamic trait objects (`Dynamic<Trait>`)](#open-boundary-dynamic-trait-objects) | Needs design |
+| P3 | [Share-nothing isolate concurrency](#share-nothing-isolate-concurrency) | Needs design |
+| P3 | [Operator overloading](#operator-overloading) | Under evaluation |
+| P3 | [Leading-underscore privacy (`_field`) and `__init__`](#leading-underscore-privacy-_field-and-__init__) | Under evaluation |
+| — | [Composite tuple map keys](#composite-tuple-map-keys) | Rejected |
+| — | [Trailing commas in call argument lists](#trailing-commas-in-call-argument-lists) | Rejected |
+| — | [F-string format specifiers](#f-string-format-specifiers) | Rejected |
+| — | [`std.net.url` parser](#url-parser-module) | Rejected |
 
 ## Type system and generics
 
 ### Generic trait bounds
 
-* **Status**: Approved (post-0.1, needs dedicated RFC).
+* **Status**: Needs design.
 * **Priority**: `P1` — Unlocks reusable generic algorithms and ordered
   containers (`sort`, `binary_search`, `BinarySearchTree`) without hardcoding
   `int` or threading comparator lambdas everywhere. Zero MIR or native backend
@@ -118,7 +124,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### Generic trait methods
 
-* **Status**: Deferred (post-0.1, needs dedicated RFC).
+* **Status**: Needs design.
 * **Priority**: `P2` — Parameterizing the enclosing trait (`trait Mapper<U>`)
   covers most real-world cases cleanly, so per-method type parameters can wait
   until generic trait bounds and `Dynamic<Trait>` object-safety rules settle.
@@ -136,7 +142,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### Concrete `impl` specialization (`impl Box<int>`)
 
-* **Status**: Deferred (post-0.1, needs dedicated RFC).
+* **Status**: Needs design.
 * **Priority**: `P2` — Useful convenience for type-specific helpers, but free
   functions and generic trait bounds cover real-world code well; overlap and
   coherence rules should follow generic trait bounds. Pure frontend work with
@@ -149,11 +155,11 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 * **Decision**: Defer concrete inherent and trait `impl` specialization until
   post-0.1 alongside [Generic trait bounds](#generic-trait-bounds), so overlap
   rules, coherence checks, and method-resolution precedence between generic and
-  specialized `impl` blocks can be specified cleanly in one RFC.
+  specialized `impl` blocks can be specified cleanly in one design pass.
 
 ### Move-only traits
 
-* **Status**: Leaning approved (post-0.1, needs dedicated RFC).
+* **Status**: Needs design.
 * **Priority**: `P0` — Major ownership blocker in real-world code: polymorphic
   types (game scenes, entities, stateful systems) routinely hold a
   `Coroutine<T>?`, `Ref<T>`, `Arena`, or `__del__()` handle, which today
@@ -184,11 +190,11 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
      copying erased `Trait` values outweighs adding another trait annotation.
 * **Decision**: Defer ahead of `0.1` stabilization; pair with
   [Generic trait bounds](#generic-trait-bounds) (`<T: Trait>`) in a dedicated
-  post-`0.1` RFC, keeping `Dynamic<Trait>` in Phase 2.
+  design pass, keeping `Dynamic<Trait>` in Phase 2.
 
 ### Operator overloading
 
-* **Status**: Deferred (not planned for `0.1.x`; dunder-based if revisited).
+* **Status**: Under evaluation.
 * **Priority**: `P3` — Not currently planned: explicit named methods already
   dispatch statically with zero overhead and preserve syntactic predictability.
   If revisited later, dunder hooks desugar purely in the frontend to direct MIR
@@ -223,7 +229,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### Tagged sum types (`union`)
 
-* **Status**: Leaning approved (post-0.1, needs dedicated RFC).
+* **Status**: Needs design.
 * **Priority**: `P1` — Highest-value non-ownership expressiveness upgrade:
   replaces flat structs full of mutually exclusive optional fields for ASTs,
   state machines, command buffers, and `Result<T, E>` returns with exhaustive
@@ -295,7 +301,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### Leading-underscore privacy (`_field`) and `__init__`
 
-* **Status**: Proposal (post-0.1, uncommitted / under evaluation).
+* **Status**: Under evaluation.
 * **Priority**: `P3` — Uncommitted pending real-world evaluation; `static func
   create(...)` factories already handle open plain data structs with computed
   defaults without churning construction-contract encapsulation. Pure frontend
@@ -323,7 +329,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### Value-type struct map and set keys
 
-* **Status**: Deferred (needs dedicated RFC).
+* **Status**: Needs design.
 * **Priority**: `P1` — High real-world DX win for games, spatial grids, and
   graph algorithms: replaces nested `[int: [int: T]]` maps and fragile
   `f"{x}:{y}"` string keys with typed value keys like `TileCoord`. Localized
@@ -377,7 +383,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### Zero-allocation lowering for `map.keys()` and `map.values()` loops
 
-* **Status**: Approved (post-0.1, needs dedicated RFC).
+* **Status**: Ready.
 * **Priority**: `P2` — Nice automatic optimization with zero native backend
   changes (reuses existing `Map.iter_next_index` and `Map.entry_*` MIR
   intrinsics), but `for k, _ in map`, `for _, v in map`, and the existing
@@ -396,7 +402,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### Lazy and in-place `map.get_or_insert`
 
-* **Status**: Proposal (post-0.1, needs dedicated RFC).
+* **Status**: Needs design.
 * **Priority**: `P0` — High-frequency daily friction in nested maps and spatial
   grids: removes repetitive `if var row ?= map.get(y) { ... } else { map[y] =
   ...; }` boilerplate and prevents accidental copy-on-coalesce bugs from
@@ -409,8 +415,8 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
   without allocating on cache hits or copying values currently requires an
   `if var row ?= map.get(y) { row[x] = val; } else { map[y] = { x: val }; }`
   branch.
-* **Decision**: Extend the existing `map.get_or_insert` method in a post-`0.1`
-  RFC (rather than adding a separate `map.get(..., or_insert = ...)` or
+* **Decision**: Extend the existing `map.get_or_insert` method (rather than
+  adding a separate `map.get(..., or_insert = ...)` or
   Rust-style `get_or_insert_mut` API) along two axes:
   * **Lazy default evaluation**: Evaluate making `default` lazy by default
     (compiler-desugared short-circuiting so `{}` or `Row {}` only allocates on
@@ -423,7 +429,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### Opaque `@extern` host handles
 
-* **Status**: Proposal (post-0.1, needs dedicated RFC).
+* **Status**: Needs design.
 * **Priority**: `P2` — Strong ergonomics improvement specifically for Lua and
   Love2D host interop (eliminates dozens of `copy` calls on `O(1)` userdata
   handles such as `Image` and `Font`), but scoped to dynamic host bindings
@@ -443,7 +449,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### Explicit `copy` on null-coalescing borrows
 
-* **Status**: Proposal (uncommitted, post-0.1).
+* **Status**: Under evaluation.
 * **Priority**: `P2` — Dependent follow-up to lazy/in-place
   `map.get_or_insert` (`P0`): once the zero-copy alternative exists, tightening
   `??` over borrowed views prevents silent copy-and-writeback bugs with pure
@@ -459,7 +465,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### AOT UTF-8 string scanning (`chars()` and byte cursors)
 
-* **Status**: Proposal (needs design, post-0.1).
+* **Status**: Needs design.
 * **Priority**: `P1` — Essential for idiomatic `O(n)` parsing, lexing, and text
   scanning on the native AOT backend without accidental quadratic `s[i]`
   indexing. Small, localized runtime addition over `SpString`'s contiguous
@@ -473,7 +479,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### Optional ownership extraction (`opt.take()`)
 
-* **Status**: Approved (post-0.1, needs dedicated RFC).
+* **Status**: Needs design.
 * **Priority**: `P0` — Core ownership blocker: `opt.take()` and `replace()`
   unlock `Ref<T>`-owned linked lists, queues, BST rotations, and RAII field
   swaps while preserving whole-struct initialization invariants—solving most
@@ -487,7 +493,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
   `Ref<Node>?`-based linked lists (`push_front`, `pop_front`), queues, and BST
   deletions or rotations cannot move a node out of a field while leaving `none`
   (or a replacement value) behind.
-* **Decision**: Specify in a post-0.1 RFC a built-in `.take(): T?` method on
+* **Decision**: Design a built-in `.take(): T?` method on
   mutable `T?` lvalues (such as `self.head.take()`, covering nested `T??`
   boxing and boxed `var` parameters) alongside a companion `replace(var slot,
   new_val)` swap-out primitive for non-optional fields (including `self.field`
@@ -497,7 +503,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### Consuming parameters and consuming optional unwraps
 
-* **Status**: Approved (post-0.1, needs dedicated RFC).
+* **Status**: Needs design.
 * **Priority**: `P0` — Highest-impact ownership ergonomics upgrade: eliminates
   forced deep copies (such as recursive `clone_ref()` helpers) when factories,
   constructors, or sinks accept owned `Ref<T>`/RAII values or unwrap a `T?` via
@@ -510,7 +516,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
   a move-only `T?` via `guard let x ?= opt else { return; }` cannot move `x`
   into `SharedRef(move x)` or another owning sink without extra factory
   helpers or explicit deep copies.
-* **Decision**: Design both features in a post-0.1 RFC:
+* **Decision**: Design both features together:
   * **Consuming / owning parameters**: Explicit parameter-level ownership
     transfer (for example, `move` or `take` parameters) so factories and
     `__init__` constructors can accept owned `Ref<T>` or RAII values directly
@@ -521,7 +527,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### Static partial field moves and move-only local borrows
 
-* **Status**: Deferred (post-0.1, needs dedicated RFC).
+* **Status**: Needs design.
 * **Priority**: `P2` — Substantially higher compiler complexity (requires
   extending `drop_elaboration` from whole-local tracking to per-field
   initialization states and drop flags) and largely superseded in day-to-day
@@ -531,7 +537,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
   s.field`) or taking a scoped local borrow of a move-only field (`var inner =
   holder.h;`) is currently disallowed because ownership tracking operates at
   whole-variable granularity and move-only bindings require explicit `move`.
-* **Decision**: Defer both to a dedicated post-0.1 RFC so that partial field
+* **Decision**: Defer both to a dedicated design pass so that partial field
   move rules (restricting to non-`__del__` structs, tracking moved fields until
   reassignment or scope exit, and avoiding undefined partially moved states)
   and scoped local borrows of move-only lvalues can be designed cleanly without
@@ -539,7 +545,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### Escaping closure value and move captures
 
-* **Status**: Proposal (post-0.1, needs dedicated RFC).
+* **Status**: Needs design.
 * **Priority**: `P0` — Frequently hit in UI callbacks, event handlers, and
   deferred actions that capture a config struct, collection, or `var` primitive
   and currently fail with `E_BORROW_ESCAPE`. Zero native backend cost: LLVM
@@ -549,7 +555,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
   `SharedRef<T>`/`WeakRef<T>` handles by value, while capturing owned non-RAII
   structs or dynamic collections (`Point`, `[int]`, `[K: V]`) or `var`
   primitives is rejected with `E_BORROW_ESCAPE`.
-* **Decision**: Evaluate explicit capture semantics in a post-0.1 RFC to allow
+* **Decision**: Design explicit capture semantics to allow
   moving owned non-RAII structs and dynamic collections into an escaping
   closure with zero hidden copy (marking the outer binding moved) and
   snapshotting `var` primitives by value.
@@ -565,7 +571,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### Non-owning `Ref<T>` borrows in function parameters
 
-* **Status**: Proposal (post-0.1, uncommitted).
+* **Status**: Ready.
 * **Priority**: `P0` — Fixes a sharp, surprising inconsistency where `func
   helper(node: Ref<T>)` consumes `move r` at the call site yet still treats
   `node` as borrowed inside `helper`. Should ship directly alongside consuming
@@ -585,7 +591,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### Iterative mutable cursor rebinding
 
-* **Status**: Deferred (ergonomics backlog).
+* **Status**: Needs design.
 * **Priority**: `P2` — Helpful for iterative linked-structure traversal without
   recursion depth limits, but requires loop-carried re-borrow graph tracking;
   recursive `impl` traversal and indexed arrays remain practical workarounds in
@@ -602,7 +608,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### Ternary scoped `let` borrows
 
-* **Status**: Deferred (ergonomics backlog).
+* **Status**: Needs design.
 * **Priority**: `P1` — Eliminates pointless `copy` boilerplate on read-only
   conditional selection (`let chosen = cond ? configs[0] : fallback;`). Pure
   frontend multi-source borrow tracking; MIR `Borrow` locals already accept
@@ -618,7 +624,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### Dynamic pairwise mutable collection access
 
-* **Status**: Proposal (uncommitted, ergonomics backlog).
+* **Status**: Needs design.
 * **Priority**: `P1` — Unlocks standard simulation, physics, and pairwise
   entity loops (`for j in range(i + 1, n)` / `if i != j`) naturally with zero
   runtime overhead, no new collection APIs, and zero native backend changes
@@ -658,7 +664,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### Branch-aware `if` and `else` NLL unfreezing
 
-* **Status**: Proposal (uncommitted, ergonomics backlog).
+* **Status**: Ready.
 * **Priority**: `P0` — Eliminates one of the most surprising false-positive
   scope-bound exclusivity rejections (`let b = a; if cond { a.x = 2; } else {
   print(b.x); }`). Pure frontend NLL improvement with high daily DX payoff and
@@ -675,7 +681,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### Field-path closure capture aliasing and local constant index disjointness
 
-* **Status**: Proposal (uncommitted, ergonomics backlog).
+* **Status**: Ready.
 * **Priority**: `P0` — Small, surgical pure-frontend precision fixes that
   remove frustrating false-positive aliasing rejections (`apply(p.b, () ->
   p.a)` and `f(arr[i], arr[j])` with immutable local indices) with zero MIR or
@@ -697,7 +703,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### First-class `Set` collection
 
-* **Status**: Approved (post-0.1).
+* **Status**: Ready.
 * **Priority**: `P1` — Everyday collection gap currently worked around with
   `[K: bool]` maps; pairs naturally with value-type struct keys (`P1`) for
   clean graph, grid, and deduplication code. Moderate, well-scoped native
@@ -719,7 +725,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### In-place mutating filter
 
-* **Status**: Rejected as a new `retain_mut` method name.
+* **Status**: Under evaluation.
 * **Priority**: `P2` — Rejected as a separate `retain_mut` method name;
   optionally allowing `(var item: T) -> bool` on `filter(..., in_place = true)`
   is low-risk pure-frontend polish (already lowered as an inline MIR loop),
@@ -737,7 +743,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### Seedable random number generator
 
-* **Status**: Approved (`0.1.x` candidate).
+* **Status**: Ready.
 * **Priority**: `P1` — High practical value for games, simulations, and
   reproducible property tests across Python, Lua, and native AOT with minimal
   implementation cost (pure `.sp` or thin deterministic `StdRandom.*`
@@ -752,7 +758,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### Expanded math trigonometry and numeric helpers
 
-* **Status**: Proposal (`0.1.x` / post-0.1, needs design).
+* **Status**: Needs design.
 * **Priority**: `P1` — Frequently needed in games, graphics, and simulations
   (`sin`, `cos`, `atan2`, `PI`, `clamp`, `round`, `lerp`), with trivial native
   backend cost (thin `StdMath.*` wrappers in `sapphire-runtime`).
@@ -778,7 +784,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### Directory and path utilities
 
-* **Status**: Proposal (post-0.1, needs design).
+* **Status**: Needs design.
 * **Priority**: `P1` — Essential for CLI tools, build scripts, and real-world
   file processing; pure lexical `std.path` needs zero backend changes and
   native `std.fs` directory helpers wrap Rust's `std::fs` directly (most design
@@ -803,7 +809,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### URL parser module
 
-* **Status**: Rejected for `0.1.x` standard library.
+* **Status**: **Rejected**.
 * **Priority**: `—` (Rejected) — Out of scope for the compact core standard
   library; use `@extern` host bindings or a user-space `.sp` module.
 * **Context**: Service prototypes sometimes parse URLs (`std.net.url`) into
@@ -817,7 +823,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### Sub-second `std.time.now()` on Lua 5.1
 
-* **Status**: Proposal (post-0.1, uncommitted).
+* **Status**: Needs design.
 * **Priority**: `P2` — Targeted Lua 5.1 fidelity improvement for profiling and
   benchmarking outside Love2D; Python and the native Rust runtime already
   report sub-second timestamps.
@@ -844,7 +850,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### F-string format specifiers
 
-* **Status**: **Rejected** (not planned).
+* **Status**: **Rejected**.
 * **Priority**: `—` (Rejected) — Avoids embedding a formatting mini-language
   that diverges across Python, Lua 5.1, and native AOT.
 * **Context**: Formatting floating-point values in f-strings (for example,
@@ -855,7 +861,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### CLI argument passthrough in `sapphire run`
 
-* **Status**: Proposal (post-0.1, uncommitted).
+* **Status**: Ready.
 * **Priority**: `P1` — Quick, high-convenience CLI ergonomics win for writing
   and testing scripts (`sapphire run file.sp -- <args...>`) without manual
   build-and-invoke steps; pure CLI driver work with zero language or MIR
@@ -871,7 +877,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### Open-boundary dynamic trait objects
 
-* **Status**: Deferred to Phase 2 (Native AOT backend).
+* **Status**: Needs design.
 * **Priority**: `P3` — Needed only for separate compilation units and dynamic
   plugin boundaries in Phase 2; closed-world monomorphization and `TraitUnion`
   cover single-program polymorphism today. MIR schema stubs (`DynamicTrait`,
@@ -900,7 +906,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### Share-nothing isolate concurrency
 
-* **Status**: Deferred to Phase 2 (Native AOT backend).
+* **Status**: Needs design.
 * **Priority**: `P3` — High long-term value for multi-core service workloads,
   but intentionally deferred to Phase 2 because it requires a dedicated native
   runtime subsystem (threads, channels, and `Send`-like transferability checks)
@@ -923,8 +929,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 
 ### Native C ABI interoperability
 
-* **Status**: Proposal (Phase 2, needs dedicated RFC once the native AOT
-  compiler is built).
+* **Status**: Needs design.
 * **Priority**: `P3` — Critical for Phase 2 native ecosystem adoption (SDL3,
   Vulkan, SQLite, C shims), but requires substantial coordinated work across
   the frontend, MIR schema (fixed-width scalars, raw pointers, `@repr("C")`,
@@ -951,7 +956,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
   * **Parameter conventions**: Default const-ref parameters map naturally to
     `const T*`, and `var` parameters map to mutable `T*` out-parameters or
     in-place struct pointers.
-* **Required language and compiler changes** (to design in a Phase 2 RFC):
+* **Required language and compiler changes** (to design in Phase 2):
   1. **Bodyless `@extern` function and library declarations**: Extend the
      grammar to allow bodyless external C declarations (either module-level
      `@extern("SDL_Init") func sdl_init(flags: u32): i32;` or an
@@ -998,5 +1003,5 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
   `extern "C"` shims.
 * **Decision**: Keep `@extern` and `@export` scoped to Lua and Python host
   interoperability during `0.1.x`, and revisit these extensions in a dedicated
-  Phase 2 RFC once the native Rust/LLVM compiler architecture and project
+  Phase 2 design once the native Rust/LLVM compiler architecture and project
   manifest (`sapphire.toml`) are established.
