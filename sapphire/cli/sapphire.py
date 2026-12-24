@@ -19,6 +19,15 @@ from typing import Any
 from antlr4 import CommonTokenStream, FileStream
 
 from sapphire.cli.diagnostics import Diagnostic, format_diagnostic
+from sapphire.cli.native_target import (
+  build_native_command,
+  run_native_command,
+  validate_native_lowering,
+)
+from sapphire.cli.native_target import (
+  dump_mir_command as dump_mir_command,
+)
+from sapphire.code_gen.native_backend import is_native_target
 from sapphire.code_gen.transpiler import (
   _instantiate_transpiler,
   is_stdlib_stub,
@@ -39,7 +48,7 @@ from sapphire.semantics.type_checker import SemanticError, TypeChecker
 src_dir = str(Path(__file__).resolve().parent.parent)
 root_dir = str(Path(src_dir).parent)
 
-TARGET_CHOICES = ["python", "lua", "lua5.1", "love2d", "love"]
+TARGET_CHOICES = ["python", "lua", "lua5.1", "love2d", "love", "native", "llvm"]
 
 
 def _collect_sp_watch_files(root_path: str) -> dict[str, float]:
@@ -209,24 +218,23 @@ def _find_lua_binary() -> str | None:
 
 def run_command(args):
   """Handles `run` subcommand: compiles and executes a Sapphire file."""
+  target = getattr(args, "target", "python").lower()
+  if is_native_target(target):
+    run_native_command(args)
+    return
 
   source_file = args.source
   if not Path(source_file).exists():
     print(f"Error: File '{source_file}' not found.", file=sys.stderr)
     sys.exit(1)
 
-  target = getattr(args, "target", "python").lower()
   dev_mode = getattr(args, "dev", False)
   verbose = getattr(args, "verbose", False)
   ext = ".lua" if target in ("lua", "lua5.1", "love2d", "love") else ".py"
   sourcemap = not getattr(args, "no_sourcemap", False)
 
-  # Default to an ephemeral temp directory for Python and standalone Lua runs
-  # so `sapphire run` never pollutes the user's source tree (matching
-  # `sapphire test`). The `love2d` target is an intentional exception: Love2D
-  # launches a directory (`love <run_dir>`) and resolves `conf.lua` and
-  # relative game assets alongside `main.lua`, so it continues emitting into
-  # the project directory unless `-o` specifies another path.
+  # Default to a temp dir for Python/Lua runs so `sapphire run` never pollutes
+  # the source tree; `love2d` emits alongside `conf.lua` and game assets.
   tmp_dir_obj: tempfile.TemporaryDirectory[str] | None = None
   if args.output:
     output_file = args.output
@@ -319,8 +327,10 @@ def run_command(args):
 
 def build_command(args):
   """Handles `build` subcommand: compiles a Sapphire file without executing."""
-
   target = getattr(args, "target", "python").lower()
+  if is_native_target(target):
+    build_native_command(args)
+    return
   emit_rt_only = getattr(args, "emit_runtime_only", None)
   if emit_rt_only:
     from sapphire.code_gen.transpiler import emit_runtime_module
@@ -472,42 +482,6 @@ def dump_ast_command(args):
     print(ast_json)
 
 
-def dump_mir_command(args):
-  """Handles `dump-mir` subcommand: lowers, verifies, and prints MIR."""
-  from sapphire.mir.lowerer import MirLoweringError, lower_file
-  from sapphire.mir.printer import print_mir
-  from sapphire.mir.serializer import dumps_mir_json, loads_mir_json
-  from sapphire.mir.verifier import MirVerificationError, assert_valid_mir
-
-  source_file = args.source
-  source_path = Path(source_file)
-  if not source_path.exists():
-    print(f"Error: File '{source_file}' not found.", file=sys.stderr)
-    sys.exit(1)
-
-  try:
-    if source_file.endswith(".smir.json"):
-      program = loads_mir_json(source_path.read_text(encoding="utf-8"))
-    else:
-      program = lower_file(source_file)
-    assert_valid_mir(program)
-  except (
-    OSError,
-    ValueError,
-    KeyError,
-    SapphireError,
-    MirLoweringError,
-    MirVerificationError,
-  ) as e:
-    print(f"Error: {e}", file=sys.stderr)
-    sys.exit(1)
-
-  if args.json:
-    print(dumps_mir_json(program), end="")
-  else:
-    print(print_mir(program), end="")
-
-
 def _validate_target_lowering(
   ast: Any,
   file_path: str,
@@ -515,7 +489,23 @@ def _validate_target_lowering(
   error_diags: list[Diagnostic],
   formatted_errors: list[str],
 ) -> None:
-  """Runs in-memory target lowering (e.g. `-t lua`) to catch backend errors."""
+  """Runs in-memory target lowering (e.g. `-t lua`/`-t native`) for `check`."""
+  if is_native_target(target):
+    try:
+      validate_native_lowering(file_path)
+    except Exception as e:
+      msg = f"Target '{target}' lowering failed: {e}"
+      error_diags.append(
+        Diagnostic(
+          severity="error",
+          code="E_TRANSPILE",
+          message=msg,
+          file_path=file_path,
+        )
+      )
+      formatted_errors.append(msg)
+    return
+
   target_info = TranspilerRegistry.get(target)
   src_filename = Path(file_path).name
   transpiler = _instantiate_transpiler(
@@ -781,6 +771,7 @@ def test_command(args):
   sourcemap = not getattr(args, "no_sourcemap", False)
   json_output = getattr(args, "json", False)
   jobs = getattr(args, "jobs", 1)
+  release = getattr(args, "release", False)
   exit_code = run_tests(
     source_paths,
     target=target,
@@ -788,6 +779,7 @@ def test_command(args):
     sourcemap=sourcemap,
     json_output=json_output,
     jobs=jobs,
+    release=release,
   )
   sys.exit(exit_code)
 
@@ -838,7 +830,8 @@ def _get_cli_version() -> str:
 
 def _add_build_subparser(subparsers: Any) -> None:
   build_parser = subparsers.add_parser(
-    "build", help="Transpile Sapphire source (.sp) to Python or Lua"
+    "build",
+    help="Compile Sapphire source (.sp) to Python, Lua, LLVM IR, or Native",
   )
   build_parser.add_argument(
     "source", nargs="?", help="Path to Sapphire source file (.sp)"
@@ -847,43 +840,35 @@ def _add_build_subparser(subparsers: Any) -> None:
     "-o", "--output", help="Optional output path for generated target file"
   )
   build_parser.add_argument(
-    "-t",
-    "--target",
-    choices=TARGET_CHOICES,
-    default="python",
+    "-t", "--target", choices=TARGET_CHOICES, default="python",
     help="Code generation target (default: python)",
   )
   build_parser.add_argument(
-    "--dev",
-    action="store_true",
+    "--release", action="store_true",
+    help="Optimize native builds with -O2 and the release runtime",
+  )
+  build_parser.add_argument(
+    "--dev", action="store_true",
     help="Enable development mode with in-place hot-reloading",
   )
   build_parser.add_argument(
-    "--no-sourcemap",
-    "--no_sourcemap",
-    dest="no_sourcemap",
+    "--no-sourcemap", "--no_sourcemap", dest="no_sourcemap",
     action="store_true",
     help="Disable source map generation (.lua.map) for Lua targets",
   )
   build_parser.add_argument(
-    "--runtime-module",
-    dest="runtime_module",
-    action="store_true",
+    "--runtime-module", dest="runtime_module", action="store_true",
     help=(
       "Always import shared _sapphire_runtime instead of embedding the "
       "runtime preamble inline (ideal for Bazel / multi-target builds)"
     ),
   )
   build_parser.add_argument(
-    "--emit-runtime-only",
-    dest="emit_runtime_only",
-    metavar="OUTPUT",
+    "--emit-runtime-only", dest="emit_runtime_only", metavar="OUTPUT",
     help="Emit only the shared _sapphire_runtime module to OUTPUT and exit",
   )
   build_parser.add_argument(
-    "-v",
-    "--verbose",
-    action="store_true",
+    "-v", "--verbose", action="store_true",
     help="Print detailed compilation progress for each file",
   )
   build_parser.set_defaults(func=build_command)
@@ -891,35 +876,31 @@ def _add_build_subparser(subparsers: Any) -> None:
 
 def _add_run_subparser(subparsers: Any) -> None:
   run_parser = subparsers.add_parser(
-    "run", help="Transpile and immediately execute Sapphire source (.sp)"
+    "run", help="Compile and immediately execute Sapphire source (.sp)"
   )
   run_parser.add_argument("source", help="Path to Sapphire source file (.sp)")
   run_parser.add_argument(
     "-o", "--output", help="Optional output path for generated target file"
   )
   run_parser.add_argument(
-    "-t",
-    "--target",
-    choices=TARGET_CHOICES,
-    default="python",
+    "-t", "--target", choices=TARGET_CHOICES, default="python",
     help="Code generation target (default: python)",
   )
   run_parser.add_argument(
-    "--dev",
-    action="store_true",
+    "--release", action="store_true",
+    help="Optimize native builds with -O2 and the release runtime",
+  )
+  run_parser.add_argument(
+    "--dev", action="store_true",
     help="Enable development mode with file watching and live hot-reloading",
   )
   run_parser.add_argument(
-    "--no-sourcemap",
-    "--no_sourcemap",
-    dest="no_sourcemap",
+    "--no-sourcemap", "--no_sourcemap", dest="no_sourcemap",
     action="store_true",
     help="Disable source map generation (.lua.map) for Lua targets",
   )
   run_parser.add_argument(
-    "-v",
-    "--verbose",
-    action="store_true",
+    "-v", "--verbose", action="store_true",
     help="Print detailed compilation progress and execution banner",
   )
   run_parser.set_defaults(func=run_command)
@@ -930,38 +911,31 @@ def _add_test_subparser(subparsers: Any) -> None:
     "test", help="Discover and execute Sapphire tests"
   )
   test_parser.add_argument(
-    "source",
-    nargs="*",
-    default=["."],
+    "source", nargs="*", default=["."],
     help="Path(s) to Sapphire source file(s) (.sp) or directories (default: .)",
   )
   test_parser.add_argument(
-    "-t",
-    "--target",
-    choices=TARGET_CHOICES,
-    default="python",
+    "-t", "--target", choices=TARGET_CHOICES, default="python",
     help="Code generation target (default: python)",
+  )
+  test_parser.add_argument(
+    "--release", action="store_true",
+    help="Compile native tests with -O2 and the release runtime",
   )
   test_parser.add_argument(
     "--filter", help="Filter tests by substring matching test name"
   )
   test_parser.add_argument(
-    "--no-sourcemap",
-    "--no_sourcemap",
-    dest="no_sourcemap",
+    "--no-sourcemap", "--no_sourcemap", dest="no_sourcemap",
     action="store_true",
     help="Disable source map generation (.lua.map) for Lua targets",
   )
   test_parser.add_argument(
-    "--json",
-    action="store_true",
+    "--json", action="store_true",
     help="Emit machine-readable JSON test summary",
   )
   test_parser.add_argument(
-    "-j",
-    "--jobs",
-    type=int,
-    default=1,
+    "-j", "--jobs", type=int, default=1,
     help="Parallel worker processes (default: 1; pass 0 for auto)",
   )
   test_parser.set_defaults(func=test_command)

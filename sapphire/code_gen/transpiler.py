@@ -18,6 +18,7 @@ from sapphire.code_gen.lua_transpiler import (
   LUA_RUNTIME_PREAMBLE,
   LuaTranspiler,
 )
+from sapphire.code_gen.native_backend import NativeBackend
 from sapphire.code_gen.python_transpiler import (
   PYTHON_RUNTIME_PREAMBLE,
   RUNTIME_PREAMBLE,
@@ -49,6 +50,7 @@ __all__ = [
   "RUNTIME_PREAMBLE",
   "CustomErrorListener",
   "LuaTranspiler",
+  "NativeBackend",
   "PythonTranspiler",
   "SapphireError",
   "SapphireSyntaxError",

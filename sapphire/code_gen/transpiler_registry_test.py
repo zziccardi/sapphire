@@ -4,6 +4,11 @@ import unittest
 
 from sapphire.code_gen.llvm_transpiler import LLVMTranspiler
 from sapphire.code_gen.lua_transpiler import LuaTranspiler
+from sapphire.code_gen.native_backend import (
+  NativeBackend,
+  is_llvm_ir_target,
+  is_native_target,
+)
 from sapphire.code_gen.python_transpiler import PythonTranspiler
 from sapphire.code_gen.transpiler_registry import (
   TranspilerRegistry,
@@ -75,3 +80,22 @@ class TestTranspilerRegistry(unittest.TestCase):
       self.assertEqual(cleared_reg.list_targets(), [])
 
     self.assertEqual(TranspilerRegistry.list_targets(), before)
+
+  def test_native_target_registration_and_helpers(self):
+    from testing.test_utils import parse_and_check
+
+    native_target = TranspilerRegistry.get("native")
+    self.assertEqual(native_target.display_name, "Native (LLVM AOT)")
+    self.assertEqual(native_target.transpiler_cls, NativeBackend)
+    self.assertIn("native", TranspilerRegistry.list_targets())
+    self.assertTrue(is_native_target("native"))
+    self.assertTrue(is_native_target("llvm"))
+    self.assertFalse(is_native_target("python"))
+    self.assertTrue(is_llvm_ir_target("llvm"))
+    self.assertFalse(is_llvm_ir_target("native"))
+
+    ast, checker = parse_and_check("func main() { let x = 1 + 2; }\n")
+    mir_text = NativeBackend(semantic_context=checker.context).transpile(ast)
+    self.assertIn("func main(): void", mir_text)
+    with self.assertRaises(ValueError):
+      NativeBackend().transpile(object())

@@ -165,7 +165,6 @@
     "sapphire/cli/sapphire.py:check_command",
     "sapphire/cli/test_runner.py:_report_python_test_results",
     "sapphire/cli/test_runner.py:_run_single_sp_file",
-    "sapphire/cli/test_runner.py:run_tests",
     "sapphire/cli/test_runner.py:run_tests_lua",
     "sapphire/cli/test_runner.py:run_tests_python",
     "sapphire/code_gen/base_transpiler_lowering.py:BaseTranspilerLoweringMixin._collect_unboxed_var_params",

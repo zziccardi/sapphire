@@ -726,12 +726,44 @@ def run_tests_lua(
     return passed, failed, errs
 
 
+def _run_file_tests_for_target(
+  sp_file: str,
+  target: str,
+  standalone_tests: list[str],
+  suite_tests: dict[str, list[str]],
+  filter_pattern: str | None,
+  sourcemap: bool,
+  release: bool,
+  records_out: list[dict[str, Any]] | None,
+) -> tuple[int, int, list[str]]:
+  """Dispatches discovered tests for *sp_file* to Python, Lua, or Native."""
+  lowered = target.lower()
+  if lowered in ("native", "llvm"):
+    from sapphire.cli.native_target import run_tests_native
+
+    return run_tests_native(
+      sp_file, standalone_tests, suite_tests, filter_pattern,
+      release=release, records_out=records_out,
+    )
+  if lowered in ("lua", "lua5.1", "love2d", "love"):
+    return run_tests_lua(
+      sp_file, standalone_tests, suite_tests, filter_pattern,
+      sourcemap, records_out=records_out,
+    )
+  return run_tests_python(
+    sp_file, standalone_tests, suite_tests, filter_pattern,
+    records_out=records_out,
+  )
+
+
 def _run_single_sp_file(
-  args: tuple[str, str, str | None, bool, bool, bool],
+  args: tuple[Any, ...],
 ) -> tuple[int, int, int, list[dict[str, Any]], list[dict[str, Any]], str, str]:
   """Executes discovery and tests for one .sp file in an isolated worker."""
-  sp_file, target, filter_pattern, sourcemap, json_output, single_file = args
-  use_lua_backend = target.lower() in ("lua", "lua5.1", "love2d", "love")
+  sp_file, target, filter_pattern, sourcemap, json_output, single_file = args[
+    :6
+  ]
+  release = bool(args[6]) if len(args) > 6 else False
   out_buf = io.StringIO()
   err_buf = io.StringIO()
   file_records: list[dict[str, Any]] = []
@@ -781,23 +813,16 @@ def _run_single_sp_file(
       )
 
     found = len(standalone_tests) + sum(len(m) for m in suite_tests.values())
-    if use_lua_backend:
-      passed, failed, errs = run_tests_lua(
-        sp_file,
-        standalone_tests,
-        suite_tests,
-        filter_pattern,
-        sourcemap,
-        records_out=file_records if json_output else None,
-      )
-    else:
-      passed, failed, errs = run_tests_python(
-        sp_file,
-        standalone_tests,
-        suite_tests,
-        filter_pattern,
-        records_out=file_records if json_output else None,
-      )
+    passed, failed, errs = _run_file_tests_for_target(
+      sp_file,
+      target,
+      standalone_tests,
+      suite_tests,
+      filter_pattern,
+      sourcemap,
+      release,
+      file_records if json_output else None,
+    )
     if json_output:
       file_errors.extend(
         {"file": sp_file, "message": err_msg} for err_msg in errs
@@ -824,17 +849,19 @@ def run_tests(
   sourcemap: bool = True,
   json_output: bool = False,
   jobs: int = 1,
+  release: bool = False,
 ) -> int:
   """Main entry point for `sapphire test` command.
 
   Args:
     path: File path, directory path, or list of paths to search.
-    target: Target backend (`python` or `lua`).
+    target: Target backend (`python`, `lua`, `native`, or `llvm`).
     filter_pattern: Optional substring filter for test names.
     sourcemap: Whether to emit Lua source maps.
     json_output: Emit structured JSON summary instead of human-readable text.
     jobs: Parallel worker process count (`1` for sequential in-process, `0` for
       auto-detected CPU parallelism, or `> 1` for an explicit worker count).
+    release: Compile native tests with `-O2` and the release runtime.
 
   Returns:
     Exit code (0 for success, 1 for failure).
@@ -900,7 +927,6 @@ def run_tests(
   test_records: list[dict[str, Any]] = []
   file_errors: list[dict[str, Any]] = []
   start_time = time.time()
-  use_lua_backend = target.lower() in ("lua", "lua5.1", "love2d", "love")
 
   if not json_output:
     print(f"Running Sapphire tests in target '{target}'...\n")
@@ -914,6 +940,13 @@ def run_tests(
     max(1, min(os.cpu_count() or 2, 4)) if jobs == 0 else max(1, jobs)
   )
 
+  # Pre-build the native Rust toolchain once before spawning worker processes
+  # so parallel workers never race on `cargo build` lockfiles.
+  if target.lower() in ("native", "llvm") and len(candidate_files) > 1:
+    from sapphire.cli.native_target import resolve_native_toolchain
+
+    resolve_native_toolchain(release=release)
+
   if worker_count > 1 and len(candidate_files) > 1:
     tasks = [
       (
@@ -923,6 +956,7 @@ def run_tests(
         sourcemap,
         json_output,
         len(sp_files) == 1,
+        release,
       )
       for sp_file in candidate_files
     ]
@@ -986,23 +1020,10 @@ def run_tests(
           contextlib.redirect_stdout(out_buf),
           contextlib.redirect_stderr(err_buf),
         ):
-          if use_lua_backend:
-            passed, failed, errs = run_tests_lua(
-              sp_file,
-              standalone_tests,
-              suite_tests,
-              filter_pattern,
-              sourcemap,
-              records_out=file_records,
-            )
-          else:
-            passed, failed, errs = run_tests_python(
-              sp_file,
-              standalone_tests,
-              suite_tests,
-              filter_pattern,
-              records_out=file_records,
-            )
+          passed, failed, errs = _run_file_tests_for_target(
+            sp_file, target, standalone_tests, suite_tests, filter_pattern,
+            sourcemap, release, file_records,
+          )
         total_passed += passed
         total_failed += failed
         test_records.extend(file_records)
@@ -1013,18 +1034,12 @@ def run_tests(
         if extra_err and extra_err not in errs:
           file_errors.append({"file": sp_file, "message": extra_err})
       else:
-        if use_lua_backend:
-          passed, failed, _ = run_tests_lua(
-            sp_file, standalone_tests, suite_tests, filter_pattern, sourcemap
-          )
-          total_passed += passed
-          total_failed += failed
-        else:
-          passed, failed, _ = run_tests_python(
-            sp_file, standalone_tests, suite_tests, filter_pattern
-          )
-          total_passed += passed
-          total_failed += failed
+        passed, failed, _ = _run_file_tests_for_target(
+          sp_file, target, standalone_tests, suite_tests, filter_pattern,
+          sourcemap, release, None,
+        )
+        total_passed += passed
+        total_failed += failed
 
   if (
     len(sp_files) > 1
