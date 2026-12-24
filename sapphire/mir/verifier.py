@@ -8,6 +8,7 @@ MIR transformation passes, matching the Rust verifier in
 from __future__ import annotations
 
 import re
+from typing import override
 
 from sapphire.mir.schema import (
   KNOWN_INTRINSICS,
@@ -15,7 +16,6 @@ from sapphire.mir.schema import (
   AggregateRvalue,
   ArenaRegisterStmt,
   ArenaType,
-  ArrayAggregate,
   ArrayType,
   AssignStmt,
   BinaryOpRvalue,
@@ -39,13 +39,10 @@ from sapphire.mir.schema import (
   EndLocalStmt,
   EnumDef,
   EnumType,
-  EnumVariantConst,
   ExplicitCopyRvalue,
   ExternCFunc,
   FieldProj,
-  FixedArrayAggregate,
   FixedArrayType,
-  FuncItemConst,
   FunctionType,
   GotoTerm,
   IndexProj,
@@ -56,7 +53,6 @@ from sapphire.mir.schema import (
   MakeClosureRvalue,
   MakeDynamicTraitRvalue,
   MakeTraitUnionRvalue,
-  MapAggregate,
   MapType,
   MirFunction,
   MirGlobal,
@@ -64,11 +60,9 @@ from sapphire.mir.schema import (
   MirType,
   MirTypeDef,
   MoveOperand,
-  MultiReturnAggregate,
   MultiReturnType,
   NoOpStmt,
   Operand,
-  OptionalAggregate,
   OptionalType,
   PanicTerm,
   ProtoDef,
@@ -80,7 +74,6 @@ from sapphire.mir.schema import (
   SharedRefType,
   StartLocalStmt,
   Statement,
-  StructAggregate,
   StructDef,
   StructType,
   SwitchTerm,
@@ -100,6 +93,12 @@ from sapphire.mir.schema import (
   WeakRefType,
   YieldTerm,
 )
+from sapphire.mir.verifier_checks import (
+  _BorrowVal,
+  _MirStrictChecksMixin,
+  _ResolvedType,
+  _transfer_return_local,
+)
 
 _SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 
@@ -114,7 +113,7 @@ class MirVerificationError(ValueError):
     )
 
 
-class _MirVerifier:
+class _MirVerifier(_MirStrictChecksMixin):
   """Stateful structural verifier collecting errors across a `MirProgram`."""
 
   def __init__(
@@ -131,23 +130,28 @@ class _MirVerifier:
     self._expected_major = int(_SEMVER_RE.match(MIR_SCHEMA_VERSION).group(1))  # type: ignore[union-attr]
     self._type_defs: dict[TypeDefId, MirTypeDef] = {}
     self._func_ids: set[int] = set()
+    self._funcs: dict[int, MirFunction] = {}
     self._globals: dict[int, MirGlobal] = {}
 
+  @override
   def _err(self, msg: str) -> None:
     self.errors.append(msg)
 
+  @override
   def _check_type_id(self, type_id: TypeId, ctx: str) -> MirType | None:
     if 0 <= type_id < len(self._program.types):
       return self._program.types[type_id]
     self._err(f"{ctx}: invalid TypeId {type_id}")
     return None
 
+  @override
   def _check_typedef_id(self, def_id: TypeDefId, ctx: str) -> MirTypeDef | None:
     td = self._type_defs.get(def_id)
     if td is None:
       self._err(f"{ctx}: invalid TypeDefId {def_id}")
     return td
 
+  @override
   def _check_func_id(self, func_id: int, ctx: str) -> None:
     if func_id not in self._func_ids:
       self._err(f"{ctx}: invalid FuncId {func_id}")
@@ -176,6 +180,7 @@ class _MirVerifier:
       if fn.id != idx:
         self._err(f"functions[{idx}]: id {fn.id} does not match index {idx}")
       self._func_ids.add(fn.id)
+      self._funcs[fn.id] = fn
 
     for idx, glob in enumerate(self._program.globals):
       if glob.id != idx:
@@ -258,19 +263,28 @@ class _MirVerifier:
       case CoroutineType(yield_type=inner):
         if self._post_coro:
           self._err(f"{ctx}: Coroutine type remains after coroutine_transform")
-        self._check_type_id(inner, ctx)
+        if isinstance(self._check_type_id(inner, ctx), MultiReturnType):
+          self._err(f"{ctx}: MultiReturn cannot be a Coroutine yield type")
       case (
         OptionalType(inner=inner)
         | WeakRefType(inner=inner)
         | BorrowType(inner=inner)
       ):
-        self._check_type_id(inner, ctx)
+        if isinstance(self._check_type_id(inner, ctx), MultiReturnType):
+          self._err(
+            f"{ctx}: MultiReturn cannot appear inside {type(typ).__name__}"
+          )
       case MultiReturnType(types=subtypes):
         if len(subtypes) < 2:
           self._err(f"{ctx}: MultiReturn must have at least 2 types")
         for st in subtypes:
           if isinstance(self._check_type_id(st, ctx), MultiReturnType):
             self._err(f"{ctx}: nested MultiReturn is prohibited")
+      case _:
+        self._verify_container_type(typ, ctx)
+
+  def _verify_container_type(self, typ: MirType, ctx: str) -> None:
+    match typ:
       case FunctionType(params=params, return_type=ret):
         for p in params:
           if isinstance(self._check_type_id(p, ctx), MultiReturnType):
@@ -286,6 +300,8 @@ class _MirVerifier:
         vt = self._check_type_id(val, ctx)
         if isinstance(kt, MultiReturnType) or isinstance(vt, MultiReturnType):
           self._err(f"{ctx}: MultiReturn cannot appear in Map type")
+        elif kt is not None and not self._is_valid_map_key_type(kt):
+          self._err(f"{ctx}: Map key must be String, Int, or Enum, got {kt}")
       case RefType(inner=inner) | SharedRefType(inner=inner):
         self._verify_ref_target(inner, ctx)
       case _:
@@ -386,8 +402,8 @@ class _MirVerifier:
           self._verify_struct_def(sd, ctx)
         case ProtoDef() as pd:
           self._verify_proto_def(pd, ctx)
-        case EnumDef():
-          pass
+        case EnumDef() as ed:
+          self._verify_enum_def(ed, ctx)
         case TraitDef() as trd:
           self._verify_trait_def(trd, ctx)
     self._verify_struct_and_proto_cycles()
@@ -442,10 +458,8 @@ class _MirVerifier:
       gt = self._check_type_id(g.type_id, ctx)
       if isinstance(gt, MultiReturnType):
         self._err(f"{ctx}: MultiReturn cannot be a global type")
-      if isinstance(g.initializer, EnumVariantConst):
-        self._check_typedef_id(g.initializer.def_id, ctx)
-      elif isinstance(g.initializer, FuncItemConst):
-        self._check_func_id(g.initializer.func_id, ctx)
+      if g.initializer is not None:
+        self._verify_const_matches_type(g.initializer, gt, ctx)
 
   def _verify_field_proj(
     self, cur_type: MirType | None, idx: int, ctx: str
@@ -544,89 +558,82 @@ class _MirVerifier:
             return None
     return cur_type
 
-  def _verify_operand(self, op: Operand, fn: MirFunction, ctx: str) -> None:
+  def _verify_operand(
+    self, op: Operand, fn: MirFunction, ctx: str
+  ) -> _ResolvedType | None:
     match op:
-      case (
-        CopyOperand(lvalue=lv)
-        | MoveOperand(lvalue=lv)
-        | BorrowOperand(lvalue=lv)
-        | BorrowVarOperand(lvalue=lv)
-      ):
-        self._verify_lvalue(lv, fn, ctx)
+      case CopyOperand(lvalue=lv) | MoveOperand(lvalue=lv):
+        return self._verify_lvalue(lv, fn, ctx)
+      case BorrowOperand(lvalue=lv):
+        t = self._verify_lvalue(lv, fn, ctx)
+        return _BorrowVal(t, False) if t is not None else None
+      case BorrowVarOperand(lvalue=lv):
+        t = self._verify_lvalue(lv, fn, ctx)
+        return _BorrowVal(t, True) if t is not None else None
       case ConstOperand(value=val, type_id=tid):
-        self._check_type_id(tid, ctx)
-        if isinstance(val, EnumVariantConst):
-          self._check_typedef_id(val.def_id, ctx)
-        elif isinstance(val, FuncItemConst):
-          self._check_func_id(val.func_id, ctx)
+        t = self._check_type_id(tid, ctx)
+        self._verify_const_matches_type(val, t, ctx)
+        return t
 
-  def _verify_aggregate_rvalue(
-    self, ak: object, fields: tuple[Operand, ...], fn: MirFunction, ctx: str
-  ) -> None:
-    for f in fields:
-      self._verify_operand(f, fn, ctx)
-    if isinstance(ak, StructAggregate):
-      self._check_typedef_id(ak.def_id, ctx)
-    elif isinstance(ak, ArrayAggregate):
-      self._check_type_id(ak.elem_type, ctx)
-    elif isinstance(ak, FixedArrayAggregate):
-      self._check_type_id(ak.elem_type, ctx)
-      if len(fields) != ak.length:
-        self._err(
-          f"{ctx}: FixedArrayAggregate expects {ak.length} elements, "
-          f"got {len(fields)}"
-        )
-    elif isinstance(ak, MapAggregate):
-      self._check_type_id(ak.key_type, ctx)
-      self._check_type_id(ak.value_type, ctx)
-      if len(fields) % 2 != 0:
-        self._err(f"{ctx}: MapAggregate requires even key/value operands")
-    elif isinstance(ak, OptionalAggregate):
-      self._check_type_id(ak.inner_type, ctx)
-      if len(fields) != 1:
-        self._err(f"{ctx}: OptionalAggregate requires exactly 1 operand")
-    elif isinstance(ak, MultiReturnAggregate) and len(fields) < 2:
-      self._err(f"{ctx}: MultiReturnAggregate requires >= 2 operands")
-
-  def _verify_rvalue(self, rv: Rvalue, fn: MirFunction, ctx: str) -> None:
+  def _verify_rvalue(
+    self,
+    rv: Rvalue,
+    fn: MirFunction,
+    dest_t: MirType | None,
+    ctx: str,
+  ) -> _ResolvedType | None:
     match rv:
-      case UseRvalue(operand=op) | UnaryOpRvalue(operand=op):
-        self._verify_operand(op, fn, ctx)
-      case BinaryOpRvalue(lhs=lhs, rhs=rhs):
-        self._verify_operand(lhs, fn, ctx)
-        self._verify_operand(rhs, fn, ctx)
+      case UseRvalue(operand=op):
+        return self._verify_operand(op, fn, ctx)
+      case UnaryOpRvalue(op=uop, operand=op):
+        return self._verify_unary_op_types(
+          uop, self._verify_operand(op, fn, ctx), ctx
+        )
+      case BinaryOpRvalue(op=bop, lhs=lhs, rhs=rhs):
+        lt = self._verify_operand(lhs, fn, ctx)
+        rt = self._verify_operand(rhs, fn, ctx)
+        return self._verify_binary_op_types(bop, lt, rt, ctx)
       case CastRvalue(operand=op, target_type=tt):
-        self._verify_operand(op, fn, ctx)
-        self._check_type_id(tt, ctx)
+        return self._verify_cast_types(
+          self._verify_operand(op, fn, ctx), tt, ctx
+        )
       case AggregateRvalue(aggregate_kind=ak, fields=fields):
-        self._verify_aggregate_rvalue(ak, fields, fn, ctx)
+        ftypes = [self._verify_operand(f, fn, ctx) for f in fields]
+        return self._verify_aggregate_types(ak, ftypes, dest_t, ctx)
       case TagRvalue(lvalue=lv):
         t = self._verify_lvalue(lv, fn, ctx)
         if t is not None and not isinstance(t, (OptionalType, TraitUnionType)):
           self._err(f"{ctx}: Tag requires Optional or TraitUnion, got {t}")
+        return IntType()
       case CloneProtoRvalue(proto=proto, arena=arena, overrides=overrides):
-        self._verify_operand(proto, fn, ctx)
+        pt = self._verify_operand(proto, fn, ctx)
         if arena is not None:
           at = self._verify_lvalue(arena, fn, ctx)
           if at is not None and not isinstance(at, ArenaType):
             self._err(f"{ctx}: CloneProto arena must be Arena, got {at}")
-        for ov in overrides:
-          self._verify_operand(ov.value, fn, ctx)
+        ov_pairs = [
+          (ov.field_index, self._verify_operand(ov.value, fn, ctx))
+          for ov in overrides
+        ]
+        return self._verify_clone_proto_types(pt, ov_pairs, ctx)
       case ExplicitCopyRvalue(lvalue=lv):
-        self._verify_lvalue(lv, fn, ctx)
+        return self._verify_lvalue(lv, fn, ctx)
       case MakeClosureRvalue(func_id=fid, env=env):
-        self._check_func_id(fid, ctx)
-        self._verify_operand(env, fn, ctx)
+        et = self._verify_operand(env, fn, ctx)
+        self._verify_make_closure_types(fid, et, dest_t, ctx)
+        return None
       case MakeTraitUnionRvalue(value=val, trait_def=td, concrete_def=cd):
         if self._post_trait:
           self._err(f"{ctx}: MakeTraitUnion remains after trait_lowering")
-        self._verify_operand(val, fn, ctx)
-        self._check_typedef_id(td, ctx)
-        self._check_typedef_id(cd, ctx)
+        vt = self._verify_operand(val, fn, ctx)
+        return self._verify_make_trait_types(
+          vt, td, cd, is_dynamic=False, ctx=ctx
+        )
       case MakeDynamicTraitRvalue(value=val, trait_def=td, concrete_def=cd):
-        self._verify_operand(val, fn, ctx)
-        self._check_typedef_id(td, ctx)
-        self._check_typedef_id(cd, ctx)
+        vt = self._verify_operand(val, fn, ctx)
+        return self._verify_make_trait_types(
+          vt, td, cd, is_dynamic=True, ctx=ctx
+        )
 
   def _verify_drop_flag(self, flag: int, fn: MirFunction, ctx: str) -> None:
     if not (0 <= flag < len(fn.locals)):
@@ -639,8 +646,16 @@ class _MirVerifier:
   def _verify_stmt(self, stmt: Statement, fn: MirFunction, ctx: str) -> None:
     match stmt:
       case AssignStmt(lvalue=lv, rvalue=rv):
-        self._verify_lvalue(lv, fn, ctx)
-        self._verify_rvalue(rv, fn, ctx)
+        lv_t = self._verify_lvalue(lv, fn, ctx)
+        rv_t = self._verify_rvalue(rv, fn, lv_t, ctx)
+        if (
+          lv_t is not None
+          and rv_t is not None
+          and not self._types_match(rv_t, lv_t)
+        ):
+          self._err(
+            f"{ctx}: Assign type mismatch (dest {lv_t} vs rvalue {rv_t})"
+          )
       case StartLocalStmt(local=loc) | EndLocalStmt(local=loc):
         if not (0 <= loc < len(fn.locals)):
           self._err(f"{ctx}: invalid LocalId _{loc}")
@@ -660,12 +675,14 @@ class _MirVerifier:
       case NoOpStmt():
         pass
 
-  def _verify_callee(self, callee: object, fn: MirFunction, ctx: str) -> None:
+  def _verify_callee(
+    self, callee: object, fn: MirFunction, ctx: str
+  ) -> _ResolvedType | None:
     match callee:
       case DirectCallee(func_id=fid):
         self._check_func_id(fid, ctx)
       case IndirectCallee(operand=op):
-        self._verify_operand(op, fn, ctx)
+        return self._verify_operand(op, fn, ctx)
       case TraitMethodCallee(trait_def=td_id, method_index=mi):
         if self._post_trait:
           self._err(f"{ctx}: TraitMethod call remains after trait_lowering")
@@ -688,6 +705,7 @@ class _MirVerifier:
           )
       case _:
         pass
+    return None
 
   def _verify_term(
     self, term: Terminator, fn: MirFunction, num_blocks: int, ctx: str
@@ -702,7 +720,11 @@ class _MirVerifier:
       case GotoTerm(target=t):
         return [t] if _chk_bb(t) else []
       case SwitchTerm(value=val, targets=targets, otherwise=other):
-        self._verify_operand(val, fn, ctx)
+        vt = self._verify_operand(val, fn, ctx)
+        if vt is not None and not isinstance(vt, (IntType, BoolType, EnumType)):
+          self._err(
+            f"{ctx}: Switch scrutinee must be Int, Bool, or Enum, got {vt}"
+          )
         succs: list[int] = []
         seen_vals: set[int] = set()
         for st in targets:
@@ -715,17 +737,26 @@ class _MirVerifier:
           succs.append(other)
         return succs
       case CallTerm(callee=callee, args=args, dest=dest, next_block=nxt):
-        self._verify_callee(callee, fn, ctx)
-        for arg in args:
-          self._verify_operand(arg, fn, ctx)
-        self._verify_lvalue(dest, fn, ctx)
+        callee_t = self._verify_callee(callee, fn, ctx)
+        arg_types = [self._verify_operand(arg, fn, ctx) for arg in args]
+        dest_t = self._verify_lvalue(dest, fn, ctx)
+        if isinstance(callee, IndirectCallee):
+          self._verify_indirect_call_types(callee_t, arg_types, dest_t, ctx)
+        else:
+          self._verify_call_types(callee, arg_types, dest_t, ctx)
         return [nxt] if _chk_bb(nxt) else []
       case YieldTerm(value=val, resume=res):
         if self._post_coro:
           self._err(f"{ctx}: Yield remains after coroutine_transform")
+        vt = self._verify_operand(val, fn, ctx)
         if not isinstance(fn.kind, CoroutineFunc):
           self._err(f"{ctx}: Yield only allowed in Coroutine functions")
-        self._verify_operand(val, fn, ctx)
+        else:
+          yt = self._type_at(fn.kind.yield_type)
+          if (
+            vt is not None and yt is not None and not self._types_match(vt, yt)
+          ):
+            self._err(f"{ctx}: Yield value type {vt} does not match {yt}")
         return [res] if _chk_bb(res) else []
       case ReturnTerm() | PanicTerm() | UnreachableTerm():
         return []
@@ -742,34 +773,16 @@ class _MirVerifier:
     ):
       return
 
-    # Forward definite-assignment dataflow for local _0.
+    # Forward definite-assignment dataflow for local _0 (cleared on Move/Drop).
     in_assigned: dict[int, bool] = {0: False}
     out_assigned: dict[int, bool] = {}
-
-    def _block_assigns_zero(bb: object) -> bool:
-      for s in bb.statements:  # type: ignore[attr-defined]
-        if (
-          isinstance(s, AssignStmt)
-          and s.lvalue.global_id is None
-          and s.lvalue.local == 0
-          and not s.lvalue.projections
-        ):
-          return True
-      return (
-        isinstance(bb.terminator, CallTerm)  # type: ignore[attr-defined]
-        and bb.terminator.dest.global_id is None  # type: ignore[attr-defined]
-        and bb.terminator.dest.local == 0  # type: ignore[attr-defined]
-        and not bb.terminator.dest.projections  # type: ignore[attr-defined]
-      )
-
-    assigns_zero = {bb.id: _block_assigns_zero(bb) for bb in fn.blocks}
     changed = True
     while changed:
       changed = False
       for bb in fn.blocks:
         if bb.id not in in_assigned:
           continue
-        out_val = in_assigned[bb.id] or assigns_zero[bb.id]
+        out_val = _transfer_return_local(bb, in_assigned[bb.id])
         if out_assigned.get(bb.id) != out_val:
           out_assigned[bb.id] = out_val
           changed = True
@@ -784,7 +797,7 @@ class _MirVerifier:
       if (
         bb.id in in_assigned
         and isinstance(bb.terminator, ReturnTerm)
-        and not (in_assigned[bb.id] or assigns_zero[bb.id])
+        and not _transfer_return_local(bb, in_assigned[bb.id])
       ):
         self._err(
           f"{ctx}.bb{bb.id}: Return reached without definite assignment "
@@ -811,9 +824,19 @@ class _MirVerifier:
         self._err(f"{ctx}: locals[{idx}].id is {loc.id}")
       self._check_type_id(loc.type_id, f"{ctx}._{loc.id}")
 
+    seen_params: set[int] = set()
+    is_extern = isinstance(fn.kind, ExternCFunc)
     for p in fn.params:
       if not (0 <= p < len(fn.locals)):
         self._err(f"{ctx}: invalid param LocalId _{p}")
+        continue
+      if not is_extern and p == 0:
+        self._err(f"{ctx}: return local _0 cannot appear in params")
+      if p in seen_params:
+        self._err(f"{ctx}: duplicate param LocalId _{p}")
+      seen_params.add(p)
+      if isinstance(self._type_at(fn.locals[p].type_id), MultiReturnType):
+        self._err(f"{ctx}: param _{p} cannot have MultiReturn type")
 
   def _verify_multireturn_locals(self, fn: MirFunction, ctx: str) -> None:
     # MultiReturn is a transient call/return pack: only _0 and direct Call
@@ -871,6 +894,7 @@ class _MirVerifier:
       succs[bb.id] = self._verify_term(bb.terminator, fn, num_blocks, bb_ctx)
 
     self._verify_return_assigned(fn, succs, ctx)
+    self._verify_use_after_end_local(fn, succs, ctx)
 
   def verify(self) -> list[str]:
     self._verify_schema_version()

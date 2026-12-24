@@ -35,7 +35,6 @@ from .lowerer_state import (
   _TypeInterner,
 )
 from .schema import (
-  ArrayType,
   AssignStmt,
   BinaryOpRvalue,
   BinOp,
@@ -48,10 +47,11 @@ from .schema import (
   CopyOperand,
   DerefProj,
   FieldProj,
+  FixedArrayType,
   GotoTerm,
+  IndexProj,
   IntConst,
   Lvalue,
-  MapType,
   MirSpan,
   Operand,
   OptionalType,
@@ -86,6 +86,27 @@ class _MirArenasLoweringMixin:
       self, sema_type: SemaType | None, node: ASTNode | None = None
     ) -> TypeId: ...
     def _is_string_like_tid(self, tid: TypeId) -> bool: ...
+    def _emit_value_eq(
+      self,
+      fb: _FunctionBuilder,
+      lhs_op: Operand,
+      rhs_op: Operand,
+      tid: TypeId,
+      *,
+      want_eq: bool,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _emit_tag_branch(
+      self,
+      fb: _FunctionBuilder,
+      opt_lv: Lvalue,
+      some_bb: int,
+      none_bb: int,
+      span: MirSpan,
+    ) -> None: ...
+    def _unwrap_optional_payload(
+      self, opt_lv: Lvalue, inner_tid: TypeId
+    ) -> tuple[Lvalue, TypeId]: ...
     def _coerce_operand(
       self,
       fb: _FunctionBuilder,
@@ -232,12 +253,17 @@ class _MirArenasLoweringMixin:
       )
     )
     if expr.initializer_block:
-      # Bind `self` in a nested scope to the fresh clone so `self.field = ...`
-      # mutations inside the initializer block shadow fields on `clone_loc`.
+      # Bind `self` in a nested scope to the fresh clone and clear any
+      # enclosing struct method's `self_struct` so it does not shadow the proto.
+      saved_self_struct = fb.self_struct
+      fb.self_struct = None
       fb.push_scope()
       fb.scopes[-1]["self"] = clone_loc
-      self._lower_block_stmts(fb, expr.initializer_block)
-      fb.pop_scope()
+      try:
+        self._lower_block_stmts(fb, expr.initializer_block)
+      finally:
+        fb.pop_scope()
+        fb.self_struct = saved_self_struct
     return CopyOperand(Lvalue(local=clone_loc)), proto_tid
 
   def _emit_proto_field_ptr(
@@ -358,15 +384,18 @@ class _MirArenasLoweringMixin:
         Lvalue(
           local=lhs_lv.local,
           projections=(*lhs_lv.projections, FieldProj(idx)),
+          global_id=lhs_lv.global_id,
         )
       )
       frhs = CopyOperand(
         Lvalue(
           local=rhs_lv.local,
           projections=(*rhs_lv.projections, FieldProj(idx)),
+          global_id=rhs_lv.global_id,
         )
       )
-      eq_op = self._emit_field_eq_value(fb, flhs, frhs, ftid, span)
+      with fb.temp_scope():
+        eq_op = self._emit_field_eq_value(fb, flhs, frhs, ftid, span)
       next_bb = fb.new_block()
       false_bb = fb.new_block()
       fb.terminate(
@@ -412,28 +441,203 @@ class _MirArenasLoweringMixin:
     span: MirSpan,
   ) -> Operand:
     """Compares two field operands of identical *ftid* for equality."""
-    ft = self._interner.get(ftid)
-    if self._is_string_like_tid(ftid):
-      op, _ = self._emit_string_eq(
-        fb, lhs_op, ftid, rhs_op, ftid, want_eq=True, span=span
-      )
-      return op
-    if isinstance(ft, (ArrayType, MapType)):
-      op, _ = self._emit_collection_eq(
-        fb, lhs_op, ftid, rhs_op, ftid, want_eq=True, span=span
-      )
-      return op
-    if isinstance(ft, StructType):
-      op, _ = self._emit_struct_eq(
-        fb, lhs_op, rhs_op, ftid, want_eq=True, span=span
-      )
-      return op
-    tmp = fb.alloc_local(self._interner.bool_id, mutable=False, span=span)
+    op, _ = self._emit_value_eq(
+      fb, lhs_op, rhs_op, ftid, want_eq=True, span=span
+    )
+    return op
+
+  def _emit_fixed_array_eq_loop(
+    self,
+    fb: _FunctionBuilder,
+    lhs_lv: Lvalue,
+    rhs_lv: Lvalue,
+    arr_t: FixedArrayType,
+    res_loc: int,
+    span: MirSpan,
+  ) -> None:
+    """Emits the elementwise comparison loop for `_emit_fixed_array_eq`."""
+    bool_id, int_id = self._interner.bool_id, self._interner.int_id
+    idx_loc = fb.alloc_local(int_id, mutable=True, span=span)
+    idx_lv = Lvalue(local=idx_loc)
     fb.emit(
       AssignStmt(
-        lvalue=Lvalue(local=tmp),
-        rvalue=BinaryOpRvalue(op=BinOp.EQ, lhs=lhs_op, rhs=rhs_op),
+        lvalue=idx_lv, rvalue=UseRvalue(ConstOperand(IntConst(0), int_id)),
         span=span,
       )
     )
-    return CopyOperand(Lvalue(local=tmp))
+    head_bb, body_bb = fb.new_block(), fb.new_block()
+    step_bb, false_bb, done_bb = fb.new_block(), fb.new_block(), fb.new_block()
+    fb.terminate(GotoTerm(target=head_bb))
+
+    fb.switch_to(head_bb)
+    cond_loc = fb.alloc_local(bool_id, mutable=False, span=span)
+    cond_rv = BinaryOpRvalue(
+      op=BinOp.LT,
+      lhs=CopyOperand(idx_lv),
+      rhs=ConstOperand(IntConst(arr_t.length), int_id),
+    )
+    cond_lv = Lvalue(local=cond_loc)
+    fb.emit(AssignStmt(lvalue=cond_lv, rvalue=cond_rv, span=span))
+    fb.terminate(
+      SwitchTerm(
+        value=CopyOperand(cond_lv),
+        targets=(SwitchTarget(value=1, target=body_bb),),
+        otherwise=done_bb,
+      )
+    )
+
+    fb.switch_to(body_bb)
+    el_lhs = CopyOperand(
+      Lvalue(
+        local=lhs_lv.local,
+        projections=(*lhs_lv.projections, IndexProj(local=idx_loc)),
+        global_id=lhs_lv.global_id,
+      )
+    )
+    el_rhs = CopyOperand(
+      Lvalue(
+        local=rhs_lv.local,
+        projections=(*rhs_lv.projections, IndexProj(local=idx_loc)),
+        global_id=rhs_lv.global_id,
+      )
+    )
+    with fb.temp_scope():
+      eq_op, _ = self._emit_value_eq(
+        fb, el_lhs, el_rhs, arr_t.elem, want_eq=True, span=span
+      )
+    fb.terminate(
+      SwitchTerm(
+        value=eq_op,
+        targets=(SwitchTarget(value=1, target=step_bb),),
+        otherwise=false_bb,
+      )
+    )
+
+    fb.switch_to(step_bb)
+    one = ConstOperand(IntConst(1), int_id)
+    step_rv = BinaryOpRvalue(op=BinOp.ADD, lhs=CopyOperand(idx_lv), rhs=one)
+    fb.emit(AssignStmt(lvalue=idx_lv, rvalue=step_rv, span=span))
+    fb.terminate(GotoTerm(target=head_bb))
+
+    fb.switch_to(false_bb)
+    res_lv = Lvalue(local=res_loc)
+    false_rv = UseRvalue(ConstOperand(BoolConst(False), bool_id))
+    fb.emit(AssignStmt(lvalue=res_lv, rvalue=false_rv, span=span))
+    fb.terminate(GotoTerm(target=done_bb))
+    fb.switch_to(done_bb)
+
+  def _emit_fixed_array_eq(
+    self,
+    fb: _FunctionBuilder,
+    lhs_op: Operand,
+    rhs_op: Operand,
+    arr_tid: TypeId,
+    *,
+    want_eq: bool,
+    span: MirSpan,
+  ) -> tuple[Operand, TypeId]:
+    """Lowers structural `==` / `!=` on `FixedArrayType` element by element."""
+    arr_t = self._interner.get(arr_tid)
+    assert isinstance(arr_t, FixedArrayType)
+    bool_id = self._interner.bool_id
+    lhs_lv = self._materialize_temp_local(fb, lhs_op, arr_tid, span)
+    rhs_lv = self._materialize_temp_local(fb, rhs_op, arr_tid, span)
+    res_loc = fb.alloc_local(bool_id, mutable=True, span=span)
+    fb.emit(
+      AssignStmt(
+        lvalue=Lvalue(local=res_loc),
+        rvalue=UseRvalue(ConstOperand(BoolConst(True), bool_id)),
+        span=span,
+      )
+    )
+    self._emit_fixed_array_eq_loop(fb, lhs_lv, rhs_lv, arr_t, res_loc, span)
+    if want_eq:
+      return CopyOperand(Lvalue(local=res_loc)), bool_id
+    inv_loc = fb.alloc_local(bool_id, mutable=False, span=span)
+    fb.emit(
+      AssignStmt(
+        lvalue=Lvalue(local=inv_loc),
+        rvalue=UnaryOpRvalue(
+          op=UnOp.NOT, operand=CopyOperand(Lvalue(local=res_loc))
+        ),
+        span=span,
+      )
+    )
+    return CopyOperand(Lvalue(local=inv_loc)), bool_id
+
+  def _emit_two_optional_eq(
+    self,
+    fb: _FunctionBuilder,
+    lhs_lv: Lvalue,
+    rhs_lv: Lvalue,
+    opt_tid: TypeId,
+    want_eq: bool,
+    span: MirSpan,
+  ) -> tuple[Operand, TypeId]:
+    """Compares two already-materialized `Optional<T>` lvalues structurally."""
+    bool_id = self._interner.bool_id
+    res_loc = fb.alloc_local(bool_id, mutable=True, span=span)
+    l_some_bb, l_none_bb = fb.new_block(), fb.new_block()
+    both_some_bb, diff_bb = fb.new_block(), fb.new_block()
+    both_none_bb, merge_bb = fb.new_block(), fb.new_block()
+
+    self._emit_tag_branch(fb, lhs_lv, l_some_bb, l_none_bb, span)
+    fb.switch_to(l_some_bb)
+    self._emit_tag_branch(fb, rhs_lv, both_some_bb, diff_bb, span)
+    fb.switch_to(l_none_bb)
+    self._emit_tag_branch(fb, rhs_lv, diff_bb, both_none_bb, span)
+
+    fb.switch_to(both_none_bb)
+    fb.emit(
+      AssignStmt(
+        lvalue=Lvalue(local=res_loc),
+        rvalue=UseRvalue(ConstOperand(BoolConst(want_eq), bool_id)),
+        span=span,
+      )
+    )
+    fb.terminate(GotoTerm(target=merge_bb))
+
+    fb.switch_to(diff_bb)
+    fb.emit(
+      AssignStmt(
+        lvalue=Lvalue(local=res_loc),
+        rvalue=UseRvalue(ConstOperand(BoolConst(not want_eq), bool_id)),
+        span=span,
+      )
+    )
+    fb.terminate(GotoTerm(target=merge_bb))
+
+    fb.switch_to(both_some_bb)
+    with fb.temp_scope():
+      self._emit_unwrapped_payload_eq(
+        fb, lhs_lv, rhs_lv, opt_tid, res_loc, want_eq, span
+      )
+    fb.terminate(GotoTerm(target=merge_bb))
+
+    fb.switch_to(merge_bb)
+    return CopyOperand(Lvalue(local=res_loc)), bool_id
+
+  def _emit_unwrapped_payload_eq(
+    self,
+    fb: _FunctionBuilder,
+    lhs_lv: Lvalue,
+    rhs_lv: Lvalue,
+    opt_tid: TypeId,
+    res_loc: int,
+    want_eq: bool,
+    span: MirSpan,
+  ) -> None:
+    """Compares unwrapped payloads of two `Some` optionals."""
+    opt_t = self._interner.get(opt_tid)
+    assert isinstance(opt_t, OptionalType)
+    lhs_u, inner_tid = self._unwrap_optional_payload(lhs_lv, opt_t.inner)
+    rhs_u, _ = self._unwrap_optional_payload(rhs_lv, opt_t.inner)
+    eq_op, _ = self._emit_value_eq(
+      fb, CopyOperand(lhs_u), CopyOperand(rhs_u), inner_tid, want_eq=want_eq,
+      span=span,
+    )
+    fb.emit(
+      AssignStmt(
+        lvalue=Lvalue(local=res_loc), rvalue=UseRvalue(eq_op), span=span
+      )
+    )

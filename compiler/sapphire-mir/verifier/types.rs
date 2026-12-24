@@ -72,12 +72,21 @@ impl MirVerifier<'_> {
         color[idx] = 2;
     }
 
+    fn verify_non_multireturn_inner(&mut self, inner: TypeId, label: &str, context: &str) {
+        if matches!(
+            self.check_type_id(inner, context),
+            Some(MirType::MultiReturn { .. })
+        ) {
+            self.record_error(format!("{context}: MultiReturn cannot appear in {label}"));
+        }
+    }
+
     fn verify_single_type(&mut self, mir_type: &MirType, context: &str) {
         match mir_type {
             MirType::Optional { inner }
             | MirType::WeakRef { inner }
             | MirType::Borrow { inner, .. } => {
-                self.check_type_id(*inner, context);
+                self.verify_non_multireturn_inner(*inner, "Optional/WeakRef/Borrow", context);
             }
             MirType::MultiReturn { types } => self.verify_multireturn_type(types, context),
             MirType::Function {
@@ -119,7 +128,7 @@ impl MirVerifier<'_> {
                         "{context}: Coroutine type remains after coroutine_transform"
                     ));
                 }
-                self.check_type_id(*yield_type, context);
+                self.verify_non_multireturn_inner(*yield_type, "Coroutine yield type", context);
             }
             MirType::Ref { inner } | MirType::SharedRef { inner } => {
                 self.verify_ref_target(*inner, context);
@@ -168,12 +177,18 @@ impl MirVerifier<'_> {
     }
 
     fn verify_map_type(&mut self, key: TypeId, value: TypeId, context: &str) {
-        let key_type = self.check_type_id(key, context);
-        let value_type = self.check_type_id(value, context);
+        let key_type = self.check_type_id(key, context).cloned();
+        let value_type = self.check_type_id(value, context).cloned();
         if matches!(key_type, Some(MirType::MultiReturn { .. }))
             || matches!(value_type, Some(MirType::MultiReturn { .. }))
         {
             self.record_error(format!("{context}: MultiReturn cannot appear in Map type"));
+        } else if let Some(kt) = key_type {
+            if !super::checks::is_valid_map_key_type(&kt) {
+                self.record_error(format!(
+                    "{context}: Map key must be String, Int, or Enum, got {kt:?}"
+                ));
+            }
         }
     }
 
@@ -315,7 +330,27 @@ impl MirVerifier<'_> {
                     destructor,
                     traits,
                 } => self.verify_proto_def(fields, *parent, *destructor, traits, &context),
-                TypeDefKind::Enum { .. } => {}
+                TypeDefKind::Enum {
+                    is_string_backed,
+                    variants,
+                } => {
+                    for variant in variants {
+                        if *is_string_backed && !matches!(variant.value, ConstValue::String { .. })
+                        {
+                            self.record_error(format!(
+                                "{context}.{}: string-backed enum variant must have StringConst",
+                                variant.name
+                            ));
+                        } else if !*is_string_backed
+                            && !matches!(variant.value, ConstValue::Int { .. })
+                        {
+                            self.record_error(format!(
+                                "{context}.{}: int-backed enum variant must have IntConst",
+                                variant.name
+                            ));
+                        }
+                    }
+                }
                 TypeDefKind::Trait {
                     is_arena_safe,
                     methods,
@@ -533,20 +568,12 @@ impl MirVerifier<'_> {
                     global.id
                 ));
             }
-            if matches!(
-                self.check_type_id(global.type_id, &context),
-                Some(MirType::MultiReturn { .. })
-            ) {
+            let global_type = self.check_type_id(global.type_id, &context).cloned();
+            if matches!(global_type, Some(MirType::MultiReturn { .. })) {
                 self.record_error(format!("{context}: MultiReturn cannot be a global type"));
             }
-            match &global.initializer {
-                Some(ConstValue::EnumVariant { def_id, .. }) => {
-                    self.check_typedef_id(*def_id, &context);
-                }
-                Some(ConstValue::FuncItem { func_id }) => {
-                    self.check_func_id(*func_id, &context);
-                }
-                _ => {}
+            if let Some(init) = &global.initializer {
+                self.verify_const_matches_type(init, global_type.as_ref(), &context);
             }
         }
     }

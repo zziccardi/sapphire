@@ -773,12 +773,13 @@ class _MirStringsLoweringMixin:
         continue
       for pat in case.patterns:
         pat_text = self._eval_string_pattern_const(pat)
-        lit_b = self._borrow_operand(
-          fb, ConstOperand(StringConst(pat_text), str_tid), str_tid, span
-        )
-        eq_op, _ = self._emit_intrinsic_call(
-          fb, "String.eq", (subj_b, lit_b), self._interner.bool_id, None, span
-        )
+        with fb.temp_scope():
+          lit_b = self._borrow_operand(
+            fb, ConstOperand(StringConst(pat_text), str_tid), str_tid, span
+          )
+          eq_op, _ = self._emit_intrinsic_call(
+            fb, "String.eq", (subj_b, lit_b), self._interner.bool_id, None, span
+          )
         next_bb = fb.new_block()
         fb.terminate(
           SwitchTerm(

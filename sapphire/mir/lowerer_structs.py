@@ -12,6 +12,7 @@ Provides `_MirStructsLoweringMixin` for Phase 2A struct/module registration:
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -664,18 +665,36 @@ class _MirStructsLoweringMixin:
     ):
       return None
     use_float = isinstance(lhs, FloatConst) or isinstance(rhs, FloatConst)
+    if use_float:
+      lv_f, rv_f = float(lhs.value), float(rhs.value)
+      res_f: float | None = None
+      if op == "+":
+        res_f = lv_f + rv_f
+      elif op == "-":
+        res_f = lv_f - rv_f
+      elif op == "*":
+        res_f = lv_f * rv_f
+      elif op == "/" and rv_f != 0.0:
+        res_f = lv_f / rv_f
+      if res_f is not None:
+        return FloatConst(res_f) if math.isfinite(res_f) else None
+    else:
+      lv_i, rv_i = int(lhs.value), int(rhs.value)
+      res_i: int | None = None
+      if op == "+":
+        res_i = lv_i + rv_i
+      elif op == "-":
+        res_i = lv_i - rv_i
+      elif op == "*":
+        res_i = lv_i * rv_i
+      elif op in ("/", "%") and rv_i != 0:
+        sign = -1 if (lv_i < 0) ^ (rv_i < 0) else 1
+        q = (abs(lv_i) // abs(rv_i)) * sign
+        res_i = q if op == "/" else lv_i - q * rv_i
+      if res_i is not None:
+        return IntConst(res_i) if -(1 << 63) <= res_i < (1 << 63) else None
     lv: int | float = float(lhs.value) if use_float else lhs.value
     rv: int | float = float(rhs.value) if use_float else rhs.value
-    if op == "+":
-      return FloatConst(float(lv + rv)) if use_float else IntConst(int(lv + rv))
-    if op == "-":
-      return FloatConst(float(lv - rv)) if use_float else IntConst(int(lv - rv))
-    if op == "*":
-      return FloatConst(float(lv * rv)) if use_float else IntConst(int(lv * rv))
-    if op == "/" and rv != 0:
-      return FloatConst(float(lv / rv)) if use_float else IntConst(int(lv / rv))
-    if op == "%" and rv != 0 and not use_float:
-      return IntConst(int(lhs.value - int(lhs.value / rhs.value) * rhs.value))
     cmp_ops = {
       "==": lv == rv,
       "!=": lv != rv,
@@ -691,13 +710,13 @@ class _MirStructsLoweringMixin:
   ) -> ConstValue | None:
     if expr.lit_type == "int":
       val = int(expr.value)
-      return (
-        FloatConst(float(val))
-        if isinstance(expected, FloatType)
-        else IntConst(val)
-      )
+      if isinstance(expected, FloatType):
+        fv = float(val)
+        return FloatConst(fv) if math.isfinite(fv) else None
+      return IntConst(val) if -(1 << 63) <= val < (1 << 63) else None
     if expr.lit_type == "float":
-      return FloatConst(float(expr.value))
+      fv = float(expr.value)
+      return FloatConst(fv) if math.isfinite(fv) else None
     if expr.lit_type == "bool":
       return BoolConst(bool(expr.value))
     if expr.lit_type == "string":
@@ -715,9 +734,11 @@ class _MirStructsLoweringMixin:
     if expr.op == "+":
       return inner
     if expr.op == "-" and isinstance(inner, IntConst):
-      return IntConst(-inner.value)
+      neg = -inner.value
+      return IntConst(neg) if -(1 << 63) <= neg < (1 << 63) else None
     if expr.op == "-" and isinstance(inner, FloatConst):
-      return FloatConst(-inner.value)
+      neg_f = -inner.value
+      return FloatConst(neg_f) if math.isfinite(neg_f) else None
     if expr.op == "!" and isinstance(inner, BoolConst):
       return BoolConst(not inner.value)
     return None
@@ -735,6 +756,18 @@ class _MirStructsLoweringMixin:
       expected, (IntType, FloatType, BoolType, StringType, EnumType)
     ):
       return None
+    val = self._eval_const_node(expr, expected, expected_tid)
+    if isinstance(expected, FloatType) and isinstance(val, IntConst):
+      fv = float(val.value)
+      return FloatConst(fv) if math.isfinite(fv) else None
+    if isinstance(val, FloatConst) and not math.isfinite(val.value):
+      return None
+    return val
+
+  def _eval_const_node(
+    self, expr: ASTNode, expected: Any, expected_tid: TypeId
+  ) -> ConstValue | None:
+    """Evaluates a single constant-foldable AST node."""
     if isinstance(expr, LiteralNode):
       return self._try_eval_literal_const(expr, expected)
     if isinstance(expr, IdentifierNode):
@@ -874,11 +907,20 @@ class _MirStructsLoweringMixin:
         ft = self._interner.get(ftid)
         if isinstance(ft, StructType):
           sub_info = self._struct_by_def_id[ft.def_id]
-          sub_loc = fb.alloc_local(ftid, mutable=True, span=span)
+          sub_drop = self._type_needs_drop(ftid)
+          sub_loc = fb.alloc_local(
+            ftid, mutable=True, needs_drop=sub_drop, span=span
+          )
+          if sub_drop:
+            fb.start_temp_local(sub_loc)
           self._emit_default_struct_into(
             fb, sub_info, Lvalue(local=sub_loc), node, span
           )
-          field_ops.append(CopyOperand(Lvalue(local=sub_loc)))
+          field_ops.append(
+            MoveOperand(Lvalue(local=sub_loc))
+            if sub_drop
+            else CopyOperand(Lvalue(local=sub_loc))
+          )
         else:
           field_ops.append(self._zero_const_for_type(ftid, node))
     fb.emit(

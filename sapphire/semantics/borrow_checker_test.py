@@ -879,16 +879,16 @@ class TestBorrowCheckerSoundness(TypeCheckerTestBase, unittest.TestCase):
         self._expect_error(code, message)
 
   def test_valid_arena_stores_are_accepted(self):
-    """Accepts map keys stored in outer maps and param-backed pushes."""
+    """Accepts outer-arena map stores and param-backed pushes."""
     cases = [
       """
         proto Node { var v: int = 0; }
         func f() {
-          var outer: [Node: int] = {};
+          var a = Arena();
+          var outer: [int: Node] = {};
           if true {
-            var a = Arena();
             let n = Node { v = 1 } in a;
-            outer[n] = 1;
+            outer[1] = n;
           }
         }
       """,

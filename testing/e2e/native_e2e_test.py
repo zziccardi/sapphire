@@ -269,6 +269,7 @@ PHASE_5_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
 # Phase 6 unlocked E2E fixtures: closed-world traits (6A) and stackless
 # coroutines + remaining full-suite parity (6B).
 PHASE_6_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
+  ("audit_remediation_test.sp", None),
   ("traits_polymorphism_test.sp", None),
   ("generics_traits_and_modules_test.sp", None),
   ("inheritance_test.sp", None),

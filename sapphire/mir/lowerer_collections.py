@@ -25,6 +25,7 @@ from sapphire.parser.ast import (
   ASTNode,
   CallNode,
   IndexExprNode,
+  LiteralNode,
   MemberAccessNode,
 )
 from sapphire.semantics.types import ArrayType as SemaArrayType
@@ -163,6 +164,14 @@ class _MirCollectionsLoweringMixin:
     def _unwrap_smart_ref_lvalue(
       self, lv: Lvalue, tid: TypeId
     ) -> tuple[Lvalue, TypeId]: ...
+    def _emit_string_concat(
+      self,
+      fb: _FunctionBuilder,
+      lhs_op: Operand,
+      rhs_op: Operand,
+      span: MirSpan,
+      dest_lvalue: Lvalue | None = None,
+    ) -> tuple[Operand, TypeId]: ...
 
   def _materialize_temp_local(
     self,
@@ -173,6 +182,8 @@ class _MirCollectionsLoweringMixin:
     *,
     scope_owned: bool = False,
   ) -> Lvalue:
+    if isinstance(op, CopyOperand) and not scope_owned:
+      return op.lvalue
     needs_drop = self._type_needs_drop(tid)
     loc = fb.alloc_local(tid, mutable=True, needs_drop=needs_drop, span=span)
     if needs_drop:
@@ -453,6 +464,19 @@ class _MirCollectionsLoweringMixin:
       )
       rhs_op, rhs_tid = self._lower_expr(fb, rhs_expr, expected_tid=base_t.elem)
       rhs_op, _ = self._coerce_operand(fb, rhs_op, rhs_tid, base_t.elem, span)
+      # Materialize copied `needs_drop` RHS into a temp so `arr[i] = arr[i]`
+      # retains before DropElaborationPass drops the overwritten element.
+      if self._type_needs_drop(base_t.elem) and isinstance(rhs_op, CopyOperand):
+        tmp = fb.alloc_local(
+          base_t.elem, mutable=False, needs_drop=True, span=span
+        )
+        fb.start_temp_local(tmp)
+        fb.emit(
+          AssignStmt(
+            lvalue=Lvalue(local=tmp), rvalue=UseRvalue(rhs_op), span=span
+          )
+        )
+        rhs_op = MoveOperand(Lvalue(local=tmp))
       fb.emit(AssignStmt(lvalue=elem_lv, rvalue=UseRvalue(rhs_op), span=span))
       return
 
@@ -708,19 +732,16 @@ class _MirCollectionsLoweringMixin:
     bound: dict[str, ASTNode],
     name: str,
     span: MirSpan,
-  ) -> tuple[Operand, bool]:
-    """Lowers an optional bool keyword flag (defaulting to `false`)."""
+  ) -> tuple[Operand, bool | None]:
+    """Lowers an optional bool flag, returning `(op, const_bool_or_none)`."""
     bool_id = self._interner.bool_id
     if name not in bound:
       return ConstOperand(BoolConst(False), bool_id), False
     op, tid = self._lower_expr(fb, bound[name], expected_tid=bool_id)
     op, _ = self._coerce_operand(fb, op, tid, bool_id, span)
-    is_const_true = (
-      isinstance(op, ConstOperand)
-      and isinstance(op.value, BoolConst)
-      and op.value.value
-    )
-    return op, is_const_true
+    if isinstance(op, ConstOperand) and isinstance(op.value, BoolConst):
+      return op, op.value.value
+    return op, None
 
   def _lower_array_transform_method(
     self,
@@ -802,12 +823,14 @@ class _MirCollectionsLoweringMixin:
     ret_tid = self._intern_sema_type(self._ctx.get_type(call), call)
     if method == "reverse":
       bound = _bind_collection_args(call.arguments, ["in_place"])
-      in_place_op, is_in_place = self._lower_optional_bool_flag(
+      in_place_op, ip_const = self._lower_optional_bool_flag(
         fb, bound, "in_place", span
       )
-      # In-place transforms borrow mutably so CoW ensures unique ownership.
+      # In-place (or dynamic-flag) transforms borrow mutably for CoW uniqueness.
       recv_arg: Operand = (
-        BorrowVarOperand(recv_lv) if is_in_place else BorrowOperand(recv_lv)
+        BorrowVarOperand(recv_lv)
+        if ip_const is not False
+        else BorrowOperand(recv_lv)
       )
       return self._emit_intrinsic_call(
         fb,
@@ -823,11 +846,13 @@ class _MirCollectionsLoweringMixin:
         fb, bound, recv_lv, ret_tid, dest_lvalue, span
       )
     rev_op, _ = self._lower_optional_bool_flag(fb, bound, "reverse", span)
-    ip_op, is_in_place = self._lower_optional_bool_flag(
+    ip_op, ip_const = self._lower_optional_bool_flag(
       fb, bound, "in_place", span
     )
     recv_arg = (
-      BorrowVarOperand(recv_lv) if is_in_place else BorrowOperand(recv_lv)
+      BorrowVarOperand(recv_lv)
+      if ip_const is not False
+      else BorrowOperand(recv_lv)
     )
     return self._emit_intrinsic_call(
       fb,
@@ -836,6 +861,25 @@ class _MirCollectionsLoweringMixin:
       ret_tid,
       dest_lvalue,
       span,
+    )
+
+  def _call_may_mutate_in_place(self, call: CallNode, method: str) -> bool:
+    """Returns True if `in_place` is passed (named/positional) as non-false."""
+    in_place_pos = {"reverse": 0, "map": 1, "filter": 1, "sort": 2}.get(method)
+    if in_place_pos is None:
+      return False
+    in_place_arg = next(
+      (a for a in call.arguments if a.name == "in_place"),
+      call.arguments[in_place_pos]
+      if len(call.arguments) > in_place_pos
+      and call.arguments[in_place_pos].name is None
+      else None,
+    )
+    if in_place_arg is None:
+      return False
+    return not (
+      isinstance(in_place_arg.expr, LiteralNode)
+      and in_place_arg.expr.value is False
     )
 
   def _lower_collection_member_call(
@@ -854,22 +898,28 @@ class _MirCollectionsLoweringMixin:
     is_mut = (
       isinstance(recv_t, SemaArrayType) and method in mut_array
     ) or (isinstance(recv_t, SemaMapType) and method in mut_map)
-    if isinstance(recv_t, SemaArrayType) and method in (
-      "reverse",
-      "sort",
-      "map",
-      "filter",
+    if isinstance(recv_t, SemaArrayType) and self._call_may_mutate_in_place(
+      call, method
     ):
-      # In-place transforms require mutable receiver resolution.
-      for arg in call.arguments:
-        if arg.name == "in_place":
-          is_mut = True
-          break
-    # Snapshot read-only receivers when arguments exist so side-effecting args
-    # (e.g. `MAP_STATE.contains(mutate_map())`) observe the pre-call handle.
-    if not is_mut and call.arguments:
+      is_mut = True
+    # Snapshot read-only RC collection handles (`Array`/`Map`, not fixed arrays)
+    # when arguments exist so side-effecting args observe the pre-call handle.
+    if (
+      not is_mut
+      and call.arguments
+      and not (isinstance(recv_t, SemaArrayType) and recv_t.is_fixed_size)
+    ):
       recv_op, recv_tid = self._lower_expr(fb, callee.receiver)
-      recv_lv = self._materialize_temp_local(fb, recv_op, recv_tid, span)
+      snap_loc = fb.alloc_local(
+        recv_tid, mutable=True, needs_drop=True, span=span
+      )
+      fb.start_temp_local(snap_loc)
+      fb.emit(
+        AssignStmt(
+          lvalue=Lvalue(local=snap_loc), rvalue=UseRvalue(recv_op), span=span
+        )
+      )
+      recv_lv = Lvalue(local=snap_loc)
     else:
       resolved = (
         self._try_resolve_mut_lvalue(fb, callee.receiver)
@@ -888,3 +938,72 @@ class _MirCollectionsLoweringMixin:
     return self._lower_map_method_on_lvalue(
       fb, call, method, recv_lv, recv_tid, dest_lvalue, span
     )
+
+  def _try_lower_index_compound_assign(
+    self, fb: _FunctionBuilder, stmt: ASTNode, span: MirSpan
+  ) -> bool:
+    """Lowers `arr[i] += rhs` / `m[k] += rhs` without holding raw elem ptrs."""
+    from sapphire.parser.ast import AssignmentNode
+
+    from .lowerer_stmt import _COMPOUND_OP_MAP
+    from .schema import BinaryOpRvalue, StringType
+
+    if not isinstance(stmt, AssignmentNode) or not isinstance(
+      stmt.targets[0], IndexExprNode
+    ):
+      return False
+    target = stmt.targets[0]
+    resolved = self._try_resolve_mut_lvalue(fb, target.array)
+    if resolved is None:
+      return False
+    base_lv, base_tid = self._unwrap_smart_ref_lvalue(*resolved)
+    base_t = self._interner.get(base_tid)
+    if not isinstance(base_t, (ArrayType, MapType)):
+      return False
+
+    if isinstance(base_t, ArrayType):
+      key_tid, val_tid = self._interner.int_id, base_t.elem
+      get_name, set_name = "Array.get_checked", "Array.set"
+    else:
+      key_tid, val_tid = base_t.key, base_t.value
+      get_name, set_name = "Map.get_checked", "Map.insert"
+
+    # Evaluate index/key and snapshot old value BEFORE rhs so reallocations in
+    # rhs cannot invalidate an element pointer.
+    key_op, act_k = self._lower_expr(fb, target.index, expected_tid=key_tid)
+    key_op, _ = self._coerce_operand(fb, key_op, act_k, key_tid, span)
+    key_drop = self._type_needs_drop(key_tid)
+    key_loc = fb.alloc_local(
+      key_tid, mutable=False, needs_drop=key_drop, span=span
+    )
+    if key_drop:
+      fb.start_temp_local(key_loc)
+    key_lv = Lvalue(local=key_loc)
+    fb.emit(AssignStmt(lvalue=key_lv, rvalue=UseRvalue(key_op), span=span))
+    key_for_get = (
+      self._borrow_operand(fb, CopyOperand(key_lv), key_tid, span)
+      if isinstance(base_t, MapType)
+      else CopyOperand(key_lv)
+    )
+    old_op, _ = self._emit_intrinsic_call(
+      fb, get_name, (BorrowOperand(base_lv), key_for_get), val_tid, None, span
+    )
+    rhs_op, rhs_tid = self._lower_expr(fb, stmt.exprs[0], expected_tid=val_tid)
+    rhs_op, _ = self._coerce_operand(fb, rhs_op, rhs_tid, val_tid, span)
+
+    if stmt.op == "+=" and isinstance(self._interner.get(val_tid), StringType):
+      new_op, _ = self._emit_string_concat(fb, old_op, rhs_op, span)
+    else:
+      bin_op = _COMPOUND_OP_MAP.get(stmt.op)
+      if bin_op is None:
+        raise self._error(f"Unsupported compound op '{stmt.op}'", stmt)
+      res_loc = fb.alloc_local(val_tid, mutable=False, span=span)
+      rv = BinaryOpRvalue(op=bin_op, lhs=old_op, rhs=rhs_op)
+      fb.emit(AssignStmt(lvalue=Lvalue(local=res_loc), rvalue=rv, span=span))
+      new_op = CopyOperand(Lvalue(local=res_loc))
+    key_set: Operand = MoveOperand(key_lv) if key_drop else CopyOperand(key_lv)
+    self._emit_intrinsic_call(
+      fb, set_name, (BorrowVarOperand(base_lv), key_set, new_op),
+      self._interner.void_id, None, span,
+    )
+    return True

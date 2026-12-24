@@ -587,16 +587,7 @@ def build_comprehensive_program() -> MirProgram:
           span=span,
         ),
       ),
-      BasicBlock(
-        id=1,
-        statements=(),
-        terminator=YieldTerm(
-          value=ConstOperand(VoidConst(), type_id=3),
-          resume=2,
-          span=span,
-        ),
-      ),
-      BasicBlock(id=2, statements=(), terminator=ReturnTerm()),
+      BasicBlock(id=1, statements=(), terminator=ReturnTerm()),
     ),
     span=span,
   )
@@ -610,13 +601,21 @@ def build_comprehensive_program() -> MirProgram:
     locals=(
       LocalDecl(id=0, name=None, type_id=3, mutable=True, span=span),
       LocalDecl(id=1, name="self", type_id=23, mutable=False, span=span),
+      LocalDecl(
+        id=2,
+        name="alias",
+        type_id=23,
+        mutable=False,
+        is_borrowed_local=True,
+        span=span,
+      ),
     ),
     blocks=(
       BasicBlock(
         id=0,
         statements=(
           AssignStmt(
-            lvalue=Lvalue(local=0),
+            lvalue=Lvalue(local=2),
             rvalue=UseRvalue(
               BorrowVarOperand(Lvalue(local=1, projections=(DerefProj(),)))
             ),
@@ -669,12 +668,35 @@ def build_comprehensive_program() -> MirProgram:
     span=span,
   )
 
+  fn6 = MirFunction(
+    id=6,
+    name="ticker_void",
+    kind=CoroutineFunc(yield_type=3, state_def=None),
+    params=(),
+    return_type=3,
+    locals=(LocalDecl(id=0, name=None, type_id=3, mutable=True, span=span),),
+    blocks=(
+      BasicBlock(id=0, statements=(), terminator=GotoTerm(target=1)),
+      BasicBlock(
+        id=1,
+        statements=(),
+        terminator=YieldTerm(
+          value=ConstOperand(VoidConst(), type_id=3),
+          resume=2,
+          span=span,
+        ),
+      ),
+      BasicBlock(id=2, statements=(), terminator=ReturnTerm()),
+    ),
+    span=span,
+  )
+
   return MirProgram(
     types=types,
     type_defs=type_defs,
     globals=globals_,
     init_globals=None,
-    functions=(fn0, fn1, fn2, fn3, fn4, fn5),
+    functions=(fn0, fn1, fn2, fn3, fn4, fn5, fn6),
     entry_point=0,
   )
 

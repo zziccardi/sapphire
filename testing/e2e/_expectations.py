@@ -404,4 +404,17 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_inherited_diamond_fields_and_early_del_return": 213764598,
         "test_multireturn_rvo_and_custom_copy_lifo": 2174,
     },
+    "audit_remediation_test.sp": {
+        "test_match_owned_string_and_struct": 143,
+        "test_multi_return_duplicate_owned_and_widening": 16,
+        "test_closure_readonly_capture_unique_and_raii": 502,
+        "test_struct_optional_and_fixed_array_equality": 31,
+        "test_index_compound_assign_with_reallocation": 1534,
+        "test_reduce_eval_order_and_dynamic_in_place": 28,
+        "test_assert_dynamic_msg_and_named_args": 6,
+        "test_clone_inside_struct_method": 104,
+        "test_ref_auto_deref_optional_value_and_if_var": 32,
+        "test_yield_temp_cleanup_and_coro_fnref": 8,
+        "test_nonfinite_global_and_exact_i64_const": 1,
+    },
 }

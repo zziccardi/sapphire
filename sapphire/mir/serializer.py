@@ -1020,7 +1020,9 @@ def program_from_dict(data: dict[str, Any]) -> MirProgram:
 
 def dumps_mir_json(program: MirProgram, *, indent: int = 2) -> str:
   """Serializes *program* into deterministic `.smir.json` text."""
-  return json.dumps(program_to_dict(program), indent=indent) + "\n"
+  return (
+    json.dumps(program_to_dict(program), indent=indent, allow_nan=False) + "\n"
+  )
 
 
 def loads_mir_json(raw: str) -> MirProgram:

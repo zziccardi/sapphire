@@ -16,8 +16,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from sapphire.parser.ast import ASTNode, CallNode, MemberAccessNode
-from sapphire.semantics.types import ArrayType as SemaArrayType
-from sapphire.semantics.types import MapType as SemaMapType
 from sapphire.semantics.types import RefType as SemaRefType
 from sapphire.semantics.types import SharedRefType as SemaSharedRefType
 from sapphire.semantics.types import StructType as SemaStructType
@@ -36,7 +34,9 @@ from .schema import (
   AssignStmt,
   BorrowOperand,
   BorrowVarOperand,
+  CopyOperand,
   DerefProj,
+  ExplicitCopyRvalue,
   Lvalue,
   MirSpan,
   MoveOperand,
@@ -46,6 +46,7 @@ from .schema import (
   RefType,
   SharedRefType,
   TypeId,
+  UseRvalue,
   WeakRefType,
 )
 
@@ -64,6 +65,7 @@ class _MirRefsLoweringMixin:
     def _error(
       self, message: str, node: ASTNode | None = None
     ) -> MirLoweringError: ...
+    def _type_needs_drop(self, tid: TypeId) -> bool: ...
     def _intern_sema_type(
       self, sema_type: SemaType | None, node: ASTNode | None = None
     ) -> TypeId: ...
@@ -155,6 +157,36 @@ class _MirRefsLoweringMixin:
       dest_lvalue: Lvalue | None,
       span: MirSpan,
     ) -> tuple[Operand, TypeId]: ...
+    def _lower_trait_method_on_lvalue(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      method_name: str,
+      recv_lv: Lvalue,
+      trait_def_id: int,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_coroutine_method_on_lvalue(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      method: str,
+      recv_lv: Lvalue,
+      recv_tid: TypeId,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_string_method_on_borrow(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      method: str,
+      recv_b: Operand,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    _struct_by_def_id: dict[int, _StructInfo]
 
   def _unwrap_smart_ref_lvalue(
     self, lv: Lvalue, tid: TypeId
@@ -172,6 +204,89 @@ class _MirRefsLoweringMixin:
         global_id=cur_lv.global_id,
       )
       cur_tid = cur_t.inner
+
+  def _coerce_smart_ref_operand(
+    self,
+    fb: _FunctionBuilder,
+    op: Operand,
+    actual_tid: TypeId,
+    expected_tid: TypeId,
+    span: MirSpan,
+  ) -> tuple[Operand, TypeId]:
+    """Auto-derefs a smart ref operand before coercing to *expected_tid*."""
+    lv = self._materialize_temp_local(fb, op, actual_tid, span)
+    cur_lv, cur_tid = self._unwrap_smart_ref_lvalue(lv, actual_tid)
+    if self._type_needs_drop(cur_tid):
+      dest_loc = fb.alloc_local(
+        cur_tid, mutable=False, needs_drop=True, span=span
+      )
+      fb.start_temp_local(dest_loc)
+      fb.emit(
+        AssignStmt(
+          lvalue=Lvalue(local=dest_loc),
+          rvalue=ExplicitCopyRvalue(lvalue=cur_lv),
+          span=span,
+        )
+      )
+      return self._coerce_operand(
+        fb, MoveOperand(Lvalue(local=dest_loc)), cur_tid, expected_tid, span
+      )
+    return self._coerce_operand(
+      fb, CopyOperand(cur_lv), cur_tid, expected_tid, span
+    )
+
+  def _borrow_rvalue(
+    self,
+    fb: _FunctionBuilder,
+    expr: ASTNode,
+    expected_inner_tid: TypeId | None,
+    *,
+    mutable: bool,
+    span: MirSpan,
+  ) -> Operand:
+    """Materializes an rvalue into a temp and borrows it, auto-derefing refs."""
+    op, tid = self._lower_expr(fb, expr, expected_tid=expected_inner_tid)
+    actual_t = self._interner.get(tid)
+    if expected_inner_tid is not None and not isinstance(
+      actual_t, (RefType, SharedRefType)
+    ):
+      op, tid = self._coerce_operand(fb, op, tid, expected_inner_tid, span)
+    needs_drop = self._type_needs_drop(tid)
+    tmp = fb.alloc_local(tid, mutable=mutable, needs_drop=needs_drop, span=span)
+    if needs_drop:
+      fb.start_temp_local(tmp)
+    fb.emit(
+      AssignStmt(lvalue=Lvalue(local=tmp), rvalue=UseRvalue(op), span=span)
+    )
+    coerced = self._try_borrow_coerced_lvalue(
+      fb, Lvalue(local=tmp), tid, expected_inner_tid, mutable=mutable, span=span
+    )
+    if coerced is not None:
+      return coerced
+    if expected_inner_tid is not None and tid != expected_inner_tid:
+      tmp_op: Operand = (
+        MoveOperand(Lvalue(local=tmp))
+        if needs_drop
+        else CopyOperand(Lvalue(local=tmp))
+      )
+      c_op, c_tid = self._coerce_operand(
+        fb, tmp_op, tid, expected_inner_tid, span
+      )
+      c_drop = self._type_needs_drop(c_tid)
+      c_tmp = fb.alloc_local(
+        c_tid, mutable=mutable, needs_drop=c_drop, span=span
+      )
+      if c_drop:
+        fb.start_temp_local(c_tmp)
+      fb.emit(
+        AssignStmt(
+          lvalue=Lvalue(local=c_tmp), rvalue=UseRvalue(c_op), span=span
+        )
+      )
+      lv = Lvalue(local=c_tmp)
+      return BorrowVarOperand(lv) if mutable else BorrowOperand(lv)
+    lv = Lvalue(local=tmp)
+    return BorrowVarOperand(lv) if mutable else BorrowOperand(lv)
 
   def _try_borrow_coerced_lvalue(
     self,
@@ -307,7 +422,8 @@ class _MirRefsLoweringMixin:
           fb, "SharedRefDowngrade", (recv_b,), weak_tid, dest_lvalue, span
         )
 
-    # Auto-deref method call on `Ref<T>` or `SharedRef<T>` pointee.
+    # Auto-deref method call on `Ref<T>` or `SharedRef<T>` pointee (including
+    # nested `Ref<Ref<T>>`, `String`, `Trait`, `Coroutine`, `Proto`, etc.).
     resolved = self._try_resolve_lvalue(fb, callee.receiver)
     if resolved is not None:
       base_lv, base_tid = resolved
@@ -315,10 +431,36 @@ class _MirRefsLoweringMixin:
       recv_op, base_tid = self._lower_expr(fb, callee.receiver)
       base_lv = self._materialize_temp_local(fb, recv_op, base_tid, span)
     deref_lv, inner_tid = self._unwrap_smart_ref_lvalue(base_lv, base_tid)
+    return self._dispatch_smart_ref_auto_deref(
+      fb, call, method, deref_lv, inner_tid, recv_t, dest_lvalue, span
+    )
 
-    inner_sema = recv_t.inner_type
-    if isinstance(inner_sema, SemaStructType):
-      info = self._lookup_struct_info(inner_sema, call)
+  def _dispatch_smart_ref_auto_deref(
+    self,
+    fb: _FunctionBuilder,
+    call: CallNode,
+    method: str,
+    deref_lv: Lvalue,
+    inner_tid: TypeId,
+    recv_t: SemaRefType | SemaSharedRefType | SemaWeakRefType,
+    dest_lvalue: Lvalue | None,
+    span: MirSpan,
+  ) -> tuple[Operand, TypeId]:
+    """Dispatches an auto-dereferenced method call against *deref_lv*."""
+    from .schema import (
+      ArrayType,
+      CoroutineType,
+      FixedArrayType,
+      MapType,
+      ProtoType,
+      StringType,
+      StructType,
+      TraitUnionType,
+    )
+
+    inner_mir_t = self._interner.get(inner_tid)
+    if isinstance(inner_mir_t, (StructType, ProtoType)):
+      info = self._struct_by_def_id[inner_mir_t.def_id]
       entry = self._resolve_instance_method(info, method, call)
       self_op: Operand = (
         BorrowVarOperand(deref_lv)
@@ -329,13 +471,25 @@ class _MirRefsLoweringMixin:
       return self._emit_direct_call(
         fb, entry, (self_op, *args), dest_lvalue, span
       )
-    if isinstance(inner_sema, SemaArrayType):
+    if isinstance(inner_mir_t, TraitUnionType):
+      return self._lower_trait_method_on_lvalue(
+        fb, call, method, deref_lv, inner_mir_t.def_id, dest_lvalue, span
+      )
+    if isinstance(inner_mir_t, CoroutineType):
+      return self._lower_coroutine_method_on_lvalue(
+        fb, call, method, deref_lv, inner_tid, dest_lvalue, span
+      )
+    if isinstance(inner_mir_t, (ArrayType, FixedArrayType)):
       return self._lower_array_method_on_lvalue(
         fb, call, method, deref_lv, inner_tid, dest_lvalue, span
       )
-    if isinstance(inner_sema, SemaMapType):
+    if isinstance(inner_mir_t, MapType):
       return self._lower_map_method_on_lvalue(
         fb, call, method, deref_lv, inner_tid, dest_lvalue, span
+      )
+    if isinstance(inner_mir_t, StringType):
+      return self._lower_string_method_on_borrow(
+        fb, call, method, BorrowOperand(deref_lv), dest_lvalue, span
       )
     raise self._error(
       f"Auto-deref method '.{method}()' on '{recv_t}' is not supported", call

@@ -443,6 +443,108 @@ class MirVerifierTest(unittest.TestCase):
     )
     self.assertEqual(verify_mir(prog), [])
 
+  def test_strict_map_keys_params_types_and_dataflow(self) -> None:
+    from sapphire.mir.schema import (
+      BinaryOpRvalue,
+      BinOp,
+      BoolConst,
+      FloatConst,
+      FloatType,
+      MoveOperand,
+      StringType,
+    )
+
+    prog = MirProgram(
+      types=(
+        IntType(),
+        FloatType(),
+        BoolType(),
+        StringType(),
+        MapType(key=1, value=0),  # invalid: float key
+        MapType(key=2, value=0),  # invalid: bool key
+        MapType(key=3, value=0),  # valid: String key
+        MultiReturnType(types=(0, 0)),
+        OptionalType(inner=7),  # invalid: MultiReturn inside Optional
+      ),
+      globals=(
+        MirGlobal(
+          id=0,
+          name="BAD_NAN",
+          type_id=1,
+          mutable=False,
+          initializer=FloatConst(float("nan")),
+        ),
+        MirGlobal(
+          id=1,
+          name="BAD_TYPE",
+          type_id=0,
+          mutable=False,
+          initializer=BoolConst(True),
+        ),
+      ),
+      functions=(
+        MirFunction(
+          id=0,
+          name="bad_fn",
+          kind=NormalFunc(),
+          params=(0, 1, 1),
+          return_type=0,
+          locals=(
+            LocalDecl(id=0, name=None, type_id=0, mutable=True),
+            LocalDecl(id=1, name="x", type_id=0, mutable=True),
+            LocalDecl(id=2, name="f", type_id=1, mutable=True),
+          ),
+          blocks=(
+            BasicBlock(
+              id=0,
+              statements=(
+                StartLocalStmt(local=1),
+                AssignStmt(
+                  lvalue=Lvalue(local=0),
+                  rvalue=UseRvalue(ConstOperand(IntConst(1), type_id=0)),
+                ),
+                AssignStmt(
+                  lvalue=Lvalue(local=1),
+                  rvalue=UseRvalue(MoveOperand(Lvalue(local=0))),
+                ),
+                AssignStmt(
+                  lvalue=Lvalue(local=1),
+                  rvalue=BinaryOpRvalue(
+                    op=BinOp.ADD,
+                    lhs=CopyOperand(Lvalue(local=1)),
+                    rhs=CopyOperand(Lvalue(local=2)),
+                  ),
+                ),
+                EndLocalStmt(local=1),
+                AssignStmt(
+                  lvalue=Lvalue(local=2),
+                  rvalue=UseRvalue(CopyOperand(Lvalue(local=1))),
+                ),
+              ),
+              terminator=ReturnTerm(),
+            ),
+          ),
+        ),
+      ),
+    )
+    errs = verify_mir(prog)
+    for expected in (
+      "Map key must be String, Int, or Enum",
+      "MultiReturn cannot appear inside OptionalType",
+      "non-finite FloatConst",
+      "BoolConst requires Bool",
+      "return local _0 cannot appear in params",
+      "duplicate param LocalId _1",
+      "BinaryOp Add operand type mismatch",
+      "use of local _1 after EndLocal",
+      "Assign type mismatch",
+      "Return reached without definite assignment",
+    ):
+      self.assertTrue(
+        any(expected in e for e in errs),
+        f"Expected error matching {expected!r}, got: {errs}",
+      )
+
 
 if __name__ == "__main__":
   unittest.main()

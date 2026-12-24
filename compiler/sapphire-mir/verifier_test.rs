@@ -277,9 +277,9 @@ fn rejects_post_pass_trait_union_and_trait_method() {
             id: 0,
             name: "call_trait".to_string(),
             kind: FuncKind::Normal,
-            params: vec![],
+            params: vec![1],
             return_type: 0,
-            locals: vec![LocalDecl::temp(0, 0)],
+            locals: vec![LocalDecl::temp(0, 0), LocalDecl::named(1, "g", 1, false)],
             blocks: vec![
                 BasicBlock {
                     id: 0,
@@ -289,7 +289,9 @@ fn rejects_post_pass_trait_union_and_trait_method() {
                             trait_def: 0,
                             method_index: 0,
                         },
-                        args: vec![],
+                        args: vec![Operand::Borrow {
+                            lvalue: Lvalue::local(1),
+                        }],
                         dest: Lvalue::local(0),
                         next_block: 1,
                         span: MirSpan::default(),
@@ -698,4 +700,129 @@ fn rejects_cyclic_types_dag_explosion_recursive_ref_proto_and_weak_deref() {
     // Printing cyclic/DAG MIR must terminate cleanly without stack overflow or OOM.
     let printed = crate::print_mir(&program);
     assert!(printed.contains("mir_version"));
+}
+
+fn build_strict_mismatch_program() -> MirProgram {
+    MirProgram {
+        schema_version: MIR_SCHEMA_VERSION.to_string(),
+        types: vec![
+            MirType::Int,
+            MirType::Float,
+            MirType::Bool,
+            MirType::String,
+            MirType::Map { key: 1, value: 0 },
+            MirType::Map { key: 2, value: 0 },
+            MirType::Map { key: 3, value: 0 },
+            MirType::MultiReturn { types: vec![0, 0] },
+            MirType::Optional { inner: 7 },
+        ],
+        globals: vec![
+            MirGlobal {
+                id: 0,
+                name: "BAD_NAN".to_string(),
+                type_id: 1,
+                mutable: false,
+                initializer: Some(ConstValue::Float { value: f64::NAN }),
+                span: MirSpan::default(),
+            },
+            MirGlobal {
+                id: 1,
+                name: "BAD_TYPE".to_string(),
+                type_id: 0,
+                mutable: false,
+                initializer: Some(ConstValue::Bool { value: true }),
+                span: MirSpan::default(),
+            },
+        ],
+        functions: vec![build_strict_mismatch_fn()],
+        ..Default::default()
+    }
+}
+
+fn build_strict_mismatch_fn() -> MirFunction {
+    MirFunction {
+        id: 0,
+        name: "bad_fn".to_string(),
+        kind: FuncKind::Normal,
+        params: vec![0, 1, 1],
+        return_type: 0,
+        locals: vec![
+            LocalDecl::temp(0, 0),
+            LocalDecl::named(1, "x", 0, true),
+            LocalDecl::named(2, "f", 1, true),
+        ],
+        blocks: vec![BasicBlock {
+            id: 0,
+            statements: vec![
+                Statement::StartLocal { local: 1 },
+                Statement::Assign {
+                    lvalue: Lvalue::local(0),
+                    rvalue: Rvalue::Use {
+                        operand: Operand::Const {
+                            value: ConstValue::Int { value: 1 },
+                            type_id: 0,
+                        },
+                    },
+                    span: MirSpan::default(),
+                },
+                Statement::Assign {
+                    lvalue: Lvalue::local(1),
+                    rvalue: Rvalue::Use {
+                        operand: Operand::Move {
+                            lvalue: Lvalue::local(0),
+                        },
+                    },
+                    span: MirSpan::default(),
+                },
+                Statement::Assign {
+                    lvalue: Lvalue::local(1),
+                    rvalue: Rvalue::BinaryOp {
+                        op: crate::ir::BinOp::Add,
+                        lhs: Operand::Copy {
+                            lvalue: Lvalue::local(1),
+                        },
+                        rhs: Operand::Copy {
+                            lvalue: Lvalue::local(2),
+                        },
+                    },
+                    span: MirSpan::default(),
+                },
+                Statement::EndLocal { local: 1 },
+                Statement::Assign {
+                    lvalue: Lvalue::local(2),
+                    rvalue: Rvalue::Use {
+                        operand: Operand::Copy {
+                            lvalue: Lvalue::local(1),
+                        },
+                    },
+                    span: MirSpan::default(),
+                },
+            ],
+            terminator: Terminator::Return,
+        }],
+        span: MirSpan::default(),
+    }
+}
+
+#[test]
+fn rejects_strict_map_keys_params_types_and_dataflow() {
+    let program = build_strict_mismatch_program();
+    let errors = verify_mir(&program, VerifyOptions::default());
+    for needle in [
+        "Map key must be String, Int, or Enum",
+        "MultiReturn cannot appear in Optional/WeakRef/Borrow",
+        "non-finite FloatConst",
+        "BoolConst requires Bool",
+        "return local _0 cannot appear in params",
+        "duplicate param LocalId _1",
+        "BinaryOp Add operand type mismatch",
+        "use of local _1 after EndLocal",
+        "Assign type mismatch",
+        "Return reached without definite assignment",
+    ] {
+        assert!(
+            errors.iter().any(|e| e.contains(needle)),
+            "expected '{needle}' in {errors:?}"
+        );
+    }
 }

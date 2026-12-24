@@ -206,6 +206,7 @@ fn emit_single_test_case(
     let _ = writeln!(out, "test_{index}_exec:");
     let _ = writeln!(out, "  %cnt_next_{index} = add i32 %cnt_{index}, 1");
     let _ = writeln!(out, "  store i32 %cnt_next_{index}, ptr %count_slot");
+    out.push_str("  call void @sp_testing_reset()\n");
 
     emit_test_result_print(
         program,
@@ -219,6 +220,10 @@ fn emit_single_test_case(
         formats,
         out,
     )?;
+    let _ = writeln!(
+        out,
+        "  call void @sp_testing_check_failures(ptr {name_symbol})"
+    );
     let _ = writeln!(out, "  br label %test_{next_index}");
     Ok(())
 }

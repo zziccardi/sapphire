@@ -4,13 +4,14 @@
 //! MIR transformation passes, mirroring `sapphire/mir/verifier.py`.
 
 mod body;
+mod checks;
 mod dataflow;
 mod types;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use crate::ir::{MirGlobal, MirProgram, MIR_SCHEMA_MAJOR};
+use crate::ir::{MirFunction, MirGlobal, MirProgram, MIR_SCHEMA_MAJOR};
 use crate::types::{FuncId, GlobalId, MirType, MirTypeDef, TypeDefId, TypeId};
 
 /// Options controlling post-pass verification invariants.
@@ -58,6 +59,7 @@ struct MirVerifier<'a> {
     errors: Vec<String>,
     type_defs: HashMap<TypeDefId, &'a MirTypeDef>,
     func_ids: HashSet<FuncId>,
+    funcs: HashMap<FuncId, &'a MirFunction>,
     globals: HashMap<GlobalId, &'a MirGlobal>,
 }
 
@@ -69,6 +71,7 @@ impl<'a> MirVerifier<'a> {
             errors: Vec::new(),
             type_defs: HashMap::new(),
             func_ids: HashSet::new(),
+            funcs: HashMap::new(),
             globals: HashMap::new(),
         }
     }
@@ -135,6 +138,7 @@ impl<'a> MirVerifier<'a> {
                 ));
             }
             self.func_ids.insert(func.id);
+            self.funcs.insert(func.id, func);
         }
         for (index, global) in self.program.globals.iter().enumerate() {
             if global.id as usize != index {

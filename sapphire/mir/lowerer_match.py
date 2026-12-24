@@ -247,8 +247,6 @@ class _MirMatchLoweringMixin:
     self,
     fb: _FunctionBuilder,
     node: MatchExprNode,
-    subj_op: Operand,
-    subj_tid: TypeId,
     span: MirSpan,
     *,
     dest_lvalues: list[Lvalue] | None,
@@ -256,17 +254,19 @@ class _MirMatchLoweringMixin:
   ) -> None:
     """Lowers `match` on structural/optional/float subjects via `==` chains."""
     fb.push_scope()
-    subj_needs_drop = self._type_needs_drop(subj_tid)
-    subj_loc = fb.alloc_local(
-      subj_tid, mutable=False, needs_drop=subj_needs_drop, span=span
-    )
-    if subj_needs_drop:
-      fb.start_owned_local(subj_loc)
-    fb.emit(
-      AssignStmt(
-        lvalue=Lvalue(local=subj_loc), rvalue=UseRvalue(subj_op), span=span
+    with fb.temp_scope():
+      subj_op, subj_tid = self._lower_expr(fb, node.subject)
+      subj_needs_drop = self._type_needs_drop(subj_tid)
+      subj_loc = fb.alloc_local(
+        subj_tid, mutable=False, needs_drop=subj_needs_drop, span=span
       )
-    )
+      if subj_needs_drop:
+        fb.start_owned_local(subj_loc)
+      fb.emit(
+        AssignStmt(
+          lvalue=Lvalue(local=subj_loc), rvalue=UseRvalue(subj_op), span=span
+        )
+      )
 
     merge_bb = fb.new_block()
     arm_blocks: list[tuple[MatchCaseNode, BlockId]] = []
@@ -367,29 +367,26 @@ class _MirMatchLoweringMixin:
       subj_preview_tid
     ):
       self._lower_string_match_scoped(
-        fb,
-        node,
-        span,
-        dest_lvalues=dest_lvalues,
-        dest_type_ids=dest_type_ids,
+        fb, node, span, dest_lvalues=dest_lvalues, dest_type_ids=dest_type_ids
+      )
+      return
+
+    subj_preview_t = (
+      self._interner.get(subj_preview_tid)
+      if subj_preview_tid is not None
+      else None
+    )
+    if subj_preview_t is None or not isinstance(
+      subj_preview_t, (IntType, BoolType, EnumType)
+    ):
+      self._lower_eq_match_scoped(
+        fb, node, span, dest_lvalues=dest_lvalues, dest_type_ids=dest_type_ids
       )
       return
 
     with fb.temp_scope():
       subj_op, subj_tid = self._lower_expr(fb, node.subject)
     subj_t = self._interner.get(subj_tid)
-    if not isinstance(subj_t, (IntType, BoolType, EnumType)):
-      self._lower_eq_match_scoped(
-        fb,
-        node,
-        subj_op,
-        subj_tid,
-        span,
-        dest_lvalues=dest_lvalues,
-        dest_type_ids=dest_type_ids,
-      )
-      return
-
     subj_enum_def = subj_t.def_id if isinstance(subj_t, EnumType) else None
     merge_bb = fb.new_block()
     arm_blocks: list[tuple[MatchCaseNode, BlockId]] = []

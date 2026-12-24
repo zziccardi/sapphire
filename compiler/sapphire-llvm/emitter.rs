@@ -470,6 +470,9 @@ fn emit_stdlib_runtime_decls(out: &mut String) {
         "declare zeroext i1 @sp_utf8_offset(ptr, i64, i1 zeroext, i64, ptr)\n",
         "declare ptr @sp_utf8_sub(ptr, i64, i1 zeroext, i64)\n",
         "declare void @sp_testing_fail(ptr) noreturn\n",
+        "declare void @sp_testing_record_failure(ptr)\n",
+        "declare void @sp_testing_reset()\n",
+        "declare void @sp_testing_check_failures(ptr)\n",
     ));
 }
 

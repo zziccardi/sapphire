@@ -264,6 +264,48 @@ class ScalarPanicParityTest(unittest.TestCase):
       with self.subTest(case=label):
         self._assert_all_backends_panic(label, src, expected_substr)
 
+  def test_expect_accumulator_nonfatal_native(self) -> None:
+    """Verifies `std.testing.expect_*` accumulates failures without aborting early."""
+    src = """
+    import std.testing as testing;
+
+    @test
+    func test_two_expects() {
+      testing.expect_eq(1, 2, "first_expect_failure");
+      testing.expect_true(false, "second_expect_failure");
+    }
+    """
+    program = lower_source(src)
+    with tempfile.TemporaryDirectory(prefix="sapphire_expect_") as tmpdir:
+      mir_path = os.path.join(tmpdir, "expect.smir.json")
+      bin_path = os.path.join(tmpdir, "expect_bin")
+      with open(mir_path, "w", encoding="utf-8") as fh:
+        fh.write(dumps_mir_json(program))
+      build = subprocess.run(
+        [
+          self.native_bin,
+          "build",
+          mir_path,
+          "-o",
+          bin_path,
+          "--opt",
+          "0",
+          "--test",
+        ],
+        capture_output=True,
+        text=True,
+      )
+      self.assertEqual(build.returncode, 0, build.stderr)
+      run = subprocess.run(
+        [bin_path],
+        capture_output=True,
+        text=True,
+      )
+      self.assertNotEqual(run.returncode, 0)
+      combined = run.stdout + run.stderr
+      self.assertIn("first_expect_failure", combined)
+      self.assertIn("second_expect_failure", combined)
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -468,12 +468,12 @@ def _run_native_test_cases(
   passed = 0
   failed = 0
   errs: list[str] = []
-  # Execute each test in its own process and isolated working directory so a
-  # failing `std.testing` panic or relative `std.fs` file never collides.
+  # Execute each test in its own process so a failing `std.testing` panic does
+  # not abort sibling tests in the same file, keeping the caller's working
+  # directory so relative fixture paths resolve identically to Python and Lua.
+  _ = tmp_dir
   for label in labels:
-    res = subprocess.run(
-      [bin_path, label], capture_output=True, text=True, cwd=tmp_dir
-    )
+    res = subprocess.run([bin_path, label], capture_output=True, text=True)
     missing_err = (
       _verify_native_test_stdout(res.stdout, label)
       if res.returncode == 0

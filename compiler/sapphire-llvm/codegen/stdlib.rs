@@ -29,6 +29,9 @@ impl FunctionCodegen<'_> {
             self.emit_std_testing_fail(args)?;
             // `sp_testing_fail` is `noreturn`, so emit `unreachable` instead of `br`.
             return Ok(true);
+        } else if name == "StdTesting.expect_fail" {
+            self.emit_std_testing_expect_fail(args)?;
+            true
         } else {
             false
         };
@@ -420,6 +423,14 @@ impl FunctionCodegen<'_> {
         let msg = self.load_borrowed_string_handle(&args[0])?;
         self.emit_line(format_args!("  call void @sp_testing_fail(ptr {msg})"));
         self.emit_line(format_args!("  unreachable"));
+        Ok(())
+    }
+
+    fn emit_std_testing_expect_fail(&mut self, args: &[Operand]) -> Result<(), LlvmCodegenError> {
+        let msg = self.load_borrowed_string_handle(&args[0])?;
+        self.emit_line(format_args!(
+            "  call void @sp_testing_record_failure(ptr {msg})"
+        ));
         Ok(())
     }
 }

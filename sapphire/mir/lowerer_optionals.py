@@ -342,8 +342,16 @@ class _MirOptionalsLoweringMixin:
     span: MirSpan,
   ) -> tuple[Operand, TypeId]:
     """Lowers short-circuiting null-coalescing `lhs ?? rhs`."""
-    opt_lv, _opt_tid, inner_tid = self._materialize_optional_lvalue(
+    resolved = self._try_resolve_lvalue(fb, expr.left)
+    owned_temp = not (
+      resolved is not None
+      and isinstance(self._interner.get(resolved[1]), OptionalType)
+    )
+    opt_lv, _opt_tid, raw_inner_tid = self._materialize_optional_lvalue(
       fb, expr.left, span
+    )
+    unwrapped_lv, inner_tid = self._unwrap_optional_payload(
+      opt_lv, raw_inner_tid
     )
     res_sema = self._ctx.get_type(expr)
     res_tid = (
@@ -364,19 +372,23 @@ class _MirOptionalsLoweringMixin:
     self._emit_tag_branch(fb, opt_lv, some_bb, none_bb, span)
 
     fb.switch_to(some_bb)
-    unwrapped_lv = Lvalue(
-      local=opt_lv.local,
-      projections=(*opt_lv.projections, UnwrapOptionalProj()),
-      global_id=opt_lv.global_id,
-    )
-    some_op, _ = self._coerce_operand(
-      fb, CopyOperand(unwrapped_lv), inner_tid, res_tid, span
-    )
-    fb.emit(
-      AssignStmt(
-        lvalue=Lvalue(local=res_loc), rvalue=UseRvalue(some_op), span=span
+    with fb.temp_scope():
+      can_move = (
+        owned_temp
+        and not isinstance(self._interner.get(raw_inner_tid), BorrowType)
+        and self._type_needs_drop(inner_tid)
       )
-    )
+      payload_op: Operand = (
+        MoveOperand(unwrapped_lv) if can_move else CopyOperand(unwrapped_lv)
+      )
+      some_op, _ = self._coerce_operand(
+        fb, payload_op, inner_tid, res_tid, span
+      )
+      fb.emit(
+        AssignStmt(
+          lvalue=Lvalue(local=res_loc), rvalue=UseRvalue(some_op), span=span
+        )
+      )
     fb.terminate(GotoTerm(target=merge_bb))
 
     fb.switch_to(none_bb)
@@ -440,8 +452,11 @@ class _MirOptionalsLoweringMixin:
     self, fb: _FunctionBuilder, expr: MemberAccessNode, span: MirSpan
   ) -> tuple[Operand, TypeId]:
     """Lowers optional field chaining `receiver?.field`."""
-    opt_lv, _opt_tid, inner_tid = self._materialize_optional_lvalue(
+    opt_lv, _opt_tid, raw_inner_tid = self._materialize_optional_lvalue(
       fb, expr.receiver, span
+    )
+    unwrapped_lv, inner_tid = self._unwrap_optional_payload(
+      opt_lv, raw_inner_tid
     )
     inner_mir_t = self._interner.get(inner_tid)
     if not isinstance(inner_mir_t, (StructType, ProtoType)):
@@ -463,20 +478,16 @@ class _MirOptionalsLoweringMixin:
     self._emit_tag_branch(fb, opt_lv, some_bb, none_bb, span)
 
     fb.switch_to(some_bb)
-    unwrapped_lv = Lvalue(
-      local=opt_lv.local,
-      projections=(*opt_lv.projections, UnwrapOptionalProj()),
-      global_id=opt_lv.global_id,
-    )
-    val_op, field_tid = self._lower_optional_member_some(
-      fb, expr, unwrapped_lv, inner_tid, inner_mir_t, span
-    )
-    val_op, _ = self._coerce_operand(fb, val_op, field_tid, res_tid, span)
-    fb.emit(
-      AssignStmt(
-        lvalue=Lvalue(local=res_loc), rvalue=UseRvalue(val_op), span=span
+    with fb.temp_scope():
+      val_op, field_tid = self._lower_optional_member_some(
+        fb, expr, unwrapped_lv, inner_tid, inner_mir_t, span
       )
-    )
+      val_op, _ = self._coerce_operand(fb, val_op, field_tid, res_tid, span)
+      fb.emit(
+        AssignStmt(
+          lvalue=Lvalue(local=res_loc), rvalue=UseRvalue(val_op), span=span
+        )
+      )
     fb.terminate(GotoTerm(target=merge_bb))
 
     fb.switch_to(none_bb)
@@ -613,15 +624,18 @@ class _MirOptionalsLoweringMixin:
     self._emit_tag_branch(fb, opt_lv, some_bb, none_bb, span)
 
     fb.switch_to(some_bb)
-    unwrapped_lv, inner_tid = self._unwrap_optional_payload(
-      opt_lv, raw_inner_tid
-    )
-    ret_op, ret_tid = self._dispatch_optional_receiver_method(
-      fb, call, callee, unwrapped_lv, inner_tid, span
-    )
-    if isinstance(self._interner.get(res_tid), OptionalType):
-      coerced_op, _ = self._coerce_operand(fb, ret_op, ret_tid, res_tid, span)
-      fb.emit(AssignStmt(lvalue=dest, rvalue=UseRvalue(coerced_op), span=span))
+    with fb.temp_scope():
+      unwrapped_lv, inner_tid = self._unwrap_optional_payload(
+        opt_lv, raw_inner_tid
+      )
+      ret_op, ret_tid = self._dispatch_optional_receiver_method(
+        fb, call, callee, unwrapped_lv, inner_tid, span
+      )
+      if isinstance(self._interner.get(res_tid), OptionalType):
+        coerced_op, _ = self._coerce_operand(fb, ret_op, ret_tid, res_tid, span)
+        fb.emit(
+          AssignStmt(lvalue=dest, rvalue=UseRvalue(coerced_op), span=span)
+        )
     fb.terminate(GotoTerm(target=merge_bb))
 
     fb.switch_to(none_bb)
@@ -651,7 +665,7 @@ class _MirOptionalsLoweringMixin:
     span: MirSpan,
   ) -> tuple[Operand, TypeId]:
     """Lowers `std.testing.assert_not_none(opt)` into tag check + unwrap."""
-    opt_lv, _opt_tid, inner_tid = self._materialize_optional_lvalue(
+    opt_lv, _opt_tid, raw_inner_tid = self._materialize_optional_lvalue(
       fb, call.arguments[0].expr, span
     )
     ok_bb = fb.new_block()
@@ -667,10 +681,8 @@ class _MirOptionalsLoweringMixin:
     )
 
     fb.switch_to(ok_bb)
-    unwrapped_lv = Lvalue(
-      local=opt_lv.local,
-      projections=(*opt_lv.projections, UnwrapOptionalProj()),
-      global_id=opt_lv.global_id,
+    unwrapped_lv, inner_tid = self._unwrap_optional_payload(
+      opt_lv, raw_inner_tid
     )
     return CopyOperand(unwrapped_lv), inner_tid
 
@@ -801,7 +813,7 @@ class _MirOptionalsLoweringMixin:
         return
 
     opt_lv, _opt_tid, inner_tid = self._materialize_optional_lvalue(
-      fb, binding.expr, span, scope_owned=True
+      fb, binding.expr, span, scope_owned=True, prefer_mut=binding.is_mutable
     )
     if isinstance(self._interner.get(inner_tid), BorrowType):
       self._bind_opt_borrow_unwrap(fb, bname, opt_lv, inner_tid, fail_bb, span)
@@ -909,9 +921,10 @@ class _MirOptionalsLoweringMixin:
       if clause.binding is not None:
         self._lower_header_binding(fb, clause.binding, else_bb)
       elif clause.condition is not None:
-        cond_op, _ = self._lower_expr(
-          fb, clause.condition, expected_tid=self._interner.bool_id
-        )
+        with fb.temp_scope():
+          cond_op, _ = self._lower_expr(
+            fb, clause.condition, expected_tid=self._interner.bool_id
+          )
         cont_bb = fb.new_block()
         fb.terminate(
           SwitchTerm(
@@ -948,6 +961,7 @@ class _MirOptionalsLoweringMixin:
     span: MirSpan,
   ) -> tuple[Operand, TypeId]:
     """Coerces `T?` to `U?` (e.g. `Circle?` -> `Describable?`)."""
+    owned_temp = not isinstance(op, CopyOperand)
     if isinstance(op, CopyOperand):
       src_lv = op.lvalue
     else:
@@ -971,40 +985,36 @@ class _MirOptionalsLoweringMixin:
     if needs_drop:
       fb.start_temp_local(res_loc)
 
-    some_bb = fb.new_block()
-    none_bb = fb.new_block()
-    done_bb = fb.new_block()
+    some_bb, none_bb, done_bb = fb.new_block(), fb.new_block(), fb.new_block()
     self._emit_tag_branch(fb, src_lv, some_bb, none_bb, span)
 
     fb.switch_to(some_bb)
-    unwrapped_lv, inner_tid = self._unwrap_optional_payload(
-      src_lv, actual_t.inner
-    )
-    inner_op, _ = self._coerce_operand(
-      fb, CopyOperand(unwrapped_lv), inner_tid, expected_t.inner, span
-    )
-    fb.emit(
-      AssignStmt(
-        lvalue=Lvalue(local=res_loc),
-        rvalue=AggregateRvalue(
-          aggregate_kind=OptionalAggregate(inner_type=expected_t.inner),
-          fields=(inner_op,),
-        ),
-        span=span,
+    with fb.temp_scope():
+      unwrapped_lv, inner_tid = self._unwrap_optional_payload(
+        src_lv, actual_t.inner
       )
-    )
+      can_move = (
+        owned_temp
+        and not isinstance(self._interner.get(actual_t.inner), BorrowType)
+        and self._type_needs_drop(inner_tid)
+      )
+      payload_op: Operand = (
+        MoveOperand(unwrapped_lv) if can_move else CopyOperand(unwrapped_lv)
+      )
+      inner_op, _ = self._coerce_operand(
+        fb, payload_op, inner_tid, expected_t.inner, span
+      )
+      agg = AggregateRvalue(
+        aggregate_kind=OptionalAggregate(inner_type=expected_t.inner),
+        fields=(inner_op,),
+      )
+      fb.emit(AssignStmt(lvalue=Lvalue(local=res_loc), rvalue=agg, span=span))
     fb.terminate(GotoTerm(target=done_bb))
 
     fb.switch_to(none_bb)
-    fb.emit(
-      AssignStmt(
-        lvalue=Lvalue(local=res_loc),
-        rvalue=UseRvalue(ConstOperand(NoneConst(), expected_tid)),
-        span=span,
-      )
-    )
+    none_rv = UseRvalue(ConstOperand(NoneConst(), expected_tid))
+    fb.emit(AssignStmt(lvalue=Lvalue(local=res_loc), rvalue=none_rv, span=span))
     fb.terminate(GotoTerm(target=done_bb))
-
     fb.switch_to(done_bb)
     out_op: Operand = (
       MoveOperand(Lvalue(local=res_loc))

@@ -24,6 +24,7 @@ from sapphire.semantics.symbol_table import (
   ArrayType,
   CoroutineType,
   EnumSymbol,
+  EnumType,
   ErrorType,
   FunctionType,
   GenericTypeParameter,
@@ -70,6 +71,32 @@ class TypeResolverMixin(ImplRegistrarMixin):
       self.error(f"Cannot use '{t}' as {context_desc}.", node=node)
       return ErrorType()
     return t
+
+  def _validate_map_key_type(
+    self, k_t: Type, node: ASTNode | None = None
+  ) -> Type:
+    """Enforces SPEC.md's ``String | int | enum`` map key restriction."""
+    if isinstance(k_t, (ErrorType, GenericTypeParameter, StringType, EnumType)):
+      return k_t
+    if isinstance(k_t, PrimitiveType) and k_t.name == "int":
+      return k_t
+    self.error("Map key must be a string, int, or enum.", node=node)
+    return ErrorType()
+
+  def _resolve_map_type(
+    self, key_node: TypeNode, val_node: TypeNode, node: ASTNode
+  ) -> MapType:
+    """Resolves a map type and enforces SPEC.md value and key constraints."""
+    k_t = self._validate_map_key_type(
+      self._reject_non_value_type(
+        self._resolve_type_node(key_node), "a map key type", node=node
+      ),
+      node=node,
+    )
+    v_t = self._reject_non_value_type(
+      self._resolve_type_node(val_node), "a map value type", node=node
+    )
+    return MapType(k_t, v_t)
 
   def _resolve_field_type(self, f: StructFieldNode, struct_name: str) -> Type:
     """Resolves struct field type from explicit annotation or infers it from
@@ -393,8 +420,11 @@ class TypeResolverMixin(ImplRegistrarMixin):
         is_fixed_size=t.is_fixed_size,
       )
     if isinstance(t, MapType):
+      new_k = self._validate_map_key_type(
+        self._substitute_type_params(t.key_type, type_map)
+      )
       return MapType(
-        self._substitute_type_params(t.key_type, type_map),
+        new_k,
         self._substitute_type_params(t.value_type, type_map),
       )
     if isinstance(t, RefType):
@@ -621,17 +651,9 @@ class TypeResolverMixin(ImplRegistrarMixin):
           )
           if len(node.type_args) < 2:
             return MapType(ErrorType(), ErrorType())
-        k_t = self._reject_non_value_type(
-          self._resolve_type_node(node.type_args[0]),
-          "a map key type",
-          node=node,
+        return self._resolve_map_type(
+          node.type_args[0], node.type_args[1], node
         )
-        v_t = self._reject_non_value_type(
-          self._resolve_type_node(node.type_args[1]),
-          "a map value type",
-          node=node,
-        )
-        return MapType(k_t, v_t)
       if node.name == "Coroutine":
         if len(node.type_args) > 1:
           self.error(
@@ -727,17 +749,7 @@ class TypeResolverMixin(ImplRegistrarMixin):
         return ArrayType(elem_type)
       return ArrayType(elem_type)
     if isinstance(node, MapTypeNode):
-      k_t = self._reject_non_value_type(
-        self._resolve_type_node(node.key_type),
-        "a map key type",
-        node=node,
-      )
-      v_t = self._reject_non_value_type(
-        self._resolve_type_node(node.val_type),
-        "a map value type",
-        node=node,
-      )
-      return MapType(k_t, v_t)
+      return self._resolve_map_type(node.key_type, node.val_type, node)
     if isinstance(node, FunctionTypeNode):
       param_types = [
         self._reject_non_value_type(
