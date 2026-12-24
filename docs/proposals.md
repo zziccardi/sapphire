@@ -55,8 +55,10 @@ is worth adding), and **`Rejected`** (deliberately omitted).
 | P1 | [AOT UTF-8 string scanning (`chars()` and byte cursors)](#aot-utf-8-string-scanning-chars-and-byte-cursors) | Needs design |
 | P1 | [Expanded `std.math` trigonometry and numeric helpers](#expanded-math-trigonometry-and-numeric-helpers) | Needs design |
 | P1 | [Directory and path utilities (`std.fs` / `std.path`)](#directory-and-path-utilities) | Needs design |
+| P1 | [JSON and structured serialization (`std.json`)](#json-and-structured-serialization) | Needs design |
 | P2 | [Zero-allocation lowering for `map.keys()` and `map.values()` loops](#zero-allocation-lowering-for-mapkeys-and-mapvalues-loops) | Ready |
 | P2 | [Opaque `@extern` host handles](#opaque-extern-host-handles) | Needs design |
+| P2 | [Project manifest and package management (`sapphire.toml`)](#project-manifest-and-package-management) | Needs design |
 | P2 | [Static partial field moves and move-only local borrows](#static-partial-field-moves-and-move-only-local-borrows) | Needs design |
 | P2 | [Iterative mutable cursor rebinding](#iterative-mutable-cursor-rebinding) | Needs design |
 | P2 | [Generic trait methods](#generic-trait-methods) | Needs design |
@@ -64,7 +66,9 @@ is worth adding), and **`Rejected`** (deliberately omitted).
 | P2 | [Sub-second `std.time.now()` on Lua 5.1](#sub-second-stdtimenow-on-lua-51) | Needs design |
 | P2 | [Explicit `copy` on null-coalescing borrows](#explicit-copy-on-null-coalescing-borrows) | Under evaluation |
 | P2 | [In-place mutating filter (`filter` with `var` callback; `retain_mut` rejected)](#in-place-mutating-filter) | Under evaluation |
+| P3 | [Fixed-width numeric types (`f32`, `i32`, `u8`, etc.)](#fixed-width-numeric-types) | Needs design |
 | P3 | [Native C ABI interoperability](#native-c-abi-interoperability) | Needs design |
+| P3 | [Native platform targets and debug info (Windows x64, WASM, DWARF/PDB)](#native-platform-targets-and-debug-info) | Needs design |
 | P3 | [Open-boundary dynamic trait objects (`Dynamic<Trait>`)](#open-boundary-dynamic-trait-objects) | Needs design |
 | P3 | [Share-nothing isolate concurrency](#share-nothing-isolate-concurrency) | Needs design |
 | P3 | [Operator overloading](#operator-overloading) | Under evaluation |
@@ -378,6 +382,39 @@ is worth adding), and **`Rejected`** (deliberately omitted).
   Sapphire intentionally omits general-purpose anonymous tuples because
   positional indexing (`tuple[0]`) hurts readability and refactor safety. Use
   named structs instead.
+
+### Fixed-width numeric types
+
+* **Status**: Needs design.
+* **Priority**: `P3` — Unlocks compact native data layouts (`f32` vertex,
+  physics, and audio buffers; `u8` byte/pixel arrays; `i32`/`u32` indices) and
+  serves as a direct prerequisite for
+  [Native C ABI interoperability](#native-c-abi-interoperability), while
+  requiring coordinated changes across the frontend type system, MIR scalar
+  representations, `sapphire-llvm`, and Python/Lua parity semantics.
+* **Context**: Today [SPEC.md](SPEC.md#primitive-scalar-types) defines only
+  64-bit `int` (`int64`) and `float` (`float64`). Keeping 64-bit `int` and
+  `float` as the default numeric types avoids everyday width-suffix noise in
+  gameplay and application code, but native games, GPU APIs, binary file
+  formats, network protocols, and C libraries routinely require explicit
+  32-bit floats (`f32`) and fixed-width signed/unsigned integers.
+* **Design questions to resolve**:
+  * **Type set and defaults**: Add explicit fixed-width scalars (`i8`, `i16`,
+    `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `f32`, `f64`, and pointer-sized
+    `isize`/`usize`) while keeping `int` (`i64`) and `float` (`f64`) as the
+    ergonomic defaults for untyped literals and standard APIs.
+  * **Explicit conversions and literal inference**: Disallow silent lossy
+    narrowing (requiring explicit `as` casts or range-checked helpers) while
+    allowing unsuffixed numeric literals (`0`, `1.0`, `255`) to infer their
+    width from context when the value fits in range.
+  * **Overflow and cross-backend parity**: Define consistent overflow behavior
+    (fail-fast panic vs. explicit wrapping/saturating helpers) and `f32`
+    rounding semantics across native LLVM, Python, and Lua 5.1/LuaJIT—including
+    honest handling of `u64`/`i64` values beyond Lua 5.1's 53-bit IEEE-754
+    `double` exact-integer ceiling.
+  * **Collection and layout synergy**: Ensure `[u8]` and `[f32]` lower to dense
+    packed buffers in `SpArray` on the native backend so byte slices and GPU
+    vertex buffers have zero per-element padding overhead.
 
 ## Ownership, borrowing, and smart references
 
@@ -807,6 +844,34 @@ is worth adding), and **`Rejected`** (deliberately omitted).
     `mkdir(path): bool`) and specify symlink, trailing-slash, and Windows
     separator (`\` vs. `/`) behavior.
 
+### JSON and structured serialization
+
+* **Status**: Needs design.
+* **Priority**: `P1` — High-demand standard library primitive for game save
+  files, level/asset definitions, configuration files, and CLI/web tooling
+  across Python, Lua, and native targets without external host dependencies.
+* **Context**: Sapphire's compact `0.1` standard library includes file I/O
+  (`std.fs`) and UTF-8 helpers (`std.utf8`), but provides no built-in JSON
+  parser or encoder. Today users either write ad-hoc parsers in `.sp` or bind
+  host-specific libraries (`json` in Python, third-party Lua JSON modules) that
+  break cross-backend portability.
+* **Design questions to resolve**:
+  * **Dynamic value representation**: Decide whether `std.json` represents
+    arbitrary parsed JSON via an opaque `JsonValue` struct with typed accessors
+    (`as_int()`, `as_string()`, `get(key)`) or waits for / migrates onto
+    [Tagged sum types (`union`)](#tagged-sum-types-union) for exhaustive
+    `match`-based inspection.
+  * **Exception-free parse errors**: Return structured parse failures without
+    throwable exceptions (for example, `JsonValue?, JsonError` multiple return
+    values or a `union` result with line/column diagnostics).
+  * **Typed struct serialization without runtime reflection**: Evaluate opt-in
+    serialization traits or compile-time codec generation for plain `struct`s
+    and `enum`s while keeping Sapphire free of hidden runtime reflection
+    metadata.
+  * **Cross-backend parity**: Guarantee identical UTF-8 string escaping,
+    integer vs. floating-point formatting, and fail-fast/error handling for
+    non-finite numbers (`NaN`/`Inf`) across Python, Lua, and native LLVM.
+
 ### URL parser module
 
 * **Status**: **Rejected**.
@@ -873,6 +938,37 @@ is worth adding), and **`Rejected`** (deliberately omitted).
 * **Decision**: Evaluate adding `sapphire run file.sp -- <script args...>`
   passthrough in a post-0.1 CLI release.
 
+### Project manifest and package management
+
+* **Status**: Needs design.
+* **Priority**: `P2` — Foundational tooling and ecosystem milestone enabling
+  multi-package workspaces, declarative build-target presets, and native linker
+  configuration (a prerequisite for
+  [Native C ABI interoperability](#native-c-abi-interoperability)) with zero
+  MIR or runtime changes.
+* **Context**: Today `sapphire` resolves imports relative to the entry file or
+  repository root and requires passing target, output, and release flags on
+  every CLI invocation. Multi-module games, reusable libraries, and native C
+  library bindings need a declarative project manifest (`sapphire.toml`) so
+  builds, tests, and editor tooling share one source of truth.
+* **Design questions to resolve**:
+  * **Manifest schema (`sapphire.toml`)**: Specify package metadata (name,
+    version, edition/compiler constraint), source roots, binary/library entry
+    points, default target (`python`, `lua`, `love2d`, `native`), and build
+    profiles (`dev`, `release`).
+  * **Workspaces and dependency resolution**: Start with deterministic local
+    path dependencies, workspace members, and a lockfile (`sapphire.lock`)
+    before layering in git or registry packages so imports stay reproducible
+    without complex implicit search paths.
+  * **Native linker and binding configuration**: Define how native builds
+    declare linked system libraries, library search paths, and platform-scoped
+    linker flags (for example, linking `SDL3` or `sqlite3` on Linux, macOS, and
+    Windows).
+  * **CLI and LSP integration**: Make `sapphire build`, `sapphire run`,
+    `sapphire test`, `sapphire check`, and `sapphire lsp` discover
+    `sapphire.toml` automatically so zero-flag project workflows work across
+    terminals and IDEs.
+
 ## Concurrency and runtime
 
 ### Open-boundary dynamic trait objects
@@ -932,9 +1028,11 @@ is worth adding), and **`Rejected`** (deliberately omitted).
 * **Status**: Needs design.
 * **Priority**: `P3` — Critical for Phase 2 native ecosystem adoption (SDL3,
   Vulkan, SQLite, C shims), but requires substantial coordinated work across
-  the frontend, MIR schema (fixed-width scalars, raw pointers, `@repr("C")`,
-  and C function pointers), `sapphire-llvm`, and `sapphire.toml` linker
-  configuration.
+  the frontend, MIR schema (building on
+  [Fixed-width numeric types](#fixed-width-numeric-types), plus raw pointers,
+  `@repr("C")`, and C function pointers), `sapphire-llvm`, and
+  [Project manifest and package management](#project-manifest-and-package-management)
+  linker configuration.
 * **Context**: Today's `@extern` and `@export` annotations
   ([Host interop & Love2D](host_interop.md),
   [SPEC.md](SPEC.md#host-runtime-interoperability-and-annotations)) target
@@ -963,13 +1061,11 @@ is worth adding), and **`Rejected`** (deliberately omitted).
      `@extern("SDL3")` trait/namespace whose bodyless `static func` members
      bind directly to linker symbols), alongside calling-convention metadata
      (such as `"C"`) and library link configuration in `sapphire.toml`.
-  2. **Fixed-width C scalar types and string bridging**: Today
-     [SPEC.md](SPEC.md#primitive-scalar-types) defines only 64-bit `int`
-     (`int64`) and `float` (`float64`) plus immutable UTF-8 `String`. Native C
-     interop requires fixed-width numeric types (`i8`/`i16`/`i32`/`i64`,
-     `u8`/`u16`/`u32`/`u64`, `f32`/`f64`, `usize`/`isize`, or C ABI aliases
-     such as `c_int`/`c_char`) and explicit conversion between `String` and
-     null-terminated C strings (`CStr`).
+  2. **C ABI scalar aliases and string bridging**: Build on
+     [Fixed-width numeric types](#fixed-width-numeric-types) with platform C
+     ABI aliases (`c_int`, `c_char`, `c_long`, `c_size_t`) and explicit
+     conversion between immutable UTF-8 `String` and null-terminated C strings
+     (`CStr`).
   3. **Raw and opaque pointer types**: Add explicit non-owning pointer types
      (such as `RawPtr<T>`, `ConstRawPtr<T>`, and `OpaquePtr`, nullable via
      `?`) for C pointers, byte buffers, and opaque handles without overloading
@@ -994,6 +1090,11 @@ is worth adding), and **`Rejected`** (deliberately omitted).
      (e.g. `printf`, `ioctl`—likely restricted to `@extern` declarations or
      fixed-arity wrappers) and C preprocessor macros/constants (typically
      surfaced via generated bindings or small companion headers).
+  8. **C-header binding generation (exploration, e.g. SDL3)**: Explore
+     automated binding generation from C headers (emitting Sapphire `@extern`
+     declarations, `@repr("C")` structs, enums, and macro constants) using a
+     large real-world C library such as **SDL3** as a concrete validation
+     target so developers do not have to hand-maintain thousands of C bindings.
 * **Non-goal — direct C++ ABI interoperability**: Do **not** attempt direct
   C++ ABI binding (templates, header-only inline methods, platform-specific
   name mangling, overloads, virtual/multiple inheritance layouts, C++
@@ -1005,3 +1106,34 @@ is worth adding), and **`Rejected`** (deliberately omitted).
   interoperability during `0.1.x`, and revisit these extensions in a dedicated
   Phase 2 design once the native Rust/LLVM compiler architecture and project
   manifest (`sapphire.toml`) are established.
+
+### Native platform targets and debug info
+
+* **Status**: Needs design.
+* **Priority**: `P3` — Essential for shipping standalone native applications
+  and games commercially beyond 64-bit Unix (Linux x86\_64 and macOS ARM64),
+  requiring target-aware layout/ABI lowering and debug-info emission in
+  `sapphire-llvm` and `sapphire-runtime`.
+* **Context**: The Stage 1 native backend ([Native compiler](native_compiler.md))
+  hardcodes 64-bit Unix **LP64** struct layout and ABI assumptions, emits
+  textual LLVM 18 IR without source-level debug metadata, and shells out to
+  `clang` without cross-language link-time optimization (LTO). Commercial
+  desktop and web game distribution requires first-class Windows x64 binaries,
+  WebAssembly builds, and step-through native debugging.
+* **Design questions to resolve**:
+  * **Windows x64 (LLP64) and target-aware layouts**: Replace hardcoded LP64
+    layout calculations in `compiler/sapphire-llvm/layout.rs` and manual
+    `sapphire-runtime` `declare` signatures with target-triple data layouts
+    and cross-OS struct-by-value calling conventions (Windows x64 ABI alongside
+    System V AMD64 and AAPCS64), validated in cross-OS CI.
+  * **WebAssembly (`wasm32`) via LLVM**: Support emitting `wasm32` targets
+    paired with a WASI / browser-compatible subset of `sapphire-runtime` for
+    web game exports and zero-Python playground execution.
+  * **Native debug info (DWARF and PDB)**: Emit LLVM debug metadata (`!dbg`,
+    `DICompileUnit`, `DISubprogram`, `DILocalVariable`) so `lldb`/`gdb` (DWARF
+    on Linux and macOS) and Windows debuggers (CodeView/PDB) step through `.sp`
+    source lines and inspect local variables.
+  * **In-process LLVM and cross-language LTO**: Evaluate optional in-process
+    LLVM emission (`inkwell`) and LTO across `libsapphire_runtime.a` to reduce
+    incremental native compile latency and inline hot `SpString`/`SpMap`
+    runtime calls.
