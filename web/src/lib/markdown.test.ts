@@ -8,26 +8,27 @@ describe('markdown helpers', () => {
   });
 
   it('rewrites relative doc links to Astro routes', () => {
-    expect(rewriteMarkdownHref('SPEC.md#optionals')).toBe('/docs/spec#optionals');
-    expect(rewriteMarkdownHref('quickstart.md')).toBe('/docs/quickstart');
+    expect(rewriteMarkdownHref('SPEC.md#optionals')).toBe('/docs/spec/#optionals');
+    expect(rewriteMarkdownHref('quickstart.md')).toBe('/docs/quickstart/');
     expect(rewriteMarkdownHref('design.md#deliberate-omissions-and-trade-offs')).toBe(
-      '/docs/design#deliberate-omissions-and-trade-offs',
+      '/docs/design/#deliberate-omissions-and-trade-offs',
     );
     expect(rewriteMarkdownHref('roadmap.md#native-aot-backend-roadmap')).toBe(
-      '/docs/roadmap#native-aot-backend-roadmap',
+      '/docs/roadmap/#native-aot-backend-roadmap',
     );
-    expect(rewriteMarkdownHref('compiler.md')).toBe('/docs/compiler');
+    expect(rewriteMarkdownHref('compiler.md')).toBe('/docs/compiler/');
+    expect(rewriteMarkdownHref('native_compiler.md')).toBe('/docs/native-compiler/');
     expect(rewriteMarkdownHref('mir_design.md#canonical-textual-format')).toBe(
-      '/docs/mir-design#canonical-textual-format',
+      '/docs/mir-design/#canonical-textual-format',
     );
-    expect(rewriteMarkdownHref('ai_agents.md#common-agent-pitfalls')).toBe('/docs/ai-agents#common-agent-pitfalls');
-    expect(rewriteMarkdownHref('host_interop.md#love2d-interop')).toBe('/docs/host-interop#love2d-interop');
-    expect(rewriteMarkdownHref('csharp_comparison.md')).toBe('/compare/csharp');
-    expect(rewriteMarkdownHref('go_comparison.md')).toBe('/compare/go');
-    expect(rewriteMarkdownHref('lua_comparison.md')).toBe('/compare/lua');
-    expect(rewriteMarkdownHref('python_comparison.md')).toBe('/compare/python');
-    expect(rewriteMarkdownHref('rust_comparison.md')).toBe('/compare/rust');
-    expect(rewriteMarkdownHref('typescript_comparison.md')).toBe('/compare/typescript');
+    expect(rewriteMarkdownHref('ai_agents.md#common-agent-pitfalls')).toBe('/docs/ai-agents/#common-agent-pitfalls');
+    expect(rewriteMarkdownHref('host_interop.md#love2d-interop')).toBe('/docs/host-interop/#love2d-interop');
+    expect(rewriteMarkdownHref('csharp_comparison.md')).toBe('/compare/csharp/');
+    expect(rewriteMarkdownHref('go_comparison.md')).toBe('/compare/go/');
+    expect(rewriteMarkdownHref('lua_comparison.md')).toBe('/compare/lua/');
+    expect(rewriteMarkdownHref('python_comparison.md')).toBe('/compare/python/');
+    expect(rewriteMarkdownHref('rust_comparison.md')).toBe('/compare/rust/');
+    expect(rewriteMarkdownHref('typescript_comparison.md')).toBe('/compare/typescript/');
     expect(rewriteMarkdownHref('https://example.com')).toBe('https://example.com');
     expect(
       rewriteMarkdownHref('https://sapphire-lang.org/playground/?sample=arena_demo'),
@@ -62,7 +63,7 @@ describe('markdown helpers', () => {
       { depth: 2, text: 'Alert Ignored', slug: 'alert-ignored' },
     ]);
     expect(result.html).toContain('class="shiki');
-    expect(result.html).toContain('href="/docs/spec"');
+    expect(result.html).toContain('href="/docs/spec/"');
   });
 
   it('preserves Coroutine<T> and __del__ heading slugs matching cross-doc anchors', async () => {

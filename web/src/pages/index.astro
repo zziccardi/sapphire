@@ -1,6 +1,8 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
+import { COMPARISON_PAGES } from '../data/comparisons';
 import { highlightCode } from '../lib/highlight';
+import { buildWebsiteSchema } from '../lib/seo';
 import { withBase } from '../lib/url';
 
 const showcaseTabs = [
@@ -218,9 +220,12 @@ sapphire test -t native`,
     'bash',
   ),
 ]);
+const homeDescription =
+  'Sapphire is a statically typed general-purpose programming language combining systems safety with dynamic prototyping ergonomics.';
+const jsonLd = buildWebsiteSchema(homeDescription, Astro.site);
 ---
 
-<BaseLayout title="Sapphire programming language">
+<BaseLayout title="Sapphire programming language" description={homeDescription} jsonLd={jsonLd}>
   <!-- Hero -->
   <section class="relative overflow-hidden border-b border-[var(--border-subtle)]">
     <div
@@ -252,20 +257,20 @@ sapphire test -t native`,
 
         <div class="mt-9 flex flex-wrap items-center justify-center gap-3.5">
           <a
-            href={withBase('/playground')}
+            href={withBase('/playground/')}
             class="inline-flex items-center gap-2 rounded-xl bg-[var(--accent-solid)] px-5 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[var(--accent-solid-hover)]"
           >
             Try in playground
             <span aria-hidden="true">&rarr;</span>
           </a>
           <a
-            href={withBase('/docs/quickstart')}
+            href={withBase('/docs/quickstart/')}
             class="inline-flex items-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-5 py-3 text-sm font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-secondary)]"
           >
             Quick start guide
           </a>
           <a
-            href={withBase('/docs/spec')}
+            href={withBase('/docs/spec/')}
             class="inline-flex items-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-5 py-3 text-sm font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-secondary)]"
           >
             Read the spec
@@ -340,7 +345,7 @@ sapphire test -t native`,
           </p>
         </div>
         <a
-          href={withBase('/playground')}
+          href={withBase('/playground/')}
           class="text-sm font-semibold text-[var(--accent-primary)] hover:underline"
         >
           Open interactive playground &rarr;
@@ -410,7 +415,7 @@ sapphire test -t native`,
         </div>
         <div class="flex flex-wrap gap-3">
           <a
-            href={withBase('/docs/host-interop')}
+            href={withBase('/docs/host-interop/')}
             class="text-sm font-semibold text-[var(--accent-primary)] hover:underline"
           >
             Host interop &amp; Love2D guide &rarr;
@@ -498,13 +503,13 @@ sapphire test -t native`,
         </div>
         <div class="flex flex-wrap gap-4">
           <a
-            href={withBase('/docs/native-compiler')}
+            href={withBase('/docs/native-compiler/')}
             class="text-sm font-semibold text-[var(--accent-primary)] hover:underline"
           >
             Native compiler &amp; verification &rarr;
           </a>
           <a
-            href={withBase('/docs/design#design-lineage-and-what-is-unique')}
+            href={withBase('/docs/design/#design-lineage-and-what-is-unique')}
             class="text-sm font-semibold text-[var(--accent-primary)] hover:underline"
           >
             What makes Sapphire unique &rarr;
@@ -580,54 +585,16 @@ sapphire test -t native`,
           side-by-side comparisons.
         </p>
         <div class="mt-6 flex flex-wrap gap-3">
-          <a
-            href={withBase('/compare/cpp')}
-            class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-sm font-medium hover:border-[var(--border-strong)]"
-          >
-            Sapphire vs. C++
-          </a>
-          <a
-            href={withBase('/compare/csharp')}
-            class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-sm font-medium hover:border-[var(--border-strong)]"
-          >
-            Sapphire vs. C#
-          </a>
-          <a
-            href={withBase('/compare/go')}
-            class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-sm font-medium hover:border-[var(--border-strong)]"
-          >
-            Sapphire vs. Go
-          </a>
-          <a
-            href={withBase('/compare/lua')}
-            class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-sm font-medium hover:border-[var(--border-strong)]"
-          >
-            Sapphire vs. Lua
-          </a>
-          <a
-            href={withBase('/compare/python')}
-            class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-sm font-medium hover:border-[var(--border-strong)]"
-          >
-            Sapphire vs. Python
-          </a>
-          <a
-            href={withBase('/compare/rust')}
-            class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-sm font-medium hover:border-[var(--border-strong)]"
-          >
-            Sapphire vs. Rust
-          </a>
-          <a
-            href={withBase('/compare/swift')}
-            class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-sm font-medium hover:border-[var(--border-strong)]"
-          >
-            Sapphire vs. Swift
-          </a>
-          <a
-            href={withBase('/compare/typescript')}
-            class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-sm font-medium hover:border-[var(--border-strong)]"
-          >
-            Sapphire vs. TypeScript
-          </a>
+          {
+            COMPARISON_PAGES.map((item) => (
+              <a
+                href={withBase(`/compare/${item.slug}/`)}
+                class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-sm font-medium hover:border-[var(--border-strong)]"
+              >
+                {item.label}
+              </a>
+            ))
+          }
         </div>
       </div>
 

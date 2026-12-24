@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderDocFile } from '../lib/markdown';
+import { COMPARISON_PAGES } from './comparisons';
 import { DOC_PAGES } from './docs';
 import { readSampleSource, SAMPLE_EXAMPLES } from './examples';
 
@@ -28,21 +29,18 @@ describe('curated sample examples', () => {
 
   it('resolves every guideHref route and anchor against rendered docs', async () => {
     const routeToFile = new Map<string, string>([
-      ...DOC_PAGES.map((d): [string, string] => [`/docs/${d.slug}`, d.file]),
-      ['/compare/cpp', 'cpp_comparison.md'],
-      ['/compare/csharp', 'csharp_comparison.md'],
-      ['/compare/go', 'go_comparison.md'],
-      ['/compare/lua', 'lua_comparison.md'],
-      ['/compare/python', 'python_comparison.md'],
-      ['/compare/rust', 'rust_comparison.md'],
-      ['/compare/swift', 'swift_comparison.md'],
-      ['/compare/typescript', 'typescript_comparison.md'],
+      ...DOC_PAGES.map((d): [string, string] => [`/docs/${d.slug}/`, d.file]),
+      ...COMPARISON_PAGES.map((c): [string, string] => [`/compare/${c.slug}/`, c.file]),
     ]);
     const headingCache = new Map<string, Set<string>>();
 
     for (const example of SAMPLE_EXAMPLES) {
       if (!example.guideHref) continue;
       const [route, anchor] = example.guideHref.split('#');
+      expect(
+        route.endsWith('/'),
+        `Example "${example.slug}" guideHref "${example.guideHref}" should use a trailing slash`,
+      ).toBe(true);
       const docFile = routeToFile.get(route);
       expect(
         docFile,

@@ -1,14 +1,14 @@
 ---
 import SapphireLogo from './SapphireLogo.astro';
-import { stripBase, withBase } from '../lib/url';
+import { isActiveNavPath, stripBase, withBase } from '../lib/url';
 
 const currentPath = stripBase(Astro.url.pathname);
 
 const navLinks = [
-  { label: 'Docs', href: '/docs' },
-  { label: 'Examples', href: '/examples' },
-  { label: 'Comparisons', href: '/compare' },
-  { label: 'Playground', href: '/playground' },
+  { label: 'Docs', href: '/docs/' },
+  { label: 'Examples', href: '/examples/' },
+  { label: 'Comparisons', href: '/compare/' },
+  { label: 'Playground', href: '/playground/' },
 ];
 ---
 
@@ -27,8 +27,7 @@ const navLinks = [
     <nav aria-label="Primary" class="hidden items-center gap-1 md:flex">
       {
         navLinks.map((link) => {
-          const active =
-            currentPath === link.href || currentPath.startsWith(`${link.href}/`);
+          const active = isActiveNavPath(currentPath, link.href);
           return (
             <a
               href={withBase(link.href)}
@@ -102,8 +101,7 @@ const navLinks = [
     <nav aria-label="Mobile" class="flex flex-col gap-1">
       {
         navLinks.map((link) => {
-          const active =
-            currentPath === link.href || currentPath.startsWith(`${link.href}/`);
+          const active = isActiveNavPath(currentPath, link.href);
           return (
             <a
               href={withBase(link.href)}

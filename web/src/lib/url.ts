@@ -28,6 +28,15 @@ export function stripBase(pathname: string, base: string = import.meta.env.BASE_
 }
 
 /**
+ * Returns true when currentPath matches navHref or sits under its directory.
+ */
+export function isActiveNavPath(currentPath: string, navHref: string): boolean {
+  const normCurrent = currentPath.endsWith('/') ? currentPath : `${currentPath}/`;
+  const normHref = navHref.endsWith('/') ? navHref : `${navHref}/`;
+  return normCurrent === normHref || normCurrent.startsWith(normHref);
+}
+
+/**
  * Escapes HTML special characters for safe text/attribute interpolation.
  */
 export function escapeHtml(value: unknown): string {
