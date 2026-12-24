@@ -205,9 +205,16 @@ pub unsafe extern "C" fn sp_array_sort_by(
             ord
         }
     });
-    // SAFETY: build the sorted array from the immutable `snapshot`, then install
-    // it into `*arr_slot` when `in_place` is true and release `snapshot`.
+    // SAFETY: if `in_place` and the comparator neither re-entrantly replaced
+    // `*arr_slot` nor retained another handle (`refcount == 2`), release our
+    // temporary snapshot ref and permute elements in place without running
+    // copy/retain or element destructors. Otherwise build a sorted CoW array
+    // from the immutable `snapshot`.
     unsafe {
+        if in_place && *arr_slot == snapshot && (*snapshot).refcount.get() == 2 {
+            crate::array::sp_array_release(snapshot);
+            return apply_sort_order(arr_slot, &order, true);
+        }
         let sorted = build_sorted_from_snapshot(snapshot, &order);
         if in_place {
             let prev = *arr_slot;

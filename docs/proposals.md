@@ -1008,7 +1008,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 * **Priority**: `P2` — Improves cache locality and lookup throughput for
   native `[K: V]` maps while keeping the language specification aligned with
   unspecified default iteration order.
-* **Context**: [Language specification](SPEC.md#cross-backend-behavioral-notes)
+* **Context**: [Language specification](SPEC.md#backend-defined-behaviors)
   specifies that `[K: V]` iteration order is unspecified across backends
   (Python 3.7+ is insertion-ordered, Lua 5.1/LuaJIT is hash-bucket order). The
   initial native `SpMap` runtime uses a PEP-468-style compact entry array plus

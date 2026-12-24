@@ -2,14 +2,39 @@
 let pyodide = null;
 let initPromise = null;
 
+const PYODIDE_BASE_URL = 'https://cdn.jsdelivr.net/pyodide/v0.27.5/full/';
+const PYODIDE_JS_URL = `${PYODIDE_BASE_URL}pyodide.js`;
+const PYODIDE_JS_SRI =
+  'sha384-rm4QcPMX69sqmX2kWiJa3BF02sgdJkVyATWkw5NHAxBUAvmLXhToWZYaP2wCcyEe';
+
+async function loadVerifiedPyodideScript() {
+  const resp = await fetch(PYODIDE_JS_URL, {
+    integrity: PYODIDE_JS_SRI,
+    mode: 'cors',
+    credentials: 'omit',
+  });
+  if (!resp.ok) {
+    throw new Error(`Failed to fetch Pyodide script (${resp.status})`);
+  }
+  const source = await resp.text();
+  const blobUrl = URL.createObjectURL(
+    new Blob([source], { type: 'text/javascript' }),
+  );
+  try {
+    importScripts(blobUrl);
+  } finally {
+    URL.revokeObjectURL(blobUrl);
+  }
+}
+
 async function initPyodide(bundleUrl) {
   if (initPromise) return initPromise;
   initPromise = (async () => {
     try {
       self.postMessage({ type: 'status', message: 'Loading Pyodide WebAssembly runtime...' });
-      importScripts('https://cdn.jsdelivr.net/pyodide/v0.27.5/full/pyodide.js');
+      await loadVerifiedPyodideScript();
       pyodide = await loadPyodide({
-        indexURL: 'https://cdn.jsdelivr.net/pyodide/v0.27.5/full/',
+        indexURL: PYODIDE_BASE_URL,
       });
 
       self.postMessage({ type: 'status', message: 'Installing antlr4-python3-runtime...' });

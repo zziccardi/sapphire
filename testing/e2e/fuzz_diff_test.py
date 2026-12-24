@@ -27,7 +27,7 @@ class DifferentialFuzzerTest(unittest.TestCase):
     self.assertNotEqual(first.source, different.source)
 
     seen_features: set[str] = set()
-    for idx in range(7):
+    for idx in range(15):
       case = generate_fuzz_case(idx, 2026 + idx * 7919)
       seen_features.update(case.features)
       self.assertIn(f"func test_fuzz_{idx}(): int", case.source)
@@ -41,21 +41,31 @@ class DifferentialFuzzerTest(unittest.TestCase):
         "closures",
         "traits",
         "coroutines",
+        "strings_utf8",
+        "float_i64",
+        "smart_refs",
+        "arena_proto",
+        "fixed_array_var",
+        "raii_collections",
+        "non_int_closures",
+        "coro_enum_opt",
       },
     )
 
   def test_small_batch_achieves_exact_python_native_parity(self) -> None:
     results = run_fuzz_batch(
-      cases=7,
+      cases=15,
       seed=2026,
       opt_levels=("2",),
       asan=False,
-      jobs=2,
+      jobs=4,
     )
-    self.assertEqual(len(results), 7)
+    self.assertEqual(len(results), 15)
     for res in results:
       self.assertIsNone(res.error, msg=res.error)
       self.assertIsNotNone(res.python_value)
+      if res.lua_value is not None:
+        self.assertEqual(res.lua_value, res.python_value)
       self.assertEqual(res.native_values["2"], res.python_value)
 
   def test_cli_reports_success_and_failure_exit_codes(self) -> None:

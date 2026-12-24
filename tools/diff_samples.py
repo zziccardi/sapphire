@@ -174,11 +174,11 @@ def _compile_and_run_native_sample(
         f"{build.stderr.strip()}{extra}",
       )
 
-    # Execute in the per-sample temp directory so parallel workers never collide
-    # on relative files written by samples.
+    # Match Python and Lua sample execution CWD so samples reading repo-relative
+    # fixtures (e.g. narrative_engine/cli.sp) resolve identically.
     run = subprocess.run(
       [str(out_bin)],
-      cwd=tmp,
+      cwd=repo_root,
       env=env,
       capture_output=True,
       text=True,

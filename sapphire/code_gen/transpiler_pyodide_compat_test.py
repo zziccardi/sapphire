@@ -14,7 +14,7 @@ import sys
 import tempfile
 import unittest
 
-_BUNDLE_EXCLUDED_DIRS = frozenset({"__pycache__", "lsp", ".pytest_cache"})
+_BUNDLE_EXCLUDED_DIRS = frozenset({"__pycache__", "lsp", "mir", ".pytest_cache"})
 _BUNDLE_EXCLUDED_FILES = frozenset(
     {"llvm_transpiler.py", "llvm_transpiler_test.py"}
 )

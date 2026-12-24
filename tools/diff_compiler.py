@@ -30,6 +30,7 @@ if _REPO_ROOT not in sys.path:
   sys.path.insert(0, _REPO_ROOT)
 
 from sapphire.mir import (  # noqa: E402
+  AggregateRvalue,
   AssignStmt,
   BasicBlock,
   BoolType,
@@ -59,6 +60,7 @@ from sapphire.mir import (  # noqa: E402
   StartLocalStmt,
   StringConst,
   StringType,
+  StructAggregate,
   StructDef,
   StructType,
   SwitchTarget,
@@ -191,7 +193,10 @@ def _build_worked_process_fixture() -> MirProgram:
         statements=(
           AssignStmt(
             lvalue=Lvalue(local=0),
-            rvalue=UseRvalue(ConstOperand(IntConst(0), type_id=0)),
+            rvalue=AggregateRvalue(
+              aggregate_kind=StructAggregate(def_id=0),
+              fields=(ConstOperand(IntConst(0), type_id=0),),
+            ),
           ),
         ),
         terminator=ReturnTerm(),

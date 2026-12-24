@@ -181,35 +181,43 @@ const hasMermaid = rendered.html.includes('class="mermaid"');
 
 {
   hasMermaid && (
-    <script type="module">
-      import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+    <>
+      <script
+        src="https://cdn.jsdelivr.net/npm/mermaid@11.12.0/dist/mermaid.min.js"
+        integrity="sha384-o+g/BxPwhi0C3RK7oQBxQuNimeafQ3GE/ST4iT2BxVI4Wzt60SH4pq9iXVYujjaS"
+        crossorigin="anonymous"
+      ></script>
+      <script type="module">
+        const mermaid = globalThis.mermaid;
+        if (mermaid) {
+          const nodes = Array.from(document.querySelectorAll('.mermaid'));
+          for (const el of nodes) {
+            if (!el.getAttribute('data-mermaid-src')) {
+              el.setAttribute('data-mermaid-src', el.textContent || '');
+            }
+          }
 
-      const nodes = Array.from(document.querySelectorAll('.mermaid'));
-      for (const el of nodes) {
-        if (!el.getAttribute('data-mermaid-src')) {
-          el.setAttribute('data-mermaid-src', el.textContent || '');
+          async function renderMermaid() {
+            const theme = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'default';
+            mermaid.initialize({ startOnLoad: false, theme });
+            for (const el of nodes) {
+              const src = el.getAttribute('data-mermaid-src') || '';
+              el.removeAttribute('data-processed');
+              el.textContent = src;
+            }
+            await mermaid.run({ nodes });
+          }
+
+          await renderMermaid();
+
+          const observer = new MutationObserver((mutations) => {
+            if (mutations.some((m) => m.attributeName === 'data-theme')) {
+              renderMermaid();
+            }
+          });
+          observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
         }
-      }
-
-      async function renderMermaid() {
-        const theme = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'default';
-        mermaid.initialize({ startOnLoad: false, theme });
-        for (const el of nodes) {
-          const src = el.getAttribute('data-mermaid-src') || '';
-          el.removeAttribute('data-processed');
-          el.textContent = src;
-        }
-        await mermaid.run({ nodes });
-      }
-
-      await renderMermaid();
-
-      const observer = new MutationObserver((mutations) => {
-        if (mutations.some((m) => m.attributeName === 'data-theme')) {
-          renderMermaid();
-        }
-      });
-      observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-    </script>
+      </script>
+    </>
   )
 }

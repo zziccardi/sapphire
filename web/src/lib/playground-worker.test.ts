@@ -52,6 +52,8 @@ function createWorkerHarness(options?: {
     },
   };
 
+  const fetchedRequests: Array<{ url: string; init?: Record<string, unknown> }> = [];
+
   const sandbox: Record<string, unknown> = {
     self: {
       postMessage: (msg: Record<string, unknown>) => {
@@ -59,17 +61,32 @@ function createWorkerHarness(options?: {
       },
       onmessage: null,
     },
+    Blob,
+    URL: {
+      createObjectURL: () => 'blob:pyodide-verified',
+      revokeObjectURL: () => {},
+    },
     importScripts: () => {},
     loadPyodide: async () => mockPyodide,
-    fetch: async () => ({
-      ok: options?.bundleOk ?? true,
-      status: options?.bundleOk === false ? 404 : 200,
-      json: async () => ({
-        files: {
-          'sapphire/code_gen/transpiler.py': '# mock',
-        },
-      }),
-    }),
+    fetch: async (url: string, init?: Record<string, unknown>) => {
+      fetchedRequests.push({ url, init });
+      if (url.endsWith('/pyodide.js')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => '// mock pyodide',
+        };
+      }
+      return {
+        ok: options?.bundleOk ?? true,
+        status: options?.bundleOk === false ? 404 : 200,
+        json: async () => ({
+          files: {
+            'sapphire/code_gen/transpiler.py': '# mock',
+          },
+        }),
+      };
+    },
   };
 
   const script = fs.readFileSync(WORKER_PATH, 'utf-8');
@@ -85,10 +102,22 @@ function createWorkerHarness(options?: {
     writtenFiles,
     globalsMap,
     installedPackages,
+    fetchedRequests,
   };
 }
 
 describe('playground-worker.js', () => {
+  it('verifies Pyodide bootstrap script with Subresource Integrity', async () => {
+    const harness = createWorkerHarness();
+    await harness.send({ type: 'init', bundleUrl: '/bundle.json' });
+    const pyodideReq = harness.fetchedRequests.find((r) =>
+      r.url.endsWith('/pyodide.js'),
+    );
+    expect(pyodideReq).toBeDefined();
+    expect(pyodideReq?.init?.integrity).toMatch(/^sha384-[A-Za-z0-9+/=]+$/);
+    expect(pyodideReq?.init?.mode).toBe('cors');
+  });
+
   it('pins antlr4-python3-runtime to match pyproject.toml', async () => {
     const pyproject = fs.readFileSync(
       path.resolve(__dirname, '../../../pyproject.toml'),
@@ -164,12 +193,17 @@ describe('playground-worker.js', () => {
   });
 
   it('retries initialization cleanly after fetch failure and deduplicates subsequent init calls', async () => {
-    let fetchCalls = 0;
+    let bundleFetchCalls = 0;
     const messages: Array<Record<string, unknown>> = [];
     const sandbox: Record<string, unknown> = {
       self: {
         postMessage: (msg: Record<string, unknown>) => messages.push(msg),
         onmessage: null,
+      },
+      Blob,
+      URL: {
+        createObjectURL: () => 'blob:pyodide-verified',
+        revokeObjectURL: () => {},
       },
       importScripts: () => {},
       loadPyodide: async () => ({
@@ -179,9 +213,12 @@ describe('playground-worker.js', () => {
         globals: { set: () => {} },
         runPythonAsync: async () => undefined,
       }),
-      fetch: async () => {
-        fetchCalls += 1;
-        if (fetchCalls === 1) {
+      fetch: async (url: string) => {
+        if (url.endsWith('/pyodide.js')) {
+          return { ok: true, status: 200, text: async () => '// mock pyodide' };
+        }
+        bundleFetchCalls += 1;
+        if (bundleFetchCalls === 1) {
           return { ok: false, status: 503, json: async () => ({ files: {} }) };
         }
         return { ok: true, status: 200, json: async () => ({ files: {} }) };
@@ -200,11 +237,11 @@ describe('playground-worker.js', () => {
 
     await send({ type: 'init', bundleUrl: '/bundle.json' });
     expect(messages.at(-1)).toEqual({ type: 'ready' });
-    expect(fetchCalls).toBe(2);
+    expect(bundleFetchCalls).toBe(2);
 
     // Second init after ready must not re-fetch bundle
     await send({ type: 'init', bundleUrl: '/bundle.json' });
-    expect(fetchCalls).toBe(2);
+    expect(bundleFetchCalls).toBe(2);
     expect(messages.at(-1)).toEqual({ type: 'ready' });
   });
 });
