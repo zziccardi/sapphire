@@ -204,16 +204,17 @@ const [hostSapphireHtml, hostLuaHtml, cliHtml] = await Promise.all([
     `# Install the Sapphire CLI
 pipx install sapphire-lang
 
-# Run standalone scripts on Python or Lua
+# Run standalone scripts on Python, Lua, or native LLVM
 sapphire samples/overview.sp
 sapphire samples/overview.sp -t lua
+sapphire samples/overview.sp -t native --release
 
 # Run a Love2D project with live hot-reloading & source maps
 sapphire run samples/love2d_demo.sp -t love2d -o main.lua --dev
 
-# Type-check & run native @test suites
+# Type-check & run @test suites across Python, Lua, or native
 sapphire check samples/overview.sp -t lua
-sapphire test`,
+sapphire test -t native`,
     'bash',
   ),
 ]);
@@ -548,10 +549,11 @@ sapphire test`,
             Standalone native binaries
           </h3>
           <p class="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
-            Lowers verified MIR through a safe Rust backend to LLVM 18 IR with
-            inline structs, bump-allocated arenas, flat coroutines, and a
-            Miri-tested runtime—validated at <code>-O0</code>/<code>-O2</code>{' '}
-            under sanitizers and differential fuzzing.
+            Lowers verified MIR through a safe Rust backend to LLVM 18 IR via{' '}
+            <code>-t native</code> / <code>-t llvm</code> with inline structs,
+            bump-allocated arenas, flat coroutines, and a Miri-tested
+            runtime—validated at <code>-O0</code>/<code>-O2</code> under
+            sanitizers and differential fuzzing.
           </p>
         </div>
       </div>

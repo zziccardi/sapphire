@@ -54,10 +54,13 @@ flowchart LR
 
 * **Stage 1 (implemented in `compiler/`):** The Python frontend
   ([compiler.md](compiler.md)) lowers checked ASTs and `SemanticContext`
-  side-tables into `.smir.json` (`sapphire dump-mir --json`). The Rust
-  workspace (`sapphire-mir`, `sapphire-mir-passes`, `sapphire-llvm`,
-  `sapphire-native`, and `sapphire-runtime`) verifies the MIR, runs mid-level
-  passes (`drop_elaboration`, `trait_lowering`, `coroutine_transform`,
+  side-tables into `.smir.json` (`sapphire dump-mir --json`), driven directly
+  through the unified CLI (`sapphire run -t native`,
+  `sapphire build -t native [--release]`, `sapphire build -t llvm`, and
+  `sapphire test -t native`). The Rust workspace (`sapphire-mir`,
+  `sapphire-mir-passes`, `sapphire-llvm`, `sapphire-native`, and
+  `sapphire-runtime`) verifies the MIR, runs mid-level passes
+  (`drop_elaboration`, `trait_lowering`, `coroutine_transform`,
   `mir_simplify`), emits LLVM 18 textual IR (`.ll`), and invokes `clang` to
   optimize and link against `libsapphire_runtime.a`. For an LLVM 18 IR primer
   and a worked Sapphire-to-MIR-to-`.ll` example, see
@@ -78,7 +81,7 @@ or optimizer bugs often pass unoptimized `-O0` tests and silently miscompile at
 | :--- | :--- | :--- |
 | **1. MIR contract parity** | Dual Python and Rust MIR verifiers, canonical printer round-trips ([diff_compiler.py](../tools/diff_compiler.py)), and pre-/post-pass `mir_verify` | Malformed CFGs, type mismatches, missing drops, schema drift between Python and Rust, and broken MIR transforms |
 | **2. Safe compiler and Miri runtime** | `#![forbid(unsafe_code)]` in all compiler crates; `unsafe` isolated to `sapphire-runtime` and tested with `cargo miri test` | Compiler memory corruption, raw-pointer aliasing UB, unaligned reads, and leaks inside CoW arrays, maps, strings, arenas, protos, and smart refs |
-| **3. Four-way execution oracle** | Shared E2E expectations ([native_e2e_test.py](../testing/e2e/native_e2e_test.py)) and fail-fast [panic_parity_test.py](../testing/e2e/panic_parity_test.py) across Python, Lua, Native `-O0`, and Native `-O2` | Semantic drift, wrong evaluation order, drop-order bugs, and fail-fast panic mismatches (`div/0`, `NaN as int`, OOB indexing, `range` step 0) |
+| **3. Four-way execution oracle** | Shared E2E expectations ([native_e2e_test.py](../testing/e2e/native_e2e_test.py)), all 353 `@test` cases (`sapphire test -t native -j 0`), all 30 portable samples ([diff_compiler.py](../tools/diff_compiler.py) `--phase 7 --asan`), and fail-fast [panic_parity_test.py](../testing/e2e/panic_parity_test.py) across Python, Lua, Native `-O0`, and Native `-O2` | Semantic drift, wrong evaluation order, drop-order bugs, and fail-fast panic mismatches (`div/0`, `NaN as int`, OOB indexing, `range` step 0) |
 | **4. Sanitizer matrix** | Compiling and executing E2E binaries at both `-O0` and `-O2` under AddressSanitizer and UndefinedBehaviorSanitizer (`ASan` + `UBSan`) | Use-after-free, buffer overflows, stack-use-after-scope, signed-overflow UB, and IR bugs exposed by `mem2reg`, SROA, or `@llvm.lifetime.*` |
 | **5. Grammar-guided differential fuzzing** | Deterministic generator ([fuzz_diff.py](../testing/e2e/fuzz_diff.py)) combining nested `match`, RAII `__del__`, CoW collections, closures, closed-world traits, and coroutines | Cross-feature interaction bugs that hand-written unit fixtures rarely combine, verified for exact parity between Python and Native (plus optional ASan/UBSan) |
 
@@ -96,8 +99,9 @@ legacy transpilers that had been hidden when only dynamic backends existed:
   value structs structurally (`Pair { x = 3, y = 4 } == Pair { x = 3, y = 4 }`),
   highlighting where legacy Python/Lua fell back to host object identity.
 
-Surfacing these divergences explicitly prevents host-VM quirks from quietly
-becoming accidental parts of the Sapphire specification.
+Both divergences were subsequently fixed across Python and Lua so all three
+backends agree—preventing host-VM quirks from quietly becoming accidental parts
+of the Sapphire specification.
 
 ## Trade-offs, current limitations, and next frontiers
 

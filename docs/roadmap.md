@@ -10,8 +10,8 @@ Sapphire follows a deliberate two-stage compiler strategy:
    `compiler/`.
 2. **Stage 2 (pure-Rust frontend and native platform maturity):** Port the
    parser, semantic analyzer, and AST-to-MIR lowerer to Rust for zero-JSON
-   in-memory compilation, wire native targets directly into the unified CLI,
-   and expand multi-platform ABI, debugging, and isolate-concurrency support.
+   in-memory compilation, and expand multi-platform ABI, debugging, and
+   isolate-concurrency support.
 
 This page separates what is **implemented today** (in the `0.1.x` transpiler
 toolchain and the Stage 1 native workspace) from **Stage 2 native work** and
@@ -26,15 +26,17 @@ Everything below is implemented and tested in the repository:
 | **Static analyzer** | Full type checker, scope-bound exclusivity checker, interprocedural `self`-field projection, collection iteration freeze, lexical `Arena` and LIFO escape checker, move/RAII drop-flag analysis, finite stack layout checks, monomorphized generics, and static lints. |
 | **Python backend** | Production transpiler with slotted structs, deterministic `_sapphire_del` RAII, lazy CoW prototypes, PEP 701 f-strings, and `@extern`/`@export` interop. |
 | **Lua 5.1 / LuaJIT backend** | Production transpiler tuned to avoid LuaJIT trace aborts, with V3 source maps (`.lua.map`), runtime stack-trace demangling, Love2D crash-screen integration, and `--dev` live hot-reloading. |
-| **Stage 1 native backend (`compiler/`)** | Rust MIR verifier and passes (`drop_elaboration`, `trait_lowering`, `coroutine_transform`, `mir_simplify`), textual LLVM 18 IR emitter (`sapphire-llvm`), `sapphire-native` CLI, and Miri-tested `sapphire-runtime` staticlib covering scalars, structs, optionals, RAII, CoW arrays/maps, closures, smart refs, arenas/protos, closed-world traits, stackless coroutines, and `std.*`. Validated at `-O0` and `-O2` under ASan/UBSan and differential fuzzing (see [native_compiler.md](native_compiler.md)). |
+| **Stage 1 native backend (`compiler/`)** | Rust MIR verifier and passes (`drop_elaboration`, `trait_lowering`, `coroutine_transform`, `mir_simplify`), textual LLVM 18 IR emitter (`sapphire-llvm`), `sapphire-native` CLI, and Miri-tested `sapphire-runtime` staticlib covering scalars, structs, optionals, RAII, CoW arrays/maps, closures, smart refs, arenas/protos, closed-world traits, stackless coroutines, and `std.*`. Integrated directly into the unified CLI (`-t native`, `-t llvm`, `--release`, `sapphire test -t native`) and validated across all 353 `@test` cases and 30 portable samples at `-O0` and `-O2` under ASan/UBSan and differential fuzzing (see [native_compiler.md](native_compiler.md)). |
 | **Standard library and bindings** | Cross-backend `std.math`, `std.fs`, `std.os`, `std.time`, `std.utf8`, `std.testing`, plus built-in Love2D host bindings (`lib.love2d.*`). |
-| **Tooling and IDE** | Unified `sapphire` CLI (`run`, `build`, `check`, `test`, `explain`, `lsp`, `parse`, `dump-ast`, `dump-mir`), `--json` diagnostics, LSP server (including quick-fix code actions), VS Code extension, and browser playground. |
+| **Tooling and IDE** | Unified `sapphire` CLI (`run`, `build`, `check`, `test`, `explain`, `lsp`, `parse`, `dump-ast`, `dump-mir`) across Python, Lua, and native LLVM targets, `--json` diagnostics, LSP server (including quick-fix code actions), VS Code extension, and browser playground. |
 
 ## Native AOT backend status and Stage 2 roadmap
 
-Most core native lowering mechanisms specified in [docs/SPEC.md](SPEC.md) are
-now implemented in Stage 1 (`compiler/`), with Stage 2 focusing on the
-pure-Rust frontend, CLI integration, concurrency, and broader platform support:
+Most core native lowering mechanisms specified in [docs/SPEC.md](SPEC.md) and
+unified CLI integration (`-t native`, `-t llvm`, `--release`,
+`sapphire test -t native`) are now implemented in Stage 1 (`compiler/`), with
+Stage 2 focusing on the pure-Rust frontend, native debugging, concurrency, and
+broader platform support:
 
 ### Unboxed stack layout and guaranteed RVO
 
@@ -78,17 +80,17 @@ pure-Rust frontend, CLI integration, concurrency, and broader platform support:
   self-contained state-machine structs with `.step()`, `.is_done()`, and
   `.reset()`—requiring no auxiliary OS stack or hidden heap frame.
 
-### Pure-Rust frontend and unified CLI
+### Pure-Rust frontend and native debugging
 
-**Status:** Stage 2 planned.
+**Status:** Stage 2 planned (unified CLI `-t native` / `-t llvm` /
+`sapphire test -t native` implemented in Stage 1).
 
 * Port `sapphire-parser`, `sapphire-semantics`, and `sapphire-frontend-mir` to
   Rust so Stage 2 compiles `.sp` directly to `MirProgram` in memory with zero
   JSON serialization, differential-tested against the Python frontend.
-* Expose native compilation and `@test` execution directly through the unified
-  `sapphire` CLI alongside Python and Lua targets, plus optional in-process
-  LLVM emission and DWARF native debug info (the standard format used by `lldb`
-  and `gdb` to map native instructions back to `.sp` source lines).
+* Add optional in-process LLVM emission (`inkwell` behind a Cargo feature) and
+  DWARF native debug info (the standard format used by `lldb` and `gdb` to map
+  native instructions back to `.sp` source lines).
 
 ### Share-nothing isolate concurrency
 
