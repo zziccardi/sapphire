@@ -103,6 +103,33 @@ Both divergences were subsequently fixed across Python and Lua so all three
 backends agree—preventing host-VM quirks from quietly becoming accidental parts
 of the Sapphire specification.
 
+## Measured performance snapshot
+
+Across the 17-benchmark suite in
+[bench_transpilers.py](../testing/perf/bench_transpilers.py) (`--release` /
+`-O2` with `clang` 18.1.3 vs. CPython 3.12 and LuaJIT 2.1, verifying identical
+checksums across all three targets):
+
+* **Unboxed structs, RAII, arenas, and CoW prototypes:** Native `-O2` runs
+  **11x–244x faster than LuaJIT** and **128x–999x faster than CPython** on
+  non-folded workloads such as `raii_multi_return` (244x vs. LuaJIT),
+  `composite_struct_copy` (150x), `arena_register` (20.6x),
+  `optionals_struct_chain` (19.1x), and `proto_clone_read` (11.5x). Two pure
+  integer constructor loops (`struct_ctor_init` and `named_arg_reordered_init`)
+  constant-fold at compile time via LLVM scalar evolution (`~0.000 ms`).
+* **Collection and numeric loops:** Native `-O2` runs **2x–7x faster than
+  LuaJIT** on `array_index_loop` (7.1x), `array_sort_lambda` (4.1x),
+  `std_utf8_ops` (3.8x), `optionals_casts_div` (2.5x), and
+  `struct_physics_step` (2.1x).
+* **Current runtime-boundary gaps:** LuaJIT currently beats Stage 1 Native `-O2`
+  on `string_ops` (1.69 ms vs. 3.70 ms) and `map_iter_stateless` (0.79 ms vs.
+  1.15 ms) because `SpString` and `SpMap` calls cross a non-inlined C-ABI
+  boundary into `libsapphire_runtime.a` without cross-language LTO or string
+  interning yet.
+
+See the full 17-row table, environment details, and harness commands in
+[Measured backend performance](compiler.md#measured-backend-performance).
+
 ## Trade-offs, current limitations, and next frontiers
 
 Every compiler architecture makes explicit trade-offs. Being candid about the
@@ -118,10 +145,12 @@ current Stage 1 limits keeps future work focused on real risks:
   C++ binding version churn and keeps `sapphire-llvm` 100% safe Rust. The cost
   is extra compile-time latency (JSON serialization, `.ll` formatting/parsing,
   and external `clang` spawns) and deferred integration for features like
-  in-process JIT execution, link-time optimization (LTO), and full **DWARF**
-  debug info (the standard native debug-information format used by debuggers
-  such as `lldb` and `gdb` to map compiled machine code back to `.sp` source
-  lines and local variables).
+  in-process JIT execution, cross-language link-time optimization (LTO) across
+  `libsapphire_runtime.a` (which leaves `string_ops` and `map_iter_stateless`
+  paying non-inlined C-ABI call overhead today), and full **DWARF** debug info
+  (the standard native debug-information format used by debuggers such as
+  `lldb` and `gdb` to map compiled machine code back to `.sp` source lines and
+  local variables).
 * **Hardcoded LP64 layout assumptions and ABI matrix:** Struct sizes and field
   alignments in [layout.rs](../compiler/sapphire-llvm/layout.rs) and manual
   `declare` prototypes for `sapphire-runtime` currently assume an **LP64**

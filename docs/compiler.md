@@ -365,8 +365,9 @@ dedicated package under `sapphire/`:
 
 ## Backend performance characteristics and benchmarking
 
-Although the Python and Lua 5.1 backends implement identical Sapphire semantics,
-their runtime performance profiles differ sharply because of the underlying VMs.
+Although the Python, Lua 5.1, and native LLVM backends implement identical
+Sapphire semantics, their runtime performance profiles differ sharply across
+CPython, LuaJIT, and ahead-of-time native machine code.
 
 ### Why LuaJIT outperforms CPython on compute and allocation loops
 
@@ -446,51 +447,82 @@ preserve LuaJIT 2.1 trace compilation and minimize Love2D GC pressure:
   LuaJIT's element-by-element Lua loops because Lua 5.1 has no built-in C
   table-copy primitive.
 
-### Measured transpiler performance
+### Measured backend performance
 
 Median steady-state execution times (excluding process startup) measured with
-`--runs 5 --markdown` after 1 warmup iteration, verifying identical checksum
-outputs across both backends on every benchmark:
+`--targets python,lua,native --runs 5 --native-profile release --markdown`
+after 1 warmup iteration, verifying identical checksum outputs across all three
+backends on every benchmark:
 
-* **Commit**: `6663d9e` (measured `2026-12-09 UTC`)
+* **Commit**: `11a2d9b` (measured `2026-12-24 UTC`)
 * **Environment**: Linux 6.18.65 x86\_64, 2 vCPU Intel Xeon @ 2.30 GHz
-* **Runtimes**: CPython 3.12.16 vs. LuaJIT 2.1.1795877850
+* **Runtimes**: CPython 3.12.16, LuaJIT 2.1.1795877850, Native LLVM 18
+  (`-O2` / `--release` via `clang` 18.1.3)
 
-| Benchmark | CPython (ms) | LuaJIT (ms) | Speedup | LuaJIT Traces / Aborts |
-| :--- | ---: | ---: | ---: | ---: |
-| `struct_literal_init` | 19.78 | 0.06 | 328.2x | 1 / 0 |
-| `struct_ctor_init` | 26.21 | 0.05 | 512.0x | 1 / 0 |
-| `proto_clone_read` | 93.11 | 10.66 | 8.7x | 8 / 7 |
-| `arena_register` | 4.16 | 0.68 | 6.1x | 4 / 0 |
-| `array_index_loop` | 10.59 | 1.60 | 6.6x | 7 / 0 |
-| `array_value_copy` | 0.09 | 0.01 | 10.5x | 4 / 0 |
-| `string_ops` | 6.97 | 1.08 | 6.5x | 6 / 1 |
-| `std_utf8_ops` | 4.49 | 1.01 | 4.4x | 5 / 0 |
-| `optionals_casts_div` | 17.79 | 1.58 | 11.2x | 2 / 1 |
-| `raii_multi_return` | 11.40 | 2.22 | 5.1x | 6 / 1 |
+| Benchmark | CPython (ms) | LuaJIT (ms) | Native -O2 (ms) | Native vs. Py | Native vs. LuaJIT |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `struct_literal_init` | 19.79 | 0.06 | 0.059 | 333.8x | 1.0x |
+| `struct_ctor_init`\* | 25.33 | 0.05 | 0.000 | 844394.5x | 1507.5x |
+| `proto_clone_read` | 158.76 | 9.51 | 0.826 | 192.3x | 11.5x |
+| `arena_register` | 7.33 | 1.17 | 0.057 | 128.6x | 20.6x |
+| `array_index_loop` | 23.68 | 5.81 | 0.820 | 28.9x | 7.1x |
+| `array_value_copy` | 0.13 | 0.01 | 0.012 | 11.2x | 0.9x |
+| `string_ops` | 10.19 | 1.69 | 3.698 | 2.8x | 0.5x |
+| `std_utf8_ops` | 9.19 | 1.13 | 0.294 | 31.3x | 3.8x |
+| `optionals_casts_div` | 40.30 | 1.69 | 0.673 | 59.9x | 2.5x |
+| `raii_multi_return` | 25.61 | 6.26 | 0.026 | 999.5x | 244.1x |
+| `composite_struct_copy` | 24.06 | 16.72 | 0.111 | 216.2x | 150.2x |
+| `var_param_struct_mutate` | 41.89 | 0.10 | 0.059 | 706.1x | 1.6x |
+| `array_sort_lambda` | 22.70 | 2.09 | 0.512 | 44.3x | 4.1x |
+| `named_arg_reordered_init`\* | 33.45 | 0.05 | 0.000 | 1013544.5x | 1367.8x |
+| `map_iter_stateless` | 5.31 | 0.79 | 1.152 | 4.6x | 0.7x |
+| `optionals_struct_chain` | 283.69 | 14.69 | 0.768 | 369.2x | 19.1x |
+| `struct_physics_step` | 60.63 | 1.35 | 0.642 | 94.4x | 2.1x |
 
-On short-lived struct loops (`struct_literal_init` and `struct_ctor_init`),
-fixed-arity constructor lowering lets LuaJIT compile a single trace with zero
-aborts and sink transient struct allocations into registers. Across the
-remaining collection, arena, prototype, optional, UTF-8, and RAII workloads,
-LuaJIT runs 4x–11x faster than CPython 3.12 on identical Sapphire source code.
+\* On `struct_ctor_init` and `named_arg_reordered_init`, LLVM `-O2` scalar
+evolution (SCEV) and loop-deletion passes prove the pure integer loops
+closed-form and fold them at compile time (`~0.000 ms`). Treat the non-folded
+workloads above as the representative steady-state comparison.
 
-### Running the transpiler benchmark harness
+Key takeaways across the non-folded workloads:
+
+- **Inline structs, RAII, arenas, and CoW prototypes**: Native `-O2` eliminates
+  VM table/object allocations completely, running **11x–244x faster than
+  LuaJIT** and **128x–999x faster than CPython** on `raii_multi_return` (244x
+  vs. LuaJIT), `composite_struct_copy` (150x), `arena_register` (20.6x),
+  `optionals_struct_chain` (19.1x), and `proto_clone_read` (11.5x).
+- **Tight numeric and collection loops**: Native `-O2` runs **2x–7x faster than
+  LuaJIT** on `array_index_loop` (7.1x), `array_sort_lambda` (4.1x),
+  `std_utf8_ops` (3.8x), `optionals_casts_div` (2.5x), and
+  `struct_physics_step` (2.1x), and matches LuaJIT's allocation-sunk traces on
+  `struct_literal_init` (1.0x) and `var_param_struct_mutate` (1.6x).
+- **Current Stage 1 runtime boundary bottlenecks**: LuaJIT currently leads
+  Native `-O2` on `string_ops` (1.69 ms vs. 3.70 ms) and `map_iter_stateless`
+  (0.79 ms vs. 1.15 ms). In Stage 1, `SpString` and `SpMap` calls cross a
+  non-inlined C-ABI boundary into `libsapphire_runtime.a` with per-string heap
+  allocations and no cross-language LTO or string interning yet, whereas LuaJIT
+  interns short strings and traces table iteration in-VM.
+
+### Running the benchmark harness
 
 Use [bench_transpilers.py](../testing/perf/bench_transpilers.py) to measure
-Python and LuaJIT execution times, generated code size, cross-backend checksum
-parity, and `luajit -jv` trace-abort counts before and after codegen changes:
+Python, LuaJIT, and Native LLVM execution times, generated code size,
+cross-backend checksum parity, and `luajit -jv` trace-abort counts before and
+after codegen changes:
 
 ```bash
-# Print a Markdown summary table
-pipenv run python testing/perf/bench_transpilers.py --runs 5 --markdown
+# Print a Markdown summary across Python, LuaJIT, and Native -O2 (--release)
+pipenv run python testing/perf/bench_transpilers.py \
+  --targets python,lua,native --runs 5 --native-profile release --markdown
 
 # Save a baseline before making codegen changes
-pipenv run python testing/perf/bench_transpilers.py --runs 5 \
+pipenv run python testing/perf/bench_transpilers.py \
+  --targets python,lua,native --runs 5 --native-profile release \
   --save-baseline /tmp/perf_base.json
 
 # Compare against the saved baseline after changes
-pipenv run python testing/perf/bench_transpilers.py --runs 5 \
+pipenv run python testing/perf/bench_transpilers.py \
+  --targets python,lua,native --runs 5 --native-profile release \
   --compare /tmp/perf_base.json
 ```
 
