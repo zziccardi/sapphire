@@ -2,18 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { renderDocFile, stripHtmlTags } from '../lib/markdown';
+import { COMPARISON_PAGES } from './comparisons';
 import { DOC_PAGES, docFileExists, splitInlineCode, stripInlineCode } from './docs';
 
 const ALL_SITE_DOCS: Array<{ route: string; file: string }> = [
-  ...DOC_PAGES.map((d) => ({ route: `/docs/${d.slug}`, file: d.file })),
-  { route: '/compare/cpp', file: 'cpp_comparison.md' },
-  { route: '/compare/csharp', file: 'csharp_comparison.md' },
-  { route: '/compare/go', file: 'go_comparison.md' },
-  { route: '/compare/lua', file: 'lua_comparison.md' },
-  { route: '/compare/python', file: 'python_comparison.md' },
-  { route: '/compare/rust', file: 'rust_comparison.md' },
-  { route: '/compare/swift', file: 'swift_comparison.md' },
-  { route: '/compare/typescript', file: 'typescript_comparison.md' },
+  ...DOC_PAGES.map((d) => ({ route: `/docs/${d.slug}/`, file: d.file })),
+  ...COMPARISON_PAGES.map((c) => ({ route: `/compare/${c.slug}/`, file: c.file })),
 ];
 
 const REGISTERED_FENCE_LANGS = new Set([
@@ -189,6 +183,11 @@ describe('documentation registry', () => {
           normalizedStatic === '/examples' ||
           normalizedStatic === '/compare' ||
           normalizedStatic === '/playground';
+        if (targetRoute.startsWith('/')) {
+          if (!targetRoute.endsWith('/')) {
+            brokenAnchors.push(`${file} (${route}) -> missing trailing slash in ${href}`);
+          }
+        }
         if (targetRoute.startsWith('/') && !isKnownStaticRoute) {
           const target = renderedByRoute.get(targetRoute);
           if (!target) {
