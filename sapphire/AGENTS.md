@@ -76,7 +76,15 @@ For detailed task checklists, load the relevant skill on demand:
   escape parsers in `ast_builder.py` or `borrow_checker.py` path keys).
 * **RAII, moves & emitter isolation**: Schedule caller-side teardown for
   consumed call moves in both regular and lifted call emitters
-  (`_record_consumed_call_moves` / `_drain_pending_destroy_moved_vars`).
+  (`_record_consumed_call_moves` / `_drain_pending_destroy_moved_vars`),
+  gating on `_call_takes_arg_ownership` so owning sinks (`Ref`, `SharedRef`,
+  and struct constructors) transfer ownership instead of triggering post-call
+  teardown. Plain value `struct`s compare structurally across Python, Lua, and
+  Native AOT (without short-circuiting identity in Lua `_sapphire_eq`,
+  preserving IEEE-754 `NaN` self-inequality), while `proto`, `Ref<T>`,
+  `SharedRef<T>`, and `WeakRef<T>` compare by handle/control-block identity; in
+  Lua equality paths unwrap only `_unwrap_cow` / `_unwrap_opt_type` (never
+  `_unwrap_read` or `_unwrap_ref_opt_type`).
   Pre-evaluate non-literal returns before RAII teardown. Register inferred
   types in `SemanticContext` for any synthetic AST nodes created during
   lowering, resolve `var`-param lowering analyses by parameter name (not
@@ -125,7 +133,11 @@ For detailed task checklists, load the relevant skill on demand:
   across sibling mixins.
 * **Module, function & complexity guardrails**: Enforced by Ruff `C901` and
   `tools/code_quality_test.py` (`tools/code_quality_baseline.json` shrinking
-  ratchet):
+  ratchet). Avoid running `ruff format` wholesale on legacy
+  `sapphire/code_gen/*.py` files (it unwraps hand-wrapped docstrings past 80
+  chars and creates diff churn)—edit surgically, extract cohesive helpers
+  rather than expanding baseline-capped visitors, and run
+  `tools/code_quality_test.py` early:
   * ≤ ~1,000 LOC soft / 1,100 LOC hard cap per non-test module (excluding
     `sapphire/parser/gen/` and declarative catalog/runtime templates `ast.py`,
     `python_runtime.py`, and `lua_runtime_collections.py`). Re-export public
