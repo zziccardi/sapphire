@@ -3,6 +3,10 @@
 //! Sits behind a minimal [`IrEmitter`] trait (ADR-3 in `docs/mir_design.md`)
 //! so textual `.ll` emission is the zero-C++-dependency default while allowing
 //! an optional `inkwell` adapter behind a future Cargo feature flag.
+//!
+//! New to LLVM 18 IR (SSA, `phi` nodes, `alloca`/`mem2reg`, opaque `ptr`,
+//! `getelementptr`, parameter attributes)? See `compiler/README.md` for a
+//! guided primer and worked Sapphire -> MIR -> `.ll` example.
 
 #![forbid(unsafe_code)]
 
