@@ -79,17 +79,20 @@ verifier rules:
   of `#[allow(clippy::too_many_lines)]`.
 * **Verifier-first testing**: Assert that every lowered or transformed
   `MirProgram` passes `mir_verify` both before and after MIR passes.
-* **Runtime soundness**: Run `cargo miri test -p sapphire-runtime` on pure-Rust
-  unit tests for `SpString`, `SpArray`, `SpMap`, `SpArena`, `SpProto`, and
-  smart references. Run native E2E suites under AddressSanitizer +
+* **Runtime soundness**: Run
+  `MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test -p sapphire-runtime`
+  (isolation disabled for `SpMap` randomized HashDoS seeding) on pure-Rust unit
+  tests for `SpString`, `SpArray`, `SpMap`, `SpArena`, `SpProto`, and smart
+  references. Run native E2E suites under AddressSanitizer +
   UndefinedBehaviorSanitizer via
   `SAPPHIRE_NATIVE_SANITIZERS=address,undefined` (on Ubuntu/Debian with
   Clang 18, ensure `libclang-rt-18-dev` is installed). When ASan/LSan reports
   unsymbolized or frame-omitted stacks, rerun with
   `ASAN_OPTIONS=fast_unwind_on_malloc=0` and resolve `+0x<offset>` addresses
-  via `addr2line -e <binary> -f`. Keep native test binaries inheriting the
-  caller's CWD (never `cwd=tmp_dir`) so relative fixture paths match Python
-  and Lua.
+  via `addr2line -e <binary> -f`. Keep both native test binaries
+  (`sapphire/cli/native_target.py`) and native sample runs
+  (`tools/diff_samples.py`) executing in the caller's CWD / `repo_root` (never
+  `cwd=tmp_dir`) so repo-relative fixture paths match Python and Lua.
 * **Gate commands**:
   ```bash
   # Fast inner-loop gate: Rust fmt/clippy/build/test, Python lint/typecheck/
@@ -103,7 +106,7 @@ verifier rules:
     --opt both --asan --dump-ll
 
   # Grammar-guided Python vs. Native differential fuzzer under ASan/UBSan:
-  pipenv run python testing/e2e/fuzz_diff.py --cases 50 --asan
+  pipenv run python testing/e2e/fuzz_diff.py --cases 30 --opt both --asan
 
   # Full pre-PR verification across all phases and backends:
   pipenv run lint && pipenv run typecheck && pipenv run test-fast
@@ -208,6 +211,16 @@ verifier rules:
       for RVO drop elision, and guard `T? -> U?` coercion
       (`_coerce_optional_to_optional`) with `actual_tid != expected_t.inner`
       so `T? -> T??` wrapping (`Some(none)`) is preserved.
+    * Borrow `Ref<T>` rvalues directly via `_borrow_rvalue` (`*tmp`) instead of
+      coercing through shallow `CopyOperand` (which double-frees unique nested
+      `Ref` fields), and use `ExplicitCopyRvalue` when coercing smart-ref
+      operands to owned RAII values.
+    * Native `std.testing` `expect_*` assertions record failures into a
+      per-test runtime accumulator rather than aborting immediately (matching
+      Python/Lua); only `assert_*` aborts the test early.
+    * In `sapphire-runtime`, in-place mutations on uniquely owned unmodified
+      containers (e.g., `sp_array_sort_by(..., in_place=true)`) must permute in
+      place without copying elements or invoking element `__del__` destructors.
 * **LLVM 18 textual IR (`compiler/sapphire-llvm/`)**:
   * Emit LLVM 18 opaque pointers (`ptr`), store `bool` (`i1`) as `i8` in
     `alloca`/globals/aggregates, and format `double` constants as exact IEEE-754
@@ -221,15 +234,16 @@ verifier rules:
   * Guard `sdiv`/`srem` against `rhs == 0` and `INT64_MIN / -1`, and guard
     `fptosi` against `NaN`, `>= 2^63`, and `< -2^63` before executing the
     instruction.
-  * Emit `noalias noundef` on `borrow var` params, adding `nonnull align <A>
+  * Emit `noundef` on `borrow`/`borrow var` params, adding `nonnull align <A>
     dereferenceable(<S>)` **only** when `layout.size > 0` (zero-sized borrows
-    such as captureless closure environments may pass `null`). Add `readonly`
-    on immutable `borrow` params **only** when
-    `!has_interior_mutability(program, inner)`—treat only `Borrow { mutable:
-    true, .. }` (not immutable `Borrow { mutable: false, .. }`) as interior
-    mutability, and keep the check exhaustive across heap/aliased MIR types
-    (`Ref`, `SharedRef`, `Arena`, `Proto`, `TraitUnion`, `DynamicTrait`,
-    `Coroutine`).
+    such as captureless closure environments may pass `null`). Emit `noalias`
+    (and `readonly` for immutable `borrow` params) **only** when
+    `!is_closure_env && !has_interior_mutability(program, inner)`—RC-shared
+    closure environments and types reaching heap/aliased state (`Ref`,
+    `SharedRef`, `Arena`, `Proto`, `TraitUnion`, `DynamicTrait`, `Coroutine`,
+    and `Borrow { mutable: true, .. }`, but not immutable `Borrow { mutable:
+    false, .. }`) can alias across parameters. Static global-vs-`var`
+    exclusivity in `BorrowChecker` upholds non-aliasing with module globals.
   * Allocate temporary spill buffers (`ProtoAlloc`, `ProtoSetField`, etc.) in
     the function entry block via `FunctionCodegen::emit_entry_alloca`, never
     inline inside basic blocks, so loops cannot accumulate dynamic stack

@@ -23,8 +23,12 @@ For detailed phase checklists and parity workflows, load the
   FFI, bump `SpArena`, `SpProto`, CoW buffers, smart-ref control blocks) may
   use `unsafe`. Every `unsafe` block must carry a concise `// SAFETY:` comment
   explaining the upheld invariants, and pure-Rust runtime data structures must
-  pass `cargo miri test -p sapphire-runtime`. At FFI boundaries, convert raw
-  pointers via `ptr.as_ref()` / `ptr.as_mut()` or `ptr::NonNull::new(...)`
+  pass `MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test -p
+  sapphire-runtime`. Guard container operations against checked-arithmetic
+  overflow, callback re-entrancy, and spurious element copies/drops on uniquely
+  owned in-place mutations (e.g., `sp_array_sort_by`). At FFI boundaries,
+  convert raw pointers via `ptr.as_ref()` / `ptr.as_mut()` or
+  `ptr::NonNull::new(...)`
   (rather than `assert!(!ptr.is_null())` + raw `*ptr` dereferences, which
   CodeQL `rust/access-invalid-pointer` flags, or `if ptr.is_null() { panic! }`,
   which `clippy::manual_assert` rejects) and explicitly unwrap nullable FFI
@@ -83,6 +87,6 @@ For detailed phase checklists and parity workflows, load the
   # link tests.
   cargo build --manifest-path compiler/Cargo.toml -p sapphire-runtime
   cargo test --manifest-path compiler/Cargo.toml --workspace
-  cargo miri test --manifest-path compiler/Cargo.toml -p sapphire-runtime
+  MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --manifest-path compiler/Cargo.toml -p sapphire-runtime
   SAPPHIRE_NATIVE_SANITIZERS=address,undefined pipenv run python -m unittest testing.e2e.native_e2e_test -v
   ```

@@ -24,8 +24,8 @@ Pyodide playground in `web/`. See also `web/AGENTS.md` and `docs/AGENTS.md`.
 * **Pyodide compiler bundle**: `predev` and `prebuild` run
   `web/scripts/bundle-compiler.mjs` to generate gitignored
   `web/public/sapphire-compiler.json` from all non-test `.py`, `.sp`, and
-  `.lua` files under `sapphire/` (excluding `lsp/`, `__pycache__/`, and
-  `llvm_transpiler.py`).
+  `.lua` files under `sapphire/` (excluding `lsp/`, `mir/`, `__pycache__/`,
+  and `llvm_transpiler.py`).
 
 ## 2. Astro, scripts, and security hygiene
 
@@ -59,6 +59,10 @@ Pyodide playground in `web/`. See also `web/AGENTS.md` and `docs/AGENTS.md`.
     responses, and ensure `web/src/data/docs.test.ts` and
     `web/src/data/examples.test.ts` fail loudly on unknown internal routes,
     missing anchors, or invalid `?sample=` slugs.
+  * Keep external CDN assets (`mermaid` in `web/src/pages/docs/[slug].astro`,
+    Pyodide in `web/public/playground-worker.js`) version-pinned with SHA-384
+    SRI verification, and keep `playground-worker.js`'s `micropip.install(...)`
+    specifier aligned with `pyproject.toml`.
 * **Shared UI helpers**:
   * Render inline code entities in summary/catalog cards with `splitInlineCode`
     and strip backticks for `<meta name="description">` with `stripInlineCode`
