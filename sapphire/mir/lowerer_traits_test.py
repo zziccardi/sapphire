@@ -262,6 +262,45 @@ func test_spec_and_boxed(): int {
     spec_fns = [f for f in prog.functions if "__spec_BoxA" in f.name]
     self.assertEqual(len(spec_fns), 1)
 
+  def test_qualified_ancestor_default_trait_method(self) -> None:
+    """Verifies `Parent.trait_method(self)` resolves `TraitMemberNode` bodies."""
+    src = """
+trait Fighter {
+  func base_atk(): int;
+  func effective_attack(): int {
+    return self.base_atk();
+  }
+}
+
+struct Unit {
+  var atk: int;
+}
+
+impl Fighter for Unit {
+  func base_atk(): int { return self.atk; }
+}
+
+struct Hero: Unit {
+  var bonus: int;
+}
+
+impl Fighter for Hero {
+  func effective_attack(): int {
+    return Unit.effective_attack(self) + self.bonus;
+  }
+}
+
+@test
+func test_ancestor_trait(): int {
+  let h = Hero { atk = 10, bonus = 5 };
+  return h.effective_attack();
+}
+"""
+    prog = lower_source(src)
+    assert_valid_mir(prog)
+    anc_fns = [f for f in prog.functions if "__ancestor__Unit.effective_attack" in f.name]
+    self.assertEqual(len(anc_fns), 1)
+
 
 if __name__ == "__main__":
   unittest.main()

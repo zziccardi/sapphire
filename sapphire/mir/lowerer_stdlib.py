@@ -16,16 +16,27 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from sapphire.parser.ast import ASTNode, CallNode
+from sapphire.parser.ast import ASTNode, CallNode, ImplBlockNode
+from sapphire.semantics.testing_assertions import TESTING_ASSERTION_SPECS
+from sapphire.semantics.types import FunctionType as SemaFunctionType
 from sapphire.semantics.types import Type as SemaType
 
-from .lowerer_state import MirLoweringError, _FunctionBuilder, _TypeInterner
+from .lowerer_state import (
+  MirLoweringError,
+  _FuncEntry,
+  _FunctionBuilder,
+  _ModuleSession,
+  _StructInfo,
+  _TypeInterner,
+)
 from .schema import (
   ArrayType,
   AssignStmt,
   BinaryOpRvalue,
   BinOp,
   BlockId,
+  BorrowOperand,
+  BorrowVarOperand,
   ConstOperand,
   CopyOperand,
   FloatConst,
@@ -39,14 +50,18 @@ from .schema import (
   NoneConst,
   Operand,
   OptionalType,
+  ReturnTerm,
   StringConst,
   SwitchTarget,
   SwitchTerm,
+  TestFunc,
   TypeId,
   UseRvalue,
 )
 
 if TYPE_CHECKING:
+  from contextlib import AbstractContextManager
+
   from sapphire.semantics.semantic_context import SemanticContext
 
 
@@ -76,8 +91,31 @@ class _MirStdlibLoweringMixin:
   if TYPE_CHECKING:
     _ctx: SemanticContext
     _interner: _TypeInterner
+    _sessions: dict[str, _ModuleSession]
+    _struct_by_key: dict[tuple[str, str], _StructInfo]
+    _func_entries: list[_FuncEntry]
 
+    def _in_module(self, module_key: str) -> AbstractContextManager[None]: ...
     def _span(self, node: ASTNode | None) -> MirSpan: ...
+    def _emit_default_struct_into(
+      self,
+      fb: _FunctionBuilder,
+      info: _StructInfo,
+      dest_lv: Lvalue,
+      node: ASTNode,
+      span: MirSpan,
+    ) -> None: ...
+    def _emit_direct_call(
+      self,
+      fb: _FunctionBuilder,
+      entry: _FuncEntry,
+      args: tuple[Operand, ...],
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _resolve_instance_method(
+      self, info: _StructInfo, method_name: str, node: ASTNode
+    ) -> _FuncEntry: ...
     def _error(
       self, message: str, node: ASTNode | None = None
     ) -> MirLoweringError: ...
@@ -776,3 +814,133 @@ class _MirStdlibLoweringMixin:
         return CopyOperand(dest_lvalue), inner_tid
       return CopyOperand(unwrapped_lv), inner_tid
     return ConstOperand(NoneConst(), void_id), void_id
+
+  def _try_lower_testcase_method_call(
+    self,
+    fb: _FunctionBuilder,
+    info: _StructInfo,
+    member_name: str,
+    call: CallNode,
+    dest_lvalue: Lvalue | None,
+    span: MirSpan,
+  ) -> tuple[Operand, TypeId] | None:
+    """Lowers `self.assert_*`/`self.expect_*` inside `TestCase` suites."""
+    if member_name not in TESTING_ASSERTION_SPECS:
+      return None
+    implements_tc = any(
+      t.name == "TestCase" and "assert_eq" in t.methods
+      for t in info.sema_struct.implemented_trait_types.values()
+    )
+    if not implements_tc:
+      return None
+    sema_method = info.sema_struct.methods.get(member_name)
+    if sema_method is not None and sema_method.ast_decl is not None:
+      return None
+    return self._lower_std_testing_call(
+      fb, call, member_name, dest_lvalue, span
+    )
+
+  def _synthesize_test_suite_wrapper(
+    self,
+    suite_info: _StructInfo,
+    impl: ImplBlockNode,
+    test_entry: _FuncEntry,
+    wrapper_name: str,
+    setup_entry: _FuncEntry | None,
+    teardown_entry: _FuncEntry | None,
+  ) -> _FuncEntry:
+    """Synthesizes a zero-arg `TestFunc` calling `set_up`/test/`tear_down`."""
+    span = self._span(test_entry.decl)
+    void_id = self._interner.void_id
+    fid = len(self._func_entries)
+    fb = _FunctionBuilder(
+      func_id=fid,
+      name=wrapper_name,
+      kind=TestFunc(),
+      return_type=void_id,
+      span=span,
+    )
+    fb.push_scope()
+    needs_drop = self._type_needs_drop(suite_info.type_id)
+    suite_loc = fb.alloc_local(
+      suite_info.type_id,
+      name="suite",
+      mutable=True,
+      needs_drop=needs_drop,
+      span=span,
+    )
+    fb.start_owned_local(suite_loc)
+    suite_lv = Lvalue(local=suite_loc)
+    self._emit_default_struct_into(fb, suite_info, suite_lv, impl, span)
+
+    def _call_member(entry: _FuncEntry) -> None:
+      self_op: Operand = (
+        BorrowVarOperand(suite_lv)
+        if entry.self_mutable
+        else BorrowOperand(suite_lv)
+      )
+      self._emit_direct_call(fb, entry, (self_op,), None, span)
+
+    if setup_entry is not None:
+      _call_member(setup_entry)
+    _call_member(test_entry)
+    if teardown_entry is not None:
+      _call_member(teardown_entry)
+
+    fb.pop_scope()
+    fb.terminate(ReturnTerm())
+    return _FuncEntry(
+      func_id=fid,
+      mir_name=wrapper_name,
+      decl=test_entry.decl,
+      sema_fn=SemaFunctionType([], test_entry.sema_fn.return_type),
+      module_key="",
+      is_test=True,
+      prebuilt_fn=fb.build(),
+    )
+
+  def _register_test_suite_wrappers(self) -> None:
+    """Synthesizes zero-arg `TestFunc` entries for root `TestCase` suites."""
+    root_session = self._sessions.get("")
+    if root_session is None:
+      return
+    with self._in_module(""):
+      for decl in root_session.program.declarations:
+        if not isinstance(decl, ImplBlockNode) or decl.type_params:
+          continue
+        if decl.trait_name is None or not (
+          decl.trait_name == "TestCase"
+          or decl.trait_name.endswith(".TestCase")
+        ):
+          continue
+        suite_info = self._struct_by_key.get(("", decl.struct_name))
+        if suite_info is None:
+          continue
+        setup_entry = (
+          self._resolve_instance_method(suite_info, "set_up", decl)
+          if "set_up" in suite_info.sema_struct.methods
+          and suite_info.sema_struct.methods["set_up"].ast_decl is not None
+          else None
+        )
+        teardown_entry = (
+          self._resolve_instance_method(suite_info, "tear_down", decl)
+          if "tear_down" in suite_info.sema_struct.methods
+          and suite_info.sema_struct.methods["tear_down"].ast_decl is not None
+          else None
+        )
+        for member in decl.members:
+          fdecl = member.func_decl
+          if not any(ann.name == "test" for ann in fdecl.annotations):
+            continue
+          test_fid = suite_info.methods.get(fdecl.name)
+          if test_fid is None:
+            continue
+          wrapper = self._synthesize_test_suite_wrapper(
+            suite_info,
+            decl,
+            self._func_entries[test_fid],
+            f"{suite_info.mir_name}.{fdecl.name}",
+            setup_entry,
+            teardown_entry,
+          )
+          self._func_entries.append(wrapper)

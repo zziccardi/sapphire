@@ -112,6 +112,45 @@ class MirStdlibLowererTest(unittest.TestCase):
     ):
       self.assertIn(f"@intrinsic({intr})", text)
 
+  def test_testcase_suite_lowering_and_rust_parity(self) -> None:
+    """Verifies `TestCase` suite wrappers, `set_up`/`tear_down`, and assertions."""
+    src = """
+    import std.testing;
+
+    struct MathSuite {
+      var base: int;
+    }
+
+    impl testing.TestCase for MathSuite {
+      var func set_up() {
+        self.base = 10;
+      }
+
+      var func tear_down() {
+        self.base = 0;
+      }
+
+      @test
+      func test_add() {
+        self.assert_eq(self.base + 5, 15);
+        self.expect_true(self.base > 0);
+      }
+
+      @test
+      var func test_mut() {
+        self.base += 2;
+        self.assert_eq(self.base, 12);
+      }
+    }
+    """
+    prog = lower_source(src)
+    text = self._assert_python_and_rust_parity(prog)
+    self.assertIn("test func MathSuite.test_add(): void", text)
+    self.assertIn("test func MathSuite.test_mut(): void", text)
+    self.assertIn("MathSuite.set_up(", text)
+    self.assertIn("MathSuite.tear_down(", text)
+    self.assertIn("@intrinsic(StdTesting.fail)", text)
+
 
 if __name__ == "__main__":
   unittest.main()

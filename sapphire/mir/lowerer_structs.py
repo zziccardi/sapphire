@@ -449,10 +449,24 @@ class _MirStructsLoweringMixin:
       is_mut_self = (
         member.modifier == "var" or fdecl.name == "__init__" or is_dtor
       )
+      is_suite_test = (
+        module_key == ""
+        and impl.trait_name is not None
+        and (
+          impl.trait_name == "TestCase"
+          or impl.trait_name.endswith(".TestCase")
+        )
+        and any(ann.name == "test" for ann in fdecl.annotations)
+      )
+      mir_name = (
+        f"{info.mir_name}.__suite_impl_{fdecl.name}"
+        if is_suite_test
+        else f"{info.mir_name}.{fdecl.name}"
+      )
       fid = len(self._func_entries)
       entry = _FuncEntry(
         func_id=fid,
-        mir_name=f"{info.mir_name}.{fdecl.name}",
+        mir_name=mir_name,
         decl=fdecl,
         sema_fn=sema_method.method_type,
         module_key=module_key,
@@ -612,7 +626,7 @@ class _MirStructsLoweringMixin:
     existing_fid = child_info.ancestor_methods.get(cache_key)
     if existing_fid is not None:
       return self._func_entries[existing_fid]
-    if not isinstance(sema_method.ast_decl, FuncDeclNode):
+    if not isinstance(sema_method.ast_decl, (FuncDeclNode, TraitMemberNode)):
       raise self._error(
         f"Missing AST body for ancestor method "
         f"'{ancestor_sema.name}.{method_name}'",

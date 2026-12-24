@@ -169,6 +169,15 @@ class _MirCallsLoweringMixin:
       node: ASTNode,
       span: MirSpan,
     ) -> None: ...
+    def _try_lower_testcase_method_call(
+      self,
+      fb: _FunctionBuilder,
+      info: _StructInfo,
+      member_name: str,
+      call: CallNode,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId] | None: ...
     def _lower_optional_member_access(
       self, fb: _FunctionBuilder, expr: MemberAccessNode, span: MirSpan
     ) -> tuple[Operand, TypeId]: ...
@@ -901,6 +910,11 @@ class _MirCallsLoweringMixin:
       )
       args = self._lower_ordered_call_args(fb, call, entry, span)
       return self._emit_direct_call(fb, entry, tuple(args), dest_lvalue, span)
+    test_res = self._try_lower_testcase_method_call(
+      fb, info, callee.member, call, dest_lvalue, span
+    )
+    if test_res is not None:
+      return test_res
     entry = self._resolve_instance_method(info, callee.member, call)
     entry = self._maybe_specialize_trait_param_call(fb, call, entry)
     self_op = self._borrow_expr(

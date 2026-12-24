@@ -620,6 +620,7 @@ class _MirLowerer(
             )
     self._finalize_struct_destructors()
     self._finalize_traits()
+    self._register_test_suite_wrappers()
 
   @override
   def _type_needs_drop(self, tid: TypeId) -> bool:
