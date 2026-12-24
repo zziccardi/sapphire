@@ -159,8 +159,9 @@ post-`0.1`, or the Phase 2 native AOT compiler.
   effects—and explicit named methods (such as `v1.add(v2)`) already dispatch
   statically with zero overhead.
 * **Decision**: Omit general operator overloading for now and keep explicit
-  named methods as the idiomatic pattern for struct math. Structural equality
-  (`==`) on plain value structs is tracked separately as a prerequisite for
+  named methods as the idiomatic pattern for struct math. Built-in structural
+  equality (`==`/`!=`) on plain value structs is implemented across all
+  backends; hashing and map/set keyability remain tracked separately in
   [Value-type struct map and set keys](#value-type-struct-map-and-set-keys).
 * **Design direction if revisited**: If operator overloading is later added,
   use **dunder hooks** inside `impl` blocks (`__add__`, `__sub__`, `__mul__`,
@@ -289,15 +290,17 @@ post-`0.1`, or the Phase 2 native AOT compiler.
      (such as `PathNode`) rather than forcing duplicate all-`let` key structs.
      Inserting a key stores an isolated value copy whose fields cannot be
      mutated in place while inside the container, preserving hash stability.
-  3. **Multi-target lowering**:
-     * **Python**: Generate `__eq__` and `__hash__` (`hash((self.x, self.y))`)
-       on slotted keyable structs for native `O(1)` `dict`/`set` lookups.
+  3. **Multi-target lowering** (building on built-in structural `==`/`!=` for
+     plain value structs across Python, Lua, and Native LLVM):
+     * **Python**: Add `__hash__` (`hash((self.x, self.y))`) alongside the
+       synthesized structural `__eq__` on slotted keyable structs for native
+       `O(1)` `dict`/`set` lookups.
      * **Lua 5.1 / LuaJIT**: Use a **bucketed Lua hash table** backed by
        compiler-generated integer `_hash(k)` and field-wise `_eq(a, b)`
        helpers (`{ [hash] = { {k, v}, ... } }`) rather than canonical string
        serialization—avoiding per-lookup string allocations (`SNEW` / GC
        pressure in hot loops) and delimiter-escaping edge cases.
-     * **Native LLVM IR (Phase 2)**: Emit structural `eq` and FNV-1a/FxHash
+     * **Native LLVM IR**: Pair existing structural `eq` with FNV-1a/FxHash
        `hash` functions directly over flat struct fields with zero allocations.
 
 ### Composite tuple map keys

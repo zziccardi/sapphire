@@ -2282,6 +2282,224 @@ func main() {
     self.assertNotIn("_sapphire_copy(_sapphire_map_get(units", py_code)
     self.assertNotIn("_sapphire_copy(_SP_RT._sapphire_map_get(units", lua_code)
 
+  def test_container_raii_teardown_and_move_parity(self):
+    """Verifies RAII teardown on arrays, maps, structs, and moves."""
+    code = """
+    var LOG: [int] = [];
+    struct Res { var id: int; }
+    impl Res { func __del__() { LOG.push(self.id); } }
+    struct Holder { var items: [Res]; }
+
+    func run_test(): String {
+      LOG = [];
+      {
+        var arr: [Res] = [Res { id = 1 }, Res { id = 2 }];
+        arr = [Res { id = 3 }, Res { id = 4 }];
+      }
+      let arr_part = f"{LOG.size()}:{LOG[0]},{LOG[1]},{LOG[2]},{LOG[3]}";
+
+      LOG = [];
+      {
+        var fixed: [Res; 2] = [Res { id = 5 }, Res { id = 6 }];
+        var tbl: [String: Res] = {"a": Res { id = 7 }};
+        tbl["a"] = Res { id = 8 };
+      }
+      let map_fixed_count = LOG.size();
+
+      LOG = [];
+      var shared: SharedRef<Holder>? = none;
+      {
+        var moved_arr: [Res] = [Res { id = 9 }, Res { id = 10 }];
+        var h = Holder { items = move moved_arr };
+        shared = SharedRef(move h);
+      }
+      let before_drop = LOG.size();
+      shared = none;
+      let after_drop = LOG.size();
+
+      return f"{arr_part}|{map_fixed_count}|{before_drop}|{after_drop}";
+    }
+    export { run_test }
+    """
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    # arr overwrite drops [2, 1], scope exit drops [4, 3]; fixed+map drops 4;
+    # SharedRef keeps Holder alive past inner scope (0), then drops 2 on none.
+    self.assertEqual(py_val, "4:2,1,4,3|4|0|2")
+
+  def test_value_struct_structural_equality_parity(self):
+    """Verifies structural == / != on value structs vs proto/ref identity."""
+    code = """
+    struct Empty {}
+    struct Pos { var x: int; var y: int; }
+    struct Base { var id: int; }
+    struct Child: Base { var tag: String; }
+    struct Bundle {
+      var pos: Pos;
+      var nums: [int];
+      var meta: [String: int];
+      var opt: int?;
+      var nested_opt: int??;
+    }
+    struct Flt { var v: float; }
+    struct Res { var n: int; }
+    impl Res { func __del__() {} }
+    proto Unit {
+      var name: String;
+      var pos: Pos;
+    }
+
+    func run_test(): String {
+      // Empty and flat value structs
+      let empty_eq = Empty {} == Empty {};
+      let p1 = Pos { x = 3, y = 4 };
+      let p2 = Pos { x = 3, y = 4 };
+      let p3 = Pos { x = 3, y = 5 };
+      let flat_ok = (p1 == p2) && !(p1 != p2) && (p1 != p3) && !(p1 == p3);
+
+      // Inherited structs
+      let c1 = Child { id = 7, tag = "ok" };
+      let c2 = Child { id = 7, tag = "ok" };
+      let c3 = Child { id = 8, tag = "ok" };
+      let inh_ok = (c1 == c2) && (c1 != c3);
+
+      // Nested structs, arrays, maps, single & nested optionals
+      let inner_none: int? = none;
+      let b1 = Bundle {
+        pos = Pos { x = 1, y = 2 },
+        nums = [10, 20],
+        meta = {"k": 5},
+        opt = 9,
+        nested_opt = inner_none,
+      };
+      let b2 = Bundle {
+        pos = Pos { x = 1, y = 2 },
+        nums = [10, 20],
+        meta = {"k": 5},
+        opt = 9,
+        nested_opt = inner_none,
+      };
+      let b3 = Bundle {
+        pos = Pos { x = 1, y = 2 },
+        nums = [10, 20],
+        meta = {"k": 5},
+        opt = 9,
+        nested_opt = none,
+      };
+      let nested_ok = (b1 == b2) && (b1 != b3);
+
+      // NaN inside value structs follows IEEE-754 even on self-equality
+      let nf = Flt { v = 0.0 / 0.0 };
+      let nf2 = Flt { v = 0.0 / 0.0 };
+      let nan_ok = !(nf == nf) && (nf != nf) && !(nf == nf2);
+
+      // Optional<Struct> and [Struct] arrays
+      let oa: Pos? = Pos { x = 1, y = 2 };
+      let ob: Pos? = Pos { x = 1, y = 2 };
+      let on: Pos? = none;
+      let opt_arr_ok = (oa == ob) && (oa != on) && (on != oa)
+        && ([Pos { x = 1, y = 2 }] == [Pos { x = 1, y = 2 }])
+        && ([Pos { x = 1, y = 2 }] != [Pos { x = 1, y = 9 }]);
+
+      // RAII structs compare user fields (ignoring internal disposal flags)
+      let r1 = Res { n = 42 };
+      let r2 = Res { n = 42 };
+      let r3 = Res { n = 99 };
+      let raii_ok = (r1 == r2) && (r1 != r3);
+
+      // Proto keeps reference identity, while its CoW-proxied struct field
+      // compares structurally from both sides.
+      var cow_ok = false;
+      var proto_id_ok = false;
+      {
+        var arena = Arena();
+        let u1 = Unit { name = "hero", pos = Pos { x = 5, y = 6 } } in arena;
+        let u2 = Unit { name = "hero", pos = Pos { x = 5, y = 6 } } in arena;
+        let cl = clone u1 in arena;
+        proto_id_ok = (u1 == u1) && (u1 != u2) && (u1 != cl);
+        cow_ok = (cl.pos == Pos { x = 5, y = 6 })
+          && (Pos { x = 5, y = 6 } == cl.pos)
+          && (cl.pos != Pos { x = 5, y = 7 });
+      }
+
+      // Smart refs keep handle identity even when wrapping equal structs
+      let rf1 = Ref(Pos { x = 1, y = 2 });
+      let rf2 = Ref(Pos { x = 1, y = 2 });
+      let sr1 = SharedRef(Pos { x = 1, y = 2 });
+      let sr1_s = sr1.share();
+      let sr2 = SharedRef(Pos { x = 1, y = 2 });
+      let wr1 = sr1.downgrade();
+      let wr1_b = sr1_s.downgrade();
+      let wr2 = sr2.downgrade();
+      let ref_id_ok = (rf1 == rf1) && (rf1 != rf2)
+        && (sr1 == sr1_s) && (sr1 != sr2)
+        && (wr1 == wr1_b) && (wr1 != wr2);
+
+      return f"{empty_eq}|{flat_ok}|{inh_ok}|{nested_ok}|{nan_ok}"
+        + f"|{opt_arr_ok}|{raii_ok}|{proto_id_ok}|{cow_ok}|{ref_id_ok}";
+    }
+    export { run_test }
+    """
+    py_val, lua_val = self._execute_both(code, "run_test")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(
+        py_val,
+        "true|true|true|true|true|true|true|true|true|true",
+    )
+
+  def test_cross_module_inherited_struct_equality_parity(self):
+    """Exercises cross-module inherited struct equality."""
+    from sapphire.code_gen.transpiler import transpile_file
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      root = pathlib.Path(tmpdir)
+      (root / "base_mod.sp").write_text(
+          "struct Base {\n"
+          "  var x: int;\n"
+          "}\n"
+          "export { Base }\n",
+          encoding="utf-8",
+      )
+      main_sp = root / "main.sp"
+      main_sp.write_text(
+          "import base_mod;\n"
+          "struct Child: base_mod.Base {\n"
+          "  var y: int;\n"
+          "}\n"
+          "func main() {\n"
+          "  let a = Child { x = 1, y = 2 };\n"
+          "  let b = Child { x = 1, y = 2 };\n"
+          "  let c = Child { x = 9, y = 2 };\n"
+          "  let d = Child { x = 1, y = 9 };\n"
+          '  print(f"{a == b}|{a != c}|{a != d}");\n'
+          "}\n",
+          encoding="utf-8",
+      )
+      py_out = root / "main.py"
+      lua_out = root / "main.lua"
+      transpile_file(str(main_sp), str(py_out), target="python", quiet=True)
+      transpile_file(str(main_sp), str(lua_out), target="lua", quiet=True)
+      py_res = subprocess.run(
+          [sys.executable, str(py_out)],
+          capture_output=True,
+          text=True,
+          check=True,
+      )
+      lua_bin = shutil.which("luajit") or shutil.which("lua")
+      self.assertIsNotNone(lua_bin)
+      assert lua_bin is not None
+      lua_env = dict(os.environ)
+      lua_env["LUA_PATH"] = f"{root}/?.lua;;"
+      lua_res = subprocess.run(
+          [lua_bin, str(lua_out)],
+          capture_output=True,
+          text=True,
+          env=lua_env,
+          check=True,
+      )
+      self.assertEqual(py_res.stdout.strip(), "true|true|true")
+      self.assertEqual(lua_res.stdout.strip(), "true|true|true")
+
 
 if __name__ == "__main__":
   unittest.main()

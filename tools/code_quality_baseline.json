@@ -284,7 +284,6 @@
     "tools/lua_coverage.py:run_lua_coverage"
   ],
   "mega_ast_walkers": {
-    "sapphire/code_gen/base_transpiler_raii.py:BaseTranspilerRaiiMixin._classify_value_copy": 15,
     "sapphire/code_gen/lua_match_lifting.py:LuaMatchLiftingMixin._lift_match_expressions": 17,
     "sapphire/code_gen/python_stmt_lifting.py:PythonStmtLiftingMixin._lift_match_expressions": 13,
     "sapphire/semantics/arena_deps.py:ArenaDepsMixin._collect_match_arena_dep_entries": 25,

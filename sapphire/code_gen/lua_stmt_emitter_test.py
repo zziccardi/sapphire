@@ -463,15 +463,17 @@ class TestLuaStmtEmitter(unittest.TestCase):
     self.assertEqual(out, "16036")
 
   def test_shared_ref_bool_false_and_equality(self):
-    """Verifies SharedRef<bool>(false) unwraps to false and SharedRef<[bool]> compares equal."""
+    """Verifies SharedRef(false) unwraps and SharedRef uses handle identity."""
     code = """
     func run(): String {
       let a: SharedRef<[bool]> = SharedRef<[bool]>([false, true]);
+      let a_shared: SharedRef<[bool]> = a.share();
       let b: SharedRef<[bool]> = SharedRef<[bool]>([false, true]);
       let c: SharedRef<[bool]> = SharedRef<[bool]>([true, true]);
-      let eq_same = a == b;
+      let eq_alias = a == a_shared;
+      let eq_distinct = a == b;
       let eq_diff = a == c;
-      return f"{eq_same},{eq_diff}";
+      return f"{eq_alias},{eq_distinct},{eq_diff}";
     }
     """
     out = self._transpile_and_run_lua(
@@ -479,7 +481,7 @@ class TestLuaStmtEmitter(unittest.TestCase):
       "print(run(), tostring(_SP_RT._unwrap_read(SharedRef(false))),"
       " tostring(_SP_RT._unwrap_write(SharedRef(false))))",
     )
-    self.assertEqual(out, "true,false\tfalse\tfalse")
+    self.assertEqual(out, "true,false,false\tfalse\tfalse")
 
   def test_shared_ref_struct_with_strong_weak_fields(self):
     """Verifies SharedRef does not confuse user structs having strong/weak fields."""

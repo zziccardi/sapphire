@@ -736,11 +736,17 @@ if not _SP_RT then
   end
 
   local function _sapphire_eq(a, b)
-    a = _unwrap_read(a)
-    b = _unwrap_read(b)
+    a = _unwrap_cow(a)
+    b = _unwrap_cow(b)
     if a == _SP_NONE then a = nil end
     if b == _SP_NONE then b = nil end
-    if a == b then return true end
+    if a == b then
+      if _type(a) ~= "table" then return true end
+      local mt = _getmetatable(a)
+      if mt == nil or not _rawget(mt, "__sp_value_struct") then
+        return true
+      end
+    end
     if _type(a) ~= "table" or _type(b) ~= "table" then return false end
     local mta, mtb = _getmetatable(a), _getmetatable(b)
     -- Check structural __is_some flag rather than module-local _SOME_MT
@@ -753,7 +759,29 @@ if not _SP_RT then
       end
       return false
     end
-    if mta ~= nil or mtb ~= nil then return false end
+    if mta ~= nil or mtb ~= nil then
+      -- Plain value structs compare structurally field-by-field (matching
+      -- Native AOT and Python `__eq__`), while protos/refs keep identity.
+      if mta ~= nil and mta == mtb and _rawget(mta, "__sp_value_struct") then
+        local count_a = 0
+        for k, va in _pairs(a) do
+          if k ~= "_sapphire_disposed_" and k ~= "_sapphire_destroyed_classes_" and va ~= _SP_NONE then
+            count_a = count_a + 1
+            local vb = b[k]
+            if vb == nil or vb == _SP_NONE then return false end
+            if not _sapphire_eq(va, vb) then return false end
+          end
+        end
+        local count_b = 0
+        for k, vb in _pairs(b) do
+          if k ~= "_sapphire_disposed_" and k ~= "_sapphire_destroyed_classes_" and vb ~= _SP_NONE then
+            count_b = count_b + 1
+          end
+        end
+        return count_a == count_b
+      end
+      return false
+    end
     local count_a = 0
     for k, va in _pairs(a) do
       count_a = count_a + 1

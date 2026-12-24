@@ -160,6 +160,10 @@ When modifying `grammar/Sapphire.g4`:
   construct or cross-feature interaction and register every new file in
   `testing/e2e/_expectations.py`. Never treat Lua transpile-only substring
   assertions as sole runtime coverage; execute on both Python and Lua 5.1.
+  When asserting that generated Lua user code omits an internal symbol
+  (`assertNotIn`), strip `LUA_RUNTIME_PREAMBLE` first
+  (`lua_code.replace(LUA_RUNTIME_PREAMBLE, "", 1)`) so shared runtime helpers
+  do not trigger false failures.
 * For `sapphire/lib/love2d/*.sp` changes, add Lua codegen and mock-host
   execution checks in `sapphire/semantics/stdlib_test.py`.
 * Add edge-value parity tests (`none`, `false`, `0`, `NaN`, negative indices,

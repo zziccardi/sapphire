@@ -47,7 +47,7 @@ _LUA_RUNTIME_REFS_AND_CORO = """  local function _sapphire_del_proto_val(v, seen
   end
 
   _sapphire_del = function(obj)
-    if obj == nil then return end
+    if obj == nil or obj == _SP_NONE or obj == _SP_UNSET then return end
     local t = _type(obj)
     if t == "table" then
       local mt = _getmetatable(obj)
@@ -110,10 +110,35 @@ _LUA_RUNTIME_REFS_AND_CORO = """  local function _sapphire_del_proto_val(v, seen
             _sapphire_del(retained[i])
           end
         end
-      elseif _type(obj.__del__) == "function" then
+      elseif mt ~= nil and _type(obj.__del__) == "function" then
         if _rawget(obj, "_sapphire_disposed_") then return end
         _rawset(obj, "_sapphire_disposed_", true)
         obj:__del__()
+      elseif mt == nil then
+        -- Plain array or map container: clear slots before recursing so
+        -- disposal is idempotent and arrays run destructors in LIFO order.
+        local n = #obj
+        for i = n, 1, -1 do
+          local v = obj[i]
+          obj[i] = nil
+          if v ~= nil and v ~= _SP_NONE then
+            _sapphire_del(v)
+          end
+        end
+        if _next(obj) ~= nil then
+          local keys = {}
+          for k in _pairs(obj) do
+            keys[#keys + 1] = k
+          end
+          for i = #keys, 1, -1 do
+            local k = keys[i]
+            local v = obj[k]
+            obj[k] = nil
+            if v ~= nil and v ~= _SP_NONE then
+              _sapphire_del(v)
+            end
+          end
+        end
       end
     elseif t == "userdata" then
       local meta = _getmetatable(obj)
@@ -171,6 +196,9 @@ _LUA_RUNTIME_REFS_AND_CORO = """  local function _sapphire_del_proto_val(v, seen
 
   local _WEAK_REF_MT = {
     __is_weak_ref = true,
+    __eq = function(a, b)
+      return _rawget(a, "_cb") == _rawget(b, "_cb")
+    end,
     __index = { upgrade = _weak_ref_upgrade },
   }
 
@@ -192,6 +220,9 @@ _LUA_RUNTIME_REFS_AND_CORO = """  local function _sapphire_del_proto_val(v, seen
 
   local _SHARED_REF_MT = {
     __is_shared_ref = true,
+    __eq = function(a, b)
+      return _rawget(a, "_cb") == _rawget(b, "_cb")
+    end,
     __index = function(t, k)
       if k == "share" then return _shared_ref_share end
       if k == "downgrade" then return _shared_ref_downgrade end

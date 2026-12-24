@@ -222,7 +222,7 @@ class LuaCallMixin(_LuaTranspilerBase):
         self.emit("})")
       return
 
-    self._record_consumed_call_moves(node.arguments)
+    self._record_borrowed_call_moves(node)
 
     resolved_exprs = c_res.resolved_arguments if c_res is not None else None
     if resolved_exprs is None:

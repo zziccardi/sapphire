@@ -57,7 +57,7 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
         t = inferred
         while isinstance(t, OptionalType):
           t = t.base_type
-        if isinstance(t, ArrayType):
+        if isinstance(t, ArrayType) and not self._type_needs_destructor(t):
           kind = (
             "DEEP"
             if is_opt
@@ -66,7 +66,7 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
             else "SHALLOW_ARRAY"
           )
           unwrapped_t = t
-        elif isinstance(t, MapType):
+        elif isinstance(t, MapType) and not self._type_needs_destructor(t):
           kind = (
             "DEEP"
             if is_opt or not self._is_immutable_value_type(t.value_type)

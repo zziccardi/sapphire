@@ -235,6 +235,20 @@ def _sapphire_del(obj):
   if obj is None:
     return
   cls = _sp_builtins.type(obj)
+  if cls is _sp_builtins.list:
+    # Snapshot and clear before tearing down elements in reverse LIFO order so
+    # disposal is idempotent and matches native Array release semantics.
+    items = _sp_builtins.list(obj)
+    obj.clear()
+    for item in _sp_builtins.reversed(items):
+      _sapphire_del(item)
+    return
+  if cls is _sp_builtins.dict:
+    vals = _sp_builtins.list(obj.values())
+    obj.clear()
+    for val in _sp_builtins.reversed(vals):
+      _sapphire_del(val)
+    return
   if cls is Arena:
     obj.destroy()
     return
@@ -286,6 +300,27 @@ def _iter_slots(cls):
         yield slots
       else:
         yield from slots
+
+_SP_INTERNAL_STRUCT_FIELDS = ('_sapphire_disposed_', '_sapphire_destroyed_classes_')
+
+def _sapphire_struct_eq(a, b):
+  d_a = _sp_builtins.getattr(a, '__dict__', None)
+  if d_a is not None:
+    d_b = b.__dict__
+    for k, va in d_a.items():
+      if k in _SP_INTERNAL_STRUCT_FIELDS:
+        continue
+      if k not in d_b or va != d_b[k]:
+        return False
+    for k in d_b:
+      if k not in _SP_INTERNAL_STRUCT_FIELDS and k not in d_a:
+        return False
+  for slot in _iter_slots(_sp_builtins.type(a)):
+    if slot in _SP_INTERNAL_STRUCT_FIELDS:
+      continue
+    if _sp_builtins.getattr(a, slot, _SP_UNSET) != _sp_builtins.getattr(b, slot, _SP_UNSET):
+      return False
+  return True
 
 def _inherit_multi_py(cls, *bases):
   for base in bases:
@@ -1186,6 +1221,16 @@ class _SapphireSharedRef:
         if _sapphire_del is not None:
           _sapphire_del(val)
 
+  def __eq__(self, other):
+    if _sp_builtins.type(other) is _LazyCoWProxy:
+      other = other._sapphire_get_active_()
+    if _sp_builtins.type(other) is not _SapphireSharedRef:
+      return False
+    return (
+      _sp_builtins.object.__getattribute__(self, '_sapphire_sref_cb_')
+      is _sp_builtins.object.__getattribute__(other, '_sapphire_sref_cb_')
+    )
+
   def __repr__(self):
     return f"SharedRef({_sp_builtins.object.__getattribute__(self, '_sapphire_sref_cb_').value!r})"
 
@@ -1201,6 +1246,16 @@ class _SapphireWeakRef:
       cb.strong_count += 1
       return _SapphireSharedRef(cb)
     return None
+
+  def __eq__(self, other):
+    if _sp_builtins.type(other) is _LazyCoWProxy:
+      other = other._sapphire_get_active_()
+    if _sp_builtins.type(other) is not _SapphireWeakRef:
+      return False
+    return (
+      _sp_builtins.object.__getattribute__(self, '_sapphire_wref_cb_')
+      is _sp_builtins.object.__getattribute__(other, '_sapphire_wref_cb_')
+    )
 
   def __repr__(self):
     cb = _sp_builtins.object.__getattribute__(self, '_sapphire_wref_cb_')
