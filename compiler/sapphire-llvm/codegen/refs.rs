@@ -56,8 +56,7 @@ impl FunctionCodegen<'_> {
             ));
         } else {
             let mem_type = crate::emitter::llvm_mem_type(self.program, val.type_id)?;
-            let slot = self.next_temp("sref_spill");
-            self.emit_line(format_args!("  {slot} = alloca {mem_type}"));
+            let slot = self.emit_entry_alloca("sref_spill", &mem_type, None);
             self.store_ssa_to_ptr(&val.ssa, &slot, val.type_id)?;
             let type_desc = self
                 .type_descs

@@ -18,7 +18,7 @@ use crate::layout::{
     compute_proto_payload_layout, compute_type_layout, lookup_proto_def, lookup_struct_def,
 };
 
-const TYPE_DESC_LLVM_TYPE: &str = "{ i64, i64, ptr, ptr, ptr, ptr, ptr, ptr, ptr }";
+pub(super) const TYPE_DESC_LLVM_TYPE: &str = "{ i64, i64, ptr, ptr, ptr, ptr, ptr, ptr, ptr }";
 const PROTO_FIELD_DESC_LLVM_TYPE: &str = "{ i64, ptr }";
 const PROTO_DESC_LLVM_TYPE: &str = "{ i64, i64, i64, ptr, i8, ptr }";
 
@@ -28,8 +28,8 @@ pub(crate) struct TypeDescPool {
     interned: HashMap<TypeId, String>,
     sort_cmps: HashMap<TypeId, String>,
     proto_descs: HashMap<TypeDefId, String>,
-    copy_thunks: HashMap<TypeId, String>,
-    thunks: String,
+    pub(super) copy_thunks: HashMap<TypeId, String>,
+    pub(super) thunks: String,
     globals: String,
 }
 
@@ -167,6 +167,7 @@ impl TypeDescPool {
             MirType::FixedArray { elem, length } => {
                 self.emit_fixed_array_callbacks(program, type_id, *elem, *length, strings)
             }
+            MirType::Ref { inner } => self.emit_ref_callbacks(program, type_id, *inner, strings),
             _ => {
                 let static_tuple = static_type_callbacks(program, mir_type)?;
                 let [retain, release, eq, hash, cmp, fmt_repr, fmt_str] =
@@ -174,6 +175,45 @@ impl TypeDescPool {
                 Ok((retain, release, eq, hash, cmp, fmt_repr, fmt_str))
             }
         }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn emit_ref_callbacks(
+        &mut self,
+        program: &MirProgram,
+        ref_type_id: TypeId,
+        inner_id: TypeId,
+        strings: &mut StringPool,
+    ) -> Result<(String, String, String, String, String, String, String), LlvmCodegenError> {
+        let retain = format!("@sp.td_retain_{ref_type_id}");
+        if type_needs_deep_explicit_copy(program, inner_id) {
+            let inner_thunk = self.intern_deep_copy_elem_thunk(program, inner_id, strings)?;
+            let _ = writeln!(
+                self.thunks,
+                "define internal void {retain}(ptr %p) {{\nentry:\n  \
+                 %h = load ptr, ptr %p\n  \
+                 %c = call ptr @sp_ref_deep_copy(ptr %h, ptr {inner_thunk})\n  \
+                 store ptr %c, ptr %p\n  ret void\n}}\n"
+            );
+        } else {
+            let _ = writeln!(
+                self.thunks,
+                "define internal void {retain}(ptr %p) {{\nentry:\n  \
+                 %h = load ptr, ptr %p\n  \
+                 %c = call ptr @sp_ref_copy(ptr %h)\n  \
+                 store ptr %c, ptr %p\n  ret void\n}}\n"
+            );
+        }
+        let null = "null".to_string();
+        Ok((
+            retain,
+            "@sp_td_ref_release".to_string(),
+            null.clone(),
+            null.clone(),
+            null,
+            "@sp_td_ref_fmt".to_string(),
+            "@sp_td_ref_fmt".to_string(),
+        ))
     }
 
     #[allow(clippy::type_complexity)]
@@ -188,7 +228,9 @@ impl TypeDescPool {
         let opt_ty = llvm_mem_type(program, opt_type_id)?;
         let null = "null".to_string();
 
-        let retain = if type_needs_rc_retain(program, inner_id) {
+        let retain = if type_needs_rc_retain(program, inner_id)
+            || type_needs_deep_explicit_copy(program, inner_id)
+        {
             let name = format!("@sp.td_retain_{opt_type_id}");
             self.emit_opt_lifecycle_thunk(&name, &opt_ty, &inner_desc, 2);
             name
@@ -250,7 +292,10 @@ impl TypeDescPool {
     }
 
     fn emit_opt_eq_thunk(&mut self, name: &str, opt_ty: &str, inner_desc: &str) {
-        let _ = writeln!(self.thunks, "define internal i1 {name}(ptr %a, ptr %b) {{");
+        let _ = writeln!(
+            self.thunks,
+            "define internal zeroext i1 {name}(ptr %a, ptr %b) {{"
+        );
         self.thunks.push_str("entry:\n");
         let _ = writeln!(
             self.thunks,
@@ -269,7 +314,7 @@ impl TypeDescPool {
              call_eq:\n  \
              %va = getelementptr inbounds {opt_ty}, ptr %a, i32 0, i32 1\n  \
              %vb = getelementptr inbounds {opt_ty}, ptr %b, i32 0, i32 1\n  \
-             %eq = call i1 %fp(ptr %va, ptr %vb)\n  ret i1 %eq\n\
+             %eq = call zeroext i1 %fp(ptr %va, ptr %vb)\n  ret i1 %eq\n\
              ret_true:\n  ret i1 true\n\
              ret_false:\n  ret i1 false\n}}\n"
         );
@@ -330,9 +375,6 @@ impl TypeDescPool {
                 LlvmCodegenError::InvalidMirRef(format!("invalid copy_hook FuncId {copy_fid}"))
             })?;
             let sym = func_symbol(func);
-            // Custom `__copy__` produces a fresh owned value (including any
-            // user side effects and nested RC retains); overwrite the CoW copy
-            // slot in place with the returned struct.
             let _ = writeln!(
                 self.thunks,
                 "define internal void {name}(ptr %p) {{\nentry:\n  \
@@ -341,7 +383,9 @@ impl TypeDescPool {
                  ret void\n}}\n"
             );
             name
-        } else if type_needs_rc_retain(program, struct_type_id) {
+        } else if type_needs_rc_retain(program, struct_type_id)
+            || type_needs_deep_explicit_copy(program, struct_type_id)
+        {
             let name = format!("@sp.td_retain_{struct_type_id}");
             self.emit_struct_retain_thunk(&name, &struct_ty, &fields_cloned, &field_descs, program);
             name
@@ -388,7 +432,9 @@ impl TypeDescPool {
         let _ = writeln!(self.thunks, "define internal void {name}(ptr %p) {{");
         self.thunks.push_str("entry:\n");
         for (idx, (field, desc)) in fields.iter().zip(field_descs.iter()).enumerate() {
-            if !type_needs_rc_retain(program, field.type_id) {
+            if !type_needs_rc_retain(program, field.type_id)
+                && !type_needs_deep_explicit_copy(program, field.type_id)
+            {
                 continue;
             }
             let _ = writeln!(
@@ -452,7 +498,10 @@ impl TypeDescPool {
     }
 
     fn emit_struct_eq_thunk(&mut self, name: &str, struct_ty: &str, field_descs: &[String]) {
-        let _ = writeln!(self.thunks, "define internal i1 {name}(ptr %a, ptr %b) {{");
+        let _ = writeln!(
+            self.thunks,
+            "define internal zeroext i1 {name}(ptr %a, ptr %b) {{"
+        );
         self.thunks.push_str("entry:\n");
         for (idx, desc) in field_descs.iter().enumerate() {
             let _ = writeln!(
@@ -464,7 +513,7 @@ impl TypeDescPool {
                  cmp_{idx}:\n  \
                  %fa_{idx} = getelementptr inbounds {struct_ty}, ptr %a, i32 0, i32 {idx}\n  \
                  %fb_{idx} = getelementptr inbounds {struct_ty}, ptr %b, i32 0, i32 {idx}\n  \
-                 %eq_{idx} = call i1 %fp_{idx}(ptr %fa_{idx}, ptr %fb_{idx})\n  \
+                 %eq_{idx} = call zeroext i1 %fp_{idx}(ptr %fa_{idx}, ptr %fb_{idx})\n  \
                  br i1 %eq_{idx}, label %next_{idx}, label %ret_false\n\
                  next_{idx}:"
             );
@@ -486,7 +535,9 @@ impl TypeDescPool {
         let arr_ty = llvm_mem_type(program, arr_type_id)?;
         let null = "null".to_string();
 
-        let retain = if type_needs_rc_retain(program, elem_id) {
+        let retain = if type_needs_rc_retain(program, elem_id)
+            || type_needs_deep_explicit_copy(program, elem_id)
+        {
             let name = format!("@sp.td_retain_{arr_type_id}");
             self.emit_fixed_loop_thunk(&name, &arr_ty, &elem_desc, length, 2, false);
             name
@@ -500,6 +551,8 @@ impl TypeDescPool {
         } else {
             null.clone()
         };
+        let eq = format!("@sp.td_eq_{arr_type_id}");
+        self.emit_fixed_eq_thunk(&eq, &arr_ty, &elem_desc, length);
         let fmt = format!("@sp.td_fmt_{arr_type_id}");
         let _ = writeln!(
             self.thunks,
@@ -507,15 +560,34 @@ impl TypeDescPool {
              %s = call ptr @sp_raw_array_format(ptr {elem_desc}, ptr %p, i64 {length})\n  \
              ret ptr %s\n}}\n"
         );
-        Ok((
-            retain,
-            release,
-            null.clone(),
-            null.clone(),
-            null,
-            fmt.clone(),
-            fmt,
-        ))
+        Ok((retain, release, eq, null.clone(), null, fmt.clone(), fmt))
+    }
+
+    fn emit_fixed_eq_thunk(&mut self, name: &str, arr_ty: &str, elem_desc: &str, length: i64) {
+        let _ = writeln!(
+            self.thunks,
+            "define internal zeroext i1 {name}(ptr %a, ptr %b) {{"
+        );
+        let _ = writeln!(
+            self.thunks,
+            "entry:\n  \
+             %idx_slot = alloca i64\n  \
+             %fpp = getelementptr inbounds {TYPE_DESC_LLVM_TYPE}, ptr {elem_desc}, i32 0, i32 4\n  \
+             %fp = load ptr, ptr %fpp\n  %has = icmp ne ptr %fp, null\n  \
+             br i1 %has, label %loop_init, label %ret_true\n\
+             loop_init:\n  store i64 0, ptr %idx_slot\n  br label %loop_hdr\n\
+             loop_hdr:\n  %idx = load i64, ptr %idx_slot\n  %cond = icmp slt i64 %idx, {length}\n  \
+             br i1 %cond, label %loop_body, label %ret_true\n\
+             loop_body:\n  \
+             %ea = getelementptr inbounds {arr_ty}, ptr %a, i64 0, i64 %idx\n  \
+             %eb = getelementptr inbounds {arr_ty}, ptr %b, i64 0, i64 %idx\n  \
+             %eq = call zeroext i1 %fp(ptr %ea, ptr %eb)\n  \
+             br i1 %eq, label %loop_next, label %ret_false\n\
+             loop_next:\n  %next = add i64 %idx, 1\n  store i64 %next, ptr %idx_slot\n  \
+             br label %loop_hdr\n\
+             ret_true:\n  ret i1 true\n\
+             ret_false:\n  ret i1 false\n}}\n"
+        );
     }
 
     fn emit_fixed_loop_thunk(
@@ -531,10 +603,11 @@ impl TypeDescPool {
         let _ = writeln!(
             self.thunks,
             "entry:\n  \
+             %idx_slot = alloca i64\n  \
              %fpp = getelementptr inbounds {TYPE_DESC_LLVM_TYPE}, ptr {elem_desc}, i32 0, i32 {field_idx}\n  \
              %fp = load ptr, ptr %fpp\n  %has = icmp ne ptr %fp, null\n  \
              br i1 %has, label %loop_init, label %done\n\
-             loop_init:\n  %idx_slot = alloca i64\n  store i64 {}, ptr %idx_slot\n  \
+             loop_init:\n  store i64 {}, ptr %idx_slot\n  \
              br label %loop_hdr\n\
              loop_hdr:\n  %idx = load i64, ptr %idx_slot\n  %cond = icmp {} i64 %idx, {}\n  \
              br i1 %cond, label %loop_body, label %done\n\
@@ -625,15 +698,6 @@ const CLOSURE_CB: [&str; 7] = [
     "@sp_td_closure_fmt",
     "@sp_td_closure_fmt",
 ];
-const REF_CB: [&str; 7] = [
-    "null",
-    "@sp_td_ref_release",
-    "null",
-    "null",
-    "null",
-    "@sp_td_ref_fmt",
-    "@sp_td_ref_fmt",
-];
 const SHARED_CB: [&str; 7] = [
     "@sp_td_shared_retain",
     "@sp_td_shared_release",
@@ -675,7 +739,6 @@ fn static_type_callbacks(
         MirType::Array { .. } => ARRAY_CB,
         MirType::Map { .. } => MAP_CB,
         MirType::Function { .. } => CLOSURE_CB,
-        MirType::Ref { .. } => REF_CB,
         MirType::SharedRef { .. } => SHARED_CB,
         MirType::WeakRef { .. } => WEAK_CB,
         MirType::Proto { .. } => PROTO_CB,
@@ -705,7 +768,8 @@ fn type_needs_deep_explicit_copy_inner(
         MirType::Ref { .. } => true,
         MirType::Array { elem }
         | MirType::FixedArray { elem, .. }
-        | MirType::Optional { inner: elem } => {
+        | MirType::Optional { inner: elem }
+        | MirType::Map { value: elem, .. } => {
             type_needs_deep_explicit_copy_inner(program, *elem, visiting)
         }
         MirType::Struct { def_id } => {
@@ -793,187 +857,5 @@ impl TypeDescPool {
             field_offsets.len()
         );
         Ok(desc_sym)
-    }
-
-    /// Interns a `void(ptr %src, ptr %dst)` element deep-copy thunk for `sp_array_deep_copy`.
-    pub(crate) fn intern_deep_copy_elem_thunk(
-        &mut self,
-        program: &MirProgram,
-        elem_tid: TypeId,
-        strings: &mut StringPool,
-    ) -> Result<String, LlvmCodegenError> {
-        if let Some(sym) = self.copy_thunks.get(&elem_tid) {
-            return Ok(sym.clone());
-        }
-        let symbol = format!("@sp.copy_elem_{elem_tid}");
-        self.copy_thunks.insert(elem_tid, symbol.clone());
-
-        let mut body = String::new();
-        let mut temp_idx = 0_u32;
-        self.emit_deep_copy_elem_body(
-            program,
-            elem_tid,
-            "%src",
-            "%dst",
-            &mut temp_idx,
-            &mut body,
-            strings,
-        )?;
-        let _ = writeln!(
-            self.thunks,
-            "define internal void {symbol}(ptr %src, ptr %dst) {{\nentry:\n{body}  ret void\n}}\n"
-        );
-        Ok(symbol)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn emit_deep_copy_elem_body(
-        &mut self,
-        program: &MirProgram,
-        type_id: TypeId,
-        src_ptr: &str,
-        dst_ptr: &str,
-        temp_idx: &mut u32,
-        body: &mut String,
-        strings: &mut StringPool,
-    ) -> Result<(), LlvmCodegenError> {
-        let mir_type = program
-            .types
-            .get(type_id as usize)
-            .ok_or_else(|| LlvmCodegenError::InvalidMirRef(format!("invalid TypeId {type_id}")))?
-            .clone();
-        match mir_type {
-            MirType::Ref { inner } => {
-                let id = *temp_idx;
-                *temp_idx += 1;
-                let _ = writeln!(body, "  %h_{id} = load ptr, ptr {src_ptr}");
-                if type_needs_deep_explicit_copy(program, inner) {
-                    let inner_thunk = self.intern_deep_copy_elem_thunk(program, inner, strings)?;
-                    let _ = writeln!(
-                        body,
-                        "  %c_{id} = call ptr @sp_ref_deep_copy(ptr %h_{id}, ptr {inner_thunk})"
-                    );
-                } else {
-                    let _ = writeln!(body, "  %c_{id} = call ptr @sp_ref_copy(ptr %h_{id})");
-                }
-                let _ = writeln!(body, "  store ptr %c_{id}, ptr {dst_ptr}");
-                Ok(())
-            }
-            MirType::Optional { inner } if type_needs_deep_explicit_copy(program, inner) => {
-                let opt_ty = llvm_mem_type(program, type_id)?;
-                let id = *temp_idx;
-                *temp_idx += 1;
-                let _ = writeln!(
-                    body,
-                    "  %stp_{id} = getelementptr inbounds {opt_ty}, ptr {src_ptr}, i32 0, i32 0\n  \
-                     %dtp_{id} = getelementptr inbounds {opt_ty}, ptr {dst_ptr}, i32 0, i32 0\n  \
-                     %tag_{id} = load i8, ptr %stp_{id}\n  store i8 %tag_{id}, ptr %dtp_{id}\n  \
-                     %has_{id} = icmp ne i8 %tag_{id}, 0\n  \
-                     br i1 %has_{id}, label %os_{id}, label %od_{id}\nos_{id}:\n  \
-                     %svp_{id} = getelementptr inbounds {opt_ty}, ptr {src_ptr}, i32 0, i32 1\n  \
-                     %dvp_{id} = getelementptr inbounds {opt_ty}, ptr {dst_ptr}, i32 0, i32 1"
-                );
-                let svp = format!("%svp_{id}");
-                let dvp = format!("%dvp_{id}");
-                self.emit_deep_copy_elem_body(program, inner, &svp, &dvp, temp_idx, body, strings)?;
-                let _ = writeln!(body, "  br label %od_{id}\nod_{id}:");
-                Ok(())
-            }
-            MirType::Struct { def_id } => self.emit_deep_copy_struct_elem(
-                program, type_id, def_id, src_ptr, dst_ptr, temp_idx, body, strings,
-            ),
-            MirType::Array { elem } if type_needs_deep_explicit_copy(program, elem) => {
-                let inner_thunk = self.intern_deep_copy_elem_thunk(program, elem, strings)?;
-                let id = *temp_idx;
-                *temp_idx += 1;
-                let _ = writeln!(body, "  %ah_{id} = load ptr, ptr {src_ptr}");
-                let _ = writeln!(
-                    body,
-                    "  %ac_{id} = call ptr @sp_array_deep_copy(ptr %ah_{id}, ptr {inner_thunk})"
-                );
-                let _ = writeln!(body, "  store ptr %ac_{id}, ptr {dst_ptr}");
-                Ok(())
-            }
-            _ => {
-                let mem_ty = llvm_mem_type(program, type_id)?;
-                let id = *temp_idx;
-                *temp_idx += 1;
-                if type_needs_rc_retain(program, type_id) {
-                    let td_sym = self.intern(program, type_id, strings)?;
-                    let _ = writeln!(
-                        body,
-                        "  %rfpp_{id} = getelementptr inbounds {TYPE_DESC_LLVM_TYPE}, ptr {td_sym}, i32 0, i32 2"
-                    );
-                    let _ = writeln!(body, "  %rfp_{id} = load ptr, ptr %rfpp_{id}");
-                    let _ = writeln!(body, "  call void %rfp_{id}(ptr {src_ptr})");
-                }
-                let _ = writeln!(body, "  %v_{id} = load {mem_ty}, ptr {src_ptr}");
-                let _ = writeln!(body, "  store {mem_ty} %v_{id}, ptr {dst_ptr}");
-                Ok(())
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn emit_deep_copy_struct_elem(
-        &mut self,
-        program: &MirProgram,
-        type_id: TypeId,
-        def_id: TypeDefId,
-        src_ptr: &str,
-        dst_ptr: &str,
-        temp_idx: &mut u32,
-        body: &mut String,
-        strings: &mut StringPool,
-    ) -> Result<(), LlvmCodegenError> {
-        let sdef = lookup_struct_def(program, def_id)?;
-        let TypeDefKind::Struct {
-            fields, copy_hook, ..
-        } = &sdef.kind
-        else {
-            unreachable!();
-        };
-        if let Some(copy_fid) = copy_hook {
-            let copy_func = program
-                .functions
-                .iter()
-                .find(|f| f.id == *copy_fid)
-                .ok_or_else(|| {
-                    LlvmCodegenError::InvalidMirRef(format!("invalid copy_hook FuncId {copy_fid}"))
-                })?;
-            let sym = func_symbol(copy_func);
-            let mem_ty = llvm_mem_type(program, type_id)?;
-            let id = *temp_idx;
-            *temp_idx += 1;
-            let _ = writeln!(body, "  %sc_{id} = call {mem_ty} {sym}(ptr {src_ptr})");
-            let _ = writeln!(body, "  store {mem_ty} %sc_{id}, ptr {dst_ptr}");
-            return Ok(());
-        }
-        let struct_ty = llvm_mem_type(program, type_id)?;
-        let fields_cloned = fields.clone();
-        for (fidx, field) in fields_cloned.iter().enumerate() {
-            let id = *temp_idx;
-            *temp_idx += 1;
-            let fs = format!("%fs_{id}");
-            let fd = format!("%fd_{id}");
-            let _ = writeln!(
-                body,
-                "  {fs} = getelementptr inbounds {struct_ty}, ptr {src_ptr}, i32 0, i32 {fidx}"
-            );
-            let _ = writeln!(
-                body,
-                "  {fd} = getelementptr inbounds {struct_ty}, ptr {dst_ptr}, i32 0, i32 {fidx}"
-            );
-            self.emit_deep_copy_elem_body(
-                program,
-                field.type_id,
-                &fs,
-                &fd,
-                temp_idx,
-                body,
-                strings,
-            )?;
-        }
-        Ok(())
     }
 }

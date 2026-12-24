@@ -732,6 +732,45 @@ pub unsafe extern "C" fn sp_test_print_json_string(
     }
 }
 
+/// Prints `"<escaped_name>": <json_float>` to stdout for `@test` float results.
+///
+/// Emits `NaN`, `Infinity`, or `-Infinity` for non-finite values so Python's
+/// `json.loads` parses them as matching `float` values rather than failing on
+/// libc's lowercase `nan`/`inf`.
+///
+/// # Safety
+/// `name_cstr` must be a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn sp_test_print_json_float(name_cstr: *const c_char, val: f64) {
+    let escaped_name = if name_cstr.is_null() {
+        vec![0_u8]
+    } else {
+        // SAFETY: caller guarantees `name_cstr` is a valid NUL-terminated C string.
+        let raw_name = unsafe { CStr::from_ptr(name_cstr) }.to_string_lossy();
+        json_escape_bytes(&raw_name)
+    };
+    let rendered = if val.is_nan() {
+        "NaN".to_string()
+    } else if val.is_infinite() {
+        if val.is_sign_negative() {
+            "-Infinity".to_string()
+        } else {
+            "Infinity".to_string()
+        }
+    } else {
+        format!("{val}")
+    };
+    let rendered_c = std::ffi::CString::new(rendered).unwrap_or_default();
+    // SAFETY: Both `escaped_name` and `rendered_c` are valid NUL-terminated C strings.
+    unsafe {
+        printf(
+            c"\"%s\": %s".as_ptr(),
+            escaped_name.as_ptr().cast::<c_char>(),
+            rendered_c.as_ptr(),
+        );
+    }
+}
+
 #[cfg(test)]
 #[path = "string_test.rs"]
 mod tests;

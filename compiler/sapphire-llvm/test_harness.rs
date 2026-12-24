@@ -13,7 +13,6 @@ struct HarnessFormats {
     close_brace: String,
     comma: String,
     fmt_int: String,
-    fmt_float: String,
     fmt_bool_true: String,
     fmt_bool_false: String,
     fmt_null: String,
@@ -26,7 +25,6 @@ impl HarnessFormats {
             close_brace: pool.intern("}\n"),
             comma: pool.intern(", "),
             fmt_int: pool.intern("\"%s\": %lld"),
-            fmt_float: pool.intern("\"%s\": %.17g"),
             fmt_bool_true: pool.intern("\"%s\": true"),
             fmt_bool_false: pool.intern("\"%s\": false"),
             fmt_null: pool.intern("\"%s\": null"),
@@ -134,6 +132,24 @@ fn emit_harness_preamble(
     Ok(())
 }
 
+fn json_escape_name(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Emits filter check, comma separator, invocation, and JSON formatting for a
 /// single `@test` function.
 fn emit_single_test_case(
@@ -146,6 +162,7 @@ fn emit_single_test_case(
 ) -> Result<(), LlvmCodegenError> {
     let next_index = index + 1;
     let name_symbol = pool.intern(&test_func.name);
+    let json_name_symbol = pool.intern(&json_escape_name(&test_func.name));
     let callee_symbol = func_symbol(test_func);
     let return_type = program
         .types
@@ -198,6 +215,7 @@ fn emit_single_test_case(
         &return_llvm_type,
         &callee_symbol,
         &name_symbol,
+        &json_name_symbol,
         formats,
         out,
     )?;
@@ -214,6 +232,7 @@ fn emit_test_result_print(
     return_llvm_type: &str,
     callee_symbol: &str,
     name_symbol: &str,
+    json_name_symbol: &str,
     formats: &HarnessFormats,
     out: &mut String,
 ) -> Result<(), LlvmCodegenError> {
@@ -225,7 +244,7 @@ fn emit_test_result_print(
             );
             let _ = writeln!(
                 out,
-                "  %_p_{index} = call i32 (ptr, ...) @printf(ptr {}, ptr {name_symbol}, i64 %res_{index})",
+                "  %_p_{index} = call i32 (ptr, ...) @printf(ptr {}, ptr {json_name_symbol}, i64 %res_{index})",
                 formats.fmt_int
             );
         }
@@ -240,7 +259,7 @@ fn emit_test_result_print(
                 let _ = writeln!(out, "  %res_{index} = call i64 {callee_symbol}()");
                 let _ = writeln!(
                     out,
-                    "  %_p_{index} = call i32 (ptr, ...) @printf(ptr {}, ptr {name_symbol}, i64 %res_{index})",
+                    "  %_p_{index} = call i32 (ptr, ...) @printf(ptr {}, ptr {json_name_symbol}, i64 %res_{index})",
                     formats.fmt_int
                 );
             }
@@ -256,8 +275,7 @@ fn emit_test_result_print(
             let _ = writeln!(out, "  %res_{index} = call double {callee_symbol}()");
             let _ = writeln!(
                 out,
-                "  %_p_{index} = call i32 (ptr, ...) @printf(ptr {}, ptr {name_symbol}, double %res_{index})",
-                formats.fmt_float
+                "  call void @sp_test_print_json_float(ptr {name_symbol}, double %res_{index})"
             );
         }
         MirType::Bool => {
@@ -269,14 +287,14 @@ fn emit_test_result_print(
             );
             let _ = writeln!(
                 out,
-                "  %_p_{index} = call i32 (ptr, ...) @printf(ptr %bfmt_{index}, ptr {name_symbol})"
+                "  %_p_{index} = call i32 (ptr, ...) @printf(ptr %bfmt_{index}, ptr {json_name_symbol})"
             );
         }
         MirType::Void => {
             let _ = writeln!(out, "  call void {callee_symbol}()");
             let _ = writeln!(
                 out,
-                "  %_p_{index} = call i32 (ptr, ...) @printf(ptr {}, ptr {name_symbol})",
+                "  %_p_{index} = call i32 (ptr, ...) @printf(ptr {}, ptr {json_name_symbol})",
                 formats.fmt_null
             );
         }

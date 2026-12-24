@@ -400,29 +400,30 @@ fn emit_runtime_decls(out: &mut String, pool: &mut StringPool) {
     out.push_str("declare ptr @sp_string_retain(ptr)\n");
     out.push_str("declare void @sp_string_release(ptr)\n");
     out.push_str("declare ptr @sp_string_concat(ptr, ptr)\n");
-    out.push_str("declare i1 @sp_string_eq(ptr, ptr)\n");
+    out.push_str("declare zeroext i1 @sp_string_eq(ptr, ptr)\n");
     out.push_str("declare i64 @sp_string_cmp(ptr, ptr)\n");
     out.push_str("declare i64 @sp_string_size(ptr)\n");
-    out.push_str("declare i1 @sp_string_empty(ptr)\n");
-    out.push_str("declare i1 @sp_string_contains(ptr, ptr)\n");
-    out.push_str("declare i1 @sp_string_starts_with(ptr, ptr)\n");
-    out.push_str("declare i1 @sp_string_ends_with(ptr, ptr)\n");
+    out.push_str("declare zeroext i1 @sp_string_empty(ptr)\n");
+    out.push_str("declare zeroext i1 @sp_string_contains(ptr, ptr)\n");
+    out.push_str("declare zeroext i1 @sp_string_starts_with(ptr, ptr)\n");
+    out.push_str("declare zeroext i1 @sp_string_ends_with(ptr, ptr)\n");
     out.push_str("declare ptr @sp_string_upper(ptr)\n");
     out.push_str("declare ptr @sp_string_lower(ptr)\n");
-    out.push_str("declare ptr @sp_string_strip(ptr, i1, ptr)\n");
-    out.push_str("declare ptr @sp_string_slice(ptr, i64, i1, i64)\n");
-    out.push_str("declare i64 @sp_string_find(ptr, ptr, i64, i1, ptr)\n");
+    out.push_str("declare ptr @sp_string_strip(ptr, i1 zeroext, ptr)\n");
+    out.push_str("declare ptr @sp_string_slice(ptr, i64, i1 zeroext, i64)\n");
+    out.push_str("declare i64 @sp_string_find(ptr, ptr, i64, i1 zeroext, ptr)\n");
     out.push_str("declare i64 @sp_string_to_int(ptr, i64, ptr)\n");
     out.push_str("declare double @sp_string_to_float(ptr, ptr)\n");
     out.push_str("declare i8 @sp_string_to_bool(ptr, ptr)\n");
     out.push_str("declare ptr @sp_string_from_int(i64)\n");
     out.push_str("declare ptr @sp_string_from_float(double)\n");
-    out.push_str("declare ptr @sp_string_from_bool(i1)\n");
+    out.push_str("declare ptr @sp_string_from_bool(i1 zeroext)\n");
     out.push_str("declare ptr @sp_string_none()\n");
-    out.push_str("declare ptr @sp_string_split(ptr, i1, ptr)\n");
+    out.push_str("declare ptr @sp_string_split(ptr, i1 zeroext, ptr)\n");
     out.push_str("declare ptr @sp_format_repr_string(ptr)\n");
     out.push_str("declare void @sp_print_string(ptr)\n");
     out.push_str("declare void @sp_test_print_json_string(ptr, ptr)\n");
+    out.push_str("declare void @sp_test_print_json_float(ptr, double)\n");
     // `sapphire-runtime` C-ABI CoW Array, Map & TypeDesc helpers (Phase 4B).
     emit_collection_runtime_decls(out);
     // `sapphire-runtime` C-ABI std.{math, fs, os, time, utf8, testing} (Phase 4C).
@@ -447,17 +448,17 @@ fn emit_stdlib_runtime_decls(out: &mut String) {
         "declare double @sp_math_min_float(double, double)\n",
         "declare i64 @sp_math_max_int(i64, i64)\n",
         "declare double @sp_math_max_float(double, double)\n",
-        "declare i1 @sp_math_sqrt(double, ptr)\n",
-        "declare i1 @sp_math_safe_div_int(i64, i64, ptr)\n",
-        "declare i1 @sp_math_safe_div_float(double, double, ptr)\n",
-        "declare i1 @sp_math_log(double, i1, double, ptr)\n",
+        "declare zeroext i1 @sp_math_sqrt(double, ptr)\n",
+        "declare zeroext i1 @sp_math_safe_div_int(i64, i64, ptr)\n",
+        "declare zeroext i1 @sp_math_safe_div_float(double, double, ptr)\n",
+        "declare zeroext i1 @sp_math_log(double, i1 zeroext, double, ptr)\n",
         "declare double @sp_math_pow(double, double)\n",
         "declare i64 @sp_math_ceil(double)\n",
         "declare i64 @sp_math_floor(double)\n",
         "declare ptr @sp_fs_read_file(ptr)\n",
-        "declare i1 @sp_fs_write_file(ptr, ptr)\n",
-        "declare i1 @sp_fs_remove_file(ptr)\n",
-        "declare i1 @sp_fs_exists(ptr)\n",
+        "declare zeroext i1 @sp_fs_write_file(ptr, ptr)\n",
+        "declare zeroext i1 @sp_fs_remove_file(ptr)\n",
+        "declare zeroext i1 @sp_fs_exists(ptr)\n",
         "declare void @sp_os_set_args(i32, ptr)\n",
         "declare ptr @sp_os_args()\n",
         "declare ptr @sp_os_get_env(ptr)\n",
@@ -465,9 +466,9 @@ fn emit_stdlib_runtime_decls(out: &mut String) {
         "declare void @sp_os_exit(i64) noreturn\n",
         "declare double @sp_time_now()\n",
         "declare void @sp_time_sleep(double)\n",
-        "declare i1 @sp_utf8_size(ptr, ptr)\n",
-        "declare i1 @sp_utf8_offset(ptr, i64, i1, i64, ptr)\n",
-        "declare ptr @sp_utf8_sub(ptr, i64, i1, i64)\n",
+        "declare zeroext i1 @sp_utf8_size(ptr, ptr)\n",
+        "declare zeroext i1 @sp_utf8_offset(ptr, i64, i1 zeroext, i64, ptr)\n",
+        "declare ptr @sp_utf8_sub(ptr, i64, i1 zeroext, i64)\n",
         "declare void @sp_testing_fail(ptr) noreturn\n",
     ));
 }
@@ -480,32 +481,32 @@ fn emit_collection_runtime_decls(out: &mut String) {
 
 fn emit_type_desc_runtime_decls(out: &mut String) {
     out.push_str(concat!(
-        "declare i1 @sp_td_int_eq(ptr, ptr)\n",
+        "declare zeroext i1 @sp_td_int_eq(ptr, ptr)\n",
         "declare i64 @sp_td_int_hash(ptr)\n",
         "declare i64 @sp_td_int_cmp(ptr, ptr)\n",
         "declare ptr @sp_td_int_fmt(ptr)\n",
-        "declare i1 @sp_td_float_eq(ptr, ptr)\n",
+        "declare zeroext i1 @sp_td_float_eq(ptr, ptr)\n",
         "declare i64 @sp_td_float_hash(ptr)\n",
         "declare i64 @sp_td_float_cmp(ptr, ptr)\n",
         "declare ptr @sp_td_float_fmt(ptr)\n",
-        "declare i1 @sp_td_bool_eq(ptr, ptr)\n",
+        "declare zeroext i1 @sp_td_bool_eq(ptr, ptr)\n",
         "declare i64 @sp_td_bool_hash(ptr)\n",
         "declare i64 @sp_td_bool_cmp(ptr, ptr)\n",
         "declare ptr @sp_td_bool_fmt(ptr)\n",
         "declare void @sp_td_str_retain(ptr)\n",
         "declare void @sp_td_str_release(ptr)\n",
-        "declare i1 @sp_td_str_eq(ptr, ptr)\n",
+        "declare zeroext i1 @sp_td_str_eq(ptr, ptr)\n",
         "declare i64 @sp_td_str_hash(ptr)\n",
         "declare i64 @sp_td_str_cmp(ptr, ptr)\n",
         "declare ptr @sp_td_str_fmt_repr(ptr)\n",
         "declare ptr @sp_td_str_fmt_str(ptr)\n",
         "declare void @sp_td_array_retain(ptr)\n",
         "declare void @sp_td_array_release(ptr)\n",
-        "declare i1 @sp_td_array_eq(ptr, ptr)\n",
+        "declare zeroext i1 @sp_td_array_eq(ptr, ptr)\n",
         "declare ptr @sp_td_array_fmt(ptr)\n",
         "declare void @sp_td_map_retain(ptr)\n",
         "declare void @sp_td_map_release(ptr)\n",
-        "declare i1 @sp_td_map_eq(ptr, ptr)\n",
+        "declare zeroext i1 @sp_td_map_eq(ptr, ptr)\n",
         "declare ptr @sp_td_map_fmt(ptr)\n",
         "declare ptr @sp_closure_env_alloc(ptr, ptr)\n",
         "declare ptr @sp_closure_env_data(ptr)\n",
@@ -550,7 +551,7 @@ fn emit_type_desc_runtime_decls(out: &mut String) {
         "declare ptr @sp_proto_field_ptr_const(ptr, i32)\n",
         "declare ptr @sp_proto_field_ptr_mut(ptr, i32)\n",
         "declare void @sp_proto_set_field(ptr, i32, ptr)\n",
-        "declare i1 @sp_td_proto_eq(ptr, ptr)\n",
+        "declare zeroext i1 @sp_td_proto_eq(ptr, ptr)\n",
         "declare ptr @sp_td_proto_fmt(ptr)\n",
     ));
 }
@@ -558,40 +559,40 @@ fn emit_type_desc_runtime_decls(out: &mut String) {
 fn emit_array_runtime_decls(out: &mut String) {
     out.push_str(concat!(
         "declare ptr @sp_array_new(ptr, i64)\n",
-        "declare ptr @sp_array_from_raw(ptr, ptr, i64, i1)\n",
+        "declare ptr @sp_array_from_raw(ptr, ptr, i64, i1 zeroext)\n",
         "declare ptr @sp_array_retain(ptr)\n",
         "declare void @sp_array_release(ptr)\n",
         "declare void @sp_array_ensure_unique(ptr)\n",
         "declare i64 @sp_array_size(ptr)\n",
-        "declare i1 @sp_array_empty(ptr)\n",
+        "declare zeroext i1 @sp_array_empty(ptr)\n",
         "declare void @sp_array_push(ptr, ptr, ptr)\n",
-        "declare i1 @sp_array_pop(ptr, ptr)\n",
+        "declare zeroext i1 @sp_array_pop(ptr, ptr)\n",
         "declare void @sp_array_get_checked(ptr, i64, ptr)\n",
-        "declare i1 @sp_array_get_opt(ptr, i64, ptr)\n",
-        "declare i1 @sp_array_first(ptr, ptr)\n",
-        "declare i1 @sp_array_last(ptr, ptr)\n",
+        "declare zeroext i1 @sp_array_get_opt(ptr, i64, ptr)\n",
+        "declare zeroext i1 @sp_array_first(ptr, ptr)\n",
+        "declare zeroext i1 @sp_array_last(ptr, ptr)\n",
         "declare void @sp_array_set_checked(ptr, i64, ptr)\n",
         "declare ptr @sp_array_elem_ptr_const(ptr, i64)\n",
         "declare ptr @sp_array_elem_ptr_mut(ptr, i64)\n",
         "declare ptr @sp_array_get_ptr_mut(ptr, i64)\n",
         "declare void @sp_array_insert(ptr, i64, ptr, ptr)\n",
-        "declare i1 @sp_array_remove(ptr, i64, ptr)\n",
+        "declare zeroext i1 @sp_array_remove(ptr, i64, ptr)\n",
         "declare void @sp_array_clear(ptr)\n",
-        "declare i1 @sp_array_contains(ptr, ptr)\n",
+        "declare zeroext i1 @sp_array_contains(ptr, ptr)\n",
         "declare void @sp_array_swap(ptr, i64, i64)\n",
-        "declare ptr @sp_array_slice(ptr, i64, i1, i64)\n",
-        "declare ptr @sp_array_reverse(ptr, i1)\n",
-        "declare ptr @sp_array_sort(ptr, i1, i1)\n",
-        "declare ptr @sp_array_sort_by(ptr, ptr, ptr, ptr, i1, i1)\n",
+        "declare ptr @sp_array_slice(ptr, i64, i1 zeroext, i64)\n",
+        "declare ptr @sp_array_reverse(ptr, i1 zeroext)\n",
+        "declare ptr @sp_array_sort(ptr, i1 zeroext, i1 zeroext)\n",
+        "declare ptr @sp_array_sort_by(ptr, ptr, ptr, ptr, i1 zeroext, i1 zeroext)\n",
         "declare ptr @sp_array_deep_copy(ptr, ptr)\n",
-        "declare ptr @sp_array_join(ptr, i1, ptr)\n",
+        "declare ptr @sp_array_join(ptr, i1 zeroext, ptr)\n",
         "declare ptr @sp_array_format(ptr)\n",
-        "declare i1 @sp_array_eq(ptr, ptr)\n",
-        "declare i1 @sp_raw_array_contains(ptr, ptr, i64, ptr)\n",
+        "declare zeroext i1 @sp_array_eq(ptr, ptr)\n",
+        "declare zeroext i1 @sp_raw_array_contains(ptr, ptr, i64, ptr)\n",
         "declare void @sp_raw_array_swap(ptr, ptr, i64, i64, i64)\n",
         "declare void @sp_raw_array_reverse(ptr, ptr, i64)\n",
-        "declare ptr @sp_raw_array_slice(ptr, ptr, i64, i64, i1, i64)\n",
-        "declare ptr @sp_raw_array_join(ptr, ptr, i64, i1, ptr)\n",
+        "declare ptr @sp_raw_array_slice(ptr, ptr, i64, i64, i1 zeroext, i64)\n",
+        "declare ptr @sp_raw_array_join(ptr, ptr, i64, i1 zeroext, ptr)\n",
         "declare ptr @sp_raw_array_format(ptr, ptr, i64)\n",
     ));
 }
@@ -603,15 +604,15 @@ fn emit_map_runtime_decls(out: &mut String) {
         "declare void @sp_map_release(ptr)\n",
         "declare void @sp_map_ensure_unique(ptr)\n",
         "declare i64 @sp_map_size(ptr)\n",
-        "declare i1 @sp_map_empty(ptr)\n",
-        "declare i1 @sp_map_contains(ptr, ptr)\n",
-        "declare i1 @sp_map_get_opt(ptr, ptr, ptr)\n",
+        "declare zeroext i1 @sp_map_empty(ptr)\n",
+        "declare zeroext i1 @sp_map_contains(ptr, ptr)\n",
+        "declare zeroext i1 @sp_map_get_opt(ptr, ptr, ptr)\n",
         "declare void @sp_map_get_checked(ptr, ptr, ptr)\n",
         "declare ptr @sp_map_elem_ptr_mut(ptr, ptr)\n",
         "declare ptr @sp_map_get_ptr_mut(ptr, ptr)\n",
         "declare void @sp_map_insert(ptr, ptr, ptr, ptr)\n",
         "declare void @sp_map_get_or_insert(ptr, ptr, ptr, ptr)\n",
-        "declare i1 @sp_map_remove(ptr, ptr, ptr)\n",
+        "declare zeroext i1 @sp_map_remove(ptr, ptr, ptr)\n",
         "declare void @sp_map_clear(ptr)\n",
         "declare ptr @sp_map_keys(ptr)\n",
         "declare ptr @sp_map_values(ptr)\n",
@@ -621,7 +622,8 @@ fn emit_map_runtime_decls(out: &mut String) {
         "declare ptr @sp_map_entry_val_ptr_const(ptr, i64)\n",
         "declare ptr @sp_map_entry_val_ptr_mut(ptr, i64)\n",
         "declare ptr @sp_map_format(ptr)\n",
-        "declare i1 @sp_map_eq(ptr, ptr)\n",
+        "declare zeroext i1 @sp_map_eq(ptr, ptr)\n",
+        "declare ptr @sp_map_deep_copy(ptr, ptr)\n",
     ));
 }
 

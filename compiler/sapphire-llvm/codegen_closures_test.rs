@@ -308,6 +308,7 @@ fn emits_captureless_and_capturing_closures_indirect_calls_and_sort_by() {
     assert!(ir.contains("call ptr @sp_array_sort_by("));
     assert!(ir.contains("define internal i64 @sp.sort_cmp_11("));
     assert!(ir.contains("call void @sp_closure_env_release("));
-    // Captureless closure `__Env_0` (size 0) must not mark `%arg_0` `nonnull`.
-    assert!(ir.contains("define internal i64 @sp_f_0___closure_0(ptr noalias noundef %arg_0,"));
+    // Captureless closure `__Env_0` (size 0) must not mark `%arg_0` `nonnull`,
+    // and RC-shared closure environments must not be marked `noalias`.
+    assert!(ir.contains("define internal i64 @sp_f_0___closure_0(ptr noundef %arg_0,"));
 }

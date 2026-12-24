@@ -67,6 +67,7 @@ pub(super) fn format_param_signature(
     program: &MirProgram,
     type_id: TypeId,
     arg_index: usize,
+    is_closure_env: bool,
 ) -> Result<String, LlvmCodegenError> {
     let mir_type = program
         .types
@@ -75,13 +76,16 @@ pub(super) fn format_param_signature(
     if let MirType::Borrow { inner, mutable } = mir_type {
         let layout = compute_type_layout(program, *inner)?;
         let mut attrs = String::from("ptr");
+        // Closure environments are RC-shared across invocations, and borrows of
+        // interior-mutable handles (`Proto`, `SharedRef`, `Arena`, `Function`)
+        // can reach shared heap state through distinct parameters, so `noalias`
+        // is only sound when neither applies.
+        let safe_noalias = !is_closure_env && !has_interior_mutability(program, *inner);
         if *mutable {
-            // Sapphire's borrow checker and effect scanner guarantee exclusive
-            // access for every `borrow var` parameter across args and globals.
-            attrs.push_str(" noalias");
-        } else if !has_interior_mutability(program, *inner) {
-            // Immutable borrows of value/CoW types without interior mutability
-            // cannot be mutated through any alias during the call.
+            if safe_noalias {
+                attrs.push_str(" noalias");
+            }
+        } else if safe_noalias {
             attrs.push_str(" noalias readonly");
         }
         attrs.push_str(" noundef");
@@ -95,10 +99,12 @@ pub(super) fn format_param_signature(
         let _ = write!(attrs, " %arg_{arg_index}");
         return Ok(attrs);
     }
-    let param_type = llvm_ssa_type(program, type_id)?;
     if matches!(mir_type, MirType::Void) {
-        return Ok(format!("{param_type} %arg_{arg_index}"));
+        return Err(LlvmCodegenError::InvalidMirRef(format!(
+            "parameter {arg_index} cannot have Void type"
+        )));
     }
+    let param_type = llvm_ssa_type(program, type_id)?;
     Ok(format!("{param_type} noundef %arg_{arg_index}"))
 }
 
@@ -245,27 +251,30 @@ impl FunctionCodegen<'_> {
         lvalue: &Lvalue,
         flag: Option<LocalId>,
     ) -> Result<(), LlvmCodegenError> {
-        let (ptr, type_id) = self.emit_lvalue_ptr(lvalue)?;
+        let type_id = self.lvalue_type_id(lvalue)?;
         if !type_needs_drop(self.program, type_id) {
             return Ok(());
         }
         if let Some(flag_local) = flag {
-            let flag_val = self.load_ssa_from_ptr(
-                &format!("%loc_{flag_local}"),
-                self.func.locals[flag_local as usize].type_id,
-            )?;
+            let flag_decl = self.func.locals.get(flag_local as usize).ok_or_else(|| {
+                LlvmCodegenError::InvalidMirRef(format!("invalid drop flag LocalId _{flag_local}"))
+            })?;
+            let flag_val =
+                self.load_ssa_from_ptr(&format!("%loc_{flag_local}"), flag_decl.type_id)?;
             let run_label = self.next_label("drop_run");
             let done_label = self.next_label("drop_done");
             self.emit_line(format_args!(
                 "  br i1 {flag_val}, label %{run_label}, label %{done_label}"
             ));
             self.emit_line(format_args!("{run_label}:"));
-            self.emit_drop_value(&ptr, type_id)?;
+            let (ptr, drop_type_id) = self.emit_lvalue_ptr(lvalue)?;
+            self.emit_drop_value(&ptr, drop_type_id)?;
             self.emit_line(format_args!("  br label %{done_label}"));
             self.emit_line(format_args!("{done_label}:"));
             return Ok(());
         }
-        self.emit_drop_value(&ptr, type_id)
+        let (ptr, drop_type_id) = self.emit_lvalue_ptr(lvalue)?;
+        self.emit_drop_value(&ptr, drop_type_id)
     }
 
     /// Recursively emits destructor calls for `ptr: *mut T` where `T` is `type_id`.
@@ -274,7 +283,11 @@ impl FunctionCodegen<'_> {
     /// 1. Own `__del__()` (if defined)
     /// 2. Deduplicated ancestor `__del__()` hooks in reverse parent DFS order
     /// 3. Destructible fields in reverse declaration order (LIFO)
-    fn emit_drop_value(&mut self, ptr: &str, type_id: TypeId) -> Result<(), LlvmCodegenError> {
+    pub(super) fn emit_drop_value(
+        &mut self,
+        ptr: &str,
+        type_id: TypeId,
+    ) -> Result<(), LlvmCodegenError> {
         let mir_type = self
             .program
             .types
@@ -568,11 +581,10 @@ impl FunctionCodegen<'_> {
             return Ok(());
         }
         let arr_ty = llvm_mem_type(self.program, arr_type_id)?;
-        let idx_slot = self.next_temp("dfix_i");
+        let idx_slot = self.emit_entry_alloca("dfix_i", "i64", None);
         let hdr_lbl = self.next_label("dfix_hdr");
         let body_lbl = self.next_label("dfix_body");
         let done_lbl = self.next_label("dfix_done");
-        self.emit_line(format_args!("  {idx_slot} = alloca i64"));
         self.emit_line(format_args!("  store i64 {}, ptr {idx_slot}", length - 1));
         self.emit_line(format_args!("  br label %{hdr_lbl}"));
         self.emit_line(format_args!("{hdr_lbl}:"));
@@ -608,11 +620,10 @@ impl FunctionCodegen<'_> {
             return Ok(());
         }
         let arr_ty = llvm_mem_type(self.program, arr_type_id)?;
-        let idx_slot = self.next_temp("rfix_i");
+        let idx_slot = self.emit_entry_alloca("rfix_i", "i64", None);
         let hdr_lbl = self.next_label("rfix_hdr");
         let body_lbl = self.next_label("rfix_body");
         let done_lbl = self.next_label("rfix_done");
-        self.emit_line(format_args!("  {idx_slot} = alloca i64"));
         self.emit_line(format_args!("  store i64 0, ptr {idx_slot}"));
         self.emit_line(format_args!("  br label %{hdr_lbl}"));
         self.emit_line(format_args!("{hdr_lbl}:"));

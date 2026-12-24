@@ -145,6 +145,7 @@ impl FunctionCodegen<'_> {
         let tag_byte = self.next_temp("strip_tagb");
         let has_chars = self.next_temp("strip_has");
         let val_ptr = self.next_temp("strip_valp");
+        let raw_chars = self.next_temp("strip_raw");
         let chars_handle = self.next_temp("strip_chars");
         let result = self.next_temp("strip_res");
         self.emit_line(format_args!(
@@ -157,7 +158,10 @@ impl FunctionCodegen<'_> {
             "  {val_ptr} = getelementptr inbounds {{ i8, ptr }}, ptr {}, i32 0, i32 1",
             chars_opt.ssa
         ));
-        self.emit_line(format_args!("  {chars_handle} = load ptr, ptr {val_ptr}"));
+        self.emit_line(format_args!("  {raw_chars} = load ptr, ptr {val_ptr}"));
+        self.emit_line(format_args!(
+            "  {chars_handle} = select i1 {has_chars}, ptr {raw_chars}, ptr null"
+        ));
         self.emit_line(format_args!(
             "  {result} = call ptr @sp_string_strip(ptr {text_handle}, i1 {has_chars}, ptr {chars_handle})"
         ));
@@ -177,6 +181,7 @@ impl FunctionCodegen<'_> {
         let tag_byte = self.next_temp("split_tagb");
         let has_sep = self.next_temp("split_has");
         let val_ptr = self.next_temp("split_valp");
+        let raw_sep = self.next_temp("split_raw");
         let sep_handle = self.next_temp("split_sep");
         let result = self.next_temp("split_res");
         self.emit_line(format_args!(
@@ -189,7 +194,10 @@ impl FunctionCodegen<'_> {
             "  {val_ptr} = getelementptr inbounds {{ i8, ptr }}, ptr {}, i32 0, i32 1",
             sep_opt.ssa
         ));
-        self.emit_line(format_args!("  {sep_handle} = load ptr, ptr {val_ptr}"));
+        self.emit_line(format_args!("  {raw_sep} = load ptr, ptr {val_ptr}"));
+        self.emit_line(format_args!(
+            "  {sep_handle} = select i1 {has_sep}, ptr {raw_sep}, ptr null"
+        ));
         self.emit_line(format_args!(
             "  {result} = call ptr @sp_string_split(ptr {text_handle}, i1 {has_sep}, ptr {sep_handle})"
         ));
@@ -208,6 +216,7 @@ impl FunctionCodegen<'_> {
         let end_opt = self.emit_operand(&args[2])?;
         let tag_byte = self.next_temp("slice_tagb");
         let has_end = self.next_temp("slice_has");
+        let raw_end = self.next_temp("slice_raw");
         let end_val = self.next_temp("slice_end");
         let result = self.next_temp("slice_res");
         self.emit_line(format_args!(
@@ -216,8 +225,11 @@ impl FunctionCodegen<'_> {
         ));
         self.emit_line(format_args!("  {has_end} = icmp ne i8 {tag_byte}, 0"));
         self.emit_line(format_args!(
-            "  {end_val} = extractvalue {{ i8, i64 }} {}, 1",
+            "  {raw_end} = extractvalue {{ i8, i64 }} {}, 1",
             end_opt.ssa
+        ));
+        self.emit_line(format_args!(
+            "  {end_val} = select i1 {has_end}, i64 {raw_end}, i64 0"
         ));
         self.emit_line(format_args!(
             "  {result} = call ptr @sp_string_slice(ptr {text_handle}, i64 {}, i1 {has_end}, i64 {end_val})",
@@ -358,9 +370,11 @@ impl FunctionCodegen<'_> {
             MirType::Borrow { inner, .. } => *inner,
             _ => value.type_id,
         };
+        let owned_non_borrow = !is_indirect && !matches!(arg, Operand::Const { .. });
         self.emit_format_typed_into(
             &value.ssa,
             is_indirect,
+            owned_non_borrow,
             actual_type_id,
             &dest_ptr,
             dest_type_id,
@@ -371,6 +385,7 @@ impl FunctionCodegen<'_> {
         &mut self,
         ssa: &str,
         is_indirect: bool,
+        owned_non_borrow: bool,
         type_id: TypeId,
         dest_ptr: &str,
         dest_type_id: TypeId,
@@ -378,14 +393,39 @@ impl FunctionCodegen<'_> {
         let mir_type = self.mir_type(type_id)?.clone();
         let (arg_type, callee) = match mir_type {
             MirType::Optional { inner } => {
-                return self.emit_format_optional_into(ssa, type_id, inner, dest_ptr, dest_type_id);
+                let opt_ptr = if is_indirect {
+                    ssa.to_string()
+                } else {
+                    let opt_mem = llvm_mem_type(self.program, type_id)?;
+                    let slot = self.emit_entry_alloca("fmt_opt_spill", &opt_mem, None);
+                    self.store_ssa_to_ptr(ssa, &slot, type_id)?;
+                    slot
+                };
+                self.emit_format_optional_into(&opt_ptr, type_id, inner, dest_ptr, dest_type_id)?;
+                if owned_non_borrow && crate::codegen::drops::type_needs_drop(self.program, type_id)
+                {
+                    self.emit_drop_value(&opt_ptr, type_id)?;
+                }
+                return Ok(());
             }
             MirType::FixedArray { elem, length } => {
+                let arr_ptr = if is_indirect {
+                    ssa.to_string()
+                } else {
+                    let arr_mem = llvm_mem_type(self.program, type_id)?;
+                    let slot = self.emit_entry_alloca("fmt_fix_spill", &arr_mem, None);
+                    self.store_ssa_to_ptr(ssa, &slot, type_id)?;
+                    slot
+                };
                 let type_desc = self.type_descs.intern(self.program, elem, self.pool)?;
                 let formatted = self.next_temp("fmt_fix");
                 self.emit_line(format_args!(
-                    "  {formatted} = call ptr @sp_raw_array_format(ptr {type_desc}, ptr {ssa}, i64 {length})"
+                    "  {formatted} = call ptr @sp_raw_array_format(ptr {type_desc}, ptr {arr_ptr}, i64 {length})"
                 ));
+                if owned_non_borrow && crate::codegen::drops::type_needs_drop(self.program, type_id)
+                {
+                    self.emit_drop_value(&arr_ptr, type_id)?;
+                }
                 return self.store_ssa_to_ptr(&formatted, dest_ptr, dest_type_id);
             }
             MirType::Int => ("i64", "@sp_string_from_int"),
@@ -423,6 +463,12 @@ impl FunctionCodegen<'_> {
         self.emit_line(format_args!(
             "  {formatted} = call ptr {callee}({arg_type} {value})"
         ));
+        if owned_non_borrow && crate::codegen::drops::type_needs_drop(self.program, type_id) {
+            let spill_ty = llvm_mem_type(self.program, type_id)?;
+            let slot = self.emit_entry_alloca("fmt_drop", &spill_ty, None);
+            self.store_ssa_to_ptr(&value, &slot, type_id)?;
+            self.emit_drop_value(&slot, type_id)?;
+        }
         self.store_ssa_to_ptr(&formatted, dest_ptr, dest_type_id)
     }
 
@@ -456,7 +502,7 @@ impl FunctionCodegen<'_> {
         self.emit_line(format_args!(
             "  {val_ptr} = getelementptr inbounds {opt_llvm_type}, ptr {opt_ptr}, i32 0, i32 1"
         ));
-        self.emit_format_typed_into(&val_ptr, true, inner_type_id, dest_ptr, dest_type_id)?;
+        self.emit_format_typed_into(&val_ptr, true, false, inner_type_id, dest_ptr, dest_type_id)?;
         self.emit_line(format_args!("  br label %{done_label}"));
 
         self.emit_line(format_args!("{none_label}:"));

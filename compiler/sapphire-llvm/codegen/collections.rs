@@ -26,7 +26,7 @@ impl FunctionCodegen<'_> {
     }
 
     /// Loads the `*mut SpArrayHeader` or `*mut SpMapHeader` handle from a borrowed slot.
-    fn load_collection_handle(
+    pub(super) fn load_collection_handle(
         &mut self,
         operand: &Operand,
     ) -> Result<(String, TypeId), LlvmCodegenError> {
@@ -36,15 +36,14 @@ impl FunctionCodegen<'_> {
         Ok((handle, inner_id))
     }
 
-    /// Spills an arbitrary MIR operand value onto a stack slot and returns `(ptr, type_id)`.
+    /// Spills an arbitrary MIR operand value onto an entry-block stack slot and returns `(ptr, type_id)`.
     pub(super) fn spill_operand_to_stack(
         &mut self,
         operand: &Operand,
     ) -> Result<(String, TypeId), LlvmCodegenError> {
         let value = self.emit_operand(operand)?;
         let mem_type = llvm_mem_type(self.program, value.type_id)?;
-        let slot = self.next_temp("cspill");
-        self.emit_line(format_args!("  {slot} = alloca {mem_type}"));
+        let slot = self.emit_entry_alloca("cspill", &mem_type, None);
         self.store_ssa_to_ptr(&value.ssa, &slot, value.type_id)?;
         Ok((slot, value.type_id))
     }
@@ -156,13 +155,13 @@ impl FunctionCodegen<'_> {
         } else {
             let elem_ty = llvm_mem_type(self.program, elem)?;
             let count = args.len();
-            let buf = self.next_temp("arr_buf");
-            self.emit_line(format_args!("  {buf} = alloca [{count} x {elem_ty}]"));
+            let buf_ty = format!("[{count} x {elem_ty}]");
+            let buf = self.emit_entry_alloca("arr_buf", &buf_ty, None);
             for (idx, arg) in args.iter().enumerate() {
                 let val = self.emit_operand(arg)?;
                 let slot = self.next_temp("arr_el");
                 self.emit_line(format_args!(
-                    "  {slot} = getelementptr inbounds [{count} x {elem_ty}], ptr {buf}, i64 0, i64 {idx}"
+                    "  {slot} = getelementptr inbounds {buf_ty}, ptr {buf}, i64 0, i64 {idx}"
                 ));
                 self.store_ssa_to_ptr(&val.ssa, &slot, elem)?;
             }
@@ -233,6 +232,9 @@ impl FunctionCodegen<'_> {
         let ok = self.next_temp("pop_ok");
         let tag_byte = self.next_temp("pop_tagb");
         self.emit_line(format_args!(
+            "  store {opt_ty} zeroinitializer, ptr {dest_ptr}"
+        ));
+        self.emit_line(format_args!(
             "  {payload_ptr} = getelementptr inbounds {opt_ty}, ptr {dest_ptr}, i32 0, i32 1"
         ));
         self.emit_line(format_args!(
@@ -273,6 +275,9 @@ impl FunctionCodegen<'_> {
         let payload_ptr = self.next_temp("aget_valp");
         let tag_ptr = self.next_temp("aget_tagp");
         self.emit_line(format_args!(
+            "  store {opt_ty} zeroinitializer, ptr {dest_ptr}"
+        ));
+        self.emit_line(format_args!(
             "  {payload_ptr} = getelementptr inbounds {opt_ty}, ptr {dest_ptr}, i32 0, i32 1"
         ));
         self.emit_line(format_args!(
@@ -302,9 +307,13 @@ impl FunctionCodegen<'_> {
                 "  {elem_ptr} = getelementptr inbounds {arr_ty}, ptr {recv_ptr}, i64 0, i64 {}",
                 idx.ssa
             ));
-            self.emit_rc_retain_value(&elem_ptr, elem)?;
-            let loaded = self.load_ssa_from_ptr(&elem_ptr, elem)?;
-            self.store_ssa_to_ptr(&loaded, &payload_ptr, elem)?;
+            if crate::type_desc::type_needs_deep_explicit_copy(self.program, elem) {
+                self.emit_explicit_copy_ptr(&elem_ptr, &payload_ptr, elem)?;
+            } else {
+                self.emit_rc_retain_value(&elem_ptr, elem)?;
+                let loaded = self.load_ssa_from_ptr(&elem_ptr, elem)?;
+                self.store_ssa_to_ptr(&loaded, &payload_ptr, elem)?;
+            }
             self.emit_line(format_args!("  store i8 1, ptr {tag_ptr}"));
             self.emit_line(format_args!("  br label %{done_lbl}"));
             self.emit_line(format_args!("{miss_lbl}:"));
@@ -339,6 +348,9 @@ impl FunctionCodegen<'_> {
         let payload_ptr = self.next_temp("afl_valp");
         let tag_ptr = self.next_temp("afl_tagp");
         self.emit_line(format_args!(
+            "  store {opt_ty} zeroinitializer, ptr {dest_ptr}"
+        ));
+        self.emit_line(format_args!(
             "  {payload_ptr} = getelementptr inbounds {opt_ty}, ptr {dest_ptr}, i32 0, i32 1"
         ));
         self.emit_line(format_args!(
@@ -355,9 +367,13 @@ impl FunctionCodegen<'_> {
             self.emit_line(format_args!(
                 "  {elem_ptr} = getelementptr inbounds {arr_ty}, ptr {recv_ptr}, i64 0, i64 {idx}"
             ));
-            self.emit_rc_retain_value(&elem_ptr, elem)?;
-            let loaded = self.load_ssa_from_ptr(&elem_ptr, elem)?;
-            self.store_ssa_to_ptr(&loaded, &payload_ptr, elem)?;
+            if crate::type_desc::type_needs_deep_explicit_copy(self.program, elem) {
+                self.emit_explicit_copy_ptr(&elem_ptr, &payload_ptr, elem)?;
+            } else {
+                self.emit_rc_retain_value(&elem_ptr, elem)?;
+                let loaded = self.load_ssa_from_ptr(&elem_ptr, elem)?;
+                self.store_ssa_to_ptr(&loaded, &payload_ptr, elem)?;
+            }
             self.emit_line(format_args!("  store i8 1, ptr {tag_ptr}"));
             return Ok(());
         }
@@ -498,6 +514,9 @@ impl FunctionCodegen<'_> {
         let ok = self.next_temp("arem_ok");
         let tag_byte = self.next_temp("arem_tagb");
         self.emit_line(format_args!(
+            "  store {opt_ty} zeroinitializer, ptr {dest_ptr}"
+        ));
+        self.emit_line(format_args!(
             "  {payload_ptr} = getelementptr inbounds {opt_ty}, ptr {dest_ptr}, i32 0, i32 1"
         ));
         self.emit_line(format_args!(
@@ -571,6 +590,7 @@ impl FunctionCodegen<'_> {
         let end_opt = self.emit_operand(&args[2])?;
         let tag_byte = self.next_temp("aslice_tb");
         let has_end = self.next_temp("aslice_has");
+        let raw_end = self.next_temp("aslice_raw");
         let end_val = self.next_temp("aslice_end");
         let res = self.next_temp("aslice_res");
         self.emit_line(format_args!(
@@ -579,8 +599,11 @@ impl FunctionCodegen<'_> {
         ));
         self.emit_line(format_args!("  {has_end} = icmp ne i8 {tag_byte}, 0"));
         self.emit_line(format_args!(
-            "  {end_val} = extractvalue {{ i8, i64 }} {}, 1",
+            "  {raw_end} = extractvalue {{ i8, i64 }} {}, 1",
             end_opt.ssa
+        ));
+        self.emit_line(format_args!(
+            "  {end_val} = select i1 {has_end}, i64 {raw_end}, i64 0"
         ));
         if let MirType::FixedArray { elem, length } = *self.mir_type(recv_id)? {
             let type_desc = self.type_descs.intern(self.program, elem, self.pool)?;
@@ -613,6 +636,7 @@ impl FunctionCodegen<'_> {
             let ip_lbl = self.next_label("frev_ip");
             let cp_lbl = self.next_label("frev_cp");
             let done_lbl = self.next_label("frev_done");
+            let needs_deep = crate::type_desc::type_needs_deep_explicit_copy(self.program, elem);
             self.emit_line(format_args!(
                 "  br i1 {}, label %{ip_lbl}, label %{cp_lbl}",
                 in_place.ssa
@@ -621,14 +645,22 @@ impl FunctionCodegen<'_> {
             self.emit_line(format_args!(
                 "  call void @sp_raw_array_reverse(ptr {type_desc}, ptr {arr_slot}, i64 {length})"
             ));
-            self.emit_rc_retain_value(&arr_slot, recv_id)?;
-            let rev_val = self.load_ssa_from_ptr(&arr_slot, recv_id)?;
-            self.store_ssa_to_ptr(&rev_val, &dest_ptr, dest_type_id)?;
+            if needs_deep {
+                self.emit_explicit_copy_ptr(&arr_slot, &dest_ptr, recv_id)?;
+            } else {
+                self.emit_rc_retain_value(&arr_slot, recv_id)?;
+                let rev_val = self.load_ssa_from_ptr(&arr_slot, recv_id)?;
+                self.store_ssa_to_ptr(&rev_val, &dest_ptr, dest_type_id)?;
+            }
             self.emit_line(format_args!("  br label %{done_lbl}"));
             self.emit_line(format_args!("{cp_lbl}:"));
-            self.emit_rc_retain_value(&arr_slot, recv_id)?;
-            let orig_val = self.load_ssa_from_ptr(&arr_slot, recv_id)?;
-            self.store_ssa_to_ptr(&orig_val, &dest_ptr, dest_type_id)?;
+            if needs_deep {
+                self.emit_explicit_copy_ptr(&arr_slot, &dest_ptr, recv_id)?;
+            } else {
+                self.emit_rc_retain_value(&arr_slot, recv_id)?;
+                let orig_val = self.load_ssa_from_ptr(&arr_slot, recv_id)?;
+                self.store_ssa_to_ptr(&orig_val, &dest_ptr, dest_type_id)?;
+            }
             self.emit_line(format_args!(
                 "  call void @sp_raw_array_reverse(ptr {type_desc}, ptr {dest_ptr}, i64 {length})"
             ));
@@ -664,6 +696,7 @@ impl FunctionCodegen<'_> {
         let tag_byte = self.next_temp("ajoin_tb");
         let has_sep = self.next_temp("ajoin_has");
         let sep_valp = self.next_temp("ajoin_vp");
+        let raw_sep = self.next_temp("ajoin_raw");
         let sep_handle = self.next_temp("ajoin_sep");
         let res = self.next_temp("ajoin_res");
         self.emit_line(format_args!(
@@ -676,7 +709,10 @@ impl FunctionCodegen<'_> {
             "  {sep_valp} = getelementptr inbounds {{ i8, ptr }}, ptr {}, i32 0, i32 1",
             sep_opt_ptr.ssa
         ));
-        self.emit_line(format_args!("  {sep_handle} = load ptr, ptr {sep_valp}"));
+        self.emit_line(format_args!("  {raw_sep} = load ptr, ptr {sep_valp}"));
+        self.emit_line(format_args!(
+            "  {sep_handle} = select i1 {has_sep}, ptr {raw_sep}, ptr null"
+        ));
         if let MirType::FixedArray { elem, length } = *self.mir_type(recv_id)? {
             let type_desc = self.type_descs.intern(self.program, elem, self.pool)?;
             self.emit_line(format_args!(
@@ -699,267 +735,6 @@ impl FunctionCodegen<'_> {
         let res = self.next_temp("aeq");
         self.emit_line(format_args!(
             "  {res} = call i1 @sp_array_eq(ptr {lhs}, ptr {rhs})"
-        ));
-        let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
-        self.store_ssa_to_ptr(&res, &dest_ptr, dest_type_id)
-    }
-
-    // ---- Map intrinsics -----------------------------------------------------
-
-    fn emit_map_init(&mut self, args: &[Operand], dest: &Lvalue) -> Result<(), LlvmCodegenError> {
-        let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
-        let MirType::Map { key, value } = *self.mir_type(dest_type_id)? else {
-            return Err(LlvmCodegenError::InvalidMirRef(
-                "Map.init destination must be Map<K, V>".to_string(),
-            ));
-        };
-        let key_desc = self.type_descs.intern(self.program, key, self.pool)?;
-        let val_desc = self.type_descs.intern(self.program, value, self.pool)?;
-        let pair_count = args.len() / 2;
-        let handle = self.next_temp("map_init");
-        self.emit_line(format_args!(
-            "  {handle} = call ptr @sp_map_new(ptr {key_desc}, ptr {val_desc}, i64 {pair_count})"
-        ));
-        self.store_ssa_to_ptr(&handle, &dest_ptr, dest_type_id)?;
-        for pair in args.as_chunks::<2>().0 {
-            let (k_ptr, _) = self.spill_operand_to_stack(&pair[0])?;
-            let (v_ptr, _) = self.spill_operand_to_stack(&pair[1])?;
-            self.emit_line(format_args!(
-                "  call void @sp_map_insert(ptr {dest_ptr}, ptr {k_ptr}, ptr {v_ptr}, ptr null)"
-            ));
-        }
-        Ok(())
-    }
-
-    fn emit_map_query(
-        &mut self,
-        symbol: &str,
-        ret_ty: &str,
-        args: &[Operand],
-        dest: &Lvalue,
-    ) -> Result<(), LlvmCodegenError> {
-        let (handle, _) = self.load_collection_handle(&args[0])?;
-        let res = self.next_temp("mq");
-        self.emit_line(format_args!(
-            "  {res} = call {ret_ty} {symbol}(ptr {handle})"
-        ));
-        let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
-        self.store_ssa_to_ptr(&res, &dest_ptr, dest_type_id)
-    }
-
-    fn emit_map_contains(
-        &mut self,
-        args: &[Operand],
-        dest: &Lvalue,
-    ) -> Result<(), LlvmCodegenError> {
-        let (handle, _) = self.load_collection_handle(&args[0])?;
-        let (key_ptr, _) = self.emit_borrowed_collection_ptr(&args[1])?;
-        let res = self.next_temp("mcont");
-        self.emit_line(format_args!(
-            "  {res} = call i1 @sp_map_contains(ptr {handle}, ptr {key_ptr})"
-        ));
-        let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
-        self.store_ssa_to_ptr(&res, &dest_ptr, dest_type_id)
-    }
-
-    fn emit_map_get_opt(
-        &mut self,
-        args: &[Operand],
-        dest: &Lvalue,
-    ) -> Result<(), LlvmCodegenError> {
-        let (handle, _) = self.load_collection_handle(&args[0])?;
-        let (key_ptr, _) = self.emit_borrowed_collection_ptr(&args[1])?;
-        let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
-        let opt_ty = llvm_mem_type(self.program, dest_type_id)?;
-        let payload_ptr = self.next_temp("mget_vp");
-        let tag_ptr = self.next_temp("mget_tp");
-        let ok = self.next_temp("mget_ok");
-        let tag_byte = self.next_temp("mget_tb");
-        self.emit_line(format_args!(
-            "  {payload_ptr} = getelementptr inbounds {opt_ty}, ptr {dest_ptr}, i32 0, i32 1"
-        ));
-        self.emit_line(format_args!(
-            "  {ok} = call i1 @sp_map_get_opt(ptr {handle}, ptr {key_ptr}, ptr {payload_ptr})"
-        ));
-        self.emit_line(format_args!("  {tag_byte} = zext i1 {ok} to i8"));
-        self.emit_line(format_args!(
-            "  {tag_ptr} = getelementptr inbounds {opt_ty}, ptr {dest_ptr}, i32 0, i32 0"
-        ));
-        self.emit_line(format_args!("  store i8 {tag_byte}, ptr {tag_ptr}"));
-        Ok(())
-    }
-
-    fn emit_map_get_checked(
-        &mut self,
-        args: &[Operand],
-        dest: &Lvalue,
-    ) -> Result<(), LlvmCodegenError> {
-        let (handle, _) = self.load_collection_handle(&args[0])?;
-        let (key_ptr, _) = self.emit_borrowed_collection_ptr(&args[1])?;
-        let (dest_ptr, _) = self.emit_lvalue_ptr(dest)?;
-        self.emit_line(format_args!(
-            "  call void @sp_map_get_checked(ptr {handle}, ptr {key_ptr}, ptr {dest_ptr})"
-        ));
-        Ok(())
-    }
-
-    fn emit_map_elem_ptr_mut(
-        &mut self,
-        args: &[Operand],
-        dest: &Lvalue,
-    ) -> Result<(), LlvmCodegenError> {
-        let (map_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let (key_ptr, _) = self.emit_borrowed_collection_ptr(&args[1])?;
-        let res = self.next_temp("mep");
-        self.emit_line(format_args!(
-            "  {res} = call ptr @sp_map_elem_ptr_mut(ptr {map_slot}, ptr {key_ptr})"
-        ));
-        let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
-        self.store_ssa_to_ptr(&res, &dest_ptr, dest_type_id)
-    }
-
-    fn emit_map_get_ptr_mut(
-        &mut self,
-        args: &[Operand],
-        dest: &Lvalue,
-    ) -> Result<(), LlvmCodegenError> {
-        let (map_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let (key_ptr, _) = self.emit_borrowed_collection_ptr(&args[1])?;
-        let raw_ptr = self.next_temp("mgpm");
-        self.emit_line(format_args!(
-            "  {raw_ptr} = call ptr @sp_map_get_ptr_mut(ptr {map_slot}, ptr {key_ptr})"
-        ));
-        self.store_nullable_ptr_as_optional(&raw_ptr, dest)
-    }
-
-    fn emit_map_insert(
-        &mut self,
-        symbol: &str,
-        args: &[Operand],
-        dest: &Lvalue,
-    ) -> Result<(), LlvmCodegenError> {
-        let (map_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let (key_ptr, _) = self.spill_operand_to_stack(&args[1])?;
-        let (val_ptr, _) = self.spill_operand_to_stack(&args[2])?;
-        let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
-        let out_arg = if self.is_void(dest_type_id) {
-            "null"
-        } else {
-            dest_ptr.as_str()
-        };
-        self.emit_line(format_args!(
-            "  call void {symbol}(ptr {map_slot}, ptr {key_ptr}, ptr {val_ptr}, ptr {out_arg})"
-        ));
-        Ok(())
-    }
-
-    fn emit_map_remove(&mut self, args: &[Operand], dest: &Lvalue) -> Result<(), LlvmCodegenError> {
-        let (map_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let (key_ptr, _) = self.emit_borrowed_collection_ptr(&args[1])?;
-        let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
-        let opt_ty = llvm_mem_type(self.program, dest_type_id)?;
-        let payload_ptr = self.next_temp("mrem_vp");
-        let tag_ptr = self.next_temp("mrem_tp");
-        let ok = self.next_temp("mrem_ok");
-        let tag_byte = self.next_temp("mrem_tb");
-        self.emit_line(format_args!(
-            "  {payload_ptr} = getelementptr inbounds {opt_ty}, ptr {dest_ptr}, i32 0, i32 1"
-        ));
-        self.emit_line(format_args!(
-            "  {ok} = call i1 @sp_map_remove(ptr {map_slot}, ptr {key_ptr}, ptr {payload_ptr})"
-        ));
-        self.emit_line(format_args!("  {tag_byte} = zext i1 {ok} to i8"));
-        self.emit_line(format_args!(
-            "  {tag_ptr} = getelementptr inbounds {opt_ty}, ptr {dest_ptr}, i32 0, i32 0"
-        ));
-        self.emit_line(format_args!("  store i8 {tag_byte}, ptr {tag_ptr}"));
-        Ok(())
-    }
-
-    fn emit_map_clear(&mut self, args: &[Operand]) -> Result<(), LlvmCodegenError> {
-        let (map_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
-        self.emit_line(format_args!("  call void @sp_map_clear(ptr {map_slot})"));
-        Ok(())
-    }
-
-    fn emit_map_ensure_unique(&mut self, args: &[Operand]) -> Result<(), LlvmCodegenError> {
-        let (map_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
-        self.emit_line(format_args!(
-            "  call void @sp_map_ensure_unique(ptr {map_slot})"
-        ));
-        Ok(())
-    }
-
-    fn emit_map_iter_next_index(
-        &mut self,
-        args: &[Operand],
-        dest: &Lvalue,
-    ) -> Result<(), LlvmCodegenError> {
-        let (handle, _) = self.load_collection_handle(&args[0])?;
-        let start = self.emit_operand(&args[1])?;
-        let res = self.next_temp("midx");
-        self.emit_line(format_args!(
-            "  {res} = call i64 @sp_map_iter_next_index(ptr {handle}, i64 {})",
-            start.ssa
-        ));
-        let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
-        self.store_ssa_to_ptr(&res, &dest_ptr, dest_type_id)
-    }
-
-    fn emit_map_entry_read(
-        &mut self,
-        symbol: &str,
-        args: &[Operand],
-        dest: &Lvalue,
-    ) -> Result<(), LlvmCodegenError> {
-        let (handle, _) = self.load_collection_handle(&args[0])?;
-        let idx = self.emit_operand(&args[1])?;
-        let (dest_ptr, _) = self.emit_lvalue_ptr(dest)?;
-        self.emit_line(format_args!(
-            "  call void {symbol}(ptr {handle}, i64 {}, ptr {dest_ptr})",
-            idx.ssa
-        ));
-        Ok(())
-    }
-
-    fn emit_map_entry_val_ptr_const(
-        &mut self,
-        args: &[Operand],
-        dest: &Lvalue,
-    ) -> Result<(), LlvmCodegenError> {
-        let (map_hdr, _) = self.load_collection_handle(&args[0])?;
-        let idx = self.emit_operand(&args[1])?;
-        let res = self.next_temp("mevpc");
-        self.emit_line(format_args!(
-            "  {res} = call ptr @sp_map_entry_val_ptr_const(ptr {map_hdr}, i64 {})",
-            idx.ssa
-        ));
-        let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
-        self.store_ssa_to_ptr(&res, &dest_ptr, dest_type_id)
-    }
-
-    fn emit_map_entry_val_ptr_mut(
-        &mut self,
-        args: &[Operand],
-        dest: &Lvalue,
-    ) -> Result<(), LlvmCodegenError> {
-        let (map_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let idx = self.emit_operand(&args[1])?;
-        let res = self.next_temp("mevp");
-        self.emit_line(format_args!(
-            "  {res} = call ptr @sp_map_entry_val_ptr_mut(ptr {map_slot}, i64 {})",
-            idx.ssa
-        ));
-        let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
-        self.store_ssa_to_ptr(&res, &dest_ptr, dest_type_id)
-    }
-
-    fn emit_map_eq(&mut self, args: &[Operand], dest: &Lvalue) -> Result<(), LlvmCodegenError> {
-        let (lhs, _) = self.load_collection_handle(&args[0])?;
-        let (rhs, _) = self.load_collection_handle(&args[1])?;
-        let res = self.next_temp("meq");
-        self.emit_line(format_args!(
-            "  {res} = call i1 @sp_map_eq(ptr {lhs}, ptr {rhs})"
         ));
         let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
         self.store_ssa_to_ptr(&res, &dest_ptr, dest_type_id)

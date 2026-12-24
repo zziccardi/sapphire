@@ -270,7 +270,6 @@
     "sapphire/semantics/nll_unwrap_visitor.py:NllUnwrapMixin._register_unwrap_binding_freeze",
     "sapphire/semantics/ownership_checker.py:OwnershipCheckerMixin._check_return_ownership_transfer",
     "sapphire/semantics/ownership_checker.py:OwnershipCheckerMixin._merge_arena_states",
-    "sapphire/semantics/reentrancy_checker.py:_check_arg_reentrancy",
     "sapphire/semantics/reentrancy_checker.py:_check_receiver_reentrancy",
     "sapphire/semantics/stmt_visitor.py:StmtVisitorMixin.visit_AssignmentNode",
     "sapphire/semantics/stmt_visitor.py:StmtVisitorMixin.visit_ReturnNode",

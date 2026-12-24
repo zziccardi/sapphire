@@ -157,20 +157,22 @@ def _check_arg_reentrancy(
   if root not in checker.module_var_globals:
     return
   root_sym = checker.symbol_table.lookup(root)
-  if not (
-    isinstance(root_sym, VariableSymbol)
-    and ArenaChecker.is_reference_type(root_sym.symbol_type)
-  ):
+  if not isinstance(root_sym, VariableSymbol):
     return
 
-  param_idx = idx
-  if arg.name and expected_param_names and arg.name in expected_param_names:
-    param_idx = expected_param_names.index(arg.name)
-  is_mut_param = (
-    bool(expected_mutabilities[param_idx])
-    if param_idx < len(expected_mutabilities)
-    else False
+  param_idx = (
+    expected_param_names.index(arg.name)
+    if arg.name and expected_param_names and arg.name in expected_param_names
+    else idx
   )
+  is_mut_param = param_idx < len(expected_mutabilities) and bool(
+    expected_mutabilities[param_idx]
+  )
+  # Primitives passed by value cannot alias; `var` params borrow the global.
+  if not is_mut_param and not ArenaChecker.is_reference_type(
+    root_sym.symbol_type
+  ):
+    return
 
   if root in checker.exported_var_globals:
     _emit_global_alias_error(

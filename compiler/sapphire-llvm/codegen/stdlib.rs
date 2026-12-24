@@ -109,15 +109,20 @@ impl FunctionCodegen<'_> {
         let val = self.emit_operand(operand)?;
         let tag = self.next_temp("opt_t");
         let has = self.next_temp("opt_h");
+        let raw_payload = self.next_temp("opt_raw");
         let payload = self.next_temp("opt_v");
+        let zero = if llvm_elem == "double" { "0.0" } else { "0" };
         self.emit_line(format_args!(
             "  {tag} = extractvalue {{ i8, {llvm_elem} }} {}, 0",
             val.ssa
         ));
         self.emit_line(format_args!("  {has} = icmp ne i8 {tag}, 0"));
         self.emit_line(format_args!(
-            "  {payload} = extractvalue {{ i8, {llvm_elem} }} {}, 1",
+            "  {raw_payload} = extractvalue {{ i8, {llvm_elem} }} {}, 1",
             val.ssa
+        ));
+        self.emit_line(format_args!(
+            "  {payload} = select i1 {has}, {llvm_elem} {raw_payload}, {llvm_elem} {zero}"
         ));
         Ok((has, payload))
     }
@@ -162,9 +167,8 @@ impl FunctionCodegen<'_> {
                 } else {
                     ("@sp_math_safe_div_int", "i64")
                 };
-                let out_slot = self.next_temp("sdiv_out");
+                let out_slot = self.emit_entry_alloca("sdiv_out", ty, None);
                 let ok = self.next_temp("sdiv_ok");
-                self.emit_line(format_args!("  {out_slot} = alloca {ty}"));
                 self.emit_line(format_args!("  store {ty} zeroinitializer, ptr {out_slot}"));
                 self.emit_line(format_args!(
                     "  {ok} = call i1 {callee}({ty} {}, {ty} {}, ptr {out_slot})",
@@ -195,9 +199,8 @@ impl FunctionCodegen<'_> {
                         "StdMath.sqrt destination must be Optional<float>".to_string(),
                     ));
                 };
-                let out_slot = self.next_temp("sqrt_out");
+                let out_slot = self.emit_entry_alloca("sqrt_out", "double", None);
                 let ok = self.next_temp("sqrt_ok");
-                self.emit_line(format_args!("  {out_slot} = alloca double"));
                 self.emit_line(format_args!("  store double 0.0, ptr {out_slot}"));
                 self.emit_line(format_args!(
                     "  {ok} = call i1 @sp_math_sqrt(double {}, ptr {out_slot})",
@@ -214,9 +217,8 @@ impl FunctionCodegen<'_> {
                         "StdMath.log destination must be Optional<float>".to_string(),
                     ));
                 };
-                let out_slot = self.next_temp("log_out");
+                let out_slot = self.emit_entry_alloca("log_out", "double", None);
                 let ok = self.next_temp("log_ok");
-                self.emit_line(format_args!("  {out_slot} = alloca double"));
                 self.emit_line(format_args!("  store double 0.0, ptr {out_slot}"));
                 self.emit_line(format_args!(
                     "  {ok} = call i1 @sp_math_log(double {}, i1 {has_base}, double {base_val}, ptr {out_slot})",
@@ -370,9 +372,8 @@ impl FunctionCodegen<'_> {
                         "StdUtf8.size destination must be Optional<int>".to_string(),
                     ));
                 };
-                let out_slot = self.next_temp("u8sz_out");
+                let out_slot = self.emit_entry_alloca("u8sz_out", "i64", None);
                 let ok = self.next_temp("u8sz_ok");
-                self.emit_line(format_args!("  {out_slot} = alloca i64"));
                 self.emit_line(format_args!("  store i64 0, ptr {out_slot}"));
                 self.emit_line(format_args!(
                     "  {ok} = call i1 @sp_utf8_size(ptr {text}, ptr {out_slot})"
@@ -389,9 +390,8 @@ impl FunctionCodegen<'_> {
                         "StdUtf8.offset destination must be Optional<int>".to_string(),
                     ));
                 };
-                let out_slot = self.next_temp("u8off_out");
+                let out_slot = self.emit_entry_alloca("u8off_out", "i64", None);
                 let ok = self.next_temp("u8off_ok");
-                self.emit_line(format_args!("  {out_slot} = alloca i64"));
                 self.emit_line(format_args!("  store i64 0, ptr {out_slot}"));
                 self.emit_line(format_args!(
                     "  {ok} = call i1 @sp_utf8_offset(ptr {text}, i64 {}, i1 {has_i}, i64 {i_val}, ptr {out_slot})",

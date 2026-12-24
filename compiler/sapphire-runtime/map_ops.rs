@@ -234,3 +234,46 @@ pub unsafe extern "C" fn sp_map_eq(a: *const SpMapHeader, b: *const SpMapHeader)
         true
     }
 }
+
+/// Allocates a new `SpMap` by copying/retaining keys and invoking `val_copy_fn(src_val, dst_val)`
+/// per live entry.
+///
+/// # Safety
+/// `src` must point to a live `SpMapHeader` and `val_copy_fn` must initialize `dst_val`.
+#[no_mangle]
+pub unsafe extern "C" fn sp_map_deep_copy(
+    src: *const SpMapHeader,
+    val_copy_fn: crate::array_ops::SpCopyElemFn,
+) -> *mut SpMapHeader {
+    assert!(!src.is_null(), "sp_map_deep_copy: null map");
+    // SAFETY: `src` is a live `SpMapHeader` with valid descriptors.
+    unsafe {
+        let hdr = &*src;
+        let key_desc = &*hdr.key_desc;
+        let val_desc = &*hdr.val_desc;
+        let key_size = key_desc.stride();
+        let val_size = val_desc.stride();
+        let mut dst = crate::map::sp_map_new(hdr.key_desc, hdr.val_desc, hdr.live_len);
+        let mut key_buf = vec![0_u8; key_size];
+        let mut val_buf = vec![0_u8; val_size];
+        for idx in 0..u64_to_usize(hdr.entries_used) {
+            if *hdr.entries_alive.add(idx) == 0 {
+                continue;
+            }
+            let k_dst = if key_size > 0 {
+                key_buf.as_mut_ptr()
+            } else {
+                crate::type_desc::dangling_aligned(key_desc.align())
+            };
+            let v_dst = if val_size > 0 {
+                val_buf.as_mut_ptr()
+            } else {
+                crate::type_desc::dangling_aligned(val_desc.align())
+            };
+            copy_and_retain(key_desc, entry_key_const(hdr, idx), k_dst);
+            val_copy_fn(entry_val_const(hdr, idx), v_dst);
+            crate::map::sp_map_insert(&raw mut dst, k_dst, v_dst, ptr::null_mut());
+        }
+        dst
+    }
+}
