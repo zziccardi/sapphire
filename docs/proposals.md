@@ -9,51 +9,74 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 
 ## Summary of verdicts
 
-| Proposal | Status | Target phase |
-| :--- | :--- | :--- |
-| [Generic trait bounds](#generic-trait-bounds) | Approved (needs RFC) | Post-0.1 |
-| [Generic trait methods](#generic-trait-methods) | Deferred (needs RFC) | Post-0.1 |
-| [Concrete `impl` specialization (`impl Box<int>`)](#concrete-impl-specialization-impl-boxint) | Deferred (needs RFC) | Post-0.1 |
-| [Move-only traits (`Trait` move-only by default vs. `@move_only trait`)](#move-only-traits) | Leaning approved (needs RFC) | Post-0.1 |
-| [Operator overloading](#operator-overloading) | Deferred (not planned) | Post-0.1 (if revisited) |
-| [Tagged sum types (`union`)](#tagged-sum-types-union) | Leaning approved (needs RFC) | Post-0.1 |
-| [Leading-underscore privacy (`_field`) and `__init__`](#leading-underscore-privacy-_field-and-__init__) | Proposal (uncommitted) | Post-0.1 |
-| [Value-type struct map and set keys](#value-type-struct-map-and-set-keys) | Deferred (needs RFC) | Post-0.1 |
-| [Composite tuple map keys](#composite-tuple-map-keys) | Rejected | Never |
-| [Zero-allocation lowering for `map.keys()` and `map.values()` loops](#zero-allocation-lowering-for-mapkeys-and-mapvalues-loops) | Approved (needs RFC) | Post-0.1 |
-| [Lazy and in-place `map.get_or_insert`](#lazy-and-in-place-mapget_or_insert) | Proposal (needs RFC) | Post-0.1 |
-| [Opaque `@extern` host handles](#opaque-extern-host-handles) | Proposal (needs RFC) | Post-0.1 |
-| [Explicit `copy` on null-coalescing borrows](#explicit-copy-on-null-coalescing-borrows) | Proposal (uncommitted) | Post-0.1 |
-| [AOT UTF-8 string scanning (`chars()` and byte cursors)](#aot-utf-8-string-scanning-chars-and-byte-cursors) | Proposal (needs design) | Post-0.1 |
-| [Optional ownership extraction (`opt.take()`)](#optional-ownership-extraction-opttake) | Approved (needs RFC) | Post-0.1 |
-| [Consuming parameters and consuming optional unwraps](#consuming-parameters-and-consuming-optional-unwraps) | Approved (needs RFC) | Post-0.1 |
-| [Static partial field moves and move-only local borrows](#static-partial-field-moves-and-move-only-local-borrows) | Deferred (needs RFC) | Post-0.1 |
-| [Escaping closure value and move captures](#escaping-closure-value-and-move-captures) | Proposal (needs RFC) | Post-0.1 |
-| [Non-owning `Ref<T>` borrows in function parameters](#non-owning-reft-borrows-in-function-parameters) | Proposal (uncommitted) | Post-0.1 |
-| [Iterative mutable cursor rebinding](#iterative-mutable-cursor-rebinding) | Deferred | Ergonomics backlog |
-| [Ternary scoped `let` borrows](#ternary-scoped-let-borrows) | Deferred | Ergonomics backlog |
-| [Dynamic pairwise mutable collection access](#dynamic-pairwise-mutable-collection-access) | Proposal (uncommitted) | Ergonomics backlog |
-| [Branch-aware `if` and `else` NLL unfreezing](#branch-aware-if-and-else-nll-unfreezing) | Proposal (uncommitted) | Ergonomics backlog |
-| [Field-path closure capture aliasing and local constant index disjointness](#field-path-closure-capture-aliasing-and-local-constant-index-disjointness) | Proposal (uncommitted) | Ergonomics backlog |
-| [Trailing commas in call argument lists](#trailing-commas-in-call-argument-lists) | Rejected | Never |
-| [F-string format specifiers](#f-string-format-specifiers) | Rejected (not planned) | Never |
-| [First-class `Set<T>` collection](#first-class-set-collection) | Approved | Post-0.1 |
-| [In-place mutating filter (`retain_mut`)](#in-place-mutating-filter) | Rejected as new method | Optional polish |
-| [`std.random` seedable PRNG](#seedable-random-number-generator) | Approved | `0.1.x` candidate |
-| [Expanded `std.math` trigonometry and numeric helpers](#expanded-math-trigonometry-and-numeric-helpers) | Proposal (needs design) | `0.1.x` / Post-0.1 |
-| [Directory and path utilities (`std.fs` / `std.path`)](#directory-and-path-utilities) | Proposal (needs design) | Post-0.1 |
-| [Sub-second `std.time.now()` on Lua 5.1](#sub-second-stdtimenow-on-lua-51) | Proposal (uncommitted) | Post-0.1 |
-| [`std.net.url` parser](#url-parser-module) | Rejected for `0.1.x` stdlib | User-space / `@extern` |
-| [CLI argument passthrough in `sapphire run`](#cli-argument-passthrough-in-sapphire-run) | Proposal (uncommitted) | Post-0.1 |
-| [Open-boundary dynamic trait objects (`Dynamic<Trait>`)](#open-boundary-dynamic-trait-objects) | Deferred | Phase 2 (Native AOT) |
-| [Share-nothing isolate concurrency](#share-nothing-isolate-concurrency) | Deferred | Phase 2 (Native AOT) |
-| [Native C ABI interoperability](#native-c-abi-interoperability) | Proposal (needs RFC) | Phase 2 (Native AOT) |
+Recommended priorities weigh **real-world developer experience**—especially
+removing ownership and scope-bound exclusivity friction—against **native
+MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
+
+* **`P0` (Immediate DX and ownership wins):** Eliminates sharp real-world
+  ownership or scope-bound exclusivity walls and false positives with zero or
+  minimal MIR and native backend work (primarily frontend).
+* **`P1` (High-value post-0.1 ergonomics and expressiveness):** Major
+  everyday data-modeling, ergonomics, or standard-library multipliers with
+  strong real-world demand and zero to moderate native backend work.
+* **`P2` (Medium-priority polish and niche ergonomics):** Useful optimizations,
+  targeted host/stdlib improvements, or higher-complexity ownership extensions
+  that have clean workarounds or are largely superseded by `P0` primitives.
+* **`P3` (Phase 2 native platform capabilities and deferred exploration):**
+  Large native-only subsystems requiring dedicated Phase 2 MIR/LLVM/runtime
+  design, or uncommitted/deferred ideas not currently planned.
+* **`—` (Rejected):** Deliberately omitted as incompatible with Sapphire's
+  core design principles.
+
+| Proposal | Status | Priority | Target phase |
+| :--- | :--- | :--- | :--- |
+| [Generic trait bounds](#generic-trait-bounds) | Approved (needs RFC) | P1 | Post-0.1 |
+| [Generic trait methods](#generic-trait-methods) | Deferred (needs RFC) | P2 | Post-0.1 |
+| [Concrete `impl` specialization (`impl Box<int>`)](#concrete-impl-specialization-impl-boxint) | Deferred (needs RFC) | P2 | Post-0.1 |
+| [Move-only traits (`Trait` move-only by default vs. `@move_only trait`)](#move-only-traits) | Leaning approved (needs RFC) | P0 | Post-0.1 |
+| [Operator overloading](#operator-overloading) | Deferred (not planned) | P3 | Post-0.1 (if revisited) |
+| [Tagged sum types (`union`)](#tagged-sum-types-union) | Leaning approved (needs RFC) | P1 | Post-0.1 |
+| [Leading-underscore privacy (`_field`) and `__init__`](#leading-underscore-privacy-_field-and-__init__) | Proposal (uncommitted) | P3 | Post-0.1 |
+| [Value-type struct map and set keys](#value-type-struct-map-and-set-keys) | Deferred (needs RFC) | P1 | Post-0.1 |
+| [Composite tuple map keys](#composite-tuple-map-keys) | Rejected | — | Never |
+| [Zero-allocation lowering for `map.keys()` and `map.values()` loops](#zero-allocation-lowering-for-mapkeys-and-mapvalues-loops) | Approved (needs RFC) | P2 | Post-0.1 |
+| [Lazy and in-place `map.get_or_insert`](#lazy-and-in-place-mapget_or_insert) | Proposal (needs RFC) | P0 | Post-0.1 |
+| [Opaque `@extern` host handles](#opaque-extern-host-handles) | Proposal (needs RFC) | P2 | Post-0.1 |
+| [Explicit `copy` on null-coalescing borrows](#explicit-copy-on-null-coalescing-borrows) | Proposal (uncommitted) | P2 | Post-0.1 |
+| [AOT UTF-8 string scanning (`chars()` and byte cursors)](#aot-utf-8-string-scanning-chars-and-byte-cursors) | Proposal (needs design) | P1 | Post-0.1 |
+| [Optional ownership extraction (`opt.take()`)](#optional-ownership-extraction-opttake) | Approved (needs RFC) | P0 | Post-0.1 |
+| [Consuming parameters and consuming optional unwraps](#consuming-parameters-and-consuming-optional-unwraps) | Approved (needs RFC) | P0 | Post-0.1 |
+| [Static partial field moves and move-only local borrows](#static-partial-field-moves-and-move-only-local-borrows) | Deferred (needs RFC) | P2 | Post-0.1 |
+| [Escaping closure value and move captures](#escaping-closure-value-and-move-captures) | Proposal (needs RFC) | P0 | Post-0.1 |
+| [Non-owning `Ref<T>` borrows in function parameters](#non-owning-reft-borrows-in-function-parameters) | Proposal (uncommitted) | P0 | Post-0.1 |
+| [Iterative mutable cursor rebinding](#iterative-mutable-cursor-rebinding) | Deferred | P2 | Ergonomics backlog |
+| [Ternary scoped `let` borrows](#ternary-scoped-let-borrows) | Deferred | P1 | Ergonomics backlog |
+| [Dynamic pairwise mutable collection access](#dynamic-pairwise-mutable-collection-access) | Proposal (uncommitted) | P1 | Ergonomics backlog |
+| [Branch-aware `if` and `else` NLL unfreezing](#branch-aware-if-and-else-nll-unfreezing) | Proposal (uncommitted) | P0 | Ergonomics backlog |
+| [Field-path closure capture aliasing and local constant index disjointness](#field-path-closure-capture-aliasing-and-local-constant-index-disjointness) | Proposal (uncommitted) | P0 | Ergonomics backlog |
+| [Trailing commas in call argument lists](#trailing-commas-in-call-argument-lists) | Rejected | — | Never |
+| [F-string format specifiers](#f-string-format-specifiers) | Rejected (not planned) | — | Never |
+| [First-class `Set<T>` collection](#first-class-set-collection) | Approved | P1 | Post-0.1 |
+| [In-place mutating filter (`retain_mut`)](#in-place-mutating-filter) | Rejected as new method | P2 | Optional polish |
+| [`std.random` seedable PRNG](#seedable-random-number-generator) | Approved | P1 | `0.1.x` candidate |
+| [Expanded `std.math` trigonometry and numeric helpers](#expanded-math-trigonometry-and-numeric-helpers) | Proposal (needs design) | P1 | `0.1.x` / Post-0.1 |
+| [Directory and path utilities (`std.fs` / `std.path`)](#directory-and-path-utilities) | Proposal (needs design) | P1 | Post-0.1 |
+| [Sub-second `std.time.now()` on Lua 5.1](#sub-second-stdtimenow-on-lua-51) | Proposal (uncommitted) | P2 | Post-0.1 |
+| [`std.net.url` parser](#url-parser-module) | Rejected for `0.1.x` stdlib | — | User-space / `@extern` |
+| [CLI argument passthrough in `sapphire run`](#cli-argument-passthrough-in-sapphire-run) | Proposal (uncommitted) | P1 | Post-0.1 |
+| [Open-boundary dynamic trait objects (`Dynamic<Trait>`)](#open-boundary-dynamic-trait-objects) | Deferred | P3 | Phase 2 (Native AOT) |
+| [Share-nothing isolate concurrency](#share-nothing-isolate-concurrency) | Deferred | P3 | Phase 2 (Native AOT) |
+| [Native C ABI interoperability](#native-c-abi-interoperability) | Proposal (needs RFC) | P3 | Phase 2 (Native AOT) |
 
 ## Type system and generics
 
 ### Generic trait bounds
 
 * **Status**: Approved (post-0.1, needs dedicated RFC).
+* **Priority**: `P1` — Unlocks reusable generic algorithms and ordered
+  containers (`sort`, `binary_search`, `BinarySearchTree`) without hardcoding
+  `int` or threading comparator lambdas everywhere. Zero MIR or native backend
+  changes are required because monomorphization completes before MIR emission.
 * **Context**: Sapphire supports parametric generics (`struct RingBuffer<T>`,
   `func identity<T>(val: T): T`) via compile-time monomorphization, but type
   parameters cannot yet declare trait constraints such as `<T: Comparable>`. As
@@ -96,6 +119,10 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Generic trait methods
 
 * **Status**: Deferred (post-0.1, needs dedicated RFC).
+* **Priority**: `P2` — Parameterizing the enclosing trait (`trait Mapper<U>`)
+  covers most real-world cases cleanly, so per-method type parameters can wait
+  until generic trait bounds and `Dynamic<Trait>` object-safety rules settle.
+  Zero native backend changes beyond post-monomorphization lowering.
 * **Context**: Generic traits (`trait Container<T>`) are supported in `0.1`,
   but per-method type parameters on trait members
   (`trait Mapper { func map<U>(x: U): U; }`) are explicitly rejected at compile
@@ -110,6 +137,10 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Concrete `impl` specialization (`impl Box<int>`)
 
 * **Status**: Deferred (post-0.1, needs dedicated RFC).
+* **Priority**: `P2` — Useful convenience for type-specific helpers, but free
+  functions and generic trait bounds cover real-world code well; overlap and
+  coherence rules should follow generic trait bounds. Pure frontend work with
+  zero MIR changes.
 * **Context**: In `0.1`, `impl` blocks for generic structs must be parametric
   over the struct's type parameters (for example, `impl Box<T>`). Writing a
   specialized block with concrete type arguments such as `impl Box<int>` is
@@ -123,6 +154,12 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Move-only traits
 
 * **Status**: Leaning approved (post-0.1, needs dedicated RFC).
+* **Priority**: `P0` — Major ownership blocker in real-world code: polymorphic
+  types (game scenes, entities, stateful systems) routinely hold a
+  `Coroutine<T>?`, `Ref<T>`, `Arena`, or `__del__()` handle, which today
+  disqualifies them from implementing any `trait` without fake `__copy__` hooks
+  or `SharedRef` wrappers. Zero native backend cost: `trait_lowering` already
+  stores `TraitUnion` variants in `Optional` slots with per-variant RAII drops.
 * **Context**: In `0.1`, trait values are copyable via explicit `copy` and
   cannot erase move-only ownership: implementing a `trait` for a move-only
   `struct` (defining `__del__()` or holding `Ref<T>`, `Arena`, or
@@ -152,6 +189,10 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Operator overloading
 
 * **Status**: Deferred (not planned for `0.1.x`; dunder-based if revisited).
+* **Priority**: `P3` — Not currently planned: explicit named methods already
+  dispatch statically with zero overhead and preserve syntactic predictability.
+  If revisited later, dunder hooks desugar purely in the frontend to direct MIR
+  calls with zero native backend changes.
 * **Context**: Vector and matrix math in games or simulations (for example,
   `pos + vel * dt`) is the main motivation for user-defined operator
   overloading. However, Sapphire prioritizes syntactic predictability—ensuring
@@ -183,6 +224,12 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Tagged sum types (`union`)
 
 * **Status**: Leaning approved (post-0.1, needs dedicated RFC).
+* **Priority**: `P1` — Highest-value non-ownership expressiveness upgrade:
+  replaces flat structs full of mutually exclusive optional fields for ASTs,
+  state machines, command buffers, and `Result<T, E>` returns with exhaustive
+  `match` and safe `if var` payload mutation. Can lower initially to tagged
+  structs (mirroring `trait_lowering`) with zero native backend work, then
+  adopt compact `{ i8, [N x i8] }` layout as a backend optimization.
 * **Context**: Optionals (`T?`) and multiple return values (`T?, ErrorCode`)
   handle simple fallible functions without throwable exceptions, while real
   programs frequently model closed state machines, command buffers, AST nodes,
@@ -249,6 +296,10 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Leading-underscore privacy (`_field`) and `__init__`
 
 * **Status**: Proposal (post-0.1, uncommitted / under evaluation).
+* **Priority**: `P3` — Uncommitted pending real-world evaluation; `static func
+  create(...)` factories already handle open plain data structs with computed
+  defaults without churning construction-contract encapsulation. Pure frontend
+  visibility rule if ever adopted.
 * **Context**: Construction-contract encapsulation (omitting `__init__` for open
   plain data structs; defining `__init__` to lock fields against external
   mutation) is one of Sapphire's signature minimal design choices. However,
@@ -273,6 +324,12 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Value-type struct map and set keys
 
 * **Status**: Deferred (needs dedicated RFC).
+* **Priority**: `P1` — High real-world DX win for games, spatial grids, and
+  graph algorithms: replaces nested `[int: [int: T]]` maps and fragile
+  `f"{x}:{y}"` string keys with typed value keys like `TileCoord`. Localized
+  native backend cost: `SpMap` and `SpTypeDesc` already dispatch through
+  `eq_fn` and `hash_fn`, requiring only struct hash thunk generation in
+  `sapphire-llvm`.
 * **Context**: Using small named value structs (such as `TileCoord { var x:
   int; var y: int; }`) as map/set keys avoids nested 2D maps
   (`[int: [int: bool]]`), manual string formatting (`f"{x}:{y}"`), and
@@ -306,6 +363,8 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Composite tuple map keys
 
 * **Status**: **Rejected**.
+* **Priority**: `—` (Rejected) — Contradicts Sapphire's deliberate omission of
+  anonymous tuples; use named value-type structs once struct keys land.
 * **Context**: Map keys are currently limited to `String`, `int`, and `enum`,
   prompting requests for anonymous tuple keys such as `(int, int)`.
 * **Decision**: Directly contradicts
@@ -319,6 +378,10 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Zero-allocation lowering for `map.keys()` and `map.values()` loops
 
 * **Status**: Approved (post-0.1, needs dedicated RFC).
+* **Priority**: `P2` — Nice automatic optimization with zero native backend
+  changes (reuses existing `Map.iter_next_index` and `Map.entry_*` MIR
+  intrinsics), but `for k, _ in map`, `for _, v in map`, and the existing
+  semantic lint already give users a clean zero-allocation path today.
 * **Context**: Writing `for k in map.keys() { ... }` or `for v in map.values()
   { ... }` allocates a temporary snapshot array before iterating, even when the
   loop body never structurally mutates `map`. In `0.1`, a semantic lint warns
@@ -334,6 +397,11 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Lazy and in-place `map.get_or_insert`
 
 * **Status**: Proposal (post-0.1, needs dedicated RFC).
+* **Priority**: `P0` — High-frequency daily friction in nested maps and spatial
+  grids: removes repetitive `if var row ?= map.get(y) { ... } else { map[y] =
+  ...; }` boilerplate and prevents accidental copy-on-coalesce bugs from
+  `map.get(y) ?? {}`. Lowers directly onto existing `Map.get_ptr_mut` and
+  `Map.insert` MIR intrinsics (with an optional single-lookup native helper).
 * **Context**: `Map` already provides `map.get_or_insert(key, default)`
   ([Built-in types and functions](builtins.md)), which evaluates `default`
   eagerly on every call and returns by value rather than binding an in-place
@@ -356,6 +424,10 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Opaque `@extern` host handles
 
 * **Status**: Proposal (post-0.1, needs dedicated RFC).
+* **Priority**: `P2` — Strong ergonomics improvement specifically for Lua and
+  Love2D host interop (eliminates dozens of `copy` calls on `O(1)` userdata
+  handles such as `Image` and `Font`), but scoped to dynamic host bindings
+  rather than pure Sapphire or native AOT workloads.
 * **Context**: Host engine resource handles (`Image`, `Quad`, `Canvas`, `Font`
   in `lib.love2d.graphics`) are currently modeled as regular `trait`s (Tier 2),
   forcing explicit `copy` at dozens of sites in real-world Love2D codebases
@@ -372,6 +444,10 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Explicit `copy` on null-coalescing borrows
 
 * **Status**: Proposal (uncommitted, post-0.1).
+* **Priority**: `P2` — Dependent follow-up to lazy/in-place
+  `map.get_or_insert` (`P0`): once the zero-copy alternative exists, tightening
+  `??` over borrowed views prevents silent copy-and-writeback bugs with pure
+  frontend enforcement.
 * **Context**: Expressions like `var row = map.get(y) ?? {};` cannot bind a
   scoped borrow (the RHS is a fresh owned temporary) and therefore emit a value
   copy on hits across both Lua and Python. In `0.1`, a semantic lint warns on
@@ -384,6 +460,10 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### AOT UTF-8 string scanning (`chars()` and byte cursors)
 
 * **Status**: Proposal (needs design, post-0.1).
+* **Priority**: `P1` — Essential for idiomatic `O(n)` parsing, lexing, and text
+  scanning on the native AOT backend without accidental quadratic `s[i]`
+  indexing. Small, localized runtime addition over `SpString`'s contiguous
+  UTF-8 byte buffer.
 * **Context**: Sapphire `String` semantics (immutable UTF-8) need no language
   change for the native AOT backend, but indexed codepoint access (`s[i]`) is
   inherently `O(n)` on UTF-8 byte slices.
@@ -394,6 +474,12 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Optional ownership extraction (`opt.take()`)
 
 * **Status**: Approved (post-0.1, needs dedicated RFC).
+* **Priority**: `P0` — Core ownership blocker: `opt.take()` and `replace()`
+  unlock `Ref<T>`-owned linked lists, queues, BST rotations, and RAII field
+  swaps while preserving whole-struct initialization invariants—solving most
+  real-world cases that would otherwise demand partial field moves. Minimal
+  native backend cost: needs only a small `Mem.replace` / swap intrinsic in
+  `sapphire-llvm` so `drop_elaboration` does not double-drop projected lvalues.
 * **Context**: Sapphire's `move` operator intentionally accepts only bare
   identifiers (`move x`), disallowing partial field moves such as `move
   self.head` to avoid per-field drop flags and partially moved struct states.
@@ -412,6 +498,11 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Consuming parameters and consuming optional unwraps
 
 * **Status**: Approved (post-0.1, needs dedicated RFC).
+* **Priority**: `P0` — Highest-impact ownership ergonomics upgrade: eliminates
+  forced deep copies (such as recursive `clone_ref()` helpers) when factories,
+  constructors, or sinks accept owned `Ref<T>`/RAII values or unwrap a `T?` via
+  `guard move x ?= opt`. Zero native backend cost: `drop_elaboration` already
+  tracks owned function parameters from function entry.
 * **Context**: In `0.1`, all non-primitive parameters are borrowed (`p: T` or
   `var p: T`) and `if let` / `guard let` optional unwraps always produce
   borrowed bindings. As a result, helper constructors building recursive
@@ -431,6 +522,11 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Static partial field moves and move-only local borrows
 
 * **Status**: Deferred (post-0.1, needs dedicated RFC).
+* **Priority**: `P2` — Substantially higher compiler complexity (requires
+  extending `drop_elaboration` from whole-local tracking to per-field
+  initialization states and drop flags) and largely superseded in day-to-day
+  code once `opt.take()`, `replace()`, and consuming parameters/unwraps (`P0`)
+  land.
 * **Context**: Moving an owned field out of a local non-`__del__` struct (`move
   s.field`) or taking a scoped local borrow of a move-only field (`var inner =
   holder.h;`) is currently disallowed because ownership tracking operates at
@@ -444,6 +540,10 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Escaping closure value and move captures
 
 * **Status**: Proposal (post-0.1, needs dedicated RFC).
+* **Priority**: `P0` — Frequently hit in UI callbacks, event handlers, and
+  deferred actions that capture a config struct, collection, or `var` primitive
+  and currently fail with `E_BORROW_ESCAPE`. Zero native backend cost: LLVM
+  closures already allocate RC `SpTypeDesc`-backed environment structs.
 * **Context**: Today, escaping closures may capture immutable Tier 1 `let`
   values (`int`, `float`, `bool`, `String`, `enum`, `Range`) and
   `SharedRef<T>`/`WeakRef<T>` handles by value, while capturing owned non-RAII
@@ -466,6 +566,10 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Non-owning `Ref<T>` borrows in function parameters
 
 * **Status**: Proposal (post-0.1, uncommitted).
+* **Priority**: `P0` — Fixes a sharp, surprising inconsistency where `func
+  helper(node: Ref<T>)` consumes `move r` at the call site yet still treats
+  `node` as borrowed inside `helper`. Should ship directly alongside consuming
+  parameters (`P0`) with zero native backend changes.
 * **Context**: In `0.1`, `Ref<T>` already supports transparent auto-borrowing
   into `T` and `var T` parameters (`func inc(var n: Node)` called as `inc(r)`),
   as well as mutable `var node: Ref<T>` parameters without `move`. However,
@@ -482,6 +586,10 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Iterative mutable cursor rebinding
 
 * **Status**: Deferred (ergonomics backlog).
+* **Priority**: `P2` — Helpful for iterative linked-structure traversal without
+  recursion depth limits, but requires loop-carried re-borrow graph tracking;
+  recursive `impl` traversal and indexed arrays remain practical workarounds in
+  the short term.
 * **Context**: Walking a mutable linked structure iteratively with `if var nxt
   ?= curr.next { curr = nxt; }` is rejected because `curr` remains frozen while
   `nxt` is live. Today, callers use recursive helper methods (such as
@@ -495,6 +603,10 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Ternary scoped `let` borrows
 
 * **Status**: Deferred (ergonomics backlog).
+* **Priority**: `P1` — Eliminates pointless `copy` boilerplate on read-only
+  conditional selection (`let chosen = cond ? configs[0] : fallback;`). Pure
+  frontend multi-source borrow tracking; MIR `Borrow` locals already accept
+  pointers assigned from multiple CFG branches.
 * **Context**: `let chosen = cond ? configs[0] : fallback;` currently requires
   an explicit `copy` on non-trivial structs because scoped local borrows only
   track a single lvalue root.
@@ -507,6 +619,10 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Dynamic pairwise mutable collection access
 
 * **Status**: Proposal (uncommitted, ergonomics backlog).
+* **Priority**: `P1` — Unlocks standard simulation, physics, and pairwise
+  entity loops (`for j in range(i + 1, n)` / `if i != j`) naturally with zero
+  runtime overhead, no new collection APIs, and zero native backend changes
+  (pure frontend flow-sensitive index narrowing).
 * **Context**: Sapphire permits simultaneous mutable borrows of provably
   distinct compile-time constant indices (`players[0], players[1]`,
   `scores["a"], scores["b"]`) and provides `arr.swap(i, j)` for swapping two
@@ -543,6 +659,10 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Branch-aware `if` and `else` NLL unfreezing
 
 * **Status**: Proposal (uncommitted, ergonomics backlog).
+* **Priority**: `P0` — Eliminates one of the most surprising false-positive
+  scope-bound exclusivity rejections (`let b = a; if cond { a.x = 2; } else {
+  print(b.x); }`). Pure frontend NLL improvement with high daily DX payoff and
+  zero MIR or native backend changes.
 * **Context**: In `0.1`, non-lexical lifetime (NLL) unfreezing tracks last use
   by linear statement index in a block plus terminating-branch unfreezing
   (`if cond { m.remove(k); return; }`). As a result, a non-terminating branch
@@ -556,6 +676,10 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Field-path closure capture aliasing and local constant index disjointness
 
 * **Status**: Proposal (uncommitted, ergonomics backlog).
+* **Priority**: `P0` — Small, surgical pure-frontend precision fixes that
+  remove frustrating false-positive aliasing rejections (`apply(p.b, () ->
+  p.a)` and `f(arr[i], arr[j])` with immutable local indices) with zero MIR or
+  native backend changes.
 * **Context**: Two localized precision gaps remain in `0.1` call-site
   exclusivity:
   * **Closure capture granularity**: Passing a closure that reads `p.a`
@@ -574,6 +698,11 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### First-class `Set` collection
 
 * **Status**: Approved (post-0.1).
+* **Priority**: `P1` — Everyday collection gap currently worked around with
+  `[K: bool]` maps; pairs naturally with value-type struct keys (`P1`) for
+  clean graph, grid, and deduplication code. Moderate, well-scoped native
+  backend work (`MirType::Set` or thin `SpMap<T, Void>` backing plus `Set.*`
+  intrinsics).
 * **Context**: Without a built-in set type, deduplication and membership tests
   rely on `[String: bool]` or `[int: bool]` maps, obscuring intent and omitting
   set algebra.
@@ -591,6 +720,10 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### In-place mutating filter
 
 * **Status**: Rejected as a new `retain_mut` method name.
+* **Priority**: `P2` — Rejected as a separate `retain_mut` method name;
+  optionally allowing `(var item: T) -> bool` on `filter(..., in_place = true)`
+  is low-risk pure-frontend polish (already lowered as an inline MIR loop),
+  though two passes remain clear and safe today.
 * **Context**: `[T].filter(fn, in_place = true)` already works on owned
   `var [T]` arrays (including structs, `proto` handles, and move-only types),
   but its callback currently receives elements as immutable const-ref
@@ -605,6 +738,10 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Seedable random number generator
 
 * **Status**: Approved (`0.1.x` candidate).
+* **Priority**: `P1` — High practical value for games, simulations, and
+  reproducible property tests across Python, Lua, and native AOT with minimal
+  implementation cost (pure `.sp` or thin deterministic `StdRandom.*`
+  intrinsics).
 * **Context**: Games, simulations, and property tests benefit from a
   cross-backend pseudorandom number generator (`std.random`).
 * **Decision**: Add a seedable, deterministic `random.Rng(seed = ...)` struct
@@ -616,6 +753,9 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Expanded math trigonometry and numeric helpers
 
 * **Status**: Proposal (`0.1.x` / post-0.1, needs design).
+* **Priority**: `P1` — Frequently needed in games, graphics, and simulations
+  (`sin`, `cos`, `atan2`, `PI`, `clamp`, `round`, `lerp`), with trivial native
+  backend cost (thin `StdMath.*` wrappers in `sapphire-runtime`).
 * **Context**: In `0.1.0`, `std.math` provides nine core numeric functions
   (`abs`, `sqrt`, `min`, `max`, `safe_div`, `log`, `pow`, `ceil`, `floor`).
   Game development (including Love2D projects) and simulations routinely need
@@ -639,6 +779,10 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Directory and path utilities
 
 * **Status**: Proposal (post-0.1, needs design).
+* **Priority**: `P1` — Essential for CLI tools, build scripts, and real-world
+  file processing; pure lexical `std.path` needs zero backend changes and
+  native `std.fs` directory helpers wrap Rust's `std::fs` directly (most design
+  effort is plain Lua 5.1 portability).
 * **Context**: `std.fs` in `0.1.0` supports whole-file `read_file`,
   `write_file`, `remove_file`, and `exists`, but provides no directory
   operations (`mkdir`, `list_dir`, `is_dir`, `remove_dir`) or path manipulation
@@ -660,6 +804,8 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### URL parser module
 
 * **Status**: Rejected for `0.1.x` standard library.
+* **Priority**: `—` (Rejected) — Out of scope for the compact core standard
+  library; use `@extern` host bindings or a user-space `.sp` module.
 * **Context**: Service prototypes sometimes parse URLs (`std.net.url`) into
   structured fields.
 * **Decision**: Sapphire intentionally ships a compact standard library and
@@ -672,6 +818,9 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Sub-second `std.time.now()` on Lua 5.1
 
 * **Status**: Proposal (post-0.1, uncommitted).
+* **Priority**: `P2` — Targeted Lua 5.1 fidelity improvement for profiling and
+  benchmarking outside Love2D; Python and the native Rust runtime already
+  report sub-second timestamps.
 * **Context**: Under plain Lua 5.1 (outside Love2D), `std.time.now()` falls
   back to `os.time()`, which has 1-second resolution, whereas Python's
   `time.time()` reports sub-millisecond timestamps.
@@ -684,6 +833,8 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Trailing commas in call argument lists
 
 * **Status**: **Rejected**.
+* **Priority**: `—` (Rejected) — Intentionally omitted to keep call-site
+  grammar unambiguous and visually distinct from data literals.
 * **Context**: Struct literals (`Point { x = 1, }`) and collection literals
   (`[1, 2,]`) permit trailing commas, whereas function and method call argument
   lists (`foo(a = 1, b = 2)`) do not.
@@ -694,6 +845,8 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### F-string format specifiers
 
 * **Status**: **Rejected** (not planned).
+* **Priority**: `—` (Rejected) — Avoids embedding a formatting mini-language
+  that diverges across Python, Lua 5.1, and native AOT.
 * **Context**: Formatting floating-point values in f-strings (for example,
   `f"{elapsed:.2f}ms"`) is common in Python.
 * **Decision**: Keep f-strings simple (`{expr}` interpolation only) with no
@@ -703,6 +856,10 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### CLI argument passthrough in `sapphire run`
 
 * **Status**: Proposal (post-0.1, uncommitted).
+* **Priority**: `P1` — Quick, high-convenience CLI ergonomics win for writing
+  and testing scripts (`sapphire run file.sp -- <args...>`) without manual
+  build-and-invoke steps; pure CLI driver work with zero language or MIR
+  impact.
 * **Context**: `sapphire run file.sp` currently accepts only compiler/runner
   options and cannot forward script arguments after `--` into `std.os.args()`,
   requiring `sapphire build` plus manual `python3`/`lua` invocation to test
@@ -715,6 +872,11 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Open-boundary dynamic trait objects
 
 * **Status**: Deferred to Phase 2 (Native AOT backend).
+* **Priority**: `P3` — Needed only for separate compilation units and dynamic
+  plugin boundaries in Phase 2; closed-world monomorphization and `TraitUnion`
+  cover single-program polymorphism today. MIR schema stubs (`DynamicTrait`,
+  `MakeDynamicTrait`) are already wired, leaving vtable and fat-pointer
+  lowering in `sapphire-llvm` for Phase 2.
 * **Context**: In Sapphire's closed-world model, direct trait parameters
   monomorphize and `[Trait]` collections lower to closed tagged unions with zero
   vtables. Crossing separate compilation units or dynamic shared libraries
@@ -739,6 +901,10 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 ### Share-nothing isolate concurrency
 
 * **Status**: Deferred to Phase 2 (Native AOT backend).
+* **Priority**: `P3` — High long-term value for multi-core service workloads,
+  but intentionally deferred to Phase 2 because it requires a dedicated native
+  runtime subsystem (threads, channels, and `Send`-like transferability checks)
+  with no clean Python or single-threaded Lua 5.1 equivalent.
 * **Context**: Parallel fan-out/fan-in patterns (`isolate.map`) are desirable
   for service workloads.
 * **Decision**: [SPEC.md](SPEC.md#concurrency-and-thread-isolation-model) and
@@ -759,6 +925,11 @@ post-`0.1`, or the Phase 2 native AOT compiler.
 
 * **Status**: Proposal (Phase 2, needs dedicated RFC once the native AOT
   compiler is built).
+* **Priority**: `P3` — Critical for Phase 2 native ecosystem adoption (SDL3,
+  Vulkan, SQLite, C shims), but requires substantial coordinated work across
+  the frontend, MIR schema (fixed-width scalars, raw pointers, `@repr("C")`,
+  and C function pointers), `sapphire-llvm`, and `sapphire.toml` linker
+  configuration.
 * **Context**: Today's `@extern` and `@export` annotations
   ([Host interop & Love2D](host_interop.md),
   [SPEC.md](SPEC.md#host-runtime-interoperability-and-annotations)) target
