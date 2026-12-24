@@ -298,8 +298,29 @@ func test_ancestor_trait(): int {
 """
     prog = lower_source(src)
     assert_valid_mir(prog)
-    anc_fns = [f for f in prog.functions if "__ancestor__Unit.effective_attack" in f.name]
+    anc_fns = [
+      f for f in prog.functions if "__ancestor__Unit.effective_attack" in f.name
+    ]
     self.assertEqual(len(anc_fns), 1)
+
+  def test_optional_struct_coerces_to_optional_trait(self) -> None:
+    """Verifies `Circle?` coerces to `Describable?` via tag branch + union."""
+    src = """
+trait Describable { func tag(): int; }
+struct Circle { var r: int; }
+impl Describable for Circle { func tag(): int { return self.r; } }
+func inspect(item: Describable?): int {
+  if let u ?= item { return u.tag(); }
+  return 0;
+}
+func run(c: Circle): int {
+  let c_opt: Circle? = c;
+  return inspect(c_opt);
+}
+"""
+    prog = lower_source(src)
+    assert_valid_mir(prog)
+    self.assertGreaterEqual(len(_find_rvalues(prog, MakeTraitUnionRvalue)), 1)
 
 
 if __name__ == "__main__":

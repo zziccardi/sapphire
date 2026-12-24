@@ -90,7 +90,15 @@ your `PATH`):
 sapphire hello.sp -t lua
 ```
 
-To emit transpiled source files without executing them:
+To compile and run as a native executable via LLVM AOT (requires the Rust
+workspace under `compiler/` and `clang` on your `PATH`):
+
+```bash
+sapphire hello.sp -t native
+sapphire hello.sp -t native --release
+```
+
+To emit compiled artifacts without executing them:
 
 ```bash
 # Emit Python
@@ -98,13 +106,17 @@ sapphire build hello.sp -o hello.py
 
 # Emit Lua and a Source Map v3 sidecar (hello.lua.map)
 sapphire build hello.sp -t lua -o hello.lua
+
+# Emit an optimized native executable or textual LLVM 18 IR (.ll)
+sapphire build hello.sp -t native --release -o hello
+sapphire build hello.sp -t llvm -o hello.ll
 ```
 
-By default, `sapphire run` (for Python and standalone Lua) compiles into an
-ephemeral temporary directory so your source tree stays clean unless you pass
-`-o`. The `love2d` target is an intentional exception: it emits into the
-project directory so Love2D can load `main.lua` alongside `conf.lua` and
-relative game assets.
+By default, `sapphire run` (for Python, standalone Lua, and native AOT)
+compiles into an ephemeral temporary directory so your source tree stays clean
+unless you pass `-o`. The `love2d` target is an intentional exception: it emits
+into the project directory so Love2D can load `main.lua` alongside `conf.lua`
+and relative game assets.
 
 ## Running a Love2D project with live hot-reload
 
@@ -165,6 +177,8 @@ methods, then run the built-in test runner:
 
 ```bash
 sapphire test
+sapphire test -t lua
+sapphire test -t native
 sapphire test --json
 ```
 

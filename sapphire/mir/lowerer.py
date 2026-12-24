@@ -743,6 +743,10 @@ class _MirLowerer(
     if isinstance(expected_t, OptionalType):
       if isinstance(op, ConstOperand) and isinstance(op.value, NoneConst):
         return ConstOperand(NoneConst(), expected_tid), expected_tid
+      if isinstance(actual_t, OptionalType):
+        return self._coerce_optional_to_optional(
+          fb, op, actual_tid, actual_t, expected_tid, expected_t, span
+        )
       inner_op, _ = self._coerce_operand(
         fb, op, actual_tid, expected_t.inner, span
       )

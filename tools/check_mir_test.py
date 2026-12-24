@@ -88,6 +88,11 @@ class CheckMirTest(unittest.TestCase):
     self.assertIn("testing.e2e.native_e2e_test.NativeRunnerHelpersTest", scoped)
     self.assertIn("testing.e2e.fuzz_diff_test", scoped)
 
+    p7 = check_mir.discover_mir_test_modules(include_e2e=True, phase=7)
+    self.assertIn("sapphire.cli.native_target_test", p7)
+    self.assertIn("tools.diff_samples_test", p7)
+    self.assertIn("sapphire.cli.sapphire_test", p7)
+
   def test_run_steps_stops_on_first_failure(self) -> None:
     calls: list[list[str]] = []
 

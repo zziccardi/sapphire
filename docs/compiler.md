@@ -1,8 +1,8 @@
 # Compiler pipeline
 
 This document describes the architecture of the **Sapphire compiler**, which
-transpiles Sapphire source code (`.sp`) into executable Python or Lua 5.1 (with
-an experimental LLVM IR placeholder).
+compiles Sapphire source code (`.sp`) into Python, Lua 5.1, textual LLVM 18 IR
+(`.ll`), or native AOT executables via the Sapphire MIR pipeline.
 
 ## Architecture overview
 
@@ -19,7 +19,8 @@ flowchart TD
     checked --> stage3["Stage 3: Code Generation"]
     stage3 --> py["Python (.py)"]
     stage3 --> lua["Lua 5.1 (.lua)"]
-    stage3 --> llvm["LLVM IR (.ll) - Experimental"]
+    stage3 --> mir["Sapphire MIR (.smir.json) -> Rust/LLVM 18"]
+    mir --> native["Native Executable / LLVM IR (.ll)"]
     lua --> stage4["Stage 4: Source Maps (.lua.map) and Demangler"]
 ```
 
@@ -266,13 +267,26 @@ flowchart TD
   definitions (such as `function love.update(dt)`), and calls on host trait
   fields use dot (`.`) rather than colon (`:`) syntax.
 
-### LLVM IR target (experimental placeholder)
+### Native AOT (`native`) and LLVM IR (`llvm`) targets
 
-An experimental `llvmlite` proof-of-concept backend exists as an opt-in import
-(not exposed in the CLI target list). Its scope is intentionally frozen at
-primitives, basic functions, stack variables, and simple structs because
-production LLVM IR emission is slated for the planned native Rust compiler (see
-[roadmap.md](roadmap.md)).
+The `native` and `llvm` CLI targets lower checked ASTs into Sapphire MIR
+(`.smir.json`) and hand off to the Rust compiler workspace under `compiler/`
+(`sapphire-mir`, `sapphire-mir-passes`, `sapphire-llvm`, `sapphire-runtime`,
+and `sapphire-native`) to run drop elaboration, closed-world trait lowering,
+stackless coroutine state-machine lowering, and LLVM 18 textual IR emission:
+
+- **`-t native`**: Emits LLVM 18 IR and links an executable against
+  `libsapphire_runtime.a` via `clang` (`-O0` by default, `-O2` with
+  `--release`). Supports `sapphire build`, `sapphire run`, `sapphire check`,
+  and `sapphire test -t native`.
+- **`-t llvm`**: Emits standalone textual LLVM 18 IR (`.ll`) without linking.
+- **MIR inspection**: `sapphire dump-mir <file.sp> [--json]` prints canonical
+  textual MIR or `.smir.json` directly from Stage 2.
+
+See [mir_design.md](mir_design.md) for the full MIR specification, pass
+pipeline, and native runtime ABI. (The legacy Python `llvmlite` proof-of-concept
+module remains available only as an internal import and is not exposed on the
+CLI.)
 
 ## Compiler driver, diagnostics, and LSP
 

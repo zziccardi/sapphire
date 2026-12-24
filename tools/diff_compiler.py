@@ -850,6 +850,30 @@ def run_phase_6_parity(
   )
 
 
+def run_phase_7_parity(
+  *,
+  repo_root: str = _REPO_ROOT,
+  binary_override: str | None = None,
+  profile: Literal["debug", "release"] = "debug",
+  opt_levels: tuple[str, ...] = ("2",),
+  jobs: int | None = None,
+  asan: bool = False,
+  dump_ll: bool = False,
+) -> tuple[list[str], int]:
+  """Executes portable executable `.sp` samples on Python, Lua, and Native."""
+  from tools.diff_samples import run_phase_7_parity as _run_samples
+
+  return _run_samples(
+    repo_root=repo_root,
+    binary_override=binary_override,
+    profile=profile,
+    opt_levels=opt_levels,
+    jobs=jobs,
+    asan=asan,
+    dump_ll=dump_ll,
+  )
+
+
 def _build_arg_parser() -> argparse.ArgumentParser:
   parser = argparse.ArgumentParser(
     description="Differential parity harness for Python vs Rust Sapphire MIR."
@@ -858,7 +882,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     "--phase",
     type=int,
     default=0,
-    choices=[0, 1, 2, 3, 4, 5, 6],
+    choices=[0, 1, 2, 3, 4, 5, 6, 7],
     help="Migration phase parity suite to run (default: 0).",
   )
   parser.add_argument(
@@ -921,6 +945,7 @@ def main(argv: list[str] | None = None) -> int:
     4: run_phase_4_parity,
     5: run_phase_5_parity,
     6: run_phase_6_parity,
+    7: run_phase_7_parity,
   }
 
   try:
@@ -953,7 +978,8 @@ def main(argv: list[str] | None = None) -> int:
         dump_ll=args.dump_ll,
       )
       label = f"Phase {args.phase}"
-      count_label = f"{total_tests} native E2E tests"
+      unit = "sample runs" if args.phase == 7 else "native E2E tests"
+      count_label = f"{total_tests} {unit}"
   except RuntimeError as exc:
     print(f"ERROR: {exc}", file=sys.stderr)
     return 1

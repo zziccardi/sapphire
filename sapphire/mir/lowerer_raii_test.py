@@ -304,6 +304,28 @@ class MirLowererRaiiTest(unittest.TestCase):
     self.assertIn("end _", text)
     self.assertIn("explicit_copy ", text)
 
+  def test_rvo_return_emits_move_operand(self) -> None:
+    """Verifies returning an owned RAII local emits `move` for RVO elision."""
+    src = """
+    struct Token {
+      var id: int;
+    }
+
+    impl Token {
+      func __del__() {
+        let _ = self.id;
+      }
+    }
+
+    func acquire(id: int): Token {
+      let tok = Token { id = id };
+      return tok;
+    }
+    """
+    prog = lower_source(src)
+    text = self._assert_python_and_rust_parity(prog)
+    self.assertIn("_0 = move _", text)
+
 
 if __name__ == "__main__":
   unittest.main()

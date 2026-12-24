@@ -159,7 +159,7 @@ jobs:
         if: matrix.python-version != '3.14'
         run: pipenv run sapphire test -t lua -j 0
 
-      - name: Run Python <-> Rust MIR & native differential parity (Phase 0-6)
+      - name: Run Python <-> Rust MIR & native differential parity (Phase 0-7)
         if: matrix.python-version == '3.14'
         run: |
           pipenv run python tools/diff_compiler.py --phase 0
@@ -169,6 +169,11 @@ jobs:
           pipenv run python tools/diff_compiler.py --phase 4
           pipenv run python tools/diff_compiler.py --phase 5
           pipenv run python tools/diff_compiler.py --phase 6
+          pipenv run python tools/diff_compiler.py --phase 7
+
+      - name: Run Sapphire native E2E test runner (Native LLVM AOT)
+        if: matrix.python-version == '3.14'
+        run: pipenv run sapphire test -t native -j 0
 
   rust-compiler:
     name: Rust Compiler (fmt, clippy, test)

@@ -20,7 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
-_LATEST_PHASE = 6
+_LATEST_PHASE = 7
+_MAX_E2E_PHASE = 6
 
 
 @dataclass(slots=True)
@@ -57,7 +58,13 @@ def discover_mir_test_modules(
     modules.extend(
       f"sapphire.mir.{path.stem}" for path in sorted(mir_dir.glob("*_test.py"))
     )
-  for extra in ("tools.diff_compiler_test", "tools.check_mir_test"):
+  for extra in (
+    "sapphire.cli.native_target_test",
+    "sapphire.code_gen.transpiler_registry_test",
+    "tools.diff_compiler_test",
+    "tools.diff_samples_test",
+    "tools.check_mir_test",
+  ):
     rel = Path(*extra.split(".")).with_suffix(".py")
     if (root / rel).is_file():
       modules.append(extra)
@@ -66,9 +73,18 @@ def discover_mir_test_modules(
     if native_e2e.is_file():
       # Scope to the requested phase's TestCase so `--coverage-diff` does not
       # re-compile all 6 phases (~361 binaries) inside a single coverage shard.
-      if phase is not None and 1 <= phase <= _LATEST_PHASE:
+      if phase is not None and 1 <= phase <= _MAX_E2E_PHASE:
         modules.append(f"testing.e2e.native_e2e_test.NativePhase{phase}E2ETest")
         modules.append("testing.e2e.native_e2e_test.NativeRunnerHelpersTest")
+      elif phase == 7:
+        modules.append("testing.e2e.native_e2e_test.NativeRunnerHelpersTest")
+        for cli_mod in (
+          "sapphire.cli.sapphire_test",
+          "sapphire.cli.test_runner_test",
+        ):
+          rel = Path(*cli_mod.split(".")).with_suffix(".py")
+          if (root / rel).is_file():
+            modules.append(cli_mod)
       else:
         modules.append("testing.e2e.native_e2e_test")
     for extra in (

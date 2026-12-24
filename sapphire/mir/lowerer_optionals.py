@@ -39,6 +39,7 @@ from .lowerer_state import (
   _TypeInterner,
 )
 from .schema import (
+  AggregateRvalue,
   ArrayType,
   AssignStmt,
   BlockId,
@@ -59,6 +60,7 @@ from .schema import (
   MoveOperand,
   NoneConst,
   Operand,
+  OptionalAggregate,
   OptionalType,
   PanicTerm,
   ProtoType,
@@ -934,6 +936,82 @@ class _MirOptionalsLoweringMixin:
 
     fb.switch_to(after_bb)
     fb.scopes[-1] = promoted_names
+
+  def _coerce_optional_to_optional(
+    self,
+    fb: _FunctionBuilder,
+    op: Operand,
+    actual_tid: TypeId,
+    actual_t: OptionalType,
+    expected_tid: TypeId,
+    expected_t: OptionalType,
+    span: MirSpan,
+  ) -> tuple[Operand, TypeId]:
+    """Coerces `T?` to `U?` (e.g. `Circle?` -> `Describable?`)."""
+    if isinstance(op, CopyOperand):
+      src_lv = op.lvalue
+    else:
+      src_drop = self._type_needs_drop(actual_tid)
+      src_loc = fb.alloc_local(
+        actual_tid, mutable=False, needs_drop=src_drop, span=span
+      )
+      if src_drop:
+        fb.start_temp_local(src_loc)
+      fb.emit(
+        AssignStmt(
+          lvalue=Lvalue(local=src_loc), rvalue=UseRvalue(op), span=span
+        )
+      )
+      src_lv = Lvalue(local=src_loc)
+
+    needs_drop = self._type_needs_drop(expected_tid)
+    res_loc = fb.alloc_local(
+      expected_tid, mutable=False, needs_drop=needs_drop, span=span
+    )
+    if needs_drop:
+      fb.start_temp_local(res_loc)
+
+    some_bb = fb.new_block()
+    none_bb = fb.new_block()
+    done_bb = fb.new_block()
+    self._emit_tag_branch(fb, src_lv, some_bb, none_bb, span)
+
+    fb.switch_to(some_bb)
+    unwrapped_lv, inner_tid = self._unwrap_optional_payload(
+      src_lv, actual_t.inner
+    )
+    inner_op, _ = self._coerce_operand(
+      fb, CopyOperand(unwrapped_lv), inner_tid, expected_t.inner, span
+    )
+    fb.emit(
+      AssignStmt(
+        lvalue=Lvalue(local=res_loc),
+        rvalue=AggregateRvalue(
+          aggregate_kind=OptionalAggregate(inner_type=expected_t.inner),
+          fields=(inner_op,),
+        ),
+        span=span,
+      )
+    )
+    fb.terminate(GotoTerm(target=done_bb))
+
+    fb.switch_to(none_bb)
+    fb.emit(
+      AssignStmt(
+        lvalue=Lvalue(local=res_loc),
+        rvalue=UseRvalue(ConstOperand(NoneConst(), expected_tid)),
+        span=span,
+      )
+    )
+    fb.terminate(GotoTerm(target=done_bb))
+
+    fb.switch_to(done_bb)
+    out_op: Operand = (
+      MoveOperand(Lvalue(local=res_loc))
+      if needs_drop
+      else CopyOperand(Lvalue(local=res_loc))
+    )
+    return out_op, expected_tid
 
   def _is_optional_sema_type(self, sema_t: SemaType | None) -> bool:
     return isinstance(sema_t, SemaOptionalType)

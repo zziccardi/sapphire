@@ -85,10 +85,10 @@ sapphire samples/overview.sp
 
 The `sapphire` CLI tool provides convenient commands for compiling and
 executing Sapphire programs across supported targets (`python`, `lua`,
-`lua5.1`, `love2d`, `love`).
+`lua5.1`, `love2d`, `love`, `native`, `llvm`).
 
 To compile and immediately run a Sapphire source file in one step (Python by
-default, or Lua 5.1 via `-t lua`):
+default, Lua 5.1 via `-t lua`, or native AOT via `-t native`):
 
 ```bash
 # Python target (default)
@@ -97,12 +97,14 @@ sapphire samples/overview.sp
 # Lua 5.1 target (requires lua, luajit, or lua5.1 in PATH)
 sapphire samples/overview.sp -t lua
 
+# Native AOT target (requires Rust compiler/ workspace and clang in PATH)
+sapphire samples/overview.sp -t native [--release]
+
 # Or via Pipenv:
-pipenv run sapphire samples/overview.sp -t lua
+pipenv run sapphire samples/overview.sp -t native
 ```
 
-To transpile a Sapphire source file to Python (`.py`) or Lua (`.lua`) without
-running it:
+To compile a Sapphire source file without running it:
 
 ```bash
 # Transpile to Python (.py)
@@ -110,6 +112,10 @@ sapphire build samples/overview.sp [-o custom_output.py]
 
 # Transpile to Lua 5.1 (.lua) and disable source maps for release builds
 sapphire build samples/overview.sp -t lua [-o custom_output.lua] [--no-sourcemap]
+
+# Compile to a native executable (-O0 default, -O2 with --release) or LLVM IR
+sapphire build samples/overview.sp -t native [--release] [-o overview]
+sapphire build samples/overview.sp -t llvm [-o overview.ll]
 
 # Share a runtime module across builds (or emit only the runtime module)
 sapphire build samples/overview.sp --runtime-module
@@ -136,11 +142,15 @@ pipenv run sapphire parse samples/overview.sp
 # Parse source and dump AST in JSON format
 pipenv run sapphire dump-ast samples/overview.sp
 
+# Lower source to Sapphire MIR (canonical text or .smir.json)
+pipenv run sapphire dump-mir samples/overview.sp [--json]
+
 # Run semantic analysis and type checking (including transitive imports):
 pipenv run sapphire check samples/overview.sp
 
-# Also validate target lowering (e.g. Lua) and emit structured JSON:
+# Also validate target lowering (e.g. Lua or native MIR) and emit JSON:
 pipenv run sapphire check samples/overview.sp -t lua --json
+pipenv run sapphire check samples/overview.sp -t native --json
 
 # Check only the single file without traversing imported modules:
 pipenv run sapphire check samples/overview.sp --no-transitive
@@ -151,6 +161,7 @@ pipenv run sapphire explain --list
 
 # Run native Sapphire tests with filtering, JSON output, or no source maps:
 pipenv run sapphire test --filter math -t lua --json --no-sourcemap
+pipenv run sapphire test --filter math -t native --release
 
 # Launch the Language Server Protocol (LSP) server over stdio:
 pipenv run sapphire lsp
@@ -183,21 +194,22 @@ pipenv run check-all --full
 
 # Fast inner-loop MIR/native compiler check (Rust + Python MIR + parity;
 # supports --fixture <file.sp>, --func <name>, --asan, and --coverage-diff)
-pipenv run check-mir --phase 4
+pipenv run check-mir --phase 7
 pipenv run check-mir --fixture maps_test.sp --asan
-pipenv run check-mir --phase 4 --coverage-diff
+pipenv run check-mir --phase 7 --coverage-diff
 ```
 
 ### Running native Sapphire E2E tests
 
 Execute the native `.sp` test suites (`testing/e2e/*_test.sp` registered in
-`testing/e2e/_expectations.py`, plus sample tests) across both Python and
-Lua 5.1 backends (pass `-j 0` to run `.sp` test files in parallel across
-available CPU cores):
+`testing/e2e/_expectations.py`, plus sample tests) across Python, Lua 5.1, and
+native LLVM AOT backends (pass `-j 0` to run `.sp` test files in parallel
+across available CPU cores):
 
 ```bash
 pipenv run sapphire test -j 0
 pipenv run sapphire test -t lua -j 0
+pipenv run sapphire test -t native -j 0
 ```
 
 ### Verifying sample programs compilation

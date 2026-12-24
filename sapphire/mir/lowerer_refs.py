@@ -36,10 +36,10 @@ from .schema import (
   AssignStmt,
   BorrowOperand,
   BorrowVarOperand,
-  CopyOperand,
   DerefProj,
   Lvalue,
   MirSpan,
+  MoveOperand,
   Operand,
   OptionalAggregate,
   OptionalType,
@@ -196,19 +196,26 @@ class _MirRefsLoweringMixin:
       not mutable
       and isinstance(expected_t, OptionalType)
       and cur_tid == expected_t.inner
+      and cur_lv.projections
     ):
-      # Synthesize a non-owning stack `Optional<T>` view (`needs_drop=False`)
-      # for an immutable `borrow T?` call so the caller retains ownership of
-      # any move-only or RC fields inside `*cur_lv` without double-dropping.
+      # Synthesize a non-owning stack `Optional<T>` view (`needs_drop=False`,
+      # `is_borrowed_local=True`) for an immutable `borrow T?` call on a
+      # dereferenced smart ref. `MoveOperand(cur_lv)` copies payload bits
+      # without retaining RC fields (which this non-owning view never releases),
+      # and its `DerefProj` keeps the outer smart ref live in drop elaboration.
       tmp = fb.alloc_local(
-        expected_inner_tid, mutable=False, needs_drop=False, span=span
+        expected_inner_tid,
+        mutable=False,
+        needs_drop=False,
+        is_borrowed_local=True,
+        span=span,
       )
       fb.emit(
         AssignStmt(
           lvalue=Lvalue(local=tmp),
           rvalue=AggregateRvalue(
             aggregate_kind=OptionalAggregate(inner_type=expected_t.inner),
-            fields=(CopyOperand(cur_lv),),
+            fields=(MoveOperand(cur_lv),),
           ),
           span=span,
         )
