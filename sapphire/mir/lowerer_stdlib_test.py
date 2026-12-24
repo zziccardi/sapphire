@@ -171,6 +171,31 @@ class MirStdlibLowererTest(unittest.TestCase):
     self.assertIn("@intrinsic(Array.eq)", text)
     self.assertIn("@intrinsic(Map.eq)", text)
 
+  def test_testing_optional_eq_and_dynamic_expect_message(self) -> None:
+    """Covers optional promotion in expect_eq/assert_eq and dynamic messages."""
+    src = """
+    import std.testing;
+
+    @test
+    func test_optional_and_dynamic_msg() {
+      let a: int? = 42;
+      let b: int? = 42;
+      let n: int? = none;
+      let tag = "case1";
+      testing.expect_eq(a, 42);
+      testing.expect_eq(42, a);
+      testing.expect_eq(none, n);
+      testing.expect_eq(a, b);
+      testing.expect_true(a == b, f"mismatch {tag}");
+      testing.assert_true(a == b, f"fatal {tag}");
+      assert(a == b, f"builtin {tag}");
+    }
+    """
+    prog = lower_source(src)
+    text = self._assert_python_and_rust_parity(prog)
+    self.assertIn("@intrinsic(StdTesting.expect_fail)", text)
+    self.assertIn("@intrinsic(StdTesting.fail)", text)
+
 
 if __name__ == "__main__":
   unittest.main()

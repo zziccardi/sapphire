@@ -211,6 +211,37 @@ class DiffCompilerPhase0Test(unittest.TestCase):
     self.assertEqual(len(err_failures), 1)
     self.assertIn("bad_syntax.sp", err_failures[0])
 
+    # Custom fixture outside EXPECTATIONS discovers `@test` functions and runs
+    # the live Python oracle (`_run_python_fixture_oracle`).
+    with tempfile.TemporaryDirectory() as tmp:
+      custom_sp = Path(tmp) / "custom_oracle_test.sp"
+      custom_sp.write_text(
+        "@test\nfunc test_add(): int { return 2 + 3; }\n",
+        encoding="utf-8",
+      )
+      oracle_res = diff_compiler._run_python_fixture_oracle(
+        custom_sp, ["test_add"]
+      )
+      self.assertEqual(oracle_res, {"test_add": 5})
+
+      with patch.object(
+        diff_compiler.subprocess,
+        "run",
+        return_value=diff_compiler.subprocess.CompletedProcess(
+          ["py"], 1, "", "boom"
+        ),
+      ):
+        with self.assertRaises(RuntimeError):
+          diff_compiler._run_python_fixture_oracle(custom_sp, ["test_add"])
+
+      prepared, prep_failures = diff_compiler._prepare_e2e_fixtures(
+        [(str(custom_sp), None)], Path(tmp)
+      )
+      self.assertEqual(prep_failures, [])
+      self.assertEqual(len(prepared), 1)
+      self.assertEqual(prepared[0][1], ["test_add"])
+      self.assertEqual(prepared[0][2], {"test_add": 5})
+
 
 if __name__ == "__main__":
   unittest.main()

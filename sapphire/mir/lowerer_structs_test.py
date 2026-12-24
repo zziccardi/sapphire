@@ -380,6 +380,32 @@ class MirLowererStructsTest(unittest.TestCase):
       dup_text = self._assert_python_and_rust_parity(dup_prog)
       self.assertIn("util_1.val", dup_text)
 
+  def test_static_float_const_folding_and_non_finite_fallback(self) -> None:
+    """Covers float +/-// const folding, int widening, and non-finite guards."""
+    half = "1" + "0" * 200 + ".0"
+    src = f"""
+    let SUM: float = 1.5 + 2.5;
+    let DIFF: float = 5.0 - 1.25;
+    let QUOT: float = 9.0 / 2.0;
+    let WIDENED: float = 4;
+    let INF_VAL: float = {half} * {half};
+    func read_consts(): float {{
+      let ok = SUM + DIFF + QUOT + WIDENED;
+      if ok > 0.0 {{
+        return ok;
+      }}
+      return INF_VAL;
+    }}
+    """
+    prog = lower_source(src)
+    self.assertEqual(verify_mir(prog), [])
+    text = print_mir(prog)
+    self.assertIn("global let SUM: float = 4.0;", text)
+    self.assertIn("global let DIFF: float = 3.75;", text)
+    self.assertIn("global let QUOT: float = 4.5;", text)
+    self.assertIn("global let WIDENED: float = 4.0;", text)
+    self.assertIn("global let INF_VAL: float;", text)
+
 
 if __name__ == "__main__":
   unittest.main()

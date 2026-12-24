@@ -545,6 +545,786 @@ class MirVerifierTest(unittest.TestCase):
         f"Expected error matching {expected!r}, got: {errs}",
       )
 
+  def test_rejects_type_cycles_dos_limits_and_struct_proto_cycles(self) -> None:
+    """Covers cyclic MirType, depth > 128, DAG budget > 4096, and def cycles."""
+    from sapphire.mir import (
+      CoroutineType,
+      FixedArrayType,
+      MapType,
+      MirGlobal,
+      MultiReturnType,
+      OptionalType,
+      ProtoDef,
+      RefType,
+      StructDef,
+      StructType,
+      VoidType,
+      WeakRefType,
+    )
+
+    # 1. Cyclic MirType + cyclic by-value Struct (via FixedArray) + cyclic Proto
+    #    + MultiReturn in Coroutine yield + Ref<Optional<Proto>> target check.
+    cyc_prog = MirProgram(
+      types=(
+        OptionalType(inner=0),  # 0: cyclic type
+        StructType(def_id=0),  # 1: self-referential struct via FixedArray
+        FixedArrayType(elem=1, length=2),  # 2
+        MultiReturnType(types=(4, 4)),  # 3
+        IntType(),  # 4
+        CoroutineType(coroutine_id=0, yield_type=3),  # 5: MultiReturn yield
+        VoidType(),  # 6
+        RefType(inner=8),  # 7: Ref<Optional<Proto>>
+        OptionalType(inner=9),  # 8
+        WeakRefType(inner=4),  # 9
+      ),
+      type_defs=(
+        MirTypeDef(
+          id=0, name="BadS", kind=StructDef(fields=(FieldDef("a", 2),))
+        ),
+        MirTypeDef(id=1, name="P1", kind=ProtoDef(parent=2)),
+        MirTypeDef(id=2, name="P2", kind=ProtoDef(parent=1)),
+      ),
+      functions=(
+        MirFunction(
+          id=0,
+          name="f",
+          kind=NormalFunc(),
+          params=(1,),
+          return_type=6,
+          locals=(
+            LocalDecl(id=0, name=None, type_id=6, mutable=True),
+            LocalDecl(id=1, name="mr", type_id=3),
+          ),
+          blocks=(BasicBlock(id=0, statements=(), terminator=ReturnTerm()),),
+        ),
+      ),
+    )
+    errs = verify_mir(cyc_prog)
+    for snippet in (
+      "cyclic MirType definition",
+      "cyclic by-value Struct layout",
+      "cyclic Proto parent chain",
+      "MultiReturn cannot be a Coroutine yield type",
+      "param _1 cannot have MultiReturn type",
+    ):
+      self.assertTrue(any(snippet in e for e in errs), f"{snippet} not in {errs}")
+
+    # 2. Nesting depth > 128.
+    deep = tuple([IntType()] + [OptionalType(inner=i) for i in range(132)])
+    errs_deep = verify_mir(
+      MirProgram(
+        types=deep,
+        globals=(MirGlobal(id=0, name="G", type_id=132, mutable=False),),
+      )
+    )
+    self.assertTrue(any("exceeds limit (128)" in e for e in errs_deep))
+
+    # 3. Exponential DAG (> 4096 nodes) with depth <= 15.
+    dag = [IntType()]
+    for i in range(14):
+      dag.append(MapType(key=i, value=i))
+    errs_dag = verify_mir(
+      MirProgram(
+        types=tuple(dag),
+        globals=(MirGlobal(id=0, name="D", type_id=14, mutable=False),),
+      )
+    )
+    self.assertTrue(any("DAG node limit (4096)" in e for e in errs_dag))
+
+  def test_rejects_invalid_rvalues_casts_and_enums(self) -> None:
+    """Covers BinaryOp, UnaryOp, Cast, Enum, WeakRef deref, and Switch."""
+    from sapphire.mir import (
+      ArenaType,
+      BinaryOpRvalue,
+      BinOp,
+      BoolConst,
+      BorrowOperand,
+      CastRvalue,
+      DerefProj,
+      EnumDef,
+      EnumType,
+      EnumVariantConst,
+      EnumVariantDef,
+      FuncItemConst,
+      MirGlobal,
+      StringConst,
+      StringType,
+      SwitchTarget,
+      SwitchTerm,
+      UnaryOpRvalue,
+      UnOp,
+      WeakRefType,
+    )
+
+    prog = MirProgram(
+      types=(
+        IntType(),  # 0
+        BoolType(),  # 1
+        StringType(),  # 2
+        WeakRefType(inner=0),  # 3
+        EnumType(def_id=0),  # 4
+        EnumType(def_id=1),  # 5
+        ArenaType(),  # 6
+      ),
+      type_defs=(
+        MirTypeDef(
+          id=0,
+          name="StrE",
+          kind=EnumDef(
+            is_string_backed=True,
+            variants=(EnumVariantDef("A", IntConst(1)),),
+          ),
+        ),
+        MirTypeDef(
+          id=1,
+          name="IntE",
+          kind=EnumDef(
+            is_string_backed=False,
+            variants=(EnumVariantDef("B", StringConst("x")),),
+          ),
+        ),
+      ),
+      globals=(
+        MirGlobal(
+          id=0,
+          name="G0",
+          type_id=0,
+          mutable=False,
+          initializer=EnumVariantConst(def_id=0, variant="A"),
+        ),
+        MirGlobal(
+          id=1,
+          name="G1",
+          type_id=4,
+          mutable=False,
+          initializer=EnumVariantConst(def_id=0, variant="NOPE"),
+        ),
+        MirGlobal(
+          id=2,
+          name="G2",
+          type_id=0,
+          mutable=False,
+          initializer=FuncItemConst(func_id=0),
+        ),
+      ),
+      functions=(
+        MirFunction(
+          id=0,
+          name="ops",
+          kind=NormalFunc(),
+          params=(),
+          return_type=0,
+          locals=(
+            LocalDecl(id=0, name=None, type_id=0, mutable=True),
+            LocalDecl(id=1, name="b", type_id=1, mutable=True),
+            LocalDecl(id=2, name="s", type_id=2, mutable=True),
+            LocalDecl(id=3, name="w", type_id=3, mutable=True),
+            LocalDecl(id=4, name="ar", type_id=6, mutable=True),
+          ),
+          blocks=(
+            BasicBlock(
+              id=0,
+              statements=(
+                AssignStmt(
+                  lvalue=Lvalue(local=0),
+                  rvalue=BinaryOpRvalue(
+                    BinOp.ADD,
+                    BorrowOperand(Lvalue(local=0)),
+                    CopyOperand(Lvalue(local=0)),
+                  ),
+                ),
+                AssignStmt(
+                  lvalue=Lvalue(local=0),
+                  rvalue=BinaryOpRvalue(
+                    BinOp.ADD,
+                    CopyOperand(Lvalue(local=1)),
+                    CopyOperand(Lvalue(local=1)),
+                  ),
+                ),
+                AssignStmt(
+                  lvalue=Lvalue(local=1),
+                  rvalue=BinaryOpRvalue(
+                    BinOp.EQ,
+                    CopyOperand(Lvalue(local=4)),
+                    CopyOperand(Lvalue(local=4)),
+                  ),
+                ),
+                AssignStmt(
+                  lvalue=Lvalue(local=0),
+                  rvalue=UnaryOpRvalue(
+                    UnOp.NEG, BorrowOperand(Lvalue(local=0))
+                  ),
+                ),
+                AssignStmt(
+                  lvalue=Lvalue(local=0),
+                  rvalue=UnaryOpRvalue(UnOp.NEG, CopyOperand(Lvalue(local=1))),
+                ),
+                AssignStmt(
+                  lvalue=Lvalue(local=1),
+                  rvalue=UnaryOpRvalue(UnOp.NOT, CopyOperand(Lvalue(local=0))),
+                ),
+                AssignStmt(
+                  lvalue=Lvalue(local=0),
+                  rvalue=CastRvalue(BorrowOperand(Lvalue(local=0)), 0),
+                ),
+                AssignStmt(
+                  lvalue=Lvalue(local=0),
+                  rvalue=CastRvalue(CopyOperand(Lvalue(local=1)), 0),
+                ),
+                AssignStmt(
+                  lvalue=Lvalue(local=2),
+                  rvalue=CastRvalue(CopyOperand(Lvalue(local=2)), 2),
+                ),
+                AssignStmt(
+                  lvalue=Lvalue(local=0),
+                  rvalue=CastRvalue(CopyOperand(Lvalue(local=2)), 0),
+                ),
+                AssignStmt(
+                  lvalue=Lvalue(local=0),
+                  rvalue=UseRvalue(
+                    CopyOperand(Lvalue(local=3, projections=(DerefProj(),)))
+                  ),
+                ),
+                AssignStmt(
+                  lvalue=Lvalue(local=1),
+                  rvalue=UseRvalue(ConstOperand(BoolConst(True), type_id=1)),
+                ),
+                EndLocalStmt(local=2),
+              ),
+              terminator=SwitchTerm(
+                value=CopyOperand(Lvalue(local=2)),
+                targets=(SwitchTarget(value=1, target=1),),
+                otherwise=1,
+              ),
+            ),
+            BasicBlock(id=1, statements=(), terminator=ReturnTerm()),
+          ),
+        ),
+      ),
+    )
+    errs = verify_mir(prog)
+    for snippet in (
+      "string-backed enum variant must have StringConst",
+      "int-backed enum variant must have IntConst",
+      "EnumVariantConst def 0 does not match",
+      "unknown variant 'NOPE'",
+      "FuncItemConst requires Function type",
+      "cannot operate on borrowed operands",
+      "requires Int or Float",
+      "unsupported operand type",
+      "cannot operate on borrowed operand",
+      "UnaryOp Neg requires Int or Float",
+      "UnaryOp Not requires Bool",
+      "Cast cannot operate on borrowed operand",
+      "unsupported Cast from",
+      "Deref cannot be applied directly to WeakRef",
+      "Switch scrutinee must be Int, Bool, or Enum",
+      "use of local _2 after EndLocal in terminator",
+    ):
+      self.assertTrue(
+        any(snippet in e for e in errs), f"{snippet} not in {errs}"
+      )
+
+  def test_rejects_invalid_calls_aggregates_closures_traits_and_yields(
+    self,
+  ) -> None:
+    """Covers Call/TraitMethod/Indirect, Aggregates, MakeClosure/Trait, Yield."""
+    from sapphire.mir import (
+      ArenaType,
+      ArrayAggregate,
+      ArrayType,
+      BorrowOperand,
+      BorrowType,
+      CallTerm,
+      CloneOverride,
+      CloneProtoRvalue,
+      ClosureFunc,
+      CoroutineFunc,
+      DirectCallee,
+      FixedArrayAggregate,
+      FixedArrayType,
+      FloatType,
+      FunctionType,
+      IndirectCallee,
+      IntrinsicCallee,
+      MakeClosureRvalue,
+      MakeTraitUnionRvalue,
+      MapAggregate,
+      MapType,
+      MultiReturnAggregate,
+      MultiReturnType,
+      OptionalAggregate,
+      OptionalType,
+      ProtoDef,
+      ProtoType,
+      ReceiverKind,
+      StructAggregate,
+      StructDef,
+      StructType,
+      TraitDef,
+      TraitMethodCallee,
+      TraitMethodSig,
+      TraitUnionType,
+      VoidType,
+      YieldTerm,
+    )
+
+    prog = MirProgram(
+      types=(
+        IntType(),  # 0
+        BoolType(),  # 1
+        FloatType(),  # 2
+        VoidType(),  # 3
+        StructType(def_id=0),  # 4
+        ProtoType(def_id=1),  # 5
+        BorrowType(inner=5, mutable=False),  # 6
+        TraitUnionType(def_id=2),  # 7
+        FunctionType(params=(0,), return_type=0),  # 8
+        BorrowType(inner=8, mutable=False),  # 9
+        BorrowType(inner=0, mutable=True),  # 10: borrow var int
+        BorrowType(inner=0, mutable=False),  # 11: borrow int
+        ArrayType(elem=0),  # 12
+        FixedArrayType(elem=0, length=1),  # 13
+        MapType(key=2, value=0),  # 14 (invalid float key)
+        OptionalType(inner=0),  # 15
+        MultiReturnType(types=(0, 1)),  # 16
+        ArenaType(),  # 17
+      ),
+      type_defs=(
+        MirTypeDef(id=0, name="S", kind=StructDef(fields=(FieldDef("x", 0),))),
+        MirTypeDef(id=1, name="P", kind=ProtoDef(fields=(FieldDef("a", 0),))),
+        MirTypeDef(
+          id=2,
+          name="T",
+          kind=TraitDef(
+            methods=(
+              TraitMethodSig(
+                name="m",
+                receiver_kind=ReceiverKind.IMMUTABLE,
+                params=(0,),
+                return_type=0,
+              ),
+            ),
+            implementors=(0,),
+          ),
+        ),
+      ),
+      functions=(
+        MirFunction(
+          id=0,
+          name="callee",
+          kind=NormalFunc(),
+          params=(1,),
+          return_type=0,
+          locals=(
+            LocalDecl(id=0, name=None, type_id=0, mutable=True),
+            LocalDecl(id=1, name="p", type_id=10),
+          ),
+          blocks=(BasicBlock(id=0, statements=(), terminator=ReturnTerm()),),
+        ),
+        MirFunction(
+          id=1,
+          name="clo",
+          kind=ClosureFunc(env_def=0),
+          params=(1,),
+          return_type=0,
+          locals=(
+            LocalDecl(id=0, name=None, type_id=0, mutable=True),
+            LocalDecl(id=1, name="env", type_id=4),
+          ),
+          blocks=(BasicBlock(id=0, statements=(), terminator=ReturnTerm()),),
+        ),
+        MirFunction(
+          id=2,
+          name="bad_coro",
+          kind=CoroutineFunc(yield_type=0),
+          params=(),
+          return_type=3,
+          locals=(
+            LocalDecl(id=0, name=None, type_id=3, mutable=True),
+            LocalDecl(id=1, name="b", type_id=1, mutable=True),
+            LocalDecl(id=2, name="i", type_id=0, mutable=True),
+            LocalDecl(id=3, name="fn_b", type_id=9),
+            LocalDecl(id=4, name="p_b", type_id=6),
+            LocalDecl(id=5, name="ar", type_id=17),
+            LocalDecl(id=6, name="mr", type_id=16, mutable=True),
+            LocalDecl(id=7, name="bi", type_id=11),
+          ),
+          blocks=(
+            BasicBlock(
+              id=0,
+              statements=(
+                AssignStmt(
+                  Lvalue(local=2),
+                  AggregateRvalue(StructAggregate(def_id=2), ()),
+                ),
+                AssignStmt(
+                  Lvalue(local=2),
+                  AggregateRvalue(StructAggregate(def_id=0), ()),
+                ),
+                AssignStmt(
+                  Lvalue(local=2),
+                  AggregateRvalue(
+                    StructAggregate(def_id=0), (CopyOperand(Lvalue(local=1)),)
+                  ),
+                ),
+                AssignStmt(
+                  Lvalue(local=2),
+                  AggregateRvalue(
+                    MapAggregate(key_type=2, value_type=0),
+                    (CopyOperand(Lvalue(local=1)), CopyOperand(Lvalue(local=1))),
+                  ),
+                ),
+                AssignStmt(
+                  Lvalue(local=2),
+                  AggregateRvalue(
+                    MultiReturnAggregate(),
+                    (CopyOperand(Lvalue(local=2)), CopyOperand(Lvalue(local=1))),
+                  ),
+                ),
+                AssignStmt(
+                  Lvalue(local=6),
+                  AggregateRvalue(
+                    MultiReturnAggregate(),
+                    (
+                      CopyOperand(Lvalue(local=2)),
+                      CopyOperand(Lvalue(local=1)),
+                      CopyOperand(Lvalue(local=2)),
+                    ),
+                  ),
+                ),
+                AssignStmt(
+                  Lvalue(local=6),
+                  AggregateRvalue(
+                    MultiReturnAggregate(),
+                    (CopyOperand(Lvalue(local=1)), CopyOperand(Lvalue(local=2))),
+                  ),
+                ),
+                AssignStmt(
+                  Lvalue(local=2),
+                  AggregateRvalue(
+                    ArrayAggregate(elem_type=0), (CopyOperand(Lvalue(local=1)),)
+                  ),
+                ),
+                AssignStmt(
+                  Lvalue(local=2),
+                  AggregateRvalue(
+                    FixedArrayAggregate(elem_type=0, length=1),
+                    (CopyOperand(Lvalue(local=1)),),
+                  ),
+                ),
+                AssignStmt(
+                  Lvalue(local=2),
+                  AggregateRvalue(
+                    OptionalAggregate(inner_type=0),
+                    (CopyOperand(Lvalue(local=1)),),
+                  ),
+                ),
+                AssignStmt(
+                  Lvalue(local=2),
+                  MakeClosureRvalue(func_id=0, env=CopyOperand(Lvalue(local=1))),
+                ),
+                AssignStmt(
+                  Lvalue(local=2),
+                  MakeClosureRvalue(func_id=1, env=CopyOperand(Lvalue(local=1))),
+                ),
+                AssignStmt(
+                  Lvalue(local=2),
+                  MakeTraitUnionRvalue(
+                    trait_def=0,
+                    concrete_def=0,
+                    value=CopyOperand(Lvalue(local=1)),
+                  ),
+                ),
+                AssignStmt(
+                  Lvalue(local=2),
+                  MakeTraitUnionRvalue(
+                    trait_def=2,
+                    concrete_def=1,
+                    value=CopyOperand(Lvalue(local=1)),
+                  ),
+                ),
+                AssignStmt(
+                  Lvalue(local=2),
+                  MakeTraitUnionRvalue(
+                    trait_def=2,
+                    concrete_def=0,
+                    value=CopyOperand(Lvalue(local=1)),
+                  ),
+                ),
+                AssignStmt(
+                  Lvalue(local=2),
+                  CloneProtoRvalue(
+                    proto=CopyOperand(Lvalue(local=4)),
+                    arena=Lvalue(local=5),
+                    overrides=(
+                      CloneOverride(5, CopyOperand(Lvalue(local=2))),
+                      CloneOverride(0, CopyOperand(Lvalue(local=1))),
+                    ),
+                  ),
+                ),
+              ),
+              terminator=CallTerm(
+                callee=DirectCallee(func_id=0),
+                args=(),
+                dest=Lvalue(local=1),
+                next_block=1,
+              ),
+            ),
+            BasicBlock(
+              id=1,
+              statements=(),
+              terminator=CallTerm(
+                callee=DirectCallee(func_id=0),
+                args=(BorrowOperand(Lvalue(local=2)),),
+                dest=Lvalue(local=1),
+                next_block=2,
+              ),
+            ),
+            BasicBlock(
+              id=2,
+              statements=(),
+              terminator=CallTerm(
+                callee=DirectCallee(func_id=0),
+                args=(CopyOperand(Lvalue(local=7)),),
+                dest=Lvalue(local=1),
+                next_block=3,
+              ),
+            ),
+            BasicBlock(
+              id=3,
+              statements=(),
+              terminator=CallTerm(
+                callee=TraitMethodCallee(trait_def=2, method_index=0),
+                args=(),
+                dest=Lvalue(local=1),
+                next_block=4,
+              ),
+            ),
+            BasicBlock(
+              id=4,
+              statements=(),
+              terminator=CallTerm(
+                callee=IndirectCallee(CopyOperand(Lvalue(local=2))),
+                args=(),
+                dest=Lvalue(local=1),
+                next_block=5,
+              ),
+            ),
+            BasicBlock(
+              id=5,
+              statements=(),
+              terminator=CallTerm(
+                callee=IndirectCallee(CopyOperand(Lvalue(local=3))),
+                args=(),
+                dest=Lvalue(local=1),
+                next_block=6,
+              ),
+            ),
+            BasicBlock(
+              id=6,
+              statements=(),
+              terminator=CallTerm(
+                callee=IndirectCallee(CopyOperand(Lvalue(local=3))),
+                args=(CopyOperand(Lvalue(local=1)),),
+                dest=Lvalue(local=1),
+                next_block=7,
+              ),
+            ),
+            BasicBlock(
+              id=7,
+              statements=(),
+              terminator=CallTerm(
+                callee=IntrinsicCallee(name="Coroutine.step"),
+                args=(),
+                dest=Lvalue(local=1),
+                next_block=8,
+              ),
+            ),
+            BasicBlock(
+              id=8,
+              statements=(),
+              terminator=YieldTerm(
+                value=CopyOperand(Lvalue(local=1)), resume=9
+              ),
+            ),
+            BasicBlock(id=9, statements=(), terminator=ReturnTerm()),
+          ),
+        ),
+      ),
+    )
+    errs = verify_mir(prog, post_coroutine_transform=True)
+    for snippet in (
+      "StructAggregate references non-struct def",
+      "StructAggregate S expects 1",
+      "StructAggregate S.x (field 0)",
+      "MapAggregate key must be String, Int, or Enum",
+      "MapAggregate key 0 mismatch",
+      "MapAggregate value 0 mismatch",
+      "MultiReturnAggregate has 3 slots",
+      "MultiReturnAggregate slot 0 mismatch",
+      "ArrayAggregate elem 0 mismatch",
+      "FixedArrayAggregate elem 0 mismatch",
+      "OptionalAggregate operand mismatch",
+      "MakeClosure func 0 is not a ClosureFunc",
+      "MakeClosure env type",
+      "MakeClosure dest must be Function",
+      "trait_def 0 is not a Trait",
+      "concrete_def 1 is not an implementor of T",
+      "MakeTrait value",
+      "CloneProto override field 5 out of range",
+      "CloneProto override field 0 mismatch",
+      "Direct call to 'callee' expects 1",
+      "Direct call to 'callee' arg 0 type mismatch",
+      "Direct call to 'callee' dest type mismatch",
+      "TraitMethod T.m expects 2 args",
+      "TraitMethod T.m dest type mismatch",
+      "Indirect callee must be Function",
+      "Indirect call expects 1 args",
+      "Indirect call arg 0 type mismatch",
+      "Indirect call dest type mismatch",
+      "Coroutine intrinsic 'Coroutine.step' remains",
+      "Yield value type",
+    ):
+      self.assertTrue(
+        any(snippet in e for e in errs), f"{snippet} not in {errs}"
+      )
+
+  def test_rejects_oob_ids_and_return_local_drop_move_invalidation(
+    self,
+  ) -> None:
+    """Covers out-of-range ID fallbacks and _0 Drop/Move invalidation."""
+    from sapphire.mir import (
+      BinaryOpRvalue,
+      BinOp,
+      CallTerm,
+      CastRvalue,
+      CloneProtoRvalue,
+      DirectCallee,
+      DropStmt,
+      IndirectCallee,
+      MakeTraitUnionRvalue,
+      MirGlobal,
+      MoveOperand,
+      StructAggregate,
+      SwitchTarget,
+      SwitchTerm,
+      TraitMethodCallee,
+      UnaryOpRvalue,
+      UnOp,
+    )
+
+    prog = MirProgram(
+      types=(IntType(),),
+      globals=(
+        MirGlobal(
+          id=0,
+          name="BAD_G",
+          type_id=99,
+          mutable=False,
+          initializer=IntConst(1),
+        ),
+      ),
+      functions=(
+        MirFunction(
+          id=0,
+          name="bad_refs",
+          kind=NormalFunc(),
+          params=(),
+          return_type=0,
+          locals=(
+            LocalDecl(id=0, name=None, type_id=0, mutable=True),
+            LocalDecl(id=1, name="bad", type_id=99, mutable=True),
+          ),
+          blocks=(
+            BasicBlock(
+              id=0,
+              statements=(
+                AssignStmt(
+                  Lvalue(local=0),
+                  UseRvalue(ConstOperand(IntConst(1), type_id=0)),
+                ),
+                DropStmt(lvalue=Lvalue(local=0)),
+                AssignStmt(
+                  Lvalue(local=0),
+                  BinaryOpRvalue(
+                    BinOp.ADD,
+                    CopyOperand(Lvalue(local=1)),
+                    CopyOperand(Lvalue(local=0)),
+                  ),
+                ),
+                AssignStmt(
+                  Lvalue(local=0),
+                  UnaryOpRvalue(UnOp.NEG, CopyOperand(Lvalue(local=1))),
+                ),
+                AssignStmt(
+                  Lvalue(local=0),
+                  CastRvalue(CopyOperand(Lvalue(local=1)), 0),
+                ),
+                AssignStmt(
+                  Lvalue(local=0),
+                  AggregateRvalue(StructAggregate(def_id=99), ()),
+                ),
+                AssignStmt(
+                  Lvalue(local=0),
+                  MakeTraitUnionRvalue(
+                    trait_def=99,
+                    concrete_def=99,
+                    value=CopyOperand(Lvalue(local=1)),
+                  ),
+                ),
+                AssignStmt(
+                  Lvalue(local=0),
+                  CloneProtoRvalue(proto=CopyOperand(Lvalue(local=1))),
+                ),
+              ),
+              terminator=CallTerm(
+                callee=DirectCallee(func_id=99),
+                args=(MoveOperand(Lvalue(local=0)),),
+                dest=Lvalue(local=1),
+                next_block=1,
+              ),
+            ),
+            BasicBlock(
+              id=1,
+              statements=(),
+              terminator=CallTerm(
+                callee=TraitMethodCallee(trait_def=99, method_index=0),
+                args=(),
+                dest=Lvalue(local=1),
+                next_block=2,
+              ),
+            ),
+            BasicBlock(
+              id=2,
+              statements=(),
+              terminator=CallTerm(
+                callee=IndirectCallee(CopyOperand(Lvalue(local=1))),
+                args=(),
+                dest=Lvalue(local=1),
+                next_block=3,
+              ),
+            ),
+            BasicBlock(
+              id=3,
+              statements=(),
+              terminator=SwitchTerm(
+                value=MoveOperand(Lvalue(local=0)),
+                targets=(SwitchTarget(value=1, target=4),),
+                otherwise=4,
+              ),
+            ),
+            BasicBlock(id=4, statements=(), terminator=ReturnTerm()),
+          ),
+        ),
+      ),
+    )
+    errs = verify_mir(prog)
+    self.assertTrue(
+      any("Return reached without definite assignment" in e for e in errs)
+    )
+    self.assertTrue(any("99" in e for e in errs))
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -152,6 +152,46 @@ class LowererRefsTest(unittest.TestCase):
     self.assertIn("Array.elem_ptr", intrinsics)
     self.assertIn("Map.entry_val_ptr", intrinsics)
 
+  def test_smart_ref_coercion_rvalue_borrows_methods_and_moves(self) -> None:
+    """Covers Ref<T> RAII coercion, rvalue borrow coercion, and method dispatch."""
+    src = """
+    trait Greeter {
+      func greet(): int;
+    }
+    struct Bot {
+      var code: int = 7;
+    }
+    impl Greeter for Bot {
+      func greet(): int { return self.code; }
+    }
+    func gen(): Coroutine<int> {
+      yield 3;
+    }
+    func take_opt_str(s: String?): int {
+      if let v ?= s { return v.size(); }
+      return 0;
+    }
+    func take_mut_opt(var x: int?): int {
+      return x ?? 0;
+    }
+    func make_str(): String { return "hi"; }
+    func exercise(): int {
+      let sr = Ref<String>("hello");
+      let a = take_opt_str(sr);
+      let b = take_opt_str(make_str());
+      let b2 = take_opt_str(Ref<String>("rval"));
+      let c = take_mut_opt(42);
+      let s_len = sr.size();
+      let tr: Ref<Greeter> = Ref<Greeter>(Bot { code = 5 });
+      let g = tr.greet();
+      var cr = Ref(gen());
+      let y = cr.step() ?? 0;
+      return a + b + b2 + c + s_len + g + y;
+    }
+    """
+    program = lower_source(src)
+    assert_valid_mir(program)
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -260,6 +260,116 @@ class MirPrinterTest(unittest.TestCase):
     self.assertIn("proto Child: Base { x: int };", text)
     self.assertIn('enum Color: String { RED = "red" };', text)
 
+  def test_smart_refs_global_lvalues_and_cycle_truncation_guards(self) -> None:
+    """Covers Ref/SharedRef/WeakRef printing, globals, and DoS guards."""
+    from sapphire.mir import (
+      MirGlobal,
+      OptionalType,
+      RefType,
+      SharedRefType,
+      WeakRefType,
+    )
+
+    # Smart-ref types + global lvalue operand in a SwitchTerm.
+    ref_prog = MirProgram(
+      types=(
+        IntType(),
+        RefType(inner=0),
+        SharedRefType(inner=0),
+        WeakRefType(inner=0),
+        BoolType(),
+      ),
+      globals=(MirGlobal(id=0, name="FLAG", type_id=4, mutable=False),),
+      functions=(
+        MirFunction(
+          id=0,
+          name="check_refs",
+          kind=NormalFunc(),
+          params=(1, 2, 3),
+          return_type=0,
+          locals=(
+            LocalDecl(id=0, name=None, type_id=0, mutable=True),
+            LocalDecl(id=1, name="r", type_id=1),
+            LocalDecl(id=2, name="s", type_id=2),
+            LocalDecl(id=3, name="w", type_id=3),
+          ),
+          blocks=(
+            BasicBlock(
+              id=0,
+              statements=(),
+              terminator=SwitchTerm(
+                value=CopyOperand(Lvalue(local=0, global_id=0)),
+                targets=(SwitchTarget(value=1, target=1),),
+                otherwise=1,
+              ),
+            ),
+            BasicBlock(id=1, statements=(), terminator=ReturnTerm()),
+          ),
+        ),
+      ),
+    )
+    text = print_mir(ref_prog)
+    self.assertIn("Ref<int>", text)
+    self.assertIn("SharedRef<int>", text)
+    self.assertIn("WeakRef<int>", text)
+    self.assertIn("switch copy @FLAG { true -> bb1, ... -> bb1 };", text)
+
+    # Cyclic MirType prints `<cycle#...>` instead of overflowing recursion.
+    cyc_prog = MirProgram(
+      types=(OptionalType(inner=0),),
+      globals=(MirGlobal(id=0, name="CYC", type_id=0, mutable=False),),
+    )
+    self.assertIn("<cycle#0>", print_mir(cyc_prog))
+
+    # Deep >128 nested type truncates cleanly via `<type#...:truncated>`.
+    deep_types = tuple(
+      [IntType()] + [OptionalType(inner=i) for i in range(135)]
+    )
+    deep_prog = MirProgram(
+      types=deep_types,
+      globals=(MirGlobal(id=0, name="DEEP", type_id=135, mutable=False),),
+    )
+    self.assertIn(":truncated>", print_mir(deep_prog))
+
+    # Global proto source in CloneProtoRvalue resolves field name via global.
+    from sapphire.mir import CloneOverride, CloneProtoRvalue, ProtoType
+
+    gp_prog = MirProgram(
+      types=(IntType(), ProtoType(def_id=0)),
+      type_defs=(
+        MirTypeDef(id=0, name="GP", kind=ProtoDef(fields=(FieldDef("hp", 0),))),
+      ),
+      globals=(MirGlobal(id=0, name="ROOT_P", type_id=1, mutable=False),),
+      functions=(
+        MirFunction(
+          id=0,
+          name="clone_global",
+          kind=NormalFunc(),
+          params=(),
+          return_type=1,
+          locals=(LocalDecl(id=0, name=None, type_id=1, mutable=True),),
+          blocks=(
+            BasicBlock(
+              id=0,
+              statements=(
+                AssignStmt(
+                  lvalue=Lvalue(local=0),
+                  rvalue=CloneProtoRvalue(
+                    proto=BorrowOperand(Lvalue(local=0, global_id=0)),
+                    overrides=(
+                      CloneOverride(0, ConstOperand(IntConst(5), type_id=0)),
+                    ),
+                  ),
+                ),
+              ),
+              terminator=ReturnTerm(),
+            ),
+          ),
+        ),
+      ),
+    )
+    self.assertIn("clone borrow @ROOT_P { hp = 5 }", print_mir(gp_prog))
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -620,6 +620,54 @@ class NativeTargetCliTest(unittest.TestCase):
       self.assertFalse(payload["ok"])
       self.assertIn("missing cargo", payload["errors"][0]["message"])
 
+      # 5. Non-JSON native toolchain failure writes to stderr and returns 1.
+      err_buf = io.StringIO()
+      with (
+        mock.patch(
+          "sapphire.cli.native_target.resolve_native_toolchain",
+          side_effect=SapphireTranspileError("missing clang"),
+        ),
+        contextlib.redirect_stderr(err_buf),
+      ):
+        rc_err = run_tests(
+          [str(sp1), str(sp2)], target="native", json_output=False
+        )
+      self.assertEqual(rc_err, 1)
+      self.assertIn("missing clang", err_buf.getvalue())
+
+      # 6. Multiline JSON parsing fallback and empty-stderr / missing-test fail.
+      from sapphire.cli.native_target import (
+        _run_native_test_cases,
+        _verify_native_test_stdout,
+      )
+
+      self.assertIsNone(
+        _verify_native_test_stdout('{\n  "test_a": 1\n}', "test_a")
+      )
+
+      records: list[dict[str, object]] = []
+      with (
+        mock.patch(
+          "sapphire.cli.native_target.subprocess.run",
+          side_effect=[
+            subprocess.CompletedProcess(["bin"], 1, "", ""),
+            subprocess.CompletedProcess(["bin"], 0, "{}", ""),
+          ],
+        ),
+        contextlib.redirect_stdout(io.StringIO()),
+      ):
+        passed_n, failed_n, errs = _run_native_test_cases(
+          str(Path(tmp) / "fake_bin"),
+          ["test_a", "test_b"],
+          str(sp1),
+          tmp,
+          records,
+        )
+      self.assertEqual((passed_n, failed_n), (0, 2))
+      self.assertEqual(len(records), 2)
+      self.assertIn("exited with code 1", errs[0])
+      self.assertIn("did not execute 'test_b'", errs[1])
+
 
 if __name__ == "__main__":
   unittest.main()

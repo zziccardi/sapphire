@@ -176,6 +176,45 @@ class DifferentialFuzzerTest(unittest.TestCase):
     self.assertEqual(len(serial), 2)
     self.assertEqual(mock_run.call_count, 2)
 
+    # Lua runner failure & non-integer output error handling.
+    from testing.e2e.fuzz_diff import run_fuzz_case, run_lua_case
+
+    with (
+      patch("testing.e2e.fuzz_diff.transpile_file"),
+      patch(
+        "testing.e2e.fuzz_diff.subprocess.run",
+        return_value=subprocess.CompletedProcess(["lua"], 1, "", "syntax err"),
+      ),
+    ):
+      with self.assertRaises(RuntimeError):
+        run_lua_case(case, "lua5.1")
+
+    with (
+      patch("testing.e2e.fuzz_diff.transpile_file"),
+      patch(
+        "testing.e2e.fuzz_diff.subprocess.run",
+        return_value=subprocess.CompletedProcess(["lua"], 0, "not_an_int\n", ""),
+      ),
+    ):
+      with self.assertRaises(RuntimeError):
+        run_lua_case(case, "lua5.1")
+
+    # Python vs Lua mismatch short-circuits with descriptive error.
+    with (
+      patch("testing.e2e.fuzz_diff.run_python_case", return_value=7),
+      patch("testing.e2e.fuzz_diff.run_lua_case", return_value=99),
+    ):
+      lua_diff = run_fuzz_case(
+        case,
+        opt_levels=("2",),
+        asan=False,
+        native_bin="fake-bin",
+        lua_bin="lua5.1",
+      )
+    self.assertIsNotNone(lua_diff.error)
+    assert lua_diff.error is not None
+    self.assertIn("Python=7 vs Lua=99", lua_diff.error)
+
 
 if __name__ == "__main__":
   unittest.main()

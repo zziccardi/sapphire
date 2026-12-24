@@ -196,6 +196,29 @@ class MirCollectionsLowererTest(unittest.TestCase):
     self.assertIn("@intrinsic(Array.sort)", text)
     self.assertIn("@intrinsic(Map.keys)", text)
 
+  def test_map_compound_assign_and_rvalue_container_equality(self) -> None:
+    """Covers Map String-key compound assign and rvalue container `==`."""
+    source = """
+      func make_pair(n: int): [int] {
+        return [n, n + 1];
+      }
+      func exercise(): int {
+        var counts: [String: int] = {"alpha": 10};
+        counts["alpha"] += 5;
+        var labels: [String; 2] = ["a", "b"];
+        let replacement = "c";
+        labels[0] = replacement;
+        let same = make_pair(1) == make_pair(1);
+        let diff = make_pair(1) != make_pair(2);
+        return counts["alpha"] + labels[0].size() + (same && diff ? 1 : 0);
+      }
+    """
+    program = lower_source(source)
+    text = self._assert_python_and_rust_parity(program)
+    self.assertIn("@intrinsic(Map.get_checked)", text)
+    self.assertIn("@intrinsic(Map.insert)", text)
+    self.assertIn("@intrinsic(Array.eq)", text)
+
 
 if __name__ == "__main__":
   unittest.main()

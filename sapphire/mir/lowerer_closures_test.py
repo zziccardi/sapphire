@@ -136,6 +136,38 @@ class LowererClosuresTest(unittest.TestCase):
     program = lower_source(src)
     assert_valid_mir(program)
 
+  def test_unique_ownership_captures_and_dynamic_hof_flags(self) -> None:
+    """Covers unique-ownership Ref/Optional/FixedArray captures and HOF flags."""
+    src = """
+    struct Box {
+      var v: int = 0;
+    }
+    struct Holder {
+      var r: Ref<Box>;
+    }
+    func exercise(flag: bool): int {
+      let opt_r: Ref<Box>? = Ref<Box>(Box { v = 1 });
+      let fixed_r: [Ref<Box>; 1] = [Ref<Box>(Box { v = 2 })];
+      let h = Holder { r = Ref<Box>(Box { v = 3 }) };
+      let read_all = () -> int {
+        var v0 = 0;
+        if let inner ?= opt_r {
+          v0 = inner.v;
+        }
+        return v0 + fixed_r[0].v + h.r.v;
+      };
+      var nums = [3, 1, 2];
+      nums.map(x -> x + 1, in_place = true);
+      nums.map(x -> x + 1, in_place = flag);
+      nums.filter(x -> x > 1, in_place = flag);
+      nums.sort(in_place = true);
+      let acc = nums.reduce(0, (a: int, b: int) -> a + b, reverse = flag);
+      return read_all() + acc;
+    }
+    """
+    program = lower_source(src)
+    assert_valid_mir(program)
+
 
 if __name__ == "__main__":
   unittest.main()

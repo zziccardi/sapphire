@@ -242,6 +242,28 @@ class DiffSamplesTest(unittest.TestCase):
     self.assertEqual(res, ([], 30))
     fwd.assert_called_once()
 
+    # 5. Exit-0 native run with UBSan/ASan stderr diagnostics fails under asan.
+    ubsan_proc = subprocess.CompletedProcess(
+      ["native"], 0, "hello\n", "runtime error: signed integer overflow\n"
+    )
+    with (
+      mock.patch("tools.diff_samples._run_sapphire_cli", return_value=ok_proc),
+      mock.patch(
+        "tools.diff_samples._compile_and_run_native_sample",
+        return_value=(ubsan_proc, None),
+      ),
+    ):
+      san_errs = _check_one_sample(
+        spec,
+        Path("/b"),
+        repo_root=".",
+        opt_levels=("2",),
+        asan=True,
+        dump_ll=False,
+      )
+    self.assertEqual(len(san_errs), 1)
+    self.assertIn("sanitizer error", san_errs[0])
+
 
 if __name__ == "__main__":
   unittest.main()
