@@ -229,4 +229,34 @@ fn emits_type_descs_composite_thunks_fixed_array_bounds_and_collection_drops() {
     let typedef_pos = ir.find("%sp.s_0_Boxed = type").unwrap();
     let thunk_pos = ir.find("define internal void @sp.td_retain_5(").unwrap();
     assert!(typedef_pos < thunk_pos);
+
+    assert_all_allocas_in_entry(&ir);
+
+    // Composite `eq` thunks use `zeroext i1` to match Rust C-ABI `bool`.
+    assert!(
+        ir.contains("define internal zeroext i1 @sp.td_eq_6("),
+        "{ir}"
+    );
+    assert!(
+        ir.contains("define internal zeroext i1 @sp.td_eq_5("),
+        "{ir}"
+    );
+}
+
+fn assert_all_allocas_in_entry(ir: &str) {
+    // Every emitted `alloca` must live in a function's `entry:` block so loops
+    // cannot exhaust the stack.
+    let mut in_entry = false;
+    for line in ir.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("define ") {
+            in_entry = false;
+        } else if trimmed == "entry:" {
+            in_entry = true;
+        } else if trimmed.ends_with(':') && !trimmed.starts_with(';') {
+            in_entry = false;
+        } else if trimmed.contains("= alloca ") {
+            assert!(in_entry, "found non-entry alloca: {trimmed}");
+        }
+    }
 }

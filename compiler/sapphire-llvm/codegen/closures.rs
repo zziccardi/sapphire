@@ -68,16 +68,25 @@ impl FunctionCodegen<'_> {
         Ok(())
     }
 
-    /// Loads `(fn_ptr, env_data)` from a borrowed `{ ptr, ptr }` closure operand.
+    /// Loads `(fn_ptr, env_data, fn_type_id, owned_env_hdr)` from a closure operand.
     fn load_closure_parts(
         &mut self,
         operand: &Operand,
-    ) -> Result<(String, String, TypeId), LlvmCodegenError> {
-        let (closure_ptr, fn_type_id) =
+    ) -> Result<(String, String, TypeId, Option<String>), LlvmCodegenError> {
+        let (closure_ptr, fn_type_id, is_owned) =
             if matches!(operand, Operand::Borrow { .. } | Operand::BorrowVar { .. }) {
-                self.emit_borrowed_collection_ptr(operand)?
+                let (ptr, tid) = self.emit_borrowed_collection_ptr(operand)?;
+                (ptr, tid, false)
             } else {
-                self.spill_operand_to_stack(operand)?
+                let value = self.emit_operand(operand)?;
+                if let MirType::Borrow { inner, .. } = *self.mir_type(value.type_id)? {
+                    (value.ssa, inner, false)
+                } else {
+                    let mem_type = crate::emitter::llvm_mem_type(self.program, value.type_id)?;
+                    let slot = self.emit_entry_alloca("cl_spill", &mem_type, None);
+                    self.store_ssa_to_ptr(&value.ssa, &slot, value.type_id)?;
+                    (slot, value.type_id, true)
+                }
             };
         let fn_slot = self.next_temp("ic_fnp");
         let fn_ptr = self.next_temp("ic_fn");
@@ -95,7 +104,8 @@ impl FunctionCodegen<'_> {
         self.emit_line(format_args!(
             "  {env_data} = call ptr @sp_closure_env_data(ptr {env_hdr})"
         ));
-        Ok((fn_ptr, env_data, fn_type_id))
+        let owned_hdr = if is_owned { Some(env_hdr) } else { None };
+        Ok((fn_ptr, env_data, fn_type_id, owned_hdr))
     }
 
     /// Emits `Terminator::Call` with `Callee::Indirect`.
@@ -106,7 +116,7 @@ impl FunctionCodegen<'_> {
         dest: &Lvalue,
         next_block: BlockId,
     ) -> Result<(), LlvmCodegenError> {
-        let (fn_ptr, env_data, fn_type_id) = self.load_closure_parts(callee)?;
+        let (fn_ptr, env_data, fn_type_id, owned_env_hdr) = self.load_closure_parts(callee)?;
         let MirType::Function { return_type, .. } = *self.mir_type(fn_type_id)? else {
             return Err(LlvmCodegenError::InvalidMirRef(format!(
                 "Callee::Indirect operand must be FunctionType, got {:?}",
@@ -127,12 +137,22 @@ impl FunctionCodegen<'_> {
                 "  call void {fn_ptr}({})",
                 arg_strings.join(", ")
             ));
+            if let Some(hdr) = owned_env_hdr {
+                self.emit_line(format_args!(
+                    "  call void @sp_closure_env_release(ptr {hdr})"
+                ));
+            }
         } else {
             let result = self.next_temp("icall");
             self.emit_line(format_args!(
                 "  {result} = call {llvm_ret} {fn_ptr}({})",
                 arg_strings.join(", ")
             ));
+            if let Some(hdr) = owned_env_hdr {
+                self.emit_line(format_args!(
+                    "  call void @sp_closure_env_release(ptr {hdr})"
+                ));
+            }
             let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
             self.store_ssa_to_ptr(&result, &dest_ptr, dest_type_id)?;
         }
@@ -147,7 +167,7 @@ impl FunctionCodegen<'_> {
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
         let (arr_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let (fn_ptr, env_data, fn_type_id) = self.load_closure_parts(&args[1])?;
+        let (fn_ptr, env_data, fn_type_id, owned_env_hdr) = self.load_closure_parts(&args[1])?;
         let trampoline = self
             .type_descs
             .intern_sort_cmp_trampoline(self.program, fn_type_id)?;
@@ -158,6 +178,11 @@ impl FunctionCodegen<'_> {
             "  {res} = call ptr @sp_array_sort_by(ptr {arr_slot}, ptr {trampoline}, ptr {fn_ptr}, ptr {env_data}, i1 {}, i1 {})",
             reverse.ssa, in_place.ssa
         ));
+        if let Some(hdr) = owned_env_hdr {
+            self.emit_line(format_args!(
+                "  call void @sp_closure_env_release(ptr {hdr})"
+            ));
+        }
         let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
         self.store_ssa_to_ptr(&res, &dest_ptr, dest_type_id)
     }

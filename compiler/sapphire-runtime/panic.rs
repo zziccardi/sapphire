@@ -12,9 +12,13 @@ pub fn format_panic_message(message: &str) -> String {
 
 /// Prints a formatted panic message to stderr and aborts with exit code 1.
 pub fn panic_with_str(message: &str) -> ! {
-    let formatted = format_panic_message(message);
-    let _ = std::io::stderr().write_all(formatted.as_bytes());
-    let _ = std::io::stderr().flush();
+    // Write directly without `format!` so out-of-memory panics do not trigger
+    // a recursive allocation failure before printing diagnostics.
+    let mut stderr = std::io::stderr();
+    let _ = stderr.write_all(b"Sapphire panic: ");
+    let _ = stderr.write_all(message.as_bytes());
+    let _ = stderr.write_all(b"\n");
+    let _ = stderr.flush();
     std::process::exit(1)
 }
 
@@ -24,14 +28,14 @@ pub fn panic_with_str(message: &str) -> ! {
 /// When `len > 0`, `data` must point to at least `len` readable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn sp_runtime_panic(data: *const u8, len: u64) -> ! {
-    let message = if data.is_null() || len == 0 {
-        "runtime error".to_string()
-    } else {
-        let byte_len = usize::try_from(len).unwrap_or(0);
-        // SAFETY: Caller guarantees `data` is valid for `byte_len` readable bytes.
-        let bytes = unsafe { std::slice::from_raw_parts(data, byte_len) };
-        String::from_utf8_lossy(bytes).into_owned()
-    };
+    if data.is_null() || len == 0 {
+        panic_with_str("runtime error");
+    }
+    let byte_len =
+        usize::try_from(len).unwrap_or_else(|_| panic_with_str("panic message too long"));
+    // SAFETY: Caller guarantees `data` is valid for `byte_len` readable bytes.
+    let bytes = unsafe { std::slice::from_raw_parts(data, byte_len) };
+    let message = String::from_utf8_lossy(bytes);
     panic_with_str(&message)
 }
 

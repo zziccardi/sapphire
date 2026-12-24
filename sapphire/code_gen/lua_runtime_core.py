@@ -743,7 +743,7 @@ if not _SP_RT then
     if a == b then
       if _type(a) ~= "table" then return true end
       local mt = _getmetatable(a)
-      if mt == nil or not _rawget(mt, "__sp_value_struct") then
+      if mt ~= nil and not mt.__is_some and not _rawget(mt, "__sp_value_struct") then
         return true
       end
     end
@@ -798,15 +798,17 @@ if not _SP_RT then
   _SP_RT._sapphire_eq = _sapphire_eq
 
   _SP_RT._sapphire_array_eq = function(a, b)
-    a = _unwrap_read(a)
-    b = _unwrap_read(b)
-    if a == b then return true end
+    a = _unwrap_cow(a)
+    b = _unwrap_cow(b)
     if _type(a) ~= "table" or _type(b) ~= "table" then return false end
+    if _getmetatable(a) ~= nil or _getmetatable(b) ~= nil then
+      return _sapphire_eq(a, b)
+    end
     local len = #a
     if len ~= #b then return false end
     for i = 1, len do
       local va, vb = a[i], b[i]
-      if va ~= vb and not _sapphire_eq(va, vb) then
+      if (va ~= vb or _type(va) == "table") and not _sapphire_eq(va, vb) then
         return false
       end
     end

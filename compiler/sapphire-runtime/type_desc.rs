@@ -6,8 +6,11 @@
 //! size, alignment, and optional function pointers for RC retain, RAII drop,
 //! structural equality, hashing, ordering, and string formatting.
 
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 use std::ptr;
 use std::slice;
+use std::sync::OnceLock;
 
 use crate::array::{
     sp_array_eq, sp_array_format, sp_array_release, sp_array_retain, SpArrayHeader,
@@ -71,7 +74,7 @@ pub fn usize_to_i64(val: usize) -> i64 {
 
 /// Rounds `offset` up to the next multiple of `align` (a non-zero power of two).
 #[must_use]
-pub const fn align_up(offset: usize, align: usize) -> usize {
+pub fn align_up(offset: usize, align: usize) -> usize {
     if align <= 1 {
         return offset;
     }
@@ -79,21 +82,30 @@ pub const fn align_up(offset: usize, align: usize) -> usize {
     if rem == 0 {
         offset
     } else {
-        offset + (align - rem)
+        offset
+            .checked_add(align - rem)
+            .unwrap_or_else(|| panic_with_str("Layout alignment overflow"))
     }
 }
 
-/// Computes a 64-bit FNV-1a hash over `bytes`.
+/// Returns a non-null dangling pointer aligned to `align.max(1)` for ZST elements.
+#[must_use]
+pub fn dangling_aligned(align: usize) -> *mut u8 {
+    ptr::without_provenance_mut(align.max(1))
+}
+
+static PROCESS_HASH_STATE: OnceLock<RandomState> = OnceLock::new();
+
+/// Computes a per-process randomly seeded 64-bit SipHash-1-3 hash over `bytes`.
+///
+/// Uses Rust `std`'s `RandomState` to prevent algorithmic `HashDoS` collisions
+/// while preserving consistent hashes within a single process lifetime.
 #[must_use]
 pub fn fnv1a_hash(bytes: &[u8]) -> u64 {
-    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-    const FNV_PRIME: u64 = 0x0100_0000_01b3;
-    let mut hash = FNV_OFFSET;
-    for &byte in bytes {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(FNV_PRIME);
-    }
-    hash
+    let state = PROCESS_HASH_STATE.get_or_init(RandomState::new);
+    let mut hasher = state.build_hasher();
+    hasher.write(bytes);
+    hasher.finish()
 }
 
 impl SpTypeDesc {
@@ -326,6 +338,9 @@ pub unsafe extern "C" fn sp_td_float_eq(lhs: *const u8, rhs: *const u8) -> bool 
 pub unsafe extern "C" fn sp_td_float_hash(elem: *const u8) -> u64 {
     // SAFETY: pointer refers to an `f64` value.
     let val = unsafe { ptr::read_unaligned(elem.cast::<f64>()) };
+    if val.is_nan() {
+        panic_with_str("Map key cannot be NaN");
+    }
     let bits = if val == 0.0 {
         0.0_f64.to_bits()
     } else {

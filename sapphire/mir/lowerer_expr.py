@@ -39,13 +39,19 @@ from .schema import (
   BinaryOpRvalue,
   BinOp,
   BoolConst,
+  BoolType,
+  BorrowType,
   CastRvalue,
   ConstOperand,
   CopyOperand,
+  DerefProj,
+  FieldProj,
+  FixedArrayType,
   FloatConst,
   FloatType,
   GotoTerm,
   IntConst,
+  IntType,
   Lvalue,
   MapType,
   MirSpan,
@@ -60,6 +66,7 @@ from .schema import (
   SwitchTarget,
   SwitchTerm,
   TagRvalue,
+  TraitUnionType,
   TypeId,
   UnaryOpRvalue,
   UnOp,
@@ -249,6 +256,62 @@ class _MirExprLoweringMixin:
       want_eq: bool,
       span: MirSpan,
     ) -> tuple[Operand, TypeId]: ...
+    def _emit_trait_union_eq(
+      self,
+      fb: _FunctionBuilder,
+      lhs_op: Operand,
+      rhs_op: Operand,
+      trait_tid: TypeId,
+      *,
+      want_eq: bool,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _emit_fixed_array_eq(
+      self,
+      fb: _FunctionBuilder,
+      lhs_op: Operand,
+      rhs_op: Operand,
+      arr_tid: TypeId,
+      *,
+      want_eq: bool,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _emit_two_optional_eq(
+      self,
+      fb: _FunctionBuilder,
+      lhs_lv: Lvalue,
+      rhs_lv: Lvalue,
+      opt_tid: TypeId,
+      want_eq: bool,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _unwrap_optional_payload(
+      self, opt_lv: Lvalue, inner_tid: TypeId
+    ) -> tuple[Lvalue, TypeId]: ...
+    def _borrow_operand(
+      self,
+      fb: _FunctionBuilder,
+      op: Operand,
+      tid: TypeId,
+      span: MirSpan,
+    ) -> Operand: ...
+    def _emit_intrinsic_call(
+      self,
+      fb: _FunctionBuilder,
+      intrinsic_name: str,
+      args: tuple[Operand, ...],
+      ret_tid: TypeId,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _eval_std_args(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      param_names: tuple[str, ...],
+      expected_tids: dict[str, TypeId | None],
+      span: MirSpan,
+    ) -> dict[str, tuple[Operand, TypeId]]: ...
     _current_module_key: str
     _func_by_key: dict[tuple[str, str], _FuncEntry]
 
@@ -483,7 +546,28 @@ class _MirExprLoweringMixin:
   ) -> tuple[Operand, TypeId]:
     lid = fb.lookup_local(expr.name)
     if lid is not None:
-      return MoveOperand(Lvalue(local=lid)), fb.locals[lid].type_id
+      tid = fb.locals[lid].type_id
+      mir_t = self._interner.get(tid)
+      if isinstance(mir_t, BorrowType):
+        return (
+          MoveOperand(Lvalue(local=lid, projections=(DerefProj(),))),
+          mir_t.inner,
+        )
+      return MoveOperand(Lvalue(local=lid)), tid
+    cap = fb.captured_env_fields.get(expr.name)
+    if cap is not None:
+      fidx, ftid, is_borrow = cap
+      projs: tuple[DerefProj | FieldProj, ...] = (
+        (DerefProj(), FieldProj(index=fidx), DerefProj())
+        if is_borrow
+        else (DerefProj(), FieldProj(index=fidx))
+      )
+      inner_tid = ftid
+      if is_borrow:
+        bt = self._interner.get(ftid)
+        if isinstance(bt, BorrowType):
+          inner_tid = bt.inner
+      return MoveOperand(Lvalue(local=1, projections=projs)), inner_tid
     raise self._error(f"Unknown local '{expr.name}' in move expression", expr)
 
   def _lower_expr(
@@ -570,16 +654,48 @@ class _MirExprLoweringMixin:
     fb.terminate(GotoTerm(target=merge_bb))
 
     fb.switch_to(rhs_bb)
-    rhs_op, _ = self._lower_expr(fb, expr.right, expected_tid=bool_id)
-    fb.emit(
-      AssignStmt(
-        lvalue=Lvalue(local=res_loc), rvalue=UseRvalue(rhs_op), span=span
+    with fb.temp_scope():
+      rhs_op, _ = self._lower_expr(fb, expr.right, expected_tid=bool_id)
+      fb.emit(
+        AssignStmt(
+          lvalue=Lvalue(local=res_loc), rvalue=UseRvalue(rhs_op), span=span
+        )
       )
-    )
     fb.terminate(GotoTerm(target=merge_bb))
 
     fb.switch_to(merge_bb)
     return CopyOperand(Lvalue(local=res_loc)), bool_id
+
+  def _snapshot_lhs_for_eval_order(
+    self,
+    fb: _FunctionBuilder,
+    lhs_op: Operand,
+    lhs_tid: TypeId,
+    rhs_node: ASTNode,
+    span: MirSpan,
+  ) -> Operand:
+    """Snapshots copyable scalar/RC LHS operands before a non-literal RHS."""
+    if not isinstance(lhs_op, CopyOperand) or isinstance(rhs_node, LiteralNode):
+      return lhs_op
+    lhs_t = self._interner.get(lhs_tid)
+    if not isinstance(
+      lhs_t, (IntType, FloatType, BoolType, StringType, ArrayType, MapType)
+    ):
+      return lhs_op
+    needs_drop = self._type_needs_drop(lhs_tid)
+    tmp = fb.alloc_local(
+      lhs_tid, mutable=False, needs_drop=needs_drop, span=span
+    )
+    if needs_drop:
+      fb.start_temp_local(tmp)
+    fb.emit(
+      AssignStmt(lvalue=Lvalue(local=tmp), rvalue=UseRvalue(lhs_op), span=span)
+    )
+    return (
+      MoveOperand(Lvalue(local=tmp))
+      if needs_drop
+      else CopyOperand(Lvalue(local=tmp))
+    )
 
   def _lower_binary_op(
     self,
@@ -608,6 +724,9 @@ class _MirExprLoweringMixin:
       )
 
     lhs_op, lhs_tid = self._lower_expr(fb, expr.left)
+    lhs_op = self._snapshot_lhs_for_eval_order(
+      fb, lhs_op, lhs_tid, expr.right, span
+    )
     rhs_op, rhs_tid = self._lower_expr(fb, expr.right)
     lhs_t = self._interner.get(lhs_tid)
     rhs_t = self._interner.get(rhs_tid)
@@ -616,11 +735,11 @@ class _MirExprLoweringMixin:
     # intrinsics rather than MIR `BinOp` (which is reserved for scalar values).
     if isinstance(lhs_t, StringType) and expr.op == "+":
       return self._emit_string_concat(fb, lhs_op, rhs_op, span)
+    want_eq = expr.op == "=="
     if self._is_string_like_tid(lhs_tid) and self._is_string_like_tid(rhs_tid):
       if expr.op in ("==", "!="):
         return self._emit_string_eq(
-          fb, lhs_op, lhs_tid, rhs_op, rhs_tid, want_eq=(expr.op == "=="),
-          span=span,
+          fb, lhs_op, lhs_tid, rhs_op, rhs_tid, want_eq=want_eq, span=span
         )
       if bin_op in _CMP_BINOPS:
         return self._emit_string_cmp(
@@ -628,12 +747,13 @@ class _MirExprLoweringMixin:
         )
     if expr.op in ("==", "!=") and isinstance(lhs_t, (ArrayType, MapType)):
       return self._emit_collection_eq(
-        fb, lhs_op, lhs_tid, rhs_op, rhs_tid, want_eq=(expr.op == "=="),
-        span=span,
+        fb, lhs_op, lhs_tid, rhs_op, rhs_tid, want_eq=want_eq, span=span
       )
-    if expr.op in ("==", "!=") and isinstance(lhs_t, StructType):
-      return self._emit_struct_eq(
-        fb, lhs_op, rhs_op, lhs_tid, want_eq=(expr.op == "=="), span=span
+    if expr.op in ("==", "!=") and isinstance(
+      lhs_t, (StructType, FixedArrayType, TraitUnionType)
+    ):
+      return self._emit_value_eq(
+        fb, lhs_op, rhs_op, lhs_tid, want_eq=want_eq, span=span
       )
 
     operand_tid = lhs_tid
@@ -648,13 +768,8 @@ class _MirExprLoweringMixin:
 
     res_tid = self._interner.bool_id if bin_op in _CMP_BINOPS else operand_tid
     tmp = fb.alloc_local(res_tid, mutable=False, span=span)
-    fb.emit(
-      AssignStmt(
-        lvalue=Lvalue(local=tmp),
-        rvalue=BinaryOpRvalue(op=bin_op, lhs=lhs_op, rhs=rhs_op),
-        span=span,
-      )
-    )
+    rv = BinaryOpRvalue(op=bin_op, lhs=lhs_op, rhs=rhs_op)
+    fb.emit(AssignStmt(lvalue=Lvalue(local=tmp), rvalue=rv, span=span))
     return CopyOperand(Lvalue(local=tmp)), res_tid
 
   def _lower_ternary(
@@ -720,21 +835,58 @@ class _MirExprLoweringMixin:
     self, fb: _FunctionBuilder, call: CallNode
   ) -> tuple[Operand, TypeId]:
     span = self._span(call)
-    msg = "assertion failed"
-    if len(call.arguments) >= 2:
-      msg_expr = call.arguments[1].expr
-      if isinstance(msg_expr, LiteralNode) and msg_expr.lit_type == "string":
-        msg = decode_sapphire_string(str(msg_expr.value))
-    cond_expr = call.arguments[0].expr
-    void_const = ConstOperand(VoidConst(), self._interner.void_id)
-    if isinstance(cond_expr, LiteralNode) and cond_expr.lit_type == "bool":
-      if not cond_expr.value:
-        fb.terminate(PanicTerm(message=msg, span=span))
-      return void_const, self._interner.void_id
+    bool_id = self._interner.bool_id
+    str_tid = self._interner.string_id()
+    void_id = self._interner.void_id
+    void_const = ConstOperand(VoidConst(), void_id)
 
-    cond_op, _ = self._lower_expr(
-      fb, cond_expr, expected_tid=self._interner.bool_id
-    )
+    # Bind `cond` and optional `msg` without eagerly evaluating `msg` (matching
+    # Python/Lua short-circuit assert semantics: `msg` only runs on failure).
+    cond_expr: ASTNode | None = None
+    msg_expr: ASTNode | None = None
+    pos_idx = 0
+    for arg in call.arguments:
+      if arg.name == "cond":
+        cond_expr = arg.expr
+      elif arg.name == "msg":
+        msg_expr = arg.expr
+      elif pos_idx == 0:
+        cond_expr = arg.expr
+        pos_idx += 1
+      else:
+        msg_expr = arg.expr
+        pos_idx += 1
+    assert cond_expr is not None
+    cond_op, cond_tid = self._lower_expr(fb, cond_expr, expected_tid=bool_id)
+    cond_op, _ = self._coerce_operand(fb, cond_op, cond_tid, bool_id, span)
+
+    def _emit_assert_fail(ok_target: int | None) -> None:
+      if msg_expr is None:
+        fb.terminate(PanicTerm(message="assertion failed", span=span))
+        return
+      with fb.temp_scope():
+        msg_op, msg_tid = self._lower_expr(fb, msg_expr, expected_tid=str_tid)
+        msg_op, _ = self._coerce_operand(fb, msg_op, msg_tid, str_tid, span)
+        if isinstance(msg_op, ConstOperand) and isinstance(
+          msg_op.value, StringConst
+        ):
+          fb.terminate(PanicTerm(message=msg_op.value.value, span=span))
+          return
+        msg_b = self._borrow_operand(fb, msg_op, str_tid, span)
+        self._emit_intrinsic_call(
+          fb, "StdTesting.fail", (msg_b,), void_id, None, span
+        )
+      if ok_target is not None:
+        fb.terminate(GotoTerm(target=ok_target))
+
+    if isinstance(cond_op, ConstOperand) and isinstance(
+      cond_op.value, BoolConst
+    ):
+      if cond_op.value.value:
+        return void_const, void_id
+      _emit_assert_fail(None)
+      return void_const, void_id
+
     ok_bb = fb.new_block()
     fail_bb = fb.new_block()
     fb.terminate(
@@ -745,9 +897,9 @@ class _MirExprLoweringMixin:
       )
     )
     fb.switch_to(fail_bb)
-    fb.terminate(PanicTerm(message=msg, span=span))
+    _emit_assert_fail(ok_bb)
     fb.switch_to(ok_bb)
-    return void_const, self._interner.void_id
+    return void_const, void_id
 
   def _materialize_arg(
     self,
@@ -813,28 +965,47 @@ class _MirExprLoweringMixin:
       return self._emit_struct_eq(
         fb, lhs_op, rhs_op, tid, want_eq=want_eq, span=span
       )
+    if isinstance(mir_t, TraitUnionType):
+      return self._emit_trait_union_eq(
+        fb, lhs_op, rhs_op, tid, want_eq=want_eq, span=span
+      )
+    if isinstance(mir_t, FixedArrayType):
+      return self._emit_fixed_array_eq(
+        fb, lhs_op, rhs_op, tid, want_eq=want_eq, span=span
+      )
+    # Materialize optional operands before comparing tags and inner payloads.
     if isinstance(mir_t, OptionalType):
-      needs_drop = self._type_needs_drop(tid)
-      lhs_loc = fb.alloc_local(
-        tid, mutable=False, needs_drop=needs_drop, span=span
-      )
-      rhs_loc = fb.alloc_local(
-        tid, mutable=False, needs_drop=needs_drop, span=span
-      )
-      if needs_drop:
-        fb.start_temp_local(lhs_loc)
-        fb.start_temp_local(rhs_loc)
-      fb.emit(
-        AssignStmt(
-          lvalue=Lvalue(local=lhs_loc), rvalue=UseRvalue(lhs_op), span=span
+      if isinstance(lhs_op, CopyOperand):
+        lhs_lv = lhs_op.lvalue
+      else:
+        needs_drop = self._type_needs_drop(tid)
+        lhs_loc = fb.alloc_local(
+          tid, mutable=False, needs_drop=needs_drop, span=span
         )
-      )
-      fb.emit(
-        AssignStmt(
-          lvalue=Lvalue(local=rhs_loc), rvalue=UseRvalue(rhs_op), span=span
+        if needs_drop:
+          fb.start_temp_local(lhs_loc)
+        fb.emit(
+          AssignStmt(
+            lvalue=Lvalue(local=lhs_loc), rvalue=UseRvalue(lhs_op), span=span
+          )
         )
-      )
-      return self._emit_two_optional_eq(fb, lhs_loc, rhs_loc, want_eq, span)
+        lhs_lv = Lvalue(local=lhs_loc)
+      if isinstance(rhs_op, CopyOperand):
+        rhs_lv = rhs_op.lvalue
+      else:
+        needs_drop = self._type_needs_drop(tid)
+        rhs_loc = fb.alloc_local(
+          tid, mutable=False, needs_drop=needs_drop, span=span
+        )
+        if needs_drop:
+          fb.start_temp_local(rhs_loc)
+        fb.emit(
+          AssignStmt(
+            lvalue=Lvalue(local=rhs_loc), rvalue=UseRvalue(rhs_op), span=span
+          )
+        )
+        rhs_lv = Lvalue(local=rhs_loc)
+      return self._emit_two_optional_eq(fb, lhs_lv, rhs_lv, tid, want_eq, span)
     bool_id = self._interner.bool_id
     res_loc = fb.alloc_local(bool_id, mutable=False, span=span)
     fb.emit(
@@ -906,85 +1077,3 @@ class _MirExprLoweringMixin:
       depth += 1
       cur = self._interner.get(cur.inner)
     return depth
-
-  def _emit_two_optional_eq(
-    self,
-    fb: _FunctionBuilder,
-    lhs_loc: int,
-    rhs_loc: int,
-    want_eq: bool,
-    span: MirSpan,
-  ) -> tuple[Operand, TypeId]:
-    bool_id = self._interner.bool_id
-    res_loc = fb.alloc_local(bool_id, mutable=True, span=span)
-    l_some_bb = fb.new_block()
-    l_none_bb = fb.new_block()
-    both_some_bb = fb.new_block()
-    diff_bb = fb.new_block()
-    both_none_bb = fb.new_block()
-    merge_bb = fb.new_block()
-
-    self._emit_tag_branch(fb, Lvalue(local=lhs_loc), l_some_bb, l_none_bb, span)
-    fb.switch_to(l_some_bb)
-    self._emit_tag_branch(
-      fb, Lvalue(local=rhs_loc), both_some_bb, diff_bb, span
-    )
-    fb.switch_to(l_none_bb)
-    self._emit_tag_branch(
-      fb, Lvalue(local=rhs_loc), diff_bb, both_none_bb, span
-    )
-
-    fb.switch_to(both_none_bb)
-    fb.emit(
-      AssignStmt(
-        lvalue=Lvalue(local=res_loc),
-        rvalue=UseRvalue(ConstOperand(BoolConst(want_eq), bool_id)),
-        span=span,
-      )
-    )
-    fb.terminate(GotoTerm(target=merge_bb))
-
-    fb.switch_to(diff_bb)
-    fb.emit(
-      AssignStmt(
-        lvalue=Lvalue(local=res_loc),
-        rvalue=UseRvalue(ConstOperand(BoolConst(not want_eq), bool_id)),
-        span=span,
-      )
-    )
-    fb.terminate(GotoTerm(target=merge_bb))
-
-    fb.switch_to(both_some_bb)
-    self._emit_unwrapped_payload_eq(
-      fb, lhs_loc, rhs_loc, res_loc, want_eq, span
-    )
-    fb.terminate(GotoTerm(target=merge_bb))
-
-    fb.switch_to(merge_bb)
-    return CopyOperand(Lvalue(local=res_loc)), bool_id
-
-  def _emit_unwrapped_payload_eq(
-    self,
-    fb: _FunctionBuilder,
-    lhs_loc: int,
-    rhs_loc: int,
-    res_loc: int,
-    want_eq: bool,
-    span: MirSpan,
-  ) -> None:
-    opt_t = self._interner.get(fb.locals[lhs_loc].type_id)
-    assert isinstance(opt_t, OptionalType)
-    lhs_unwrapped = CopyOperand(
-      Lvalue(local=lhs_loc, projections=(UnwrapOptionalProj(),))
-    )
-    rhs_unwrapped = CopyOperand(
-      Lvalue(local=rhs_loc, projections=(UnwrapOptionalProj(),))
-    )
-    eq_op, _ = self._emit_value_eq(
-      fb, lhs_unwrapped, rhs_unwrapped, opt_t.inner, want_eq=want_eq, span=span
-    )
-    fb.emit(
-      AssignStmt(
-        lvalue=Lvalue(local=res_loc), rvalue=UseRvalue(eq_op), span=span
-      )
-    )

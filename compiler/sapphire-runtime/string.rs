@@ -93,7 +93,7 @@ pub(crate) unsafe fn sp_string_as_str<'a>(string_ptr: *const SpStringHeader) -> 
     // from a `&SpStringHeader` reference) to preserve full allocation provenance.
     let byte_len = unsafe {
         let len_u64 = ptr::addr_of!((*string_ptr).len).read();
-        usize::try_from(len_u64).unwrap_or(0)
+        usize::try_from(len_u64).unwrap_or_else(|_| panic_with_str("String length exceeds usize"))
     };
     if byte_len == 0 {
         return "";
@@ -112,10 +112,16 @@ pub unsafe extern "C" fn sp_string_from_bytes(data: *const u8, len: u64) -> *mut
     if data.is_null() || len == 0 {
         return sp_string_new_from_bytes(&[]);
     }
-    let byte_len = usize::try_from(len).unwrap_or(0);
+    let byte_len =
+        usize::try_from(len).unwrap_or_else(|_| panic_with_str("String length exceeds usize"));
     // SAFETY: Caller guarantees `data` is readable for `byte_len` bytes.
     let bytes = unsafe { std::slice::from_raw_parts(data, byte_len) };
-    sp_string_new_from_bytes(bytes)
+    if let Ok(valid) = std::str::from_utf8(bytes) {
+        sp_string_new_from_bytes(valid.as_bytes())
+    } else {
+        let lossy = String::from_utf8_lossy(bytes);
+        sp_string_new_from_bytes(lossy.as_bytes())
+    }
 }
 
 /// Increments the reference count of a heap `SpString` and returns it.
@@ -164,7 +170,7 @@ pub unsafe extern "C" fn sp_string_release(string_ptr: *mut SpStringHeader) {
     }
     let byte_len = unsafe {
         let len_u64 = ptr::addr_of!((*string_ptr).len).read();
-        usize::try_from(len_u64).unwrap_or(0)
+        usize::try_from(len_u64).unwrap_or_else(|_| panic_with_str("String length exceeds usize"))
     };
     let layout = string_alloc_layout(byte_len);
     // SAFETY: `refcount` reached 0 so no aliases remain; layout matches `sp_string_new_from_bytes`.
@@ -183,7 +189,11 @@ pub unsafe extern "C" fn sp_string_concat(
     // SAFETY: Pointers are validated by caller contract.
     let left_str = unsafe { sp_string_as_str(lhs) };
     let right_str = unsafe { sp_string_as_str(rhs) };
-    let mut combined = Vec::with_capacity(left_str.len() + right_str.len());
+    let total = left_str
+        .len()
+        .checked_add(right_str.len())
+        .unwrap_or_else(|| panic_with_str("String concatenation length overflow"));
+    let mut combined = Vec::with_capacity(total);
     combined.extend_from_slice(left_str.as_bytes());
     combined.extend_from_slice(right_str.as_bytes());
     sp_string_new_from_bytes(&combined)
@@ -645,19 +655,20 @@ pub extern "C" fn sp_string_from_bool(value: bool) -> *mut SpStringHeader {
     sp_string_new_from_str(if value { "true" } else { "false" })
 }
 
-/// Prints a `SpString` followed by a newline to C `stdout`.
+/// Prints a `SpString` followed by a newline to `stdout`, preserving embedded NULs.
 ///
 /// # Safety
 /// `text` must be null or a valid `SpStringHeader` pointer.
 #[no_mangle]
 pub unsafe extern "C" fn sp_print_string(text: *const SpStringHeader) {
+    use std::io::Write;
+
     // SAFETY: Caller guarantees pointer validity.
     let source = unsafe { sp_string_as_str(text) };
-    let len_int = c_int::try_from(source.len()).unwrap_or(c_int::MAX);
-    // SAFETY: `%.*s\n` reads exactly `len_int` bytes from `source.as_ptr()`.
-    unsafe {
-        printf(c"%.*s\n".as_ptr(), len_int, source.as_ptr());
-    }
+    let mut stdout = std::io::stdout().lock();
+    let _ = stdout.write_all(source.as_bytes());
+    let _ = stdout.write_all(b"\n");
+    let _ = stdout.flush();
 }
 
 /// JSON-escapes `source` into a NUL-terminated byte buffer for test harness output.
@@ -700,24 +711,63 @@ pub unsafe extern "C" fn sp_test_print_json_string(
     value: *mut SpStringHeader,
 ) {
     // SAFETY: Caller guarantees valid NUL-terminated `name_cstr` and valid `value`.
-    let name_ptr = if name_cstr.is_null() {
-        c"".as_ptr()
+    let escaped_name = if name_cstr.is_null() {
+        vec![0_u8]
     } else {
-        let _ = unsafe { CStr::from_ptr(name_cstr) };
-        name_cstr
+        let raw_name = unsafe { CStr::from_ptr(name_cstr) }.to_string_lossy();
+        json_escape_bytes(&raw_name)
     };
     let escaped = {
         let source = unsafe { sp_string_as_str(value) };
         json_escape_bytes(source)
     };
-    // SAFETY: Both `name_ptr` and `escaped` are valid NUL-terminated C strings.
+    // SAFETY: Both `escaped_name` and `escaped` are valid NUL-terminated C strings.
     unsafe {
         printf(
             c"\"%s\": \"%s\"".as_ptr(),
-            name_ptr,
+            escaped_name.as_ptr().cast::<c_char>(),
             escaped.as_ptr().cast::<c_char>(),
         );
         sp_string_release(value);
+    }
+}
+
+/// Prints `"<escaped_name>": <json_float>` to stdout for `@test` float results.
+///
+/// Emits `NaN`, `Infinity`, or `-Infinity` for non-finite values so Python's
+/// `json.loads` parses them as matching `float` values rather than failing on
+/// libc's lowercase `nan`/`inf`.
+///
+/// # Safety
+/// `name_cstr` must be a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn sp_test_print_json_float(name_cstr: *const c_char, val: f64) {
+    let escaped_name = if name_cstr.is_null() {
+        vec![0_u8]
+    } else {
+        // SAFETY: caller guarantees `name_cstr` is a valid NUL-terminated C string.
+        let raw_name = unsafe { CStr::from_ptr(name_cstr) }.to_string_lossy();
+        json_escape_bytes(&raw_name)
+    };
+    let rendered = if val.is_nan() {
+        "NaN".to_string()
+    } else if val.is_infinite() {
+        if val.is_sign_negative() {
+            "-Infinity".to_string()
+        } else {
+            "Infinity".to_string()
+        }
+    } else {
+        format!("{val}")
+    };
+    let rendered_c = std::ffi::CString::new(rendered).unwrap_or_default();
+    // SAFETY: Both `escaped_name` and `rendered_c` are valid NUL-terminated C strings.
+    unsafe {
+        printf(
+            c"\"%s\": %s".as_ptr(),
+            escaped_name.as_ptr().cast::<c_char>(),
+            rendered_c.as_ptr(),
+        );
     }
 }
 

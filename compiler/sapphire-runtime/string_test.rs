@@ -25,7 +25,9 @@ fn immortal_static_and_heap_rc_lifecycle() {
         },
         bytes: *b"hello\0",
     };
-    let static_ptr = ptr::addr_of!(immortal_literal.header).cast_mut();
+    let static_ptr = ptr::addr_of!(immortal_literal)
+        .cast::<SpStringHeader>()
+        .cast_mut();
     unsafe {
         assert_eq!(sp_string_as_str(static_ptr), "hello");
         assert_eq!(sp_string_retain(static_ptr), static_ptr);

@@ -29,7 +29,6 @@ from sapphire.semantics.types import CoroutineType as SemaCoroutineType
 from sapphire.semantics.types import FunctionType as SemaFunctionType
 from sapphire.semantics.types import Type as SemaType
 
-from .lowerer_collections import _bind_collection_args
 from .lowerer_state import (
   MirLoweringError,
   _FuncEntry,
@@ -38,11 +37,7 @@ from .lowerer_state import (
 )
 from .schema import (
   AggregateRvalue,
-  ArrayType,
   AssignStmt,
-  BinaryOpRvalue,
-  BinOp,
-  BlockId,
   BorrowOperand,
   BorrowType,
   BorrowVarOperand,
@@ -57,10 +52,7 @@ from .schema import (
   FixedArrayType,
   FuncId,
   FunctionType,
-  GotoTerm,
-  IndexProj,
   IndirectCallee,
-  IntConst,
   Lvalue,
   MakeClosureRvalue,
   MirSpan,
@@ -71,8 +63,6 @@ from .schema import (
   StructAggregate,
   StructDef,
   StructType,
-  SwitchTarget,
-  SwitchTerm,
   TypeDefId,
   TypeId,
   UnreachableTerm,
@@ -161,7 +151,7 @@ class _MirClosuresLoweringMixin:
       bound: dict[str, ASTNode],
       name: str,
       span: MirSpan,
-    ) -> tuple[Operand, bool]: ...
+    ) -> tuple[Operand, bool | None]: ...
     def _lower_coroutine_lambda(
       self,
       fb: _FunctionBuilder,
@@ -279,6 +269,45 @@ class _MirClosuresLoweringMixin:
     )
     return MoveOperand(Lvalue(local=out_loc)), fn_tid
 
+  def _type_is_unique_ownership(
+    self, tid: TypeId, seen: set[TypeId] | None = None
+  ) -> bool:
+    """Returns True if copying *tid* bitwise would alias a unique resource."""
+    from .schema import (
+      ArenaType,
+      CoroutineType,
+      DynamicTraitType,
+      OptionalType,
+      RefType,
+      TraitUnionType,
+    )
+
+    if seen is None:
+      seen = set()
+    if tid in seen:
+      return False
+    seen.add(tid)
+    mir_t = self._interner.get(tid)
+    if isinstance(
+      mir_t,
+      (RefType, ArenaType, CoroutineType, TraitUnionType, DynamicTraitType),
+    ):
+      return True
+    if isinstance(mir_t, OptionalType):
+      return self._type_is_unique_ownership(mir_t.inner, seen)
+    if isinstance(mir_t, FixedArrayType):
+      return self._type_is_unique_ownership(mir_t.elem, seen)
+    if isinstance(mir_t, StructType):
+      td = self._type_defs[mir_t.def_id]
+      if isinstance(td.kind, StructDef):
+        if td.kind.destructor is not None:
+          return True
+        return any(
+          self._type_is_unique_ownership(f.type_id, seen)
+          for f in td.kind.fields
+        )
+    return False
+
   def _resolve_captured_outer(
     self,
     outer_fb: _FunctionBuilder,
@@ -303,6 +332,13 @@ class _MirClosuresLoweringMixin:
           BorrowType(inner=outer_tid, mutable=True)
         )
         return borrow_tid, BorrowVarOperand(Lvalue(local=outer_lid)), True
+      if self._type_is_unique_ownership(outer_tid):
+        # Borrow unique-ownership locals immutably instead of shallow-copying
+        # into an owning env field (BorrowChecker guarantees non-escape).
+        borrow_tid = self._interner.intern(
+          BorrowType(inner=outer_tid, mutable=False)
+        )
+        return borrow_tid, BorrowOperand(Lvalue(local=outer_lid)), True
       return outer_tid, CopyOperand(Lvalue(local=outer_lid)), False
 
     # Transitive capture: outer function is itself a closure capturing *name*.
@@ -320,6 +356,11 @@ class _MirClosuresLoweringMixin:
         BorrowType(inner=parent_tid, mutable=True)
       )
       return borrow_tid, BorrowVarOperand(field_lv), True
+    if self._type_is_unique_ownership(parent_tid):
+      borrow_tid = self._interner.intern(
+        BorrowType(inner=parent_tid, mutable=False)
+      )
+      return borrow_tid, BorrowOperand(field_lv), True
     return parent_tid, CopyOperand(field_lv), False
 
   def _collect_lambda_captures(
@@ -476,7 +517,16 @@ class _MirClosuresLoweringMixin:
     fwd_args: list[Operand] = []
     for idx, p_tid in enumerate(fn_mir_t.params):
       plid = tramp_fb.add_param(f"_p{idx}", p_tid, mutable=False, span=span)
-      fwd_args.append(CopyOperand(Lvalue(local=plid)))
+      p_mir_t = self._interner.get(p_tid)
+      if (
+        entry.is_coroutine
+        and isinstance(p_mir_t, BorrowType)
+        and not p_mir_t.mutable
+      ):
+        deref_lv = Lvalue(local=plid, projections=(DerefProj(),))
+        fwd_args.append(CopyOperand(deref_lv))
+      else:
+        fwd_args.append(CopyOperand(Lvalue(local=plid)))
 
     ret_bb = tramp_fb.new_block()
     tramp_fb.terminate(
@@ -587,472 +637,3 @@ class _MirClosuresLoweringMixin:
     )
     fb.switch_to(next_bb)
     return out_op, ret_tid
-
-  def _emit_array_len(
-    self,
-    fb: _FunctionBuilder,
-    recv_lv: Lvalue,
-    recv_t: ArrayType | FixedArrayType,
-    span: MirSpan,
-  ) -> Operand:
-    int_id = self._interner.int_id
-    if isinstance(recv_t, FixedArrayType):
-      return ConstOperand(IntConst(recv_t.length), int_id)
-    len_op, _ = self._emit_intrinsic_call(
-      fb, "Array.size", (BorrowOperand(recv_lv),), int_id, None, span
-    )
-    return len_op
-
-  def _load_array_elem(
-    self,
-    fb: _FunctionBuilder,
-    recv_lv: Lvalue,
-    recv_t: ArrayType | FixedArrayType,
-    idx_loc: int,
-    span: MirSpan,
-  ) -> tuple[Operand, TypeId]:
-    """Loads element `recv[idx_loc]` as a value operand for inline HOF loops."""
-    elem_tid = recv_t.elem
-    if isinstance(recv_t, FixedArrayType):
-      elem_lv = Lvalue(
-        local=recv_lv.local,
-        projections=(*recv_lv.projections, IndexProj(local=idx_loc)),
-        global_id=recv_lv.global_id,
-      )
-      return CopyOperand(elem_lv), elem_tid
-    return self._emit_intrinsic_call(
-      fb,
-      "Array.get_checked",
-      (BorrowOperand(recv_lv), CopyOperand(Lvalue(local=idx_loc))),
-      elem_tid,
-      None,
-      span,
-    )
-
-  def _adapt_value_for_param(
-    self,
-    fb: _FunctionBuilder,
-    val_op: Operand,
-    val_tid: TypeId,
-    param_tid: TypeId,
-    span: MirSpan,
-  ) -> Operand:
-    """Adapts *val_op* to match a closure parameter (`borrow T` vs value)."""
-    param_t = self._interner.get(param_tid)
-    if isinstance(param_t, BorrowType):
-      coerced, _ = self._coerce_operand(
-        fb, val_op, val_tid, param_t.inner, span
-      )
-      return self._borrow_operand(fb, coerced, param_t.inner, span)
-    coerced, _ = self._coerce_operand(fb, val_op, val_tid, param_tid, span)
-    return coerced
-
-  def _emit_index_loop_header(
-    self,
-    fb: _FunctionBuilder,
-    len_op: Operand,
-    *,
-    reverse: bool,
-    span: MirSpan,
-  ) -> tuple[int, BlockId, BlockId, BlockId]:
-    """Initializes an index loop and emits its header check block.
-
-    Returns `(idx_loc, head_bb, body_bb, exit_bb)` with *fb* positioned in
-    `body_bb`.
-    """
-    int_id = self._interner.int_id
-    idx_loc = fb.alloc_local(int_id, mutable=True, span=span)
-    init_rv = (
-      BinaryOpRvalue(
-        op=BinOp.SUB, lhs=len_op, rhs=ConstOperand(IntConst(1), int_id)
-      )
-      if reverse
-      else UseRvalue(ConstOperand(IntConst(0), int_id))
-    )
-    fb.emit(AssignStmt(lvalue=Lvalue(local=idx_loc), rvalue=init_rv, span=span))
-
-    head_bb = fb.new_block()
-    body_bb = fb.new_block()
-    exit_bb = fb.new_block()
-    fb.terminate(GotoTerm(target=head_bb))
-
-    fb.switch_to(head_bb)
-    cond_loc = fb.alloc_local(self._interner.bool_id, mutable=False, span=span)
-    fb.emit(
-      AssignStmt(
-        lvalue=Lvalue(local=cond_loc),
-        rvalue=BinaryOpRvalue(
-          op=BinOp.GE if reverse else BinOp.LT,
-          lhs=CopyOperand(Lvalue(local=idx_loc)),
-          rhs=ConstOperand(IntConst(0), int_id) if reverse else len_op,
-        ),
-        span=span,
-      )
-    )
-    fb.terminate(
-      SwitchTerm(
-        value=CopyOperand(Lvalue(local=cond_loc)),
-        targets=(SwitchTarget(value=1, target=body_bb),),
-        otherwise=exit_bb,
-      )
-    )
-    fb.switch_to(body_bb)
-    return idx_loc, head_bb, body_bb, exit_bb
-
-  def _emit_index_loop_step(
-    self,
-    fb: _FunctionBuilder,
-    idx_loc: int,
-    head_bb: BlockId,
-    *,
-    reverse: bool,
-    span: MirSpan,
-  ) -> None:
-    """Steps *idx_loc* by ±1 and jumps back to *head_bb*."""
-    int_id = self._interner.int_id
-    fb.emit(
-      AssignStmt(
-        lvalue=Lvalue(local=idx_loc),
-        rvalue=BinaryOpRvalue(
-          op=BinOp.SUB if reverse else BinOp.ADD,
-          lhs=CopyOperand(Lvalue(local=idx_loc)),
-          rhs=ConstOperand(IntConst(1), int_id),
-        ),
-        span=span,
-      )
-    )
-    fb.terminate(GotoTerm(target=head_bb))
-
-  def _lower_array_hof_method(
-    self,
-    fb: _FunctionBuilder,
-    call: CallNode,
-    method: str,
-    recv_lv: Lvalue,
-    recv_tid: TypeId,
-    dest_lvalue: Lvalue | None,
-    span: MirSpan,
-  ) -> tuple[Operand, TypeId]:
-    """Lowers `Array.{map, filter, reduce}` into inline MIR loops."""
-    _ = dest_lvalue
-    recv_t = self._interner.get(recv_tid)
-    assert isinstance(recv_t, (ArrayType, FixedArrayType))
-    if method == "map":
-      return self._lower_array_map(fb, call, recv_lv, recv_t, span)
-    if method == "filter":
-      return self._lower_array_filter(fb, call, recv_lv, recv_t, span)
-    if method == "reduce":
-      return self._lower_array_reduce(fb, call, recv_lv, recv_t, span)
-    raise self._error(f"Array.{method}() is not supported", call)
-
-  def _lower_array_map(
-    self,
-    fb: _FunctionBuilder,
-    call: CallNode,
-    recv_lv: Lvalue,
-    recv_t: ArrayType | FixedArrayType,
-    span: MirSpan,
-  ) -> tuple[Operand, TypeId]:
-    """Lowers `arr.map(fn, in_place = false/true)` as an inline MIR loop."""
-    bound = _bind_collection_args(call.arguments, ["fn", "in_place"])
-    fn_op, fn_tid = self._lower_expr(fb, bound["fn"])
-    fn_t = self._interner.get(fn_tid)
-    assert isinstance(fn_t, FunctionType)
-    fn_b = self._borrow_operand(fb, fn_op, fn_tid, span)
-    _, is_in_place = self._lower_optional_bool_flag(fb, bound, "in_place", span)
-
-    out_elem_tid = fn_t.return_type
-    out_arr_tid = self._interner.intern(ArrayType(elem=out_elem_tid))
-    ret_tid = self._intern_sema_type(self._ctx.get_type(call), call)
-    len_op = self._emit_array_len(fb, recv_lv, recv_t, span)
-
-    out_loc: int | None = None
-    if not is_in_place:
-      out_op, _ = self._emit_intrinsic_call(
-        fb, "Array.init", (), out_arr_tid, None, span
-      )
-      out_loc = fb.alloc_local(
-        out_arr_tid, mutable=True, needs_drop=True, span=span
-      )
-      fb.start_temp_local(out_loc)
-      fb.emit(
-        AssignStmt(
-          lvalue=Lvalue(local=out_loc), rvalue=UseRvalue(out_op), span=span
-        )
-      )
-
-    idx_loc, head_bb, _, exit_bb = self._emit_index_loop_header(
-      fb, len_op, reverse=False, span=span
-    )
-    with fb.temp_scope():
-      el_op, el_tid = self._load_array_elem(fb, recv_lv, recv_t, idx_loc, span)
-      arg_op = self._adapt_value_for_param(
-        fb, el_op, el_tid, fn_t.params[0], span
-      )
-      mapped_op, _ = self._emit_indirect_call(
-        fb, fn_b, (arg_op,), out_elem_tid, None, span
-      )
-      self._store_mapped_elem(
-        fb, recv_lv, recv_t, out_loc, idx_loc, mapped_op, is_in_place, span
-      )
-    self._emit_index_loop_step(fb, idx_loc, head_bb, reverse=False, span=span)
-
-    fb.switch_to(exit_bb)
-    if is_in_place:
-      if isinstance(self._interner.get(ret_tid), VoidType):
-        return ConstOperand(VoidConst(), ret_tid), ret_tid
-      return CopyOperand(recv_lv), ret_tid
-    assert out_loc is not None
-    return MoveOperand(Lvalue(local=out_loc)), out_arr_tid
-
-  def _store_mapped_elem(
-    self,
-    fb: _FunctionBuilder,
-    recv_lv: Lvalue,
-    recv_t: ArrayType | FixedArrayType,
-    out_loc: int | None,
-    idx_loc: int,
-    mapped_op: Operand,
-    is_in_place: bool,
-    span: MirSpan,
-  ) -> None:
-    """Stores one mapped element into the target array (in-place or pushed)."""
-    if is_in_place:
-      if isinstance(recv_t, FixedArrayType):
-        slot_lv = Lvalue(
-          local=recv_lv.local,
-          projections=(*recv_lv.projections, IndexProj(local=idx_loc)),
-          global_id=recv_lv.global_id,
-        )
-        fb.emit(
-          AssignStmt(lvalue=slot_lv, rvalue=UseRvalue(mapped_op), span=span)
-        )
-      else:
-        self._emit_intrinsic_call(
-          fb,
-          "Array.set",
-          (
-            BorrowVarOperand(recv_lv),
-            CopyOperand(Lvalue(local=idx_loc)),
-            mapped_op,
-          ),
-          self._interner.void_id,
-          None,
-          span,
-        )
-      return
-    assert out_loc is not None
-    self._emit_intrinsic_call(
-      fb,
-      "Array.push",
-      (BorrowVarOperand(Lvalue(local=out_loc)), mapped_op),
-      self._interner.void_id,
-      None,
-      span,
-    )
-
-  def _lower_array_filter(
-    self,
-    fb: _FunctionBuilder,
-    call: CallNode,
-    recv_lv: Lvalue,
-    recv_t: ArrayType | FixedArrayType,
-    span: MirSpan,
-  ) -> tuple[Operand, TypeId]:
-    """Lowers `arr.filter(fn, in_place = false/true)` as an inline MIR loop."""
-    bound = _bind_collection_args(call.arguments, ["fn", "in_place"])
-    fn_op, fn_tid = self._lower_expr(fb, bound["fn"])
-    fn_t = self._interner.get(fn_tid)
-    assert isinstance(fn_t, FunctionType)
-    fn_b = self._borrow_operand(fb, fn_op, fn_tid, span)
-    _, is_in_place = self._lower_optional_bool_flag(fb, bound, "in_place", span)
-
-    elem_tid = recv_t.elem
-    out_arr_tid = self._interner.intern(ArrayType(elem=elem_tid))
-    ret_tid = self._intern_sema_type(self._ctx.get_type(call), call)
-    len_op = self._emit_array_len(fb, recv_lv, recv_t, span)
-
-    init_arr_op, _ = self._emit_intrinsic_call(
-      fb, "Array.init", (), out_arr_tid, None, span
-    )
-    out_loc = fb.alloc_local(
-      out_arr_tid, mutable=True, needs_drop=True, span=span
-    )
-    fb.start_temp_local(out_loc)
-    fb.emit(
-      AssignStmt(
-        lvalue=Lvalue(local=out_loc), rvalue=UseRvalue(init_arr_op), span=span
-      )
-    )
-
-    idx_loc, head_bb, _, exit_bb = self._emit_index_loop_header(
-      fb, len_op, reverse=False, span=span
-    )
-    self._emit_filter_body_step(
-      fb, recv_lv, recv_t, out_loc, idx_loc, fn_b, fn_t.params[0], span
-    )
-    self._emit_index_loop_step(fb, idx_loc, head_bb, reverse=False, span=span)
-
-    fb.switch_to(exit_bb)
-    if is_in_place:
-      fb.emit(
-        AssignStmt(
-          lvalue=recv_lv,
-          rvalue=UseRvalue(MoveOperand(Lvalue(local=out_loc))),
-          span=span,
-        )
-      )
-      if isinstance(self._interner.get(ret_tid), VoidType):
-        return ConstOperand(VoidConst(), ret_tid), ret_tid
-      return CopyOperand(recv_lv), ret_tid
-    return MoveOperand(Lvalue(local=out_loc)), out_arr_tid
-
-  def _emit_filter_body_step(
-    self,
-    fb: _FunctionBuilder,
-    recv_lv: Lvalue,
-    recv_t: ArrayType | FixedArrayType,
-    out_loc: int,
-    idx_loc: int,
-    fn_b: Operand,
-    param_tid: TypeId,
-    span: MirSpan,
-  ) -> None:
-    """Evaluates the filter predicate for `recv[idx_loc]` and pushes if true."""
-    keep_bb = fb.new_block()
-    step_bb = fb.new_block()
-    elem_tid = recv_t.elem
-    elem_needs_drop = self._type_needs_drop(elem_tid)
-    with fb.temp_scope():
-      el_loc = fb.alloc_local(
-        elem_tid, mutable=True, needs_drop=elem_needs_drop, span=span
-      )
-      if elem_needs_drop:
-        fb.start_temp_local(el_loc)
-      el_op, el_tid = self._load_array_elem(fb, recv_lv, recv_t, idx_loc, span)
-      fb.emit(
-        AssignStmt(
-          lvalue=Lvalue(local=el_loc), rvalue=UseRvalue(el_op), span=span
-        )
-      )
-      arg_op = self._adapt_value_for_param(
-        fb, CopyOperand(Lvalue(local=el_loc)), el_tid, param_tid, span
-      )
-      keep_op, _ = self._emit_indirect_call(
-        fb, fn_b, (arg_op,), self._interner.bool_id, None, span
-      )
-      fb.terminate(
-        SwitchTerm(
-          value=keep_op,
-          targets=(SwitchTarget(value=1, target=keep_bb),),
-          otherwise=step_bb,
-        )
-      )
-      fb.switch_to(keep_bb)
-      push_op: Operand = (
-        MoveOperand(Lvalue(local=el_loc))
-        if elem_needs_drop
-        else CopyOperand(Lvalue(local=el_loc))
-      )
-      self._emit_intrinsic_call(
-        fb,
-        "Array.push",
-        (BorrowVarOperand(Lvalue(local=out_loc)), push_op),
-        self._interner.void_id,
-        None,
-        span,
-      )
-      fb.terminate(GotoTerm(target=step_bb))
-      fb.switch_to(step_bb)
-
-  def _lower_array_reduce(
-    self,
-    fb: _FunctionBuilder,
-    call: CallNode,
-    recv_lv: Lvalue,
-    recv_t: ArrayType | FixedArrayType,
-    span: MirSpan,
-  ) -> tuple[Operand, TypeId]:
-    """Lowers `arr.reduce(initial, fn, reverse = false/true)` as a MIR loop."""
-    bound = _bind_collection_args(call.arguments, ["initial", "fn", "reverse"])
-    fn_op, fn_tid = self._lower_expr(fb, bound["fn"])
-    fn_t = self._interner.get(fn_tid)
-    assert isinstance(fn_t, FunctionType)
-    fn_b = self._borrow_operand(fb, fn_op, fn_tid, span)
-
-    acc_tid = fn_t.return_type
-    init_op, init_tid = self._lower_expr(
-      fb, bound["initial"], expected_tid=acc_tid
-    )
-    init_op, _ = self._coerce_operand(fb, init_op, init_tid, acc_tid, span)
-    _, is_rev = self._lower_optional_bool_flag(fb, bound, "reverse", span)
-
-    len_op = self._emit_array_len(fb, recv_lv, recv_t, span)
-    acc_needs_drop = self._type_needs_drop(acc_tid)
-    acc_loc = fb.alloc_local(
-      acc_tid, mutable=True, needs_drop=acc_needs_drop, span=span
-    )
-    if acc_needs_drop:
-      fb.start_temp_local(acc_loc)
-    fb.emit(
-      AssignStmt(
-        lvalue=Lvalue(local=acc_loc), rvalue=UseRvalue(init_op), span=span
-      )
-    )
-
-    idx_loc, head_bb, _, exit_bb = self._emit_index_loop_header(
-      fb, len_op, reverse=is_rev, span=span
-    )
-    with fb.temp_scope():
-      el_op, el_tid = self._load_array_elem(fb, recv_lv, recv_t, idx_loc, span)
-      acc_arg = self._adapt_value_for_param(
-        fb, CopyOperand(Lvalue(local=acc_loc)), acc_tid, fn_t.params[0], span
-      )
-      el_arg = self._adapt_value_for_param(
-        fb, el_op, el_tid, fn_t.params[1], span
-      )
-      next_acc, _ = self._emit_indirect_call(
-        fb, fn_b, (acc_arg, el_arg), acc_tid, None, span
-      )
-      fb.emit(
-        AssignStmt(
-          lvalue=Lvalue(local=acc_loc), rvalue=UseRvalue(next_acc), span=span
-        )
-      )
-    self._emit_index_loop_step(fb, idx_loc, head_bb, reverse=is_rev, span=span)
-
-    fb.switch_to(exit_bb)
-    out_op: Operand = (
-      MoveOperand(Lvalue(local=acc_loc))
-      if acc_needs_drop
-      else CopyOperand(Lvalue(local=acc_loc))
-    )
-    return out_op, acc_tid
-
-  def _lower_array_sort_by(
-    self,
-    fb: _FunctionBuilder,
-    bound: dict[str, ASTNode],
-    recv_lv: Lvalue,
-    ret_tid: TypeId,
-    dest_lvalue: Lvalue | None,
-    span: MirSpan,
-  ) -> tuple[Operand, TypeId]:
-    """Lowers `arr.sort(by = cmp, reverse = ..., in_place = ...)`."""
-    fn_op, fn_tid = self._lower_expr(fb, bound["by"])
-    fn_b = self._borrow_operand(fb, fn_op, fn_tid, span)
-    rev_op, _ = self._lower_optional_bool_flag(fb, bound, "reverse", span)
-    ip_op, is_in_place = self._lower_optional_bool_flag(
-      fb, bound, "in_place", span
-    )
-    recv_arg: Operand = (
-      BorrowVarOperand(recv_lv) if is_in_place else BorrowOperand(recv_lv)
-    )
-    return self._emit_intrinsic_call(
-      fb,
-      "Array.sort_by",
-      (recv_arg, fn_b, rev_op, ip_op),
-      ret_tid,
-      dest_lvalue,
-      span,
-    )

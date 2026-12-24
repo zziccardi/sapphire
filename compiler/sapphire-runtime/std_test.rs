@@ -3,8 +3,9 @@ use std::ffi::CString;
 use crate::array::{sp_array_get_checked, sp_array_release, sp_array_size};
 use crate::std_fs::{sp_fs_exists, sp_fs_read_file, sp_fs_remove_file, sp_fs_write_file};
 use crate::std_math::{
-    sp_math_abs_float, sp_math_abs_int, sp_math_ceil, sp_math_floor, sp_math_log, sp_math_max_int,
-    sp_math_min_int, sp_math_pow, sp_math_safe_div_float, sp_math_safe_div_int, sp_math_sqrt,
+    sp_math_abs_float, sp_math_abs_int, sp_math_ceil, sp_math_floor, sp_math_log,
+    sp_math_max_float, sp_math_max_int, sp_math_min_float, sp_math_min_int, sp_math_pow,
+    sp_math_safe_div_float, sp_math_safe_div_int, sp_math_sqrt,
 };
 use crate::std_os::{sp_os_args, sp_os_get_env, sp_os_set_args, sp_os_set_env};
 use crate::std_time::{sp_time_now, sp_time_sleep};
@@ -17,6 +18,10 @@ fn std_math_scalar_operations_match_sapphire_semantics() {
     assert!(sp_math_abs_float(-0.0).is_sign_positive());
     assert_eq!(sp_math_min_int(10, 20), 10);
     assert_eq!(sp_math_max_int(10, 20), 20);
+    assert!(sp_math_min_float(f64::NAN, 1.0).is_nan());
+    assert!(sp_math_min_float(1.0, f64::NAN).is_nan());
+    assert!(sp_math_max_float(f64::NAN, 1.0).is_nan());
+    assert!(sp_math_max_float(1.0, f64::NAN).is_nan());
     assert!((sp_math_pow(2.0, 3.0) - 8.0).abs() < 1e-12);
     assert!((sp_math_pow(1.0, f64::NAN) - 1.0).abs() < 1e-12);
     assert_eq!(sp_math_ceil(3.25), 4);
@@ -38,6 +43,7 @@ fn std_math_optional_operations_match_sapphire_semantics() {
         assert!(sp_math_safe_div_int(-7, 2, &raw mut out_i));
         assert_eq!(out_i, -3);
         assert!(!sp_math_safe_div_int(10, 0, &raw mut out_i));
+        assert!(!sp_math_safe_div_int(i64::MIN, -1, &raw mut out_i));
 
         assert!(sp_math_safe_div_float(7.0, 2.0, &raw mut out_f));
         assert!((out_f - 3.5).abs() < 1e-12);
@@ -70,6 +76,7 @@ fn std_utf8_size_offset_and_sub_match_python_and_lua() {
         assert!(sp_utf8_offset(text, 0, true, 4, &raw mut out));
         assert_eq!(out, 2);
         assert!(!sp_utf8_offset(text, 1, true, 4, &raw mut out));
+        assert!(!sp_utf8_offset(text, i64::MIN, false, 0, &raw mut out));
 
         let sliced = sp_utf8_sub(text, 1, true, 3);
         assert_eq!(sp_string_as_str(sliced), "💡b");

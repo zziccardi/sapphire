@@ -123,7 +123,8 @@ fn sort_nan_ordering_reverse_join_and_string_split() {
         assert_eq!(take_str(sp_array_format(asc)), "[1.0, 2.0, 3.0, nan, nan]");
         let desc = sp_array_sort(&raw mut floats, true, true);
         assert_eq!(take_str(sp_array_format(desc)), "[nan, nan, 3.0, 2.0, 1.0]");
-        assert!(sp_array_eq(floats, desc));
+        assert!(ptr::eq(floats, desc));
+        assert!(!sp_array_eq(floats, desc));
 
         let text = sp_string_new_from_str("alpha beta  gamma");
         let words = sp_string_split(text, false, ptr::null());
@@ -171,5 +172,85 @@ fn string_array_retains_and_releases_cleanly() {
         assert_eq!(take_str(sp_array_format(clone)), "['world']");
         sp_array_release(arr);
         sp_array_release(clone);
+    }
+}
+
+#[test]
+fn pop_and_remove_with_null_out_elem_release_elements_and_sort_by_survives_reentrancy() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    static DROP_SUM: AtomicI64 = AtomicI64::new(0);
+
+    unsafe extern "C" fn track_drop(ptr: *mut u8) {
+        let val = unsafe { ptr.cast::<i64>().read_unaligned() };
+        DROP_SUM.fetch_add(val, Ordering::SeqCst);
+    }
+
+    static TRACKED_DESC: SpTypeDesc = SpTypeDesc {
+        elem_size: std::mem::size_of::<i64>() as u64,
+        elem_align: std::mem::align_of::<i64>() as u64,
+        retain_fn: None,
+        release_fn: Some(track_drop),
+        eq_fn: Some(sp_td_int_eq),
+        hash_fn: Some(sp_td_int_hash),
+        cmp_fn: Some(sp_td_int_cmp),
+        fmt_repr_fn: Some(sp_td_int_fmt),
+        fmt_str_fn: Some(sp_td_int_fmt),
+    };
+
+    unsafe extern "C" fn mutating_cmp(
+        a: *const u8,
+        b: *const u8,
+        _fn_ptr: *const u8,
+        env: *mut u8,
+    ) -> i64 {
+        #[allow(clippy::cast_ptr_alignment)]
+        let slot = env.cast::<*mut SpArrayHeader>();
+        if sp_array_size(*slot) > 1 {
+            let _ = sp_array_pop(slot, ptr::null_mut());
+        }
+        let lhs = a.cast::<i64>().read_unaligned();
+        let rhs = b.cast::<i64>().read_unaligned();
+        lhs.cmp(&rhs) as i64
+    }
+
+    DROP_SUM.store(0, Ordering::SeqCst);
+    unsafe {
+        let mut arr = sp_array_new(&raw const TRACKED_DESC, 4);
+        for val in [10_i64, 20, 30, 40] {
+            sp_array_push(&raw mut arr, (&raw const val).cast::<u8>(), ptr::null_mut());
+        }
+        assert!(sp_array_pop(&raw mut arr, ptr::null_mut()));
+        assert_eq!(DROP_SUM.load(Ordering::SeqCst), 40);
+        assert!(sp_array_remove(&raw mut arr, 0, ptr::null_mut()));
+        assert_eq!(DROP_SUM.load(Ordering::SeqCst), 50);
+
+        let slot_ptr = sp_array_elem_ptr_mut(&raw mut arr, 0);
+        sp_array_set_checked(&raw mut arr, 0, slot_ptr);
+        assert_eq!(DROP_SUM.load(Ordering::SeqCst), 50);
+
+        sp_array_release(arr);
+        assert_eq!(DROP_SUM.load(Ordering::SeqCst), 100);
+
+        let mut nums = sp_array_new(&raw const INT_DESC, 4);
+        for val in [3_i64, 1, 2, 0] {
+            sp_array_push(
+                &raw mut nums,
+                (&raw const val).cast::<u8>(),
+                ptr::null_mut(),
+            );
+        }
+        let env_ptr = (&raw mut nums).cast::<u8>();
+        let sorted = crate::array_ops::sp_array_sort_by(
+            &raw mut nums,
+            mutating_cmp,
+            ptr::null(),
+            env_ptr,
+            false,
+            true,
+        );
+        assert_eq!(take_str(sp_array_format(sorted)), "[0, 1, 2, 3]");
+        sp_array_release(sorted);
+        sp_array_release(nums);
     }
 }

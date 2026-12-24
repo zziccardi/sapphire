@@ -66,6 +66,7 @@ from .lowerer_closures import _MirClosuresLoweringMixin
 from .lowerer_collections import _MirCollectionsLoweringMixin
 from .lowerer_coroutines import _MirCoroutinesLoweringMixin
 from .lowerer_expr import _MirExprLoweringMixin
+from .lowerer_hofs import _MirHofsLoweringMixin
 from .lowerer_maps import _MirMapsLoweringMixin
 from .lowerer_match import _MirMatchLoweringMixin
 from .lowerer_optionals import _MirOptionalsLoweringMixin
@@ -193,6 +194,7 @@ class _MirLowerer(
   _MirStructsLoweringMixin,
   _MirCallsLoweringMixin,
   _MirTraitsLoweringMixin,
+  _MirHofsLoweringMixin,
   _MirCoroutinesLoweringMixin,
   _MirClosuresLoweringMixin,
   _MirRefsLoweringMixin,
@@ -775,20 +777,18 @@ class _MirLowerer(
         else CopyOperand(Lvalue(local=tmp))
       )
       return out_op, expected_tid
+    if isinstance(actual_t, (RefType, SharedRefType)) and not isinstance(
+      expected_t, (RefType, SharedRefType)
+    ):
+      return self._coerce_smart_ref_operand(
+        fb, op, actual_tid, expected_tid, span
+      )
     if isinstance(actual_t, IntType) and isinstance(expected_t, FloatType):
       if isinstance(op, ConstOperand) and isinstance(op.value, IntConst):
-        return (
-          ConstOperand(FloatConst(float(op.value.value)), expected_tid),
-          expected_tid,
-        )
+        fc = FloatConst(float(op.value.value))
+        return ConstOperand(fc, expected_tid), expected_tid
       tmp = fb.alloc_local(expected_tid, mutable=False, span=span)
-      fb.emit(
-        AssignStmt(
-          lvalue=Lvalue(local=tmp),
-          rvalue=CastRvalue(operand=op, target_type=expected_tid),
-          span=span,
-        )
-      )
+      fb.emit(AssignStmt(Lvalue(tmp), CastRvalue(op, expected_tid), span=span))
       return CopyOperand(Lvalue(local=tmp)), expected_tid
     return op, actual_tid
 
@@ -949,19 +949,28 @@ class _MirLowerer(
     # Lower in a queue loop so lazily specialized inherited/ancestor methods
     # discovered while lowering bodies are also emitted.
     lowered_functions: list[MirFunction] = []
-    idx = 0
-    while idx < len(self._func_entries):
-      entry = self._func_entries[idx]
-      if entry.prebuilt_fn is not None:
-        lowered_functions.append(entry.prebuilt_fn)
-      else:
-        lowered_functions.append(self._lower_function(entry))
-      idx += 1
 
+    def _drain() -> None:
+      while len(lowered_functions) < len(self._func_entries):
+        entry = self._func_entries[len(lowered_functions)]
+        lowered_functions.append(
+          entry.prebuilt_fn or self._lower_function(entry)
+        )
+
+    _drain()
     init_globals_fid: FuncId | None = None
     if self._runtime_global_inits:
-      init_globals_fid = len(lowered_functions)
-      lowered_functions.append(self._lower_init_globals(init_globals_fid))
+      # Reserve a slot before lowering __sapphire_init_globals so helpers
+      # synthesized during global init get subsequent FuncIds and drain cleanly.
+      init_globals_fid = len(self._func_entries)
+      dummy_fn = SemaFunctionType(param_types=[], return_type=SemaNoneType())
+      self._register_synth_func_slot(
+        "__sapphire_init_globals", dummy_fn, self._span(None)
+      )
+      self._func_entries[init_globals_fid].prebuilt_fn = (
+        self._lower_init_globals(init_globals_fid)
+      )
+      _drain()
 
     entry_point: FuncId | None = None
     for entry in self._func_entries:

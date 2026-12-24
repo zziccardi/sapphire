@@ -11,8 +11,14 @@ from sapphire.cli.test_discovery import _mangle_lua_name
 
 
 def _escape_lua_string(s: str) -> str:
-  """Normalizes backslashes to forward slashes and escapes quotes for Lua."""
-  return s.replace("\\", "/").replace('"', '\\"')
+  """Normalizes path separators and escapes Lua string literal special chars."""
+  return (
+    s.replace("\\", "/")
+    .replace('"', '\\"')
+    .replace("\n", "\\n")
+    .replace("\r", "\\r")
+    .replace("\0", "\\0")
+  )
 
 
 _LUA_RELATIVE_LOADER = """

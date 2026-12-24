@@ -84,6 +84,10 @@
   monotonic request ID to drop stale responses, and ensure
   `src/data/docs.test.ts` and `src/data/examples.test.ts` fail loudly on
   unknown internal routes, missing anchors, or invalid `?sample=` slugs.
+  Pin external CDN scripts (`mermaid` in `src/pages/docs/[slug].astro`,
+  Pyodide in `public/playground-worker.js`) to exact versions with SHA-384 SRI
+  verification, and keep `playground-worker.js`'s `micropip.install(...)`
+  requirement aligned with `pyproject.toml`.
 - **Verification**: Run `npm test` and `npm run build` in `web/` after changes
   (`predev`/`prebuild` runs `scripts/bundle-compiler.mjs` to generate gitignored
   `public/sapphire-compiler.json` for the Pyodide playground). Keep all

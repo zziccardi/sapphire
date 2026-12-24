@@ -7,6 +7,7 @@ mod arenas;
 mod closures;
 mod collections;
 pub(crate) mod drops;
+mod maps;
 mod ops;
 mod optionals;
 mod refs;
@@ -128,6 +129,12 @@ impl<'a> FunctionCodegen<'a> {
     }
 
     fn emit(&mut self, module_out: &mut String) -> Result<(), LlvmCodegenError> {
+        if self.func.blocks.is_empty() {
+            return Err(LlvmCodegenError::InvalidMirRef(format!(
+                "function '{}' (FuncId {}) has no basic blocks",
+                self.func.name, self.func.id
+            )));
+        }
         let return_type = llvm_ssa_type(self.program, self.func.return_type)?;
         let symbol = func_symbol(self.func);
         let mut param_signatures = Vec::with_capacity(self.func.params.len());
@@ -135,10 +142,13 @@ impl<'a> FunctionCodegen<'a> {
             let local = self.func.locals.get(param_id as usize).ok_or_else(|| {
                 LlvmCodegenError::InvalidMirRef(format!("invalid param LocalId _{param_id}"))
             })?;
+            let is_closure_env =
+                matches!(self.func.kind, sapphire_mir::FuncKind::Closure { .. }) && i == 0;
             param_signatures.push(drops::format_param_signature(
                 self.program,
                 local.type_id,
                 i,
+                is_closure_env,
             )?);
         }
 
@@ -497,12 +507,105 @@ impl<'a> FunctionCodegen<'a> {
             Rvalue::MakeClosure { func_id, env } => {
                 self.emit_make_closure(*func_id, env, dest_ptr, dest_type_id)
             }
-            Rvalue::CloneProto { proto, arena, .. } => {
+            Rvalue::CloneProto {
+                proto,
+                arena,
+                overrides,
+            } => {
+                if !overrides.is_empty() {
+                    return Err(LlvmCodegenError::UnsupportedConstruct(
+                        "CloneProto overrides are not lowered directly in LLVM codegen".to_string(),
+                    ));
+                }
                 self.emit_clone_proto(proto, arena.as_ref(), dest_ptr, dest_type_id)
             }
             other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
                 "Rvalue {other:?} is not supported in Phase 5C LLVM codegen"
             ))),
+        }
+    }
+
+    pub(super) fn lvalue_type_id(&self, lvalue: &Lvalue) -> Result<TypeId, LlvmCodegenError> {
+        let mut current_type_id = if let Some(global_id) = lvalue.global_id {
+            self.program
+                .globals
+                .iter()
+                .find(|entry| entry.id == global_id)
+                .ok_or_else(|| {
+                    LlvmCodegenError::InvalidMirRef(format!("invalid GlobalId @{global_id}"))
+                })?
+                .type_id
+        } else {
+            self.func
+                .locals
+                .get(lvalue.local as usize)
+                .ok_or_else(|| {
+                    LlvmCodegenError::InvalidMirRef(format!("invalid LocalId _{}", lvalue.local))
+                })?
+                .type_id
+        };
+        for projection in &lvalue.projections {
+            current_type_id = self.step_projection_type(current_type_id, projection)?;
+        }
+        Ok(current_type_id)
+    }
+
+    fn step_projection_type(
+        &self,
+        current_type_id: TypeId,
+        projection: &Projection,
+    ) -> Result<TypeId, LlvmCodegenError> {
+        match projection {
+            Projection::Deref => match *self.mir_type(current_type_id)? {
+                MirType::Borrow { inner, .. }
+                | MirType::Ref { inner }
+                | MirType::SharedRef { inner } => Ok(inner),
+                ref other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
+                    "Deref projection on {other:?} is not supported in Phase 5B"
+                ))),
+            },
+            Projection::Field { index } => match self.mir_type(current_type_id)? {
+                MirType::MultiReturn { types } => {
+                    types.get(*index as usize).copied().ok_or_else(|| {
+                        LlvmCodegenError::InvalidMirRef(format!(
+                            "MultiReturn field index {index} out of range"
+                        ))
+                    })
+                }
+                MirType::Struct { def_id } => {
+                    let type_def = lookup_struct_def(self.program, *def_id)?;
+                    let TypeDefKind::Struct { fields, .. } = &type_def.kind else {
+                        unreachable!();
+                    };
+                    fields
+                        .get(*index as usize)
+                        .map(|f| f.type_id)
+                        .ok_or_else(|| {
+                            LlvmCodegenError::InvalidMirRef(format!(
+                                "Struct '{}' field index {index} out of range",
+                                type_def.name
+                            ))
+                        })
+                }
+                other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
+                    "Field projection on {other:?} is not supported in Phase 2"
+                ))),
+            },
+            Projection::Index { .. } => match *self.mir_type(current_type_id)? {
+                MirType::FixedArray { elem, .. } => Ok(elem),
+                ref other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
+                    "Index projection on {other:?} is not supported"
+                ))),
+            },
+            Projection::UnwrapOptional => match *self.mir_type(current_type_id)? {
+                MirType::Optional { inner } => Ok(inner),
+                ref other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
+                    "UnwrapOptional projection on non-optional {other:?}"
+                ))),
+            },
+            other @ Projection::TraitVariant { .. } => Err(LlvmCodegenError::UnsupportedConstruct(
+                format!("Lvalue projection {other:?} is not supported in Phase 4B"),
+            )),
         }
     }
 
@@ -564,8 +667,11 @@ impl<'a> FunctionCodegen<'a> {
                 fields.len()
             )));
         }
-        for (idx, field_operand) in fields.iter().enumerate() {
-            let value = self.emit_operand(field_operand)?;
+        let mut evaluated = Vec::with_capacity(fields.len());
+        for field_operand in fields {
+            evaluated.push(self.emit_operand(field_operand)?);
+        }
+        for (idx, value) in evaluated.iter().enumerate() {
             let slot = self.next_temp("finit");
             self.emit_line(format_args!(
                 "  {slot} = getelementptr inbounds {arr_ty}, ptr {dest_ptr}, i64 0, i64 {idx}"
@@ -597,17 +703,18 @@ impl<'a> FunctionCodegen<'a> {
                 fields.len()
             )));
         }
-        // Write each field directly into `dest_ptr` via `getelementptr inbounds`
-        // so large structs avoid intermediate `insertvalue` copies while LLVM's
-        // SROA pass still promotes small structs to scalar registers at `-O2`.
+        let field_tids: Vec<TypeId> = field_defs.iter().map(|f| f.type_id).collect();
+        let mut evaluated = Vec::with_capacity(fields.len());
+        for field_operand in fields {
+            evaluated.push(self.emit_operand(field_operand)?);
+        }
         let struct_llvm_type = llvm_mem_type(self.program, dest_type_id)?;
-        for (i, (field_operand, field_def)) in fields.iter().zip(field_defs.iter()).enumerate() {
-            let value = self.emit_operand(field_operand)?;
+        for (i, (value, field_tid)) in evaluated.iter().zip(field_tids.iter()).enumerate() {
             let field_ptr = self.next_temp("sinit");
             self.emit_line(format_args!(
                 "  {field_ptr} = getelementptr inbounds {struct_llvm_type}, ptr {dest_ptr}, i32 0, i32 {i}"
             ));
-            self.store_ssa_to_ptr(&value.ssa, &field_ptr, field_def.type_id)?;
+            self.store_ssa_to_ptr(&value.ssa, &field_ptr, *field_tid)?;
         }
         Ok(())
     }

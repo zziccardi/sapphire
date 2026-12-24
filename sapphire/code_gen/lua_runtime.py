@@ -115,14 +115,18 @@ _LUA_RUNTIME_REFS_AND_CORO = """  local function _sapphire_del_proto_val(v, seen
         _rawset(obj, "_sapphire_disposed_", true)
         obj:__del__()
       elseif mt == nil then
-        -- Plain array or map container: clear slots before recursing so
-        -- disposal is idempotent and arrays run destructors in LIFO order.
+        -- Plain array or map container: snapshot and clear ALL slots before
+        -- invoking any element destructor so re-entrant destructors see an
+        -- empty container and arrays tear down in LIFO order.
+        local items = {}
+        local count = 0
         local n = #obj
-        for i = n, 1, -1 do
+        for i = 1, n do
           local v = obj[i]
           obj[i] = nil
           if v ~= nil and v ~= _SP_NONE then
-            _sapphire_del(v)
+            count = count + 1
+            items[count] = v
           end
         end
         if _next(obj) ~= nil then
@@ -130,14 +134,18 @@ _LUA_RUNTIME_REFS_AND_CORO = """  local function _sapphire_del_proto_val(v, seen
           for k in _pairs(obj) do
             keys[#keys + 1] = k
           end
-          for i = #keys, 1, -1 do
+          for i = 1, #keys do
             local k = keys[i]
             local v = obj[k]
             obj[k] = nil
             if v ~= nil and v ~= _SP_NONE then
-              _sapphire_del(v)
+              count = count + 1
+              items[count] = v
             end
           end
+        end
+        for i = count, 1, -1 do
+          _sapphire_del(items[i])
         end
       end
     elseif t == "userdata" then

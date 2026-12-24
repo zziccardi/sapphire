@@ -22,8 +22,8 @@ use std::collections::{HashMap, HashSet};
 
 use sapphire_mir::{
     AggregateKind, BasicBlock, BlockId, Callee, ConstValue, FieldDef, FuncId, LocalDecl, Lvalue,
-    MirFunction, MirProgram, MirSpan, MirType, MirTypeDef, MirVerificationError, Operand,
-    Projection, ReceiverKind, Rvalue, Statement, SwitchTarget, Terminator, TraitImplEntry,
+    MirFunction, MirGlobal, MirProgram, MirSpan, MirType, MirTypeDef, MirVerificationError,
+    Operand, Projection, ReceiverKind, Rvalue, Statement, SwitchTarget, Terminator, TraitImplEntry,
     TraitMethodSig, TypeDefId, TypeDefKind, TypeId,
 };
 
@@ -68,21 +68,53 @@ impl MirPass for TraitLoweringPass {
     }
 
     fn run(&self, program: &mut MirProgram) -> Result<(), MirVerificationError> {
-        let has_trait_defs = program
-            .type_defs
-            .iter()
-            .any(|td| matches!(td.kind, TypeDefKind::Trait { .. }));
-        if !has_trait_defs {
+        if !program_has_trait_constructs(program) {
             return Ok(());
         }
 
         let plan = build_lowering_plan(program)?;
         rewrite_type_table(program, &plan);
+        let types = program.types.clone();
+        let type_defs = program.type_defs.clone();
+        let globals = program.globals.clone();
         for func in &mut program.functions {
-            lower_function(func, &program.types, &plan)?;
+            lower_function(func, &types, &type_defs, &globals, &plan)?;
         }
         Ok(())
     }
+}
+
+fn program_has_trait_constructs(program: &MirProgram) -> bool {
+    if program
+        .type_defs
+        .iter()
+        .any(|td| matches!(td.kind, TypeDefKind::Trait { .. }))
+        || program
+            .types
+            .iter()
+            .any(|t| matches!(t, MirType::TraitUnion { .. }))
+    {
+        return true;
+    }
+    program.functions.iter().any(|func| {
+        func.blocks.iter().any(|bb| {
+            matches!(
+                bb.terminator,
+                Terminator::Call {
+                    callee: Callee::TraitMethod { .. },
+                    ..
+                }
+            ) || bb.statements.iter().any(|stmt| {
+                matches!(
+                    stmt,
+                    Statement::Assign {
+                        rvalue: Rvalue::MakeTraitUnion { .. },
+                        ..
+                    }
+                )
+            })
+        })
+    })
 }
 
 fn intern_type(program: &mut MirProgram, target: MirType) -> TypeId {
@@ -346,23 +378,24 @@ fn rewrite_rvalue_projections(rvalue: &mut Rvalue) {
     }
 }
 
-fn is_lowered_trait_union_lvalue(
+struct ProgramTables<'a> {
+    types: &'a [MirType],
+    type_defs: &'a [MirTypeDef],
+    globals: &'a [MirGlobal],
+}
+
+fn resolve_lvalue_type_id(
     lvalue: &Lvalue,
-    func: &MirFunction,
-    types: &[MirType],
-    plan: &TraitLoweringPlan,
-) -> bool {
-    if lvalue.global_id.is_some() {
-        return false;
-    }
-    let Some(local_decl) = func.locals.get(lvalue.local as usize) else {
-        return false;
+    locals: &[LocalDecl],
+    tables: &ProgramTables<'_>,
+) -> Option<TypeId> {
+    let mut cur_tid = if let Some(global_id) = lvalue.global_id {
+        tables.globals.get(global_id as usize)?.type_id
+    } else {
+        locals.get(lvalue.local as usize)?.type_id
     };
-    let mut cur_tid = local_decl.type_id;
     for proj in &lvalue.projections {
-        let Some(mir_t) = types.get(cur_tid as usize) else {
-            return false;
-        };
+        let mir_t = tables.types.get(cur_tid as usize)?;
         match (proj, mir_t) {
             (
                 Projection::Deref,
@@ -376,11 +409,38 @@ fn is_lowered_trait_union_lvalue(
                 Projection::Index { .. },
                 MirType::Array { elem: inner } | MirType::FixedArray { elem: inner, .. },
             ) => cur_tid = *inner,
-            _ => return false,
+            (
+                Projection::Field { index },
+                MirType::Struct { def_id } | MirType::Proto { def_id },
+            ) => {
+                let def = tables.type_defs.get(*def_id as usize)?;
+                let (TypeDefKind::Struct { fields, .. } | TypeDefKind::Proto { fields, .. }) =
+                    &def.kind
+                else {
+                    return None;
+                };
+                cur_tid = fields.get(*index as usize)?.type_id;
+            }
+            (Projection::Field { index }, MirType::MultiReturn { types }) => {
+                cur_tid = *types.get(*index as usize)?;
+            }
+            _ => return None,
         }
     }
+    Some(cur_tid)
+}
+
+fn is_lowered_trait_union_lvalue(
+    lvalue: &Lvalue,
+    locals: &[LocalDecl],
+    tables: &ProgramTables<'_>,
+    plan: &TraitLoweringPlan,
+) -> bool {
+    let Some(cur_tid) = resolve_lvalue_type_id(lvalue, locals, tables) else {
+        return false;
+    };
     matches!(
-        types.get(cur_tid as usize),
+        tables.types.get(cur_tid as usize),
         Some(MirType::Struct { def_id }) if plan.union_struct_defs.contains(def_id)
     )
 }
@@ -465,8 +525,8 @@ fn lower_make_trait_union(
 fn lower_block_statements(
     block: &mut BasicBlock,
     func_locals: &mut Vec<LocalDecl>,
-    func_snapshot: &MirFunction,
-    types: &[MirType],
+    orig_locals: &[LocalDecl],
+    tables: &ProgramTables<'_>,
     plan: &TraitLoweringPlan,
 ) -> Result<(), MirVerificationError> {
     let old_stmts = std::mem::take(&mut block.statements);
@@ -499,7 +559,7 @@ fn lower_block_statements(
                     }
                     Rvalue::Tag {
                         lvalue: mut target_lv,
-                    } if is_lowered_trait_union_lvalue(&target_lv, func_snapshot, types, plan) => {
+                    } if is_lowered_trait_union_lvalue(&target_lv, orig_locals, tables, plan) => {
                         target_lv.projections.push(Projection::Field { index: 0 });
                         new_stmts.push(Statement::Assign {
                             lvalue,
@@ -537,13 +597,25 @@ fn lower_block_statements(
     Ok(())
 }
 
-fn resolve_trait_receiver_lvalue(recv_op: &Operand) -> Result<Lvalue, MirVerificationError> {
+fn resolve_trait_receiver_lvalue(
+    recv_op: &Operand,
+    locals: &[LocalDecl],
+    tables: &ProgramTables<'_>,
+) -> Result<Lvalue, MirVerificationError> {
     match recv_op {
         Operand::Borrow { lvalue } | Operand::BorrowVar { lvalue } => Ok(lvalue.clone()),
         Operand::Copy { lvalue } | Operand::Move { lvalue } => {
-            let mut deref_lv = lvalue.clone();
-            deref_lv.projections.push(Projection::Deref);
-            Ok(deref_lv)
+            let mut resolved = lvalue.clone();
+            let needs_deref = resolve_lvalue_type_id(lvalue, locals, tables).is_some_and(|tid| {
+                matches!(
+                    tables.types.get(tid as usize),
+                    Some(MirType::Borrow { .. } | MirType::Ref { .. } | MirType::SharedRef { .. })
+                )
+            });
+            if needs_deref {
+                resolved.projections.push(Projection::Deref);
+            }
+            Ok(resolved)
         }
         Operand::Const { .. } => Err(MirVerificationError {
             errors: vec!["trait_lowering: TraitMethod receiver cannot be a constant".to_string()],
@@ -551,11 +623,13 @@ fn resolve_trait_receiver_lvalue(recv_op: &Operand) -> Result<Lvalue, MirVerific
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_trait_dispatch_arms(
     lowered: &LoweredTrait,
     call: &TraitCallSite,
     recv_base_lv: &Lvalue,
     rest_args: &[Operand],
+    receiver_kind: ReceiverKind,
     is_mut: bool,
     extra_blocks: &mut Vec<BasicBlock>,
     next_block_id: &mut u32,
@@ -566,20 +640,22 @@ fn emit_trait_dispatch_arms(
         let arm_id = *next_block_id;
         *next_block_id += 1;
 
-        let mut variant_lv = recv_base_lv.clone();
-        let field_idx = u32::try_from(variant_idx + 1).unwrap_or(1);
-        variant_lv
-            .projections
-            .push(Projection::Field { index: field_idx });
-        variant_lv.projections.push(Projection::UnwrapOptional);
-
-        let self_arg = if is_mut {
-            Operand::BorrowVar { lvalue: variant_lv }
-        } else {
-            Operand::Borrow { lvalue: variant_lv }
-        };
         let mut call_args = Vec::with_capacity(rest_args.len() + 1);
-        call_args.push(self_arg);
+        if receiver_kind != ReceiverKind::Static {
+            let mut variant_lv = recv_base_lv.clone();
+            let field_idx = u32::try_from(variant_idx + 1).unwrap_or(1);
+            variant_lv
+                .projections
+                .push(Projection::Field { index: field_idx });
+            variant_lv.projections.push(Projection::UnwrapOptional);
+
+            let self_arg = if is_mut {
+                Operand::BorrowVar { lvalue: variant_lv }
+            } else {
+                Operand::Borrow { lvalue: variant_lv }
+            };
+            call_args.push(self_arg);
+        }
         call_args.extend(rest_args.iter().cloned());
 
         extra_blocks.push(BasicBlock {
@@ -603,10 +679,12 @@ fn emit_trait_dispatch_arms(
     targets
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lower_trait_call_terminator(
     block: &mut BasicBlock,
     call: &TraitCallSite,
     locals: &mut Vec<LocalDecl>,
+    tables: &ProgramTables<'_>,
     extra_blocks: &mut Vec<BasicBlock>,
     next_block_id: &mut u32,
     plan: &TraitLoweringPlan,
@@ -646,7 +724,7 @@ fn lower_trait_call_terminator(
         return Ok(());
     }
 
-    let recv_base_lv = resolve_trait_receiver_lvalue(recv_op)?;
+    let recv_base_lv = resolve_trait_receiver_lvalue(recv_op, locals, tables)?;
     let is_mut =
         sig.receiver_kind == ReceiverKind::Mutable || matches!(recv_op, Operand::BorrowVar { .. });
 
@@ -667,6 +745,7 @@ fn lower_trait_call_terminator(
         call,
         &recv_base_lv,
         rest_args,
+        sig.receiver_kind,
         is_mut,
         extra_blocks,
         next_block_id,
@@ -719,17 +798,24 @@ fn rewrite_terminator_projections(terminator: &mut Terminator) {
 fn lower_function(
     func: &mut MirFunction,
     types: &[MirType],
+    type_defs: &[MirTypeDef],
+    globals: &[MirGlobal],
     plan: &TraitLoweringPlan,
 ) -> Result<(), MirVerificationError> {
     if func.blocks.is_empty() {
         return Ok(());
     }
-    let snapshot = func.clone();
+    let orig_locals = func.locals.clone();
+    let tables = ProgramTables {
+        types,
+        type_defs,
+        globals,
+    };
     let mut next_block_id = u32::try_from(func.blocks.len()).unwrap_or(0);
     let mut extra_blocks = Vec::new();
 
     for block in &mut func.blocks {
-        lower_block_statements(block, &mut func.locals, &snapshot, types, plan)?;
+        lower_block_statements(block, &mut func.locals, &orig_locals, &tables, plan)?;
         rewrite_terminator_projections(&mut block.terminator);
 
         if matches!(
@@ -766,6 +852,7 @@ fn lower_function(
                 block,
                 &call_site,
                 &mut func.locals,
+                &tables,
                 &mut extra_blocks,
                 &mut next_block_id,
                 plan,

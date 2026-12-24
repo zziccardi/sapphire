@@ -63,6 +63,7 @@ from .schema import (
   StructAggregate,
   TypeDefId,
   TypeId,
+  UseRvalue,
   VoidConst,
   VoidType,
   YieldTerm,
@@ -160,18 +161,39 @@ class _MirCoroutinesLoweringMixin:
     span = self._span(stmt)
     yield_mir_t = self._interner.get(yield_tid)
 
+    if not stmt.expressions or isinstance(yield_mir_t, VoidType):
+      val_op: Operand = ConstOperand(VoidConst(), self._interner.void_id)
+      resume_bb = fb.new_block()
+      fb.terminate(YieldTerm(value=val_op, resume=resume_bb, span=span))
+      fb.switch_to(resume_bb)
+      return
+
     with fb.temp_scope():
-      if not stmt.expressions or isinstance(yield_mir_t, VoidType):
-        val_op: Operand = ConstOperand(VoidConst(), self._interner.void_id)
-      else:
+      yield_needs_drop = self._type_needs_drop(yield_tid)
+      yield_loc = fb.alloc_local(
+        yield_tid, mutable=False, needs_drop=yield_needs_drop, span=span
+      )
+      if yield_needs_drop:
+        fb.start_temp_local(yield_loc)
+      with fb.temp_scope():
         raw_op, actual_tid = self._lower_expr(
           fb, stmt.expressions[0], expected_tid=yield_tid
         )
         val_op, _ = self._coerce_operand(
           fb, raw_op, actual_tid, yield_tid, span
         )
+        fb.emit(
+          AssignStmt(
+            lvalue=Lvalue(local=yield_loc), rvalue=UseRvalue(val_op), span=span
+          )
+        )
+      yield_op: Operand = (
+        MoveOperand(Lvalue(local=yield_loc))
+        if yield_needs_drop
+        else CopyOperand(Lvalue(local=yield_loc))
+      )
       resume_bb = fb.new_block()
-      fb.terminate(YieldTerm(value=val_op, resume=resume_bb, span=span))
+      fb.terminate(YieldTerm(value=yield_op, resume=resume_bb, span=span))
       fb.switch_to(resume_bb)
 
   def _lower_coroutine_method_on_lvalue(

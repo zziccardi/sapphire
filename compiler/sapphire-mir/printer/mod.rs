@@ -90,57 +90,79 @@ impl<'a> MirPrinter<'a> {
     }
 
     pub(super) fn format_type(&self, type_id: TypeId) -> String {
+        let mut visiting = std::collections::HashSet::new();
+        let mut budget = 4096_usize;
+        self.format_type_bounded(type_id, 0, &mut visiting, &mut budget)
+    }
+
+    fn format_type_bounded(
+        &self,
+        type_id: TypeId,
+        depth: usize,
+        visiting: &mut std::collections::HashSet<TypeId>,
+        budget: &mut usize,
+    ) -> String {
         let Some(mir_type) = self.get_type(type_id) else {
             return format!("<type#{type_id}>");
         };
+        if depth > 128 || *budget == 0 {
+            return format!("<type#{type_id}:truncated>");
+        }
+        if !visiting.insert(type_id) {
+            return format!("<cycle#{type_id}>");
+        }
+        *budget -= 1;
+        let rendered = self.format_mir_type(mir_type, depth, visiting, budget);
+        visiting.remove(&type_id);
+        rendered
+    }
+
+    fn format_mir_type(
+        &self,
+        mir_type: &MirType,
+        depth: usize,
+        visiting: &mut std::collections::HashSet<TypeId>,
+        budget: &mut usize,
+    ) -> String {
+        let mut sub = |tid| self.format_type_bounded(tid, depth + 1, visiting, budget);
         match mir_type {
             MirType::Int => "int".to_string(),
             MirType::Float => "float".to_string(),
             MirType::Bool => "bool".to_string(),
             MirType::Void => "void".to_string(),
             MirType::String => "String".to_string(),
-            MirType::Optional { inner } => format!("{}?", self.format_type(*inner)),
-            MirType::MultiReturn { types } => types
-                .iter()
-                .map(|member_id| self.format_type(*member_id))
-                .collect::<Vec<_>>()
-                .join(", "),
+            MirType::Arena => "Arena".to_string(),
+            MirType::Range => "Range".to_string(),
+            MirType::Optional { inner } => format!("{}?", sub(*inner)),
+            MirType::MultiReturn { types } => {
+                types.iter().map(|&t| sub(t)).collect::<Vec<_>>().join(", ")
+            }
             MirType::Function {
                 params,
                 return_type,
             } => {
                 let param_list = params
                     .iter()
-                    .map(|param_id| self.format_type(*param_id))
+                    .map(|&p| sub(p))
                     .collect::<Vec<_>>()
                     .join(", ");
-                format!("({param_list}) -> {}", self.format_type(*return_type))
+                format!("({param_list}) -> {}", sub(*return_type))
             }
             MirType::Struct { def_id }
             | MirType::Proto { def_id }
             | MirType::Enum { def_id }
             | MirType::TraitUnion { def_id } => self.type_def_name(*def_id),
-            MirType::Array { elem } => format!("[{}]", self.format_type(*elem)),
-            MirType::FixedArray { elem, length } => {
-                format!("[{}; {length}]", self.format_type(*elem))
-            }
-            MirType::Map { key, value } => {
-                format!("[{}: {}]", self.format_type(*key), self.format_type(*value))
-            }
-            MirType::Arena => "Arena".to_string(),
-            MirType::Range => "Range".to_string(),
-            MirType::Coroutine { yield_type, .. } => {
-                format!("Coroutine<{}>", self.format_type(*yield_type))
-            }
-            MirType::Ref { inner } => format!("Ref<{}>", self.format_type(*inner)),
-            MirType::SharedRef { inner } => format!("SharedRef<{}>", self.format_type(*inner)),
-            MirType::WeakRef { inner } => format!("WeakRef<{}>", self.format_type(*inner)),
-            MirType::DynamicTrait { def_id } => {
-                format!("Dynamic<{}>", self.type_def_name(*def_id))
-            }
+            MirType::Array { elem } => format!("[{}]", sub(*elem)),
+            MirType::FixedArray { elem, length } => format!("[{}; {length}]", sub(*elem)),
+            MirType::Map { key, value } => format!("[{}: {}]", sub(*key), sub(*value)),
+            MirType::Coroutine { yield_type, .. } => format!("Coroutine<{}>", sub(*yield_type)),
+            MirType::Ref { inner } => format!("Ref<{}>", sub(*inner)),
+            MirType::SharedRef { inner } => format!("SharedRef<{}>", sub(*inner)),
+            MirType::WeakRef { inner } => format!("WeakRef<{}>", sub(*inner)),
+            MirType::DynamicTrait { def_id } => format!("Dynamic<{}>", self.type_def_name(*def_id)),
             MirType::Borrow { inner, mutable } => {
                 let prefix = if *mutable { "borrow var" } else { "borrow" };
-                format!("{prefix} {}", self.format_type(*inner))
+                format!("{prefix} {}", sub(*inner))
             }
         }
     }

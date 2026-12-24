@@ -105,7 +105,7 @@ func test_run(): int {
     prog = lower_source(src)
     assert_valid_mir(prog)
     fn_names = [fn.name for fn in prog.functions]
-    self.assertIn("run__spec_A", fn_names)
+    self.assertIn("run__spec_p0_A", fn_names)
 
   def test_trait_default_method_and_inheritance_lowering(self) -> None:
     src = """
@@ -259,7 +259,7 @@ func test_spec_and_boxed(): int {
 """
     prog = lower_source(src)
     assert_valid_mir(prog)
-    spec_fns = [f for f in prog.functions if "__spec_BoxA" in f.name]
+    spec_fns = [f for f in prog.functions if "__spec_p0_BoxA" in f.name]
     self.assertEqual(len(spec_fns), 1)
 
   def test_qualified_ancestor_default_trait_method(self) -> None:

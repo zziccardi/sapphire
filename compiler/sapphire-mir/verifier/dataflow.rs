@@ -3,7 +3,10 @@
 use std::collections::{HashMap, HashSet};
 
 use super::MirVerifier;
-use crate::ir::{BasicBlock, FuncKind, MirFunction, Statement, Terminator};
+use crate::ir::{
+    BasicBlock, Callee, FuncKind, Lvalue, MirFunction, Operand, Projection, Rvalue, Statement,
+    Terminator,
+};
 use crate::types::{BlockId, LocalId, MirType};
 
 impl MirVerifier<'_> {
@@ -60,6 +63,7 @@ impl MirVerifier<'_> {
         }
 
         self.verify_return_assigned(func, &successors, &context);
+        self.verify_use_after_end_local(func, &successors, &context);
     }
 
     fn verify_function_header(&mut self, func: &MirFunction, context: &str) {
@@ -69,6 +73,11 @@ impl MirVerifier<'_> {
                 yield_type,
                 state_def,
             } => {
+                if self.options.post_coroutine_transform {
+                    self.record_error(format!(
+                        "{context}: Coroutine function remains after coroutine_transform"
+                    ));
+                }
                 self.check_type_id(yield_type, &format!("{context}.kind"));
                 if let Some(state_def_id) = state_def {
                     self.check_typedef_id(state_def_id, &format!("{context}.kind"));
@@ -92,17 +101,33 @@ impl MirVerifier<'_> {
             }
             self.check_type_id(local_decl.type_id, &format!("{context}._{}", local_decl.id));
         }
+        let mut seen_params = HashSet::new();
+        let is_extern = matches!(func.kind, FuncKind::ExternC { .. });
         for &param_id in &func.params {
-            if (param_id as usize) >= func.locals.len() {
+            let Some(local_decl) = func.locals.get(param_id as usize) else {
                 self.record_error(format!("{context}: invalid param LocalId _{param_id}"));
+                continue;
+            };
+            if !is_extern && param_id == 0 {
+                self.record_error(format!(
+                    "{context}: return local _0 cannot appear in params"
+                ));
+            }
+            if !seen_params.insert(param_id) {
+                self.record_error(format!("{context}: duplicate param LocalId _{param_id}"));
+            }
+            if matches!(
+                self.type_at(local_decl.type_id),
+                Some(MirType::MultiReturn { .. })
+            ) {
+                self.record_error(format!(
+                    "{context}: param _{param_id} cannot have MultiReturn type"
+                ));
             }
         }
     }
 
     fn verify_multireturn_locals(&mut self, func: &MirFunction, context: &str) {
-        // Sapphire has no first-class tuple type, so `MultiReturn` packs are
-        // restricted to the return slot `_0` and immediate `Call` destinations
-        // that are unpacked by field projections right after the call.
         let call_dest_locals: HashSet<LocalId> = func
             .blocks
             .iter()
@@ -145,15 +170,9 @@ impl MirVerifier<'_> {
         {
             return;
         }
-        let assigns_return_local: HashMap<BlockId, bool> = func
-            .blocks
-            .iter()
-            .map(|block| (block.id, block_assigns_return_local(block)))
-            .collect();
 
-        // Standard forward must-analysis (intersection at CFG join points):
-        // `_0` is definitely assigned on entry to a block iff every reachable
-        // predecessor exits with `_0` assigned.
+        // Standard forward must-analysis (intersection at CFG join points),
+        // clearing `_0` whenever it is moved out, dropped, or ended.
         let mut entry_assigned: HashMap<BlockId, bool> = HashMap::from([(0, false)]);
         let mut exit_assigned: HashMap<BlockId, bool> = HashMap::new();
         let mut changed = true;
@@ -163,7 +182,7 @@ impl MirVerifier<'_> {
                 let Some(&in_val) = entry_assigned.get(&block.id) else {
                     continue;
                 };
-                let out_val = in_val || assigns_return_local[&block.id];
+                let out_val = transfer_return_local(block, in_val);
                 if exit_assigned.get(&block.id).copied() != Some(out_val) {
                     exit_assigned.insert(block.id, out_val);
                     changed = true;
@@ -187,7 +206,7 @@ impl MirVerifier<'_> {
                 continue;
             };
             if matches!(block.terminator, Terminator::Return)
-                && !(in_val || assigns_return_local[&block.id])
+                && !transfer_return_local(block, in_val)
             {
                 self.record_error(format!(
                     "{context}.bb{}: Return reached without definite assignment to return lvalue _0",
@@ -196,27 +215,254 @@ impl MirVerifier<'_> {
             }
         }
     }
+
+    fn verify_use_after_end_local(
+        &mut self,
+        func: &MirFunction,
+        successors: &HashMap<BlockId, Vec<BlockId>>,
+        context: &str,
+    ) {
+        let mut entry_ended: HashMap<BlockId, HashSet<LocalId>> =
+            HashMap::from([(0, HashSet::new())]);
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for block in &func.blocks {
+                let Some(mut cur) = entry_ended.get(&block.id).cloned() else {
+                    continue;
+                };
+                for stmt in &block.statements {
+                    match stmt {
+                        Statement::StartLocal { local } => {
+                            cur.remove(local);
+                        }
+                        Statement::EndLocal { local } => {
+                            cur.insert(*local);
+                        }
+                        _ => {}
+                    }
+                }
+                let Some(next_blocks) = successors.get(&block.id) else {
+                    continue;
+                };
+                for &next_block in next_blocks {
+                    let entry = entry_ended.entry(next_block).or_default();
+                    let before = entry.len();
+                    entry.extend(cur.iter().copied());
+                    if entry.len() != before {
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        for block in &func.blocks {
+            let Some(mut cur) = entry_ended.get(&block.id).cloned() else {
+                continue;
+            };
+            for (stmt_idx, stmt) in block.statements.iter().enumerate() {
+                for loc in collect_stmt_used_locals(stmt) {
+                    if cur.contains(&loc) {
+                        self.record_error(format!(
+                            "{context}.bb{}.stmt[{stmt_idx}]: use of local _{loc} after EndLocal",
+                            block.id
+                        ));
+                    }
+                }
+                match stmt {
+                    Statement::StartLocal { local } => {
+                        cur.remove(local);
+                    }
+                    Statement::EndLocal { local } => {
+                        cur.insert(*local);
+                    }
+                    _ => {}
+                }
+            }
+            for loc in collect_term_used_locals(&block.terminator) {
+                if cur.contains(&loc) {
+                    self.record_error(format!(
+                        "{context}.bb{}: use of local _{loc} after EndLocal in terminator",
+                        block.id
+                    ));
+                }
+            }
+        }
+    }
 }
 
-/// Returns `true` if `block` unconditionally writes the whole return slot `_0`.
-fn block_assigns_return_local(block: &BasicBlock) -> bool {
-    // Guard `global_id.is_none()` so writing `@global` ID `0` (which carries
-    // placeholder `local: 0`) never aliases the return local `_0`.
-    let assigned_by_stmt = block.statements.iter().any(|statement| {
-        matches!(
-            statement,
-            Statement::Assign { lvalue, .. }
-                if lvalue.global_id.is_none()
-                    && lvalue.local == 0
-                    && lvalue.projections.is_empty()
-        )
-    });
-    let assigned_by_call = matches!(
-        &block.terminator,
-        Terminator::Call { dest, .. }
-            if dest.global_id.is_none()
-                && dest.local == 0
-                && dest.projections.is_empty()
-    );
-    assigned_by_stmt || assigned_by_call
+const fn is_whole_return_local(lvalue: &Lvalue) -> bool {
+    lvalue.global_id.is_none() && lvalue.local == 0 && lvalue.projections.is_empty()
+}
+
+const fn operand_moves_zero(operand: &Operand) -> bool {
+    matches!(operand, Operand::Move { lvalue } if is_whole_return_local(lvalue))
+}
+
+fn rvalue_moves_zero(rvalue: &Rvalue) -> bool {
+    match rvalue {
+        Rvalue::Use { operand }
+        | Rvalue::UnaryOp { operand, .. }
+        | Rvalue::Cast { operand, .. } => operand_moves_zero(operand),
+        Rvalue::BinaryOp { lhs, rhs, .. } => operand_moves_zero(lhs) || operand_moves_zero(rhs),
+        Rvalue::Aggregate { fields, .. } => fields.iter().any(operand_moves_zero),
+        Rvalue::CloneProto {
+            proto, overrides, ..
+        } => operand_moves_zero(proto) || overrides.iter().any(|ov| operand_moves_zero(&ov.value)),
+        Rvalue::MakeClosure { env: op, .. }
+        | Rvalue::MakeTraitUnion { value: op, .. }
+        | Rvalue::MakeDynamicTrait { value: op, .. } => operand_moves_zero(op),
+        Rvalue::Tag { .. } | Rvalue::ExplicitCopy { .. } => false,
+    }
+}
+
+fn transfer_return_local(block: &BasicBlock, in_val: bool) -> bool {
+    let mut cur = in_val;
+    for stmt in &block.statements {
+        match stmt {
+            Statement::Assign { lvalue, rvalue, .. } => {
+                if rvalue_moves_zero(rvalue) {
+                    cur = false;
+                }
+                if is_whole_return_local(lvalue) {
+                    cur = true;
+                }
+            }
+            Statement::Drop { lvalue, .. } if is_whole_return_local(lvalue) => {
+                cur = false;
+            }
+            Statement::EndLocal { local: 0 } => {
+                cur = false;
+            }
+            _ => {}
+        }
+    }
+    match &block.terminator {
+        Terminator::Call {
+            callee, args, dest, ..
+        } => {
+            let callee_moves =
+                matches!(callee, Callee::Indirect { operand } if operand_moves_zero(operand));
+            if callee_moves || args.iter().any(operand_moves_zero) {
+                cur = false;
+            }
+            if is_whole_return_local(dest) {
+                cur = true;
+            }
+        }
+        Terminator::Switch { value, .. } | Terminator::Yield { value, .. }
+            if operand_moves_zero(value) =>
+        {
+            cur = false;
+        }
+        _ => {}
+    }
+    cur
+}
+
+fn collect_lvalue_locals(lvalue: &Lvalue, out: &mut Vec<LocalId>) {
+    if lvalue.global_id.is_none() {
+        out.push(lvalue.local);
+    }
+    for proj in &lvalue.projections {
+        if let Projection::Index { local } = proj {
+            out.push(*local);
+        }
+    }
+}
+
+fn collect_operand_locals(operand: &Operand, out: &mut Vec<LocalId>) {
+    match operand {
+        Operand::Copy { lvalue }
+        | Operand::Move { lvalue }
+        | Operand::Borrow { lvalue }
+        | Operand::BorrowVar { lvalue } => collect_lvalue_locals(lvalue, out),
+        Operand::Const { .. } => {}
+    }
+}
+
+fn collect_rvalue_locals(rvalue: &Rvalue, out: &mut Vec<LocalId>) {
+    match rvalue {
+        Rvalue::Use { operand }
+        | Rvalue::UnaryOp { operand, .. }
+        | Rvalue::Cast { operand, .. } => collect_operand_locals(operand, out),
+        Rvalue::BinaryOp { lhs, rhs, .. } => {
+            collect_operand_locals(lhs, out);
+            collect_operand_locals(rhs, out);
+        }
+        Rvalue::Aggregate { fields, .. } => {
+            for f in fields {
+                collect_operand_locals(f, out);
+            }
+        }
+        Rvalue::Tag { lvalue } | Rvalue::ExplicitCopy { lvalue } => {
+            collect_lvalue_locals(lvalue, out);
+        }
+        Rvalue::CloneProto {
+            proto,
+            arena,
+            overrides,
+        } => {
+            collect_operand_locals(proto, out);
+            if let Some(a) = arena {
+                collect_lvalue_locals(a, out);
+            }
+            for ov in overrides {
+                collect_operand_locals(&ov.value, out);
+            }
+        }
+        Rvalue::MakeClosure { env: op, .. }
+        | Rvalue::MakeTraitUnion { value: op, .. }
+        | Rvalue::MakeDynamicTrait { value: op, .. } => collect_operand_locals(op, out),
+    }
+}
+
+fn collect_stmt_used_locals(stmt: &Statement) -> Vec<LocalId> {
+    let mut out = Vec::new();
+    match stmt {
+        Statement::Assign { lvalue, rvalue, .. } => {
+            collect_lvalue_locals(lvalue, &mut out);
+            collect_rvalue_locals(rvalue, &mut out);
+        }
+        Statement::Drop { lvalue, flag, .. } => {
+            collect_lvalue_locals(lvalue, &mut out);
+            if let Some(f) = flag {
+                out.push(*f);
+            }
+        }
+        Statement::ArenaRegister { arena, value, .. } => {
+            collect_lvalue_locals(arena, &mut out);
+            collect_lvalue_locals(value, &mut out);
+        }
+        Statement::StartLocal { .. }
+        | Statement::EndLocal { .. }
+        | Statement::SetDropFlag { .. }
+        | Statement::NoOp => {}
+    }
+    out
+}
+
+fn collect_term_used_locals(term: &Terminator) -> Vec<LocalId> {
+    let mut out = Vec::new();
+    match term {
+        Terminator::Switch { value, .. } | Terminator::Yield { value, .. } => {
+            collect_operand_locals(value, &mut out);
+        }
+        Terminator::Call {
+            callee, args, dest, ..
+        } => {
+            if let Callee::Indirect { operand } = callee {
+                collect_operand_locals(operand, &mut out);
+            }
+            for a in args {
+                collect_operand_locals(a, &mut out);
+            }
+            collect_lvalue_locals(dest, &mut out);
+        }
+        Terminator::Goto { .. }
+        | Terminator::Return
+        | Terminator::Panic { .. }
+        | Terminator::Unreachable => {}
+    }
+    out
 }

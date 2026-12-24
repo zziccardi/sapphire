@@ -517,7 +517,7 @@ class _MirTraitsLoweringMixin:
         sinfo = self._lookup_struct_info(arg_sema, arg_expr)
         overrides[param.name] = arg_sema
         key_parts.append((param.name, sinfo.def_id))
-        suffix_parts.append(sinfo.sema_struct.name)
+        suffix_parts.append(f"p{idx}_{sinfo.mir_name}")
 
     if not overrides:
       return entry
@@ -538,6 +538,7 @@ class _MirTraitsLoweringMixin:
       self_struct=entry.self_struct,
       self_mutable=entry.self_mutable,
       is_test=False,
+      is_coroutine=entry.is_coroutine,
       param_type_overrides=overrides,
     )
     self._func_entries.append(spec_entry)

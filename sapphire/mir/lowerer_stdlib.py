@@ -35,11 +35,13 @@ from .schema import (
   BinaryOpRvalue,
   BinOp,
   BlockId,
+  BoolConst,
   BorrowOperand,
   BorrowVarOperand,
   ConstOperand,
   CopyOperand,
   ExplicitCopyRvalue,
+  FixedArrayType,
   FloatConst,
   FloatType,
   GotoTerm,
@@ -54,11 +56,13 @@ from .schema import (
   OptionalType,
   ReturnTerm,
   StringConst,
+  StructType,
   SwitchTarget,
   SwitchTerm,
   TestFunc,
   TypeId,
   UseRvalue,
+  VoidConst,
 )
 
 if TYPE_CHECKING:
@@ -126,6 +130,17 @@ class _MirStdlibLoweringMixin:
     ) -> TypeId: ...
     def _type_needs_drop(self, tid: TypeId) -> bool: ...
     def _is_string_like_tid(self, tid: TypeId) -> bool: ...
+    def _optional_depth(self, tid: TypeId) -> int: ...
+    def _emit_value_eq(
+      self,
+      fb: _FunctionBuilder,
+      lhs_op: Operand,
+      rhs_op: Operand,
+      tid: TypeId,
+      *,
+      want_eq: bool,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
     def _coerce_operand(
       self,
       fb: _FunctionBuilder,
@@ -537,8 +552,10 @@ class _MirStdlibLoweringMixin:
     cond_op: Operand,
     msg_op: Operand,
     span: MirSpan,
+    *,
+    non_fatal: bool = False,
   ) -> tuple[Operand, TypeId]:
-    """Branches on *cond_op* and invokes `StdTesting.fail` when false."""
+    """Branches on *cond_op* and invokes `StdTesting.{fail,expect_fail}`."""
     str_tid = self._interner.string_id()
     void_id = self._interner.void_id
     ok_bb = fb.new_block()
@@ -551,13 +568,13 @@ class _MirStdlibLoweringMixin:
       )
     )
     fb.switch_to(fail_bb)
-    msg_b = self._borrow_operand(fb, msg_op, str_tid, span)
-    self._emit_intrinsic_call(
-      fb, "StdTesting.fail", (msg_b,), void_id, None, span
-    )
+    with fb.temp_scope():
+      msg_b = self._borrow_operand(fb, msg_op, str_tid, span)
+      intrinsic = "StdTesting.expect_fail" if non_fatal else "StdTesting.fail"
+      self._emit_intrinsic_call(fb, intrinsic, (msg_b,), void_id, None, span)
     fb.terminate(GotoTerm(target=ok_bb))
     fb.switch_to(ok_bb)
-    return ConstOperand(NoneConst(), void_id), void_id
+    return ConstOperand(VoidConst(), void_id), void_id
 
   def _msg_or_default(
     self,
@@ -580,13 +597,33 @@ class _MirStdlibLoweringMixin:
     want_eq: bool,
     span: MirSpan,
   ) -> Operand:
-    """Computes equality/inequality across scalars, strings, and collections."""
+    """Computes equality/inequality across scalars, strings, structs, optionals,
+    and collections.
+    """
+    lhs_t = self._interner.get(lhs_tid)
+    rhs_t = self._interner.get(rhs_tid)
+    # Promote optionals to the deeper Optional<T> before structural comparison.
+    if isinstance(lhs_t, OptionalType) or isinstance(rhs_t, OptionalType):
+      l_depth = self._optional_depth(lhs_tid)
+      r_depth = self._optional_depth(rhs_tid)
+      if l_depth > r_depth:
+        opt_tid = lhs_tid
+      elif r_depth > l_depth or (
+        isinstance(lhs_t, OptionalType)
+        and lhs_t.inner == self._interner.void_id
+      ):
+        opt_tid = rhs_tid
+      else:
+        opt_tid = lhs_tid
+      lhs_op, _ = self._coerce_operand(fb, lhs_op, lhs_tid, opt_tid, span)
+      rhs_op, _ = self._coerce_operand(fb, rhs_op, rhs_tid, opt_tid, span)
+      return self._emit_value_eq(
+        fb, lhs_op, rhs_op, opt_tid, want_eq=want_eq, span=span
+      )[0]
     if self._is_string_like_tid(lhs_tid) or self._is_string_like_tid(rhs_tid):
       return self._emit_string_eq(
         fb, lhs_op, lhs_tid, rhs_op, rhs_tid, want_eq=want_eq, span=span
       )[0]
-    lhs_t = self._interner.get(lhs_tid)
-    rhs_t = self._interner.get(rhs_tid)
     if isinstance(lhs_t, (ArrayType, MapType)) or isinstance(
       rhs_t, (ArrayType, MapType)
     ):
@@ -600,6 +637,10 @@ class _MirStdlibLoweringMixin:
         )
       return self._emit_collection_eq(
         fb, lhs_op, lhs_tid, rhs_op, rhs_tid, want_eq=want_eq, span=span
+      )[0]
+    if isinstance(lhs_t, (StructType, FixedArrayType)):
+      return self._emit_value_eq(
+        fb, lhs_op, rhs_op, lhs_tid, want_eq=want_eq, span=span
       )[0]
     if isinstance(lhs_t, FloatType) or isinstance(rhs_t, FloatType):
       float_id = self._interner.float_id
@@ -660,6 +701,7 @@ class _MirStdlibLoweringMixin:
   ) -> tuple[Operand, TypeId]:
     """Lowers `std.testing.*` assertions with left-to-right arg evaluation."""
     base = _strip_mono_suffix(member_name)
+    non_fatal = base.startswith("expect_")
     str_tid = self._interner.string_id()
     bool_id = self._interner.bool_id
 
@@ -685,14 +727,18 @@ class _MirStdlibLoweringMixin:
             rvalue=BinaryOpRvalue(
               op=BinOp.EQ,
               lhs=cond_op,
-              rhs=ConstOperand(IntConst(0), bool_id),
+              rhs=ConstOperand(BoolConst(False), bool_id),
             ),
             span=span,
           )
         )
         cond_op = CopyOperand(Lvalue(local=inv))
       return self._emit_testing_fail_if_false(
-        fb, cond_op, self._msg_or_default(ev, f"{base} failed"), span
+        fb,
+        cond_op,
+        self._msg_or_default(ev, f"{base} failed"),
+        span,
+        non_fatal=non_fatal,
       )
     if base in ("assert_eq", "expect_eq", "assert_ne", "expect_ne"):
       ev = self._eval_std_args(
@@ -713,7 +759,11 @@ class _MirStdlibLoweringMixin:
         span=span,
       )
       return self._emit_testing_fail_if_false(
-        fb, ok_op, self._msg_or_default(ev, f"{base} failed"), span
+        fb,
+        ok_op,
+        self._msg_or_default(ev, f"{base} failed"),
+        span,
+        non_fatal=non_fatal,
       )
     return self._lower_std_testing_opt_or_almost(
       fb, call, base, dest_lvalue, span
@@ -728,6 +778,7 @@ class _MirStdlibLoweringMixin:
     span: MirSpan,
   ) -> tuple[Operand, TypeId]:
     """Lowers `assert/expect_{almost_eq, none, not_none}`."""
+    non_fatal = base.startswith("expect_")
     str_tid = self._interner.string_id()
     float_id = self._interner.float_id
     bool_id = self._interner.bool_id
@@ -781,6 +832,7 @@ class _MirStdlibLoweringMixin:
         CopyOperand(Lvalue(local=ok_loc)),
         self._msg_or_default(ev, f"{base} failed"),
         span,
+        non_fatal=non_fatal,
       )
 
     if base in (
@@ -803,6 +855,7 @@ class _MirStdlibLoweringMixin:
     span: MirSpan,
   ) -> tuple[Operand, TypeId]:
     """Lowers optional presence/absence checks for `std.testing`."""
+    non_fatal = base.startswith("expect_")
     str_tid = self._interner.string_id()
     void_id = self._interner.void_id
     ev = self._eval_std_args(
@@ -840,10 +893,10 @@ class _MirStdlibLoweringMixin:
       self._emit_tag_branch(fb, opt_lv, ok_bb, fail_bb, span)
 
     fb.switch_to(fail_bb)
-    msg_b = self._borrow_operand(fb, msg_op, str_tid, span)
-    self._emit_intrinsic_call(
-      fb, "StdTesting.fail", (msg_b,), void_id, None, span
-    )
+    with fb.temp_scope():
+      msg_b = self._borrow_operand(fb, msg_op, str_tid, span)
+      intrinsic = "StdTesting.expect_fail" if non_fatal else "StdTesting.fail"
+      self._emit_intrinsic_call(fb, intrinsic, (msg_b,), void_id, None, span)
     fb.terminate(GotoTerm(target=ok_bb))
 
     fb.switch_to(ok_bb)
@@ -869,7 +922,7 @@ class _MirStdlibLoweringMixin:
         fb.start_temp_local(res_loc)
       fb.emit(AssignStmt(lvalue=Lvalue(local=res_loc), rvalue=rval, span=span))
       return MoveOperand(Lvalue(local=res_loc)), inner_tid
-    return ConstOperand(NoneConst(), void_id), void_id
+    return ConstOperand(VoidConst(), void_id), void_id
 
   def _try_lower_testcase_method_call(
     self,

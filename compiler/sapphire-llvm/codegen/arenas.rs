@@ -222,6 +222,18 @@ impl FunctionCodegen<'_> {
                 ));
                 self.store_ssa_to_ptr(&copied, dest_ptr, type_id)
             }
+            MirType::Map { value, .. } => {
+                let copy_thunk =
+                    self.type_descs
+                        .intern_deep_copy_elem_thunk(self.program, value, self.pool)?;
+                let handle = self.next_temp("cp_map_h");
+                let copied = self.next_temp("cp_map");
+                self.emit_line(format_args!("  {handle} = load ptr, ptr {src_ptr}"));
+                self.emit_line(format_args!(
+                    "  {copied} = call ptr @sp_map_deep_copy(ptr {handle}, ptr {copy_thunk})"
+                ));
+                self.store_ssa_to_ptr(&copied, dest_ptr, type_id)
+            }
             MirType::Struct { def_id } => {
                 self.emit_explicit_copy_struct(def_id, src_ptr, dest_ptr, type_id)
             }
@@ -301,6 +313,7 @@ impl FunctionCodegen<'_> {
         let tag = self.next_temp("cpo_tag");
         let has_val = self.next_temp("cpo_has");
         let some_lbl = self.next_label("cpo_some");
+        let none_lbl = self.next_label("cpo_none");
         let done_lbl = self.next_label("cpo_done");
         self.emit_line(format_args!(
             "  {src_tag_p} = getelementptr inbounds {opt_ty}, ptr {src_ptr}, i32 0, i32 0"
@@ -309,12 +322,12 @@ impl FunctionCodegen<'_> {
             "  {dst_tag_p} = getelementptr inbounds {opt_ty}, ptr {dest_ptr}, i32 0, i32 0"
         ));
         self.emit_line(format_args!("  {tag} = load i8, ptr {src_tag_p}"));
-        self.emit_line(format_args!("  store i8 {tag}, ptr {dst_tag_p}"));
         self.emit_line(format_args!("  {has_val} = icmp ne i8 {tag}, 0"));
         self.emit_line(format_args!(
-            "  br i1 {has_val}, label %{some_lbl}, label %{done_lbl}"
+            "  br i1 {has_val}, label %{some_lbl}, label %{none_lbl}"
         ));
         self.emit_line(format_args!("{some_lbl}:"));
+        self.emit_line(format_args!("  store i8 {tag}, ptr {dst_tag_p}"));
         let src_val_p = self.next_temp("cpo_svp");
         let dst_val_p = self.next_temp("cpo_dvp");
         self.emit_line(format_args!(
@@ -324,6 +337,11 @@ impl FunctionCodegen<'_> {
             "  {dst_val_p} = getelementptr inbounds {opt_ty}, ptr {dest_ptr}, i32 0, i32 1"
         ));
         self.emit_explicit_copy_ptr(&src_val_p, &dst_val_p, inner)?;
+        self.emit_line(format_args!("  br label %{done_lbl}"));
+        self.emit_line(format_args!("{none_lbl}:"));
+        self.emit_line(format_args!(
+            "  store {opt_ty} zeroinitializer, ptr {dest_ptr}"
+        ));
         self.emit_line(format_args!("  br label %{done_lbl}"));
         self.emit_line(format_args!("{done_lbl}:"));
         Ok(())
@@ -337,18 +355,39 @@ impl FunctionCodegen<'_> {
         dest_ptr: &str,
         arr_type_id: TypeId,
     ) -> Result<(), LlvmCodegenError> {
-        let arr_ty = llvm_mem_type(self.program, arr_type_id)?;
-        for i in 0..length {
-            let es = self.next_temp("cpfa_s");
-            let ed = self.next_temp("cpfa_d");
-            self.emit_line(format_args!(
-                "  {es} = getelementptr inbounds {arr_ty}, ptr {src_ptr}, i64 0, i64 {i}"
-            ));
-            self.emit_line(format_args!(
-                "  {ed} = getelementptr inbounds {arr_ty}, ptr {dest_ptr}, i64 0, i64 {i}"
-            ));
-            self.emit_explicit_copy_ptr(&es, &ed, elem)?;
+        if length <= 0 {
+            return Ok(());
         }
+        let arr_ty = llvm_mem_type(self.program, arr_type_id)?;
+        let idx_slot = self.emit_entry_alloca("cpfa_i", "i64", None);
+        let hdr_lbl = self.next_label("cpfa_hdr");
+        let body_lbl = self.next_label("cpfa_body");
+        let done_lbl = self.next_label("cpfa_done");
+        self.emit_line(format_args!("  store i64 0, ptr {idx_slot}"));
+        self.emit_line(format_args!("  br label %{hdr_lbl}"));
+        self.emit_line(format_args!("{hdr_lbl}:"));
+        let idx = self.next_temp("cpfa_cur");
+        let cond = self.next_temp("cpfa_cond");
+        self.emit_line(format_args!("  {idx} = load i64, ptr {idx_slot}"));
+        self.emit_line(format_args!("  {cond} = icmp slt i64 {idx}, {length}"));
+        self.emit_line(format_args!(
+            "  br i1 {cond}, label %{body_lbl}, label %{done_lbl}"
+        ));
+        self.emit_line(format_args!("{body_lbl}:"));
+        let es = self.next_temp("cpfa_s");
+        let ed = self.next_temp("cpfa_d");
+        self.emit_line(format_args!(
+            "  {es} = getelementptr inbounds {arr_ty}, ptr {src_ptr}, i64 0, i64 {idx}"
+        ));
+        self.emit_line(format_args!(
+            "  {ed} = getelementptr inbounds {arr_ty}, ptr {dest_ptr}, i64 0, i64 {idx}"
+        ));
+        self.emit_explicit_copy_ptr(&es, &ed, elem)?;
+        let next = self.next_temp("cpfa_next");
+        self.emit_line(format_args!("  {next} = add i64 {idx}, 1"));
+        self.emit_line(format_args!("  store i64 {next}, ptr {idx_slot}"));
+        self.emit_line(format_args!("  br label %{hdr_lbl}"));
+        self.emit_line(format_args!("{done_lbl}:"));
         Ok(())
     }
 }

@@ -17,6 +17,26 @@ fn string_pool_deduplicates_and_escapes() {
 }
 
 #[test]
+fn sanitizes_header_metadata_against_ir_injection() {
+    let program = MirProgram {
+        schema_version: "0.1.0\ndefine void @pwned() { ret void }".to_string(),
+        ..Default::default()
+    };
+    let emitter = TextLlvmEmitter {
+        target_triple: Some("x86_64\"\ndefine void @evil() {}".to_string()),
+        emit_test_harness: false,
+    };
+    let ir = emitter
+        .emit_module(&program, "bad\nname\"with\\slash")
+        .expect("emit module");
+    assert!(ir.starts_with("; ModuleID = \"bad name_with_slash\"\n"));
+    assert!(ir.contains("; sapphire_mir_version = \"0.1.0 define void @pwned() { ret void }\"\n"));
+    assert!(ir.contains("target triple = \"x86_64_ define void @evil() {}\"\n"));
+    assert!(!ir.contains("\ndefine void @pwned"));
+    assert!(!ir.contains("\ndefine void @evil"));
+}
+
+#[test]
 fn emits_globals_and_runtime_panic_helper() {
     let program = MirProgram {
         schema_version: MIR_SCHEMA_VERSION.to_string(),

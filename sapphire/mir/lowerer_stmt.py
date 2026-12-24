@@ -126,6 +126,12 @@ class _MirStmtLoweringMixin:
       rhs_expr: ASTNode,
       span: MirSpan,
     ) -> bool: ...
+    def _try_lower_index_compound_assign(
+      self,
+      fb: _FunctionBuilder,
+      stmt: AssignmentNode,
+      span: MirSpan,
+    ) -> bool: ...
     def _try_lower_collection_get_mut_unwrap(
       self,
       fb: _FunctionBuilder,
@@ -470,6 +476,8 @@ class _MirStmtLoweringMixin:
     if stmt.op == "=" and isinstance(stmt.targets[0], IndexExprNode):
       self._lower_index_assign(fb, stmt.targets[0], stmt.exprs[0], span)
       return
+    if stmt.op != "=" and self._try_lower_index_compound_assign(fb, stmt, span):
+      return
     if (
       stmt.op == "="
       and isinstance(stmt.targets[0], MemberAccessNode)
@@ -523,6 +531,37 @@ class _MirStmtLoweringMixin:
       )
     )
 
+  def _lower_multi_call_slots(
+    self,
+    fb: _FunctionBuilder,
+    expr: CallNode,
+    dest_tids: list[TypeId],
+    span: MirSpan,
+  ) -> list[Operand]:
+    """Lowers a multi-return `CallNode` and coerces each slot to *dest_tids*."""
+    call_sema = self._ctx.get_type(expr)
+    act_mr_tid = (
+      self._intern_sema_type(call_sema, expr)
+      if call_sema is not None
+      else self._interner.intern(MultiReturnType(types=tuple(dest_tids)))
+    )
+    act_mr_t = self._interner.get(act_mr_tid)
+    tids = (
+      list(act_mr_t.types)
+      if isinstance(act_mr_t, MultiReturnType)
+      else dest_tids
+    )
+    call_tmp = fb.alloc_local(act_mr_tid, mutable=True, span=span)
+    self._lower_call(fb, expr, dest_lvalue=Lvalue(local=call_tmp))
+    out: list[Operand] = []
+    for idx, (act_tid, exp_tid) in enumerate(zip(tids, dest_tids, strict=True)):
+      lv = Lvalue(local=call_tmp, projections=(FieldProj(index=idx),))
+      op: Operand = (
+        MoveOperand(lv) if self._type_needs_drop(act_tid) else CopyOperand(lv)
+      )
+      out.append(self._coerce_operand(fb, op, act_tid, exp_tid, span)[0])
+    return out
+
   def _lower_multi_expr_into(
     self,
     fb: _FunctionBuilder,
@@ -537,26 +576,12 @@ class _MirStmtLoweringMixin:
       )
       return
     if isinstance(expr, CallNode):
-      mr_tid = self._interner.intern(MultiReturnType(types=tuple(dest_tids)))
-      call_tmp = fb.alloc_local(mr_tid, mutable=True, span=span)
-      self._lower_call(fb, expr, dest_lvalue=Lvalue(local=call_tmp))
-      for idx, (dest_lv, expected_tid) in enumerate(
-        zip(dest_lvalues, dest_tids, strict=True)
-      ):
-        slot_lv = Lvalue(local=call_tmp, projections=(FieldProj(index=idx),))
-        slot_op: Operand = (
-          MoveOperand(slot_lv)
-          if self._type_needs_drop(expected_tid)
-          else CopyOperand(slot_lv)
-        )
-        op, _ = self._coerce_operand(
-          fb, slot_op, dest_tids[idx], expected_tid, span
-        )
+      slots = self._lower_multi_call_slots(fb, expr, dest_tids, span)
+      for dest_lv, op in zip(dest_lvalues, slots, strict=True):
         fb.emit(AssignStmt(lvalue=dest_lv, rvalue=UseRvalue(op), span=span))
       return
     raise self._error(
-      f"Multi-value destructuring of '{type(expr).__name__}' is not supported "
-      "in Phase 1",
+      f"Multi-value destructuring of '{type(expr).__name__}' is not supported",
       expr,
     )
 
@@ -569,15 +594,73 @@ class _MirStmtLoweringMixin:
 
   def _rvo_move_operand(self, fb: _FunctionBuilder, op: Operand) -> Operand:
     """Transfers ownership of a returned owned local for RVO drop elision."""
-    if not isinstance(op, CopyOperand):
-      return op
-    lv = op.lvalue
-    if lv.global_id is not None or lv.projections:
-      return op
-    decl = fb.locals[lv.local]
-    if decl.needs_drop and not decl.is_borrowed_local:
-      return MoveOperand(lv)
+    if (
+      isinstance(op, CopyOperand)
+      and op.lvalue.global_id is None
+      and not op.lvalue.projections
+    ):
+      decl = fb.locals[op.lvalue.local]
+      if decl.needs_drop and not decl.is_borrowed_local:
+        return MoveOperand(op.lvalue)
     return op
+
+  def _lower_multi_return(
+    self,
+    fb: _FunctionBuilder,
+    stmt: ReturnNode,
+    ret_t: MultiReturnType,
+    span: MirSpan,
+  ) -> None:
+    """Lowers `return expr1, expr2;` or forwarding `return call()`."""
+    if len(stmt.expressions) == 1:
+      expr = stmt.expressions[0]
+      if isinstance(expr, MatchExprNode):
+        self._lower_match(
+          fb, expr, dest_lvalues=[Lvalue(local=0)],
+          dest_type_ids=[fb.return_type],
+        )
+        return
+      if isinstance(expr, CallNode):
+        call_sema = self._ctx.get_type(expr)
+        act_tid = (
+          self._intern_sema_type(call_sema, expr)
+          if call_sema is not None
+          else fb.return_type
+        )
+        if act_tid == fb.return_type:
+          self._lower_call(fb, expr, dest_lvalue=Lvalue(local=0))
+          return
+        vals = self._lower_multi_call_slots(fb, expr, list(ret_t.types), span)
+        agg = AggregateRvalue(MultiReturnAggregate(), tuple(vals))
+        fb.emit(AssignStmt(lvalue=Lvalue(local=0), rvalue=agg, span=span))
+        return
+      raise self._error("Unsupported multi-return expression", expr)
+
+    # Count direct local refs so `return s, s` keeps CopyOperand (retains).
+    lowered = [
+      (*self._lower_expr(fb, e, expected_tid=t), t)
+      for e, t in zip(stmt.expressions, ret_t.types, strict=True)
+    ]
+    counts: dict[int, int] = {}
+    for op, _, _ in lowered:
+      if (
+        isinstance(op, CopyOperand)
+        and op.lvalue.global_id is None
+        and not op.lvalue.projections
+      ):
+        counts[op.lvalue.local] = counts.get(op.lvalue.local, 0) + 1
+    ops: list[Operand] = []
+    for op, act_tid, slot_tid in lowered:
+      if (
+        isinstance(op, CopyOperand)
+        and op.lvalue.global_id is None
+        and not op.lvalue.projections
+        and counts.get(op.lvalue.local, 0) == 1
+      ):
+        op = self._rvo_move_operand(fb, op)
+      ops.append(self._coerce_operand(fb, op, act_tid, slot_tid, span)[0])
+    agg = AggregateRvalue(MultiReturnAggregate(), tuple(ops))
+    fb.emit(AssignStmt(lvalue=Lvalue(local=0), rvalue=agg, span=span))
 
   def _lower_return(self, fb: _FunctionBuilder, stmt: ReturnNode) -> None:
     span = self._span(stmt)
@@ -588,36 +671,7 @@ class _MirStmtLoweringMixin:
 
     with fb.temp_scope():
       if isinstance(ret_t, MultiReturnType):
-        if len(stmt.expressions) == 1:
-          expr = stmt.expressions[0]
-          if isinstance(expr, MatchExprNode):
-            self._lower_match(
-              fb,
-              expr,
-              dest_lvalues=[Lvalue(local=0)],
-              dest_type_ids=[fb.return_type],
-            )
-          elif isinstance(expr, CallNode):
-            self._lower_call(fb, expr, dest_lvalue=Lvalue(local=0))
-          else:
-            raise self._error("Unsupported multi-return expression", expr)
-        else:
-          ops: list[Operand] = []
-          for expr, slot_tid in zip(stmt.expressions, ret_t.types, strict=True):
-            op, actual_tid = self._lower_expr(fb, expr, expected_tid=slot_tid)
-            op = self._rvo_move_operand(fb, op)
-            op, _ = self._coerce_operand(fb, op, actual_tid, slot_tid, span)
-            ops.append(op)
-          fb.emit(
-            AssignStmt(
-              lvalue=Lvalue(local=0),
-              rvalue=AggregateRvalue(
-                aggregate_kind=MultiReturnAggregate(),
-                fields=tuple(ops),
-              ),
-              span=span,
-            )
-          )
+        self._lower_multi_return(fb, stmt, ret_t, span)
       else:
         expr = stmt.expressions[0]
         if isinstance(expr, MatchExprNode):

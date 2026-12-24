@@ -64,6 +64,7 @@ is worth adding), and **`Rejected`** (deliberately omitted).
 | P2 | [Generic trait methods](#generic-trait-methods) | Needs design |
 | P2 | [Concrete `impl` specialization (`impl Box<int>`)](#concrete-impl-specialization-impl-boxint) | Needs design |
 | P2 | [Sub-second `std.time.now()` on Lua 5.1](#sub-second-stdtimenow-on-lua-51) | Needs design |
+| P2 | [Flat hash-table `SpMap` and opt-in ordered maps](#flat-hash-table-spmap-and-opt-in-ordered-maps) | Needs design |
 | P2 | [Explicit `copy` on null-coalescing borrows](#explicit-copy-on-null-coalescing-borrows) | Under evaluation |
 | P2 | [In-place mutating filter (`filter` with `var` callback; `retain_mut` rejected)](#in-place-mutating-filter) | Under evaluation |
 | P3 | [Fixed-width numeric types (`f32`, `i32`, `u8`, etc.)](#fixed-width-numeric-types) | Needs design |
@@ -1137,3 +1138,27 @@ is worth adding), and **`Rejected`** (deliberately omitted).
     LLVM emission (`inkwell`) and LTO across `libsapphire_runtime.a` to reduce
     incremental native compile latency and inline hot `SpString`/`SpMap`
     runtime calls.
+
+### Flat hash-table `SpMap` and opt-in ordered maps
+
+* **Status**: Needs design.
+* **Priority**: `P2` — Improves cache locality and lookup throughput for
+  native `[K: V]` maps while keeping the language specification aligned with
+  unspecified default iteration order.
+* **Context**: [Language specification](SPEC.md#backend-defined-behaviors)
+  specifies that `[K: V]` iteration order is unspecified across backends
+  (Python 3.7+ is insertion-ordered, Lua 5.1/LuaJIT is hash-bucket order). The
+  initial native `SpMap` runtime uses a PEP-468-style compact entry array plus
+  separate index table with per-process randomized SipHash-1-3.
+* **Proposal**:
+  1. Refactor default `[K: V]` native storage to a flat SwissTable-style open
+     addressing table (akin to `absl::flat_hash_map` / `hashbrown`) with
+     SIMD-friendly control bytes and randomized hashing for faster lookups and
+     fewer indirections when insertion order is not required.
+  2. When deterministic insertion order is desired, evaluate an explicit
+     constructor option (e.g., `Map<K, V>(ordered = true)` defaulting to
+     `ordered = false`) or a dedicated `OrderedMap<K, V>` type backed by the
+     compact index-table representation.
+* **Decision**: Retain the randomized SipHash-1-3 PEP-468 `SpMap` for `0.1.x`
+  stability and revisit the flat SwissTable backend + opt-in `ordered` API in
+  a dedicated Phase 2 runtime RFC.

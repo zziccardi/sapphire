@@ -138,6 +138,7 @@ pub const KNOWN_INTRINSICS: &[&str] = &[
     "StdUtf8.offset",
     "StdUtf8.sub",
     "StdTesting.fail",
+    "StdTesting.expect_fail",
 ];
 
 /// Returns `true` if `name` is a registered Sapphire MIR intrinsic.

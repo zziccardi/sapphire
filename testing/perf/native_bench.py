@@ -135,10 +135,17 @@ def run_native_bench(
     str(ll_path),
     str(driver_path),
   ]
-  runtime_lib = Path(native_bin).parent / "libsapphire_runtime.a"
+  import os
+
+  env_rt = os.environ.get("SAPPHIRE_RUNTIME_LIB", "").strip()
+  runtime_lib = (
+    Path(env_rt)
+    if env_rt
+    else Path(native_bin).parent / "libsapphire_runtime.a"
+  )
   if runtime_lib.is_file():
     clang_cmd.append(str(runtime_lib))
-  clang_cmd.extend(["-lm", "-o", str(exe_path)])
+  clang_cmd.extend(["-lm", "-lpthread", "-ldl", "-o", str(exe_path)])
 
   clang_proc = subprocess.run(
     clang_cmd,

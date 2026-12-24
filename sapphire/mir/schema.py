@@ -174,6 +174,7 @@ KNOWN_INTRINSICS: frozenset[str] = frozenset(
     "Range.stop",
     "Range.step",
     "StdTesting.fail",
+    "StdTesting.expect_fail",
   }
 )
 

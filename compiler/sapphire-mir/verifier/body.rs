@@ -4,10 +4,9 @@ use std::collections::HashSet;
 
 use super::MirVerifier;
 use crate::ir::{
-    AggregateKind, Callee, FuncKind, Lvalue, MirFunction, Operand, Projection, Rvalue, Statement,
-    Terminator,
+    Callee, FuncKind, Lvalue, MirFunction, Operand, Projection, Rvalue, Statement, Terminator,
 };
-use crate::types::{is_known_intrinsic, BlockId, ConstValue, LocalId, MirType, TypeDefKind};
+use crate::types::{is_known_intrinsic, BlockId, LocalId, MirType, TypeDefKind};
 
 impl MirVerifier<'_> {
     pub(super) fn verify_lvalue(
@@ -54,8 +53,13 @@ impl MirVerifier<'_> {
             Projection::Deref => match current_type {
                 MirType::Borrow { inner, .. }
                 | MirType::Ref { inner }
-                | MirType::SharedRef { inner }
-                | MirType::WeakRef { inner } => self.check_type_id(inner, context).cloned(),
+                | MirType::SharedRef { inner } => self.check_type_id(inner, context).cloned(),
+                MirType::WeakRef { .. } => {
+                    self.record_error(format!(
+                        "{context}: Deref cannot be applied directly to WeakRef (use WeakRef.upgrade)"
+                    ));
+                    None
+                }
                 other => {
                     self.record_error(format!(
                         "{context}: Deref applied to non-reference {other:?}"
@@ -161,6 +165,11 @@ impl MirVerifier<'_> {
         index: u32,
         context: &str,
     ) -> Option<MirType> {
+        if self.options.post_trait_lowering {
+            self.record_error(format!(
+                "{context}: TraitVariant projection remains after trait_lowering"
+            ));
+        }
         let MirType::TraitUnion { def_id } = current_type else {
             self.record_error(format!(
                 "{context}: TraitVariant requires TraitUnion, got {current_type:?}"
@@ -187,53 +196,74 @@ impl MirVerifier<'_> {
         Some(variant_type)
     }
 
-    pub(super) fn verify_operand(&mut self, operand: &Operand, func: &MirFunction, context: &str) {
+    pub(super) fn verify_operand(
+        &mut self,
+        operand: &Operand,
+        func: &MirFunction,
+        context: &str,
+    ) -> Option<super::checks::ResolvedType> {
+        use super::checks::ResolvedType;
         match operand {
-            Operand::Copy { lvalue }
-            | Operand::Move { lvalue }
-            | Operand::Borrow { lvalue }
-            | Operand::BorrowVar { lvalue } => {
-                self.verify_lvalue(lvalue, func, context);
+            Operand::Copy { lvalue } | Operand::Move { lvalue } => self
+                .verify_lvalue(lvalue, func, context)
+                .map(ResolvedType::Concrete),
+            Operand::Borrow { lvalue } => {
+                self.verify_lvalue(lvalue, func, context)
+                    .map(|inner| ResolvedType::Borrowed {
+                        inner,
+                        mutable: false,
+                    })
+            }
+            Operand::BorrowVar { lvalue } => {
+                self.verify_lvalue(lvalue, func, context)
+                    .map(|inner| ResolvedType::Borrowed {
+                        inner,
+                        mutable: true,
+                    })
             }
             Operand::Const { value, type_id } => {
-                self.check_type_id(*type_id, context);
-                match value {
-                    ConstValue::EnumVariant { def_id, .. } => {
-                        self.check_typedef_id(*def_id, context);
-                    }
-                    ConstValue::FuncItem { func_id } => {
-                        self.check_func_id(*func_id, context);
-                    }
-                    _ => {}
-                }
+                let typ = self.check_type_id(*type_id, context).cloned();
+                self.verify_const_matches_type(value, typ.as_ref(), context);
+                typ.map(ResolvedType::Concrete)
             }
         }
     }
 
-    pub(super) fn verify_rvalue(&mut self, rvalue: &Rvalue, func: &MirFunction, context: &str) {
+    pub(super) fn verify_rvalue(
+        &mut self,
+        rvalue: &Rvalue,
+        func: &MirFunction,
+        dest_t: Option<&MirType>,
+        context: &str,
+    ) -> Option<super::checks::ResolvedType> {
+        use super::checks::ResolvedType;
         match rvalue {
-            Rvalue::Use { operand } | Rvalue::UnaryOp { operand, .. } => {
-                self.verify_operand(operand, func, context);
+            Rvalue::Use { operand } => self.verify_operand(operand, func, context),
+            Rvalue::UnaryOp { op, operand } => {
+                let ot = self.verify_operand(operand, func, context);
+                self.verify_unary_op_types(*op, ot.as_ref(), context)
             }
-            Rvalue::BinaryOp { lhs, rhs, .. } => {
-                self.verify_operand(lhs, func, context);
-                self.verify_operand(rhs, func, context);
+            Rvalue::BinaryOp { op, lhs, rhs } => {
+                let lt = self.verify_operand(lhs, func, context);
+                let rt = self.verify_operand(rhs, func, context);
+                self.verify_binary_op_types(*op, lt.as_ref(), rt.as_ref(), context)
             }
             Rvalue::Cast {
                 operand,
                 target_type,
             } => {
-                self.verify_operand(operand, func, context);
-                self.check_type_id(*target_type, context);
+                let st = self.verify_operand(operand, func, context);
+                self.verify_cast_types(st.as_ref(), *target_type, context)
             }
             Rvalue::Aggregate {
                 aggregate_kind,
                 fields,
             } => {
-                for field in fields {
-                    self.verify_operand(field, func, context);
-                }
-                self.verify_aggregate_rvalue(aggregate_kind, fields, context);
+                let ftypes: Vec<_> = fields
+                    .iter()
+                    .map(|field| self.verify_operand(field, func, context))
+                    .collect();
+                self.verify_aggregate_types(aggregate_kind, &ftypes, dest_t, context)
             }
             Rvalue::Tag { lvalue } => {
                 if let Some(target_type) = self.verify_lvalue(lvalue, func, context) {
@@ -246,100 +276,94 @@ impl MirVerifier<'_> {
                         ));
                     }
                 }
+                Some(ResolvedType::Concrete(MirType::Int))
             }
             Rvalue::CloneProto {
                 proto,
                 arena,
                 overrides,
-            } => {
-                self.verify_operand(proto, func, context);
-                if let Some(arena_lvalue) = arena {
-                    if let Some(arena_type) = self.verify_lvalue(arena_lvalue, func, context) {
-                        if !matches!(arena_type, MirType::Arena) {
-                            self.record_error(format!(
-                                "{context}: CloneProto arena must be Arena, got {arena_type:?}"
-                            ));
-                        }
-                    }
-                }
-                for field_override in overrides {
-                    self.verify_operand(&field_override.value, func, context);
-                }
-            }
-            Rvalue::ExplicitCopy { lvalue } => {
-                self.verify_lvalue(lvalue, func, context);
-            }
+            } => self.verify_clone_proto(proto, arena.as_ref(), overrides, func, context),
+            Rvalue::ExplicitCopy { lvalue } => self
+                .verify_lvalue(lvalue, func, context)
+                .map(ResolvedType::Concrete),
             Rvalue::MakeClosure { func_id, env } => {
-                self.check_func_id(*func_id, context);
-                self.verify_operand(env, func, context);
+                let et = self.verify_operand(env, func, context);
+                self.verify_make_closure_types(*func_id, et.as_ref(), dest_t, context);
+                None
             }
             Rvalue::MakeTraitUnion {
                 value,
                 trait_def,
                 concrete_def,
-            }
-            | Rvalue::MakeDynamicTrait {
+            } => Some(self.verify_make_trait_rvalue(
+                value,
+                *trait_def,
+                *concrete_def,
+                false,
+                func,
+                context,
+            )),
+            Rvalue::MakeDynamicTrait {
                 value,
                 trait_def,
                 concrete_def,
-            } => {
-                self.verify_operand(value, func, context);
-                self.check_typedef_id(*trait_def, context);
-                self.check_typedef_id(*concrete_def, context);
-            }
+            } => Some(self.verify_make_trait_rvalue(
+                value,
+                *trait_def,
+                *concrete_def,
+                true,
+                func,
+                context,
+            )),
         }
     }
 
-    fn verify_aggregate_rvalue(
+    fn verify_make_trait_rvalue(
         &mut self,
-        aggregate_kind: &AggregateKind,
-        fields: &[Operand],
+        value: &Operand,
+        trait_def: crate::types::TypeDefId,
+        concrete_def: crate::types::TypeDefId,
+        is_dynamic: bool,
+        func: &MirFunction,
         context: &str,
-    ) {
-        match aggregate_kind {
-            AggregateKind::Struct { def_id } => {
-                self.check_typedef_id(*def_id, context);
-            }
-            AggregateKind::Array { elem_type } => {
-                self.check_type_id(*elem_type, context);
-            }
-            AggregateKind::FixedArray { elem_type, length } => {
-                self.check_type_id(*elem_type, context);
-                if i64::try_from(fields.len()).ok() != Some(*length) {
+    ) -> super::checks::ResolvedType {
+        if !is_dynamic && self.options.post_trait_lowering {
+            self.record_error(format!(
+                "{context}: MakeTraitUnion remains after trait_lowering"
+            ));
+        }
+        let vt = self.verify_operand(value, func, context);
+        self.verify_make_trait_types(vt.as_ref(), trait_def, concrete_def, is_dynamic, context)
+    }
+
+    fn verify_clone_proto(
+        &mut self,
+        proto: &Operand,
+        arena: Option<&Lvalue>,
+        overrides: &[crate::ir::CloneOverride],
+        func: &MirFunction,
+        context: &str,
+    ) -> Option<super::checks::ResolvedType> {
+        let pt = self.verify_operand(proto, func, context);
+        if let Some(arena_lvalue) = arena {
+            if let Some(arena_type) = self.verify_lvalue(arena_lvalue, func, context) {
+                if !matches!(arena_type, MirType::Arena) {
                     self.record_error(format!(
-                        "{context}: FixedArrayAggregate expects {length} elements, got {}",
-                        fields.len()
-                    ));
-                }
-            }
-            AggregateKind::Map {
-                key_type,
-                value_type,
-            } => {
-                self.check_type_id(*key_type, context);
-                self.check_type_id(*value_type, context);
-                if !fields.len().is_multiple_of(2) {
-                    self.record_error(format!(
-                        "{context}: MapAggregate requires even key/value operands"
-                    ));
-                }
-            }
-            AggregateKind::Optional { inner_type } => {
-                self.check_type_id(*inner_type, context);
-                if fields.len() != 1 {
-                    self.record_error(format!(
-                        "{context}: OptionalAggregate requires exactly 1 operand"
-                    ));
-                }
-            }
-            AggregateKind::MultiReturn => {
-                if fields.len() < 2 {
-                    self.record_error(format!(
-                        "{context}: MultiReturnAggregate requires >= 2 operands"
+                        "{context}: CloneProto arena must be Arena, got {arena_type:?}"
                     ));
                 }
             }
         }
+        let ov_pairs: Vec<_> = overrides
+            .iter()
+            .map(|ov| {
+                (
+                    ov.field_index,
+                    self.verify_operand(&ov.value, func, context),
+                )
+            })
+            .collect();
+        self.verify_clone_proto_types(pt.as_ref(), &ov_pairs, context)
     }
 
     pub(super) fn verify_statement(
@@ -350,8 +374,15 @@ impl MirVerifier<'_> {
     ) {
         match statement {
             Statement::Assign { lvalue, rvalue, .. } => {
-                self.verify_lvalue(lvalue, func, context);
-                self.verify_rvalue(rvalue, func, context);
+                let lv_t = self.verify_lvalue(lvalue, func, context);
+                let rv_t = self.verify_rvalue(rvalue, func, lv_t.as_ref(), context);
+                if let (Some(lv_t), Some(rv_t)) = (lv_t.as_ref(), rv_t.as_ref()) {
+                    if !self.resolved_matches_mir(rv_t, lv_t) {
+                        self.record_error(format!(
+                            "{context}: Assign type mismatch (dest {lv_t:?} vs rvalue {rv_t:?})"
+                        ));
+                    }
+                }
             }
             Statement::StartLocal { local } | Statement::EndLocal { local } => {
                 if (*local as usize) >= func.locals.len() {
@@ -410,9 +441,17 @@ impl MirVerifier<'_> {
         }
     }
 
-    fn verify_callee(&mut self, callee: &Callee, func: &MirFunction, context: &str) {
+    fn verify_callee(
+        &mut self,
+        callee: &Callee,
+        func: &MirFunction,
+        context: &str,
+    ) -> Option<super::checks::ResolvedType> {
         match callee {
-            Callee::Direct { func_id } => self.check_func_id(*func_id, context),
+            Callee::Direct { func_id } => {
+                self.check_func_id(*func_id, context);
+                None
+            }
             Callee::Indirect { operand } => self.verify_operand(operand, func, context),
             Callee::TraitMethod {
                 trait_def,
@@ -423,9 +462,7 @@ impl MirVerifier<'_> {
                         "{context}: TraitMethod call remains after trait_lowering"
                     ));
                 }
-                let Some(type_def) = self.check_typedef_id(*trait_def, context) else {
-                    return;
-                };
+                let type_def = self.check_typedef_id(*trait_def, context)?;
                 if let TypeDefKind::Trait { methods, .. } = &type_def.kind {
                     if (*method_index as usize) >= methods.len() {
                         self.record_error(format!(
@@ -434,14 +471,60 @@ impl MirVerifier<'_> {
                         ));
                     }
                 }
+                None
             }
             Callee::Intrinsic { name } => {
                 if !is_known_intrinsic(name) {
                     self.record_error(format!("{context}: unknown intrinsic '{name}'"));
+                } else if self.options.post_coroutine_transform && name.starts_with("Coroutine.") {
+                    self.record_error(format!(
+                        "{context}: Coroutine intrinsic '{name}' remains after coroutine_transform"
+                    ));
                 }
+                None
             }
-            Callee::ExternC { .. } => {}
+            Callee::ExternC { .. } => None,
         }
+    }
+
+    fn verify_switch_terminator(
+        &mut self,
+        value: &Operand,
+        targets: &[crate::ir::SwitchTarget],
+        otherwise: BlockId,
+        func: &MirFunction,
+        num_blocks: usize,
+        context: &str,
+    ) -> Vec<BlockId> {
+        if let Some(vt) = self.verify_operand(value, func, context) {
+            if !matches!(
+                vt,
+                super::checks::ResolvedType::Concrete(
+                    MirType::Int | MirType::Bool | MirType::Enum { .. }
+                )
+            ) {
+                self.record_error(format!(
+                    "{context}: Switch scrutinee must be Int, Bool, or Enum, got {vt:?}"
+                ));
+            }
+        }
+        let mut successors = Vec::new();
+        let mut seen_values = HashSet::new();
+        for switch_target in targets {
+            if !seen_values.insert(switch_target.value) {
+                self.record_error(format!(
+                    "{context}: duplicate switch case value {}",
+                    switch_target.value
+                ));
+            }
+            if self.check_block_id(switch_target.target, num_blocks, context) {
+                successors.push(switch_target.target);
+            }
+        }
+        if self.check_block_id(otherwise, num_blocks, context) {
+            successors.push(otherwise);
+        }
+        successors
     }
 
     pub(super) fn verify_terminator(
@@ -464,24 +547,7 @@ impl MirVerifier<'_> {
                 targets,
                 otherwise,
             } => {
-                self.verify_operand(value, func, context);
-                let mut successors = Vec::new();
-                let mut seen_values = HashSet::new();
-                for switch_target in targets {
-                    if !seen_values.insert(switch_target.value) {
-                        self.record_error(format!(
-                            "{context}: duplicate switch case value {}",
-                            switch_target.value
-                        ));
-                    }
-                    if self.check_block_id(switch_target.target, num_blocks, context) {
-                        successors.push(switch_target.target);
-                    }
-                }
-                if self.check_block_id(*otherwise, num_blocks, context) {
-                    successors.push(*otherwise);
-                }
-                successors
+                self.verify_switch_terminator(value, targets, *otherwise, func, num_blocks, context)
             }
             Terminator::Call {
                 callee,
@@ -490,11 +556,19 @@ impl MirVerifier<'_> {
                 next_block,
                 ..
             } => {
-                self.verify_callee(callee, func, context);
-                for arg in args {
-                    self.verify_operand(arg, func, context);
-                }
-                self.verify_lvalue(dest, func, context);
+                let callee_t = self.verify_callee(callee, func, context);
+                let arg_types: Vec<_> = args
+                    .iter()
+                    .map(|arg| self.verify_operand(arg, func, context))
+                    .collect();
+                let dest_t = self.verify_lvalue(dest, func, context);
+                self.verify_call_types(
+                    callee,
+                    callee_t.as_ref(),
+                    &arg_types,
+                    dest_t.as_ref(),
+                    context,
+                );
                 if self.check_block_id(*next_block, num_blocks, context) {
                     vec![*next_block]
                 } else {
@@ -507,12 +581,23 @@ impl MirVerifier<'_> {
                         "{context}: Yield remains after coroutine_transform"
                     ));
                 }
-                if !matches!(func.kind, FuncKind::Coroutine { .. }) {
-                    self.record_error(format!(
+                let vt = self.verify_operand(value, func, context);
+                match func.kind {
+                    FuncKind::Coroutine { yield_type, .. } => {
+                        if let (Some(vt), Some(yt)) =
+                            (vt.as_ref(), self.type_at(yield_type).cloned())
+                        {
+                            if !self.resolved_matches_mir(vt, &yt) {
+                                self.record_error(format!(
+                                    "{context}: Yield value type {vt:?} does not match {yt:?}"
+                                ));
+                            }
+                        }
+                    }
+                    _ => self.record_error(format!(
                         "{context}: Yield only allowed in Coroutine functions"
-                    ));
+                    )),
                 }
-                self.verify_operand(value, func, context);
                 if self.check_block_id(*resume, num_blocks, context) {
                     vec![*resume]
                 } else {

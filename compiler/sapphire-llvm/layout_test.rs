@@ -112,3 +112,48 @@ fn rejects_non_struct_and_missing_typedef_ids() {
     let error = compute_type_layout(&program, 0).unwrap_err();
     assert!(matches!(error, LlvmCodegenError::InvalidMirRef(_)));
 }
+
+#[test]
+fn rejects_cyclic_struct_and_fixed_array_size_overflow() {
+    let cyclic = MirProgram {
+        schema_version: MIR_SCHEMA_VERSION.to_string(),
+        types: vec![MirType::Struct { def_id: 0 }],
+        type_defs: vec![MirTypeDef {
+            id: 0,
+            name: "Loop".to_string(),
+            kind: TypeDefKind::Struct {
+                fields: vec![FieldDef {
+                    name: "self_ref".to_string(),
+                    type_id: 0,
+                    mutable: true,
+                }],
+                destructor: None,
+                copy_hook: None,
+                has_diamond_destructor: false,
+                parent_destructors: vec![],
+                traits: vec![],
+            },
+        }],
+        ..Default::default()
+    };
+    assert!(matches!(
+        compute_type_layout(&cyclic, 0),
+        Err(LlvmCodegenError::InvalidMirRef(_))
+    ));
+
+    let overflow = MirProgram {
+        schema_version: MIR_SCHEMA_VERSION.to_string(),
+        types: vec![
+            MirType::Int,
+            MirType::FixedArray {
+                elem: 0,
+                length: i64::MAX,
+            },
+        ],
+        ..Default::default()
+    };
+    assert!(matches!(
+        compute_type_layout(&overflow, 1),
+        Err(LlvmCodegenError::InvalidMirRef(_))
+    ));
+}

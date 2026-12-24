@@ -40,13 +40,18 @@ pub(crate) fn buffer_layout(desc: &SpTypeDesc, cap: usize) -> Option<Layout> {
     if cap == 0 || stride == 0 {
         return None;
     }
-    let bytes = stride.checked_mul(cap)?;
-    Layout::from_size_align(bytes, desc.align()).ok()
+    let bytes = stride
+        .checked_mul(cap)
+        .unwrap_or_else(|| panic_with_str("Array allocation size overflow"));
+    Some(
+        Layout::from_size_align(bytes, desc.align())
+            .unwrap_or_else(|_| panic_with_str("Array allocation layout exceeds address space")),
+    )
 }
 
 pub(crate) fn alloc_buffer(desc: &SpTypeDesc, cap: usize) -> *mut u8 {
     let Some(layout) = buffer_layout(desc, cap) else {
-        return ptr::NonNull::<u8>::dangling().as_ptr();
+        return crate::type_desc::dangling_aligned(desc.align());
     };
     // SAFETY: `layout` has non-zero size and power-of-two alignment.
     let buf = unsafe { alloc(layout) };
@@ -58,9 +63,10 @@ pub(crate) fn alloc_buffer(desc: &SpTypeDesc, cap: usize) -> *mut u8 {
 
 pub(crate) unsafe fn elem_ptr_const(hdr: &SpArrayHeader, index: usize) -> *const u8 {
     // SAFETY: `desc` is valid for the lifetime of `hdr`; `index <= hdr.cap`.
-    let stride = unsafe { (*hdr.desc).stride() };
+    let desc = unsafe { &*hdr.desc };
+    let stride = desc.stride();
     if stride == 0 {
-        return ptr::NonNull::<u8>::dangling().as_ptr();
+        return crate::type_desc::dangling_aligned(desc.align());
     }
     // SAFETY: `index * stride` is within the allocated buffer.
     unsafe { hdr.data.add(index * stride) }
@@ -68,9 +74,10 @@ pub(crate) unsafe fn elem_ptr_const(hdr: &SpArrayHeader, index: usize) -> *const
 
 pub(crate) unsafe fn elem_ptr_mut(hdr: &SpArrayHeader, index: usize) -> *mut u8 {
     // SAFETY: `desc` is valid for the lifetime of `hdr`; `index <= hdr.cap`.
-    let stride = unsafe { (*hdr.desc).stride() };
+    let desc = unsafe { &*hdr.desc };
+    let stride = desc.stride();
     if stride == 0 {
-        return ptr::NonNull::<u8>::dangling().as_ptr();
+        return crate::type_desc::dangling_aligned(desc.align());
     }
     // SAFETY: `index * stride` is within the allocated buffer.
     unsafe { hdr.data.add(index * stride) }
@@ -235,10 +242,15 @@ pub unsafe extern "C" fn sp_array_release(arr: *mut SpArrayHeader) {
     // SAFETY: `arr` is a live `SpArrayHeader`.
     let rc = unsafe { &(*arr).refcount };
     let current = rc.get();
+    assert!(
+        current > 0,
+        "sp_array_release: double-free on zero refcount"
+    );
     if current > 1 {
         rc.set(current - 1);
         return;
     }
+    rc.set(0);
     // SAFETY: `current == 1`; we hold the final reference.
     unsafe {
         let hdr = &*arr;
@@ -271,10 +283,11 @@ pub unsafe extern "C" fn sp_array_ensure_unique(arr_slot: *mut *mut SpArrayHeade
     }
     // SAFETY: `old_hdr` holds `old_hdr.len` valid elements.
     let cloned = unsafe { sp_array_from_raw(old_hdr.desc, old_hdr.data, old_hdr.len, true) };
-    // SAFETY: releases our reference to `old` (still alive since rc was >= 2).
+    // Install the new handle BEFORE releasing `old` so any re-entrant
+    // destructor observes the new unique buffer rather than the dying one.
     unsafe {
-        sp_array_release(old);
         *arr_slot = cloned;
+        sp_array_release(old);
     }
 }
 
@@ -319,15 +332,27 @@ pub unsafe extern "C" fn sp_array_push(
     // SAFETY: `*arr_slot` is uniquely owned and valid.
     unsafe {
         let hdr = &mut **arr_slot;
-        let len = u64_to_usize(hdr.len);
-        reserve_capacity(hdr, len + 1);
         let desc = &*hdr.desc;
         let stride = desc.stride();
+        let len = u64_to_usize(hdr.len);
+        let new_len = len
+            .checked_add(1)
+            .unwrap_or_else(|| panic_with_str("Array length overflow"));
+        // Stage `elem_in` if reallocation might move the buffer containing it.
+        let mut staged = Vec::new();
+        let src_ptr = if stride > 0 && new_len > u64_to_usize(hdr.cap) {
+            staged.resize(stride, 0_u8);
+            ptr::copy_nonoverlapping(elem_in, staged.as_mut_ptr(), stride);
+            staged.as_ptr()
+        } else {
+            elem_in
+        };
+        reserve_capacity(hdr, new_len);
         let dst = elem_ptr_mut(hdr, len);
         if stride > 0 {
-            ptr::copy_nonoverlapping(elem_in, dst, stride);
+            ptr::copy_nonoverlapping(src_ptr, dst, stride);
         }
-        hdr.len = usize_to_u64(len + 1);
+        hdr.len = usize_to_u64(new_len);
         if !out_ret.is_null() {
             copy_and_retain(desc, dst, out_ret);
         }
@@ -348,16 +373,21 @@ pub unsafe extern "C" fn sp_array_pop(
     unsafe { sp_array_ensure_unique(arr_slot) };
     // SAFETY: `*arr_slot` is uniquely owned and valid.
     unsafe {
-        let hdr = &mut **arr_slot;
-        if hdr.len == 0 {
+        let raw_hdr = *arr_slot;
+        if (*raw_hdr).len == 0 {
             return false;
         }
-        let last_idx = u64_to_usize(hdr.len - 1);
-        let stride = (*hdr.desc).stride();
-        if stride > 0 && !out_elem.is_null() {
-            ptr::copy_nonoverlapping(elem_ptr_const(hdr, last_idx), out_elem, stride);
+        let last_idx = u64_to_usize((*raw_hdr).len - 1);
+        let desc = &*(*raw_hdr).desc;
+        let stride = desc.stride();
+        let last_ptr = elem_ptr_mut(&*raw_hdr, last_idx);
+        (*raw_hdr).len -= 1;
+        if out_elem.is_null() {
+            // Release popped element when caller discards the return value.
+            desc.release_elem(last_ptr);
+        } else if stride > 0 {
+            ptr::copy_nonoverlapping(last_ptr, out_elem, stride);
         }
-        hdr.len -= 1;
         true
     }
 }
@@ -450,17 +480,26 @@ pub unsafe extern "C" fn sp_array_set_checked(
     unsafe { sp_array_ensure_unique(arr_slot) };
     // SAFETY: `*arr_slot` is uniquely owned and valid.
     unsafe {
-        let hdr = &mut **arr_slot;
-        let len = u64_to_usize(hdr.len);
+        let raw_hdr = *arr_slot;
+        let len = u64_to_usize((*raw_hdr).len);
         let Some(pos) = checked_index(index, len) else {
             panic_with_str(&format!("Array index out of bounds: {index} (size {len})"));
         };
-        let desc = &*hdr.desc;
-        let slot = elem_ptr_mut(hdr, pos);
-        desc.release_elem(slot);
+        let desc = &*(*raw_hdr).desc;
+        let slot = elem_ptr_mut(&*raw_hdr, pos);
         let stride = desc.stride();
+        if stride > 0 && ptr::eq(elem_in, slot) {
+            return;
+        }
+        // Stage old element out and install `elem_in` BEFORE releasing the old
+        // element so self-overwrite and re-entrant `__del__` never observe freed slots.
+        let mut old_buf = vec![0_u8; stride];
         if stride > 0 {
+            ptr::copy_nonoverlapping(slot, old_buf.as_mut_ptr(), stride);
             ptr::copy_nonoverlapping(elem_in, slot, stride);
+            desc.release_elem(old_buf.as_mut_ptr());
+        } else {
+            desc.release_elem(slot);
         }
     }
 }
@@ -550,20 +589,29 @@ pub unsafe extern "C" fn sp_array_insert(
     // SAFETY: `*arr_slot` is uniquely owned and valid.
     unsafe {
         let hdr = &mut **arr_slot;
-        let len = u64_to_usize(hdr.len);
-        let clamped = normalize_negative_index(index, len).clamp(0, usize_to_i64(len));
-        let pos = usize::try_from(clamped).unwrap_or(len);
-        reserve_capacity(hdr, len + 1);
         let desc = &*hdr.desc;
         let stride = desc.stride();
+        let len = u64_to_usize(hdr.len);
+        let new_len = len
+            .checked_add(1)
+            .unwrap_or_else(|| panic_with_str("Array length overflow"));
+        let clamped = normalize_negative_index(index, len).clamp(0, usize_to_i64(len));
+        let pos = usize::try_from(clamped).unwrap_or(len);
+        // Stage `elem_in` before shifting or reallocating so buffer-internal
+        // aliases (`arr.insert(0, arr[0])`) never read overwritten/freed memory.
+        let mut staged = vec![0_u8; stride];
+        if stride > 0 {
+            ptr::copy_nonoverlapping(elem_in, staged.as_mut_ptr(), stride);
+        }
+        reserve_capacity(hdr, new_len);
         let slot = elem_ptr_mut(hdr, pos);
         if stride > 0 {
             if pos < len {
                 ptr::copy(slot, elem_ptr_mut(hdr, pos + 1), (len - pos) * stride);
             }
-            ptr::copy_nonoverlapping(elem_in, slot, stride);
+            ptr::copy_nonoverlapping(staged.as_ptr(), slot, stride);
         }
-        hdr.len = usize_to_u64(len + 1);
+        hdr.len = usize_to_u64(new_len);
         if !out_ret.is_null() {
             copy_and_retain(desc, slot, out_ret);
         }
@@ -585,23 +633,40 @@ pub unsafe extern "C" fn sp_array_remove(
     unsafe { sp_array_ensure_unique(arr_slot) };
     // SAFETY: `*arr_slot` is uniquely owned and valid.
     unsafe {
-        let hdr = &mut **arr_slot;
-        let len = u64_to_usize(hdr.len);
+        let raw_hdr = *arr_slot;
+        let len = u64_to_usize((*raw_hdr).len);
         let raw_idx = normalize_negative_index(index, len);
         let Some(pos) = checked_index(raw_idx, len) else {
             return false;
         };
-        let stride = (*hdr.desc).stride();
-        let slot = elem_ptr_mut(hdr, pos);
+        let desc = &*(*raw_hdr).desc;
+        let stride = desc.stride();
+        let slot = elem_ptr_mut(&*raw_hdr, pos);
+        let mut removed_buf = Vec::new();
         if stride > 0 {
-            if !out_elem.is_null() {
+            if out_elem.is_null() {
+                removed_buf.resize(stride, 0_u8);
+                ptr::copy_nonoverlapping(slot, removed_buf.as_mut_ptr(), stride);
+            } else {
                 ptr::copy_nonoverlapping(slot, out_elem, stride);
             }
             if pos + 1 < len {
-                ptr::copy(elem_ptr_const(hdr, pos + 1), slot, (len - pos - 1) * stride);
+                ptr::copy(
+                    elem_ptr_const(&*raw_hdr, pos + 1),
+                    slot,
+                    (len - pos - 1) * stride,
+                );
             }
         }
-        hdr.len = usize_to_u64(len - 1);
+        (*raw_hdr).len = usize_to_u64(len - 1);
+        if out_elem.is_null() {
+            let drop_ptr = if stride > 0 {
+                removed_buf.as_mut_ptr()
+            } else {
+                crate::type_desc::dangling_aligned(desc.align())
+            };
+            desc.release_elem(drop_ptr);
+        }
         true
     }
 }
@@ -616,13 +681,31 @@ pub unsafe extern "C" fn sp_array_clear(arr_slot: *mut *mut SpArrayHeader) {
     unsafe { sp_array_ensure_unique(arr_slot) };
     // SAFETY: `*arr_slot` is uniquely owned and valid.
     unsafe {
-        let hdr = &mut **arr_slot;
-        let desc = &*hdr.desc;
-        let len = u64_to_usize(hdr.len);
-        for idx in (0..len).rev() {
-            desc.release_elem(elem_ptr_mut(hdr, idx));
+        let raw_hdr = *arr_slot;
+        let desc = &*(*raw_hdr).desc;
+        let len = u64_to_usize((*raw_hdr).len);
+        if len == 0 {
+            return;
         }
-        hdr.len = 0;
+        // Detach the backing buffer and reset length/cap BEFORE invoking any
+        // element destructors so re-entrant `__del__` observes an empty array.
+        let old_data = (*raw_hdr).data;
+        let old_cap = u64_to_usize((*raw_hdr).cap);
+        let stride = desc.stride();
+        (*raw_hdr).data = crate::type_desc::dangling_aligned(desc.align());
+        (*raw_hdr).cap = 0;
+        (*raw_hdr).len = 0;
+        for idx in (0..len).rev() {
+            let elem_ptr = if stride == 0 {
+                crate::type_desc::dangling_aligned(desc.align())
+            } else {
+                old_data.add(idx * stride)
+            };
+            desc.release_elem(elem_ptr);
+        }
+        if let Some(buf_layout) = buffer_layout(desc, old_cap) {
+            dealloc(old_data, buf_layout);
+        }
     }
 }
 

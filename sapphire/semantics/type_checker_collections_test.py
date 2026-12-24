@@ -207,6 +207,38 @@ class TestTypeCheckerCollections(TypeCheckerTestBase, unittest.TestCase):
       """)
     self.assertIn("Map key must be a string, int, or enum.", str(ctx.exception))
 
+  def test_map_key_type_annotations_and_generics(self):
+    """Enforces SPEC.md's String | int | enum restriction on Map type annotations."""
+    # Valid annotations: String, int, enum (both bracket and Map<K, V> syntax)
+    self._check("""
+    enum Color { Red, Blue }
+    struct Table<K> {
+      var entries: [K: int] = {};
+    }
+    func ok() {
+      var a: [String: int] = {};
+      var b: [int: String] = {};
+      var c: [Color: int] = {};
+      var d: Map<String, int> = {};
+      var t = Table<int> {};
+    }
+    """)
+
+    for bad_snippet in (
+      "func f() { var m: [float: int] = {}; }",
+      "func f() { var m: Map<float, int> = {}; }",
+      "func f() { var m: [bool: int] = {}; }",
+      "func f() { var m: [int?: int] = {}; }",
+      "struct S { let x: int = 1; }\nfunc f() { var m: [S: int] = {}; }",
+      "struct Table<K> { var m: [K: int] = {}; }\nfunc f() { var t = Table<float> {}; }",
+    ):
+      with self.subTest(bad_snippet=bad_snippet):
+        with self.assertRaises(SemanticError) as ctx:
+          self._check(bad_snippet)
+        self.assertIn(
+          "Map key must be a string, int, or enum.", str(ctx.exception)
+        )
+
   def test_array_compile_time_bounds_checking(self):
     """Verifies compile-time bounds checking for array indexing."""
     # 1. Out of bounds index on array literal

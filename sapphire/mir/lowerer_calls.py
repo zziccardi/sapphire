@@ -173,6 +173,10 @@ class _MirCallsLoweringMixin:
       self, fb: _FunctionBuilder, lv: Lvalue, actual_tid: TypeId,
       expected_inner_tid: TypeId | None, *, mutable: bool, span: MirSpan,
     ) -> Operand | None: ...
+    def _borrow_rvalue(
+      self, fb: _FunctionBuilder, expr: ASTNode,
+      expected_inner_tid: TypeId | None, *, mutable: bool, span: MirSpan,
+    ) -> Operand: ...
     def _lower_optional_member_access(
       self, fb: _FunctionBuilder, expr: MemberAccessNode, span: MirSpan
     ) -> tuple[Operand, TypeId]: ...
@@ -486,26 +490,9 @@ class _MirCallsLoweringMixin:
       )
       if coerced is not None:
         return coerced
-    # Materialize rvalues or coerced values (e.g. `OptBox {}`, `none`, or
-    # `move t1` passed to a borrowed parameter) into a statement-scoped temp
-    # so RAII temporaries are destroyed deterministically right after the call.
-    op, tid = self._lower_expr(fb, expr, expected_tid=expected_inner_tid)
-    if expected_inner_tid is not None:
-      op, tid = self._coerce_operand(fb, op, tid, expected_inner_tid, span)
-    needs_drop = self._type_needs_drop(tid)
-    tmp = fb.alloc_local(tid, mutable=mutable, needs_drop=needs_drop, span=span)
-    if needs_drop:
-      fb.start_temp_local(tmp)
-    fb.emit(
-      AssignStmt(lvalue=Lvalue(local=tmp), rvalue=UseRvalue(op), span=span)
+    return self._borrow_rvalue(
+      fb, expr, expected_inner_tid, mutable=mutable, span=span
     )
-    coerced = self._try_borrow_coerced_lvalue(
-      fb, Lvalue(local=tmp), tid, expected_inner_tid, mutable=mutable, span=span
-    )
-    if coerced is not None:
-      return coerced
-    lv = Lvalue(local=tmp)
-    return BorrowVarOperand(lv) if mutable else BorrowOperand(lv)
 
   def _lower_copy_expr(
     self, fb: _FunctionBuilder, expr: CopyNode, span: MirSpan

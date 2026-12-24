@@ -887,12 +887,60 @@ class TestTypeCheckerModules(TypeCheckerTestBase, unittest.TestCase):
 
     primitive_var_global_value_ok = """
     var g_count = 10;
-    func inc(x: int) {}
+    func inc(x: int) {
+      g_count += x;
+    }
     func main() {
       inc(g_count);
     }
     """
     self._check(primitive_var_global_value_ok)
+
+    primitive_var_global_mut_no_alias_ok = """
+    var g_count = 10;
+    func bump(var x: int) {
+      x += 1;
+    }
+    func main() {
+      bump(g_count);
+    }
+    """
+    self._check(primitive_var_global_mut_no_alias_ok)
+
+    primitive_var_global_mut_alias_err = """
+    var g_count = 10;
+    func bump(var x: int): int {
+      g_count += 1;
+      x += 2;
+      return g_count;
+    }
+    func main() {
+      let _ = bump(g_count);
+    }
+    """
+    with self.assertRaises(SemanticError) as ctx_prim_mut:
+      self._check(primitive_var_global_mut_alias_err)
+    self.assertIn(
+      "Cannot pass mutable global 'g_count'",
+      str(ctx_prim_mut.exception),
+    )
+
+    primitive_var_global_mut_read_alias_err = """
+    var g_count = 10;
+    func bump(var x: int): int {
+      x += 2;
+      return g_count;
+    }
+    func main() {
+      let _ = bump(g_count);
+    }
+    """
+    with self.assertRaises(SemanticError) as ctx_prim_read:
+      self._check(primitive_var_global_mut_read_alias_err)
+    self.assertIn(
+      "Cannot pass mutable global 'g_count'",
+      str(ctx_prim_read.exception),
+    )
 
   def test_glob1_struct_qualified_method_call_graph(self):
     """Verifies GLOB-1: receiver struct resolution avoids suffix collisions."""

@@ -27,7 +27,7 @@ class DifferentialFuzzerTest(unittest.TestCase):
     self.assertNotEqual(first.source, different.source)
 
     seen_features: set[str] = set()
-    for idx in range(7):
+    for idx in range(15):
       case = generate_fuzz_case(idx, 2026 + idx * 7919)
       seen_features.update(case.features)
       self.assertIn(f"func test_fuzz_{idx}(): int", case.source)
@@ -41,21 +41,31 @@ class DifferentialFuzzerTest(unittest.TestCase):
         "closures",
         "traits",
         "coroutines",
+        "strings_utf8",
+        "float_i64",
+        "smart_refs",
+        "arena_proto",
+        "fixed_array_var",
+        "raii_collections",
+        "non_int_closures",
+        "coro_enum_opt",
       },
     )
 
   def test_small_batch_achieves_exact_python_native_parity(self) -> None:
     results = run_fuzz_batch(
-      cases=7,
+      cases=15,
       seed=2026,
       opt_levels=("2",),
       asan=False,
-      jobs=2,
+      jobs=4,
     )
-    self.assertEqual(len(results), 7)
+    self.assertEqual(len(results), 15)
     for res in results:
       self.assertIsNone(res.error, msg=res.error)
       self.assertIsNotNone(res.python_value)
+      if res.lua_value is not None:
+        self.assertEqual(res.lua_value, res.python_value)
       self.assertEqual(res.native_values["2"], res.python_value)
 
   def test_cli_reports_success_and_failure_exit_codes(self) -> None:
@@ -165,6 +175,45 @@ class DifferentialFuzzerTest(unittest.TestCase):
       )
     self.assertEqual(len(serial), 2)
     self.assertEqual(mock_run.call_count, 2)
+
+    # Lua runner failure & non-integer output error handling.
+    from testing.e2e.fuzz_diff import run_fuzz_case, run_lua_case
+
+    with (
+      patch("testing.e2e.fuzz_diff.transpile_file"),
+      patch(
+        "testing.e2e.fuzz_diff.subprocess.run",
+        return_value=subprocess.CompletedProcess(["lua"], 1, "", "syntax err"),
+      ),
+    ):
+      with self.assertRaises(RuntimeError):
+        run_lua_case(case, "lua5.1")
+
+    with (
+      patch("testing.e2e.fuzz_diff.transpile_file"),
+      patch(
+        "testing.e2e.fuzz_diff.subprocess.run",
+        return_value=subprocess.CompletedProcess(["lua"], 0, "not_an_int\n", ""),
+      ),
+    ):
+      with self.assertRaises(RuntimeError):
+        run_lua_case(case, "lua5.1")
+
+    # Python vs Lua mismatch short-circuits with descriptive error.
+    with (
+      patch("testing.e2e.fuzz_diff.run_python_case", return_value=7),
+      patch("testing.e2e.fuzz_diff.run_lua_case", return_value=99),
+    ):
+      lua_diff = run_fuzz_case(
+        case,
+        opt_levels=("2",),
+        asan=False,
+        native_bin="fake-bin",
+        lua_bin="lua5.1",
+      )
+    self.assertIsNotNone(lua_diff.error)
+    assert lua_diff.error is not None
+    self.assertIn("Python=7 vs Lua=99", lua_diff.error)
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ use crate::type_desc::{u64_to_usize, SpTypeDesc};
 /// C-ABI header preceding a heap-allocated closure capture environment.
 #[repr(C)]
 pub struct SpClosureEnvHeader {
-    pub refcount: u32,
+    pub refcount: u64,
     pub desc: *const SpTypeDesc,
 }
 
@@ -49,10 +49,14 @@ unsafe fn closure_env_alloc_checked(
         panic!("sp_closure_env_alloc: null desc");
     };
     let payload_size = u64_to_usize(desc_ref.elem_size);
-    if payload_size == 0 {
+    // Only skip allocating an environment when both size is 0 AND there is no
+    // destructor; a zero-sized capture with a custom `__del__` still needs drop.
+    if payload_size == 0 && desc_ref.release_fn.is_none() {
         return ptr::null_mut();
     }
-    assert!(!init_data.is_null(), "sp_closure_env_alloc: null init_data");
+    if payload_size > 0 {
+        assert!(!init_data.is_null(), "sp_closure_env_alloc: null init_data");
+    }
     let (layout, payload_offset) = env_block_layout(desc_ref);
     // SAFETY: `layout.size() > 0` because `SpClosureEnvHeader` is non-empty.
     let raw = unsafe { alloc(layout) };
@@ -64,14 +68,16 @@ unsafe fn closure_env_alloc_checked(
     // and `raw.add(payload_offset)` is writable for `payload_size` bytes.
     unsafe {
         header_ptr.write(SpClosureEnvHeader { refcount: 1, desc });
-        ptr::copy_nonoverlapping(init_data, raw.add(payload_offset), payload_size);
+        if payload_size > 0 {
+            ptr::copy_nonoverlapping(init_data, raw.add(payload_offset), payload_size);
+        }
     }
     header_ptr
 }
 
 /// Allocates an RC closure environment initialized by moving `init_data` in.
 ///
-/// Returns null when `desc.elem_size == 0` (captureless closure).
+/// Returns null when `desc.elem_size == 0` and `desc.release_fn.is_none()` (captureless closure).
 ///
 /// # Safety
 /// `desc` must be a valid static `SpTypeDesc`; when `elem_size > 0`, `init_data`
@@ -115,6 +121,7 @@ pub unsafe extern "C" fn sp_closure_env_retain(env: *mut SpClosureEnvHeader) {
     let Some(hdr) = (unsafe { env.as_mut() }) else {
         return;
     };
+    assert!(hdr.refcount > 0, "sp_closure_env_retain: dead environment");
     let Some(next) = hdr.refcount.checked_add(1) else {
         panic!("closure environment refcount overflow");
     };
@@ -131,10 +138,15 @@ pub unsafe extern "C" fn sp_closure_env_release(env: *mut SpClosureEnvHeader) {
     let Some(hdr) = (unsafe { env.as_mut() }) else {
         return;
     };
+    assert!(
+        hdr.refcount > 0,
+        "sp_closure_env_release: double-free on zero refcount"
+    );
     if hdr.refcount > 1 {
         hdr.refcount -= 1;
         return;
     }
+    hdr.refcount = 0;
     let desc = hdr.desc;
     // SAFETY: `desc` points to a valid static `SpTypeDesc` and `env` has refcount 1.
     unsafe {
@@ -153,7 +165,7 @@ pub unsafe extern "C" fn sp_closure_env_release(env: *mut SpClosureEnvHeader) {
 /// # Safety
 /// `ptr` must point to a valid initialized `SpClosureValue`.
 #[no_mangle]
-pub unsafe extern "C" fn sp_td_closure_retain(ptr: *mut u8) {
+pub unsafe extern "C" fn sp_td_closure_retain(ptr: *const u8) {
     if ptr.is_null() {
         return;
     }

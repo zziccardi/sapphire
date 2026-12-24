@@ -28,13 +28,13 @@ jobs:
       PIPENV_PYTHON: "3.14"
     steps:
       - name: Check out code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
       - name: Set up Python
         id: setup-python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.14"
           cache: "pip"
@@ -118,7 +118,7 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends lua5.1 clang
 
       - name: Cache Cargo dependencies and build artifacts
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/registry/index
@@ -131,20 +131,22 @@ jobs:
 
       - name: Cache ANTLR 4.13.2
         id: antlr-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/antlr
           key: antlr-4.13.2
 
       - name: Install ANTLR 4.13.2
         run: |
-          mkdir -p ~/.cache/antlr
-          if [ ! -f ~/.cache/antlr/antlr-4.13.2-complete.jar ]; then
+          JAR="$HOME/.cache/antlr/antlr-4.13.2-complete.jar"
+          ANTLR_SHA256="eae2dfa119a64327444672aff63e9ec35a20180dc5b8090b7a6ab85125df4d76"
+          mkdir -p "$HOME/.cache/antlr"
+          if [ ! -f "$JAR" ]; then
             curl -fsSL \
               https://www.antlr.org/download/antlr-4.13.2-complete.jar \
-              -o ~/.cache/antlr/antlr-4.13.2-complete.jar
+              -o "$JAR"
           fi
-          JAR="$HOME/.cache/antlr/antlr-4.13.2-complete.jar"
+          echo "${ANTLR_SHA256}  ${JAR}" | sha256sum -c -
           printf '#!/bin/sh\n' | sudo tee /usr/local/bin/antlr > /dev/null
           printf 'exec java -jar "%s" "$@"\n' "$JAR" \
             | sudo tee -a /usr/local/bin/antlr > /dev/null
@@ -152,19 +154,17 @@ jobs:
 
       - name: Cache Pipenv virtualenv
         id: venv-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.local/share/virtualenvs
           key: pipenv-venv-${{ runner.os }}-${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('Pipfile', 'Pipfile.lock') }}
 
       - name: Install Pipenv and build tools
-        run: pip install pipenv build twine
+        run: pip install pipenv==2026.15.0 build==1.6.1 twine==7.0.0
 
       - name: Install dependencies
         if: steps.venv-cache.outputs.cache-hit != 'true'
-        run: |
-          pipenv --python 3.14 install --dev --deploy || \
-            pipenv --python 3.14 install --dev --skip-lock
+        run: pipenv --python 3.14 install --dev --deploy
 
       - name: Verify ANTLR-generated parser files are up-to-date
         run: |
@@ -210,8 +210,10 @@ jobs:
           pipenv run python tools/diff_compiler.py --phase 6
           pipenv run python tools/diff_compiler.py --phase 7
 
-      - name: Run Sapphire native E2E test runner (Native LLVM AOT)
-        run: pipenv run sapphire test -t native -j 0
+      - name: Run Sapphire native E2E test runner (Native LLVM AOT -O0 & -O2)
+        run: |
+          pipenv run sapphire test -t native -j 0
+          pipenv run sapphire test -t native --release -j 0
 
       - name: Build Python sdist and wheel
         run: python -m build
@@ -241,7 +243,7 @@ jobs:
           /tmp/wheel-smoke/bin/sapphire lsp --help > /dev/null
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
           cache: "npm"
@@ -254,7 +256,7 @@ jobs:
         run: |
           npm ci
           npm test
-          npx --yes @vscode/vsce package
+          npx --yes @vscode/vsce@4.1.1 package
 
       - name: Smoke-test packaged VS Code extension (.vsix)
         run: |
@@ -309,7 +311,7 @@ jobs:
 
       - name: Upload Python package distributions
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: python-package-distributions
           path: dist/
@@ -346,7 +348,7 @@ jobs:
           fi
 
       - name: Create GitHub release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         if: >-
           startsWith(github.ref, 'refs/tags/v') ||
           github.event_name == 'workflow_dispatch'
@@ -371,10 +373,10 @@ jobs:
       id-token: write
     steps:
       - name: Download Python package distributions
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: python-package-distributions
           path: dist/
 
       - name: Publish package distributions to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1

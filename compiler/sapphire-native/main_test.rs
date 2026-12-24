@@ -222,3 +222,68 @@ fn cli_build_parses_release_flag_as_opt_two() {
     .expect("parse default opt");
     assert_eq!(default_parsed.opt_level, "0");
 }
+
+#[test]
+fn cli_rejects_clang_flag_and_responsefile_injection_and_bad_sanitizers() {
+    for bad in ["-Wl,--plugin=evil", "@response.rsp", ""] {
+        let out_err = BuildArgs::parse(&[
+            "input.smir.json".to_string(),
+            "-o".to_string(),
+            bad.to_string(),
+        ])
+        .unwrap_err();
+        assert!(matches!(out_err, CliError::Usage(_)));
+
+        let ll_err = BuildArgs::parse(&[
+            "input.smir.json".to_string(),
+            "-o".to_string(),
+            "out_bin".to_string(),
+            "--emit-ll".to_string(),
+            bad.to_string(),
+        ])
+        .unwrap_err();
+        assert!(matches!(ll_err, CliError::Usage(_)));
+    }
+
+    assert_eq!(
+        validate_sanitizers("address, undefined").expect("valid sanitizers"),
+        "address,undefined"
+    );
+    assert!(validate_sanitizers("address -Wl,--evil").is_err());
+
+    let guard = PrivateTempLlGuard::create("; ir\n").expect("create private temp");
+    let dir_path = guard.dir_path.clone();
+    let ll_path = guard.ll_path().to_path_buf();
+    assert!(ll_path.is_file());
+    drop(guard);
+    assert!(!dir_path.exists());
+}
+
+#[test]
+fn native_test_binary_exits_nonzero_on_unmatched_filter() {
+    let mir_file = temp_file("filter_miss", "smir.json");
+    let bin_file = temp_file("filter_miss", "bin");
+    fs::write(
+        mir_file.path(),
+        serde_json::to_string_pretty(&sample_test_program()).expect("serialize"),
+    )
+    .expect("write mir");
+    run_cli(&[
+        "sapphire-native".to_string(),
+        "build".to_string(),
+        path_str(&mir_file),
+        "-o".to_string(),
+        path_str(&bin_file),
+        "--test".to_string(),
+    ])
+    .expect("build native test binary");
+
+    let miss = Command::new(bin_file.path())
+        .arg("nonexistent_test_name")
+        .output()
+        .expect("execute binary");
+    assert!(
+        !miss.status.success(),
+        "expected non-zero exit when argv[1] matches zero tests"
+    );
+}

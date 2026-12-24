@@ -653,7 +653,16 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
       )
       self.emit(")")
       return True
-    if (is_arr or is_map) and callee.member == "clear" and not expr.arguments:
+    # Skip inline `.clear()` / `m[k] = v` for RAII containers so runtime helpers
+    # run element destructors on cleared or overwritten slots.
+    recv_t = self.get_inferred_type(callee.receiver)
+    has_raii = self._type_needs_destructor(recv_t)
+    if (
+      (is_arr or is_map)
+      and callee.member == "clear"
+      and not expr.arguments
+      and not has_raii
+    ):
       self.visit(callee.receiver)
       self.emit(".clear()")
       return True
@@ -662,6 +671,7 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
       is_map
       and callee.member == "insert"
       and len(expr.arguments) == 2
+      and not has_raii
       and not (c_res is not None and c_res.requires_eval_order_temps)
     ):
       from sapphire.semantics.types import MapType

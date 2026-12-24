@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const EXCLUDED_DIRS = new Set(['__pycache__', 'lsp', '.pytest_cache']);
+const EXCLUDED_DIRS = new Set(['__pycache__', 'lsp', 'mir', '.pytest_cache']);
 const EXCLUDED_FILES = new Set(['llvm_transpiler.py', 'llvm_transpiler_test.py']);
 
 function walkFiles(dir, repoRoot, out) {

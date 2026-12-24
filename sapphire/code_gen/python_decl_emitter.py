@@ -291,25 +291,29 @@ class PythonDeclMixin(_PythonTranspilerBase):
       self._drain_pending_null_vars("None")
 
   def _emit_struct_field_default_assign(
-    self, m_f: str, d_expr: Any, *, guard_unset: bool = False
+    self,
+    m_f: str,
+    d_expr: Any,
+    *,
+    guard_unset: bool = False,
+    f_type: Any = None,
   ) -> None:
     """Emits `self.<m_f> = <d_expr>`, lifting match/clone/var-call defaults."""
     needs_lift = self._contains_liftable_expr(d_expr)
     if guard_unset:
       if not needs_lift:
+        val_s = self._format_const_field_default(d_expr, f_type)
         self.newline()
-        self.emit(
-          f"self.{m_f} = {self.capture_expr(d_expr)} "
-          f"if {m_f} is _SP_UNSET else {m_f}"
-        )
+        self.emit(f"self.{m_f} = {val_s} if {m_f} is _SP_UNSET else {m_f}")
         return
       self.newline()
       self.emit(f"if {m_f} is _SP_UNSET:")
       self.indent()
       with self.scoped_branch_state():
         self._lift_match_expressions(d_expr)
+        val_s = self._format_const_field_default(d_expr, f_type)
         self.newline()
-        self.emit(f"self.{m_f} = {self.capture_expr(d_expr)}")
+        self.emit(f"self.{m_f} = {val_s}")
       self.dedent()
       self.newline()
       self.emit("else:")
@@ -320,8 +324,9 @@ class PythonDeclMixin(_PythonTranspilerBase):
       return
     if needs_lift:
       self._lift_match_expressions(d_expr)
+    val_s = self._format_const_field_default(d_expr, f_type)
     self.newline()
-    self.emit(f"self.{m_f} = {self.capture_expr(d_expr)}")
+    self.emit(f"self.{m_f} = {val_s}")
 
   def _emit_struct_init_body(
     self,
@@ -591,14 +596,10 @@ class PythonDeclMixin(_PythonTranspilerBase):
       deferred_defaults: dict[str, Any] = {}
       for f in flat_fields:
         m_f = self._mangle_name(f.name)
-        d_expr = f.default_expr or get_default_value_for_type_node(f.field_type)
-        if d_expr is None:
-          sig_parts.append(f"{m_f}=None")
-        elif self._is_const_default_expr(d_expr):
-          sig_parts.append(f"{m_f}={self.capture_expr(d_expr)}")
-        else:
-          sig_parts.append(f"{m_f}=_SP_UNSET")
-          deferred_defaults[m_f] = d_expr
+        part, deferred = self._field_sig_default(m_f, f)
+        sig_parts.append(part)
+        if deferred is not None:
+          deferred_defaults[m_f] = deferred
       self.emit(f"def __init__({', '.join(sig_parts)}):")
       self.indent()
       emitted_body = False
@@ -613,8 +614,9 @@ class PythonDeclMixin(_PythonTranspilerBase):
       for f in flat_fields:
         m_f = self._mangle_name(f.name)
         if m_f in deferred_defaults:
+          d_e, d_ft = deferred_defaults[m_f]
           self._emit_struct_field_default_assign(
-            m_f, deferred_defaults[m_f], guard_unset=True
+            m_f, d_e, guard_unset=True, f_type=d_ft
           )
         else:
           self.newline()
@@ -639,16 +641,8 @@ class PythonDeclMixin(_PythonTranspilerBase):
         for fn in all_names:
           m_f = self._mangle_name(fn)
           if fn in own_map:
-            f = own_map[fn]
-            d_expr = f.default_expr or get_default_value_for_type_node(
-              f.field_type
-            )
-            if d_expr is None:
-              sig_parts.append(f"{m_f}=None")
-            elif self._is_const_default_expr(d_expr):
-              sig_parts.append(f"{m_f}={self.capture_expr(d_expr)}")
-            else:
-              sig_parts.append(f"{m_f}=_SP_UNSET")
+            part, _ = self._field_sig_default(m_f, own_map[fn])
+            sig_parts.append(part)
           else:
             sig_parts.append(f"{m_f}=_SP_UNSET")
         self.emit(f"def __init__({', '.join(sig_parts)}):")

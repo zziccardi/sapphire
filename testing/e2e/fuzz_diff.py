@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -32,6 +33,10 @@ if _REPO_ROOT not in sys.path:
 
 from sapphire.code_gen.transpiler import transpile_file  # noqa: E402
 from sapphire.mir import dumps_mir_json, lower_source  # noqa: E402
+from testing.e2e._fuzz_generators import (  # noqa: E402
+  EXTENDED_FEATURE_GENERATORS,
+  EXTENDED_PREAMBLE,
+)
 from testing.e2e.native_e2e_test import (  # noqa: E402
   build_and_run_mir_json,
   resolve_native_jobs,
@@ -139,12 +144,13 @@ class FuzzCase:
 
 @dataclass(frozen=True, slots=True)
 class FuzzResult:
-  """Outcome of running one `FuzzCase` across Python and Native backends."""
+  """Outcome of running one `FuzzCase` across Python, Lua, and Native."""
 
   case: FuzzCase
   python_value: int | None
   native_values: dict[str, int]
   error: str | None = None
+  lua_value: int | None = None
 
 
 def _gen_match_block(rng: random.Random, idx: int) -> tuple[str, str]:
@@ -334,7 +340,13 @@ _FEATURE_GENERATORS: tuple[
   ("closures", _gen_closure_block),
   ("traits", _gen_trait_block),
   ("coroutines", _gen_coroutine_block),
+  *EXTENDED_FEATURE_GENERATORS,
 )
+
+
+def _find_lua_binary() -> str | None:
+  """Returns the Lua 5.1/LuaJIT interpreter on PATH, if available."""
+  return shutil.which("lua5.1") or shutil.which("lua") or shutil.which("luajit")
 
 
 def generate_fuzz_case(index: int, seed: int) -> FuzzCase:
@@ -344,7 +356,7 @@ def generate_fuzz_case(index: int, seed: int) -> FuzzCase:
   # across every feature family so even small batches hit all subsystems.
   forced = _FEATURE_GENERATORS[index % len(_FEATURE_GENERATORS)]
   others = [g for g in _FEATURE_GENERATORS if g[0] != forced[0]]
-  k_extra = rng.randint(3, len(others))
+  k_extra = rng.randint(3, min(6, len(others)))
   picked = [forced, *rng.sample(others, k_extra)]
   rng.shuffle(picked)
 
@@ -371,7 +383,7 @@ def generate_fuzz_case(index: int, seed: int) -> FuzzCase:
     body_lines.append(f"  checksum = checksum + {var_name} * {weight};")
   body_lines.append("  return checksum;")
 
-  sections = [_PREAMBLE, *helpers]
+  sections = [_PREAMBLE, EXTENDED_PREAMBLE, *helpers]
   test_fn = (
     f"@test\nfunc test_fuzz_{index}(): int {{\n" + "\n".join(body_lines) + "\n}"
   )
@@ -419,20 +431,73 @@ def run_python_case(case: FuzzCase) -> int:
     return val
 
 
+def run_lua_case(case: FuzzCase, lua_bin: str) -> int:
+  """Transpiles *case* to Lua and executes `@test test_fuzz_<index>`."""
+  fn_name = f"test_fuzz_{case.index}"
+  with tempfile.TemporaryDirectory(prefix="sapphire_fuzz_lua_") as tmpdir:
+    tmp_path = Path(tmpdir)
+    sp_path = tmp_path / "fuzz_case.sp"
+    lua_path = tmp_path / "fuzz_case.lua"
+    sp_path.write_text(case.source, encoding="utf-8")
+    transpile_file(
+      str(sp_path),
+      str(lua_path),
+      target="lua",
+      test_mode=True,
+      quiet=True,
+      sourcemap=False,
+    )
+    driver = (
+      f"local m = dofile({json.dumps(str(lua_path))})\n"
+      f"local fn = (type(m) == 'table' and m[{json.dumps(fn_name)}]) "
+      f"or _G[{json.dumps(fn_name)}]\n"
+      "print(string.format('%.0f', fn()))\n"
+    )
+    driver_path = tmp_path / "driver.lua"
+    driver_path.write_text(driver, encoding="utf-8")
+    proc = subprocess.run(
+      [lua_bin, str(driver_path)], capture_output=True, text=True
+    )
+    if proc.returncode != 0:
+      raise RuntimeError(
+        f"Lua execution failed (rc={proc.returncode}): {proc.stderr}"
+      )
+    text = proc.stdout.strip()
+    try:
+      return int(text)
+    except ValueError as exc:
+      raise RuntimeError(f"Expected int from Lua, got {text!r}") from exc
+
+
 def run_fuzz_case(
   case: FuzzCase,
   native_bin: str,
   *,
   opt_levels: tuple[str, ...],
   asan: bool,
+  lua_bin: str | None = None,
 ) -> FuzzResult:
-  """Executes *case* on Python and Native backends and verifies parity."""
+  """Executes *case* on Python, optional Lua, and Native and checks parity."""
   fn_name = f"test_fuzz_{case.index}"
   env_overrides = (
     {"SAPPHIRE_NATIVE_SANITIZERS": "address,undefined"} if asan else None
   )
   try:
     py_val = run_python_case(case)
+    lua_val: int | None = None
+    if lua_bin is not None:
+      lua_val = run_lua_case(case, lua_bin)
+      if lua_val != py_val:
+        return FuzzResult(
+          case=case,
+          python_value=py_val,
+          native_values={},
+          lua_value=lua_val,
+          error=(
+            f"Mismatch on case {case.index} (seed={case.seed}, lua): "
+            f"Python={py_val} vs Lua={lua_val}"
+          ),
+        )
     mir_json = dumps_mir_json(lower_source(case.source))
     native_vals: dict[str, int] = {}
     for opt in opt_levels:
@@ -445,6 +510,7 @@ def run_fuzz_case(
           case=case,
           python_value=py_val,
           native_values=native_vals,
+          lua_value=lua_val,
           error=f"Native -O{opt} missing int result for {fn_name}: {results!r}",
         )
       native_vals[opt] = nat_val
@@ -453,12 +519,18 @@ def run_fuzz_case(
           case=case,
           python_value=py_val,
           native_values=native_vals,
+          lua_value=lua_val,
           error=(
             f"Mismatch on case {case.index} (seed={case.seed}, -O{opt}): "
             f"Python={py_val} vs Native={nat_val}"
           ),
         )
-    return FuzzResult(case=case, python_value=py_val, native_values=native_vals)
+    return FuzzResult(
+      case=case,
+      python_value=py_val,
+      native_values=native_vals,
+      lua_value=lua_val,
+    )
   except Exception as exc:
     return FuzzResult(
       case=case,
@@ -476,20 +548,29 @@ def run_fuzz_batch(
   asan: bool,
   jobs: int,
   native_bin: str | None = None,
+  check_lua: bool = True,
 ) -> list[FuzzResult]:
   """Runs *cases* deterministic differential-fuzz cases in parallel."""
   resolved_bin = native_bin or resolve_native_binary(repo_root=_REPO_ROOT)
+  lua_bin = _find_lua_binary() if check_lua else None
   fuzz_cases = [generate_fuzz_case(i, seed + i * 7919) for i in range(cases)]
   workers = max(1, min(jobs, len(fuzz_cases)))
   if workers == 1:
     return [
-      run_fuzz_case(c, resolved_bin, opt_levels=opt_levels, asan=asan)
+      run_fuzz_case(
+        c, resolved_bin, opt_levels=opt_levels, asan=asan, lua_bin=lua_bin
+      )
       for c in fuzz_cases
     ]
   with ThreadPoolExecutor(max_workers=workers) as pool:
     futs: list[Future[FuzzResult]] = [
       pool.submit(
-        run_fuzz_case, c, resolved_bin, opt_levels=opt_levels, asan=asan
+        run_fuzz_case,
+        c,
+        resolved_bin,
+        opt_levels=opt_levels,
+        asan=asan,
+        lua_bin=lua_bin,
       )
       for c in fuzz_cases
     ]
@@ -498,7 +579,7 @@ def run_fuzz_batch(
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
   parser = argparse.ArgumentParser(
-    description="Grammar-guided Python vs. Native differential fuzzer."
+    description="Grammar-guided Python vs. Lua vs. Native differential fuzzer."
   )
   parser.add_argument(
     "--cases", type=int, default=50, help="Number of fuzz cases to execute."
@@ -516,6 +597,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     "--asan",
     action="store_true",
     help="Enable AddressSanitizer + UBSan on native binaries.",
+  )
+  parser.add_argument(
+    "--no-lua",
+    action="store_true",
+    help="Skip Lua 5.1 differential verification.",
   )
   parser.add_argument(
     "--jobs",
@@ -537,6 +623,7 @@ def main(argv: list[str] | None = None) -> int:
     opt_levels=opt_levels,
     asan=args.asan,
     jobs=jobs,
+    check_lua=not args.no_lua,
   )
   failures = [r for r in results if r.error is not None]
   if failures:
@@ -552,10 +639,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     return 1
   asan_tag = " + ASan/UBSan" if args.asan else ""
+  lua_tag = " + Lua" if not args.no_lua and _find_lua_binary() else ""
   opts_tag = ",".join(f"-O{o}" for o in opt_levels)
   print(
     f"OK: Differential fuzzer passed {len(results)}/{len(results)} cases "
-    f"(seed={args.seed}, {opts_tag}{asan_tag})."
+    f"(seed={args.seed}, {opts_tag}{lua_tag}{asan_tag})."
   )
   return 0
 

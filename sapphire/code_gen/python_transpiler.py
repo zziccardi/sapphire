@@ -1065,8 +1065,8 @@ class PythonTranspiler(
     if all_parents_local:
       if flat_fields:
         cmps = " and ".join(
-          f"self.{self._mangle_name(f.name)} == "
-          f"other.{self._mangle_name(f.name)}"
+          f"_sapphire_eq(self.{self._mangle_name(f.name)}, "
+          f"other.{self._mangle_name(f.name)})"
           for f in flat_fields
         )
         ret_expr = f"({cmps})"

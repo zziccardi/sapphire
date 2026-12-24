@@ -43,7 +43,25 @@ impl FunctionCodegen<'_> {
         match mir_type {
             MirType::Int => Ok(self.emit_int_binary_op(bin_op, lhs, rhs)),
             MirType::Float => Ok(self.emit_float_binary_op(bin_op, lhs, rhs)),
-            MirType::Enum { .. } => {
+            MirType::Enum { def_id } => {
+                let is_str = crate::emitter::is_string_backed_enum(self.program, *def_id)?;
+                if is_str {
+                    let eq_val = self.next_temp("secmp");
+                    self.emit_line(format_args!(
+                        "  {eq_val} = call i1 @sp_string_eq(ptr {lhs}, ptr {rhs})"
+                    ));
+                    return match bin_op {
+                        BinOp::Eq => Ok(eq_val),
+                        BinOp::Ne => {
+                            let ne_val = self.next_temp("senecmp");
+                            self.emit_line(format_args!("  {ne_val} = xor i1 {eq_val}, true"));
+                            Ok(ne_val)
+                        }
+                        other => Err(LlvmCodegenError::UnsupportedConstruct(format!(
+                            "Unsupported string-enum binary op {other:?}"
+                        ))),
+                    };
+                }
                 let result = self.next_temp("ecmp");
                 let predicate = match bin_op {
                     BinOp::Eq => "eq",
@@ -193,21 +211,41 @@ impl FunctionCodegen<'_> {
         result
     }
 
+    fn require_int_backed_enum(&self, def_id: u32, context: &str) -> Result<(), LlvmCodegenError> {
+        if crate::emitter::is_string_backed_enum(self.program, def_id)? {
+            return Err(LlvmCodegenError::UnsupportedConstruct(context.to_string()));
+        }
+        Ok(())
+    }
+
     pub(super) fn emit_cast(
         &mut self,
         value: &str,
         source_type_id: TypeId,
         target_type_id: TypeId,
     ) -> Result<String, LlvmCodegenError> {
-        let source_type = self.mir_type(source_type_id)?;
-        let target_type = self.mir_type(target_type_id)?;
+        let source_type = self.mir_type(source_type_id)?.clone();
+        let target_type = self.mir_type(target_type_id)?.clone();
         match (source_type, target_type) {
-            (MirType::Int | MirType::Enum { .. }, MirType::Int)
+            (MirType::Enum { def_id }, MirType::Int) => {
+                self.require_int_backed_enum(def_id, "Cannot cast string-backed enum to int")?;
+                Ok(value.to_string())
+            }
+            (MirType::Int, MirType::Enum { def_id }) => {
+                self.require_int_backed_enum(def_id, "Cannot cast int to string-backed enum")?;
+                Ok(value.to_string())
+            }
+            (MirType::Int, MirType::Int)
             | (MirType::Float, MirType::Float)
             | (MirType::Bool, MirType::Bool)
-            | (MirType::Int, MirType::Enum { .. })
             | (MirType::String, MirType::String) => Ok(value.to_string()),
-            (MirType::Int | MirType::Enum { .. }, MirType::Float) => {
+            (MirType::Enum { def_id }, MirType::Float) => {
+                self.require_int_backed_enum(def_id, "Cannot cast string-backed enum to float")?;
+                let result = self.next_temp("itof");
+                self.emit_line(format_args!("  {result} = sitofp i64 {value} to double"));
+                Ok(result)
+            }
+            (MirType::Int, MirType::Float) => {
                 let result = self.next_temp("itof");
                 self.emit_line(format_args!("  {result} = sitofp i64 {value} to double"));
                 Ok(result)
@@ -225,7 +263,7 @@ impl FunctionCodegen<'_> {
             }
             (MirType::Enum { def_id }, MirType::String) => {
                 let result = self.next_temp("etos");
-                if crate::emitter::is_string_backed_enum(self.program, *def_id)? {
+                if crate::emitter::is_string_backed_enum(self.program, def_id)? {
                     self.emit_line(format_args!(
                         "  {result} = call ptr @sp_string_retain(ptr {value})"
                     ));

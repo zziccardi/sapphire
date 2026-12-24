@@ -148,6 +148,7 @@ def _compile_and_run_native_sample(
     env = os.environ.copy()
     if asan:
       env["SAPPHIRE_NATIVE_SANITIZERS"] = "address,undefined"
+      env.setdefault("UBSAN_OPTIONS", "halt_on_error=1:print_stacktrace=1")
     cmd = [
       str(native_bin),
       "build",
@@ -173,6 +174,8 @@ def _compile_and_run_native_sample(
         f"{build.stderr.strip()}{extra}",
       )
 
+    # Match Python and Lua sample execution CWD so samples reading repo-relative
+    # fixtures (e.g. narrative_engine/cli.sp) resolve identically.
     run = subprocess.run(
       [str(out_bin)],
       cwd=repo_root,
@@ -182,6 +185,19 @@ def _compile_and_run_native_sample(
       timeout=60,
     )
     return run, None
+
+
+def _has_sanitizer_error(stderr: str) -> bool:
+  """Returns True if sanitizer diagnostics appear on *stderr*."""
+  return any(
+    marker in stderr
+    for marker in (
+      "runtime error:",
+      "ERROR: AddressSanitizer",
+      "ERROR: LeakSanitizer",
+      "UndefinedBehaviorSanitizer",
+    )
+  )
 
 
 def _check_one_sample(
@@ -236,6 +252,12 @@ def _check_one_sample(
       failures.append(
         f"{spec.rel_path} (-O{opt}): expected native rc="
         f"{spec.expected_native_rc}, got {run.returncode}: {run.stderr}"
+      )
+      continue
+    # Fail even on exit-0 runs if UBSan/ASan/LSan emitted diagnostics.
+    if asan and _has_sanitizer_error(run.stderr):
+      failures.append(
+        f"{spec.rel_path} (-O{opt}): sanitizer error: {run.stderr.strip()}"
       )
       continue
     nat_norm = normalize_sample_stdout(run.stdout)

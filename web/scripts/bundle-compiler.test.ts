@@ -16,6 +16,7 @@ describe('Pyodide compiler bundle', () => {
     expect(bundle.files['sapphire/code_gen/llvm_transpiler.py']).toBeUndefined();
     expect(bundle.files['sapphire/semantics/type_checker_basics_test.py']).toBeUndefined();
     expect(Object.keys(bundle.files).some((k) => k.startsWith('sapphire/lsp/'))).toBe(false);
+    expect(Object.keys(bundle.files).some((k) => k.startsWith('sapphire/mir/'))).toBe(false);
   });
 
   it('includes stdlib (.py/.sp) and love2d (.sp) library modules', () => {

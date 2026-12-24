@@ -943,9 +943,16 @@ def run_tests(
   # Pre-build the native Rust toolchain once before spawning worker processes
   # so parallel workers never race on `cargo build` lockfiles.
   if target.lower() in ("native", "llvm") and len(candidate_files) > 1:
-    from sapphire.cli.native_target import resolve_native_toolchain
+    from sapphire.cli.native_target import prebuild_native_toolchain_for_tests
 
-    resolve_native_toolchain(release=release)
+    prebuild_rc = prebuild_native_toolchain_for_tests(
+      target=target,
+      release=release,
+      json_output=json_output,
+      start_time=start_time,
+    )
+    if prebuild_rc is not None:
+      return prebuild_rc
 
   if worker_count > 1 and len(candidate_files) > 1:
     tasks = [

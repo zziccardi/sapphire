@@ -135,6 +135,13 @@ pipenv run sapphire samples/overview.sp -t lua
   the repository root (`~/.local/share/virtualenvs`, never `.venv`) so
   `sapphire test` workspace scans do not traverse installed packages, and key
   virtualenv caches on OS, exact Python version, and `Pipfile` + `Pipfile.lock`.
+  Keep workflow supply chains hardened: pin GitHub Actions to 40-char commit
+  SHAs, verify external download checksums (e.g., ANTLR JAR SHA-256) and pin
+  CI CLI tool versions without `--skip-lock` fallbacks, pass untrusted GitHub
+  context values (such as `github.base_ref`) via `env:` instead of inline
+  `${{ ... }}` in `run:` scripts, scope elevated permissions (`pages: write`,
+  `id-token: write`) to deploy jobs only, and keep `rust-miri` and
+  `native-sanitizers` (ASan+UBSan) blocking.
 * **Python/Rust coexistence**: Do not assume the Python compiler/transpiler
   pipeline will be retired; keep docs and plans neutral on long-term
   coexistence.

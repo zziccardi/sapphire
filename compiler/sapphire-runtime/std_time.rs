@@ -21,6 +21,9 @@ pub extern "C" fn sp_time_sleep(seconds: f64) {
         panic_with_str("time.sleep: duration must be a finite number");
     }
     if seconds > 0.0 {
-        thread::sleep(Duration::from_secs_f64(seconds));
+        let Ok(duration) = Duration::try_from_secs_f64(seconds) else {
+            panic_with_str("time.sleep: duration out of range");
+        };
+        thread::sleep(duration);
     }
 }
