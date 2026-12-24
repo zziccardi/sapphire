@@ -36,18 +36,33 @@ pub struct TextLlvmEmitter {
     pub emit_test_harness: bool,
 }
 
+fn sanitize_header_text(raw: &str) -> String {
+    let mut sanitized = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\r' | '\n' | '\0' => sanitized.push(' '),
+            '\\' | '"' => sanitized.push('_'),
+            ch if ch.is_control() => sanitized.push(' '),
+            other => sanitized.push(other),
+        }
+    }
+    sanitized
+}
+
 impl IrEmitter for TextLlvmEmitter {
     fn emit_module(
         &self,
         program: &MirProgram,
         module_name: &str,
     ) -> Result<String, LlvmCodegenError> {
+        let safe_module_name = sanitize_header_text(module_name);
+        let safe_schema_version = sanitize_header_text(&program.schema_version);
         let mut header = format!(
-            "; ModuleID = \"{module_name}\"\n; sapphire_mir_version = \"{}\"\n",
-            program.schema_version
+            "; ModuleID = \"{safe_module_name}\"\n; sapphire_mir_version = \"{safe_schema_version}\"\n",
         );
         if let Some(triple) = &self.target_triple {
-            let _ = writeln!(header, "target triple = \"{triple}\"");
+            let safe_triple = sanitize_header_text(triple);
+            let _ = writeln!(header, "target triple = \"{safe_triple}\"");
         }
         header.push('\n');
 

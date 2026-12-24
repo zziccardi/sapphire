@@ -523,12 +523,48 @@ def _check_fixture_result(
   return failures, total
 
 
+def _run_python_fixture_oracle(
+  sp_path: Path, test_names: list[str]
+) -> dict[str, Any]:
+  """Executes `@test` functions via the Python backend as a live oracle."""
+  import json
+
+  from sapphire.cli.sapphire import transpile_file
+
+  with tempfile.TemporaryDirectory(prefix="sapphire_diff_oracle_") as tmpdir:
+    py_path = Path(tmpdir) / f"{sp_path.stem}.py"
+    transpile_file(
+      str(sp_path), str(py_path), target="python", test_mode=True, quiet=True
+    )
+    runner = (
+      "import importlib.util, json, sys; "
+      "spec = importlib.util.spec_from_file_location('diff_mod', sys.argv[1]); "
+      "mod = importlib.util.module_from_spec(spec); "
+      "spec.loader.exec_module(mod); "
+      "names = json.loads(sys.argv[2]); "
+      "print(json.dumps({n: getattr(mod, n)() for n in names}))"
+    )
+    proc = subprocess.run(
+      [sys.executable, "-c", runner, str(py_path), json.dumps(test_names)],
+      capture_output=True,
+      text=True,
+      cwd=tmpdir,
+      timeout=60,
+    )
+    if proc.returncode != 0:
+      raise RuntimeError(
+        f"Python oracle failed for {sp_path.name}: {proc.stderr.strip()}"
+      )
+    return json.loads(proc.stdout)
+
+
 def _prepare_e2e_fixtures(
   fixtures: list[tuple[str, set[str] | None]],
   e2e_dir: Path,
 ) -> tuple[list[tuple[str, list[str], dict[str, Any] | None, str]], list[str]]:
   """Lowers each `.sp` fixture once on the main thread (shared import cache)."""
   from sapphire.mir import lower_file
+  from sapphire.mir.schema import TestFunc
   from testing.e2e._expectations import EXPECTATIONS
 
   prepared: list[tuple[str, list[str], dict[str, Any] | None, str]] = []
@@ -549,6 +585,19 @@ def _prepare_e2e_fixtures(
       target_names = sorted(only_funcs) if only_funcs is not None else []
     try:
       program = lower_file(str(sp_path), only_functions=only_funcs)
+      if expected_map is None:
+        discovered = [
+          fn.name
+          for fn in program.functions
+          if isinstance(fn.kind, TestFunc) and not fn.params
+        ]
+        target_names = (
+          [n for n in discovered if only_funcs is None or n in only_funcs]
+          if discovered
+          else target_names
+        )
+        if target_names:
+          expected_map = _run_python_fixture_oracle(sp_path, target_names)
       prepared.append(
         (base_name, target_names, expected_map, dumps_mir_json(program))
       )

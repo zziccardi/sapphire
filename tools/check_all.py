@@ -60,7 +60,7 @@ def _build_rust_steps(root_path: Path, repo_root: str) -> list[CheckStep]:
       repo_root,
     ),
     CheckStep(
-      "Rust runtime staticlib (cargo build -p sapphire-runtime)",
+      "Rust native toolchain (sapphire-runtime + sapphire-native)",
       [
         cargo,
         "build",
@@ -68,6 +68,8 @@ def _build_rust_steps(root_path: Path, repo_root: str) -> list[CheckStep]:
         manifest_arg,
         "-p",
         "sapphire-runtime",
+        "-p",
+        "sapphire-native",
       ],
       repo_root,
     ),

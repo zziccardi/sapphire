@@ -314,7 +314,13 @@ pub(crate) fn emit_test_harness(
         "  %_end = call i32 (ptr, ...) @printf(ptr {})",
         formats.close_brace
     );
-    out.push_str("  ret i32 0\n");
+    // Exit non-zero when an explicit `argv[1]` filter matched zero `@test`
+    // functions so callers never mistake an unexecuted filter for a pass.
+    out.push_str("  %_final_cnt = load i32, ptr %count_slot\n");
+    out.push_str("  %_zero_matched = icmp eq i32 %_final_cnt, 0\n");
+    out.push_str("  %_filter_miss = and i1 %has_filter, %_zero_matched\n");
+    out.push_str("  %_exit_code = zext i1 %_filter_miss to i32\n");
+    out.push_str("  ret i32 %_exit_code\n");
     out.push_str("}\n");
     Ok(())
 }

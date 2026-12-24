@@ -12,14 +12,38 @@
 
 use std::env;
 use std::fmt;
-use std::fs;
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sapphire_llvm::{IrEmitter, LlvmCodegenError, TextLlvmEmitter};
 use sapphire_mir::{print_mir, MirProgram, MirVerificationError};
 use sapphire_mir_passes::{PassManager, VerifyPass};
+
+/// Maximum accepted MIR JSON input size (128 MiB) to guard against out-of-memory exhaustion.
+const MAX_MIR_INPUT_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Allowed sanitizer names for `SAPPHIRE_NATIVE_SANITIZERS`.
+const ALLOWED_SANITIZERS: &[&str] = &[
+    "address",
+    "bounds",
+    "float-divide-by-zero",
+    "integer",
+    "leak",
+    "memory",
+    "nullability",
+    "signed-integer-overflow",
+    "thread",
+    "undefined",
+    "vptr",
+];
+
+static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Structured errors returned by `sapphire-native` subcommands.
 #[derive(Debug)]
@@ -86,10 +110,12 @@ impl From<LlvmCodegenError> for CliError {
 
 /// RAII guard that removes a temporary file on scope exit (including early `?`
 /// returns and panics).
+#[cfg(test)]
 struct TempFileGuard {
     path: PathBuf,
 }
 
+#[cfg(test)]
 impl TempFileGuard {
     const fn new(path: PathBuf) -> Self {
         Self { path }
@@ -100,10 +126,124 @@ impl TempFileGuard {
     }
 }
 
+#[cfg(test)]
 impl Drop for TempFileGuard {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
     }
+}
+
+/// RAII guard for a private temporary directory and its contained `.ll` file.
+struct PrivateTempLlGuard {
+    dir_path: PathBuf,
+    ll_path: PathBuf,
+}
+
+impl PrivateTempLlGuard {
+    fn create(ir: &str) -> Result<Self, CliError> {
+        let base_temp = env::temp_dir();
+        let pid = std::process::id();
+        for _ in 0..64 {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |duration| duration.as_nanos());
+            let seq = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir_path = base_temp.join(format!("sapphire_native_{pid}_{nanos}_{seq}"));
+            let mut dir_builder = DirBuilder::new();
+            #[cfg(unix)]
+            dir_builder.mode(0o700);
+            match dir_builder.create(&dir_path) {
+                Ok(()) => {
+                    let ll_path = dir_path.join("module.ll");
+                    let mut open_opts = OpenOptions::new();
+                    open_opts.write(true).create_new(true);
+                    #[cfg(unix)]
+                    open_opts.mode(0o600);
+                    let mut file = open_opts.open(&ll_path).map_err(|source| {
+                        let _ = fs::remove_dir_all(&dir_path);
+                        CliError::Io {
+                            action: "create temporary LLVM IR",
+                            path: ll_path.display().to_string(),
+                            source,
+                        }
+                    })?;
+                    if let Err(source) = file.write_all(ir.as_bytes()) {
+                        let _ = fs::remove_dir_all(&dir_path);
+                        return Err(CliError::Io {
+                            action: "write temporary LLVM IR",
+                            path: ll_path.display().to_string(),
+                            source,
+                        });
+                    }
+                    return Ok(Self { dir_path, ll_path });
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(source) => {
+                    return Err(CliError::Io {
+                        action: "create temporary directory",
+                        path: dir_path.display().to_string(),
+                        source,
+                    });
+                }
+            }
+        }
+        Err(CliError::Usage(
+            "failed to allocate a unique temporary directory for LLVM IR".into(),
+        ))
+    }
+
+    fn ll_path(&self) -> &Path {
+        &self.ll_path
+    }
+}
+
+impl Drop for PrivateTempLlGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir_path);
+    }
+}
+
+/// Validates a path argument destined for `clang` against flag (`-`) and
+/// response-file (`@`) injection.
+fn validate_clang_path_value(flag: &str, value: &str) -> Result<(), CliError> {
+    if value.is_empty() || value.starts_with('-') || value.starts_with('@') || value.contains('\0')
+    {
+        return Err(CliError::Usage(format!(
+            "invalid {flag} path '{value}': must not be empty or start with '-' or '@'"
+        )));
+    }
+    Ok(())
+}
+
+/// Validates comma-separated sanitizer tokens against `ALLOWED_SANITIZERS`.
+fn validate_sanitizers(raw: &str) -> Result<String, CliError> {
+    let mut validated = Vec::new();
+    for token in raw.split(',') {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !ALLOWED_SANITIZERS.contains(&trimmed) {
+            return Err(CliError::Usage(format!(
+                "unsupported sanitizer '{trimmed}' in SAPPHIRE_NATIVE_SANITIZERS"
+            )));
+        }
+        validated.push(trimmed);
+    }
+    Ok(validated.join(","))
+}
+
+/// Normalizes a filesystem path before passing it to `clang` so relative paths
+/// can never be interpreted as flags or `@responsefile` directives.
+fn safe_clang_path_arg(path: &Path) -> Result<PathBuf, CliError> {
+    let raw = path.to_string_lossy();
+    if raw.is_empty() || raw.contains('\0') {
+        return Err(CliError::Usage("empty or NUL path passed to clang".into()));
+    }
+    if path.is_relative() && (raw.starts_with('-') || raw.starts_with('@')) {
+        return Ok(Path::new(".").join(path));
+    }
+    Ok(path.to_path_buf())
 }
 
 /// Parsed CLI options for the `build` subcommand.
@@ -132,6 +272,7 @@ impl BuildArgs {
                     let value = args
                         .get(index)
                         .ok_or_else(|| CliError::Usage("missing value after -o/--output".into()))?;
+                    validate_clang_path_value("-o/--output", value)?;
                     output_path = Some(value.clone());
                 }
                 "--emit-ll" => {
@@ -139,6 +280,7 @@ impl BuildArgs {
                     let value = args
                         .get(index)
                         .ok_or_else(|| CliError::Usage("missing value after --emit-ll".into()))?;
+                    validate_clang_path_value("--emit-ll", value)?;
                     emit_ll_path = Some(value.clone());
                 }
                 "--opt" => {
@@ -194,12 +336,26 @@ impl BuildArgs {
     }
 }
 
-fn load_and_verify(path: &str) -> Result<MirProgram, CliError> {
-    let raw = fs::read_to_string(path).map_err(|source| CliError::Io {
-        action: "read",
+fn read_mir_input(path: &str) -> Result<String, CliError> {
+    let metadata = fs::metadata(path).map_err(|source| CliError::Io {
+        action: "stat",
         path: path.to_string(),
         source,
     })?;
+    if metadata.len() > MAX_MIR_INPUT_BYTES {
+        return Err(CliError::Usage(format!(
+            "MIR input '{path}' exceeds maximum allowed size of {MAX_MIR_INPUT_BYTES} bytes"
+        )));
+    }
+    fs::read_to_string(path).map_err(|source| CliError::Io {
+        action: "read",
+        path: path.to_string(),
+        source,
+    })
+}
+
+fn load_and_verify(path: &str) -> Result<MirProgram, CliError> {
+    let raw = read_mir_input(path)?;
     let mut program: MirProgram = serde_json::from_str(&raw).map_err(|source| CliError::Json {
         action: "parse",
         source,
@@ -211,11 +367,7 @@ fn load_and_verify(path: &str) -> Result<MirProgram, CliError> {
 }
 
 fn load_and_elaborate(path: &str) -> Result<MirProgram, CliError> {
-    let raw = fs::read_to_string(path).map_err(|source| CliError::Io {
-        action: "read",
-        path: path.to_string(),
-        source,
-    })?;
+    let raw = read_mir_input(path)?;
     let mut program: MirProgram = serde_json::from_str(&raw).map_err(|source| CliError::Json {
         action: "parse",
         source,
@@ -249,33 +401,29 @@ fn run_emit_ll(args: &[String]) -> Result<String, CliError> {
     Ok(emitter.emit_module(&program, &path)?)
 }
 
-fn make_temp_ll_path() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_nanos());
-    let pid = std::process::id();
-    env::temp_dir().join(format!("sapphire_native_{pid}_{nanos}.ll"))
-}
-
-fn resolve_runtime_staticlib() -> Option<PathBuf> {
+fn resolve_runtime_staticlib() -> Result<PathBuf, CliError> {
     if let Ok(override_path) = env::var("SAPPHIRE_RUNTIME_LIB") {
-        let candidate = PathBuf::from(override_path.trim());
-        if candidate.is_file() {
-            return Some(candidate);
+        let trimmed = override_path.trim();
+        if !trimmed.is_empty() {
+            validate_clang_path_value("SAPPHIRE_RUNTIME_LIB", trimmed)?;
+            let candidate = PathBuf::from(trimmed);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
         }
     }
-    let exe_path = env::current_exe().ok()?;
-    let exe_dir = exe_path.parent()?;
+    let exe_path = env::current_exe().map_err(|_| CliError::MissingRuntime)?;
+    let exe_dir = exe_path.parent().ok_or(CliError::MissingRuntime)?;
     // Search upward from the executable directory so `target/<profile>/`,
     // `target/<profile>/deps/`, and Cargo's `target/<profile>/build/.../out/`
     // test binaries all locate `libsapphire_runtime.a`.
     for dir in exe_dir.ancestors().take(6) {
         let candidate = dir.join("libsapphire_runtime.a");
         if candidate.is_file() {
-            return Some(candidate);
+            return Ok(candidate);
         }
     }
-    None
+    Err(CliError::MissingRuntime)
 }
 
 fn invoke_clang(ll_path: &Path, output_path: &str, opt_level: &str) -> Result<(), CliError> {
@@ -289,18 +437,23 @@ fn invoke_clang(ll_path: &Path, output_path: &str, opt_level: &str) -> Result<()
         .arg(format!("-O{opt_level}"))
         .arg("-Wno-override-module");
     if let Ok(sanitizers) = env::var("SAPPHIRE_NATIVE_SANITIZERS") {
-        let trimmed = sanitizers.trim();
-        if !trimmed.is_empty() {
+        let validated = validate_sanitizers(&sanitizers)?;
+        if !validated.is_empty() {
             command
-                .arg(format!("-fsanitize={trimmed}"))
+                .arg(format!("-fsanitize={validated}"))
+                .arg("-fno-sanitize-recover=all")
                 .arg("-fno-omit-frame-pointer");
         }
     }
-    let runtime_lib = resolve_runtime_staticlib().ok_or(CliError::MissingRuntime)?;
-    command.arg(ll_path).arg(runtime_lib);
+    let runtime_lib = resolve_runtime_staticlib()?;
+    let safe_ll = safe_clang_path_arg(ll_path)?;
+    let safe_rt = safe_clang_path_arg(&runtime_lib)?;
+    validate_clang_path_value("-o/--output", output_path)?;
+    let safe_out = safe_clang_path_arg(Path::new(output_path))?;
+    command.arg(safe_ll).arg(safe_rt);
     let output = command
         .arg("-o")
-        .arg(output_path)
+        .arg(safe_out)
         .arg("-lm")
         .arg("-lpthread")
         .arg("-ldl")
@@ -324,23 +477,22 @@ fn run_build(args: &[String]) -> Result<String, CliError> {
     };
     let ir = emitter.emit_module(&program, &build_args.input_path)?;
 
-    let temp_guard = if build_args.emit_ll_path.is_none() {
-        Some(TempFileGuard::new(make_temp_ll_path()))
+    if let Some(explicit_path) = &build_args.emit_ll_path {
+        let ll_path = PathBuf::from(explicit_path);
+        fs::write(&ll_path, &ir).map_err(|source| CliError::Io {
+            action: "write LLVM IR",
+            path: ll_path.display().to_string(),
+            source,
+        })?;
+        invoke_clang(&ll_path, &build_args.output_path, &build_args.opt_level)?;
     } else {
-        None
-    };
-    let ll_path = match (&build_args.emit_ll_path, &temp_guard) {
-        (Some(explicit_path), _) => PathBuf::from(explicit_path),
-        (None, Some(guard)) => guard.path().to_path_buf(),
-        (None, None) => unreachable!(),
-    };
-
-    fs::write(&ll_path, &ir).map_err(|source| CliError::Io {
-        action: "write LLVM IR",
-        path: ll_path.display().to_string(),
-        source,
-    })?;
-    invoke_clang(&ll_path, &build_args.output_path, &build_args.opt_level)?;
+        let temp_guard = PrivateTempLlGuard::create(&ir)?;
+        invoke_clang(
+            temp_guard.ll_path(),
+            &build_args.output_path,
+            &build_args.opt_level,
+        )?;
+    }
     Ok(String::new())
 }
 

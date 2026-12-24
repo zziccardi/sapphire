@@ -106,6 +106,40 @@ def resolve_native_toolchain(
   return native_bin, runtime_lib
 
 
+def prebuild_native_toolchain_for_tests(
+  *,
+  target: str,
+  release: bool,
+  json_output: bool,
+  start_time: float,
+) -> int | None:
+  """Pre-builds the native toolchain for `sapphire test`."""
+  import json
+
+  try:
+    resolve_native_toolchain(release=release)
+  except SapphireError as err:
+    if json_output:
+      print(
+        json.dumps(
+          {
+            "ok": False,
+            "target": target,
+            "passed": 0,
+            "failed": 1,
+            "duration_sec": round(time.time() - start_time, 4),
+            "tests": [],
+            "errors": [{"file": "<toolchain>", "message": str(err)}],
+          },
+          indent=2,
+        )
+      )
+    else:
+      print(f"Error: {err}", file=sys.stderr)
+    return 1
+  return None
+
+
 def compile_native_file(
   source_file: str,
   output_file: str | None = None,
@@ -240,11 +274,13 @@ def _run_native_dev_watcher(
   """Watches `.sp` files and recompiles/re-executes a native binary on edit."""
   from sapphire.cli.sapphire import _collect_sp_watch_files
 
-  print(f"\n[Sapphire Dev Mode] Starting native binary: {out_path}")
+  resolved_out = str(Path(out_path).resolve())
+  staged_out = f"{resolved_out}.next"
+  print(f"\n[Sapphire Dev Mode] Starting native binary: {resolved_out}")
   print(
     "[Sapphire Dev Mode] Watching for file changes... (Press Ctrl+C to stop)"
   )
-  proc = subprocess.Popen([out_path])
+  proc = subprocess.Popen([resolved_out])
   watch_files = _collect_sp_watch_files(source_file)
 
   try:
@@ -256,9 +292,11 @@ def _run_native_dev_watcher(
       watch_files = current
       print("\n[Sapphire Dev Mode] File change detected, recompiling...")
       try:
+        # Compile to a sibling path first so a compile error leaves the active
+        # binary intact and replacing it never fails with ETXTBSY.
         compile_native_file(
           source_file,
-          output_file=out_path,
+          output_file=staged_out,
           release=release,
           verbose=verbose,
         )
@@ -268,9 +306,13 @@ def _run_native_dev_watcher(
             proc.wait(timeout=1.0)
           except subprocess.TimeoutExpired:
             proc.kill()
+        if Path(staged_out).exists():
+          Path(staged_out).replace(resolved_out)
         print("\n--- Re-executing Native Sapphire Program ---")
-        proc = subprocess.Popen([out_path])
+        proc = subprocess.Popen([resolved_out])
       except Exception as err:
+        if Path(staged_out).exists():
+          Path(staged_out).unlink(missing_ok=True)
         print(
           f"[Sapphire Dev Mode Error] Compilation failed: {err}",
           file=sys.stderr,
@@ -320,14 +362,15 @@ def run_native_command(args: Any) -> None:
       print(f"Error: {err}", file=sys.stderr)
       sys.exit(1)
 
+    resolved_exe = str(Path(out_path).resolve())
     if verbose:
       print("\n--- Executing Native Sapphire Program ---")
     if dev_mode:
       _run_native_dev_watcher(
-        source_file, out_path, release=release, verbose=verbose
+        source_file, resolved_exe, release=release, verbose=verbose
       )
       return
-    result = subprocess.run([out_path])
+    result = subprocess.run([resolved_exe])
     sys.exit(result.returncode)
   finally:
     if tmp_dir_obj is not None:
@@ -393,6 +436,26 @@ def _collect_filtered_native_tests(
   return labels
 
 
+def _verify_native_test_stdout(stdout: str, label: str) -> str | None:
+  """Returns an error string if the test binary did not execute *label*."""
+  import json
+
+  text = stdout.strip()
+  # A test may print lines before the final JSON harness object; check the last
+  # non-empty line first, then fall back to the full stdout.
+  candidates = [text.splitlines()[-1]] if text else []
+  if text and text not in candidates:
+    candidates.append(text)
+  for candidate in candidates:
+    try:
+      parsed = json.loads(candidate)
+    except ValueError:
+      continue
+    if isinstance(parsed, dict) and label in parsed:
+      return None
+  return f"Native test harness did not execute '{label}' (stdout={text!r})"
+
+
 def _run_native_test_cases(
   bin_path: str,
   labels: list[str],
@@ -405,11 +468,18 @@ def _run_native_test_cases(
   passed = 0
   failed = 0
   errs: list[str] = []
-  # Execute each test in its own process so a failing `std.testing` panic does
-  # not abort sibling tests in the same file.
+  # Execute each test in its own process and isolated working directory so a
+  # failing `std.testing` panic or relative `std.fs` file never collides.
   for label in labels:
-    res = subprocess.run([bin_path, label], capture_output=True, text=True)
-    if res.returncode == 0:
+    res = subprocess.run(
+      [bin_path, label], capture_output=True, text=True, cwd=tmp_dir
+    )
+    missing_err = (
+      _verify_native_test_stdout(res.stdout, label)
+      if res.returncode == 0
+      else None
+    )
+    if res.returncode == 0 and missing_err is None:
       passed += 1
       print(f"[ PASS ] {label} ({base_name})")
       if records_out is not None:
@@ -424,7 +494,11 @@ def _run_native_test_cases(
     failed += 1
     stderr_lines = [
       ln.strip() for ln in (res.stderr or "").splitlines() if ln.strip()
-    ] or [f"Native test exited with code {res.returncode}"]
+    ]
+    if missing_err is not None:
+      stderr_lines.append(missing_err)
+    elif not stderr_lines:
+      stderr_lines = [f"Native test exited with code {res.returncode}"]
     print(f"[ FAIL ] {label} ({base_name})")
     for ln in stderr_lines:
       print(f"  {ln}")

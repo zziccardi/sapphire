@@ -554,6 +554,72 @@ class NativeTargetCliTest(unittest.TestCase):
         )
       dev_mock.assert_called_once()
 
+  def test_phase1_cli_security_and_harness_guards(self) -> None:
+    from sapphire.cli.native_target import _verify_native_test_stdout
+    from sapphire.cli.test_lua_harness import _escape_lua_string
+    from sapphire.common.errors import SapphireTranspileError
+
+    # 1. `_escape_lua_string` escapes newlines, CR, and NUL bytes.
+    escaped = _escape_lua_string('a\\b"c\nd\re\0f')
+    self.assertEqual(escaped, 'a/b\\"c\\nd\\re\\0f')
+
+    # 2. `_verify_native_test_stdout` rejects empty/unmatched JSON output.
+    self.assertIsNone(_verify_native_test_stdout('{"t1": 1}\n', "t1"))
+    self.assertIsNotNone(_verify_native_test_stdout("{}\n", "t1"))
+    self.assertIsNotNone(_verify_native_test_stdout("not json\n", "t1"))
+
+    # 3. `run_native_command` resolves bare relative `-o` before execution.
+    with tempfile.TemporaryDirectory() as tmp:
+      sp_file = Path(tmp) / "rel.sp"
+      sp_file.write_text("func main() {}\n", encoding="utf-8")
+      seen_cmds: list[list[str]] = []
+
+      def fake_run(cmd: list[str]) -> SimpleNamespace:
+        seen_cmds.append(cmd)
+        return SimpleNamespace(returncode=0)
+
+      with (
+        mock.patch(
+          "sapphire.cli.native_target.compile_native_file",
+          return_value="bare_bin_name",
+        ),
+        mock.patch(
+          "sapphire.cli.native_target.subprocess.run", side_effect=fake_run
+        ),
+        self.assertRaises(SystemExit) as exit_ctx,
+      ):
+        run_native_command(
+          SimpleNamespace(
+            source=str(sp_file),
+            output="bare_bin_name",
+            target="native",
+            release=False,
+            dev=False,
+            verbose=False,
+          )
+        )
+      self.assertEqual(exit_ctx.exception.code, 0)
+      self.assertEqual(seen_cmds, [[str(Path("bare_bin_name").resolve())]])
+
+      # 4. `run_tests --json` handles native toolchain failure cleanly.
+      sp1 = Path(tmp) / "f1_test.sp"
+      sp2 = Path(tmp) / "f2_test.sp"
+      sp1.write_text("@test func test_a(): int { return 1; }\n", encoding="utf-8")
+      sp2.write_text("@test func test_b(): int { return 2; }\n", encoding="utf-8")
+      out_buf = io.StringIO()
+      with (
+        mock.patch(
+          "sapphire.cli.native_target.resolve_native_toolchain",
+          side_effect=SapphireTranspileError("missing cargo"),
+        ),
+        contextlib.redirect_stdout(out_buf),
+      ):
+        rc = run_tests([str(sp1), str(sp2)], target="native", json_output=True)
+      self.assertEqual(rc, 1)
+      payload = json.loads(out_buf.getvalue())
+      self.assertFalse(payload["ok"])
+      self.assertIn("missing cargo", payload["errors"][0]["message"])
+
 
 if __name__ == "__main__":
   unittest.main()

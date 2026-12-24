@@ -121,7 +121,7 @@ class CheckAllTest(unittest.TestCase):
         self.assertIn("Rust format check (cargo fmt)", names)
         self.assertIn("Rust lint (cargo clippy)", names)
         self.assertIn(
-          "Rust runtime staticlib (cargo build -p sapphire-runtime)", names
+          "Rust native toolchain (sapphire-runtime + sapphire-native)", names
         )
         self.assertIn("Rust unit tests (cargo test)", names)
 
@@ -130,7 +130,7 @@ class CheckAllTest(unittest.TestCase):
         self.assertNotIn("Rust format check (cargo fmt)", skipped_names)
         self.assertNotIn("Rust lint (cargo clippy)", skipped_names)
         self.assertNotIn(
-          "Rust runtime staticlib (cargo build -p sapphire-runtime)",
+          "Rust native toolchain (sapphire-runtime + sapphire-native)",
           skipped_names,
         )
         self.assertNotIn("Rust unit tests (cargo test)", skipped_names)

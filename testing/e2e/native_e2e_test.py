@@ -338,9 +338,16 @@ def build_and_run_mir_json(
       build_cmd.extend(["--emit-ll", ll_path])
 
     env = None
+    sanitizers_active = bool(os.environ.get("SAPPHIRE_NATIVE_SANITIZERS"))
     if env_overrides:
       env = os.environ.copy()
       env.update(env_overrides)
+      if env.get("SAPPHIRE_NATIVE_SANITIZERS"):
+        sanitizers_active = True
+    if sanitizers_active:
+      if env is None:
+        env = os.environ.copy()
+      env.setdefault("UBSAN_OPTIONS", "halt_on_error=1:print_stacktrace=1")
 
     build_proc = subprocess.run(
       build_cmd,
@@ -366,11 +373,24 @@ def build_and_run_mir_json(
       capture_output=True,
       text=True,
       cwd=tmpdir,
+      env=env,
     )
     if run_proc.returncode != 0:
       raise AssertionError(
         f"Native test binary exited with {run_proc.returncode}:\n"
         f"{run_proc.stdout}\n{run_proc.stderr}"
+      )
+    if sanitizers_active and any(
+      marker in run_proc.stderr
+      for marker in (
+        "runtime error:",
+        "ERROR: AddressSanitizer",
+        "ERROR: LeakSanitizer",
+        "UndefinedBehaviorSanitizer",
+      )
+    ):
+      raise AssertionError(
+        f"Sanitizer reported errors during native execution:\n{run_proc.stderr}"
       )
     return json.loads(run_proc.stdout)
 
