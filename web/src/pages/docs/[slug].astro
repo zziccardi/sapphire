@@ -3,6 +3,7 @@ import BaseLayout from '../../layouts/BaseLayout.astro';
 import SearchBox from '../../components/SearchBox.astro';
 import { DOC_PAGES, stripInlineCode } from '../../data/docs';
 import { renderDocFile } from '../../lib/markdown';
+import { buildDocArticleSchema } from '../../lib/seo';
 import { withBase } from '../../lib/url';
 
 export function getStaticPaths() {
@@ -22,13 +23,19 @@ const nextDoc =
     ? DOC_PAGES[currentIndex + 1]
     : null;
 const hasMermaid = rendered.html.includes('class="mermaid"');
+const jsonLd = buildDocArticleSchema(doc, Astro.site);
 ---
 
-<BaseLayout title={`${doc.title} | Sapphire docs`} description={stripInlineCode(doc.summary)}>
+<BaseLayout
+  title={`${doc.title} | Sapphire docs`}
+  description={stripInlineCode(doc.summary)}
+  ogType="article"
+  jsonLd={jsonLd}
+>
   <div class="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
     <div class="mb-8 flex flex-col justify-between gap-4 border-b border-[var(--border-subtle)] pb-6 sm:flex-row sm:items-center">
       <nav aria-label="Breadcrumb" class="flex items-center gap-2 text-sm text-[var(--text-secondary)]">
-        <a href={withBase('/docs')} class="hover:text-[var(--text-primary)]">Docs</a>
+        <a href={withBase('/docs/')} class="hover:text-[var(--text-primary)]">Docs</a>
         <span aria-hidden="true">/</span>
         <span aria-current="page" class="text-[var(--text-primary)]">{doc.title}</span>
       </nav>
@@ -53,7 +60,7 @@ const hasMermaid = rendered.html.includes('class="mermaid"');
                   return (
                     <li>
                       <a
-                        href={withBase(`/docs/${item.slug}`)}
+                        href={withBase(`/docs/${item.slug}/`)}
                         aria-current={active ? 'page' : undefined}
                         class={`block rounded-lg px-3 py-1.5 text-sm transition-colors ${
                           active
@@ -89,7 +96,7 @@ const hasMermaid = rendered.html.includes('class="mermaid"');
                     return (
                       <li>
                         <a
-                          href={withBase(`/docs/${item.slug}`)}
+                          href={withBase(`/docs/${item.slug}/`)}
                           aria-current={active ? 'page' : undefined}
                           class={`block rounded-lg px-3 py-1.5 text-sm transition-colors ${
                             active
@@ -122,7 +129,7 @@ const hasMermaid = rendered.html.includes('class="mermaid"');
             >
               {prevDoc ? (
                 <a
-                  href={withBase(`/docs/${prevDoc.slug}`)}
+                  href={withBase(`/docs/${prevDoc.slug}/`)}
                   class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 transition-colors hover:border-[var(--accent-primary)]"
                 >
                   <div class="text-xs font-medium text-[var(--text-muted)]">&larr; Previous</div>
@@ -135,7 +142,7 @@ const hasMermaid = rendered.html.includes('class="mermaid"');
               )}
               {nextDoc && (
                 <a
-                  href={withBase(`/docs/${nextDoc.slug}`)}
+                  href={withBase(`/docs/${nextDoc.slug}/`)}
                   class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-right transition-colors hover:border-[var(--accent-primary)]"
                 >
                   <div class="text-xs font-medium text-[var(--text-muted)]">Next &rarr;</div>

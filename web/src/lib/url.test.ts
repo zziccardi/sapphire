@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { stripBase, withBase } from './url';
+import { isActiveNavPath, stripBase, withBase } from './url';
 
 describe('url helpers', () => {
   it('prepends non-root base paths cleanly', () => {
@@ -19,5 +19,13 @@ describe('url helpers', () => {
     expect(stripBase('/sapphire', '/sapphire/')).toBe('/');
     expect(stripBase('/sapphire-extra', '/sapphire/')).toBe('/sapphire-extra');
     expect(stripBase('/docs', '/')).toBe('/docs');
+  });
+
+  it('matches active nav paths with or without trailing slashes', () => {
+    expect(isActiveNavPath('/compare/', '/compare/')).toBe(true);
+    expect(isActiveNavPath('/compare', '/compare/')).toBe(true);
+    expect(isActiveNavPath('/compare/rust/', '/compare/')).toBe(true);
+    expect(isActiveNavPath('/compare-other/', '/compare/')).toBe(false);
+    expect(isActiveNavPath('/docs/spec/', '/compare/')).toBe(false);
   });
 });

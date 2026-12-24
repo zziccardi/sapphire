@@ -1,96 +1,17 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
+import { COMPARISON_PAGES } from '../../data/comparisons';
 import { splitInlineCode } from '../../data/docs';
+import { buildCompareIndexSchema } from '../../lib/seo';
 import { withBase } from '../../lib/url';
 
-const comparisons = [
-  {
-    slug: 'cpp',
-    title: 'Sapphire vs. C++',
-    tagline: 'Deterministic RAII and structural delegation without headers, vtables, or undefined behavior.',
-    highlights: [
-      'No virtual-method tables by default; traits dispatch statically at compile time',
-      'No struct up-casting or object slicing',
-      'No throwable exceptions or invisible stack unwinding',
-    ],
-  },
-  {
-    slug: 'csharp',
-    title: 'Sapphire vs. C#',
-    tagline: 'Uniform compile-time null safety, explicit immutability, and automatic RAII vs. GC and `IDisposable`.',
-    highlights: [
-      'Uniform optionals (`T?`) and `guard` clauses instead of split value/reference nullability and `!` bypasses',
-      'Const-reference defaults and scope-bound exclusivity instead of shared mutable class references',
-      'Automatic block-scoped `__del__` cleanup and zero-vtable traits instead of `using` blocks and class hierarchies',
-    ],
-  },
-  {
-    slug: 'go',
-    title: 'Sapphire vs. Go',
-    tagline: 'Compile-time null safety, explicit immutability, and block-scoped RAII vs. `nil` pointers and GC.',
-    highlights: [
-      'Explicit optionals (`T?`) and `guard` clauses instead of `nil` pointers and `if err != nil` boilerplate',
-      'Const-reference defaults and scope-bound exclusivity instead of unchecked mutable pointers and slices',
-      'Block-scoped LIFO cleanup (`__del__`) and exhaustive enum `match` instead of function-scoped `defer` and `iota`',
-    ],
-  },
-  {
-    slug: 'lua',
-    title: 'Sapphire vs. Lua',
-    tagline: 'Static types, explicit mutability, and scoped arenas vs. dynamic tables and metatables.',
-    highlights: [
-      'Catch missing values at compile time (`T?`, `guard ?=`) instead of runtime `nil` errors',
-      'Typed structs, traits, and opt-in `proto`/`clone` templates instead of manual metatables',
-      'Explicit `var` mutability, scope-bound exclusivity, and automatic scope-exit cleanup',
-    ],
-  },
-  {
-    slug: 'python',
-    title: 'Sapphire vs. Python',
-    tagline: 'Python-like readability with compile-time type safety, explicit mutability, and deterministic cleanup.',
-    highlights: [
-      'Enforced static types and optionals (`T?`) instead of optional type hints and runtime `None` errors',
-      'Explicit `var` parameters and scope-bound exclusivity instead of shared mutable references everywhere',
-      'Automatic LIFO `__del__` teardown and explicit fallibility instead of `with` blocks and exceptions',
-    ],
-  },
-  {
-    slug: 'rust',
-    title: 'Sapphire vs. Rust',
-    tagline: 'Scope-bound exclusivity vs. explicit lifetimes and borrow-checker annotations.',
-    highlights: [
-      'Call-site scope-bound exclusivity checks without lifetime parameters',
-      'Scoped arenas and `proto`/`clone` for cyclic or dynamic object graphs',
-      'Optionals (`T?`) and `guard` clauses for concise, readable error handling',
-    ],
-  },
-  {
-    slug: 'swift',
-    title: 'Sapphire vs. Swift',
-    tagline: 'Familiar `guard` and optional ergonomics with deterministic scope-exit cleanup instead of ARC.',
-    highlights: [
-      'Deterministic `__del__` cleanup without reference-counting cycles',
-      'Explicit `var` mutability in parameters and methods',
-      'Opt-in live prototypes for rapid game and simulation iteration',
-    ],
-  },
-  {
-    slug: 'typescript',
-    title: 'Sapphire vs. TypeScript',
-    tagline: 'Sound static types, explicit mutability, and deterministic RAII vs. erased types and JS GC.',
-    highlights: [
-      'Enforced optionals (`T?`, `none`, `guard ?=`) with no `any`, `!`, or `null`/`undefined` split',
-      'Deep const-ref defaults and scope-bound exclusivity instead of rebinding-only `const` and shallow `readonly`',
-      'Automatic LIFO `__del__` cleanup, distinct `int`/`float`, and exhaustive `match` without exceptions',
-    ],
-  },
-];
+const pageTitle = 'Compare Sapphire with C++, Rust, Python, Lua & more';
+const pageDescription =
+  'Side-by-side comparisons of the Sapphire programming language with C++, C#, Go, Lua, Python, Rust, Swift, and TypeScript—memory safety, RAII, and trade-offs.';
+const jsonLd = buildCompareIndexSchema(COMPARISON_PAGES, pageDescription, Astro.site);
 ---
 
-<BaseLayout
-  title="Language comparisons | Sapphire"
-  description="How Sapphire compares with C++, C#, Go, Lua, Python, Rust, Swift, and TypeScript."
->
+<BaseLayout title={pageTitle} description={pageDescription} jsonLd={jsonLd}>
   <section class="mx-auto max-w-6xl px-4 py-14 sm:px-6 lg:px-8">
     <div class="max-w-2xl">
       <h1 class="text-3xl font-extrabold tracking-tight sm:text-4xl">
@@ -106,14 +27,14 @@ const comparisons = [
       <p class="text-sm leading-relaxed text-[var(--text-secondary)]">
         Want the high-level picture first? Read{' '}
         <a
-          href={withBase('/docs/design#design-lineage-and-what-is-unique')}
+          href={withBase('/docs/design/#design-lineage-and-what-is-unique')}
           class="font-semibold text-[var(--accent-primary)] hover:underline"
         >
           Design lineage and what is unique</a>{' '}
         to see which ideas Sapphire thoughtfully synthesizes from prior art and
         where it breaks new ground—or read{' '}
         <a
-          href={withBase('/docs/native-compiler')}
+          href={withBase('/docs/native-compiler/')}
           class="font-semibold text-[var(--accent-primary)] hover:underline"
         >
           Native compiler and verification</a>{' '}
@@ -123,15 +44,15 @@ const comparisons = [
 
     <div class="mt-8 grid gap-6 md:grid-cols-2">
       {
-        comparisons.map((item) => (
+        COMPARISON_PAGES.map((item) => (
           <div class="group relative flex flex-col justify-between rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 transition-colors hover:border-[var(--accent-primary)] focus-within:border-[var(--accent-primary)]">
             <div>
               <h2 class="text-xl font-bold group-hover:text-[var(--accent-primary)]">
                 <a
-                  href={withBase(`/compare/${item.slug}`)}
+                  href={withBase(`/compare/${item.slug}/`)}
                   class="after:absolute after:inset-0 after:rounded-2xl"
                 >
-                  {item.title}
+                  {item.label}
                 </a>
               </h2>
               <p class="mt-2 text-sm text-[var(--text-secondary)]">

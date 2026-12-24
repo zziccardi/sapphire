@@ -85,7 +85,7 @@ export const SAMPLE_EXAMPLES: SampleExample[] = [
     description:
       'Zero-overhead Love2D callbacks via @export("love.update") and typed lib.love2d.* bindings compiling straight to Lua.',
     runnableInPlayground: false,
-    guideHref: '/docs/host-interop',
+    guideHref: '/docs/host-interop/',
     guideLabel: 'Host interop guide',
     generatedPreview: {
       label: 'Generated Lua',
@@ -120,7 +120,7 @@ export const SAMPLE_EXAMPLES: SampleExample[] = [
     description:
       'Call Python standard library modules (wsgiref.simple_server) directly with @extern and @export.',
     runnableInPlayground: false,
-    guideHref: '/docs/host-interop#python-host-interop',
+    guideHref: '/docs/host-interop/#python-host-interop',
     guideLabel: 'Host interop guide',
   },
   {
@@ -176,7 +176,7 @@ export const SAMPLE_EXAMPLES: SampleExample[] = [
     description:
       'Test suites with std.testing, set_up/tear_down fixtures, and @test methods executed via sapphire test.',
     runnableInPlayground: false,
-    guideHref: '/docs/testing',
+    guideHref: '/docs/testing/',
     guideLabel: 'Testing guide',
   },
 ];

@@ -1,37 +1,62 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
+import { COMPARISON_PAGES } from '../../data/comparisons';
 import { renderDocFile } from '../../lib/markdown';
+import { buildComparisonArticleSchema } from '../../lib/seo';
 import { withBase } from '../../lib/url';
 
 export function getStaticPaths() {
-  return [
-    { params: { slug: 'cpp' }, props: { file: 'cpp_comparison.md', label: 'Sapphire vs. C++' } },
-    { params: { slug: 'csharp' }, props: { file: 'csharp_comparison.md', label: 'Sapphire vs. C#' } },
-    { params: { slug: 'go' }, props: { file: 'go_comparison.md', label: 'Sapphire vs. Go' } },
-    { params: { slug: 'lua' }, props: { file: 'lua_comparison.md', label: 'Sapphire vs. Lua' } },
-    { params: { slug: 'python' }, props: { file: 'python_comparison.md', label: 'Sapphire vs. Python' } },
-    { params: { slug: 'rust' }, props: { file: 'rust_comparison.md', label: 'Sapphire vs. Rust' } },
-    { params: { slug: 'swift' }, props: { file: 'swift_comparison.md', label: 'Sapphire vs. Swift' } },
-    { params: { slug: 'typescript' }, props: { file: 'typescript_comparison.md', label: 'Sapphire vs. TypeScript' } },
-  ];
+  return COMPARISON_PAGES.map((comparison) => ({
+    params: { slug: comparison.slug },
+    props: { comparison },
+  }));
 }
 
-const { file, label } = Astro.props;
-const rendered = await renderDocFile(file);
+const { comparison } = Astro.props;
+const rendered = await renderDocFile(comparison.file);
+const siblingComparisons = COMPARISON_PAGES.filter((c) => c.slug !== comparison.slug);
+const jsonLd = buildComparisonArticleSchema(comparison, Astro.site);
 ---
 
-<BaseLayout title={`${rendered.title || label} | Sapphire`}>
+<BaseLayout
+  title={comparison.seoTitle}
+  description={comparison.description}
+  ogType="article"
+  jsonLd={jsonLd}
+>
   <div class="mx-auto max-w-6xl px-4 py-12 sm:px-6 lg:px-8">
     <nav aria-label="Breadcrumb" class="mb-6 flex items-center gap-2 text-sm text-[var(--text-secondary)]" data-pagefind-ignore>
-      <a href={withBase('/compare')} class="hover:text-[var(--text-primary)]">
+      <a href={withBase('/compare/')} class="hover:text-[var(--text-primary)]">
         Comparisons
       </a>
       <span aria-hidden="true">/</span>
-      <span aria-current="page" class="text-[var(--text-primary)]">{label}</span>
+      <span aria-current="page" class="text-[var(--text-primary)]">{comparison.label}</span>
     </nav>
 
     <div class="grid gap-10 lg:grid-cols-[1fr_240px]">
-      <article class="sapphire-prose min-w-0" data-pagefind-body set:html={rendered.html} />
+      <div class="min-w-0">
+        <article class="sapphire-prose" data-pagefind-body set:html={rendered.html} />
+
+        <nav
+          aria-label="Other comparisons"
+          data-pagefind-ignore
+          class="mt-12 border-t border-[var(--border-subtle)] pt-6"
+        >
+          <div class="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            Other comparisons
+          </div>
+          <div class="mt-3 flex flex-wrap gap-2">
+            {siblingComparisons.map((item) => (
+              <a
+                href={withBase(`/compare/${item.slug}/`)}
+                class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-sm font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--text-primary)]"
+              >
+                {item.label}
+              </a>
+            ))}
+          </div>
+        </nav>
+      </div>
 
       {
         rendered.headings.length > 0 && (

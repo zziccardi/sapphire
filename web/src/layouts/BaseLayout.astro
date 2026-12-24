@@ -1,20 +1,33 @@
 ---
 import Header from '../components/Header.astro';
 import Footer from '../components/Footer.astro';
+import { type JsonLdNode, serializeJsonLd } from '../lib/seo';
 import { withBase } from '../lib/url';
 import '../styles/global.css';
 
 interface Props {
   title: string;
   description?: string;
+  ogType?: 'website' | 'article';
+  ogImage?: string;
+  ogImageAlt?: string;
+  noindex?: boolean;
+  jsonLd?: JsonLdNode | JsonLdNode[];
 }
 
 const {
   title,
   description = 'Sapphire is a statically typed general-purpose programming language combining systems safety with dynamic prototyping ergonomics.',
+  ogType = 'website',
+  ogImage = withBase('/og-image.png'),
+  ogImageAlt = 'Sapphire programming language',
+  noindex = false,
+  jsonLd,
 } = Astro.props;
 
 const canonicalUrl = new URL(Astro.url.pathname, Astro.site);
+const ogImageUrl = new URL(ogImage, Astro.site);
+const serializedJsonLd = jsonLd ? serializeJsonLd(jsonLd) : '';
 const gaMeasurementId = import.meta.env.PROD
   ? import.meta.env.PUBLIC_GA_MEASUREMENT_ID || 'G-KBPL6ZEQWM'
   : '';
@@ -25,6 +38,31 @@ const gaMeasurementId = import.meta.env.PROD
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    {noindex ? (
+      <meta name="robots" content="noindex, follow" />
+    ) : (
+      <link rel="canonical" href={canonicalUrl.href} />
+    )}
+    <link rel="icon" type="image/svg+xml" href={withBase('/favicon.svg')} />
+    <meta property="og:site_name" content="Sapphire" />
+    <meta property="og:type" content={ogType} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    {!noindex && <meta property="og:url" content={canonicalUrl.href} />}
+    <meta property="og:image" content={ogImageUrl.href} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content={ogImageAlt} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={ogImageUrl.href} />
+    <meta name="twitter:image:alt" content={ogImageAlt} />
+    {serializedJsonLd && (
+      <script is:inline type="application/ld+json" set:html={serializedJsonLd} />
+    )}
     {
       gaMeasurementId && (
         <>
@@ -45,17 +83,6 @@ const gaMeasurementId = import.meta.env.PROD
         </>
       )
     }
-    <link rel="icon" type="image/svg+xml" href={withBase('/favicon.svg')} />
-    <title>{title}</title>
-    <meta name="description" content={description} />
-    <link rel="canonical" href={canonicalUrl.href} />
-    <meta property="og:type" content="website" />
-    <meta property="og:title" content={title} />
-    <meta property="og:description" content={description} />
-    <meta property="og:url" content={canonicalUrl.href} />
-    <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content={title} />
-    <meta name="twitter:description" content={description} />
     <script is:inline>
       (() => {
         try {

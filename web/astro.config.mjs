@@ -15,6 +15,7 @@ const sapphireGrammar = JSON.parse(fs.readFileSync(tmGrammarPath, 'utf-8'));
 export default defineConfig({
   site: 'https://sapphire-lang.org',
   base: '/',
+  trailingSlash: 'always',
   integrations: [sitemap()],
   vite: {
     plugins: [tailwindcss()],
