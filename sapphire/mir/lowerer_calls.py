@@ -24,6 +24,7 @@ from sapphire.parser.ast import (
   IdentifierNode,
   IndexExprNode,
   MemberAccessNode,
+  ParameterNode,
 )
 from sapphire.semantics.symbol_table import ModuleType as SemaModuleType
 from sapphire.semantics.types import ArenaType as SemaArenaType
@@ -35,6 +36,7 @@ from sapphire.semantics.types import SharedRefType as SemaSharedRefType
 from sapphire.semantics.types import StringType as SemaStringType
 from sapphire.semantics.types import StructMethod as SemaStructMethod
 from sapphire.semantics.types import StructType as SemaStructType
+from sapphire.semantics.types import TraitType as SemaTraitType
 from sapphire.semantics.types import Type as SemaType
 from sapphire.semantics.types import WeakRefType as SemaWeakRefType
 
@@ -60,17 +62,13 @@ from .schema import (
   ExplicitCopyRvalue,
   FieldProj,
   FixedArrayType,
-  FuncId,
   GlobalId,
   IndexProj,
   Lvalue,
-  MirFunction,
   MirSpan,
   MoveOperand,
-  NormalFunc,
   Operand,
   ProtoType,
-  ReturnTerm,
   StructType,
   TypeDefId,
   TypeId,
@@ -81,7 +79,7 @@ if TYPE_CHECKING:
   from sapphire.semantics.semantic_context import SemanticContext
 
 class _MirCallsLoweringMixin:
-  """Lowers lvalues, borrows, member access, calls, and `init_globals`."""
+  """Lowers lvalues, borrows, member access, and function/method calls."""
 
   if TYPE_CHECKING:
     _ctx: SemanticContext
@@ -93,11 +91,13 @@ class _MirCallsLoweringMixin:
     _struct_by_def_id: dict[TypeDefId, _StructInfo]
     _global_by_key: dict[tuple[str, str], tuple[GlobalId, TypeId, bool]]
     _type_aliases: set[tuple[str, str]]
-    _runtime_global_inits: list[tuple[GlobalId, TypeId, ASTNode, str]]
     _func_entries: list[_FuncEntry]
     _func_by_key: dict[tuple[str, str], _FuncEntry]
 
     def _in_module(self, module_key: str) -> AbstractContextManager[None]: ...
+    def _resolve_module_func_entry(
+      self, mod_key: str, member_name: str
+    ) -> _FuncEntry | None: ...
     def _span(self, node: ASTNode | None) -> MirSpan: ...
     def _error(
       self, message: str, node: ASTNode | None = None
@@ -219,23 +219,12 @@ class _MirCallsLoweringMixin:
       *,
       scope_owned: bool = False,
     ) -> Lvalue: ...
-    def _lower_array_method_on_lvalue(
+    def _lower_collection_member_call(
       self,
       fb: _FunctionBuilder,
       call: CallNode,
-      method: str,
-      recv_lv: Lvalue,
-      recv_tid: TypeId,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_map_method_on_lvalue(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      method: str,
-      recv_lv: Lvalue,
-      recv_tid: TypeId,
+      callee: MemberAccessNode,
+      recv_t: SemaArrayType | SemaMapType,
       dest_lvalue: Lvalue | None,
       span: MirSpan,
     ) -> tuple[Operand, TypeId]: ...
@@ -253,6 +242,26 @@ class _MirCallsLoweringMixin:
       self,
       fb: _FunctionBuilder,
       call: CallNode,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _resolve_expr_sema_type(
+      self, fb: _FunctionBuilder, expr: ASTNode
+    ) -> SemaType | None: ...
+    def _maybe_specialize_trait_param_call(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      entry: _FuncEntry,
+      *,
+      arg_slot_offset: int = 0,
+    ) -> _FuncEntry: ...
+    def _lower_trait_member_call(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      callee: MemberAccessNode,
+      sema_trait: SemaTraitType,
       dest_lvalue: Lvalue | None,
       span: MirSpan,
     ) -> tuple[Operand, TypeId]: ...
@@ -632,41 +641,45 @@ class _MirCallsLoweringMixin:
       f"Member access '.{expr.member}' is not supported in Phase 2", expr
     )
 
-  def _lower_ordered_call_args(
+  def _lower_single_call_arg(
+    self,
+    fb: _FunctionBuilder,
+    arg_expr: ASTNode,
+    param_tid: TypeId,
+    *,
+    is_mutable: bool,
+    span: MirSpan,
+  ) -> Operand:
+    """Lowers one argument expression according to its parameter convention."""
+    if is_mutable:
+      return self._borrow_expr(
+        fb, arg_expr, mutable=True, span=span, expected_inner_tid=param_tid
+      )
+    if self._param_passed_by_borrow(param_tid):
+      return self._borrow_expr(
+        fb, arg_expr, mutable=False, span=span, expected_inner_tid=param_tid
+      )
+    return self._materialize_arg(fb, arg_expr, param_tid, span)
+
+  def _lower_args_for_signature(
     self,
     fb: _FunctionBuilder,
     call: CallNode,
-    entry: _FuncEntry,
+    params: list[ParameterNode],
+    sema_param_types: list[SemaType],
+    def_module_key: str,
     span: MirSpan,
     *,
     arg_slot_offset: int = 0,
+    callee_label: str = "<trait method>",
   ) -> list[Operand]:
     """Lowers positional, named, reordered, default, and `var` arguments."""
     call_res = self._ctx.get_call(call)
-    fn_decl = entry.decl
     param_tids = [
-      self._intern_sema_type(pt, fn_decl) for pt in entry.sema_fn.param_types
+      self._intern_sema_type(pt, params[idx] if idx < len(params) else call)
+      for idx, pt in enumerate(sema_param_types)
     ]
     slot_ops: dict[int, Operand] = {}
-
-    def lower_one_slot(param_idx: int, arg_expr: ASTNode) -> Operand:
-      if fn_decl.parameters[param_idx].is_mutable:
-        return self._borrow_expr(
-          fb,
-          arg_expr,
-          mutable=True,
-          span=span,
-          expected_inner_tid=param_tids[param_idx],
-        )
-      if self._param_passed_by_borrow(param_tids[param_idx]):
-        return self._borrow_expr(
-          fb,
-          arg_expr,
-          mutable=False,
-          span=span,
-          expected_inner_tid=param_tids[param_idx],
-        )
-      return self._materialize_arg(fb, arg_expr, param_tids[param_idx], span)
 
     if (
       call_res is not None
@@ -677,41 +690,63 @@ class _MirCallsLoweringMixin:
         if raw_slot < arg_slot_offset or raw_slot in call_res.omitted_arg_slots:
           continue
         param_idx = raw_slot - arg_slot_offset
-        slot_ops[param_idx] = lower_one_slot(
-          param_idx, call_res.resolved_arguments[raw_slot]
+        is_mut = param_idx < len(params) and params[param_idx].is_mutable
+        slot_ops[param_idx] = self._lower_single_call_arg(
+          fb,
+          call_res.resolved_arguments[raw_slot],
+          param_tids[param_idx],
+          is_mutable=is_mut,
+          span=span,
         )
 
     # Evaluate omitted default parameter expressions in the callee's module.
-    with self._in_module(entry.module_key):
-      for param_idx, pnode in enumerate(fn_decl.parameters):
+    with self._in_module(def_module_key):
+      for param_idx, pnode in enumerate(params):
         if param_idx in slot_ops:
           continue
         if pnode.default_expr is None:
           raise self._error(
             f"Missing argument for parameter '{pnode.name}' in call to "
-            f"'{entry.mir_name}'",
+            f"'{callee_label}'",
             call,
           )
-        if pnode.is_mutable or self._param_passed_by_borrow(
-          param_tids[param_idx]
-        ):
-          slot_ops[param_idx] = self._borrow_expr(
-            fb,
-            pnode.default_expr,
-            mutable=pnode.is_mutable,
-            span=span,
-            expected_inner_tid=param_tids[param_idx],
-          )
-        else:
-          op, actual_tid = self._lower_expr(
-            fb, pnode.default_expr, expected_tid=param_tids[param_idx]
-          )
-          op, _ = self._coerce_operand(
-            fb, op, actual_tid, param_tids[param_idx], span
-          )
-          slot_ops[param_idx] = op
+        slot_ops[param_idx] = self._lower_single_call_arg(
+          fb,
+          pnode.default_expr,
+          param_tids[param_idx],
+          is_mutable=pnode.is_mutable,
+          span=span,
+        )
 
     return [slot_ops[i] for i in range(len(param_tids))]
+
+  def _lower_ordered_call_args(
+    self,
+    fb: _FunctionBuilder,
+    call: CallNode,
+    entry: _FuncEntry,
+    span: MirSpan,
+    *,
+    arg_slot_offset: int = 0,
+  ) -> list[Operand]:
+    """Lowers arguments for *entry*, applying any trait-param overrides."""
+    fn_decl = entry.decl
+    effective_param_types = [
+      entry.param_type_overrides.get(param.name, orig_t)
+      for param, orig_t in zip(
+        fn_decl.parameters, entry.sema_fn.param_types, strict=True
+      )
+    ]
+    return self._lower_args_for_signature(
+      fb,
+      call,
+      fn_decl.parameters,
+      effective_param_types,
+      entry.module_key,
+      span,
+      arg_slot_offset=arg_slot_offset,
+      callee_label=entry.mir_name,
+    )
 
   def _emit_direct_call(
     self,
@@ -772,7 +807,9 @@ class _MirCallsLoweringMixin:
       obj_lv = Lvalue(local=obj_loc)
     self._emit_default_struct_into(fb, info, obj_lv, call, span)
     if info.init_func_id is not None:
-      init_entry = self._func_entries[info.init_func_id]
+      init_entry = self._maybe_specialize_trait_param_call(
+        fb, call, self._func_entries[info.init_func_id]
+      )
       args = self._lower_ordered_call_args(fb, call, init_entry, span)
       void_loc = fb.alloc_local(self._interner.void_id, mutable=True, span=span)
       self._emit_direct_call(
@@ -805,7 +842,7 @@ class _MirCallsLoweringMixin:
       if call_res is not None and call_res.resolved_arguments
       else call.arguments[0].expr
     )
-    self_sema = self._ctx.get_type(self_expr)
+    self_sema = self._resolve_expr_sema_type(fb, self_expr)
     if not isinstance(self_sema, SemaStructType):
       raise self._error(
         "Qualified ancestor call requires struct receiver", call
@@ -813,6 +850,9 @@ class _MirCallsLoweringMixin:
     child_info = self._lookup_struct_info(self_sema, call)
     entry = self._resolve_ancestor_method(
       child_info, ancestor_type, callee.member, ancestor_method, call
+    )
+    entry = self._maybe_specialize_trait_param_call(
+      fb, call, entry, arg_slot_offset=1
     )
     self_op = self._borrow_expr(
       fb, self_expr, mutable=entry.self_mutable, span=span
@@ -842,60 +882,19 @@ class _MirCallsLoweringMixin:
           f"Static method '{callee.member}' not found on '{info.mir_name}'",
           call,
         )
-      entry = self._func_entries[fid]
+      entry = self._maybe_specialize_trait_param_call(
+        fb, call, self._func_entries[fid]
+      )
       args = self._lower_ordered_call_args(fb, call, entry, span)
       return self._emit_direct_call(fb, entry, tuple(args), dest_lvalue, span)
     entry = self._resolve_instance_method(info, callee.member, call)
+    entry = self._maybe_specialize_trait_param_call(fb, call, entry)
     self_op = self._borrow_expr(
       fb, callee.receiver, mutable=entry.self_mutable, span=span
     )
     args = self._lower_ordered_call_args(fb, call, entry, span)
     return self._emit_direct_call(
       fb, entry, (self_op, *args), dest_lvalue, span
-    )
-
-  def _lower_collection_member_call(
-    self,
-    fb: _FunctionBuilder,
-    call: CallNode,
-    callee: MemberAccessNode,
-    recv_t: SemaArrayType | SemaMapType,
-    dest_lvalue: Lvalue | None,
-    span: MirSpan,
-  ) -> tuple[Operand, TypeId]:
-    method = callee.member
-    mut_array = {"push", "pop", "insert", "remove", "clear", "swap"}
-    mut_map = {"insert", "get_or_insert", "remove", "clear"}
-    is_mut = (
-      isinstance(recv_t, SemaArrayType) and method in mut_array
-    ) or (isinstance(recv_t, SemaMapType) and method in mut_map)
-    if isinstance(recv_t, SemaArrayType) and method in (
-      "reverse",
-      "sort",
-      "map",
-      "filter",
-    ):
-      # In-place transforms require mutable receiver resolution.
-      for arg in call.arguments:
-        if arg.name == "in_place":
-          is_mut = True
-          break
-    resolved = (
-      self._try_resolve_mut_lvalue(fb, callee.receiver)
-      if is_mut
-      else self._try_resolve_lvalue(fb, callee.receiver)
-    )
-    if resolved is not None:
-      recv_lv, recv_tid = resolved
-    else:
-      recv_op, recv_tid = self._lower_expr(fb, callee.receiver)
-      recv_lv = self._materialize_temp_local(fb, recv_op, recv_tid, span)
-    if isinstance(recv_t, SemaArrayType):
-      return self._lower_array_method_on_lvalue(
-        fb, call, method, recv_lv, recv_tid, dest_lvalue, span
-      )
-    return self._lower_map_method_on_lvalue(
-      fb, call, method, recv_lv, recv_tid, dest_lvalue, span
     )
 
   def _lower_module_member_call(
@@ -915,8 +914,9 @@ class _MirCallsLoweringMixin:
       return std_res
     mod_key = self._module_key_for_module_type(recv_t, callee.receiver)
     if mod_key is not None:
-      mod_entry = self._func_by_key.get((mod_key, callee.member))
+      mod_entry = self._resolve_module_func_entry(mod_key, callee.member)
       if mod_entry is not None:
+        mod_entry = self._maybe_specialize_trait_param_call(fb, call, mod_entry)
         args = self._lower_ordered_call_args(fb, call, mod_entry, span)
         return self._emit_direct_call(
           fb, mod_entry, tuple(args), dest_lvalue, span
@@ -968,7 +968,7 @@ class _MirCallsLoweringMixin:
         fb, call, callee, dest_lvalue, span
       )
     m_res = self._ctx.get_member(callee)
-    recv_t = self._ctx.get_type(callee.receiver)
+    recv_t = self._resolve_expr_sema_type(fb, callee.receiver)
 
     if (
       m_res is not None
@@ -999,6 +999,11 @@ class _MirCallsLoweringMixin:
     if builtin_res is not None:
       return builtin_res
 
+    if isinstance(recv_t, SemaTraitType):
+      return self._lower_trait_member_call(
+        fb, call, callee, recv_t, dest_lvalue, span
+      )
+
     # Struct static/instance method call, or indirect call on a closure field.
     if isinstance(recv_t, SemaStructType):
       is_static = m_res is not None and m_res.is_static_method
@@ -1014,7 +1019,7 @@ class _MirCallsLoweringMixin:
       )
 
     raise self._error(
-      f"Method call '.{callee.member}()' is not supported in Phase 5C", call
+      f"Method call '.{callee.member}()' is not supported in Phase 6A", call
     )
 
   def _lower_call_2a(
@@ -1050,31 +1055,8 @@ class _MirCallsLoweringMixin:
       entry = self._func_by_key.get(("", callee_name))
     if entry is None:
       raise self._error(
-        f"Callee '{callee_name}' is not supported in Phase 5B", call
+        f"Callee '{callee_name}' is not supported in Phase 6A", call
       )
+    entry = self._maybe_specialize_trait_param_call(fb, call, entry)
     args = self._lower_ordered_call_args(fb, call, entry, span)
     return self._emit_direct_call(fb, entry, tuple(args), dest_lvalue, span)
-
-  def _lower_init_globals(self, fid: FuncId) -> MirFunction:
-    """Synthesizes `__sapphire_init_globals()` for non-const module globals."""
-    fb = _FunctionBuilder(
-      func_id=fid,
-      name="__sapphire_init_globals",
-      kind=NormalFunc(),
-      return_type=self._interner.void_id,
-      span=MirSpan(file=self._source_file),
-    )
-    for gid, tid, init_expr, mod_key in self._runtime_global_inits:
-      with self._in_module(mod_key), fb.temp_scope():
-        span = self._span(init_expr)
-        op, actual_tid = self._lower_expr(fb, init_expr, expected_tid=tid)
-        op, _ = self._coerce_operand(fb, op, actual_tid, tid, span)
-        fb.emit(
-          AssignStmt(
-            lvalue=Lvalue(local=0, global_id=gid),
-            rvalue=UseRvalue(op),
-            span=span,
-          )
-        )
-    fb.terminate(ReturnTerm())
-    return fb.build()

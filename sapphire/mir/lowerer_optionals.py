@@ -27,6 +27,7 @@ from sapphire.parser.ast import (
 )
 from sapphire.semantics.types import OptionalType as SemaOptionalType
 from sapphire.semantics.types import StructType as SemaStructType
+from sapphire.semantics.types import TraitType as SemaTraitType
 from sapphire.semantics.types import Type as SemaType
 
 from .lowerer_state import (
@@ -34,6 +35,7 @@ from .lowerer_state import (
   _FuncEntry,
   _FunctionBuilder,
   _StructInfo,
+  _TraitInfo,
   _TypeInterner,
 )
 from .schema import (
@@ -63,10 +65,12 @@ from .schema import (
   OptionalType,
   PanicTerm,
   ProtoType,
+  ReceiverKind,
   StructType,
   SwitchTarget,
   SwitchTerm,
   TagRvalue,
+  TraitUnionType,
   TypeDefId,
   TypeId,
   UnreachableTerm,
@@ -85,7 +89,22 @@ class _MirOptionalsLoweringMixin:
     _ctx: SemanticContext
     _interner: _TypeInterner
     _struct_by_def_id: dict[TypeDefId, _StructInfo]
+    _trait_by_def_id: dict[TypeDefId, _TraitInfo]
 
+    def _ensure_trait_info(
+      self, sema_trait: SemaTraitType, node: ASTNode | None = None
+    ) -> _TraitInfo: ...
+    def _populate_trait_methods(self, info: _TraitInfo) -> None: ...
+    def _lower_trait_method_on_lvalue(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      method_name: str,
+      recv_lv: Lvalue,
+      trait_def_id: TypeDefId,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
     def _span(self, node: ASTNode | None) -> MirSpan: ...
     def _error(
       self, message: str, node: ASTNode | None = None
@@ -662,6 +681,13 @@ class _MirOptionalsLoweringMixin:
       info = self._lookup_struct_info(inner_sema, call)
       entry = self._resolve_instance_method(info, callee.member, call)
       return entry.self_mutable
+    if isinstance(inner_sema, SemaTraitType):
+      t_info = self._ensure_trait_info(inner_sema, call)
+      self._populate_trait_methods(t_info)
+      m_idx = t_info.method_index.get(callee.member)
+      if m_idx is not None:
+        return t_info.method_sigs[m_idx].receiver_kind == ReceiverKind.MUTABLE
+      return False
     mut_methods = {
       "push",
       "pop",
@@ -698,6 +724,10 @@ class _MirOptionalsLoweringMixin:
       )
       args = self._lower_ordered_call_args(fb, call, entry, span)
       return self._emit_direct_call(fb, entry, (self_op, *args), None, span)
+    if isinstance(inner_mir_t, TraitUnionType):
+      return self._lower_trait_method_on_lvalue(
+        fb, call, callee.member, unwrapped_lv, inner_mir_t.def_id, None, span
+      )
     if isinstance(inner_mir_t, (ArrayType, FixedArrayType)):
       return self._lower_array_method_on_lvalue(
         fb, call, callee.member, unwrapped_lv, inner_tid, None, span

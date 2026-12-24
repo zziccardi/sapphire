@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
-_LATEST_PHASE = 5
+_LATEST_PHASE = 6
 
 
 @dataclass(slots=True)

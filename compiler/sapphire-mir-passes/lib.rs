@@ -10,9 +10,11 @@ use sapphire_mir::{assert_valid_mir, MirProgram, MirVerificationError, VerifyOpt
 
 pub mod drop_elaboration;
 pub mod simplify;
+pub mod trait_lowering;
 
 pub use drop_elaboration::DropElaborationPass;
 pub use simplify::MirSimplifyPass;
+pub use trait_lowering::TraitLoweringPass;
 
 /// A single transformation or verification pass operating on a `MirProgram`.
 pub trait MirPass {
@@ -53,14 +55,20 @@ impl PassManager {
     }
 
     /// Creates the standard pre-codegen MIR pass pipeline:
-    /// `mir_verify` -> `drop_elaboration` -> `mir_simplify` -> `mir_verify`.
+    /// `mir_verify` -> `drop_elaboration` -> `trait_lowering` -> `mir_simplify` -> `mir_verify`.
     #[must_use]
     pub fn standard_pipeline() -> Self {
         let mut manager = Self::new();
         manager.add_pass(VerifyPass::default());
         manager.add_pass(DropElaborationPass);
+        manager.add_pass(TraitLoweringPass);
         manager.add_pass(MirSimplifyPass);
-        manager.add_pass(VerifyPass::default());
+        manager.add_pass(VerifyPass {
+            options: VerifyOptions {
+                post_trait_lowering: true,
+                post_coroutine_transform: false,
+            },
+        });
         manager
     }
 

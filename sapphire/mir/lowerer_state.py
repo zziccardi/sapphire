@@ -21,10 +21,13 @@ from sapphire.parser.ast import (
   ProgramNode,
   StructDeclNode,
   StructInitializerNode,
+  TraitMemberNode,
 )
 from sapphire.semantics.semantic_context import SemanticContext
 from sapphire.semantics.types import FunctionType as SemaFunctionType
 from sapphire.semantics.types import StructType as SemaStructType
+from sapphire.semantics.types import TraitType as SemaTraitType
+from sapphire.semantics.types import Type as SemaType
 
 from .schema import (
   BasicBlock,
@@ -48,6 +51,7 @@ from .schema import (
   StringType,
   Terminator,
   TestFunc,
+  TraitMethodSig,
   TypeDefId,
   TypeId,
   UnreachableTerm,
@@ -136,12 +140,31 @@ class _StructInfo:
 
 
 @dataclass(slots=True)
+class _TraitInfo:
+  """Lowered metadata and method dispatch table for one MIR trait."""
+
+  def_id: TypeDefId
+  type_id: TypeId
+  mir_name: str
+  module_key: str
+  sema_trait: SemaTraitType
+  is_arena_safe: bool
+  method_order: list[str] = field(default_factory=list)
+  method_index: dict[str, int] = field(default_factory=dict)
+  method_sigs: list[TraitMethodSig] = field(default_factory=list)
+  method_decls: dict[str, TraitMemberNode | None] = field(default_factory=dict)
+  method_sema_fns: dict[str, SemaFunctionType] = field(default_factory=dict)
+  implementors: list[TypeDefId] = field(default_factory=list)
+  populated: bool = False
+
+
+@dataclass(slots=True)
 class _FuncEntry:
   """Registered function or method queued for AST-to-MIR body lowering."""
 
   func_id: FuncId
   mir_name: str
-  decl: FuncDeclNode
+  decl: FuncDeclNode | TraitMemberNode
   sema_fn: SemaFunctionType
   module_key: str
   self_struct: _StructInfo | None = None
@@ -150,6 +173,7 @@ class _FuncEntry:
   is_destructor: bool = False
   dtor_owner_def_id: TypeDefId | None = None
   prebuilt_fn: MirFunction | None = None
+  param_type_overrides: dict[str, SemaType] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -184,12 +208,18 @@ class _FunctionBuilder:
     kind: NormalFunc | TestFunc | DestructorFunc | ClosureFunc,
     return_type: TypeId,
     span: MirSpan,
+    self_struct: _StructInfo | None = None,
+    param_sema_overrides: dict[str, SemaType] | None = None,
   ) -> None:
     self.func_id = func_id
     self.name = name
     self.kind = kind
     self.return_type = return_type
     self.span = span
+    self.self_struct: _StructInfo | None = self_struct
+    self.param_sema_overrides: dict[str, SemaType] = dict(
+      param_sema_overrides or {}
+    )
     self.locals: list[LocalDecl] = [
       LocalDecl(
         id=0,

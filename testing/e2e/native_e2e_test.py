@@ -266,6 +266,24 @@ PHASE_5_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
   ),
 ]
 
+# Phase 6 unlocked E2E fixtures: closed-world traits (6A) and stackless
+# coroutines + remaining full-suite parity (6B).
+PHASE_6_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
+  ("traits_polymorphism_test.sp", None),
+  ("generics_traits_and_modules_test.sp", None),
+  ("inheritance_test.sp", None),
+  ("cross_module_test.sp", None),
+  ("prototypes_test.sp", None),
+  ("heap_smart_refs_test.sp", None),
+  ("feature_interactions_test.sp", None),
+  ("functions_and_returns_test.sp", None),
+  ("match_expressions_test.sp", None),
+  ("recursion_test.sp", None),
+  ("structs_and_methods_test.sp", None),
+  ("var_params_test.sp", None),
+  ("export_var_struct_test.sp", None),
+]
+
 
 def resolve_native_jobs(jobs: int | None = None) -> int:
   """Resolves parallel worker count for native E2E Clang builds."""
@@ -671,6 +689,17 @@ class NativePhase5E2ETest(unittest.TestCase):
 
   def test_phase_5_e2e_fixtures_match_expectations_at_o0_and_o2(self) -> None:
     _assert_fixtures_match(self, self.native_bin, PHASE_5_E2E_FIXTURES)
+
+
+class NativePhase6E2ETest(unittest.TestCase):
+  native_bin: str = ""
+
+  @classmethod
+  def setUpClass(cls) -> None:
+    cls.native_bin = resolve_native_binary(repo_root=_REPO_ROOT)
+
+  def test_phase_6_e2e_fixtures_match_expectations_at_o0_and_o2(self) -> None:
+    _assert_fixtures_match(self, self.native_bin, PHASE_6_E2E_FIXTURES)
 
 
 class NativeRunnerHelpersTest(unittest.TestCase):

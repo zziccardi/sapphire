@@ -392,8 +392,6 @@ class MirLowererScalarsTest(unittest.TestCase):
 
   def test_unsupported_construct_raises_lowering_error(self) -> None:
     unsupported_cases = [
-      "trait Speak { func say(): int; }\n"
-      "func f(s: Speak): int { return s.say(); }\n",
       "func f(x: float): int { return match x { ... -> 1, }; }\n",
       "func gen(): Coroutine<int> { yield 1; }\n",
     ]

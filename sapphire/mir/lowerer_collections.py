@@ -25,7 +25,10 @@ from sapphire.parser.ast import (
   ASTNode,
   CallNode,
   IndexExprNode,
+  MemberAccessNode,
 )
+from sapphire.semantics.types import ArrayType as SemaArrayType
+from sapphire.semantics.types import MapType as SemaMapType
 from sapphire.semantics.types import Type as SemaType
 
 from .lowerer_state import MirLoweringError, _FunctionBuilder, _TypeInterner
@@ -144,6 +147,16 @@ class _MirCollectionsLoweringMixin:
       bound: dict[str, ASTNode],
       recv_lv: Lvalue,
       ret_tid: TypeId,
+      dest_lvalue: Lvalue | None,
+      span: MirSpan,
+    ) -> tuple[Operand, TypeId]: ...
+    def _lower_map_method_on_lvalue(
+      self,
+      fb: _FunctionBuilder,
+      call: CallNode,
+      method: str,
+      recv_lv: Lvalue,
+      recv_tid: TypeId,
       dest_lvalue: Lvalue | None,
       span: MirSpan,
     ) -> tuple[Operand, TypeId]: ...
@@ -777,4 +790,49 @@ class _MirCollectionsLoweringMixin:
       ret_tid,
       dest_lvalue,
       span,
+    )
+
+  def _lower_collection_member_call(
+    self,
+    fb: _FunctionBuilder,
+    call: CallNode,
+    callee: MemberAccessNode,
+    recv_t: SemaArrayType | SemaMapType,
+    dest_lvalue: Lvalue | None,
+    span: MirSpan,
+  ) -> tuple[Operand, TypeId]:
+    """Lowers `.method(...)` calls on `Array` or `Map` receivers."""
+    method = callee.member
+    mut_array = {"push", "pop", "insert", "remove", "clear", "swap"}
+    mut_map = {"insert", "get_or_insert", "remove", "clear"}
+    is_mut = (
+      isinstance(recv_t, SemaArrayType) and method in mut_array
+    ) or (isinstance(recv_t, SemaMapType) and method in mut_map)
+    if isinstance(recv_t, SemaArrayType) and method in (
+      "reverse",
+      "sort",
+      "map",
+      "filter",
+    ):
+      # In-place transforms require mutable receiver resolution.
+      for arg in call.arguments:
+        if arg.name == "in_place":
+          is_mut = True
+          break
+    resolved = (
+      self._try_resolve_mut_lvalue(fb, callee.receiver)
+      if is_mut
+      else self._try_resolve_lvalue(fb, callee.receiver)
+    )
+    if resolved is not None:
+      recv_lv, recv_tid = resolved
+    else:
+      recv_op, recv_tid = self._lower_expr(fb, callee.receiver)
+      recv_lv = self._materialize_temp_local(fb, recv_op, recv_tid, span)
+    if isinstance(recv_t, SemaArrayType):
+      return self._lower_array_method_on_lvalue(
+        fb, call, method, recv_lv, recv_tid, dest_lvalue, span
+      )
+    return self._lower_map_method_on_lvalue(
+      fb, call, method, recv_lv, recv_tid, dest_lvalue, span
     )
