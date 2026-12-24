@@ -45,15 +45,19 @@ Today's `0.1.x` toolchain compiles `.sp` files to readable **Python** and
 **Lua** (including LuaJIT and host environments such as Love2D), shipping with
 a strict static analyzer, V3 source maps, stack-trace demangling, `--dev` live
 hot-reloading, a native `@test` runner, an LSP server, and a VS Code extension.
+Alongside those transpilers, the Stage 1 **native Rust/LLVM 18 compiler** in
+`compiler/` lowers verified MIR (`.smir.json`) from the same frontend into
+standalone native binaries with unboxed structs, closed-world tagged-union
+traits, bump-allocated arenas, stackless coroutine state machines, and a
+Miri-tested C-ABI runtime.
 
 Sapphire is an **early alpha**—the
 [language spec](https://sapphire-lang.org/docs/spec) may evolve before `1.0`.
-Transpiling to Python and Lua lets the language design, static safety model,
-and host-interop workflow mature rapidly; once semantics stabilize, a dedicated
-native AOT compiler (planned in Rust targeting LLVM) will realize the unboxed
-stack layout, closed-world tagged unions, RVO, and isolate concurrency
-described in the
-[roadmap & native backend guide](https://sapphire-lang.org/docs/roadmap).
+Starting with complete Python and Lua backends let the language design, static
+safety model, and host-interop workflow mature rapidly against real code while
+giving the native LLVM backend a live multi-backend differential oracle; see
+the [native compiler and verification guide](https://sapphire-lang.org/docs/native-compiler)
+and [roadmap](https://sapphire-lang.org/docs/roadmap).
 
 ## Sapphire at a glance
 
@@ -134,11 +138,10 @@ func main() {
 * **Zero-vtable traits**: Traits define statically checked contracts
   (`trait Damageable`) with **default method bodies**, **transitive
   inheritance** across `struct Child: Parent`, and **partial overrides** in
-  `impl Trait for Child`. In the current transpilers, trait contracts are
-  checked statically and erased at runtime; the
-  [native backend roadmap](https://sapphire-lang.org/docs/roadmap) lowers
-  heterogeneous collections (`[Damageable]`) to closed-world tagged unions
-  without vtables or fat pointers.
+  `impl Trait for Child`. In the transpilers, trait contracts are checked
+  statically and erased at runtime; in the Stage 1 native LLVM backend,
+  heterogeneous collections (`[Damageable]`) lower to closed-world tagged
+  unions without vtables or fat pointers.
 * **Structural delegation**: Structs compose and forward fields/methods
   statically (`struct Position: Vector2`) without runtime overhead or OOP
   boilerplate. Struct up-casting (`Child as Parent`) is prohibited to prevent

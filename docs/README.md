@@ -52,6 +52,8 @@ rendered docs and try code in the browser at
 
 * [compiler.md](compiler.md) — Compiler pipeline architecture (ANTLR4, AST,
   semantic passes, transpilers, and LSP).
+* [native_compiler.md](native_compiler.md) — Staged Python-to-Rust native
+  compiler strategy, five-layer LLVM verification pyramid, and trade-offs.
 * [mir_design.md](mir_design.md) — Sapphire Mid-level Intermediate
   Representation (MIR) specification, pass pipeline, and staged Rust/LLVM
   architecture.

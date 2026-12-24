@@ -1,8 +1,9 @@
 # Compiler pipeline
 
 This document describes the architecture of the **Sapphire compiler**, which
-transpiles Sapphire source code (`.sp`) into executable Python or Lua 5.1 (with
-an experimental LLVM IR placeholder).
+parses and statically checks Sapphire source code (`.sp`) and lowers it to
+executable Python, Lua 5.1, or verified Mid-level Intermediate Representation
+(`.smir.json`) consumed by the Rust/LLVM 18 native backend in `compiler/`.
 
 ## Architecture overview
 
@@ -16,10 +17,11 @@ flowchart TD
     stage2 --> checked["Typed AST + Semantic Context"]
     stage1 -. "Source spans and syntax errors" .-> diag["Diagnostics and LSP"]
     stage2 -. "Types, symbols, and warnings" .-> diag
-    checked --> stage3["Stage 3: Code Generation"]
+    checked --> stage3["Stage 3: Code Generation and MIR Lowering"]
     stage3 --> py["Python (.py)"]
     stage3 --> lua["Lua 5.1 (.lua)"]
-    stage3 --> llvm["LLVM IR (.ll) - Experimental"]
+    stage3 --> mir["Verified MIR (.smir.json)"]
+    mir --> native["Rust MIR Passes + LLVM 18 Backend (compiler/)"]
     lua --> stage4["Stage 4: Source Maps (.lua.map) and Demangler"]
 ```
 
@@ -158,24 +160,25 @@ Pass 4 delegates specialized verification to focused checkers:
   enforces compile-time constant module initializers, and emits non-fatal
   semantic warnings.
 
-## Stage 3: Code generation
+## Stage 3: Code generation and MIR lowering
 
 Stage 3 consumes the typed AST and `SemanticContext` to emit target source code
-preserving identical semantics across runtimes.
+(Python or Lua 5.1) or canonical MIR (`.smir.json`) for the Rust/LLVM 18 native
+backend while preserving identical semantics across runtimes.
 
 ```mermaid
 flowchart TD
-    in["Typed AST + SemanticContext"] --> reg["Target Registry"]
+    in["Typed AST + SemanticContext"] --> reg["Target Registry and MIR Lowerer"]
     reg --> py["Python Backend"]
     reg --> lua["Lua 5.1 Backend"]
-    reg --> llvm["LLVM IR Backend (Experimental)"]
+    reg --> mir["MIR Lowerer (.smir.json)"]
 
     shared["Shared Base Transpiler + Intrinsics Table"] -.-> py
     shared -.-> lua
 
     py --> py_out["Generated .py (+ optional shared runtime)"]
     lua --> lua_out["Generated .lua (+ optional shared runtime + .lua.map)"]
-    llvm --> llvm_out["Generated .ll"]
+    mir --> native_out["Rust compiler/ -> LLVM 18 IR (.ll) -> Native Binary"]
 ```
 
 ### Pluggable target registry and shared infrastructure
@@ -258,13 +261,17 @@ flowchart TD
   definitions (such as `function love.update(dt)`), and calls on host trait
   fields use dot (`.`) rather than colon (`:`) syntax.
 
-### LLVM IR target (experimental placeholder)
+### Native MIR and LLVM 18 target
 
-An experimental `llvmlite` proof-of-concept backend exists as an opt-in import
-(not exposed in the CLI target list). Its scope is intentionally frozen at
-primitives, basic functions, stack variables, and simple structs because
-production LLVM IR emission is slated for the planned native Rust compiler (see
-[roadmap.md](roadmap.md)).
+Instead of expanding the legacy opt-in `llvmlite` proof-of-concept in Python
+(`llvm_transpiler.py`, intentionally frozen at scalars and basic structs),
+production native compilation lowers the checked AST and `SemanticContext` into
+SemVer-versioned MIR (`.smir.json`) via `sapphire/mir/` (`sapphire dump-mir`).
+The Rust workspace under [compiler/](../compiler/README.md) verifies the MIR,
+runs mid-level passes, emits LLVM 18 textual IR (`.ll`), and links against
+`libsapphire_runtime.a`. See [native_compiler.md](native_compiler.md) for the
+staged architecture and verification pyramid, and
+[mir_design.md](mir_design.md) for the full IR and ABI specification.
 
 ## Compiler driver, diagnostics, and LSP
 
@@ -327,7 +334,9 @@ dedicated package under `sapphire/`:
 | Grammar | [Sapphire.g4](../grammar/Sapphire.g4) | ANTLR4 lexer and parser grammar |
 | Stage 1 (AST) | [sapphire/parser/](../sapphire/parser/) | AST nodes, ANTLR visitor, syntax error listener |
 | Stage 2 (Semantics) | [sapphire/semantics/](../sapphire/semantics/) | Ordered passes, type checker, exclusivity/arena/RAII checkers, lowering planner, `SemanticContext` |
-| Stage 3 (Codegen) | [sapphire/code_gen/](../sapphire/code_gen/) | Target registry, base transpiler, shared lowering mixin, intrinsics table, Python/Lua/LLVM emitters |
+| Stage 3 (Codegen) | [sapphire/code_gen/](../sapphire/code_gen/) | Target registry, base transpiler, shared lowering mixin, intrinsics table, Python/Lua emitters |
+| Stage 3 (MIR) | [sapphire/mir/](../sapphire/mir/) | AST-to-MIR lowerer, `.smir.json` serializer, verifier, and canonical printer |
+| Native backend | [compiler/](../compiler/README.md) | Rust MIR passes, textual LLVM 18 IR emitter (`sapphire-llvm`), `sapphire-native` CLI, and `sapphire-runtime` staticlib |
 | Stage 4 (Source maps) | [source_map.py](../sapphire/code_gen/source_map.py) | Source Map V3 VLQ encoder and line mappings |
 | Diagnostics and errors | [sapphire/common/](../sapphire/common/) | Structured diagnostics, stable error codes, exception hierarchy |
 | CLI and test runner | [sapphire/cli/](../sapphire/cli/) | Command-line interface, JSON diagnostic output, native test runner |
