@@ -108,8 +108,12 @@ pipenv run sapphire samples/overview.sp -t lua
     `testing/e2e/.gitignore` ignores generated `*.py` outputs, explicitly
     whitelist new Python harnesses (`!<name>_test.py`) there.
   * When cross-backend parity tests uncover a divergence pinned by a legacy test
-    (e.g., silent skip vs. fail-fast panic), flag it for review rather than
-    assuming the legacy test captures desired behavior.
+    (e.g., silent skip vs. fail-fast panic, missing container RAII teardown, or
+    host object-identity `==` on value structs), flag it for review rather than
+    assuming the legacy test captures desired behavior; once confirmed as a
+    host-runtime leak or transpiler bug, plan fixing Python/Lua to preserve
+    write-once portability across interpreted and native backends rather than
+    leaving permanent exclusions.
   * Update golden snapshots in `testing/diagnostics/` whenever diagnostic
     wording, error codes, or CLI diagnostic formatting changes.
   * Verify `testing/perf/bench_transpilers.py` benchmarks still compile and
