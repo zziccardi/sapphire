@@ -199,7 +199,7 @@ jobs:
           cargo build --manifest-path compiler/Cargo.toml -p sapphire-runtime
           cargo test --manifest-path compiler/Cargo.toml --workspace
 
-      - name: Run Python <-> Rust MIR & native differential parity (Phase 0-4)
+      - name: Run Python <-> Rust MIR & native differential parity (Phase 0-6)
         run: |
           pipenv run python tools/diff_compiler.py --phase 0
           pipenv run python tools/diff_compiler.py --phase 1
@@ -207,6 +207,7 @@ jobs:
           pipenv run python tools/diff_compiler.py --phase 3
           pipenv run python tools/diff_compiler.py --phase 4
           pipenv run python tools/diff_compiler.py --phase 5
+          pipenv run python tools/diff_compiler.py --phase 6
 
       - name: Build Python sdist and wheel
         run: python -m build
