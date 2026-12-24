@@ -122,6 +122,8 @@ fn emit_harness_preamble(
     out.push_str("no_filter:\n");
     out.push_str("  br label %start_json\n");
     out.push_str("start_json:\n");
+    // Merge the optional CLI filter pointer in SSA form: `phi` picks `%filter_val`
+    // when arriving from `%load_filter` or `null` when arriving from `%no_filter`.
     out.push_str("  %filter = phi ptr [ %filter_val, %load_filter ], [ null, %no_filter ]\n");
     let _ = writeln!(
         out,

@@ -1,4 +1,7 @@
 //! Function-level MIR-to-LLVM 18 IR code generation (scalars, structs, optionals & CFG).
+//!
+//! See `compiler/README.md` for an LLVM 18 IR primer (entry-block `alloca` +
+//! `mem2reg` vs. manual `phi` nodes, opaque `ptr`, `getelementptr`, and SROA).
 
 mod arenas;
 mod closures;
@@ -340,7 +343,8 @@ impl<'a> FunctionCodegen<'a> {
             }
         };
         // Use `getelementptr inbounds` with the named struct or aggregate type so
-        // LLVM computes exact target-ABI byte offsets for each field.
+        // LLVM computes exact target-ABI byte offsets for each field (`i32 0`
+        // steps through `base_ptr` to element 0; `i32 {index}` selects the field).
         let aggregate_type = llvm_mem_type(self.program, current_type_id)?;
         let field_ptr = self.next_temp("field_ptr");
         self.emit_line(format_args!(
@@ -626,6 +630,8 @@ impl<'a> FunctionCodegen<'a> {
         dest_type_id: TypeId,
     ) -> Result<(), LlvmCodegenError> {
         let aggregate_type = llvm_mem_type(self.program, dest_type_id)?;
+        // Build the multi-return aggregate functionally in SSA form: start from
+        // `undef` and chain `insertvalue` to produce a new value per populated slot.
         let mut current = "undef".to_string();
         for (i, field_operand) in fields.iter().enumerate() {
             let value = self.emit_operand(field_operand)?;
