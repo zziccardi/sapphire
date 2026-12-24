@@ -102,7 +102,26 @@ const comparisons = [
       </p>
     </div>
 
-    <div class="mt-10 grid gap-6 md:grid-cols-2">
+    <div class="mt-6 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+      <p class="text-sm leading-relaxed text-[var(--text-secondary)]">
+        Want the high-level picture first? Read{' '}
+        <a
+          href={withBase('/docs/design#design-lineage-and-what-is-unique')}
+          class="font-semibold text-[var(--accent-primary)] hover:underline"
+        >
+          Design lineage and what is unique</a>{' '}
+        to see which ideas Sapphire thoughtfully synthesizes from prior art and
+        where it breaks new ground—or read{' '}
+        <a
+          href={withBase('/docs/native-compiler')}
+          class="font-semibold text-[var(--accent-primary)] hover:underline"
+        >
+          Native compiler and verification</a>{' '}
+        for the staged Python-to-Rust LLVM architecture.
+      </p>
+    </div>
+
+    <div class="mt-8 grid gap-6 md:grid-cols-2">
       {
         comparisons.map((item) => (
           <div class="group relative flex flex-col justify-between rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 transition-colors hover:border-[var(--accent-primary)] focus-within:border-[var(--accent-primary)]">

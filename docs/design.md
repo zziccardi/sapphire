@@ -1,10 +1,11 @@
 # Core design ideas
 
 Sapphire is a statically typed general-purpose programming language that pairs
-systems-style memory safety with dynamic prototyping ergonomics. Today's
-toolchain compiles `.sp` files to readable Python and Lua (including host
-environments such as Love2D) while enforcing a strict static type, ownership,
-and arena-safety model designed from day one to lower cleanly to native code.
+systems-style memory safety with dynamic prototyping ergonomics. Its toolchain
+compiles `.sp` files to readable Python and Lua (including host environments
+such as Love2D) as well as standalone native binaries via its Stage 1 Rust/LLVM
+backend, enforcing one strict static type, ownership, and arena-safety model
+across every target.
 
 Rather than re-listing every grammar rule from the
 [language specification](SPEC.md), this page walks through the six design ideas
@@ -352,16 +353,76 @@ Sapphire models external host environments directly inside its type system:
 See [Host interop and Love2D](host_interop.md) for full examples targeting both
 Lua and Python hosts.
 
+## Design lineage and what is unique
+
+Evaluating a new language is easier when it is clear what builds on proven
+ideas from existing languages and what explores genuinely new ground.
+
+### Thoughtful synthesis from prior art
+
+Much of Sapphire's day-to-day ergonomics deliberately combines well-tested
+mechanisms rather than reinventing syntax for its own sake:
+
+* **Optionals, `guard`, and value-oriented APIs (Swift):** `T?`, safe chaining
+  (`?.`), nil-coalescing (`??`), `guard let ?=`, named arguments, and
+  exclusivity-based mutation rules draw directly from Swift's readability and
+  safety ergonomics.
+* **Deterministic RAII, moves, and exhaustive `match` (Rust and C++):**
+  Block-scoped LIFO `__del__` teardown, move-only resource types, explicit
+  ownership transfer (`move`), and value-producing exhaustive `match`
+  expressions follow proven zero-GC systems patterns—without Rust's `'a`
+  lifetime annotations or C++'s implicit copies and exceptions.
+* **Syntactic struct composition (Go):** Multi-parent struct delegation
+  (`struct Player: Position, Health`) brings concise field and method
+  forwarding without class hierarchies, vtables, or struct up-casting.
+* **Readable scripting ergonomics (Python and Lua):** F-string interpolation,
+  clean module imports, lightweight prototypes, and direct host-runtime
+  bindings make Sapphire comfortable for rapid iteration.
+* **Closed-world traits and stackless coroutines:** Compiling heterogeneous
+  trait collections to closed tagged unions and `Coroutine<T>` generators to
+  flat state machines draws on established whole-program compilation
+  techniques.
+
+### Genuinely distinctive to Sapphire
+
+Where Sapphire steps beyond recombining familiar features is in four cohesive
+design choices:
+
+* **Statically typed, data-only, CoW prototypes in lexical arenas:**
+  Prototypal delegation has historically lived inside dynamically typed,
+  garbage-collected languages. Pairing live parent-chain field delegation and
+  path-copying Copy-on-Write (`proto` / `clone`) with zero-vtable static
+  methods, compile-time lexical `Arena` escape checks, and directional lineage
+  exclusivity (blocking mutation of a base prototype while borrowing one of its
+  clones in the same call) is rare among systems languages.
+* **Automatic interprocedural `self`-field projection:** Rather than requiring
+  view-type annotations or forcing awkward workarounds when a mutating method
+  only touches disjoint fields, Sapphire analyzes which fields of `self` each
+  `var func` accesses so calls like `self.record(item)` compile cleanly while
+  borrowing another field of `self`.
+* **Construction-contract encapsulation:** Sapphire drops `public`, `private`,
+  and `protected` member modifiers altogether. Module visibility lives in one
+  `export { ... }` manifest, and per-type field encapsulation is governed
+  purely by whether a struct defines `__init__` (opaque invariants) or omits it
+  (transparent data record).
+* **One static systems model from scripting hosts to native LLVM:** Designing a
+  single ownership, exclusivity, and arena specification that targets
+  trace-friendly LuaJIT (with live `--dev` hot-reloading), Python, and zero-GC
+  native LLVM 18 binaries—validated for semantic and panic parity across all
+  three—gives developers one language across rapid host prototyping and
+  standalone native builds (see [native_compiler.md](native_compiler.md)).
+
 ## Deliberate omissions and trade-offs
 
 Every language design is shaped as much by what it leaves out as by what it
-includes. In the initial release, Sapphire makes several explicit trade-offs:
+includes. Sapphire makes several explicit trade-offs:
 
-* **Transpiled backends first**: Today's production targets are Python and Lua
-  (with an experimental LLVM IR generator). This enables immediate host
-  interoperability and fast iteration on semantics, while deferring bare-metal
-  native lowering (unboxed stack layouts, RVO, closed tagged unions, and
-  isolate concurrency) to the [native backend roadmap](roadmap.md).
+* **Transpiled backends first, staged native compilation:** Sapphire shipped
+  production Python and Lua transpilers first to enable immediate host
+  interoperability and fast semantic iteration on a real work-in-progress game
+  codebase, then built its Stage 1 Rust/LLVM 18 native backend on top of the
+  same verified frontend and MIR (see [native_compiler.md](native_compiler.md)
+  and [roadmap.md](roadmap.md)).
 * **Scalar and string-backed enums**: `enum` types are integer- or
   string-backed rather than algebraic payload types. Fallible functions that
   need richer failure detail than `T?` return multiple values (e.g.
@@ -382,8 +443,11 @@ includes. In the initial release, Sapphire makes several explicit trade-offs:
 ## Further reading
 
 * [Quickstart](quickstart.md) — Install Sapphire and run your first program.
-* [Roadmap and native backend](roadmap.md) — High-level overview of what ships
-  in `0.1.0` today vs. the planned native AOT compiler.
+* [Native compiler and verification](native_compiler.md) — Why Sapphire started
+  with a full Python/Lua compiler, its five-layer LLVM verification stack, and
+  honest trade-offs.
+* [Roadmap and native backend](roadmap.md) — Current Stage 1 native status,
+  Stage 2 pure-Rust frontend plans, and post-0.1 exploration.
 * [Language proposals and design decisions](proposals.md) — Authoritative list
   of evaluated post-`0.1` language and stdlib proposals.
 * [Language specification](SPEC.md) — Complete formal rules for syntax, types,

@@ -25,6 +25,7 @@ export const DOC_LINK_MAP: Record<string, string> = {
   'builtins.md': '/docs/builtins',
   'stdlib.md': '/docs/stdlib',
   'compiler.md': '/docs/compiler',
+  'native_compiler.md': '/docs/native-compiler',
   'mir_design.md': '/docs/mir-design',
   'roadmap.md': '/docs/roadmap',
   'proposals.md': '/docs/proposals',
