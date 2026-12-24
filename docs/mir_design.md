@@ -940,8 +940,11 @@ Rust), we evaluated four wire formats:
 
 ## Related documentation
 
-* [compiler.md](compiler.md) — Current compiler pipeline (ANTLR4, AST, semantic
-  passes, Python/Lua backends, source maps, and benchmark harness).
+* [Native compiler and verification](native_compiler.md) — Staged Python-oracle
+  architecture, five-layer LLVM verification strategy, and known limits.
+* [Compiler architecture](compiler.md) — Current compiler pipeline (ANTLR4,
+  AST, semantic passes, Python/Lua backends, source maps, and benchmark
+  harness).
 * [roadmap.md](roadmap.md) — Native AOT roadmap and post-0.1 language
   exploration.
 * [SPEC.md](SPEC.md) — Full Sapphire language specification.

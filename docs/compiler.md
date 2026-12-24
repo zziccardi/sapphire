@@ -1,8 +1,10 @@
 # Compiler pipeline
 
 This document describes the architecture of the **Sapphire compiler**, which
-compiles Sapphire source code (`.sp`) into Python, Lua 5.1, textual LLVM 18 IR
-(`.ll`), or native AOT executables via the Sapphire MIR pipeline.
+parses and statically checks Sapphire source code (`.sp`) and lowers it to
+Python, Lua 5.1, textual LLVM 18 IR (`.ll`), or native AOT executables via
+verified Mid-level Intermediate Representation (`.smir.json`) consumed by the
+Rust/LLVM 18 backend in `compiler/`.
 
 ## Architecture overview
 
@@ -16,11 +18,11 @@ flowchart TD
     stage2 --> checked["Typed AST + Semantic Context"]
     stage1 -. "Source spans and syntax errors" .-> diag["Diagnostics and LSP"]
     stage2 -. "Types, symbols, and warnings" .-> diag
-    checked --> stage3["Stage 3: Code Generation"]
+    checked --> stage3["Stage 3: Code Generation and MIR Lowering"]
     stage3 --> py["Python (.py)"]
     stage3 --> lua["Lua 5.1 (.lua)"]
-    stage3 --> mir["Sapphire MIR (.smir.json) -> Rust/LLVM 18"]
-    mir --> native["Native Executable / LLVM IR (.ll)"]
+    stage3 --> mir["Verified MIR (.smir.json)"]
+    mir --> native["Rust MIR Passes + LLVM 18 Backend (Native / .ll)"]
     lua --> stage4["Stage 4: Source Maps (.lua.map) and Demangler"]
 ```
 
@@ -159,24 +161,25 @@ Pass 4 delegates specialized verification to focused checkers:
   enforces compile-time constant module initializers, and emits non-fatal
   semantic warnings.
 
-## Stage 3: Code generation
+## Stage 3: Code generation and MIR lowering
 
 Stage 3 consumes the typed AST and `SemanticContext` to emit target source code
-preserving identical semantics across runtimes.
+(Python or Lua 5.1) or canonical MIR (`.smir.json`) for the Rust/LLVM 18 native
+backend while preserving identical semantics across runtimes.
 
 ```mermaid
 flowchart TD
-    in["Typed AST + SemanticContext"] --> reg["Target Registry"]
+    in["Typed AST + SemanticContext"] --> reg["Target Registry and MIR Lowerer"]
     reg --> py["Python Backend"]
     reg --> lua["Lua 5.1 Backend"]
-    reg --> llvm["LLVM IR Backend (Experimental)"]
+    reg --> mir["MIR Lowerer (.smir.json)"]
 
     shared["Shared Base Transpiler + Intrinsics Table"] -.-> py
     shared -.-> lua
 
     py --> py_out["Generated .py (+ optional shared runtime)"]
     lua --> lua_out["Generated .lua (+ optional shared runtime + .lua.map)"]
-    llvm --> llvm_out["Generated .ll"]
+    mir --> native_out["Rust compiler/ -> LLVM 18 IR (.ll) -> Native Binary"]
 ```
 
 ### Pluggable target registry and shared infrastructure
@@ -267,13 +270,17 @@ flowchart TD
   definitions (such as `function love.update(dt)`), and calls on host trait
   fields use dot (`.`) rather than colon (`:`) syntax.
 
-### Native AOT (`native`) and LLVM IR (`llvm`) targets
+### Native AOT (`native`) and LLVM 18 IR (`llvm`) targets
 
-The `native` and `llvm` CLI targets lower checked ASTs into Sapphire MIR
-(`.smir.json`) and hand off to the Rust compiler workspace under `compiler/`
-(`sapphire-mir`, `sapphire-mir-passes`, `sapphire-llvm`, `sapphire-runtime`,
-and `sapphire-native`) to run drop elaboration, closed-world trait lowering,
-stackless coroutine state-machine lowering, and LLVM 18 textual IR emission:
+Instead of expanding the legacy opt-in `llvmlite` proof-of-concept in Python
+(`llvm_transpiler.py`, intentionally frozen at scalars and basic structs),
+production native compilation lowers the checked AST and `SemanticContext` into
+SemVer-versioned MIR (`.smir.json`) via `sapphire/mir/`. The Rust workspace
+under [compiler/](../compiler/README.md) (`sapphire-mir`,
+`sapphire-mir-passes`, `sapphire-llvm`, `sapphire-runtime`, and
+`sapphire-native`) verifies the MIR, runs drop elaboration, closed-world trait
+lowering, and stackless coroutine state-machine lowering, emits LLVM 18 textual
+IR (`.ll`), and links against `libsapphire_runtime.a`:
 
 - **`-t native`**: Emits LLVM 18 IR and links an executable against
   `libsapphire_runtime.a` via `clang` (`-O0` by default, `-O2` with
@@ -283,10 +290,9 @@ stackless coroutine state-machine lowering, and LLVM 18 textual IR emission:
 - **MIR inspection**: `sapphire dump-mir <file.sp> [--json]` prints canonical
   textual MIR or `.smir.json` directly from Stage 2.
 
-See [mir_design.md](mir_design.md) for the full MIR specification, pass
-pipeline, and native runtime ABI. (The legacy Python `llvmlite` proof-of-concept
-module remains available only as an internal import and is not exposed on the
-CLI.)
+See [native_compiler.md](native_compiler.md) for the staged architecture and
+verification pyramid, and [mir_design.md](mir_design.md) for the full IR and
+ABI specification.
 
 ## Compiler driver, diagnostics, and LSP
 
@@ -349,7 +355,9 @@ dedicated package under `sapphire/`:
 | Grammar | [Sapphire.g4](../grammar/Sapphire.g4) | ANTLR4 lexer and parser grammar |
 | Stage 1 (AST) | [sapphire/parser/](../sapphire/parser/) | AST nodes, ANTLR visitor, syntax error listener |
 | Stage 2 (Semantics) | [sapphire/semantics/](../sapphire/semantics/) | Ordered passes, type checker, exclusivity/arena/RAII checkers, lowering planner, `SemanticContext` |
-| Stage 3 (Codegen) | [sapphire/code_gen/](../sapphire/code_gen/) | Target registry, base transpiler, shared lowering mixin, intrinsics table, Python/Lua/LLVM emitters |
+| Stage 3 (Codegen) | [sapphire/code_gen/](../sapphire/code_gen/) | Target registry, base transpiler, shared lowering mixin, intrinsics table, Python/Lua emitters |
+| Stage 3 (MIR) | [sapphire/mir/](../sapphire/mir/) | AST-to-MIR lowerer, `.smir.json` serializer, verifier, and canonical printer |
+| Native backend | [compiler/](../compiler/README.md) | Rust MIR passes, textual LLVM 18 IR emitter (`sapphire-llvm`), `sapphire-native` CLI, and `sapphire-runtime` staticlib |
 | Stage 4 (Source maps) | [source_map.py](../sapphire/code_gen/source_map.py) | Source Map V3 VLQ encoder and line mappings |
 | Diagnostics and errors | [sapphire/common/](../sapphire/common/) | Structured diagnostics, stable error codes, exception hierarchy |
 | CLI and test runner | [sapphire/cli/](../sapphire/cli/) | Command-line interface, JSON diagnostic output, native test runner |

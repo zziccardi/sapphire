@@ -1,89 +1,115 @@
 # Roadmap and native backend
 
-Sapphire follows a deliberate two-phase compiler strategy:
+Sapphire follows a deliberate two-stage compiler strategy:
 
-1. **Phase 1 (current `0.1.x` toolchain)**: Validate the language
-   specification, static safety analyses, host interoperability, and developer
-   tooling through production transpilers targeting Python and Lua 5.1/LuaJIT.
-2. **Phase 2 (planned native compiler)**: Once core language semantics
-   stabilize from real-world use, introduce a dedicated Ahead-of-Time (AOT)
-   native compiler—planned in Rust targeting LLVM—to realize bare-metal memory
-   layout, zero-GC execution, and native concurrency.
+1. **Stage 1 (shipped transpilers + Rust/LLVM native backend):** Validate the
+   language specification, static safety analyses, host interoperability, and
+   developer tooling through production Python and Lua transpilers (dogfooded
+   against a work-in-progress game codebase), then lower the same verified
+   frontend into `.smir.json` for the Rust/LLVM 18 native backend under
+   `compiler/`.
+2. **Stage 2 (pure-Rust frontend and native platform maturity):** Port the
+   parser, semantic analyzer, and AST-to-MIR lowerer to Rust for zero-JSON
+   in-memory compilation, wire native targets directly into the unified CLI,
+   and expand multi-platform ABI, debugging, and isolate-concurrency support.
 
-This page separates what is **shipped and usable today** from what belongs to
-the **native backend roadmap** and **post-0.1 language exploration**.
+This page separates what is **implemented today** (in the `0.1.x` transpiler
+toolchain and the Stage 1 native workspace) from **Stage 2 native work** and
+**post-0.1 language exploration**.
 
-## Available today in v0.1.0
+## Available today
 
-Everything below is implemented, tested across backends, and ready to use in
-the current toolchain:
+Everything below is implemented and tested in the repository:
 
-| Area | Current `0.1.0` status |
+| Area | Current status |
 | :--- | :--- |
-| **Static analyzer** | Full type checker, scope-bound exclusivity checker, collection iteration freeze, lexical `Arena` and LIFO escape checker, move/RAII drop-flag analysis, finite stack layout checks, monomorphized generics, and static lints. |
+| **Static analyzer** | Full type checker, scope-bound exclusivity checker, interprocedural `self`-field projection, collection iteration freeze, lexical `Arena` and LIFO escape checker, move/RAII drop-flag analysis, finite stack layout checks, monomorphized generics, and static lints. |
 | **Python backend** | Production transpiler with slotted structs, deterministic `_sapphire_del` RAII, lazy CoW prototypes, PEP 701 f-strings, and `@extern`/`@export` interop. |
 | **Lua 5.1 / LuaJIT backend** | Production transpiler tuned to avoid LuaJIT trace aborts, with V3 source maps (`.lua.map`), runtime stack-trace demangling, Love2D crash-screen integration, and `--dev` live hot-reloading. |
-| **LLVM IR placeholder** | Opt-in Python API proof-of-concept (`sapphire-lang[llvm]` via `llvmlite`, not exposed via CLI `-t`) lowering primitives (`int`, `float`, `bool`, `void`), functions, stack locals, arithmetic, and basic structs. Intentionally frozen; full LLVM IR codegen will live in the planned native Rust compiler. |
-| **Standard library & bindings** | Cross-backend `std.math`, `std.fs`, `std.os`, `std.time`, `std.utf8`, `std.testing`, plus built-in Love2D host bindings (`lib.love2d.*`). |
-| **Tooling & IDE** | Unified `sapphire` CLI (`run`, `build`, `check`, `test`, `explain`, `lsp`, `parse`, `dump-ast`), `--json` diagnostics, LSP server (including quick-fix code actions), VS Code extension, and browser playground. |
+| **Stage 1 native backend (`compiler/`)** | Rust MIR verifier and passes (`drop_elaboration`, `trait_lowering`, `coroutine_transform`, `mir_simplify`), textual LLVM 18 IR emitter (`sapphire-llvm`), `sapphire-native` CLI, and Miri-tested `sapphire-runtime` staticlib covering scalars, structs, optionals, RAII, CoW arrays/maps, closures, smart refs, arenas/protos, closed-world traits, stackless coroutines, and `std.*`. Validated at `-O0` and `-O2` under ASan/UBSan and differential fuzzing (see [native_compiler.md](native_compiler.md)). |
+| **Standard library and bindings** | Cross-backend `std.math`, `std.fs`, `std.os`, `std.time`, `std.utf8`, `std.testing`, plus built-in Love2D host bindings (`lib.love2d.*`). |
+| **Tooling and IDE** | Unified `sapphire` CLI (`run`, `build`, `check`, `test`, `explain`, `lsp`, `parse`, `dump-ast`, `dump-mir`), `--json` diagnostics, LSP server (including quick-fix code actions), VS Code extension, and browser playground. |
 
-## Native AOT backend roadmap
+## Native AOT backend status and Stage 2 roadmap
 
-Because Python and Lua are garbage-collected dynamic runtimes, several systems
-optimizations specified in [docs/SPEC.md](SPEC.md) are enforced statically by
-the semantic analyzer today but can only materialize physically in a native
-compiler:
+Most core native lowering mechanisms specified in [docs/SPEC.md](SPEC.md) are
+now implemented in Stage 1 (`compiler/`), with Stage 2 focusing on the
+pure-Rust frontend, CLI integration, concurrency, and broader platform support:
 
 ### Unboxed stack layout and guaranteed RVO
 
+**Status:** Stage 1 implemented.
+
 * Standard `struct` values lower directly to inline stack allocations and flat
   aggregate fields rather than heap-allocated runtime objects or tables.
-* Returning structs by value uses Return-Value Optimization (RVO) copy elision
-  directly into the caller's stack frame.
-* Compiler-controlled field ordering can minimize alignment padding without
-  breaking source-level syntactic delegation.
+* Entry-block `alloca`s and LLVM's `mem2reg`/SROA passes promote non-escaping
+  scalars and aggregates into registers, with return-slot lowering for
+  aggregates.
 
 ### Zero-vtable heterogeneous traits and plugin boundaries
 
-* In the current transpilers, traits are statically verified and erased at
-  runtime.
-* In the native backend, direct trait parameters monomorphize per concrete
-  implementor, while heterogeneous trait collections (`[Trait]`) lower to
-  compiler-synthesized **closed-world tagged unions** over contiguous memory
-  with direct jump tables.
-* Open dynamic library (`.so`/`.dylib`) and plugin boundaries are tracked as a
-  Phase 2 proposal in
+**Status:** Stage 1 implemented (closed-world traits).
+
+* In the transpilers, traits are statically verified and erased at runtime.
+* In the native backend, direct trait calls monomorphize per concrete
+  implementor, while heterogeneous trait values (`[Trait]`) lower in MIR
+  (`trait_lowering`) to **closed-world tagged unions** with direct `switch`
+  dispatch and no vtables.
+* Open dynamic library (`.so`/`.dylib`) and plugin boundaries remain tracked as
+  a post-0.1 proposal in
   [Language proposals and design decisions](proposals.md#open-boundary-dynamic-trait-objects).
 
 ### Native lexical arenas and CoW buffers
 
-* Lexical `Arena`s lower to contiguous bump-allocated memory blocks—releasing
-  entire `proto` entity graphs in `O(1)` bulk teardown with no per-proto
-  destructor list and zero tracing GC pauses.
-* Plain collection copies (`[T]`, `[K: V]`) use native reference-counted
-  copy-on-write buffers, and `proto` instances use compact shadow bitmasks/maps
-  backed directly by their owning arena.
+**Status:** Stage 1 implemented.
+
+* Lexical `Arena`s lower to `SpArena` contiguous bump-allocated chunks paired
+  with a compact LIFO destructor list—reclaiming `proto` graphs in `O(1)` bulk
+  teardown with zero tracing GC pauses.
+* Plain collection copies (`[T]`, `[K: V]`) use single-threaded
+  reference-counted CoW buffers (`SpArray`, `SpMap`), and `proto` instances use
+  arena-backed `SpProto` headers with shadow bitmasks and path-copying CoW.
 
 ### Stackless coroutine state machines
 
-* `Coroutine<T>` functions compile into flat, self-contained state-machine
-  structs whose size is known at compile time—requiring no auxiliary OS stack
-  or hidden heap allocation per coroutine frame.
+**Status:** Stage 1 implemented.
+
+* `Coroutine<T>` functions lower in MIR (`coroutine_transform`) into flat,
+  self-contained state-machine structs with `.step()`, `.is_done()`, and
+  `.reset()`—requiring no auxiliary OS stack or hidden heap frame.
+
+### Pure-Rust frontend and unified CLI
+
+**Status:** Stage 2 planned.
+
+* Port `sapphire-parser`, `sapphire-semantics`, and `sapphire-frontend-mir` to
+  Rust so Stage 2 compiles `.sp` directly to `MirProgram` in memory with zero
+  JSON serialization, differential-tested against the Python frontend.
+* Expose native compilation and `@test` execution directly through the unified
+  `sapphire` CLI alongside Python and Lua targets, plus optional in-process
+  LLVM emission and DWARF native debug info (the standard format used by `lldb`
+  and `gdb` to map native instructions back to `.sp` source lines).
 
 ### Share-nothing isolate concurrency
+
+**Status:** Stage 2 planned.
 
 * `Arena`s, `SharedRef<T>`/`WeakRef<T>` reference counts, CoW buffers,
   coroutines, and module-level `var` globals remain strictly thread-local with
   zero atomic synchronization overhead.
-* Multi-core parallelism uses explicit worker isolates communicating via typed
-  message-passing channels—deep-copying plain values or transferring unique
-  ownership of self-contained `Ref<T>` payloads across isolate boundaries.
+* Multi-core parallelism will use explicit worker isolates communicating via
+  typed message-passing channels—deep-copying plain values or transferring
+  unique ownership of self-contained `Ref<T>` payloads across isolate
+  boundaries.
 
 ### C ABI interoperability and standalone targets
 
+**Status:** Stage 2 planned.
+
 * Direct C ABI bindings for calling native libraries without glue layers.
-* Standalone native executables across x86\_64 and ARM64, plus WebAssembly
-  compilation via LLVM.
+* Expand beyond current 64-bit Unix (LP64, where pointers and `long` integers
+  are 64 bits on Linux x86\_64 and macOS ARM64) to full Windows x64, cross-OS
+  x86\_64/ARM64 ABI verification, and WebAssembly via LLVM.
 
 ## Language and ecosystem exploration (post-0.1)
 
@@ -125,10 +151,12 @@ native compilation tomorrow.
 
 ## Related documentation
 
-* [Core design ideas](design.md) — Sapphire's distinctive language features and
-  deliberate trade-offs.
-* [Compiler architecture](compiler.md) — Current compiler pipeline, LuaJIT
-  performance profile, and experimental LLVM IR backend.
+* [Core design ideas](design.md) — Sapphire's distinctive language features,
+  design lineage, and deliberate trade-offs.
+* [Native compiler and verification](native_compiler.md) — Why Sapphire started
+  with Python/Lua, its five-layer LLVM verification strategy, and honest limits.
+* [Compiler architecture](compiler.md) — Python frontend pipeline, LuaJIT
+  performance profile, and source maps.
 * [Sapphire MIR design](mir_design.md) — Sapphire-specific MIR specification,
   pass pipeline, native runtime ABI, and staged Rust/LLVM ADRs.
 * [Language specification](SPEC.md) — Full syntax and semantic rules.

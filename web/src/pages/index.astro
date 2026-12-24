@@ -230,7 +230,7 @@ sapphire test`,
         <div
           class="mb-6 inline-flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-1 text-xs font-medium text-[var(--text-secondary)] shadow-sm"
         >
-          <span>Compiles to Python &amp; Lua &middot; Host interop &amp; hot-reload &middot; Native compiler on roadmap</span>
+          <span>Compiles to Python, Lua &amp; native LLVM &middot; Host interop &amp; hot-reload</span>
         </div>
 
         <h1 class="max-w-4xl text-4xl font-extrabold tracking-tight sm:text-6xl">
@@ -470,6 +470,88 @@ sapphire test`,
             Emits Source Map v3 (<code>.lua.map</code>) and hooks Love2D's error
             screen so stack traces point back to your original <code>.sp</code>{' '}
             files and line numbers.
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Three Targets & Verification -->
+  <section class="border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)]/40 py-16">
+    <div class="mx-auto max-w-[86rem] px-4 sm:px-6 lg:px-8">
+      <div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+        <div class="max-w-2xl">
+          <div class="text-xs font-semibold uppercase tracking-wider text-[var(--accent-primary)]">
+            Staged compiler architecture
+          </div>
+          <h2 class="mt-2 text-2xl font-bold tracking-tight sm:text-3xl">
+            One language, three targets
+          </h2>
+          <p class="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
+            Sapphire enforces the same static type, ownership, and arena rules
+            across scripting hosts and standalone native binaries. Starting with
+            full Python and Lua backends let us validate the language on real
+            code first—and now gives the Stage 1 Rust/LLVM backend a live
+            multi-backend parity oracle.
+          </p>
+        </div>
+        <div class="flex flex-wrap gap-4">
+          <a
+            href={withBase('/docs/native-compiler')}
+            class="text-sm font-semibold text-[var(--accent-primary)] hover:underline"
+          >
+            Native compiler &amp; verification &rarr;
+          </a>
+          <a
+            href={withBase('/docs/design#design-lineage-and-what-is-unique')}
+            class="text-sm font-semibold text-[var(--accent-primary)] hover:underline"
+          >
+            What makes Sapphire unique &rarr;
+          </a>
+        </div>
+      </div>
+
+      <div class="mt-6 grid gap-5 md:grid-cols-3">
+        <div class="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6">
+          <div class="text-xs font-semibold uppercase tracking-wider text-[var(--accent-primary)]">
+            Target 01 / Python
+          </div>
+          <h3 class="mt-2 text-base font-bold text-[var(--text-primary)]">
+            Readable Python output
+          </h3>
+          <p class="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
+            Emits clean, slotted Python with deterministic scope-exit cleanup
+            and direct <code>@extern</code> host bindings—ideal for scripting,
+            tooling, the browser playground, and reference parity testing.
+          </p>
+        </div>
+
+        <div class="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6">
+          <div class="text-xs font-semibold uppercase tracking-wider text-[var(--accent-primary)]">
+            Target 02 / Lua &amp; LuaJIT
+          </div>
+          <h3 class="mt-2 text-base font-bold text-[var(--text-primary)]">
+            Fast Lua with live hot-reload
+          </h3>
+          <p class="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
+            Tuned for LuaJIT traces with zero-overhead host callbacks (including
+            built-in <code>lib.love2d</code> bindings), Source Map v3 debugging,
+            and in-place <code>--dev</code> hot-reloading.
+          </p>
+        </div>
+
+        <div class="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6">
+          <div class="text-xs font-semibold uppercase tracking-wider text-[var(--accent-primary)]">
+            Target 03 / Native LLVM (Stage 1)
+          </div>
+          <h3 class="mt-2 text-base font-bold text-[var(--text-primary)]">
+            Standalone native binaries
+          </h3>
+          <p class="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
+            Lowers verified MIR through a safe Rust backend to LLVM 18 IR with
+            inline structs, bump-allocated arenas, flat coroutines, and a
+            Miri-tested runtime—validated at <code>-O0</code>/<code>-O2</code>{' '}
+            under sanitizers and differential fuzzing.
           </p>
         </div>
       </div>
