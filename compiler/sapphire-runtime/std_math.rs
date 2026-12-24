@@ -21,10 +21,11 @@ fn checked_float_to_i64(value: f64, fn_name: &str) -> i64 {
     converted
 }
 
-/// Returns `|x|` for 64-bit signed integers.
+/// Returns `|x|` for 64-bit signed integers, panicking on `i64::MIN` overflow.
 #[no_mangle]
-pub const extern "C" fn sp_math_abs_int(x: i64) -> i64 {
-    x.wrapping_abs()
+pub extern "C" fn sp_math_abs_int(x: i64) -> i64 {
+    x.checked_abs()
+        .unwrap_or_else(|| panic_with_str("math.abs: signed 64-bit integer overflow on i64::MIN"))
 }
 
 /// Returns `|x|` for IEEE-754 doubles, normalizing `-0.0` to `+0.0`.
@@ -47,9 +48,12 @@ pub const extern "C" fn sp_math_min_int(a: i64, b: i64) -> i64 {
     }
 }
 
-/// Returns `min(a, b)` for `float`.
+/// Returns `min(a, b)` for `float`, propagating `NaN` symmetrically.
 #[no_mangle]
 pub extern "C" fn sp_math_min_float(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        return f64::NAN;
+    }
     if a < b {
         a
     } else {
@@ -67,9 +71,12 @@ pub const extern "C" fn sp_math_max_int(a: i64, b: i64) -> i64 {
     }
 }
 
-/// Returns `max(a, b)` for `float`.
+/// Returns `max(a, b)` for `float`, propagating `NaN` symmetrically.
 #[no_mangle]
 pub extern "C" fn sp_math_max_float(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        return f64::NAN;
+    }
     if a > b {
         a
     } else {
@@ -93,18 +100,18 @@ pub unsafe extern "C" fn sp_math_sqrt(x: f64, out_val: *mut f64) -> bool {
     true
 }
 
-/// Computes truncating `a / b`, returning `false` when `b == 0`.
+/// Computes truncating `a / b`, returning `false` on division by zero or `i64::MIN / -1` overflow.
 ///
 /// # Safety
 /// `out_val` must be a valid, aligned writable pointer to an `i64`.
 #[no_mangle]
 pub unsafe extern "C" fn sp_math_safe_div_int(a: i64, b: i64, out_val: *mut i64) -> bool {
-    if b == 0 {
+    let Some(quot) = a.checked_div(b) else {
         return false;
-    }
+    };
     // SAFETY: Caller guarantees `out_val` is valid for writes.
     unsafe {
-        *out_val = a.wrapping_div(b);
+        *out_val = quot;
     }
     true
 }

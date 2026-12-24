@@ -47,7 +47,11 @@ pub extern "C" fn sp_os_args() -> *mut SpArrayHeader {
         .lock()
         .ok()
         .and_then(|guard| guard.clone())
-        .unwrap_or_else(|| std::env::args().collect());
+        .unwrap_or_else(|| {
+            std::env::args_os()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect()
+        });
     let mut handles: Vec<*mut SpStringHeader> = raw_args
         .iter()
         .map(|arg| sp_string_new_from_str(arg))
@@ -76,9 +80,9 @@ pub unsafe extern "C" fn sp_os_get_env(name: *const SpStringHeader) -> *mut SpSt
     if key.is_empty() || key.contains('=') || key.contains('\0') {
         return ptr::null_mut();
     }
-    match std::env::var(key) {
-        Ok(value) => sp_string_new_from_str(&value),
-        Err(_) => ptr::null_mut(),
+    match std::env::var_os(key) {
+        Some(value) => sp_string_new_from_str(&value.to_string_lossy()),
+        None => ptr::null_mut(),
     }
 }
 
@@ -86,6 +90,8 @@ pub unsafe extern "C" fn sp_os_get_env(name: *const SpStringHeader) -> *mut SpSt
 ///
 /// # Safety
 /// `name` and `value` must be valid non-null `*const SpStringHeader` pointers.
+/// Sapphire native binaries are single-threaded; callers must not invoke this
+/// concurrently with other environment reads or writes.
 #[no_mangle]
 pub unsafe extern "C" fn sp_os_set_env(name: *const SpStringHeader, value: *const SpStringHeader) {
     // SAFETY: Caller guarantees both pointers are valid `SpStringHeader` instances.
@@ -102,7 +108,9 @@ pub unsafe extern "C" fn sp_os_set_env(name: *const SpStringHeader, value: *cons
 /// Exits the process immediately with `code`.
 #[no_mangle]
 pub extern "C" fn sp_os_exit(code: i64) -> ! {
+    // Clamp to `i32` range so non-zero 64-bit exit codes (e.g. `1 << 32`)
+    // never truncate to 0 and falsely signal success.
     #[allow(clippy::cast_possible_truncation)]
-    let exit_code = code as i32;
+    let exit_code = code.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
     std::process::exit(exit_code);
 }

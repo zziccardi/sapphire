@@ -2,7 +2,7 @@ use std::ptr;
 
 use super::*;
 use crate::array::{sp_array_format, sp_array_release};
-use crate::string::{sp_string_as_str, sp_string_new_from_str, sp_string_release};
+use crate::string::{sp_string_as_str, sp_string_new_from_str, sp_string_release, SpStringHeader};
 use crate::type_desc::{
     sp_td_int_cmp, sp_td_int_eq, sp_td_int_fmt, sp_td_int_hash, SpTypeDesc, SP_STRING_TYPE_DESC,
 };
@@ -159,5 +159,36 @@ fn get_or_insert_remove_order_and_iteration() {
         sp_array_release(keys);
         sp_array_release(vals);
         sp_map_release(map_a);
+    }
+}
+
+#[test]
+fn map_eq_nan_values_are_not_equal_even_for_identical_handle() {
+    use crate::type_desc::{sp_td_float_cmp, sp_td_float_eq, sp_td_float_fmt, sp_td_float_hash};
+
+    static FLOAT_DESC: SpTypeDesc = SpTypeDesc {
+        elem_size: std::mem::size_of::<f64>() as u64,
+        elem_align: std::mem::align_of::<f64>() as u64,
+        retain_fn: None,
+        release_fn: None,
+        eq_fn: Some(sp_td_float_eq),
+        hash_fn: Some(sp_td_float_hash),
+        cmp_fn: Some(sp_td_float_cmp),
+        fmt_repr_fn: Some(sp_td_float_fmt),
+        fmt_str_fn: Some(sp_td_float_fmt),
+    };
+
+    unsafe {
+        let mut m = sp_map_new(&raw const INT_DESC, &raw const FLOAT_DESC, 2);
+        let mut k = 1_i64;
+        let v = f64::NAN;
+        sp_map_insert(
+            &raw mut m,
+            (&raw mut k).cast::<u8>(),
+            (&raw const v).cast::<u8>(),
+            ptr::null_mut(),
+        );
+        assert!(!sp_map_eq(m, m));
+        sp_map_release(m);
     }
 }

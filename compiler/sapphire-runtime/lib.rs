@@ -9,6 +9,7 @@ pub mod array;
 pub mod array_ops;
 pub mod closure;
 pub mod map;
+pub mod map_ops;
 pub mod panic;
 pub mod proto;
 pub mod refs;

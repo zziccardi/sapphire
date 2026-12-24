@@ -9,10 +9,14 @@ use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
 use std::cell::Cell;
 use std::ptr;
 
-use crate::array::{sp_array_new, sp_array_push, SpArrayHeader};
 use crate::panic::panic_with_str;
-use crate::string::{sp_string_as_str, sp_string_new_from_str, sp_string_release, SpStringHeader};
+use crate::string::{sp_string_as_str, sp_string_release};
 use crate::type_desc::{align_up, u64_to_usize, usize_to_i64, usize_to_u64, SpTypeDesc};
+
+pub use crate::map_ops::{
+    sp_map_entry_key, sp_map_entry_val, sp_map_entry_val_ptr_const, sp_map_entry_val_ptr_mut,
+    sp_map_eq, sp_map_format, sp_map_iter_next_index, sp_map_keys, sp_map_values,
+};
 
 const BUCKET_EMPTY: i64 = -1;
 const BUCKET_TOMBSTONE: i64 = -2;
@@ -22,16 +26,16 @@ const BUCKET_TOMBSTONE: i64 = -2;
 pub struct SpMapHeader {
     /// Non-atomic strong reference count (always >= 1 while alive).
     refcount: Cell<u64>,
-    live_len: u64,
-    entries_used: u64,
+    pub(crate) live_len: u64,
+    pub(crate) entries_used: u64,
     entries_cap: u64,
     bucket_cap: u64,
     buckets: *mut i64,
-    entries_alive: *mut u8,
-    entries_hash: *mut u64,
+    pub(crate) entries_alive: *mut u8,
+    pub(crate) entries_hash: *mut u64,
     entries_buf: *mut u8,
-    key_desc: *const SpTypeDesc,
-    val_desc: *const SpTypeDesc,
+    pub(crate) key_desc: *const SpTypeDesc,
+    pub(crate) val_desc: *const SpTypeDesc,
     val_offset: u64,
     entry_stride: u64,
     entry_align: u64,
@@ -71,13 +75,18 @@ fn entries_buf_layout(stride: usize, align: usize, cap: usize) -> Option<Layout>
     if cap == 0 || stride == 0 {
         return None;
     }
-    let bytes = stride.checked_mul(cap)?;
-    Layout::from_size_align(bytes, align.max(1)).ok()
+    let bytes = stride
+        .checked_mul(cap)
+        .unwrap_or_else(|| panic_with_str("Map allocation size overflow"));
+    Some(
+        Layout::from_size_align(bytes, align.max(1))
+            .unwrap_or_else(|_| panic_with_str("Map allocation layout exceeds address space")),
+    )
 }
 
 fn alloc_entries_buf(stride: usize, align: usize, cap: usize) -> *mut u8 {
     let Some(layout) = entries_buf_layout(stride, align, cap) else {
-        return ptr::NonNull::<u8>::dangling().as_ptr();
+        return crate::type_desc::dangling_aligned(align);
     };
     // SAFETY: `layout` has non-zero size and valid power-of-two alignment.
     let buf = unsafe { alloc(layout) };
@@ -87,10 +96,10 @@ fn alloc_entries_buf(stride: usize, align: usize, cap: usize) -> *mut u8 {
     buf
 }
 
-unsafe fn entry_key_const(hdr: &SpMapHeader, idx: usize) -> *const u8 {
+pub(crate) unsafe fn entry_key_const(hdr: &SpMapHeader, idx: usize) -> *const u8 {
     let stride = u64_to_usize(hdr.entry_stride);
     if stride == 0 {
-        return ptr::NonNull::<u8>::dangling().as_ptr();
+        return crate::type_desc::dangling_aligned(u64_to_usize(hdr.entry_align));
     }
     // SAFETY: `idx < hdr.entries_cap`.
     unsafe { hdr.entries_buf.add(idx * stride) }
@@ -99,16 +108,16 @@ unsafe fn entry_key_const(hdr: &SpMapHeader, idx: usize) -> *const u8 {
 unsafe fn entry_key_mut(hdr: &SpMapHeader, idx: usize) -> *mut u8 {
     let stride = u64_to_usize(hdr.entry_stride);
     if stride == 0 {
-        return ptr::NonNull::<u8>::dangling().as_ptr();
+        return crate::type_desc::dangling_aligned(u64_to_usize(hdr.entry_align));
     }
     // SAFETY: `idx < hdr.entries_cap`.
     unsafe { hdr.entries_buf.add(idx * stride) }
 }
 
-unsafe fn entry_val_const(hdr: &SpMapHeader, idx: usize) -> *const u8 {
+pub(crate) unsafe fn entry_val_const(hdr: &SpMapHeader, idx: usize) -> *const u8 {
     let stride = u64_to_usize(hdr.entry_stride);
     if stride == 0 {
-        return ptr::NonNull::<u8>::dangling().as_ptr();
+        return crate::type_desc::dangling_aligned(u64_to_usize(hdr.entry_align));
     }
     // SAFETY: `idx < hdr.entries_cap` and `val_offset <= entry_stride`.
     unsafe {
@@ -117,10 +126,10 @@ unsafe fn entry_val_const(hdr: &SpMapHeader, idx: usize) -> *const u8 {
     }
 }
 
-unsafe fn entry_val_mut(hdr: &SpMapHeader, idx: usize) -> *mut u8 {
+pub(crate) unsafe fn entry_val_mut(hdr: &SpMapHeader, idx: usize) -> *mut u8 {
     let stride = u64_to_usize(hdr.entry_stride);
     if stride == 0 {
-        return ptr::NonNull::<u8>::dangling().as_ptr();
+        return crate::type_desc::dangling_aligned(u64_to_usize(hdr.entry_align));
     }
     // SAFETY: `idx < hdr.entries_cap` and `val_offset <= entry_stride`.
     unsafe {
@@ -134,7 +143,11 @@ fn bucket_index(hash: u64, mask: usize) -> usize {
 }
 
 /// Probes `hdr.buckets` for `(hash, key)`.
-unsafe fn find_slot(hdr: &SpMapHeader, hash: u64, key: *const u8) -> (Option<usize>, usize) {
+pub(crate) unsafe fn find_slot(
+    hdr: &SpMapHeader,
+    hash: u64,
+    key: *const u8,
+) -> (Option<usize>, usize) {
     let bcap = u64_to_usize(hdr.bucket_cap);
     if bcap == 0 {
         return (None, 0);
@@ -169,8 +182,14 @@ unsafe fn find_slot(hdr: &SpMapHeader, hash: u64, key: *const u8) -> (Option<usi
 
 /// Rebuilds the map with compacted live entries and power-of-two `new_bucket_cap`.
 unsafe fn rehash(hdr: &mut SpMapHeader, min_entries: usize) {
-    let new_entries_cap = min_entries.max(4).next_power_of_two();
-    let new_bucket_cap = (new_entries_cap * 2).max(8).next_power_of_two();
+    let new_entries_cap = min_entries
+        .max(4)
+        .checked_next_power_of_two()
+        .unwrap_or_else(|| panic_with_str("Map capacity overflow"));
+    let new_bucket_cap = new_entries_cap
+        .checked_mul(2)
+        .and_then(|n| n.max(8).checked_next_power_of_two())
+        .unwrap_or_else(|| panic_with_str("Map bucket capacity overflow"));
     let stride = u64_to_usize(hdr.entry_stride);
     let align = u64_to_usize(hdr.entry_align);
 
@@ -232,13 +251,16 @@ unsafe fn rehash(hdr: &mut SpMapHeader, min_entries: usize) {
 }
 
 unsafe fn ensure_insert_capacity(hdr: &mut SpMapHeader) {
-    let need_grow = hdr.bucket_cap == 0
-        || hdr.entries_used >= hdr.entries_cap
-        || (hdr.entries_used + 1) * 3 >= hdr.bucket_cap * 2;
+    let lhs = hdr.entries_used.saturating_add(1).saturating_mul(3);
+    let rhs = hdr.bucket_cap.saturating_mul(2);
+    let need_grow = hdr.bucket_cap == 0 || hdr.entries_used >= hdr.entries_cap || lhs >= rhs;
     if need_grow {
         // Target capacity based on live entries + 1 so repeated insert/remove
         // compacts tombstones without unbounded growth.
-        let target = (u64_to_usize(hdr.live_len) + 1).max(4);
+        let target = u64_to_usize(hdr.live_len)
+            .checked_add(1)
+            .unwrap_or_else(|| panic_with_str("Map size overflow"))
+            .max(4);
         let cur_cap = u64_to_usize(hdr.entries_cap);
         let next_cap = if target <= cur_cap / 2 && cur_cap >= 8 {
             cur_cap
@@ -250,7 +272,7 @@ unsafe fn ensure_insert_capacity(hdr: &mut SpMapHeader) {
     }
 }
 
-unsafe fn copy_and_retain(desc: &SpTypeDesc, src: *const u8, dst: *mut u8) {
+pub(crate) unsafe fn copy_and_retain(desc: &SpTypeDesc, src: *const u8, dst: *mut u8) {
     let stride = desc.stride();
     if stride > 0 {
         // SAFETY: caller guarantees non-overlapping `src` and `dst`.
@@ -285,7 +307,10 @@ pub unsafe extern "C" fn sp_map_new(
     };
     let entry_align = k_align.max(v_align).max(1);
     let val_offset = align_up(k_size, v_align);
-    let entry_stride = align_up(val_offset + v_size, entry_align);
+    let raw_end = val_offset
+        .checked_add(v_size)
+        .unwrap_or_else(|| panic_with_str("Map entry layout overflow"));
+    let entry_stride = align_up(raw_end, entry_align);
 
     let layout = header_layout();
     // SAFETY: `layout` has non-zero size matching `SpMapHeader`.
@@ -351,10 +376,12 @@ pub unsafe extern "C" fn sp_map_release(map: *mut SpMapHeader) {
     // SAFETY: `map` is a live `SpMapHeader`.
     let rc = unsafe { &(*map).refcount };
     let current = rc.get();
+    assert!(current > 0, "sp_map_release: double-free on zero refcount");
     if current > 1 {
         rc.set(current - 1);
         return;
     }
+    rc.set(0);
     // SAFETY: `current == 1`; we hold the final reference.
     unsafe {
         let hdr = &*map;
@@ -431,8 +458,8 @@ pub unsafe extern "C" fn sp_map_ensure_unique(map_slot: *mut *mut SpMapHeader) {
         }
         dst.entries_used = usize_to_u64(next_idx);
         dst.live_len = usize_to_u64(next_idx);
-        sp_map_release(old);
         *map_slot = cloned;
+        sp_map_release(old);
     }
 }
 
@@ -586,42 +613,61 @@ pub unsafe extern "C" fn sp_map_insert(
     val_in: *const u8,
     out_ret: *mut u8,
 ) {
-    // SAFETY: caller guarantees `map_slot` validity.
     unsafe { sp_map_ensure_unique(map_slot) };
-    // SAFETY: `*map_slot` is uniquely owned.
     unsafe {
-        let hdr = &mut **map_slot;
-        let key_desc = &*hdr.key_desc;
-        let val_desc = &*hdr.val_desc;
+        let raw_hdr = *map_slot;
+        let key_desc = &*(*raw_hdr).key_desc;
+        let val_desc = &*(*raw_hdr).val_desc;
         let hash = key_desc.hash_elem(key_in);
 
-        if let (Some(idx), _) = find_slot(hdr, hash, key_in) {
-            key_desc.release_elem(key_in);
-            let dst_val = entry_val_mut(hdr, idx);
-            val_desc.release_elem(dst_val);
+        if let (Some(idx), _) = find_slot(&*raw_hdr, hash, key_in) {
+            let dst_val = entry_val_mut(&*raw_hdr, idx);
             let val_size = val_desc.stride();
-            if val_size > 0 {
+            let self_overwrite = val_size > 0 && ptr::eq(val_in, dst_val);
+            let mut old_val = Vec::new();
+            if !self_overwrite && val_size > 0 {
+                old_val.resize(val_size, 0_u8);
+                ptr::copy_nonoverlapping(dst_val, old_val.as_mut_ptr(), val_size);
                 ptr::copy_nonoverlapping(val_in, dst_val, val_size);
             }
             if !out_ret.is_null() {
                 copy_and_retain(val_desc, dst_val, out_ret);
             }
+            if !self_overwrite {
+                val_desc.release_elem(if val_size > 0 {
+                    old_val.as_mut_ptr()
+                } else {
+                    dst_val
+                });
+            }
+            if !ptr::eq(key_in, entry_key_const(&*raw_hdr, idx)) {
+                key_desc.release_elem(key_in);
+            }
             return;
         }
 
+        let key_size = key_desc.stride();
+        let val_size = val_desc.stride();
+        let mut staged_k = vec![0_u8; key_size];
+        let mut staged_v = vec![0_u8; val_size];
+        if key_size > 0 {
+            ptr::copy_nonoverlapping(key_in, staged_k.as_mut_ptr(), key_size);
+        }
+        if val_size > 0 {
+            ptr::copy_nonoverlapping(val_in, staged_v.as_mut_ptr(), val_size);
+        }
+        let hdr = &mut *raw_hdr;
         ensure_insert_capacity(hdr);
-        let (_, insert_slot) = find_slot(hdr, hash, key_in);
+        let (_, insert_slot) = find_slot(hdr, hash, staged_k.as_ptr());
         let idx = u64_to_usize(hdr.entries_used);
         *hdr.entries_alive.add(idx) = 1;
         *hdr.entries_hash.add(idx) = hash;
-        let key_size = key_desc.stride();
         if key_size > 0 {
-            ptr::copy_nonoverlapping(key_in, entry_key_mut(hdr, idx), key_size);
+            ptr::copy_nonoverlapping(staged_k.as_ptr(), entry_key_mut(hdr, idx), key_size);
         }
-        let val_size = val_desc.stride();
         let dst_val = entry_val_mut(hdr, idx);
         if val_size > 0 {
-            ptr::copy_nonoverlapping(val_in, dst_val, val_size);
+            ptr::copy_nonoverlapping(staged_v.as_ptr(), dst_val, val_size);
         }
         *hdr.buckets.add(insert_slot) = usize_to_i64(idx);
         hdr.entries_used += 1;
@@ -644,21 +690,19 @@ pub unsafe extern "C" fn sp_map_get_or_insert(
     default_in: *mut u8,
     out_ret: *mut u8,
 ) {
-    // SAFETY: caller guarantees `map_slot` validity.
     unsafe { sp_map_ensure_unique(map_slot) };
-    // SAFETY: `*map_slot` is uniquely owned.
     unsafe {
-        let hdr = &mut **map_slot;
-        let key_desc = &*hdr.key_desc;
-        let val_desc = &*hdr.val_desc;
+        let raw_hdr = *map_slot;
+        let key_desc = &*(*raw_hdr).key_desc;
+        let val_desc = &*(*raw_hdr).val_desc;
         let hash = key_desc.hash_elem(key_in);
 
-        if let (Some(idx), _) = find_slot(hdr, hash, key_in) {
+        if let (Some(idx), _) = find_slot(&*raw_hdr, hash, key_in) {
+            if !out_ret.is_null() {
+                copy_and_retain(val_desc, entry_val_const(&*raw_hdr, idx), out_ret);
+            }
             key_desc.release_elem(key_in);
             val_desc.release_elem(default_in);
-            if !out_ret.is_null() {
-                copy_and_retain(val_desc, entry_val_const(hdr, idx), out_ret);
-            }
             return;
         }
         sp_map_insert(map_slot, key_in, default_in, out_ret);
@@ -676,26 +720,52 @@ pub unsafe extern "C" fn sp_map_remove(
     key: *const u8,
     out_val: *mut u8,
 ) -> bool {
-    // SAFETY: caller guarantees `map_slot` validity.
     unsafe { sp_map_ensure_unique(map_slot) };
-    // SAFETY: `*map_slot` is uniquely owned.
     unsafe {
-        let hdr = &mut **map_slot;
-        let key_desc = &*hdr.key_desc;
-        let val_desc = &*hdr.val_desc;
+        let raw_hdr = *map_slot;
+        let key_desc = &*(*raw_hdr).key_desc;
+        let val_desc = &*(*raw_hdr).val_desc;
         let hash = key_desc.hash_elem(key);
-        let (Some(idx), bucket_slot) = find_slot(hdr, hash, key) else {
+        let (Some(idx), bucket_slot) = find_slot(&*raw_hdr, hash, key) else {
             return false;
         };
-        *hdr.buckets.add(bucket_slot) = BUCKET_TOMBSTONE;
-        *hdr.entries_alive.add(idx) = 0;
-        hdr.live_len -= 1;
-        key_desc.release_elem(entry_key_mut(hdr, idx));
+        let key_size = key_desc.stride();
         let val_size = val_desc.stride();
-        if out_val.is_null() {
-            val_desc.release_elem(entry_val_mut(hdr, idx));
+        let mut removed_k = vec![0_u8; key_size];
+        let mut removed_v = Vec::new();
+        if key_size > 0 {
+            ptr::copy_nonoverlapping(
+                entry_key_const(&*raw_hdr, idx),
+                removed_k.as_mut_ptr(),
+                key_size,
+            );
+        }
+        if !out_val.is_null() {
+            if val_size > 0 {
+                ptr::copy_nonoverlapping(entry_val_const(&*raw_hdr, idx), out_val, val_size);
+            }
         } else if val_size > 0 {
-            ptr::copy_nonoverlapping(entry_val_const(hdr, idx), out_val, val_size);
+            removed_v.resize(val_size, 0_u8);
+            ptr::copy_nonoverlapping(
+                entry_val_const(&*raw_hdr, idx),
+                removed_v.as_mut_ptr(),
+                val_size,
+            );
+        }
+        *(*raw_hdr).buckets.add(bucket_slot) = BUCKET_TOMBSTONE;
+        *(*raw_hdr).entries_alive.add(idx) = 0;
+        (*raw_hdr).live_len -= 1;
+        key_desc.release_elem(if key_size > 0 {
+            removed_k.as_mut_ptr()
+        } else {
+            crate::type_desc::dangling_aligned(key_desc.align())
+        });
+        if out_val.is_null() {
+            val_desc.release_elem(if val_size > 0 {
+                removed_v.as_mut_ptr()
+            } else {
+                crate::type_desc::dangling_aligned(val_desc.align())
+            });
         }
         true
     }
@@ -707,241 +777,54 @@ pub unsafe extern "C" fn sp_map_remove(
 /// `map_slot` must point to a live map handle.
 #[no_mangle]
 pub unsafe extern "C" fn sp_map_clear(map_slot: *mut *mut SpMapHeader) {
-    // SAFETY: caller guarantees `map_slot` validity.
     unsafe { sp_map_ensure_unique(map_slot) };
-    // SAFETY: `*map_slot` is uniquely owned.
     unsafe {
-        let hdr = &mut **map_slot;
-        let key_desc = &*hdr.key_desc;
-        let val_desc = &*hdr.val_desc;
-        for idx in (0..u64_to_usize(hdr.entries_used)).rev() {
-            if *hdr.entries_alive.add(idx) != 0 {
-                val_desc.release_elem(entry_val_mut(hdr, idx));
-                key_desc.release_elem(entry_key_mut(hdr, idx));
-                *hdr.entries_alive.add(idx) = 0;
+        let raw_hdr = *map_slot;
+        let used = u64_to_usize((*raw_hdr).entries_used);
+        if used == 0 {
+            return;
+        }
+        let key_desc = &*(*raw_hdr).key_desc;
+        let val_desc = &*(*raw_hdr).val_desc;
+        let old_buckets = (*raw_hdr).buckets;
+        let old_bucket_cap = u64_to_usize((*raw_hdr).bucket_cap);
+        let old_alive = (*raw_hdr).entries_alive;
+        let old_hash = (*raw_hdr).entries_hash;
+        let old_buf = (*raw_hdr).entries_buf;
+        let old_entries_cap = u64_to_usize((*raw_hdr).entries_cap);
+        let stride = u64_to_usize((*raw_hdr).entry_stride);
+        let align = u64_to_usize((*raw_hdr).entry_align);
+        let val_offset = u64_to_usize((*raw_hdr).val_offset);
+        (*raw_hdr).buckets = ptr::NonNull::<i64>::dangling().as_ptr();
+        (*raw_hdr).bucket_cap = 0;
+        (*raw_hdr).entries_alive = ptr::NonNull::<u8>::dangling().as_ptr();
+        (*raw_hdr).entries_hash = ptr::NonNull::<u64>::dangling().as_ptr();
+        (*raw_hdr).entries_buf = crate::type_desc::dangling_aligned(align);
+        (*raw_hdr).entries_cap = 0;
+        (*raw_hdr).entries_used = 0;
+        (*raw_hdr).live_len = 0;
+        for idx in (0..used).rev() {
+            if *old_alive.add(idx) != 0 {
+                let kptr = if stride == 0 {
+                    crate::type_desc::dangling_aligned(align)
+                } else {
+                    old_buf.add(idx * stride)
+                };
+                let vptr = if stride == 0 {
+                    crate::type_desc::dangling_aligned(align)
+                } else {
+                    old_buf.add(idx * stride + val_offset)
+                };
+                val_desc.release_elem(vptr);
+                key_desc.release_elem(kptr);
             }
         }
-        for slot in 0..u64_to_usize(hdr.bucket_cap) {
-            *hdr.buckets.add(slot) = BUCKET_EMPTY;
+        dealloc_array(old_buckets, old_bucket_cap);
+        dealloc_array(old_alive, old_entries_cap);
+        dealloc_array(old_hash, old_entries_cap);
+        if let Some(buf_layout) = entries_buf_layout(stride, align, old_entries_cap) {
+            dealloc(old_buf, buf_layout);
         }
-        hdr.entries_used = 0;
-        hdr.live_len = 0;
-    }
-}
-
-/// Returns a new `SpArray` of keys in insertion order.
-///
-/// # Safety
-/// `map` must point to a live `SpMapHeader`.
-#[no_mangle]
-pub unsafe extern "C" fn sp_map_keys(map: *const SpMapHeader) -> *mut SpArrayHeader {
-    assert!(!map.is_null(), "sp_map_keys: null map");
-    // SAFETY: `map` is a live `SpMapHeader`.
-    unsafe {
-        let hdr = &*map;
-        let key_desc = &*hdr.key_desc;
-        let mut arr = sp_array_new(hdr.key_desc, hdr.live_len);
-        for idx in 0..u64_to_usize(hdr.entries_used) {
-            if *hdr.entries_alive.add(idx) == 0 {
-                continue;
-            }
-            let src = entry_key_const(hdr, idx);
-            sp_array_push(&raw mut arr, src, ptr::null_mut());
-            let dst_idx = u64_to_usize((*arr).len - 1);
-            let dst = (*arr).data.add(dst_idx * key_desc.stride());
-            key_desc.retain_elem(dst);
-        }
-        arr
-    }
-}
-
-/// Returns a new `SpArray` of values in insertion order.
-///
-/// # Safety
-/// `map` must point to a live `SpMapHeader`.
-#[no_mangle]
-pub unsafe extern "C" fn sp_map_values(map: *const SpMapHeader) -> *mut SpArrayHeader {
-    assert!(!map.is_null(), "sp_map_values: null map");
-    // SAFETY: `map` is a live `SpMapHeader`.
-    unsafe {
-        let hdr = &*map;
-        let val_desc = &*hdr.val_desc;
-        let mut arr = sp_array_new(hdr.val_desc, hdr.live_len);
-        for idx in 0..u64_to_usize(hdr.entries_used) {
-            if *hdr.entries_alive.add(idx) == 0 {
-                continue;
-            }
-            let src = entry_val_const(hdr, idx);
-            sp_array_push(&raw mut arr, src, ptr::null_mut());
-            let dst_idx = u64_to_usize((*arr).len - 1);
-            let dst = (*arr).data.add(dst_idx * val_desc.stride());
-            val_desc.retain_elem(dst);
-        }
-        arr
-    }
-}
-
-/// Returns the first live entry index `>= start_idx`, or `-1` when exhausted.
-///
-/// # Safety
-/// If non-null, `map` must point to a live `SpMapHeader`.
-#[no_mangle]
-pub unsafe extern "C" fn sp_map_iter_next_index(map: *const SpMapHeader, start_idx: i64) -> i64 {
-    if map.is_null() {
-        return -1;
-    }
-    // SAFETY: `map` is a live `SpMapHeader`.
-    unsafe {
-        let hdr = &*map;
-        let used = u64_to_usize(hdr.entries_used);
-        let mut idx = usize::try_from(start_idx.max(0)).unwrap_or(used);
-        while idx < used {
-            if *hdr.entries_alive.add(idx) != 0 {
-                return usize_to_i64(idx);
-            }
-            idx += 1;
-        }
-        -1
-    }
-}
-
-/// Copies and retains the key of live entry `idx` into `out_key`.
-///
-/// # Safety
-/// `map` must be a live `SpMapHeader`, `idx` a live entry index, and `out_key` writable.
-#[no_mangle]
-pub unsafe extern "C" fn sp_map_entry_key(map: *const SpMapHeader, idx: i64, out_key: *mut u8) {
-    assert!(!map.is_null(), "sp_map_entry_key: null map");
-    let pos = usize::try_from(idx).unwrap_or_else(|_| panic_with_str("invalid map entry index"));
-    // SAFETY: caller guarantees `pos` is a live entry index in `map`.
-    unsafe {
-        let hdr = &*map;
-        copy_and_retain(&*hdr.key_desc, entry_key_const(hdr, pos), out_key);
-    }
-}
-
-/// Copies and retains the value of live entry `idx` into `out_val`.
-///
-/// # Safety
-/// `map` must be a live `SpMapHeader`, `idx` a live entry index, and `out_val` writable.
-#[no_mangle]
-pub unsafe extern "C" fn sp_map_entry_val(map: *const SpMapHeader, idx: i64, out_val: *mut u8) {
-    assert!(!map.is_null(), "sp_map_entry_val: null map");
-    let pos = usize::try_from(idx).unwrap_or_else(|_| panic_with_str("invalid map entry index"));
-    // SAFETY: caller guarantees `pos` is a live entry index in `map`.
-    unsafe {
-        let hdr = &*map;
-        copy_and_retain(&*hdr.val_desc, entry_val_const(hdr, pos), out_val);
-    }
-}
-
-/// Returns a direct mutable pointer to the value slot of live entry `idx`.
-///
-/// Caller must have ensured `*map_slot` is uniquely owned before iterating so
-/// entry indices stay stable across `for var k, v in m`.
-///
-/// # Safety
-/// `map_slot` must point to a uniquely-owned live `SpMapHeader` and `idx` must
-/// be a live entry index returned by [`sp_map_iter_next_index`].
-#[no_mangle]
-pub unsafe extern "C" fn sp_map_entry_val_ptr_mut(
-    map_slot: *mut *mut SpMapHeader,
-    idx: i64,
-) -> *mut u8 {
-    assert!(!map_slot.is_null(), "sp_map_entry_val_ptr_mut: null slot");
-    let pos = usize::try_from(idx).unwrap_or_else(|_| panic_with_str("invalid map entry index"));
-    // SAFETY: `*map_slot` is uniquely owned and `pos` is a live entry index.
-    unsafe { entry_val_mut(&**map_slot, pos) }
-}
-
-/// Returns a direct read-only pointer to the value slot of live entry `idx`
-/// without copying or cloning unique/RAII elements.
-///
-/// # Safety
-/// `map` must point to a live `SpMapHeader` and `idx` must be a live entry
-/// index returned by [`sp_map_iter_next_index`].
-#[no_mangle]
-pub unsafe extern "C" fn sp_map_entry_val_ptr_const(
-    map: *const SpMapHeader,
-    idx: i64,
-) -> *const u8 {
-    assert!(!map.is_null(), "sp_map_entry_val_ptr_const: null map");
-    let pos = usize::try_from(idx).unwrap_or_else(|_| panic_with_str("invalid map entry index"));
-    // SAFETY: `map` is live and `pos` is a live entry index.
-    unsafe { entry_val_const(&*map, pos) }
-}
-
-/// Formats `map` as `"{'a': 7, 'b': 8}"` for `FormatValue` / f-string interpolation.
-///
-/// # Safety
-/// If non-null, `map` must point to a live `SpMapHeader`.
-#[no_mangle]
-pub unsafe extern "C" fn sp_map_format(map: *const SpMapHeader) -> *mut SpStringHeader {
-    if map.is_null() {
-        return sp_string_new_from_str("{}");
-    }
-    // SAFETY: `map` is a live `SpMapHeader`.
-    unsafe {
-        let hdr = &*map;
-        let key_desc = &*hdr.key_desc;
-        let val_desc = &*hdr.val_desc;
-        let mut out = String::from("{");
-        let mut first = true;
-        for idx in 0..u64_to_usize(hdr.entries_used) {
-            if *hdr.entries_alive.add(idx) == 0 {
-                continue;
-            }
-            if !first {
-                out.push_str(", ");
-            }
-            first = false;
-            let k_str = key_desc.fmt_repr_elem(entry_key_const(hdr, idx));
-            let v_str = val_desc.fmt_repr_elem(entry_val_const(hdr, idx));
-            out.push_str(sp_string_as_str(k_str));
-            out.push_str(": ");
-            out.push_str(sp_string_as_str(v_str));
-            sp_string_release(k_str);
-            sp_string_release(v_str);
-        }
-        out.push('}');
-        sp_string_new_from_str(&out)
-    }
-}
-
-/// Structural equality comparison of two `SpMap`s (order-independent).
-///
-/// # Safety
-/// If non-null, `a` and `b` must point to live `SpMapHeader`s with identical types.
-#[no_mangle]
-pub unsafe extern "C" fn sp_map_eq(a: *const SpMapHeader, b: *const SpMapHeader) -> bool {
-    if ptr::eq(a, b) {
-        return true;
-    }
-    if a.is_null() || b.is_null() {
-        return false;
-    }
-    // SAFETY: both `a` and `b` are live `SpMapHeader`s.
-    unsafe {
-        let hdr_a = &*a;
-        let hdr_b = &*b;
-        if hdr_a.live_len != hdr_b.live_len {
-            return false;
-        }
-        let val_desc = &*hdr_a.val_desc;
-        for idx_a in 0..u64_to_usize(hdr_a.entries_used) {
-            if *hdr_a.entries_alive.add(idx_a) == 0 {
-                continue;
-            }
-            let hash = *hdr_a.entries_hash.add(idx_a);
-            let key_a = entry_key_const(hdr_a, idx_a);
-            let Some(idx_b) = find_slot(hdr_b, hash, key_a).0 else {
-                return false;
-            };
-            if !val_desc.eq_elem(entry_val_const(hdr_a, idx_a), entry_val_const(hdr_b, idx_b)) {
-                return false;
-            }
-        }
-        true
     }
 }
 

@@ -6,8 +6,8 @@
 //! releasing chunks.
 
 use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
-use std::ptr;
 
+use crate::panic::panic_with_str;
 use crate::type_desc::u64_to_usize;
 
 const INITIAL_CHUNK_SIZE: usize = 4096;
@@ -28,7 +28,7 @@ impl ArenaChunk {
         let cap = capacity.max(1);
         let eff_align = align.max(CHUNK_ALIGN);
         let Ok(layout) = Layout::from_size_align(cap, eff_align) else {
-            panic!("invalid arena chunk layout");
+            panic_with_str("invalid arena chunk layout");
         };
         // SAFETY: `cap >= 1` and `eff_align` is a valid power of two.
         let ptr = unsafe { alloc(layout) };
@@ -43,7 +43,14 @@ impl ArenaChunk {
     }
 
     fn try_alloc(&mut self, size: usize, align: usize) -> Option<*mut u8> {
-        let aligned = align_up(self.offset, align);
+        // Compute alignment relative to the actual pointer address so requests
+        // with `align > self.layout.align()` are always properly aligned.
+        let cur_ptr = unsafe { self.ptr.add(self.offset) };
+        let padding = cur_ptr.align_offset(align);
+        if padding == usize::MAX {
+            return None;
+        }
+        let aligned = self.offset.checked_add(padding)?;
         let end = aligned.checked_add(size)?;
         if end > self.layout.size() {
             return None;
@@ -66,18 +73,7 @@ pub struct SpArena {
     chunks: Vec<ArenaChunk>,
     next_chunk_cap: usize,
     dtors: Vec<(*mut u8, SpArenaDtorFn)>,
-}
-
-const fn align_up(offset: usize, align: usize) -> usize {
-    if align <= 1 {
-        return offset;
-    }
-    let rem = offset % align;
-    if rem == 0 {
-        offset
-    } else {
-        offset + (align - rem)
-    }
+    tearing_down: bool,
 }
 
 impl SpArena {
@@ -86,11 +82,15 @@ impl SpArena {
             chunks: Vec::new(),
             next_chunk_cap: INITIAL_CHUNK_SIZE,
             dtors: Vec::new(),
+            tearing_down: false,
         }
     }
 
     fn alloc_bytes(&mut self, size: usize, align: usize) -> *mut u8 {
         let eff_align = align.max(1);
+        if !eff_align.is_power_of_two() {
+            panic_with_str("sp_arena_alloc: alignment must be a power of two");
+        }
         let eff_size = size.max(1);
         if let Some(chunk) = self.chunks.last_mut() {
             if let Some(ptr) = chunk.try_alloc(eff_size, eff_align) {
@@ -101,17 +101,27 @@ impl SpArena {
         self.next_chunk_cap = self.next_chunk_cap.saturating_mul(2).min(MAX_CHUNK_SIZE);
         let mut chunk = ArenaChunk::new(chunk_cap, eff_align);
         let Some(ptr) = chunk.try_alloc(eff_size, eff_align) else {
-            panic!("fresh arena chunk allocation failed");
+            panic_with_str("fresh arena chunk allocation failed");
         };
         self.chunks.push(chunk);
         ptr
     }
+}
 
-    fn run_dtors_lifo(&mut self) {
-        while let Some((ptr, dtor)) = self.dtors.pop() {
-            // SAFETY: caller registered a valid pointer and destructor for this arena.
-            unsafe { dtor(ptr) };
-        }
+/// Drains registered destructors in LIFO order without holding `&mut SpArena`
+/// across user `__del__` callbacks (preventing aliasing UB on re-entrancy).
+unsafe fn drain_dtors_lifo(arena: *mut SpArena) {
+    loop {
+        let next = {
+            // SAFETY: `arena` is live and no `&mut SpArena` is held across `dtor`.
+            let arena_ref = unsafe { &mut *arena };
+            arena_ref.dtors.pop()
+        };
+        let Some((ptr, dtor)) = next else {
+            break;
+        };
+        // SAFETY: caller registered a valid pointer and destructor for this arena.
+        unsafe { dtor(ptr) };
     }
 }
 
@@ -127,9 +137,9 @@ pub extern "C" fn sp_arena_init() -> *mut SpArena {
 /// `arena` must point to a live `SpArena`.
 #[no_mangle]
 pub unsafe extern "C" fn sp_arena_alloc(arena: *mut SpArena, size: u64, align: u64) -> *mut u8 {
-    // SAFETY: caller guarantees `arena` is either null or a live exclusively borrowed `SpArena`.
+    // SAFETY: caller guarantees `arena` is either null or a live `SpArena`.
     let Some(arena_ref) = (unsafe { arena.as_mut() }) else {
-        panic!("sp_arena_alloc: null arena");
+        panic_with_str("sp_arena_alloc: null arena");
     };
     arena_ref.alloc_bytes(u64_to_usize(size), u64_to_usize(align))
 }
@@ -146,7 +156,7 @@ pub unsafe extern "C" fn sp_arena_register_dtor(
 ) {
     // SAFETY: caller guarantees `arena` is either null or a live `SpArena`.
     let Some(arena_ref) = (unsafe { arena.as_mut() }) else {
-        panic!("sp_arena_register_dtor: null arena");
+        panic_with_str("sp_arena_register_dtor: null arena");
     };
     arena_ref.dtors.push((ptr, dtor));
 }
@@ -157,16 +167,33 @@ pub unsafe extern "C" fn sp_arena_register_dtor(
 /// If non-null, `arena` must point to a live `SpArena`.
 #[no_mangle]
 pub unsafe extern "C" fn sp_arena_reset(arena: *mut SpArena) {
-    // SAFETY: caller guarantees `arena` is either null or a live `SpArena`.
-    let Some(arena_ref) = (unsafe { arena.as_mut() }) else {
+    if arena.is_null() {
         return;
-    };
-    arena_ref.run_dtors_lifo();
+    }
+    // Guard against re-entrant `reset` / `drop` invoked from inside a dtor.
+    {
+        // SAFETY: `arena` is non-null and live.
+        let arena_ref = unsafe { &mut *arena };
+        if arena_ref.tearing_down {
+            panic_with_str("sp_arena_reset: re-entrant arena reset during teardown");
+        }
+        arena_ref.tearing_down = true;
+    }
+    // SAFETY: `arena` remains live throughout destructor execution.
+    unsafe { drain_dtors_lifo(arena) };
+    // SAFETY: destructors have completed; no alias to `arena` is active.
+    let arena_ref = unsafe { &mut *arena };
+    arena_ref.tearing_down = false;
+    arena_ref.next_chunk_cap = INITIAL_CHUNK_SIZE;
     if arena_ref.chunks.len() > 1 {
         arena_ref.chunks.truncate(1);
     }
     if let Some(first) = arena_ref.chunks.first_mut() {
-        first.offset = 0;
+        if first.layout.size() > INITIAL_CHUNK_SIZE {
+            arena_ref.chunks.clear();
+        } else {
+            first.offset = 0;
+        }
     }
 }
 
@@ -179,10 +206,18 @@ pub unsafe extern "C" fn sp_arena_drop(arena: *mut SpArena) {
     if arena.is_null() {
         return;
     }
+    {
+        // SAFETY: `arena` is non-null and live.
+        let arena_ref = unsafe { &mut *arena };
+        if arena_ref.tearing_down {
+            panic_with_str("sp_arena_drop: re-entrant arena drop during teardown");
+        }
+        arena_ref.tearing_down = true;
+    }
+    // SAFETY: `arena` remains live until `drain_dtors_lifo` finishes.
+    unsafe { drain_dtors_lifo(arena) };
     // SAFETY: `arena` was created by `sp_arena_init` via `Box::into_raw`.
-    let mut boxed = unsafe { Box::from_raw(arena) };
-    boxed.run_dtors_lifo();
-    let _ = ptr::null::<u8>();
+    let _boxed = unsafe { Box::from_raw(arena) };
 }
 
 #[cfg(test)]

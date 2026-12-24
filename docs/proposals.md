@@ -64,6 +64,7 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
 | [Sub-second `std.time.now()` on Lua 5.1](#sub-second-stdtimenow-on-lua-51) | Proposal (uncommitted) | P2 | Post-0.1 |
 | [`std.net.url` parser](#url-parser-module) | Rejected for `0.1.x` stdlib | — | User-space / `@extern` |
 | [CLI argument passthrough in `sapphire run`](#cli-argument-passthrough-in-sapphire-run) | Proposal (uncommitted) | P1 | Post-0.1 |
+| [Flat hash-table `SpMap` and opt-in ordered maps](#flat-hash-table-spmap-and-opt-in-ordered-maps) | Proposal (needs design) | P2 | Phase 2 (Native AOT) |
 | [Open-boundary dynamic trait objects (`Dynamic<Trait>`)](#open-boundary-dynamic-trait-objects) | Deferred | P3 | Phase 2 (Native AOT) |
 | [Share-nothing isolate concurrency](#share-nothing-isolate-concurrency) | Deferred | P3 | Phase 2 (Native AOT) |
 | [Native C ABI interoperability](#native-c-abi-interoperability) | Proposal (needs RFC) | P3 | Phase 2 (Native AOT) |
@@ -1000,3 +1001,28 @@ MIR/LLVM/runtime implementation cost** ([MIR design](mir_design.md)):
   interoperability during `0.1.x`, and revisit these extensions in a dedicated
   Phase 2 RFC once the native Rust/LLVM compiler architecture and project
   manifest (`sapphire.toml`) are established.
+
+### Flat hash-table `SpMap` and opt-in ordered maps
+
+* **Status**: Proposal (needs design, Phase 2 Native AOT).
+* **Priority**: `P2` — Improves cache locality and lookup throughput for
+  native `[K: V]` maps while keeping the language specification aligned with
+  unspecified default iteration order.
+* **Context**: [Language specification](SPEC.md#cross-backend-behavioral-notes)
+  specifies that `[K: V]` iteration order is unspecified across backends
+  (Python 3.7+ is insertion-ordered, Lua 5.1/LuaJIT is hash-bucket order). The
+  initial native `SpMap` runtime uses a PEP-468-style compact entry array plus
+  separate index table with per-process randomized SipHash-1-3.
+* **Proposal**:
+  1. Refactor default `[K: V]` native storage to a flat SwissTable-style open
+     addressing table (akin to `absl::flat_hash_map` / `hashbrown`) with
+     SIMD-friendly control bytes and randomized hashing for faster lookups and
+     fewer indirections when insertion order is not required.
+  2. When deterministic insertion order is desired, evaluate an explicit
+     constructor option (e.g., `Map<K, V>(ordered = true)` defaulting to
+     `ordered = false`) or a dedicated `OrderedMap<K, V>` type backed by the
+     compact index-table representation.
+* **Decision**: Retain the randomized SipHash-1-3 PEP-468 `SpMap` for `0.1.x`
+  stability and revisit the flat SwissTable backend + opt-in `ordered` API in
+  a dedicated Phase 2 runtime RFC.
+

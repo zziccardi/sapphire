@@ -43,9 +43,12 @@ pub unsafe extern "C" fn sp_array_reverse(
             return sp_array_retain(*arr_slot);
         }
     }
-    // SAFETY: `*arr_slot` is a live `SpArrayHeader`.
+    // SAFETY: `arr_slot` is non-null; validate `*arr_slot` before dereferencing.
+    let raw = unsafe { *arr_slot };
+    assert!(!raw.is_null(), "sp_array_reverse: null array");
+    // SAFETY: `raw` is a live `SpArrayHeader`.
     unsafe {
-        let hdr = &**arr_slot;
+        let hdr = &*raw;
         let len = u64_to_usize(hdr.len);
         let out = sp_array_new(hdr.desc, hdr.len);
         let out_hdr = &mut *out;
@@ -58,6 +61,28 @@ pub unsafe extern "C" fn sp_array_reverse(
             );
         }
         out_hdr.len = hdr.len;
+        out
+    }
+}
+
+unsafe fn build_sorted_from_snapshot(
+    snapshot: *const SpArrayHeader,
+    order: &[usize],
+) -> *mut SpArrayHeader {
+    // SAFETY: `snapshot` is a retained immutable `SpArrayHeader` with `len == order.len()`.
+    unsafe {
+        let src_hdr = &*snapshot;
+        let desc = &*src_hdr.desc;
+        let out = sp_array_new(src_hdr.desc, src_hdr.len);
+        let out_hdr = &mut *out;
+        for (dst_idx, &src_idx) in order.iter().enumerate() {
+            copy_and_retain(
+                desc,
+                elem_ptr_const(src_hdr, src_idx),
+                elem_ptr_mut(out_hdr, dst_idx),
+            );
+        }
+        out_hdr.len = src_hdr.len;
         out
     }
 }
@@ -94,21 +119,8 @@ unsafe fn apply_sort_order(
         // SAFETY: `*arr_slot` is valid.
         return unsafe { sp_array_retain(*arr_slot) };
     }
-
-    // SAFETY: `out` has capacity `len`; copies and retains each element in sorted order.
-    unsafe {
-        let out = sp_array_new(src_hdr.desc, src_hdr.len);
-        let out_hdr = &mut *out;
-        for (dst_idx, &src_idx) in order.iter().enumerate() {
-            copy_and_retain(
-                desc,
-                elem_ptr_const(src_hdr, src_idx),
-                elem_ptr_mut(out_hdr, dst_idx),
-            );
-        }
-        out_hdr.len = src_hdr.len;
-        out
-    }
+    // SAFETY: `*arr_slot` is valid and `order` is a permutation of `0..len`.
+    unsafe { build_sorted_from_snapshot(*arr_slot, order) }
 }
 
 /// Stable-sorts `*arr_slot` using `desc.cmp_fn` (default ordering).
@@ -125,6 +137,8 @@ pub unsafe extern "C" fn sp_array_sort(
     if in_place {
         // SAFETY: caller guarantees writable `arr_slot`.
         unsafe { sp_array_ensure_unique(arr_slot) };
+    } else {
+        assert!(!unsafe { *arr_slot }.is_null(), "sp_array_sort: null array");
     }
     // SAFETY: `*arr_slot` is a live `SpArrayHeader`.
     let src_hdr = unsafe { &**arr_slot };
@@ -164,20 +178,22 @@ pub unsafe extern "C" fn sp_array_sort_by(
     in_place: bool,
 ) -> *mut SpArrayHeader {
     assert!(!arr_slot.is_null(), "sp_array_sort_by: null slot");
-    if in_place {
-        // SAFETY: caller guarantees writable `arr_slot`.
-        unsafe { sp_array_ensure_unique(arr_slot) };
-    }
-    // SAFETY: `*arr_slot` is a live `SpArrayHeader`.
-    let src_hdr = unsafe { &**arr_slot };
-    let len = u64_to_usize(src_hdr.len);
+    let raw = unsafe { *arr_slot };
+    assert!(!raw.is_null(), "sp_array_sort_by: null array");
+    // Retain an immutable CoW snapshot before invoking the arbitrary user
+    // comparator so any re-entrant mutation clones away from `snapshot` and
+    // can never invalidate element pointers or cause `order.len() != len` OOB.
+    let snapshot = unsafe { sp_array_retain(raw) };
+    let len = u64_to_usize(unsafe { (*snapshot).len });
     let mut order: Vec<usize> = (0..len).collect();
     order.sort_by(|&a, &b| {
-        // SAFETY: `a` and `b` are valid indices into `src_hdr`; `trampoline` is valid.
+        // SAFETY: `snapshot` is kept alive and immutable via `refcount >= 2`
+        // for the entire duration of `sort_by`.
         let cmp = unsafe {
+            let snap_hdr = &*snapshot;
             trampoline(
-                elem_ptr_const(src_hdr, a),
-                elem_ptr_const(src_hdr, b),
+                elem_ptr_const(snap_hdr, a),
+                elem_ptr_const(snap_hdr, b),
                 fn_ptr,
                 env_ptr,
             )
@@ -189,8 +205,18 @@ pub unsafe extern "C" fn sp_array_sort_by(
             ord
         }
     });
-    // SAFETY: `order` is a permutation of `0..len` and `*arr_slot` is valid.
-    unsafe { apply_sort_order(arr_slot, &order, in_place) }
+    // SAFETY: build the sorted array from the immutable `snapshot`, then install
+    // it into `*arr_slot` when `in_place` is true and release `snapshot`.
+    unsafe {
+        let sorted = build_sorted_from_snapshot(snapshot, &order);
+        if in_place {
+            let prev = *arr_slot;
+            *arr_slot = sp_array_retain(sorted);
+            crate::array::sp_array_release(prev);
+        }
+        crate::array::sp_array_release(snapshot);
+        sorted
+    }
 }
 
 /// Reverses a fixed-size array buffer in place.
@@ -234,7 +260,7 @@ pub unsafe extern "C" fn sp_raw_array_contains(
         let stride = desc_ref.stride();
         for idx in 0..u64_to_usize(count) {
             let cur = if stride == 0 {
-                ptr::NonNull::<u8>::dangling().as_ptr()
+                crate::type_desc::dangling_aligned(desc_ref.align())
             } else {
                 elems.add(idx * stride)
             };
@@ -310,7 +336,7 @@ pub unsafe extern "C" fn sp_raw_array_slice(
     unsafe {
         let stride = (*desc).stride();
         let start_ptr = if stride == 0 {
-            ptr::NonNull::<u8>::dangling().as_ptr()
+            crate::type_desc::dangling_aligned((*desc).align())
         } else {
             elems.add(start_pos * stride)
         };
@@ -349,7 +375,7 @@ pub unsafe extern "C" fn sp_raw_array_join(
         }
         // SAFETY: `idx < len` and `elems` holds `len` elements of `stride` bytes.
         let elem = if stride == 0 {
-            ptr::NonNull::<u8>::dangling().as_ptr()
+            crate::type_desc::dangling_aligned(desc_ref.align())
         } else {
             unsafe { elems.add(idx * stride) }
         };
@@ -399,7 +425,7 @@ pub unsafe extern "C" fn sp_raw_array_format(
             out.push_str(", ");
         }
         let elem = if stride == 0 {
-            ptr::NonNull::<u8>::dangling().as_ptr()
+            crate::type_desc::dangling_aligned(desc_ref.align())
         } else {
             // SAFETY: `idx < len`.
             unsafe { elems.add(idx * stride) }
@@ -434,7 +460,7 @@ pub unsafe extern "C" fn sp_array_format(arr: *const SpArrayHeader) -> *mut SpSt
 /// If non-null, `a` and `b` must point to live `SpArrayHeader`s of the same element type.
 #[no_mangle]
 pub unsafe extern "C" fn sp_array_eq(a: *const SpArrayHeader, b: *const SpArrayHeader) -> bool {
-    if ptr::eq(a, b) {
+    if a.is_null() && b.is_null() {
         return true;
     }
     if a.is_null() || b.is_null() {
@@ -523,7 +549,7 @@ pub unsafe extern "C" fn sp_array_deep_copy(
         for idx in 0..len {
             let src_el = elem_ptr_const(src_ref, idx);
             let dst_el = if stride == 0 {
-                ptr::NonNull::<u8>::dangling().as_ptr()
+                crate::type_desc::dangling_aligned((*src_ref.desc).align())
             } else {
                 dst_ref.data.add(idx * stride)
             };

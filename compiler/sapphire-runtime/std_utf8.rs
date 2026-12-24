@@ -81,7 +81,7 @@ pub unsafe extern "C" fn sp_utf8_offset(
             rem -= 1;
         }
     } else {
-        let mut rem = -n;
+        let mut rem = n.unsigned_abs();
         while rem > 0 {
             if pos <= 1 {
                 return false;

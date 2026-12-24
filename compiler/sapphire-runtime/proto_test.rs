@@ -93,3 +93,71 @@ fn proto_delegates_live_mutations_cow_shadows_and_drops_only_shadowed_fields() {
         assert_eq!(PROTO_DROPS.load(Ordering::SeqCst), 390);
     }
 }
+
+#[test]
+fn proto_supports_more_than_64_fields_shadowing_and_drop() {
+    static WIDE_DROPS: AtomicI64 = AtomicI64::new(0);
+
+    unsafe extern "C" fn track_wide_drop(ptr: *mut u8) {
+        let val = unsafe { ptr.cast::<i64>().read_unaligned() };
+        WIDE_DROPS.fetch_add(val, Ordering::SeqCst);
+    }
+
+    static WIDE_FIELD_TD: SpTypeDesc = SpTypeDesc {
+        elem_size: 8,
+        elem_align: 8,
+        retain_fn: None,
+        release_fn: Some(track_wide_drop),
+        eq_fn: None,
+        hash_fn: None,
+        cmp_fn: None,
+        fmt_repr_fn: Some(sp_td_int_fmt),
+        fmt_str_fn: Some(sp_td_int_fmt),
+    };
+
+    const FIELD_COUNT: usize = 70;
+    let fields: [SpProtoFieldDesc; FIELD_COUNT] = std::array::from_fn(|idx| SpProtoFieldDesc {
+        offset: (idx * 8) as u64,
+        type_desc: &raw const WIDE_FIELD_TD,
+    });
+    let wide_desc = SpProtoDesc {
+        payload_size: (FIELD_COUNT * 8) as u64,
+        payload_align: 8,
+        field_count: FIELD_COUNT as u64,
+        fields: fields.as_ptr(),
+        has_any_drop: true,
+        user_dtor: None,
+    };
+
+    WIDE_DROPS.store(0, Ordering::SeqCst);
+    let arena = sp_arena_init();
+    let init: [i64; FIELD_COUNT] = std::array::from_fn(|idx| i64::try_from(idx).unwrap() + 1);
+    // SAFETY: `wide_desc` and `fields` live past `sp_arena_drop`.
+    unsafe {
+        let root = sp_proto_alloc(arena, &raw const wide_desc, init.as_ptr().cast::<u8>());
+        let child = sp_proto_clone(root, arena);
+        assert_eq!(
+            sp_proto_field_ptr_const(child, 69)
+                .cast::<i64>()
+                .read_unaligned(),
+            70
+        );
+        let override_val: i64 = 1000;
+        sp_proto_set_field(child, 69, (&raw const override_val).cast::<u8>());
+        assert_eq!(
+            sp_proto_field_ptr_const(child, 69)
+                .cast::<i64>()
+                .read_unaligned(),
+            1000
+        );
+        assert_eq!(
+            sp_proto_field_ptr_const(root, 69)
+                .cast::<i64>()
+                .read_unaligned(),
+            70
+        );
+        sp_arena_drop(arena);
+        let expected_root_sum: i64 = (1..=70).sum();
+        assert_eq!(WIDE_DROPS.load(Ordering::SeqCst), expected_root_sum + 1000);
+    }
+}

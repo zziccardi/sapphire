@@ -57,6 +57,71 @@ pub struct SpProtoHeader {
     pub owning_arena: *mut SpArena,
     pub desc: *const SpProtoDesc,
     pub shadow_mask: u64,
+    pub shadow_extra: *mut u64,
+    pub shadow_extra_words: u32,
+}
+
+unsafe fn proto_is_shadowed(hdr: &SpProtoHeader, field_idx: usize) -> bool {
+    if field_idx < 64 {
+        (hdr.shadow_mask & (1_u64 << field_idx)) != 0
+    } else {
+        let word = (field_idx - 64) / 64;
+        let bit = (field_idx - 64) % 64;
+        if word >= hdr.shadow_extra_words as usize || hdr.shadow_extra.is_null() {
+            return false;
+        }
+        // SAFETY: `word < hdr.shadow_extra_words` within arena-allocated bitset.
+        unsafe { (*hdr.shadow_extra.add(word) & (1_u64 << bit)) != 0 }
+    }
+}
+
+unsafe fn proto_set_shadowed(hdr: &mut SpProtoHeader, field_idx: usize) {
+    if field_idx < 64 {
+        hdr.shadow_mask |= 1_u64 << field_idx;
+    } else {
+        let word = (field_idx - 64) / 64;
+        let bit = (field_idx - 64) % 64;
+        assert!(
+            word < hdr.shadow_extra_words as usize && !hdr.shadow_extra.is_null(),
+            "proto field index exceeds shadow bitset"
+        );
+        // SAFETY: `word < hdr.shadow_extra_words` within arena-allocated bitset.
+        unsafe {
+            *hdr.shadow_extra.add(word) |= 1_u64 << bit;
+        }
+    }
+}
+
+unsafe fn alloc_shadow_extra(
+    arena: *mut SpArena,
+    field_count: usize,
+    fill_word: u64,
+) -> (*mut u64, u32) {
+    if field_count <= 64 {
+        return (ptr::null_mut(), 0);
+    }
+    let extra_bits = field_count - 64;
+    let words = extra_bits.div_ceil(64);
+    let bytes = words
+        .checked_mul(std::mem::size_of::<u64>())
+        .unwrap_or_else(|| crate::panic::panic_with_str("proto shadow bitset overflow"));
+    // SAFETY: `arena` is live and `bytes > 0`.
+    let raw = unsafe {
+        sp_arena_alloc(
+            arena,
+            usize_to_u64(bytes),
+            usize_to_u64(std::mem::align_of::<u64>()),
+        )
+    };
+    #[allow(clippy::cast_ptr_alignment)]
+    let words_ptr = raw.cast::<u64>();
+    for idx in 0..words {
+        // SAFETY: `idx < words` within allocated bitset.
+        unsafe { *words_ptr.add(idx) = fill_word };
+    }
+    let word_count = u32::try_from(words)
+        .unwrap_or_else(|_| crate::panic::panic_with_str("proto field count exceeds u32"));
+    (words_ptr, word_count)
 }
 
 fn proto_block_layout(desc: &SpProtoDesc) -> (Layout, usize) {
@@ -96,10 +161,9 @@ unsafe extern "C" fn sp_proto_drop_thunk(raw: *mut u8) {
         }
         let (_, payload_offset) = proto_block_layout(desc);
         let payload = raw.add(payload_offset);
-        let mask = (*proto).shadow_mask;
         let count = u64_to_usize(desc.field_count);
         for idx in (0..count).rev() {
-            if idx < 64 && (mask & (1_u64 << idx)) != 0 {
+            if proto_is_shadowed(&*proto, idx) {
                 let fdesc = &*desc.fields.add(idx);
                 let td = &*fdesc.type_desc;
                 td.release_elem(payload.add(u64_to_usize(fdesc.offset)));
@@ -125,8 +189,14 @@ pub unsafe extern "C" fn sp_proto_alloc(
     let Some(desc_ref) = (unsafe { desc.as_ref() }) else {
         panic!("sp_proto_alloc: null desc");
     };
+    let payload_size = u64_to_usize(desc_ref.payload_size);
+    if payload_size > 0 {
+        assert!(!init_payload.is_null(), "sp_proto_alloc: null init_payload");
+    }
     let (layout, payload_offset) = proto_block_layout(desc_ref);
     // SAFETY: `arena` is live; `layout` is valid.
+    let (shadow_extra, shadow_extra_words) =
+        unsafe { alloc_shadow_extra(arena, u64_to_usize(desc_ref.field_count), u64::MAX) };
     let raw = unsafe {
         sp_arena_alloc(
             arena,
@@ -135,7 +205,6 @@ pub unsafe extern "C" fn sp_proto_alloc(
         )
     };
     let proto = raw.cast::<SpProtoHeader>();
-    let payload_size = u64_to_usize(desc_ref.payload_size);
     // SAFETY: `proto` and `raw.add(payload_offset)` are freshly bump-allocated.
     unsafe {
         proto.write(SpProtoHeader {
@@ -143,9 +212,10 @@ pub unsafe extern "C" fn sp_proto_alloc(
             owning_arena: arena,
             desc,
             shadow_mask: u64::MAX,
+            shadow_extra,
+            shadow_extra_words,
         });
         if payload_size > 0 {
-            assert!(!init_payload.is_null(), "sp_proto_alloc: null init_payload");
             ptr::copy_nonoverlapping(init_payload, raw.add(payload_offset), payload_size);
         }
         if desc_ref.has_any_drop || desc_ref.user_dtor.is_some() {
@@ -180,6 +250,8 @@ pub unsafe extern "C" fn sp_proto_clone(
         let Some(desc_ref) = desc.as_ref() else {
             panic!("sp_proto_clone: null desc");
         };
+        let (shadow_extra, shadow_extra_words) =
+            alloc_shadow_extra(arena, u64_to_usize(desc_ref.field_count), 0);
         let (layout, _) = proto_block_layout(desc_ref);
         let raw = sp_arena_alloc(
             arena,
@@ -192,6 +264,8 @@ pub unsafe extern "C" fn sp_proto_clone(
             owning_arena: arena,
             desc,
             shadow_mask: 0,
+            shadow_extra,
+            shadow_extra_words,
         });
         if desc_ref.has_any_drop || desc_ref.user_dtor.is_some() {
             sp_arena_register_dtor(arena, raw, sp_proto_drop_thunk);
@@ -222,13 +296,11 @@ pub unsafe extern "C" fn sp_proto_field_ptr_const(
     proto: *const SpProtoHeader,
     field_idx: u32,
 ) -> *const u8 {
-    assert!(field_idx < 64, "proto supports up to 64 fields");
-    let bit = 1_u64 << field_idx;
     // SAFETY: every link in the parent chain is live in an enclosing arena.
     unsafe {
         let mut cur = proto;
         while let Some(hdr) = cur.as_ref() {
-            if (hdr.shadow_mask & bit) != 0 || hdr.parent.is_null() {
+            if proto_is_shadowed(hdr, field_idx as usize) || hdr.parent.is_null() {
                 let Some(desc) = hdr.desc.as_ref() else {
                     panic!("sp_proto_field_ptr_const: null desc");
                 };
@@ -258,15 +330,17 @@ pub unsafe extern "C" fn sp_proto_field_ptr_mut(
     proto: *mut SpProtoHeader,
     field_idx: u32,
 ) -> *mut u8 {
-    assert!(field_idx < 64, "proto supports up to 64 fields");
-    let bit = 1_u64 << field_idx;
     // SAFETY: caller guarantees `proto` is either null or a live `SpProtoHeader`.
-    let Some(hdr) = (unsafe { proto.as_mut() }) else {
-        panic!("sp_proto_field_ptr_mut: null proto");
+    let (desc_ptr, parent_ptr, is_shadowed) = unsafe {
+        let Some(hdr) = proto.as_ref() else {
+            panic!("sp_proto_field_ptr_mut: null proto");
+        };
+        (
+            hdr.desc,
+            hdr.parent,
+            proto_is_shadowed(hdr, field_idx as usize),
+        )
     };
-    let desc_ptr = hdr.desc;
-    let parent_ptr = hdr.parent;
-    let is_shadowed = (hdr.shadow_mask & bit) != 0;
     // SAFETY: `proto` and its parent chain are live in their arenas.
     unsafe {
         let Some(desc) = desc_ptr.as_ref() else {
@@ -287,7 +361,7 @@ pub unsafe extern "C" fn sp_proto_field_ptr_mut(
                 ptr::copy_nonoverlapping(src, dst, size);
             }
             td.retain_elem(dst);
-            hdr.shadow_mask |= bit;
+            proto_set_shadowed(&mut *proto, field_idx as usize);
         }
         dst
     }
@@ -307,14 +381,13 @@ pub unsafe extern "C" fn sp_proto_set_field(
     field_idx: u32,
     new_val: *const u8,
 ) {
-    assert!(field_idx < 64, "proto supports up to 64 fields");
-    let bit = 1_u64 << field_idx;
     // SAFETY: caller guarantees `proto` is either null or a live `SpProtoHeader`.
-    let Some(hdr) = (unsafe { proto.as_mut() }) else {
-        panic!("sp_proto_set_field: null proto");
+    let (desc_ptr, is_shadowed) = unsafe {
+        let Some(hdr) = proto.as_ref() else {
+            panic!("sp_proto_set_field: null proto");
+        };
+        (hdr.desc, proto_is_shadowed(hdr, field_idx as usize))
     };
-    let desc_ptr = hdr.desc;
-    let is_shadowed = (hdr.shadow_mask & bit) != 0;
     // SAFETY: `proto` is live and `new_val` matches `fdesc.type_desc`.
     unsafe {
         let Some(desc) = desc_ptr.as_ref() else {
@@ -328,15 +401,28 @@ pub unsafe extern "C" fn sp_proto_set_field(
         let dst = proto
             .cast::<u8>()
             .add(payload_offset + u64_to_usize(fdesc.offset));
-        if is_shadowed {
-            td.release_elem(dst);
-        }
         let size = u64_to_usize(td.elem_size);
         if size > 0 {
             assert!(!new_val.is_null(), "sp_proto_set_field: null new_val");
+            if is_shadowed && ptr::eq(new_val, dst) {
+                return;
+            }
+        }
+        // Stage old shadowed value out and install `new_val` BEFORE invoking
+        // `release_elem` so self-overwrite and re-entrant `__del__` are sound.
+        let mut old_buf = Vec::new();
+        if is_shadowed && size > 0 {
+            old_buf.resize(size, 0_u8);
+            ptr::copy_nonoverlapping(dst, old_buf.as_mut_ptr(), size);
+        }
+        if size > 0 {
             ptr::copy_nonoverlapping(new_val, dst, size);
         }
-        hdr.shadow_mask |= bit;
+        proto_set_shadowed(&mut *proto, field_idx as usize);
+        if is_shadowed {
+            let drop_ptr = if size > 0 { old_buf.as_mut_ptr() } else { dst };
+            td.release_elem(drop_ptr);
+        }
     }
 }
 

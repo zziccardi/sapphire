@@ -23,8 +23,8 @@ pub struct SpRefHeader {
 /// C-ABI control block for non-atomic `SharedRef<T>` and `WeakRef<T>`.
 #[repr(C)]
 pub struct SpSharedBlock {
-    pub strong: u32,
-    pub weak: u32,
+    pub strong: u64,
+    pub weak: u64,
     pub desc: *const SpTypeDesc,
 }
 
@@ -58,6 +58,9 @@ pub unsafe extern "C" fn sp_ref_init(
         panic!("sp_ref_init: null desc");
     };
     let payload_size = u64_to_usize(desc_ref.elem_size);
+    if payload_size > 0 {
+        assert!(!init_data.is_null(), "sp_ref_init: null init_data");
+    }
     let (layout, payload_offset) = block_layout::<SpRefHeader>(desc_ref);
     // SAFETY: `layout.size() > 0` because `SpRefHeader` is non-empty.
     let raw = unsafe { alloc(layout) };
@@ -69,7 +72,6 @@ pub unsafe extern "C" fn sp_ref_init(
     unsafe {
         hdr_ptr.write(SpRefHeader { desc });
         if payload_size > 0 {
-            assert!(!init_data.is_null(), "sp_ref_init: null init_data");
             ptr::copy_nonoverlapping(init_data, raw.add(payload_offset), payload_size);
         }
     }
@@ -233,6 +235,10 @@ pub unsafe extern "C" fn sp_shared_init(
         panic!("sp_shared_init: null desc");
     };
     let payload_size = u64_to_usize(desc_ref.elem_size);
+    assert!(
+        payload_size == 0 || !init_data.is_null(),
+        "sp_shared_init: null init_data"
+    );
     let (layout, payload_offset) = block_layout::<SpSharedBlock>(desc_ref);
     // SAFETY: `layout.size() > 0` because `SpSharedBlock` is non-empty.
     let raw = unsafe { alloc(layout) };
@@ -248,7 +254,6 @@ pub unsafe extern "C" fn sp_shared_init(
             desc,
         });
         if payload_size > 0 {
-            assert!(!init_data.is_null(), "sp_shared_init: null init_data");
             ptr::copy_nonoverlapping(init_data, raw.add(payload_offset), payload_size);
         }
     }
@@ -317,6 +322,10 @@ pub unsafe extern "C" fn sp_shared_retain(block: *mut SpSharedBlock) -> *mut SpS
     let Some(blk) = (unsafe { block.as_mut() }) else {
         return ptr::null_mut();
     };
+    assert!(
+        blk.strong > 0,
+        "sp_shared_retain: cannot retain expired SharedRef"
+    );
     let Some(next) = blk.strong.checked_add(1) else {
         panic!("SharedRef strong refcount overflow");
     };
@@ -334,6 +343,10 @@ pub unsafe extern "C" fn sp_shared_release(block: *mut SpSharedBlock) {
     let Some(blk) = (unsafe { block.as_mut() }) else {
         return;
     };
+    assert!(
+        blk.strong > 0,
+        "sp_shared_release: double-free on zero strong count"
+    );
     if blk.strong > 1 {
         blk.strong -= 1;
         return;
@@ -375,6 +388,7 @@ pub unsafe extern "C" fn sp_weak_retain(block: *mut SpSharedBlock) -> *mut SpSha
     let Some(blk) = (unsafe { block.as_mut() }) else {
         return ptr::null_mut();
     };
+    assert!(blk.weak > 0, "sp_weak_retain: dead control block");
     let Some(next) = blk.weak.checked_add(1) else {
         panic!("WeakRef refcount overflow");
     };
@@ -392,10 +406,15 @@ pub unsafe extern "C" fn sp_weak_release(block: *mut SpSharedBlock) {
     let Some(blk) = (unsafe { block.as_mut() }) else {
         return;
     };
+    assert!(
+        blk.weak > 0,
+        "sp_weak_release: double-free on zero weak count"
+    );
     if blk.weak > 1 {
         blk.weak -= 1;
         return;
     }
+    blk.weak = 0;
     let desc = blk.desc;
     // SAFETY: `desc` points to a valid static `SpTypeDesc` and `weak == 1`.
     unsafe {
@@ -501,7 +520,7 @@ pub unsafe extern "C" fn sp_td_ref_fmt(slot: *const u8) -> *mut SpStringHeader {
 /// # Safety
 /// `slot` must point to a valid `*mut SpSharedBlock`.
 #[no_mangle]
-pub unsafe extern "C" fn sp_td_shared_retain(slot: *mut u8) {
+pub unsafe extern "C" fn sp_td_shared_retain(slot: *const u8) {
     if slot.is_null() {
         return;
     }
@@ -544,7 +563,7 @@ pub unsafe extern "C" fn sp_td_shared_fmt(slot: *const u8) -> *mut SpStringHeade
 /// # Safety
 /// `slot` must point to a valid `*mut SpSharedBlock`.
 #[no_mangle]
-pub unsafe extern "C" fn sp_td_weak_retain(slot: *mut u8) {
+pub unsafe extern "C" fn sp_td_weak_retain(slot: *const u8) {
     if slot.is_null() {
         return;
     }
