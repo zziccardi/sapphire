@@ -103,6 +103,8 @@ class BaseTranspilerRaiiMixin(
       return None
     from sapphire.semantics.types import (
       ArenaType,
+      ArrayType,
+      MapType,
       OptionalType,
       RefType,
       SharedRefType,
@@ -117,6 +119,16 @@ class BaseTranspilerRaiiMixin(
       return "Ref"
     if isinstance(type_obj, SharedRefType):
       return "SharedRef"
+    if isinstance(type_obj, ArrayType):
+      # Arrays holding destructible elements require deterministic element
+      # teardown on scope exit/overwrite to match native LLVM semantics.
+      if self._type_needs_destructor(type_obj.element_type, _seen):
+        return "Array"
+      return None
+    if isinstance(type_obj, MapType):
+      if self._type_needs_destructor(type_obj.value_type, _seen):
+        return "Map"
+      return None
     if isinstance(type_obj, StructType):
       if type_obj.is_prototype:
         return None
@@ -281,22 +293,9 @@ class BaseTranspilerRaiiMixin(
     """Returns True if *target* is a boxed `var` param holding an RAII type."""
     if target.name not in self._var_param_boxes:
       return False
-    from sapphire.semantics.types import (
-      ArenaType,
-      OptionalType,
-      RefType,
-      SharedRefType,
-      StructType,
+    return (
+      self._type_needs_destructor(self.get_inferred_type(target)) is not None
     )
-
-    t = self.get_inferred_type(target)
-    while isinstance(t, OptionalType):
-      t = t.base_type
-    if isinstance(t, (ArenaType, RefType, SharedRefType)):
-      return True
-    if isinstance(t, StructType):
-      return self._type_needs_destructor(t) is not None
-    return False
 
   def _record_move(self, m_name: str) -> None:
     """Tracks unconditional vs conditional move of *m_name* for RAII drop flags.
@@ -330,6 +329,25 @@ class BaseTranspilerRaiiMixin(
       if name in self.known_structs or name in self.struct_parent_names:
         return True
     return False
+
+  def _call_takes_arg_ownership(self, node: CallNode) -> bool:
+    """Returns True if *node* stores moved arguments inside its returned object.
+
+    Struct constructors and smart-ref constructors (`Ref`, `SharedRef`) take
+    ownership of moved arguments rather than borrowing them, so the caller must
+    not run post-call `_sapphire_del` on those moved locals.
+    """
+    if self._is_struct_constructor_call(node):
+      return True
+    return isinstance(node.callee, IdentifierNode) and node.callee.name in (
+      "Ref",
+      "SharedRef",
+    )
+
+  def _record_borrowed_call_moves(self, node: CallNode) -> None:
+    """Records consumed `move` args when *node* borrows rather than owns."""
+    if not self._call_takes_arg_ownership(node):
+      self._record_consumed_call_moves(node.arguments)
 
   def _record_consumed_call_moves(self, args: list[Any]) -> None:
     """Schedules deterministic teardown for destructible vars moved into
@@ -697,6 +715,19 @@ class BaseTranspilerRaiiMixin(
         return True
     return False
 
+  _NON_COPY_EXPR_TYPES = (
+    LiteralNode,
+    InterpolatedStringNode,
+    ArrayLiteralNode,
+    MapLiteralNode,
+    StructInitializerNode,
+    MoveNode,
+    CopyNode,
+    CloneNode,
+    LambdaNode,
+    UnaryOpNode,
+  )
+
   def _classify_value_copy(self, expr: Any) -> tuple[str, Any]:
     """Classifies the value-copy strategy for *expr*.
 
@@ -710,22 +741,10 @@ class BaseTranspilerRaiiMixin(
       StructType,
     )
 
-    if expr is None or self.is_implicit_move(expr):
-      return "NONE", None
-    if isinstance(
-      expr,
-      (
-        LiteralNode,
-        InterpolatedStringNode,
-        ArrayLiteralNode,
-        MapLiteralNode,
-        StructInitializerNode,
-        MoveNode,
-        CopyNode,
-        CloneNode,
-        LambdaNode,
-        UnaryOpNode,
-      ),
+    if (
+      expr is None
+      or self.is_implicit_move(expr)
+      or isinstance(expr, self._NON_COPY_EXPR_TYPES)
     ):
       return "NONE", None
     if isinstance(expr, BinaryOpNode) and expr.op != "??":
@@ -752,6 +771,10 @@ class BaseTranspilerRaiiMixin(
     t = inferred
     while isinstance(t, OptionalType):
       t = t.base_type
+    if isinstance(t, (ArrayType, MapType, StructType)) and (
+      self._type_needs_destructor(t)
+    ):
+      return "NONE", t
     if isinstance(t, ArrayType):
       if self._is_immutable_value_type(t.element_type):
         return ("DEEP" if is_opt else "SHALLOW_ARRAY"), t
@@ -766,8 +789,6 @@ class BaseTranspilerRaiiMixin(
       ):
         return "NONE", t
       if t.is_prototype:
-        return "NONE", t
-      if self._type_needs_destructor(t):
         return "NONE", t
       if (
         not is_opt

@@ -292,21 +292,7 @@ PHASE_6_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
   ("strings_parsing_and_escapes_test.sp", None),
   ("cross_module_generics_test.sp", None),
   ("codegen_parity_test.sp", None),
-  # Excludes `test_indexed_and_multi_raii_reassignment` where native runs
-  # `[GuardedRes]` element `__del__` on scope exit (7, matching test comment)
-  # while legacy Python/Lua skip array-element teardown (5).
-  (
-    "non_lifted_expr_parity_test.sp",
-    {
-      "test_lambda_ternary_and_coalesce",
-      "test_lambda_optional_member_and_calls",
-      "test_lambda_casts_and_nested_opt_eq",
-      "test_lambda_reordered_ctors_inits_and_refs",
-      "test_lambda_clone_with_initializer_and_arena",
-      "test_liftable_defaults_and_reordered_base_init",
-      "test_impl_instance_and_static_coroutines",
-    },
-  ),
+  ("non_lifted_expr_parity_test.sp", None),
   # Excludes `test_structural_eq_short_circuit_ternary_and_multivar` where
   # native uses structural equality on value structs (`Pair { 3, 4 } == Pair { 3, 4 }`)
   # while legacy Python/Lua compare plain structs by host object identity.

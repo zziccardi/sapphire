@@ -391,7 +391,7 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
         "test_lambda_clone_with_initializer_and_arena": 63,
         "test_liftable_defaults_and_reordered_base_init": 1121,
         "test_impl_instance_and_static_coroutines": 49,
-        "test_indexed_and_multi_raii_reassignment": 5,
+        "test_indexed_and_multi_raii_reassignment": 7,
     },
     "raii_ownership_scalar_test.sp": {
         "test_lifo_nested_scopes_and_early_return_pre_capture": 3215454,

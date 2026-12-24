@@ -180,6 +180,37 @@ class TestBaseTranspilerHelpers(unittest.TestCase):
     )
     self.assertIsNone(transpiler._type_needs_destructor(cyclic))
 
+    # Arrays and maps holding destructible elements require teardown; plain
+    # primitive containers do not.
+    from sapphire.parser.ast import CallNode, IdentifierNode
+    from sapphire.semantics.types import ArrayType, MapType
+
+    raii_arr = ArrayType(direct_dtor)
+    raii_map = MapType(PrimitiveType("int"), direct_dtor)
+    self.assertEqual(transpiler._type_needs_destructor(raii_arr), "Array")
+    self.assertEqual(transpiler._type_needs_destructor(raii_map), "Map")
+    self.assertIsNone(
+      transpiler._type_needs_destructor(ArrayType(PrimitiveType("int")))
+    )
+    self.assertIsNone(
+      transpiler._type_needs_destructor(
+        MapType(PrimitiveType("int"), PrimitiveType("int"))
+      )
+    )
+    self.assertTrue(
+      transpiler._call_takes_arg_ownership(
+        CallNode(IdentifierNode("SharedRef"), [])
+      )
+    )
+    self.assertTrue(
+      transpiler._call_takes_arg_ownership(CallNode(IdentifierNode("Ref"), []))
+    )
+    self.assertFalse(
+      transpiler._call_takes_arg_ownership(
+        CallNode(IdentifierNode("helper"), [])
+      )
+    )
+
   def test_expr_destructible_struct_fallbacks(self):
     """Verifies _expr_destructible_struct for MultiReturnType and untyped AST nodes."""
     from sapphire.code_gen.python_transpiler import PythonTranspiler

@@ -235,6 +235,20 @@ def _sapphire_del(obj):
   if obj is None:
     return
   cls = _sp_builtins.type(obj)
+  if cls is _sp_builtins.list:
+    # Snapshot and clear before tearing down elements in reverse LIFO order so
+    # disposal is idempotent and matches native Array release semantics.
+    items = _sp_builtins.list(obj)
+    obj.clear()
+    for item in _sp_builtins.reversed(items):
+      _sapphire_del(item)
+    return
+  if cls is _sp_builtins.dict:
+    vals = _sp_builtins.list(obj.values())
+    obj.clear()
+    for val in _sp_builtins.reversed(vals):
+      _sapphire_del(val)
+    return
   if cls is Arena:
     obj.destroy()
     return

@@ -221,7 +221,10 @@ flowchart TD
   and type-directed copy fast paths. User destructors lower to deterministic
   teardown methods invoked at scope exit rather than Python's `__del__`, keeping
   structs off CPython's GC finalizer queue; diamond-destruction guards are
-  emitted only for diamond-eligible hierarchies.
+  emitted only for diamond-eligible hierarchies. Containers transitively owning
+  RAII elements (`[T]`, `[T; N]`, `[K: V]`, and structs holding them) register
+  on the same scope-exit stack and clear/drop elements in reverse LIFO order
+  inside `_sapphire_del` across both Python and Lua for native parity.
 - **Expressions and control flow**: Lowers string interpolation to native
   f-strings, optional chaining and coalescing to walrus (`:=`) expressions
   without IIFE lambdas, coroutines to hoisted generators, and multi-literal

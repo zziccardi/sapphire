@@ -245,6 +245,8 @@ class LuaExprMixin(LuaCallMixin):
       self.emit("Arena.init")
     else:
       name = self._identifier_map.get(node.name, self._mangle_name(node.name))
+      if self.is_implicit_move(node) and self._is_active_destructible_var(name):
+        self._record_move(name)
       self.emit(name)
 
   def visit_BinaryOpNode(self, node: BinaryOpNode) -> None:  # noqa: C901

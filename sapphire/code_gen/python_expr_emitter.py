@@ -164,7 +164,12 @@ class PythonExprMixin(_PythonTranspilerBase):
     self.emit("])")
 
   def visit_IdentifierNode(self, node: IdentifierNode) -> None:
-    self.emit(self._resolve_var_name(node.name))
+    py_name = self._resolve_var_name(node.name)
+    if self.is_implicit_move(node) and self._is_active_destructible_var(
+      py_name
+    ):
+      self._record_move(py_name)
+    self.emit(py_name)
 
   def visit_BinaryOpNode(self, node: BinaryOpNode) -> None:
     if id(node) in self._lifted_short_circuits:
@@ -409,7 +414,7 @@ class PythonExprMixin(_PythonTranspilerBase):
         self.emit(") is not None else None)")
       return
 
-    if not self._is_struct_constructor_call(node):
+    if not self._call_takes_arg_ownership(node):
       self._record_consumed_call_moves(node.arguments)
 
     self.visit(node.callee)
