@@ -73,6 +73,7 @@ PHASE_7_SAMPLES: tuple[SampleParitySpec, ...] = (
   SampleParitySpec("samples/overview.sp"),
   SampleParitySpec("samples/producer_consumer.sp"),
   SampleParitySpec("samples/raii_resource_demo.sp"),
+  SampleParitySpec("samples/ray_tracer/main.sp"),
   SampleParitySpec("samples/rust_comparison_ergonomics.sp"),
   SampleParitySpec("samples/rust_comparison_graphs.sp", check_lua=False),
   SampleParitySpec("samples/script_demo.sp"),
