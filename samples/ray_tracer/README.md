@@ -7,6 +7,8 @@ spheres, a sapphire monolith box pedestal, and a procedural checkerboard floor
 into an ASCII PPM (`P3`) image, producing bit-for-bit identical output across
 Python, Lua 5.1, LuaJIT, and Native LLVM (`-t native --release`).
 
+![Sapphire native software ray tracer render (800x450 @ 24 spp)](showcase.png)
+
 ## Concept and rendering mechanics
 
 The renderer traces anti-aliased primary rays through a pinhole perspective
