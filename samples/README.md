@@ -21,13 +21,14 @@ sapphire samples/overview.sp -t lua
 ## Comprehensive multi-module applications
 
 For larger, end-to-end examples of full multi-module Sapphire programs with
-native `std.testing` suites and cross-backend (Python + Lua 5.1) parity, explore
-these two flagship projects:
+native `std.testing` suites and cross-backend parity, explore these flagship
+projects:
 
 | Application | What it demonstrates |
 | :--- | :--- |
 | [dungeon_autobattler/](dungeon_autobattler/README.md) | **Dungeon Squad** — 13-module procedural dungeon crawler and 6x4 tactical auto-battler (CLI + Love2D visualizer with `@on_reload` hot-reload, `SharedRef`/`WeakRef`, per-floor `Arena`/`proto` CoW, multi-parent delegation, `Ref` AI trees, `Coroutine` skills, RAII `__del__` replays, and 29 unit/E2E tests) |
 | [narrative_engine/](narrative_engine/README.md) | **Narrative & Dialogue Engine** — 8-module `.story` DSL parser, static graph validator, and stateful dialogue runner (`Ref` condition ASTs, `SharedRef`/`WeakRef` validation cache, scene-scoped `Arena`/`proto` CoW shadowing, `Coroutine` beat streaming, UTF-8 typewriter, RAII `__del__` transcripts, and 20 unit/E2E tests) |
+| [ray_tracer/](ray_tracer/README.md) | **Software Ray Tracer** — 5-module 3D recursive ray tracer exporting ASCII PPM (`P3`) images with byte-for-byte parity across Python, Lua 5.1, LuaJIT, and Native LLVM `-O2` (unboxed stack `Vec3`/`Ray` math, closed-world `[Hittable]`/`[Material]` tagged-union traits, Fresnel glass, soft shadows, RAII `__del__` render guard, and 5 unit tests) |
 
 ## Types, collections & control flow
 
