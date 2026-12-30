@@ -43,6 +43,47 @@ def _normalize_preview_lua(preview_code: str) -> str:
   return "\n".join(lines)
 
 
+_BLOG_EXCLUDED_FILES = frozenset({"readme.md", "agents.md"})
+_SKIP_FENCE_FLAGS = frozenset({"fragment", "no-check"})
+
+
+def _extract_checkable_sapphire_blocks(markdown_text: str) -> list[str]:
+  """Extracts complete Sapphire fenced code blocks from a Markdown document.
+
+  Skips partial excerpts annotated with `fragment` or `no-check` (for example,
+  ```` ```sapphire fragment ````) and ignores inner fences inside other code
+  blocks.
+  """
+  blocks: list[str] = []
+  in_fence = False
+  collecting = False
+  current: list[str] = []
+
+  for line in markdown_text.splitlines():
+    stripped = line.strip()
+    if stripped.startswith("```"):
+      if not in_fence:
+        in_fence = True
+        tokens = stripped[3:].strip().lower().split()
+        lang = tokens[0] if tokens else ""
+        flags = set(tokens[1:])
+        collecting = lang in {"sapphire", "sp"} and not (
+            flags & _SKIP_FENCE_FLAGS
+        )
+        current = []
+      else:
+        if collecting:
+          blocks.append("\n".join(current))
+        in_fence = False
+        collecting = False
+        current = []
+      continue
+    if in_fence and collecting:
+      current.append(line)
+
+  return blocks
+
+
 class WebSnippetsTest(unittest.TestCase):
   """Verifies website Sapphire code snippets compile and Lua previews match."""
 
@@ -50,6 +91,21 @@ class WebSnippetsTest(unittest.TestCase):
     path = os.path.join(_REPO_ROOT, *parts)
     with open(path, encoding="utf-8") as f:
       return f.read()
+
+  def _assert_sapphire_compiles_cleanly(self, code: str, label: str) -> None:
+    ast = parse_source(code)
+    checker = TypeChecker()
+    checker.check(ast)
+    self.assertEqual(
+        checker.errors,
+        [],
+        f"{label} failed type-check: {checker.errors}",
+    )
+    self.assertEqual(
+        checker.warnings,
+        [],
+        f"{label} emitted warnings: {checker.warnings}",
+    )
 
   def test_index_astro_showcase_tabs_compile(self):
     src = self._read_repo_file("web", "src", "pages", "index.astro")
@@ -61,19 +117,7 @@ class WebSnippetsTest(unittest.TestCase):
     )
     for tab_id, code in matches:
       with self.subTest(tab=tab_id):
-        ast = parse_source(code)
-        checker = TypeChecker()
-        checker.check(ast)
-        self.assertEqual(
-            checker.errors,
-            [],
-            f"Showcase tab '{tab_id}' failed type-check: {checker.errors}",
-        )
-        self.assertEqual(
-            checker.warnings,
-            [],
-            f"Showcase tab '{tab_id}' emitted warnings: {checker.warnings}",
-        )
+        self._assert_sapphire_compiles_cleanly(code, f"Showcase tab '{tab_id}'")
 
   def test_readme_at_a_glance_snippet_compiles_without_warnings(self):
     readme = self._read_repo_file("README.md")
@@ -81,19 +125,66 @@ class WebSnippetsTest(unittest.TestCase):
     self.assertGreaterEqual(len(blocks), 1, "Expected Sapphire snippet in README.md")
     for idx, code in enumerate(blocks):
       with self.subTest(block=idx):
-        ast = parse_source(code)
-        checker = TypeChecker()
-        checker.check(ast)
-        self.assertEqual(
-            checker.errors,
-            [],
-            f"README.md block #{idx} failed type-check: {checker.errors}",
-        )
-        self.assertEqual(
-            checker.warnings,
-            [],
-            f"README.md block #{idx} emitted warnings: {checker.warnings}",
-        )
+        self._assert_sapphire_compiles_cleanly(code, f"README.md block #{idx}")
+
+  def _check_blog_dir_snippets(self, blog_dir: str) -> int:
+    if not os.path.isdir(blog_dir):
+      return 0
+    checked_blocks = 0
+    post_files = sorted(
+        name
+        for name in os.listdir(blog_dir)
+        if name.endswith(".md") and name.lower() not in _BLOG_EXCLUDED_FILES
+    )
+    for name in post_files:
+      with open(os.path.join(blog_dir, name), encoding="utf-8") as f:
+        raw = f.read()
+      blocks = _extract_checkable_sapphire_blocks(raw)
+      for idx, code in enumerate(blocks):
+        with self.subTest(post=name, block=idx):
+          self._assert_sapphire_compiles_cleanly(
+              code, f"docs/blog/{name} block #{idx}"
+          )
+          checked_blocks += 1
+    return checked_blocks
+
+  def test_extract_checkable_sapphire_blocks_filters_fragments(self):
+    sample_post = "\n".join([
+        "---",
+        "title: Sample",
+        "---",
+        "",
+        "```sapphire",
+        "func greet(name: String): String {",
+        '  return f"Hi, {name}!";',
+        "}",
+        "```",
+        "",
+        "```sapphire fragment",
+        "incomplete_syntax_example(",
+        "```",
+        "",
+        "```sp no-check",
+        "also_skipped(",
+        "```",
+        "",
+        "```python",
+        "print('ignored')",
+        "```",
+    ])
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      with open(os.path.join(tmp_dir, "README.md"), "w", encoding="utf-8") as f:
+        f.write("```sapphire\ninvalid_readme_ignored(\n```\n")
+      with open(os.path.join(tmp_dir, "sample.md"), "w", encoding="utf-8") as f:
+        f.write(sample_post)
+      self.assertEqual(self._check_blog_dir_snippets(tmp_dir), 1)
+    self.assertEqual(
+        self._check_blog_dir_snippets(os.path.join(_REPO_ROOT, "nonexistent")),
+        0,
+    )
+
+  def test_blog_posts_sapphire_snippets_compile(self):
+    self._check_blog_dir_snippets(os.path.join(_REPO_ROOT, "docs", "blog"))
 
   def test_index_astro_host_interop_snippet_and_lua_preview(self):
     src = self._read_repo_file("web", "src", "pages", "index.astro")

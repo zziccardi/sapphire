@@ -1,5 +1,7 @@
+import type { BlogPostMeta } from '../data/blog';
 import type { ComparisonPageMeta } from '../data/comparisons';
 import { type DocPageMeta, stripInlineCode } from '../data/docs';
+import { DEFAULT_BLOG_AUTHOR } from './frontmatter';
 import { withBase } from './url';
 
 export interface BreadcrumbItem {
@@ -145,6 +147,85 @@ export function buildDocArticleSchema(
           { name: 'Home', path: '/' },
           { name: 'Documentation', path: '/docs/' },
           { name: doc.title, path: `/docs/${doc.slug}/` },
+        ],
+        site,
+      ),
+    ],
+  };
+}
+
+export function buildBlogIndexSchema(
+  posts: BlogPostMeta[],
+  description: string,
+  site?: URL | string,
+): JsonLdNode {
+  const pageUrl = absoluteRouteUrl('/blog/', site);
+  return {
+    '@context': 'https://schema.org',
+    '@graph': [
+      {
+        '@type': 'Blog',
+        name: 'Sapphire blog',
+        description,
+        url: pageUrl,
+        mainEntity: {
+          '@type': 'ItemList',
+          numberOfItems: posts.length,
+          itemListElement: posts.map((post, idx) => ({
+            '@type': 'ListItem',
+            position: idx + 1,
+            name: post.title,
+            description: stripInlineCode(post.summary),
+            url: absoluteRouteUrl(`/blog/${post.slug}/`, site),
+          })),
+        },
+      },
+      buildBreadcrumbSchema(
+        [
+          { name: 'Home', path: '/' },
+          { name: 'Blog', path: '/blog/' },
+        ],
+        site,
+      ),
+    ],
+  };
+}
+
+export function buildBlogPostSchema(
+  post: BlogPostMeta,
+  site?: URL | string,
+): JsonLdNode {
+  const pageUrl = absoluteRouteUrl(`/blog/${post.slug}/`, site);
+  const authorNode: JsonLdNode = {
+    '@type': post.author === DEFAULT_BLOG_AUTHOR ? 'Organization' : 'Person',
+    name: post.author,
+    ...(post.authorUrl ? { url: post.authorUrl } : {}),
+  };
+
+  return {
+    '@context': 'https://schema.org',
+    '@graph': [
+      {
+        '@type': 'BlogPosting',
+        headline: post.title,
+        description: stripInlineCode(post.summary),
+        datePublished: post.date,
+        ...(post.updated ? { dateModified: post.updated } : {}),
+        author: authorNode,
+        ...(post.tags.length > 0 ? { keywords: post.tags } : {}),
+        url: pageUrl,
+        mainEntityOfPage: pageUrl,
+        isPartOf: {
+          '@type': 'Blog',
+          name: 'Sapphire blog',
+          url: absoluteRouteUrl('/blog/', site),
+        },
+      },
+      buildBreadcrumbSchema(
+        [
+          { name: 'Home', path: '/' },
+          { name: 'Blog', path: '/blog/' },
+          { name: post.title, path: `/blog/${post.slug}/` },
         ],
         site,
       ),

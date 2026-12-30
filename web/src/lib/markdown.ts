@@ -16,6 +16,13 @@ export interface RenderedMarkdown {
   title: string;
 }
 
+export interface MarkdownRenderOptions {
+  /** Strip a single leading ATX `# Heading` when the page renders its own header. */
+  stripLeadingH1?: boolean;
+  /** Additional filename -> route mappings (e.g. sibling blog posts). */
+  linkMap?: Record<string, string>;
+}
+
 export const DOC_LINK_MAP: Record<string, string> = {
   'quickstart.md': '/docs/quickstart/',
   'design.md': '/docs/design/',
@@ -139,7 +146,10 @@ export function slugify(text: string): string {
   return slugifyPlain(stripHtmlTags(text));
 }
 
-export function rewriteMarkdownHref(href: string): string {
+export function rewriteMarkdownHref(
+  href: string,
+  extraLinkMap?: Record<string, string>,
+): string {
   if (!href) {
     return '';
   }
@@ -168,7 +178,12 @@ export function rewriteMarkdownHref(href: string): string {
   const rawPath = hashIdx >= 0 ? href.slice(0, hashIdx) : href;
   const hash = hashIdx >= 0 ? href.slice(hashIdx + 1) : '';
   const baseName = path.basename(rawPath);
-  const mapped = DOC_LINK_MAP[baseName];
+  const leavesDir = rawPath.startsWith('../');
+  // Sibling links (e.g. `./other-post.md` in `docs/blog/`) check `extraLinkMap`
+  // before `DOC_LINK_MAP`, while parent links (`../ownership.md`) resolve docs first.
+  const mapped = leavesDir
+    ? (DOC_LINK_MAP[baseName] ?? extraLinkMap?.[baseName])
+    : (extraLinkMap?.[baseName] ?? DOC_LINK_MAP[baseName]);
   if (mapped) {
     return withBase(hash ? `${mapped}#${hash}` : mapped);
   }
@@ -195,10 +210,22 @@ function normalizeLang(lang?: string): string {
   return SUPPORTED_LANGS.has(clean) ? clean : 'text';
 }
 
-export async function renderMarkdownString(source: string): Promise<RenderedMarkdown> {
+export async function renderMarkdownString(
+  source: string,
+  options: MarkdownRenderOptions = {},
+): Promise<RenderedMarkdown> {
   const headings: TocHeading[] = [];
   const usedSlugs = new Map<string, number>();
   let title = '';
+  let markdownSource = source;
+
+  if (options.stripLeadingH1) {
+    const leadingH1 = /^\s*#\s+(.+?)\s*(?:\r?\n|$)/.exec(markdownSource);
+    if (leadingH1) {
+      title = stripHtmlTags(leadingH1[1]).trim();
+      markdownSource = markdownSource.slice(leadingH1[0].length);
+    }
+  }
 
   const codeBlocks: Array<{ token: string; code: string; lang: string }> = [];
 
@@ -237,7 +264,7 @@ export async function renderMarkdownString(source: string): Promise<RenderedMark
       },
       link({ href, title: linkTitle, tokens }) {
         const text = this.parser.parseInline(tokens);
-        const rewritten = rewriteMarkdownHref(href ?? '');
+        const rewritten = rewriteMarkdownHref(href ?? '', options.linkMap);
         const safeHref = escapeHtmlAttr(rewritten);
         const titleAttr = linkTitle ? ` title="${escapeHtmlAttr(linkTitle)}"` : '';
         const external = rewritten.startsWith('http://') || rewritten.startsWith('https://');
@@ -250,7 +277,7 @@ export async function renderMarkdownString(source: string): Promise<RenderedMark
     },
   });
 
-  let html = await marked.parse(source);
+  let html = await marked.parse(markdownSource);
 
   for (const block of codeBlocks) {
     const highlighted = await highlightCode(block.code, block.lang);

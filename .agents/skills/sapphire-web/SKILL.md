@@ -17,10 +17,12 @@ Pyodide playground in `web/`. See also `web/AGENTS.md` and `docs/AGENTS.md`.
   Pages at `https://sapphire-lang.org` (`web/astro.config.mjs`).
 * **Routing**: Wrap internal links and asset paths with `withBase()` from
   `web/src/lib/url.ts`.
-* **Single source of truth**: Docs come from `../docs/` (`src/data/docs.ts`)
-  and examples from `../samples/` (`src/data/examples.ts`). When adding a doc
-  page, update both `DOC_LINK_MAP` in `web/src/lib/markdown.ts` and
-  `DOC_PAGES` in `web/src/data/docs.ts`.
+* **Single source of truth**: Docs come from `../docs/` (`src/data/docs.ts`),
+  blog posts from `../docs/blog/<slug>.md` (`src/data/blog.ts`,
+  `src/lib/frontmatter.ts`, `src/pages/blog/rss.xml.ts`), and examples from
+  `../samples/` (`src/data/examples.ts`). When adding a doc page, update both
+  `DOC_LINK_MAP` in `web/src/lib/markdown.ts` and `DOC_PAGES` in
+  `web/src/data/docs.ts`.
 * **Pyodide compiler bundle**: `predev` and `prebuild` run
   `web/scripts/bundle-compiler.mjs` to generate gitignored
   `web/public/sapphire-compiler.json` from all non-test `.py`, `.sp`, and
@@ -32,16 +34,17 @@ Pyodide playground in `web/`. See also `web/AGENTS.md` and `docs/AGENTS.md`.
 * **Astro whitespace**: Use explicit `{' '}` between inline text and adjacent
   tags (`<span>`, `<code>`) across newlines so Astro does not collapse spaces.
 * **Client controllers and inline scripts**: Extract stateful browser logic
-  (search, playground) out of `<script is:inline>` into unit-tested TypeScript
-  controllers under `web/src/lib/*_controller.ts`, reusing `escapeHtml` and
-  `sanitizeUrl` from `web/src/lib/url.ts` rather than duplicating inline
-  sanitizers. Model browser DOM elements with minimal structural TypeScript
-  interfaces (parameterizing `contains?: (node: TNode) => boolean` with
-  `TNode = Node | null`) so Vitest tests run without adding `jsdom` while
-  satisfying strict `astro check` diagnostics. For simple `<script is:inline>`
-  blocks, remember Astro checks them as plain JavaScript—never use TypeScript
-  annotations (`let x: T`) or `as` assertions inside them (`astro check` fails
-  with `ts(8010)` / `ts(8016)`).
+  (search, blog tag filtering, playground) out of `<script is:inline>` into
+  unit-tested TypeScript controllers under `web/src/lib/*_controller.ts`,
+  reusing `escapeHtml` and `sanitizeUrl` from `web/src/lib/url.ts` rather than
+  duplicating inline sanitizers. Model browser DOM elements with minimal
+  structural TypeScript interfaces (parameterizing
+  `contains?: (node: TNode) => boolean` with `TNode = Node | null`) so Vitest
+  tests run without adding `jsdom` while satisfying strict `astro check`
+  diagnostics. For simple `<script is:inline>` blocks, remember Astro checks
+  them as plain JavaScript—never use TypeScript annotations (`let x: T`) or
+  `as` assertions inside them (`astro check` fails with `ts(8010)` /
+  `ts(8016)`).
 * **Markdown and XSS safety**:
   * Pass a replacement callback (`() => html`) to `String.prototype.replace`
     when inserting highlighted code so `$` patterns (`$$`, `$&`, `$'`) are
@@ -53,15 +56,17 @@ Pyodide playground in `web/`. See also `web/AGENTS.md` and `docs/AGENTS.md`.
     HTML tags with a single-pass regex like `.replace(/<[^>]+>/g, '')` (reuse
     `stripHtmlTags` from `web/src/lib/markdown.ts`).
   * Keep registered fenced code languages aligned across
-    `web/src/lib/highlight.ts`, `web/src/lib/markdown.ts`, and
-    `web/src/data/docs.test.ts` with `docs/*.md` fences, guard async UI queries
-    (e.g., Pagefind search) with a monotonic request ID to drop stale
-    responses, and ensure `web/src/data/docs.test.ts` and
+    `web/src/lib/highlight.ts`, `web/src/lib/markdown.ts`,
+    `web/src/data/docs.test.ts`, and `web/src/data/blog.test.ts` with
+    `docs/*.md` and `docs/blog/*.md` fences, guard async UI queries (e.g.,
+    Pagefind search) with a monotonic request ID to drop stale responses, and
+    ensure `web/src/data/docs.test.ts`, `web/src/data/blog.test.ts`, and
     `web/src/data/examples.test.ts` fail loudly on unknown internal routes,
     missing anchors, or invalid `?sample=` slugs.
-  * Keep external CDN assets (`mermaid` in `web/src/pages/docs/[slug].astro`,
-    Pyodide in `web/public/playground-worker.js`) version-pinned with SHA-384
-    SRI verification, and keep `playground-worker.js`'s `micropip.install(...)`
+  * Keep external CDN assets (`mermaid` in
+    `web/src/components/MermaidScript.astro`, Pyodide in
+    `web/public/playground-worker.js`) version-pinned with SHA-384 SRI
+    verification, and keep `playground-worker.js`'s `micropip.install(...)`
     specifier aligned with `pyproject.toml`.
 * **Shared UI helpers**:
   * Render inline code entities in summary/catalog cards with `splitInlineCode`
