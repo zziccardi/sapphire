@@ -407,8 +407,8 @@ class StmtVisitorMixin(LvalueCheckerMixin):
     sym.ast_decl = node
     sym.loop_depth = self.loop_depth
     if not node.is_mutable and expr_node is not None and not is_type_expr:
-      # Evaluate eagerly in the initializer's lexical scope so inner-scope
-      # shadowing cannot later alter the constant index value.
+      # Evaluate eagerly in the initializer's lexical scope while its
+      # referenced bindings are in scope.
       sym.const_index_token = BorrowChecker.eval_const_index_token(
         self.symbol_table, expr_node
       )

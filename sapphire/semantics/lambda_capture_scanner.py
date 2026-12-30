@@ -140,7 +140,8 @@ class LambdaCaptureScannerMixin(_TypeCheckerBase):
   def _walk_stack_borrow_scoped(
     self, node: ASTNode, local_names: set[str], borrows: set[str]
   ) -> None:
-    """Walks scope-introducing statements while tracking local shadows."""
+    """Walks scope-introducing statements while tracking lambda-local bindings.
+    """
     if isinstance(node, BlockNode):
       saved = set(local_names)
       self._walk_stack_borrow_node(node.statements, local_names, borrows)

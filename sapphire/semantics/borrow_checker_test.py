@@ -1387,6 +1387,69 @@ class TestBorrowCheckerSoundness(TypeCheckerTestBase, unittest.TestCase):
     for code in invalid:
       self._expect_error(code, "aliasing")
 
+  def test_nested_holder_capture_freezes_and_guard_else_scope(self):
+    """Outer closure holders updated inside nested blocks freeze captured RAII
+    values against moves, and `guard` else blocks still cannot see newly
+    introduced guard bindings.
+    """
+    cases = [
+      # Outer closure array populated inside nested if/for blocks must freeze
+      # captured RAII `r` against `move` until `cbs` is last used.
+      (
+        """
+        struct Res { let id: int; }
+        impl Res { func __del__() {} }
+        func consume(r: Res) {}
+        func main() {
+          let r = Res { id = 1 };
+          var cbs: [() -> int] = [];
+          if true {
+            for i in range(2) {
+              let k = i;
+              cbs.push(() -> r.id + k);
+            }
+          }
+          consume(move r);
+          let _ = cbs[0]();
+        }
+        """,
+        "live closure 'cbs'",
+      ),
+      # Outer closure reassigned inside a `while` loop freezes its RAII capture.
+      (
+        """
+        struct Res { let id: int; }
+        impl Res { func __del__() {} }
+        func consume(r: Res) {}
+        func main(flag: bool) {
+          let r = Res { id = 1 };
+          var cb: () -> int = () -> 0;
+          while flag {
+            cb = () -> r.id;
+            break;
+          }
+          consume(move r);
+          let _ = cb();
+        }
+        """,
+        "live closure 'cb'",
+      ),
+      # `guard` else block must still reject referencing the newly bound `val`.
+      (
+        """
+        func main(opt: int?): int {
+          guard let val ?= opt else {
+            return val;
+          }
+          return val;
+        }
+        """,
+        "Undefined identifier 'val'",
+      ),
+    ]
+    for code, expected in cases:
+      self._expect_error(code, expected)
+
 
 if __name__ == "__main__":
   unittest.main()
