@@ -39,6 +39,13 @@
 - **Release notes (`docs/releases/*.md`)**: Exempt from the 80-character line
   limit—keep each paragraph and bullet on a single unwrapped line because GitHub
   Releases renders single newlines as hard `<br>` breaks.
+- **Blog posts (`docs/blog/<slug>.md`)**: Follow the YAML frontmatter template
+  in `docs/blog/README.md` (only `title`, `date`, and `summary` are required;
+  filenames use plain lowercase slugs without date prefixes). Relative links to
+  docs (`../ownership.md`) and sibling posts (`./other-post.md`) are rewritten
+  automatically for the website, and complete `sapphire` code fences are
+  type-checked by `sapphire/code_gen/web_snippets_test.py` (annotate incomplete
+  syntax excerpts with `sapphire fragment` or `sapphire no-check`).
 - **Audience split (`ownership.md` vs. `SPEC.md`)**: Keep `docs/ownership.md`
   accurate to the compiler but approachable as an onboarding guide for
   programmers coming from garbage-collected / non-systems languages (Python,
