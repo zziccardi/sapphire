@@ -7,6 +7,7 @@ import {
   getPublishedBlogPosts,
 } from '../../data/blog';
 import { splitInlineCode } from '../../data/docs';
+import { buildBlogIndexSchema } from '../../lib/seo';
 import { withBase } from '../../lib/url';
 
 const posts = getPublishedBlogPosts();
@@ -17,9 +18,10 @@ const activeTags = BLOG_TAGS.filter((tag) =>
 const pageTitle = 'Blog | Sapphire';
 const pageDescription =
   'Release notes, language design deep dives, compiler engineering notes, and host interop updates from the Sapphire team.';
+const jsonLd = buildBlogIndexSchema(posts, pageDescription, Astro.site);
 ---
 
-<BaseLayout title={pageTitle} description={pageDescription}>
+<BaseLayout title={pageTitle} description={pageDescription} jsonLd={jsonLd}>
   <section class="mx-auto max-w-6xl px-4 py-14 sm:px-6 lg:px-8">
     <div
       class="flex flex-col justify-between gap-6 border-b border-[var(--border-subtle)] pb-8 md:flex-row md:items-end"

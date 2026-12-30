@@ -7,6 +7,7 @@ import {
   renderBlogPost,
 } from '../../data/blog';
 import { splitInlineCode, stripInlineCode } from '../../data/docs';
+import { buildBlogPostSchema } from '../../lib/seo';
 import { withBase } from '../../lib/url';
 
 export function getStaticPaths() {
@@ -27,6 +28,7 @@ const rendered = await renderBlogPost(post, allPosts);
 const tocHeadings = rendered.headings.filter((h) => h.depth === 2);
 const hasMermaid = rendered.html.includes('class="mermaid"');
 const showUpdated = Boolean(post.updated && post.updated !== post.date);
+const jsonLd = buildBlogPostSchema(post, Astro.site);
 ---
 
 <BaseLayout
@@ -36,6 +38,7 @@ const showUpdated = Boolean(post.updated && post.updated !== post.date);
   publishedTime={post.date}
   modifiedTime={post.updated}
   articleTags={post.tags}
+  jsonLd={jsonLd}
 >
   <div class="mx-auto max-w-6xl px-4 py-12 sm:px-6 lg:px-8">
     <nav
