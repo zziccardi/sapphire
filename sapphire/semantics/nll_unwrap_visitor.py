@@ -621,92 +621,73 @@ class NllUnwrapMixin(_TypeCheckerBase):
     """Returns variable symbols defined or mutated by *stmt* (including outer
     holders updated inside nested control-flow blocks) that may carry stack
     borrows (closures or coroutines).
+
+    Inner-scope variable shadowing is forbidden by `shadowing_checker.py`, so
+    nested declarations cannot alias outer symbols in `self.symbol_table`.
     """
     holders: list[VariableSymbol] = []
     seen_ids: set[int] = set()
 
-    def _add_by_name(name: str, shadowed: frozenset[str]) -> None:
-      if name in shadowed:
-        return
+    def _add_by_name(name: str) -> None:
       sym = BorrowChecker.lookup_lvalue_root_symbol(self.symbol_table, name)
       if isinstance(sym, VariableSymbol) and id(sym) not in seen_ids:
         seen_ids.add(id(sym))
         holders.append(sym)
 
-    def _add_lvalue(expr: ASTNode | None, shadowed: frozenset[str]) -> None:
+    def _add_lvalue(expr: ASTNode | None) -> None:
       if expr is None:
         return
       path = ArenaChecker.get_lvalue_path(self.symbol_table, expr)
       if path is not None:
-        _add_by_name(path[0], shadowed)
+        _add_by_name(path[0])
 
-    def _walk(
-      cur: ASTNode | None, shadowed: frozenset[str], is_top: bool
-    ) -> frozenset[str]:
+    def _walk(cur: ASTNode | None, is_top: bool) -> None:
       if cur is None:
-        return shadowed
+        return
       if isinstance(cur, VarDeclNode):
         if is_top:
           for name in cur.names:
-            _add_by_name(name, shadowed)
-        else:
-          return shadowed | frozenset(cur.names)
-        return shadowed
+            _add_by_name(name)
+        return
       if isinstance(cur, GuardStmtNode):
-        _walk(cur.else_block, shadowed, False)
-        bound: list[str] = []
-        for clause in cur.clauses:
-          if clause.binding is not None:
-            b_names = clause.binding.let_names or [clause.binding.let_name]
-            bound.extend(b_names)
+        _walk(cur.else_block, False)
         if is_top:
-          for name in bound:
-            _add_by_name(name, shadowed)
-        else:
-          return shadowed | frozenset(bound)
-        return shadowed
+          for clause in cur.clauses:
+            if clause.binding is not None:
+              for name in clause.binding.let_names or [clause.binding.let_name]:
+                _add_by_name(name)
+        return
       if isinstance(cur, AssignmentNode):
         for target in cur.targets:
-          _add_lvalue(target, shadowed)
-        return shadowed
+          _add_lvalue(target)
+        return
       if isinstance(cur, ExprStmtNode) and isinstance(cur.expr, CallNode):
         call = cur.expr
         if isinstance(call.callee, MemberAccessNode):
-          _add_lvalue(call.callee.receiver, shadowed)
+          _add_lvalue(call.callee.receiver)
         for arg in call.arguments:
-          _add_lvalue(arg.expr, shadowed)
-        return shadowed
+          _add_lvalue(arg.expr)
+        return
       if isinstance(cur, BlockNode):
-        blk_shadow = shadowed
         for inner in cur.statements:
-          blk_shadow = _walk(inner, blk_shadow, False)
-        return shadowed
+          _walk(inner, False)
+        return
       if isinstance(cur, IfNode):
-        then_shadow = shadowed
-        for b in cur.bindings:
-          then_shadow |= frozenset(b.let_names or [b.let_name])
-        _walk(cur.then_block, then_shadow, False)
-        _walk(cur.else_block, shadowed, False)
-        return shadowed
+        _walk(cur.then_block, False)
+        _walk(cur.else_block, False)
+        return
       if isinstance(cur, WhileNode):
-        _walk(cur.block, shadowed, False)
-        return shadowed
+        _walk(cur.block, False)
+        return
       if isinstance(cur, ForNode):
-        loop_shadow = shadowed
-        if cur.key_var:
-          loop_shadow |= frozenset([cur.key_var])
-        if cur.val_var:
-          loop_shadow |= frozenset([cur.val_var])
-        _walk(cur.block, loop_shadow, False)
-        return shadowed
+        _walk(cur.block, False)
+        return
       if isinstance(cur, MatchExprNode):
         for case in cur.cases:
           if isinstance(case.body, BlockNode):
-            _walk(case.body, shadowed, False)
-        return shadowed
-      return shadowed
+            _walk(case.body, False)
 
-    _walk(stmt, frozenset(), True)
+    _walk(stmt, True)
     return holders
 
   def _register_holder_capture_freezes(

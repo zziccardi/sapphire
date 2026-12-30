@@ -202,26 +202,23 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
           self.dedent()
       return
 
-    # Lift any match / block-lambda / clone expressions in RHS BEFORE declaring
-    # new locals
-    # so `var x = match x { ... };` resolves RHS `x` to the outer binding!
+    # Lift any match / block-lambda / clone expressions in RHS before binding
+    # the newly declared locals.
     self._lift_match_expressions(node.exprs)
 
-    # Pre-emit RHS into a buffer? No — emit RHS directly via sub-transpiler ONLY
-    # if needed,
-    # OR simply compute target Python names BEFORE mutating `_identifier_map`!
     planned_decls: list[tuple] = []
     for idx, name in enumerate(node.names):
-      mangled = self._mangle_name(name)
-      if self._lexical_scopes:
-        enclosing_has = any(name in scope for scope in self._lexical_scopes)
-        clashes_global = mangled in self._current_func_globals
-        if enclosing_has or clashes_global:
-          py_name = self._next_temp_name(f"_{mangled}_s")
-        else:
-          py_name = mangled
+      if (
+        self._lexical_scopes
+        and name == "_"
+        and (
+          self._is_active_destructible_var("_")
+          or any(p == "_" for _, _, p in planned_decls)
+        )
+      ):
+        py_name = self._next_temp_name("_discard")
       else:
-        py_name = mangled
+        py_name = self._mangle_name(name)
       planned_decls.append((idx, name, py_name))
 
     boxed_indices = {
@@ -273,8 +270,8 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
           self.newline()
           self.emit(f"{py_name} = [{py_name}]")
 
-    # Now commit the newly declared names into lexical scope, shadowing map, and
-    # destructor_stack.
+    # Commit newly declared names into lexical scope (for `nonlocal` analysis),
+    # closure-box mappings, and destructor_stack.
     for idx, name, py_name in planned_decls:
       is_boxed = idx in boxed_indices
       if self._lexical_scopes:
@@ -282,9 +279,6 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
         if is_boxed:
           self._var_param_boxes[name] = py_name
           self._identifier_map[name] = f"{py_name}[0]"
-        elif py_name != self._mangle_name(name):
-          self._var_param_boxes.pop(name, None)
-          self._identifier_map[name] = py_name
         else:
           self._var_param_boxes.pop(name, None)
           self._identifier_map.pop(name, None)

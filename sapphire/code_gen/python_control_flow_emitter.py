@@ -724,7 +724,6 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
       self.visit(node.condition)
 
   def visit_GuardStmtNode(self, node: GuardStmtNode) -> None:
-    pre_guard_id_map = self._identifier_map.copy()
     has_destructible_clause = any(
       clause.binding is not None
       and bool(self._expr_destructible_struct(clause.binding.expr))
@@ -820,12 +819,7 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
       self.newline()
       self.emit(f"if not {guard_ok}:")
       self.indent()
-      post_guard_id_map = self._identifier_map
-      self._identifier_map = pre_guard_id_map
-      try:
-        self._visit_in_branch(node.else_block)
-      finally:
-        self._identifier_map = post_guard_id_map
+      self._visit_in_branch(node.else_block)
       self.dedent()
       return
 
@@ -844,12 +838,7 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
         if binding.is_unwrap:
           self.emit(f"if {tmp_var} is None:")
           self.indent()
-          saved_id_map = self._identifier_map
-          self._identifier_map = pre_guard_id_map
-          try:
-            self._visit_in_branch(node.else_block)
-          finally:
-            self._identifier_map = saved_id_map
+          self._visit_in_branch(node.else_block)
           self.dedent()
           self.newline()
 
@@ -902,10 +891,5 @@ class PythonControlFlowMixin(_PythonTranspilerBase):
           self.visit(clause.condition)
           self.emit("):")
         self.indent()
-        saved_id_map = self._identifier_map
-        self._identifier_map = pre_guard_id_map
-        try:
-          self._visit_in_branch(node.else_block)
-        finally:
-          self._identifier_map = saved_id_map
+        self._visit_in_branch(node.else_block)
         self.dedent()

@@ -2601,6 +2601,76 @@ func main() {
         with self.assertRaises(SemanticError):
           self._execute_both(bad_src, "f")
 
+  def test_raii_discard_and_preserved_bindings_parity(self):
+    """Verifies repeated `_` RAII discards destroy all handles in LIFO order
+    and preserved remappings (`clone` `self`, explicit `[move/copy]` captures,
+    multi-clause `guard`) match between Python and Lua.
+    """
+    code = """
+    var drop_log: [String] = [];
+
+    struct GuardRes {
+      let tag: String;
+    }
+    impl GuardRes {
+      func __del__() {
+        drop_log.push(self.tag);
+      }
+    }
+
+    proto Node {
+      var label: String;
+      var value: int;
+    }
+    impl Node {
+      func make_derived(var arena: Arena, delta: int): Node {
+        return clone self {
+          self.value = self.value + delta;
+        } in arena;
+      }
+    }
+
+    func check_guard(outer_fallback: int, a: int?, b: int?): int {
+      guard let av ?= a; let bv ?= b; av + bv > 5 else {
+        return outer_fallback;
+      }
+      return av * 10 + bv;
+    }
+
+    func check_explicit_capture(var acc: int): int {
+      let snap = [copy acc]() -> int { return acc; };
+      acc = 99;
+      return snap() + acc;
+    }
+
+    func run_raii_discards() {
+      let _ = GuardRes { tag = "first" };
+      let _ = GuardRes { tag = "second" };
+      let _ = 42;
+      if true {
+        let _ = 7;
+      }
+    }
+
+    @test
+    func run_checks(): String {
+      drop_log.clear();
+      run_raii_discards();
+      var arena = Arena();
+      var base = Node { label = "n", value = 10 } in arena;
+      let derived = base.make_derived(arena, 5);
+      var counter = 12;
+      let cap_sum = check_explicit_capture(counter);
+      let g_fail = check_guard(77, 1, 2);
+      let g_ok = check_guard(77, 3, 4);
+      let drops = drop_log.join(",");
+      return f"{drops}|{derived.value}|{cap_sum}|{counter}|{g_fail}|{g_ok}";
+    }
+    """
+    py_val, lua_val = self._execute_both(code, "run_checks")
+    self.assertEqual(py_val, lua_val)
+    self.assertEqual(py_val, "second,first|15|111|99|77|34")
+
 
 if __name__ == "__main__":
   unittest.main()
