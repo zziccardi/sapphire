@@ -182,6 +182,7 @@ describe('documentation registry', () => {
           normalizedStatic === '/docs' ||
           normalizedStatic === '/examples' ||
           normalizedStatic === '/compare' ||
+          normalizedStatic === '/blog' ||
           normalizedStatic === '/playground';
         if (targetRoute.startsWith('/')) {
           if (!targetRoute.endsWith('/')) {
@@ -189,10 +190,12 @@ describe('documentation registry', () => {
           }
         }
         if (targetRoute.startsWith('/') && !isKnownStaticRoute) {
+          const { getPublishedBlogPosts } = await import('./blog');
+          const blogRoutes = new Set(getPublishedBlogPosts().map((p) => `/blog/${p.slug}/`));
           const target = renderedByRoute.get(targetRoute);
-          if (!target) {
+          if (!target && !blogRoutes.has(targetRoute)) {
             brokenAnchors.push(`${file} (${route}) -> unknown route ${href}`);
-          } else if (anchor) {
+          } else if (target && anchor) {
             if (!target.ids.has(anchor)) {
               brokenAnchors.push(`${file} (${route}) -> ${href}`);
             }

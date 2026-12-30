@@ -175,4 +175,29 @@ describe('markdown helpers', () => {
     expect(result.html).toContain('id="overview-1"');
     expect(result.html).toContain('id="overview-2"');
   });
+
+  it('strips a single leading H1 and resolves extra sibling link maps for blog posts', async () => {
+    const blogLinks = { 'other-post.md': '/blog/other-post/' };
+    expect(rewriteMarkdownHref('./other-post.md#details', blogLinks)).toBe(
+      '/blog/other-post/#details',
+    );
+    expect(rewriteMarkdownHref('../ownership.md', blogLinks)).toBe('/docs/ownership/');
+
+    const md = [
+      '# Post Heading',
+      '',
+      '## Section One',
+      '',
+      'Read [Other](./other-post.md) and [Ownership](../ownership.md).',
+    ].join('\n');
+    const result = await renderMarkdownString(md, {
+      stripLeadingH1: true,
+      linkMap: blogLinks,
+    });
+    expect(result.title).toBe('Post Heading');
+    expect(result.html).not.toContain('<h1');
+    expect(result.html).toContain('<h2 id="section-one">Section One</h2>');
+    expect(result.html).toContain('href="/blog/other-post/"');
+    expect(result.html).toContain('href="/docs/ownership/"');
+  });
 });
