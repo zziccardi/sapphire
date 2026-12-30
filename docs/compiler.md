@@ -256,8 +256,10 @@ flowchart TD
 - **Expressions and control flow**: Lowers string interpolation to native
   f-strings, optional chaining and coalescing to walrus (`:=`) expressions
   without IIFE lambdas, coroutines to hoisted generators, and multi-literal
-  `match` arms to tuple membership checks. Deduplicates byte-identical
-  monomorphized functions.
+  `match` arms to tuple membership checks. Retains lexical scope stacks solely
+  for nested-lambda `nonlocal` analysis (since shadowing is forbidden) and
+  isolates repeated `_` bindings to `_discard` temps while an active RAII `_`
+  handle is live. Deduplicates byte-identical monomorphized functions.
 - **Host and stdlib interop**: Supports `@extern("module.name")` bindings,
   `@export("method")` trait aliases, and `@export("target.path")` callbacks.
 
@@ -280,12 +282,12 @@ flowchart TD
   chains, optional casts, out-of-order named calls (registering consumed `move`
   arguments for deterministic RAII drop tracking), and `clone` blocks into
   straight-line `local` and `if` statements (avoiding LuaJIT closure aborts).
-  Multi-clause `guard` statements alias newly bound locals and restore
-  pre-guard identifier mappings in `else` blocks so outer shadowed bindings
-  stay intact. Flattens string `+` chains into `..`, unboxes multi-return and
-  multi-yield expressions into multiple locals, and spills modules exceeding
-  120 top-level declarations into a module table to stay well below Lua 5.1's
-  200-local limit.
+  Multi-clause `guard` statements emit direct local bindings (isolating
+  repeated `_` discards to `_discard` temps only when an active RAII `_` handle
+  is live) since inner and same-scope shadowing are forbidden. Flattens string
+  `+` chains into `..`, unboxes multi-return and multi-yield expressions into
+  multiple locals, and spills modules exceeding 120 top-level declarations into
+  a module table to stay well below Lua 5.1's 200-local limit.
 - **Host engine interop**: Bare `@extern var` declarations bind directly to
   ambient host globals (such as `love`), `@extern("module.path") var`
   declarations load host Lua modules via `_SP_RT._sapphire_require_extern`

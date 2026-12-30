@@ -131,30 +131,30 @@ class PythonTranspiler(
 
   @override
   def _resolve_var_name(self, name: str) -> str:
-    """Resolves a Sapphire variable name through lexical shadowing and keyword
-    mangling.
+    """Resolves a Sapphire variable name through identifier remappings (such as
+    `var` parameter boxes and `clone` `self`) and keyword mangling.
     """
     if name in self._identifier_map:
       return self._identifier_map[name]
     return self._mangle_name(name)
 
   def _declare_local_var(self, raw_name: str) -> str:
-    """Declares a local variable in the current lexical scope, alpha-renaming if
-    shadowed (including same-scope `guard` shadowing so outer RAII handles are
-    never overwritten).
+    """Declares a local variable in the current lexical scope.
+
+    Inner variable shadowing is forbidden by `shadowing_checker.py`, so
+    `_lexical_scopes` is retained for Python `nonlocal` closure analysis rather
+    than alpha-renaming. Repeated wildcard discards (`_`) still allocate a
+    fresh `_discard` temp while an active RAII `_` handle is live so it is
+    never overwritten before scope exit.
     """
     mangled = self._mangle_name(raw_name)
     if not self._lexical_scopes:
       return mangled
-    enclosing_has = any(raw_name in scope for scope in self._lexical_scopes)
-    clashes_func_global = mangled in self._current_func_globals
-    if enclosing_has or clashes_func_global:
-      py_name = self._next_temp_name(f"_{mangled}_s")
-      self._identifier_map[raw_name] = py_name
+    if raw_name == "_" and self._is_active_destructible_var("_"):
+      py_name = self._next_temp_name("_discard")
     else:
       py_name = mangled
-      if raw_name in self._identifier_map:
-        self._identifier_map.pop(raw_name, None)
+      self._identifier_map.pop(raw_name, None)
     self._lexical_scopes[-1].add(raw_name)
     if self._loop_vars_stack and py_name not in self._loop_vars_stack[-1]:
       self._loop_vars_stack[-1].append(py_name)

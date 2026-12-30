@@ -2990,6 +2990,49 @@ class TestPythonTranspiler(unittest.TestCase):
     )
     self.assertEqual(result, "inner,outer")
 
+  def test_raii_wildcard_discards_and_nonlocal_scopes(self):
+    """Repeated `_` RAII discards isolate active handles and nested lambdas
+    still emit `nonlocal` via `_lexical_scopes`.
+    """
+    result = self._transpile_and_run(
+      """
+      var log: [String] = [];
+
+      struct Res { let name: String; }
+      impl Res {
+        func __del__() { log.push(self.name); }
+      }
+
+      func make_opt(name: String): Res? {
+        return Res { name = name };
+      }
+
+      func run_test(): String {
+        log.clear();
+        var acc = 10;
+        let bump = () -> int {
+          acc += 5;
+          return acc;
+        };
+        let v1 = bump();
+        {
+          let _ = Res { name = "first" };
+          let _ = Res { name = "second" };
+          guard let _ ?= make_opt("third") else { return "fail"; }
+          if true {
+            let _ = 99;
+          }
+          let _ = 42;
+        }
+        let v2 = bump();
+        let drops = log.join(",");
+        return f"{drops}|{v1}|{v2}";
+      }
+      """,
+      "run_test()",
+    )
+    self.assertEqual(result, "third,second,first|15|20")
+
 
 # ---------------------------------------------------------------------------
 # End-to-end integration tests
