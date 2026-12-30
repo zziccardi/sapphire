@@ -1,6 +1,7 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
 import { COMPARISON_PAGES } from '../data/comparisons';
+import { splitInlineCode } from '../data/docs';
 import { highlightCode } from '../lib/highlight';
 import { buildWebsiteSchema } from '../lib/seo';
 import { withBase } from '../lib/url';
@@ -10,7 +11,7 @@ const showcaseTabs = [
     id: 'traits',
     label: 'Structs & traits',
     summary:
-      'Combine fields and methods from multiple structs, pass trait values without &mut/dyn boilerplate, and use named and default arguments—all checked at compile time with no runtime lookup overhead.',
+      'Combine fields and methods from multiple structs, pass trait values without `&mut`/`dyn` boilerplate, and use named and default arguments—all checked at compile time with no runtime lookup overhead.',
     code: `struct Position {
   var x = 0.0;
   var y = 0.0;
@@ -58,7 +59,7 @@ func main() {
     id: 'optionals',
     label: 'Optionals & guard',
     summary:
-      'No throwable exceptions or surprise nil crashes. Use ?. for optional chaining, ?? for fallback values, and if let or guard to unwrap safely.',
+      'No throwable exceptions or surprise nil crashes. Use `?.` for optional chaining, `??` for fallback values, and `if let` or `guard` to unwrap safely.',
     code: `struct Weapon {
   let name: String;
   var damage: int;
@@ -110,7 +111,7 @@ func main() {
     id: 'interop',
     label: 'Host interop & hot-reload',
     summary:
-      'Bind Lua and Python host APIs directly with @extern and @export, and update running code in place with @on_reload.',
+      'Bind Lua and Python host APIs directly with `@extern` and `@export`, and update running code in place with `@on_reload`.',
     code: `trait StrEncoder {
   @export("encode")
   func to_bytes(text: String, encoding: String = "utf-8"): String;
@@ -133,7 +134,7 @@ func handle_reload() {
     id: 'proto',
     label: 'Prototypes & arenas',
     summary:
-      'Opt-in live prototypes inside scoped arenas: clones inherit live updates from a base template while isolating their own changes.',
+      'Opt-in live prototypes inside scoped `Arena`s: clones inherit live updates from a base template while isolating their own changes.',
     code: `proto Goblin {
   var health: int = 50;
   var speed: float = 4.0;
@@ -154,7 +155,7 @@ func spawn_wave() {
     id: 'raii',
     label: 'Cleanup & coroutines',
     summary:
-      'Deterministic scope-exit cleanup via __del__, paired with statically typed Coroutine<T> generators for step-by-step logic.',
+      'Deterministic scope-exit cleanup via `__del__`, paired with statically typed `Coroutine<T>` generators for step-by-step logic.',
     code: `struct ScopedTimer {
   let label: String;
 }
@@ -240,7 +241,7 @@ pipx install sapphire-lang
 # Run standalone scripts on Python, Lua, or native LLVM
 sapphire samples/overview.sp
 sapphire samples/overview.sp -t lua
-sapphire samples/overview.sp -t native --release
+sapphire samples/overview.sp -t native --release  # requires native toolchain
 
 # Run a Love2D project with live hot-reloading & source maps
 sapphire run samples/love2d_demo.sp -t love2d -o main.lua --dev
@@ -281,9 +282,9 @@ const jsonLd = buildWebsiteSchema(homeDescription, Astro.site);
           Sapphire is a statically typed general-purpose language designed to
           feel as clean as a modern scripting language while catching null,
           mutation, and resource bugs at compile time. Write fast, predictable
-          code with a lifetime-annotation-free local borrow checker, opt-in live
-          prototypes, seamless Lua and Python host interop (including built-in
-          Love2D bindings), and live hot-reloading.
+          code with a lifetime-annotation-free borrow checker, opt-in live
+          prototypes, built-in Lua and Python host interop (including full
+          Love2D bindings), and hot-reloading.
         </p>
 
         <div class="mt-9 flex flex-wrap items-center justify-center gap-3.5">
@@ -355,7 +356,7 @@ const jsonLd = buildWebsiteSchema(homeDescription, Astro.site);
         <div class="text-xs font-semibold uppercase tracking-wider text-[var(--accent-primary)]">
           04 / Host environments
         </div>
-        <h2 class="mt-2 text-lg font-bold">Seamless host interop &amp; hot-reload</h2>
+        <h2 class="mt-2 text-lg font-bold">Direct host interop &amp; hot-reload</h2>
         <p class="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
           Call Lua and Python host APIs directly with <code>@extern</code> /{' '}
           <code>@export</code> (including built-in Love2D bindings), iterate
@@ -417,7 +418,17 @@ const jsonLd = buildWebsiteSchema(homeDescription, Astro.site);
                 data-tab-panel={tab.id}
                 class={idx === 0 ? 'block' : 'hidden'}
               >
-                <p class="mb-3 text-sm text-[var(--text-secondary)]">{tab.summary}</p>
+                <p class="mb-3 text-sm text-[var(--text-secondary)]">
+                  {splitInlineCode(tab.summary).map((seg) =>
+                    seg.code ? (
+                      <code class="rounded bg-[var(--bg-secondary)] px-1 py-0.5 text-[0.85em] text-[var(--text-primary)]">
+                        {seg.text}
+                      </code>
+                    ) : (
+                      seg.text
+                    ),
+                  )}
+                </p>
                 <div set:html={tab.html} />
               </div>
             ))
@@ -480,12 +491,13 @@ const jsonLd = buildWebsiteSchema(homeDescription, Astro.site);
       <div class="mt-6 grid gap-4 md:grid-cols-3">
         <div class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
           <h3 class="text-sm font-bold text-[var(--text-primary)]">
-            Modular <code>lib.love2d</code> bindings
+            Full <code>lib.love2d</code> 11.x bindings
           </h3>
           <p class="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
-            Typed graphics, input, timer, and string enums catch API typos at compile
-            time, alongside the same <code>@extern</code>/<code>@export</code> model
-            for Python host libraries.
+            Typed bindings across the full Love2D 11.x API—graphics, audio,
+            input, physics, window, and string enums—catch API typos at compile
+            time, using the same <code>@extern</code>/<code>@export</code> model
+            available for Python host libraries.
           </p>
         </div>
 
@@ -520,17 +532,16 @@ const jsonLd = buildWebsiteSchema(homeDescription, Astro.site);
       <div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
         <div class="max-w-2xl">
           <div class="text-xs font-semibold uppercase tracking-wider text-[var(--accent-primary)]">
-            Staged compiler architecture
+            Three compilation targets
           </div>
           <h2 class="mt-2 text-2xl font-bold tracking-tight sm:text-3xl">
             One language, three targets
           </h2>
           <p class="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
             Sapphire enforces the same static type, ownership, and arena rules
-            across scripting hosts and standalone native binaries. Starting with
-            full Python and Lua backends let us validate the language on real
-            code first—and now gives the Stage 1 Rust/LLVM backend a live
-            multi-backend parity oracle.
+            across scripting hosts and standalone native binaries. Every language
+            feature is cross-checked across the Python, Lua, and native LLVM
+            backends so programs behave identically wherever you deploy them.
           </p>
         </div>
         <div class="flex flex-wrap gap-4">
@@ -580,17 +591,16 @@ const jsonLd = buildWebsiteSchema(homeDescription, Astro.site);
 
         <div class="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6">
           <div class="text-xs font-semibold uppercase tracking-wider text-[var(--accent-primary)]">
-            Target 03 / Native LLVM (Stage 1)
+            Target 03 / Native LLVM
           </div>
           <h3 class="mt-2 text-base font-bold text-[var(--text-primary)]">
             Standalone native binaries
           </h3>
           <p class="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
-            Lowers verified MIR through a safe Rust backend to LLVM 18 IR via{' '}
+            Compiles verified MIR through a safe Rust backend to LLVM 18 IR via{' '}
             <code>-t native</code> / <code>-t llvm</code> with inline structs,
             bump-allocated arenas, flat coroutines, and a Miri-tested
-            runtime—validated at <code>-O0</code>/<code>-O2</code> under
-            sanitizers and differential fuzzing.
+            runtime—verified under sanitizers and differential fuzzing.
           </p>
         </div>
       </div>

@@ -1,5 +1,6 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
+import { splitInlineCode } from '../../data/docs';
 import { SAMPLE_EXAMPLES, readSampleSource } from '../../data/examples';
 import { highlightCode } from '../../lib/highlight';
 import { withBase } from '../../lib/url';
@@ -77,7 +78,17 @@ const renderedExamples = await Promise.all(
                   </span>
                 </div>
                 <h2 class="mt-2 text-xl font-bold">{ex.title}</h2>
-                <p class="mt-1 text-sm text-[var(--text-secondary)]">{ex.description}</p>
+                <p class="mt-1 text-sm text-[var(--text-secondary)]">
+                  {splitInlineCode(ex.description).map((seg) =>
+                    seg.code ? (
+                      <code class="rounded bg-[var(--bg-secondary)] px-1 py-0.5 text-[0.85em] text-[var(--text-primary)]">
+                        {seg.text}
+                      </code>
+                    ) : (
+                      seg.text
+                    ),
+                  )}
+                </p>
               </div>
 
               <div class="flex shrink-0 flex-wrap items-center gap-2">
@@ -182,7 +193,15 @@ const renderedExamples = await Promise.all(
                   </div>
                   {ex.generatedPreview.note && (
                     <span class="text-xs text-[var(--text-muted)]">
-                      {ex.generatedPreview.note}
+                      {splitInlineCode(ex.generatedPreview.note).map((seg) =>
+                        seg.code ? (
+                          <code class="rounded bg-[var(--bg-secondary)] px-1 py-0.5 text-[0.9em] text-[var(--text-primary)]">
+                            {seg.text}
+                          </code>
+                        ) : (
+                          seg.text
+                        ),
+                      )}
                     </span>
                   )}
                 </div>

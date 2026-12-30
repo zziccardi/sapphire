@@ -83,7 +83,7 @@ describe('search_controller', () => {
     resolveSecond([{ url: '/docs/spec', meta: { title: 'Spec' }, excerpt: 'Second' }]);
     await p2;
     expect(els.resultsBox!.innerHTML).toContain('Spec');
-    expect(els.statusRegion!.textContent).toBe('1 documentation result found.');
+    expect(els.statusRegion!.textContent).toBe('1 result found.');
 
     // Late first response must NOT overwrite newer second response
     resolveFirst([{ url: '/docs/old', meta: { title: 'Stale' }, excerpt: 'First' }]);
@@ -121,8 +121,8 @@ describe('search_controller', () => {
 
     await ctrl.handleInput();
     expect(attempts).toBe(2);
-    expect(els.resultsBox!.innerHTML).toContain('No matching documentation found.');
-    expect(els.statusRegion!.textContent).toBe('No matching documentation found.');
+    expect(els.resultsBox!.innerHTML).toContain('No matching results found.');
+    expect(els.statusRegion!.textContent).toBe('No matching results found.');
 
     // Clearing input closes results and resets status
     els.input!.value = '   ';

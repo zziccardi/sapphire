@@ -64,7 +64,7 @@ export const DOC_PAGES: DocPageMeta[] = [
     file: 'builtins.md',
     title: 'Built-in types & functions',
     group: 'Language reference',
-    summary: 'Core primitives, `String`, `Array`, `Map`, `Range`, `Arena`, `Ref<T>`, and `SharedRef<T>`.',
+    summary: 'Core primitives, `String`, `Array`, `Map`, `Range`, `Arena`, `Ref<T>`, `SharedRef<T>`, and `WeakRef<T>`.',
   },
   {
     slug: 'stdlib',
