@@ -865,13 +865,9 @@ class LuaTranspiler(
     self.indent()
     prev_plain = self._plain_local_containers
     prev_ret_types = self._current_return_types
-    prev_id_map = self._identifier_map.copy() if self._module_ns_names else None
     self._plain_local_containers = set()
     self._current_return_types = list(node.return_types or [])
     self._in_function_depth += 1
-    if prev_id_map is not None:
-      for p in node.parameters:
-        self._identifier_map.pop(p.name, None)
     try:
       if self.dev_mode and export_ann and export_ann.arg == "love.update":
         dt_param = params[0] if params else "dt"
@@ -918,8 +914,6 @@ class LuaTranspiler(
       self._in_function_depth -= 1
       self._plain_local_containers = prev_plain
       self._current_return_types = prev_ret_types
-      if prev_id_map is not None:
-        self._identifier_map = prev_id_map
     self.dedent()
     self.newline()
     self.emit("end")

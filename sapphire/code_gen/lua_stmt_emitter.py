@@ -167,17 +167,18 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
       isinstance(t, PrimitiveType) and t.name == "String"
     )
 
-  def _plan_local_name(self, raw_name: str) -> tuple[str, bool]:
-    """Computes the Lua local identifier for *raw_name*, renaming if it would
-    shadow an active RAII variable (LUA-11). Returns `(emit_name, was_renamed)`.
+  def _local_name(self, raw_name: str) -> str:
+    """Computes the Lua local identifier for *raw_name*.
+
+    Inner variable shadowing is forbidden by `shadowing_checker.py`, so only
+    repeated wildcard discards (`_`) can collide with an active RAII local on
+    `destructor_stack`. Isolating `_` to a fresh `_discard` temp prevents
+    shadowing/leaking the earlier destructible handle without touching
+    `_identifier_map` (since `_` cannot be referenced in expressions).
     """
-    m_name = self._mangle_name(raw_name)
-    cur_resolved = self._identifier_map.get(raw_name, m_name)
-    if self._is_active_destructible_var(
-      m_name
-    ) or self._is_active_destructible_var(cur_resolved):
-      return self._next_temp_name(f"_sh_{m_name}"), True
-    return m_name, False
+    if raw_name == "_" and self._is_active_destructible_var("_"):
+      return self._next_temp_name("_discard")
+    return self._mangle_name(raw_name)
 
   def _visit_block(
     self,
@@ -321,7 +322,7 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
           f"{sym} = _SP_RT._sapphire_require_extern({mod_lit}, {fallback_lit})"
         )
       else:
-        sym, _ = self._plan_local_name(name)
+        sym = self._local_name(name)
         self.emit(
           f"local {sym} = _SP_RT._sapphire_require_extern("
           f"{mod_lit}, {fallback_lit})"
@@ -345,14 +346,10 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
 
     if is_mod_ns_top:
       emit_names = [self._lua_mod_sym(n) for n in node.names]
-      renamed_flags = [False for _ in node.names]
     elif is_dev_top:
       emit_names = [self._mangle_name(n) for n in node.names]
-      renamed_flags = [False for _ in node.names]
     else:
-      planned = [self._plan_local_name(n) for n in node.names]
-      emit_names = [p[0] for p in planned]
-      renamed_flags = [p[1] for p in planned]
+      emit_names = [self._local_name(n) for n in node.names]
 
     names_str = ", ".join(emit_names)
 
@@ -443,10 +440,6 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
 
     for idx, name in enumerate(node.names):
       emit_name = emit_names[idx]
-      if renamed_flags[idx]:
-        self._identifier_map[name] = emit_name
-      elif not is_mod_ns_top and self.indent_level > 0:
-        self._identifier_map.pop(name, None)
       val_type = node.val_types[idx] if idx < len(node.val_types) else None
       type_name = extract_type_name(val_type) if val_type else None
       st_name = None
