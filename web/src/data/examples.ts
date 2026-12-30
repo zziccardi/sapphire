@@ -82,7 +82,7 @@ export const SAMPLE_EXAMPLES: SampleExample[] = [
     title: 'Love2D host bindings',
     category: 'Host interop & game dev',
     description:
-      'Zero-overhead Love2D callbacks via @export("love.update") and typed lib.love2d.* bindings compiling straight to Lua.',
+      'Zero-overhead Love2D callbacks via `@export("love.update")` and typed `lib.love2d.*` bindings compiling straight to Lua.',
     runnableInPlayground: false,
     guideHref: '/docs/host-interop/',
     guideLabel: 'Host interop guide',
@@ -90,7 +90,7 @@ export const SAMPLE_EXAMPLES: SampleExample[] = [
       label: 'Generated Lua',
       lang: 'lua',
       code: LOVE2D_GENERATED_LUA,
-      note: 'Requires a local Love2D runtime to execute: run sapphire run samples/love2d_demo.sp -t love2d -o main.lua --dev.',
+      note: 'Requires a local Love2D runtime to execute: run `sapphire run samples/love2d_demo.sp -t love2d -o main.lua --dev`.',
     },
   },
   {
@@ -99,7 +99,7 @@ export const SAMPLE_EXAMPLES: SampleExample[] = [
     title: 'Scoped arenas & live prototypes',
     category: 'Memory & arenas',
     description:
-      'Create live template objects (proto / clone) inside a scoped Arena with automatic isolation on nested edits.',
+      'Create live template objects (`proto` / `clone`) inside a scoped `Arena` with automatic isolation on nested edits.',
     runnableInPlayground: true,
   },
   {
@@ -108,7 +108,7 @@ export const SAMPLE_EXAMPLES: SampleExample[] = [
     title: 'Struct composition (multi-parent delegation)',
     category: 'Overview',
     description:
-      'Combine fields and methods from multiple structs (struct Player: Position, Health) cleanly at compile time.',
+      'Combine fields and methods from multiple structs (`struct Player: Position, Health`) cleanly at compile time.',
     runnableInPlayground: true,
   },
   {
@@ -117,7 +117,7 @@ export const SAMPLE_EXAMPLES: SampleExample[] = [
     title: 'Python host interop (WSGI)',
     category: 'Host interop & game dev',
     description:
-      'Call Python standard library modules (wsgiref.simple_server) directly with @extern and @export.',
+      'Call Python standard library modules (`wsgiref.simple_server`) directly with `@extern` and `@export`.',
     runnableInPlayground: false,
     guideHref: '/docs/host-interop/#python-host-interop',
     guideLabel: 'Host interop guide',
@@ -137,7 +137,7 @@ export const SAMPLE_EXAMPLES: SampleExample[] = [
     title: 'Automatic resource cleanup (__del__)',
     category: 'Memory & arenas',
     description:
-      'Clean up resources deterministically when values leave scope using __del__ destructors and move semantics.',
+      'Clean up resources deterministically when values leave scope using `__del__` destructors and `move` semantics.',
     runnableInPlayground: true,
   },
   {
@@ -146,7 +146,7 @@ export const SAMPLE_EXAMPLES: SampleExample[] = [
     title: 'Pausable coroutines',
     category: 'Concurrency & control flow',
     description:
-      'Pause and resume step-by-step logic with Coroutine<T>, .step(), .is_done(), and .reset().',
+      'Pause and resume step-by-step logic with `Coroutine<T>`, `.step()`, `.is_done()`, and `.reset()`.',
     runnableInPlayground: true,
   },
   {
@@ -155,7 +155,7 @@ export const SAMPLE_EXAMPLES: SampleExample[] = [
     title: 'Pattern matching & enums',
     category: 'Concurrency & control flow',
     description:
-      'Exhaustive match expressions over enums and tagged variants without exceptions.',
+      'Exhaustive `match` expressions over enums and tagged variants without exceptions.',
     runnableInPlayground: true,
   },
   {
@@ -173,7 +173,7 @@ export const SAMPLE_EXAMPLES: SampleExample[] = [
     title: 'Native unit testing (@test)',
     category: 'Overview',
     description:
-      'Test suites with std.testing, set_up/tear_down fixtures, and @test methods executed via sapphire test.',
+      'Test suites with `std.testing`, `set_up`/`tear_down` fixtures, and `@test` methods executed via `sapphire test`.',
     runnableInPlayground: false,
     guideHref: '/docs/testing/',
     guideLabel: 'Testing guide',

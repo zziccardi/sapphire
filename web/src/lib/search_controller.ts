@@ -41,12 +41,12 @@ export function sanitizeExcerpt(raw: unknown): string {
 
 export function renderSearchResultsHtml(items: SearchResultItem[]): string {
   if (items.length === 0) {
-    return '<p class="p-3 text-xs text-[var(--text-muted)]">No matching documentation found.</p>';
+    return '<p class="p-3 text-xs text-[var(--text-muted)]">No matching results found.</p>';
   }
   return items
     .map((item) => {
       const safeUrl = escapeHtml(sanitizeUrl(item.url));
-      const safeTitle = escapeHtml(item.meta?.title || 'Documentation');
+      const safeTitle = escapeHtml(item.meta?.title || 'Result');
       const safeExcerpt = sanitizeExcerpt(item.excerpt || '');
       return `
             <a href="${safeUrl}" class="block rounded-lg p-2.5 hover:bg-[var(--bg-secondary)]">
@@ -107,8 +107,8 @@ export function createSearchController<TNode = Node | null>(
     if (elements.statusRegion) {
       elements.statusRegion.textContent =
         top.length === 0
-          ? 'No matching documentation found.'
-          : `${top.length} documentation ${top.length === 1 ? 'result' : 'results'} found.`;
+          ? 'No matching results found.'
+          : `${top.length} ${top.length === 1 ? 'result' : 'results'} found.`;
     }
     elements.resultsBox.classList.remove('hidden');
     elements.input?.setAttribute('aria-expanded', 'true');

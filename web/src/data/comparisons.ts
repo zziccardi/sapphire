@@ -16,13 +16,13 @@ export const COMPARISON_PAGES: ComparisonPageMeta[] = [
     language: 'C++',
     file: 'cpp_comparison.md',
     label: 'Sapphire vs. C++',
-    seoTitle: 'Sapphire vs. C++: RAII and delegation without vtables',
+    seoTitle: 'Sapphire vs. C++: automatic cleanup and static dispatch',
     description:
-      'Compare the Sapphire programming language with C++: deterministic RAII, structural delegation, zero-vtable traits, optionals, and explicit trade-offs.',
+      'Compare the Sapphire programming language with C++: deterministic RAII, struct composition, static trait dispatch, optionals, and explicit trade-offs.',
     tagline:
-      'Deterministic RAII and structural delegation without headers, vtables, or undefined behavior.',
+      'Deterministic cleanup and struct composition without header files, virtual dispatch overhead, or undefined behavior.',
     highlights: [
-      'No virtual-method tables by default; traits dispatch statically at compile time',
+      'Traits dispatch statically at compile time with no runtime lookup overhead by default',
       'No struct up-casting or object slicing',
       'No throwable exceptions or invisible stack unwinding',
     ],
@@ -40,7 +40,7 @@ export const COMPARISON_PAGES: ComparisonPageMeta[] = [
     highlights: [
       'Uniform optionals (`T?`) and `guard` clauses instead of split value/reference nullability and `!` bypasses',
       'Const-reference defaults and a local borrow checker instead of shared mutable class references',
-      'Automatic block-scoped `__del__` cleanup and zero-vtable traits instead of `using` blocks and class hierarchies',
+      'Automatic block-scoped `__del__` cleanup and statically dispatched traits instead of `using` blocks and class hierarchies',
     ],
   },
   {
@@ -98,9 +98,9 @@ export const COMPARISON_PAGES: ComparisonPageMeta[] = [
     label: 'Sapphire vs. Rust',
     seoTitle: 'Sapphire vs. Rust: memory safety without lifetime annotations',
     description:
-      'Compare the Sapphire programming language with Rust: a lifetime-annotation-free local borrow checker, lexical arenas, optionals, and trade-offs.',
+      'Compare the Sapphire programming language with Rust: a lifetime-annotation-free borrow checker, lexical arenas, optionals, and trade-offs.',
     tagline:
-      'A second-class, lifetime-annotation-free local borrow checker vs. first-class `\'a` lifetimes.',
+      'Borrow checking without `\'a` lifetime annotations vs. first-class lifetimes.',
     highlights: [
       'Local borrow checking and call-site exclusivity without `\'a` lifetime parameters or first-class reference types',
       'Scoped arenas and `proto`/`clone` for cyclic or dynamic object graphs',
