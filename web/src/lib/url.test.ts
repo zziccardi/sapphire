@@ -27,5 +27,8 @@ describe('url helpers', () => {
     expect(isActiveNavPath('/compare/rust/', '/compare/')).toBe(true);
     expect(isActiveNavPath('/compare-other/', '/compare/')).toBe(false);
     expect(isActiveNavPath('/docs/spec/', '/compare/')).toBe(false);
+    expect(isActiveNavPath('/blog/', '/blog/')).toBe(true);
+    expect(isActiveNavPath('/blog/introducing-sapphire/', '/blog/')).toBe(true);
+    expect(isActiveNavPath('/blog-archive/', '/blog/')).toBe(false);
   });
 });

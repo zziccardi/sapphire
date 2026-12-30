@@ -1,0 +1,234 @@
+---
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import SearchBox from '../../components/SearchBox.astro';
+import {
+  BLOG_TAGS,
+  formatBlogDate,
+  getPublishedBlogPosts,
+} from '../../data/blog';
+import { splitInlineCode } from '../../data/docs';
+import { withBase } from '../../lib/url';
+
+const posts = getPublishedBlogPosts();
+const activeTags = BLOG_TAGS.filter((tag) =>
+  posts.some((post) => post.tags.includes(tag)),
+);
+
+const pageTitle = 'Blog | Sapphire';
+const pageDescription =
+  'Release notes, language design deep dives, compiler engineering notes, and host interop updates from the Sapphire team.';
+---
+
+<BaseLayout title={pageTitle} description={pageDescription}>
+  <section class="mx-auto max-w-6xl px-4 py-14 sm:px-6 lg:px-8">
+    <div
+      class="flex flex-col justify-between gap-6 border-b border-[var(--border-subtle)] pb-8 md:flex-row md:items-end"
+    >
+      <div>
+        <h1 class="text-3xl font-extrabold tracking-tight sm:text-4xl">Blog</h1>
+        <p class="mt-2 max-w-2xl text-[var(--text-secondary)]">
+          Release announcements, language design notes, and compiler updates for
+          Sapphire.
+        </p>
+      </div>
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
+        <SearchBox />
+        <a
+          href={withBase('/blog/rss.xml')}
+          class="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-sm font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--text-primary)]"
+          aria-label="Subscribe to Sapphire blog RSS feed"
+        >
+          <svg
+            class="h-4 w-4 text-[var(--accent-primary)]"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M4 11a9 9 0 0 1 9 9" />
+            <path d="M4 4a16 16 0 0 1 16 16" />
+            <circle cx="5" cy="19" r="1" />
+          </svg>
+          <span>RSS feed</span>
+        </a>
+      </div>
+    </div>
+
+    {
+      posts.length === 0 ? (
+        <div class="mt-10 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 sm:p-10">
+          <h2 class="text-xl font-bold text-[var(--text-primary)]">
+            No posts published yet
+          </h2>
+          <p class="mt-2 max-w-2xl text-sm leading-relaxed text-[var(--text-secondary)]">
+            Upcoming posts will cover Sapphire releases, our lifetime-annotation-free
+            borrow checker, native LLVM compilation, and host interop tips. In
+            the meantime, subscribe to the RSS feed or explore the documentation
+            and release notes.
+          </p>
+          <div class="mt-6 flex flex-wrap gap-3">
+            <a
+              href={withBase('/docs/')}
+              class="rounded-lg bg-[var(--accent-solid)] px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-[var(--accent-solid-hover)]"
+            >
+              Browse documentation
+            </a>
+            <a
+              href="https://github.com/zziccardi/sapphire/releases"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 py-2 text-sm font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-secondary)]"
+            >
+              GitHub releases
+            </a>
+          </div>
+        </div>
+      ) : (
+        <>
+          {activeTags.length > 0 && (
+            <div
+              class="mt-6 flex flex-wrap gap-2"
+              role="group"
+              aria-label="Filter posts by tag"
+            >
+              {(['All', ...activeTags] as const).map((tag, idx) => (
+                <button
+                  type="button"
+                  data-blog-tag-btn={tag}
+                  aria-pressed={idx === 0 ? 'true' : 'false'}
+                  class={`blog-tag-btn rounded-lg border px-3.5 py-1.5 text-sm font-medium transition-colors ${
+                    idx === 0
+                      ? 'border-[var(--accent-primary)] bg-[var(--accent-glow)] text-[var(--accent-primary)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {tag}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div
+            id="blog-filter-status"
+            class="sr-only"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+          />
+
+          <div class="mt-8 grid gap-6 md:grid-cols-2">
+            {posts.map((post) => (
+              <article
+                data-blog-card
+                data-blog-tags={post.tags.join('|')}
+                class="group relative flex flex-col justify-between rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 transition-colors hover:border-[var(--accent-primary)] focus-within:border-[var(--accent-primary)]"
+              >
+                <div>
+                  <div class="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
+                    <time datetime={post.date}>{formatBlogDate(post.date)}</time>
+                    <span aria-hidden="true">&middot;</span>
+                    <span>{post.readingMinutes} min read</span>
+                  </div>
+
+                  <h2 class="mt-2.5 text-xl font-bold text-[var(--text-primary)] group-hover:text-[var(--accent-primary)]">
+                    <a
+                      href={withBase(`/blog/${post.slug}/`)}
+                      class="after:absolute after:inset-0 after:rounded-2xl"
+                    >
+                      {post.title}
+                    </a>
+                  </h2>
+
+                  <p class="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
+                    {splitInlineCode(post.summary).map((seg) =>
+                      seg.code ? (
+                        <code class="rounded bg-[var(--bg-secondary)] px-1 py-0.5 text-[0.85em] text-[var(--text-primary)]">
+                          {seg.text}
+                        </code>
+                      ) : (
+                        seg.text
+                      ),
+                    )}
+                  </p>
+                </div>
+
+                <div class="mt-6 flex flex-wrap items-center justify-between gap-3">
+                  <div class="flex flex-wrap gap-1.5">
+                    {post.tags.map((tag) => (
+                      <span class="rounded-md bg-[var(--accent-glow)] px-2 py-0.5 text-xs font-semibold text-[var(--accent-primary)]">
+                        {tag}
+                      </span>
+                    ))}
+                  </div>
+                  <div
+                    class="text-sm font-semibold text-[var(--accent-primary)]"
+                    aria-hidden="true"
+                  >
+                    Read post &rarr;
+                  </div>
+                </div>
+              </article>
+            ))}
+          </div>
+
+          <div
+            id="blog-filter-empty"
+            class="mt-8 hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 text-center"
+          >
+            <p class="text-sm text-[var(--text-secondary)]">
+              No posts match the selected tag.
+            </p>
+          </div>
+        </>
+      )
+    }
+  </section>
+</BaseLayout>
+
+<script>
+  import {
+    buildTagQuerySearch,
+    createBlogFilterController,
+  } from '../../lib/blog_filter_controller';
+
+  const buttons = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-blog-tag-btn]'),
+  );
+  const cards = Array.from(
+    document.querySelectorAll<HTMLElement>('[data-blog-card]'),
+  );
+
+  if (buttons.length > 0 && cards.length > 0) {
+    const emptyState = document.getElementById('blog-filter-empty');
+    const statusRegion = document.getElementById('blog-filter-status');
+
+    const controller = createBlogFilterController(
+      { buttons, cards, emptyState, statusRegion },
+      {
+        activeClass:
+          'blog-tag-btn rounded-lg border px-3.5 py-1.5 text-sm font-medium transition-colors border-[var(--accent-primary)] bg-[var(--accent-glow)] text-[var(--accent-primary)]',
+        inactiveClass:
+          'blog-tag-btn rounded-lg border px-3.5 py-1.5 text-sm font-medium transition-colors border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+        onTagChange: (tag) => {
+          const nextSearch = buildTagQuerySearch(window.location.search, tag);
+          const nextUrl = `${window.location.pathname}${nextSearch}${window.location.hash}`;
+          window.history.replaceState(null, '', nextUrl);
+        },
+      },
+    );
+
+    if (window.location.search) {
+      controller.applyQueryString(window.location.search);
+    }
+
+    for (const btn of buttons) {
+      btn.addEventListener('click', () => {
+        const tag = btn.getAttribute('data-blog-tag-btn') ?? 'All';
+        controller.selectTag(tag);
+      });
+    }
+  }
+</script>

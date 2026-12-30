@@ -11,6 +11,9 @@ interface Props {
   ogType?: 'website' | 'article';
   ogImage?: string;
   ogImageAlt?: string;
+  publishedTime?: string;
+  modifiedTime?: string;
+  articleTags?: string[];
   noindex?: boolean;
   jsonLd?: JsonLdNode | JsonLdNode[];
 }
@@ -21,6 +24,9 @@ const {
   ogType = 'website',
   ogImage = withBase('/og-image.png'),
   ogImageAlt = 'Sapphire programming language',
+  publishedTime,
+  modifiedTime,
+  articleTags = [],
   noindex = false,
   jsonLd,
 } = Astro.props;
@@ -46,11 +52,25 @@ const gaMeasurementId = import.meta.env.PROD
       <link rel="canonical" href={canonicalUrl.href} />
     )}
     <link rel="icon" type="image/svg+xml" href={withBase('/favicon.svg')} />
+    <link
+      rel="alternate"
+      type="application/rss+xml"
+      title="Sapphire blog"
+      href={withBase('/blog/rss.xml')}
+    />
     <meta property="og:site_name" content="Sapphire" />
     <meta property="og:type" content={ogType} />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     {!noindex && <meta property="og:url" content={canonicalUrl.href} />}
+    {ogType === 'article' && publishedTime && (
+      <meta property="article:published_time" content={publishedTime} />
+    )}
+    {ogType === 'article' && modifiedTime && (
+      <meta property="article:modified_time" content={modifiedTime} />
+    )}
+    {ogType === 'article' &&
+      articleTags.map((tag) => <meta property="article:tag" content={tag} />)}
     <meta property="og:image" content={ogImageUrl.href} />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
