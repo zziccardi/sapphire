@@ -129,12 +129,15 @@ intrinsics, or verifier rules:
   cargo clippy --manifest-path compiler/Cargo.toml --all-targets -- -D warnings
   cargo build --manifest-path compiler/Cargo.toml -p sapphire-runtime
   cargo test --manifest-path compiler/Cargo.toml --workspace
-  for p in 0 1 2 3 4 5 6 7; do pipenv run python tools/diff_compiler.py --phase $p; done
+  pipenv run python tools/diff_compiler.py --phase 0
+  pipenv run python tools/diff_compiler.py --phase e2e
+  pipenv run python tools/diff_compiler.py --phase 7
   pipenv run sapphire test -t native -j 0
   SAPPHIRE_NATIVE_SANITIZERS=address,undefined pipenv run python -m unittest testing.e2e.native_e2e_test -v
   ```
   (`pipenv run check-all` runs Python + Rust `fmt`/`clippy`/`test` together;
-  pass `--skip-rust` when working without a Rust toolchain. In CI/release jobs
+  pass `--full` to also run Python, Lua, and Native Sapphire test suites, or
+  `--skip-rust` when working without a Rust toolchain. In CI/release jobs
   that run `sapphire-native` tests, ensure `clang`,
   `rustup component add rustfmt clippy`, and `cargo build -p sapphire-runtime`
   run before `cargo test --workspace`—`cargo test` does not emit
@@ -150,9 +153,16 @@ intrinsics, or verifier rules:
   (`warning: N functions have mismatched data`) that silently zero out runtime
   coverage. `tools/rust_coverage.py` isolates `sapphire-runtime` in
   `compiler/target/llvm-cov-runtime` and merges LCOV outputs cleanly.
-* **New Python E2E harnesses & coverage discovery**: When adding a Python
-  harness or fuzzer under `testing/e2e/`, whitelist both the module and its
-  `*_test.py` in `testing/e2e/.gitignore`, register the test module in
+* **Native E2E harness & shared runner hygiene**:
+  `testing/e2e/native_e2e_test.py` and `tools/diff_compiler.py --phase e2e`
+  derive fixtures dynamically from `EXPECTATIONS` (enforced by
+  `tools/code_quality_test.py`), so every new `testing/e2e/*_test.sp` fixture
+  automatically gets `-O0`/`-O2` and ASan+UBSan coverage. Import shared
+  native build/run helpers from `tools/native_runner.py` and shared MIR
+  fixtures from `sapphire/mir/test_fixtures.py`—never import `*_test.py`
+  modules from production files under `sapphire/` or `tools/`. When adding a
+  Python harness or fuzzer under `testing/e2e/`, whitelist both the module and
+  its `*_test.py` in `testing/e2e/.gitignore`, register the test module in
   `tools/check_mir.py:discover_mir_test_modules(include_e2e=True)` so
   `check-mir --coverage-diff` measures it, and pass `test_mode=True` to
   `transpile_file(...)` whenever executing `@test` functions on the Python

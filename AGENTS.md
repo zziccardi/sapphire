@@ -121,7 +121,14 @@ pipenv run sapphire samples/overview.sp -t lua
   * Name all Python test modules `*_test.py` (never `test_*.py`, which
     `pipenv run test` and `tools/parallel_test.py` do not discover). Because
     `testing/e2e/.gitignore` ignores generated `*.py` outputs, explicitly
-    whitelist new Python harnesses (`!<name>_test.py`) there.
+    whitelist new Python harnesses (`!<name>_test.py`) there. Never import
+    `*_test.py` modules from production code under `sapphire/` or `tools/`
+    (place shared helpers/fixtures in non-test modules such as
+    `tools/native_runner.py` or `sapphire/mir/test_fixtures.py`).
+  * `testing/e2e/native_e2e_test.py` and `tools/diff_compiler.py --phase e2e`
+    derive their fixture lists dynamically from `EXPECTATIONS` so new E2E
+    suites are automatically covered under Native `-O0`/`-O2` and ASan+UBSan
+    without silent omissions.
   * When cross-backend parity tests uncover a divergence pinned by a legacy test
     (e.g., silent skip vs. fail-fast panic, missing container RAII teardown, or
     host object-identity `==` on value structs), flag it for review rather than
