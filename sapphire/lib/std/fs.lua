@@ -5,6 +5,13 @@ local _io = io
 local _os = os
 local _string = string
 local _type = type
+local _utf8 = require("std.utf8")
+
+-- POSIX errno values returned by Lua 5.1/LuaJIT `io.open`/`file:read` on Linux
+-- and macOS (matched alongside error strings for portable fallback).
+local _EACCES = 13
+local _ENOTDIR = 20
+local _EISDIR = 21
 
 local function _is_valid_path(path)
   if _type(path) ~= "string" then
@@ -16,41 +23,8 @@ local function _is_valid_path(path)
   return true
 end
 
-local function _is_valid_utf8(s)
-  local i = 1
-  local len = #s
-  while i <= len do
-    local b1 = _string.byte(s, i)
-    if b1 <= 0x7F then
-      i = i + 1
-    elseif b1 >= 0xC2 and b1 <= 0xDF then
-      if i + 1 > len then return false end
-      local b2 = _string.byte(s, i + 1)
-      if b2 < 0x80 or b2 > 0xBF then return false end
-      i = i + 2
-    elseif b1 >= 0xE0 and b1 <= 0xEF then
-      if i + 2 > len then return false end
-      local b2, b3 = _string.byte(s, i + 1, i + 2)
-      if b2 < 0x80 or b2 > 0xBF or b3 < 0x80 or b3 > 0xBF then
-        return false
-      end
-      if b1 == 0xE0 and b2 < 0xA0 then return false end
-      if b1 == 0xED and b2 > 0x9F then return false end
-      i = i + 3
-    elseif b1 >= 0xF0 and b1 <= 0xF4 then
-      if i + 3 > len then return false end
-      local b2, b3, b4 = _string.byte(s, i + 1, i + 3)
-      if b2 < 0x80 or b2 > 0xBF or b3 < 0x80 or b3 > 0xBF or b4 < 0x80 or b4 > 0xBF then
-        return false
-      end
-      if b1 == 0xF0 and b2 < 0x90 then return false end
-      if b1 == 0xF4 and b2 > 0x8F then return false end
-      i = i + 4
-    else
-      return false
-    end
-  end
-  return true
+local function _has_err(err, msg)
+  return err ~= nil and _string.find(err, msg, 1, true) ~= nil
 end
 
 function fs_mod.read_file(path)
@@ -63,7 +37,7 @@ function fs_mod.read_file(path)
   end
   local content = f:read("*a")
   f:close()
-  if content == nil or not _is_valid_utf8(content) then
+  if content == nil or _utf8.size(content) == nil then
     return nil
   end
   return content
@@ -82,34 +56,31 @@ function fs_mod.write_file(path, content)
   return ok ~= nil and ok ~= false and closed ~= nil and closed ~= false
 end
 
+-- Pure Lua 5.1 lacks `stat()`, so probe directory status via `io.open`:
+-- opening a directory succeeds on Linux (`f:read(0)` then fails with EISDIR)
+-- or fails directly with EISDIR/EACCES; on EACCES, probing `<path>/.` yields
+-- ENOTDIR for a regular file vs EACCES/EISDIR/handle for a directory.
 local function _is_directory(path)
   local f, err, code = _io.open(path, "rb")
   if f ~= nil then
     local ok, rerr, rcode = f:read(0)
     f:close()
-    if ok == nil and (rcode == 21 or (rerr and _string.find(rerr, "Is a directory", 1, true))) then
-      return true
-    end
-    return false
+    return ok == nil and (rcode == _EISDIR or _has_err(rerr, "Is a directory"))
   end
-  if code == 21 or (err and _string.find(err, "Is a directory", 1, true)) then
+  if code == _EISDIR or _has_err(err, "Is a directory") then
     return true
   end
-  if code == 13 or (err and _string.find(err, "Permission denied", 1, true)) then
+  if code == _EACCES or _has_err(err, "Permission denied") then
     local df, derr, dcode = _io.open(path .. "/.", "rb")
     if df ~= nil then
       df:close()
       return true
     end
-    if dcode == 20 or (derr and _string.find(derr, "Not a directory", 1, true)) then
+    if dcode == _ENOTDIR or _has_err(derr, "Not a directory") then
       return false
     end
-    if dcode == 13 or dcode == 21 or (derr and (
-      _string.find(derr, "Permission denied", 1, true) or
-      _string.find(derr, "Is a directory", 1, true)
-    )) then
-      return true
-    end
+    local perm_or_dir = dcode == _EACCES or dcode == _EISDIR
+    return perm_or_dir or _has_err(derr, "Permission denied") or _has_err(derr, "Is a directory")
   end
   return false
 end
@@ -137,12 +108,8 @@ function fs_mod.exists(path)
     f:close()
     return true
   end
-  if err and (_string.find(err, "Permission denied", 1, true) or
-              _string.find(err, "Is a directory", 1, true) or
-              code == 13 or code == 21) then
-    return true
-  end
-  return false
+  local known_err = code == _EACCES or code == _EISDIR
+  return known_err or _has_err(err, "Permission denied") or _has_err(err, "Is a directory")
 end
 
 return fs_mod

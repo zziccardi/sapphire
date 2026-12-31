@@ -3,7 +3,6 @@
   "exclude": [
     "sapphire/parser/gen",
     "sapphire/code_gen/runtime/python_runtime_body.py",
-    "sapphire/lib",
     "**/*_test.py"
   ],
   "extraPaths": ["."],
