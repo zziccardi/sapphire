@@ -6,6 +6,7 @@ source =
     testing
 omit =
     sapphire/parser/gen/*
+    sapphire/code_gen/runtime/python_runtime_body.py
     sapphire/run_*.py
     *__init__.py
     *_test.py
@@ -17,6 +18,7 @@ omit =
 show_missing = True
 omit =
     sapphire/parser/gen/*
+    sapphire/code_gen/runtime/python_runtime_body.py
     sapphire/run_*.py
     *__init__.py
     *_test.py

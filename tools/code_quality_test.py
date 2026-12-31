@@ -35,13 +35,10 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 _BASELINE_PATH = Path(__file__).resolve().parent / "code_quality_baseline.json"
 _SCAN_ROOTS = ("sapphire", "tools", "testing")
 
-# Pure declarative schema or embedded target-language runtime templates that
-# intentionally live in a single canonical file.
+# Pure declarative schema that intentionally lives in a single canonical file.
 EXEMPT_MODULE_LOC_FILES: frozenset[str] = frozenset(
   {
     "sapphire/parser/ast.py",
-    "sapphire/code_gen/python_runtime.py",
-    "sapphire/code_gen/lua_runtime_collections.py",
   }
 )
 
@@ -83,7 +80,9 @@ def iter_production_files(repo_root: Path = _REPO_ROOT) -> list[Path]:
       continue
     for path in sorted(base.rglob("*.py")):
       rel = path.relative_to(repo_root).as_posix()
-      if rel.startswith("sapphire/parser/gen/"):
+      if rel.startswith("sapphire/parser/gen/") or rel == (
+        "sapphire/code_gen/runtime/python_runtime_body.py"
+      ):
         continue
       if path.name.endswith("_test.py"):
         continue
