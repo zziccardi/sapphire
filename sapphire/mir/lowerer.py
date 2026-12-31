@@ -1,4 +1,4 @@
-"""AST-to-MIR lowerer for Sapphire (Phases 1A-2A: scalars, structs & modules).
+"""AST-to-MIR lowerer for Sapphire.
 
 Lowers type-checked Sapphire `ProgramNode` + `SemanticContext` (plus any
 transitively imported user modules from `TypeChecker._imported_module_sessions`)
@@ -406,7 +406,7 @@ class _MirLowerer(
     if isinstance(sema_type, SemaFunctionType):
       return self._intern_function_type(sema_type, node)
     raise self._error(
-      f"Type '{sema_type}' is not supported in Phase 6B MIR lowering", node
+      f"Type '{sema_type}' is not supported in MIR lowering", node
     )
 
   def _intern_type_node(self, type_node: ASTNode) -> TypeId:
@@ -530,7 +530,7 @@ class _MirLowerer(
       if ann.name not in ("test", "export"):
         raise self._error(
           f"Annotation '@{ann.name}' on '{decl.name}' is not supported "
-          "in Phase 6A",
+          "in MIR lowering",
           decl,
         )
     sym = self._ctx.symbol_table.lookup(decl.name)
@@ -591,7 +591,7 @@ class _MirLowerer(
           elif reachable is None:
             raise self._error(
               f"Declaration '{type(decl).__name__}' is not supported "
-              "in Phase 6B",
+              "in MIR lowering",
               decl,
             )
     self._finalize_struct_destructors()

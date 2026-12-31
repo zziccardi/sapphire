@@ -1,6 +1,6 @@
 """Structs, modules, generics, and constant-folding mixin for MIR lowering.
 
-Provides `_MirStructsLoweringMixin` for Phase 2A struct/module registration:
+Provides `_MirStructsLoweringMixin` for struct/module registration:
 
 - Cross-module context switching and stdlib file filtering
 - Struct shells, canonical flattened fields, static `let` constants, and

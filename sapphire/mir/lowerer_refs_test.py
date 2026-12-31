@@ -1,4 +1,4 @@
-"""Colocated unit tests for Phase 5B heap smart references MIR lowering."""
+"""Colocated unit tests for heap smart references MIR lowering."""
 
 from __future__ import annotations
 

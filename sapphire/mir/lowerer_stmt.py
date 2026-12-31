@@ -124,7 +124,8 @@ class _MirStmtLoweringMixin(_MirLowererHost):
         self._lower_match(fb, stmt, dest_lvalues=None, dest_type_ids=None)
       case _:
         raise self._error(
-          f"Statement '{type(stmt).__name__}' is not supported in Phase 2", stmt
+          f"Statement '{type(stmt).__name__}' is not supported in MIR lowering",
+          stmt,
         )
 
   def _lower_expr_stmt(self, fb: _FunctionBuilder, stmt: ExprStmtNode) -> None:
@@ -252,7 +253,7 @@ class _MirStmtLoweringMixin(_MirLowererHost):
       return resolved
     raise self._error(
       f"Assignment target '{type(target).__name__}' is not supported "
-      "in Phase 4B",
+      "in MIR lowering",
       target,
     )
 
@@ -351,7 +352,7 @@ class _MirStmtLoweringMixin(_MirLowererHost):
     if bin_op is None:
       raise self._error(
         f"Compound assignment operator '{stmt.op}' is not supported "
-        "in Phase 4A",
+        "in MIR lowering",
         stmt,
       )
     rhs_op, rhs_tid = self._lower_expr(fb, rhs_expr, expected_tid=target_tid)

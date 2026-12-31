@@ -276,7 +276,7 @@ class _MirLvalueBorrowLoweringMixin(_MirLowererHost):
           )
     return False
 
-  def _lower_member_access_2a(
+  def _lower_member_access(
     self, fb: _FunctionBuilder, expr: MemberAccessNode, span: MirSpan
   ) -> tuple[Operand, TypeId]:
     if expr.is_optional:
@@ -349,5 +349,5 @@ class _MirLvalueBorrowLoweringMixin(_MirLowererHost):
         )
 
     raise self._error(
-      f"Member access '.{expr.member}' is not supported in Phase 2", expr
+      f"Member access '.{expr.member}' is not supported in MIR lowering", expr
     )

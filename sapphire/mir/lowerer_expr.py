@@ -119,7 +119,7 @@ class _MirExprLoweringMixin(_MirLowererHost):
       )
       return ConstOperand(NoneConst(), fallback_tid), fallback_tid
     raise self._error(
-      f"Literal type '{expr.lit_type}' is not supported in Phase 4A", expr
+      f"Literal type '{expr.lit_type}' is not supported in MIR lowering", expr
     )
 
   def _lower_identifier_expr(
@@ -164,7 +164,7 @@ class _MirExprLoweringMixin(_MirLowererHost):
       )
       return CopyOperand(Lvalue(local=tmp)), bool_id
     raise self._error(
-      f"Unary operator '{expr.op}' is not supported in Phase 4A", expr
+      f"Unary operator '{expr.op}' is not supported in MIR lowering", expr
     )
 
   def _lower_cast_expr(
@@ -196,6 +196,10 @@ class _MirExprLoweringMixin(_MirLowererHost):
       )
     if isinstance(target_t, OptionalType):
       return self._coerce_operand(fb, src_op, src_tid, target_tid, span)
+    # Drop-flag ordering invariant: `start_temp_local` must precede `AssignStmt`
+    # so MIR drop elaboration initializes the slot's drop flag before the value
+    # is written, and returning `MoveOperand` transfers ownership to the
+    # consumer so the enclosing `temp_scope` skips double-dropping the temp.
     needs_drop = self._type_needs_drop(target_tid)
     tmp = fb.alloc_local(
       target_tid, mutable=False, needs_drop=needs_drop, span=span
@@ -229,6 +233,9 @@ class _MirExprLoweringMixin(_MirLowererHost):
     """Maps a value cast across `Optional<A>` -> `Optional<B>`."""
     from .schema import AggregateRvalue, OptionalAggregate
 
+    # Start both `src_loc` and `res_loc` before branching into `some_bb` /
+    # `none_bb` so every CFG path sees balanced `StartLocal`/`EndLocal` markers
+    # and initialized drop flags regardless of which branch executes.
     src_needs_drop = self._type_needs_drop(src_tid)
     src_loc = fb.alloc_local(
       src_tid, mutable=False, needs_drop=src_needs_drop, span=span
@@ -372,7 +379,7 @@ class _MirExprLoweringMixin(_MirLowererHost):
       case CastExprNode():
         return self._lower_cast_expr(fb, expr, span)
       case MemberAccessNode():
-        return self._lower_member_access_2a(fb, expr, span)
+        return self._lower_member_access(fb, expr, span)
       case StructInitializerNode():
         return self._lower_struct_init(fb, expr, span)
       case ArrayLiteralNode():
@@ -395,7 +402,8 @@ class _MirExprLoweringMixin(_MirLowererHost):
         return self._lower_match_expr(fb, expr, expected_tid, span)
       case _:
         raise self._error(
-          f"Expression '{type(expr).__name__}' is not supported in Phase 4A",
+          f"Expression '{type(expr).__name__}' is not supported "
+          "in MIR lowering",
           expr,
         )
 
@@ -498,7 +506,7 @@ class _MirExprLoweringMixin(_MirLowererHost):
     bin_op = _BINOP_MAP.get(expr.op)
     if bin_op is None:
       raise self._error(
-        f"Binary operator '{expr.op}' is not supported in Phase 4A", expr
+        f"Binary operator '{expr.op}' is not supported in MIR lowering", expr
       )
 
     lhs_op, lhs_tid = self._lower_expr(fb, expr.left)
@@ -714,7 +722,7 @@ class _MirExprLoweringMixin(_MirLowererHost):
     *,
     dest_lvalue: Lvalue | None,
   ) -> tuple[Operand, TypeId]:
-    return self._lower_call_2a(fb, call, dest_lvalue=dest_lvalue)
+    return self._lower_call(fb, call, dest_lvalue=dest_lvalue)
 
   def _is_none_literal(self, node: ASTNode) -> bool:
     return isinstance(node, LiteralNode) and node.lit_type == "none"

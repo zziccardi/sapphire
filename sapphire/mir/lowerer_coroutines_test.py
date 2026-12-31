@@ -1,4 +1,4 @@
-"""Colocated unit tests for Phase 6B coroutine, Range, and match MIR lowering."""
+"""Colocated unit tests for coroutine, Range, and match MIR lowering."""
 
 from __future__ import annotations
 

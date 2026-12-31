@@ -1,6 +1,6 @@
 """Trait registration, TraitUnion coercion, and trait-method lowering mixin.
 
-Provides `_MirTraitsLoweringMixin` for Phase 6A closed-world trait lowering:
+Provides `_MirTraitsLoweringMixin` for closed-world trait lowering:
 
 - Registers concrete (including monomorphized generic) `TraitDeclNode` /
   `TraitType` definitions into `MirTypeDef(kind=TraitDef(...))`

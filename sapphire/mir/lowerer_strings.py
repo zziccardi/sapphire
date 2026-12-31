@@ -1,6 +1,6 @@
 """String, f-string, string-backed enum, and `print` MIR lowering mixin.
 
-Provides `_MirStringsLoweringMixin` for Phase 4A:
+Provides `_MirStringsLoweringMixin` for:
 
 - String literals, `InterpolatedStringNode` (f-strings), `StringConcat`,
   `String.eq`, `String.cmp`, and `Print`
@@ -425,7 +425,7 @@ class _MirStringsLoweringMixin(_MirLowererHost):
         fb, "String.to_bool", (recv_b,), opt_bool_tid, dest_lvalue, span
       )
     raise self._error(
-      f"String method '.{method}()' is not supported in Phase 4A", call
+      f"String method '.{method}()' is not supported in MIR lowering", call
     )
 
   def _lower_string_method(

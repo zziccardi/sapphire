@@ -1,6 +1,6 @@
 """Optionals (`T?`, `T??`), `?.`, `??`, `if let`/`var`, and `guard` lowering.
 
-Provides `_MirOptionalsLoweringMixin` for Phase 2B constructs:
+Provides `_MirOptionalsLoweringMixin` for:
 
 - Null-coalescing (`a ?? b`) with short-circuiting RHS evaluation
 - Optional equality (`opt == none`, `opt != none`, `opt == val`, `opt1 == opt2`)

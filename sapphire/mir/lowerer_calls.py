@@ -1,6 +1,6 @@
 """Lvalue, borrow, member-access, and call lowering mixin for Sapphire MIR.
 
-Provides `_MirCallsLoweringMixin` for Phase 2A/2B call and lvalue lowering:
+Provides `_MirCallsLoweringMixin` for call and lvalue lowering:
 
 - Addressable lvalue chains (locals, borrows, module globals, nested struct
   fields) and borrow forwarding without double indirection
@@ -453,10 +453,10 @@ class _MirCallsLoweringMixin(_MirLowererHost):
       )
 
     raise self._error(
-      f"Method call '.{callee.member}()' is not supported in Phase 6A", call
+      f"Method call '.{callee.member}()' is not supported in MIR lowering", call
     )
 
-  def _lower_call_2a(
+  def _lower_call(
     self,
     fb: _FunctionBuilder,
     call: CallNode,
@@ -491,7 +491,7 @@ class _MirCallsLoweringMixin(_MirLowererHost):
       entry = self._func_by_key.get(("", callee_name))
     if entry is None:
       raise self._error(
-        f"Callee '{callee_name}' is not supported in Phase 6A", call
+        f"Callee '{callee_name}' is not supported in MIR lowering", call
       )
     entry = self._maybe_specialize_trait_param_call(fb, call, entry)
     args = self._lower_ordered_call_args(fb, call, entry, span)

@@ -1,6 +1,6 @@
 """MIR lowering for CoW collections (`[T]`, `[T; N]`, `[K: V]`).
 
-Provides `_MirCollectionsLoweringMixin` for Phase 4B constructs:
+Provides `_MirCollectionsLoweringMixin` for:
 
 - Dynamic array literals (`Array.init`), fixed-size array literals
   (`FixedArrayAggregate`), and map literals (`Map.init`)
@@ -718,7 +718,7 @@ class _MirCollectionsLoweringMixin(_MirLowererHost):
         fb, call, method, recv_lv, recv_tid, dest_lvalue, span
       )
     raise self._error(
-      f"Array.{method}() is not supported in Phase 5A MIR lowering", call
+      f"Array.{method}() is not supported in MIR lowering", call
     )
 
   def _lower_array_reverse_or_sort(

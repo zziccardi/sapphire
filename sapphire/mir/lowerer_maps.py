@@ -1,6 +1,6 @@
 """MIR lowering for CoW maps (`[K: V]`), `.get()` borrows, and collection loops.
 
-Provides `_MirMapsLoweringMixin` for Phase 4B map and iteration lowering:
+Provides `_MirMapsLoweringMixin` for map and iteration lowering:
 
 - Map literals (`Map.init`) and built-in `Map.*` methods
 - Scoped mutable unwraps (`if var row ?= container.get(k)` / `var opt = m.get`)

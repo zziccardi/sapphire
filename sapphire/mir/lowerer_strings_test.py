@@ -1,4 +1,4 @@
-"""Colocated unit tests for Phase 4A String and string-backed enum lowering."""
+"""Colocated unit tests for String and string-backed enum lowering."""
 
 from __future__ import annotations
 

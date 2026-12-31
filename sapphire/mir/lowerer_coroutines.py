@@ -1,6 +1,6 @@
 """Coroutine type, `yield`, method, and coroutine-lambda MIR lowering mixin.
 
-Provides `_MirCoroutinesLoweringMixin` for Phase 6B stackless coroutines:
+Provides `_MirCoroutinesLoweringMixin` for stackless coroutines:
 
 - Interns `Coroutine<T>` (`Coroutine<void>` uses `VoidType`) as
   `CoroutineType(coroutine_id=0, yield_type=T)`

@@ -1,4 +1,4 @@
-"""Unit tests for Phase 6A trait lowering in `sapphire/mir/lowerer_traits.py`."""
+"""Unit tests for trait lowering in `sapphire/mir/lowerer_traits.py`."""
 
 from __future__ import annotations
 

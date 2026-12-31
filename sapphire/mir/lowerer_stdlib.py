@@ -1,4 +1,4 @@
-"""MIR lowering for native `std.*` standard library modules (Phase 4C).
+"""MIR lowering for native `std.*` standard library modules.
 
 Provides `_MirStdlibLoweringMixin` covering:
 

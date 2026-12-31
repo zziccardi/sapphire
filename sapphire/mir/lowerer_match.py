@@ -80,7 +80,8 @@ class _MirMatchLoweringMixin(_MirLowererHost):
           if isinstance(variant.value, IntConst):
             return variant.value.value
     raise self._error(
-      f"Match pattern '{type(pat).__name__}' is not supported in Phase 2A", pat
+      f"Match pattern '{type(pat).__name__}' is not supported in MIR lowering",
+      pat,
     )
 
   def _lower_match_arm(

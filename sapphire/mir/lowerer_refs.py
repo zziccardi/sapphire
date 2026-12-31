@@ -1,6 +1,6 @@
 """Heap smart-reference MIR lowering (`Ref<T>`, `SharedRef<T>`, `WeakRef<T>`).
 
-Provides `_MirRefsLoweringMixin` for Phase 5B:
+Provides `_MirRefsLoweringMixin` for:
 
 - `Ref(val)` (`@intrinsic(RefInit)`), `SharedRef(val)` / `SharedRef(move r)`
   (`@intrinsic(SharedRefInit)`).

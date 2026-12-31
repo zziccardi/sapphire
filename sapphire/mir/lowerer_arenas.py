@@ -1,6 +1,6 @@
 """Lexical `Arena`, `proto` CoW delegation, `clone`, and struct `==` lowering.
 
-Provides `_MirArenasLoweringMixin` for Phase 5C:
+Provides `_MirArenasLoweringMixin` for:
 
 - `Arena()` (`@intrinsic(ArenaInit)`) and `arena.reset()`
   (`@intrinsic(ArenaReset)`).

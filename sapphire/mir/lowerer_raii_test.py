@@ -1,4 +1,4 @@
-"""Colocated unit tests for Phase 3A RAII scope markers, destructors, and moves."""
+"""Colocated unit tests for RAII scope markers, destructors, and moves."""
 
 from __future__ import annotations
 

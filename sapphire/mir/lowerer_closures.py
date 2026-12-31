@@ -1,6 +1,6 @@
 """Closures, first-class functions, indirect calls, and array HOF MIR lowering.
 
-Provides `_MirClosuresLoweringMixin` for Phase 5A:
+Provides `_MirClosuresLoweringMixin` for:
 
 - `LambdaNode` lowering via synthesized `__Env_N` capture structs, lifted
   `ClosureFunc` functions, and `MakeClosureRvalue` (`{ fn_ptr, env_ptr }`).
