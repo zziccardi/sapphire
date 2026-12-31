@@ -524,6 +524,167 @@ class BorrowStackMixin:
     return _dedup_dep_entries(host_entries)
 
   @staticmethod
+  def _can_transfer_arena_to_sink(
+    checker: TypeCheckerProtocol,
+    val_expr: ASTNode,
+    recv_sym: VariableSymbol,
+    *,
+    include_arena_args: bool,
+    recv_can_hold: bool,
+    receiver_cannot_rebind: bool,
+  ) -> bool:
+    """Returns True if *val_expr* can transfer an arena ref into *recv_sym*."""
+    if not (include_arena_args and recv_can_hold):
+      return True
+    if isinstance(val_expr, LambdaNode):
+      caps = checker.context.get_closure_captures(val_expr)
+      if caps is None:
+        return True
+      return ArenaChecker._closure_can_transfer_to_type(
+        caps.captured_types,
+        recv_sym.symbol_type,
+        receiver_cannot_rebind=receiver_cannot_rebind,
+        symbol_table=checker.symbol_table,
+        checker=checker,
+      )
+    val_t = checker.node_types.get(val_expr)
+    if val_t is None:
+      return True
+    return ArenaChecker.types_can_transfer_arena_ref(
+      val_t,
+      recv_sym.symbol_type,
+      receiver_cannot_rebind=receiver_cannot_rebind,
+      symbol_table=checker.symbol_table,
+      checker=checker,
+    )
+
+  @staticmethod
+  def _propagate_container_arena_arg_deps(
+    checker: TypeCheckerProtocol,
+    recv_sym: VariableSymbol,
+    arena_arg_entries: list[ArenaDepEntry],
+    *,
+    is_module_global: bool,
+    err_target: ASTNode,
+  ) -> None:
+    """Validates and merges arena-argument dependencies into *recv_sym*."""
+    propagated_arg_deps: list[ArenaDepLike] = []
+    for arena_name, dep_gen, sym_opt in arena_arg_entries:
+      arena_sym = ArenaChecker.resolve_dep_symbol(
+        checker.symbol_table, arena_name, sym_opt
+      )
+      if isinstance(arena_sym, VariableSymbol):
+        if (
+          is_module_global
+          and checker.current_function is not None
+          and arena_sym.scope_defined is not None
+          and arena_sym.scope_defined.parent is not None
+        ):
+          checker.error(
+            f"Cannot store arena-referencing value from local Arena "
+            f"'{arena_name}' into module-level global '{recv_sym.name}'.",
+            node=err_target,
+          )
+        elif arena_sym.is_moved or arena_sym.arena_generation != dep_gen:
+          checker.error(
+            f"Cannot assign reference from moved or reassigned Arena "
+            f"'{arena_name}' to '{recv_sym.name}'.",
+            node=err_target,
+          )
+        elif recv_sym is not arena_sym and ArenaChecker.symbol_outlives(
+          recv_sym, arena_sym
+        ):
+          if arena_sym.scope_defined == recv_sym.scope_defined:
+            if ArenaChecker.type_has_destructor(
+              recv_sym.symbol_type, checker.symbol_table
+            ):
+              checker.error(
+                f"Variable '{recv_sym.name}' cannot hold a reference to "
+                f"an object allocated in later-declared arena "
+                f"'{arena_name}'.",
+                node=err_target,
+              )
+          else:
+            checker.error(
+              f"Variable '{recv_sym.name}' in outer scope cannot hold a "
+              f"reference to an object allocated in nested arena "
+              f"'{arena_name}'.",
+              node=err_target,
+            )
+      propagated_arg_deps.append((arena_name, dep_gen, arena_sym))
+    ArenaChecker._merge_symbol_deps(
+      recv_sym, _dedup_dep_entries(propagated_arg_deps), replace=False
+    )
+
+  @staticmethod
+  def _validate_arena_sink_deps(
+    checker: TypeCheckerProtocol,
+    recv_sym: VariableSymbol,
+    all_val_deps: list[ArenaDepEntry],
+    arena_arg_entries: list[ArenaDepEntry],
+    val_deps: list[ArenaDepEntry],
+    err_target: ASTNode,
+  ) -> None:
+    """Rejects shorter-lived source arenas stored into an Arena-owning sink."""
+    for b_name, b_gen, b_sym_opt in all_val_deps:
+      b_sym = ArenaChecker.resolve_dep_symbol(
+        checker.symbol_table, b_name, b_sym_opt
+      )
+      if not isinstance(b_sym, VariableSymbol) or recv_sym is b_sym:
+        continue
+      if b_sym.is_moved or b_sym.arena_generation != b_gen:
+        checker.error(
+          f"Cannot store reference from moved or reassigned Arena "
+          f"'{b_name}' inside Arena '{recv_sym.name}'.",
+          node=err_target,
+        )
+      elif ArenaChecker.symbol_outlives(recv_sym, b_sym):
+        # Two Arenas declared in the same scope drop back-to-back with no
+        # user `__del__` code running between them, so passing two
+        # same-scope `var Arena` arguments (e.g. `run_scope(a1, a2)`) is
+        # valid; cross-scope nesting (outer vs inner arena) is rejected.
+        if (
+          recv_sym.scope_defined == b_sym.scope_defined
+          and isinstance(recv_sym.symbol_type, ArenaType)
+          and isinstance(b_sym.symbol_type, ArenaType)
+          and (b_name, b_gen, b_sym_opt) in arena_arg_entries
+          and (b_name, b_gen, b_sym_opt) not in val_deps
+        ):
+          continue
+        checker.error(
+          f"Cannot store reference from shorter-lived Arena '{b_name}' "
+          f"inside object tied to Arena '{recv_sym.name}'.",
+          node=err_target,
+        )
+
+  @staticmethod
+  def _validate_host_arena_deps(
+    checker: TypeCheckerProtocol,
+    host_arena_entries: list[ArenaDepEntry],
+    all_val_deps: list[ArenaDepEntry],
+    err_target: ASTNode,
+  ) -> None:
+    """Rejects storing shorter-lived arena refs into a host-arena object."""
+    for a_name, _a_gen, a_sym_opt in host_arena_entries:
+      a_sym = ArenaChecker.resolve_dep_symbol(
+        checker.symbol_table, a_name, a_sym_opt
+      )
+      if not isinstance(a_sym, VariableSymbol):
+        continue
+      for b_name, _b_gen, b_sym_opt in all_val_deps:
+        b_sym = ArenaChecker.resolve_dep_symbol(
+          checker.symbol_table, b_name, b_sym_opt
+        )
+        if not isinstance(b_sym, VariableSymbol) or a_sym is b_sym:
+          continue
+        if ArenaChecker.symbol_outlives(a_sym, b_sym):
+          checker.error(
+            f"Cannot store reference from shorter-lived Arena '{b_name}' "
+            f"inside object tied to Arena '{a_name}'.",
+            node=err_target,
+          )
+
+  @staticmethod
   def validate_container_mutation(
     checker: TypeCheckerProtocol,
     receiver_expr: ASTNode,
@@ -540,6 +701,8 @@ class BorrowStackMixin:
     recv_sym = checker.symbol_table.lookup(root.name)
     if not isinstance(recv_sym, VariableSymbol):
       return
+    # Walk through local borrow aliases (e.g. `if var` unwraps) to attach
+    # propagated arena dependencies onto the underlying owning root variable.
     seen_syms: set[int] = set()
     while (
       recv_sym.borrow_source_symbol is not None
@@ -560,9 +723,11 @@ class BorrowStackMixin:
       and recv_sym.scope_defined.parent is None
     )
 
-    for val_expr in value_exprs:
-      from sapphire.semantics.collection_checker import CollectionChecker
+    from sapphire.semantics.borrow_checker import BorrowChecker
+    from sapphire.semantics.collection_checker import CollectionChecker
 
+    for val_expr in value_exprs:
+      err_target = error_node or val_expr
       mo_get_type = CollectionChecker.is_move_only_borrowed_get(
         checker, val_expr
       )
@@ -570,19 +735,15 @@ class BorrowStackMixin:
         checker.error(
           f"Cannot store move-only element of type '{mo_get_type}' from "
           "'.get()'; use '.pop()' / '.remove()' to transfer ownership.",
-          node=error_node or val_expr,
+          node=err_target,
         )
       BorrowStackMixin.validate_stack_borrow_escape(
         checker.symbol_table,
         recv_sym,
         val_expr,
-        lambda msg, target=error_node or val_expr: checker.error(
-          msg, node=target
-        ),
+        lambda msg, target=err_target: checker.error(msg, node=target),
         checker=checker,
       )
-      from sapphire.semantics.borrow_checker import BorrowChecker
-
       val_ancestors = BorrowChecker.collect_expr_proto_ancestors(
         checker.symbol_table, val_expr
       )
@@ -592,29 +753,14 @@ class BorrowStackMixin:
         checker, recv_sym, val_expr
       )
 
-      can_transfer_arena = True
-      if include_arena_args and recv_can_hold:
-        if isinstance(val_expr, LambdaNode):
-          caps = checker.context.get_closure_captures(val_expr)
-          if caps is not None:
-            can_transfer_arena = ArenaChecker._closure_can_transfer_to_type(
-              caps.captured_types,
-              recv_sym.symbol_type,
-              receiver_cannot_rebind=receiver_cannot_rebind,
-              symbol_table=checker.symbol_table,
-              checker=checker,
-            )
-        else:
-          val_t = checker.node_types.get(val_expr)
-          if val_t is not None:
-            can_transfer_arena = ArenaChecker.types_can_transfer_arena_ref(
-              val_t,
-              recv_sym.symbol_type,
-              receiver_cannot_rebind=receiver_cannot_rebind,
-              symbol_table=checker.symbol_table,
-              checker=checker,
-            )
-
+      can_transfer_arena = BorrowStackMixin._can_transfer_arena_to_sink(
+        checker,
+        val_expr,
+        recv_sym,
+        include_arena_args=include_arena_args,
+        recv_can_hold=recv_can_hold,
+        receiver_cannot_rebind=receiver_cannot_rebind,
+      )
       if not can_transfer_arena and not (recv_owns_arena and not recv_can_hold):
         continue
 
@@ -623,79 +769,35 @@ class BorrowStackMixin:
           checker.symbol_table,
           recv_sym,
           val_expr,
-          lambda msg, target=error_node or val_expr: checker.error(
-            msg, node=target
-          ),
+          lambda msg, target=err_target: checker.error(msg, node=target),
           checker=checker,
           is_partial_mutation=True,
         )
       val_deps = ArenaChecker.collect_arena_dep_entries(
         checker.symbol_table, val_expr, checker
       )
-      arena_arg_entries: list[ArenaDepEntry] = []
-      if include_arena_args:
-        arena_arg_entries = ArenaChecker.collect_arena_arg_entries(
+      arena_arg_entries = (
+        ArenaChecker.collect_arena_arg_entries(
           checker.symbol_table, val_expr, checker
         )
-
+        if include_arena_args
+        else []
+      )
       if (
         include_arena_args
         and can_transfer_arena
         and arena_arg_entries
         and recv_can_hold
       ):
-        propagated_arg_deps: list[ArenaDepLike] = []
-        for arena_name, dep_gen, sym_opt in arena_arg_entries:
-          arena_sym = ArenaChecker.resolve_dep_symbol(
-            checker.symbol_table, arena_name, sym_opt
-          )
-          if isinstance(arena_sym, VariableSymbol):
-            if (
-              is_module_global
-              and checker.current_function is not None
-              and arena_sym.scope_defined is not None
-              and arena_sym.scope_defined.parent is not None
-            ):
-              checker.error(
-                f"Cannot store arena-referencing value from local Arena "
-                f"'{arena_name}' into module-level global '{recv_sym.name}'.",
-                node=error_node or val_expr,
-              )
-            elif arena_sym.is_moved or arena_sym.arena_generation != dep_gen:
-              checker.error(
-                f"Cannot assign reference from moved or reassigned Arena "
-                f"'{arena_name}' to '{recv_sym.name}'.",
-                node=error_node or val_expr,
-              )
-            elif recv_sym is not arena_sym and ArenaChecker.symbol_outlives(
-              recv_sym, arena_sym
-            ):
-              if arena_sym.scope_defined == recv_sym.scope_defined:
-                if ArenaChecker.type_has_destructor(
-                  recv_sym.symbol_type, checker.symbol_table
-                ):
-                  checker.error(
-                    f"Variable '{recv_sym.name}' cannot hold a reference to "
-                    f"an object allocated in later-declared arena "
-                    f"'{arena_name}'.",
-                    node=error_node or val_expr,
-                  )
-              else:
-                checker.error(
-                  f"Variable '{recv_sym.name}' in outer scope cannot hold a "
-                  f"reference to an object allocated in nested arena "
-                  f"'{arena_name}'.",
-                  node=error_node or val_expr,
-                )
-          propagated_arg_deps.append((arena_name, dep_gen, arena_sym))
-        ArenaChecker._merge_symbol_deps(
+        BorrowStackMixin._propagate_container_arena_arg_deps(
+          checker,
           recv_sym,
-          _dedup_dep_entries(propagated_arg_deps),
-          replace=False,
+          arena_arg_entries,
+          is_module_global=is_module_global,
+          err_target=err_target,
         )
 
       all_val_deps = _dedup_dep_entries(val_deps + arena_arg_entries)
-
       if recv_sym.field_arena_deps is not None:
         if mutated_field is not None and len(value_exprs) == 1:
           recv_sym.field_arena_deps[mutated_field] = (
@@ -706,59 +808,14 @@ class BorrowStackMixin:
         elif mutated_field is None and can_transfer_arena:
           recv_sym.field_arena_deps = None
 
-      # If the mutable sink itself is/owns an Arena (e.g. `var dst: Arena`
-      # in `clone_between(outer_a, inner_a)` or `clone_into(outer_a, g)`),
-      # reject shorter-lived source arenas or prototypes.
       if include_arena_args and recv_owns_arena and not recv_can_hold:
-        for b_name, b_gen, b_sym_opt in all_val_deps:
-          b_sym = ArenaChecker.resolve_dep_symbol(
-            checker.symbol_table, b_name, b_sym_opt
-          )
-          if not isinstance(b_sym, VariableSymbol) or recv_sym is b_sym:
-            continue
-          if b_sym.is_moved or b_sym.arena_generation != b_gen:
-            checker.error(
-              f"Cannot store reference from moved or reassigned Arena "
-              f"'{b_name}' inside Arena '{recv_sym.name}'.",
-              node=error_node or val_expr,
-            )
-          elif ArenaChecker.symbol_outlives(recv_sym, b_sym):
-            # Two Arenas declared in the same scope drop back-to-back with no
-            # user `__del__` code running between them, so passing two
-            # same-scope `var Arena` arguments (e.g. `run_scope(a1, a2)`) is
-            # valid; cross-scope nesting (outer vs inner arena) is rejected.
-            if (
-              recv_sym.scope_defined == b_sym.scope_defined
-              and isinstance(recv_sym.symbol_type, ArenaType)
-              and isinstance(b_sym.symbol_type, ArenaType)
-              and (b_name, b_gen, b_sym_opt) in arena_arg_entries
-              and (b_name, b_gen, b_sym_opt) not in val_deps
-            ):
-              continue
-            checker.error(
-              f"Cannot store reference from shorter-lived Arena '{b_name}' "
-              f"inside object tied to Arena '{recv_sym.name}'.",
-              node=error_node or val_expr,
-            )
-
-      for a_name, _a_gen, a_sym_opt in host_arena_entries:
-        a_sym = ArenaChecker.resolve_dep_symbol(
-          checker.symbol_table, a_name, a_sym_opt
+        BorrowStackMixin._validate_arena_sink_deps(
+          checker, recv_sym, all_val_deps, arena_arg_entries, val_deps,
+          err_target,
         )
-        if not isinstance(a_sym, VariableSymbol):
-          continue
-        for b_name, _b_gen, b_sym_opt in all_val_deps:
-          b_sym = ArenaChecker.resolve_dep_symbol(
-            checker.symbol_table, b_name, b_sym_opt
-          )
-          if not isinstance(b_sym, VariableSymbol) or a_sym is b_sym:
-            continue
-          if ArenaChecker.symbol_outlives(a_sym, b_sym):
-            checker.error(
-              f"Cannot store reference from shorter-lived Arena '{b_name}' "
-              f"inside object tied to Arena '{a_name}'.",
-              node=error_node or val_expr,
-            )
+      BorrowStackMixin._validate_host_arena_deps(
+        checker, host_arena_entries, all_val_deps, err_target
+      )
 
   @staticmethod
   def check_call_var_sink_escape(

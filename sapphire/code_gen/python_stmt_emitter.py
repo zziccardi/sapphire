@@ -175,38 +175,126 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
   def visit_BlockNode(self, node: BlockNode) -> None:
     self._visit_block(node)
 
+  def _emit_extern_var_decl(self, node: VarDeclNode, extern_ann: Any) -> None:
+    """Emits `@extern` ambient host symbol imports."""
+    for name in node.names:
+      m_name = self._mangle_name(name)
+      ext_target = extern_ann.arg or name
+      self.extern_vars[name] = ext_target
+      if extern_ann.arg:
+        self.newline()
+        self.emit("try:")
+        self.indent()
+        self.newline()
+        self.emit(f"import {extern_ann.arg} as {m_name}")
+        self.dedent()
+        self.newline()
+        self.emit("except _sp_builtins.ImportError:")
+        self.indent()
+        self.newline()
+        self.emit("pass")
+        self.dedent()
+
+  def _emit_var_decl_rhs(self, node: VarDeclNode, single_boxed: bool) -> None:
+    """Emits the `= ...` initializer or default values for a `VarDeclNode`."""
+    if node.exprs:
+      self.emit(" = [" if single_boxed else " = ")
+      for idx, expr in enumerate(node.exprs):
+        if idx > 0:
+          self.emit(", ")
+        val_t = node.val_types[idx] if idx < len(node.val_types) else None
+        dst_t = self.get_inferred_type(val_t) if val_t is not None else None
+        wraps = self._nested_opt_wraps(expr, dst_t, val_t)
+        if wraps > 0:
+          self.emit("_SapphireSome(" * wraps)
+        if self.is_borrowed_decl(node):
+          self.visit(expr)
+        else:
+          self._emit_value_expr(expr)
+        if wraps > 0:
+          self.emit(")" * wraps)
+      if single_boxed:
+        self.emit("]")
+      return
+    defaults = []
+    for idx in range(len(node.names)):
+      val_type = node.val_types[idx] if idx < len(node.val_types) else None
+      default_expr = get_default_value_for_type_node(val_type)
+      defaults.append(
+        self.capture_expr(default_expr) if default_expr else "None"
+      )
+    if single_boxed:
+      self.emit(" = [" + defaults[0] + "]")
+    else:
+      self.emit(" = " + ", ".join(defaults))
+
+  def _resolve_var_decl_destructor(
+    self, node: VarDeclNode, idx: int
+  ) -> str | None:
+    """Resolves the destructible struct name for binding *idx* of *node*."""
+    val_type = node.val_types[idx] if idx < len(node.val_types) else None
+    type_name = extract_type_name(val_type) if val_type else None
+    if type_name and type_name in self.structs_with_destructor:
+      return type_name
+    if (
+      val_type
+      and (val_inferred := self.get_inferred_type(val_type)) is not None
+    ):
+      return self._type_needs_destructor(val_inferred)
+    if node.exprs and idx < len(node.exprs):
+      return self._expr_destructible_struct(node.exprs[idx])
+    if node.exprs and len(node.exprs) == 1:
+      return self._expr_destructible_struct(node.exprs[0], return_index=idx)
+    if node.expr:
+      return self._expr_destructible_struct(node.expr, return_index=idx)
+    return None
+
+  def _commit_var_decl_binding(
+    self, node: VarDeclNode, idx: int, name: str, py_name: str, is_boxed: bool
+  ) -> None:
+    """Registers a newly declared binding in lexical scope and RAII tracking."""
+    if self._lexical_scopes:
+      self._lexical_scopes[-1].add(name)
+      if is_boxed:
+        self._var_param_boxes[name] = py_name
+        self._identifier_map[name] = f"{py_name}[0]"
+      else:
+        self._var_param_boxes.pop(name, None)
+        self._identifier_map.pop(name, None)
+      if self._loop_vars_stack and py_name not in self._loop_vars_stack[-1]:
+        self._loop_vars_stack[-1].append(py_name)
+
+    st_name = self._resolve_var_decl_destructor(node, idx)
+    if st_name and not self.is_borrowed_decl(node):
+      del_target = f"{py_name}[0]" if is_boxed else py_name
+      self.variable_types[del_target] = st_name
+      if self.destructor_stack:
+        self.destructor_stack[-1].append(del_target)
+        self._var_branch_depth[del_target] = self._branch_depth
+    if (
+      not is_boxed
+      and self._lexical_scopes
+      and node.exprs
+      and len(node.exprs) == len(node.names)
+      and self._is_fresh_plain_container_expr(node.exprs[idx])
+    ):
+      self._plain_local_containers.add(name)
+    else:
+      self._plain_local_containers.discard(name)
+
   def visit_VarDeclNode(self, node: VarDeclNode) -> None:
     extern_ann = next(
       (a for a in node.annotations if a.name == "extern"), None
     )
     if extern_ann:
-      # @extern variables represent ambient host symbols (e.g. Love2D engine
-      # `love`
-      # or Python standard library / host modules).
-      for name in node.names:
-        m_name = self._mangle_name(name)
-        ext_target = extern_ann.arg or name
-        self.extern_vars[name] = ext_target
-        if extern_ann.arg:
-          self.newline()
-          self.emit("try:")
-          self.indent()
-          self.newline()
-          self.emit(f"import {extern_ann.arg} as {m_name}")
-          self.dedent()
-          self.newline()
-          self.emit("except _sp_builtins.ImportError:")
-          self.indent()
-          self.newline()
-          self.emit("pass")
-          self.dedent()
+      self._emit_extern_var_decl(node, extern_ann)
       return
 
     # Lift any match / block-lambda / clone expressions in RHS before binding
     # the newly declared locals.
     self._lift_match_expressions(node.exprs)
 
-    planned_decls: list[tuple] = []
+    planned_decls: list[tuple[int, str, str]] = []
     for idx, name in enumerate(node.names):
       if (
         self._lexical_scopes
@@ -232,37 +320,7 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
     self.record_line(node.start_line)
     names_str = ", ".join(py_name for _, _, py_name in planned_decls)
     self.emit(f"{names_str}")
-    if node.exprs:
-      self.emit(" = [" if single_boxed else " = ")
-      for idx, expr in enumerate(node.exprs):
-        if idx > 0:
-          self.emit(", ")
-        val_t = node.val_types[idx] if idx < len(node.val_types) else None
-        dst_t = self.get_inferred_type(val_t) if val_t is not None else None
-        wraps = self._nested_opt_wraps(expr, dst_t, val_t)
-        if wraps > 0:
-          self.emit("_SapphireSome(" * wraps)
-        if self.is_borrowed_decl(node):
-          self.visit(expr)
-        else:
-          self._emit_value_expr(expr)
-        if wraps > 0:
-          self.emit(")" * wraps)
-      if single_boxed:
-        self.emit("]")
-    else:
-      defaults = []
-      for idx, _name in enumerate(node.names):
-        val_type = node.val_types[idx] if idx < len(node.val_types) else None
-        default_expr = get_default_value_for_type_node(val_type)
-        if default_expr:
-          defaults.append(self.capture_expr(default_expr))
-        else:
-          defaults.append("None")
-      if single_boxed:
-        self.emit(" = [" + defaults[0] + "]")
-      else:
-        self.emit(" = " + ", ".join(defaults))
+    self._emit_var_decl_rhs(node, single_boxed)
 
     if boxed_indices and not single_boxed:
       for idx, _name, py_name in planned_decls:
@@ -270,56 +328,10 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
           self.newline()
           self.emit(f"{py_name} = [{py_name}]")
 
-    # Commit newly declared names into lexical scope (for `nonlocal` analysis),
-    # closure-box mappings, and destructor_stack.
     for idx, name, py_name in planned_decls:
-      is_boxed = idx in boxed_indices
-      if self._lexical_scopes:
-        self._lexical_scopes[-1].add(name)
-        if is_boxed:
-          self._var_param_boxes[name] = py_name
-          self._identifier_map[name] = f"{py_name}[0]"
-        else:
-          self._var_param_boxes.pop(name, None)
-          self._identifier_map.pop(name, None)
-        if self._loop_vars_stack and py_name not in self._loop_vars_stack[-1]:
-          self._loop_vars_stack[-1].append(py_name)
-
-      val_type = node.val_types[idx] if idx < len(node.val_types) else None
-      type_name = extract_type_name(val_type) if val_type else None
-      st_name = None
-      if type_name and type_name in self.structs_with_destructor:
-        st_name = type_name
-      elif (
-        val_type
-        and (val_inferred := self.get_inferred_type(val_type)) is not None
-      ):
-        st_name = self._type_needs_destructor(val_inferred)
-      elif node.exprs and idx < len(node.exprs):
-        st_name = self._expr_destructible_struct(node.exprs[idx])
-      elif node.exprs and len(node.exprs) == 1:
-        st_name = self._expr_destructible_struct(
-          node.exprs[0], return_index=idx
-        )
-      elif node.expr:
-        st_name = self._expr_destructible_struct(node.expr, return_index=idx)
-
-      if st_name and not self.is_borrowed_decl(node):
-        del_target = f"{py_name}[0]" if is_boxed else py_name
-        self.variable_types[del_target] = st_name
-        if self.destructor_stack:
-          self.destructor_stack[-1].append(del_target)
-          self._var_branch_depth[del_target] = self._branch_depth
-      if (
-        not is_boxed
-        and self._lexical_scopes
-        and node.exprs
-        and len(node.exprs) == len(node.names)
-        and self._is_fresh_plain_container_expr(node.exprs[idx])
-      ):
-        self._plain_local_containers.add(name)
-      else:
-        self._plain_local_containers.discard(name)
+      self._commit_var_decl_binding(
+        node, idx, name, py_name, idx in boxed_indices
+      )
 
   def _compound_op_helper(self, node: AssignmentNode) -> str | None:
     """Returns runtime helper name for `/=` and `%=` compound assignments."""

@@ -893,6 +893,71 @@ def _discover_sp_files(
   return sp_files
 
 
+def _run_sequential_test_file(
+  sp_file: str,
+  *,
+  target: str,
+  filter_pattern: str | None,
+  sourcemap: bool,
+  json_output: bool,
+  single_file: bool,
+  release: bool,
+  test_records: list[dict[str, Any]],
+  file_errors: list[dict[str, Any]],
+) -> tuple[int, int, int]:
+  """Runs all tests in *sp_file* sequentially and returns
+  `(passed, failed, found)`.
+  """
+  try:
+    ast = parse_ast(sp_file)
+    disc_warnings: list[str] = []
+    standalone_tests, suite_tests = discover_tests(ast, warnings=disc_warnings)
+    if not json_output:
+      for w in disc_warnings:
+        print(f"[ WARNING ] {Path(sp_file).name}: {w}")
+  except Exception as e:  # pragma: no cover
+    if json_output:
+      file_errors.append({"file": sp_file, "message": str(e)})
+    else:
+      print(f"[ FAIL ] {Path(sp_file).name} (parsing failed)")
+      for line in str(e).splitlines():
+        print(f"  {line}")
+    return 0, 1, 0
+
+  if not standalone_tests and not suite_tests:
+    if single_file and not json_output:
+      print(f"No tests found in '{sp_file}'.")
+    return 0, 0, 0
+
+  found = len(standalone_tests) + sum(len(m) for m in suite_tests.values())
+  if not json_output:
+    passed, failed, _ = _run_file_tests_for_target(
+      sp_file, target, standalone_tests, suite_tests, filter_pattern,
+      sourcemap, release, None,
+    )
+    return passed, failed, found
+
+  # Capture stdout/stderr in JSON mode so compiler diagnostics and runtime
+  # prints are folded into the structured error list instead of corrupting JSON.
+  out_buf = io.StringIO()
+  err_buf = io.StringIO()
+  file_records: list[dict[str, Any]] = []
+  with (
+    contextlib.redirect_stdout(out_buf),
+    contextlib.redirect_stderr(err_buf),
+  ):
+    passed, failed, errs = _run_file_tests_for_target(
+      sp_file, target, standalone_tests, suite_tests, filter_pattern,
+      sourcemap, release, file_records,
+    )
+  test_records.extend(file_records)
+  file_errors.extend({"file": sp_file, "message": msg} for msg in errs)
+  extra_err = err_buf.getvalue().strip()
+  if extra_err and extra_err not in errs:
+    file_errors.append({"file": sp_file, "message": extra_err})
+  return passed, failed, found
+
+
 def run_tests(
   path: Any,
   target: str = "python",
@@ -992,62 +1057,20 @@ def run_tests(
             sys.stderr.write(err_txt)
   else:
     for sp_file in candidate_files:
-      try:
-        ast = parse_ast(sp_file)
-        disc_warnings: list[str] = []
-        standalone_tests, suite_tests = discover_tests(
-          ast, warnings=disc_warnings
-        )
-        if not json_output:
-          for w in disc_warnings:
-            print(f"[ WARNING ] {Path(sp_file).name}: {w}")
-      except Exception as e:  # pragma: no cover
-        if json_output:
-          file_errors.append({"file": sp_file, "message": str(e)})
-        else:
-          print(f"[ FAIL ] {Path(sp_file).name} (parsing failed)")
-          for line in str(e).splitlines():
-            print(f"  {line}")
-        total_failed += 1
-        continue
-
-      if not standalone_tests and not suite_tests:
-        if len(sp_files) == 1 and not json_output:
-          print(f"No tests found in '{sp_file}'.")
-        continue
-
-      tests_found += len(standalone_tests) + sum(
-        len(m) for m in suite_tests.values()
+      passed, failed, found = _run_sequential_test_file(
+        sp_file,
+        target=target,
+        filter_pattern=filter_pattern,
+        sourcemap=sourcemap,
+        json_output=json_output,
+        single_file=len(sp_files) == 1,
+        release=release,
+        test_records=test_records,
+        file_errors=file_errors,
       )
-
-      if json_output:
-        out_buf = io.StringIO()
-        err_buf = io.StringIO()
-        file_records = []
-        with (
-          contextlib.redirect_stdout(out_buf),
-          contextlib.redirect_stderr(err_buf),
-        ):
-          passed, failed, errs = _run_file_tests_for_target(
-            sp_file, target, standalone_tests, suite_tests, filter_pattern,
-            sourcemap, release, file_records,
-          )
-        total_passed += passed
-        total_failed += failed
-        test_records.extend(file_records)
-        file_errors.extend(
-          {"file": sp_file, "message": err_msg} for err_msg in errs
-        )
-        extra_err = err_buf.getvalue().strip()
-        if extra_err and extra_err not in errs:
-          file_errors.append({"file": sp_file, "message": extra_err})
-      else:
-        passed, failed, _ = _run_file_tests_for_target(
-          sp_file, target, standalone_tests, suite_tests, filter_pattern,
-          sourcemap, release, None,
-        )
-        total_passed += passed
-        total_failed += failed
+      total_passed += passed
+      total_failed += failed
+      tests_found += found
 
   if (
     len(sp_files) > 1

@@ -353,6 +353,85 @@ class ArenaTypesMixin:
     return list(sym.arena_dep_entries)
 
   @staticmethod
+  def _reachable_trait_arena_type_keys(
+    type_obj: TraitType,
+    *,
+    symbol_table: SymbolTable | None,
+    seen: set[str] | None,
+  ) -> set[str] | None:
+    """Collects reachable arena type keys across a trait and its implementors.
+    """
+    # `@arena_safe` traits can be implemented by open prototype hierarchies, so
+    # return None as a conservative wildcard.
+    if type_obj.is_arena_safe:
+      return None
+    seen_set = set() if seen is None else seen
+    t_key = f"trait:{type_obj.name}"
+    if t_key in seen_set:
+      return {t_key}
+    seen_set.add(t_key)
+    try:
+      keys = {t_key}
+      for impl_st in type_obj.implementors:
+        i_keys = ArenaTypesMixin._reachable_arena_type_keys(
+          impl_st, symbol_table=symbol_table, seen=seen_set
+        )
+        if i_keys is None:
+          return None
+        keys.update(i_keys)
+      return keys
+    finally:
+      seen_set.remove(t_key)
+
+  @staticmethod
+  def _reachable_struct_arena_type_keys(
+    type_obj: StructType,
+    *,
+    fields_only: bool,
+    symbol_table: SymbolTable | None,
+    seen: set[str] | None,
+  ) -> set[str] | None:
+    """Collects reachable arena type keys from a struct's fields and parents."""
+    seen_set = set() if seen is None else seen
+    s_key = f"struct:{type_obj.defining_module or ''}:{type_obj.name}"
+    if s_key in seen_set:
+      return set() if (fields_only or not type_obj.is_prototype) else {s_key}
+    seen_set.add(s_key)
+    try:
+      keys: set[str] = set()
+      if not fields_only and type_obj.is_prototype:
+        keys.add(s_key)
+        for tr_name in type_obj.implemented_traits:
+          keys.add(f"trait:{tr_name}")
+      for f in type_obj.fields.values():
+        f_keys = ArenaTypesMixin._reachable_arena_type_keys(
+          f.field_type, symbol_table=symbol_table, seen=seen_set
+        )
+        if f_keys is None:
+          return None
+        keys.update(f_keys)
+      parents = list(type_obj.parent_types)
+      if symbol_table is not None and not parents:
+        parents = [
+          p
+          for p_name in type_obj.parent_names
+          if isinstance((p := symbol_table.lookup_type(p_name)), StructType)
+        ]
+      for p_type in parents:
+        p_keys = ArenaTypesMixin._reachable_arena_type_keys(
+          p_type,
+          fields_only=fields_only,
+          symbol_table=symbol_table,
+          seen=seen_set,
+        )
+        if p_keys is None:
+          return None
+        keys.update(p_keys)
+      return keys
+    finally:
+      seen_set.remove(s_key)
+
+  @staticmethod
   def _reachable_arena_type_keys(
     type_obj: Type | None,
     *,
@@ -384,14 +463,10 @@ class ArenaTypesMixin:
         keys.update(r_keys)
       return keys
     if isinstance(type_obj, CoroutineType):
-      keys = {"__CORO__"}
       y_keys = ArenaTypesMixin._reachable_arena_type_keys(
         type_obj.yield_type, symbol_table=symbol_table, seen=seen
       )
-      if y_keys is None:
-        return None
-      keys.update(y_keys)
-      return keys
+      return None if y_keys is None else {"__CORO__"} | y_keys
     if isinstance(type_obj, OptionalType):
       return ArenaTypesMixin._reachable_arena_type_keys(
         type_obj.base_type,
@@ -412,9 +487,7 @@ class ArenaTypesMixin:
       v_keys = ArenaTypesMixin._reachable_arena_type_keys(
         type_obj.value_type, symbol_table=symbol_table, seen=seen
       )
-      if v_keys is None:
-        return None
-      return k_keys | v_keys
+      return None if v_keys is None else k_keys | v_keys
     if isinstance(type_obj, (RefType, SharedRefType, WeakRefType)):
       return ArenaTypesMixin._reachable_arena_type_keys(
         type_obj.inner_type,
@@ -423,70 +496,16 @@ class ArenaTypesMixin:
         seen=seen,
       )
     if isinstance(type_obj, TraitType):
-      if type_obj.is_arena_safe:
-        return None
-      seen_set = set() if seen is None else seen
-      t_key = f"trait:{type_obj.name}"
-      if t_key in seen_set:
-        return {t_key}
-      seen_set.add(t_key)
-      try:
-        keys = {t_key}
-        for impl_st in type_obj.implementors:
-          i_keys = ArenaTypesMixin._reachable_arena_type_keys(
-            impl_st, symbol_table=symbol_table, seen=seen_set
-          )
-          if i_keys is None:
-            return None
-          keys.update(i_keys)
-        return keys
-      finally:
-        seen_set.remove(t_key)
+      return ArenaTypesMixin._reachable_trait_arena_type_keys(
+        type_obj, symbol_table=symbol_table, seen=seen
+      )
     if isinstance(type_obj, StructType):
-      seen_set = set() if seen is None else seen
-      s_key = f"struct:{type_obj.defining_module or ''}:{type_obj.name}"
-      if s_key in seen_set:
-        return set() if (fields_only or not type_obj.is_prototype) else {s_key}
-      seen_set.add(s_key)
-      try:
-        keys = set()
-        if not fields_only and type_obj.is_prototype:
-          keys.add(s_key)
-          for tr_name in type_obj.implemented_traits:
-            keys.add(f"trait:{tr_name}")
-        for f in type_obj.fields.values():
-          f_keys = ArenaTypesMixin._reachable_arena_type_keys(
-            f.field_type, symbol_table=symbol_table, seen=seen_set
-          )
-          if f_keys is None:
-            return None
-          keys.update(f_keys)
-        for p_type in type_obj.parent_types:
-          p_keys = ArenaTypesMixin._reachable_arena_type_keys(
-            p_type,
-            fields_only=fields_only,
-            symbol_table=symbol_table,
-            seen=seen_set,
-          )
-          if p_keys is None:
-            return None
-          keys.update(p_keys)
-        if symbol_table is not None and not type_obj.parent_types:
-          for p_name in type_obj.parent_names:
-            p_type = symbol_table.lookup_type(p_name)
-            if isinstance(p_type, StructType):
-              p_keys = ArenaTypesMixin._reachable_arena_type_keys(
-                p_type,
-                fields_only=fields_only,
-                symbol_table=symbol_table,
-                seen=seen_set,
-              )
-              if p_keys is None:
-                return None
-              keys.update(p_keys)
-        return keys
-      finally:
-        seen_set.remove(s_key)
+      return ArenaTypesMixin._reachable_struct_arena_type_keys(
+        type_obj,
+        fields_only=fields_only,
+        symbol_table=symbol_table,
+        seen=seen,
+      )
     return set()
 
   @staticmethod

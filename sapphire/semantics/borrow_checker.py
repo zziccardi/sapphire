@@ -350,6 +350,53 @@ class BorrowChecker(BorrowStackMixin):
     )
 
   @staticmethod
+  def _resolve_receiver_method_modifier(
+    checker: Any,
+    receiver_node: ASTNode,
+    member_name: str,
+  ) -> tuple[Type | None, bool, bool, str | None]:
+    """Unwraps *receiver_node*'s type and returns
+    `(receiver_type, is_shared_ref, has_method, modifier)`.
+    """
+    receiver_type = checker.node_types.get(receiver_node)
+    if receiver_type is None:
+      receiver_type = checker.visit(receiver_node)
+    if isinstance(receiver_type, OptionalType):
+      receiver_type = receiver_type.base_type
+    is_shared_ref = False
+    if isinstance(receiver_type, SharedRefType):
+      is_shared_ref = True
+      receiver_type = receiver_type.inner_type
+    elif isinstance(receiver_type, RefType):
+      receiver_type = receiver_type.inner_type
+    if checker.has_shared_ref_base(receiver_node):
+      is_shared_ref = True
+
+    if isinstance(receiver_type, StructType):
+      method = receiver_type.get_method(member_name, checker.symbol_table)
+      if method:
+        return receiver_type, is_shared_ref, True, method.modifier
+      return receiver_type, is_shared_ref, False, None
+    if isinstance(receiver_type, TraitType):
+      trait_fn = receiver_type.methods.get(member_name)
+      if trait_fn:
+        mod = (
+          trait_fn.ast_decl.modifier
+          if isinstance(trait_fn.ast_decl, TraitMemberNode)
+          else None
+        )
+        return receiver_type, is_shared_ref, True, mod
+      return receiver_type, is_shared_ref, False, None
+    if isinstance(receiver_type, CoroutineType) and member_name in (
+      "step",
+      "reset",
+      "is_done",
+    ):
+      mod = "var" if member_name in ("step", "reset") else None
+      return receiver_type, is_shared_ref, True, mod
+    return receiver_type, is_shared_ref, False, None
+
+  @staticmethod
   def _collect_receiver_borrow(
     checker: Any,
     node: CallNode,
@@ -372,45 +419,11 @@ class BorrowChecker(BorrowStackMixin):
       return
 
     receiver_node = node.callee.receiver
-    receiver_type = checker.node_types.get(receiver_node)
-    if receiver_type is None:
-      receiver_type = checker.visit(receiver_node)
-    if isinstance(receiver_type, OptionalType):
-      receiver_type = receiver_type.base_type
-    is_shared_ref = False
-    if isinstance(receiver_type, SharedRefType):
-      is_shared_ref = True
-      receiver_type = receiver_type.inner_type
-    elif isinstance(receiver_type, RefType):
-      receiver_type = receiver_type.inner_type
-    if checker.has_shared_ref_base(receiver_node):
-      is_shared_ref = True
-
-    modifier: str | None = None
-    has_method = False
-    if isinstance(receiver_type, StructType):
-      method = receiver_type.get_method(
-        node.callee.member, checker.symbol_table
+    receiver_type, is_shared_ref, has_method, modifier = (
+      BorrowChecker._resolve_receiver_method_modifier(
+        checker, receiver_node, node.callee.member
       )
-      if method:
-        has_method = True
-        modifier = method.modifier
-    elif isinstance(receiver_type, TraitType):
-      trait_fn = receiver_type.methods.get(node.callee.member)
-      if trait_fn:
-        has_method = True
-        modifier = (
-          trait_fn.ast_decl.modifier
-          if isinstance(trait_fn.ast_decl, TraitMemberNode)
-          else None
-        )
-    elif isinstance(receiver_type, CoroutineType):
-      if node.callee.member in ("step", "reset", "is_done"):
-        has_method = True
-        modifier = "var" if node.callee.member in ("step", "reset") else None
-    else:
-      return
-
+    )
     if not (has_method and modifier != "static"):
       return
 
