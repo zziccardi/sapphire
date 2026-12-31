@@ -3,7 +3,11 @@
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from sapphire.common.diagnostics import format_builtin_member_hint
+from sapphire.common.diagnostics import (
+  ImmutableMethodFix,
+  format_builtin_member_hint,
+)
+from sapphire.common.error_codes import ErrorCode
 from sapphire.parser.ast import (
   ASTNode,
   IdentifierNode,
@@ -913,7 +917,7 @@ class MemberAccessVisitorMixin(_TypeCheckerBase):
         f"Cannot call mutating ancestor method "
         f"'{receiver_type.name}.{node.member}' from immutable method; "
         "declare the enclosing method as 'var func'.",
-        node=node,
+        node=node, code=ErrorCode.E_IMMUTABLE_ASSIGN, data=ImmutableMethodFix(),
       )
       return PrimitiveType("none")
 

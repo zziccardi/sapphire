@@ -8,6 +8,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, override
 
+from sapphire.common.diagnostics import (
+  ImmutableFieldFix,
+  ImmutableMethodFix,
+  ImmutableVarFix,
+)
+from sapphire.common.error_codes import ErrorCode
 from sapphire.parser.ast import (
   ArrayLiteralNode,
   ASTNode,
@@ -413,7 +419,7 @@ class BorrowChecker(BorrowStackMixin):
       checker.error(
         f"Cannot invoke mutating method '{node.callee.member}' "
         "through deeply immutable 'SharedRef'.",
-        node=node,
+        node=node, code=ErrorCode.E_IMMUTABLE_ASSIGN,
       )
     res = checker._get_lvalue_path(receiver_node)
     if not res:
@@ -422,11 +428,11 @@ class BorrowChecker(BorrowStackMixin):
           checker, receiver_node
         )
         if immut is not None:
-          field_name, owner_name = immut
           checker.error(
             f"Cannot invoke mutating method '{node.callee.member}' "
-            f"through constant field '{field_name}' of '{owner_name}'.",
-            node=node,
+            f"through constant field '{immut[0]}' of '{immut[1]}'.",
+            node=node, code=ErrorCode.E_IMMUTABLE_ASSIGN,
+            data=ImmutableFieldFix(immut[1], immut[0]),
           )
         elif not is_shared_ref:
           BorrowChecker._error_temp_borrow(
@@ -467,31 +473,56 @@ class BorrowChecker(BorrowStackMixin):
       checker.error(
         f"Cannot invoke mutating method '{node.callee.member}' "
         f"on '{root}' while it is frozen ({frozen.reason}).",
-        node=node,
-        code="E_FROZEN_LVALUE",
+        node=node, code=ErrorCode.E_FROZEN_LVALUE,
         hint=checker.format_frozen_lvalue_hint(frozen),
         related=checker.build_frozen_lvalue_related(frozen),
+        data=checker.build_frozen_lvalue_data(frozen),
       )
+    BorrowChecker._check_immutable_root_or_field(
+      checker,
+      root,
+      receiver_node,
+      node,
+      var_msg=f"Cannot invoke mutating method '{node.callee.member}' on "
+      f"constant variable '{root}'.",
+      field_fmt=(
+        f"Cannot invoke mutating method '{node.callee.member}' "
+        "through constant field '{field}' of '{owner}'."
+      ),
+    )
+
+  @staticmethod
+  def _check_immutable_root_or_field(
+    checker: Any,
+    root: str,
+    expr: ASTNode,
+    node: CallNode,
+    *,
+    var_msg: str,
+    field_fmt: str,
+  ) -> None:
+    """Emits structured immutability diagnostics for a root or field chain."""
     root_sym = BorrowChecker.lookup_lvalue_root_symbol(
       checker.symbol_table, root
     )
     if isinstance(root_sym, VariableSymbol) and not root_sym.is_mutable:
+      fix = ImmutableMethodFix() if root == "self" else ImmutableVarFix(root)
       checker.error(
-        f"Cannot invoke mutating method '{node.callee.member}' "
-        f"on constant variable '{root}'.",
-        node=node, hint=BorrowChecker._closure_capture_hint(root_sym),
+        var_msg,
+        node=node,
+        code=ErrorCode.E_IMMUTABLE_ASSIGN,
+        hint=BorrowChecker._closure_capture_hint(root_sym),
+        data=fix,
       )
-    else:
-      immut = BorrowChecker.find_immutable_target_in_chain(
-        checker, receiver_node
+      return
+    immut = BorrowChecker.find_immutable_target_in_chain(checker, expr)
+    if immut is not None:
+      checker.error(
+        field_fmt.format(field=immut[0], owner=immut[1]),
+        node=node,
+        code=ErrorCode.E_IMMUTABLE_ASSIGN,
+        data=ImmutableFieldFix(immut[1], immut[0]),
       )
-      if immut is not None:
-        field_name, struct_name = immut
-        checker.error(
-          f"Cannot invoke mutating method '{node.callee.member}' "
-          f"through constant field '{field_name}' of '{struct_name}'.",
-          node=node,
-        )
 
   @staticmethod
   def _closure_capture_hint(sym: VariableSymbol) -> str | None:
@@ -550,7 +581,7 @@ class BorrowChecker(BorrowStackMixin):
         checker.error(
           "Cannot pass field of deeply immutable 'SharedRef' "
           "to mutable 'var' parameter.",
-          node=node,
+          node=node, code=ErrorCode.E_IMMUTABLE_ASSIGN,
         )
       res = checker._get_lvalue_path(arg.expr)
       if not res:
@@ -559,11 +590,11 @@ class BorrowChecker(BorrowStackMixin):
             checker, arg.expr
           )
           if immut is not None:
-            field_name, owner_name = immut
             checker.error(
-              f"Cannot pass constant field '{field_name}' of '{owner_name}' "
+              f"Cannot pass constant field '{immut[0]}' of '{immut[1]}' "
               "to mutable 'var' parameter.",
-              node=node,
+              node=node, code=ErrorCode.E_IMMUTABLE_ASSIGN,
+              data=ImmutableFieldFix(immut[1], immut[0]),
             )
           elif not has_shared and not isinstance(
             arg.expr,
@@ -578,7 +609,7 @@ class BorrowChecker(BorrowStackMixin):
           ):
             checker.error(
               "Cannot pass a temporary value to mutable 'var' parameter.",
-              node=node, code="E_IMMUTABLE_ASSIGN",
+              node=node, code=ErrorCode.E_IMMUTABLE_ASSIGN,
               hint="Assign the value to a 'var' variable first.",
             )
         continue
@@ -592,31 +623,23 @@ class BorrowChecker(BorrowStackMixin):
           checker.error(
             f"Cannot pass '{root}' to 'var' parameter while it is "
             f"frozen ({frozen.reason}).",
-            node=node,
-            code="E_FROZEN_LVALUE",
+            node=node, code=ErrorCode.E_FROZEN_LVALUE,
             hint=checker.format_frozen_lvalue_hint(frozen),
             related=checker.build_frozen_lvalue_related(frozen),
+            data=checker.build_frozen_lvalue_data(frozen),
           )
-        root_sym = BorrowChecker.lookup_lvalue_root_symbol(
-          checker.symbol_table, root
+        BorrowChecker._check_immutable_root_or_field(
+          checker,
+          root,
+          arg.expr,
+          node,
+          var_msg=f"Cannot pass constant variable '{root}' to mutable 'var' "
+          "parameter.",
+          field_fmt=(
+            "Cannot pass constant field '{field}' of '{owner}' "
+            "to mutable 'var' parameter."
+          ),
         )
-        if isinstance(root_sym, VariableSymbol) and not root_sym.is_mutable:
-          checker.error(
-            f"Cannot pass constant variable '{root}' to mutable 'var' "
-            "parameter.",
-            node=node, hint=BorrowChecker._closure_capture_hint(root_sym),
-          )
-        else:
-          immut = BorrowChecker.find_immutable_target_in_chain(
-            checker, arg.expr
-          )
-          if immut is not None:
-            field_name, struct_name = immut
-            checker.error(
-              f"Cannot pass constant field '{field_name}' of '{struct_name}' "
-              "to mutable 'var' parameter.",
-              node=node,
-            )
 
   @staticmethod
   def collect_expr_closure_captures(

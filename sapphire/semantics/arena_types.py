@@ -8,6 +8,12 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
+from sapphire.common.diagnostics import (
+  ImmutableFieldFix,
+  ImmutableMethodFix,
+  ImmutableVarFix,
+)
+from sapphire.common.error_codes import ErrorCode
 from sapphire.parser.ast import (
   ASTNode,
   BinaryOpNode,
@@ -631,33 +637,134 @@ class ArenaTypesMixin:
     return True
 
   @staticmethod
+  def _validate_member_arena_mutability(
+    symbol_table: SymbolTable,
+    arena_expr: MemberAccessNode | IndexExprNode,
+    emit: Callable[..., None],
+    error_callback: Callable[[str], None],
+    checker: Any,
+  ) -> None:
+    """Validates mutability along a member/index arena projection chain."""
+    root = ArenaTypesMixin.get_root_identifier(arena_expr)
+    if root is None:
+      emit(
+        "Arena allocation target must be a mutable 'var' Arena variable, "
+        "not a temporary expression.",
+        code=ErrorCode.E_IMMUTABLE_ASSIGN,
+      )
+      return
+    root_sym = symbol_table.lookup(root.name)
+    if isinstance(root_sym, VariableSymbol):
+      if root_sym.is_moved:
+        emit(
+          f"Cannot allocate into moved Arena owner '{root_sym.name}'.",
+          code=ErrorCode.E_USE_AFTER_MOVE,
+        )
+        return
+      if not root_sym.is_mutable:
+        fix = (
+          ImmutableMethodFix()
+          if root_sym.name == "self"
+          else ImmutableVarFix(root_sym.name)
+        )
+        emit(
+          f"Cannot allocate into Arena through immutable binding "
+          f"'{root_sym.name}'; declare it or its method with 'var'.",
+          code=ErrorCode.E_IMMUTABLE_ASSIGN, data=fix,
+        )
+        return
+    if checker is not None:
+      # Check every projection: immutable module exports or `let` fields block
+      # arena allocation even when the outer receiver binding is `var`.
+      curr: Any = arena_expr
+      while curr is not None:
+        if isinstance(curr, MemberAccessNode):
+          if isinstance(curr.receiver, IdentifierNode):
+            from sapphire.semantics.symbol_table import ModuleSymbol
+
+            mod_sym = symbol_table.lookup(curr.receiver.name)
+            if isinstance(mod_sym, ModuleSymbol):
+              exp_sym = mod_sym.lookup_export(curr.member)
+              if isinstance(exp_sym, VariableSymbol) and not exp_sym.is_mutable:
+                emit(
+                  f"Cannot allocate into immutable Arena '{curr.member}' "
+                  f"from module '{mod_sym.name}'; declare it with 'var'.",
+                  code=ErrorCode.E_IMMUTABLE_ASSIGN,
+                )
+                return
+          recv_type = checker.node_types.get(curr.receiver)
+          if isinstance(recv_type, OptionalType):
+            recv_type = recv_type.base_type
+          if isinstance(recv_type, RefType):
+            recv_type = recv_type.inner_type
+          if isinstance(recv_type, StructType):
+            field = recv_type.fields.get(curr.member) or (
+              recv_type.get_static_field(curr.member, symbol_table)
+            )
+            if field and not field.is_mutable:
+              emit(
+                f"Cannot allocate into immutable Arena field '{curr.member}'; "
+                "declare it with 'var'.",
+                code=ErrorCode.E_IMMUTABLE_ASSIGN,
+                data=ImmutableFieldFix(recv_type.name, curr.member),
+              )
+              return
+          curr = curr.receiver
+        elif isinstance(curr, IndexExprNode):
+          curr = curr.array
+        else:
+          break
+    ArenaTypesMixin._check_arena_frozen(
+      symbol_table, arena_expr, error_callback, checker
+    )
+
+  @staticmethod
   def validate_arena_mutability(
     symbol_table: SymbolTable,
     arena_expr: ASTNode,
     error_callback: Callable[[str], None],
     checker: Any = None,
+    diag_node: ASTNode | None = None,
   ) -> None:
     """Enforces that `in <arena>` targets a mutable, non-moved, unfrozen
     Arena.
     """
+
+    def _emit(
+      msg: str, *, code: ErrorCode | None = None, data: Any = None
+    ) -> None:
+      if diag_node is not None and checker is not None:
+        checker.error(msg, node=diag_node, code=code, data=data)
+      else:
+        error_callback(msg)
+
     if isinstance(arena_expr, MoveNode):
-      error_callback(f"Cannot allocate into moved Arena '{arena_expr.name}'.")
+      _emit(
+        f"Cannot allocate into moved Arena '{arena_expr.name}'.",
+        code=ErrorCode.E_USE_AFTER_MOVE,
+      )
       return
     if checker is not None and checker.has_shared_ref_base(arena_expr):
-      error_callback(
-        "Cannot allocate into Arena through deeply immutable 'SharedRef'."
+      _emit(
+        "Cannot allocate into Arena through deeply immutable 'SharedRef'.",
+        code=ErrorCode.E_IMMUTABLE_ASSIGN,
       )
       return
     if isinstance(arena_expr, IdentifierNode):
       sym = symbol_table.lookup(arena_expr.name)
       if isinstance(sym, VariableSymbol):
         if sym.is_moved:
-          error_callback(f"Cannot allocate into moved Arena '{sym.name}'.")
+          _emit(
+            f"Cannot allocate into moved Arena '{sym.name}'.",
+            code=ErrorCode.E_USE_AFTER_MOVE,
+          )
           return
         if not sym.is_mutable:
-          error_callback(
+          _emit(
             f"Cannot allocate into immutable Arena '{sym.name}'; "
-            f"declare it with 'var'."
+            "declare it with 'var'.",
+            code=ErrorCode.E_IMMUTABLE_ASSIGN,
+            data=ImmutableVarFix(sym.name),
           )
           return
       ArenaTypesMixin._check_arena_frozen(
@@ -665,74 +772,12 @@ class ArenaTypesMixin:
       )
       return
     if isinstance(arena_expr, (MemberAccessNode, IndexExprNode)):
-      root = ArenaTypesMixin.get_root_identifier(arena_expr)
-      if root is None:
-        error_callback(
-          "Arena allocation target must be a mutable 'var' Arena variable, "
-          "not a temporary expression."
-        )
-        return
-      root_sym = symbol_table.lookup(root.name)
-      if isinstance(root_sym, VariableSymbol):
-        if root_sym.is_moved:
-          error_callback(
-            f"Cannot allocate into moved Arena owner '{root_sym.name}'."
-          )
-          return
-        if not root_sym.is_mutable:
-          error_callback(
-            f"Cannot allocate into Arena through immutable binding "
-            f"'{root_sym.name}'; declare it or its method with 'var'."
-          )
-          return
-      if checker is not None:
-        curr: Any = arena_expr
-        while curr is not None:
-          if isinstance(curr, MemberAccessNode):
-            if isinstance(curr.receiver, IdentifierNode):
-              from sapphire.semantics.symbol_table import ModuleSymbol
-
-              mod_sym = symbol_table.lookup(curr.receiver.name)
-              if isinstance(mod_sym, ModuleSymbol):
-                exp_sym = mod_sym.lookup_export(curr.member)
-                if (
-                  isinstance(exp_sym, VariableSymbol) and not exp_sym.is_mutable
-                ):
-                  error_callback(
-                    f"Cannot allocate into immutable Arena '{curr.member}' "
-                    f"from module '{mod_sym.name}'; declare it with 'var'."
-                  )
-                  return
-            recv_type = checker.node_types.get(curr.receiver)
-            if isinstance(recv_type, OptionalType):
-              recv_type = recv_type.base_type
-            if isinstance(recv_type, RefType):
-              recv_type = recv_type.inner_type
-            if isinstance(recv_type, StructType):
-              field = recv_type.fields.get(curr.member)
-              if field and not field.is_mutable:
-                error_callback(
-                  f"Cannot allocate into immutable Arena field "
-                  f"'{curr.member}'; declare it with 'var'."
-                )
-                return
-              s_field = recv_type.get_static_field(curr.member, symbol_table)
-              if s_field and not s_field.is_mutable:
-                error_callback(
-                  f"Cannot allocate into immutable Arena field "
-                  f"'{curr.member}'; declare it with 'var'."
-                )
-                return
-            curr = curr.receiver
-          elif isinstance(curr, IndexExprNode):
-            curr = curr.array
-          else:
-            break
-      ArenaTypesMixin._check_arena_frozen(
-        symbol_table, arena_expr, error_callback, checker
+      ArenaTypesMixin._validate_member_arena_mutability(
+        symbol_table, arena_expr, _emit, error_callback, checker
       )
       return
-    error_callback(
+    _emit(
       "Arena allocation target must be a mutable 'var' Arena variable, "
-      "not a temporary expression."
+      "not a temporary expression.",
+      code=ErrorCode.E_IMMUTABLE_ASSIGN,
     )

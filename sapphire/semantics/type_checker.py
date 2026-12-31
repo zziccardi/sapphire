@@ -688,6 +688,15 @@ class TypeChecker(
         spans.append(loop_span)
     return spans
 
+  @staticmethod
+  def build_frozen_lvalue_data(frozen: FrozenLvalue) -> DiagnosticData | None:
+    """Returns structured quick-fix data for a frozen-lvalue diagnostic."""
+    if frozen.kind == "scoped_borrow":
+      from sapphire.common.diagnostics import ScopedBorrowFix
+
+      return ScopedBorrowFix(root_name=frozen.root)
+    return None
+
   def has_shared_ref_base(self, node: ASTNode) -> bool:
     """Returns True if *node* or any base in its chain is a SharedRef."""
     curr = node

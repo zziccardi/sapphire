@@ -5,7 +5,13 @@ Extracted from `sapphire/semantics/stmt_visitor.py`.
 
 from __future__ import annotations
 
-from sapphire.common.diagnostics import format_did_you_mean_hint
+from sapphire.common.diagnostics import (
+  ImmutableFieldFix,
+  ImmutableMethodFix,
+  ImmutableVarFix,
+  format_did_you_mean_hint,
+)
+from sapphire.common.error_codes import ErrorCode
 from sapphire.parser.ast import (
   ASTNode,
   IdentifierNode,
@@ -133,23 +139,23 @@ class LvalueCheckerMixin(ControlFlowVisitorMixin):
     if not field.is_mutable and not (
       (self.is_in_init or self.is_in_clone_init) and is_direct_self
     ):
+      rname = receiver_type.name
       self.error(
-        f"Cannot assign to constant field '{node.member}' of "
-        f"'{receiver_type.name}'.",
-        node=node,
+        f"Cannot assign to constant field '{node.member}' of '{rname}'.",
+        node=node, code=ErrorCode.E_IMMUTABLE_ASSIGN,
+        data=ImmutableFieldFix(rname, node.member),
       )
 
     immut = BorrowChecker.find_immutable_target_in_chain(self, node.receiver)
     if immut is not None:
-      immut_field, immut_struct = immut
-      self.error(
+      msg = (
         f"Cannot assign to field '{node.member}' through constant field "
-        f"'{immut_field}' of '{immut_struct}'.",
-        node=node,
+        f"'{immut[0]}' of '{immut[1]}'."
       )
+      fix = ImmutableFieldFix(immut[1], immut[0])
+      self.error(msg, node=node, code=ErrorCode.E_IMMUTABLE_ASSIGN, data=fix)
     else:
       self._check_member_root_mutability(node)
-
     return field.field_type
 
   def _check_member_root_mutability(self, node: MemberAccessNode) -> None:
@@ -167,6 +173,8 @@ class LvalueCheckerMixin(ControlFlowVisitorMixin):
           "method. Declare the method with 'var func' to allow mutation "
           "of 'self'.",
           node=node,
+          code=ErrorCode.E_IMMUTABLE_ASSIGN,
+          data=ImmutableMethodFix(),
         )
       return
     root_sym = BorrowChecker.lookup_lvalue_root_symbol(
@@ -178,7 +186,9 @@ class LvalueCheckerMixin(ControlFlowVisitorMixin):
         f"Cannot mutate field '{node.member}' of constant {kind}"
         f"variable '{root_name}'.",
         node=node,
+        code=ErrorCode.E_IMMUTABLE_ASSIGN,
         hint=self._closure_capture_mutation_hint(root_sym),
+        data=ImmutableVarFix(var_name=root_name),
       )
 
   @staticmethod
@@ -199,6 +209,7 @@ class LvalueCheckerMixin(ControlFlowVisitorMixin):
     self.error(
       f"Cannot assign to {target_desc} {prep} a temporary value.",
       node=node,
+      code=ErrorCode.E_IMMUTABLE_ASSIGN,
       hint=f"Assign the {noun} to a 'var' variable before mutating it.",
     )
 
@@ -223,6 +234,8 @@ class LvalueCheckerMixin(ControlFlowVisitorMixin):
         "Cannot mutate collection element within an immutable method. "
         "Declare the method with 'var func' to allow mutation of 'self'.",
         node=node,
+        code=ErrorCode.E_IMMUTABLE_ASSIGN,
+        data=ImmutableMethodFix(),
       )
       return
     noun = "index" if is_array else "key"
@@ -231,7 +244,9 @@ class LvalueCheckerMixin(ControlFlowVisitorMixin):
     self.error(
       f"Cannot assign to {noun} of constant {kind}'{root_name}'.",
       node=node,
+      code=ErrorCode.E_IMMUTABLE_ASSIGN,
       hint=self._closure_capture_mutation_hint(root_sym),
+      data=ImmutableVarFix(var_name=root_name),
     )
 
   def _check_index_lvalue(self, node: IndexExprNode) -> Type:
@@ -243,13 +258,16 @@ class LvalueCheckerMixin(ControlFlowVisitorMixin):
         "Cannot assign through optional chaining '?.'; unwrap the optional "
         "with 'if var' or 'guard var' first.",
         node=node,
+        code=ErrorCode.E_INVALID_OPTIONAL,
       )
       return ErrorType()
 
     container_type = self.visit(node.array)
     if self.has_shared_ref_base(node.array):
       self.error(
-        "Cannot mutate through deeply immutable 'SharedRef'.", node=node
+        "Cannot mutate through deeply immutable 'SharedRef'.",
+        node=node,
+        code=ErrorCode.E_IMMUTABLE_ASSIGN,
       )
       return PrimitiveType("none")
     if isinstance(container_type, RefType):
@@ -268,6 +286,8 @@ class LvalueCheckerMixin(ControlFlowVisitorMixin):
           f"Cannot assign to {noun} through constant field "
           f"'{immut_field}' of '{immut_struct}'.",
           node=node,
+          code=ErrorCode.E_IMMUTABLE_ASSIGN,
+          data=ImmutableFieldFix(immut_struct, immut_field),
         )
       else:
         self._check_index_root_mutability(node, is_array)
@@ -276,7 +296,9 @@ class LvalueCheckerMixin(ControlFlowVisitorMixin):
       if is_array:
         if index_type != PrimitiveType("int"):
           self.error(
-            f"Array index must be of type 'int', got '{index_type}'.", node=node
+            f"Array index must be of type 'int', got '{index_type}'.",
+            node=node,
+            code=ErrorCode.E_TYPE_MISMATCH,
           )
         self._check_array_bounds(node, container_type)
         return container_type.element_type
@@ -285,6 +307,7 @@ class LvalueCheckerMixin(ControlFlowVisitorMixin):
           f"Map index type '{index_type}' is not compatible with key type "
           f"'{container_type.key_type}'.",
           node=node.index,
+          code=ErrorCode.E_TYPE_MISMATCH,
         )
       return container_type.value_type
 
@@ -292,8 +315,60 @@ class LvalueCheckerMixin(ControlFlowVisitorMixin):
       f"Cannot index into value of type '{container_type}'; "
       "only arrays and maps support indexing.",
       node=node,
+      code=ErrorCode.E_INVALID_COLLECTION,
     )
     return PrimitiveType("none")
+
+  def _check_ident_lvalue(self, node: IdentifierNode) -> Type:
+    """Checks direct variable reassignment targets."""
+    if node.name == "self":
+      self.error(
+        "Cannot reassign 'self' directly; mutate fields on 'self' instead.",
+        node=node,
+        code=ErrorCode.E_IMMUTABLE_ASSIGN,
+      )
+      sym = self.symbol_table.lookup("self")
+      return sym.symbol_type if sym else PrimitiveType("none")
+    sym = self.symbol_table.lookup(node.name)
+    if not sym:
+      self.error(
+        f"Undefined identifier '{node.name}'.",
+        node=node,
+        code=ErrorCode.E_UNDEFINED_SYMBOL,
+      )
+      return PrimitiveType("none")
+    if not isinstance(sym, VariableSymbol):
+      self.error(
+        f"Identifier '{node.name}' is not a mutable variable.",
+        node=node,
+        code=ErrorCode.E_IMMUTABLE_ASSIGN,
+      )
+      return sym.symbol_type
+    if sym.is_borrowed_local:
+      self.error(
+        f"Cannot reassign borrowed local variable '{node.name}'; mutate "
+        f"fields on '{node.name}' or assign to the source directly.",
+        node=node,
+        code=ErrorCode.E_IMMUTABLE_ASSIGN,
+      )
+      return sym.symbol_type
+    if sym.is_parameter and isinstance(sym.symbol_type, TraitType):
+      self.error(
+        f"Cannot reassign 'var' trait parameter '{node.name}' directly; "
+        "invoke mutating trait methods on it instead.",
+        node=node,
+        code=ErrorCode.E_IMMUTABLE_ASSIGN,
+      )
+      return sym.symbol_type
+    if not sym.is_mutable:
+      self.error(
+        f"Cannot assign to constant variable '{node.name}'.",
+        node=node,
+        code=ErrorCode.E_IMMUTABLE_ASSIGN,
+        hint=self._closure_capture_mutation_hint(sym),
+        data=ImmutableVarFix(var_name=node.name),
+      )
+    return sym.symbol_type
 
   def _check_lvalue(
     self, node: ASTNode, assign_node: ASTNode | None = None
@@ -316,53 +391,16 @@ class LvalueCheckerMixin(ControlFlowVisitorMixin):
           f"Cannot mutate or reassign '{root_name}' while it is frozen "
           f"({frozen.reason}).",
           node=node,
-          code="E_FROZEN_LVALUE",
+          code=ErrorCode.E_FROZEN_LVALUE,
           hint=self.format_frozen_lvalue_hint(frozen),
           related=self.build_frozen_lvalue_related(frozen),
+          data=self.build_frozen_lvalue_data(frozen),
         )
 
     if isinstance(node, IdentifierNode):
-      if node.name == "self":
-        self.error(
-          "Cannot reassign 'self' directly; mutate fields on 'self' instead.",
-          node=node,
-        )
-        sym = self.symbol_table.lookup("self")
-        return sym.symbol_type if sym else PrimitiveType("none")
-      sym = self.symbol_table.lookup(node.name)
-      if not sym:
-        self.error(f"Undefined identifier '{node.name}'.", node=node)
-        return PrimitiveType("none")
-      if not isinstance(sym, VariableSymbol):
-        self.error(
-          f"Identifier '{node.name}' is not a mutable variable.", node=node
-        )
-        return sym.symbol_type
-      if sym.is_borrowed_local:
-        self.error(
-          f"Cannot reassign borrowed local variable '{node.name}'; mutate "
-          f"fields on '{node.name}' or assign to the source directly.",
-          node=node,
-        )
-        return sym.symbol_type
-      if sym.is_parameter and isinstance(sym.symbol_type, TraitType):
-        self.error(
-          f"Cannot reassign 'var' trait parameter '{node.name}' directly; "
-          "invoke mutating trait methods on it instead.",
-          node=node,
-        )
-        return sym.symbol_type
-      if not sym.is_mutable:
-        self.error(
-          f"Cannot assign to constant variable '{node.name}'.",
-          node=node,
-          hint=self._closure_capture_mutation_hint(sym),
-        )
-      return sym.symbol_type
-
+      return self._check_ident_lvalue(node)
     if isinstance(node, MemberAccessNode):
       return self._check_member_lvalue(node)
-
     if isinstance(node, IndexExprNode):
       return self._check_index_lvalue(node)
 
@@ -370,5 +408,6 @@ class LvalueCheckerMixin(ControlFlowVisitorMixin):
       "Invalid assignment target; left-hand side must be a mutable variable, "
       "field, or collection element.",
       node=node,
+      code=ErrorCode.E_IMMUTABLE_ASSIGN,
     )
     return PrimitiveType("none")

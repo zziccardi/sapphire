@@ -351,8 +351,14 @@ class ArenaHelpersMixin(ArenaDepsMixin):
     """Validates `clone` arena placement against source prototype arena."""
     if not clone_node.arena_expr:
       return
+    # Validate target arena mutability first before checking cross-arena
+    # lifetime outlives between source dependencies and the destination arena.
     ArenaHelpersMixin.validate_arena_mutability(
-      symbol_table, clone_node.arena_expr, error_callback, checker=checker
+      symbol_table,
+      clone_node.arena_expr,
+      error_callback,
+      checker=checker,
+      diag_node=clone_node,
     )
     dst = ArenaHelpersMixin._resolve_arena_target(
       symbol_table, clone_node.arena_expr

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from sapphire.common.diagnostics import MoveCopyFix
+from sapphire.common.error_codes import ErrorCode
 from sapphire.parser.ast import (
   ASTNode,
   BinaryOpNode,
@@ -213,7 +215,7 @@ class OwnershipCheckerMixin(_TypeCheckerBase):
             )
             break
 
-  def _check_value_ownership_transfer(  # noqa: C901
+  def _check_value_ownership_transfer(
     self,
     expr_node: ASTNode | None,
     expr_type: Type,
@@ -281,46 +283,97 @@ class OwnershipCheckerMixin(_TypeCheckerBase):
       )
       return
 
-    if expr_type.is_move_only_type(self.symbol_table):
-      if isinstance(expr_node, IdentifierNode) and not isinstance(
-        expr_node, MoveNode
-      ):
-        ok_copy, _ = expr_type.is_explicitly_copyable_type(self.symbol_table)
-        if ok_copy:
-          self.error(
-            f"Cannot implicitly copy move-only type '{expr_type}'; use "
-            f"explicit 'move {expr_node.name}' to transfer ownership or "
-            f"'copy {expr_node.name}' to duplicate.",
-            node=diag_node,
-          )
-        else:
-          self.error(
-            f"Cannot copy move-only type '{expr_type}'; use explicit 'move "
-            f"{expr_node.name}' to transfer ownership.",
-            node=diag_node,
-          )
-      elif isinstance(expr_node, (MemberAccessNode, IndexExprNode)):
-        ok_copy, _ = expr_type.is_explicitly_copyable_type(self.symbol_table)
-        if ok_copy:
-          self.error(
-            f"Cannot implicitly copy or partially move type '{expr_type}' out "
-            "of a field or collection index; use 'copy <expr>' explicitly.",
-            node=diag_node,
-          )
-        else:
-          self.error(
-            f"Cannot copy or partially move move-only type '{expr_type}' out "
-            "of a field or collection index.",
-            node=diag_node,
-          )
-      else:
-        from sapphire.semantics.collection_checker import CollectionChecker
+    self._check_value_ownership_transfer_body(expr_node, expr_type, diag_node)
 
-        mo_get_type = CollectionChecker.is_move_only_borrowed_get(
-          self, expr_node
+  def _check_move_only_transfer(
+    self, expr_node: ASTNode, expr_type: Type, diag_node: ASTNode
+  ) -> None:
+    """Validates explicit move/copy rules for move-only types."""
+    if isinstance(expr_node, IdentifierNode) and not isinstance(
+      expr_node, MoveNode
+    ):
+      ok_copy, _ = expr_type.is_explicitly_copyable_type(self.symbol_table)
+      if ok_copy:
+        self.error(
+          f"Cannot implicitly copy move-only type '{expr_type}'; use "
+          f"explicit 'move {expr_node.name}' to transfer ownership or "
+          f"'copy {expr_node.name}' to duplicate.",
+          node=diag_node,
+          code=ErrorCode.E_OWNERSHIP_TRANSFER,
+          data=MoveCopyFix(expr_node.name, allow_move=True, allow_copy=True),
         )
-        if mo_get_type is not None:
-          self._report_move_only_borrowed_get(mo_get_type, expr_node, diag_node)
+      else:
+        self.error(
+          f"Cannot copy move-only type '{expr_type}'; use explicit 'move "
+          f"{expr_node.name}' to transfer ownership.",
+          node=diag_node,
+          code=ErrorCode.E_OWNERSHIP_TRANSFER,
+          data=MoveCopyFix(expr_node.name, allow_move=True),
+        )
+      return
+    if isinstance(expr_node, (MemberAccessNode, IndexExprNode)):
+      ok_copy, _ = expr_type.is_explicitly_copyable_type(self.symbol_table)
+      msg = (
+        f"Cannot implicitly copy or partially move type '{expr_type}' out "
+        "of a field or collection index; use 'copy <expr>' explicitly."
+        if ok_copy
+        else f"Cannot copy or partially move move-only type '{expr_type}' out "
+        "of a field or collection index."
+      )
+      self.error(msg, node=diag_node, code=ErrorCode.E_OWNERSHIP_TRANSFER)
+      return
+    from sapphire.semantics.collection_checker import CollectionChecker
+
+    mo_get_type = CollectionChecker.is_move_only_borrowed_get(self, expr_node)
+    if mo_get_type is not None:
+      self._report_move_only_borrowed_get(mo_get_type, expr_node, diag_node)
+
+  def _check_non_trivial_transfer(
+    self, expr_node: ASTNode, expr_type: Type, diag_node: ASTNode
+  ) -> None:
+    """Validates explicit move/copy rules for non-trivial value types."""
+    if isinstance(expr_node, IdentifierNode) and not isinstance(
+      expr_node, MoveNode
+    ):
+      if self._try_implicit_move_local(expr_node, diag_node):
+        return
+      non_move_reason = self._why_cannot_move_local(expr_node)
+      if non_move_reason is not None:
+        err_code = (
+          ErrorCode.E_FROZEN_LVALUE
+          if non_move_reason.startswith("frozen")
+          else ErrorCode.E_OWNERSHIP_TRANSFER
+        )
+        self.error(
+          f"Cannot move {non_move_reason} '{expr_node.name}' of non-trivial "
+          f"type '{expr_type}' into an owning context; use "
+          f"'copy {expr_node.name}' explicitly.",
+          node=diag_node,
+          code=err_code,
+          data=MoveCopyFix(expr_node.name, allow_copy=True),
+        )
+      else:
+        self.error(
+          f"Cannot implicitly copy non-trivial type '{expr_type}'; use "
+          f"explicit 'move {expr_node.name}' to transfer ownership or "
+          f"'copy {expr_node.name}' to duplicate.",
+          node=diag_node,
+          code=ErrorCode.E_OWNERSHIP_TRANSFER,
+          data=MoveCopyFix(expr_node.name, allow_move=True, allow_copy=True),
+        )
+    elif self._is_borrowed_slot_or_get_or_insert(expr_node):
+      self.error(
+        f"Cannot implicitly copy non-trivial type '{expr_type}' from a "
+        "field or collection index; use 'copy <expr>' explicitly.",
+        node=diag_node,
+        code=ErrorCode.E_OWNERSHIP_TRANSFER,
+      )
+
+  def _check_value_ownership_transfer_body(
+    self, expr_node: ASTNode, expr_type: Type, diag_node: ASTNode
+  ) -> None:
+    if expr_type.is_move_only_type(self.symbol_table):
+      self._check_move_only_transfer(expr_node, expr_type, diag_node)
     elif expr_type.is_shared_ref_lvalue_type():
       if isinstance(expr_node, IdentifierNode) and not isinstance(
         expr_node, MoveNode
@@ -329,40 +382,18 @@ class OwnershipCheckerMixin(_TypeCheckerBase):
           f"Cannot implicitly copy 'SharedRef' variable '{expr_node.name}'; "
           f"call '{expr_node.name}.share()' or use 'move {expr_node.name}'.",
           node=diag_node,
+          code=ErrorCode.E_OWNERSHIP_TRANSFER,
+          data=MoveCopyFix(expr_node.name, allow_move=True, allow_share=True),
         )
       elif self._is_borrowed_slot_or_get_or_insert(expr_node):
         self.error(
           "Cannot implicitly copy 'SharedRef' from a field or collection "
           "index; call '.share()' explicitly.",
           node=diag_node,
+          code=ErrorCode.E_OWNERSHIP_TRANSFER,
         )
     elif not expr_type.is_implicitly_copyable_type(self.symbol_table):
-      if isinstance(expr_node, IdentifierNode) and not isinstance(
-        expr_node, MoveNode
-      ):
-        if self._try_implicit_move_local(expr_node, diag_node):
-          return
-        non_move_reason = self._why_cannot_move_local(expr_node)
-        if non_move_reason is not None:
-          self.error(
-            f"Cannot move {non_move_reason} '{expr_node.name}' of non-trivial "
-            f"type '{expr_type}' into an owning context; use "
-            f"'copy {expr_node.name}' explicitly.",
-            node=diag_node,
-          )
-        else:
-          self.error(
-            f"Cannot implicitly copy non-trivial type '{expr_type}'; use "
-            f"explicit 'move {expr_node.name}' to transfer ownership or "
-            f"'copy {expr_node.name}' to duplicate.",
-            node=diag_node,
-          )
-      elif self._is_borrowed_slot_or_get_or_insert(expr_node):
-        self.error(
-          f"Cannot implicitly copy non-trivial type '{expr_type}' from a "
-          "field or collection index; use 'copy <expr>' explicitly.",
-          node=diag_node,
-        )
+      self._check_non_trivial_transfer(expr_node, expr_type, diag_node)
 
   def _is_borrowed_slot_or_get_or_insert(self, expr_node: ASTNode) -> bool:
     """Returns True for field/index lvalues or borrowed `Map.get_or_insert`."""
@@ -514,20 +545,22 @@ class OwnershipCheckerMixin(_TypeCheckerBase):
         self.error(
           f"Cannot return {non_owned_label} '{ret_expr.name}' of move-only "
           f"type '{ret_type}'.",
-          node=diag_node,
+          node=diag_node, code=ErrorCode.E_OWNERSHIP_TRANSFER,
         )
       elif ret_type.is_shared_ref_lvalue_type():
         self.error(
           f"Cannot implicitly copy 'SharedRef' variable '{ret_expr.name}' on "
           f"return; call '{ret_expr.name}.share()'.",
-          node=diag_node,
+          node=diag_node, code=ErrorCode.E_OWNERSHIP_TRANSFER,
+          data=MoveCopyFix(ret_expr.name, allow_share=True),
         )
       elif not ret_type.is_implicitly_copyable_type(self.symbol_table):
         self.error(
           f"Cannot implicitly copy {non_owned_label} '{ret_expr.name}' of "
           f"type '{ret_type}' on return; use 'copy {ret_expr.name}' "
           "explicitly.",
-          node=diag_node,
+          node=diag_node, code=ErrorCode.E_OWNERSHIP_TRANSFER,
+          data=MoveCopyFix(ret_expr.name, allow_copy=True),
         )
       return
     self._check_value_ownership_transfer(ret_expr, ret_type, node=diag_node)

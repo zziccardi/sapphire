@@ -173,6 +173,7 @@ def _validate_extract_receiver(checker: Any, node: CallNode, recv: Any) -> None:
         code="E_FROZEN_LVALUE",
         hint=checker.format_frozen_lvalue_hint(frozen),
         related=checker.build_frozen_lvalue_related(frozen),
+        data=checker.build_frozen_lvalue_data(frozen),
       )
       return
   if checker.has_shared_ref_base(recv):
@@ -193,11 +194,14 @@ def _validate_extract_receiver(checker: Any, node: CallNode, recv: Any) -> None:
           code="E_IMMUTABLE_ASSIGN",
         )
       elif not sym.is_mutable:
+        from sapphire.common.diagnostics import ImmutableVarFix
+
         checker.error(
           f"Cannot call '.extract()' on immutable variable '{recv.name}'; "
           "declare it with 'var'.",
           node=node,
           code="E_IMMUTABLE_ASSIGN",
+          data=ImmutableVarFix(var_name=recv.name),
         )
     return
   if isinstance(recv, MemberAccessNode):
