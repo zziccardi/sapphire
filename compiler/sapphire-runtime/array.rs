@@ -11,7 +11,7 @@ use std::alloc::{alloc, dealloc, handle_alloc_error, realloc, Layout};
 use std::cell::Cell;
 use std::ptr;
 
-use crate::panic::panic_with_str;
+use crate::panic::{panic_with_str, require};
 use crate::type_desc::{u64_to_usize, usize_to_i64, usize_to_u64, AlignedStagingBuf, SpTypeDesc};
 
 pub use crate::array_ops::{
@@ -283,9 +283,10 @@ pub unsafe extern "C" fn sp_array_release(arr: *mut SpArrayHeader) {
     // SAFETY: `arr` is a live `SpArrayHeader`.
     let rc = unsafe { &(*arr).refcount };
     let current = rc.get();
-    if current == 0 {
-        panic_with_str("sp_array_release: double-free on zero refcount");
-    }
+    require(
+        current > 0,
+        "sp_array_release: double-free on zero refcount",
+    );
     if current > 1 {
         rc.set(current - 1);
         return;

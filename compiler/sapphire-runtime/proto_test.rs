@@ -311,3 +311,29 @@ fn sp_proto_set_field_stages_aligned_old_value() {
     }
     assert_eq!(PROTO_FIELD_DROPS.with(Cell::get), 11 + 22);
 }
+
+#[test]
+#[should_panic(expected = "proto field index out of bounds")]
+fn proto_field_desc_rejects_out_of_bounds_index() {
+    // SAFETY: `MONSTER_DESC` is a valid static descriptor with 2 fields.
+    unsafe {
+        let _ = proto_field_desc(&MONSTER_DESC, 2);
+    }
+}
+
+#[test]
+#[should_panic(expected = "proto field index exceeds shadow bitset")]
+fn proto_set_shadowed_rejects_index_beyond_extra_words() {
+    let mut hdr = SpProtoHeader {
+        parent: ptr::null_mut(),
+        owning_arena: ptr::null_mut(),
+        desc: &raw const MONSTER_DESC,
+        shadow_mask: 0,
+        shadow_extra: ptr::null_mut(),
+        shadow_extra_words: 0,
+    };
+    // SAFETY: verifying defensive out-of-bounds check before dereferencing `shadow_extra`.
+    unsafe {
+        proto_set_shadowed(&mut hdr, 64);
+    }
+}

@@ -8,7 +8,7 @@
 use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
 use std::ptr;
 
-use crate::panic::panic_with_str;
+use crate::panic::{checked_inc_rc, require, require_ref};
 use crate::string::{sp_string_new_from_str, SpStringHeader};
 use crate::type_desc::{header_payload_layout, u64_to_usize, SpTypeDesc};
 
@@ -41,18 +41,17 @@ unsafe fn closure_env_alloc_checked(
     init_data: *const u8,
 ) -> *mut SpClosureEnvHeader {
     // SAFETY: caller guarantees `desc` is either null or points to a valid static `SpTypeDesc`.
-    let Some(desc_ref) = (unsafe { desc.as_ref() }) else {
-        panic_with_str("sp_closure_env_alloc: null desc");
-    };
+    let desc_ref = unsafe { require_ref(desc, "sp_closure_env_alloc: null desc") };
     let payload_size = u64_to_usize(desc_ref.elem_size);
     // Only skip allocating an environment when both size is 0 AND there is no
     // destructor; a zero-sized capture with a custom `__del__` still needs drop.
     if payload_size == 0 && desc_ref.release_fn.is_none() {
         return ptr::null_mut();
     }
-    if payload_size > 0 && init_data.is_null() {
-        panic_with_str("sp_closure_env_alloc: null init_data");
-    }
+    require(
+        payload_size == 0 || !init_data.is_null(),
+        "sp_closure_env_alloc: null init_data",
+    );
     let (layout, payload_offset) = env_block_layout(desc_ref);
     // SAFETY: `layout.size() > 0` because `SpClosureEnvHeader` is non-empty.
     let raw = unsafe { alloc(layout) };
@@ -99,9 +98,7 @@ pub unsafe extern "C" fn sp_closure_env_data(env: *mut SpClosureEnvHeader) -> *m
         return ptr::null_mut();
     };
     // SAFETY: `hdr.desc` points to a valid static `SpTypeDesc`.
-    let Some(desc_ref) = (unsafe { hdr.desc.as_ref() }) else {
-        panic_with_str("sp_closure_env_data: null type descriptor");
-    };
+    let desc_ref = unsafe { require_ref(hdr.desc, "sp_closure_env_data: null type descriptor") };
     let (_, payload_offset) = env_block_layout(desc_ref);
     // SAFETY: `payload_offset` lies within the allocated `[SpClosureEnvHeader | payload]` block.
     unsafe { env.cast::<u8>().add(payload_offset) }
@@ -117,13 +114,8 @@ pub unsafe extern "C" fn sp_closure_env_retain(env: *mut SpClosureEnvHeader) {
     let Some(hdr) = (unsafe { env.as_mut() }) else {
         return;
     };
-    if hdr.refcount == 0 {
-        panic_with_str("sp_closure_env_retain: dead environment");
-    }
-    let Some(next) = hdr.refcount.checked_add(1) else {
-        panic_with_str("closure environment refcount overflow");
-    };
-    hdr.refcount = next;
+    require(hdr.refcount > 0, "sp_closure_env_retain: dead environment");
+    hdr.refcount = checked_inc_rc(hdr.refcount, "closure environment refcount overflow");
 }
 
 /// Decrements the reference count of a closure environment and drops it at 0.
@@ -136,9 +128,10 @@ pub unsafe extern "C" fn sp_closure_env_release(env: *mut SpClosureEnvHeader) {
     let Some(hdr) = (unsafe { env.as_mut() }) else {
         return;
     };
-    if hdr.refcount == 0 {
-        panic_with_str("sp_closure_env_release: double-free on zero refcount");
-    }
+    require(
+        hdr.refcount > 0,
+        "sp_closure_env_release: double-free on zero refcount",
+    );
     if hdr.refcount > 1 {
         hdr.refcount -= 1;
         return;
@@ -147,9 +140,7 @@ pub unsafe extern "C" fn sp_closure_env_release(env: *mut SpClosureEnvHeader) {
     let desc = hdr.desc;
     // SAFETY: `desc` points to a valid static `SpTypeDesc` and `env` has refcount 1.
     unsafe {
-        let Some(desc_ref) = desc.as_ref() else {
-            panic_with_str("sp_closure_env_release: null type descriptor");
-        };
+        let desc_ref = require_ref(desc, "sp_closure_env_release: null type descriptor");
         let (layout, payload_offset) = env_block_layout(desc_ref);
         let payload_ptr = env.cast::<u8>().add(payload_offset);
         desc_ref.release_elem(payload_ptr);

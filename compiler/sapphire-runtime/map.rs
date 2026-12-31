@@ -9,7 +9,7 @@ use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
 use std::cell::Cell;
 use std::ptr;
 
-use crate::panic::panic_with_str;
+use crate::panic::{panic_with_str, require};
 use crate::string::{sp_string_as_str, sp_string_release};
 use crate::type_desc::{
     align_up, u64_to_usize, usize_to_i64, usize_to_u64, AlignedStagingBuf, SpTypeDesc,
@@ -424,9 +424,7 @@ pub unsafe extern "C" fn sp_map_release(map: *mut SpMapHeader) {
     // SAFETY: `map` is a live `SpMapHeader`.
     let rc = unsafe { &(*map).refcount };
     let current = rc.get();
-    if current == 0 {
-        panic_with_str("sp_map_release: double-free on zero refcount");
-    }
+    require(current > 0, "sp_map_release: double-free on zero refcount");
     if current > 1 {
         rc.set(current - 1);
         return;

@@ -337,3 +337,16 @@ fn array_and_map_type_desc_callbacks_handle_nested_collections() {
         sp_array_release(map_arr_cow);
     }
 }
+
+#[test]
+#[should_panic(expected = "invalid demo payload layout")]
+fn header_payload_layout_rejects_non_power_of_two_align() {
+    let _ = header_payload_layout::<u64>(8, 3, "demo");
+}
+
+#[test]
+#[should_panic(expected = "demo block layout overflow")]
+fn header_payload_layout_rejects_combined_size_overflow() {
+    let max_aligned = (isize::MAX as u64) - 7;
+    let _ = header_payload_layout::<u64>(max_aligned, 8, "demo");
+}

@@ -7,7 +7,7 @@ use crate::map::{
     copy_and_retain, entry_key_const, entry_val_const, entry_val_mut, find_slot, require_map_ref,
     SpMapHeader,
 };
-use crate::panic::panic_with_str;
+use crate::panic::{panic_with_str, require_mut};
 use crate::string::{sp_string_as_str, sp_string_new_from_str, sp_string_release, SpStringHeader};
 use crate::type_desc::{u64_to_usize, usize_to_i64};
 
@@ -155,8 +155,7 @@ pub unsafe extern "C" fn sp_map_entry_val_ptr_mut(
     idx: i64,
 ) -> *mut u8 {
     // SAFETY: Caller guarantees `map_slot` points to a valid handle when non-null.
-    let slot = unsafe { map_slot.as_mut() }
-        .unwrap_or_else(|| panic_with_str("sp_map_entry_val_ptr_mut: null slot"));
+    let slot = unsafe { require_mut(map_slot, "sp_map_entry_val_ptr_mut: null slot") };
     // SAFETY: Caller guarantees `*map_slot` is a live handle when non-null.
     let hdr = unsafe { require_map_ref(*slot, "sp_map_entry_val_ptr_mut") };
     // SAFETY: `validate_live_entry` checks `idx`.

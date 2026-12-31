@@ -9,7 +9,7 @@ use crate::array::{
     normalize_negative_index, require_array_ref, require_type_desc, sp_array_ensure_unique,
     sp_array_from_raw, sp_array_new, sp_array_retain, SpArrayHeader,
 };
-use crate::panic::panic_with_str;
+use crate::panic::require_ref;
 use crate::string::{sp_string_as_str, sp_string_new_from_str, sp_string_release, SpStringHeader};
 use crate::type_desc::{u64_to_usize, usize_to_i64, usize_to_u64, SpTypeDesc, SP_STRING_TYPE_DESC};
 
@@ -24,8 +24,7 @@ pub unsafe extern "C" fn sp_array_reverse(
     in_place: bool,
 ) -> *mut SpArrayHeader {
     // SAFETY: caller guarantees `arr_slot` points to a valid handle when non-null.
-    let slot = unsafe { arr_slot.as_ref() }
-        .unwrap_or_else(|| panic_with_str("sp_array_reverse: null slot"));
+    let slot = unsafe { require_ref(arr_slot, "sp_array_reverse: null slot") };
     if in_place {
         // SAFETY: caller guarantees writable `arr_slot`.
         unsafe { sp_array_ensure_unique(arr_slot) };
@@ -148,8 +147,7 @@ pub unsafe extern "C" fn sp_array_sort(
     in_place: bool,
 ) -> *mut SpArrayHeader {
     // SAFETY: caller guarantees `arr_slot` points to a valid handle when non-null.
-    let slot =
-        unsafe { arr_slot.as_ref() }.unwrap_or_else(|| panic_with_str("sp_array_sort: null slot"));
+    let slot = unsafe { require_ref(arr_slot, "sp_array_sort: null slot") };
     if in_place {
         // SAFETY: caller guarantees writable `arr_slot`.
         unsafe { sp_array_ensure_unique(arr_slot) };
@@ -194,8 +192,7 @@ pub unsafe extern "C" fn sp_array_sort_by(
     in_place: bool,
 ) -> *mut SpArrayHeader {
     // SAFETY: caller guarantees `arr_slot` points to a valid handle when non-null.
-    let slot = unsafe { arr_slot.as_ref() }
-        .unwrap_or_else(|| panic_with_str("sp_array_sort_by: null slot"));
+    let slot = unsafe { require_ref(arr_slot, "sp_array_sort_by: null slot") };
     let raw = *slot;
     // SAFETY: validates `*arr_slot` is non-null before retaining.
     let _ = unsafe { require_array_ref(raw, "sp_array_sort_by") };

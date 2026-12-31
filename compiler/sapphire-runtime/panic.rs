@@ -68,6 +68,45 @@ pub fn panic_with_str(message: &str) -> ! {
     }
 }
 
+/// Asserts a runtime invariant, terminating via [`panic_with_str`] on failure.
+#[inline]
+pub(crate) fn require(cond: bool, message: &str) {
+    if !cond {
+        panic_with_str(message);
+    }
+}
+
+/// Validates a non-null `*const T` pointer at an FFI boundary.
+///
+/// # Safety
+/// When non-null, `ptr` must be valid for reads of `T` for lifetime `'a`.
+#[inline]
+#[must_use]
+pub(crate) unsafe fn require_ref<'a, T>(ptr: *const T, message: &str) -> &'a T {
+    // SAFETY: Caller guarantees `ptr` is valid for reads of `T` when non-null.
+    unsafe { ptr.as_ref() }.unwrap_or_else(|| panic_with_str(message))
+}
+
+/// Validates a non-null `*mut T` pointer at an FFI boundary.
+///
+/// # Safety
+/// When non-null, `ptr` must be valid for mutable access to `T` for lifetime `'a`.
+#[inline]
+#[must_use]
+pub(crate) unsafe fn require_mut<'a, T>(ptr: *mut T, message: &str) -> &'a mut T {
+    // SAFETY: Caller guarantees `ptr` is valid for mutable access to `T` when non-null.
+    unsafe { ptr.as_mut() }.unwrap_or_else(|| panic_with_str(message))
+}
+
+/// Increments a reference count, terminating via [`panic_with_str`] on overflow.
+#[inline]
+#[must_use]
+pub(crate) fn checked_inc_rc(count: u64, message: &str) -> u64 {
+    count
+        .checked_add(1)
+        .unwrap_or_else(|| panic_with_str(message))
+}
+
 /// C-ABI panic entry point taking a UTF-8 byte slice `(data, len)`.
 ///
 /// # Safety
