@@ -132,6 +132,144 @@ class StmtVisitorMixin(LvalueCheckerMixin):
           node=node,
         )
 
+  def _resolve_var_decl_binding_type(
+    self,
+    node: VarDeclNode,
+    name: str,
+    val_type_node: ASTNode | None,
+    expr_node: ASTNode,
+    expr_type: Type,
+    *,
+    is_type_expr: bool,
+    rhs_had_errors: bool,
+  ) -> tuple[Type, Type | None]:
+    """Resolves the declared/inferred variable type and returns
+    `(var_type, declared_val_type)`.
+    """
+    declared_val_type = (
+      self._resolve_type_node(val_type_node) if val_type_node else None
+    )
+    if declared_val_type is not None and is_void_type(declared_val_type):
+      self.error(
+        f"Cannot declare variable '{name}' with type 'void'.", node=node
+      )
+      return ErrorType(), declared_val_type
+    if is_type_expr and (node.is_mutable or val_type_node is not None):
+      self.error(
+        f"Cannot use type '{expr_type}' as a runtime value.", node=expr_node
+      )
+      return (
+        declared_val_type if declared_val_type is not None else ErrorType(),
+        declared_val_type,
+      )
+    if not rhs_had_errors and (
+      is_void_type(expr_type) or self._is_void_call_result(expr_node, expr_type)
+    ):
+      msg = (
+        f"Cannot assign void result of function call to variable '{name}'."
+        if isinstance(expr_node, CallNode)
+        else f"Cannot assign 'void' value to variable '{name}'."
+      )
+      self.error(msg, node=node)
+      return (
+        declared_val_type if declared_val_type is not None else ErrorType(),
+        declared_val_type,
+      )
+    if declared_val_type is not None:
+      if not expr_type.is_compatible(declared_val_type):
+        self.error(
+          f"Cannot assign expression of type '{expr_type}' to variable "
+          f"'{name}' of type '{declared_val_type}'.",
+          node=node,
+        )
+      var_type = declared_val_type
+      # Keep inferred array literal length on dynamic array annotations.
+      if (
+        isinstance(var_type, ArrayType)
+        and isinstance(expr_type, ArrayType)
+        and expr_type.size is not None
+        and var_type.size is None
+      ):
+        var_type = ArrayType(
+          var_type.element_type, size=expr_type.size, is_fixed_size=False
+        )
+      return var_type, declared_val_type
+    if isinstance(expr_type, NoneType) or (
+      isinstance(expr_type, PrimitiveType) and expr_type.name == "none"
+    ):
+      self.error(
+        f"Cannot infer type of '{name}' from 'none' alone. Specify an "
+        "optional type annotation.",
+        node=node,
+      )
+      return OptionalType(PrimitiveType("none")), None
+    return expr_type, None
+
+  def _register_local_borrow_binding(
+    self,
+    node: VarDeclNode,
+    sym: VariableSymbol,
+    name: str,
+    expr_type: Type,
+    declared_val_type: Type | None,
+    lval_path: tuple[str, list[str]],
+    borrow_target_node: ASTNode,
+  ) -> None:
+    """Validates and registers a local borrow freeze for *sym*."""
+    freeze_reason = self.get_frozen_lvalue_reason(
+      lval_path[0], lval_path[1], require_write=node.is_mutable
+    )
+    if freeze_reason is not None:
+      verb = "mutably borrow" if node.is_mutable else "borrow"
+      self.error(
+        f"Cannot {verb} '{lval_path[0]}' while it is frozen "
+        f"by {freeze_reason} (mutable aliasing violation).",
+        node=node,
+      )
+    if node.is_mutable:
+      self._check_borrow_source_mutable(borrow_target_node, node)
+      if (
+        declared_val_type is not None
+        and not is_void_type(declared_val_type)
+        and expr_type.is_compatible(declared_val_type)
+        and not is_invariant_compatible(expr_type, declared_val_type)
+      ):
+        reason = describe_invariance_mismatch(expr_type, declared_val_type)
+        suffix = f" ({reason})" if reason else ""
+        self.error(
+          f"Cannot mutably borrow expression of type '{expr_type}' as "
+          f"'var {name}: {declared_val_type}'{suffix}.",
+          node=node,
+          code="E_TYPE_MISMATCH",
+        )
+    canon_root, canon_path = self.canonicalize_lvalue_path(
+      lval_path[0], lval_path[1]
+    )
+    root_src = BorrowChecker.lookup_lvalue_root_symbol(
+      self.symbol_table, lval_path[0]
+    )
+    if isinstance(root_src, VariableSymbol):
+      sym.borrow_source_symbol = root_src
+      sym.borrow_source_path = list(lval_path[1])
+      sym.arena_owner_symbol = ArenaChecker._follow_arena_owner(root_src)
+    sym.is_borrowed_unwrap = True
+    sym.is_borrowed_local = True
+    self.context.borrowed_decls.add(node)
+    freeze_entry = FrozenLvalue(
+      root=canon_root,
+      path=canon_path,
+      reason="active local borrow",
+      kind="local_borrow",
+      holder_name=name,
+      bind_line=node.start_line,
+      bind_node=node,
+      is_mutable=node.is_mutable,
+      holder_symbol=sym,
+    )
+    self.symbol_table.current_scope.frozen_lvalues.append(freeze_entry)
+    if self._pending_guard_unwrap_freezes is not None:
+      self._pending_guard_unwrap_freezes.append((name, freeze_entry))
+
   def visit_VarDeclNode(self, node: VarDeclNode) -> None:
     """Type-checks `let` and `var` declarations (including multi-value
     unpacking).
@@ -145,11 +283,9 @@ class StmtVisitorMixin(LvalueCheckerMixin):
 
     if not check_var_decl_names(self, node):
       return
-
     if not node.exprs:
       self._define_uninitialized_vars(node)
       return
-
     if self.current_function is None:
       self._check_module_level_const_init(node)
 
@@ -158,7 +294,6 @@ class StmtVisitorMixin(LvalueCheckerMixin):
     pre_rhs_errors = len(self.errors)
     if len(node.names) == 1 and node.val_types[0]:
       self.expected_type = self._resolve_type_node(node.val_types[0])
-
     try:
       if len(node.exprs) == 1:
         single_type = self.visit(node.exprs[0])
@@ -170,10 +305,11 @@ class StmtVisitorMixin(LvalueCheckerMixin):
       else:
         rhs_types = []
         for idx, e in enumerate(node.exprs):
-          if idx < len(node.val_types) and node.val_types[idx]:
-            self.expected_type = self._resolve_type_node(node.val_types[idx])
-          else:
-            self.expected_type = None
+          self.expected_type = (
+            self._resolve_type_node(node.val_types[idx])
+            if idx < len(node.val_types) and node.val_types[idx]
+            else None
+          )
           rhs_types.append(self.visit(e))
     finally:
       self.expected_type = old_expected
@@ -187,81 +323,23 @@ class StmtVisitorMixin(LvalueCheckerMixin):
       return
 
     rhs_had_errors = len(self.errors) > pre_rhs_errors
+    from sapphire.semantics.collection_checker import CollectionChecker
 
     for i, (name, val_type_node, expr_type) in enumerate(
       zip(node.names, node.val_types, rhs_types, strict=False)
     ):
       expr_node = node.exprs[0] if len(node.exprs) == 1 else node.exprs[i]
       is_type_expr = self._is_type_expression(expr_node)
-      declared_val_type: Type | None = None
-      if val_type_node:
-        declared_val_type = self._resolve_type_node(val_type_node)
-
-      if declared_val_type is not None and is_void_type(declared_val_type):
-        self.error(
-          f"Cannot declare variable '{name}' with type 'void'.",
-          node=node,
-        )
-        var_type: Type = ErrorType()
-      elif is_type_expr and (node.is_mutable or val_type_node is not None):
-        self.error(
-          f"Cannot use type '{expr_type}' as a runtime value.",
-          node=expr_node,
-        )
-        var_type = (
-          declared_val_type if declared_val_type is not None else ErrorType()
-        )
-      elif not rhs_had_errors and (
-        is_void_type(expr_type)
-        or self._is_void_call_result(expr_node, expr_type)
-      ):
-        if isinstance(expr_node, CallNode):
-          self.error(
-            f"Cannot assign void result of function call to variable '{name}'.",
-            node=node,
-          )
-        else:
-          self.error(
-            f"Cannot assign 'void' value to variable '{name}'.",
-            node=node,
-          )
-        var_type = (
-          declared_val_type if declared_val_type is not None else ErrorType()
-        )
-      elif declared_val_type is not None:
-        val_type = declared_val_type
-        if not expr_type.is_compatible(val_type):
-          self.error(
-            f"Cannot assign expression of type '{expr_type}' to variable "
-            f"'{name}' of type '{val_type}'.",
-            node=node,
-          )
-        var_type = val_type
-        if (
-          isinstance(var_type, ArrayType)
-          and isinstance(expr_type, ArrayType)
-          and expr_type.size is not None
-          and var_type.size is None
-        ):
-          var_type = ArrayType(
-            var_type.element_type, size=expr_type.size, is_fixed_size=False
-          )
-      else:
-        if isinstance(expr_type, NoneType) or (
-          isinstance(expr_type, PrimitiveType) and expr_type.name == "none"
-        ):
-          self.error(
-            f"Cannot infer type of '{name}' from 'none' alone. Specify an "
-            "optional type annotation.",
-            node=node,
-          )
-          var_type = OptionalType(PrimitiveType("none"))
-        else:
-          var_type = expr_type
-
+      var_type, declared_val_type = self._resolve_var_decl_binding_type(
+        node,
+        name,
+        val_type_node,
+        expr_node,
+        expr_type,
+        is_type_expr=is_type_expr,
+        rhs_had_errors=rhs_had_errors,
+      )
       if name == "_":
-        from sapphire.semantics.collection_checker import CollectionChecker
-
         if not CollectionChecker.is_map_get_or_insert(self, expr_node) and (
           expr_type.is_move_only_type(self.symbol_table)
           or isinstance(expr_node, MoveNode)
@@ -273,83 +351,24 @@ class StmtVisitorMixin(LvalueCheckerMixin):
       sym = self._init_var_decl_symbol(
         node, name, var_type, val_type_node, expr_node, is_type_expr
       )
-
       self._propagate_binding_metadata(sym, expr_node, replace=False)
 
-      is_local_borrow = False
       borrow_res = self._resolve_local_borrow_target(sym, expr_node, expr_type)
       if borrow_res is not None:
-        lval_path, borrow_target_node = borrow_res
-        is_local_borrow = True
-        freeze_reason = self.get_frozen_lvalue_reason(
-          lval_path[0], lval_path[1], require_write=node.is_mutable
+        self._register_local_borrow_binding(
+          node, sym, name, expr_type, declared_val_type,
+          borrow_res[0], borrow_res[1],
         )
-        if freeze_reason is not None:
-          verb = "mutably borrow" if node.is_mutable else "borrow"
-          self.error(
-            f"Cannot {verb} '{lval_path[0]}' while it is frozen "
-            f"by {freeze_reason} (mutable aliasing violation).",
-            node=node,
-          )
-        if node.is_mutable:
-          self._check_borrow_source_mutable(borrow_target_node, node)
-          if (
-            declared_val_type is not None
-            and not is_void_type(declared_val_type)
-            and expr_type.is_compatible(declared_val_type)
-            and not is_invariant_compatible(expr_type, declared_val_type)
-          ):
-            reason = describe_invariance_mismatch(expr_type, declared_val_type)
-            suffix = f" ({reason})" if reason else ""
-            self.error(
-              f"Cannot mutably borrow expression of type '{expr_type}' as "
-              f"'var {name}: {declared_val_type}'{suffix}.",
-              node=node,
-              code="E_TYPE_MISMATCH",
-            )
-        canon_root, canon_path = self.canonicalize_lvalue_path(
-          lval_path[0], lval_path[1]
-        )
-        root_src = BorrowChecker.lookup_lvalue_root_symbol(
-          self.symbol_table, lval_path[0]
-        )
-        if isinstance(root_src, VariableSymbol):
-          sym.borrow_source_symbol = root_src
-          sym.borrow_source_path = list(lval_path[1])
-          sym.arena_owner_symbol = ArenaChecker._follow_arena_owner(root_src)
-        sym.is_borrowed_unwrap = True
-        sym.is_borrowed_local = True
-        self.context.borrowed_decls.add(node)
-        freeze_entry = FrozenLvalue(
-          root=canon_root,
-          path=canon_path,
-          reason="active local borrow",
-          kind="local_borrow",
-          holder_name=name,
-          bind_line=node.start_line,
-          bind_node=node,
-          is_mutable=node.is_mutable,
-          holder_symbol=sym,
-        )
-        self.symbol_table.current_scope.frozen_lvalues.append(freeze_entry)
-        if self._pending_guard_unwrap_freezes is not None:
-          self._pending_guard_unwrap_freezes.append((name, freeze_entry))
-
-      if not is_local_borrow and not sym.is_type_alias:
+      elif not sym.is_type_alias:
         self._check_value_ownership_transfer(expr_node, expr_type, node=node)
+
       ArenaChecker.validate_arena_escape(
-        self.symbol_table,
-        sym,
-        expr_node,
-        lambda msg: self.error(msg, node=node),
-        checker=self,
+        self.symbol_table, sym, expr_node,
+        lambda msg: self.error(msg, node=node), checker=self,
       )
       BorrowChecker.validate_stack_borrow_escape(
-        self.symbol_table,
-        sym,
-        expr_node,
-        lambda msg: self.error(msg, node=node),
-        checker=self,
+        self.symbol_table, sym, expr_node,
+        lambda msg: self.error(msg, node=node), checker=self,
       )
 
   def _resolve_local_borrow_target(

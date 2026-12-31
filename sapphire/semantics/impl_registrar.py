@@ -60,6 +60,138 @@ class ImplRegistrarMixin(EffectScannerMixin):
     trait_type.add_implementor(struct_type)
     return trait_type
 
+  def _validate_proto_lifecycle_hooks(
+    self, struct_name: str, members: list[Any]
+  ) -> None:
+    """Rejects `__init__` and `__del__` hooks on prototype `impl` blocks."""
+    for member in members:
+      if member.func_decl.name == "__init__":
+        self.error(
+          f"Constructor '__init__' cannot be defined on 'proto' "
+          f"'{struct_name}'; use literal syntax "
+          f"'{struct_name} {{ ... }} in <arena>' or a 'static func' factory.",
+          node=member.func_decl,
+          code="E_INVALID_PROTO",
+        )
+      elif member.func_decl.name == "__del__":
+        self.error(
+          f"Destructor '__del__' cannot be defined on 'proto' "
+          f"'{struct_name}'; arenas perform bulk teardown without "
+          "per-proto destructors (use a stack 'struct' for RAII).",
+          node=member.func_decl,
+          code="E_INVALID_PROTO",
+        )
+
+  def _validate_special_impl_method(
+    self,
+    struct_name: str,
+    struct_type: StructType,
+    member: Any,
+    ret_type: list[Type],
+  ) -> None:
+    """Validates `__del__`, `__init__`, and `__copy__` method invariants."""
+    func_decl = member.func_decl
+    if func_decl.name == "__del__":
+      if struct_type.is_prototype:
+        self._validate_proto_lifecycle_hooks(struct_name, [member])
+      if member.modifier == "static":
+        self.error("Destructor '__del__' cannot be static.")
+      if len(func_decl.parameters) > 0:
+        self.error(
+          "Destructor '__del__' must take 0 parameters; 'self' is "
+          "implicitly available."
+        )
+      if not self._is_void_return_list(ret_type):
+        self.error("Destructor '__del__' must return void.")
+    elif func_decl.name == "__init__":
+      if struct_type.is_prototype:
+        self._validate_proto_lifecycle_hooks(struct_name, [member])
+      if member.modifier == "static":
+        self.error("Constructor '__init__' cannot be static.", node=func_decl)
+      if not self._is_void_return_list(ret_type):
+        self.error("Constructor '__init__' must return void.", node=func_decl)
+    elif func_decl.name == "__copy__":
+      if struct_type.is_prototype:
+        self.error(
+          "Copy hook '__copy__' cannot be defined on a 'proto' struct; "
+          "use 'clone' for prototypal delegation.",
+          node=func_decl,
+        )
+      if member.modifier == "static":
+        self.error("Copy hook '__copy__' cannot be static.", node=func_decl)
+      if member.modifier == "var":
+        self.error(
+          "Copy hook '__copy__' cannot be declared 'var func'; 'self' must "
+          "be immutable.",
+          node=func_decl,
+        )
+      if len(func_decl.parameters) > 0:
+        self.error(
+          "Copy hook '__copy__' must take 0 parameters; 'self' is "
+          "implicitly available.",
+          node=func_decl,
+        )
+      if len(ret_type) != 1 or ret_type[0] != struct_type:
+        self.error(
+          f"Copy hook '__copy__' must return '{struct_name}'.", node=func_decl
+        )
+
+  def _build_impl_method(
+    self,
+    decl: ImplBlockNode,
+    struct_type: StructType,
+    trait_type: TraitType | None,
+    member: Any,
+  ) -> StructMethod:
+    """Resolves parameter/return types and validates a single impl member."""
+    if trait_type and member.func_decl.name in trait_type.methods:
+      trait_method = trait_type.methods[member.func_decl.name]
+      if (
+        member.modifier is None
+        and isinstance(trait_method.ast_decl, TraitMemberNode)
+        and trait_method.ast_decl.modifier == "static"
+      ):
+        member.modifier = "static"
+    func_decl = member.func_decl
+    param_types: list[Type] = []
+    param_mutabilities: list[bool] = []
+    param_moves: list[bool] = []
+    for p in func_decl.parameters:
+      if p.name == "self" and p.param_type is None:
+        ptype: Type = trait_type or struct_type
+      else:
+        ptype = self._reject_non_value_type(
+          self._resolve_type_node(p.param_type),
+          f"the type of parameter '{p.name}'",
+          node=p,
+        )
+      param_types.append(ptype)
+      param_mutabilities.append(p.is_mutable and not p.is_move)
+      param_moves.append(p.is_move)
+    ret_type = self._resolve_return_types(func_decl)
+    signature = FunctionType(
+      param_types,
+      ret_type,
+      param_mutabilities,
+      param_names=[p.name for p in func_decl.parameters],
+      num_defaults=sum(
+        1 for p in func_decl.parameters if p.default_expr is not None
+      ),
+      param_defaults=[p.default_expr for p in func_decl.parameters],
+      ast_decl=func_decl,
+      param_moves=param_moves,
+    )
+    self._validate_special_impl_method(
+      decl.struct_name, struct_type, member, ret_type
+    )
+    return StructMethod(
+      func_decl.name,
+      signature,
+      member.modifier,
+      impl_trait_name=trait_type.name if trait_type else None,
+      ast_decl=func_decl,
+    )
+
   def _register_impl_methods(self, program: ProgramNode) -> None:
     """Sub-pass 2a: registers impl block methods onto target structs."""
     for decl in list(program.declarations):
@@ -70,24 +202,7 @@ class ImplRegistrarMixin(EffectScannerMixin):
       if self._get_impl_type_params(decl):
         generic_st = self.symbol_table.lookup_type(decl.struct_name)
         if isinstance(generic_st, StructType) and generic_st.is_prototype:
-          for member in decl.members:
-            if member.func_decl.name == "__init__":
-              self.error(
-                f"Constructor '__init__' cannot be defined on 'proto' "
-                f"'{decl.struct_name}'; use literal syntax "
-                f"'{decl.struct_name} {{ ... }} in <arena>' or a "
-                "'static func' factory.",
-                node=member.func_decl,
-                code="E_INVALID_PROTO",
-              )
-            elif member.func_decl.name == "__del__":
-              self.error(
-                f"Destructor '__del__' cannot be defined on 'proto' "
-                f"'{decl.struct_name}'; arenas perform bulk teardown without "
-                "per-proto destructors (use a stack 'struct' for RAII).",
-                node=member.func_decl,
-                code="E_INVALID_PROTO",
-              )
+          self._validate_proto_lifecycle_hooks(decl.struct_name, decl.members)
         continue
       struct_type = self.symbol_table.lookup_type(decl.struct_name)
       if not struct_type or not isinstance(struct_type, StructType):
@@ -103,124 +218,13 @@ class ImplRegistrarMixin(EffectScannerMixin):
           continue
 
       for member in decl.members:
-        if trait_type and member.func_decl.name in trait_type.methods:
-          trait_method = trait_type.methods[member.func_decl.name]
-          if (
-            member.modifier is None
-            and isinstance(trait_method.ast_decl, TraitMemberNode)
-            and trait_method.ast_decl.modifier == "static"
-          ):
-            member.modifier = "static"
-        func_decl = member.func_decl
-        param_types = []
-        param_mutabilities = []
-        param_moves = []
-        for p in func_decl.parameters:
-          if p.name == "self" and p.param_type is None:
-            ptype: Type = trait_type or struct_type
-          else:
-            ptype = self._reject_non_value_type(
-              self._resolve_type_node(p.param_type),
-              f"the type of parameter '{p.name}'",
-              node=p,
-            )
-          param_types.append(ptype)
-          param_mutabilities.append(p.is_mutable and not p.is_move)
-          param_moves.append(p.is_move)
-        ret_type = self._resolve_return_types(func_decl)
-        num_defaults = sum(
-          1 for p in func_decl.parameters if p.default_expr is not None
-        )
-        param_defaults = [p.default_expr for p in func_decl.parameters]
-        signature = FunctionType(
-          param_types,
-          ret_type,
-          param_mutabilities,
-          param_names=[p.name for p in func_decl.parameters],
-          num_defaults=num_defaults,
-          param_defaults=param_defaults,
-          ast_decl=func_decl,
-          param_moves=param_moves,
-        )
-
-        method = StructMethod(
-          func_decl.name,
-          signature,
-          member.modifier,
-          impl_trait_name=trait_type.name if trait_type else None,
-          ast_decl=func_decl,
-        )
-
-        # Validate __del__ destructor and __init__ constructor
-        if func_decl.name == "__del__":
-          if struct_type.is_prototype:
-            self.error(
-              f"Destructor '__del__' cannot be defined on 'proto' "
-              f"'{decl.struct_name}'; arenas perform bulk teardown without "
-              "per-proto destructors (use a stack 'struct' for RAII).",
-              node=func_decl,
-              code="E_INVALID_PROTO",
-            )
-          if member.modifier == "static":
-            self.error("Destructor '__del__' cannot be static.")
-          if len(func_decl.parameters) > 0:
-            self.error(
-              "Destructor '__del__' must take 0 parameters; 'self' is "
-              "implicitly available."
-            )
-          if not self._is_void_return_list(ret_type):
-            self.error("Destructor '__del__' must return void.")
-        elif func_decl.name == "__init__":
-          if struct_type.is_prototype:
-            self.error(
-              f"Constructor '__init__' cannot be defined on 'proto' "
-              f"'{decl.struct_name}'; use literal syntax "
-              f"'{decl.struct_name} {{ ... }} in <arena>' or a 'static func' "
-              "factory.",
-              node=func_decl,
-              code="E_INVALID_PROTO",
-            )
-          if member.modifier == "static":
-            self.error(
-              "Constructor '__init__' cannot be static.", node=func_decl
-            )
-          if not self._is_void_return_list(ret_type):
-            self.error(
-              "Constructor '__init__' must return void.", node=func_decl
-            )
-        elif func_decl.name == "__copy__":
-          if struct_type.is_prototype:
-            self.error(
-              "Copy hook '__copy__' cannot be defined on a 'proto' struct; "
-              "use 'clone' for prototypal delegation.",
-              node=func_decl,
-            )
-          if member.modifier == "static":
-            self.error("Copy hook '__copy__' cannot be static.", node=func_decl)
-          if member.modifier == "var":
-            self.error(
-              "Copy hook '__copy__' cannot be declared 'var func'; 'self' must "
-              "be immutable.",
-              node=func_decl,
-            )
-          if len(func_decl.parameters) > 0:
-            self.error(
-              "Copy hook '__copy__' must take 0 parameters; 'self' is "
-              "implicitly available.",
-              node=func_decl,
-            )
-          if len(ret_type) != 1 or ret_type[0] != struct_type:
-            self.error(
-              f"Copy hook '__copy__' must return '{decl.struct_name}'.",
-              node=func_decl,
-            )
-
-        if func_decl.name in struct_type.methods:
+        method = self._build_impl_method(decl, struct_type, trait_type, member)
+        func_name = member.func_decl.name
+        if func_name in struct_type.methods:
           self.error(
-            f"Method '{func_decl.name}' redefined in struct "
-            f"'{decl.struct_name}'."
+            f"Method '{func_name}' redefined in struct '{decl.struct_name}'."
           )
-        struct_type.methods[func_decl.name] = method
+        struct_type.methods[func_name] = method
 
   def _propagate_inherited_traits(self, program: ProgramNode) -> None:
     """Sub-pass 2b: propagates nominal trait impls to child structs."""

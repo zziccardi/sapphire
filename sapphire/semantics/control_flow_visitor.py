@@ -56,6 +56,133 @@ from sapphire.semantics.nll_unwrap_visitor import NllUnwrapMixin
 class ControlFlowVisitorMixin(MatchVisitorMixin, NllUnwrapMixin):
   """Provides AST visitor methods for branches, pattern matching, and loops."""
 
+  def _expand_header_binding_targets(
+    self,
+    binding: HeaderBindingNode,
+    let_names: list[str],
+    unwrapped_type: Type,
+  ) -> tuple[list[tuple[str, Type]], bool, int | None]:
+    """Expands single or multi-target header bindings into `(name, type)` pairs.
+    """
+    if len(let_names) <= 1:
+      return [(binding.let_name, unwrapped_type)], False, None
+    if isinstance(unwrapped_type, MultiReturnType):
+      if len(unwrapped_type.types) != len(let_names):
+        self.error(
+          f"Cannot unpack {len(unwrapped_type.types)} value(s) into "
+          f"{len(let_names)} variable(s).",
+          node=binding,
+        )
+        pairs = [
+          (
+            name,
+            unwrapped_type.types[i]
+            if i < len(unwrapped_type.types)
+            else PrimitiveType("none"),
+          )
+          for i, name in enumerate(let_names)
+        ]
+        return pairs, False, len(unwrapped_type.types)
+      return (
+        list(zip(let_names, unwrapped_type.types, strict=False)),
+        False,
+        None,
+      )
+    if isinstance(unwrapped_type, ArrayType):
+      return (
+        [(name, unwrapped_type.element_type) for name in let_names],
+        False,
+        None,
+      )
+    self.error(
+      f"Cannot unpack single value of type '{unwrapped_type}' into "
+      f"{len(let_names)} variable(s).",
+      node=binding,
+    )
+    return [(name, unwrapped_type) for name in let_names], True, None
+
+  def _unpack_header_binding_types(
+    self,
+    binding: HeaderBindingNode,
+    let_names: list[str],
+    type_nodes: list[TypeNode | None],
+    unwrapped_type: Type,
+    resolved_first_type: Type | None,
+  ) -> list[tuple[str, Type]]:
+    """Unpacks multi-target header bindings and validates declared types."""
+    names_and_types, unpack_failed, unpacked_count = (
+      self._expand_header_binding_targets(binding, let_names, unwrapped_type)
+    )
+
+    validated: list[tuple[str, Type]] = []
+    for i, (name, b_type) in enumerate(names_and_types):
+      t_node = type_nodes[i] if i < len(type_nodes) else None
+      if t_node is None:
+        validated.append((name, b_type))
+        continue
+      declared_type = (
+        resolved_first_type
+        if i == 0 and resolved_first_type is not None
+        else self._resolve_type_node(t_node)
+      )
+      has_valid_inferred = not unpack_failed and (
+        unpacked_count is None or i < unpacked_count
+      )
+      if has_valid_inferred and not b_type.is_compatible(declared_type):
+        err_node: ASTNode = (
+          t_node if isinstance(t_node.start_line, int) else binding
+        )
+        self.error(
+          f"Cannot assign expression of type '{b_type}' to variable "
+          f"'{name}' of type '{declared_type}'.",
+          node=err_node,
+          code="E_TYPE_MISMATCH",
+        )
+      resolved_type = declared_type
+      # Preserve inferred array literal length on dynamic array annotations.
+      if (
+        isinstance(resolved_type, ArrayType)
+        and isinstance(b_type, ArrayType)
+        and b_type.size is not None
+        and resolved_type.size is None
+      ):
+        resolved_type = ArrayType(
+          resolved_type.element_type, size=b_type.size, is_fixed_size=False
+        )
+      validated.append((name, resolved_type))
+    return validated
+
+  def _resolve_header_borrow_source(
+    self,
+    binding: HeaderBindingNode,
+    container_get_info: tuple[tuple[str, list[str]], ASTNode, ASTNode, bool]
+    | None,
+    readonly_view_path: tuple[str, list[str]] | None,
+  ) -> tuple[VariableSymbol | None, tuple[str, list[str]] | None]:
+    """Resolves the borrowed root symbol and path for an unwrap header."""
+    src_path = BorrowChecker.get_lvalue_path(self.symbol_table, binding.expr)
+    if src_path is None and container_get_info is not None:
+      src_path = container_get_info[0]
+    if src_path is None and readonly_view_path is not None:
+      src_path = readonly_view_path
+    if src_path is None:
+      return None, None
+    looked_up = BorrowChecker.lookup_lvalue_root_symbol(
+      self.symbol_table, src_path[0]
+    )
+    src_root_sym = looked_up if isinstance(looked_up, VariableSymbol) else None
+    if not binding.is_mutable:
+      freeze_reason = self.get_frozen_lvalue_reason(
+        src_path[0], src_path[1], require_write=False
+      )
+      if freeze_reason is not None:
+        self.error(
+          f"Cannot borrow '{src_path[0]}' while it is frozen by "
+          f"{freeze_reason} (mutable aliasing violation).",
+          node=binding.expr,
+        )
+    return src_root_sym, src_path
+
   def _bind_header_binding(
     self,
     binding: HeaderBindingNode,
@@ -96,7 +223,6 @@ class ControlFlowVisitorMixin(MatchVisitorMixin, NllUnwrapMixin):
     if binding.is_unwrap:
       if not isinstance(expr_type, OptionalType):
         self.error(non_optional_msg.format(expr_t=expr_type), node=binding.expr)
-        unwrapped_type = expr_type
       else:
         unwrapped_type = expr_type.base_type
       container_get_info = self._resolve_container_get_unwrap(binding.expr)
@@ -118,8 +244,7 @@ class ControlFlowVisitorMixin(MatchVisitorMixin, NllUnwrapMixin):
         or CollectionChecker.is_borrowed_collection_view(self, binding.expr)
       ):
         is_borrowed_unwrap = True
-    if not binding.is_unwrap:
-      unwrapped_type = expr_type
+    else:
       transfer_type = (
         expr_type.element_type
         if len(let_names) > 1 and isinstance(expr_type, ArrayType)
@@ -130,111 +255,20 @@ class ControlFlowVisitorMixin(MatchVisitorMixin, NllUnwrapMixin):
       )
 
     self.node_types[binding] = unwrapped_type
-    unpack_failed = False
-    unpacked_count: int | None = None
-    if len(let_names) > 1:
-      if isinstance(unwrapped_type, MultiReturnType):
-        if len(unwrapped_type.types) != len(let_names):
-          self.error(
-            f"Cannot unpack {len(unwrapped_type.types)} value(s) into "
-            f"{len(let_names)} variable(s).",
-            node=binding,
-          )
-          unpacked_count = len(unwrapped_type.types)
-          names_and_types = [
-            (
-              name,
-              unwrapped_type.types[i]
-              if i < len(unwrapped_type.types)
-              else PrimitiveType("none"),
-            )
-            for i, name in enumerate(let_names)
-          ]
-        else:
-          names_and_types = list(
-            zip(let_names, unwrapped_type.types, strict=False)
-          )
-      elif isinstance(unwrapped_type, ArrayType):
-        names_and_types = [
-          (name, unwrapped_type.element_type) for name in let_names
-        ]
-      else:
-        self.error(
-          f"Cannot unpack single value of type '{unwrapped_type}' into "
-          f"{len(let_names)} variable(s).",
-          node=binding,
-        )
-        unpack_failed = True
-        names_and_types = [(name, unwrapped_type) for name in let_names]
-    else:
-      names_and_types = [(binding.let_name, unwrapped_type)]
-
-    validated_names_and_types: list[tuple[str, Type]] = []
-    for i, (name, b_type) in enumerate(names_and_types):
-      t_node = type_nodes[i] if i < len(type_nodes) else None
-      if t_node is not None:
-        if i == 0 and resolved_first_type is not None:
-          declared_type = resolved_first_type
-        else:
-          declared_type = self._resolve_type_node(t_node)
-        has_valid_inferred = not unpack_failed and (
-          unpacked_count is None or i < unpacked_count
-        )
-        if has_valid_inferred and not b_type.is_compatible(declared_type):
-          err_node: ASTNode = (
-            t_node if isinstance(t_node.start_line, int) else binding
-          )
-          self.error(
-            f"Cannot assign expression of type '{b_type}' to variable "
-            f"'{name}' of type '{declared_type}'.",
-            node=err_node,
-            code="E_TYPE_MISMATCH",
-          )
-        resolved_type = declared_type
-        if (
-          isinstance(resolved_type, ArrayType)
-          and isinstance(b_type, ArrayType)
-          and b_type.size is not None
-          and resolved_type.size is None
-        ):
-          resolved_type = ArrayType(
-            resolved_type.element_type,
-            size=b_type.size,
-            is_fixed_size=False,
-          )
-        validated_names_and_types.append((name, resolved_type))
-      else:
-        validated_names_and_types.append((name, b_type))
-    names_and_types = validated_names_and_types
+    names_and_types = self._unpack_header_binding_types(
+      binding, let_names, type_nodes, unwrapped_type, resolved_first_type
+    )
     if len(names_and_types) == 1:
       self.node_types[binding] = names_and_types[0][1]
 
-    bound_names = [name for name, _ in names_and_types]
-    self.context.bound_names[binding] = bound_names
-    src_root_sym: VariableSymbol | None = None
-    src_path: tuple[str, list[str]] | None = None
-    if is_borrowed_unwrap:
-      src_path = BorrowChecker.get_lvalue_path(self.symbol_table, binding.expr)
-      if src_path is None and container_get_info is not None:
-        src_path = container_get_info[0]
-      if src_path is None and readonly_view_path is not None:
-        src_path = readonly_view_path
-      if src_path is not None:
-        looked_up = BorrowChecker.lookup_lvalue_root_symbol(
-          self.symbol_table, src_path[0]
-        )
-        if isinstance(looked_up, VariableSymbol):
-          src_root_sym = looked_up
-        if not binding.is_mutable:
-          freeze_reason = self.get_frozen_lvalue_reason(
-            src_path[0], src_path[1], require_write=False
-          )
-          if freeze_reason is not None:
-            self.error(
-              f"Cannot borrow '{src_path[0]}' while it is frozen by "
-              f"{freeze_reason} (mutable aliasing violation).",
-              node=binding.expr,
-            )
+    self.context.bound_names[binding] = [name for name, _ in names_and_types]
+    src_root_sym, src_path = (
+      self._resolve_header_borrow_source(
+        binding, container_get_info, readonly_view_path
+      )
+      if is_borrowed_unwrap
+      else (None, None)
+    )
     self._define_header_binding_symbols(
       binding, owner_node, names_and_types, is_borrowed_unwrap, src_root_sym,
       src_path,

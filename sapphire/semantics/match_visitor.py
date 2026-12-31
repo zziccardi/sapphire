@@ -125,6 +125,135 @@ class MatchVisitorMixin(_TypeCheckerBase):
       return pattern.member
     return None
 
+  def _check_enum_match_pattern(
+    self,
+    pattern: Any,
+    subject_type: EnumType,
+    seen_enum_variants: set[str],
+  ) -> None:
+    """Validates an enum match pattern and records statically covered variants.
+    """
+    if isinstance(pattern, MemberAccessNode):
+      if self._is_enum_type_ref(pattern) is not None:
+        self.error(
+          f"Pattern '{pattern}' is an enum type, not a valid variant of "
+          f"enum '{subject_type.name}'.",
+          node=pattern,
+        )
+        return
+      pat_type = self.visit(pattern)
+      if isinstance(pat_type, EnumType) and pat_type == subject_type:
+        static_variant = self._resolve_static_enum_variant_pattern(
+          pattern, subject_type
+        )
+        if static_variant is not None:
+          seen_enum_variants.add(static_variant)
+      else:
+        self.error(
+          f"Pattern '{pattern}' is not a valid variant of enum "
+          f"'{subject_type.name}'."
+        )
+    elif isinstance(pattern, IdentifierNode):
+      if pattern.name in subject_type.variants:
+        seen_enum_variants.add(pattern.name)
+      elif self._is_enum_type_ref(pattern) is not None:
+        self.error(
+          f"Pattern '{pattern.name}' is an enum type, not a valid variant "
+          f"of enum '{subject_type.name}'. Use '{subject_type.name}."
+          "<Variant>'.",
+          node=pattern,
+        )
+      else:
+        self.error(f"Undefined identifier '{pattern.name}'.")
+    else:
+      pat_type = self.visit(pattern)
+      if not (isinstance(pat_type, EnumType) and pat_type == subject_type):
+        self.error(
+          f"Pattern '{pattern}' is not a valid variant of enum "
+          f"'{subject_type.name}'."
+        )
+
+  def _check_optional_match_pattern(
+    self,
+    pattern: Any,
+    subject_type: OptionalType,
+    seen_enum_variants: set[str],
+    bool_flags: list[bool],
+    opt_flags: list[bool],
+  ) -> None:
+    """Validates a pattern against an optional subject type `T?`."""
+    if isinstance(pattern, LiteralNode) and pattern.lit_type == "none":
+      self.visit(pattern)
+      opt_flags[0] = True  # seen_optional_none
+      return
+    if isinstance(subject_type.base_type, EnumType):
+      base_enum = subject_type.base_type
+      if (
+        isinstance(pattern, IdentifierNode)
+        and pattern.name in base_enum.variants
+      ):
+        seen_enum_variants.add(pattern.name)
+        opt_flags[1] = True
+        return
+      if self._is_enum_type_ref(pattern) is not None:
+        self.error(
+          f"Pattern '{pattern}' is an enum type, not a valid variant of "
+          f"enum '{base_enum.name}'. Use '{base_enum.name}.<Variant>'.",
+          node=pattern,
+        )
+        return
+      pat_type = self.visit(pattern)
+      if isinstance(pat_type, NoneType) or (
+        isinstance(pat_type, PrimitiveType) and pat_type.name == "none"
+      ):
+        opt_flags[0] = True
+      elif isinstance(pat_type, EnumType) and pat_type == base_enum:
+        if isinstance(pattern, MemberAccessNode):
+          static_variant = self._resolve_static_enum_variant_pattern(
+            pattern, base_enum
+          )
+          if static_variant is not None:
+            seen_enum_variants.add(static_variant)
+        opt_flags[1] = True
+      else:
+        self.error(
+          f"Pattern type '{pat_type}' is incompatible with optional inner "
+          f"type '{base_enum}'."
+        )
+      return
+
+    pat_type = self.visit(pattern)
+    if isinstance(pat_type, NoneType) or (
+      isinstance(pat_type, PrimitiveType) and pat_type.name == "none"
+    ):
+      opt_flags[0] = True  # seen_optional_none
+    elif (
+      isinstance(subject_type.base_type, PrimitiveType)
+      and subject_type.base_type.name == "bool"
+    ):
+      if isinstance(pattern, LiteralNode) and pattern.lit_type == "bool":
+        if pattern.value is True or pattern.value == "true":
+          bool_flags[0] = True
+        elif pattern.value is False or pattern.value == "false":
+          bool_flags[1] = True
+        opt_flags[1] = True
+      elif pat_type == PrimitiveType("bool"):
+        opt_flags[1] = True
+      else:
+        self.error(
+          f"Pattern type '{pat_type}' is incompatible with optional inner "
+          f"type '{subject_type.base_type}'."
+        )
+    elif pat_type.is_compatible(
+      subject_type.base_type
+    ) or subject_type.base_type.is_compatible(pat_type):
+      opt_flags[1] = True  # seen_optional_some (not exhaustive by itself)
+    else:
+      self.error(
+        f"Pattern type '{pat_type}' is incompatible with optional "
+        f"inner type '{subject_type.base_type}'."
+      )
+
   def _check_match_pattern(
     self,
     pattern: Any,
@@ -139,50 +268,9 @@ class MatchVisitorMixin(_TypeCheckerBase):
     if isinstance(pattern, EllipsisPatternNode):
       opt_flags[2] = True  # has_ellipsis
       return
-
     if isinstance(subject_type, EnumType):
-      if isinstance(pattern, MemberAccessNode):
-        if self._is_enum_type_ref(pattern) is not None:
-          self.error(
-            f"Pattern '{pattern}' is an enum type, not a valid variant of "
-            f"enum '{subject_type.name}'.",
-            node=pattern,
-          )
-          return
-        pat_type = self.visit(pattern)
-        if isinstance(pat_type, EnumType) and pat_type == subject_type:
-          static_variant = self._resolve_static_enum_variant_pattern(
-            pattern, subject_type
-          )
-          if static_variant is not None:
-            seen_enum_variants.add(static_variant)
-        else:
-          self.error(
-            f"Pattern '{pattern}' is not a valid variant of enum "
-            f"'{subject_type.name}'."
-          )
-      elif isinstance(pattern, IdentifierNode):
-        if pattern.name in subject_type.variants:
-          seen_enum_variants.add(pattern.name)
-        else:
-          if self._is_enum_type_ref(pattern) is not None:
-            self.error(
-              f"Pattern '{pattern.name}' is an enum type, not a valid variant "
-              f"of enum '{subject_type.name}'. Use '{subject_type.name}."
-              "<Variant>'.",
-              node=pattern,
-            )
-          else:
-            self.error(f"Undefined identifier '{pattern.name}'.")
-      else:
-        pat_type = self.visit(pattern)
-        if not (isinstance(pat_type, EnumType) and pat_type == subject_type):
-          self.error(
-            f"Pattern '{pattern}' is not a valid variant of enum "
-            f"'{subject_type.name}'."
-          )
+      self._check_enum_match_pattern(pattern, subject_type, seen_enum_variants)
       return
-
     if isinstance(subject_type, PrimitiveType) and subject_type.name == "bool":
       self.visit(pattern)
       if isinstance(pattern, LiteralNode) and pattern.lit_type == "bool":
@@ -193,78 +281,10 @@ class MatchVisitorMixin(_TypeCheckerBase):
       else:
         self.error("Bool match pattern must be 'true' or 'false'.")
       return
-
     if isinstance(subject_type, OptionalType):
-      if isinstance(pattern, LiteralNode) and pattern.lit_type == "none":
-        self.visit(pattern)
-        opt_flags[0] = True  # seen_optional_none
-        return
-      if isinstance(subject_type.base_type, EnumType):
-        base_enum = subject_type.base_type
-        if (
-          isinstance(pattern, IdentifierNode)
-          and pattern.name in base_enum.variants
-        ):
-          seen_enum_variants.add(pattern.name)
-          opt_flags[1] = True
-          return
-        if self._is_enum_type_ref(pattern) is not None:
-          self.error(
-            f"Pattern '{pattern}' is an enum type, not a valid variant of "
-            f"enum '{base_enum.name}'. Use '{base_enum.name}.<Variant>'.",
-            node=pattern,
-          )
-          return
-        pat_type = self.visit(pattern)
-        if isinstance(pat_type, NoneType) or (
-          isinstance(pat_type, PrimitiveType) and pat_type.name == "none"
-        ):
-          opt_flags[0] = True
-        elif isinstance(pat_type, EnumType) and pat_type == base_enum:
-          if isinstance(pattern, MemberAccessNode):
-            static_variant = self._resolve_static_enum_variant_pattern(
-              pattern, base_enum
-            )
-            if static_variant is not None:
-              seen_enum_variants.add(static_variant)
-          opt_flags[1] = True
-        else:
-          self.error(
-            f"Pattern type '{pat_type}' is incompatible with optional inner "
-            f"type '{base_enum}'."
-          )
-        return
-      pat_type = self.visit(pattern)
-      if isinstance(pat_type, NoneType) or (
-        isinstance(pat_type, PrimitiveType) and pat_type.name == "none"
-      ):
-        opt_flags[0] = True  # seen_optional_none
-      elif (
-        isinstance(subject_type.base_type, PrimitiveType)
-        and subject_type.base_type.name == "bool"
-      ):
-        if isinstance(pattern, LiteralNode) and pattern.lit_type == "bool":
-          if pattern.value is True or pattern.value == "true":
-            bool_flags[0] = True
-          elif pattern.value is False or pattern.value == "false":
-            bool_flags[1] = True
-          opt_flags[1] = True
-        elif pat_type == PrimitiveType("bool"):
-          opt_flags[1] = True
-        else:
-          self.error(
-            f"Pattern type '{pat_type}' is incompatible with optional inner "
-            f"type '{subject_type.base_type}'."
-          )
-      elif pat_type.is_compatible(
-        subject_type.base_type
-      ) or subject_type.base_type.is_compatible(pat_type):
-        opt_flags[1] = True  # seen_optional_some (not exhaustive by itself)
-      else:
-        self.error(
-          f"Pattern type '{pat_type}' is incompatible with optional "
-          f"inner type '{subject_type.base_type}'."
-        )
+      self._check_optional_match_pattern(
+        pattern, subject_type, seen_enum_variants, bool_flags, opt_flags
+      )
       return
 
     pat_type = self.visit(pattern)
@@ -298,6 +318,8 @@ class MatchVisitorMixin(_TypeCheckerBase):
       case_types.append(NoneType())
       return arm_diverges, False
 
+    # Disambiguate `{}` in value-producing match arms: when the expected type
+    # is a `Map` (or `Map?`), treat an empty block as an empty map literal.
     if isinstance(case.body, BlockNode) and not case.body.statements:
       exp = self.expected_type
       if isinstance(exp, OptionalType):

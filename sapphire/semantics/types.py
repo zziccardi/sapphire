@@ -909,6 +909,8 @@ def is_invariant_compatible(src: Type, dst: Type) -> bool:  # noqa: C901
   if isinstance(src, ArrayType) or isinstance(dst, ArrayType):
     if not (isinstance(src, ArrayType) and isinstance(dst, ArrayType)):
       return False
+    # Empty array literals (`[]`) carry a placeholder NoneType element and can
+    # bind to any dynamic or zero-length fixed array, but never vice versa.
     if isinstance(src.element_type, NoneType):
       return not is_void_type(dst.element_type) and (
         not dst.is_fixed_size or dst.size == 0
