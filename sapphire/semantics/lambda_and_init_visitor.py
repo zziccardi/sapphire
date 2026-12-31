@@ -901,6 +901,7 @@ class LambdaAndInitMixin(_TypeCheckerBase):
         node.arena_expr,
         lambda msg: self.error(msg, node=node),
         checker=self,
+        diag_node=node,
       )
       if (
         self.is_in_init

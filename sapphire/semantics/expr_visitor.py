@@ -129,10 +129,15 @@ class ExprVisitorMixin(LambdaAndInitMixin):
           node=node,
         )
       elif node.name in ("null", "nil", "None"):
+        from sapphire.common.diagnostics import NoneTypoFix
+        from sapphire.common.error_codes import ErrorCode
+
         self.error(
           f"Undefined identifier '{node.name}'. Did you mean 'none'?",
           node=node,
+          code=ErrorCode.E_UNDEFINED_SYMBOL,
           hint="Sapphire uses 'none' for empty optional values.",
+          data=NoneTypoFix(),
         )
       else:
         # Offer recovery hints for common foreign-language bare identifiers

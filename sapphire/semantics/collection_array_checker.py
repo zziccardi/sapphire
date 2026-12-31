@@ -7,6 +7,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from sapphire.common.diagnostics import (
+  ImmutableFieldFix,
+  ImmutableMethodFix,
+  ImmutableVarFix,
+)
+from sapphire.common.error_codes import ErrorCode
 from sapphire.parser.ast import (
   ASTNode,
   BinaryOpNode,
@@ -103,53 +109,65 @@ class CollectionArrayMixin:
     if has_shared:
       checker.error(
         f"Cannot invoke {action_desc} '{method_label}' through deeply "
-        "immutable 'SharedRef'."
+        "immutable 'SharedRef'.",
+        code=ErrorCode.E_IMMUTABLE_ASSIGN,
       )
     res = BorrowChecker.get_lvalue_path(checker.symbol_table, receiver)
     if res:
       r, path = res
       sym = BorrowChecker.lookup_lvalue_root_symbol(checker.symbol_table, r)
       if isinstance(sym, VariableSymbol) and not sym.is_mutable:
+        fix = ImmutableMethodFix() if r == "self" else ImmutableVarFix(r)
         checker.error(
           f"Cannot invoke {action_desc} '{method_label}' on constant "
           f"variable '{r}'.",
+          code=ErrorCode.E_IMMUTABLE_ASSIGN,
           hint=BorrowChecker._closure_capture_hint(sym),
+          data=fix,
         )
       else:
         immut = BorrowChecker.find_immutable_target_in_chain(checker, receiver)
         if immut is not None:
-          field_name, struct_name = immut
           checker.error(
             f"Cannot invoke {action_desc} '{method_label}' through constant "
-            f"field '{field_name}' of '{struct_name}'."
+            f"field '{immut[0]}' of '{immut[1]}'.",
+            code=ErrorCode.E_IMMUTABLE_ASSIGN,
+            data=ImmutableFieldFix(immut[1], immut[0]),
           )
       frozen = checker.get_frozen_lvalue(r, path)
       if frozen is not None:
         checker.error(
           f"Cannot invoke {action_desc} '{method_label}' on '{r}' "
           f"while it is frozen ({frozen.reason}).",
-          code="E_FROZEN_LVALUE",
+          code=ErrorCode.E_FROZEN_LVALUE,
           hint=checker.format_frozen_lvalue_hint(frozen),
           related=checker.build_frozen_lvalue_related(frozen),
+          data=checker.build_frozen_lvalue_data(frozen),
         )
     elif isinstance(receiver, IdentifierNode):
       sym = checker.symbol_table.lookup(receiver.name)
       if isinstance(sym, VariableSymbol) and not sym.is_mutable:
+        name = receiver.name
+        fix = ImmutableMethodFix() if name == "self" else ImmutableVarFix(name)
         checker.error(
           f"Cannot invoke {action_desc} '{method_label}' on constant "
-          f"variable '{receiver.name}'."
+          f"variable '{name}'.",
+          code=ErrorCode.E_IMMUTABLE_ASSIGN,
+          data=fix,
         )
     else:
       immut = BorrowChecker.find_immutable_target_in_chain(checker, receiver)
       if immut is not None:
-        field_name, owner_name = immut
         checker.error(
           f"Cannot invoke {action_desc} '{method_label}' through constant "
-          f"field '{field_name}' of '{owner_name}'."
+          f"field '{immut[0]}' of '{immut[1]}'.",
+          code=ErrorCode.E_IMMUTABLE_ASSIGN,
+          data=ImmutableFieldFix(immut[1], immut[0]),
         )
       elif not has_shared:
         checker.error(
           f"Cannot invoke {action_desc} '{method_label}' on a temporary value.",
+          code=ErrorCode.E_IMMUTABLE_ASSIGN,
           hint="Assign the collection to a 'var' variable before mutating it.",
         )
 

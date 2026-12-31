@@ -73,11 +73,11 @@ from sapphire.lsp.document_symbols import extract_document_symbols
 from sapphire.lsp.hover_provider import (
   HoverProvider,
 )
+from sapphire.lsp.positions import codepoint_span_to_utf16
 from sapphire.lsp.semantic_tokens import (
   TOKEN_MODIFIERS,
   TOKEN_TYPES,
   SemanticTokensTypeChecker,
-  codepoint_span_to_utf16,
   encode_semantic_tokens,
   find_node_at_position,
 )
@@ -494,6 +494,7 @@ def _to_lsp_diagnostic(
     source="sapphire-semantics",
     related_information=related_info,
     tags=lsp_tags,
+    data=entry.get("data"),
   )
 
 

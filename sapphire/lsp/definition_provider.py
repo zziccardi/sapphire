@@ -16,12 +16,12 @@ from lsprotocol.types import (
 )
 from pygls.uris import from_fs_path, to_fs_path
 
-from sapphire.lsp.semantic_tokens import (
+from sapphire.lsp.positions import (
   codepoint_to_utf16,
-  find_node_at_position,
   get_doc_line,
   utf16_to_codepoint,
 )
+from sapphire.lsp.semantic_tokens import find_node_at_position
 from sapphire.parser.ast import (
   ASTNode,
   BasicTypeNode,

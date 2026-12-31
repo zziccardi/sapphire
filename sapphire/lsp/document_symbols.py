@@ -10,7 +10,7 @@ from typing import Any
 
 from lsprotocol.types import DocumentSymbol, Position, Range, SymbolKind
 
-from sapphire.lsp.semantic_tokens import codepoint_span_to_utf16
+from sapphire.lsp.positions import to_utf16_col as _to_utf16_col
 from sapphire.parser.ast import (
   ArrayTypeNode,
   ASTNode,
@@ -54,15 +54,6 @@ def _format_type_node(node: TypeNode | None) -> str:
     returns = ", ".join(_format_type_node(r) for r in node.return_types)
     return f"({params}) -> ({returns})"
   return str(node)
-
-
-def _to_utf16_col(
-  doc_lines: list[str] | None, line_0: int, cp_col: int
-) -> int:
-  if doc_lines is not None and 0 <= line_0 < len(doc_lines):
-    u16_col, _ = codepoint_span_to_utf16(doc_lines[line_0], cp_col, 0)
-    return u16_col
-  return cp_col
 
 
 def _create_range(

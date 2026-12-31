@@ -278,11 +278,16 @@ class ImplRegistrarMixin(EffectScannerMixin):
     if not trait_type.is_arena_safe and ArenaChecker.type_can_hold_arena_ref(
       struct_type, is_box_check=True
     ):
+      from sapphire.common.diagnostics import ArenaSafeTraitFix
+      from sapphire.common.error_codes import ErrorCode
+
       self.error(
         f"Arena-backed type '{struct_type.name}' cannot implement "
         f"heap-safe trait '{trait_type.name}'; annotate the trait with "
         "'@arena_safe' to allow proto/arena implementors.",
         node=node,
+        code=ErrorCode.E_ARENA_ESCAPE,
+        data=ArenaSafeTraitFix(trait_name=trait_type.name),
       )
     coro_method = self._trait_instance_coroutine_method(trait_type)
     if coro_method is not None and struct_type.is_move_only_type(

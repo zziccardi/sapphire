@@ -212,6 +212,41 @@ class TestCommonDiagnostics(unittest.TestCase):
     self.assertIsNone(suggest_close_match("init", ["__init__"]))
     self.assertEqual(suggest_close_match("__ini__", ["__init__"]), "__init__")
 
+  def test_diagnostic_data_roundtrip_and_serialization(self):
+    from sapphire.common.diagnostics import (
+      ArenaSafeTraitFix,
+      ImmutableFieldFix,
+      ImmutableMethodFix,
+      ImmutableVarFix,
+      MoveCopyFix,
+      NoneTypoFix,
+      ScopedBorrowFix,
+      diagnostic_data_from_dict,
+    )
+    from sapphire.common.error_codes import ERROR_EXPLANATIONS
+    from sapphire.common.error_explanations import (
+      ERROR_EXPLANATIONS as SPLIT_EXPLANATIONS,
+    )
+
+    self.assertIs(ERROR_EXPLANATIONS, SPLIT_EXPLANATIONS)
+    payloads = [
+      ImmutableVarFix(var_name="x"),
+      ImmutableFieldFix(struct_name="Point", field_name="x"),
+      ImmutableMethodFix(),
+      MoveCopyFix(var_name="res", allow_move=True, allow_copy=True, allow_share=False),
+      ArenaSafeTraitFix(trait_name="Drawable"),
+      NoneTypoFix(),
+      ScopedBorrowFix(root_name="items"),
+    ]
+    for payload in payloads:
+      diag = Diagnostic(severity="error", message="msg", code="E_TEST", data=payload)
+      as_dict = diag.to_dict()
+      self.assertIn("data", as_dict)
+      self.assertEqual(diagnostic_data_from_dict(as_dict["data"]), payload)
+      self.assertIs(diagnostic_data_from_dict(payload), payload)
+    self.assertIsNone(diagnostic_data_from_dict(None))
+    self.assertIsNone(diagnostic_data_from_dict({"kind": "unknown"}))
+
 
 if __name__ == "__main__":
   unittest.main()

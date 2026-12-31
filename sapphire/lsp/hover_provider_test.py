@@ -366,6 +366,74 @@ class TestHoverProvider(unittest.TestCase):
     self.assertIn("move var it: Item", res.contents.value)
     self.assertIn("move opt: Item? = none", res.contents.value)
 
+  def test_static_and_wrapped_field_comment_hover(self):
+    from unittest.mock import MagicMock
+
+    from sapphire.lsp.server import SapphireLanguageServer, validate_source
+    from testing.test_utils import FakeWorkspace
+
+    ls = SapphireLanguageServer("test-lsp", "0.1.0", workspace=FakeWorkspace())
+    ls.text_document_publish_diagnostics = MagicMock()
+    doc_uri = "file:///field_comment_hover.sp"
+    code = (
+      "struct Config {\n"
+      "  // Maximum retries.\n"
+      "  static let MAX: int = 3;\n"
+      "  // Active port.\n"
+      "  var port: int = 80;\n"
+      "}\n"
+      "func inspect(opt: Config?, shared: SharedRef<Config>): int {\n"
+      "  let m = Config.MAX;\n"
+      "  let p1 = opt?.port ?? 0;\n"
+      "  let p2 = shared.port;\n"
+      "  return m + p1 + p2;\n"
+      "}\n"
+    )
+    ls.workspace.put_document(doc_uri, code)
+    validate_source(ls, doc_uri, code)
+
+    # Hover static field declaration & member access
+    decl_res = HoverProvider.provide_hover(
+      ls,
+      HoverParams(
+        text_document=TextDocumentIdentifier(uri=doc_uri),
+        position=Position(line=2, character=14),
+      ),
+    )
+    self.assertIsNotNone(decl_res)
+    assert decl_res is not None
+    self.assertIn("Maximum retries.", decl_res.contents.value)
+
+    access_res = HoverProvider.provide_hover(
+      ls,
+      HoverParams(
+        text_document=TextDocumentIdentifier(uri=doc_uri),
+        position=Position(line=7, character=18),
+      ),
+    )
+    self.assertIsNotNone(access_res)
+    assert access_res is not None
+    self.assertIn("Maximum retries.", access_res.contents.value)
+
+    # Hover Optional and SharedRef member accesses
+    for line_no, col_no in ((8, 17), (9, 20)):
+      res = HoverProvider.provide_hover(
+        ls,
+        HoverParams(
+          text_document=TextDocumentIdentifier(uri=doc_uri),
+          position=Position(line=line_no, character=col_no),
+        ),
+      )
+      self.assertIsNotNone(res)
+      assert res is not None
+      self.assertIn("Active port.", res.contents.value)
+
+    # Missing symbol_table_cache returns empty string safely
+    self.assertEqual(
+      HoverProvider._lookup_field_comments(ls, "file:///missing.sp", None, None, {}),
+      "",
+    )
+
 
 if __name__ == "__main__":
   unittest.main()

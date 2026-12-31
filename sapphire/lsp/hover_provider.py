@@ -9,11 +9,8 @@ from typing import Any
 from lsprotocol.types import Hover, HoverParams, MarkupContent, MarkupKind
 
 from sapphire.lsp.definition_provider import find_local_decl
-from sapphire.lsp.semantic_tokens import (
-  find_node_at_position,
-  get_doc_line,
-  utf16_to_codepoint,
-)
+from sapphire.lsp.positions import get_doc_line, utf16_to_codepoint
+from sapphire.lsp.semantic_tokens import find_node_at_position
 from sapphire.parser.ast import (
   AnnotationNode,
   ASTNode,
@@ -112,33 +109,25 @@ class HoverProvider:
         return info.name
     return None
 
-  @classmethod
-  def _resolve_hover_node_and_type(
-    cls, ls: Any, uri: str, node: Any, line: int, col: int, node_types: Any
+  @staticmethod
+  def _resolve_call_hover(
+    ls: Any, uri: str, node: CallNode, node_types: Any
   ) -> tuple[Any, Any]:
-    """Resolves the effective AST node and semantic Type for hover inspection.
-    """
-    node_type = None
-    if (
-      isinstance(node, CallNode)
-      and isinstance(node.callee, IdentifierNode)
-      and uri in ls.symbol_table_cache
-    ):  # pragma: no cover
-      c_sym = ls.symbol_table_cache[uri].lookup(node.callee.name)
+    """Resolves a hovered CallNode to its callee node and callable type."""
+    if uri not in ls.symbol_table_cache:
+      return node, None
+    sym_table = ls.symbol_table_cache[uri]
+    if isinstance(node.callee, IdentifierNode):  # pragma: no cover
+      c_sym = sym_table.lookup(node.callee.name)
       if c_sym is not None:
-        node = node.callee
-        node_type = c_sym.symbol_type
-    elif (
-      isinstance(node, CallNode)
-      and isinstance(node.callee, MemberAccessNode)
-      and uri in ls.symbol_table_cache
-    ):  # pragma: no cover
+        return node.callee, c_sym.symbol_type
+      return node, None
+    if isinstance(node.callee, MemberAccessNode):  # pragma: no cover
       rec_type = node_types.get(node.callee.receiver)
       if isinstance(rec_type, OptionalType):
         rec_type = rec_type.base_type
       if isinstance(rec_type, (SharedRefType, RefType)):
         rec_type = rec_type.inner_type
-      sym_table = ls.symbol_table_cache[uri]
       method_obj: Any = None
       if isinstance(rec_type, StructType):
         method_obj = rec_type.get_method(node.callee.member, sym_table)
@@ -147,12 +136,23 @@ class HoverProvider:
       ):
         method_obj = rec_type.methods[node.callee.member]
       if method_obj is not None:
-        node = node.callee
-        node_type = (
+        resolved = (
           method_obj.method_type
           if isinstance(method_obj, StructMethod)
           else method_obj
         )
+        return node.callee, resolved
+    return node, None
+
+  @classmethod
+  def _resolve_hover_node_and_type(
+    cls, ls: Any, uri: str, node: Any, line: int, col: int, node_types: Any
+  ) -> tuple[Any, Any]:
+    """Resolves the effective AST node and semantic Type for hover inspection.
+    """
+    node_type = None
+    if isinstance(node, CallNode):
+      node, node_type = cls._resolve_call_hover(ls, uri, node, node_types)
 
     if not node_type and isinstance(node, (VarDeclNode, HeaderBindingNode)):
       matched_name = cls._match_binding_name(node, line, col)
@@ -461,6 +461,101 @@ class HoverProvider:
       )
     return f"**(annotation)** `{ann_display}`"
 
+  @staticmethod
+  def _lookup_field_comments(
+    ls: Any, uri: str, ast: Any, node: Any, node_types: Any
+  ) -> str:
+    """Looks up doc comments attached to a hovered struct or member field."""
+    if uri not in ls.symbol_table_cache:
+      return ""
+    sym_table = ls.symbol_table_cache[uri]
+    if isinstance(node, StructFieldNode):
+      declarations = ast.declarations if isinstance(ast, ProgramNode) else []
+      parent_struct = next(
+        (
+          child
+          for child in declarations
+          if isinstance(child, StructDeclNode)
+          and any(f is node for f in child.fields)
+        ),
+        None,
+      )
+      if parent_struct is None:
+        return ""
+      st = sym_table.lookup_type(parent_struct.name)
+      if isinstance(st, StructType):
+        if node.name in st.fields:
+          return st.fields[node.name].comments
+        if node.name in st.static_fields:
+          return st.static_fields[node.name].comments
+      return ""
+    if isinstance(node, MemberAccessNode):
+      receiver_type = node_types.get(node.receiver)
+      if isinstance(receiver_type, OptionalType):
+        receiver_type = receiver_type.base_type
+      if isinstance(receiver_type, (SharedRefType, RefType)):
+        receiver_type = receiver_type.inner_type
+      if isinstance(receiver_type, StructType):
+        if node.member in receiver_type.fields:
+          return receiver_type.fields[node.member].comments
+        static_field = receiver_type.get_static_field(node.member, sym_table)
+        if static_field is not None:
+          return static_field.comments
+    return ""
+
+  @classmethod
+  def _format_hover_markdown(
+    cls,
+    ls: Any,
+    uri: str,
+    ast: Any,
+    node: Any,
+    node_type: Any,
+    node_name: str,
+    category: str,
+    node_types: Any,
+  ) -> str:
+    """Formats the markdown tooltip body for a resolved hovered AST node."""
+    if isinstance(node_type, FunctionType):
+      return cls._format_function_hover(
+        ls, uri, node, node_type, node_name, category
+      )
+    if isinstance(node_type, StructType) and category in ("struct", "proto"):
+      kind = "proto" if node_type.is_prototype else "struct"
+      inheritance = (
+        f" : {', '.join(node_type.parent_names)}"
+        if node_type.parent_names
+        else ""
+      )
+      params_str = (
+        f"<{', '.join(node_type.type_params)}>" if node_type.type_params else ""
+      )
+      md = f"**({kind})** `{node_type.name}{params_str}{inheritance}`"
+      return f"{md}\n\n{node_type.comments}" if node_type.comments else md
+    if isinstance(node_type, EnumType) and category == "enum":
+      md = f"**(enum)** `{node_type.name}`"
+      if node_type.variants:
+        members_str = "\n".join(
+          f"- `{k} = {v}`" for k, v in node_type.variants.items()
+        )
+        md += f"\n\nMembers:\n{members_str}"
+      return f"{md}\n\n{node_type.comments}" if node_type.comments else md
+    if isinstance(node_type, TraitType) and category == "trait":
+      params_str = (
+        f"<{', '.join(node_type.type_params)}>" if node_type.type_params else ""
+      )
+      kind_label = "@extern trait" if node_type.is_extern_handle else "trait"
+      md = f"**({kind_label})** `{node_type.name}{params_str}`"
+      return f"{md}\n\n{node_type.comments}" if node_type.comments else md
+    type_desc = str(node_type)
+    md = (
+      f"**({category})** `{node_name}`: `{type_desc}`"
+      if node_name
+      else f"`{type_desc}`"
+    )
+    field_comments = cls._lookup_field_comments(ls, uri, ast, node, node_types)
+    return f"{md}\n\n{field_comments}" if field_comments else md
+
   @classmethod
   def provide_hover(
     cls,
@@ -509,91 +604,9 @@ class HoverProvider:
     node_name, category = cls._classify_hover_node(
       ls, uri, node, node_type, line, col, node_types
     )
-
-    if isinstance(node_type, FunctionType):
-      markdown_text = cls._format_function_hover(
-        ls, uri, node, node_type, node_name, category
-      )
-    elif isinstance(node_type, StructType) and category in ("struct", "proto"):
-      kind = "proto" if node_type.is_prototype else "struct"
-      inheritance = (
-        f" : {', '.join(node_type.parent_names)}"
-        if node_type.parent_names
-        else ""
-      )
-      params_str = (
-        f"<{', '.join(node_type.type_params)}>"
-        if node_type.type_params
-        else ""
-      )
-      markdown_text = (
-        f"**({kind})** `{node_type.name}{params_str}{inheritance}`"
-      )
-      if node_type.comments:
-        markdown_text += f"\n\n{node_type.comments}"
-    elif isinstance(node_type, EnumType) and category == "enum":
-      markdown_text = f"**(enum)** `{node_type.name}`"
-      if node_type.variants:
-        members_str = "\n".join(
-          f"- `{k} = {v}`" for k, v in node_type.variants.items()
-        )
-        markdown_text += f"\n\nMembers:\n{members_str}"
-      if node_type.comments:
-        markdown_text += f"\n\n{node_type.comments}"
-    elif isinstance(node_type, TraitType) and category == "trait":
-      params_str = (
-        f"<{', '.join(node_type.type_params)}>"
-        if node_type.type_params
-        else ""
-      )
-      kind_label = "@extern trait" if node_type.is_extern_handle else "trait"
-      markdown_text = f"**({kind_label})** `{node_type.name}{params_str}`"
-      if node_type.comments:
-        markdown_text += f"\n\n{node_type.comments}"
-    else:
-      type_desc = str(node_type)
-      markdown_text = (
-        f"**({category})** `{node_name}`: `{type_desc}`"
-        if node_name
-        else f"`{type_desc}`"
-      )
-      field_comments = ""
-      declarations = ast.declarations if isinstance(ast, ProgramNode) else []
-      if isinstance(node, StructFieldNode) and uri in ls.symbol_table_cache:
-        parent_struct = next(
-          (
-            child
-            for child in declarations
-            if isinstance(child, StructDeclNode)
-            and any(f is node for f in child.fields)
-          ),
-          None,
-        )
-        if parent_struct:
-          st = ls.symbol_table_cache[uri].lookup_type(parent_struct.name)
-          if isinstance(st, StructType):
-            if node.name in st.fields:
-              field_comments = st.fields[node.name].comments
-            elif node.name in st.static_fields:
-              field_comments = st.static_fields[node.name].comments
-      elif isinstance(node, MemberAccessNode) and uri in ls.symbol_table_cache:
-        receiver_type = node_types.get(node.receiver)
-        if isinstance(receiver_type, OptionalType):
-          receiver_type = receiver_type.base_type
-        if isinstance(receiver_type, (SharedRefType, RefType)):
-          receiver_type = receiver_type.inner_type
-        if isinstance(receiver_type, StructType):
-          if node.member in receiver_type.fields:
-            field_comments = receiver_type.fields[node.member].comments
-          else:
-            static_field = receiver_type.get_static_field(
-              node.member, ls.symbol_table_cache[uri]
-            )
-            if static_field is not None:
-              field_comments = static_field.comments
-      if field_comments:
-        markdown_text += f"\n\n{field_comments}"
-
+    markdown_text = cls._format_hover_markdown(
+      ls, uri, ast, node, node_type, node_name, category, node_types
+    )
     return Hover(
       contents=MarkupContent(kind=MarkupKind.Markdown, value=markdown_text)
     )

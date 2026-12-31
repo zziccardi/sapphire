@@ -1,9 +1,12 @@
 """Core compiler diagnostic model and source-line formatting utilities.
 
-Provides the structured `Diagnostic` dataclass and plain-text snippet
-formatting shared across the parser, semantic analyzer, and CLI. Terminal
-styling and CLI-specific presentation live in `src.cli.diagnostics`.
+Provides the structured `Diagnostic` dataclass, typed quick-fix payloads, and
+plain-text snippet formatting shared across the parser, semantic analyzer, LSP,
+and CLI. Terminal styling and CLI-specific presentation live in
+`sapphire.cli.diagnostics`.
 """
+
+from __future__ import annotations
 
 import difflib
 import re
@@ -12,6 +15,143 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+
+
+@dataclass(frozen=True, slots=True)
+class ImmutableVarFix:
+  """Quick-fix metadata for converting an immutable binding/param to `var`."""
+
+  var_name: str
+
+  def to_dict(self) -> dict[str, Any]:
+    return {"kind": "immutable_var", "var_name": self.var_name}
+
+
+@dataclass(frozen=True, slots=True)
+class ImmutableFieldFix:
+  """Quick-fix metadata for converting an immutable struct/proto field."""
+
+  struct_name: str
+  field_name: str
+
+  def to_dict(self) -> dict[str, Any]:
+    return {
+      "kind": "immutable_field",
+      "struct_name": self.struct_name,
+      "field_name": self.field_name,
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class ImmutableMethodFix:
+  """Quick-fix metadata for marking an enclosing method `var func`."""
+
+  def to_dict(self) -> dict[str, Any]:
+    return {"kind": "immutable_method"}
+
+
+@dataclass(frozen=True, slots=True)
+class MoveCopyFix:
+  """Quick-fix metadata for inserting `move`, `copy`, or `.share()`."""
+
+  var_name: str
+  allow_move: bool = False
+  allow_copy: bool = False
+  allow_share: bool = False
+
+  def to_dict(self) -> dict[str, Any]:
+    return {
+      "kind": "move_copy",
+      "var_name": self.var_name,
+      "allow_move": self.allow_move,
+      "allow_copy": self.allow_copy,
+      "allow_share": self.allow_share,
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class ArenaSafeTraitFix:
+  """Quick-fix metadata for adding `@arena_safe` to a trait declaration."""
+
+  trait_name: str
+
+  def to_dict(self) -> dict[str, Any]:
+    return {"kind": "arena_safe_trait", "trait_name": self.trait_name}
+
+
+@dataclass(frozen=True, slots=True)
+class NoneTypoFix:
+  """Quick-fix metadata for replacing `null`/`nil`/`None` with `none`."""
+
+  def to_dict(self) -> dict[str, Any]:
+    return {"kind": "none_typo"}
+
+
+@dataclass(frozen=True, slots=True)
+class ScopedBorrowFix:
+  """Quick-fix metadata for inserting `copy ` in a frozen borrow binding."""
+
+  root_name: str
+
+  def to_dict(self) -> dict[str, Any]:
+    return {"kind": "scoped_borrow", "root_name": self.root_name}
+
+
+type DiagnosticData = (
+  ImmutableVarFix
+  | ImmutableFieldFix
+  | ImmutableMethodFix
+  | MoveCopyFix
+  | ArenaSafeTraitFix
+  | NoneTypoFix
+  | ScopedBorrowFix
+)
+
+
+def diagnostic_data_from_dict(raw: Any) -> DiagnosticData | None:
+  """Deserializes a JSON-RPC `Diagnostic.data` dict back to `DiagnosticData`."""
+  if isinstance(
+    raw,
+    (
+      ImmutableVarFix,
+      ImmutableFieldFix,
+      ImmutableMethodFix,
+      MoveCopyFix,
+      ArenaSafeTraitFix,
+      NoneTypoFix,
+      ScopedBorrowFix,
+    ),
+  ):
+    return raw
+  if not isinstance(raw, dict):
+    return None
+  kind = raw.get("kind")
+  if kind == "immutable_var" and isinstance(raw.get("var_name"), str):
+    return ImmutableVarFix(var_name=raw["var_name"])
+  if (
+    kind == "immutable_field"
+    and isinstance(raw.get("struct_name"), str)
+    and isinstance(raw.get("field_name"), str)
+  ):
+    return ImmutableFieldFix(
+      struct_name=raw["struct_name"], field_name=raw["field_name"]
+    )
+  if kind == "immutable_method":
+    return ImmutableMethodFix()
+  if kind == "move_copy" and isinstance(raw.get("var_name"), str):
+    return MoveCopyFix(
+      var_name=raw["var_name"],
+      allow_move=bool(raw.get("allow_move", False)),
+      allow_copy=bool(raw.get("allow_copy", False)),
+      allow_share=bool(raw.get("allow_share", False)),
+    )
+  if kind == "arena_safe_trait" and isinstance(raw.get("trait_name"), str):
+    return ArenaSafeTraitFix(trait_name=raw["trait_name"])
+  if kind == "none_typo":
+    return NoneTypoFix()
+  if kind == "scoped_borrow" and isinstance(raw.get("root_name"), str):
+    return ScopedBorrowFix(root_name=raw["root_name"])
+  return None
 
 
 @dataclass(slots=True)
@@ -49,6 +189,7 @@ class Diagnostic:
   code: str | None = None
   related: list[RelatedSpan] = field(default_factory=list)
   tags: list[str] = field(default_factory=list)
+  data: DiagnosticData | None = None
 
   def to_dict(self) -> dict[str, Any]:
     """Serializes the diagnostic to a JSON-compatible dictionary."""
@@ -66,6 +207,8 @@ class Diagnostic:
       out["related"] = [r.to_dict() for r in self.related]
     if self.tags:
       out["tags"] = list(self.tags)
+    if self.data is not None:
+      out["data"] = self.data.to_dict()
     return out
 
 

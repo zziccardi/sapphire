@@ -49,13 +49,18 @@ For detailed task checklists, load the relevant skill on demand:
   `isinstance(...)` over `getattr`/`hasattr`/`setattr` (reserve dynamic lookup
   for `visit_<Class>` dispatch, `iter_fields()`, and external boundaries). Use
   `BaseTranspiler`'s `scoped_buffer` / `capture_expr` instead of sub-transpilers.
-* **Diagnostics, error codes & layer boundaries**: Core diagnostics,
-  `ErrorCode` constants, and `BUILTIN_MODULES` live in `sapphire/common/`.
-  Enforced by `tools/code_quality_test.py`: `sapphire/common/` must never import
-  from `parser`, `semantics`, `code_gen`, `mir`, `lsp`, or `cli`, and
-  `sapphire/semantics/` must never import from `code_gen` or `cli`. In
-  `TypeChecker._make_diagnostic()`, run `_infer_diagnostic_metadata()` before
-  `classify_error_code()`.
+* **Diagnostics, error codes & layer boundaries**: Core diagnostics and typed
+  `DiagnosticData` payloads live in `sapphire/common/diagnostics.py`, stable
+  `ErrorCode` constants live in `sapphire/common/error_codes.py`, long
+  explanation prose lives in `sapphire/common/error_explanations.py` (re-exported
+  from `error_codes.py`), and `BUILTIN_MODULES` lives in
+  `sapphire/common/builtins.py`. Enforced by `tools/code_quality_test.py`:
+  `sapphire/common/` must never import from `parser`, `semantics`, `code_gen`,
+  `mir`, `lsp`, or `cli`, and `sapphire/semantics/` must never import from
+  `code_gen` or `cli`. Pass explicit `code=ErrorCode.E_*` and structured
+  `data=...` directly at semantic emission sites rather than relying on English
+  prose scraping; in `TypeChecker._make_diagnostic()`, run
+  `_infer_diagnostic_metadata()` before `classify_error_code()`.
 * **Syntax conventions**: Generic trait impls use `impl Trait for Struct<T>`
   (never `impl<T>`); constructors use `__init__`/`.init` (never `new`); built-in
   string type is `String`.
