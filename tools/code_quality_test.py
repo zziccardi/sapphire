@@ -181,6 +181,53 @@ def collect_rust_runtime_safety_violations(
   return violations
 
 
+_RUST_LLVM_UNCHECKED_ARGS_RE = re.compile(r"\bargs\[")
+_RUST_BANNED_CLIPPY_ALLOW_RE = re.compile(
+  r"#!?\s*\[\s*allow\s*\([^)]*clippy::"
+  r"(?:too_many_arguments|type_complexity)\b"
+)
+
+
+def collect_rust_compiler_hygiene_violations(
+  repo_root: Path = _REPO_ROOT,
+) -> list[str]:
+  """Checks Rust compiler crates for unchecked `args[]` and banned clippy allows.
+
+  Enforces:
+  1. Zero unchecked `args[` indexing in `compiler/sapphire-llvm/codegen/*.rs`
+     (use `FunctionCodegen::require_arg` so malformed MIR returns `Err`).
+  2. Zero `#[allow(clippy::too_many_arguments | type_complexity)]` in non-test
+     Rust files under `compiler/` (use context/callback structs instead).
+  """
+  compiler_dir = repo_root / "compiler"
+  if not compiler_dir.is_dir():
+    return []
+  violations: list[str] = []
+  for path in sorted(compiler_dir.rglob("*.rs")):
+    rel_parts = path.relative_to(compiler_dir).parts
+    if "target" in rel_parts or path.name.endswith("_test.rs"):
+      continue
+    rel = path.relative_to(repo_root).as_posix()
+    in_llvm_codegen = rel.startswith("compiler/sapphire-llvm/codegen/")
+    for idx, line in enumerate(
+      path.read_text(encoding="utf-8").splitlines(), start=1
+    ):
+      stripped = line.strip()
+      if stripped.startswith("//"):
+        continue
+      if in_llvm_codegen and _RUST_LLVM_UNCHECKED_ARGS_RE.search(stripped):
+        violations.append(
+          f"{rel}:{idx}: unchecked `args[...]` indexing "
+          "(use FunctionCodegen::require_arg)"
+        )
+      if _RUST_BANNED_CLIPPY_ALLOW_RE.search(stripped):
+        violations.append(
+          f"{rel}:{idx}: banned clippy suppression "
+          "(introduce a context/callback struct instead)"
+        )
+  return violations
+
+
 def _is_non_directive_comment(comment_text: str) -> bool:
   """Returns True when a `#` comment explains logic rather than tool flags."""
   body = comment_text.lstrip("#").strip().lower()
@@ -424,6 +471,14 @@ class CodeQualityGuardrailTest(unittest.TestCase):
       + "\n".join(violations),
     )
 
+  def test_rust_compiler_hygiene_invariants(self) -> None:
+    violations = collect_rust_compiler_hygiene_violations(_REPO_ROOT)
+    self.assertEqual(
+      violations,
+      [],
+      "Rust compiler hygiene guardrail violations:\n" + "\n".join(violations),
+    )
+
 
 class CodeQualityHelpersTest(unittest.TestCase):
   """Unit tests for the AST/comment guardrail helpers themselves."""
@@ -531,6 +586,30 @@ class CodeQualityHelpersTest(unittest.TestCase):
       self.assertIn("bad.rs:4: unsafe block missing // SAFETY:", violations)
       self.assertIn("bad.rs:4: Vec<u8> `old_buf`", violations)
       self.assertNotIn("panic.rs", violations)
+      self.assertNotIn("bad_test.rs", violations)
+
+  def test_rust_compiler_hygiene_scanner_flags_violations(self) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      self.assertEqual(collect_rust_compiler_hygiene_violations(root), [])
+      cg_dir = root / "compiler" / "sapphire-llvm" / "codegen"
+      cg_dir.mkdir(parents=True)
+      (cg_dir / "bad.rs").write_text(
+        "#[allow(clippy::too_many_arguments)]\n"
+        "fn emit(args: &[i32]) -> i32 {\n"
+        "    // args[0] in a comment is fine\n"
+        "    args[0]\n"
+        "}\n",
+        encoding="utf-8",
+      )
+      (cg_dir / "bad_test.rs").write_text(
+        "#[allow(clippy::type_complexity)]\nfn t(args: &[i32]) { _ = args[0]; }\n",
+        encoding="utf-8",
+      )
+      violations = "\n".join(collect_rust_compiler_hygiene_violations(root))
+      self.assertIn("bad.rs:1: banned clippy suppression", violations)
+      self.assertIn("bad.rs:4: unchecked `args[...]` indexing", violations)
+      self.assertNotIn("bad.rs:3", violations)
       self.assertNotIn("bad_test.rs", violations)
 
 

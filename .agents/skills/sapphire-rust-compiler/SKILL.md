@@ -28,7 +28,12 @@ MIR specification.
 * **Typed errors & RAII cleanup**: Use structured error enums implementing
   `Display + std::error::Error` (e.g., `LlvmCodegenError`, `CliError`) instead
   of `Result<_, String>`, and wrap temporary build artifacts in RAII `Drop`
-  guards (e.g., `TempFileGuard`).
+  guards (e.g., `PrivateTempLlGuard`). Access intrinsic operands in
+  `sapphire-llvm/codegen/` via `FunctionCodegen::require_arg` (never unchecked
+  `args[i]`), thread `TargetDataLayout` from `TextLlvmEmitter.target_triple`,
+  and introduce context/callback structs instead of
+  `#[allow(clippy::too_many_arguments | type_complexity)]` (both enforced by
+  `tools/code_quality_test.py`).
 * **Clear naming & "why" comments**: Avoid needlessly short abbreviations
   across fields, parameters, and locals (`codegen` over `cg`, `type_id` over
   `tid`, `return_type` over `ret_ty`; `i` is fine for obvious indices). Use
@@ -65,15 +70,17 @@ MIR specification.
 
 ## 2. Synchronizing Python & Rust MIR Contracts (Stage 1)
 
-Whenever changing MIR schema types, JSON encoding, canonical printing, or
-verifier rules:
+Whenever changing MIR schema types, JSON encoding, canonical printing,
+intrinsics, or verifier rules:
 
 1. Update `docs/mir_design.md` (and bump `MIR_SCHEMA_VERSION` per SemVer rules
    when altering the wire format).
 2. Update `sapphire/mir/{schema,serializer,printer,verifier}.py` and their
-   colocated `*_test.py` files.
-3. Update `compiler/sapphire-mir/{ir.rs,types.rs,printer/,verifier/}`
-   and their colocated `*_test.rs` files.
+   colocated `*_test.py` files, registering every new intrinsic with its
+   inclusive `(min_args, max_args)` arity range in `INTRINSIC_ARITY_RANGES`.
+3. Update `compiler/sapphire-mir/{ir.rs,types.rs,printer/,verifier/}` and their
+   colocated `*_test.rs` files, keeping `KNOWN_INTRINSICS` and
+   `INTRINSIC_ARITIES` in 1:1 parity with `sapphire/mir/schema.py`.
 4. Run `pipenv run python tools/diff_compiler.py` to confirm byte-identical
    canonical MIR dumps between Python and Rust.
 

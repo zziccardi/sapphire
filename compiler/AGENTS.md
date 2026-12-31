@@ -49,9 +49,12 @@ load the `sapphire-red-team` skill
   `NonNull::new` before reading or writing in runtime code and tests.
 * **MIR contract**: Keep Rust `sapphire-mir` IR definitions, SemVer checks
   (`MIR_SCHEMA_VERSION`), JSON serialization, canonical Sapphire-aligned
-  printer, and verifier strictly synchronized with Python's `sapphire/mir/`.
-  When checking return local `_0` or local call destinations on an `Lvalue`,
-  always guard `lvalue.global_id.is_none()` so `@global` ID 0 never aliases `_0`.
+  printer, intrinsic registry (`KNOWN_INTRINSICS` / `INTRINSIC_ARITIES` in
+  `types.rs` mirrored by `INTRINSIC_ARITY_RANGES` in `sapphire/mir/schema.py`),
+  and verifier strictly synchronized with Python's `sapphire/mir/`. When
+  checking return local `_0` or local call destinations on an `Lvalue`, always
+  guard `lvalue.global_id.is_none()` (or `Lvalue::as_local()`) so `@global` ID
+  0 never aliases `_0`.
 
 ## 2. Rust Code Quality & Style Standards
 
@@ -66,7 +69,13 @@ load the `sapphire-red-team` skill
   applicable, and `clippy::similar_names`): prefer `write!`/`writeln!` over
   `push_str(&format!(...))`, `assert_eq!` over `assert!(x.is_empty())`, struct
   update syntax `..Default::default()`, `Option::map_or_default`, and backticks
-  around technical identifiers (`SemVer`, `CoW`) in rustdoc.
+  around technical identifiers (`SemVer`, `CoW`) in rustdoc. Prefer small
+  context or callback structs over `#[allow(clippy::too_many_arguments)]` or
+  `#[allow(clippy::type_complexity)]` (both are banned in non-test `compiler/`
+  code by `tools/code_quality_test.py`). In `sapphire-llvm/codegen/`, always
+  access intrinsic operands via `FunctionCodegen::require_arg` (never unchecked
+  `args[i]`) and thread `TargetDataLayout` from `TextLlvmEmitter.target_triple`
+  into layout/descriptor queries rather than hardcoding `lp64()`.
 * **No accidental Rust carryovers in Sapphire MIR**: Use Sapphire's own
   terminology (`Void`, `Lvalue`, `Projection`, `MultiReturn`, `TraitUnion`,
   `StartLocal`/`EndLocal`, `NoOp`, `Switch`, `borrow var`, `test func`,
