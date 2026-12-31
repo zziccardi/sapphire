@@ -68,13 +68,16 @@
   and flex children (`min-w-0 max-w-full`) to prevent mobile overflow, and
   provide `Escape` to leave Tab-indenting editors.
 - **Client controllers & inline scripts**: Extract stateful browser logic (such
-  as search, blog tag filtering, and playground orchestration) out of
+  as search, blog tag filtering, ARIA tab groups via
+  `src/lib/tabs_controller.ts`, and playground orchestration) out of
   `<script is:inline>` into unit-tested TypeScript modules under
   `src/lib/*_controller.ts` reusing shared `escapeHtml`/`sanitizeUrl` helpers
-  from `src/lib/url.ts` (never duplicate inline sanitizers). For simple
-  `<script is:inline>` blocks, remember Astro checks them as plain
-  JavaScript—never use TypeScript type annotations (`let x: T`) or `as`
-  assertions inside them (`astro check` fails with `ts(8010)` / `ts(8016)`).
+  from `src/lib/url.ts` (never duplicate inline sanitizers). Keep homepage
+  showcase snippets in `src/data/homepage_snippets.ts` rather than Astro
+  frontmatter. For simple `<script is:inline>` blocks, remember Astro checks
+  them as plain JavaScript—never use TypeScript type annotations (`let x: T`)
+  or `as` assertions inside them (`astro check` fails with `ts(8010)` /
+  `ts(8016)`).
 - **Markdown & security**: Always pass a replacement callback (`() => html`) to
   `String.prototype.replace` when inserting highlighted code blocks so `$`
   patterns (`$$`, `$&`, `$'`) are never interpreted. Escape `&` (`&amp;`)
@@ -83,21 +86,25 @@
   and HTML attributes, never strip HTML tags with a single-pass regex like
   `.replace(/<[^>]+>/g, '')` (triggers CodeQL
   `js/incomplete-multi-character-sanitization`—reuse `stripHtmlTags` from
-  `src/lib/markdown.ts`), keep registered fenced code languages aligned across
-  `src/lib/highlight.ts`, `src/lib/markdown.ts`, `src/data/docs.test.ts`, and
-  `src/data/blog.test.ts` with `docs/*.md` and `docs/blog/*.md` fences, guard
-  async UI queries (e.g. Pagefind search) with a monotonic request ID to drop
-  stale responses, and ensure `src/data/docs.test.ts`, `src/data/blog.test.ts`,
-  and `src/data/examples.test.ts` fail loudly on unknown internal routes,
-  missing anchors, or invalid `?sample=` slugs.
+  `src/lib/markdown.ts`). `DOC_LINK_MAP` is derived automatically from
+  `DOC_PAGES` + `COMPARISON_PAGES` and `SUPPORTED_LANGS` is derived from
+  `src/lib/highlight.ts`'s `REGISTERED_LANGS`/`LANG_ALIASES` (keep
+  `src/data/docs.test.ts` and `src/data/blog.test.ts` aligned with `docs/*.md`
+  and `docs/blog/*.md` fences), guard async UI queries (e.g. Pagefind search)
+  with a monotonic request ID to drop stale responses, and ensure
+  `src/data/docs.test.ts`, `src/data/blog.test.ts`, and
+  `src/data/examples.test.ts` fail loudly on unknown internal routes, missing
+  anchors, or invalid `?sample=` slugs.
   Pin external CDN scripts (`mermaid` in `src/components/MermaidScript.astro`,
   Pyodide in `public/playground-worker.js`) to exact versions with SHA-384 SRI
-  verification, and keep `playground-worker.js`'s `micropip.install(...)`
+  verification, keep `public/playground-worker.js` type-checked with
+  `// @ts-check`, and keep `playground-worker.js`'s `micropip.install(...)`
   requirement aligned with `pyproject.toml`.
-- **Verification**: Run `npm test` and `npm run build` in `web/` after changes
-  (`predev`/`prebuild` runs `scripts/bundle-compiler.mjs` to generate gitignored
-  `public/sapphire-compiler.json` for the Pyodide playground). Keep all
-  hardcoded `.sp` snippets (`src/pages/index.astro`), blog post Sapphire blocks
+- **Verification**: Run `npm run lint` (Biome), `npm test`, and `npm run build`
+  in `web/` after changes (`predev`/`prebuild` runs `scripts/bundle-compiler.mjs`
+  to generate gitignored `public/sapphire-compiler.json` for the Pyodide
+  playground). Keep all hardcoded `.sp` snippets
+  (`src/data/homepage_snippets.ts`), blog post Sapphire blocks
   (`docs/blog/*.md`), and generated Lua previews (`src/data/examples.ts`)
   covered by `sapphire/code_gen/web_snippets_test.py`, and verify Pyodide
   worker behavior against the real `bundle-compiler.mjs` bundle (compile

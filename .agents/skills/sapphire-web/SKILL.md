@@ -19,10 +19,12 @@ Pyodide playground in `web/`. See also `web/AGENTS.md` and `docs/AGENTS.md`.
   `web/src/lib/url.ts`.
 * **Single source of truth**: Docs come from `../docs/` (`src/data/docs.ts`),
   blog posts from `../docs/blog/<slug>.md` (`src/data/blog.ts`,
-  `src/lib/frontmatter.ts`, `src/pages/blog/rss.xml.ts`), and examples from
-  `../samples/` (`src/data/examples.ts`). When adding a doc page, update both
-  `DOC_LINK_MAP` in `web/src/lib/markdown.ts` and `DOC_PAGES` in
-  `web/src/data/docs.ts`.
+  `src/lib/frontmatter.ts`, `src/pages/blog/rss.xml.ts`), examples from
+  `../samples/` (`src/data/examples.ts`), and homepage showcase snippets from
+  `web/src/data/homepage_snippets.ts`. `DOC_LINK_MAP` in
+  `web/src/lib/markdown.ts` is derived automatically from `DOC_PAGES` and
+  `COMPARISON_PAGES`, and `SUPPORTED_LANGS` is derived from
+  `web/src/lib/highlight.ts` (`REGISTERED_LANGS` + `LANG_ALIASES`).
 * **Pyodide compiler bundle**: `predev` and `prebuild` run
   `web/scripts/bundle-compiler.mjs` to generate gitignored
   `web/public/sapphire-compiler.json` from all non-test `.py`, `.sp`, and
@@ -33,7 +35,8 @@ Pyodide playground in `web/`. See also `web/AGENTS.md` and `docs/AGENTS.md`.
 * **Astro whitespace**: Use explicit `{' '}` between inline text and adjacent
   tags (`<span>`, `<code>`) across newlines so Astro does not collapse spaces.
 * **Client controllers and inline scripts**: Extract stateful browser logic
-  (search, blog tag filtering, playground) out of `<script is:inline>` into
+  (search, blog tag filtering, ARIA tab groups via
+  `web/src/lib/tabs_controller.ts`, playground) out of `<script is:inline>` into
   unit-tested TypeScript controllers under `web/src/lib/*_controller.ts`,
   reusing `escapeHtml` and `sanitizeUrl` from `web/src/lib/url.ts` rather than
   duplicating inline sanitizers. Model browser DOM elements with minimal
@@ -54,34 +57,36 @@ Pyodide playground in `web/`. See also `web/AGENTS.md` and `docs/AGENTS.md`.
     Pagefind `item.excerpt` HTML (preserving only `<mark>` tags); never strip
     HTML tags with a single-pass regex like `.replace(/<[^>]+>/g, '')` (reuse
     `stripHtmlTags` from `web/src/lib/markdown.ts`).
-  * Keep registered fenced code languages aligned across
-    `web/src/lib/highlight.ts`, `web/src/lib/markdown.ts`,
-    `web/src/data/docs.test.ts`, and `web/src/data/blog.test.ts` with
-    `docs/*.md` and `docs/blog/*.md` fences, guard async UI queries (e.g.,
-    Pagefind search) with a monotonic request ID to drop stale responses, and
-    ensure `web/src/data/docs.test.ts`, `web/src/data/blog.test.ts`, and
+  * Keep registered fenced code languages in `web/src/lib/highlight.ts` aligned
+    with `web/src/data/docs.test.ts`, `web/src/data/blog.test.ts`, `docs/*.md`,
+    and `docs/blog/*.md` fences, guard async UI queries (e.g., Pagefind search)
+    with a monotonic request ID to drop stale responses, and ensure
+    `web/src/data/docs.test.ts`, `web/src/data/blog.test.ts`, and
     `web/src/data/examples.test.ts` fail loudly on unknown internal routes,
     missing anchors, or invalid `?sample=` slugs.
   * Keep external CDN assets (`mermaid` in
     `web/src/components/MermaidScript.astro`, Pyodide in
     `web/public/playground-worker.js`) version-pinned with SHA-384 SRI
-    verification, and keep `playground-worker.js`'s `micropip.install(...)`
-    specifier aligned with `pyproject.toml`.
+    verification, keep `playground-worker.js` annotated with `// @ts-check`,
+    and keep `playground-worker.js`'s `micropip.install(...)` specifier aligned
+    with `pyproject.toml`.
 * **Shared UI helpers**:
   * Render inline code entities in summary/catalog cards with `splitInlineCode`
     and strip backticks for `<meta name="description">` with `stripInlineCode`
     from `web/src/data/docs.ts` (avoid `set:html` for card copy).
   * Keep playground live highlighting (`web/src/lib/sapphire_highlight.ts`)
     aligned with `grammar/Sapphire.g4` and
-    `tools/vscode-extension/syntaxes/sapphire.tmLanguage.json`, and keep
-    platform-aware shortcuts (`web/src/lib/playground_shortcuts.ts`) bound at
-    the document level.
+    `tools/vscode-extension/syntaxes/sapphire.tmLanguage.json` (enforced by
+    exact set equality in `generate_grammar_test.py`), and keep platform-aware
+    shortcuts (`web/src/lib/playground_shortcuts.ts`) bound at the document
+    level.
 
 ## 3. Verification
 
 Run from `web/` (or via `pipenv run check-all` from the repo root):
 
 ```bash
+npm run lint
 npm test
 npm run build
 ```
@@ -92,10 +97,11 @@ which leaves `process.cwd()` at the repo root and creates a stray root
 `node_modules/.vite/` directory). Resolve fixture paths in `web/` tests
 relative to `__dirname` rather than `process.cwd()`.
 
-Verify all hardcoded Sapphire snippets (`web/src/pages/index.astro`), generated
-Lua previews (`web/src/data/examples.ts`), and Pyodide worker execution against
-the real `bundle-compiler.mjs` bundle (compile errors, Lua warnings,
-`SystemExit`, runtime tracebacks, and all `runnableInPlayground` samples):
+Verify all hardcoded Sapphire snippets (`web/src/data/homepage_snippets.ts`),
+generated Lua previews (`web/src/data/examples.ts`), and Pyodide worker
+execution against the real `bundle-compiler.mjs` bundle (compile errors, Lua
+warnings, `SystemExit`, runtime tracebacks, and all `runnableInPlayground`
+samples):
 
 ```bash
 pipenv run python -m unittest sapphire/code_gen/web_snippets_test.py \
