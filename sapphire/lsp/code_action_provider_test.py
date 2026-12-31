@@ -551,6 +551,54 @@ class TestLSPDiagnosticsAndCodeActions(unittest.TestCase):
         f"Expected {expected_title!r} in {titles} for reworded diag on:\n{src}",
       )
 
+  def test_legacy_fix_data_fallback_without_structured_data(self):
+    """Legacy prose fallback classifies synthetic Diagnostics lacking .data."""
+    from sapphire.common.diagnostics import (
+      ArenaSafeTraitFix,
+      ImmutableFieldFix,
+      ImmutableMethodFix,
+      ImmutableVarFix,
+      MoveCopyFix,
+      NoneTypoFix,
+      ScopedBorrowFix,
+    )
+    from sapphire.lsp.code_action_provider import CodeActionProvider
+
+    infer = CodeActionProvider._infer_legacy_fix_data
+    self.assertEqual(
+      infer("E_UNDEFINED_SYMBOL", "Did you mean 'none'?", "Did you mean 'none'?"),
+      NoneTypoFix(),
+    )
+    self.assertEqual(
+      infer("E_ARENA_ESCAPE", "Cannot impl non-@arena_safe trait 'Draw'.", "Cannot impl non-@arena_safe trait 'Draw'."),
+      ArenaSafeTraitFix(trait_name="Draw"),
+    )
+    self.assertEqual(
+      infer("E_FROZEN_LVALUE", "Frozen; try 'copy a.x' instead.", "Frozen."),
+      ScopedBorrowFix(root_name="a"),
+    )
+    self.assertEqual(
+      infer("E_OWNERSHIP_TRANSFER", "Use 'move h' or 'copy h'.", "Use 'move h' or 'copy h'."),
+      MoveCopyFix(var_name="h", allow_move=True, allow_copy=True, allow_share=False),
+    )
+    self.assertEqual(
+      infer("E_OWNERSHIP_TRANSFER", "Use 's.share()'.", "Use 's.share()'."),
+      MoveCopyFix(var_name="s", allow_move=False, allow_copy=False, allow_share=True),
+    )
+    self.assertEqual(
+      infer("E_IMMUTABLE_ASSIGN", "Cannot mutate inside immutable method.", "Cannot mutate inside immutable method."),
+      ImmutableMethodFix(),
+    )
+    self.assertEqual(
+      infer("E_IMMUTABLE_ASSIGN", "Cannot assign to constant field 'x' of 'Pt'.", "Cannot assign to constant field 'x' of 'Pt'."),
+      ImmutableFieldFix(struct_name="Pt", field_name="x"),
+    )
+    self.assertEqual(
+      infer("E_IMMUTABLE_ASSIGN", "Cannot assign to constant variable 'n'.", "Cannot assign to constant variable 'n'."),
+      ImmutableVarFix(var_name="n"),
+    )
+    self.assertIsNone(infer("E_OTHER", "Unrelated error.", "Unrelated error."))
+
 
 if __name__ == "__main__":
   unittest.main()
