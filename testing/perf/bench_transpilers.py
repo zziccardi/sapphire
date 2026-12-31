@@ -783,7 +783,7 @@ def run_suite(
     )
   native_bin: str | None = None
   if "native" in targets:
-    from tools.diff_compiler import resolve_native_binary
+    from tools.native_runner import resolve_native_binary
 
     native_bin = resolve_native_binary(
       repo_root=REPO_ROOT, profile=native_profile

@@ -21,8 +21,10 @@ import platform
 import sys
 import unittest
 
-from testing.e2e.native_e2e_test import compile_and_run_native_tests
-from tools.diff_compiler import resolve_native_binary
+from tools.native_runner import (
+  compile_and_run_native_tests,
+  resolve_native_binary,
+)
 
 _REPO_ROOT = os.path.abspath(
   os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")

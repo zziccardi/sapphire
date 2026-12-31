@@ -290,7 +290,7 @@ def run_phase_7_parity(
   samples: tuple[SampleParitySpec, ...] = PHASE_7_SAMPLES,
 ) -> tuple[list[str], int]:
   """Executes portable executable samples across Python, Lua, and Native AOT."""
-  from tools.diff_compiler import resolve_native_binary
+  from tools.native_runner import resolve_native_binary
 
   native_bin = Path(
     resolve_native_binary(

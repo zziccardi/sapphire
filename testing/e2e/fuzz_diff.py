@@ -37,11 +37,11 @@ from testing.e2e._fuzz_generators import (  # noqa: E402
   EXTENDED_FEATURE_GENERATORS,
   EXTENDED_PREAMBLE,
 )
-from testing.e2e.native_e2e_test import (  # noqa: E402
+from tools.native_runner import (  # noqa: E402
   build_and_run_mir_json,
+  resolve_native_binary,
   resolve_native_jobs,
 )
-from tools.diff_compiler import resolve_native_binary  # noqa: E402
 
 _PREAMBLE = """
 enum Mode {

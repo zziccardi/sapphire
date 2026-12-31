@@ -10,18 +10,21 @@ and compares every `@test` return value against `EXPECTATIONS`.
 
 from __future__ import annotations
 
-import json
 import os
-import subprocess
 import tempfile
 import unittest
-from collections.abc import Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any
 
-from sapphire.mir import dumps_mir_json, lower_file, lower_source
+from sapphire.mir import dumps_mir_json, lower_file
 from testing.e2e._expectations import EXPECTATIONS
-from tools.diff_compiler import resolve_native_binary
+from tools.native_runner import (
+  build_and_run_mir_json,
+  compile_and_run_native_tests,
+  resolve_e2e_opt_levels,
+  resolve_native_binary,
+  resolve_native_jobs,
+)
 
 _E2E_DIR = os.path.dirname(os.path.abspath(__file__))
 _REPO_ROOT = os.path.abspath(os.path.join(_E2E_DIR, "..", ".."))
@@ -296,145 +299,6 @@ PHASE_6_E2E_FIXTURES: list[tuple[str, set[str] | None]] = [
   ("non_lifted_expr_parity_test.sp", None),
   ("numerics_operators_and_casts_test.sp", None),
 ]
-
-
-def resolve_native_jobs(jobs: int | None = None) -> int:
-  """Resolves parallel worker count for native E2E Clang builds."""
-  if jobs is not None and jobs > 0:
-    return jobs
-  raw = os.environ.get("SAPPHIRE_NATIVE_JOBS", "").strip()
-  if raw.isdigit() and int(raw) > 0:
-    return int(raw)
-  return min(os.cpu_count() or 4, 8)
-
-
-def resolve_e2e_opt_levels() -> tuple[str, ...]:
-  """Resolves Clang opt levels for E2E matrices (`SAPPHIRE_NATIVE_E2E_OPT`)."""
-  raw = os.environ.get("SAPPHIRE_NATIVE_E2E_OPT", "").strip()
-  if not raw:
-    return ("0", "2")
-  if raw in ("0", "2"):
-    return (raw,)
-  raise ValueError(
-    f"Unsupported SAPPHIRE_NATIVE_E2E_OPT={raw!r}; expected '0', '2', or unset"
-  )
-
-
-def build_and_run_mir_json(
-  native_bin: str,
-  mir_json: str,
-  *,
-  opt_level: str = "2",
-  filter_test: str | None = None,
-  env_overrides: Mapping[str, str] | None = None,
-  dump_ll_out: list[str] | None = None,
-) -> dict[str, Any]:
-  """Compiles serialized MIR JSON to a native test binary and runs it."""
-  with tempfile.TemporaryDirectory(prefix="sapphire_native_e2e_") as tmpdir:
-    mir_path = os.path.join(tmpdir, "module.smir.json")
-    bin_path = os.path.join(tmpdir, "test_runner")
-    ll_path = os.path.join(tmpdir, "module.ll")
-    with open(mir_path, "w", encoding="utf-8") as fh:
-      fh.write(mir_json)
-
-    build_cmd = [
-      native_bin,
-      "build",
-      mir_path,
-      "-o",
-      bin_path,
-      "--test",
-      "--opt",
-      opt_level,
-    ]
-    if dump_ll_out is not None:
-      build_cmd.extend(["--emit-ll", ll_path])
-
-    env = None
-    sanitizers_active = bool(os.environ.get("SAPPHIRE_NATIVE_SANITIZERS"))
-    if env_overrides:
-      env = os.environ.copy()
-      env.update(env_overrides)
-      if env.get("SAPPHIRE_NATIVE_SANITIZERS"):
-        sanitizers_active = True
-    if sanitizers_active:
-      if env is None:
-        env = os.environ.copy()
-      env.setdefault("UBSAN_OPTIONS", "halt_on_error=1:print_stacktrace=1")
-
-    build_proc = subprocess.run(
-      build_cmd,
-      capture_output=True,
-      text=True,
-      env=env,
-    )
-    if dump_ll_out is not None and os.path.isfile(ll_path):
-      with open(ll_path, encoding="utf-8") as ll_fh:
-        dump_ll_out.append(ll_fh.read())
-    if build_proc.returncode != 0:
-      raise AssertionError(
-        f"sapphire-native build failed (opt={opt_level}):\n"
-        f"{build_proc.stdout}\n{build_proc.stderr}"
-      )
-
-    cmd = [bin_path]
-    if filter_test is not None:
-      cmd.append(filter_test)
-    # Run inside tmpdir so parallel std_fs tests never collide on relative files.
-    run_proc = subprocess.run(
-      cmd,
-      capture_output=True,
-      text=True,
-      cwd=tmpdir,
-      env=env,
-    )
-    if run_proc.returncode != 0:
-      raise AssertionError(
-        f"Native test binary exited with {run_proc.returncode}:\n"
-        f"{run_proc.stdout}\n{run_proc.stderr}"
-      )
-    if sanitizers_active and any(
-      marker in run_proc.stderr
-      for marker in (
-        "runtime error:",
-        "ERROR: AddressSanitizer",
-        "ERROR: LeakSanitizer",
-        "MemorySanitizer",
-        "UndefinedBehaviorSanitizer",
-      )
-    ):
-      raise AssertionError(
-        f"Sanitizer reported errors during native execution:\n{run_proc.stderr}"
-      )
-    return json.loads(run_proc.stdout)
-
-
-def compile_and_run_native_tests(
-  native_bin: str,
-  *,
-  source_path: str | None = None,
-  source_text: str | None = None,
-  only_functions: set[str] | None = None,
-  opt_level: str = "2",
-  filter_test: str | None = None,
-  env_overrides: Mapping[str, str] | None = None,
-  dump_ll_out: list[str] | None = None,
-) -> dict[str, Any]:
-  """Compiles a `.sp` file or snippet into a native test binary and runs it."""
-  if source_path is not None:
-    program = lower_file(source_path, only_functions=only_functions)
-  elif source_text is not None:
-    program = lower_source(source_text, only_functions=only_functions)
-  else:
-    raise ValueError("Provide either source_path or source_text")
-  return build_and_run_mir_json(
-    native_bin,
-    dumps_mir_json(program),
-    opt_level=opt_level,
-    filter_test=filter_test,
-    env_overrides=env_overrides,
-    dump_ll_out=dump_ll_out,
-  )
 
 
 def _assert_fixtures_match(
@@ -750,28 +614,6 @@ class NativePhase6E2ETest(unittest.TestCase):
 
 
 class NativeRunnerHelpersTest(unittest.TestCase):
-  def test_resolve_native_jobs_respects_arg_and_env(self) -> None:
-    from unittest.mock import patch
-
-    self.assertEqual(resolve_native_jobs(3), 3)
-    with patch.dict(os.environ, {"SAPPHIRE_NATIVE_JOBS": "5"}, clear=False):
-      self.assertEqual(resolve_native_jobs(), 5)
-    with patch.dict(os.environ, {"SAPPHIRE_NATIVE_JOBS": ""}, clear=False):
-      self.assertGreaterEqual(resolve_native_jobs(), 1)
-
-  def test_resolve_e2e_opt_levels_respects_env_and_validates(self) -> None:
-    from unittest.mock import patch
-
-    with patch.dict(os.environ, {"SAPPHIRE_NATIVE_E2E_OPT": ""}, clear=False):
-      self.assertEqual(resolve_e2e_opt_levels(), ("0", "2"))
-    with patch.dict(os.environ, {"SAPPHIRE_NATIVE_E2E_OPT": "0"}, clear=False):
-      self.assertEqual(resolve_e2e_opt_levels(), ("0",))
-    with patch.dict(os.environ, {"SAPPHIRE_NATIVE_E2E_OPT": "2"}, clear=False):
-      self.assertEqual(resolve_e2e_opt_levels(), ("2",))
-    with patch.dict(os.environ, {"SAPPHIRE_NATIVE_E2E_OPT": "3"}, clear=False):
-      with self.assertRaises(ValueError):
-        resolve_e2e_opt_levels()
-
   def test_assert_fixtures_lowers_once_and_runs_isolated_cwd(self) -> None:
     from unittest.mock import patch
 
@@ -801,39 +643,6 @@ class NativeRunnerHelpersTest(unittest.TestCase):
 
     self.assertEqual(lower_calls, ["arithmetic_test.sp"])
     self.assertEqual(sorted(build_opts), ["0", "2"])
-
-  def test_build_and_run_mir_json_passes_cwd_env_and_dump_ll(self) -> None:
-    from unittest.mock import patch
-
-    seen_calls: list[tuple[list[str], str | None, dict[str, str] | None]] = []
-
-    def fake_run(cmd, *, capture_output, text, env=None, cwd=None):
-      seen_calls.append((list(cmd), cwd, env))
-      if "--emit-ll" in cmd:
-        ll_idx = cmd.index("--emit-ll") + 1
-        with open(cmd[ll_idx], "w", encoding="utf-8") as fh:
-          fh.write("; fake llvm ir\n")
-        return subprocess.CompletedProcess(cmd, 0, "", "")
-      return subprocess.CompletedProcess(cmd, 0, '{"t": 1}', "")
-
-    dumped: list[str] = []
-    with patch("testing.e2e.native_e2e_test.subprocess.run", side_effect=fake_run):
-      res = build_and_run_mir_json(
-        "fake-native",
-        "{}",
-        opt_level="2",
-        env_overrides={"SAPPHIRE_NATIVE_SANITIZERS": "address,undefined"},
-        dump_ll_out=dumped,
-      )
-    self.assertEqual(res, {"t": 1})
-    self.assertEqual(dumped, ["; fake llvm ir\n"])
-    self.assertEqual(len(seen_calls), 2)
-    build_env = seen_calls[0][2]
-    assert build_env is not None
-    self.assertEqual(
-      build_env["SAPPHIRE_NATIVE_SANITIZERS"], "address,undefined"
-    )
-    self.assertIsNotNone(seen_calls[1][1])
 
 
 if __name__ == "__main__":

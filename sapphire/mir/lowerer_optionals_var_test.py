@@ -14,7 +14,7 @@ from sapphire.mir import (
   print_mir,
   verify_mir,
 )
-from tools.diff_compiler import resolve_native_binary
+from tools.native_runner import resolve_native_binary
 
 _REPO_ROOT = os.path.abspath(
   os.path.join(os.path.dirname(__file__), "..", "..")

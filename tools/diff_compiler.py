@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import argparse
 import difflib
-import os
 import subprocess
 import sys
 import tempfile
@@ -72,8 +71,13 @@ from sapphire.mir import (  # noqa: E402
   print_mir,
   verify_mir,
 )
-from sapphire.mir.serializer_test import (  # noqa: E402
+from sapphire.mir.test_fixtures import (  # noqa: E402
   build_comprehensive_program,
+)
+from tools.native_runner import (  # noqa: E402
+  build_and_run_mir_json,
+  resolve_native_binary,
+  resolve_native_jobs,
 )
 
 
@@ -320,47 +324,6 @@ def build_phase_0_fixtures() -> list[ParityFixture]:
       expect_valid=False,
     ),
   ]
-
-
-def resolve_native_binary(
-  *,
-  repo_root: str = _REPO_ROOT,
-  binary_override: str | None = None,
-  profile: Literal["debug", "release"] = "debug",
-) -> str:
-  """Builds (if needed) and returns the path to the `sapphire-native` binary."""
-  if binary_override:
-    return binary_override
-  env_override = os.environ.get("SAPPHIRE_NATIVE_BIN", "").strip()
-  if env_override:
-    return env_override
-  root_path = Path(repo_root)
-  manifest = str(root_path / "compiler" / "Cargo.toml")
-  cmd = [
-    "cargo",
-    "build",
-    "--manifest-path",
-    manifest,
-    "-p",
-    "sapphire-native",
-    "-p",
-    "sapphire-runtime",
-  ]
-  if profile == "release":
-    cmd.append("--release")
-  proc = subprocess.run(
-    cmd,
-    cwd=repo_root,
-    capture_output=True,
-    text=True,
-  )
-  if proc.returncode != 0:
-    raise RuntimeError(
-      f"Failed to build sapphire-native ({profile}):\n"
-      f"{proc.stdout}\n{proc.stderr}"
-    )
-  exe_name = "sapphire-native.exe" if os.name == "nt" else "sapphire-native"
-  return str(root_path / "compiler" / "target" / profile / exe_name)
 
 
 def _run_native(
@@ -669,11 +632,6 @@ def _run_native_e2e_parity(
   dump_ll: bool = False,
 ) -> tuple[list[str], int]:
   """Runs native E2E `.sp` fixtures in parallel against EXPECTATIONS."""
-  from testing.e2e.native_e2e_test import (
-    build_and_run_mir_json,
-    resolve_native_jobs,
-  )
-
   native_bin = resolve_native_binary(
     repo_root=repo_root,
     binary_override=binary_override,

@@ -133,8 +133,9 @@ class DiffCompilerPhase0Test(unittest.TestCase):
       patch.object(
         diff_compiler, "resolve_native_binary", return_value="fake-bin"
       ),
-      patch(
-        "testing.e2e.native_e2e_test.build_and_run_mir_json",
+      patch.object(
+        diff_compiler,
+        "build_and_run_mir_json",
         side_effect=fake_build,
       ),
     ):
@@ -151,32 +152,6 @@ class DiffCompilerPhase0Test(unittest.TestCase):
     self.assertIn("; ir opt=0", failures[0])
     self.assertIn("(-O2): boom at -O2", failures[1])
     self.assertIn("; ir opt=2", failures[1])
-
-  def test_resolve_native_binary_profile_and_env_override(self) -> None:
-    import os
-    import subprocess
-    from unittest.mock import patch
-
-    with patch.dict(
-      os.environ, {"SAPPHIRE_NATIVE_BIN": "/custom/sapphire-native"}
-    ):
-      self.assertEqual(
-        diff_compiler.resolve_native_binary(), "/custom/sapphire-native"
-      )
-
-    seen_cmd: list[str] = []
-
-    def fake_run(cmd, *, cwd, capture_output, text):
-      seen_cmd.extend(cmd)
-      return subprocess.CompletedProcess(cmd, 0, "", "")
-
-    with (
-      patch.dict(os.environ, {"SAPPHIRE_NATIVE_BIN": ""}, clear=False),
-      patch.object(diff_compiler.subprocess, "run", side_effect=fake_run),
-    ):
-      path = diff_compiler.resolve_native_binary(profile="release")
-    self.assertIn("--release", seen_cmd)
-    self.assertTrue(path.endswith("/compiler/target/release/sapphire-native"))
 
   def test_check_fixture_result_and_lowering_error_paths(self) -> None:
     import tempfile

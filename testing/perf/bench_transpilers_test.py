@@ -270,11 +270,11 @@ class TestBenchTranspilersMarkdown(unittest.TestCase):
       )
 
   def test_native_profile_forwarding_to_resolve_native_binary(self):
-    from tools import diff_compiler
+    from tools import native_runner
 
     with (
       patch.object(
-        diff_compiler, "resolve_native_binary", return_value="/fake/native"
+        native_runner, "resolve_native_binary", return_value="/fake/native"
       ) as mock_resolve,
       patch(
         "testing.perf.native_bench.run_native_bench",
