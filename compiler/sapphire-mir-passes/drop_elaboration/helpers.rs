@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use sapphire_mir::{
-    BasicBlock, BlockId, Callee, GlobalId, LocalId, Lvalue, MirFunction, MirProgram, MirType,
-    Operand, Projection, Rvalue, Terminator, TypeDefKind, TypeId,
+    BasicBlock, Callee, GlobalId, LocalId, Lvalue, MirFunction, MirProgram, MirType, Operand,
+    Projection, Rvalue, Terminator, TypeDefKind, TypeId,
 };
 
 /// Read-only view of program type/global tables during per-function analysis.
@@ -72,43 +72,7 @@ impl TypeLookup<'_> {
     }
 
     fn step_projection(&self, current: TypeId, projection: &Projection) -> Option<TypeId> {
-        let mir_type = self.types.get(current as usize)?;
-        match (mir_type, projection) {
-            (
-                MirType::Borrow { inner, .. }
-                | MirType::Ref { inner }
-                | MirType::SharedRef { inner },
-                Projection::Deref,
-            )
-            | (MirType::Optional { inner }, Projection::UnwrapOptional) => Some(*inner),
-            (
-                MirType::Struct { def_id } | MirType::Proto { def_id },
-                Projection::Field { index },
-            ) => {
-                let def = self.type_defs.get(*def_id as usize)?;
-                match &def.kind {
-                    TypeDefKind::Struct { fields, .. } | TypeDefKind::Proto { fields, .. } => {
-                        fields.get(*index as usize).map(|field| field.type_id)
-                    }
-                    _ => None,
-                }
-            }
-            (MirType::MultiReturn { types }, Projection::Field { index }) => {
-                types.get(*index as usize).copied()
-            }
-            (
-                MirType::Array { elem } | MirType::FixedArray { elem, .. },
-                Projection::Index { .. },
-            ) => Some(*elem),
-            (MirType::TraitUnion { def_id }, Projection::TraitVariant { index }) => {
-                let target_mir = self.resolve_trait_variant_mir(*def_id, *index)?;
-                self.types
-                    .iter()
-                    .position(|t| *t == target_mir)
-                    .and_then(|idx| u32::try_from(idx).ok())
-            }
-            _ => None,
-        }
+        crate::util::step_projection_type(self.types, self.type_defs, current, projection)
     }
 
     fn step_projection_mir(&self, current: &MirType, projection: &Projection) -> Option<MirType> {
@@ -144,22 +108,9 @@ impl TypeLookup<'_> {
                 Projection::Index { .. },
             ) => self.types.get(*elem as usize).cloned(),
             (MirType::TraitUnion { def_id }, Projection::TraitVariant { index }) => {
-                self.resolve_trait_variant_mir(*def_id, *index)
+                crate::util::resolve_trait_variant_mir(self.type_defs, *def_id, *index)
             }
             _ => None,
-        }
-    }
-
-    fn resolve_trait_variant_mir(&self, trait_def_id: u32, index: u32) -> Option<MirType> {
-        let def = self.type_defs.get(trait_def_id as usize)?;
-        let TypeDefKind::Trait { implementors, .. } = &def.kind else {
-            return None;
-        };
-        let &impl_id = implementors.get(index as usize)?;
-        let impl_def = self.type_defs.get(impl_id as usize)?;
-        match impl_def.kind {
-            TypeDefKind::Proto { .. } => Some(MirType::Proto { def_id: impl_id }),
-            _ => Some(MirType::Struct { def_id: impl_id }),
         }
     }
 
@@ -210,6 +161,42 @@ pub(super) struct SlotLayout {
     pub(super) init_global_slots: HashMap<GlobalId, usize>,
 }
 
+/// Registers virtual dataflow slots for drop-bearing fields initialized inside
+/// a struct `__init__` constructor (where `_1` is `borrow var Self`).
+fn collect_init_field_slots(
+    func: &MirFunction,
+    ctx: &TypeLookup<'_>,
+    init_field_slots: &mut HashMap<u32, usize>,
+    next_slot: &mut usize,
+) {
+    if !func.name.ends_with(".__init__") {
+        return;
+    }
+    let Some(self_local) = func.locals.get(1) else {
+        return;
+    };
+    let Some(MirType::Borrow { inner, .. }) = ctx.types.get(self_local.type_id as usize) else {
+        return;
+    };
+    let Some(MirType::Struct { def_id }) = ctx.types.get(*inner as usize) else {
+        return;
+    };
+    let Some(def) = ctx.type_defs.get(*def_id as usize) else {
+        return;
+    };
+    let TypeDefKind::Struct { fields, .. } = &def.kind else {
+        return;
+    };
+    for (idx, field) in fields.iter().enumerate() {
+        if ctx.type_needs_drop(field.type_id) {
+            if let Ok(field_idx) = u32::try_from(idx) {
+                init_field_slots.insert(field_idx, *next_slot);
+                *next_slot += 1;
+            }
+        }
+    }
+}
+
 impl SlotLayout {
     pub(super) fn build(func: &MirFunction, ctx: &TypeLookup<'_>, is_init_globals: bool) -> Self {
         let tracked_locals: Vec<bool> = func
@@ -225,28 +212,7 @@ impl SlotLayout {
         let mut init_field_slots = HashMap::new();
         let mut init_global_slots = HashMap::new();
 
-        if func.name.ends_with(".__init__") {
-            if let Some(self_local) = func.locals.get(1) {
-                if let Some(MirType::Borrow { inner, .. }) =
-                    ctx.types.get(self_local.type_id as usize)
-                {
-                    if let Some(MirType::Struct { def_id }) = ctx.types.get(*inner as usize) {
-                        if let Some(def) = ctx.type_defs.get(*def_id as usize) {
-                            if let TypeDefKind::Struct { fields, .. } = &def.kind {
-                                for (idx, field) in fields.iter().enumerate() {
-                                    if ctx.type_needs_drop(field.type_id) {
-                                        if let Ok(field_idx) = u32::try_from(idx) {
-                                            init_field_slots.insert(field_idx, next_slot);
-                                            next_slot += 1;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        collect_init_field_slots(func, ctx, &mut init_field_slots, &mut next_slot);
 
         if is_init_globals {
             for global in ctx.globals {
@@ -480,24 +446,6 @@ pub(super) fn collect_moved_terminator(
     }
 }
 
-pub(super) fn terminator_successors(term: &Terminator) -> Vec<BlockId> {
-    match term {
-        Terminator::Goto { target } => vec![*target],
-        Terminator::Switch {
-            targets, otherwise, ..
-        } => {
-            let mut succs: Vec<BlockId> = targets.iter().map(|entry| entry.target).collect();
-            succs.push(*otherwise);
-            succs
-        }
-        Terminator::Call { next_block, .. }
-        | Terminator::Yield {
-            resume: next_block, ..
-        } => vec![*next_block],
-        Terminator::Return | Terminator::Panic { .. } | Terminator::Unreachable => Vec::new(),
-    }
-}
-
 fn lvalue_has_deref(lv: &Lvalue) -> bool {
     lv.projections
         .iter()
@@ -576,7 +524,7 @@ pub(super) fn compute_predecessor_counts(blocks: &[BasicBlock]) -> Vec<usize> {
         counts[0] = 1;
     }
     for block in blocks {
-        for succ in terminator_successors(&block.terminator) {
+        for succ in crate::util::terminator_successors(&block.terminator) {
             if let Some(slot) = counts.get_mut(succ as usize) {
                 *slot += 1;
             }

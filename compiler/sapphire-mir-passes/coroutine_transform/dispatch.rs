@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use sapphire_mir::{
     BasicBlock, BlockId, Callee, FuncId, LocalDecl, Lvalue, MirFunction, MirGlobal, MirSpan,
     MirType, MirTypeDef, MirVerificationError, Operand, Projection, Rvalue, Statement,
-    SwitchTarget, Terminator, TypeDefId, TypeDefKind, TypeId,
+    SwitchTarget, Terminator, TypeDefId, TypeId,
 };
 
 use super::{LoweredCoroutine, LoweredYieldGroup};
@@ -303,51 +303,11 @@ fn step_projection_tid(
     proj: &Projection,
     lookup: &DispatchLookup<'_>,
 ) -> Result<TypeId, MirVerificationError> {
-    match (lookup.types.get(cur_tid as usize), proj) {
-        (
-            Some(
-                MirType::Borrow { inner, .. }
-                | MirType::Ref { inner }
-                | MirType::SharedRef { inner },
-            ),
-            Projection::Deref,
-        )
-        | (Some(MirType::Optional { inner }), Projection::UnwrapOptional) => Ok(*inner),
-        (
-            Some(MirType::Array { elem } | MirType::FixedArray { elem, .. }),
-            Projection::Index { .. },
-        ) => Ok(*elem),
-        (
-            Some(MirType::Struct { def_id } | MirType::Proto { def_id }),
-            Projection::Field { index },
-        ) => {
-            if let Some(def) = lookup.type_defs.get(*def_id as usize) {
-                if let TypeDefKind::Struct { fields, .. } | TypeDefKind::Proto { fields, .. } =
-                    &def.kind
-                {
-                    if let Some(field) = fields.get(*index as usize) {
-                        return Ok(field.type_id);
-                    }
-                }
-            }
-            Err(MirVerificationError {
-                errors: vec![format!(
-                    "coroutine_transform: invalid field index {index} on def {def_id}"
-                )],
-            })
-        }
-        (Some(MirType::MultiReturn { types }), Projection::Field { index }) => types
-            .get(*index as usize)
-            .copied()
-            .ok_or_else(|| MirVerificationError {
-                errors: vec![format!(
-                    "coroutine_transform: invalid MultiReturn field index {index}"
-                )],
-            }),
-        _ => Err(MirVerificationError {
+    crate::util::step_projection_type(lookup.types, lookup.type_defs, cur_tid, proj).ok_or_else(
+        || MirVerificationError {
             errors: vec![format!(
                 "coroutine_transform: unsupported projection {proj:?} on type {cur_tid}"
             )],
-        }),
-    }
+        },
+    )
 }

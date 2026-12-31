@@ -27,6 +27,7 @@ use sapphire_mir::{
     TraitMethodSig, TypeDefId, TypeDefKind, TypeId,
 };
 
+use crate::util::{intern_type, step_projection_type};
 use crate::MirPass;
 
 /// Lowering metadata synthesized for a single closed-world `Trait` definition.
@@ -74,11 +75,11 @@ impl MirPass for TraitLoweringPass {
 
         let plan = build_lowering_plan(program)?;
         rewrite_type_table(program, &plan);
-        let types = program.types.clone();
-        let type_defs = program.type_defs.clone();
-        let globals = program.globals.clone();
+        let types = &program.types;
+        let type_defs = &program.type_defs;
+        let globals = &program.globals;
         for func in &mut program.functions {
-            lower_function(func, &types, &type_defs, &globals, &plan)?;
+            lower_function(func, types, type_defs, globals, &plan)?;
         }
         Ok(())
     }
@@ -115,20 +116,6 @@ fn program_has_trait_constructs(program: &MirProgram) -> bool {
             })
         })
     })
-}
-
-fn intern_type(program: &mut MirProgram, target: MirType) -> TypeId {
-    if let Some((idx, _)) = program
-        .types
-        .iter()
-        .enumerate()
-        .find(|(_, existing)| **existing == target)
-    {
-        return u32::try_from(idx).unwrap_or(0);
-    }
-    let next_id = u32::try_from(program.types.len()).unwrap_or(0);
-    program.types.push(target);
-    next_id
 }
 
 fn lookup_impl_methods(
@@ -395,37 +382,7 @@ fn resolve_lvalue_type_id(
         locals.get(lvalue.local as usize)?.type_id
     };
     for proj in &lvalue.projections {
-        let mir_t = tables.types.get(cur_tid as usize)?;
-        match (proj, mir_t) {
-            (
-                Projection::Deref,
-                MirType::Borrow { inner, .. }
-                | MirType::Ref { inner }
-                | MirType::SharedRef { inner }
-                | MirType::WeakRef { inner },
-            )
-            | (Projection::UnwrapOptional, MirType::Optional { inner })
-            | (
-                Projection::Index { .. },
-                MirType::Array { elem: inner } | MirType::FixedArray { elem: inner, .. },
-            ) => cur_tid = *inner,
-            (
-                Projection::Field { index },
-                MirType::Struct { def_id } | MirType::Proto { def_id },
-            ) => {
-                let def = tables.type_defs.get(*def_id as usize)?;
-                let (TypeDefKind::Struct { fields, .. } | TypeDefKind::Proto { fields, .. }) =
-                    &def.kind
-                else {
-                    return None;
-                };
-                cur_tid = fields.get(*index as usize)?.type_id;
-            }
-            (Projection::Field { index }, MirType::MultiReturn { types }) => {
-                cur_tid = *types.get(*index as usize)?;
-            }
-            _ => return None,
-        }
+        cur_tid = step_projection_type(tables.types, tables.type_defs, cur_tid, proj)?;
     }
     Some(cur_tid)
 }
@@ -623,153 +580,161 @@ fn resolve_trait_receiver_lvalue(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn emit_trait_dispatch_arms(
-    lowered: &LoweredTrait,
-    call: &TraitCallSite,
-    recv_base_lv: &Lvalue,
-    rest_args: &[Operand],
-    receiver_kind: ReceiverKind,
+/// Receiver binding details forwarded into per-implementor dispatch arm emission.
+struct DispatchReceiver<'a> {
+    base_lv: &'a Lvalue,
+    rest_args: &'a [Operand],
+    kind: ReceiverKind,
     is_mut: bool,
-    extra_blocks: &mut Vec<BasicBlock>,
-    next_block_id: &mut u32,
-) -> Vec<SwitchTarget> {
-    let mut targets = Vec::with_capacity(lowered.implementors.len());
-    for (variant_idx, impl_methods) in lowered.impl_methods.iter().enumerate() {
-        let concrete_func_id = impl_methods[call.method_index as usize];
-        let arm_id = *next_block_id;
-        *next_block_id += 1;
+}
 
-        let mut call_args = Vec::with_capacity(rest_args.len() + 1);
-        if receiver_kind != ReceiverKind::Static {
-            let mut variant_lv = recv_base_lv.clone();
-            let field_idx = u32::try_from(variant_idx + 1).unwrap_or(1);
-            variant_lv
-                .projections
-                .push(Projection::Field { index: field_idx });
-            variant_lv.projections.push(Projection::UnwrapOptional);
+/// Function-scoped state threaded through `TraitMethod` terminator lowering.
+struct TraitCallEmitter<'a> {
+    locals: &'a mut Vec<LocalDecl>,
+    tables: &'a ProgramTables<'a>,
+    extra_blocks: &'a mut Vec<BasicBlock>,
+    next_block_id: &'a mut u32,
+    plan: &'a TraitLoweringPlan,
+}
 
-            let self_arg = if is_mut {
-                Operand::BorrowVar { lvalue: variant_lv }
-            } else {
-                Operand::Borrow { lvalue: variant_lv }
-            };
-            call_args.push(self_arg);
-        }
-        call_args.extend(rest_args.iter().cloned());
+impl TraitCallEmitter<'_> {
+    fn emit_trait_dispatch_arms(
+        &mut self,
+        lowered: &LoweredTrait,
+        call: &TraitCallSite,
+        receiver: &DispatchReceiver<'_>,
+    ) -> Vec<SwitchTarget> {
+        let mut targets = Vec::with_capacity(lowered.implementors.len());
+        for (variant_idx, impl_methods) in lowered.impl_methods.iter().enumerate() {
+            let concrete_func_id = impl_methods[call.method_index as usize];
+            let arm_id = *self.next_block_id;
+            *self.next_block_id += 1;
 
-        extra_blocks.push(BasicBlock {
-            id: arm_id,
-            statements: Vec::new(),
-            terminator: Terminator::Call {
-                callee: Callee::Direct {
-                    func_id: concrete_func_id,
+            let mut call_args = Vec::with_capacity(receiver.rest_args.len() + 1);
+            if receiver.kind != ReceiverKind::Static {
+                let mut variant_lv = receiver.base_lv.clone();
+                let field_idx = u32::try_from(variant_idx + 1).unwrap_or(1);
+                variant_lv
+                    .projections
+                    .push(Projection::Field { index: field_idx });
+                variant_lv.projections.push(Projection::UnwrapOptional);
+
+                let self_arg = if receiver.is_mut {
+                    Operand::BorrowVar { lvalue: variant_lv }
+                } else {
+                    Operand::Borrow { lvalue: variant_lv }
+                };
+                call_args.push(self_arg);
+            }
+            call_args.extend(receiver.rest_args.iter().cloned());
+
+            self.extra_blocks.push(BasicBlock {
+                id: arm_id,
+                statements: Vec::new(),
+                terminator: Terminator::Call {
+                    callee: Callee::Direct {
+                        func_id: concrete_func_id,
+                    },
+                    args: call_args,
+                    dest: call.dest.clone(),
+                    next_block: call.next_block,
+                    span: call.span.clone(),
                 },
-                args: call_args,
-                dest: call.dest.clone(),
-                next_block: call.next_block,
+            });
+            targets.push(SwitchTarget {
+                value: i64::try_from(variant_idx).unwrap_or(0),
+                target: arm_id,
+            });
+        }
+        targets
+    }
+
+    fn lower_trait_call_terminator(
+        &mut self,
+        block: &mut BasicBlock,
+        call: &TraitCallSite,
+    ) -> Result<(), MirVerificationError> {
+        let lowered =
+            self.plan
+                .traits
+                .get(&call.trait_def)
+                .ok_or_else(|| MirVerificationError {
+                    errors: vec![format!(
+                        "trait_lowering: unknown trait def {}",
+                        call.trait_def
+                    )],
+                })?;
+        let sig = lowered
+            .method_sigs
+            .get(call.method_index as usize)
+            .ok_or_else(|| MirVerificationError {
+                errors: vec![format!(
+                    "trait_lowering: method_index {} out of bounds for '{}'",
+                    call.method_index, lowered.trait_name
+                )],
+            })?;
+        let Some((recv_op, rest_args)) = call.args.split_first() else {
+            return Err(MirVerificationError {
+                errors: vec![format!(
+                    "trait_lowering: TraitMethod call on '{}' missing receiver argument",
+                    lowered.trait_name
+                )],
+            });
+        };
+
+        if lowered.implementors.is_empty() {
+            block.terminator = Terminator::Panic {
+                message: format!("trait '{}' has no implementors", lowered.trait_name),
+                span: call.span.clone(),
+            };
+            return Ok(());
+        }
+
+        let recv_base_lv = resolve_trait_receiver_lvalue(recv_op, self.locals, self.tables)?;
+        let is_mut = sig.receiver_kind == ReceiverKind::Mutable
+            || matches!(recv_op, Operand::BorrowVar { .. });
+
+        let tag_local = u32::try_from(self.locals.len()).unwrap_or(0);
+        self.locals
+            .push(LocalDecl::temp(tag_local, self.plan.int_type_id));
+        let mut tag_lv = recv_base_lv.clone();
+        tag_lv.projections.push(Projection::Field { index: 0 });
+        block.statements.push(Statement::Assign {
+            lvalue: Lvalue::local(tag_local),
+            rvalue: Rvalue::Use {
+                operand: Operand::Copy { lvalue: tag_lv },
+            },
+            span: call.span.clone(),
+        });
+
+        let receiver = DispatchReceiver {
+            base_lv: &recv_base_lv,
+            rest_args,
+            kind: sig.receiver_kind,
+            is_mut,
+        };
+        let targets = self.emit_trait_dispatch_arms(lowered, call, &receiver);
+
+        let otherwise_id = *self.next_block_id;
+        *self.next_block_id += 1;
+        self.extra_blocks.push(BasicBlock {
+            id: otherwise_id,
+            statements: Vec::new(),
+            terminator: Terminator::Panic {
+                message: format!("invalid trait union tag for '{}'", lowered.trait_name),
                 span: call.span.clone(),
             },
         });
-        targets.push(SwitchTarget {
-            value: i64::try_from(variant_idx).unwrap_or(0),
-            target: arm_id,
-        });
-    }
-    targets
-}
 
-#[allow(clippy::too_many_arguments)]
-fn lower_trait_call_terminator(
-    block: &mut BasicBlock,
-    call: &TraitCallSite,
-    locals: &mut Vec<LocalDecl>,
-    tables: &ProgramTables<'_>,
-    extra_blocks: &mut Vec<BasicBlock>,
-    next_block_id: &mut u32,
-    plan: &TraitLoweringPlan,
-) -> Result<(), MirVerificationError> {
-    let lowered = plan
-        .traits
-        .get(&call.trait_def)
-        .ok_or_else(|| MirVerificationError {
-            errors: vec![format!(
-                "trait_lowering: unknown trait def {}",
-                call.trait_def
-            )],
-        })?;
-    let sig = lowered
-        .method_sigs
-        .get(call.method_index as usize)
-        .ok_or_else(|| MirVerificationError {
-            errors: vec![format!(
-                "trait_lowering: method_index {} out of bounds for '{}'",
-                call.method_index, lowered.trait_name
-            )],
-        })?;
-    let Some((recv_op, rest_args)) = call.args.split_first() else {
-        return Err(MirVerificationError {
-            errors: vec![format!(
-                "trait_lowering: TraitMethod call on '{}' missing receiver argument",
-                lowered.trait_name
-            )],
-        });
-    };
-
-    if lowered.implementors.is_empty() {
-        block.terminator = Terminator::Panic {
-            message: format!("trait '{}' has no implementors", lowered.trait_name),
-            span: call.span.clone(),
+        block.terminator = Terminator::Switch {
+            value: Operand::Copy {
+                lvalue: Lvalue::local(tag_local),
+            },
+            targets,
+            otherwise: otherwise_id,
         };
-        return Ok(());
+        Ok(())
     }
-
-    let recv_base_lv = resolve_trait_receiver_lvalue(recv_op, locals, tables)?;
-    let is_mut =
-        sig.receiver_kind == ReceiverKind::Mutable || matches!(recv_op, Operand::BorrowVar { .. });
-
-    let tag_local = u32::try_from(locals.len()).unwrap_or(0);
-    locals.push(LocalDecl::temp(tag_local, plan.int_type_id));
-    let mut tag_lv = recv_base_lv.clone();
-    tag_lv.projections.push(Projection::Field { index: 0 });
-    block.statements.push(Statement::Assign {
-        lvalue: Lvalue::local(tag_local),
-        rvalue: Rvalue::Use {
-            operand: Operand::Copy { lvalue: tag_lv },
-        },
-        span: call.span.clone(),
-    });
-
-    let targets = emit_trait_dispatch_arms(
-        lowered,
-        call,
-        &recv_base_lv,
-        rest_args,
-        sig.receiver_kind,
-        is_mut,
-        extra_blocks,
-        next_block_id,
-    );
-
-    let otherwise_id = *next_block_id;
-    *next_block_id += 1;
-    extra_blocks.push(BasicBlock {
-        id: otherwise_id,
-        statements: Vec::new(),
-        terminator: Terminator::Panic {
-            message: format!("invalid trait union tag for '{}'", lowered.trait_name),
-            span: call.span.clone(),
-        },
-    });
-
-    block.terminator = Terminator::Switch {
-        value: Operand::Copy {
-            lvalue: Lvalue::local(tag_local),
-        },
-        targets,
-        otherwise: otherwise_id,
-    };
-    Ok(())
 }
 
 fn rewrite_terminator_projections(terminator: &mut Terminator) {
@@ -848,15 +813,14 @@ fn lower_function(
                 next_block,
                 span,
             };
-            lower_trait_call_terminator(
-                block,
-                &call_site,
-                &mut func.locals,
-                &tables,
-                &mut extra_blocks,
-                &mut next_block_id,
+            let mut emitter = TraitCallEmitter {
+                locals: &mut func.locals,
+                tables: &tables,
+                extra_blocks: &mut extra_blocks,
+                next_block_id: &mut next_block_id,
                 plan,
-            )?;
+            };
+            emitter.lower_trait_call_terminator(block, &call_site)?;
         }
     }
 
