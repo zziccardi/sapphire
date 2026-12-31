@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from sapphire.mir.schema import (
+  INTRINSIC_ARITY_RANGES,
   AggregateRvalue,
   ArenaRegisterStmt,
   ArenaType,
@@ -47,6 +48,7 @@ from sapphire.mir.schema import (
   IndexProj,
   IndirectCallee,
   IntConst,
+  IntrinsicCallee,
   IntType,
   Lvalue,
   MakeClosureRvalue,
@@ -527,6 +529,37 @@ class _MirStrictChecksMixin:
       self._verify_direct_call_types(callee.func_id, arg_types, dest_t, ctx)
     elif isinstance(callee, TraitMethodCallee):
       self._verify_trait_call_types(callee, arg_types, dest_t, ctx)
+    elif isinstance(callee, IntrinsicCallee):
+      self._verify_intrinsic_call_arity(callee.name, len(arg_types), ctx)
+
+  def _verify_intrinsic_call_arity(
+    self, name: str, arg_count: int, ctx: str
+  ) -> None:
+    bounds = INTRINSIC_ARITY_RANGES.get(name)
+    if bounds is None:
+      return
+    min_args, max_args = bounds
+    if arg_count < min_args or (max_args is not None and arg_count > max_args):
+      if max_args == min_args:
+        self._err(
+          f"{ctx}: Intrinsic {name!r} expects {min_args} arg(s), "
+          f"got {arg_count}"
+        )
+      elif max_args is None:
+        self._err(
+          f"{ctx}: Intrinsic {name!r} expects at least {min_args} arg(s), "
+          f"got {arg_count}"
+        )
+      else:
+        self._err(
+          f"{ctx}: Intrinsic {name!r} expects {min_args}..={max_args} args, "
+          f"got {arg_count}"
+        )
+    elif name == "Map.init" and arg_count % 2 != 0:
+      self._err(
+        f"{ctx}: Intrinsic 'Map.init' expects an even number of key/value "
+        f"args, got {arg_count}"
+      )
 
   def _verify_direct_call_types(
     self,

@@ -39,14 +39,14 @@ const fn is_none_const_target(typ: &MirType) -> bool {
     )
 }
 
-impl MirVerifier<'_> {
-    pub(super) fn type_at(&self, tid: TypeId) -> Option<&MirType> {
-        self.program.types.get(tid as usize)
+impl<'a> MirVerifier<'a> {
+    pub(super) fn type_at(&self, type_id: TypeId) -> Option<&'a MirType> {
+        self.program.types.get(type_id as usize)
     }
 
     fn is_string_backed_enum(&self, def_id: TypeDefId) -> bool {
         matches!(
-            self.type_defs.get(&def_id).map(|td| &td.kind),
+            self.type_defs.get(&def_id).map(|type_def| &type_def.kind),
             Some(TypeDefKind::Enum {
                 is_string_backed: true,
                 ..
@@ -54,9 +54,11 @@ impl MirVerifier<'_> {
         )
     }
 
-    fn tids_match(&self, a: TypeId, b: TypeId, depth: usize) -> bool {
-        match (self.type_at(a), self.type_at(b)) {
-            (Some(at), Some(bt)) => self.mir_types_match(at, bt, depth + 1),
+    fn type_ids_match(&self, actual_id: TypeId, expected_id: TypeId, depth: usize) -> bool {
+        match (self.type_at(actual_id), self.type_at(expected_id)) {
+            (Some(actual_type), Some(expected_type)) => {
+                self.mir_types_match(actual_type, expected_type, depth + 1)
+            }
             _ => false,
         }
     }
@@ -66,17 +68,17 @@ impl MirVerifier<'_> {
             ResolvedType::Concrete(mir) => self.mir_types_match(mir, expected, 0),
             ResolvedType::Borrowed { inner, mutable } => {
                 let MirType::Borrow {
-                    inner: exp_inner,
-                    mutable: exp_mut,
+                    inner: expected_inner,
+                    mutable: expected_mut,
                 } = expected
                 else {
                     return false;
                 };
-                if *exp_mut && !*mutable {
+                if *expected_mut && !*mutable {
                     return false;
                 }
-                self.type_at(*exp_inner)
-                    .is_some_and(|exp_t| self.mir_types_match(inner, exp_t, 1))
+                self.type_at(*expected_inner)
+                    .is_some_and(|expected_type| self.mir_types_match(inner, expected_type, 1))
             }
         }
     }
@@ -87,20 +89,25 @@ impl MirVerifier<'_> {
         expected: &MirType,
         depth: usize,
     ) -> bool {
+        // Bound recursion on malformed cyclic type tables (which `verify_types`
+        // reports separately) so type comparison never stack-overflows.
         if depth > 64 {
             return true;
         }
         match (actual, expected) {
             (
                 MirType::Borrow {
-                    inner: ai,
-                    mutable: am,
+                    inner: actual_inner,
+                    mutable: actual_mut,
                 },
                 MirType::Borrow {
-                    inner: ei,
-                    mutable: em,
+                    inner: expected_inner,
+                    mutable: expected_mut,
                 },
-            ) => (!*em || *am) && self.tids_match(*ai, *ei, depth),
+            ) => {
+                (!*expected_mut || *actual_mut)
+                    && self.type_ids_match(*actual_inner, *expected_inner, depth)
+            }
             (MirType::Int, MirType::Int)
             | (MirType::Float, MirType::Float)
             | (MirType::Bool, MirType::Bool)
@@ -121,7 +128,7 @@ impl MirVerifier<'_> {
             | (
                 MirType::Coroutine { yield_type: a, .. },
                 MirType::Coroutine { yield_type: e, .. },
-            ) => self.tids_match(*a, *e, depth),
+            ) => self.type_ids_match(*a, *e, depth),
             (
                 MirType::FixedArray {
                     elem: ae,
@@ -131,15 +138,15 @@ impl MirVerifier<'_> {
                     elem: ee,
                     length: el,
                 },
-            ) => al == el && self.tids_match(*ae, *ee, depth),
+            ) => al == el && self.type_ids_match(*ae, *ee, depth),
             (MirType::Map { key: ak, value: av }, MirType::Map { key: ek, value: ev }) => {
-                self.tids_match(*ak, *ek, depth) && self.tids_match(*av, *ev, depth)
+                self.type_ids_match(*ak, *ek, depth) && self.type_ids_match(*av, *ev, depth)
             }
             (MirType::MultiReturn { types: a }, MirType::MultiReturn { types: e }) => {
                 a.len() == e.len()
                     && a.iter()
                         .zip(e.iter())
-                        .all(|(&x, &y)| self.tids_match(x, y, depth))
+                        .all(|(&x, &y)| self.type_ids_match(x, y, depth))
             }
             (
                 MirType::Function {
@@ -152,11 +159,11 @@ impl MirVerifier<'_> {
                 },
             ) => {
                 ap.len() == ep.len()
-                    && self.tids_match(*ar, *er, depth)
+                    && self.type_ids_match(*ar, *er, depth)
                     && ap
                         .iter()
                         .zip(ep.iter())
-                        .all(|(&x, &y)| self.tids_match(x, y, depth))
+                        .all(|(&x, &y)| self.type_ids_match(x, y, depth))
             }
             _ => false,
         }
@@ -387,10 +394,10 @@ impl MirVerifier<'_> {
                 self.verify_struct_agg(*def_id, field_types, context)
             }
             AggregateKind::Array { elem_type } => {
-                if let Some(et) = self.check_type_id(*elem_type, context).cloned() {
+                if let Some(et) = self.check_type_id(*elem_type, context) {
                     for (idx, ft) in field_types.iter().enumerate() {
                         if let Some(ft) = ft {
-                            if !self.resolved_matches_mir(ft, &et) {
+                            if !self.resolved_matches_mir(ft, et) {
                                 self.record_error(format!(
                                     "{context}: ArrayAggregate elem {idx} mismatch ({ft:?} vs {et:?})"
                                 ));
@@ -401,7 +408,7 @@ impl MirVerifier<'_> {
                 Some(ResolvedType::Concrete(MirType::Array { elem: *elem_type }))
             }
             AggregateKind::FixedArray { elem_type, length } => {
-                let et = self.check_type_id(*elem_type, context).cloned();
+                let et = self.check_type_id(*elem_type, context);
                 if i64::try_from(field_types.len()).ok() != Some(*length) {
                     self.record_error(format!(
                         "{context}: FixedArrayAggregate expects {length} elements, got {}",
@@ -411,7 +418,7 @@ impl MirVerifier<'_> {
                 if let Some(et) = et {
                     for (idx, ft) in field_types.iter().enumerate() {
                         if let Some(ft) = ft {
-                            if !self.resolved_matches_mir(ft, &et) {
+                            if !self.resolved_matches_mir(ft, et) {
                                 self.record_error(format!(
                                     "{context}: FixedArrayAggregate elem {idx} mismatch ({ft:?} vs {et:?})"
                                 ));
@@ -429,13 +436,13 @@ impl MirVerifier<'_> {
                 value_type,
             } => Some(self.verify_map_agg(*key_type, *value_type, field_types, context)),
             AggregateKind::Optional { inner_type } => {
-                let it = self.check_type_id(*inner_type, context).cloned();
+                let it = self.check_type_id(*inner_type, context);
                 if field_types.len() != 1 {
                     self.record_error(format!(
                         "{context}: OptionalAggregate requires exactly 1 operand"
                     ));
                 } else if let (Some(it), Some(ft)) = (it, field_types[0].as_ref()) {
-                    if !self.resolved_matches_mir(ft, &it) {
+                    if !self.resolved_matches_mir(ft, it) {
                         self.record_error(format!(
                             "{context}: OptionalAggregate operand mismatch ({ft:?} vs {it:?})"
                         ));
@@ -460,8 +467,8 @@ impl MirVerifier<'_> {
     ) -> Option<ResolvedType> {
         let td = self.check_typedef_id(def_id, context)?;
         let (is_proto, fields) = match &td.kind {
-            TypeDefKind::Struct { fields, .. } => (false, fields.clone()),
-            TypeDefKind::Proto { fields, .. } => (true, fields.clone()),
+            TypeDefKind::Struct { fields, .. } => (false, fields.as_slice()),
+            TypeDefKind::Proto { fields, .. } => (true, fields.as_slice()),
             _ => {
                 self.record_error(format!(
                     "{context}: StructAggregate references non-struct def {def_id}"
@@ -469,11 +476,11 @@ impl MirVerifier<'_> {
                 return None;
             }
         };
-        let name = td.name.clone();
+        let name = td.name.as_str();
         if field_types.len() == fields.len() {
             for (idx, (ft, fdef)) in field_types.iter().zip(fields.iter()).enumerate() {
-                if let (Some(ft), Some(et)) = (ft.as_ref(), self.type_at(fdef.type_id).cloned()) {
-                    if !self.resolved_matches_mir(ft, &et) {
+                if let (Some(ft), Some(et)) = (ft.as_ref(), self.type_at(fdef.type_id)) {
+                    if !self.resolved_matches_mir(ft, et) {
                         self.record_error(format!(
                             "{context}: StructAggregate {name}.{} (field {idx}) type mismatch ({ft:?} vs {et:?})",
                             fdef.name
@@ -502,9 +509,9 @@ impl MirVerifier<'_> {
         field_types: &[Option<ResolvedType>],
         context: &str,
     ) -> ResolvedType {
-        let kt = self.check_type_id(key_type, context).cloned();
-        let vt = self.check_type_id(value_type, context).cloned();
-        if let Some(ref kt) = kt {
+        let kt = self.check_type_id(key_type, context);
+        let vt = self.check_type_id(value_type, context);
+        if let Some(kt) = kt {
             if !is_valid_map_key_type(kt) {
                 self.record_error(format!(
                     "{context}: MapAggregate key must be String, Int, or Enum"
@@ -513,7 +520,7 @@ impl MirVerifier<'_> {
         }
         if field_types.len().is_multiple_of(2) {
             for idx in (0..field_types.len()).step_by(2) {
-                if let (Some(ref kt), Some(kf)) = (&kt, field_types[idx].as_ref()) {
+                if let (Some(kt), Some(kf)) = (kt, field_types[idx].as_ref()) {
                     if !self.resolved_matches_mir(kf, kt) {
                         self.record_error(format!(
                             "{context}: MapAggregate key {} mismatch",
@@ -521,7 +528,7 @@ impl MirVerifier<'_> {
                         ));
                     }
                 }
-                if let (Some(ref vt), Some(vf)) = (&vt, field_types[idx + 1].as_ref()) {
+                if let (Some(vt), Some(vf)) = (vt, field_types[idx + 1].as_ref()) {
                     if !self.resolved_matches_mir(vf, vt) {
                         self.record_error(format!(
                             "{context}: MapAggregate value {} mismatch",
@@ -565,8 +572,8 @@ impl MirVerifier<'_> {
             return;
         }
         for (idx, (ft, &stid)) in field_types.iter().zip(types.iter()).enumerate() {
-            if let (Some(ft), Some(st)) = (ft.as_ref(), self.type_at(stid).cloned()) {
-                if !self.resolved_matches_mir(ft, &st) {
+            if let (Some(ft), Some(st)) = (ft.as_ref(), self.type_at(stid)) {
+                if !self.resolved_matches_mir(ft, st) {
                     self.record_error(format!(
                         "{context}: MultiReturnAggregate slot {idx} mismatch"
                     ));
@@ -690,12 +697,12 @@ impl MirVerifier<'_> {
                         ));
                         continue;
                     };
-                    if let (Some(ov_t), Some(ft)) =
-                        (ov_t.as_ref(), self.type_at(fdef.type_id).cloned())
+                    if let (Some(override_type), Some(field_type)) =
+                        (ov_t.as_ref(), self.type_at(fdef.type_id))
                     {
-                        if !self.resolved_matches_mir(ov_t, &ft) {
+                        if !self.resolved_matches_mir(override_type, field_type) {
                             self.record_error(format!(
-                                "{context}: CloneProto override field {fidx} mismatch ({ov_t:?} vs {ft:?})"
+                                "{context}: CloneProto override field {fidx} mismatch ({override_type:?} vs {field_type:?})"
                             ));
                         }
                     }
@@ -726,7 +733,35 @@ impl MirVerifier<'_> {
             } => {
                 self.verify_trait_call_types(*trait_def, *method_index, arg_types, dest_t, context);
             }
-            Callee::Intrinsic { .. } | Callee::ExternC { .. } => {}
+            Callee::Intrinsic { name } => {
+                self.verify_intrinsic_call_arity(name, arg_types.len(), context);
+            }
+            Callee::ExternC { .. } => {}
+        }
+    }
+
+    fn verify_intrinsic_call_arity(&mut self, name: &str, arg_count: usize, context: &str) {
+        let Some((min_args, max_args)) = crate::types::intrinsic_arity_range(name) else {
+            return;
+        };
+        if arg_count < min_args || arg_count > max_args {
+            if min_args == max_args {
+                self.record_error(format!(
+                    "{context}: Intrinsic '{name}' expects {min_args} arg(s), got {arg_count}"
+                ));
+            } else if max_args == usize::MAX {
+                self.record_error(format!(
+                    "{context}: Intrinsic '{name}' expects at least {min_args} arg(s), got {arg_count}"
+                ));
+            } else {
+                self.record_error(format!(
+                    "{context}: Intrinsic '{name}' expects {min_args}..={max_args} args, got {arg_count}"
+                ));
+            }
+        } else if name == "Map.init" && !arg_count.is_multiple_of(2) {
+            self.record_error(format!(
+                "{context}: Intrinsic 'Map.init' expects an even number of key/value args, got {arg_count}"
+            ));
         }
     }
 
@@ -737,17 +772,21 @@ impl MirVerifier<'_> {
         dest_t: Option<&MirType>,
         context: &str,
     ) {
-        let Some(cfn) = self.funcs.get(&func_id).copied() else {
+        let Some(callee_func) = self.funcs.get(&func_id).copied() else {
             return;
         };
-        if arg_types.len() == cfn.params.len() {
-            for (idx, (at, &pid)) in arg_types.iter().zip(cfn.params.iter()).enumerate() {
-                if let (Some(at), Some(loc)) = (at.as_ref(), cfn.locals.get(pid as usize)) {
-                    if let Some(pt) = self.type_at(loc.type_id).cloned() {
-                        if !self.resolved_matches_mir(at, &pt) {
+        if arg_types.len() == callee_func.params.len() {
+            for (idx, (arg_type, &param_id)) in
+                arg_types.iter().zip(callee_func.params.iter()).enumerate()
+            {
+                if let (Some(actual_arg), Some(local)) =
+                    (arg_type.as_ref(), callee_func.locals.get(param_id as usize))
+                {
+                    if let Some(param_type) = self.type_at(local.type_id) {
+                        if !self.resolved_matches_mir(actual_arg, param_type) {
                             self.record_error(format!(
-                                "{context}: Direct call to {:?} arg {idx} type mismatch ({at:?} vs {pt:?})",
-                                cfn.name
+                                "{context}: Direct call to {:?} arg {idx} type mismatch ({actual_arg:?} vs {param_type:?})",
+                                callee_func.name
                             ));
                         }
                     }
@@ -756,16 +795,18 @@ impl MirVerifier<'_> {
         } else {
             self.record_error(format!(
                 "{context}: Direct call to {:?} expects {} args, got {}",
-                cfn.name,
-                cfn.params.len(),
+                callee_func.name,
+                callee_func.params.len(),
                 arg_types.len()
             ));
         }
-        if let (Some(dt), Some(rt)) = (dest_t, self.type_at(cfn.return_type).cloned()) {
-            if !self.mir_types_match(&rt, dt, 0) {
+        if let (Some(dest_type), Some(return_type)) =
+            (dest_t, self.type_at(callee_func.return_type))
+        {
+            if !self.mir_types_match(return_type, dest_type, 0) {
                 self.record_error(format!(
-                    "{context}: Direct call to {:?} dest type mismatch ({dt:?} vs {rt:?})",
-                    cfn.name
+                    "{context}: Direct call to {:?} dest type mismatch ({dest_type:?} vs {return_type:?})",
+                    callee_func.name
                 ));
             }
         }
@@ -778,10 +819,10 @@ impl MirVerifier<'_> {
         dest_t: Option<&MirType>,
         context: &str,
     ) {
-        let Some(ct) = callee_t else {
+        let Some(callee_type) = callee_t else {
             return;
         };
-        let fn_t = match ct {
+        let fn_sig = match callee_type {
             ResolvedType::Concrete(MirType::Function {
                 params,
                 return_type,
@@ -803,18 +844,21 @@ impl MirVerifier<'_> {
             },
             _ => None,
         };
-        let Some((params, ret_tid)) = fn_t else {
+        let Some((params, ret_type_id)) = fn_sig else {
             self.record_error(format!(
-                "{context}: Indirect callee must be Function, got {ct:?}"
+                "{context}: Indirect callee must be Function, got {callee_type:?}"
             ));
             return;
         };
         if arg_types.len() == params.len() {
-            for (idx, (at, &ptid)) in arg_types.iter().zip(params.iter()).enumerate() {
-                if let (Some(at), Some(pt)) = (at.as_ref(), self.type_at(ptid).cloned()) {
-                    if !self.resolved_matches_mir(at, &pt) {
+            for (idx, (arg_type, &param_type_id)) in arg_types.iter().zip(params.iter()).enumerate()
+            {
+                if let (Some(actual_arg), Some(param_type)) =
+                    (arg_type.as_ref(), self.type_at(param_type_id))
+                {
+                    if !self.resolved_matches_mir(actual_arg, param_type) {
                         self.record_error(format!(
-                            "{context}: Indirect call arg {idx} type mismatch ({at:?} vs {pt:?})"
+                            "{context}: Indirect call arg {idx} type mismatch ({actual_arg:?} vs {param_type:?})"
                         ));
                     }
                 }
@@ -826,10 +870,10 @@ impl MirVerifier<'_> {
                 arg_types.len()
             ));
         }
-        if let (Some(dt), Some(rt)) = (dest_t, self.type_at(ret_tid).cloned()) {
-            if !self.mir_types_match(&rt, dt, 0) {
+        if let (Some(dest_type), Some(return_type)) = (dest_t, self.type_at(ret_type_id)) {
+            if !self.mir_types_match(return_type, dest_type, 0) {
                 self.record_error(format!(
-                    "{context}: Indirect call dest type mismatch ({dt:?} vs {rt:?})"
+                    "{context}: Indirect call dest type mismatch ({dest_type:?} vs {return_type:?})"
                 ));
             }
         }
@@ -843,10 +887,10 @@ impl MirVerifier<'_> {
         dest_t: Option<&MirType>,
         context: &str,
     ) {
-        let Some(td) = self.type_defs.get(&trait_def).copied() else {
+        let Some(type_def) = self.type_defs.get(&trait_def).copied() else {
             return;
         };
-        let TypeDefKind::Trait { methods, .. } = &td.kind else {
+        let TypeDefKind::Trait { methods, .. } = &type_def.kind else {
             return;
         };
         let Some(sig) = methods.get(method_index as usize) else {
@@ -855,20 +899,20 @@ impl MirVerifier<'_> {
         // Every `TraitMethod` call passes the `TraitUnion` receiver as `args[0]`
         // so `trait_lowering` can switch on `__tag`, even for `static func`
         // methods where the concrete target omits `self`.
-        let exp_n = sig.params.len() + 1;
-        if arg_types.len() != exp_n {
+        let expected_args = sig.params.len() + 1;
+        if arg_types.len() != expected_args {
             self.record_error(format!(
-                "{context}: TraitMethod {}.{} expects {exp_n} args, got {}",
-                td.name,
+                "{context}: TraitMethod {}.{} expects {expected_args} args, got {}",
+                type_def.name,
                 sig.name,
                 arg_types.len()
             ));
         }
-        if let (Some(dt), Some(rt)) = (dest_t, self.type_at(sig.return_type).cloned()) {
-            if !self.mir_types_match(&rt, dt, 0) {
+        if let (Some(dest_type), Some(return_type)) = (dest_t, self.type_at(sig.return_type)) {
+            if !self.mir_types_match(return_type, dest_type, 0) {
                 self.record_error(format!(
-                    "{context}: TraitMethod {}.{} dest type mismatch ({dt:?} vs {rt:?})",
-                    td.name, sig.name
+                    "{context}: TraitMethod {}.{} dest type mismatch ({dest_type:?} vs {return_type:?})",
+                    type_def.name, sig.name
                 ));
             }
         }

@@ -61,6 +61,9 @@ impl MirVerifier<'_> {
             self.record_error(format!("types[{tid}]: cyclic MirType definition"));
             return;
         }
+        // Only short-circuit completed nodes at root depth (`depth == 0`):
+        // re-traversing shared DAG nodes when `depth > 0` enforces both
+        // `MAX_TYPE_DEPTH` and the total `MAX_TYPE_DAG_NODES` expansion budget.
         if color[idx] == 2 && depth == 0 {
             return;
         }
@@ -177,14 +180,14 @@ impl MirVerifier<'_> {
     }
 
     fn verify_map_type(&mut self, key: TypeId, value: TypeId, context: &str) {
-        let key_type = self.check_type_id(key, context).cloned();
-        let value_type = self.check_type_id(value, context).cloned();
+        let key_type = self.check_type_id(key, context);
+        let value_type = self.check_type_id(value, context);
         if matches!(key_type, Some(MirType::MultiReturn { .. }))
             || matches!(value_type, Some(MirType::MultiReturn { .. }))
         {
             self.record_error(format!("{context}: MultiReturn cannot appear in Map type"));
         } else if let Some(kt) = key_type {
-            if !super::checks::is_valid_map_key_type(&kt) {
+            if !super::checks::is_valid_map_key_type(kt) {
                 self.record_error(format!(
                     "{context}: Map key must be String, Int, or Enum, got {kt:?}"
                 ));
@@ -562,18 +565,12 @@ impl MirVerifier<'_> {
     pub(super) fn verify_globals(&mut self) {
         for (index, global) in self.program.globals.iter().enumerate() {
             let context = format!("globals[{index}]({})", global.name);
-            if global.id as usize != index {
-                self.record_error(format!(
-                    "{context}: id {} does not match index {index}",
-                    global.id
-                ));
-            }
-            let global_type = self.check_type_id(global.type_id, &context).cloned();
+            let global_type = self.check_type_id(global.type_id, &context);
             if matches!(global_type, Some(MirType::MultiReturn { .. })) {
                 self.record_error(format!("{context}: MultiReturn cannot be a global type"));
             }
             if let Some(init) = &global.initializer {
-                self.verify_const_matches_type(init, global_type.as_ref(), &context);
+                self.verify_const_matches_type(init, global_type, &context);
             }
         }
     }

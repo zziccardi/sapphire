@@ -1495,6 +1495,76 @@ class MirVerifierTest(unittest.TestCase):
       f"unexpected errors: {errs}",
     )
 
+  def test_rejects_bad_intrinsic_arity_and_odd_map_init(self) -> None:
+    """Rejects missing/extra intrinsic arguments and odd Map.init pairs."""
+    int_arg = ConstOperand(IntConst(1), type_id=1)
+    prog = MirProgram(
+      types=(VoidType(), IntType()),
+      functions=(
+        MirFunction(
+          id=0,
+          name="bad_intrinsics",
+          kind=NormalFunc(),
+          params=(),
+          return_type=0,
+          locals=(LocalDecl(id=0, name=None, type_id=0, mutable=True),),
+          blocks=(
+            BasicBlock(
+              id=0,
+              statements=(),
+              terminator=CallTerm(
+                callee=IntrinsicCallee(name="String.size"),
+                args=(),
+                dest=Lvalue(local=0),
+                next_block=1,
+              ),
+            ),
+            BasicBlock(
+              id=1,
+              statements=(),
+              terminator=CallTerm(
+                callee=IntrinsicCallee(name="ProtoAlloc"),
+                args=(),
+                dest=Lvalue(local=0),
+                next_block=2,
+              ),
+            ),
+            BasicBlock(
+              id=2,
+              statements=(),
+              terminator=CallTerm(
+                callee=IntrinsicCallee(name="Assert"),
+                args=(int_arg, int_arg, int_arg),
+                dest=Lvalue(local=0),
+                next_block=3,
+              ),
+            ),
+            BasicBlock(
+              id=3,
+              statements=(),
+              terminator=CallTerm(
+                callee=IntrinsicCallee(name="Map.init"),
+                args=(int_arg,),
+                dest=Lvalue(local=0),
+                next_block=4,
+              ),
+            ),
+            BasicBlock(id=4, statements=(), terminator=ReturnTerm()),
+          ),
+        ),
+      ),
+    )
+    errs = verify_mir(prog)
+    for snippet in (
+      "Intrinsic 'String.size' expects 1 arg(s), got 0",
+      "Intrinsic 'ProtoAlloc' expects at least 1 arg(s), got 0",
+      "Intrinsic 'Assert' expects 1..=2 args, got 3",
+      "Intrinsic 'Map.init' expects an even number of key/value args, got 1",
+    ):
+      self.assertTrue(
+        any(snippet in e for e in errs), f"{snippet!r} not in {errs}"
+      )
+
 
 if __name__ == "__main__":
   unittest.main()
