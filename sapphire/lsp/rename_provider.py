@@ -19,16 +19,16 @@ from lsprotocol.types import (
 from pygls.exceptions import JsonRpcInvalidParams
 from pygls.uris import from_fs_path, to_fs_path
 
+from sapphire.lsp.positions import (
+  codepoint_span_to_utf16,
+  get_doc_line,
+)
 from sapphire.lsp.reference_collector import (
   LOCAL_ONLY_KINDS,
   collect_references_in_doc,
   find_enclosing_callable,
 )
-from sapphire.lsp.semantic_tokens import (
-  SemanticTokensTypeChecker,
-  codepoint_span_to_utf16,
-  get_doc_line,
-)
+from sapphire.lsp.semantic_tokens import SemanticTokensTypeChecker
 from sapphire.lsp.symbol_resolver import (
   BUILTIN_TYPE_NAMES,
   RESERVED_SPECIAL_NAMES,

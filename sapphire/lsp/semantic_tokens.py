@@ -10,6 +10,18 @@ from dataclasses import fields as dataclass_fields
 from pathlib import Path
 from typing import Any, override
 
+from sapphire.lsp.positions import (
+  codepoint_span_to_utf16 as codepoint_span_to_utf16,
+)
+from sapphire.lsp.positions import (
+  codepoint_to_utf16 as codepoint_to_utf16,
+)
+from sapphire.lsp.positions import (
+  get_doc_line as get_doc_line,
+)
+from sapphire.lsp.positions import (
+  utf16_to_codepoint as utf16_to_codepoint,
+)
 from sapphire.parser.ast import ASTNode, DeclNode, SourceSpan
 from sapphire.semantics.symbol_table import (
   EnumSymbol,
@@ -54,54 +66,6 @@ TOKEN_MODIFIERS = [
   "readonly",  # 1 << 2 = 4
   "modification",  # 1 << 3 = 8
 ]
-
-
-def codepoint_to_utf16(line_text: str, cp_col: int) -> int:
-  """Converts a 0-based Unicode code-point column to an LSP UTF-16 offset."""
-  if not line_text or cp_col <= 0:
-    return max(0, cp_col)
-  prefix = line_text[:cp_col]
-  extra = max(0, cp_col - len(line_text))
-  return (len(prefix.encode("utf-16-le")) // 2) + extra
-
-
-def utf16_to_codepoint(line_text: str, utf16_col: int) -> int:
-  """Converts an LSP 0-based UTF-16 offset to a Unicode code-point column."""
-  if not line_text or utf16_col <= 0:
-    return max(0, utf16_col)
-  units = 0
-  for idx, ch in enumerate(line_text):
-    if units >= utf16_col:
-      return idx
-    units += 2 if ord(ch) > 0xFFFF else 1
-  return len(line_text) + max(0, utf16_col - units)
-
-
-def codepoint_span_to_utf16(
-  line_text: str, start_cp: int, length_cp: int
-) -> tuple[int, int]:
-  """Converts a (start_col, length) code-point span to UTF-16 (start, length).
-  """
-  start_u16 = codepoint_to_utf16(line_text, start_cp)
-  end_u16 = codepoint_to_utf16(line_text, start_cp + max(0, length_cp))
-  return start_u16, max(0, end_u16 - start_u16)
-
-
-def get_doc_line(ls: Any, uri: str, line_1based: int) -> str | None:
-  """Returns the 1-based line text for *uri* from the workspace if available."""
-  try:
-    workspace = getattr(ls, "workspace", None)
-    if workspace is None:
-      return None
-    doc = workspace.get_text_document(uri)
-    source = getattr(doc, "source", None)
-    if isinstance(source, str):
-      lines = source.splitlines()
-      if 0 <= line_1based - 1 < len(lines):
-        return lines[line_1based - 1]
-  except Exception:  # pragma: no cover
-    return None
-  return None
 
 
 def extract_comments_above(doc_text: str, start_line: int | None) -> str:

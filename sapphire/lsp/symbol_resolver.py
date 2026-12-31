@@ -9,7 +9,7 @@ from typing import Any
 
 from lsprotocol.types import Position
 
-from sapphire.lsp.semantic_tokens import get_doc_line, utf16_to_codepoint
+from sapphire.lsp.positions import get_doc_line, utf16_to_codepoint
 from sapphire.lsp.symbol_target import (
   BUILTIN_TYPE_NAMES,
   NON_RENAMEABLE_NAMES,

@@ -691,7 +691,7 @@ class TypeChecker(
   @staticmethod
   def build_frozen_lvalue_data(frozen: FrozenLvalue) -> DiagnosticData | None:
     """Returns structured quick-fix data for a frozen-lvalue diagnostic."""
-    if frozen.kind == "scoped_borrow":
+    if frozen.kind == "local_borrow":
       from sapphire.common.diagnostics import ScopedBorrowFix
 
       return ScopedBorrowFix(root_name=frozen.root)

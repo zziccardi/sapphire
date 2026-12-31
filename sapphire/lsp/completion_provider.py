@@ -1,11 +1,13 @@
 """LSP code completion provider for Sapphire."""
 
 import re
+from collections import deque
 from collections.abc import Callable, Sequence
 from typing import Any
 
 from lsprotocol.types import (
   CompletionItem,
+  CompletionItemKind,
   CompletionList,
   CompletionParams,
   Position,
@@ -17,7 +19,10 @@ from sapphire.lsp.definition_provider import (
   _line_in_node_span,
   find_local_decl,
 )
-from sapphire.lsp.semantic_tokens import (
+from sapphire.lsp.lexer_utils import (
+  is_in_comment_or_string as _is_in_comment_or_string,
+)
+from sapphire.lsp.positions import (
   codepoint_span_to_utf16,
   utf16_to_codepoint,
 )
@@ -163,7 +168,7 @@ def _collect_expr_locals(
   node: Any,
   line: int,
   node_types: dict,
-  add_item: Callable[[str, int, str], None],
+  add_item: Callable[[str, CompletionItemKind, str], None],
 ) -> None:
   """Collects locals/params inside enclosing match arms and lambdas."""
   if not isinstance(node, ASTNode) or not _line_in_node_span(node, line):
@@ -181,7 +186,9 @@ def _collect_expr_locals(
     for p in node.parameters:
       ptype = node_types.get(p)
       type_str = f": {ptype}" if ptype else ""
-      add_item(p.name, 6, f"(parameter) {p.name}{type_str}")
+      add_item(
+        p.name, CompletionItemKind.Variable, f"(parameter) {p.name}{type_str}"
+      )
     body = node.body
     if isinstance(body, BlockNode) and _line_in_node_span(body, line):
       _collect_block_stmt_locals(body.statements, line, node_types, add_item)
@@ -199,28 +206,64 @@ def _collect_expr_locals(
         _collect_expr_locals(item, line, node_types, add_item)
 
 
+def _collect_header_bindings(
+  bindings: Sequence[Any],
+  add_item: Callable[[str, CompletionItemKind, str], None],
+) -> None:
+  """Adds `guard`/`if` unwrap binding names to completion items."""
+  var_kind = CompletionItemKind.Variable
+  for binding in bindings:
+    names = binding.let_names or (
+      [binding.let_name] if binding.let_name else []
+    )
+    for b_name in names:
+      add_item(b_name, var_kind, f"(variable) {b_name}")
+
+
+def _collect_if_stmt_locals(
+  stmt: IfNode,
+  line: int,
+  node_types: dict,
+  add_item: Callable[[str, CompletionItemKind, str], None],
+) -> None:
+  """Adds local variables and unwrap bindings visible inside an `if` branch."""
+  else_block = stmt.else_block
+  if else_block is not None and _line_in_node_span(else_block, line):
+    else_stmts: Sequence[ASTNode] = (
+      [else_block]
+      if isinstance(else_block, IfNode)
+      else (else_block.statements if isinstance(else_block, BlockNode) else [])
+    )
+    _collect_block_stmt_locals(else_stmts, line, node_types, add_item)
+    return
+  _collect_header_bindings(stmt.bindings, add_item)
+  if stmt.then_block is not None and _line_in_node_span(stmt.then_block, line):
+    _collect_block_stmt_locals(
+      stmt.then_block.statements, line, node_types, add_item
+    )
+
+
 def _collect_block_stmt_locals(
   stmts: Sequence[ASTNode],
   line: int,
   node_types: dict,
-  add_item: Callable[[str, int, str], None],
+  add_item: Callable[[str, CompletionItemKind, str], None],
 ) -> None:
   """Adds local variables, unwrap bindings, and loop variables visible at
   *line*.
   """
+  var_kind = CompletionItemKind.Variable
   for stmt in stmts:
-    st_start = stmt.start_line
-    if st_start is not None and st_start > line:
+    if stmt.start_line is not None and stmt.start_line > line:
       continue
     if isinstance(stmt, VarDeclNode):
-      binding_types = stmt.binding_types
       names = stmt.names or ([stmt.name] if stmt.name else [])
       for idx, v_name in enumerate(names):
-        vtype = binding_types.get(v_name) or (
+        vtype = stmt.binding_types.get(v_name) or (
           node_types.get(stmt) if idx == 0 else None
         )
         type_str = f": {vtype}" if vtype else ""
-        add_item(v_name, 6, f"(variable) {v_name}{type_str}")
+        add_item(v_name, var_kind, f"(variable) {v_name}{type_str}")
       if _line_in_node_span(stmt, line):
         for expr in stmt.exprs:
           _collect_expr_locals(expr, line, node_types, add_item)
@@ -232,41 +275,17 @@ def _collect_block_stmt_locals(
         )
         if else_block.start_line is not None and line > else_block.start_line:
           continue
-      for b in stmt.bindings:
-        names = b.let_names or ([b.let_name] if b.let_name else [])
-        for b_name in names:
-          add_item(b_name, 6, f"(variable) {b_name}")
+      _collect_header_bindings(stmt.bindings, add_item)
     elif isinstance(stmt, IfNode):
-      if not _line_in_node_span(stmt, line):
-        continue
-      then_block = stmt.then_block
-      else_block = stmt.else_block
-      in_else = else_block is not None and _line_in_node_span(else_block, line)
-      if in_else:
-        else_stmts: Sequence[ASTNode] = (
-          [else_block]
-          if isinstance(else_block, IfNode)
-          else (
-            else_block.statements if isinstance(else_block, BlockNode) else []
-          )
-        )
-        _collect_block_stmt_locals(else_stmts, line, node_types, add_item)
-      else:
-        for b in stmt.bindings:
-          names = b.let_names or ([b.let_name] if b.let_name else [])
-          for b_name in names:
-            add_item(b_name, 6, f"(variable) {b_name}")
-        if then_block is not None and _line_in_node_span(then_block, line):
-          _collect_block_stmt_locals(
-            then_block.statements, line, node_types, add_item
-          )
+      if _line_in_node_span(stmt, line):
+        _collect_if_stmt_locals(stmt, line, node_types, add_item)
     elif isinstance(stmt, ForNode):
       if not _line_in_node_span(stmt, line):
         continue
       if stmt.key_var:
-        add_item(stmt.key_var, 6, f"(variable) {stmt.key_var}")
+        add_item(stmt.key_var, var_kind, f"(variable) {stmt.key_var}")
       val_var = stmt.val_var or stmt.loop_var
-      add_item(val_var, 6, f"(variable) {val_var}")
+      add_item(val_var, var_kind, f"(variable) {val_var}")
       if stmt.block is not None and _line_in_node_span(stmt.block, line):
         _collect_block_stmt_locals(
           stmt.block.statements, line, node_types, add_item
@@ -284,6 +303,59 @@ def _collect_block_stmt_locals(
       _collect_expr_locals(stmt, line, node_types, add_item)
 
 
+def _collect_symbol_table_completions(
+  sym_table: Any,
+  add_item: Callable[[str, CompletionItemKind, str], None],
+) -> None:
+  """Populates completion items from every enclosing symbol-table scope."""
+  scope = sym_table.current_scope
+  while scope:
+    for sym_name, sym in scope.symbols.items():
+      if sym_name == "Arena":
+        continue
+      match sym:
+        case VariableSymbol():
+          detail = (
+            f"(parameter) {sym_name}: {sym.symbol_type}"
+            if sym.is_parameter
+            else f"(variable) {sym_name}: {sym.symbol_type}"
+          )
+          add_item(sym_name, CompletionItemKind.Variable, detail)
+        case FunctionSymbol():
+          add_item(
+            sym_name,
+            CompletionItemKind.Function,
+            f"(function) {sym_name}{sym.symbol_type}",
+          )
+        case StructSymbol():
+          kind_name = (
+            "proto"
+            if isinstance(sym.symbol_type, StructType)
+            and sym.symbol_type.is_prototype
+            else "struct"
+          )
+          add_item(
+            sym_name, CompletionItemKind.Struct, f"({kind_name}) {sym_name}"
+          )
+        case EnumSymbol():
+          add_item(sym_name, CompletionItemKind.Enum, f"(enum) {sym_name}")
+        case TraitSymbol():
+          add_item(
+            sym_name, CompletionItemKind.Interface, f"(trait) {sym_name}"
+          )
+        case ModuleSymbol():
+          add_item(sym_name, CompletionItemKind.Module, f"(module) {sym_name}")
+
+    for type_name in scope.types:
+      if type_name in ("int", "float", "bool", "String", "none", "Arena"):
+        add_item(
+          type_name, CompletionItemKind.Keyword, f"(primitive type) {type_name}"
+        )
+      else:
+        add_item(type_name, CompletionItemKind.Struct, f"(type) {type_name}")
+    scope = scope.parent
+
+
 def get_scope_completion_items(
   ast: Any,
   line: int,
@@ -294,9 +366,9 @@ def get_scope_completion_items(
 ) -> list[CompletionItem]:
   """Collects scope-visible locals, symbols, keywords, and document words."""
   items: list[CompletionItem] = []
-  seen: set = set()
+  seen: set[str] = set()
 
-  def add_item(label: str, kind: int, detail: str) -> None:
+  def add_item(label: str, kind: CompletionItemKind, detail: str) -> None:
     if label and label not in seen:
       seen.add(label)
       items.append(
@@ -304,20 +376,19 @@ def get_scope_completion_items(
       )
 
   # 1. Local Scope AST Traversal
+  var_kind = CompletionItemKind.Variable
   declarations = ast.declarations if isinstance(ast, ProgramNode) else []
   for decl in declarations:
-    s_start = decl.start_line
-    s_end = decl.end_line
+    s_start, s_end = decl.start_line, decl.end_line
     if (
       s_start is None or s_start > line or (s_end is not None and line > s_end)
     ):
       continue
-
     if isinstance(decl, FuncDeclNode):
       for p in decl.parameters:
         ptype = node_types.get(p)
         type_str = f": {ptype}" if ptype else ""
-        add_item(p.name, 6, f"(parameter) {p.name}{type_str}")
+        add_item(p.name, var_kind, f"(parameter) {p.name}{type_str}")
       stmts = decl.body.statements if decl.body is not None else []
       _collect_block_stmt_locals(stmts, line, node_types, add_item)
     elif isinstance(decl, ImplBlockNode):
@@ -325,19 +396,18 @@ def get_scope_completion_items(
         func_decl = member.func_decl
         if not func_decl:
           continue
-        f_start = func_decl.start_line
-        f_end = func_decl.end_line
+        f_start, f_end = func_decl.start_line, func_decl.end_line
         if (
           f_start is not None
           and f_start <= line
           and (f_end is None or line <= f_end)
         ):
           if member.modifier != "static":
-            add_item("self", 6, f"(variable) self: {decl.struct_name}")
+            add_item("self", var_kind, f"(variable) self: {decl.struct_name}")
           for p in func_decl.parameters:
             ptype = node_types.get(p)
             type_str = f": {ptype}" if ptype else ""
-            add_item(p.name, 6, f"(parameter) {p.name}{type_str}")
+            add_item(p.name, var_kind, f"(parameter) {p.name}{type_str}")
           stmts = (
             func_decl.body.statements if func_decl.body is not None else []
           )
@@ -345,50 +415,13 @@ def get_scope_completion_items(
 
   # 2. Symbol table scopes
   if uri in ls.symbol_table_cache:
-    sym_table = ls.symbol_table_cache[uri]
-    scope = sym_table.current_scope
-    while scope:
-      for sym_name, sym in scope.symbols.items():
-        if sym_name == "Arena":
-          continue
-        match sym:
-          case VariableSymbol():
-            detail = (
-              f"(parameter) {sym_name}: {sym.symbol_type}"
-              if sym.is_parameter
-              else f"(variable) {sym_name}: {sym.symbol_type}"
-            )
-            add_item(sym_name, 6, detail)
-          case FunctionSymbol():
-            add_item(sym_name, 3, f"(function) {sym_name}{sym.symbol_type}")
-          case StructSymbol():
-            kind_name = (
-              "proto"
-              if isinstance(sym.symbol_type, StructType)
-              and sym.symbol_type.is_prototype
-              else "struct"
-            )
-            add_item(sym_name, 22, f"({kind_name}) {sym_name}")
-          case EnumSymbol():
-            add_item(sym_name, 13, f"(enum) {sym_name}")
-          case TraitSymbol():
-            add_item(sym_name, 8, f"(trait) {sym_name}")
-          case ModuleSymbol():
-            add_item(sym_name, 9, f"(module) {sym_name}")
-
-      for type_name in scope.types:
-        if type_name in ("int", "float", "bool", "String", "none", "Arena"):
-          add_item(type_name, 14, f"(primitive type) {type_name}")
-        else:
-          add_item(type_name, 22, f"(type) {type_name}")
-
-      scope = scope.parent
+    _collect_symbol_table_completions(ls.symbol_table_cache[uri], add_item)
 
   # 3. Sapphire Keywords & Annotations
   for kw in _KEYWORDS:
-    add_item(kw, 14, f"(keyword) {kw}")
+    add_item(kw, CompletionItemKind.Keyword, f"(keyword) {kw}")
   for ann in ("@extern", "@export", "@arena_safe", "@test", "@on_reload"):
-    add_item(ann, 15, f"(annotation) {ann}")
+    add_item(ann, CompletionItemKind.Snippet, f"(annotation) {ann}")
 
   # 4. Document Text Word Extraction Fallback
   try:
@@ -397,7 +430,7 @@ def get_scope_completion_items(
     if isinstance(source, str):
       for word in re.findall(r"\b[a-zA-Z_][a-zA-Z0-9_]*\b", source):
         if len(word) > 1:
-          add_item(word, 1, f"(text) {word}")
+          add_item(word, CompletionItemKind.Text, f"(text) {word}")
   except (AttributeError, KeyError, IndexError, TypeError):  # pragma: no cover
     pass
 
@@ -416,147 +449,144 @@ def _find_enclosing_impl_struct(
   return None
 
 
-def _is_in_comment_or_string(
-  source: str, target_line: int, target_col: int
-) -> bool:
-  """Returns True if (1-based target_line, 0-based codepoint target_col)
-  falls inside a comment or non-interpolation string literal.
-  """
-  cur_line = 1
-  cur_col = 0
-  idx = 0
-  n = len(source)
-  state = "code"
-  interp_brace_stack: list[int] = []
-
-  while idx < n:
-    if cur_line > target_line or (
-      cur_line == target_line and cur_col >= target_col
-    ):
-      break
-    ch = source[idx]
-    nxt = source[idx + 1] if idx + 1 < n else ""
-
-    if state == "line_comment":
-      if ch == "\n":
-        state = "code"
-        cur_line += 1
-        cur_col = 0
-      else:
-        cur_col += 1
-      idx += 1
-      continue
-
-    if state == "block_comment":
-      if ch == "*" and nxt == "/":
-        state = "code"
-        cur_col += 2
-        idx += 2
-      elif ch == "\n":
-        cur_line += 1
-        cur_col = 0
-        idx += 1
-      else:
-        cur_col += 1
-        idx += 1
-      continue
-
-    if state == "string":
-      if ch == "\\" and idx + 1 < n:
-        if nxt == "\n":
-          cur_line += 1
-          cur_col = 0
-        else:
-          cur_col += 2
-        idx += 2
-      elif ch == '"':
-        state = "code"
-        cur_col += 1
-        idx += 1
-      elif ch == "\n":
-        cur_line += 1
-        cur_col = 0
-        idx += 1
-      else:
-        cur_col += 1
-        idx += 1
-      continue
-
-    if state == "fstring":
-      if ch == "\\" and idx + 1 < n:
-        if nxt == "\n":
-          cur_line += 1
-          cur_col = 0
-        else:
-          cur_col += 2
-        idx += 2
-      elif (ch == "{" and nxt == "{") or (ch == "}" and nxt == "}"):
-        cur_col += 2
-        idx += 2
-      elif ch == "{":
-        interp_brace_stack.append(1)
-        state = "code"
-        cur_col += 1
-        idx += 1
-      elif ch == '"':
-        state = "code"
-        cur_col += 1
-        idx += 1
-      elif ch == "\n":
-        cur_line += 1
-        cur_col = 0
-        idx += 1
-      else:
-        cur_col += 1
-        idx += 1
-      continue
-
-    # state == "code"
-    if ch == "/" and nxt == "/":
-      state = "line_comment"
-      cur_col += 2
-      idx += 2
-    elif ch == "/" and nxt == "*":
-      state = "block_comment"
-      cur_col += 2
-      idx += 2
-    elif ch == "f" and nxt == '"' and (
-      idx == 0 or not (source[idx - 1].isalnum() or source[idx - 1] == "_")
-    ):
-      state = "fstring"
-      cur_col += 2
-      idx += 2
-    elif ch == '"':
-      state = "string"
-      cur_col += 1
-      idx += 1
-    elif ch == "{" and interp_brace_stack:
-      interp_brace_stack[-1] += 1
-      cur_col += 1
-      idx += 1
-    elif ch == "}" and interp_brace_stack:
-      interp_brace_stack[-1] -= 1
-      if interp_brace_stack[-1] == 0:
-        interp_brace_stack.pop()
-        state = "fstring"
-      cur_col += 1
-      idx += 1
-    elif ch == "\n":
-      cur_line += 1
-      cur_col = 0
-      idx += 1
-    else:
-      cur_col += 1
-      idx += 1
-
-  return state != "code"
-
-
 class CompletionProvider:
   """Provides dot-access and scope-level completions for Sapphire."""
 
   @staticmethod
+  def _resolve_dot_root(
+    ast: Any,
+    sym_table: Any,
+    root_name: str,
+    line: int,
+    node_types: dict,
+  ) -> tuple[Any, Any]:
+    """Resolves the root receiver type and AST node for `<root>.<member>`."""
+    # Resolve `self.` (and `self.field.`) directly from the enclosing `impl`
+    # block so sibling `impl` blocks never hijack completions.
+    if root_name == "self":
+      return _find_enclosing_impl_struct(ast, sym_table, line), None
+
+    receiver_type = None
+    best_node = None
+    # Prefer lexically visible local declaration (including multi-var bindings).
+    if ast is not None:
+      local_decl = find_local_decl(ast, root_name, line)
+      if local_decl is not None:
+        if (
+          isinstance(local_decl, (VarDeclNode, HeaderBindingNode))
+          and root_name in local_decl.binding_types
+        ):
+          return local_decl.binding_types[root_name], local_decl
+        if local_decl in node_types:
+          return node_types[local_decl], local_decl
+
+    min_dist = float("inf")
+    for node in node_types:
+      if (
+        isinstance(node, (VarDeclNode, HeaderBindingNode))
+        and root_name in node.binding_types
+      ):
+        s_line = node.start_line or (
+          node.name_span.line if node.name_span is not None else None
+        )
+        dist = abs(s_line - line) if s_line else 0
+        if dist < min_dist:
+          min_dist = dist
+          best_node = node
+          receiver_type = node.binding_types[root_name]
+        continue
+      n_name = _node_binding_name(node) if isinstance(node, ASTNode) else None
+      if n_name == root_name:
+        s_line = node.start_line or (
+          node.name_span.line if node.name_span is not None else None
+        )
+        dist = abs(s_line - line) if s_line else 0
+        if dist < min_dist:
+          min_dist = dist
+          best_node = node
+          receiver_type = node_types.get(node)
+
+    if not receiver_type and sym_table is not None:
+      sym = sym_table.lookup(root_name)
+      if sym is not None:
+        receiver_type = sym.symbol_type
+    return receiver_type, best_node
+
+  @staticmethod
+  def _collect_struct_trait_completions(
+    receiver_type: StructType | TraitType,
+    sym_table: Any,
+    shared_ref_items: list[CompletionItem],
+  ) -> CompletionList:
+    """Collects inherited fields, static fields, and methods via BFS."""
+    items: list[CompletionItem] = []
+    seen_fields: set[str] = set()
+    seen_methods: set[str] = set()
+    visited_types: set[str | int] = set()
+    # Breadth-first traversal ensures child fields/methods shadow delegated
+    # parent members while `visited_types` prevents loops on cyclic graphs.
+    queue: deque[StructType | TraitType] = deque([receiver_type])
+    while queue:
+      cur_type = queue.popleft()
+      type_key: str | int = cur_type.name or id(cur_type)
+      if type_key in visited_types:
+        continue
+      visited_types.add(type_key)
+      if isinstance(cur_type, StructType):
+        for field_name, field in cur_type.fields.items():
+          if field_name not in seen_fields:
+            seen_fields.add(field_name)
+            items.append(
+              CompletionItem(
+                label=field_name,
+                kind=CompletionItemKind.Property,
+                detail=f"(property) {field_name}: {field.field_type!s}",
+                insert_text=field_name,
+              )
+            )
+        for field_name, field in cur_type.static_fields.items():
+          if field_name not in seen_fields:
+            seen_fields.add(field_name)
+            items.append(
+              CompletionItem(
+                label=field_name,
+                kind=CompletionItemKind.Constant,
+                detail=f"(static property) {field_name}: {field.field_type!s}",
+                insert_text=field_name,
+              )
+            )
+      for method_name, method in cur_type.methods.items():
+        if (
+          method_name in ("__init__", "__del__") or method_name in seen_methods
+        ):
+          continue
+        seen_methods.add(method_name)
+        m_type = str(
+          method.method_type if isinstance(method, StructMethod) else method
+        )
+        items.append(
+          CompletionItem(
+            label=method_name,
+            kind=CompletionItemKind.Method,
+            detail=f"(method) {method_name}{m_type}",
+            insert_text=method_name,
+          )
+        )
+      if sym_table is not None and isinstance(cur_type, StructType):
+        for p_name in cur_type.parent_names:
+          p_type = sym_table.lookup_type(p_name)
+          if isinstance(p_type, (StructType, TraitType)):
+            queue.append(p_type)
+    items.extend(
+      sr_item
+      for sr_item in shared_ref_items
+      if sr_item.label not in seen_methods and sr_item.label not in seen_fields
+    )
+    return CompletionList(is_incomplete=True, items=items)
+
+  @classmethod
   def _get_dot_completions(
+    cls,
     ls: Any,
     uri: str,
     receiver_name: str,
@@ -566,65 +596,14 @@ class CompletionProvider:
     """Resolves member completions for `<receiver_name>.`."""
     ast = ls.ast_cache.get(uri)
     sym_table = ls.symbol_table_cache.get(uri)
-    receiver_type = None
-    best_node = None
-
     parts = [p.strip() for p in re.split(r"\??\.", receiver_name) if p.strip()]
     if not parts:
       return None
     root_name = parts[0]
 
-    # Resolve `self.` (and `self.field.`) directly from the enclosing `impl`
-    # block so sibling `impl` blocks never hijack completions.
-    if root_name == "self":
-      receiver_type = _find_enclosing_impl_struct(ast, sym_table, line)
-
-    # Prefer lexically visible local declaration (including multi-var bindings).
-    if receiver_type is None and ast is not None:
-      local_decl = find_local_decl(ast, root_name, line)
-      if local_decl is not None:
-        if (
-          isinstance(local_decl, (VarDeclNode, HeaderBindingNode))
-          and root_name in local_decl.binding_types
-        ):
-          receiver_type = local_decl.binding_types[root_name]
-          best_node = local_decl
-        elif local_decl in node_types:
-          receiver_type = node_types[local_decl]
-          best_node = local_decl
-
-    if root_name != "self" and not best_node and not receiver_type:
-      min_dist = float("inf")
-      for node in node_types:
-        if (
-          isinstance(node, (VarDeclNode, HeaderBindingNode))
-          and root_name in node.binding_types
-        ):
-          s_line = node.start_line or (
-            node.name_span.line if node.name_span is not None else None
-          )
-          dist = abs(s_line - line) if s_line else 0
-          if dist < min_dist:
-            min_dist = dist
-            best_node = node
-            receiver_type = node.binding_types[root_name]
-          continue
-        n_name = _node_binding_name(node) if isinstance(node, ASTNode) else None
-        if n_name == root_name:
-          s_line = node.start_line or (
-            node.name_span.line if node.name_span is not None else None
-          )
-          dist = abs(s_line - line) if s_line else 0
-          if dist < min_dist:
-            min_dist = dist
-            best_node = node
-            receiver_type = node_types.get(node)
-
-    if not receiver_type and sym_table is not None:
-      sym = sym_table.lookup(root_name)
-      if sym is not None:
-        receiver_type = sym.symbol_type
-
+    receiver_type, best_node = cls._resolve_dot_root(
+      ast, sym_table, root_name, line, node_types
+    )
     active_mod_sym: ModuleSymbol | None = (
       sym_table.lookup(root_name)
       if (receiver_type is None or isinstance(receiver_type, ModuleType))
@@ -639,6 +618,8 @@ class CompletionProvider:
     if not ok:
       return None
 
+    # Unwrap Optional/SharedRef/Ref wrappers so dot completion surfaces both
+    # auto-dereferenced inner members and SharedRef's own handle methods.
     shared_ref_items: list[CompletionItem] = []
     if isinstance(receiver_type, OptionalType):
       receiver_type = receiver_type.base_type
@@ -647,13 +628,13 @@ class CompletionProvider:
       shared_ref_items = [
         CompletionItem(
           label="share",
-          kind=2,
+          kind=CompletionItemKind.Method,
           detail=f"(SharedRef method) share(): SharedRef<{inner_label}>",
           insert_text="share",
         ),
         CompletionItem(
           label="downgrade",
-          kind=2,
+          kind=CompletionItemKind.Method,
           detail=f"(SharedRef method) downgrade(): WeakRef<{inner_label}>",
           insert_text="downgrade",
         ),
@@ -669,7 +650,7 @@ class CompletionProvider:
       items = [
         CompletionItem(
           label=m_name,
-          kind=2,
+          kind=CompletionItemKind.Method,
           detail=f"(string method) {m_name}{sig}",
           insert_text=m_name,
         )
@@ -685,21 +666,18 @@ class CompletionProvider:
         sym_table.lookup(root_name) if sym_table is not None else None
       )
       exports = mod_sym.exports if isinstance(mod_sym, ModuleSymbol) else {}
-      items = []
-      for exp_name, exp_val in exports.items():
-        type_str = (
-          str(exp_val.symbol_type)
-          if isinstance(exp_val, Symbol)
-          else str(exp_val)
+      items = [
+        CompletionItem(
+          label=exp_name,
+          kind=CompletionItemKind.Variable,
+          detail=(
+            f"(module export) {receiver_name}.{exp_name}: "
+            f"{exp_val.symbol_type if isinstance(exp_val, Symbol) else exp_val}"
+          ),
+          insert_text=exp_name,
         )
-        items.append(
-          CompletionItem(
-            label=exp_name,
-            kind=6,
-            detail=f"(module export) {receiver_name}.{exp_name}: {type_str}",
-            insert_text=exp_name,
-          )
-        )
+        for exp_name, exp_val in exports.items()
+      ]
       return CompletionList(is_incomplete=False, items=items)
 
     if isinstance(receiver_type, EnumType):
@@ -707,7 +685,7 @@ class CompletionProvider:
       items = [
         CompletionItem(
           label=variant_name,
-          kind=20,
+          kind=CompletionItemKind.EnumMember,
           detail=f"(enum member) {enum_name}.{variant_name} = {val}",
           insert_text=variant_name,
         )
@@ -716,78 +694,12 @@ class CompletionProvider:
       return CompletionList(is_incomplete=True, items=items)
 
     if isinstance(receiver_type, (StructType, TraitType)):
-      items = []
-      seen_fields: set[str] = set()
-      seen_methods: set[str] = set()
-      visited_types: set[str | int] = set()
-      queue: list[StructType | TraitType] = [receiver_type]
-      while queue:
-        cur_type = queue.pop(0)
-        type_key: str | int = cur_type.name or id(cur_type)
-        if type_key in visited_types:
-          continue
-        visited_types.add(type_key)
-        if isinstance(cur_type, StructType):
-          for field_name, field in cur_type.fields.items():
-            if field_name in seen_fields:
-              continue
-            seen_fields.add(field_name)
-            items.append(
-              CompletionItem(
-                label=field_name,
-                kind=10,
-                detail=f"(property) {field_name}: {field.field_type!s}",
-                insert_text=field_name,
-              )
-            )
-          for field_name, field in cur_type.static_fields.items():
-            if field_name in seen_fields:
-              continue
-            seen_fields.add(field_name)
-            items.append(
-              CompletionItem(
-                label=field_name,
-                kind=21,
-                detail=(
-                  f"(static property) {field_name}: {field.field_type!s}"
-                ),
-                insert_text=field_name,
-              )
-            )
-        for method_name, method in cur_type.methods.items():
-          if (
-            method_name in ("__init__", "__del__")
-            or method_name in seen_methods
-          ):
-            continue
-          seen_methods.add(method_name)
-          m_type = str(
-            method.method_type if isinstance(method, StructMethod) else method
-          )
-          items.append(
-            CompletionItem(
-              label=method_name,
-              kind=2,
-              detail=f"(method) {method_name}{m_type}",
-              insert_text=method_name,
-            )
-          )
-        if sym_table is not None and isinstance(cur_type, StructType):
-          for p_name in cur_type.parent_names:
-            p_type = sym_table.lookup_type(p_name)
-            if isinstance(p_type, (StructType, TraitType)):
-              queue.append(p_type)
-      for sr_item in shared_ref_items:
-        if (
-          sr_item.label not in seen_methods
-          and sr_item.label not in seen_fields
-        ):
-          items.append(sr_item)
-      return CompletionList(is_incomplete=True, items=items)
+      return cls._collect_struct_trait_completions(
+        receiver_type, sym_table, shared_ref_items
+      )
 
     if shared_ref_items:
       return CompletionList(is_incomplete=False, items=shared_ref_items)
-
     return None
 
   @classmethod
@@ -841,7 +753,7 @@ class CompletionProvider:
       ann_items = [
         CompletionItem(
           label=ann,
-          kind=15,
+          kind=CompletionItemKind.Snippet,
           detail=f"(annotation) {ann}",
           text_edit=TextEdit(range=edit_range, new_text=ann),
         )

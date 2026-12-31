@@ -16,10 +16,29 @@ from lsprotocol.types import (
   WorkspaceEdit,
 )
 
-from sapphire.lsp.semantic_tokens import (
-  codepoint_span_to_utf16,
+from sapphire.common.diagnostics import (
+  ArenaSafeTraitFix,
+  DiagnosticData,
+  ImmutableFieldFix,
+  ImmutableMethodFix,
+  ImmutableVarFix,
+  MoveCopyFix,
+  NoneTypoFix,
+  ScopedBorrowFix,
+  diagnostic_data_from_dict,
+)
+from sapphire.lsp.lexer_utils import (
+  mask_comments_and_strings as _mask_comments_and_strings,
+)
+from sapphire.lsp.lexer_utils import (
+  mask_document_lines as _mask_document_lines,
+)
+from sapphire.lsp.positions import (
   codepoint_to_utf16,
   utf16_to_codepoint,
+)
+from sapphire.lsp.positions import (
+  cp_range as _cp_range,
 )
 
 
@@ -41,76 +60,6 @@ def _make_edit_action(
       changes={uri: [TextEdit(range=edit_range, new_text=new_text)]}
     ),
   )
-
-
-def _cp_range(
-  line_idx: int, line_text: str, start_cp: int, length_cp: int
-) -> Range:
-  start_u16, len_u16 = codepoint_span_to_utf16(line_text, start_cp, length_cp)
-  return Range(
-    start=Position(line=line_idx, character=start_u16),
-    end=Position(line=line_idx, character=start_u16 + len_u16),
-  )
-
-
-def _mask_document_lines(lines: list[str]) -> list[str]:
-  """Masks string literals, `//` line comments, and multi-line `/* ... */`
-  block comments with spaces across *lines*, preserving exact character indices
-  on every line for safe Quick Fix range calculations.
-  """
-  masked_lines: list[str] = []
-  in_block_comment = False
-  for line_text in lines:
-    chars = list(line_text)
-    n = len(chars)
-    i = 0
-    in_str = False
-    while i < n:
-      ch = chars[i]
-      if in_block_comment:
-        if ch == "*" and i + 1 < n and chars[i + 1] == "/":
-          chars[i] = " "
-          chars[i + 1] = " "
-          i += 2
-          in_block_comment = False
-          continue
-        chars[i] = " "
-        i += 1
-        continue
-      if in_str:
-        if ch == "\\" and i + 1 < n:
-          chars[i] = " "
-          chars[i + 1] = " "
-          i += 2
-          continue
-        if ch == '"':
-          in_str = False
-        chars[i] = " "
-        i += 1
-        continue
-      if ch == '"':
-        in_str = True
-        chars[i] = " "
-        i += 1
-        continue
-      if ch == "/" and i + 1 < n and chars[i + 1] == "/":
-        for j in range(i, n):
-          chars[j] = " "
-        break
-      if ch == "/" and i + 1 < n and chars[i + 1] == "*":
-        chars[i] = " "
-        chars[i + 1] = " "
-        i += 2
-        in_block_comment = True
-        continue
-      i += 1
-    masked_lines.append("".join(chars))
-  return masked_lines
-
-
-def _mask_comments_and_strings(line_text: str) -> str:
-  """Masks string literals and single-line // or /* */ comments with spaces."""
-  return _mask_document_lines([line_text])[0]
 
 
 def _find_enclosing_func_node(ast: Any, line_1based: int) -> Any | None:
@@ -420,8 +369,302 @@ class CodeActionProvider:
           actions.append(act)
     return actions
 
+  @staticmethod
+  def _actions_for_immutable_var(
+    uri: str,
+    lines: list[str],
+    diag: Diagnostic,
+    var_name: str,
+    *,
+    ast: Any | None = None,
+  ) -> list[CodeAction]:
+    diag_line = diag.range.start.line
+    enclosing_fn = (
+      _find_enclosing_func_node(ast, diag_line + 1) if ast is not None else None
+    )
+    min_line = (
+      max(0, enclosing_fn.start_line - 1)
+      if enclosing_fn is not None and enclosing_fn.start_line is not None
+      else 0
+    )
+    let_loc = _find_let_decl_line(
+      lines, var_name, diag_line, min_line=min_line, ast=ast
+    )
+    if let_loc is not None:
+      l_idx, cp_start = let_loc
+      return [
+        _make_edit_action(
+          f"Change 'let {var_name}' to 'var {var_name}'",
+          uri,
+          _cp_range(l_idx, lines[l_idx], cp_start, 3),
+          "var",
+          diag,
+          is_preferred=True,
+        )
+      ]
+    param_loc = _find_param_decl(lines, var_name, diag_line, ast=ast)
+    if param_loc is not None:
+      l_idx, cp_start = param_loc
+      pos = Position(
+        line=l_idx, character=codepoint_to_utf16(lines[l_idx], cp_start)
+      )
+      return [
+        _make_edit_action(
+          f"Make parameter '{var_name}' mutable ('var')",
+          uri,
+          Range(start=pos, end=pos),
+          "var ",
+          diag,
+          is_preferred=True,
+        )
+      ]
+    return []
+
+  @staticmethod
+  def _actions_for_immutable_field(
+    uri: str,
+    lines: list[str],
+    diag: Diagnostic,
+    struct_name: str,
+    field_name: str,
+  ) -> list[CodeAction]:
+    field_loc = _find_struct_field_let(lines, struct_name, field_name)
+    if field_loc is None:
+      return []
+    l_idx, cp_start = field_loc
+    return [
+      _make_edit_action(
+        f"Change field 'let {field_name}' to 'var {field_name}'",
+        uri,
+        _cp_range(l_idx, lines[l_idx], cp_start, 3),
+        "var",
+        diag,
+        is_preferred=True,
+      )
+    ]
+
+  @staticmethod
+  def _actions_for_immutable_method(
+    uri: str,
+    lines: list[str],
+    diag: Diagnostic,
+    *,
+    ast: Any | None = None,
+  ) -> list[CodeAction]:
+    meth_loc = _find_enclosing_method_func(
+      lines, diag.range.start.line, ast=ast
+    )
+    if meth_loc is None:
+      return []
+    l_idx, cp_start = meth_loc
+    pos = Position(
+      line=l_idx, character=codepoint_to_utf16(lines[l_idx], cp_start)
+    )
+    return [
+      _make_edit_action(
+        "Make method mutable ('var func')",
+        uri,
+        Range(start=pos, end=pos),
+        "var ",
+        diag,
+        is_preferred=True,
+      )
+    ]
+
+  @staticmethod
+  def _actions_for_move_copy(
+    uri: str,
+    lines: list[str],
+    diag: Diagnostic,
+    fix: MoveCopyFix,
+  ) -> list[CodeAction]:
+    diag_line = diag.range.start.line
+    if not (0 <= diag_line < len(lines)):
+      return []
+    line_text = lines[diag_line]
+    start_cp = utf16_to_codepoint(line_text, diag.range.start.character)
+    loc = _find_expr_ident_on_line(line_text, fix.var_name, start_cp)
+    if loc is None:
+      return []
+    actions: list[CodeAction] = []
+    start_pos = Position(
+      line=diag_line, character=codepoint_to_utf16(line_text, loc[0])
+    )
+    if fix.allow_move:
+      actions.append(
+        _make_edit_action(
+          f"Insert 'move ' before '{fix.var_name}'",
+          uri,
+          Range(start=start_pos, end=start_pos),
+          "move ",
+          diag,
+        )
+      )
+    if fix.allow_copy:
+      actions.append(
+        _make_edit_action(
+          f"Insert 'copy ' before '{fix.var_name}'",
+          uri,
+          Range(start=start_pos, end=start_pos),
+          "copy ",
+          diag,
+          is_preferred=not fix.allow_move,
+        )
+      )
+    if fix.allow_share:
+      end_pos = Position(
+        line=diag_line,
+        character=codepoint_to_utf16(line_text, loc[0] + loc[1]),
+      )
+      actions.append(
+        _make_edit_action(
+          f"Append '.share()' to '{fix.var_name}'",
+          uri,
+          Range(start=end_pos, end=end_pos),
+          ".share()",
+          diag,
+          is_preferred=True,
+        )
+      )
+    return actions
+
+  @staticmethod
+  def _actions_for_arena_safe_trait(
+    uri: str, lines: list[str], diag: Diagnostic, trait_name: str
+  ) -> list[CodeAction]:
+    trait_loc = _find_trait_decl_line(lines, trait_name)
+    if trait_loc is None:
+      return []
+    l_idx, indent = trait_loc
+    pos = Position(line=l_idx, character=0)
+    return [
+      _make_edit_action(
+        f"Add '@arena_safe' to trait '{trait_name}'",
+        uri,
+        Range(start=pos, end=pos),
+        f"{indent}@arena_safe\n",
+        diag,
+        is_preferred=True,
+      )
+    ]
+
+  @staticmethod
+  def _actions_for_none_typo(
+    uri: str, lines: list[str], diag: Diagnostic
+  ) -> list[CodeAction]:
+    if not (0 <= diag.range.start.line < len(lines)):
+      return []
+    return [
+      _make_edit_action(
+        "Replace with 'none'",
+        uri,
+        diag.range,
+        "none",
+        diag,
+        is_preferred=True,
+      )
+    ]
+
+  @staticmethod
+  def _actions_for_scoped_borrow(
+    uri: str, lines: list[str], diag: Diagnostic, root_name: str
+  ) -> list[CodeAction]:
+    if not diag.related_information:
+      return []
+    for info in diag.related_information:
+      if (
+        info.location.uri == uri
+        and "scoped borrow" in info.message
+        and "created here" in info.message
+      ):
+        b_line = info.location.range.start.line
+        if 0 <= b_line < len(lines):
+          b_text = lines[b_line]
+          loc = _find_expr_ident_on_line(b_text, root_name, 0)
+          if loc is not None:
+            pos = Position(
+              line=b_line, character=codepoint_to_utf16(b_text, loc[0])
+            )
+            return [
+              _make_edit_action(
+                f"Use 'copy {root_name}' in borrow declaration",
+                uri,
+                Range(start=pos, end=pos),
+                "copy ",
+                diag,
+              )
+            ]
+        break
+    return []
+
+  @staticmethod
+  def _infer_legacy_fix_data(
+    code: str, msg: str, first_line_msg: str
+  ) -> DiagnosticData | None:
+    """Fallback classifier for synthetic `Diagnostic` instances without `.data`.
+    """
+    # Real compiler diagnostics carry structured `Diagnostic.data`; keep this
+    # prose matcher strictly for hand-built synthetic `Diagnostic(...)` inputs
+    # or older LSP clients that drop `Diagnostic.data` across round-trips.
+    if "Did you mean 'none'?" in first_line_msg:
+      return NoneTypoFix()
+    if "@arena_safe" in first_line_msg:
+      trait_m = re.search(r"trait '([A-Za-z_][A-Za-z0-9_]*)'", first_line_msg)
+      if trait_m:
+        return ArenaSafeTraitFix(trait_name=trait_m.group(1))
+    if code == "E_FROZEN_LVALUE":
+      copy_hint = re.search(r"'copy ([A-Za-z_][A-Za-z0-9_]*)(?:\.[^']*)?'", msg)
+      if copy_hint:
+        return ScopedBorrowFix(root_name=copy_hint.group(1))
+    if code == "E_OWNERSHIP_TRANSFER":
+      move_m = re.search(r"'move ([A-Za-z_][A-Za-z0-9_]*)'", first_line_msg)
+      copy_m = re.search(r"'copy ([A-Za-z_][A-Za-z0-9_]*)'", first_line_msg)
+      share_m = re.search(
+        r"'([A-Za-z_][A-Za-z0-9_]*)\.share\(\)'", first_line_msg
+      )
+      ident = (
+        move_m.group(1)
+        if move_m
+        else copy_m.group(1)
+        if copy_m
+        else share_m.group(1)
+        if share_m
+        else None
+      )
+      if ident:
+        return MoveCopyFix(
+          var_name=ident,
+          allow_move=bool(move_m),
+          allow_copy=bool(copy_m),
+          allow_share=bool(share_m),
+        )
+    if (
+      "immutable method" in first_line_msg
+      or "immutable 'self'" in first_line_msg
+      or "non-'var' method" in first_line_msg
+    ):
+      return ImmutableMethodFix()
+    field_m = re.search(
+      r"constant field '([A-Za-z_][A-Za-z0-9_]*)' "
+      r"of '([A-Za-z_][A-Za-z0-9_]*)'",
+      first_line_msg,
+    )
+    if field_m:
+      return ImmutableFieldFix(
+        struct_name=field_m.group(2), field_name=field_m.group(1)
+      )
+    if code in ("E_IMMUTABLE_ASSIGN", "E_ARENA_ESCAPE", ""):
+      var_m = re.search(
+        r"(?:constant variable |immutable Arena |Arena )"
+        r"'([A-Za-z_][A-Za-z0-9_]*)'",
+        first_line_msg,
+      )
+      if var_m:
+        return ImmutableVarFix(var_name=var_m.group(1))
+    return None
+
   @classmethod
-  def _actions_for_diagnostic(  # noqa: C901
+  def _actions_for_diagnostic(
     cls,
     uri: str,
     lines: list[str],
@@ -429,243 +672,32 @@ class CodeActionProvider:
     *,
     ast: Any | None = None,
   ) -> list[CodeAction]:
-    actions: list[CodeAction] = []
-    msg = diag.message or ""
-    first_line_msg = msg.splitlines()[0] if msg else ""
-    code = str(diag.code) if diag.code is not None else ""
-    diag_line = diag.range.start.line
-
-    # 1. Immutable variable / param / Arena -> `let` to `var` (or add `var`).
-    var_match = re.search(
-      r"(?:Cannot (?:assign to|mutate|re-?assign) constant variable "
-      r"|Cannot (?:mutate field '[^']+' of|assign to (?:index|key) of) "
-      r"constant [A-Za-z]+(?: variable)? "
-      r"|Cannot (?:call|invoke) mutating method '[^']+' on constant variable "
-      r"|Cannot pass constant variable "
-      r"|Cannot allocate into constant Arena "
-      r"|Arena )'([A-Za-z_][A-Za-z0-9_]*)'",
-      first_line_msg,
-    )
-    if var_match and (
-      code in ("E_IMMUTABLE_ASSIGN", "E_ARENA_ESCAPE", "")
-      or "constant" in first_line_msg
-      or "immutable" in first_line_msg
-      or "mutable ('var')" in first_line_msg
-    ):
-      var_name = var_match.group(1)
-      enclosing_fn = (
-        _find_enclosing_func_node(ast, diag_line + 1)
-        if ast is not None
-        else None
-      )
-      min_line = (
-        max(0, enclosing_fn.start_line - 1)
-        if enclosing_fn is not None and enclosing_fn.start_line is not None
-        else 0
-      )
-      let_loc = _find_let_decl_line(
-        lines, var_name, diag_line, min_line=min_line, ast=ast
-      )
-      if let_loc is not None:
-        l_idx, cp_start = let_loc
-        actions.append(
-          _make_edit_action(
-            f"Change 'let {var_name}' to 'var {var_name}'",
-            uri,
-            _cp_range(l_idx, lines[l_idx], cp_start, 3),
-            "var",
-            diag,
-            is_preferred=True,
-          )
+    # Prefer structured `Diagnostic.data` emitted by the semantic analyzer so
+    # Quick Fixes stay decoupled from English message phrasing.
+    fix = diagnostic_data_from_dict(diag.data)
+    if fix is None:
+      msg = diag.message or ""
+      first_line_msg = msg.splitlines()[0] if msg else ""
+      code = str(diag.code) if diag.code is not None else ""
+      fix = cls._infer_legacy_fix_data(code, msg, first_line_msg)
+    match fix:
+      case ImmutableVarFix(var_name=var_name):
+        return cls._actions_for_immutable_var(
+          uri, lines, diag, var_name, ast=ast
         )
-      else:
-        param_loc = _find_param_decl(lines, var_name, diag_line, ast=ast)
-        if param_loc is not None:
-          l_idx, cp_start = param_loc
-          u16 = codepoint_to_utf16(lines[l_idx], cp_start)
-          pos = Position(line=l_idx, character=u16)
-          actions.append(
-            _make_edit_action(
-              f"Make parameter '{var_name}' mutable ('var')",
-              uri,
-              Range(start=pos, end=pos),
-              "var ",
-              diag,
-              is_preferred=True,
-            )
-          )
-
-    # 2. Immutable struct/proto field -> change `let <field>` to `var <field>`.
-    field_match = re.search(
-      r"constant field '([A-Za-z_][A-Za-z0-9_]*)' "
-      r"of '([A-Za-z_][A-Za-z0-9_]*)'",
-      first_line_msg,
-    )
-    if field_match:
-      field_name, struct_name = field_match.group(1), field_match.group(2)
-      field_loc = _find_struct_field_let(lines, struct_name, field_name)
-      if field_loc is not None:
-        l_idx, cp_start = field_loc
-        actions.append(
-          _make_edit_action(
-            f"Change field 'let {field_name}' to 'var {field_name}'",
-            uri,
-            _cp_range(l_idx, lines[l_idx], cp_start, 3),
-            "var",
-            diag,
-            is_preferred=True,
-          )
+      case ImmutableFieldFix(struct_name=struct_name, field_name=field_name):
+        return cls._actions_for_immutable_field(
+          uri, lines, diag, struct_name, field_name
         )
-
-    # 3. Mutating `self` inside immutable method -> `func` -> `var func`.
-    if (
-      "immutable method" in first_line_msg
-      or ("mutating method" in first_line_msg
-      and "'self'" in first_line_msg)
-      or "Cannot assign to field of immutable 'self'" in first_line_msg
-      or "Cannot mutate 'self' in non-'var' method" in first_line_msg
-    ):
-      meth_loc = _find_enclosing_method_func(lines, diag_line, ast=ast)
-      if meth_loc is not None:
-        l_idx, cp_start = meth_loc
-        u16 = codepoint_to_utf16(lines[l_idx], cp_start)
-        pos = Position(line=l_idx, character=u16)
-        actions.append(
-          _make_edit_action(
-            "Make method mutable ('var func')",
-            uri,
-            Range(start=pos, end=pos),
-            "var ",
-            diag,
-            is_preferred=True,
-          )
-        )
-
-    # 4. Explicit ownership transfer: `move <x>`, `copy <x>`, `<x>.share()`.
-    if (
-      code == "E_OWNERSHIP_TRANSFER"
-      or "Cannot implicitly copy" in first_line_msg
-      or "Cannot copy move-only" in first_line_msg
-      or "into an owning context" in first_line_msg
-    ) and 0 <= diag_line < len(lines):
-      line_text = lines[diag_line]
-      start_cp = utf16_to_codepoint(line_text, diag.range.start.character)
-
-      move_m = re.search(r"'move ([A-Za-z_][A-Za-z0-9_]*)'", first_line_msg)
-      if move_m:
-        ident = move_m.group(1)
-        loc = _find_expr_ident_on_line(line_text, ident, start_cp)
-        if loc is not None:
-          u16 = codepoint_to_utf16(line_text, loc[0])
-          pos = Position(line=diag_line, character=u16)
-          actions.append(
-            _make_edit_action(
-              f"Insert 'move ' before '{ident}'",
-              uri,
-              Range(start=pos, end=pos),
-              "move ",
-              diag,
-            )
-          )
-
-      copy_m = re.search(r"'copy ([A-Za-z_][A-Za-z0-9_]*)'", first_line_msg)
-      if copy_m:
-        ident = copy_m.group(1)
-        loc = _find_expr_ident_on_line(line_text, ident, start_cp)
-        if loc is not None:
-          u16 = codepoint_to_utf16(line_text, loc[0])
-          pos = Position(line=diag_line, character=u16)
-          actions.append(
-            _make_edit_action(
-              f"Insert 'copy ' before '{ident}'",
-              uri,
-              Range(start=pos, end=pos),
-              "copy ",
-              diag,
-              is_preferred=not bool(move_m),
-            )
-          )
-
-      share_m = re.search(
-        r"'([A-Za-z_][A-Za-z0-9_]*)\.share\(\)'", first_line_msg
-      )
-      if share_m:
-        ident = share_m.group(1)
-        loc = _find_expr_ident_on_line(line_text, ident, start_cp)
-        if loc is not None:
-          end_u16 = codepoint_to_utf16(line_text, loc[0] + loc[1])
-          pos = Position(line=diag_line, character=end_u16)
-          actions.append(
-            _make_edit_action(
-              f"Append '.share()' to '{ident}'",
-              uri,
-              Range(start=pos, end=pos),
-              ".share()",
-              diag,
-              is_preferred=True,
-            )
-          )
-
-    # 5. Missing `@arena_safe` on local trait declaration.
-    if "@arena_safe" in first_line_msg:
-      trait_m = re.search(r"trait '([A-Za-z_][A-Za-z0-9_]*)'", first_line_msg)
-      if trait_m:
-        trait_name = trait_m.group(1)
-        trait_loc = _find_trait_decl_line(lines, trait_name)
-        if trait_loc is not None:
-          l_idx, indent = trait_loc
-          pos = Position(line=l_idx, character=0)
-          actions.append(
-            _make_edit_action(
-              f"Add '@arena_safe' to trait '{trait_name}'",
-              uri,
-              Range(start=pos, end=pos),
-              f"{indent}@arena_safe\n",
-              diag,
-              is_preferred=True,
-            )
-          )
-
-    # 6. `null` / `nil` / `None` typo -> replace with `none`.
-    if "Did you mean 'none'?" in first_line_msg and 0 <= diag_line < len(lines):
-      actions.append(
-        _make_edit_action(
-          "Replace with 'none'",
-          uri,
-          diag.range,
-          "none",
-          diag,
-          is_preferred=True,
-        )
-      )
-
-    # 7. Scoped local borrow freeze -> insert `copy ` in the borrow declaration.
-    if code == "E_FROZEN_LVALUE" and diag.related_information:
-      copy_hint = re.search(r"'copy ([A-Za-z_][A-Za-z0-9_]*)(?:\.[^']*)?'", msg)
-      if copy_hint:
-        root_name = copy_hint.group(1)
-        for info in diag.related_information:
-          if (
-            info.location.uri == uri
-            and "scoped borrow" in info.message
-            and "created here" in info.message
-          ):
-            b_line = info.location.range.start.line
-            if 0 <= b_line < len(lines):
-              b_text = lines[b_line]
-              loc = _find_expr_ident_on_line(b_text, root_name, 0)
-              if loc is not None:
-                u16 = codepoint_to_utf16(b_text, loc[0])
-                pos = Position(line=b_line, character=u16)
-                actions.append(
-                  _make_edit_action(
-                    f"Use 'copy {root_name}' in borrow declaration",
-                    uri,
-                    Range(start=pos, end=pos),
-                    "copy ",
-                    diag,
-                  )
-                )
-            break
-
-    return actions
+      case ImmutableMethodFix():
+        return cls._actions_for_immutable_method(uri, lines, diag, ast=ast)
+      case MoveCopyFix():
+        return cls._actions_for_move_copy(uri, lines, diag, fix)
+      case ArenaSafeTraitFix(trait_name=trait_name):
+        return cls._actions_for_arena_safe_trait(uri, lines, diag, trait_name)
+      case NoneTypoFix():
+        return cls._actions_for_none_typo(uri, lines, diag)
+      case ScopedBorrowFix(root_name=root_name):
+        return cls._actions_for_scoped_borrow(uri, lines, diag, root_name)
+      case _:
+        return []

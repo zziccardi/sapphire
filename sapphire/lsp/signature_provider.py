@@ -14,7 +14,7 @@ from lsprotocol.types import (
 
 from sapphire.lsp.completion_provider import _find_enclosing_impl_struct
 from sapphire.lsp.definition_provider import find_local_decl as _find_local_decl
-from sapphire.lsp.semantic_tokens import utf16_to_codepoint
+from sapphire.lsp.positions import utf16_to_codepoint
 from sapphire.parser.ast import (
   ASTNode,
   ForNode,

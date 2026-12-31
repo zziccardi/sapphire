@@ -471,6 +471,86 @@ class TestLSPDiagnosticsAndCodeActions(unittest.TestCase):
     )
     self.assertIn("/* 🚀 */ let _temp = 1;", fixed_var)
 
+  def test_quick_fixes_survive_reworded_diagnostic_messages(self):
+    """Structured Diagnostic.data drives Quick Fixes independent of prose."""
+    cases = [
+      (
+        "func main() {\n  let x = 1;\n  x = 2;\n  print(x);\n}\n",
+        "Change 'let x' to 'var x'",
+      ),
+      (
+        "struct Pt { let x: int = 0; }\n"
+        "func main() {\n  var p = Pt {};\n  p.x = 1;\n  print(p.x);\n}\n",
+        "Change field 'let x' to 'var x'",
+      ),
+      (
+        "struct Counter { var n: int = 0; }\n"
+        "impl Counter { func inc() { self.n = 1; } }\n",
+        "Make method mutable ('var func')",
+      ),
+      (
+        "struct Pos { var x: int; }\n"
+        "func add_to(var dst: [Pos], p: Pos) {\n  dst.push(p);\n}\n",
+        "Insert 'copy ' before 'p'",
+      ),
+      (
+        "struct Handle { var id: int; }\n"
+        "impl Handle { func __del__() {} }\n"
+        "func main() {\n  let h = Handle { id = 1 };\n  let h2 = h;\n}\n",
+        "Insert 'move ' before 'h'",
+      ),
+      (
+        "func main() {\n  let s = SharedRef(42);\n  let s2 = s;\n"
+        "  print(f\"{s2}\");\n}\n",
+        "Append '.share()' to 's'",
+      ),
+      (
+        "trait Drawable { func draw(); }\n"
+        "proto Sprite { var id: int = 0; }\n"
+        "impl Drawable for Sprite { func draw() {} }\n",
+        "Add '@arena_safe' to trait 'Drawable'",
+      ),
+      (
+        "func main() {\n  let x: int? = null;\n  print(x);\n}\n",
+        "Replace with 'none'",
+      ),
+      (
+        "struct Pos { var x: int; }\n"
+        "func main() {\n  var a = Pos { x = 1 };\n  let b = a;\n"
+        "  a.x = 2;\n  print(String.from(b.x));\n}\n",
+        "Use 'copy a' in borrow declaration",
+      ),
+    ]
+    for src, expected_title in cases:
+      uri = "file:///reword.sp"
+      ls, diags = self._validate(src, uri)
+      self.assertTrue(diags, f"Expected diagnostics for:\n{src}")
+      # Replace every English diagnostic message with opaque prose while
+      # preserving structured `code`, `data`, and `related_information`.
+      reworded = [
+        Diagnostic(
+          range=d.range,
+          message="Opaque reworded error message without keywords.",
+          severity=d.severity,
+          code=d.code,
+          source=d.source,
+          related_information=d.related_information,
+          tags=d.tags,
+          data=d.data,
+        )
+        for d in diags
+      ]
+      self.assertTrue(
+        any(d.data is not None for d in reworded),
+        f"Expected structured Diagnostic.data for:\n{src}",
+      )
+      actions = self._quick_fixes(ls, uri, reworded)
+      titles = [a.title for a in actions]
+      self.assertTrue(
+        any(expected_title in t for t in titles),
+        f"Expected {expected_title!r} in {titles} for reworded diag on:\n{src}",
+      )
+
 
 if __name__ == "__main__":
   unittest.main()
