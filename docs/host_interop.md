@@ -249,6 +249,175 @@ builds:
 Pass `--no-sourcemap` to strip both the `.lua.map` file and the runtime
 demangler for compact release builds.
 
+## Common Love2D callback signatures
+
+Beyond `love.load`, `love.update`, `love.draw`, and `love.conf`, Love2D invokes
+input and window lifecycle hooks as globals on `love`. Export them directly with
+`@export("love.<callback>")`:
+
+```sapphire
+import lib.love2d.enums;
+
+@export("love.keypressed")
+func keypressed(key: enums.KeyCode, scancode: enums.Scancode, isrepeat: bool) {
+  if key == enums.KeyCode.Escape {
+    // Handle pause or quit
+  }
+}
+
+@export("love.mousepressed")
+func mousepressed(x: float, y: float, button: int, istouch: bool,
+                  presses: int) {
+  let _ = x + y + (button as float) + (presses as float);
+  let _ = istouch;
+}
+
+@export("love.wheelmoved")
+func wheelmoved(x: float, y: float) {
+  let _ = x + y;
+}
+
+@export("love.resize")
+func resize(width: int, height: int) {
+  let _ = width + height;
+}
+
+@export("love.textinput")
+func textinput(text: String) {
+  let _ = text;
+}
+
+@export("love.focus")
+func focus(focused: bool) {
+  let _ = focused;
+}
+
+@export("love.quit")
+func quit(): bool {
+  return false;  // Return true to abort quitting
+}
+```
+
+## Incremental Lua adoption and third-party libraries
+
+You do not have to rewrite an existing Lua or Love2D project to adopt Sapphire.
+Sapphire modules compile to standard Lua 5.1 modules that `return _M`, so plain
+Lua code can `require()` Sapphire modules directly and Sapphire modules can
+`require()` existing Lua libraries via `@extern("...")`.
+
+### Calling Sapphire modules from existing Lua
+
+Compile a Sapphire module to Lua (`sapphire build combat.sp -t lua`):
+
+```sapphire
+export {
+  Unit,
+  calc_damage,
+  roll_hits,
+}
+
+struct Unit {
+  var hp: int = 100;
+  let name: String;
+}
+
+impl Unit {
+  var func take_damage(amount: int) {
+    self.hp = self.hp > amount ? self.hp - amount : 0;
+  }
+}
+
+func calc_damage(attacker_atk: int, target: Unit): int {
+  return target.hp > 0 ? attacker_atk : 0;
+}
+
+func roll_hits(base: int): [int] {
+  return [base, base + 2, base + 5];
+}
+```
+
+Then require and call it from your existing Love2D / Lua codebase:
+
+```lua
+local combat = require("combat")
+
+-- Construct exported structs with `.init({ ... })` (named fields or positional)
+local hero = combat.Unit.init({ name = "Aria", hp = 100 })
+local dmg = combat.calc_damage(15, hero)
+hero:take_damage(dmg)
+
+-- Sapphire `[T]` arrays are backed by standard 1-indexed Lua tables
+local hits = combat.roll_hits(10)
+assert(hits[1] == 10 and hits[3] == 15)
+```
+
+Key Lua boundary rules to keep in mind:
+
+* **Shared runtime (`_sapphire_runtime.lua`)**: Multi-module builds (or
+  `--runtime-module`) emit a single `_sapphire_runtime.lua` file alongside the
+  output and cache it in `_G._SP_RT`. Generated modules check for a colocated
+  `_sapphire_runtime.lua` first and fall back to `require("_sapphire_runtime")`,
+  which also works inside packed `.love` zip archives as long as
+  `_sapphire_runtime.lua` sits at the archive root.
+* **Mutability across the Lua boundary**: Struct methods (`hero:take_damage(15)`)
+  and const-ref / value parameters (`combat.calc_damage(15, hero)`) accept plain
+  Lua values directly. Plain exported functions with `var` parameters expect
+  Sapphire's internal `{ value }` reference box unless they are exported as host
+  callbacks (`@export("...")`, which keep concrete container `var` parameters
+  unboxed when mutated in place).
+* **0-indexed vs. 1-indexed arrays**: Sapphire `[T]` arrays are 0-indexed in
+  `.sp` code (`arr[0]`), but compile to standard contiguous 1-indexed Lua tables
+  at runtime (`arr[1]`). Dense arrays pass in both directions with zero
+  conversion overhead; avoid passing sparse Lua tables with `nil` holes as
+  Sapphire `[T]`.
+
+### Wrapping third-party Lua and Love2D libraries
+
+Bind any existing Lua library (such as `bump.lua`, `STI`, `anim8`, `flux`, or
+`json.lua`) with `@extern("module.name")` and `@extern trait` declarations—no
+Lua wrapper glue required:
+
+```sapphire
+// Typed binding for a bump.lua-style AABB collision world
+@extern
+trait BumpWorld {
+  func add(item: String, x: float, y: float, w: float, h: float);
+
+  // `move` is a Sapphire keyword, so alias it via @export("move").
+  @export("move")
+  func moveItem(item: String, goal_x: float, goal_y: float): float, float;
+}
+
+@extern
+trait BumpModule {
+  static func newWorld(cell_size: float = 64.0): BumpWorld;
+}
+
+@extern("bump")
+var bump: BumpModule;
+
+// Typed binding for a json.lua-style encoder/decoder
+@extern
+trait JsonModule {
+  @export("encode")
+  static func encodeScores(scores: [String: int]): String;
+
+  @export("decode")
+  static func decodeScores(raw: String): [String: int];
+}
+
+@extern("json")
+var json: JsonModule;
+
+func run_step(): float, float, String {
+  let world = bump.newWorld(64.0);
+  world.add("player", 0.0, 0.0, 16.0, 16.0);
+  let nx, ny = world.moveItem("player", 12.0, 4.0);
+  let payload = json.encodeScores({"score": 42});
+  return nx, ny, payload;
+}
+```
+
 ## Python host interop
 
 The same `@extern`, `@export`, and trait handle mechanics work natively on the

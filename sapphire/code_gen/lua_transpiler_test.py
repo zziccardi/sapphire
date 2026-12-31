@@ -5466,6 +5466,163 @@ func main() {
       self._run_sp(code), "2,2,99,bcd|e1,s1,e2,s2,v,k,se,ss"
     )
 
+  def test_bidirectional_lua_sapphire_incremental_interop_runtime(self):
+    """Verifies bidirectional Lua <-> Sapphire interop documented in host_interop.md.
+
+    1. Plain Lua `require()`s a compiled Sapphire module, constructs an exported
+       struct via `.init(...)`, invokes a mutating method, and reads a returned
+       Sapphire `[int]` array using 1-based Lua indexing.
+    2. A Sapphire module imports third-party Lua libraries (`bump`, `json`) via
+       `@extern("...")` and `@extern trait` handles.
+    """
+    from sapphire.code_gen.transpiler import transpile_file
+
+    lua_bin = (
+      shutil.which("luajit")
+      or shutil.which("lua5.1")
+      or shutil.which("lua")
+    )
+    if not lua_bin:
+      self.skipTest("Lua interpreter not found on PATH")
+
+    combat_sp = """
+    export {
+      Unit,
+      calc_damage,
+      roll_hits,
+    }
+
+    struct Unit {
+      var hp: int = 100;
+      let name: String;
+    }
+
+    impl Unit {
+      var func take_damage(amount: int) {
+        self.hp = self.hp > amount ? self.hp - amount : 0;
+      }
+    }
+
+    func calc_damage(attacker_atk: int, target: Unit): int {
+      return target.hp > 0 ? attacker_atk : 0;
+    }
+
+    func roll_hits(base: int): [int] {
+      return [base, base + 2, base + 5];
+    }
+    """
+
+    bridge_sp = """
+    export { run_step }
+
+    @extern
+    trait BumpWorld {
+      func add(item: String, x: float, y: float, w: float, h: float);
+
+      @export("move")
+      func moveItem(item: String, goal_x: float, goal_y: float): float, float;
+    }
+
+    @extern
+    trait BumpModule {
+      static func newWorld(cell_size: float = 64.0): BumpWorld;
+    }
+
+    @extern("bump")
+    var bump: BumpModule;
+
+    @extern
+    trait JsonModule {
+      @export("encode")
+      static func encodeScores(scores: [String: int]): String;
+    }
+
+    @extern("json")
+    var json: JsonModule;
+
+    func run_step(): float, float, String {
+      let world = bump.newWorld(64.0);
+      world.add("player", 0.0, 0.0, 16.0, 16.0);
+      let nx, ny = world.moveItem("player", 12.0, 4.0);
+      let payload = json.encodeScores({"score": 42});
+      return nx, ny, payload;
+    }
+    """
+
+    with tempfile.TemporaryDirectory() as tmp:
+      combat_src = os.path.join(tmp, "combat.sp")
+      bridge_src = os.path.join(tmp, "bridge.sp")
+      with open(combat_src, "w", encoding="utf-8") as fh:
+        fh.write(combat_sp)
+      with open(bridge_src, "w", encoding="utf-8") as fh:
+        fh.write(bridge_sp)
+      transpile_file(
+        combat_src,
+        output_file=os.path.join(tmp, "combat.lua"),
+        target="lua",
+        use_runtime_module=True,
+        quiet=True,
+        raise_on_error=True,
+      )
+      transpile_file(
+        bridge_src,
+        output_file=os.path.join(tmp, "bridge.lua"),
+        target="lua",
+        use_runtime_module=True,
+        quiet=True,
+        raise_on_error=True,
+      )
+
+      # Write plain third-party Lua library stubs (`bump.lua`, `json.lua`).
+      with open(os.path.join(tmp, "bump.lua"), "w", encoding="utf-8") as fh:
+        fh.write(
+          "local M = {}\n"
+          "function M.newWorld(cell)\n"
+          "  local items = {}\n"
+          "  local w = { cell = cell }\n"
+          "  function w:add(name, x, y, width, height)\n"
+          "    items[name] = { x = x, y = y, w = width, h = height }\n"
+          "  end\n"
+          "  function w:move(name, gx, gy)\n"
+          "    assert(items[name] ~= nil)\n"
+          "    items[name].x, items[name].y = gx, gy\n"
+          "    return gx, gy\n"
+          "  end\n"
+          "  return w\n"
+          "end\n"
+          "return M\n"
+        )
+      with open(os.path.join(tmp, "json.lua"), "w", encoding="utf-8") as fh:
+        fh.write(
+          "local M = {}\n"
+          "function M.encode(tbl)\n"
+          "  return '{\"score\":' .. tostring(tbl.score) .. '}'\n"
+          "end\n"
+          "return M\n"
+        )
+
+      driver = os.path.join(tmp, "host_app.lua")
+      with open(driver, "w", encoding="utf-8") as fh:
+        fh.write(
+          f'package.path = {tmp!r} .. "/?.lua;" .. package.path\n'
+          'local combat = require("combat")\n'
+          'local hero = combat.Unit.init({ name = "Aria", hp = 100 })\n'
+          "local dmg = combat.calc_damage(15, hero)\n"
+          "hero:take_damage(dmg)\n"
+          "local hits = combat.roll_hits(10)\n"
+          "assert(hero.hp == 85 and hits[1] == 10 and hits[3] == 15)\n"
+          'local bridge = require("bridge")\n'
+          "local nx, ny, payload = bridge.run_step()\n"
+          'assert(nx == 12.0 and ny == 4.0 and payload == \'{"score":42}\')\n'
+          'print("OK:" .. tostring(hero.hp) .. ":" .. payload)\n'
+        )
+      proc = subprocess.run(
+        [lua_bin, driver], capture_output=True, text=True, timeout=10
+      )
+      if proc.returncode != 0:
+        self.fail(f"Lua execution failed: {proc.stderr.strip()}")
+      self.assertEqual(proc.stdout.strip(), 'OK:85:{"score":42}')
+
 
 if __name__ == "__main__":
   unittest.main()
