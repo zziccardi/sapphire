@@ -308,17 +308,12 @@ jobs:
           cargo build --manifest-path compiler/Cargo.toml -p sapphire-runtime
           cargo test --manifest-path compiler/Cargo.toml --workspace
 
-      - name: Run Python <-> Rust MIR & native differential parity (Phase 0-7)
+      - name: Run Python <-> Rust MIR & native differential parity
         env:
           SAPPHIRE_VERIFY_LLVM_IR: "1"
         run: |
           pipenv run python tools/diff_compiler.py --phase 0
-          pipenv run python tools/diff_compiler.py --phase 1
-          pipenv run python tools/diff_compiler.py --phase 2
-          pipenv run python tools/diff_compiler.py --phase 3
-          pipenv run python tools/diff_compiler.py --phase 4
-          pipenv run python tools/diff_compiler.py --phase 5
-          pipenv run python tools/diff_compiler.py --phase 6
+          pipenv run python tools/diff_compiler.py --phase e2e
           pipenv run python tools/diff_compiler.py --phase 7
 
       - name: Run Sapphire native E2E test runner (Native LLVM AOT -O0 & -O2)

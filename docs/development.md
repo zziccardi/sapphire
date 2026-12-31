@@ -415,7 +415,7 @@ Pushing a `v*` tag triggers `.github/workflows/release.yml`, which:
    grammar sync checks, `pipenv run lint`, `pipenv run typecheck`,
    `pipenv run coverage-ci`, `pipenv run sapphire test -j 0`,
    `pipenv run coverage-lua`, Rust `cargo fmt`/`clippy`/`test`,
-   `tools/diff_compiler.py` parity checks (Phases 0–7) and
+   `tools/diff_compiler.py` parity checks (`--phase 0`, `e2e`, `7`) and
    `sapphire test -t native` (`-O0` and `-O2`) with `SAPPHIRE_VERIFY_LLVM_IR=1`,
    Linux ARM64 (`ubuntu-24.04-arm`) native verification, Miri (`cargo +nightly
    miri test -p sapphire-runtime`), and ASan+UBSan+MSan native E2E, sample

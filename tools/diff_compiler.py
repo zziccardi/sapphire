@@ -722,7 +722,7 @@ def run_single_fixture_parity(
   )
 
 
-def run_phase_1_parity(
+def run_native_e2e_parity(
   *,
   repo_root: str = _REPO_ROOT,
   binary_override: str | None = None,
@@ -732,136 +732,14 @@ def run_phase_1_parity(
   asan: bool = False,
   dump_ll: bool = False,
 ) -> tuple[list[str], int]:
-  """Executes all Phase 1 E2E `.sp` fixtures on Native vs EXPECTATIONS."""
-  from testing.e2e.native_e2e_test import PHASE_1_E2E_FIXTURES
+  """Executes every E2E `.sp` fixture in `EXPECTATIONS` on Native AOT."""
+  from testing.e2e._expectations import EXPECTATIONS
 
+  fixtures: list[tuple[str, set[str] | None]] = [
+    (filename, None) for filename in sorted(EXPECTATIONS)
+  ]
   return _run_native_e2e_parity(
-    PHASE_1_E2E_FIXTURES,
-    repo_root=repo_root,
-    binary_override=binary_override,
-    profile=profile,
-    opt_levels=opt_levels,
-    jobs=jobs,
-    asan=asan,
-    dump_ll=dump_ll,
-  )
-
-
-def run_phase_2_parity(
-  *,
-  repo_root: str = _REPO_ROOT,
-  binary_override: str | None = None,
-  profile: Literal["debug", "release"] = "debug",
-  opt_levels: tuple[str, ...] = ("2",),
-  jobs: int | None = None,
-  asan: bool = False,
-  dump_ll: bool = False,
-) -> tuple[list[str], int]:
-  """Executes all Phase 2 E2E `.sp` fixtures on Native vs EXPECTATIONS."""
-  from testing.e2e.native_e2e_test import PHASE_2_E2E_FIXTURES
-
-  return _run_native_e2e_parity(
-    PHASE_2_E2E_FIXTURES,
-    repo_root=repo_root,
-    binary_override=binary_override,
-    profile=profile,
-    opt_levels=opt_levels,
-    jobs=jobs,
-    asan=asan,
-    dump_ll=dump_ll,
-  )
-
-
-def run_phase_3_parity(
-  *,
-  repo_root: str = _REPO_ROOT,
-  binary_override: str | None = None,
-  profile: Literal["debug", "release"] = "debug",
-  opt_levels: tuple[str, ...] = ("2",),
-  jobs: int | None = None,
-  asan: bool = False,
-  dump_ll: bool = False,
-) -> tuple[list[str], int]:
-  """Executes all Phase 3 E2E `.sp` fixtures on Native vs EXPECTATIONS."""
-  from testing.e2e.native_e2e_test import PHASE_3_E2E_FIXTURES
-
-  return _run_native_e2e_parity(
-    PHASE_3_E2E_FIXTURES,
-    repo_root=repo_root,
-    binary_override=binary_override,
-    profile=profile,
-    opt_levels=opt_levels,
-    jobs=jobs,
-    asan=asan,
-    dump_ll=dump_ll,
-  )
-
-
-def run_phase_4_parity(
-  *,
-  repo_root: str = _REPO_ROOT,
-  binary_override: str | None = None,
-  profile: Literal["debug", "release"] = "debug",
-  opt_levels: tuple[str, ...] = ("2",),
-  jobs: int | None = None,
-  asan: bool = False,
-  dump_ll: bool = False,
-) -> tuple[list[str], int]:
-  """Executes all Phase 4 E2E `.sp` fixtures on Native vs EXPECTATIONS."""
-  from testing.e2e.native_e2e_test import PHASE_4_E2E_FIXTURES
-
-  return _run_native_e2e_parity(
-    PHASE_4_E2E_FIXTURES,
-    repo_root=repo_root,
-    binary_override=binary_override,
-    profile=profile,
-    opt_levels=opt_levels,
-    jobs=jobs,
-    asan=asan,
-    dump_ll=dump_ll,
-  )
-
-
-def run_phase_5_parity(
-  *,
-  repo_root: str = _REPO_ROOT,
-  binary_override: str | None = None,
-  profile: Literal["debug", "release"] = "debug",
-  opt_levels: tuple[str, ...] = ("2",),
-  jobs: int | None = None,
-  asan: bool = False,
-  dump_ll: bool = False,
-) -> tuple[list[str], int]:
-  """Executes all Phase 5 E2E `.sp` fixtures on Native vs EXPECTATIONS."""
-  from testing.e2e.native_e2e_test import PHASE_5_E2E_FIXTURES
-
-  return _run_native_e2e_parity(
-    PHASE_5_E2E_FIXTURES,
-    repo_root=repo_root,
-    binary_override=binary_override,
-    profile=profile,
-    opt_levels=opt_levels,
-    jobs=jobs,
-    asan=asan,
-    dump_ll=dump_ll,
-  )
-
-
-def run_phase_6_parity(
-  *,
-  repo_root: str = _REPO_ROOT,
-  binary_override: str | None = None,
-  profile: Literal["debug", "release"] = "debug",
-  opt_levels: tuple[str, ...] = ("2",),
-  jobs: int | None = None,
-  asan: bool = False,
-  dump_ll: bool = False,
-) -> tuple[list[str], int]:
-  """Executes all Phase 6 E2E `.sp` fixtures on Native vs EXPECTATIONS."""
-  from testing.e2e.native_e2e_test import PHASE_6_E2E_FIXTURES
-
-  return _run_native_e2e_parity(
-    PHASE_6_E2E_FIXTURES,
+    fixtures,
     repo_root=repo_root,
     binary_override=binary_override,
     profile=profile,
@@ -902,10 +780,13 @@ def _build_arg_parser() -> argparse.ArgumentParser:
   )
   parser.add_argument(
     "--phase",
-    type=int,
-    default=0,
-    choices=[0, 1, 2, 3, 4, 5, 6, 7],
-    help="Migration phase parity suite to run (default: 0).",
+    default="0",
+    choices=["0", "e2e", "7", "all"],
+    help=(
+      "Parity suite to run: '0' (MIR schema/printer/verifier), "
+      "'e2e' (all EXPECTATIONS native E2E fixtures), "
+      "'7' (portable samples), or 'all' (default: 0)."
+    ),
   )
   parser.add_argument(
     "--fixture",
@@ -958,50 +839,84 @@ def _build_arg_parser() -> argparse.ArgumentParser:
   return parser
 
 
+def _run_selected_phase(
+  args: argparse.Namespace,
+) -> tuple[list[str], str, str]:
+  """Dispatches CLI `--fixture` or `--phase` selection to the parity runner."""
+  if args.fixture:
+    opt = args.opt or "both"
+    failures, total_tests = run_single_fixture_parity(
+      args.fixture,
+      func=args.func,
+      opt=opt,
+      jobs=args.jobs,
+      asan=args.asan,
+      dump_ll=args.dump_ll,
+      binary_override=args.binary,
+      profile=args.profile,
+    )
+    return (
+      failures,
+      f"Fixture '{args.fixture}'",
+      f"{total_tests} native E2E tests",
+    )
+  if args.phase == "0":
+    failures = run_phase_0_parity(binary_override=args.binary)
+    return failures, "Phase 0", f"{len(build_phase_0_fixtures())} fixtures"
+
+  opt_levels = _expand_opt_levels(args.opt or "2")
+  if args.phase == "e2e":
+    failures, total_tests = run_native_e2e_parity(
+      binary_override=args.binary,
+      profile=args.profile,
+      opt_levels=opt_levels,
+      jobs=args.jobs,
+      asan=args.asan,
+      dump_ll=args.dump_ll,
+    )
+    return failures, "E2E", f"{total_tests} native E2E tests"
+  if args.phase == "7":
+    failures, total_tests = run_phase_7_parity(
+      binary_override=args.binary,
+      profile=args.profile,
+      opt_levels=opt_levels,
+      jobs=args.jobs,
+      asan=args.asan,
+      dump_ll=args.dump_ll,
+    )
+    return failures, "Phase 7", f"{total_tests} sample runs"
+
+  # `--phase all`: run Phase 0, unified E2E, and Phase 7 samples in sequence.
+  failures = list(run_phase_0_parity(binary_override=args.binary))
+  e2e_failures, e2e_total = run_native_e2e_parity(
+    binary_override=args.binary,
+    profile=args.profile,
+    opt_levels=opt_levels,
+    jobs=args.jobs,
+    asan=args.asan,
+    dump_ll=args.dump_ll,
+  )
+  failures.extend(e2e_failures)
+  sample_failures, sample_total = run_phase_7_parity(
+    binary_override=args.binary,
+    profile=args.profile,
+    opt_levels=opt_levels,
+    jobs=args.jobs,
+    asan=args.asan,
+    dump_ll=args.dump_ll,
+  )
+  failures.extend(sample_failures)
+  count = (
+    f"{len(build_phase_0_fixtures())} MIR fixtures, "
+    f"{e2e_total} native E2E tests, {sample_total} sample runs"
+  )
+  return failures, "All", count
+
+
 def main(argv: list[str] | None = None) -> int:
   args = _build_arg_parser().parse_args(argv)
-  phase_runners = {
-    1: run_phase_1_parity,
-    2: run_phase_2_parity,
-    3: run_phase_3_parity,
-    4: run_phase_4_parity,
-    5: run_phase_5_parity,
-    6: run_phase_6_parity,
-    7: run_phase_7_parity,
-  }
-
   try:
-    if args.fixture:
-      opt = args.opt or "both"
-      failures, total_tests = run_single_fixture_parity(
-        args.fixture,
-        func=args.func,
-        opt=opt,
-        jobs=args.jobs,
-        asan=args.asan,
-        dump_ll=args.dump_ll,
-        binary_override=args.binary,
-        profile=args.profile,
-      )
-      label = f"Fixture '{args.fixture}'"
-      count_label = f"{total_tests} native E2E tests"
-    elif args.phase == 0:
-      failures = run_phase_0_parity(binary_override=args.binary)
-      label = "Phase 0"
-      count_label = f"{len(build_phase_0_fixtures())} fixtures"
-    else:
-      opt_levels = _expand_opt_levels(args.opt or "2")
-      failures, total_tests = phase_runners[args.phase](
-        binary_override=args.binary,
-        profile=args.profile,
-        opt_levels=opt_levels,
-        jobs=args.jobs,
-        asan=args.asan,
-        dump_ll=args.dump_ll,
-      )
-      label = f"Phase {args.phase}"
-      unit = "sample runs" if args.phase == 7 else "native E2E tests"
-      count_label = f"{total_tests} {unit}"
+    failures, label, count_label = _run_selected_phase(args)
   except RuntimeError as exc:
     print(f"ERROR: {exc}", file=sys.stderr)
     return 1

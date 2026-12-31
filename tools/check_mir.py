@@ -20,8 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
-_LATEST_PHASE = 7
-_MAX_E2E_PHASE = 6
+_DEFAULT_PHASE = "7"
+_PHASE_CHOICES = ("0", "e2e", "7", "all")
 
 
 @dataclass(slots=True)
@@ -48,7 +48,7 @@ def discover_mir_test_modules(
   repo_root: str = _REPO_ROOT,
   *,
   include_e2e: bool = False,
-  phase: int | None = None,
+  phase: str | None = None,
 ) -> list[str]:
   """Discovers focused MIR/tooling Python unittest module or class targets."""
   root = Path(repo_root)
@@ -61,6 +61,7 @@ def discover_mir_test_modules(
   for extra in (
     "sapphire.cli.native_target_test",
     "sapphire.code_gen.transpiler_registry_test",
+    "tools.native_runner_test",
     "tools.diff_compiler_test",
     "tools.diff_samples_test",
     "tools.check_mir_test",
@@ -71,12 +72,7 @@ def discover_mir_test_modules(
   if include_e2e:
     native_e2e = root / "testing" / "e2e" / "native_e2e_test.py"
     if native_e2e.is_file():
-      # Scope to the requested phase's TestCase so `--coverage-diff` does not
-      # re-compile all 6 phases (~361 binaries) inside a single coverage shard.
-      if phase is not None and 1 <= phase <= _MAX_E2E_PHASE:
-        modules.append(f"testing.e2e.native_e2e_test.NativePhase{phase}E2ETest")
-        modules.append("testing.e2e.native_e2e_test.NativeRunnerHelpersTest")
-      elif phase == 7:
+      if phase == "7":
         modules.append("testing.e2e.native_e2e_test.NativeRunnerHelpersTest")
         for cli_mod in (
           "sapphire.cli.sapphire_test",
@@ -152,7 +148,7 @@ def _build_rust_steps(repo_root: str) -> list[MirStep]:
 def _build_parity_step(
   repo_root: str,
   *,
-  phase: int,
+  phase: str,
   fixture: str | None,
   func: str | None,
   opt: str | None,
@@ -183,7 +179,7 @@ def _build_parity_step(
 
 def build_steps(
   *,
-  phase: int = _LATEST_PHASE,
+  phase: str = _DEFAULT_PHASE,
   fixture: str | None = None,
   func: str | None = None,
   opt: str | None = None,
@@ -419,10 +415,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
   )
   parser.add_argument(
     "--phase",
-    type=int,
-    default=_LATEST_PHASE,
-    choices=list(range(_LATEST_PHASE + 1)),
-    help=f"Differential parity phase to run (default: {_LATEST_PHASE}).",
+    default=_DEFAULT_PHASE,
+    choices=list(_PHASE_CHOICES),
+    help=f"Differential parity suite to run (default: {_DEFAULT_PHASE}).",
   )
   parser.add_argument(
     "--fixture",
