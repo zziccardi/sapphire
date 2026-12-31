@@ -1,6 +1,6 @@
 """Trait registration, TraitUnion coercion, and trait-method lowering mixin.
 
-Provides `_MirTraitsLoweringMixin` for Phase 6A closed-world trait lowering:
+Provides `_MirTraitsLoweringMixin` for closed-world trait lowering:
 
 - Registers concrete (including monomorphized generic) `TraitDeclNode` /
   `TraitType` definitions into `MirTypeDef(kind=TraitDef(...))`
@@ -18,9 +18,6 @@ Provides `_MirTraitsLoweringMixin` for Phase 6A closed-world trait lowering:
 """
 
 from __future__ import annotations
-
-from contextlib import AbstractContextManager
-from typing import TYPE_CHECKING
 
 from sapphire.parser.ast import (
   ASTNode,
@@ -44,14 +41,12 @@ from sapphire.semantics.types import TraitType as SemaTraitType
 from sapphire.semantics.types import Type as SemaType
 from sapphire.semantics.types import WeakRefType as SemaWeakRefType
 
+from ._lowerer_host import _MirLowererHost
 from .lowerer_state import (
-  MirLoweringError,
   _FuncEntry,
   _FunctionBuilder,
-  _ModuleSession,
   _StructInfo,
   _TraitInfo,
-  _TypeInterner,
 )
 from .lowerer_structs import _qualify
 from .schema import (
@@ -79,9 +74,6 @@ from .schema import (
   TypeDefId,
   TypeId,
 )
-
-if TYPE_CHECKING:
-  from sapphire.semantics.semantic_context import SemanticContext
 
 
 def _mangle_type_arg(sema_type: SemaType) -> str:
@@ -115,86 +107,8 @@ def _mangle_type_arg(sema_type: SemaType) -> str:
   return str(sema_type).replace(" ", "_").replace("<", "_").replace(">", "")
 
 
-class _MirTraitsLoweringMixin:
+class _MirTraitsLoweringMixin(_MirLowererHost):
   """Lowers Sapphire traits, `TraitUnion` coercions, and trait dispatch."""
-
-  if TYPE_CHECKING:
-    _ctx: SemanticContext
-    _current_module_key: str
-    _sessions: dict[str, _ModuleSession]
-    _interner: _TypeInterner
-    _type_defs: list[MirTypeDef]
-    _struct_by_def_id: dict[TypeDefId, _StructInfo]
-    _trait_by_key: dict[tuple[str, str], _TraitInfo]
-    _trait_by_def_id: dict[TypeDefId, _TraitInfo]
-    _trait_param_specs: dict[
-      tuple[FuncId, tuple[tuple[str, TypeDefId], ...]], _FuncEntry
-    ]
-    _func_entries: list[_FuncEntry]
-
-    def _in_module(self, module_key: str) -> AbstractContextManager[None]: ...
-    def _module_key_for_defining_module(
-      self, defining_module: str | None
-    ) -> str | None: ...
-    def _span(self, node: ASTNode | None) -> MirSpan: ...
-    def _error(
-      self, message: str, node: ASTNode | None = None
-    ) -> MirLoweringError: ...
-    def _intern_sema_type(
-      self, sema_type: SemaType | None, node: ASTNode | None = None
-    ) -> TypeId: ...
-    def _type_needs_drop(self, tid: TypeId) -> bool: ...
-    def _param_passed_by_borrow(self, tid: TypeId) -> bool: ...
-    def _lookup_struct_info(
-      self, sema_struct: SemaStructType, node: ASTNode | None = None
-    ) -> _StructInfo: ...
-    def _resolve_instance_method(
-      self, info: _StructInfo, method_name: str, node: ASTNode
-    ) -> _FuncEntry: ...
-    def _update_struct_def(
-      self,
-      def_id: TypeDefId,
-      *,
-      destructor: FuncId | None = None,
-      copy_hook: FuncId | None = None,
-      parent_destructors: tuple[FuncId, ...] | None = None,
-      has_diamond_destructor: bool | None = None,
-      traits: tuple[TraitImplEntry, ...] | None = None,
-    ) -> None: ...
-    def _try_resolve_lvalue(
-      self, fb: _FunctionBuilder, expr: ASTNode
-    ) -> tuple[Lvalue, TypeId] | None: ...
-    def _try_resolve_mut_lvalue(
-      self, fb: _FunctionBuilder, expr: ASTNode
-    ) -> tuple[Lvalue, TypeId] | None: ...
-    def _lower_expr(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      *,
-      expected_tid: TypeId | None = None,
-    ) -> tuple[Operand, TypeId]: ...
-    def _materialize_temp_local(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      tid: TypeId,
-      span: MirSpan,
-      *,
-      scope_owned: bool = False,
-    ) -> Lvalue: ...
-    def _lower_args_for_signature(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      params: list[ParameterNode],
-      sema_param_types: list[SemaType],
-      def_module_key: str,
-      span: MirSpan,
-      *,
-      arg_slot_offset: int = 0,
-      callee_label: str = "<trait method>",
-    ) -> list[Operand]: ...
 
   def _trait_canonical_key(self, sema_trait: SemaTraitType) -> tuple[str, str]:
     """Returns `(module_key, canonical_name)` uniquely identifying a trait."""

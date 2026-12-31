@@ -1,6 +1,6 @@
 """Coroutine type, `yield`, method, and coroutine-lambda MIR lowering mixin.
 
-Provides `_MirCoroutinesLoweringMixin` for Phase 6B stackless coroutines:
+Provides `_MirCoroutinesLoweringMixin` for stackless coroutines:
 
 - Interns `Coroutine<T>` (`Coroutine<void>` uses `VoidType`) as
   `CoroutineType(coroutine_id=0, yield_type=T)`
@@ -14,9 +14,6 @@ Provides `_MirCoroutinesLoweringMixin` for Phase 6B stackless coroutines:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import TYPE_CHECKING
-
 from sapphire.parser.ast import (
   ASTNode,
   BlockNode,
@@ -27,13 +24,10 @@ from sapphire.parser.ast import (
 )
 from sapphire.semantics.types import CoroutineType as SemaCoroutineType
 from sapphire.semantics.types import FunctionType as SemaFunctionType
-from sapphire.semantics.types import Type as SemaType
 
+from ._lowerer_host import _MirLowererHost
 from .lowerer_state import (
-  MirLoweringError,
-  _FuncEntry,
   _FunctionBuilder,
-  _TypeInterner,
 )
 from .schema import (
   AggregateRvalue,
@@ -69,78 +63,9 @@ from .schema import (
   YieldTerm,
 )
 
-if TYPE_CHECKING:
-  from sapphire.semantics.semantic_context import SemanticContext
 
-
-class _MirCoroutinesLoweringMixin:
+class _MirCoroutinesLoweringMixin(_MirLowererHost):
   """Lowers Sapphire coroutines, `yield`, coroutine methods, and lambdas."""
-
-  if TYPE_CHECKING:
-    _ctx: SemanticContext
-    _interner: _TypeInterner
-    _func_entries: list[_FuncEntry]
-    _closure_counter: int
-
-    def _span(self, node: ASTNode | None) -> MirSpan: ...
-    def _error(
-      self, message: str, node: ASTNode | None = None
-    ) -> MirLoweringError: ...
-    def _intern_sema_type(
-      self, sema_type: SemaType | None, node: ASTNode | None = None
-    ) -> TypeId: ...
-    def _type_needs_drop(self, tid: TypeId) -> bool: ...
-    def _coerce_operand(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      actual_tid: TypeId,
-      expected_tid: TypeId | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_expr(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      *,
-      expected_tid: TypeId | None = None,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_block_stmts(
-      self, fb: _FunctionBuilder, statements: Sequence[ASTNode]
-    ) -> None: ...
-    def _try_resolve_lvalue(
-      self, fb: _FunctionBuilder, expr: ASTNode
-    ) -> tuple[Lvalue, TypeId] | None: ...
-    def _try_resolve_mut_lvalue(
-      self, fb: _FunctionBuilder, expr: ASTNode
-    ) -> tuple[Lvalue, TypeId] | None: ...
-    def _materialize_temp_local(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      tid: TypeId,
-      span: MirSpan,
-      *,
-      scope_owned: bool = False,
-    ) -> Lvalue: ...
-    def _emit_intrinsic_call(
-      self,
-      fb: _FunctionBuilder,
-      intrinsic_name: str,
-      args: tuple[Operand, ...],
-      ret_tid: TypeId,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _collect_lambda_captures(
-      self, outer_fb: _FunctionBuilder, node: LambdaNode
-    ) -> list[tuple[str, TypeId, Operand, bool]]: ...
-    def _alloc_closure_env_def(
-      self, cid: int, fields: tuple[FieldDef, ...], span: MirSpan
-    ) -> tuple[TypeDefId, TypeId, TypeId]: ...
-    def _register_synth_func_slot(
-      self, name: str, sema_fn: SemaFunctionType, span: MirSpan
-    ) -> FuncId: ...
 
   def _intern_coroutine_type(
     self, sema_coro: SemaCoroutineType, node: ASTNode | None = None

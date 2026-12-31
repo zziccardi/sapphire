@@ -1,4 +1,4 @@
-"""Colocated unit tests for Phase 4B CoW collections and loop MIR lowering."""
+"""Colocated unit tests for CoW collections and loop MIR lowering."""
 
 from __future__ import annotations
 

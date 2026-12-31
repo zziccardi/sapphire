@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from sapphire.parser.ast import (
   AssignmentNode,
@@ -27,10 +27,9 @@ from sapphire.parser.ast import (
 )
 from sapphire.semantics.types import MultiReturnType as SemaMultiReturnType
 
+from ._lowerer_host import _MirLowererHost
 from .lowerer_state import (
-  MirLoweringError,
   _FunctionBuilder,
-  _TypeInterner,
 )
 from .schema import (
   AggregateRvalue,
@@ -60,10 +59,6 @@ from .schema import (
   UseRvalue,
 )
 
-if TYPE_CHECKING:
-  from sapphire.semantics.semantic_context import SemanticContext
-  from sapphire.semantics.types import Type as SemaType
-
 _COMPOUND_OP_MAP: dict[str, BinOp] = {
   "+=": BinOp.ADD,
   "-=": BinOp.SUB,
@@ -73,124 +68,8 @@ _COMPOUND_OP_MAP: dict[str, BinOp] = {
 }
 
 
-class _MirStmtLoweringMixin:
+class _MirStmtLoweringMixin(_MirLowererHost):
   """Lowers Sapphire statements and loop control flow to MIR."""
-
-  if TYPE_CHECKING:
-    _ctx: SemanticContext
-    _interner: _TypeInterner
-
-    def _span(self, node: ASTNode | None) -> MirSpan: ...
-    def _error(
-      self, message: str, node: ASTNode | None = None
-    ) -> MirLoweringError: ...
-    def _intern_sema_type(
-      self, sema_type: SemaType | None, node: ASTNode | None = None
-    ) -> TypeId: ...
-    def _intern_type_node(self, type_node: ASTNode) -> TypeId: ...
-    def _type_needs_drop(self, tid: TypeId) -> bool: ...
-    def _is_string_like_tid(self, tid: TypeId) -> bool: ...
-    def _emit_string_concat(
-      self,
-      fb: _FunctionBuilder,
-      lhs_op: Operand,
-      rhs_op: Operand,
-      span: MirSpan,
-      dest_lvalue: Lvalue | None = None,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_match(
-      self,
-      fb: _FunctionBuilder,
-      node: MatchExprNode,
-      *,
-      dest_lvalues: list[Lvalue] | None,
-      dest_type_ids: list[TypeId] | None,
-    ) -> None: ...
-    def _coerce_operand(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      actual_tid: TypeId,
-      expected_tid: TypeId | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _try_resolve_mut_lvalue(
-      self, fb: _FunctionBuilder, expr: ASTNode
-    ) -> tuple[Lvalue, TypeId] | None: ...
-    def _try_lower_proto_field_assign(
-      self,
-      fb: _FunctionBuilder,
-      target: MemberAccessNode,
-      rhs_expr: ASTNode,
-      span: MirSpan,
-    ) -> bool: ...
-    def _try_lower_index_compound_assign(
-      self,
-      fb: _FunctionBuilder,
-      stmt: AssignmentNode,
-      span: MirSpan,
-    ) -> bool: ...
-    def _try_lower_collection_get_mut_unwrap(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      span: MirSpan,
-    ) -> tuple[Lvalue, TypeId, TypeId] | None: ...
-    def _try_lower_mut_borrowed_var_decl(
-      self, fb: _FunctionBuilder, decl: VarDeclNode, span: MirSpan
-    ) -> bool: ...
-    def _try_lower_discarded_map_get_or_insert(
-      self, fb: _FunctionBuilder, expr: ASTNode, span: MirSpan
-    ) -> bool: ...
-    def _lower_index_assign(
-      self,
-      fb: _FunctionBuilder,
-      target: IndexExprNode,
-      rhs_expr: ASTNode,
-      span: MirSpan,
-    ) -> None: ...
-    def _lower_for_collection(
-      self, fb: _FunctionBuilder, stmt: ForNode
-    ) -> None: ...
-    def _try_resolve_lvalue(
-      self, fb: _FunctionBuilder, expr: ASTNode
-    ) -> tuple[Lvalue, TypeId] | None: ...
-    def _is_type_reference_expr(
-      self, fb: _FunctionBuilder, expr: ASTNode
-    ) -> bool: ...
-    def _lower_if_with_bindings(
-      self, fb: _FunctionBuilder, stmt: IfNode
-    ) -> None: ...
-    def _lower_guard(
-      self, fb: _FunctionBuilder, stmt: GuardStmtNode
-    ) -> None: ...
-    def _lower_coroutine_yield(
-      self, fb: _FunctionBuilder, stmt: YieldNode
-    ) -> None: ...
-    def _zero_const_for_type(self, tid: TypeId, node: ASTNode) -> Operand: ...
-    def _emit_intrinsic_call(
-      self,
-      fb: _FunctionBuilder,
-      intrinsic_name: str,
-      args: tuple[Operand, ...],
-      ret_tid: TypeId,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_expr(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      *,
-      expected_tid: TypeId | None = None,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_call(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      *,
-      dest_lvalue: Lvalue | None,
-    ) -> tuple[Operand, TypeId]: ...
 
   def _lower_block(self, fb: _FunctionBuilder, block: BlockNode) -> None:
     fb.push_scope()
@@ -245,7 +124,8 @@ class _MirStmtLoweringMixin:
         self._lower_match(fb, stmt, dest_lvalues=None, dest_type_ids=None)
       case _:
         raise self._error(
-          f"Statement '{type(stmt).__name__}' is not supported in Phase 2", stmt
+          f"Statement '{type(stmt).__name__}' is not supported in MIR lowering",
+          stmt,
         )
 
   def _lower_expr_stmt(self, fb: _FunctionBuilder, stmt: ExprStmtNode) -> None:
@@ -373,7 +253,7 @@ class _MirStmtLoweringMixin:
       return resolved
     raise self._error(
       f"Assignment target '{type(target).__name__}' is not supported "
-      "in Phase 4B",
+      "in MIR lowering",
       target,
     )
 
@@ -472,7 +352,7 @@ class _MirStmtLoweringMixin:
     if bin_op is None:
       raise self._error(
         f"Compound assignment operator '{stmt.op}' is not supported "
-        "in Phase 4A",
+        "in MIR lowering",
         stmt,
       )
     rhs_op, rhs_tid = self._lower_expr(fb, rhs_expr, expected_tid=target_tid)

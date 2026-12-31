@@ -7,8 +7,6 @@ exhaustiveness-driven `unreachable` vs. `panic` fallbacks.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from sapphire.parser.ast import (
   ASTNode,
   BlockNode,
@@ -20,13 +18,11 @@ from sapphire.parser.ast import (
   MemberAccessNode,
   UnaryOpNode,
 )
-from sapphire.semantics.types import Type as SemaType
 
+from ._lowerer_host import _MirLowererHost
 from .lowerer_state import (
-  MirLoweringError,
   _FunctionBuilder,
   _MatchYieldTarget,
-  _TypeInterner,
 )
 from .schema import (
   AssignStmt,
@@ -40,8 +36,6 @@ from .schema import (
   IntType,
   Lvalue,
   MirSpan,
-  MirTypeDef,
-  Operand,
   PanicTerm,
   SwitchTarget,
   SwitchTerm,
@@ -51,74 +45,9 @@ from .schema import (
   UseRvalue,
 )
 
-if TYPE_CHECKING:
-  from sapphire.semantics.semantic_context import SemanticContext
 
-
-class _MirMatchLoweringMixin:
+class _MirMatchLoweringMixin(_MirLowererHost):
   """Lowers Sapphire `match` statements and expressions into MIR CFG."""
-
-  if TYPE_CHECKING:
-    _ctx: SemanticContext
-    _interner: _TypeInterner
-    _type_defs: list[MirTypeDef]
-
-    def _span(self, node: ASTNode | None) -> MirSpan: ...
-    def _error(
-      self, message: str, node: ASTNode | None = None
-    ) -> MirLoweringError: ...
-    def _intern_sema_type(
-      self, sema_type: SemaType | None, node: ASTNode | None = None
-    ) -> TypeId: ...
-    def _type_needs_drop(self, tid: TypeId) -> bool: ...
-    def _is_string_like_tid(self, tid: TypeId) -> bool: ...
-    def _lookup_enum_entry(
-      self, name: str, defining_module: str | None = None
-    ) -> tuple[TypeDefId, dict[str, int]] | None: ...
-    def _coerce_operand(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      actual_tid: TypeId,
-      expected_tid: TypeId | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_expr(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      *,
-      expected_tid: TypeId | None = None,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_block(self, fb: _FunctionBuilder, block: BlockNode) -> None: ...
-    def _lower_multi_expr_into(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      dest_lvalues: list[Lvalue],
-      dest_tids: list[TypeId],
-      span: MirSpan,
-    ) -> None: ...
-    def _lower_string_match(
-      self,
-      fb: _FunctionBuilder,
-      node: MatchExprNode,
-      subj_op: Operand,
-      subj_tid: TypeId,
-      *,
-      dest_lvalues: list[Lvalue] | None,
-      dest_type_ids: list[TypeId] | None,
-    ) -> None: ...
-    def _emit_value_eq(
-      self,
-      fb: _FunctionBuilder,
-      lhs_op: Operand,
-      rhs_op: Operand,
-      tid: TypeId,
-      *,
-      want_eq: bool,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
 
   def _eval_switch_pattern_value(
     self, pat: ASTNode, subj_enum_def: TypeDefId | None = None
@@ -151,7 +80,8 @@ class _MirMatchLoweringMixin:
           if isinstance(variant.value, IntConst):
             return variant.value.value
     raise self._error(
-      f"Match pattern '{type(pat).__name__}' is not supported in Phase 2A", pat
+      f"Match pattern '{type(pat).__name__}' is not supported in MIR lowering",
+      pat,
     )
 
   def _lower_match_arm(

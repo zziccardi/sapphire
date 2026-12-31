@@ -1,4 +1,4 @@
-"""Unit tests for Phase 2A AST-to-MIR lowering (structs, modules & generics)."""
+"""Unit tests for AST-to-MIR lowering (structs, modules & generics)."""
 
 from __future__ import annotations
 

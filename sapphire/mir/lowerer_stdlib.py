@@ -1,4 +1,4 @@
-"""MIR lowering for native `std.*` standard library modules (Phase 4C).
+"""MIR lowering for native `std.*` standard library modules.
 
 Provides `_MirStdlibLoweringMixin` covering:
 
@@ -14,27 +14,21 @@ Provides `_MirStdlibLoweringMixin` covering:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from sapphire.parser.ast import ASTNode, CallNode, ImplBlockNode
 from sapphire.semantics.testing_assertions import TESTING_ASSERTION_SPECS
 from sapphire.semantics.types import FunctionType as SemaFunctionType
-from sapphire.semantics.types import Type as SemaType
 
+from ._lowerer_host import _MirLowererHost
 from .lowerer_state import (
-  MirLoweringError,
   _FuncEntry,
   _FunctionBuilder,
-  _ModuleSession,
   _StructInfo,
-  _TypeInterner,
 )
 from .schema import (
   ArrayType,
   AssignStmt,
   BinaryOpRvalue,
   BinOp,
-  BlockId,
   BoolConst,
   BorrowOperand,
   BorrowVarOperand,
@@ -65,11 +59,6 @@ from .schema import (
   VoidConst,
 )
 
-if TYPE_CHECKING:
-  from contextlib import AbstractContextManager
-
-  from sapphire.semantics.semantic_context import SemanticContext
-
 
 def _strip_mono_suffix(member_name: str) -> str:
   """Strips generic specialization suffixes like `min__int` -> `min`."""
@@ -91,120 +80,8 @@ def _order_named_args(
   return ordered
 
 
-class _MirStdlibLoweringMixin:
+class _MirStdlibLoweringMixin(_MirLowererHost):
   """Lowers `std.{math, fs, os, time, utf8, testing}` module calls."""
-
-  if TYPE_CHECKING:
-    _ctx: SemanticContext
-    _interner: _TypeInterner
-    _sessions: dict[str, _ModuleSession]
-    _struct_by_key: dict[tuple[str, str], _StructInfo]
-    _func_entries: list[_FuncEntry]
-
-    def _in_module(self, module_key: str) -> AbstractContextManager[None]: ...
-    def _span(self, node: ASTNode | None) -> MirSpan: ...
-    def _emit_default_struct_into(
-      self,
-      fb: _FunctionBuilder,
-      info: _StructInfo,
-      dest_lv: Lvalue,
-      node: ASTNode,
-      span: MirSpan,
-    ) -> None: ...
-    def _emit_direct_call(
-      self,
-      fb: _FunctionBuilder,
-      entry: _FuncEntry,
-      args: tuple[Operand, ...],
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _resolve_instance_method(
-      self, info: _StructInfo, method_name: str, node: ASTNode
-    ) -> _FuncEntry: ...
-    def _error(
-      self, message: str, node: ASTNode | None = None
-    ) -> MirLoweringError: ...
-    def _intern_sema_type(
-      self, sema_type: SemaType | None, node: ASTNode | None = None
-    ) -> TypeId: ...
-    def _type_needs_drop(self, tid: TypeId) -> bool: ...
-    def _is_string_like_tid(self, tid: TypeId) -> bool: ...
-    def _optional_depth(self, tid: TypeId) -> int: ...
-    def _emit_value_eq(
-      self,
-      fb: _FunctionBuilder,
-      lhs_op: Operand,
-      rhs_op: Operand,
-      tid: TypeId,
-      *,
-      want_eq: bool,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _coerce_operand(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      actual_tid: TypeId,
-      expected_tid: TypeId | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_expr(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      *,
-      expected_tid: TypeId | None = None,
-    ) -> tuple[Operand, TypeId]: ...
-    def _borrow_operand(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      tid: TypeId,
-      span: MirSpan,
-    ) -> Operand: ...
-    def _emit_intrinsic_call(
-      self,
-      fb: _FunctionBuilder,
-      intrinsic_name: str,
-      args: tuple[Operand, ...],
-      ret_tid: TypeId,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _emit_string_eq(
-      self,
-      fb: _FunctionBuilder,
-      lhs_op: Operand,
-      lhs_tid: TypeId,
-      rhs_op: Operand,
-      rhs_tid: TypeId,
-      *,
-      want_eq: bool,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _emit_collection_eq(
-      self,
-      fb: _FunctionBuilder,
-      lhs_op: Operand,
-      lhs_tid: TypeId,
-      rhs_op: Operand,
-      rhs_tid: TypeId,
-      *,
-      want_eq: bool,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _emit_tag_branch(
-      self,
-      fb: _FunctionBuilder,
-      opt_lv: Lvalue,
-      some_bb: BlockId,
-      none_bb: BlockId,
-      span: MirSpan,
-    ) -> None: ...
-    def _unwrap_optional_payload(
-      self, opt_lv: Lvalue, inner_tid: TypeId
-    ) -> tuple[Lvalue, TypeId]: ...
 
   def _lower_stdlib_call(
     self,

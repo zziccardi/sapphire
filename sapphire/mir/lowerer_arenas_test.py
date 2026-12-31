@@ -1,4 +1,4 @@
-"""Colocated unit tests for Phase 5C arenas, protos, clone, and struct `==`."""
+"""Colocated unit tests for arenas, protos, clone, and struct `==`."""
 
 from __future__ import annotations
 

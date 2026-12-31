@@ -1,6 +1,6 @@
 """Heap smart-reference MIR lowering (`Ref<T>`, `SharedRef<T>`, `WeakRef<T>`).
 
-Provides `_MirRefsLoweringMixin` for Phase 5B:
+Provides `_MirRefsLoweringMixin` for:
 
 - `Ref(val)` (`@intrinsic(RefInit)`), `SharedRef(val)` / `SharedRef(move r)`
   (`@intrinsic(SharedRefInit)`).
@@ -13,8 +13,6 @@ Provides `_MirRefsLoweringMixin` for Phase 5B:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from sapphire.parser.ast import (
   ASTNode,
   CallNode,
@@ -23,16 +21,11 @@ from sapphire.parser.ast import (
 )
 from sapphire.semantics.types import RefType as SemaRefType
 from sapphire.semantics.types import SharedRefType as SemaSharedRefType
-from sapphire.semantics.types import StructType as SemaStructType
-from sapphire.semantics.types import Type as SemaType
 from sapphire.semantics.types import WeakRefType as SemaWeakRefType
 
+from ._lowerer_host import _MirLowererHost
 from .lowerer_state import (
-  MirLoweringError,
-  _FuncEntry,
   _FunctionBuilder,
-  _StructInfo,
-  _TypeInterner,
 )
 from .schema import (
   AggregateRvalue,
@@ -56,157 +49,9 @@ from .schema import (
   WeakRefType,
 )
 
-if TYPE_CHECKING:
-  from sapphire.semantics.semantic_context import SemanticContext
 
-
-class _MirRefsLoweringMixin:
+class _MirRefsLoweringMixin(_MirLowererHost):
   """Lowers `Ref<T>`, `SharedRef<T>`, and `WeakRef<T>` operations into MIR."""
-
-  if TYPE_CHECKING:
-    _ctx: SemanticContext
-    _interner: _TypeInterner
-
-    def _span(self, node: ASTNode | None) -> MirSpan: ...
-    def _error(
-      self, message: str, node: ASTNode | None = None
-    ) -> MirLoweringError: ...
-    def _type_needs_drop(self, tid: TypeId) -> bool: ...
-    def _intern_sema_type(
-      self, sema_type: SemaType | None, node: ASTNode | None = None
-    ) -> TypeId: ...
-    def _coerce_operand(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      actual_tid: TypeId,
-      expected_tid: TypeId | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_expr(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      *,
-      expected_tid: TypeId | None = None,
-    ) -> tuple[Operand, TypeId]: ...
-    def _try_resolve_lvalue(
-      self, fb: _FunctionBuilder, expr: ASTNode
-    ) -> tuple[Lvalue, TypeId] | None: ...
-    def _try_resolve_mut_lvalue(
-      self, fb: _FunctionBuilder, expr: ASTNode
-    ) -> tuple[Lvalue, TypeId] | None: ...
-    def _try_lower_borrowed_map_get_or_insert(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      is_mutable: bool,
-      name: str,
-      span: MirSpan,
-    ) -> bool: ...
-    def _try_lower_collection_get_mut_unwrap(
-      self, fb: _FunctionBuilder, expr: ASTNode, span: MirSpan
-    ) -> tuple[Lvalue, TypeId, TypeId] | None: ...
-    def _borrow_expr(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      *,
-      mutable: bool,
-      span: MirSpan,
-      expected_inner_tid: TypeId | None = None,
-    ) -> Operand: ...
-    def _materialize_temp_local(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      tid: TypeId,
-      span: MirSpan,
-      *,
-      scope_owned: bool = False,
-    ) -> Lvalue: ...
-    def _emit_intrinsic_call(
-      self,
-      fb: _FunctionBuilder,
-      intrinsic_name: str,
-      args: tuple[Operand, ...],
-      ret_tid: TypeId,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lookup_struct_info(
-      self, sema_struct: SemaStructType, node: ASTNode | None = None
-    ) -> _StructInfo: ...
-    def _resolve_instance_method(
-      self, info: _StructInfo, method_name: str, node: ASTNode
-    ) -> _FuncEntry: ...
-    def _lower_ordered_call_args(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      entry: _FuncEntry,
-      span: MirSpan,
-      *,
-      arg_slot_offset: int = 0,
-    ) -> list[Operand]: ...
-    def _emit_direct_call(
-      self,
-      fb: _FunctionBuilder,
-      entry: _FuncEntry,
-      args: tuple[Operand, ...],
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_array_method_on_lvalue(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      method: str,
-      recv_lv: Lvalue,
-      recv_tid: TypeId,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_map_method_on_lvalue(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      method: str,
-      recv_lv: Lvalue,
-      recv_tid: TypeId,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_trait_method_on_lvalue(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      method_name: str,
-      recv_lv: Lvalue,
-      trait_def_id: int,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_coroutine_method_on_lvalue(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      method: str,
-      recv_lv: Lvalue,
-      recv_tid: TypeId,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_string_method_on_borrow(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      method: str,
-      recv_b: Operand,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    _struct_by_def_id: dict[int, _StructInfo]
 
   def _unwrap_smart_ref_lvalue(
     self, lv: Lvalue, tid: TypeId

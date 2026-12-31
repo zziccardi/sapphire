@@ -1,6 +1,6 @@
 """Lvalue, borrow, member-access, and call lowering mixin for Sapphire MIR.
 
-Provides `_MirCallsLoweringMixin` for Phase 2A/2B call and lvalue lowering:
+Provides `_MirCallsLoweringMixin` for call and lvalue lowering:
 
 - Addressable lvalue chains (locals, borrows, module globals, nested struct
   fields) and borrow forwarding without double indirection
@@ -14,14 +14,10 @@ Provides `_MirCallsLoweringMixin` for Phase 2A/2B call and lvalue lowering:
 
 from __future__ import annotations
 
-from contextlib import AbstractContextManager
-from typing import TYPE_CHECKING
-
 from sapphire.parser.ast import (
   ASTNode,
   CallNode,
   IdentifierNode,
-  IndexExprNode,
   MemberAccessNode,
   ParameterNode,
 )
@@ -41,318 +37,26 @@ from sapphire.semantics.types import TraitType as SemaTraitType
 from sapphire.semantics.types import Type as SemaType
 from sapphire.semantics.types import WeakRefType as SemaWeakRefType
 
+from ._lowerer_host import _MirLowererHost
 from .lowerer_state import (
-  MirLoweringError,
   _FuncEntry,
   _FunctionBuilder,
-  _StructInfo,
-  _TypeInterner,
 )
 from .schema import (
   BorrowVarOperand,
   CallTerm,
   CopyOperand,
   DirectCallee,
-  GlobalId,
   Lvalue,
   MirSpan,
   MoveOperand,
   Operand,
-  TypeDefId,
   TypeId,
 )
 
-if TYPE_CHECKING:
-  from sapphire.semantics.semantic_context import SemanticContext
 
-class _MirCallsLoweringMixin:
+class _MirCallsLoweringMixin(_MirLowererHost):
   """Lowers function, constructor, and method calls."""
-
-  if TYPE_CHECKING:
-    def _try_resolve_lvalue(
-      self, fb: _FunctionBuilder, expr: ASTNode
-    ) -> tuple[Lvalue, TypeId] | None: ...
-    def _try_resolve_mut_lvalue(
-      self, fb: _FunctionBuilder, expr: ASTNode
-    ) -> tuple[Lvalue, TypeId] | None: ...
-    def _borrow_expr(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      *,
-      mutable: bool,
-      span: MirSpan,
-      expected_inner_tid: TypeId | None = None,
-    ) -> Operand: ...
-    def _is_type_reference_expr(
-      self, fb: _FunctionBuilder, expr: ASTNode
-    ) -> bool: ...
-    _ctx: SemanticContext
-    _source_file: str
-    _current_module_key: str
-    _interner: _TypeInterner
-    _enum_defs: dict[tuple[str, str], tuple[TypeDefId, dict[str, int]]]
-    _struct_by_key: dict[tuple[str, str], _StructInfo]
-    _struct_by_def_id: dict[TypeDefId, _StructInfo]
-    _global_by_key: dict[tuple[str, str], tuple[GlobalId, TypeId, bool]]
-    _type_aliases: set[tuple[str, str]]
-    _func_entries: list[_FuncEntry]
-    _func_by_key: dict[tuple[str, str], _FuncEntry]
-
-    def _in_module(self, module_key: str) -> AbstractContextManager[None]: ...
-    def _resolve_module_func_entry(
-      self, mod_key: str, member_name: str
-    ) -> _FuncEntry | None: ...
-    def _span(self, node: ASTNode | None) -> MirSpan: ...
-    def _error(
-      self, message: str, node: ASTNode | None = None
-    ) -> MirLoweringError: ...
-    def _intern_sema_type(
-      self, sema_type: SemaType | None, node: ASTNode | None = None
-    ) -> TypeId: ...
-    def _type_needs_drop(self, tid: TypeId) -> bool: ...
-    def _param_passed_by_borrow(self, tid: TypeId) -> bool: ...
-    def _coerce_operand(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      actual_tid: TypeId,
-      expected_tid: TypeId | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_expr(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      *,
-      expected_tid: TypeId | None = None,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_assert(
-      self, fb: _FunctionBuilder, call: CallNode
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_range_call(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_optional_extract(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      callee: MemberAccessNode,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _materialize_arg(
-      self,
-      fb: _FunctionBuilder,
-      arg_expr: ASTNode,
-      param_tid: TypeId,
-      span: MirSpan,
-    ) -> Operand: ...
-    def _module_key_for_module_type(
-      self, mod_type: SemaModuleType, receiver_node: ASTNode
-    ) -> str | None: ...
-    def _lookup_enum_entry(
-      self, name: str, defining_module: str | None = None
-    ) -> tuple[TypeDefId, dict[str, int]] | None: ...
-    def _lookup_struct_info(
-      self, sema_struct: SemaStructType, node: ASTNode | None = None
-    ) -> _StructInfo: ...
-    def _lookup_static_const(
-      self, sema_struct: SemaStructType, member: str, node: ASTNode
-    ) -> tuple[ASTNode, TypeId, str] | None: ...
-    def _resolve_instance_method(
-      self, info: _StructInfo, method_name: str, node: ASTNode
-    ) -> _FuncEntry: ...
-    def _resolve_ancestor_method(
-      self,
-      child_info: _StructInfo,
-      ancestor_sema: SemaStructType,
-      method_name: str,
-      sema_method: SemaStructMethod,
-      node: ASTNode,
-    ) -> _FuncEntry: ...
-    def _emit_default_struct_into(
-      self, fb: _FunctionBuilder, info: _StructInfo, dest_lv: Lvalue,
-      node: ASTNode, span: MirSpan,
-    ) -> None: ...
-    def _try_lower_testcase_method_call(
-      self, fb: _FunctionBuilder, info: _StructInfo, member_name: str,
-      call: CallNode, dest_lvalue: Lvalue | None, span: MirSpan,
-    ) -> tuple[Operand, TypeId] | None: ...
-    def _try_borrow_coerced_lvalue(
-      self, fb: _FunctionBuilder, lv: Lvalue, actual_tid: TypeId,
-      expected_inner_tid: TypeId | None, *, mutable: bool, span: MirSpan,
-    ) -> Operand | None: ...
-    def _borrow_rvalue(
-      self, fb: _FunctionBuilder, expr: ASTNode,
-      expected_inner_tid: TypeId | None, *, mutable: bool, span: MirSpan,
-    ) -> Operand: ...
-    def _lower_optional_member_access(
-      self, fb: _FunctionBuilder, expr: MemberAccessNode, span: MirSpan
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_optional_method_call(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      callee: MemberAccessNode,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_assert_not_none_call(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_string_from_call(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_string_method(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      callee: MemberAccessNode,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_enum_from_call(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      enum_type: SemaEnumType,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_print_call(
-      self, fb: _FunctionBuilder, call: CallNode, span: MirSpan
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_index_to_local(
-      self, fb: _FunctionBuilder, idx_expr: ASTNode, span: MirSpan
-    ) -> int: ...
-    def _try_resolve_const_index_lvalue(
-      self, fb: _FunctionBuilder, expr: IndexExprNode
-    ) -> tuple[Lvalue, TypeId] | None: ...
-    def _resolve_index_mut_lvalue(
-      self, fb: _FunctionBuilder, expr: IndexExprNode
-    ) -> tuple[Lvalue, TypeId]: ...
-    def _materialize_temp_local(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      tid: TypeId,
-      span: MirSpan,
-      *,
-      scope_owned: bool = False,
-    ) -> Lvalue: ...
-    def _lower_collection_member_call(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      callee: MemberAccessNode,
-      recv_t: SemaArrayType | SemaMapType,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_stdlib_call(
-      self,
-      fb: _FunctionBuilder,
-      mod_path: str,
-      member_name: str,
-      call: CallNode,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId] | None: ...
-
-    def _lower_indirect_call(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _resolve_expr_sema_type(
-      self, fb: _FunctionBuilder, expr: ASTNode
-    ) -> SemaType | None: ...
-    def _maybe_specialize_trait_param_call(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      entry: _FuncEntry,
-      *,
-      arg_slot_offset: int = 0,
-    ) -> _FuncEntry: ...
-    def _lower_trait_member_call(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      callee: MemberAccessNode,
-      sema_trait: SemaTraitType,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_coroutine_member_call(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      callee: MemberAccessNode,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _unwrap_smart_ref_lvalue(
-      self, lv: Lvalue, tid: TypeId
-    ) -> tuple[Lvalue, TypeId]: ...
-    def _lower_ref_constructor_call(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      callee_name: str,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_smart_ref_member_call(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      callee: MemberAccessNode,
-      recv_t: SemaRefType | SemaSharedRefType | SemaWeakRefType,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_arena_init(
-      self,
-      fb: _FunctionBuilder,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_arena_reset(
-      self,
-      fb: _FunctionBuilder,
-      receiver: ASTNode,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _emit_proto_field_ptr(
-      self,
-      fb: _FunctionBuilder,
-      proto_lv: Lvalue,
-      info: _StructInfo,
-      field_idx: int,
-      *,
-      mutable: bool,
-      span: MirSpan,
-    ) -> tuple[Lvalue, TypeId]: ...
-    def _lower_proto_get_parent(
-      self, fb: _FunctionBuilder, expr: MemberAccessNode, span: MirSpan
-    ) -> tuple[Operand, TypeId]: ...
 
   def _lower_single_call_arg(
     self,
@@ -749,10 +453,10 @@ class _MirCallsLoweringMixin:
       )
 
     raise self._error(
-      f"Method call '.{callee.member}()' is not supported in Phase 6A", call
+      f"Method call '.{callee.member}()' is not supported in MIR lowering", call
     )
 
-  def _lower_call_2a(
+  def _lower_call(
     self,
     fb: _FunctionBuilder,
     call: CallNode,
@@ -787,7 +491,7 @@ class _MirCallsLoweringMixin:
       entry = self._func_by_key.get(("", callee_name))
     if entry is None:
       raise self._error(
-        f"Callee '{callee_name}' is not supported in Phase 6A", call
+        f"Callee '{callee_name}' is not supported in MIR lowering", call
       )
     entry = self._maybe_specialize_trait_param_call(fb, call, entry)
     args = self._lower_ordered_call_args(fb, call, entry, span)

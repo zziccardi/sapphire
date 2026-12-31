@@ -1,4 +1,4 @@
-"""Unit tests for Phase 2B MIR lowering (optionals, guards & var params)."""
+"""Unit tests for MIR lowering (optionals, guards & var params)."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Colocated unit tests for Phase 1A AST-to-MIR scalar & control-flow lowering.
+"""Colocated unit tests for AST-to-MIR scalar & control-flow lowering.
 
 Verifies every lowered fixture against BOTH Python `verify_mir` and Rust
 `sapphire-native verify` / `print` (byte-identical canonical MIR parity).

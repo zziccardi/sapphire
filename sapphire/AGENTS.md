@@ -166,12 +166,15 @@ For detailed task checklists, load the relevant skill on demand:
   convention in new code and add a brief `# TODO:` to clean up legacy neighbors
   rather than copying the abbreviation.
 * **Typed mixins & protocols**: Use `if TYPE_CHECKING:` host base classes
-  (`_TypeCheckerBase`, `_PythonTranspilerBase`, `_LuaTranspilerBase`) on root
-  mixins so subclasses inherit them transitively without MRO conflicts. Type
+  (`_TypeCheckerBase`, `_PythonTranspilerBase`, `_LuaTranspilerBase`, and
+  `_MirLowererHost` in `sapphire/mir/_lowerer_host.py`) on mixins so they
+  inherit the full host surface without duplicating `if TYPE_CHECKING:` stub
+  blocks (capped at ≤ 40 LOC per class by `tools/code_quality_test.py`). Type
   static helper passes against `TypeChecker` / narrow `Protocol` interfaces
-  rather than `checker: Any` + `getattr`. When extracting a new mixin, register
-  it in the host class's base list and preserve `@override` on any method moved
-  across sibling mixins.
+  rather than `checker: Any` + `getattr`. Never embed internal roadmap phase
+  labels (e.g., `"Phase 4A"`) in user-facing `MirLoweringError` messages. When
+  extracting a new mixin, register it in the host class's base list and
+  preserve `@override` on any method moved across sibling mixins.
 * **Module, function & complexity guardrails**: Enforced by Ruff `C901` and
   `tools/code_quality_test.py` (`tools/code_quality_baseline.json` shrinking
   ratchet). Avoid running `ruff format` wholesale on legacy

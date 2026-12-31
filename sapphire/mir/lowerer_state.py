@@ -105,10 +105,10 @@ class _TypeInterner:
     existing = self._index.get(typ)
     if existing is not None:
       return existing
-    tid = len(self.types)
+    type_id = len(self.types)
     self.types.append(typ)
-    self._index[typ] = tid
-    return tid
+    self._index[typ] = type_id
+    return type_id
 
   def string_id(self) -> TypeId:
     """Lazily interns `StringType` to preserve non-string type tables."""
@@ -118,8 +118,6 @@ class _TypeInterner:
     return self.types[type_id]
 
 
-# TODO: Rename abbreviated `tid` identifiers in MIR lowerer to `type_id` per
-# the Sapphire style guide.
 def _unwrap_optional_type_id(
   interner: _TypeInterner, type_id: TypeId | None
 ) -> TypeId | None:
@@ -253,6 +251,10 @@ class _FunctionBuilder:
       param_sema_overrides or {}
     )
     self.coroutine_yield_tid: TypeId | None = coroutine_yield_tid
+    # MIR ABI invariant: LocalId(0) is always the dedicated return-value slot
+    # (`_0`). Functions assign their result to `_0` before executing `Return`,
+    # and the drop-elaboration pass never inserts `EndLocal` for `_0` so return
+    # values transfer ownership cleanly to the caller.
     self.locals: list[LocalDecl] = [
       LocalDecl(
         id=0,
@@ -338,11 +340,17 @@ class _FunctionBuilder:
 
   def start_owned_local(self, local_id: LocalId) -> None:
     """Marks *local_id* live in the current lexical scope for LIFO cleanup."""
+    # Emit `StartLocal` before initializing an owned slot so drop elaboration
+    # initializes its drop flag to false; borrowed locals skip `start_*_local`
+    # because they alias caller/owner storage and must never run destructors.
     self.emit(StartLocalStmt(local=local_id))
     self.scope_owned[-1].append(local_id)
 
   def start_temp_local(self, local_id: LocalId) -> None:
     """Marks a temp live until the enclosing `temp_scope` exits."""
+    # Attach expression temporaries to the innermost `temp_scope` so drops fire
+    # at statement/branch boundaries rather than lingering until block exit;
+    # fall back to `scope_owned` when lowering outside an explicit `temp_scope`.
     self.emit(StartLocalStmt(local=local_id))
     if self.temp_scopes:
       self.temp_scopes[-1].append(local_id)

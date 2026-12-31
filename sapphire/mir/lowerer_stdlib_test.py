@@ -1,4 +1,4 @@
-"""Colocated unit tests for Phase 4C native `std.*` MIR lowering."""
+"""Colocated unit tests for native `std.*` MIR lowering."""
 
 from __future__ import annotations
 

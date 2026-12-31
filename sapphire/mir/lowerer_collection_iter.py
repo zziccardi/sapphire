@@ -6,9 +6,6 @@ from collection iteration and mutable `.get()` borrow unwrapping.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import TYPE_CHECKING
-
 from sapphire.parser.ast import (
   ASTNode,
   CallNode,
@@ -16,11 +13,10 @@ from sapphire.parser.ast import (
   MemberAccessNode,
 )
 
+from ._lowerer_host import _MirLowererHost
 from .lowerer_collections import _bind_collection_args
 from .lowerer_state import (
-  MirLoweringError,
   _FunctionBuilder,
-  _TypeInterner,
 )
 from .schema import (
   AggregateRvalue,
@@ -53,73 +49,8 @@ from .schema import (
 )
 
 
-class _MirCollectionIterLoweringMixin:
+class _MirCollectionIterLoweringMixin(_MirLowererHost):
   """Lowers scoped `.get()` mutable borrows and collection `for` loops."""
-
-  if TYPE_CHECKING:
-    _interner: _TypeInterner
-
-    def _span(self, node: ASTNode | None) -> MirSpan: ...
-    def _error(
-      self, message: str, node: ASTNode | None = None
-    ) -> MirLoweringError: ...
-    def _type_needs_drop(self, tid: TypeId) -> bool: ...
-    def _type_has_unique_ownership(self, tid: TypeId) -> bool: ...
-    def _coerce_operand(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      actual_tid: TypeId,
-      expected_tid: TypeId | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_expr(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      *,
-      expected_tid: TypeId | None = None,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_block_stmts(
-      self, fb: _FunctionBuilder, statements: Sequence[ASTNode]
-    ) -> None: ...
-    def _try_resolve_lvalue(
-      self, fb: _FunctionBuilder, expr: ASTNode
-    ) -> tuple[Lvalue, TypeId] | None: ...
-    def _try_resolve_mut_lvalue(
-      self, fb: _FunctionBuilder, expr: ASTNode
-    ) -> tuple[Lvalue, TypeId] | None: ...
-    def _unwrap_smart_ref_lvalue(
-      self, lv: Lvalue, tid: TypeId
-    ) -> tuple[Lvalue, TypeId]: ...
-    def _emit_intrinsic_call(
-      self,
-      fb: _FunctionBuilder,
-      intrinsic_name: str,
-      args: tuple[Operand, ...],
-      ret_tid: TypeId,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _materialize_temp_local(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      tid: TypeId,
-      span: MirSpan,
-      *,
-      scope_owned: bool = False,
-    ) -> Lvalue: ...
-    def _lower_index_to_local(
-      self, fb: _FunctionBuilder, idx_expr: ASTNode, span: MirSpan
-    ) -> LocalId: ...
-    def _lower_borrowed_map_key(
-      self,
-      fb: _FunctionBuilder,
-      key_expr: ASTNode,
-      key_tid: TypeId,
-      span: MirSpan,
-    ) -> Operand: ...
 
   # ---- Scoped `if var` / `var x = container.get(...)` in-place borrows ----
 

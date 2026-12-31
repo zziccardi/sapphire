@@ -1,4 +1,4 @@
-"""Colocated unit tests for Phase 5A closures, indirect calls, and array HOFs."""
+"""Colocated unit tests for closures, indirect calls, and array HOFs."""
 
 from __future__ import annotations
 
