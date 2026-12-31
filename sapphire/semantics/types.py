@@ -909,6 +909,8 @@ def is_invariant_compatible(src: Type, dst: Type) -> bool:  # noqa: C901
   if isinstance(src, ArrayType) or isinstance(dst, ArrayType):
     if not (isinstance(src, ArrayType) and isinstance(dst, ArrayType)):
       return False
+    # Empty array literals (`[]`) carry a placeholder NoneType element and can
+    # bind to any dynamic or zero-length fixed array, but never vice versa.
     if isinstance(src.element_type, NoneType):
       return not is_void_type(dst.element_type) and (
         not dst.is_fixed_size or dst.size == 0
@@ -981,6 +983,44 @@ def describe_invariance_mismatch(src: Type, dst: Type) -> str | None:
   if isinstance(src, PrimitiveType) and isinstance(dst, PrimitiveType):
     return "mutable 'var' primitive bindings must match the exact type"
   return "mutable 'var' bindings must match the exact type"
+
+
+def type_contains_coroutine(
+  type_obj: Type | None, _seen: set[int] | None = None
+) -> bool:
+  """Returns True if *type_obj* is or transitively contains a `CoroutineType`.
+  """
+  if type_obj is None:
+    return False
+  if isinstance(type_obj, CoroutineType):
+    return True
+  if isinstance(type_obj, OptionalType):
+    return type_contains_coroutine(type_obj.base_type, _seen)
+  if isinstance(type_obj, ArrayType):
+    return type_contains_coroutine(type_obj.element_type, _seen)
+  if isinstance(type_obj, MapType):
+    return type_contains_coroutine(
+      type_obj.key_type, _seen
+    ) or type_contains_coroutine(type_obj.value_type, _seen)
+  if isinstance(type_obj, (RefType, SharedRefType, WeakRefType)):
+    return type_contains_coroutine(type_obj.inner_type, _seen)
+  if isinstance(type_obj, StructType):
+    seen = set() if _seen is None else _seen
+    if id(type_obj) in seen:
+      return False
+    seen.add(id(type_obj))
+    try:
+      if any(
+        type_contains_coroutine(f.field_type, seen)
+        for f in type_obj.fields.values()
+      ):
+        return True
+      return any(
+        type_contains_coroutine(p, seen) for p in type_obj.parent_types
+      )
+    finally:
+      seen.remove(id(type_obj))
+  return False
 
 
 # Re-exported after core types are defined to preserve the public `types` API

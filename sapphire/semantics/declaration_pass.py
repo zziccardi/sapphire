@@ -438,6 +438,85 @@ class DeclarationPass(ImportLoaderMixin):
     )
 
   @staticmethod
+  def _resolve_alias_rhs_type(checker: Any, expr_node: ASTNode) -> Type | None:
+    """Resolves a module-level `let Alias = Type;` RHS if it denotes a type."""
+    if isinstance(expr_node, MemberAccessNode) and isinstance(
+      expr_node.receiver, IdentifierNode
+    ):
+      mod_sym = checker.symbol_table.lookup(expr_node.receiver.name)
+      if isinstance(mod_sym, ModuleSymbol):
+        exp = mod_sym.lookup_export(expr_node.member)
+        if isinstance(exp, Type):
+          return exp
+        if isinstance(exp, (StructSymbol, EnumSymbol, TraitSymbol)) or (
+          isinstance(exp, VariableSymbol) and exp.is_type_alias
+        ):
+          return exp.symbol_type
+    elif isinstance(expr_node, IdentifierNode):
+      exp_sym = checker.symbol_table.lookup(expr_node.name)
+      if isinstance(exp_sym, (StructSymbol, EnumSymbol, TraitSymbol)) or (
+        isinstance(exp_sym, VariableSymbol) and exp_sym.is_type_alias
+      ):
+        return exp_sym.symbol_type
+      exp_t = checker.symbol_table.lookup_type(expr_node.name)
+      if isinstance(exp_t, Type):
+        return exp_t
+    return None
+
+  @staticmethod
+  def _declare_type_aliases_global(
+    checker: Any, valid_decls: list[ASTNode]
+  ) -> set[tuple[int, int]]:
+    """Pre-registers module-level type aliases in a fixed-point loop so traits,
+    forward functions, and chained aliases (`let B = A; let A = Foo;`) resolve.
+    """
+    registered_var_slots: set[tuple[int, int]] = set()
+    alias_progress = True
+    while alias_progress:
+      alias_progress = False
+      for decl in valid_decls:
+        if (
+          not isinstance(decl, VarDeclNode)
+          or any(a.name == "extern" for a in decl.annotations)
+          or not decl.exprs
+        ):
+          continue
+        for i, name in enumerate(decl.names):
+          slot = (id(decl), i)
+          if slot in registered_var_slots or i >= len(decl.exprs):
+            continue
+          val_t = DeclarationPass._resolve_alias_rhs_type(
+            checker, decl.exprs[i]
+          )
+          if val_t is None:
+            continue
+          registered_var_slots.add(slot)
+          if checker.symbol_table.lookup_current_scope(
+            name
+          ) or checker.symbol_table.lookup_type(name):
+            checker.error(
+              f"Redefinition of identifier '{name}'.",
+              node=decl,
+              code="E_DUPLICATE_SYMBOL",
+            )
+            continue
+          if decl.is_mutable:
+            checker.error(
+              f"Type alias '{name}' cannot be declared mutable with 'var'; "
+              "use 'let' instead.",
+              node=decl,
+            )
+            continue
+          sym = VariableSymbol(name, val_t, False, ast_decl=decl)
+          sym.from_declare_globals = True
+          sym.is_type_alias = True
+          sym.is_constant_expr = True
+          checker.symbol_table.define_type(name, val_t)
+          checker.symbol_table.define(name, sym)
+          alias_progress = True
+    return registered_var_slots
+
+  @staticmethod
   def declare_globals(checker: Any, program: ProgramNode) -> None:
     """Pass 1: Collect struct, enum, trait, var, and function declarations."""
     valid_decls: list[ASTNode] = []
@@ -490,73 +569,10 @@ class DeclarationPass(ImportLoaderMixin):
       elif isinstance(decl, EnumDeclNode):
         DeclarationPass._declare_enum_global(checker, decl)
 
-    # Pass 1a.5: Pre-register module-level type aliases (`let Alias = Type;`)
-    # in a fixed-point loop so traits, forward functions, and chained aliases
-    # (`let B = A; let A = Foo;`) all resolve cleanly (PG-20).
-    registered_var_slots: set[tuple[int, int]] = set()
-    alias_progress = True
-    while alias_progress:
-      alias_progress = False
-      for decl in valid_decls:
-        if not isinstance(decl, VarDeclNode):
-          continue
-        if any(a.name == "extern" for a in decl.annotations):
-          continue
-        if not decl.exprs:
-          continue
-        for i, name in enumerate(decl.names):
-          slot = (id(decl), i)
-          if slot in registered_var_slots or i >= len(decl.exprs):
-            continue
-          expr_node = decl.exprs[i]
-          val_t = None
-          if isinstance(expr_node, MemberAccessNode) and isinstance(
-            expr_node.receiver, IdentifierNode
-          ):
-            mod_sym = checker.symbol_table.lookup(expr_node.receiver.name)
-            if isinstance(mod_sym, ModuleSymbol):
-              exp = mod_sym.lookup_export(expr_node.member)
-              if isinstance(exp, Type):
-                val_t = exp
-              elif isinstance(exp, (StructSymbol, EnumSymbol, TraitSymbol)) or (
-                isinstance(exp, VariableSymbol) and exp.is_type_alias
-              ):
-                val_t = exp.symbol_type
-          elif isinstance(expr_node, IdentifierNode):
-            exp_sym = checker.symbol_table.lookup(expr_node.name)
-            if isinstance(exp_sym, (StructSymbol, EnumSymbol, TraitSymbol)) or (
-              isinstance(exp_sym, VariableSymbol) and exp_sym.is_type_alias
-            ):
-              val_t = exp_sym.symbol_type
-            else:
-              exp_t = checker.symbol_table.lookup_type(expr_node.name)
-              if isinstance(exp_t, Type):
-                val_t = exp_t
-          if val_t is not None:
-            registered_var_slots.add(slot)
-            if checker.symbol_table.lookup_current_scope(
-              name
-            ) or checker.symbol_table.lookup_type(name):
-              checker.error(
-                f"Redefinition of identifier '{name}'.",
-                node=decl,
-                code="E_DUPLICATE_SYMBOL",
-              )
-              continue
-            if decl.is_mutable:
-              checker.error(
-                f"Type alias '{name}' cannot be declared mutable with 'var'; "
-                "use 'let' instead.",
-                node=decl,
-              )
-              continue
-            sym = VariableSymbol(name, val_t, False, ast_decl=decl)
-            sym.from_declare_globals = True
-            sym.is_type_alias = True
-            sym.is_constant_expr = True
-            checker.symbol_table.define_type(name, val_t)
-            checker.symbol_table.define(name, sym)
-            alias_progress = True
+    # Pass 1a.5: Pre-register module-level type aliases.
+    registered_var_slots = DeclarationPass._declare_type_aliases_global(
+      checker, valid_decls
+    )
 
     # Pass 1b: Register traits (two-phase so mutually referencing traits work).
     DeclarationPass._declare_traits_global(checker, valid_decls)

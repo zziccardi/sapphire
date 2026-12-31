@@ -62,7 +62,7 @@ def resolve_module_path(
   lib_dir = find_sapphire_lib_dir()
 
   # Prioritize built-in stdlib so local `std/` directories cannot shadow
-  # built-in `std.*` modules (PG-17), while allowing project-local
+  # built-in `std.*` modules, while allowing project-local
   # `lib/love2d/` overrides.
   if lib_dir and import_path.startswith(("std.", "lib.std.")):
     builtin_rel = (

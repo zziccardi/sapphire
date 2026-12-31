@@ -617,108 +617,120 @@ class TypeResolverMixin(ImplRegistrarMixin):
     )
     return resolved
 
+  def _resolve_qualified_type_node(self, node: BasicTypeNode) -> Type | None:
+    """Resolves a module-qualified type (`mod.Type`), returning `None` if the
+    prefix is not a `ModuleSymbol`.
+    """
+    parts = node.name.split(".")
+    mod_sym = self.symbol_table.lookup(parts[0])
+    if not isinstance(mod_sym, ModuleSymbol):
+      return None
+    exp_sym = mod_sym.lookup_export(parts[1])
+    if exp_sym:
+      is_type_alias = (
+        isinstance(exp_sym, VariableSymbol) and exp_sym.is_type_alias
+      )
+      if (
+        isinstance(exp_sym, (Type, StructSymbol, TraitSymbol, EnumSymbol))
+        or is_type_alias
+      ):
+        resolved = (
+          exp_sym.symbol_type if isinstance(exp_sym, Symbol) else exp_sym
+        )
+        return self._resolve_generic_nominal_type(resolved, node)
+      self.error(
+        f"Module '{parts[0]}' export '{parts[1]}' is not a type.", node=node
+      )
+      return PrimitiveType("none")
+    if mod_sym.has_parse_error:
+      # Suppress cascading missing-type diagnostics for a module whose parse
+      # already failed with E_SYNTAX.
+      return ErrorType()
+    self.error(
+      f"Module '{parts[0]}' does not export type '{parts[1]}'.", node=node
+    )
+    return PrimitiveType("none")
+
+  def _resolve_basic_type_node(self, node: BasicTypeNode) -> Type:
+    """Resolves builtin generic containers, refs, qualified, and nominal types.
+    """
+    if node.name == "Array":
+      if len(node.type_args) != 1:
+        self.error(
+          f"'Array' expects 1 type argument, got {len(node.type_args)}.",
+          node=node,
+        )
+        if not node.type_args:
+          return ArrayType(ErrorType())
+      elem = self._reject_non_value_type(
+        self._resolve_type_node(node.type_args[0]),
+        "an array element type",
+        node=node,
+      )
+      return ArrayType(elem)
+    if node.name == "Map":
+      if len(node.type_args) != 2:
+        self.error(
+          f"'Map' expects 2 type arguments, got {len(node.type_args)}.",
+          node=node,
+        )
+        if len(node.type_args) < 2:
+          return MapType(ErrorType(), ErrorType())
+      return self._resolve_map_type(node.type_args[0], node.type_args[1], node)
+    if node.name == "Coroutine":
+      if len(node.type_args) > 1:
+        self.error(
+          "'Coroutine' expects at most 1 type argument, "
+          f"got {len(node.type_args)}.",
+          node=node,
+        )
+      if node.type_args:
+        return CoroutineType(self._resolve_type_node(node.type_args[0]))
+      return CoroutineType(NoneType())
+    if node.name in ("Ref", "SharedRef", "WeakRef"):
+      ref_cls_map: dict[str, type[RefType | SharedRefType | WeakRefType]] = {
+        "Ref": RefType,
+        "SharedRef": SharedRefType,
+        "WeakRef": WeakRefType,
+      }
+      ref_cls = ref_cls_map[node.name]
+      if len(node.type_args) != 1:
+        self.error(
+          f"'{node.name}' expects 1 type argument, got {len(node.type_args)}.",
+          node=node,
+        )
+        if not node.type_args:
+          return ref_cls(NoneType())
+      inner = self._reject_non_value_type(
+        self._resolve_type_node(node.type_args[0]),
+        f"a {node.name} inner type",
+        node=node,
+      )
+      return ref_cls(inner)
+    if "." in node.name:
+      qual = self._resolve_qualified_type_node(node)
+      if qual is not None:
+        return qual
+    # Type parameters are higher-kinded-free in Sapphire: reject `T<U>` before
+    # falling through to generic struct/trait instantiation.
+    resolved = self.symbol_table.lookup_type(node.name)
+    if isinstance(resolved, GenericTypeParameter):
+      if node.type_args:
+        self.error(
+          f"Type parameter '{node.name}' does not accept type arguments.",
+          node=node,
+        )
+      return resolved
+    if not resolved:
+      self.error(f"Undefined type '{node.name}'.", node=node)
+      return PrimitiveType("none")
+    return self._resolve_generic_nominal_type(resolved, node)
+
   def _do_resolve_type_node(self, node: TypeNode | None) -> Type:
     if not node:
       return PrimitiveType("none")
     if isinstance(node, BasicTypeNode):
-      if node.name == "Array":
-        if len(node.type_args) != 1:
-          self.error(
-            f"'Array' expects 1 type argument, got {len(node.type_args)}.",
-            node=node,
-          )
-          if not node.type_args:
-            return ArrayType(ErrorType())
-        elem = self._reject_non_value_type(
-          self._resolve_type_node(node.type_args[0]),
-          "an array element type",
-          node=node,
-        )
-        return ArrayType(elem)
-      if node.name == "Map":
-        if len(node.type_args) != 2:
-          self.error(
-            f"'Map' expects 2 type arguments, got {len(node.type_args)}.",
-            node=node,
-          )
-          if len(node.type_args) < 2:
-            return MapType(ErrorType(), ErrorType())
-        return self._resolve_map_type(
-          node.type_args[0], node.type_args[1], node
-        )
-      if node.name == "Coroutine":
-        if len(node.type_args) > 1:
-          self.error(
-            "'Coroutine' expects at most 1 type argument, "
-            f"got {len(node.type_args)}.",
-            node=node,
-          )
-        if node.type_args:
-          return CoroutineType(self._resolve_type_node(node.type_args[0]))
-        return CoroutineType(NoneType())
-      if node.name in ("Ref", "SharedRef", "WeakRef"):
-        ref_cls_map: dict[str, type[RefType | SharedRefType | WeakRefType]] = {
-          "Ref": RefType,
-          "SharedRef": SharedRefType,
-          "WeakRef": WeakRefType,
-        }
-        ref_cls = ref_cls_map[node.name]
-        if len(node.type_args) != 1:
-          self.error(
-            f"'{node.name}' expects 1 type argument, "
-            f"got {len(node.type_args)}.",
-            node=node,
-          )
-          if not node.type_args:
-            return ref_cls(NoneType())
-        inner = self._reject_non_value_type(
-          self._resolve_type_node(node.type_args[0]),
-          f"a {node.name} inner type",
-          node=node,
-        )
-        return ref_cls(inner)
-      if "." in node.name:
-        parts = node.name.split(".")
-        mod_sym = self.symbol_table.lookup(parts[0])
-        if isinstance(mod_sym, ModuleSymbol):
-          exp_sym = mod_sym.lookup_export(parts[1])
-          if exp_sym:
-            is_type_alias = (
-              isinstance(exp_sym, VariableSymbol) and exp_sym.is_type_alias
-            )
-            if (
-              isinstance(exp_sym, (Type, StructSymbol, TraitSymbol, EnumSymbol))
-              or is_type_alias
-            ):
-              resolved = (
-                exp_sym.symbol_type if isinstance(exp_sym, Symbol) else exp_sym
-              )
-              return self._resolve_generic_nominal_type(resolved, node)
-            self.error(
-              f"Module '{parts[0]}' export '{parts[1]}' is not a type.",
-              node=node,
-            )
-            return PrimitiveType("none")
-          if mod_sym.has_parse_error:
-            # Suppress cascading missing-type diagnostics for a module whose
-            # parse already failed with E_SYNTAX.
-            return ErrorType()
-          self.error(
-            f"Module '{parts[0]}' does not export type '{parts[1]}'.", node=node
-          )
-          return PrimitiveType("none")
-      resolved = self.symbol_table.lookup_type(node.name)
-      if isinstance(resolved, GenericTypeParameter):
-        if node.type_args:
-          self.error(
-            f"Type parameter '{node.name}' does not accept type arguments.",
-            node=node,
-          )
-        return resolved
-      if not resolved:
-        self.error(f"Undefined type '{node.name}'.", node=node)
-        return PrimitiveType("none")
-      return self._resolve_generic_nominal_type(resolved, node)
+      return self._resolve_basic_type_node(node)
     if isinstance(node, OptionalTypeNode):
       base_t = self._reject_non_value_type(
         self._resolve_type_node(node.base_type),

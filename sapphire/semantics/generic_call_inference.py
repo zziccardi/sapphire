@@ -59,6 +59,8 @@ def unify_generic_type(
       if widened is not None:
         inferred_map[param_t.name] = widened
     return
+  # Auto-dereference `Ref`/`SharedRef` arguments when the parameter expects the
+  # unwrapped generic type `T` rather than a matching reference wrapper.
   if isinstance(arg_t, (RefType, SharedRefType)) and not isinstance(
     param_t, (RefType, SharedRefType)
   ):

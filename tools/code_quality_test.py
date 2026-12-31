@@ -470,6 +470,79 @@ def collect_mir_error_phase_violations(
   return violations
 
 
+_OPAQUE_TICKET_ID_RE = re.compile(r"\b(?:SEM|FP|PG|LUA|PYG)-\d+\b")
+_MAX_CLASS_MIXIN_BASES = 6
+_GRANDFATHERED_MIXIN_CAPS: dict[str, int] = {
+  "sapphire/mir/lowerer.py:_MirLowerer": 19,
+}
+
+
+def collect_opaque_ticket_id_violations(
+  repo_root: Path = _REPO_ROOT,
+) -> list[str]:
+  """Flags opaque internal ticket IDs in production Python comments/docstrings.
+  """
+  violations: list[str] = []
+  for root_name in ("sapphire", "tools"):
+    base = repo_root / root_name
+    if not base.is_dir():
+      continue
+    for path in sorted(base.rglob("*.py")):
+      rel = path.relative_to(repo_root).as_posix()
+      if rel.startswith("sapphire/parser/gen/") or path.name.endswith(
+        "_test.py"
+      ):
+        continue
+      source = path.read_text(encoding="utf-8")
+      reader = io.BytesIO(source.encode("utf-8")).readline
+      for tok in tokenize.tokenize(reader):
+        if tok.type == tokenize.COMMENT and _OPAQUE_TICKET_ID_RE.search(
+          tok.string
+        ):
+          violations.append(
+            f"{rel}:{tok.start[0]}: opaque ticket ID in comment: "
+            f"{tok.string.strip()}"
+          )
+      tree = ast.parse(source, filename=rel)
+      for node in ast.walk(tree):
+        if isinstance(
+          node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+        ):
+          doc = ast.get_docstring(node, clean=False)
+          if doc and _OPAQUE_TICKET_ID_RE.search(doc):
+            lineno = getattr(node, "lineno", 1)
+            violations.append(
+              f"{rel}:{lineno}: opaque ticket ID in docstring"
+            )
+  return violations
+
+
+def collect_class_mixin_count_violations(
+  repo_root: Path = _REPO_ROOT,
+) -> list[str]:
+  """Enforces a ceiling on direct mixin bases per class in `sapphire/`."""
+  violations: list[str] = []
+  base = repo_root / "sapphire"
+  if not base.is_dir():
+    return violations
+  for path in sorted(base.rglob("*.py")):
+    rel = path.relative_to(repo_root).as_posix()
+    if rel.startswith("sapphire/parser/gen/") or path.name.endswith("_test.py"):
+      continue
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+    for node in ast.walk(tree):
+      if not isinstance(node, ast.ClassDef):
+        continue
+      key = f"{rel}:{node.name}"
+      cap = _GRANDFATHERED_MIXIN_CAPS.get(key, _MAX_CLASS_MIXIN_BASES)
+      if len(node.bases) > cap:
+        violations.append(
+          f"{key} has {len(node.bases)} direct base classes (> cap {cap}); "
+          "prefer composed collaborators over expanding mixin chains"
+        )
+  return violations
+
+
 def _is_non_directive_comment(comment_text: str) -> bool:
   """Returns True when a `#` comment explains logic rather than tool flags."""
   body = comment_text.lstrip("#").strip().lower()
@@ -784,6 +857,23 @@ class CodeQualityGuardrailTest(unittest.TestCase):
       + "\n".join(violations),
     )
 
+  def test_no_opaque_ticket_ids_in_production_comments(self) -> None:
+    violations = collect_opaque_ticket_id_violations(_REPO_ROOT)
+    self.assertEqual(
+      violations,
+      [],
+      "Opaque internal ticket IDs in production comments/docstrings:\n"
+      + "\n".join(violations),
+    )
+
+  def test_class_mixin_base_count_ceiling(self) -> None:
+    violations = collect_class_mixin_count_violations(_REPO_ROOT)
+    self.assertEqual(
+      violations,
+      [],
+      "Class direct base-count ceiling exceeded:\n" + "\n".join(violations),
+    )
+
 
 class CodeQualityHelpersTest(unittest.TestCase):
   """Unit tests for the AST/comment guardrail helpers themselves."""
@@ -1046,6 +1136,44 @@ class CodeQualityHelpersTest(unittest.TestCase):
       self.assertIn("bad.py:2", violations)
       self.assertIn("bad.py:3", violations)
       self.assertNotIn("ok.py", violations)
+
+  def test_opaque_ticket_id_scanner_flags_comments_and_docstrings(self) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      self.assertEqual(collect_opaque_ticket_id_violations(root), [])
+      sem_dir = root / "sapphire" / "semantics"
+      sem_dir.mkdir(parents=True)
+      (sem_dir / "bad.py").write_text(
+        '"""Handles edge case (SEM-4)."""\n'
+        "# Workaround for FP-12.\n"
+        "x = 1\n",
+        encoding="utf-8",
+      )
+      (sem_dir / "ok.py").write_text(
+        '"""Self-contained explanation."""\n'
+        "# Explains the invariant directly.\n"
+        "x = 1\n",
+        encoding="utf-8",
+      )
+      violations = "\n".join(collect_opaque_ticket_id_violations(root))
+      self.assertIn("bad.py:1: opaque ticket ID in docstring", violations)
+      self.assertIn("bad.py:2: opaque ticket ID in comment", violations)
+      self.assertNotIn("ok.py", violations)
+
+  def test_class_mixin_count_scanner_flags_excess_bases(self) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      self.assertEqual(collect_class_mixin_count_violations(root), [])
+      sem_dir = root / "sapphire" / "semantics"
+      sem_dir.mkdir(parents=True)
+      (sem_dir / "god.py").write_text(
+        "class TooMany(A, B, C, D, E, F, G):\n  pass\n"
+        "class Fine(A, B, C):\n  pass\n",
+        encoding="utf-8",
+      )
+      violations = "\n".join(collect_class_mixin_count_violations(root))
+      self.assertIn("sapphire/semantics/god.py:TooMany", violations)
+      self.assertNotIn("Fine", violations)
 
 
 if __name__ == "__main__":

@@ -282,6 +282,39 @@ class CallVisitorMixin(CallArgCheckerMixin):
       return node.callee.member in ("step", "reset")
     return False
 
+  def _validate_qualified_ancestor_call(
+    self, node: CallNode, callee_type: FunctionType
+  ) -> Type | None:
+    """Validates that a qualified ancestor call passes `self` first.
+
+    Returns the fallback return type when an error is emitted (to short-circuit
+    regular argument checking), or `None` when the call is valid or not a
+    qualified ancestor call.
+    """
+    if not isinstance(node.callee, MemberAccessNode):
+      return None
+    callee_res = self.context.get_member(node.callee)
+    if callee_res is None or not callee_res.is_qualified_ancestor_call:
+      return None
+    if (
+      node.arguments
+      and node.arguments[0].name is None
+      and isinstance(node.arguments[0].expr, IdentifierNode)
+      and node.arguments[0].expr.name == "self"
+    ):
+      return None
+    anc_t = callee_res.qualified_ancestor_type
+    anc_name = anc_t.name if isinstance(anc_t, StructType) else "Ancestor"
+    self.error(
+      f"Qualified ancestor call '{anc_name}.{node.callee.member}' "
+      "must pass 'self' as the first positional argument.",
+      node=node,
+    )
+    rets = callee_type.return_types
+    if len(rets) > 1:
+      return MultiReturnType(rets)
+    return rets[0] if rets else VOID_TYPE
+
   def visit_CallNode(self, node: CallNode) -> Type:
     """Type-checks function, method, constructor, and builtin calls."""
     self._try_monomorphize_generic_call(node)
@@ -305,7 +338,6 @@ class CallVisitorMixin(CallArgCheckerMixin):
 
     signature: FunctionType | None = None
     is_constructor = False
-
     testing_ret_type: Type | None = None
     if isinstance(callee_type, StructType):
       if not self._is_struct_type_receiver(node.callee):
@@ -326,46 +358,16 @@ class CallVisitorMixin(CallArgCheckerMixin):
         self.error("Target is not callable.", node=node.callee)
         return ErrorType()
       signature = callee_type
-      callee_res = (
-        self.context.get_member(node.callee)
-        if isinstance(node.callee, MemberAccessNode)
-        else None
-      )
-      if (
-        isinstance(node.callee, MemberAccessNode)
-        and callee_res is not None
-        and callee_res.is_qualified_ancestor_call
-      ) and (
-        not node.arguments
-        or node.arguments[0].name is not None
-        or not (
-          isinstance(node.arguments[0].expr, IdentifierNode)
-          and node.arguments[0].expr.name == "self"
-        )
-      ):
-        anc_t = callee_res.qualified_ancestor_type
-        anc_name = anc_t.name if isinstance(anc_t, StructType) else "Ancestor"
-        self.error(
-          f"Qualified ancestor call '{anc_name}.{node.callee.member}' "
-          "must pass 'self' as the first positional argument.",
-          node=node,
-        )
-        rets = callee_type.return_types
-        if len(rets) > 1:
-          return MultiReturnType(rets)
-        return rets[0] if rets else VOID_TYPE
+      anc_err_ret = self._validate_qualified_ancestor_call(node, callee_type)
+      if anc_err_ret is not None:
+        return anc_err_ret
       if signature.is_testing_assertion:
         testing_ret_type = self._check_testing_assertion_call(
-          node.arguments,
-          callee_node=node.callee,
-          call_node=node,
+          node.arguments, callee_node=node.callee, call_node=node
         )
       else:
         self._check_arguments(
-          node.arguments,
-          signature,
-          callee_node=node.callee,
-          call_node=node,
+          node.arguments, signature, callee_node=node.callee, call_node=node
         )
 
     if (
@@ -386,16 +388,14 @@ class CallVisitorMixin(CallArgCheckerMixin):
     self._check_module_var_reentrancy(
       node, signature=signature, is_constructor=is_constructor
     )
-
     if is_constructor:
       return callee_type
 
-    if testing_ret_type is not None:
-      ret_type = testing_ret_type
-    elif not signature.return_types:
-      ret_type = VOID_TYPE
-    else:
-      ret_type = signature.return_type
+    ret_type = (
+      testing_ret_type
+      if testing_ret_type is not None
+      else (signature.return_type if signature.return_types else VOID_TYPE)
+    )
     if is_void_type(ret_type):
       return VOID_TYPE
     if (
@@ -404,10 +404,8 @@ class CallVisitorMixin(CallArgCheckerMixin):
       and not isinstance(ret_type, OptionalType)
     ):
       ret_type = OptionalType(ret_type)
-
     if isinstance(ret_type, CoroutineType):
       self._collect_coroutine_call_borrows(node, signature)
-
     return ret_type
 
   def _check_arguments(

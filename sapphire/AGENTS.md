@@ -169,12 +169,14 @@ For detailed task checklists, load the relevant skill on demand:
   (`_TypeCheckerBase`, `_PythonTranspilerBase`, `_LuaTranspilerBase`, and
   `_MirLowererHost` in `sapphire/mir/_lowerer_host.py`) on mixins so they
   inherit the full host surface without duplicating `if TYPE_CHECKING:` stub
-  blocks (capped at ≤ 40 LOC per class by `tools/code_quality_test.py`). Type
-  static helper passes against `TypeChecker` / narrow `Protocol` interfaces
-  rather than `checker: Any` + `getattr`. Never embed internal roadmap phase
-  labels (e.g., `"Phase 4A"`) in user-facing `MirLoweringError` messages. When
-  extracting a new mixin, register it in the host class's base list and
-  preserve `@override` on any method moved across sibling mixins.
+  blocks (capped at ≤ 40 LOC per class by `tools/code_quality_test.py`). Keep
+  direct base lists compact (≤ 6 direct bases per class, enforced by
+  `tools/code_quality_test.py`; prefer composition over wide mixin hierarchies).
+  Type static helper passes against `TypeChecker` / narrow `Protocol`
+  interfaces rather than `checker: Any` + `getattr`. Never embed internal
+  roadmap phase labels (e.g., `"Phase 4A"`) in user-facing `MirLoweringError`
+  messages. When extracting a new mixin, register it in the host class's base
+  list and preserve `@override` on any method moved across sibling mixins.
 * **Module, function & complexity guardrails**: Enforced by Ruff `C901` and
   `tools/code_quality_test.py` (`tools/code_quality_baseline.json` shrinking
   ratchet). Avoid running `ruff format` wholesale on legacy
@@ -184,10 +186,10 @@ For detailed task checklists, load the relevant skill on demand:
   `tools/code_quality_test.py` early:
   * ≤ ~1,000 LOC soft / 1,100 LOC hard cap per non-test module (excluding
     `sapphire/parser/gen/` and declarative catalog/runtime templates `ast.py`,
-    `python_runtime.py`, and `lua_runtime_collections.py`). Re-export public
-    symbols from original modules when splitting, and keep top-level
+    `sapphire/code_gen/runtime/`, and `lua_runtime_collections.py`). Re-export
+    public symbols from original modules when splitting, and keep top-level
     `_get_cli_version()` in `sapphire/cli/sapphire.py` (inspected via AST by
-    `.github/workflows/release.yml`).
+    `tools/verify_release_version.py`).
   * ≤ 80 LOC per helper and ≤ 120 LOC per `visit_*` AST visitor; keep
     cyclomatic complexity within the Ruff `C901` ceiling
     (`max-complexity = 20`).
@@ -197,8 +199,9 @@ For detailed task checklists, load the relevant skill on demand:
   * Add concise "why, not what" inline `#` comments on nontrivial business
     logic, cross-pass invariants, and backend asymmetries (every function
     with ≥ 60 LOC and CC ≥ 12 must include at least one non-directive inline
-    comment). Never cite opaque ticket IDs (e.g. `PYG-1`) without a
-    self-contained explanation of the invariant.
+    comment). Never put opaque ticket IDs (`SEM-*`, `FP-*`, `PG-*`, `LUA-*`,
+    `PYG-*`) in production comments or docstrings (enforced by
+    `tools/code_quality_test.py`); explain the invariant directly in prose.
 
 ## 4. Testing & verification standards
 

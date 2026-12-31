@@ -287,7 +287,7 @@ class DeclVisitorMixin(_TypeCheckerBase):
     resolved_types: list[Type],
   ) -> list[Type]:
     """Rejects 'void' (and bare 'none') parameter types on functions, methods,
-    and trait methods (SEM-2).
+    and trait methods.
     """
     out: list[Type] = []
     for p, ptype in zip(parameters, resolved_types, strict=False):
@@ -400,8 +400,7 @@ class DeclVisitorMixin(_TypeCheckerBase):
     decl: FuncDeclNode | TraitMemberNode,
     kind_label: str = "function",
   ) -> None:
-    """Validates explicit 'var' parameters on '@export' functions and methods
-    (LUA-12).
+    """Validates explicit 'var' parameters on '@export' functions and methods.
 
     Host callbacks invoke exported functions directly without Sapphire's boxed
     'var' reference ABI. Mutable 'self' receivers ('var func') and concrete,
@@ -885,7 +884,7 @@ class DeclVisitorMixin(_TypeCheckerBase):
           continue
         # Type-check default trait method body once at the trait definition
         # with `self` typed as the trait itself (and generic type params in
-        # scope when the trait is parameterized, SEM-15).
+        # scope when the trait is parameterized).
         self.symbol_table.enter_scope()
         try:
           with self.scoped_checker_frame():

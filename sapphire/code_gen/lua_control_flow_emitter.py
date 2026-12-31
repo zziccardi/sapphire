@@ -77,7 +77,7 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
 
   def _eval_cond_with_move_drain(self, cond: Any) -> str:
     """Evaluates *cond* into a Lua expression, draining any moved-var destroys
-    queued during condition evaluation right after the header (PYG-5).
+    queued during condition evaluation right after the header.
     """
     cond_code = self.capture_expr(cond) if cond is not None else ""
     if (

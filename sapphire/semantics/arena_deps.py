@@ -730,7 +730,7 @@ class ArenaDepsMixin(ArenaTypesMixin):
     checker: _Checker, yield_node: YieldNode
   ) -> None:
     """Records arena deps for a `match` arm `YieldNode` while in its active
-    scope so downstream checks retain arm-local binding dependencies (SEM-9).
+    scope so downstream checks retain arm-local binding dependencies.
     """
     deps: list[ArenaDepLike] = []
     for yexpr in yield_node.expressions or []:

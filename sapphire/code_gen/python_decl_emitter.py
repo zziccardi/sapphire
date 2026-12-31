@@ -129,10 +129,20 @@ class PythonDeclMixin(_PythonTranspilerBase):
 
     return var_slots, param_types, param_names
 
-  def _emit_base_initializers(self, base_initializers: list[CallNode]) -> None:
-    """Emits `: Base(...)` initializer calls with proper `var` boxing/forwarding
-    and nested-optional wrapping.
-    """
+  def _emit_var_box_temp(self, init_expr_code: str) -> str:
+    """Emits `_vbN = [<init_expr_code>]` and returns the box variable name."""
+    box = self._next_temp_name("_vb")
+    self.newline()
+    self.emit(f"{box} = [{init_expr_code}]")
+    return box
+
+  def _box_base_init_var_arg(
+    self,
+    expr: Any,
+    p_t: Any,
+    writebacks: list[tuple[Any, ...]],
+  ) -> str:
+    """Emits var-boxing setup for a `: Base(...)` `var` arg and returns box."""
     from sapphire.semantics.types import (
       ArrayType,
       OptionalType,
@@ -140,25 +150,125 @@ class PythonDeclMixin(_PythonTranspilerBase):
       SharedRefType,
     )
 
+    if isinstance(expr, MemberAccessNode):
+      self._lift_match_expressions(expr.receiver)
+    elif isinstance(expr, IndexExprNode):
+      self._lift_match_expressions(expr.array)
+      self._lift_match_expressions(expr.index)
+    elif not isinstance(expr, IdentifierNode):
+      self._lift_match_expressions(expr)
+
+    # Forward already-boxed `var` parameters directly to preserve aliasing;
+    # otherwise wrap the lvalue in a 1-element list and schedule a writeback.
+    if isinstance(expr, IdentifierNode) and expr.name in self._var_param_boxes:
+      return self._var_param_boxes[expr.name]
+    if isinstance(expr, IdentifierNode):
+      target_name = self._resolve_var_name(expr.name)
+      box = self._emit_var_box_temp(target_name)
+      writebacks.append(("ident", expr, target_name, box))
+      return box
+    if isinstance(expr, MemberAccessNode):
+      obj_tmp = self._next_temp_name("_vobj")
+      self.newline()
+      self.emit(f"{obj_tmp} = ")
+      self.visit(expr.receiver)
+      member = self._mangle_name(expr.member)
+      init_tmp = self._next_temp_name("_vinit")
+      self.newline()
+      self.emit(f"{init_tmp} = {obj_tmp}.{member}")
+      box = self._emit_var_box_temp(init_tmp)
+      writebacks.append(("member", obj_tmp, member, box, init_tmp))
+      return box
+    if isinstance(expr, IndexExprNode):
+      c_tmp = self._next_temp_name("_vc")
+      i_tmp = self._next_temp_name("_vi")
+      self.newline()
+      self.emit(f"{c_tmp} = ")
+      self.visit(expr.array)
+      arr_t = self.get_inferred_type(expr.array)
+      while isinstance(arr_t, (OptionalType, RefType, SharedRefType)):
+        arr_t = (
+          arr_t.base_type
+          if isinstance(arr_t, OptionalType)
+          else arr_t.inner_type
+        )
+      self.newline()
+      self.emit(f"{i_tmp} = ")
+      if isinstance(arr_t, ArrayType):
+        self.emit("_sapphire_array_idx(")
+        self.visit(expr.index)
+        self.emit(")")
+      else:
+        self.visit(expr.index)
+      init_tmp = self._next_temp_name("_vinit")
+      self.newline()
+      self.emit(f"{init_tmp} = {c_tmp}[{i_tmp}]")
+      box = self._emit_var_box_temp(init_tmp)
+      writebacks.append(("index", c_tmp, i_tmp, box, init_tmp))
+      return box
+    box = self._next_temp_name("_vb")
+    self.newline()
+    self.emit(f"{box} = [")
+    self._emit_nested_opt_wrapped_py(expr, p_t)
+    self.emit("]")
+    return box
+
+  def _emit_base_init_writebacks(
+    self, writebacks: list[tuple[Any, ...]]
+  ) -> None:
+    """Emits post-call writebacks for boxed `: Base(...)` `var` arguments."""
+    for wb in writebacks:
+      kind = wb[0]
+      if kind == "ident":
+        _, expr, target_name, box = wb
+        self.newline()
+        self.emit(f"{target_name} = {box}[0]")
+        self._emit_writebacks([expr])
+      elif kind == "member":
+        _, obj_tmp, member, box, init_tmp = wb
+        self.newline()
+        self.emit(f"if {box}[0] is not {init_tmp}:")
+        self.indent()
+        self.newline()
+        self.emit(f"{obj_tmp}.{member} = {box}[0]")
+        self.dedent()
+      elif kind == "index":
+        _, c_tmp, i_tmp, box, init_tmp = wb
+        self.newline()
+        self.emit(f"if {box}[0] is not {init_tmp}:")
+        self.indent()
+        self.newline()
+        self.emit(f"{c_tmp}[{i_tmp}] = {box}[0]")
+        self.dedent()
+
+  def _emit_base_initializers(self, base_initializers: list[CallNode]) -> None:
+    """Emits `: Base(...)` initializer calls with proper `var` boxing/forwarding
+    and nested-optional wrapping.
+    """
     for base_init in base_initializers:
       assert isinstance(base_init.callee, IdentifierNode)
       base_name = self._mangle_dotted(base_init.callee.name)
       var_slots, param_types, param_names = self._resolve_base_init_signature(
         base_init
       )
-      arg_slots: list[int] = []
-      for idx, arg in enumerate(base_init.arguments):
-        p_idx = idx
-        if arg.name and param_names and arg.name in param_names:
-          p_idx = param_names.index(arg.name)
-        arg_slots.append(p_idx)
-
-      last_special = -1
-      for idx, (arg, p_idx) in enumerate(
-        zip(base_init.arguments, arg_slots, strict=False)
-      ):
-        if p_idx in var_slots or self._contains_liftable_expr(arg.expr):
-          last_special = idx
+      arg_slots = [
+        param_names.index(arg.name)
+        if arg.name and param_names and arg.name in param_names
+        else idx
+        for idx, arg in enumerate(base_init.arguments)
+      ]
+      # Hoist non-trivial args appearing before any `var`/liftable arg so
+      # left-to-right Sapphire evaluation order is preserved.
+      last_special = max(
+        (
+          idx
+          for idx, (arg, p_idx) in enumerate(
+            zip(base_init.arguments, arg_slots, strict=False)
+          )
+          if p_idx in var_slots or self._contains_liftable_expr(arg.expr)
+        ),
+        default=-1,
+      )
 
       var_boxes: dict[int, str] = {}
       writebacks: list[tuple[Any, ...]] = []
@@ -167,77 +277,8 @@ class PythonDeclMixin(_PythonTranspilerBase):
       ):
         expr = arg.expr
         if p_idx in var_slots:
-          if isinstance(expr, MemberAccessNode):
-            self._lift_match_expressions(expr.receiver)
-          elif isinstance(expr, IndexExprNode):
-            self._lift_match_expressions(expr.array)
-            self._lift_match_expressions(expr.index)
-          elif not isinstance(expr, IdentifierNode):
-            self._lift_match_expressions(expr)
-
-          if (
-            isinstance(expr, IdentifierNode)
-            and expr.name in self._var_param_boxes
-          ):
-            var_boxes[idx] = self._var_param_boxes[expr.name]
-          elif isinstance(expr, IdentifierNode):
-            box = self._next_temp_name("_vb")
-            target_name = self._resolve_var_name(expr.name)
-            self.newline()
-            self.emit(f"{box} = [{target_name}]")
-            var_boxes[idx] = box
-            writebacks.append(("ident", expr, target_name, box))
-          elif isinstance(expr, MemberAccessNode):
-            obj_tmp = self._next_temp_name("_vobj")
-            self.newline()
-            self.emit(f"{obj_tmp} = ")
-            self.visit(expr.receiver)
-            member = self._mangle_name(expr.member)
-            init_tmp = self._next_temp_name("_vinit")
-            self.newline()
-            self.emit(f"{init_tmp} = {obj_tmp}.{member}")
-            box = self._next_temp_name("_vb")
-            self.newline()
-            self.emit(f"{box} = [{init_tmp}]")
-            var_boxes[idx] = box
-            writebacks.append(("member", obj_tmp, member, box, init_tmp))
-          elif isinstance(expr, IndexExprNode):
-            c_tmp = self._next_temp_name("_vc")
-            i_tmp = self._next_temp_name("_vi")
-            self.newline()
-            self.emit(f"{c_tmp} = ")
-            self.visit(expr.array)
-            arr_t = self.get_inferred_type(expr.array)
-            while isinstance(arr_t, (OptionalType, RefType, SharedRefType)):
-              arr_t = (
-                arr_t.base_type
-                if isinstance(arr_t, OptionalType)
-                else arr_t.inner_type
-              )
-            self.newline()
-            self.emit(f"{i_tmp} = ")
-            if isinstance(arr_t, ArrayType):
-              self.emit("_sapphire_array_idx(")
-              self.visit(expr.index)
-              self.emit(")")
-            else:
-              self.visit(expr.index)
-            init_tmp = self._next_temp_name("_vinit")
-            self.newline()
-            self.emit(f"{init_tmp} = {c_tmp}[{i_tmp}]")
-            box = self._next_temp_name("_vb")
-            self.newline()
-            self.emit(f"{box} = [{init_tmp}]")
-            var_boxes[idx] = box
-            writebacks.append(("index", c_tmp, i_tmp, box, init_tmp))
-          else:
-            box = self._next_temp_name("_vb")
-            self.newline()
-            self.emit(f"{box} = [")
-            p_t = param_types[p_idx] if p_idx < len(param_types) else None
-            self._emit_nested_opt_wrapped_py(expr, p_t)
-            self.emit("]")
-            var_boxes[idx] = box
+          p_t = param_types[p_idx] if p_idx < len(param_types) else None
+          var_boxes[idx] = self._box_base_init_var_arg(expr, p_t, writebacks)
         else:
           self._lift_match_expressions(expr)
           if idx < last_special and not self._is_eval_order_trivial(expr):
@@ -258,29 +299,7 @@ class PythonDeclMixin(_PythonTranspilerBase):
           self._emit_nested_opt_wrapped_py(arg.expr, p_t)
       self.emit(")")
 
-      for wb in writebacks:
-        kind = wb[0]
-        if kind == "ident":
-          _, expr, target_name, box = wb
-          self.newline()
-          self.emit(f"{target_name} = {box}[0]")
-          self._emit_writebacks([expr])
-        elif kind == "member":
-          _, obj_tmp, member, box, init_tmp = wb
-          self.newline()
-          self.emit(f"if {box}[0] is not {init_tmp}:")
-          self.indent()
-          self.newline()
-          self.emit(f"{obj_tmp}.{member} = {box}[0]")
-          self.dedent()
-        elif kind == "index":
-          _, c_tmp, i_tmp, box, init_tmp = wb
-          self.newline()
-          self.emit(f"if {box}[0] is not {init_tmp}:")
-          self.indent()
-          self.newline()
-          self.emit(f"{c_tmp}[{i_tmp}] = {box}[0]")
-          self.dedent()
+      self._emit_base_init_writebacks(writebacks)
       self._drain_pending_null_vars("None")
 
   def _emit_struct_field_default_assign(
