@@ -205,6 +205,7 @@ const bundleUrl = withBase('/sapphire-compiler.json');
     isRunShortcut,
     type PlatformNavigatorLike,
   } from '../../lib/playground_shortcuts';
+  import { bindTabGroup } from '../../lib/tabs_controller';
 
   const root = document.getElementById('playground-root');
   const workerUrl = root?.getAttribute('data-worker-url') ?? null;
@@ -289,36 +290,15 @@ const bundleUrl = withBase('/sapphire-compiler.json');
   });
 
   // Output tabs
-  const tabBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('.out-tab'));
-  const tabPanels = document.querySelectorAll<HTMLElement>('[data-out-panel]');
-  const activateTab = (btn: HTMLButtonElement) => {
-    const target = btn.getAttribute('data-out-tab');
-    tabBtns.forEach((b) => {
-      const active = b.getAttribute('data-out-tab') === target;
-      b.setAttribute('aria-selected', String(active));
-      b.className = active
-        ? 'out-tab rounded-md bg-[var(--accent-glow)] px-3 py-1 text-xs font-semibold text-[var(--accent-primary)]'
-        : 'out-tab rounded-md px-3 py-1 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]';
-    });
-    tabPanels.forEach((p) => {
-      p.classList.toggle('hidden', p.getAttribute('data-out-panel') !== target);
-    });
-  };
-
-  tabBtns.forEach((btn, idx) => {
-    btn.addEventListener('click', () => activateTab(btn));
-    btn.addEventListener('keydown', (e) => {
-      let nextIdx = -1;
-      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabBtns.length;
-      else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabBtns.length) % tabBtns.length;
-      else if (e.key === 'Home') nextIdx = 0;
-      else if (e.key === 'End') nextIdx = tabBtns.length - 1;
-      if (nextIdx >= 0) {
-        e.preventDefault();
-        tabBtns[nextIdx].focus();
-        activateTab(tabBtns[nextIdx]);
-      }
-    });
+  bindTabGroup({
+    buttons: Array.from(document.querySelectorAll<HTMLButtonElement>('.out-tab')),
+    panels: Array.from(document.querySelectorAll<HTMLElement>('[data-out-panel]')),
+    buttonAttr: 'data-out-tab',
+    panelAttr: 'data-out-panel',
+    activeClass:
+      'out-tab rounded-md bg-[var(--accent-glow)] px-3 py-1 text-xs font-semibold text-[var(--accent-primary)]',
+    inactiveClass:
+      'out-tab rounded-md px-3 py-1 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
   });
 
   shareBtn?.addEventListener('click', () => {

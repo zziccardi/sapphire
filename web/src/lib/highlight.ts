@@ -8,10 +8,7 @@ function loadSapphireGrammar() {
   const toolsDir = fs.existsSync(path.resolve(process.cwd(), '../tools'))
     ? path.resolve(process.cwd(), '../tools')
     : path.resolve(process.cwd(), 'tools');
-  const grammarPath = path.resolve(
-    toolsDir,
-    'vscode-extension/syntaxes/sapphire.tmLanguage.json',
-  );
+  const grammarPath = path.resolve(toolsDir, 'vscode-extension/syntaxes/sapphire.tmLanguage.json');
   const raw = JSON.parse(fs.readFileSync(grammarPath, 'utf-8'));
   return {
     ...raw,
@@ -21,7 +18,7 @@ function loadSapphireGrammar() {
   };
 }
 
-const LANG_ALIASES: Record<string, string> = {
+export const LANG_ALIASES: Record<string, string> = {
   sp: 'sapphire',
   py: 'python',
   sh: 'bash',
@@ -34,7 +31,7 @@ const LANG_ALIASES: Record<string, string> = {
   txt: 'text',
 };
 
-const REGISTERED_LANGS = new Set([
+export const REGISTERED_LANGS = new Set([
   'sapphire',
   'python',
   'lua',

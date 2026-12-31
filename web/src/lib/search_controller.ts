@@ -73,7 +73,7 @@ export function createSearchController<TNode = Node | null>(
     if (!pagefindPromise) {
       pagefindPromise = (async () => {
         const pf = await loadPagefind();
-        if (pf && pf.init) {
+        if (pf?.init) {
           await pf.init();
         }
         return pf;

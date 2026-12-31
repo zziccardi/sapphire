@@ -28,11 +28,7 @@ export function isoDateToRfc2822(isoDate: string): string {
 }
 
 function resolveAbsoluteUrl(routePath: string, site?: URL | string): string {
-  const baseUrl = site
-    ? typeof site === 'string'
-      ? site
-      : site.href
-    : DEFAULT_SITE_URL;
+  const baseUrl = site ? (typeof site === 'string' ? site : site.href) : DEFAULT_SITE_URL;
   return new URL(withBase(routePath), baseUrl).href;
 }
 
@@ -41,10 +37,7 @@ function resolveAbsoluteUrl(routePath: string, site?: URL | string): string {
  * Filters out drafts as defense-in-depth and emits an empty `<channel>` when
  * no posts are published yet.
  */
-export function buildBlogRssXml(
-  posts: BlogPostMeta[],
-  options: BlogRssOptions = {},
-): string {
+export function buildBlogRssXml(posts: BlogPostMeta[], options: BlogRssOptions = {}): string {
   const published = posts.filter((post) => !post.draft);
   const title = options.title ?? DEFAULT_FEED_TITLE;
   const description = options.description ?? DEFAULT_FEED_DESCRIPTION;

@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   buildTagQuerySearch,
   createBlogFilterController,
-  parseCardTags,
   type EmptyStateElementLike,
   type PostCardLike,
+  parseCardTags,
   type StatusElementLike,
   type TagButtonLike,
 } from './blog_filter_controller';
@@ -64,10 +64,7 @@ function makeCard(tags: string[]): PostCardLike & { hidden: () => boolean } {
 describe('blog filter controller', () => {
   it('parses pipe-delimited card tags and builds tag query strings', () => {
     expect(parseCardTags(null)).toEqual([]);
-    expect(parseCardTags('Releases|Language design')).toEqual([
-      'Releases',
-      'Language design',
-    ]);
+    expect(parseCardTags('Releases|Language design')).toEqual(['Releases', 'Language design']);
     expect(buildTagQuerySearch('', 'Releases')).toBe('?tag=Releases');
     expect(buildTagQuerySearch('?tag=Releases&ref=home', 'All')).toBe('?ref=home');
     expect(buildTagQuerySearch('?tag=Releases', 'All')).toBe('');
@@ -98,11 +95,7 @@ describe('blog filter controller', () => {
     expect(releaseCount).toBe(2);
     expect(controller.getSelectedTag()).toBe('Releases');
     expect(cards.map((c) => c.hidden())).toEqual([false, true, false]);
-    expect(buttons.map((b) => b.attrs['aria-pressed'])).toEqual([
-      'false',
-      'true',
-      'false',
-    ]);
+    expect(buttons.map((b) => b.attrs['aria-pressed'])).toEqual(['false', 'true', 'false']);
     expect(buttons.map((b) => b.className)).toEqual(['inactive', 'active', 'inactive']);
     expect(emptyClassList.classes.has('hidden')).toBe(true);
     expect(statusRegion.textContent).toBe('Showing 2 posts tagged Releases.');

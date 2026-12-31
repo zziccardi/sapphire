@@ -25,10 +25,7 @@ export function encodePlaygroundCode(source: string): string | null {
   if (bytes.length > MAX_SHARED_SOURCE_BYTES) {
     return null;
   }
-  return bytesToBase64(bytes)
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '');
+  return bytesToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
 export function decodePlaygroundCode(encoded: string): string | null {

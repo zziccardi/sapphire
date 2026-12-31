@@ -13,11 +13,7 @@ function walkFiles(dir, repoRoot, out) {
       walkFiles(fullPath, repoRoot, out);
     } else if (entry.isFile()) {
       if (entry.name.endsWith('_test.py')) continue;
-      if (
-        entry.name.endsWith('.py') ||
-        entry.name.endsWith('.sp') ||
-        entry.name.endsWith('.lua')
-      ) {
+      if (entry.name.endsWith('.py') || entry.name.endsWith('.sp') || entry.name.endsWith('.lua')) {
         const rel = path.relative(repoRoot, fullPath).replace(/\\/g, '/');
         out[rel] = fs.readFileSync(fullPath, 'utf-8');
       }

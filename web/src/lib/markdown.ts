@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Marked, Renderer } from 'marked';
-import { highlightCode } from './highlight';
+import { COMPARISON_PAGES } from '../data/comparisons';
+import { DOC_PAGES } from '../data/docs';
+import { highlightCode, LANG_ALIASES, REGISTERED_LANGS } from './highlight';
 import { escapeHtml as escapeHtmlAttr, isUnsafeUri, withBase } from './url';
 
 export interface TocHeading {
@@ -23,59 +25,17 @@ export interface MarkdownRenderOptions {
   linkMap?: Record<string, string>;
 }
 
-export const DOC_LINK_MAP: Record<string, string> = {
-  'quickstart.md': '/docs/quickstart/',
-  'design.md': '/docs/design/',
-  'ownership.md': '/docs/ownership/',
-  'host_interop.md': '/docs/host-interop/',
-  'SPEC.md': '/docs/spec/',
-  'builtins.md': '/docs/builtins/',
-  'stdlib.md': '/docs/stdlib/',
-  'compiler.md': '/docs/compiler/',
-  'native_compiler.md': '/docs/native-compiler/',
-  'mir_design.md': '/docs/mir-design/',
-  'rust_frontend_design.md': '/docs/rust-frontend-design/',
-  'roadmap.md': '/docs/roadmap/',
-  'proposals.md': '/docs/proposals/',
-  'development.md': '/docs/development/',
-  'style_guide.md': '/docs/style-guide/',
-  'testing.md': '/docs/testing/',
-  'ai_agents.md': '/docs/ai-agents/',
-  'cpp_comparison.md': '/compare/cpp/',
-  'csharp_comparison.md': '/compare/csharp/',
-  'go_comparison.md': '/compare/go/',
-  'lua_comparison.md': '/compare/lua/',
-  'python_comparison.md': '/compare/python/',
-  'rust_comparison.md': '/compare/rust/',
-  'swift_comparison.md': '/compare/swift/',
-  'typescript_comparison.md': '/compare/typescript/',
-};
-
-const SUPPORTED_LANGS = new Set([
-  'sapphire',
-  'sp',
-  'python',
-  'py',
-  'lua',
-  'bash',
-  'sh',
-  'shell',
-  'rust',
-  'rs',
-  'cpp',
-  'c++',
-  'csharp',
-  'cs',
-  'c#',
-  'c',
-  'go',
-  'swift',
-  'typescript',
-  'ts',
-  'json',
-  'text',
-  'txt',
+/**
+ * Derived filename -> site route map built directly from `DOC_PAGES` and
+ * `COMPARISON_PAGES` so adding a doc or comparison page updates markdown link
+ * rewriting automatically.
+ */
+export const DOC_LINK_MAP: Record<string, string> = Object.fromEntries([
+  ...DOC_PAGES.map((page) => [page.file, `/docs/${page.slug}/`] as const),
+  ...COMPARISON_PAGES.map((page) => [page.file, `/compare/${page.slug}/`] as const),
 ]);
+
+const SUPPORTED_LANGS = new Set<string>([...REGISTERED_LANGS, ...Object.keys(LANG_ALIASES)]);
 
 export function stripHtmlTags(input: string): string {
   let result = '';
@@ -146,10 +106,7 @@ export function slugify(text: string): string {
   return slugifyPlain(stripHtmlTags(text));
 }
 
-export function rewriteMarkdownHref(
-  href: string,
-  extraLinkMap?: Record<string, string>,
-): string {
+export function rewriteMarkdownHref(href: string, extraLinkMap?: Record<string, string>): string {
   if (!href) {
     return '';
   }
@@ -187,11 +144,7 @@ export function rewriteMarkdownHref(
   if (mapped) {
     return withBase(hash ? `${mapped}#${hash}` : mapped);
   }
-  if (
-    rawPath.endsWith('.sp') ||
-    rawPath.endsWith('.py') ||
-    rawPath.startsWith('../')
-  ) {
+  if (rawPath.endsWith('.sp') || rawPath.endsWith('.py') || rawPath.startsWith('../')) {
     const repoRel = rawPath.replace(/^(?:\.\.\/)+/, '').replace(/^\.\//, '');
     const suffix = hash ? `#${hash}` : '';
     return `https://github.com/zziccardi/sapphire/blob/main/${repoRel}${suffix}`;
@@ -252,10 +205,7 @@ export async function renderMarkdownString(
       code({ text, lang }) {
         const cleanLang = (lang ?? '').trim().toLowerCase();
         if (cleanLang === 'mermaid') {
-          const escaped = text
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;');
+          const escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
           return `<pre class="mermaid">${escaped}</pre>\n`;
         }
         const token = `<!--SAPPHIRE_CODE_BLOCK_${codeBlocks.length}-->`;

@@ -46,7 +46,10 @@ describe('Sapphire Shiki highlighter', () => {
   });
 
   it('highlights C# and TypeScript comparison fences', async () => {
-    const csHtml = await highlightCode('public sealed class Unit { public int Hp { get; set; } }', 'csharp');
+    const csHtml = await highlightCode(
+      'public sealed class Unit { public int Hp { get; set; } }',
+      'csharp',
+    );
     const tsHtml = await highlightCode('interface User { readonly name: string; }', 'typescript');
     expect(csHtml).toContain('class="shiki');
     expect(csHtml).toContain('Unit');

@@ -240,88 +240,67 @@ const renderedExamples = await Promise.all(
   </section>
 </BaseLayout>
 
-<script is:inline>
-  (() => {
-    const btns = document.querySelectorAll('.cat-btn');
-    const cards = document.querySelectorAll('[data-example-category]');
-    btns.forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const selected = btn.getAttribute('data-category-btn');
-        btns.forEach((b) => {
-          const active = b.getAttribute('data-category-btn') === selected;
-          b.setAttribute('aria-pressed', String(active));
-          b.className = active
-            ? 'cat-btn rounded-lg border px-3.5 py-1.5 text-sm font-medium transition-colors border-[var(--accent-primary)] bg-[var(--accent-glow)] text-[var(--accent-primary)]'
-            : 'cat-btn rounded-lg border px-3.5 py-1.5 text-sm font-medium transition-colors border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]';
-        });
-        cards.forEach((card) => {
-          const cat = card.getAttribute('data-example-category');
-          const visible = selected === 'All' || cat === selected;
-          card.classList.toggle('hidden', !visible);
-        });
+<script>
+  import { bindTabGroup } from '../../lib/tabs_controller';
+
+  const btns = document.querySelectorAll<HTMLButtonElement>('.cat-btn');
+  const cards = document.querySelectorAll<HTMLElement>('[data-example-category]');
+  btns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const selected = btn.getAttribute('data-category-btn');
+      btns.forEach((b) => {
+        const active = b.getAttribute('data-category-btn') === selected;
+        b.setAttribute('aria-pressed', String(active));
+        b.className = active
+          ? 'cat-btn rounded-lg border px-3.5 py-1.5 text-sm font-medium transition-colors border-[var(--accent-primary)] bg-[var(--accent-glow)] text-[var(--accent-primary)]'
+          : 'cat-btn rounded-lg border px-3.5 py-1.5 text-sm font-medium transition-colors border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]';
+      });
+      cards.forEach((card) => {
+        const cat = card.getAttribute('data-example-category');
+        const visible = selected === 'All' || cat === selected;
+        card.classList.toggle('hidden', !visible);
       });
     });
+  });
 
-    const expandBtns = document.querySelectorAll('[data-expand-btn]');
-    expandBtns.forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const card = btn.closest('article');
-        if (!card) return;
-        const expanded = btn.getAttribute('aria-expanded') === 'true';
-        const nextExpanded = !expanded;
-        btn.setAttribute('aria-expanded', String(nextExpanded));
-        const baseLabel = btn.getAttribute('aria-label') || '';
-        btn.setAttribute(
-          'aria-label',
-          nextExpanded
-            ? baseLabel.replace(/^Expand /, 'Collapse ')
-            : baseLabel.replace(/^Collapse /, 'Expand '),
-        );
-        btn.setAttribute('title', nextExpanded ? 'Collapse code' : 'Expand code');
-        const expandIcon = btn.querySelector('[data-expand-icon]');
-        const collapseIcon = btn.querySelector('[data-collapse-icon]');
-        expandIcon?.classList.toggle('hidden', nextExpanded);
-        collapseIcon?.classList.toggle('hidden', !nextExpanded);
-        const codeContainers = card.querySelectorAll('[data-example-code]');
-        codeContainers.forEach((container) => {
-          container.classList.toggle('max-h-[28rem]', !nextExpanded);
-          container.classList.toggle('overflow-y-auto', !nextExpanded);
-        });
+  const expandBtns = document.querySelectorAll<HTMLButtonElement>('[data-expand-btn]');
+  expandBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const card = btn.closest('article');
+      if (!card) return;
+      const expanded = btn.getAttribute('aria-expanded') === 'true';
+      const nextExpanded = !expanded;
+      btn.setAttribute('aria-expanded', String(nextExpanded));
+      const baseLabel = btn.getAttribute('aria-label') || '';
+      btn.setAttribute(
+        'aria-label',
+        nextExpanded
+          ? baseLabel.replace(/^Expand /, 'Collapse ')
+          : baseLabel.replace(/^Collapse /, 'Expand '),
+      );
+      btn.setAttribute('title', nextExpanded ? 'Collapse code' : 'Expand code');
+      const expandIcon = btn.querySelector('[data-expand-icon]');
+      const collapseIcon = btn.querySelector('[data-collapse-icon]');
+      expandIcon?.classList.toggle('hidden', nextExpanded);
+      collapseIcon?.classList.toggle('hidden', !nextExpanded);
+      const codeContainers = card.querySelectorAll('[data-example-code]');
+      codeContainers.forEach((container) => {
+        container.classList.toggle('max-h-[28rem]', !nextExpanded);
+        container.classList.toggle('overflow-y-auto', !nextExpanded);
       });
     });
+  });
 
-    const tabGroups = document.querySelectorAll('[data-example-tabs]');
-    tabGroups.forEach((group) => {
-      const tabBtns = Array.from(group.querySelectorAll('[data-ex-tab-btn]'));
-      const tabPanels = group.querySelectorAll('[data-ex-tab-panel]');
-      const activate = (btn) => {
-        const target = btn.getAttribute('data-ex-tab-btn');
-        tabBtns.forEach((b) => {
-          const active = b.getAttribute('data-ex-tab-btn') === target;
-          b.setAttribute('aria-selected', String(active));
-          b.className = active
-            ? 'ex-tab-btn rounded-lg border border-[var(--accent-primary)] bg-[var(--accent-glow)] px-3 py-1 text-xs font-semibold text-[var(--accent-primary)] transition-colors'
-            : 'ex-tab-btn rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]';
-        });
-        tabPanels.forEach((panel) => {
-          panel.classList.toggle(
-            'hidden',
-            panel.getAttribute('data-ex-tab-panel') !== target,
-          );
-        });
-      };
-
-      tabBtns.forEach((btn, idx) => {
-        btn.addEventListener('click', () => activate(btn));
-        btn.addEventListener('keydown', (e) => {
-          if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-            e.preventDefault();
-            const nextIdx = (idx + (e.key === 'ArrowRight' ? 1 : -1) + tabBtns.length) % tabBtns.length;
-            tabBtns[nextIdx].focus();
-            activate(tabBtns[nextIdx]);
-          }
-        });
-      });
+  document.querySelectorAll<HTMLElement>('[data-example-tabs]').forEach((group) => {
+    bindTabGroup({
+      buttons: Array.from(group.querySelectorAll<HTMLButtonElement>('[data-ex-tab-btn]')),
+      panels: Array.from(group.querySelectorAll<HTMLElement>('[data-ex-tab-panel]')),
+      buttonAttr: 'data-ex-tab-btn',
+      panelAttr: 'data-ex-tab-panel',
+      activeClass:
+        'ex-tab-btn rounded-lg border border-[var(--accent-primary)] bg-[var(--accent-glow)] px-3 py-1 text-xs font-semibold text-[var(--accent-primary)] transition-colors',
+      inactiveClass:
+        'ex-tab-btn rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]',
     });
-  })();
+  });
 </script>

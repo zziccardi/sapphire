@@ -33,15 +33,17 @@ def parse_antlr_grammar():
   control_words = set()
   # Built-in types not declared as lexer keyword tokens
   types = {
-      "void",
-      "String",
-      "Arena",
-      "Ref",
-      "SharedRef",
-      "WeakRef",
-      "Dynamic",
-      "Coroutine",
-      "Range",
+    "void",
+    "String",
+    "Arena",
+    "Array",
+    "Map",
+    "Ref",
+    "SharedRef",
+    "WeakRef",
+    "Dynamic",
+    "Coroutine",
+    "Range",
   }
   constants = set()
 

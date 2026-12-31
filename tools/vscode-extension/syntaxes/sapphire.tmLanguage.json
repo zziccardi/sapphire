@@ -179,7 +179,7 @@
       "patterns": [
         {
           "name": "support.type.primitive.sapphire",
-          "match": "\\b(Arena|Coroutine|Dynamic|Range|Ref|SharedRef|String|WeakRef|bool|float|int|void)\\b"
+          "match": "\\b(Arena|Array|Coroutine|Dynamic|Map|Range|Ref|SharedRef|String|WeakRef|bool|float|int|void)\\b"
         }
       ]
     },

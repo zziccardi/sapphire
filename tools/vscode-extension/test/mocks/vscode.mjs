@@ -3,7 +3,7 @@ import { mockState } from '../mock-state.mjs';
 export const workspace = {
   getConfiguration: () => ({
     get: (key, defaultValue) =>
-      mockState.config[key] !== undefined ? mockState.config[key] : defaultValue
+      mockState.config[key] !== undefined ? mockState.config[key] : defaultValue,
   }),
   createFileSystemWatcher: () => ({}),
   onDidChangeConfiguration: (listener) => {
@@ -12,7 +12,7 @@ export const workspace = {
   },
   get workspaceFolders() {
     return mockState.workspaceFolders;
-  }
+  },
 };
 
 export const window = {
@@ -28,9 +28,9 @@ export const window = {
       appendLine: (line) => {
         mockState.outputLines.push(line);
       },
-      dispose: () => {}
+      dispose: () => {},
     };
     mockState.outputChannel = channel;
     return channel;
-  }
+  },
 };

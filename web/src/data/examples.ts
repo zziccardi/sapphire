@@ -2,10 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export type ExampleCategory =
-  | 'Overview'
-  | 'Host interop & game dev'
-  | 'Memory & arenas'
-  | 'Concurrency & control flow';
+  'Overview' | 'Host interop & game dev' | 'Memory & arenas' | 'Concurrency & control flow';
 
 export interface GeneratedPreview {
   label: string;

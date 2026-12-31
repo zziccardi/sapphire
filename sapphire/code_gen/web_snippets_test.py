@@ -108,12 +108,14 @@ class WebSnippetsTest(unittest.TestCase):
     )
 
   def test_index_astro_showcase_tabs_compile(self):
-    src = self._read_repo_file("web", "src", "pages", "index.astro")
+    src = self._read_repo_file("web", "src", "data", "homepage_snippets.ts")
     matches = re.findall(
         r"id:\s*'([^']+)'[\s\S]*?code:\s*`([\s\S]*?)`", src
     )
     self.assertGreaterEqual(
-        len(matches), 5, "Expected at least 5 showcaseTabs in index.astro"
+        len(matches),
+        5,
+        "Expected at least 5 SHOWCASE_TABS in homepage_snippets.ts",
     )
     for tab_id, code in matches:
       with self.subTest(tab=tab_id):
@@ -187,15 +189,19 @@ class WebSnippetsTest(unittest.TestCase):
     self._check_blog_dir_snippets(os.path.join(_REPO_ROOT, "docs", "blog"))
 
   def test_index_astro_host_interop_snippet_and_lua_preview(self):
-    src = self._read_repo_file("web", "src", "pages", "index.astro")
+    src = self._read_repo_file("web", "src", "data", "homepage_snippets.ts")
     sp_match = re.search(
-        r"const hostSapphireCode = `([\s\S]*?)`;", src
+        r"export const HOST_SAPPHIRE_CODE = `([\s\S]*?)`;", src
     )
     lua_match = re.search(
-        r"const hostLuaCode = `([\s\S]*?)`;", src
+        r"export const HOST_LUA_CODE = `([\s\S]*?)`;", src
     )
-    self.assertIsNotNone(sp_match, "Missing hostSapphireCode in index.astro")
-    self.assertIsNotNone(lua_match, "Missing hostLuaCode in index.astro")
+    self.assertIsNotNone(
+        sp_match, "Missing HOST_SAPPHIRE_CODE in homepage_snippets.ts"
+    )
+    self.assertIsNotNone(
+        lua_match, "Missing HOST_LUA_CODE in homepage_snippets.ts"
+    )
     assert sp_match is not None and lua_match is not None
 
     sp_code = sp_match.group(1)

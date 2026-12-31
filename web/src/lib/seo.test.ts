@@ -152,9 +152,7 @@ describe('SEO JSON-LD helpers', () => {
       keywords: ['Language design', 'Compiler'],
       url: 'https://sapphire-lang.org/blog/local-borrow-checking/',
     });
-    const crumbs = (graph[1].itemListElement as Array<Record<string, unknown>>).map(
-      (c) => c.item,
-    );
+    const crumbs = (graph[1].itemListElement as Array<Record<string, unknown>>).map((c) => c.item);
     expect(crumbs).toEqual([
       'https://sapphire-lang.org/',
       'https://sapphire-lang.org/blog/',

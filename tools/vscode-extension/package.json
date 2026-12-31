@@ -78,7 +78,9 @@
           "items": {
             "type": "string"
           },
-          "default": ["lsp"],
+          "default": [
+            "lsp"
+          ],
           "description": "Arguments passed to the Sapphire CLI executable to start the Language Server (e.g. ['run', 'sapphire', 'lsp'] when using 'pipenv')."
         }
       }
@@ -88,10 +90,13 @@
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
+    "lint": "biome check",
+    "format": "biome check --write",
     "test": "npm run compile && node --test test/extension.test.mjs",
     "coverage": "npm run compile && node --test --experimental-test-coverage test/extension.test.mjs"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
     "@types/node": "^20.0.0",
     "@types/vscode": "^1.91.0",
     "typescript": "^5.1.3"

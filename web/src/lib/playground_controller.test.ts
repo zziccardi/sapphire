@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   applyTabIndent,
   createPlaygroundController,
-  resolveInitialPlaygroundState,
   type PlaygroundElements,
   type PlaygroundPreset,
+  resolveInitialPlaygroundState,
   type WorkerLike,
 } from './playground_controller';
 import { buildShareHash } from './playground_share';
@@ -19,7 +19,9 @@ function makeHarness() {
   let replacedUrl = '';
   let clipboardText = '';
   let clipboardFail = false;
-  const workers: Array<WorkerLike & { posted: Array<Record<string, unknown>>; terminated: boolean }> = [];
+  const workers: Array<
+    WorkerLike & { posted: Array<Record<string, unknown>>; terminated: boolean }
+  > = [];
   const timers = new Map<number, () => void>();
   let nextTimerId = 1;
 

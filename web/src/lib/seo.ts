@@ -31,10 +31,7 @@ function absoluteRouteUrl(routePath: string, site?: URL | string): string {
   return new URL(withBase(routePath), resolveSiteUrl(site)).href;
 }
 
-export function buildBreadcrumbSchema(
-  items: BreadcrumbItem[],
-  site?: URL | string,
-): JsonLdNode {
+export function buildBreadcrumbSchema(items: BreadcrumbItem[], site?: URL | string): JsonLdNode {
   return {
     '@type': 'BreadcrumbList',
     itemListElement: items.map((item, idx) => ({
@@ -127,10 +124,7 @@ export function buildComparisonArticleSchema(
   };
 }
 
-export function buildDocArticleSchema(
-  doc: DocPageMeta,
-  site?: URL | string,
-): JsonLdNode {
+export function buildDocArticleSchema(doc: DocPageMeta, site?: URL | string): JsonLdNode {
   const pageUrl = absoluteRouteUrl(`/docs/${doc.slug}/`, site);
   return {
     '@context': 'https://schema.org',
@@ -191,10 +185,7 @@ export function buildBlogIndexSchema(
   };
 }
 
-export function buildBlogPostSchema(
-  post: BlogPostMeta,
-  site?: URL | string,
-): JsonLdNode {
+export function buildBlogPostSchema(post: BlogPostMeta, site?: URL | string): JsonLdNode {
   const pageUrl = absoluteRouteUrl(`/blog/${post.slug}/`, site);
   const authorNode: JsonLdNode = {
     '@type': post.author === DEFAULT_BLOG_AUTHOR ? 'Organization' : 'Person',
@@ -233,10 +224,7 @@ export function buildBlogPostSchema(
   };
 }
 
-export function buildWebsiteSchema(
-  description: string,
-  site?: URL | string,
-): JsonLdNode {
+export function buildWebsiteSchema(description: string, site?: URL | string): JsonLdNode {
   const homeUrl = absoluteRouteUrl('/', site);
   return {
     '@context': 'https://schema.org',

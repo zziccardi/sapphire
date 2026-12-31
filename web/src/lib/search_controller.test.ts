@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   createSearchController,
-  renderSearchResultsHtml,
-  sanitizeExcerpt,
   type PagefindLike,
+  renderSearchResultsHtml,
   type SearchBoxElements,
   type SearchResultItem,
+  sanitizeExcerpt,
 } from './search_controller';
 
 function makeSearchElements() {
