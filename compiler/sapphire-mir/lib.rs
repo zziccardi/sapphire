@@ -19,8 +19,8 @@ pub use ir::{
 };
 pub use printer::print_mir;
 pub use types::{
-    is_known_intrinsic, BlockId, ConstValue, EnumVariantDef, FieldDef, FuncId, GlobalId, LocalId,
-    MirType, MirTypeDef, ReceiverKind, TraitImplEntry, TraitMethodSig, TypeDefId, TypeDefKind,
-    TypeId, KNOWN_INTRINSICS,
+    intrinsic_arity_range, is_known_intrinsic, BlockId, ConstValue, EnumVariantDef, FieldDef,
+    FuncId, GlobalId, LocalId, MirType, MirTypeDef, ReceiverKind, TraitImplEntry, TraitMethodSig,
+    TypeDefId, TypeDefKind, TypeId, KNOWN_INTRINSICS,
 };
 pub use verifier::{assert_valid_mir, verify_mir, MirVerificationError, VerifyOptions};

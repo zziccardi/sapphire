@@ -208,18 +208,15 @@ fn emit_single_test_case(
     let _ = writeln!(out, "  store i32 %cnt_next_{index}, ptr %count_slot");
     out.push_str("  call void @sp_testing_reset()\n");
 
-    emit_test_result_print(
-        program,
-        test_func,
+    let meta = TestCallMeta {
         index,
         return_type,
-        &return_llvm_type,
-        &callee_symbol,
-        &name_symbol,
-        &json_name_symbol,
-        formats,
-        out,
-    )?;
+        return_llvm_type: &return_llvm_type,
+        callee_symbol: &callee_symbol,
+        name_symbol: &name_symbol,
+        json_name_symbol: &json_name_symbol,
+    };
+    emit_test_result_print(program, test_func, &meta, formats, out)?;
     let _ = writeln!(
         out,
         "  call void @sp_testing_check_failures(ptr {name_symbol})"
@@ -228,19 +225,30 @@ fn emit_single_test_case(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+struct TestCallMeta<'a> {
+    index: usize,
+    return_type: &'a MirType,
+    return_llvm_type: &'a str,
+    callee_symbol: &'a str,
+    name_symbol: &'a str,
+    json_name_symbol: &'a str,
+}
+
 fn emit_test_result_print(
     program: &MirProgram,
     test_func: &MirFunction,
-    index: usize,
-    return_type: &MirType,
-    return_llvm_type: &str,
-    callee_symbol: &str,
-    name_symbol: &str,
-    json_name_symbol: &str,
+    meta: &TestCallMeta<'_>,
     formats: &HarnessFormats,
     out: &mut String,
 ) -> Result<(), LlvmCodegenError> {
+    let TestCallMeta {
+        index,
+        return_type,
+        return_llvm_type,
+        callee_symbol,
+        name_symbol,
+        json_name_symbol,
+    } = *meta;
     match return_type {
         MirType::Int => {
             let _ = writeln!(

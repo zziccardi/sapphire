@@ -41,26 +41,32 @@ fn find_opt_binary() -> Option<PathBuf> {
 /// Verifies textual LLVM 18 IR using LLVM's IR `Verifier` pass.
 pub(crate) fn verify_llvm_ir(ir: &str) -> Result<(), CliError> {
     let null_sink = if cfg!(windows) { "NUL" } else { "/dev/null" };
-    let (program, args): (PathBuf, Vec<&str>) = if let Some(opt_bin) = find_opt_binary() {
-        (opt_bin, vec!["-passes=verify", "-disable-output", "-"])
-    } else {
-        let clang_bin = env::var("SAPPHIRE_CLANG").unwrap_or_else(|_| "clang".to_string());
-        (
-            PathBuf::from(clang_bin),
-            vec![
-                "-x",
-                "ir",
-                "-Wno-override-module",
-                "-Xclang",
-                "-llvm-verify-each",
-                "-emit-llvm",
-                "-S",
-                "-o",
-                null_sink,
-                "-",
-            ],
-        )
-    };
+    let (tool_name, program, args): (&'static str, PathBuf, Vec<&str>) =
+        if let Some(opt_bin) = find_opt_binary() {
+            (
+                "opt",
+                opt_bin,
+                vec!["-passes=verify", "-disable-output", "-"],
+            )
+        } else {
+            let clang_bin = env::var("SAPPHIRE_CLANG").unwrap_or_else(|_| "clang".to_string());
+            (
+                "clang",
+                PathBuf::from(clang_bin),
+                vec![
+                    "-x",
+                    "ir",
+                    "-Wno-override-module",
+                    "-Xclang",
+                    "-llvm-verify-each",
+                    "-emit-llvm",
+                    "-S",
+                    "-o",
+                    null_sink,
+                    "-",
+                ],
+            )
+        };
 
     let mut child = Command::new(&program)
         .args(&args)
@@ -68,16 +74,25 @@ pub(crate) fn verify_llvm_ir(ir: &str) -> Result<(), CliError> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(CliError::ClangInvoke)?;
+        .map_err(|source| CliError::ToolInvoke {
+            tool: tool_name,
+            source,
+        })?;
 
     if let Some(mut stdin) = child.stdin.take() {
         // Ignore broken-pipe write errors so we still surface the verifier's stderr.
         let _ = stdin.write_all(ir.as_bytes());
     }
 
-    let output = child.wait_with_output().map_err(CliError::ClangInvoke)?;
+    let output = child
+        .wait_with_output()
+        .map_err(|source| CliError::ToolInvoke {
+            tool: tool_name,
+            source,
+        })?;
     if !output.status.success() {
-        return Err(CliError::ClangFailed {
+        return Err(CliError::ToolFailed {
+            tool: tool_name,
             exit_code: output.status.code(),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         });

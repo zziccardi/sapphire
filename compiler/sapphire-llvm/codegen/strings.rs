@@ -35,15 +35,15 @@ impl FunctionCodegen<'_> {
         next_block: BlockId,
     ) -> Result<bool, LlvmCodegenError> {
         match name {
-            "StringConcat" => self.emit_str_binary_ret_str("@sp_string_concat", args, dest)?,
-            "String.eq" => self.emit_str_binary_ret_i1("@sp_string_eq", args, dest)?,
-            "String.cmp" => self.emit_str_binary_ret_i64("@sp_string_cmp", args, dest)?,
-            "String.contains" => self.emit_str_binary_ret_i1("@sp_string_contains", args, dest)?,
+            "StringConcat" => self.emit_str_binary("@sp_string_concat", "ptr", args, dest)?,
+            "String.eq" => self.emit_str_binary("@sp_string_eq", "i1", args, dest)?,
+            "String.cmp" => self.emit_str_binary("@sp_string_cmp", "i64", args, dest)?,
+            "String.contains" => self.emit_str_binary("@sp_string_contains", "i1", args, dest)?,
             "String.starts_with" => {
-                self.emit_str_binary_ret_i1("@sp_string_starts_with", args, dest)?;
+                self.emit_str_binary("@sp_string_starts_with", "i1", args, dest)?;
             }
             "String.ends_with" => {
-                self.emit_str_binary_ret_i1("@sp_string_ends_with", args, dest)?;
+                self.emit_str_binary("@sp_string_ends_with", "i1", args, dest)?;
             }
             "String.size" => self.emit_str_unary("@sp_string_size", "i64", args, dest)?,
             "String.empty" => self.emit_str_unary("@sp_string_empty", "i1", args, dest)?,
@@ -71,9 +71,7 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let arg = args.first().ok_or_else(|| {
-            LlvmCodegenError::InvalidMirRef(format!("{symbol} expects 1 argument"))
-        })?;
+        let arg = Self::require_arg(args, 0, symbol)?;
         let handle = self.emit_sp_string_handle(arg)?;
         let result = self.next_temp("sres");
         self.emit_line(format_args!(
@@ -83,33 +81,6 @@ impl FunctionCodegen<'_> {
         self.store_ssa_to_ptr(&result, &dest_ptr, dest_type_id)
     }
 
-    fn emit_str_binary_ret_str(
-        &mut self,
-        symbol: &str,
-        args: &[Operand],
-        dest: &Lvalue,
-    ) -> Result<(), LlvmCodegenError> {
-        self.emit_str_binary(symbol, "ptr", args, dest)
-    }
-
-    fn emit_str_binary_ret_i1(
-        &mut self,
-        symbol: &str,
-        args: &[Operand],
-        dest: &Lvalue,
-    ) -> Result<(), LlvmCodegenError> {
-        self.emit_str_binary(symbol, "i1", args, dest)
-    }
-
-    fn emit_str_binary_ret_i64(
-        &mut self,
-        symbol: &str,
-        args: &[Operand],
-        dest: &Lvalue,
-    ) -> Result<(), LlvmCodegenError> {
-        self.emit_str_binary(symbol, "i64", args, dest)
-    }
-
     fn emit_str_binary(
         &mut self,
         symbol: &str,
@@ -117,13 +88,8 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        if args.len() < 2 {
-            return Err(LlvmCodegenError::InvalidMirRef(format!(
-                "{symbol} expects 2 arguments"
-            )));
-        }
-        let lhs = self.emit_sp_string_handle(&args[0])?;
-        let rhs = self.emit_sp_string_handle(&args[1])?;
+        let lhs = self.emit_sp_string_handle(Self::require_arg(args, 0, symbol)?)?;
+        let rhs = self.emit_sp_string_handle(Self::require_arg(args, 1, symbol)?)?;
         let result = self.next_temp("sres");
         self.emit_line(format_args!(
             "  {result} = call {ret_llvm_type} {symbol}(ptr {lhs}, ptr {rhs})"
@@ -133,14 +99,10 @@ impl FunctionCodegen<'_> {
     }
 
     fn emit_str_strip(&mut self, args: &[Operand], dest: &Lvalue) -> Result<(), LlvmCodegenError> {
-        if args.len() < 2 {
-            return Err(LlvmCodegenError::InvalidMirRef(
-                "String.strip expects 2 arguments".to_string(),
-            ));
-        }
-        let text_handle = self.emit_sp_string_handle(&args[0])?;
-        let chars_opt = self.emit_operand(&args[1])?;
-        // `args[1]` is `borrow String?`, whose slot holds `{ i8, ptr }`.
+        let text_handle =
+            self.emit_sp_string_handle(Self::require_arg(args, 0, "String.strip")?)?;
+        let chars_opt = self.emit_operand(Self::require_arg(args, 1, "String.strip")?)?;
+        // Second argument is `borrow String?`, whose slot holds `{ i8, ptr }`.
         let tag_ptr = self.next_temp("strip_tagp");
         let tag_byte = self.next_temp("strip_tagb");
         let has_chars = self.next_temp("strip_has");
@@ -170,13 +132,9 @@ impl FunctionCodegen<'_> {
     }
 
     fn emit_str_split(&mut self, args: &[Operand], dest: &Lvalue) -> Result<(), LlvmCodegenError> {
-        if args.len() < 2 {
-            return Err(LlvmCodegenError::InvalidMirRef(
-                "String.split expects 2 arguments".to_string(),
-            ));
-        }
-        let text_handle = self.emit_sp_string_handle(&args[0])?;
-        let sep_opt = self.emit_operand(&args[1])?;
+        let text_handle =
+            self.emit_sp_string_handle(Self::require_arg(args, 0, "String.split")?)?;
+        let sep_opt = self.emit_operand(Self::require_arg(args, 1, "String.split")?)?;
         let tag_ptr = self.next_temp("split_tagp");
         let tag_byte = self.next_temp("split_tagb");
         let has_sep = self.next_temp("split_has");
@@ -206,14 +164,10 @@ impl FunctionCodegen<'_> {
     }
 
     fn emit_str_slice(&mut self, args: &[Operand], dest: &Lvalue) -> Result<(), LlvmCodegenError> {
-        if args.len() < 3 {
-            return Err(LlvmCodegenError::InvalidMirRef(
-                "String.slice expects 3 arguments".to_string(),
-            ));
-        }
-        let text_handle = self.emit_sp_string_handle(&args[0])?;
-        let start_val = self.emit_operand(&args[1])?;
-        let end_opt = self.emit_operand(&args[2])?;
+        let text_handle =
+            self.emit_sp_string_handle(Self::require_arg(args, 0, "String.slice")?)?;
+        let start_val = self.emit_operand(Self::require_arg(args, 1, "String.slice")?)?;
+        let end_opt = self.emit_operand(Self::require_arg(args, 2, "String.slice")?)?;
         let tag_byte = self.next_temp("slice_tagb");
         let has_end = self.next_temp("slice_has");
         let raw_end = self.next_temp("slice_raw");
@@ -240,15 +194,10 @@ impl FunctionCodegen<'_> {
     }
 
     fn emit_str_find(&mut self, args: &[Operand], dest: &Lvalue) -> Result<(), LlvmCodegenError> {
-        if args.len() < 4 {
-            return Err(LlvmCodegenError::InvalidMirRef(
-                "String.find expects 4 arguments".to_string(),
-            ));
-        }
-        let text_handle = self.emit_sp_string_handle(&args[0])?;
-        let sub_handle = self.emit_sp_string_handle(&args[1])?;
-        let start_val = self.emit_operand(&args[2])?;
-        let rev_val = self.emit_operand(&args[3])?;
+        let text_handle = self.emit_sp_string_handle(Self::require_arg(args, 0, "String.find")?)?;
+        let sub_handle = self.emit_sp_string_handle(Self::require_arg(args, 1, "String.find")?)?;
+        let start_val = self.emit_operand(Self::require_arg(args, 2, "String.find")?)?;
+        let rev_val = self.emit_operand(Self::require_arg(args, 3, "String.find")?)?;
         let (dest_ptr, _dest_type_id) = self.emit_lvalue_ptr(dest)?;
         let tag_ptr = self.next_temp("find_tagp");
         let val_ptr = self.next_temp("find_valp");
@@ -268,13 +217,9 @@ impl FunctionCodegen<'_> {
     }
 
     fn emit_str_to_int(&mut self, args: &[Operand], dest: &Lvalue) -> Result<(), LlvmCodegenError> {
-        if args.len() < 2 {
-            return Err(LlvmCodegenError::InvalidMirRef(
-                "String.to_int expects 2 arguments".to_string(),
-            ));
-        }
-        let text_handle = self.emit_sp_string_handle(&args[0])?;
-        let radix_val = self.emit_operand(&args[1])?;
+        let text_handle =
+            self.emit_sp_string_handle(Self::require_arg(args, 0, "String.to_int")?)?;
+        let radix_val = self.emit_operand(Self::require_arg(args, 1, "String.to_int")?)?;
         let (dest_ptr, _) = self.emit_lvalue_ptr(dest)?;
         let tag_ptr = self.next_temp("toint_tagp");
         let val_ptr = self.next_temp("toint_valp");

@@ -269,9 +269,9 @@ impl FunctionCodegen<'_> {
                         "Range.init expects 3 arguments".to_string(),
                     ));
                 }
-                let start_val = self.emit_operand(&args[0])?;
-                let end_val = self.emit_operand(&args[1])?;
-                let stride_val = self.emit_operand(&args[2])?;
+                let start_val = self.emit_operand(Self::require_arg(args, 0, "Range.init")?)?;
+                let end_val = self.emit_operand(Self::require_arg(args, 1, "Range.init")?)?;
+                let stride_val = self.emit_operand(Self::require_arg(args, 2, "Range.init")?)?;
                 let is_zero = self.next_temp("r_z");
                 let ok_lbl = self.next_label("r_ok");
                 let bad_lbl = self.next_label("r_bad");

@@ -143,10 +143,149 @@ pub const KNOWN_INTRINSICS: &[&str] = &[
     "StdTesting.expect_fail",
 ];
 
+/// Inclusive `(name, min_args, max_args)` arity table for every registered
+/// Sapphire MIR intrinsic. Kept in 1:1 parity with `KNOWN_INTRINSICS` and
+/// Python's `sapphire.mir.schema.INTRINSIC_ARITY_RANGES`.
+pub const INTRINSIC_ARITIES: &[(&str, usize, usize)] = &[
+    // Global
+    ("Assert", 1, 2),
+    ("FormatValue", 1, 1),
+    ("StringConcat", 2, 2),
+    ("Print", 1, 1),
+    // String
+    ("String.eq", 2, 2),
+    ("String.cmp", 2, 2),
+    ("String.size", 1, 1),
+    ("String.empty", 1, 1),
+    ("String.contains", 2, 2),
+    ("String.starts_with", 2, 2),
+    ("String.ends_with", 2, 2),
+    ("String.find", 4, 4),
+    ("String.slice", 3, 3),
+    ("String.split", 2, 2),
+    ("String.strip", 2, 2),
+    ("String.upper", 1, 1),
+    ("String.lower", 1, 1),
+    ("String.to_int", 2, 2),
+    ("String.to_float", 1, 1),
+    ("String.to_bool", 1, 1),
+    ("String.from", 1, 1),
+    // Array
+    ("Array.init", 0, usize::MAX),
+    ("Array.from_fixed", 1, 1),
+    ("Array.size", 1, 1),
+    ("Array.empty", 1, 1),
+    ("Array.push", 2, 2),
+    ("Array.pop", 1, 1),
+    ("Array.get", 2, 2),
+    ("Array.get_checked", 2, 2),
+    ("Array.elem_ptr", 2, 2),
+    ("Array.elem_ptr_mut", 2, 2),
+    ("Array.get_ptr_mut", 2, 2),
+    ("Array.set", 3, 3),
+    ("Array.insert", 3, 3),
+    ("Array.remove", 2, 2),
+    ("Array.clear", 1, 1),
+    ("Array.contains", 2, 2),
+    ("Array.first", 1, 1),
+    ("Array.last", 1, 1),
+    ("Array.swap", 3, 3),
+    ("Array.slice", 3, 3),
+    ("Array.reverse", 2, 2),
+    ("Array.sort", 3, 3),
+    ("Array.sort_by", 4, 4),
+    ("Array.join", 2, 2),
+    ("Array.eq", 2, 2),
+    ("Array.map", 2, 2),
+    ("Array.filter", 2, 2),
+    ("Array.reduce", 3, 3),
+    // Map
+    ("Map.init", 0, usize::MAX),
+    ("Map.size", 1, 1),
+    ("Map.empty", 1, 1),
+    ("Map.get", 2, 2),
+    ("Map.get_checked", 2, 2),
+    ("Map.elem_ptr_mut", 2, 2),
+    ("Map.get_ptr_mut", 2, 2),
+    ("Map.get_or_insert", 3, 3),
+    ("Map.insert", 3, 3),
+    ("Map.remove", 2, 2),
+    ("Map.clear", 1, 1),
+    ("Map.contains", 2, 2),
+    ("Map.keys", 1, 1),
+    ("Map.values", 1, 1),
+    ("Map.ensure_unique", 1, 1),
+    ("Map.iter_next_index", 2, 2),
+    ("Map.entry_key", 2, 2),
+    ("Map.entry_val", 2, 2),
+    ("Map.entry_val_ptr", 2, 2),
+    ("Map.entry_val_ptr_mut", 2, 2),
+    ("Map.eq", 2, 2),
+    // Memory / smart refs / arena / proto
+    ("ArenaInit", 0, 0),
+    ("ArenaReset", 1, 1),
+    ("RefInit", 1, 1),
+    ("SharedRefInit", 1, 1),
+    ("SharedRefShare", 1, 1),
+    ("SharedRefDowngrade", 1, 1),
+    ("WeakRefUpgrade", 1, 1),
+    ("ProtoAlloc", 1, usize::MAX),
+    ("ProtoFieldPtr", 2, 2),
+    ("ProtoFieldPtrMut", 2, 2),
+    ("ProtoGetField", 2, 2),
+    ("ProtoSetField", 3, 3),
+    ("ProtoGetParent", 1, 1),
+    // Coroutines
+    ("Coroutine.step", 1, 1),
+    ("Coroutine.is_done", 1, 1),
+    ("Coroutine.reset", 1, 1),
+    // Optionals
+    ("Optional.extract", 1, 1),
+    // First-class Range values
+    ("Range.init", 3, 3),
+    ("Range.start", 1, 1),
+    ("Range.stop", 1, 1),
+    ("Range.step", 1, 1),
+    // Standard library
+    ("StdMath.abs", 1, 1),
+    ("StdMath.min", 2, 2),
+    ("StdMath.max", 2, 2),
+    ("StdMath.safe_div", 2, 2),
+    ("StdMath.floor", 1, 1),
+    ("StdMath.ceil", 1, 1),
+    ("StdMath.sqrt", 1, 1),
+    ("StdMath.pow", 2, 2),
+    ("StdMath.log", 2, 2),
+    ("StdFs.read_file", 1, 1),
+    ("StdFs.write_file", 2, 2),
+    ("StdFs.exists", 1, 1),
+    ("StdFs.remove", 1, 1),
+    ("StdOs.args", 0, 0),
+    ("StdOs.get_env", 1, 1),
+    ("StdOs.set_env", 2, 2),
+    ("StdOs.exit", 1, 1),
+    ("StdTime.now", 0, 0),
+    ("StdTime.sleep", 1, 1),
+    ("StdUtf8.size", 1, 1),
+    ("StdUtf8.offset", 3, 3),
+    ("StdUtf8.sub", 3, 3),
+    ("StdTesting.fail", 1, 1),
+    ("StdTesting.expect_fail", 1, 1),
+];
+
+/// Returns the inclusive `(min_args, max_args)` arity range for a registered
+/// Sapphire MIR intrinsic, or `None` if `name` is unknown.
+#[must_use]
+pub fn intrinsic_arity_range(name: &str) -> Option<(usize, usize)> {
+    INTRINSIC_ARITIES
+        .iter()
+        .find_map(|&(entry, min, max)| (entry == name).then_some((min, max)))
+}
+
 /// Returns `true` if `name` is a registered Sapphire MIR intrinsic.
 #[must_use]
 pub fn is_known_intrinsic(name: &str) -> bool {
-    KNOWN_INTRINSICS.contains(&name)
+    intrinsic_arity_range(name).is_some()
 }
 
 /// Concrete monomorphized type in Sapphire MIR.

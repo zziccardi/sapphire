@@ -192,3 +192,99 @@ fn void_fixed_array_maps_to_zero_byte_array() {
     let ssa_type = llvm_ssa_type(&program, 1).expect("void fixed array type");
     assert_eq!(ssa_type, "[0 x i8]");
 }
+
+fn build_wasm32_layout_program() -> MirProgram {
+    use sapphire_mir::{
+        BasicBlock, Callee, FieldDef, FuncKind, LocalDecl, Lvalue, MirFunction, Terminator,
+    };
+
+    MirProgram {
+        schema_version: MIR_SCHEMA_VERSION.to_string(),
+        types: vec![
+            MirType::Void,
+            MirType::String,
+            MirType::Struct { def_id: 0 },
+            MirType::Borrow {
+                inner: 2,
+                mutable: false,
+            },
+            MirType::Array { elem: 1 },
+        ],
+        type_defs: vec![MirTypeDef {
+            id: 0,
+            name: "Pair".to_string(),
+            kind: TypeDefKind::Struct {
+                fields: vec![FieldDef {
+                    name: "label".to_string(),
+                    type_id: 1,
+                    mutable: false,
+                }],
+                destructor: None,
+                copy_hook: None,
+                has_diamond_destructor: false,
+                parent_destructors: vec![],
+                traits: vec![],
+            },
+        }],
+        globals: vec![],
+        init_globals: None,
+        functions: vec![MirFunction {
+            id: 0,
+            name: "inspect".to_string(),
+            kind: FuncKind::Normal,
+            params: vec![1],
+            return_type: 0,
+            locals: vec![
+                LocalDecl::temp(0, 0),
+                LocalDecl::named(1, "pair", 3, false),
+                LocalDecl::temp(2, 4),
+            ],
+            blocks: vec![
+                BasicBlock {
+                    id: 0,
+                    statements: vec![],
+                    terminator: Terminator::Call {
+                        callee: Callee::Intrinsic {
+                            name: "Array.init".to_string(),
+                        },
+                        args: vec![],
+                        dest: Lvalue::local(2),
+                        next_block: 1,
+                        span: MirSpan::default(),
+                    },
+                },
+                BasicBlock {
+                    id: 1,
+                    statements: vec![],
+                    terminator: Terminator::Return,
+                },
+            ],
+            span: MirSpan::default(),
+        }],
+        entry_point: None,
+    }
+}
+
+#[test]
+fn emits_wasm32_target_layout_for_structs_params_and_type_descs() {
+    let program = build_wasm32_layout_program();
+    let emitter = TextLlvmEmitter {
+        target_triple: Some("wasm32-unknown-unknown".to_string()),
+        emit_test_harness: false,
+    };
+    let ir = emitter
+        .emit_module(&program, "wasm32_layout")
+        .expect("emit wasm32 IR");
+    assert!(
+        ir.contains("%sp.s_0_Pair = type { ptr } ; size=4 align=4"),
+        "expected 4-byte wasm32 struct layout:\n{ir}"
+    );
+    assert!(
+        ir.contains("dereferenceable(4)"),
+        "expected dereferenceable(4) on wasm32 borrow param:\n{ir}"
+    );
+    assert!(
+        ir.contains("@sp.td.1 = private unnamed_addr constant { i64, i64, ptr, ptr, ptr, ptr, ptr, ptr, ptr } { i64 4, i64 4,"),
+        "expected 4-byte wasm32 String SpTypeDesc:\n{ir}"
+    );
+}

@@ -64,8 +64,12 @@ enum CliError {
     Verification(MirVerificationError),
     Codegen(LlvmCodegenError),
     MissingRuntime,
-    ClangInvoke(std::io::Error),
-    ClangFailed {
+    ToolInvoke {
+        tool: &'static str,
+        source: std::io::Error,
+    },
+    ToolFailed {
+        tool: &'static str,
         exit_code: Option<i32>,
         stderr: String,
     },
@@ -89,9 +93,15 @@ impl fmt::Display for CliError {
                 "missing libsapphire_runtime.a; build it with `cargo build -p sapphire-runtime` \
                  or set SAPPHIRE_RUNTIME_LIB",
             ),
-            Self::ClangInvoke(source) => write!(formatter, "failed to invoke clang: {source}"),
-            Self::ClangFailed { exit_code, stderr } => {
-                write!(formatter, "clang failed (exit {exit_code:?}):\n{stderr}")
+            Self::ToolInvoke { tool, source } => {
+                write!(formatter, "failed to invoke {tool}: {source}")
+            }
+            Self::ToolFailed {
+                tool,
+                exit_code,
+                stderr,
+            } => {
+                write!(formatter, "{tool} failed (exit {exit_code:?}):\n{stderr}")
             }
         }
     }
@@ -108,31 +118,6 @@ impl From<MirVerificationError> for CliError {
 impl From<LlvmCodegenError> for CliError {
     fn from(error: LlvmCodegenError) -> Self {
         Self::Codegen(error)
-    }
-}
-
-/// RAII guard that removes a temporary file on scope exit (including early `?`
-/// returns and panics).
-#[cfg(test)]
-struct TempFileGuard {
-    path: PathBuf,
-}
-
-#[cfg(test)]
-impl TempFileGuard {
-    const fn new(path: PathBuf) -> Self {
-        Self { path }
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-#[cfg(test)]
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -472,9 +457,13 @@ fn invoke_clang(ll_path: &Path, output_path: &str, opt_level: &str) -> Result<()
         .arg("-lpthread")
         .arg("-ldl")
         .output()
-        .map_err(CliError::ClangInvoke)?;
+        .map_err(|source| CliError::ToolInvoke {
+            tool: "clang",
+            source,
+        })?;
     if !output.status.success() {
-        return Err(CliError::ClangFailed {
+        return Err(CliError::ToolFailed {
+            tool: "clang",
             exit_code: output.status.code(),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         });

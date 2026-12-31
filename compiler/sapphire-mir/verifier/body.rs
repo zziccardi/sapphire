@@ -597,12 +597,12 @@ impl MirVerifier<'_> {
                 let vt = self.verify_operand(value, func, context);
                 match func.kind {
                     FuncKind::Coroutine { yield_type, .. } => {
-                        if let (Some(vt), Some(yt)) =
-                            (vt.as_ref(), self.type_at(yield_type).cloned())
+                        if let (Some(value_type), Some(expected_yield)) =
+                            (vt.as_ref(), self.type_at(yield_type))
                         {
-                            if !self.resolved_matches_mir(vt, &yt) {
+                            if !self.resolved_matches_mir(value_type, expected_yield) {
                                 self.record_error(format!(
-                                    "{context}: Yield value type {vt:?} does not match {yt:?}"
+                                    "{context}: Yield value type {value_type:?} does not match {expected_yield:?}"
                                 ));
                             }
                         }

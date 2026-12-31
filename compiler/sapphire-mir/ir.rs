@@ -170,6 +170,16 @@ impl Lvalue {
             global_id: Some(id),
         }
     }
+
+    /// Returns `Some(local_id)` when this lvalue refers to a local (not a module global).
+    #[must_use]
+    pub const fn as_local(&self) -> Option<LocalId> {
+        if self.global_id.is_none() {
+            Some(self.local)
+        } else {
+            None
+        }
+    }
 }
 
 /// Value input to an rvalue, call, switch, or yield.

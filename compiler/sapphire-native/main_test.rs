@@ -9,6 +9,27 @@ use sapphire_mir::{
 
 use super::*;
 
+/// RAII guard that removes a temporary test file on scope exit.
+struct TempFileGuard {
+    path: PathBuf,
+}
+
+impl TempFileGuard {
+    const fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
 fn temp_file(label: &str, ext: &str) -> TempFileGuard {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -337,11 +358,29 @@ merge:
 ";
     let err = ir_verify::verify_llvm_ir(broken_dom)
         .expect_err("expected verifier to reject broken dominance");
-    assert!(matches!(err, CliError::ClangFailed { .. }));
+    assert!(matches!(err, CliError::ToolFailed { .. }));
     assert!(err.to_string().contains("dominate"));
 
     let bad_type = "define i32 @bad_ret() {\nentry:\n  ret i64 0\n}\n";
     let type_err =
         ir_verify::verify_llvm_ir(bad_type).expect_err("expected verifier to reject type mismatch");
-    assert!(matches!(type_err, CliError::ClangFailed { .. }));
+    assert!(matches!(type_err, CliError::ToolFailed { .. }));
+}
+
+#[test]
+fn tool_error_display_preserves_opt_and_clang_names() {
+    let opt_invoke = CliError::ToolInvoke {
+        tool: "opt",
+        source: std::io::Error::new(std::io::ErrorKind::NotFound, "missing opt"),
+    };
+    assert!(opt_invoke.to_string().contains("failed to invoke opt"));
+    assert!(!opt_invoke.to_string().contains("clang"));
+
+    let opt_failed = CliError::ToolFailed {
+        tool: "opt",
+        exit_code: Some(1),
+        stderr: "broken IR".to_string(),
+    };
+    assert!(opt_failed.to_string().contains("opt failed (exit Some(1))"));
+    assert!(!opt_failed.to_string().contains("clang"));
 }

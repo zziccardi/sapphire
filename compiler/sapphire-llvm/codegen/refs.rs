@@ -27,7 +27,8 @@ impl FunctionCodegen<'_> {
     }
 
     fn emit_ref_init(&mut self, args: &[Operand], dest: &Lvalue) -> Result<(), LlvmCodegenError> {
-        let (val_ptr, val_type_id) = self.spill_operand_to_stack(&args[0])?;
+        let (val_ptr, val_type_id) =
+            self.spill_operand_to_stack(Self::require_arg(args, 0, "RefInit")?)?;
         let type_desc = self
             .type_descs
             .intern(self.program, val_type_id, self.pool)?;
@@ -45,7 +46,7 @@ impl FunctionCodegen<'_> {
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
         let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
-        let val = self.emit_operand(&args[0])?;
+        let val = self.emit_operand(Self::require_arg(args, 0, "SharedRefInit")?)?;
         let handle = self.next_temp("sref_init");
         if matches!(self.mir_type(val.type_id)?, MirType::Ref { .. }) {
             // Promoting `Ref<T>` -> `SharedRef<T>` moves payload bytes directly
@@ -74,7 +75,8 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (slot_ptr, _) = self.emit_borrowed_collection_ptr(&args[0])?;
+        let (slot_ptr, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, symbol)?)?;
         let handle = self.next_temp("sref_h");
         let res = self.next_temp("sref_op");
         self.emit_line(format_args!("  {handle} = load ptr, ptr {slot_ptr}"));
@@ -88,7 +90,8 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (slot_ptr, _) = self.emit_borrowed_collection_ptr(&args[0])?;
+        let (slot_ptr, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "WeakRefUpgrade")?)?;
         let handle = self.next_temp("wref_h");
         let upgraded = self.next_temp("wref_up");
         self.emit_line(format_args!("  {handle} = load ptr, ptr {slot_ptr}"));

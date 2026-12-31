@@ -30,6 +30,7 @@ use sapphire_mir::{
     Terminator, TypeDefId, TypeDefKind, TypeId,
 };
 
+use crate::util::intern_type;
 use crate::MirPass;
 
 use self::body::{build_coro_step_fn, CoroutineFrameLayout, LocalStorage};
@@ -78,6 +79,29 @@ struct PrimitiveTypes {
     void: TypeId,
 }
 
+/// Resolved yield-group signature passed into per-coroutine synthesis helpers.
+#[derive(Clone, Copy)]
+struct YieldSpec {
+    yield_type: TypeId,
+    yield_is_void: bool,
+    step_return_type: TypeId,
+}
+
+/// Borrowed `self` `TypeId`s for a synthesized `__CoroState` struct.
+#[derive(Clone, Copy)]
+struct StateBorrows {
+    mut_tid: TypeId,
+    imm_tid: TypeId,
+}
+
+/// Mutable lowering state threaded through coroutine frame/method synthesis.
+struct CoroutineLowerCtx<'a> {
+    program: &'a mut MirProgram,
+    prims: PrimitiveTypes,
+    next_func_id: &'a mut FuncId,
+    synth_functions: &'a mut Vec<MirFunction>,
+}
+
 type CoroutineCollection = (Vec<TypeId>, HashMap<TypeId, Vec<FuncId>>);
 
 /// MIR pass transforming `FuncKind::Coroutine` bodies into stackless state machines.
@@ -121,15 +145,13 @@ impl MirPass for CoroutineTransformPass {
                 .cloned()
                 .unwrap_or_default();
             let mut deps = Vec::new();
-            let group = build_yield_group(
+            let mut lower_ctx = CoroutineLowerCtx {
                 program,
-                yield_type,
-                &producers,
                 prims,
-                &mut next_func_id,
-                &mut synth_functions,
-                &mut deps,
-            )?;
+                next_func_id: &mut next_func_id,
+                synth_functions: &mut synth_functions,
+            };
+            let group = build_yield_group(&mut lower_ctx, yield_type, &producers, &mut deps)?;
             group_coro_deps.insert(yield_type, deps);
             by_union_def.insert(group.union_def_id, yield_type);
             groups.insert(yield_type, group);
@@ -141,13 +163,10 @@ impl MirPass for CoroutineTransformPass {
         rewrite_init_functions(program, &groups, prims);
         program.functions.extend(synth_functions);
 
-        let types_snapshot = program.types.clone();
-        let type_defs_snapshot = program.type_defs.clone();
-        let globals_snapshot = program.globals.clone();
         let lookup = DispatchLookup {
-            types: &types_snapshot,
-            type_defs: &type_defs_snapshot,
-            globals: &globals_snapshot,
+            types: &program.types,
+            type_defs: &program.type_defs,
+            globals: &program.globals,
             groups: &groups,
             by_union_def: &by_union_def,
             int_tid: prims.int,
@@ -157,20 +176,6 @@ impl MirPass for CoroutineTransformPass {
         }
         Ok(())
     }
-}
-
-fn intern_type(program: &mut MirProgram, target: MirType) -> TypeId {
-    if let Some((idx, _)) = program
-        .types
-        .iter()
-        .enumerate()
-        .find(|(_, existing)| **existing == target)
-    {
-        return u32::try_from(idx).unwrap_or(0);
-    }
-    let next_id = u32::try_from(program.types.len()).unwrap_or(0);
-    program.types.push(target);
-    next_id
 }
 
 fn collect_coroutines(program: &MirProgram) -> Result<CoroutineCollection, MirVerificationError> {
@@ -208,26 +213,31 @@ fn collect_coroutines(program: &MirProgram) -> Result<CoroutineCollection, MirVe
     Ok((yield_order, producers))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_yield_group(
-    program: &mut MirProgram,
+    ctx: &mut CoroutineLowerCtx<'_>,
     yield_type: TypeId,
     producer_ids: &[FuncId],
-    prims: PrimitiveTypes,
-    next_func_id: &mut FuncId,
-    synth_functions: &mut Vec<MirFunction>,
     coro_deps: &mut Vec<TypeId>,
 ) -> Result<LoweredYieldGroup, MirVerificationError> {
-    let yield_is_void = matches!(program.types.get(yield_type as usize), Some(MirType::Void));
+    let yield_is_void = matches!(
+        ctx.program.types.get(yield_type as usize),
+        Some(MirType::Void)
+    );
     let step_return_type = if yield_is_void {
-        prims.void
+        ctx.prims.void
     } else {
-        intern_type(program, MirType::Optional { inner: yield_type })
+        intern_type(ctx.program, MirType::Optional { inner: yield_type })
+    };
+    let yield_spec = YieldSpec {
+        yield_type,
+        yield_is_void,
+        step_return_type,
     };
 
     let mut variants = Vec::with_capacity(producer_ids.len());
     for (idx, &func_id) in producer_ids.iter().enumerate() {
-        let orig_func = program
+        let orig_func = ctx
+            .program
             .functions
             .get(func_id as usize)
             .cloned()
@@ -235,25 +245,20 @@ fn build_yield_group(
                 errors: vec![format!("coroutine_transform: invalid FuncId {func_id}")],
             })?;
         let variant = lower_single_coroutine(
-            program,
+            ctx,
             &orig_func,
             i64::try_from(idx).unwrap_or(0),
-            yield_type,
-            yield_is_void,
-            step_return_type,
-            prims,
-            next_func_id,
-            synth_functions,
+            yield_spec,
             coro_deps,
         )?;
         variants.push(variant);
     }
 
-    let union_def_id = u32::try_from(program.type_defs.len()).unwrap_or(0);
+    let union_def_id = u32::try_from(ctx.program.type_defs.len()).unwrap_or(0);
     let mut union_fields = Vec::with_capacity(variants.len() + 1);
     union_fields.push(FieldDef {
         name: "__kind".to_string(),
-        type_id: prims.int,
+        type_id: ctx.prims.int,
         mutable: true,
     });
     for (idx, variant) in variants.iter().enumerate() {
@@ -263,7 +268,7 @@ fn build_yield_group(
             mutable: true,
         });
     }
-    program.type_defs.push(MirTypeDef {
+    ctx.program.type_defs.push(MirTypeDef {
         id: union_def_id,
         name: format!("__CoroUnion_{yield_type}"),
         kind: TypeDefKind::Struct {
@@ -285,7 +290,7 @@ fn build_yield_group(
 fn intern_state_types(
     program: &mut MirProgram,
     state_def_id: TypeDefId,
-) -> (TypeId, TypeId, TypeId, TypeId) {
+) -> (TypeId, TypeId, StateBorrows) {
     let state_type_id = intern_type(
         program,
         MirType::Struct {
@@ -298,14 +303,14 @@ fn intern_state_types(
             inner: state_type_id,
         },
     );
-    let state_borrow_mut_tid = intern_type(
+    let mut_tid = intern_type(
         program,
         MirType::Borrow {
             inner: state_type_id,
             mutable: true,
         },
     );
-    let state_borrow_imm_tid = intern_type(
+    let imm_tid = intern_type(
         program,
         MirType::Borrow {
             inner: state_type_id,
@@ -315,47 +320,37 @@ fn intern_state_types(
     (
         state_type_id,
         state_opt_tid,
-        state_borrow_mut_tid,
-        state_borrow_imm_tid,
+        StateBorrows { mut_tid, imm_tid },
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn lower_single_coroutine(
-    program: &mut MirProgram,
+    ctx: &mut CoroutineLowerCtx<'_>,
     orig_func: &MirFunction,
     kind_index: i64,
-    yield_type: TypeId,
-    yield_is_void: bool,
-    step_return_type: TypeId,
-    prims: PrimitiveTypes,
-    next_func_id: &mut FuncId,
-    synth_functions: &mut Vec<MirFunction>,
+    yield_spec: YieldSpec,
     coro_deps: &mut Vec<TypeId>,
 ) -> Result<LoweredCoroutine, MirVerificationError> {
     let liveness = analyze_coroutine_liveness(orig_func);
-    let state_def_id = u32::try_from(program.type_defs.len()).unwrap_or(0);
-    let (state_type_id, state_opt_tid, state_borrow_mut_tid, state_borrow_imm_tid) =
-        intern_state_types(program, state_def_id);
+    let state_def_id = u32::try_from(ctx.program.type_defs.len()).unwrap_or(0);
+    let (state_type_id, state_opt_tid, state_borrows) =
+        intern_state_types(ctx.program, state_def_id);
 
     let (state_fields, layout, initial_locals, param_opt_wrappers, init_slots) =
         build_frame_layout(
-            program,
+            ctx.program,
             orig_func,
             &liveness,
-            yield_type,
-            yield_is_void,
-            step_return_type,
-            prims,
-            state_borrow_mut_tid,
-            state_borrow_imm_tid,
+            yield_spec,
+            ctx.prims,
+            state_borrows,
         )?;
 
     for field in &state_fields {
-        collect_by_value_coro_yield_types(program, field.type_id, coro_deps);
+        collect_by_value_coro_yield_types(ctx.program, field.type_id, coro_deps);
     }
 
-    program.type_defs.push(MirTypeDef {
+    ctx.program.type_defs.push(MirTypeDef {
         id: state_def_id,
         name: format!("__CoroState_{}", orig_func.name),
         kind: TypeDefKind::Struct {
@@ -368,24 +363,24 @@ fn lower_single_coroutine(
         },
     });
 
-    let step_func_id = *next_func_id;
+    let step_func_id = *ctx.next_func_id;
     let is_done_func_id = step_func_id + 1;
     let reset_func_id = step_func_id + 2;
-    *next_func_id += 3;
+    *ctx.next_func_id += 3;
 
-    synth_functions.push(build_coro_step_fn(
+    ctx.synth_functions.push(build_coro_step_fn(
         step_func_id,
         orig_func,
         &layout,
         initial_locals,
     ));
-    synth_functions.push(build_coro_is_done_fn(
+    ctx.synth_functions.push(build_coro_is_done_fn(
         is_done_func_id,
         &orig_func.name,
         &layout,
         orig_func.span.clone(),
     ));
-    synth_functions.push(build_coro_reset_fn(
+    ctx.synth_functions.push(build_coro_reset_fn(
         reset_func_id,
         &orig_func.name,
         &layout,
@@ -570,17 +565,13 @@ type FrameBuildResult = (
     Vec<InitSlotKind>,
 );
 
-#[allow(clippy::too_many_arguments)]
 fn build_frame_layout(
     program: &mut MirProgram,
     orig_func: &MirFunction,
     liveness: &liveness::CoroutineLiveness,
-    yield_type: TypeId,
-    yield_is_void: bool,
-    step_return_type: TypeId,
+    yield_spec: YieldSpec,
     prims: PrimitiveTypes,
-    state_borrow_mut_tid: TypeId,
-    state_borrow_imm_tid: TypeId,
+    state_borrows: StateBorrows,
 ) -> Result<FrameBuildResult, MirVerificationError> {
     let mut builder = FrameBuilder {
         fields: vec![FieldDef {
@@ -596,8 +587,8 @@ fn build_frame_layout(
         drop_flag_slots: Vec::new(),
         param_copies: Vec::new(),
         initial_locals: vec![
-            LocalDecl::temp(0, step_return_type),
-            LocalDecl::named(1, "self", state_borrow_mut_tid, false),
+            LocalDecl::temp(0, yield_spec.step_return_type),
+            LocalDecl::named(1, "self", state_borrows.mut_tid, false),
         ],
     };
 
@@ -611,14 +602,14 @@ fn build_frame_layout(
     }
 
     let layout = CoroutineFrameLayout {
-        yield_type,
-        yield_is_void,
-        step_return_type,
+        yield_type: yield_spec.yield_type,
+        yield_is_void: yield_spec.yield_is_void,
+        step_return_type: yield_spec.step_return_type,
         int_type_id: prims.int,
         bool_type_id: prims.bool,
         void_type_id: prims.void,
-        state_borrow_mut_tid,
-        state_borrow_imm_tid,
+        state_borrow_mut_tid: state_borrows.mut_tid,
+        state_borrow_imm_tid: state_borrows.imm_tid,
         storage: builder.storage,
         optional_slots: builder.optional_slots,
         direct_scalar_slots: builder.direct_scalar_slots,
@@ -651,15 +642,24 @@ fn rewrite_init_functions(
     groups: &HashMap<TypeId, LoweredYieldGroup>,
     prims: PrimitiveTypes,
 ) {
-    let types_snapshot = program.types.clone();
+    let types = &program.types;
     for group in groups.values() {
         for variant in &group.variants {
             let Some(func) = program.functions.get_mut(variant.func_id as usize) else {
                 continue;
             };
-            rewrite_single_init_fn(func, group, variant, &types_snapshot, prims);
+            rewrite_single_init_fn(func, group, variant, types, prims);
         }
     }
+}
+
+/// Mutable builder context for initializing `__CoroState` fields in `__coro_init`.
+struct InitStateEmitter<'a> {
+    locals: &'a mut Vec<LocalDecl>,
+    stmts: &'a mut Vec<Statement>,
+    types: &'a [MirType],
+    prims: PrimitiveTypes,
+    span: &'a sapphire_mir::MirSpan,
 }
 
 fn rewrite_single_init_fn(
@@ -690,15 +690,14 @@ fn rewrite_single_init_fn(
     new_locals.push(LocalDecl::temp(opt_state_local, variant.state_opt_tid));
 
     let mut init_stmts = Vec::new();
-    let state_fields = build_init_state_fields(
-        &new_params,
-        &mut new_locals,
-        &mut init_stmts,
-        variant,
+    let mut emitter = InitStateEmitter {
+        locals: &mut new_locals,
+        stmts: &mut init_stmts,
         types,
         prims,
-        &span,
-    );
+        span: &span,
+    };
+    let state_fields = build_init_state_fields(&mut emitter, &new_params, variant);
     let union_fields = build_init_union_fields(group, variant, opt_state_local, prims.int);
 
     init_stmts.extend([
@@ -746,25 +745,20 @@ fn rewrite_single_init_fn(
     }];
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_init_state_fields(
+    emitter: &mut InitStateEmitter<'_>,
     new_params: &[LocalId],
-    new_locals: &mut Vec<LocalDecl>,
-    init_stmts: &mut Vec<Statement>,
     variant: &LoweredCoroutine,
-    types: &[MirType],
-    prims: PrimitiveTypes,
-    span: &sapphire_mir::MirSpan,
 ) -> Vec<Operand> {
     let mut fields = vec![Operand::Const {
         value: ConstValue::Int { value: 0 },
-        type_id: prims.int,
+        type_id: emitter.prims.int,
     }];
     for (idx, &param_id) in new_params.iter().enumerate() {
         if let Some(Some((inner_type, opt_type))) = variant.param_opt_wrappers.get(idx).copied() {
-            let opt_tmp = u32::try_from(new_locals.len()).unwrap_or(0);
-            new_locals.push(LocalDecl::temp(opt_tmp, opt_type));
-            init_stmts.push(Statement::Assign {
+            let opt_tmp = u32::try_from(emitter.locals.len()).unwrap_or(0);
+            emitter.locals.push(LocalDecl::temp(opt_tmp, opt_type));
+            emitter.stmts.push(Statement::Assign {
                 lvalue: Lvalue::local(opt_tmp),
                 rvalue: Rvalue::Aggregate {
                     aggregate_kind: AggregateKind::Optional { inner_type },
@@ -772,7 +766,7 @@ fn build_init_state_fields(
                         lvalue: Lvalue::local(param_id),
                     }],
                 },
-                span: span.clone(),
+                span: emitter.span.clone(),
             });
             fields.push(Operand::Move {
                 lvalue: Lvalue::local(opt_tmp),
@@ -786,7 +780,10 @@ fn build_init_state_fields(
     for &slot in &variant.init_slots {
         match slot {
             InitSlotKind::ScalarZero(scalar_tid) => {
-                let mir_ty = types.get(scalar_tid as usize).unwrap_or(&MirType::Int);
+                let mir_ty = emitter
+                    .types
+                    .get(scalar_tid as usize)
+                    .unwrap_or(&MirType::Int);
                 fields.push(scalar_zero_const(mir_ty, scalar_tid));
             }
             InitSlotKind::OptionalNone(opt_tid) => {
@@ -798,7 +795,7 @@ fn build_init_state_fields(
             InitSlotKind::BoolFalse => {
                 fields.push(Operand::Const {
                     value: ConstValue::Bool { value: false },
-                    type_id: prims.bool,
+                    type_id: emitter.prims.bool,
                 });
             }
         }

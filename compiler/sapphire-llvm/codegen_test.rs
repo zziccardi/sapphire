@@ -506,3 +506,82 @@ fn rejects_invalid_mir_references_with_typed_errors() {
         .unwrap_err();
     assert!(matches!(call_err, LlvmCodegenError::InvalidMirRef(_)));
 }
+
+#[test]
+fn rejects_missing_intrinsic_args_without_panicking() {
+    let make_call_prog = |name: &str, args: Vec<Operand>, dest_type: MirType| MirProgram {
+        schema_version: MIR_SCHEMA_VERSION.to_string(),
+        types: vec![MirType::Void, MirType::Int, dest_type],
+        functions: vec![MirFunction {
+            id: 0,
+            name: "bad_intrinsic".to_string(),
+            kind: FuncKind::Normal,
+            params: vec![],
+            return_type: 0,
+            locals: vec![LocalDecl::temp(0, 0), LocalDecl::temp(1, 2)],
+            blocks: vec![
+                BasicBlock {
+                    id: 0,
+                    statements: vec![],
+                    terminator: Terminator::Call {
+                        callee: Callee::Intrinsic {
+                            name: name.to_string(),
+                        },
+                        args,
+                        dest: Lvalue::local(1),
+                        next_block: 1,
+                        span: MirSpan::default(),
+                    },
+                },
+                BasicBlock {
+                    id: 1,
+                    statements: vec![],
+                    terminator: Terminator::Return,
+                },
+            ],
+            span: MirSpan::default(),
+        }],
+        ..Default::default()
+    };
+
+    for intrinsic in [
+        "Array.push",
+        "Array.sort_by",
+        "Map.get",
+        "Map.insert",
+        "String.eq",
+        "String.find",
+        "RefInit",
+        "SharedRefShare",
+        "ArenaReset",
+        "ProtoSetField",
+        "StdMath.min",
+        "StdFs.write_file",
+        "StdOs.get_env",
+        "StdTime.sleep",
+        "StdUtf8.sub",
+        "StdTesting.fail",
+    ] {
+        let prog = make_call_prog(intrinsic, vec![], MirType::Int);
+        let err = TextLlvmEmitter::default()
+            .emit_module(&prog, "bad_intrinsic")
+            .unwrap_err();
+        assert!(
+            matches!(err, LlvmCodegenError::InvalidMirRef(_)),
+            "expected InvalidMirRef for {intrinsic}, got {err:?}"
+        );
+    }
+
+    let odd_map = make_call_prog(
+        "Map.init",
+        vec![Operand::Const {
+            value: ConstValue::Int { value: 1 },
+            type_id: 1,
+        }],
+        MirType::Map { key: 1, value: 1 },
+    );
+    let odd_err = TextLlvmEmitter::default()
+        .emit_module(&odd_map, "odd_map")
+        .unwrap_err();
+    assert!(matches!(odd_err, LlvmCodegenError::InvalidMirRef(_)));
+}

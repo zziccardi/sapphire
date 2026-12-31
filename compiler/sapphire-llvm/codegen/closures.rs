@@ -9,7 +9,7 @@ use sapphire_mir::{BlockId, FuncId, Lvalue, MirType, Operand, TypeId};
 use super::FunctionCodegen;
 use crate::emitter::{func_symbol, llvm_ssa_type};
 use crate::error::LlvmCodegenError;
-use crate::layout::compute_type_layout;
+use crate::layout::compute_type_layout_with_target;
 
 // LLVM layout constants for fat closure values `{ fn_ptr, env_ptr }`, pinned
 // against `sapphire_runtime::closure::SpClosureValue` in `abi_layout_test.rs`.
@@ -47,7 +47,8 @@ impl FunctionCodegen<'_> {
             other => self.spill_operand_to_stack(other)?,
         };
 
-        let env_layout = compute_type_layout(self.program, env_type_id)?;
+        let env_layout =
+            compute_type_layout_with_target(self.program, env_type_id, self.type_descs.target())?;
         let env_hdr = if env_layout.size == 0 {
             "null".to_string()
         } else {
@@ -172,13 +173,15 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (arr_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let (fn_ptr, env_data, fn_type_id, owned_env_hdr) = self.load_closure_parts(&args[1])?;
+        let (arr_slot, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "Array.sort_by")?)?;
+        let (fn_ptr, env_data, fn_type_id, owned_env_hdr) =
+            self.load_closure_parts(Self::require_arg(args, 1, "Array.sort_by")?)?;
         let trampoline = self
             .type_descs
             .intern_sort_cmp_trampoline(self.program, fn_type_id)?;
-        let reverse = self.emit_operand(&args[2])?;
-        let in_place = self.emit_operand(&args[3])?;
+        let reverse = self.emit_operand(Self::require_arg(args, 2, "Array.sort_by")?)?;
+        let in_place = self.emit_operand(Self::require_arg(args, 3, "Array.sort_by")?)?;
         let res = self.next_temp("asort_by");
         self.emit_line(format_args!(
             "  {res} = call ptr @sp_array_sort_by(ptr {arr_slot}, ptr {trampoline}, ptr {fn_ptr}, ptr {env_data}, i1 {}, i1 {})",

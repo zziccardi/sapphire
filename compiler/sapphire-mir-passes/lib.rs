@@ -12,6 +12,7 @@ pub mod coroutine_transform;
 pub mod drop_elaboration;
 pub mod simplify;
 pub mod trait_lowering;
+mod util;
 
 pub use coroutine_transform::CoroutineTransformPass;
 pub use drop_elaboration::DropElaborationPass;

@@ -39,7 +39,10 @@ pub(super) fn analyze_coroutine_liveness(func: &MirFunction) -> CoroutineLivenes
         if let Terminator::Yield { resume, .. } = block.terminator {
             yield_resumes.push(resume);
         }
-        succs.insert(block.id, block_successors(&block.terminator));
+        succs.insert(
+            block.id,
+            crate::util::terminator_successors(&block.terminator),
+        );
         use_sets.insert(block.id, uses);
         def_sets.insert(block.id, defs);
     }
@@ -91,22 +94,6 @@ pub(super) fn analyze_coroutine_liveness(func: &MirFunction) -> CoroutineLivenes
     CoroutineLiveness {
         live_across_yield,
         drop_flag_locals,
-    }
-}
-
-fn block_successors(term: &Terminator) -> Vec<BlockId> {
-    match term {
-        Terminator::Goto { target } => vec![*target],
-        Terminator::Switch {
-            targets, otherwise, ..
-        } => {
-            let mut out: Vec<BlockId> = targets.iter().map(|t| t.target).collect();
-            out.push(*otherwise);
-            out
-        }
-        Terminator::Call { next_block, .. } => vec![*next_block],
-        Terminator::Yield { resume, .. } => vec![*resume],
-        Terminator::Return | Terminator::Panic { .. } | Terminator::Unreachable => Vec::new(),
     }
 }
 

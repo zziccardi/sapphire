@@ -10,7 +10,7 @@ use sapphire_mir::{LocalId, Lvalue, MirProgram, MirType, TypeDefKind, TypeId};
 use super::FunctionCodegen;
 use crate::emitter::{func_symbol, llvm_mem_type, llvm_ssa_type};
 use crate::error::LlvmCodegenError;
-use crate::layout::{compute_type_layout, lookup_struct_def};
+use crate::layout::{compute_type_layout_with_target, lookup_struct_def, TargetDataLayout};
 
 /// Returns `true` when values of `type_id` may contain interior-mutability or
 /// aliased heap handles where LLVM's transitive `readonly` attribute would be
@@ -68,13 +68,14 @@ pub(super) fn format_param_signature(
     type_id: TypeId,
     arg_index: usize,
     is_closure_env: bool,
+    target: TargetDataLayout,
 ) -> Result<String, LlvmCodegenError> {
     let mir_type = program
         .types
         .get(type_id as usize)
         .ok_or_else(|| LlvmCodegenError::InvalidMirRef(format!("invalid TypeId {type_id}")))?;
     if let MirType::Borrow { inner, mutable } = mir_type {
-        let layout = compute_type_layout(program, *inner)?;
+        let layout = compute_type_layout_with_target(program, *inner, target)?;
         let mut attrs = String::from("ptr");
         // Closure environments are RC-shared across invocations, and borrows of
         // interior-mutable handles (`Proto`, `SharedRef`, `Arena`, `Function`)
@@ -213,7 +214,8 @@ impl FunctionCodegen<'_> {
         if self.is_void(decl.type_id) {
             return Ok(());
         }
-        let layout = compute_type_layout(self.program, decl.type_id)?;
+        let layout =
+            compute_type_layout_with_target(self.program, decl.type_id, self.type_descs.target())?;
         if layout.size == 0 {
             return Ok(());
         }

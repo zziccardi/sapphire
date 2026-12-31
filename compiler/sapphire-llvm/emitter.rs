@@ -13,7 +13,9 @@ use sapphire_mir::{
 
 use crate::codegen::emit_function;
 use crate::error::LlvmCodegenError;
-use crate::layout::{emit_struct_type_defs, lookup_struct_def, struct_type_symbol};
+use crate::layout::{
+    emit_struct_type_defs, lookup_struct_def, struct_type_symbol, TargetDataLayout,
+};
 use crate::test_harness::{emit_entry_main, emit_test_harness};
 use crate::type_desc::TypeDescPool;
 
@@ -66,12 +68,13 @@ impl IrEmitter for TextLlvmEmitter {
         }
         header.push('\n');
 
+        let target = TargetDataLayout::from_triple(self.target_triple.as_deref());
         let mut pool = StringPool::new();
-        let mut type_descs = TypeDescPool::new();
+        let mut type_descs = TypeDescPool::with_target(target);
         let mut body = String::new();
 
         emit_runtime_decls(&mut body, &mut pool);
-        emit_struct_type_defs(program, &mut body)?;
+        emit_struct_type_defs(program, target, &mut body)?;
         emit_globals(program, &mut pool, &mut body)?;
 
         for func in &program.functions {

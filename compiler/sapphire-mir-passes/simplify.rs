@@ -108,7 +108,7 @@ fn prune_unreachable_blocks(func: &mut MirFunction) {
     queue.push_back(0_usize);
 
     while let Some(idx) = queue.pop_front() {
-        for succ in block_successors(&func.blocks[idx].terminator) {
+        for succ in crate::util::terminator_successors(&func.blocks[idx].terminator) {
             let succ_idx = succ as usize;
             if succ_idx < count && !reachable[succ_idx] {
                 reachable[succ_idx] = true;
@@ -139,26 +139,6 @@ fn prune_unreachable_blocks(func: &mut MirFunction) {
         remap_terminator_targets(&mut block.terminator, &dense_map);
     }
     func.blocks = compacted;
-}
-
-fn block_successors(terminator: &Terminator) -> Vec<BlockId> {
-    match terminator {
-        Terminator::Goto { target } => vec![*target],
-        Terminator::Switch {
-            targets, otherwise, ..
-        } => {
-            let mut succs: Vec<BlockId> = targets.iter().map(|arm| arm.target).collect();
-            succs.push(*otherwise);
-            succs
-        }
-        Terminator::Call { next_block, .. }
-        | Terminator::Yield {
-            resume: next_block, ..
-        } => {
-            vec![*next_block]
-        }
-        Terminator::Return | Terminator::Panic { .. } | Terminator::Unreachable => Vec::new(),
-    }
 }
 
 #[cfg(test)]

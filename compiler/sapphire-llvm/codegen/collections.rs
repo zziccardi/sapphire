@@ -177,7 +177,8 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (fixed_ptr, fixed_id) = self.emit_borrowed_collection_ptr(&args[0])?;
+        let (fixed_ptr, fixed_id) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "Array.from_fixed")?)?;
         let MirType::FixedArray { elem, length } = *self.mir_type(fixed_id)? else {
             return Err(LlvmCodegenError::InvalidMirRef(
                 "Array.from_fixed expects borrowed FixedArray".to_string(),
@@ -199,7 +200,7 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (handle, _) = self.load_collection_handle(&args[0])?;
+        let (handle, _) = self.load_collection_handle(Self::require_arg(args, 0, symbol)?)?;
         let res = self.next_temp("aq");
         self.emit_line(format_args!(
             "  {res} = call {ret_ty} {symbol}(ptr {handle})"
@@ -209,8 +210,10 @@ impl FunctionCodegen<'_> {
     }
 
     fn emit_array_push(&mut self, args: &[Operand], dest: &Lvalue) -> Result<(), LlvmCodegenError> {
-        let (arr_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let (elem_ptr, _) = self.spill_operand_to_stack(&args[1])?;
+        let (arr_slot, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "Array.push")?)?;
+        let (elem_ptr, _) =
+            self.spill_operand_to_stack(Self::require_arg(args, 1, "Array.push")?)?;
         let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
         let out_arg = if self.is_void(dest_type_id) {
             "null"
@@ -224,7 +227,8 @@ impl FunctionCodegen<'_> {
     }
 
     fn emit_array_pop(&mut self, args: &[Operand], dest: &Lvalue) -> Result<(), LlvmCodegenError> {
-        let (arr_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
+        let (arr_slot, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "Array.pop")?)?;
         let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
         let opt_ty = llvm_mem_type(self.program, dest_type_id)?;
         let payload_ptr = self.next_temp("pop_valp");
@@ -253,8 +257,9 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (handle, _) = self.load_collection_handle(&args[0])?;
-        let idx = self.emit_operand(&args[1])?;
+        let (handle, _) =
+            self.load_collection_handle(Self::require_arg(args, 0, "Array.get_checked")?)?;
+        let idx = self.emit_operand(Self::require_arg(args, 1, "Array.get_checked")?)?;
         let (dest_ptr, _) = self.emit_lvalue_ptr(dest)?;
         self.emit_line(format_args!(
             "  call void @sp_array_get_checked(ptr {handle}, i64 {}, ptr {dest_ptr})",
@@ -268,8 +273,9 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (recv_ptr, recv_id) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let idx = self.emit_operand(&args[1])?;
+        let (recv_ptr, recv_id) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "Array.get")?)?;
+        let idx = self.emit_operand(Self::require_arg(args, 1, "Array.get")?)?;
         let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
         let opt_ty = llvm_mem_type(self.program, dest_type_id)?;
         let payload_ptr = self.next_temp("aget_valp");
@@ -342,7 +348,13 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (recv_ptr, recv_id) = self.emit_borrowed_collection_ptr(&args[0])?;
+        let intrinsic = if is_first {
+            "Array.first"
+        } else {
+            "Array.last"
+        };
+        let (recv_ptr, recv_id) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, intrinsic)?)?;
         let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
         let opt_ty = llvm_mem_type(self.program, dest_type_id)?;
         let payload_ptr = self.next_temp("afl_valp");
@@ -395,9 +407,11 @@ impl FunctionCodegen<'_> {
     }
 
     fn emit_array_set(&mut self, args: &[Operand]) -> Result<(), LlvmCodegenError> {
-        let (arr_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let idx = self.emit_operand(&args[1])?;
-        let (elem_ptr, _) = self.spill_operand_to_stack(&args[2])?;
+        let (arr_slot, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "Array.set")?)?;
+        let idx = self.emit_operand(Self::require_arg(args, 1, "Array.set")?)?;
+        let (elem_ptr, _) =
+            self.spill_operand_to_stack(Self::require_arg(args, 2, "Array.set")?)?;
         self.emit_line(format_args!(
             "  call void @sp_array_set_checked(ptr {arr_slot}, i64 {}, ptr {elem_ptr})",
             idx.ssa
@@ -410,8 +424,9 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (arr_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let idx = self.emit_operand(&args[1])?;
+        let (arr_slot, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "Array.elem_ptr")?)?;
+        let idx = self.emit_operand(Self::require_arg(args, 1, "Array.elem_ptr")?)?;
         let arr_hdr = self.next_temp("aepc_h");
         let ptr_res = self.next_temp("aepc");
         self.emit_line(format_args!("  {arr_hdr} = load ptr, ptr {arr_slot}"));
@@ -428,8 +443,9 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (arr_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let idx = self.emit_operand(&args[1])?;
+        let (arr_slot, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "Array.elem_ptr_mut")?)?;
+        let idx = self.emit_operand(Self::require_arg(args, 1, "Array.elem_ptr_mut")?)?;
         let ptr_res = self.next_temp("aep");
         self.emit_line(format_args!(
             "  {ptr_res} = call ptr @sp_array_elem_ptr_mut(ptr {arr_slot}, i64 {})",
@@ -444,8 +460,9 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (arr_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let idx = self.emit_operand(&args[1])?;
+        let (arr_slot, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "Array.get_ptr_mut")?)?;
+        let idx = self.emit_operand(Self::require_arg(args, 1, "Array.get_ptr_mut")?)?;
         let raw_ptr = self.next_temp("agpm");
         self.emit_line(format_args!(
             "  {raw_ptr} = call ptr @sp_array_get_ptr_mut(ptr {arr_slot}, i64 {})",
@@ -484,9 +501,11 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (arr_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let idx = self.emit_operand(&args[1])?;
-        let (elem_ptr, _) = self.spill_operand_to_stack(&args[2])?;
+        let (arr_slot, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "Array.insert")?)?;
+        let idx = self.emit_operand(Self::require_arg(args, 1, "Array.insert")?)?;
+        let (elem_ptr, _) =
+            self.spill_operand_to_stack(Self::require_arg(args, 2, "Array.insert")?)?;
         let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
         let out_arg = if self.is_void(dest_type_id) {
             "null"
@@ -505,8 +524,9 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (arr_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let idx = self.emit_operand(&args[1])?;
+        let (arr_slot, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "Array.remove")?)?;
+        let idx = self.emit_operand(Self::require_arg(args, 1, "Array.remove")?)?;
         let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
         let opt_ty = llvm_mem_type(self.program, dest_type_id)?;
         let payload_ptr = self.next_temp("arem_valp");
@@ -532,7 +552,8 @@ impl FunctionCodegen<'_> {
     }
 
     fn emit_array_clear(&mut self, args: &[Operand]) -> Result<(), LlvmCodegenError> {
-        let (arr_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
+        let (arr_slot, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "Array.clear")?)?;
         self.emit_line(format_args!("  call void @sp_array_clear(ptr {arr_slot})"));
         Ok(())
     }
@@ -542,8 +563,10 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (recv_ptr, recv_id) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let (elem_ptr, _) = self.emit_borrowed_collection_ptr(&args[1])?;
+        let (recv_ptr, recv_id) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "Array.contains")?)?;
+        let (elem_ptr, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 1, "Array.contains")?)?;
         let res = self.next_temp("acont");
         if let MirType::FixedArray { elem, length } = *self.mir_type(recv_id)? {
             let type_desc = self.type_descs.intern(self.program, elem, self.pool)?;
@@ -562,9 +585,10 @@ impl FunctionCodegen<'_> {
     }
 
     fn emit_array_swap(&mut self, args: &[Operand]) -> Result<(), LlvmCodegenError> {
-        let (recv_ptr, recv_id) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let idx_i = self.emit_operand(&args[1])?;
-        let idx_j = self.emit_operand(&args[2])?;
+        let (recv_ptr, recv_id) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "Array.swap")?)?;
+        let idx_i = self.emit_operand(Self::require_arg(args, 1, "Array.swap")?)?;
+        let idx_j = self.emit_operand(Self::require_arg(args, 2, "Array.swap")?)?;
         if let MirType::FixedArray { elem, length } = *self.mir_type(recv_id)? {
             let type_desc = self.type_descs.intern(self.program, elem, self.pool)?;
             self.emit_line(format_args!(
@@ -585,9 +609,10 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (recv_ptr, recv_id) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let start = self.emit_operand(&args[1])?;
-        let end_opt = self.emit_operand(&args[2])?;
+        let (recv_ptr, recv_id) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "Array.slice")?)?;
+        let start = self.emit_operand(Self::require_arg(args, 1, "Array.slice")?)?;
+        let end_opt = self.emit_operand(Self::require_arg(args, 2, "Array.slice")?)?;
         let tag_byte = self.next_temp("aslice_tb");
         let has_end = self.next_temp("aslice_has");
         let raw_end = self.next_temp("aslice_raw");
@@ -628,8 +653,9 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (arr_slot, recv_id) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let in_place = self.emit_operand(&args[1])?;
+        let (arr_slot, recv_id) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "Array.reverse")?)?;
+        let in_place = self.emit_operand(Self::require_arg(args, 1, "Array.reverse")?)?;
         let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
         if let MirType::FixedArray { elem, length } = *self.mir_type(recv_id)? {
             let type_desc = self.type_descs.intern(self.program, elem, self.pool)?;
@@ -677,9 +703,10 @@ impl FunctionCodegen<'_> {
     }
 
     fn emit_array_sort(&mut self, args: &[Operand], dest: &Lvalue) -> Result<(), LlvmCodegenError> {
-        let (arr_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let reverse = self.emit_operand(&args[1])?;
-        let in_place = self.emit_operand(&args[2])?;
+        let (arr_slot, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "Array.sort")?)?;
+        let reverse = self.emit_operand(Self::require_arg(args, 1, "Array.sort")?)?;
+        let in_place = self.emit_operand(Self::require_arg(args, 2, "Array.sort")?)?;
         let res = self.next_temp("asort");
         self.emit_line(format_args!(
             "  {res} = call ptr @sp_array_sort(ptr {arr_slot}, i1 {}, i1 {})",
@@ -690,8 +717,9 @@ impl FunctionCodegen<'_> {
     }
 
     fn emit_array_join(&mut self, args: &[Operand], dest: &Lvalue) -> Result<(), LlvmCodegenError> {
-        let (recv_ptr, recv_id) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let sep_opt_ptr = self.emit_operand(&args[1])?;
+        let (recv_ptr, recv_id) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "Array.join")?)?;
+        let sep_opt_ptr = self.emit_operand(Self::require_arg(args, 1, "Array.join")?)?;
         let tag_ptr = self.next_temp("ajoin_tp");
         let tag_byte = self.next_temp("ajoin_tb");
         let has_sep = self.next_temp("ajoin_has");
@@ -730,8 +758,8 @@ impl FunctionCodegen<'_> {
     }
 
     fn emit_array_eq(&mut self, args: &[Operand], dest: &Lvalue) -> Result<(), LlvmCodegenError> {
-        let (lhs, _) = self.load_collection_handle(&args[0])?;
-        let (rhs, _) = self.load_collection_handle(&args[1])?;
+        let (lhs, _) = self.load_collection_handle(Self::require_arg(args, 0, "Array.eq")?)?;
+        let (rhs, _) = self.load_collection_handle(Self::require_arg(args, 1, "Array.eq")?)?;
         let res = self.next_temp("aeq");
         self.emit_line(format_args!(
             "  {res} = call i1 @sp_array_eq(ptr {lhs}, ptr {rhs})"

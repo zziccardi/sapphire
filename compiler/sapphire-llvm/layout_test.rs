@@ -97,7 +97,8 @@ fn computes_aligned_layouts_for_primitives_structs_and_optionals() {
     );
 
     let mut defs_ir = String::new();
-    emit_struct_type_defs(&program, &mut defs_ir).expect("emit struct defs");
+    emit_struct_type_defs(&program, TargetDataLayout::lp64(), &mut defs_ir)
+        .expect("emit struct defs");
     assert!(defs_ir.contains("%sp.s_0_Mixed = type { i8, i64 }"));
     assert!(defs_ir.contains("%sp.s_1_Empty = type {}"));
 }

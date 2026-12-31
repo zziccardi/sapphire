@@ -16,12 +16,13 @@ use sapphire_mir::{
     MirVerificationError, Operand, Rvalue, Statement, Terminator, TypeId,
 };
 
+use crate::util::terminator_successors;
 use crate::MirPass;
 
 use self::helpers::{
     alloc_temp_local, call_may_alias_lvalue, collect_moved_rvalue, collect_moved_terminator,
     compute_predecessor_counts, compute_type_drop_table, find_bool_type_id,
-    rvalue_may_alias_lvalue, shift_block_ids, terminator_successors, SlotLayout, TypeLookup,
+    rvalue_may_alias_lvalue, shift_block_ids, SlotLayout, TypeLookup,
 };
 
 /// Forward initialization state of one tracked `needs_drop` slot.
@@ -66,21 +67,18 @@ impl MirPass for DropElaborationPass {
     fn run(&self, program: &mut MirProgram) -> Result<(), MirVerificationError> {
         let mut bool_type_id = find_bool_type_id(program);
         let type_needs_drop = compute_type_drop_table(program);
-        let type_defs = program.type_defs.clone();
-        let types = program.types.clone();
-        let globals = program.globals.clone();
         let init_globals_id = program.init_globals;
+        let ctx = TypeLookup {
+            types: &program.types,
+            type_defs: &program.type_defs,
+            globals: &program.globals,
+            type_needs_drop: &type_needs_drop,
+        };
 
         for func in &mut program.functions {
             if func.blocks.is_empty() {
                 continue;
             }
-            let ctx = TypeLookup {
-                types: &types,
-                type_defs: &type_defs,
-                globals: &globals,
-                type_needs_drop: &type_needs_drop,
-            };
             let is_init_globals = init_globals_id == Some(func.id);
             elaborate_function(func, &ctx, is_init_globals, &mut bool_type_id);
         }

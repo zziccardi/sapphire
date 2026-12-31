@@ -138,8 +138,8 @@ impl FunctionCodegen<'_> {
     ) -> Result<bool, LlvmCodegenError> {
         match name {
             "StdMath.min" | "StdMath.max" => {
-                let lhs = self.emit_operand(&args[0])?;
-                let rhs = self.emit_operand(&args[1])?;
+                let lhs = self.emit_operand(Self::require_arg(args, 0, name)?)?;
+                let rhs = self.emit_operand(Self::require_arg(args, 1, name)?)?;
                 let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
                 let is_float = matches!(self.mir_type(dest_type_id)?, MirType::Float);
                 let (callee, ty) = match (name, is_float) {
@@ -156,8 +156,8 @@ impl FunctionCodegen<'_> {
                 self.store_ssa_to_ptr(&res, &dest_ptr, dest_type_id)?;
             }
             "StdMath.safe_div" => {
-                let lhs = self.emit_operand(&args[0])?;
-                let rhs = self.emit_operand(&args[1])?;
+                let lhs = self.emit_operand(Self::require_arg(args, 0, name)?)?;
+                let rhs = self.emit_operand(Self::require_arg(args, 1, name)?)?;
                 let (_, dest_type_id) = self.emit_lvalue_ptr(dest)?;
                 let MirType::Optional { inner } = *self.mir_type(dest_type_id)? else {
                     return Err(LlvmCodegenError::InvalidMirRef(
@@ -195,7 +195,7 @@ impl FunctionCodegen<'_> {
     ) -> Result<(), LlvmCodegenError> {
         match name {
             "StdMath.sqrt" => {
-                let arg = self.emit_operand(&args[0])?;
+                let arg = self.emit_operand(Self::require_arg(args, 0, name)?)?;
                 let (_, dest_type_id) = self.emit_lvalue_ptr(dest)?;
                 let MirType::Optional { inner } = *self.mir_type(dest_type_id)? else {
                     return Err(LlvmCodegenError::InvalidMirRef(
@@ -212,8 +212,9 @@ impl FunctionCodegen<'_> {
                 self.store_bool_out_opt(&ok, &out_slot, inner, dest)
             }
             "StdMath.log" => {
-                let x_val = self.emit_operand(&args[0])?;
-                let (has_base, base_val) = self.extract_scalar_opt(&args[1], "double")?;
+                let x_val = self.emit_operand(Self::require_arg(args, 0, name)?)?;
+                let (has_base, base_val) =
+                    self.extract_scalar_opt(Self::require_arg(args, 1, name)?, "double")?;
                 let (_, dest_type_id) = self.emit_lvalue_ptr(dest)?;
                 let MirType::Optional { inner } = *self.mir_type(dest_type_id)? else {
                     return Err(LlvmCodegenError::InvalidMirRef(
@@ -230,8 +231,8 @@ impl FunctionCodegen<'_> {
                 self.store_bool_out_opt(&ok, &out_slot, inner, dest)
             }
             "StdMath.pow" => {
-                let base = self.emit_operand(&args[0])?;
-                let exp = self.emit_operand(&args[1])?;
+                let base = self.emit_operand(Self::require_arg(args, 0, name)?)?;
+                let exp = self.emit_operand(Self::require_arg(args, 1, name)?)?;
                 let res = self.next_temp("mpow");
                 self.emit_line(format_args!(
                     "  {res} = call double @sp_math_pow(double {}, double {})",
@@ -241,7 +242,7 @@ impl FunctionCodegen<'_> {
                 self.store_ssa_to_ptr(&res, &dest_ptr, dest_type_id)
             }
             _ => {
-                let arg = self.emit_operand(&args[0])?;
+                let arg = self.emit_operand(Self::require_arg(args, 0, name)?)?;
                 let callee = if name == "StdMath.ceil" {
                     "@sp_math_ceil"
                 } else {
@@ -266,7 +267,7 @@ impl FunctionCodegen<'_> {
     ) -> Result<bool, LlvmCodegenError> {
         match name {
             "StdFs.read_file" => {
-                let path = self.load_borrowed_string_handle(&args[0])?;
+                let path = self.load_borrowed_string_handle(Self::require_arg(args, 0, name)?)?;
                 let raw = self.next_temp("fs_rd");
                 self.emit_line(format_args!(
                     "  {raw} = call ptr @sp_fs_read_file(ptr {path})"
@@ -274,8 +275,9 @@ impl FunctionCodegen<'_> {
                 self.store_nullable_string_opt(&raw, dest)?;
             }
             "StdFs.write_file" => {
-                let path = self.load_borrowed_string_handle(&args[0])?;
-                let content = self.load_borrowed_string_handle(&args[1])?;
+                let path = self.load_borrowed_string_handle(Self::require_arg(args, 0, name)?)?;
+                let content =
+                    self.load_borrowed_string_handle(Self::require_arg(args, 1, name)?)?;
                 let ok = self.next_temp("fs_wr");
                 self.emit_line(format_args!(
                     "  {ok} = call i1 @sp_fs_write_file(ptr {path}, ptr {content})"
@@ -284,7 +286,7 @@ impl FunctionCodegen<'_> {
                 self.store_ssa_to_ptr(&ok, &dest_ptr, dest_type_id)?;
             }
             "StdFs.remove" | "StdFs.exists" => {
-                let path = self.load_borrowed_string_handle(&args[0])?;
+                let path = self.load_borrowed_string_handle(Self::require_arg(args, 0, name)?)?;
                 let callee = if name == "StdFs.remove" {
                     "@sp_fs_remove_file"
                 } else {
@@ -314,20 +316,20 @@ impl FunctionCodegen<'_> {
                 self.store_ssa_to_ptr(&arr, &dest_ptr, dest_type_id)?;
             }
             "StdOs.get_env" => {
-                let key = self.load_borrowed_string_handle(&args[0])?;
+                let key = self.load_borrowed_string_handle(Self::require_arg(args, 0, name)?)?;
                 let raw = self.next_temp("os_env");
                 self.emit_line(format_args!("  {raw} = call ptr @sp_os_get_env(ptr {key})"));
                 self.store_nullable_string_opt(&raw, dest)?;
             }
             "StdOs.set_env" => {
-                let key = self.load_borrowed_string_handle(&args[0])?;
-                let val = self.load_borrowed_string_handle(&args[1])?;
+                let key = self.load_borrowed_string_handle(Self::require_arg(args, 0, name)?)?;
+                let val = self.load_borrowed_string_handle(Self::require_arg(args, 1, name)?)?;
                 self.emit_line(format_args!(
                     "  call void @sp_os_set_env(ptr {key}, ptr {val})"
                 ));
             }
             "StdOs.exit" => {
-                let code = self.emit_operand(&args[0])?;
+                let code = self.emit_operand(Self::require_arg(args, 0, name)?)?;
                 self.emit_line(format_args!("  call void @sp_os_exit(i64 {})", code.ssa));
             }
             _ => return Ok(false),
@@ -349,7 +351,7 @@ impl FunctionCodegen<'_> {
                 self.store_ssa_to_ptr(&ts, &dest_ptr, dest_type_id)?;
             }
             "StdTime.sleep" => {
-                let secs = self.emit_operand(&args[0])?;
+                let secs = self.emit_operand(Self::require_arg(args, 0, name)?)?;
                 self.emit_line(format_args!(
                     "  call void @sp_time_sleep(double {})",
                     secs.ssa
@@ -368,7 +370,7 @@ impl FunctionCodegen<'_> {
     ) -> Result<bool, LlvmCodegenError> {
         match name {
             "StdUtf8.size" => {
-                let text = self.load_borrowed_string_handle(&args[0])?;
+                let text = self.load_borrowed_string_handle(Self::require_arg(args, 0, name)?)?;
                 let (_, dest_type_id) = self.emit_lvalue_ptr(dest)?;
                 let MirType::Optional { inner } = *self.mir_type(dest_type_id)? else {
                     return Err(LlvmCodegenError::InvalidMirRef(
@@ -383,29 +385,12 @@ impl FunctionCodegen<'_> {
                 ));
                 self.store_bool_out_opt(&ok, &out_slot, inner, dest)?;
             }
-            "StdUtf8.offset" => {
-                let text = self.load_borrowed_string_handle(&args[0])?;
-                let n_val = self.emit_operand(&args[1])?;
-                let (has_i, i_val) = self.extract_scalar_opt(&args[2], "i64")?;
-                let (_, dest_type_id) = self.emit_lvalue_ptr(dest)?;
-                let MirType::Optional { inner } = *self.mir_type(dest_type_id)? else {
-                    return Err(LlvmCodegenError::InvalidMirRef(
-                        "StdUtf8.offset destination must be Optional<int>".to_string(),
-                    ));
-                };
-                let out_slot = self.emit_entry_alloca("u8off_out", "i64", None);
-                let ok = self.next_temp("u8off_ok");
-                self.emit_line(format_args!("  store i64 0, ptr {out_slot}"));
-                self.emit_line(format_args!(
-                    "  {ok} = call i1 @sp_utf8_offset(ptr {text}, i64 {}, i1 {has_i}, i64 {i_val}, ptr {out_slot})",
-                    n_val.ssa
-                ));
-                self.store_bool_out_opt(&ok, &out_slot, inner, dest)?;
-            }
+            "StdUtf8.offset" => self.emit_std_utf8_offset(args, dest)?,
             "StdUtf8.sub" => {
-                let text = self.load_borrowed_string_handle(&args[0])?;
-                let start = self.emit_operand(&args[1])?;
-                let (has_end, end_val) = self.extract_scalar_opt(&args[2], "i64")?;
+                let text = self.load_borrowed_string_handle(Self::require_arg(args, 0, name)?)?;
+                let start = self.emit_operand(Self::require_arg(args, 1, name)?)?;
+                let (has_end, end_val) =
+                    self.extract_scalar_opt(Self::require_arg(args, 2, name)?, "i64")?;
                 let res = self.next_temp("u8sub");
                 self.emit_line(format_args!(
                     "  {res} = call ptr @sp_utf8_sub(ptr {text}, i64 {}, i1 {has_end}, i64 {end_val})",
@@ -419,15 +404,46 @@ impl FunctionCodegen<'_> {
         Ok(true)
     }
 
+    fn emit_std_utf8_offset(
+        &mut self,
+        args: &[Operand],
+        dest: &Lvalue,
+    ) -> Result<(), LlvmCodegenError> {
+        let text =
+            self.load_borrowed_string_handle(Self::require_arg(args, 0, "StdUtf8.offset")?)?;
+        let n_val = self.emit_operand(Self::require_arg(args, 1, "StdUtf8.offset")?)?;
+        let (has_i, i_val) =
+            self.extract_scalar_opt(Self::require_arg(args, 2, "StdUtf8.offset")?, "i64")?;
+        let (_, dest_type_id) = self.emit_lvalue_ptr(dest)?;
+        let MirType::Optional { inner } = *self.mir_type(dest_type_id)? else {
+            return Err(LlvmCodegenError::InvalidMirRef(
+                "StdUtf8.offset destination must be Optional<int>".to_string(),
+            ));
+        };
+        let out_slot = self.emit_entry_alloca("u8off_out", "i64", None);
+        let ok = self.next_temp("u8off_ok");
+        self.emit_line(format_args!("  store i64 0, ptr {out_slot}"));
+        self.emit_line(format_args!(
+            "  {ok} = call i1 @sp_utf8_offset(ptr {text}, i64 {}, i1 {has_i}, i64 {i_val}, ptr {out_slot})",
+            n_val.ssa
+        ));
+        self.store_bool_out_opt(&ok, &out_slot, inner, dest)
+    }
+
     fn emit_std_testing_fail(&mut self, args: &[Operand]) -> Result<(), LlvmCodegenError> {
-        let msg = self.load_borrowed_string_handle(&args[0])?;
+        let msg =
+            self.load_borrowed_string_handle(Self::require_arg(args, 0, "StdTesting.fail")?)?;
         self.emit_line(format_args!("  call void @sp_testing_fail(ptr {msg})"));
         self.emit_line(format_args!("  unreachable"));
         Ok(())
     }
 
     fn emit_std_testing_expect_fail(&mut self, args: &[Operand]) -> Result<(), LlvmCodegenError> {
-        let msg = self.load_borrowed_string_handle(&args[0])?;
+        let msg = self.load_borrowed_string_handle(Self::require_arg(
+            args,
+            0,
+            "StdTesting.expect_fail",
+        )?)?;
         self.emit_line(format_args!(
             "  call void @sp_testing_record_failure(ptr {msg})"
         ));

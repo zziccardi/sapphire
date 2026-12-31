@@ -101,6 +101,21 @@ impl<'a> FunctionCodegen<'a> {
         format!("%{prefix}_{id}")
     }
 
+    /// Returns `args[idx]` or `LlvmCodegenError::InvalidMirRef` when an
+    /// intrinsic call supplies fewer arguments than expected.
+    pub(super) fn require_arg<'b>(
+        args: &'b [Operand],
+        idx: usize,
+        intrinsic: &str,
+    ) -> Result<&'b Operand, LlvmCodegenError> {
+        args.get(idx).ok_or_else(|| {
+            LlvmCodegenError::InvalidMirRef(format!(
+                "intrinsic '{intrinsic}' missing argument at index {idx} (got {})",
+                args.len()
+            ))
+        })
+    }
+
     pub(super) fn next_label(&mut self, prefix: &str) -> String {
         let id = self.temp_counter;
         self.temp_counter += 1;
@@ -149,6 +164,7 @@ impl<'a> FunctionCodegen<'a> {
                 local.type_id,
                 i,
                 is_closure_env,
+                self.type_descs.target(),
             )?);
         }
 

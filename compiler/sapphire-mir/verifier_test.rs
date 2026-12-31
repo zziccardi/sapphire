@@ -1036,3 +1036,95 @@ fn rejects_explicit_copy_of_trait_union() {
         "unexpected errors: {errors:?}"
     );
 }
+
+#[test]
+fn rejects_bad_intrinsic_arity_and_odd_map_init() {
+    let int_const = Operand::Const {
+        value: ConstValue::Int { value: 1 },
+        type_id: 1,
+    };
+    let call_block = |id: u32, name: &str, args: Vec<Operand>, next: u32| BasicBlock {
+        id,
+        statements: vec![],
+        terminator: Terminator::Call {
+            callee: Callee::Intrinsic {
+                name: name.to_string(),
+            },
+            args,
+            dest: Lvalue::local(0),
+            next_block: next,
+            span: MirSpan::default(),
+        },
+    };
+    let program = MirProgram {
+        schema_version: MIR_SCHEMA_VERSION.to_string(),
+        types: vec![MirType::Void, MirType::Int],
+        type_defs: vec![],
+        globals: vec![],
+        init_globals: None,
+        functions: vec![MirFunction {
+            id: 0,
+            name: "bad_intrinsics".to_string(),
+            kind: FuncKind::Normal,
+            params: vec![],
+            return_type: 0,
+            locals: vec![LocalDecl::temp(0, 0)],
+            blocks: vec![
+                call_block(0, "String.size", vec![], 1),
+                call_block(1, "ProtoAlloc", vec![], 2),
+                call_block(
+                    2,
+                    "Assert",
+                    vec![int_const.clone(), int_const.clone(), int_const.clone()],
+                    3,
+                ),
+                call_block(3, "Map.init", vec![int_const], 4),
+                BasicBlock {
+                    id: 4,
+                    statements: vec![],
+                    terminator: Terminator::Return,
+                },
+            ],
+            span: MirSpan::default(),
+        }],
+        entry_point: None,
+    };
+    let errors = verify_mir(&program, VerifyOptions::default());
+    for needle in [
+        "Intrinsic 'String.size' expects 1 arg(s), got 0",
+        "Intrinsic 'ProtoAlloc' expects at least 1 arg(s), got 0",
+        "Intrinsic 'Assert' expects 1..=2 args, got 3",
+        "Intrinsic 'Map.init' expects an even number of key/value args, got 1",
+    ] {
+        assert!(
+            errors.iter().any(|error| error.contains(needle)),
+            "expected '{needle}' in {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn reports_mismatched_global_id_once() {
+    let program = MirProgram {
+        schema_version: MIR_SCHEMA_VERSION.to_string(),
+        types: vec![MirType::Int],
+        type_defs: vec![],
+        globals: vec![MirGlobal {
+            id: 7,
+            name: "bad_id".to_string(),
+            type_id: 0,
+            mutable: false,
+            initializer: Some(ConstValue::Int { value: 1 }),
+            span: MirSpan::default(),
+        }],
+        init_globals: None,
+        functions: vec![],
+        entry_point: None,
+    };
+    let errors = verify_mir(&program, VerifyOptions::default());
+    let mismatch_count = errors
+        .iter()
+        .filter(|error| error.contains("id 7 does not match index 0"))
+        .count();
+    assert_eq!(mismatch_count, 1, "expected single error, got {errors:?}");
+}

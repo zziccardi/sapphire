@@ -132,6 +132,7 @@ pub(crate) fn lookup_proto_def(
 pub(crate) fn compute_proto_payload_layout(
     program: &MirProgram,
     def_id: TypeDefId,
+    target: TargetDataLayout,
 ) -> Result<(TypeLayout, Vec<(u64, TypeId)>), LlvmCodegenError> {
     let type_def = lookup_proto_def(program, def_id)?;
     let TypeDefKind::Proto { fields, .. } = &type_def.kind else {
@@ -141,7 +142,7 @@ pub(crate) fn compute_proto_payload_layout(
     let mut max_align = 1_u64;
     let mut field_offsets = Vec::with_capacity(fields.len());
     for field in fields {
-        let field_layout = compute_type_layout(program, field.type_id)?;
+        let field_layout = compute_type_layout_with_target(program, field.type_id, target)?;
         let field_align = field_layout.align.max(1);
         let field_offset = checked_align_up(offset, field_align)?;
         field_offsets.push((field_offset, field.type_id));
@@ -330,14 +331,10 @@ fn compute_type_layout_body(
 fn compute_sequential_layout(
     program: &MirProgram,
     member_type_ids: &[TypeId],
+    target: TargetDataLayout,
 ) -> Result<TypeLayout, LlvmCodegenError> {
     let mut visiting = HashSet::new();
-    compute_sequential_layout_inner(
-        program,
-        member_type_ids,
-        TargetDataLayout::lp64(),
-        &mut visiting,
-    )
+    compute_sequential_layout_inner(program, member_type_ids, target, &mut visiting)
 }
 
 fn compute_sequential_layout_inner(
@@ -369,6 +366,7 @@ fn compute_sequential_layout_inner(
 /// for every `Struct` in `program.type_defs`.
 pub(crate) fn emit_struct_type_defs(
     program: &MirProgram,
+    target: TargetDataLayout,
     out: &mut String,
 ) -> Result<(), LlvmCodegenError> {
     let mut emitted_any = false;
@@ -377,7 +375,7 @@ pub(crate) fn emit_struct_type_defs(
             continue;
         };
         let field_ids: Vec<TypeId> = fields.iter().map(|field| field.type_id).collect();
-        let layout = compute_sequential_layout(program, &field_ids)?;
+        let layout = compute_sequential_layout(program, &field_ids, target)?;
         let symbol = struct_type_symbol(type_def);
         if fields.is_empty() {
             // Zero-field structs use LLVM's empty aggregate `{}` so value passing
