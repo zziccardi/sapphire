@@ -6,28 +6,23 @@ Extracted from `sapphire/semantics/arena_checker.py`.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import fields as dataclass_fields
 from typing import TYPE_CHECKING, Any, override
 
 from sapphire.parser.ast import (
   ASTNode,
   BinaryOpNode,
-  BlockNode,
   CallNode,
   CloneNode,
   ExprStmtNode,
-  ForNode,
-  GuardStmtNode,
   IdentifierNode,
-  IfNode,
   LambdaNode,
   MemberAccessNode,
   MoveNode,
   ReturnNode,
   StructInitializerNode,
   TernaryExprNode,
-  VarDeclNode,
 )
+from sapphire.parser.ast_walker import ScopedASTWalker
 from sapphire.semantics.symbol_table import (
   ArenaDepEntry,
   ArenaDepLike,
@@ -48,6 +43,50 @@ from sapphire.semantics.expr_dataflow_walker import (
   ExprDataflowWalker,
   get_lvalue_root_identifier,
 )
+
+
+class _LambdaParamArenaWalker(ScopedASTWalker[set[str]]):
+  """Scoped walker checking whether a lambda captures a param arena ref."""
+
+  def __init__(
+    self,
+    symbol_table: SymbolTable,
+    local_tainted: set[str] | None,
+  ) -> None:
+    self._symbol_table = symbol_table
+    self._local_tainted = local_tainted
+    self.found = False
+
+  @override
+  def snapshot_scope(self, state: set[str]) -> set[str]:
+    return set(state)
+
+  @override
+  def restore_scope(self, state: set[str], saved: set[str]) -> None:
+    state.clear()
+    state.update(saved)
+
+  @override
+  def bind_name(
+    self, state: set[str], name: str, *, node: ASTNode | None = None
+  ) -> None:
+    _ = node
+    state.add(name)
+
+  @override
+  def visit_node(self, node: ASTNode, state: set[str]) -> None:
+    if self.found:
+      return
+    if isinstance(node, (IdentifierNode, MoveNode)):
+      if node.name not in state and (
+        (self._local_tainted is not None and node.name in self._local_tainted)
+        or ArenaEscapeMixin._sym_carries_param_arena_ref(
+          self._symbol_table, self._symbol_table.lookup(node.name)
+        )
+      ):
+        self.found = True
+      return
+    self.walk_children(node, state)
 
 
 class _ParamArenaRefWalker(ExprDataflowWalker[bool]):
@@ -187,107 +226,16 @@ class ArenaEscapeMixin(ArenaHelpersMixin):
     if checker is not None:
       caps = checker.context.get_closure_captures(lambda_node)
       if caps is not None:
-        for cap_name in caps.read | caps.mutated:
-          if local_tainted is not None and cap_name in local_tainted:
-            return True
-          if ArenaEscapeMixin._sym_carries_param_arena_ref(
+        return any(
+          (local_tainted is not None and cap_name in local_tainted)
+          or ArenaEscapeMixin._sym_carries_param_arena_ref(
             symbol_table, symbol_table.lookup(cap_name)
-          ):
-            return True
-        return False
-
-    local_names: set[str] = {p.name for p in lambda_node.parameters}
-
-    def walk(node: Any) -> bool:
-      if node is None:
-        return False
-      if isinstance(node, list):
-        return any(walk(item) for item in node)
-      if isinstance(node, BlockNode):
-        saved = set(local_names)
-        try:
-          return walk(node.statements)
-        finally:
-          local_names.clear()
-          local_names.update(saved)
-      if isinstance(node, IfNode):
-        saved = set(local_names)
-        try:
-          for b in node.bindings:
-            if walk(b.expr):
-              return True
-            for n in b.let_names or [b.let_name]:
-              local_names.add(n)
-          if walk(node.condition) or walk(node.then_block):
-            return True
-        finally:
-          local_names.clear()
-          local_names.update(saved)
-        return walk(node.else_block)
-      if isinstance(node, GuardStmtNode):
-        saved_for_else = set(local_names)
-        for c in node.clauses:
-          if c.binding:
-            if walk(c.binding.expr):
-              return True
-            for n in c.binding.let_names or [c.binding.let_name]:
-              local_names.add(n)
-          elif c.condition and walk(c.condition):
-            return True
-        after_guard = set(local_names)
-        local_names.clear()
-        local_names.update(saved_for_else)
-        try:
-          if walk(node.else_block):
-            return True
-        finally:
-          local_names.clear()
-          local_names.update(after_guard)
-        return False
-      if isinstance(node, ForNode):
-        if walk(node.iterable):
-          return True
-        saved = set(local_names)
-        if node.key_var:
-          local_names.add(node.key_var)
-        if node.val_var:
-          local_names.add(node.val_var)
-        try:
-          return walk(node.block)
-        finally:
-          local_names.clear()
-          local_names.update(saved)
-      if isinstance(node, VarDeclNode):
-        if any(walk(e) for e in node.exprs):
-          return True
-        for name in node.names:
-          local_names.add(name)
-        return False
-      if isinstance(node, (IdentifierNode, MoveNode)):
-        if node.name not in local_names:
-          if local_tainted is not None and node.name in local_tainted:
-            return True
-          return ArenaEscapeMixin._sym_carries_param_arena_ref(
-            symbol_table, symbol_table.lookup(node.name)
           )
-        return False
-      if isinstance(node, LambdaNode):
-        saved = set(local_names)
-        for p in node.parameters:
-          local_names.add(p.name)
-        try:
-          return walk(node.body)
-        finally:
-          local_names.clear()
-          local_names.update(saved)
-      if isinstance(node, ASTNode):
-        for f in dataclass_fields(node):
-          v = getattr(node, f.name)
-          if isinstance(v, (ASTNode, list)) and walk(v):
-            return True
-      return False
-
-    return walk(lambda_node.body)
+          for cap_name in caps.read | caps.mutated
+        )
+    walker = _LambdaParamArenaWalker(symbol_table, local_tainted)
+    walker.walk(lambda_node.body, {p.name for p in lambda_node.parameters})
+    return walker.found
 
   @staticmethod
   def _expr_may_carry_param_arena_ref(
@@ -304,6 +252,158 @@ class ArenaEscapeMixin(ArenaHelpersMixin):
     walker = _ParamArenaRefWalker(symbol_table, checker)
     init_env = dict.fromkeys(_local_tainted, True) if _local_tainted else {}
     return walker.eval_expr(node, init_env)
+
+  @staticmethod
+  def _resolve_moved_self_symbol(
+    symbol_table: SymbolTable,
+    expr_node: ASTNode,
+    checker: Any,
+  ) -> VariableSymbol | None:
+    """Returns the source symbol when *expr_node* explicitly or implicitly moves
+    an identifier so self-owned arena deps can transfer ownership to the target.
+    """
+    if isinstance(expr_node, MoveNode) or (
+      isinstance(expr_node, IdentifierNode)
+      and checker is not None
+      and expr_node in checker.context.implicit_moves
+    ):
+      looked = symbol_table.lookup(expr_node.name)
+      if isinstance(looked, VariableSymbol):
+        return looked
+    return None
+
+  @staticmethod
+  def _remap_moved_self_entries(
+    symbol_table: SymbolTable,
+    entries: list[ArenaDepEntry],
+    target_sym: VariableSymbol,
+    moved_self_sym: VariableSymbol | None,
+  ) -> list[ArenaDepEntry]:
+    """Remaps dep entries owned by *moved_self_sym* onto *target_sym*."""
+    remapped: list[ArenaDepLike] = []
+    for arena_name, dep_gen, sym_opt in entries:
+      arena_sym = ArenaEscapeMixin.resolve_dep_symbol(
+        symbol_table, arena_name, sym_opt
+      )
+      if (
+        isinstance(arena_sym, VariableSymbol)
+        and moved_self_sym is not None
+        and arena_sym is moved_self_sym
+        and arena_sym.arena_generation == dep_gen
+      ):
+        remapped.append(
+          (target_sym.name, target_sym.arena_generation, target_sym)
+        )
+      else:
+        remapped.append((arena_name, dep_gen, arena_sym))
+    return _dedup_dep_entries(remapped)
+
+  @staticmethod
+  def _validate_arena_dep_entries(
+    symbol_table: SymbolTable,
+    dep_entries: list[ArenaDepEntry],
+    target_sym: VariableSymbol,
+    moved_self_sym: VariableSymbol | None,
+    error_callback: Callable[[str], None],
+  ) -> list[ArenaDepEntry]:
+    """Validates each arena dependency against *target_sym*'s lifetime and
+    returns deduplicated entries to propagate onto *target_sym*.
+    """
+    propagated: list[ArenaDepLike] = []
+    for arena_name, dep_gen, sym_opt in dep_entries:
+      if arena_name == _SELF_OWNED_SENTINEL:
+        propagated.append(
+          (target_sym.name, target_sym.arena_generation, target_sym)
+        )
+        continue
+      arena_sym = ArenaEscapeMixin.resolve_dep_symbol(
+        symbol_table, arena_name, sym_opt
+      )
+      if isinstance(arena_sym, VariableSymbol):
+        if (
+          moved_self_sym is not None
+          and arena_sym is moved_self_sym
+          and arena_sym.arena_generation == dep_gen
+        ):
+          # Moving a self-contained Arena-owning struct transfers its arena
+          # together with its self-allocated fields to target_sym.
+          propagated.append(
+            (target_sym.name, target_sym.arena_generation, target_sym)
+          )
+          continue
+        if arena_sym.is_moved or arena_sym.arena_generation != dep_gen:
+          error_callback(
+            f"Cannot assign reference from moved or reassigned Arena "
+            f"'{arena_name}' to '{target_sym.name}'."
+          )
+        elif target_sym is not arena_sym and ArenaEscapeMixin.symbol_outlives(
+          target_sym, arena_sym
+        ):
+          if arena_sym.scope_defined == target_sym.scope_defined:
+            if ArenaEscapeMixin.type_has_destructor(
+              target_sym.symbol_type, symbol_table
+            ):
+              error_callback(
+                f"Variable '{target_sym.name}' cannot hold a reference to an "
+                f"object allocated in later-declared arena '{arena_name}'."
+              )
+          else:
+            error_callback(
+              f"Variable '{target_sym.name}' in outer scope cannot hold a "
+              f"reference to an object allocated in nested arena "
+              f"'{arena_name}'."
+            )
+      propagated.append((arena_name, dep_gen, arena_sym))
+    return _dedup_dep_entries(propagated)
+
+  @staticmethod
+  def _populate_field_arena_deps(
+    symbol_table: SymbolTable,
+    target_sym: VariableSymbol,
+    expr_node: ASTNode,
+    moved_self_sym: VariableSymbol | None,
+    checker: Any,
+  ) -> None:
+    """Populates per-field arena deps for stack struct initializers/copies so
+    accessing a stack field (e.g. `e.pos`) does not inherit sibling proto
+    field dependencies.
+    """
+    target_t = target_sym.symbol_type
+    if not (isinstance(target_t, StructType) and not target_t.is_prototype):
+      target_sym.field_arena_deps = None
+      return
+    if (
+      isinstance(expr_node, StructInitializerNode) and not expr_node.arena_expr
+    ):
+      fmap: dict[str, list[ArenaDepEntry]] | None = {
+        fname: [] for fname in target_t.fields
+      }
+      for f_arg in expr_node.fields:
+        if f_arg.name is None:
+          fmap = None
+          break
+        f_entries = ArenaEscapeMixin.collect_arena_dep_entries(
+          symbol_table, f_arg.expr, checker
+        )
+        fmap[f_arg.name] = ArenaEscapeMixin._map_self_owned_entries(
+          symbol_table, f_entries, target_sym
+        )
+      target_sym.field_arena_deps = fmap
+      return
+    if isinstance(expr_node, (IdentifierNode, MoveNode)):
+      src_sym = symbol_table.lookup(expr_node.name)
+      if (
+        isinstance(src_sym, VariableSymbol)
+        and src_sym.field_arena_deps is not None
+      ):
+        target_sym.field_arena_deps = {
+          fname: ArenaEscapeMixin._remap_moved_self_entries(
+            symbol_table, f_entries, target_sym, moved_self_sym
+          )
+          for fname, f_entries in src_sym.field_arena_deps.items()
+        }
+        return
+    target_sym.field_arena_deps = None
 
   @staticmethod
   def validate_arena_escape(
@@ -377,145 +477,29 @@ class ArenaEscapeMixin(ArenaHelpersMixin):
     dep_entries = ArenaEscapeMixin.collect_arena_dep_entries(
       symbol_table, expr_node, checker
     )
-    moved_self_sym: VariableSymbol | None = None
-    if isinstance(expr_node, MoveNode) or (
-      isinstance(expr_node, IdentifierNode)
-      and checker is not None
-      and expr_node in checker.context.implicit_moves
-    ):
-      looked = symbol_table.lookup(expr_node.name)
-      if isinstance(looked, VariableSymbol):
-        moved_self_sym = looked
-    propagated_deps: list[ArenaDepLike] = []
-    for arena_name, dep_gen, sym_opt in dep_entries:
-      if arena_name == _SELF_OWNED_SENTINEL:
-        propagated_deps.append(
-          (target_sym.name, target_sym.arena_generation, target_sym)
-        )
-        continue
-      arena_sym = ArenaEscapeMixin.resolve_dep_symbol(
-        symbol_table, arena_name, sym_opt
-      )
-      if isinstance(arena_sym, VariableSymbol):
-        if (
-          moved_self_sym is not None
-          and arena_sym is moved_self_sym
-          and arena_sym.arena_generation == dep_gen
-        ):
-          # Moving a self-contained Arena-owning struct transfers its arena
-          # together with its self-allocated fields to target_sym.
-          propagated_deps.append(
-            (target_sym.name, target_sym.arena_generation, target_sym)
-          )
-          continue
-        if arena_sym.is_moved or arena_sym.arena_generation != dep_gen:
-          error_callback(
-            f"Cannot assign reference from moved or reassigned Arena "
-            f"'{arena_name}' to '{target_sym.name}'."
-          )
-        elif target_sym is not arena_sym and ArenaEscapeMixin.symbol_outlives(
-          target_sym, arena_sym
-        ):
-          if arena_sym.scope_defined == target_sym.scope_defined:
-            if ArenaEscapeMixin.type_has_destructor(
-              target_sym.symbol_type, symbol_table
-            ):
-              error_callback(
-                f"Variable '{target_sym.name}' cannot hold a reference to an "
-                f"object allocated in later-declared arena '{arena_name}'."
-              )
-          else:
-            error_callback(
-              f"Variable '{target_sym.name}' in outer scope cannot hold a "
-              f"reference to an object allocated in nested arena "
-              f"'{arena_name}'."
-            )
-      propagated_deps.append((arena_name, dep_gen, arena_sym))
+    moved_self_sym = ArenaEscapeMixin._resolve_moved_self_symbol(
+      symbol_table, expr_node, checker
+    )
+    propagated_deps = ArenaEscapeMixin._validate_arena_dep_entries(
+      symbol_table, dep_entries, target_sym, moved_self_sym, error_callback
+    )
 
     own_arg: list[ArenaDepEntry] | None = None
     if not is_partial_mutation:
       own_raw = ArenaEscapeMixin.collect_own_arena_entries(
         symbol_table, expr_node, checker
       )
-      propagated_own: list[ArenaDepLike] = []
-      for arena_name, dep_gen, sym_opt in own_raw:
-        arena_sym = ArenaEscapeMixin.resolve_dep_symbol(
-          symbol_table, arena_name, sym_opt
-        )
-        if (
-          isinstance(arena_sym, VariableSymbol)
-          and moved_self_sym is not None
-          and arena_sym is moved_self_sym
-          and arena_sym.arena_generation == dep_gen
-        ):
-          propagated_own.append(
-            (target_sym.name, target_sym.arena_generation, target_sym)
-          )
-        else:
-          propagated_own.append((arena_name, dep_gen, arena_sym))
-      own_arg = _dedup_dep_entries(propagated_own)
-
-      # Populate per-field arena deps for stack struct initializers/copies so
-      # accessing a stack field (e.g. `e.pos`) does not inherit sibling proto
-      # field dependencies.
-      target_t = target_sym.symbol_type
-      if (
-        isinstance(expr_node, StructInitializerNode)
-        and not expr_node.arena_expr
-        and isinstance(target_t, StructType)
-        and not target_t.is_prototype
-      ):
-        fmap: dict[str, list[ArenaDepEntry]] | None = {
-          fname: [] for fname in target_t.fields
-        }
-        for f_arg in expr_node.fields:
-          if f_arg.name is None:
-            fmap = None
-            break
-          f_entries = ArenaEscapeMixin.collect_arena_dep_entries(
-            symbol_table, f_arg.expr, checker
-          )
-          fmap[f_arg.name] = ArenaEscapeMixin._map_self_owned_entries(
-            symbol_table, f_entries, target_sym
-          )
-        target_sym.field_arena_deps = fmap
-      elif isinstance(expr_node, (IdentifierNode, MoveNode)):
-        src_sym = symbol_table.lookup(expr_node.name)
-        if (
-          isinstance(src_sym, VariableSymbol)
-          and src_sym.field_arena_deps is not None
-          and isinstance(target_t, StructType)
-          and not target_t.is_prototype
-        ):
-          copied_fmap: dict[str, list[ArenaDepEntry]] = {}
-          for fname, f_entries in src_sym.field_arena_deps.items():
-            remapped: list[ArenaDepLike] = []
-            for a_name, dep_gen, sym_opt in f_entries:
-              a_sym = ArenaEscapeMixin.resolve_dep_symbol(
-                symbol_table, a_name, sym_opt
-              )
-              if (
-                isinstance(a_sym, VariableSymbol)
-                and moved_self_sym is not None
-                and a_sym is moved_self_sym
-                and a_sym.arena_generation == dep_gen
-              ):
-                remapped.append(
-                  (target_sym.name, target_sym.arena_generation, target_sym)
-                )
-              else:
-                remapped.append((a_name, dep_gen, a_sym))
-            copied_fmap[fname] = _dedup_dep_entries(remapped)
-          target_sym.field_arena_deps = copied_fmap
-        else:
-          target_sym.field_arena_deps = None
-      else:
-        target_sym.field_arena_deps = None
+      own_arg = ArenaEscapeMixin._remap_moved_self_entries(
+        symbol_table, own_raw, target_sym, moved_self_sym
+      )
+      ArenaEscapeMixin._populate_field_arena_deps(
+        symbol_table, target_sym, expr_node, moved_self_sym, checker
+      )
 
     replace = not is_partial_mutation
     ArenaEscapeMixin._merge_symbol_deps(
       target_sym,
-      _dedup_dep_entries(propagated_deps),
+      propagated_deps,
       replace=replace,
       own_entries=own_arg,
     )

@@ -528,6 +528,105 @@ class CollectionArrayMixin:
     return acc_type
 
   @staticmethod
+  def _check_array_insert_like(
+    checker: Any,
+    node: CallNode,
+    elem_type: Type,
+    method: str,
+    *,
+    with_index: bool,
+  ) -> Type:
+    """Validates `.push(element)` and `.insert(index, element)` calls."""
+    ret_t: Type = (
+      PrimitiveType("none")
+      if _is_non_copyable_elem(checker, elem_type)
+      else elem_type
+    )
+    if not with_index and len(node.arguments) != 1:
+      checker.error(".push() requires exactly 1 argument (element).")
+      return ret_t
+    param_names = ["index", "element"] if with_index else ["element"]
+    args = CollectionArrayMixin._bind_args(
+      node.arguments, param_names, checker=checker, method_name=method
+    )
+    if with_index:
+      index_arg = args.get("index")
+      elem_arg = args.get("element")
+      if not index_arg or not elem_arg:
+        checker.error(
+          ".insert() requires mandatory 'index' and 'element' arguments."
+        )
+        return ret_t
+      idx_t = checker.visit(index_arg.expr)
+      if not idx_t.is_compatible(PrimitiveType("int")):
+        checker.error(
+          f"Argument 'index' in .insert() must be 'int', got '{idx_t}'."
+        )
+    else:
+      elem_arg = args.get("element")
+      if elem_arg is None:
+        return ret_t
+    arg_expr = elem_arg.expr
+    arg_t = checker.visit(arg_expr)
+    checker.check_value_ownership_transfer(arg_expr, arg_t, node=node)
+    if not arg_t.is_compatible(elem_type):
+      checker.error(
+        f"Argument type mismatch in .{method}(). Expected '{elem_type}', "
+        f"got '{arg_t}'."
+      )
+    if BorrowChecker.is_reference_type(elem_type):
+      CollectionArrayMixin._check_container_self_aliasing(
+        checker, _call_receiver(node), arg_expr, "element", method, node
+      )
+    BorrowChecker.validate_container_mutation(
+      checker, _call_receiver(node), [arg_expr], error_node=node
+    )
+    return ret_t
+
+  @staticmethod
+  def _check_array_remove(
+    checker: Any, node: CallNode, elem_type: Type
+  ) -> Type:
+    """Validates `.remove(index)` and bumps container arena generation."""
+    if len(node.arguments) != 1:
+      checker.error(".remove() requires exactly 1 argument (index).")
+      return OptionalType(elem_type)
+    args = CollectionArrayMixin._bind_args(
+      node.arguments, ["index"], checker=checker, method_name="remove"
+    )
+    idx_arg = args.get("index")
+    if idx_arg is None:
+      return OptionalType(elem_type)
+    idx_t = checker.visit(idx_arg.expr)
+    if not idx_t.is_compatible(PrimitiveType("int")):
+      checker.error(
+        f"Argument 'index' in .remove() must be 'int', got '{idx_t}'."
+      )
+    CollectionArrayMixin._bump_arena_container_gen(
+      checker, _call_receiver(node), elem_type
+    )
+    return OptionalType(elem_type)
+
+  @staticmethod
+  def _check_array_swap(checker: Any, node: CallNode) -> Type:
+    """Validates `.swap(i, j)` integer index arguments."""
+    args = CollectionArrayMixin._bind_args(
+      node.arguments, ["i", "j"], checker=checker, method_name="swap"
+    )
+    i_arg = args.get("i")
+    j_arg = args.get("j")
+    if not i_arg or not j_arg:
+      checker.error(".swap() requires mandatory 'i' and 'j' arguments.")
+      return PrimitiveType("none")
+    i_t = checker.visit(i_arg.expr)
+    if not i_t.is_compatible(PrimitiveType("int")):
+      checker.error(f"Argument 'i' in .swap() must be 'int', got '{i_t}'.")
+    j_t = checker.visit(j_arg.expr)
+    if not j_t.is_compatible(PrimitiveType("int")):
+      checker.error(f"Argument 'j' in .swap() must be 'int', got '{j_t}'.")
+    return PrimitiveType("none")
+
+  @staticmethod
   def _check_array_mutating(
     checker: Any, node: CallNode, receiver_type: ArrayType, method: str
   ) -> Type:
@@ -547,37 +646,13 @@ class CollectionArrayMixin:
     )
 
     if method == "push":
-      ret_t: Type = (
-        PrimitiveType("none")
-        if _is_non_copyable_elem(checker, elem_type)
-        else elem_type
+      return CollectionArrayMixin._check_array_insert_like(
+        checker, node, elem_type, "push", with_index=False
       )
-      if len(node.arguments) != 1:
-        checker.error(".push() requires exactly 1 argument (element).")
-        return ret_t
-      args = CollectionArrayMixin._bind_args(
-        node.arguments, ["element"], checker=checker, method_name="push"
+    if method == "insert":
+      return CollectionArrayMixin._check_array_insert_like(
+        checker, node, elem_type, "insert", with_index=True
       )
-      elem_arg = args.get("element")
-      if elem_arg is None:
-        return ret_t
-      arg_expr = elem_arg.expr
-      arg_t = checker.visit(arg_expr)
-      checker.check_value_ownership_transfer(arg_expr, arg_t, node=node)
-      if not arg_t.is_compatible(elem_type):
-        checker.error(
-          f"Argument type mismatch in .push(). Expected '{elem_type}', "
-          f"got '{arg_t}'."
-        )
-      if BorrowChecker.is_reference_type(elem_type):
-        CollectionArrayMixin._check_container_self_aliasing(
-          checker, _call_receiver(node), arg_expr, "element", "push", node
-        )
-      BorrowChecker.validate_container_mutation(
-        checker, _call_receiver(node), [arg_expr], error_node=node
-      )
-      return ret_t
-
     if method == "pop":
       if node.arguments:
         checker.error(".pop() takes no arguments.")
@@ -585,74 +660,8 @@ class CollectionArrayMixin:
         checker, _call_receiver(node), elem_type
       )
       return OptionalType(elem_type)
-
-    if method == "insert":
-      ret_t = (
-        PrimitiveType("none")
-        if _is_non_copyable_elem(checker, elem_type)
-        else elem_type
-      )
-      args = CollectionArrayMixin._bind_args(
-        node.arguments,
-        ["index", "element"],
-        checker=checker,
-        method_name="insert",
-      )
-      index_arg = args.get("index")
-      element_arg = args.get("element")
-      if not index_arg or not element_arg:
-        checker.error(
-          ".insert() requires mandatory 'index' and 'element' arguments."
-        )
-        return ret_t
-      idx_t = checker.visit(index_arg.expr)
-      if not idx_t.is_compatible(PrimitiveType("int")):
-        checker.error(
-          f"Argument 'index' in .insert() must be 'int', got '{idx_t}'."
-        )
-      elem_t = checker.visit(element_arg.expr)
-      checker.check_value_ownership_transfer(
-        element_arg.expr, elem_t, node=node
-      )
-      if not elem_t.is_compatible(elem_type):
-        checker.error(
-          f"Argument type mismatch in .insert(). Expected '{elem_type}', "
-          f"got '{elem_t}'."
-        )
-      if BorrowChecker.is_reference_type(elem_type):
-        CollectionArrayMixin._check_container_self_aliasing(
-          checker,
-          _call_receiver(node),
-          element_arg.expr,
-          "element",
-          "insert",
-          node,
-        )
-      BorrowChecker.validate_container_mutation(
-        checker, _call_receiver(node), [element_arg.expr], error_node=node
-      )
-      return ret_t
-
     if method == "remove":
-      if len(node.arguments) != 1:
-        checker.error(".remove() requires exactly 1 argument (index).")
-        return OptionalType(elem_type)
-      args = CollectionArrayMixin._bind_args(
-        node.arguments, ["index"], checker=checker, method_name="remove"
-      )
-      idx_arg = args.get("index")
-      if idx_arg is None:
-        return OptionalType(elem_type)
-      idx_t = checker.visit(idx_arg.expr)
-      if not idx_t.is_compatible(PrimitiveType("int")):
-        checker.error(
-          f"Argument 'index' in .remove() must be 'int', got '{idx_t}'."
-        )
-      CollectionArrayMixin._bump_arena_container_gen(
-        checker, _call_receiver(node), elem_type
-      )
-      return OptionalType(elem_type)
-
+      return CollectionArrayMixin._check_array_remove(checker, node, elem_type)
     if method == "clear":
       if node.arguments:
         checker.error(".clear() takes no arguments.")
@@ -660,23 +669,7 @@ class CollectionArrayMixin:
         checker, _call_receiver(node), elem_type
       )
       return PrimitiveType("none")
-
-    # method == "swap"
-    args = CollectionArrayMixin._bind_args(
-      node.arguments, ["i", "j"], checker=checker, method_name="swap"
-    )
-    i_arg = args.get("i")
-    j_arg = args.get("j")
-    if not i_arg or not j_arg:
-      checker.error(".swap() requires mandatory 'i' and 'j' arguments.")
-      return PrimitiveType("none")
-    i_t = checker.visit(i_arg.expr)
-    if not i_t.is_compatible(PrimitiveType("int")):
-      checker.error(f"Argument 'i' in .swap() must be 'int', got '{i_t}'.")
-    j_t = checker.visit(j_arg.expr)
-    if not j_t.is_compatible(PrimitiveType("int")):
-      checker.error(f"Argument 'j' in .swap() must be 'int', got '{j_t}'.")
-    return PrimitiveType("none")
+    return CollectionArrayMixin._check_array_swap(checker, node)
 
   @staticmethod
   def _check_array_reverse(
@@ -783,6 +776,92 @@ class CollectionArrayMixin:
     )
 
   @staticmethod
+  def _check_array_first_last(
+    checker: Any, node: CallNode, elem_type: Type, method: str
+  ) -> Type:
+    """Validates `.first()` / `.last()` (rejected on move-only elements)."""
+    if node.arguments:
+      checker.error(f".{method}() takes no arguments.")
+    if elem_type.is_move_only_type(checker.symbol_table):
+      checker.error(
+        f"Cannot call '.{method}()' on array of move-only type "
+        f"'{elem_type}'; use direct indexing or '.pop()' to transfer "
+        "ownership.",
+        node=node,
+      )
+    return OptionalType(elem_type)
+
+  @staticmethod
+  def _check_array_contains(
+    checker: Any, node: CallNode, elem_type: Type
+  ) -> Type:
+    """Validates `.contains(element)` and returns `bool`."""
+    if len(node.arguments) != 1:
+      checker.error(".contains() requires exactly 1 argument (element).")
+      return PrimitiveType("bool")
+    args = CollectionArrayMixin._bind_args(
+      node.arguments, ["element"], checker=checker, method_name="contains"
+    )
+    elem_arg = args.get("element")
+    if elem_arg is None:
+      return PrimitiveType("bool")
+    arg_t = checker.visit(elem_arg.expr)
+    if not arg_t.is_compatible(elem_type):
+      checker.error(
+        "Argument type mismatch in .contains(). "
+        f"Expected '{elem_type}', got '{arg_t}'."
+      )
+    return PrimitiveType("bool")
+
+  @staticmethod
+  def _check_array_slice(checker: Any, node: CallNode, elem_type: Type) -> Type:
+    """Validates `.slice(start, end?)` (rejected on move-only elements)."""
+    if elem_type.is_move_only_type(checker.symbol_table):
+      checker.error(
+        f"Cannot call '.slice()' on array of move-only type '{elem_type}'.",
+        node=node,
+      )
+    args = CollectionArrayMixin._bind_args(
+      node.arguments, ["start", "end"], checker=checker, method_name="slice"
+    )
+    start_arg = args.get("start")
+    end_arg = args.get("end")
+    if not start_arg:
+      checker.error(".slice() requires mandatory 'start' argument.")
+      return ArrayType(elem_type)
+    start_t = checker.visit(start_arg.expr)
+    if not start_t.is_compatible(PrimitiveType("int")):
+      checker.error(
+        f"Argument 'start' in .slice() must be 'int', got '{start_t}'."
+      )
+    if end_arg is not None:
+      end_t = checker.visit(end_arg.expr)
+      if not end_t.is_compatible(OptionalType(PrimitiveType("int"))):
+        checker.error(
+          f"Argument 'end' in .slice() must be 'int?', got '{end_t}'."
+        )
+    return ArrayType(elem_type)
+
+  @staticmethod
+  def _check_array_join(checker: Any, node: CallNode) -> Type:
+    """Validates `.join(sep?)` and returns `String`."""
+    if len(node.arguments) > 1:
+      checker.error(".join() takes at most 1 argument (sep).")
+    elif len(node.arguments) == 1:
+      args = CollectionArrayMixin._bind_args(
+        node.arguments, ["sep"], checker=checker, method_name="join"
+      )
+      sep_arg = args.get("sep")
+      if sep_arg is not None:
+        sep_t = checker.visit(sep_arg.expr)
+        if not sep_t.is_compatible(OptionalType(StringType())):
+          checker.error(
+            "Delimiter 'sep' in .join() must be 'String' or 'String?', "
+            f"got '{sep_t}'."
+          )
+    return StringType()
+
+  @staticmethod
   def check_array_method_call(checker: Any, node: CallNode) -> Type | None:
     """Validates a call to a builtin Array method and returns its return Type.
     """
@@ -793,108 +872,53 @@ class CollectionArrayMixin:
     receiver_type = m_res.array_receiver_type
     elem_type = receiver_type.element_type
 
-    if method == "size":
-      if node.arguments:
-        checker.error(".size() takes no arguments.")
-      return PrimitiveType("int")
-    if method == "empty":
-      if node.arguments:
-        checker.error(".empty() takes no arguments.")
-      return PrimitiveType("bool")
-    if method in ("first", "last"):
-      if node.arguments:
-        checker.error(f".{method}() takes no arguments.")
-      if elem_type.is_move_only_type(checker.symbol_table):
-        checker.error(
-          f"Cannot call '.{method}()' on array of move-only type "
-          f"'{elem_type}'; use direct indexing or '.pop()' to transfer "
-          "ownership.",
-          node=node,
-        )
-      return OptionalType(elem_type)
-    if method == "map":
-      return CollectionArrayMixin._check_array_map(checker, node, receiver_type)
-    if method == "filter":
-      return CollectionArrayMixin._check_array_filter(
-        checker, node, receiver_type
-      )
-    if method == "reduce":
-      return CollectionArrayMixin._check_array_reduce(
-        checker, node, receiver_type
-      )
-    if method in ("push", "pop", "insert", "remove", "clear", "swap"):
-      return CollectionArrayMixin._check_array_mutating(
-        checker, node, receiver_type, method
-      )
-    if method == "contains":
-      if len(node.arguments) != 1:
-        checker.error(".contains() requires exactly 1 argument (element).")
+    match method:
+      case "size":
+        if node.arguments:
+          checker.error(".size() takes no arguments.")
+        return PrimitiveType("int")
+      case "empty":
+        if node.arguments:
+          checker.error(".empty() takes no arguments.")
         return PrimitiveType("bool")
-      args = CollectionArrayMixin._bind_args(
-        node.arguments, ["element"], checker=checker, method_name="contains"
-      )
-      elem_arg = args.get("element")
-      if elem_arg is None:
-        return PrimitiveType("bool")
-      arg_t = checker.visit(elem_arg.expr)
-      if not arg_t.is_compatible(elem_type):
-        checker.error(
-          "Argument type mismatch in .contains(). "
-          f"Expected '{elem_type}', got '{arg_t}'."
+      case "first" | "last":
+        return CollectionArrayMixin._check_array_first_last(
+          checker, node, elem_type, method
         )
-      return PrimitiveType("bool")
-    if method == "reverse":
-      return CollectionArrayMixin._check_array_reverse(
-        checker, node, receiver_type
-      )
-    if method == "slice":
-      if elem_type.is_move_only_type(checker.symbol_table):
-        checker.error(
-          f"Cannot call '.slice()' on array of move-only type '{elem_type}'.",
-          node=node,
+      case "map":
+        return CollectionArrayMixin._check_array_map(
+          checker, node, receiver_type
         )
-      args = CollectionArrayMixin._bind_args(
-        node.arguments, ["start", "end"], checker=checker, method_name="slice"
-      )
-      start_arg = args.get("start")
-      end_arg = args.get("end")
-      if not start_arg:
-        checker.error(".slice() requires mandatory 'start' argument.")
-        return ArrayType(elem_type)
-      start_t = checker.visit(start_arg.expr)
-      if not start_t.is_compatible(PrimitiveType("int")):
-        checker.error(
-          f"Argument 'start' in .slice() must be 'int', got '{start_t}'."
+      case "filter":
+        return CollectionArrayMixin._check_array_filter(
+          checker, node, receiver_type
         )
-      if end_arg is not None:
-        end_t = checker.visit(end_arg.expr)
-        if not end_t.is_compatible(OptionalType(PrimitiveType("int"))):
-          checker.error(
-            f"Argument 'end' in .slice() must be 'int?', got '{end_t}'."
-          )
-      return ArrayType(elem_type)
-    if method == "sort":
-      return CollectionArrayMixin._check_array_sort(
-        checker, node, receiver_type
-      )
-    if method == "join":
-      if len(node.arguments) > 1:
-        checker.error(".join() takes at most 1 argument (sep).")
-      elif len(node.arguments) == 1:
-        args = CollectionArrayMixin._bind_args(
-          node.arguments, ["sep"], checker=checker, method_name="join"
+      case "reduce":
+        return CollectionArrayMixin._check_array_reduce(
+          checker, node, receiver_type
         )
-        sep_arg = args.get("sep")
-        if sep_arg is not None:
-          sep_t = checker.visit(sep_arg.expr)
-          if not sep_t.is_compatible(OptionalType(StringType())):
-            checker.error(
-              "Delimiter 'sep' in .join() must be 'String' or 'String?', "
-              f"got '{sep_t}'."
-            )
-      return StringType()
-
-    return None
+      case "push" | "pop" | "insert" | "remove" | "clear" | "swap":
+        return CollectionArrayMixin._check_array_mutating(
+          checker, node, receiver_type, method
+        )
+      case "contains":
+        return CollectionArrayMixin._check_array_contains(
+          checker, node, elem_type
+        )
+      case "reverse":
+        return CollectionArrayMixin._check_array_reverse(
+          checker, node, receiver_type
+        )
+      case "slice":
+        return CollectionArrayMixin._check_array_slice(checker, node, elem_type)
+      case "sort":
+        return CollectionArrayMixin._check_array_sort(
+          checker, node, receiver_type
+        )
+      case "join":
+        return CollectionArrayMixin._check_array_join(checker, node)
+      case _:
+        return None
 
   @staticmethod
   def _bump_arena_container_gen(

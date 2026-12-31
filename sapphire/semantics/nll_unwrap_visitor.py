@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from dataclasses import fields as dataclass_fields
 from typing import TYPE_CHECKING, Any
 
 from sapphire.parser.ast import (
@@ -32,6 +31,7 @@ from sapphire.parser.ast import (
   VarDeclNode,
   WhileNode,
 )
+from sapphire.parser.ast_walker import iter_child_nodes
 from sapphire.semantics.borrow_checker import BorrowChecker
 from sapphire.semantics.lints import (
   check_block_copy_writeback_antipatterns,
@@ -40,18 +40,15 @@ from sapphire.semantics.lints import (
 )
 from sapphire.semantics.symbol_table import (
   ArrayType,
-  CoroutineType,
   FrozenLvalue,
   MapType,
-  OptionalType,
   PrimitiveType,
   RefType,
   SharedRefType,
-  StructType,
   Type,
   VariableSymbol,
-  WeakRefType,
 )
+from sapphire.semantics.types import type_contains_coroutine
 
 if TYPE_CHECKING:
   from sapphire.semantics.type_checker import TypeChecker as _TypeCheckerBase
@@ -109,59 +106,66 @@ class NllUnwrapMixin(_TypeCheckerBase):
     first_arg = expr.arguments[0].expr
     return isinstance(first_arg, LiteralNode) and first_arg.value is False
 
-  def _statement_terminates(self, stmt: ASTNode) -> bool:
-    if isinstance(stmt, (ReturnNode, BreakNode, ContinueNode)):
+  def _stmt_exits_control_flow(
+    self, stmt: ASTNode, *, include_loop_exits: bool
+  ) -> bool:
+    """Returns True if *stmt* unconditionally exits via return/assert (and
+    break/continue when *include_loop_exits* is True).
+    """
+    if isinstance(stmt, ReturnNode) or self._is_diverging_assert(stmt):
       return True
-    if self._is_diverging_assert(stmt):
+    if include_loop_exits and isinstance(stmt, (BreakNode, ContinueNode)):
       return True
     if isinstance(stmt, IfNode) and stmt.then_block and stmt.else_block:
-      then_term = self._block_terminates(stmt.then_block)
-      else_term = (
-        self._statement_terminates(stmt.else_block)
-        if isinstance(stmt.else_block, ASTNode)
-        else self._block_terminates(stmt.else_block)
+      then_exits = self._block_exits_control_flow(
+        stmt.then_block, include_loop_exits=include_loop_exits
       )
-      return then_term and else_term
+      else_exits = (
+        self._stmt_exits_control_flow(
+          stmt.else_block, include_loop_exits=include_loop_exits
+        )
+        if isinstance(stmt.else_block, ASTNode)
+        else self._block_exits_control_flow(
+          stmt.else_block, include_loop_exits=include_loop_exits
+        )
+      )
+      return then_exits and else_exits
     if isinstance(stmt, BlockNode):
-      return self._block_terminates(stmt)
+      return self._block_exits_control_flow(
+        stmt, include_loop_exits=include_loop_exits
+      )
     if isinstance(stmt, ExprStmtNode) and isinstance(stmt.expr, MatchExprNode):
       stmt = stmt.expr
     if isinstance(stmt, MatchExprNode) and self.context.is_exhaustive_match(
       stmt
     ):
       return bool(stmt.cases) and all(
-        self._statement_terminates(c.body) for c in stmt.cases
+        self._stmt_exits_control_flow(
+          c.body, include_loop_exits=include_loop_exits
+        )
+        for c in stmt.cases
       )
     return False
+
+  def _block_exits_control_flow(
+    self, block: BlockNode, *, include_loop_exits: bool
+  ) -> bool:
+    return any(
+      self._stmt_exits_control_flow(stmt, include_loop_exits=include_loop_exits)
+      for stmt in block.statements
+    )
+
+  def _statement_terminates(self, stmt: ASTNode) -> bool:
+    return self._stmt_exits_control_flow(stmt, include_loop_exits=True)
 
   def _stmt_always_returns(self, stmt: ASTNode) -> bool:
     """Returns True if *stmt* unconditionally exits the enclosing function via
     `return` or a diverging `assert(false, ...)`.
     """
-    if isinstance(stmt, ReturnNode) or self._is_diverging_assert(stmt):
-      return True
-    if isinstance(stmt, IfNode) and stmt.then_block and stmt.else_block:
-      then_ret = self._block_always_returns(stmt.then_block)
-      else_ret = (
-        self._stmt_always_returns(stmt.else_block)
-        if isinstance(stmt.else_block, ASTNode)
-        else self._block_always_returns(stmt.else_block)
-      )
-      return then_ret and else_ret
-    if isinstance(stmt, BlockNode):
-      return self._block_always_returns(stmt)
-    if isinstance(stmt, ExprStmtNode) and isinstance(stmt.expr, MatchExprNode):
-      stmt = stmt.expr
-    if isinstance(stmt, MatchExprNode) and self.context.is_exhaustive_match(
-      stmt
-    ):
-      return bool(stmt.cases) and all(
-        self._stmt_always_returns(c.body) for c in stmt.cases
-      )
-    return False
+    return self._stmt_exits_control_flow(stmt, include_loop_exits=False)
 
   def _block_always_returns(self, block: BlockNode) -> bool:
-    return any(self._stmt_always_returns(stmt) for stmt in block.statements)
+    return self._block_exits_control_flow(block, include_loop_exits=False)
 
   def _find_last_use_for_names(
     self, stmts: Sequence[ASTNode], names: set[str], start_idx: int
@@ -180,27 +184,19 @@ class NllUnwrapMixin(_TypeCheckerBase):
     return last_idx
 
   def _ast_references_any_outside(
-    self, root: Any, excluded: ASTNode, names: set[str]
+    self, root: ASTNode, excluded: ASTNode, names: set[str]
   ) -> bool:
     """Returns True if *root* references any name in *names* outside the
     *excluded* subtree (by object identity).
     """
-    if root is None or root is excluded:
+    if root is excluded:
       return False
-    if isinstance(root, list):
-      return any(
-        self._ast_references_any_outside(item, excluded, names) for item in root
-      )
     if isinstance(root, (IdentifierNode, MoveNode)):
       return root.name in names
-    if isinstance(root, ASTNode):
-      for f in dataclass_fields(root):
-        val = getattr(root, f.name)
-        if isinstance(val, (ASTNode, list)) and (
-          self._ast_references_any_outside(val, excluded, names)
-        ):
-          return True
-    return False
+    return any(
+      self._ast_references_any_outside(child, excluded, names)
+      for child in iter_child_nodes(root)
+    )
 
   def _collect_branch_dying_freezes(
     self, arm: ASTNode, *, branch_owner: ASTNode | None = None
@@ -349,28 +345,22 @@ class NllUnwrapMixin(_TypeCheckerBase):
   def _block_terminates(self, block: BlockNode) -> bool:
     return any(self._statement_terminates(stmt) for stmt in block.statements)
 
-  def _ast_captures_ident_in_lambda(self, ast_node: Any, name: str) -> bool:
+  def _ast_captures_ident_in_lambda(
+    self, ast_node: ASTNode | None, name: str
+  ) -> bool:
     """Returns True if any LambdaNode within *ast_node* captures *name*."""
     if ast_node is None:
       return False
-    if isinstance(ast_node, list):
-      return any(
-        self._ast_captures_ident_in_lambda(item, name) for item in ast_node
-      )
     if isinstance(ast_node, LambdaNode):
       param_names = {p.name for p in ast_node.parameters}
       return bool(
         name not in param_names
         and self._ast_references_ident(ast_node.body, name)
       )
-    if isinstance(ast_node, ASTNode):
-      for f in dataclass_fields(ast_node):
-        val = getattr(ast_node, f.name)
-        if isinstance(
-          val, (ASTNode, list)
-        ) and self._ast_captures_ident_in_lambda(val, name):
-          return True
-    return False
+    return any(
+      self._ast_captures_ident_in_lambda(child, name)
+      for child in iter_child_nodes(ast_node)
+    )
 
   def _resolve_container_get_unwrap(
     self, expr: ASTNode
@@ -440,73 +430,121 @@ class NllUnwrapMixin(_TypeCheckerBase):
       return ext_res is not None and ext_res.is_optional_extract
     return False
 
-  def _register_unwrap_binding_freeze(
+  def _report_immutable_unwrap_chain(
+    self, target_lvalue_node: ASTNode, err_node: ASTNode
+  ) -> bool:
+    """Reports an error if *target_lvalue_node* traverses an immutable field or
+    `__proto__`; returns True if an error was reported.
+    """
+    immut = BorrowChecker.find_immutable_target_in_chain(
+      self, target_lvalue_node
+    )
+    if immut is None:
+      return False
+    field_name, owner_label = immut
+    detail = (
+      "read-only '__proto__'"
+      if field_name == "__proto__"
+      else f"constant field '{field_name}' of '{owner_label}'"
+    )
+    self.error(
+      f"Mutable optional unwrap ('if var' / 'guard var') cannot borrow "
+      f"through {detail}.",
+      node=err_node,
+    )
+    return True
+
+  def _push_unwrap_freeze(
+    self,
+    binding: HeaderBindingNode,
+    canon_root: str,
+    canon_path: list[str],
+    freeze_label: str,
+    kind: str,
+    holder_name: str,
+    *,
+    is_mutable: bool,
+  ) -> FrozenLvalue:
+    """Constructs and records an unwrap `FrozenLvalue` in the current scope."""
+    holder_sym = self.symbol_table.lookup(holder_name)
+    freeze_entry = FrozenLvalue(
+      root=canon_root,
+      path=canon_path,
+      reason=freeze_label,
+      kind=kind,
+      holder_name=holder_name,
+      bind_line=binding.start_line,
+      bind_node=binding,
+      is_mutable=is_mutable,
+      holder_symbol=(
+        holder_sym if isinstance(holder_sym, VariableSymbol) else None
+      ),
+    )
+    self.symbol_table.current_scope.frozen_lvalues.append(freeze_entry)
+    return freeze_entry
+
+  def _register_immutable_unwrap_freeze(
     self,
     binding: HeaderBindingNode,
     freeze_label: str,
-    names_and_types: list[tuple[str, Type]] | None = None,
+    names_and_types: list[tuple[str, Type]] | None,
   ) -> list[tuple[str, FrozenLvalue]]:
-    """Validates and registers optional-unwrap freezes on source lvalues.
+    """Registers read freezes for non-copyable `if let` / `guard let` unwraps.
 
-    - For mutable unwraps (`if var` / `guard var`), enforces mutable lvalue,
-      `SharedRef`, constant-field/`__proto__`, and aliasing checks, then
-      registers a mutable freeze (`is_mutable=True`).
-    - For immutable unwraps (`if let` / `guard let`) of non-copyable types
-      borrowing an lvalue or container view, registers a read freeze
-      (`is_mutable=False`) so mutating/dropping the source while the unwrapped
-      reference is live is rejected.
+    Copyable values are copied out at the unwrap site so the source stays
+    unfrozen; non-copyable types borrow the source lvalue or container view and
+    must block conflicting mutations until their last NLL use.
     """
-    if not binding.is_unwrap:
-      return []
-
-    if not binding.is_mutable:
-      bound_pairs = (
-        names_and_types
-        if names_and_types is not None
-        else [
-          (
-            binding.let_name,
-            self.node_types.get(binding, PrimitiveType("none")),
-          )
-        ]
-      )
-      non_copy_names = [
-        name
-        for name, b_type in bound_pairs
-        if not b_type.is_implicitly_copyable_type(self.symbol_table)
-      ]
-      if not non_copy_names:
-        return []
-      b_res = BorrowChecker.get_lvalue_path(self.symbol_table, binding.expr)
-      if not b_res:
-        c_info = self._resolve_container_get_unwrap(binding.expr)
-        if c_info is not None:
-          b_res = c_info[0]
-      if not b_res:
-        b_res = self._resolve_readonly_container_view_unwrap(binding.expr)
-      if not b_res:
-        return []
-      kind = "guard_let" if "guard" in freeze_label else "if_let"
-      canon_root, canon_path = self.canonicalize_lvalue_path(b_res[0], b_res[1])
-      result: list[tuple[str, FrozenLvalue]] = []
-      for name in non_copy_names:
-        holder_sym = self.symbol_table.lookup(name)
-        freeze_entry = FrozenLvalue(
-          root=canon_root,
-          path=canon_path,
-          reason=freeze_label,
-          kind=kind,
-          holder_name=name,
-          bind_line=binding.start_line,
-          bind_node=binding,
-          is_mutable=False,
-          holder_symbol=(
-            holder_sym if isinstance(holder_sym, VariableSymbol) else None
-          ),
+    bound_pairs = (
+      names_and_types
+      if names_and_types is not None
+      else [
+        (
+          binding.let_name,
+          self.node_types.get(binding, PrimitiveType("none")),
         )
-        self.symbol_table.current_scope.frozen_lvalues.append(freeze_entry)
-        result.append((name, freeze_entry))
-      return result
+      ]
+    )
+    non_copy_names = [
+      name
+      for name, b_type in bound_pairs
+      if not b_type.is_implicitly_copyable_type(self.symbol_table)
+    ]
+    if not non_copy_names:
+      return []
+    b_res = BorrowChecker.get_lvalue_path(self.symbol_table, binding.expr)
+    if not b_res:
+      c_info = self._resolve_container_get_unwrap(binding.expr)
+      if c_info is not None:
+        b_res = c_info[0]
+    if not b_res:
+      b_res = self._resolve_readonly_container_view_unwrap(binding.expr)
+    if not b_res:
+      return []
+    kind = "guard_let" if "guard" in freeze_label else "if_let"
+    canon_root, canon_path = self.canonicalize_lvalue_path(b_res[0], b_res[1])
+    return [
+      (
+        name,
+        self._push_unwrap_freeze(
+          binding,
+          canon_root,
+          canon_path,
+          freeze_label,
+          kind,
+          name,
+          is_mutable=False,
+        ),
+      )
+      for name in non_copy_names
+    ]
+
+  def _register_mutable_unwrap_freeze(
+    self, binding: HeaderBindingNode, freeze_label: str
+  ) -> list[tuple[str, FrozenLvalue]]:
+    """Validates and registers a mutable freeze for `if var` / `guard var`."""
+    # Consuming unwraps (`move opt` / `opt.extract()`) transfer ownership out
+    # of the source, so no borrow freeze is needed.
     if self._is_consuming_unwrap_expr(binding.expr):
       return []
     b_res = BorrowChecker.get_lvalue_path(self.symbol_table, binding.expr)
@@ -518,23 +556,10 @@ class NllUnwrapMixin(_TypeCheckerBase):
         b_res = container_info[0]
         target_lvalue_node = container_info[1]
     if not b_res:
-      immut = BorrowChecker.find_immutable_target_in_chain(
-        self, target_lvalue_node
-      )
-      if immut is not None:
-        field_name, owner_label = immut
-        detail = (
-          "read-only '__proto__'"
-          if field_name == "__proto__"
-          else f"constant field '{field_name}' of '{owner_label}'"
-        )
-        self.error(
-          f"Mutable optional unwrap ('if var' / 'guard var') cannot borrow "
-          f"through {detail}.",
-          node=binding.expr,
-        )
-        return []
-      self._error_temp_unwrap(binding.expr)
+      if not self._report_immutable_unwrap_chain(
+        target_lvalue_node, binding.expr
+      ):
+        self._error_temp_unwrap(binding.expr)
       return []
     if self.has_shared_ref_base(target_lvalue_node):
       self.error(
@@ -553,23 +578,7 @@ class NllUnwrapMixin(_TypeCheckerBase):
         node=binding.expr,
       )
       return []
-    immut = BorrowChecker.find_immutable_target_in_chain(
-      self, target_lvalue_node
-    )
-    if immut is not None:
-      field_name, owner_label = immut
-      if field_name == "__proto__":
-        self.error(
-          "Mutable optional unwrap ('if var' / 'guard var') cannot borrow "
-          "through read-only '__proto__'.",
-          node=binding.expr,
-        )
-      else:
-        self.error(
-          f"Mutable optional unwrap ('if var' / 'guard var') cannot borrow "
-          f"through constant field '{field_name}' of '{owner_label}'.",
-          node=binding.expr,
-        )
+    if self._report_immutable_unwrap_chain(target_lvalue_node, binding.expr):
       return []
     freeze_reason = self.get_frozen_lvalue_reason(b_res[0], b_res[1])
     if freeze_reason is not None:
@@ -584,59 +593,106 @@ class NllUnwrapMixin(_TypeCheckerBase):
       self.context.writeback_containers[binding] = (recv, key_expr, is_array)
     kind = "guard_var" if "guard" in freeze_label else "if_var"
     canon_root, canon_path = self.canonicalize_lvalue_path(b_res[0], b_res[1])
-    holder_sym = self.symbol_table.lookup(binding.let_name)
-    freeze_entry = FrozenLvalue(
-      root=canon_root,
-      path=canon_path,
-      reason=freeze_label,
-      kind=kind,
-      holder_name=binding.let_name,
-      bind_line=binding.start_line,
-      bind_node=binding,
+    freeze_entry = self._push_unwrap_freeze(
+      binding,
+      canon_root,
+      canon_path,
+      freeze_label,
+      kind,
+      binding.let_name,
       is_mutable=True,
-      holder_symbol=(
-        holder_sym if isinstance(holder_sym, VariableSymbol) else None
-      ),
     )
-    self.symbol_table.current_scope.frozen_lvalues.append(freeze_entry)
     return [(binding.let_name, freeze_entry)]
 
-  def _type_contains_coroutine(
-    self, type_obj: Type | None, _seen: set[int] | None = None
-  ) -> bool:
-    """Returns True if *type_obj* is or transitively contains a CoroutineType.
-    """
-    if type_obj is None:
-      return False
-    if isinstance(type_obj, CoroutineType):
-      return True
-    if isinstance(type_obj, OptionalType):
-      return self._type_contains_coroutine(type_obj.base_type, _seen)
-    if isinstance(type_obj, ArrayType):
-      return self._type_contains_coroutine(type_obj.element_type, _seen)
-    if isinstance(type_obj, MapType):
-      return self._type_contains_coroutine(
-        type_obj.key_type, _seen
-      ) or self._type_contains_coroutine(type_obj.value_type, _seen)
-    if isinstance(type_obj, (RefType, SharedRefType, WeakRefType)):
-      return self._type_contains_coroutine(type_obj.inner_type, _seen)
-    if isinstance(type_obj, StructType):
-      seen = set() if _seen is None else _seen
-      if id(type_obj) in seen:
-        return False
-      seen.add(id(type_obj))
-      try:
-        if any(
-          self._type_contains_coroutine(f.field_type, seen)
-          for f in type_obj.fields.values()
-        ):
-          return True
-        return any(
-          self._type_contains_coroutine(p, seen) for p in type_obj.parent_types
-        )
-      finally:
-        seen.remove(id(type_obj))
-    return False
+  def _register_unwrap_binding_freeze(
+    self,
+    binding: HeaderBindingNode,
+    freeze_label: str,
+    names_and_types: list[tuple[str, Type]] | None = None,
+  ) -> list[tuple[str, FrozenLvalue]]:
+    """Validates and registers optional-unwrap freezes on source lvalues."""
+    if not binding.is_unwrap:
+      return []
+    if not binding.is_mutable:
+      return self._register_immutable_unwrap_freeze(
+        binding, freeze_label, names_and_types
+      )
+    return self._register_mutable_unwrap_freeze(binding, freeze_label)
+
+  def _add_holder_by_name(
+    self, name: str, holders: list[VariableSymbol], seen_ids: set[int]
+  ) -> None:
+    """Appends the root variable symbol for *name* if not already seen."""
+    sym = BorrowChecker.lookup_lvalue_root_symbol(self.symbol_table, name)
+    if isinstance(sym, VariableSymbol) and id(sym) not in seen_ids:
+      seen_ids.add(id(sym))
+      holders.append(sym)
+
+  def _add_holder_lvalue(
+    self,
+    expr: ASTNode | None,
+    holders: list[VariableSymbol],
+    seen_ids: set[int],
+  ) -> None:
+    """Appends the root variable symbol for lvalue *expr*, if any."""
+    if expr is None:
+      return
+    path = BorrowChecker.get_lvalue_path(self.symbol_table, expr)
+    if path is not None:
+      self._add_holder_by_name(path[0], holders, seen_ids)
+
+  def _add_guard_holder_bindings(
+    self,
+    stmt: GuardStmtNode,
+    holders: list[VariableSymbol],
+    seen_ids: set[int],
+  ) -> None:
+    """Adds top-level `guard` clause binding symbols to *holders*."""
+    for clause in stmt.clauses:
+      if clause.binding is not None:
+        for name in clause.binding.let_names or [clause.binding.let_name]:
+          self._add_holder_by_name(name, holders, seen_ids)
+
+  def _walk_stmt_holders(
+    self,
+    cur: ASTNode | None,
+    is_top: bool,
+    holders: list[VariableSymbol],
+    seen_ids: set[int],
+  ) -> None:
+    """Recursively gathers variable symbols defined or mutated by *cur*."""
+    if cur is None:
+      return
+    match cur:
+      case VarDeclNode() if is_top:
+        for name in cur.names:
+          self._add_holder_by_name(name, holders, seen_ids)
+      case GuardStmtNode():
+        self._walk_stmt_holders(cur.else_block, False, holders, seen_ids)
+        if is_top:
+          self._add_guard_holder_bindings(cur, holders, seen_ids)
+      case AssignmentNode():
+        for target in cur.targets:
+          self._add_holder_lvalue(target, holders, seen_ids)
+      case ExprStmtNode(expr=CallNode() as call):
+        if isinstance(call.callee, MemberAccessNode):
+          self._add_holder_lvalue(call.callee.receiver, holders, seen_ids)
+        for arg in call.arguments:
+          self._add_holder_lvalue(arg.expr, holders, seen_ids)
+      case BlockNode():
+        for inner in cur.statements:
+          self._walk_stmt_holders(inner, False, holders, seen_ids)
+      case IfNode():
+        self._walk_stmt_holders(cur.then_block, False, holders, seen_ids)
+        self._walk_stmt_holders(cur.else_block, False, holders, seen_ids)
+      case WhileNode() | ForNode():
+        self._walk_stmt_holders(cur.block, False, holders, seen_ids)
+      case MatchExprNode():
+        for case in cur.cases:
+          if isinstance(case.body, BlockNode):
+            self._walk_stmt_holders(case.body, False, holders, seen_ids)
+      case _:
+        pass
 
   def _collect_stmt_holder_symbols(self, stmt: ASTNode) -> list[VariableSymbol]:
     """Returns variable symbols defined or mutated by *stmt* (including outer
@@ -647,68 +703,7 @@ class NllUnwrapMixin(_TypeCheckerBase):
     nested declarations cannot alias outer symbols in `self.symbol_table`.
     """
     holders: list[VariableSymbol] = []
-    seen_ids: set[int] = set()
-
-    def _add_by_name(name: str) -> None:
-      sym = BorrowChecker.lookup_lvalue_root_symbol(self.symbol_table, name)
-      if isinstance(sym, VariableSymbol) and id(sym) not in seen_ids:
-        seen_ids.add(id(sym))
-        holders.append(sym)
-
-    def _add_lvalue(expr: ASTNode | None) -> None:
-      if expr is None:
-        return
-      path = BorrowChecker.get_lvalue_path(self.symbol_table, expr)
-      if path is not None:
-        _add_by_name(path[0])
-
-    def _walk(cur: ASTNode | None, is_top: bool) -> None:
-      if cur is None:
-        return
-      if isinstance(cur, VarDeclNode):
-        if is_top:
-          for name in cur.names:
-            _add_by_name(name)
-        return
-      if isinstance(cur, GuardStmtNode):
-        _walk(cur.else_block, False)
-        if is_top:
-          for clause in cur.clauses:
-            if clause.binding is not None:
-              for name in clause.binding.let_names or [clause.binding.let_name]:
-                _add_by_name(name)
-        return
-      if isinstance(cur, AssignmentNode):
-        for target in cur.targets:
-          _add_lvalue(target)
-        return
-      if isinstance(cur, ExprStmtNode) and isinstance(cur.expr, CallNode):
-        call = cur.expr
-        if isinstance(call.callee, MemberAccessNode):
-          _add_lvalue(call.callee.receiver)
-        for arg in call.arguments:
-          _add_lvalue(arg.expr)
-        return
-      if isinstance(cur, BlockNode):
-        for inner in cur.statements:
-          _walk(inner, False)
-        return
-      if isinstance(cur, IfNode):
-        _walk(cur.then_block, False)
-        _walk(cur.else_block, False)
-        return
-      if isinstance(cur, WhileNode):
-        _walk(cur.block, False)
-        return
-      if isinstance(cur, ForNode):
-        _walk(cur.block, False)
-        return
-      if isinstance(cur, MatchExprNode):
-        for case in cur.cases:
-          if isinstance(case.body, BlockNode):
-            _walk(case.body, False)
-
-    _walk(stmt, True)
+    self._walk_stmt_holders(stmt, True, holders, set())
     return holders
 
   def _register_holder_capture_freezes(
@@ -724,7 +719,7 @@ class NllUnwrapMixin(_TypeCheckerBase):
   ) -> int:
     """Registers or extends capture freezes for *holder_sym*."""
     pushed = 0
-    is_coro = self._type_contains_coroutine(holder_sym.symbol_type)
+    is_coro = type_contains_coroutine(holder_sym.symbol_type)
     last_node = (
       stmts[holder_last_idx] if 0 <= holder_last_idx < len(stmts) else None
     )
@@ -856,6 +851,90 @@ class NllUnwrapMixin(_TypeCheckerBase):
         )
     return pushed
 
+  def _collect_nested_outer_liveness(
+    self,
+    stmts: Sequence[ASTNode],
+    dying_items: list[_OuterNllLiveness],
+  ) -> list[_OuterNllLiveness]:
+    """Recomputes block-local liveness for outer freezes dying after the
+    enclosing statement so an earlier branch in a nested block cannot unfreeze
+    a borrow still used by a later statement in the same block.
+    """
+    dying_entry_ids = {id(d_rec.active_entry) for d_rec in dying_items}
+    outer_liveness: list[_OuterNllLiveness] = []
+    for outer_entry in self._active_unwrap_freezes:
+      if (
+        not outer_entry.live_after_current_stmt
+        and id(outer_entry) not in dying_entry_ids
+      ):
+        last_in_blk = self._find_last_use_for_names(
+          stmts, outer_entry.alias_names, 0
+        )
+        if last_in_blk > -1:
+          outer_liveness.append(
+            _OuterNllLiveness(
+              outer_entry, last_in_blk, set(outer_entry.alias_names)
+            )
+          )
+    return outer_liveness
+
+  def _register_nll_freezes(
+    self,
+    freezes: list[tuple[str, FrozenLvalue]],
+    start_idx: int,
+    stmts: Sequence[ASTNode],
+    active_scope: Any,
+    tracked: list[_TrackedNllFreeze],
+  ) -> int:
+    """Tracks *freezes* whose holders are used in *stmts[start_idx:]* and
+    immediately releases any freeze with no remaining uses.
+    """
+    pushed = 0
+    for var_name, freeze_entry in freezes:
+      last_idx = self._find_last_use_for_names(stmts, {var_name}, start_idx)
+      if last_idx == -1:
+        if freeze_entry in active_scope.frozen_lvalues:
+          active_scope.frozen_lvalues.remove(freeze_entry)
+        continue
+      if 0 <= last_idx < len(stmts):
+        freeze_entry.last_use_line = stmts[last_idx].start_line
+        freeze_entry.last_use_node = stmts[last_idx]
+      alias_names: set[str] = {var_name}
+      active_entry = _ActiveNllFreeze(
+        active_scope, alias_names, freeze_entry, self.loop_depth
+      )
+      self._active_unwrap_freezes.append(active_entry)
+      pushed += 1
+      tracked.append(
+        _TrackedNllFreeze(
+          var_name, freeze_entry, last_idx, alias_names, active_entry
+        )
+      )
+    return pushed
+
+  @staticmethod
+  def _expire_stmt_nll_freezes(
+    s_idx: int,
+    active_scope: Any,
+    tracked: list[_TrackedNllFreeze],
+    dying_items: list[_OuterNllLiveness],
+    temporarily_unfrozen_out: list[tuple[Any, FrozenLvalue]] | None,
+  ) -> None:
+    """Unfreezes borrows whose last use occurred at statement *s_idx*."""
+    for rec in tracked:
+      fe = rec.freeze_entry
+      if rec.last_idx == s_idx and fe in active_scope.frozen_lvalues:
+        active_scope.frozen_lvalues.remove(fe)
+    for d_rec in dying_items:
+      d_entry = d_rec.active_entry
+      if (
+        d_rec.last_idx == s_idx
+        and d_entry.freeze_entry in d_entry.scope.frozen_lvalues
+      ):
+        d_entry.scope.frozen_lvalues.remove(d_entry.freeze_entry)
+        if temporarily_unfrozen_out is not None:
+          temporarily_unfrozen_out.append((d_entry.scope, d_entry.freeze_entry))
+
   def _visit_stmts_with_unwrap_nll(
     self,
     stmts: Sequence[ASTNode],
@@ -871,64 +950,26 @@ class NllUnwrapMixin(_TypeCheckerBase):
     pushed_count = 0
     tracked: list[_TrackedNllFreeze] = []
     dying_items: list[_OuterNllLiveness] = inherited_dying or []
-    dying_entry_ids = {id(d_rec.active_entry) for d_rec in dying_items}
-    # For any outer freeze already marked not live after the enclosing
-    # statement, recompute its liveness across this nested block so an earlier
-    # branch inside a plain `{ ... }` block cannot unfreeze it before a later
-    # statement in the same block uses it.
-    outer_liveness: list[_OuterNllLiveness] = []
-    for outer_entry in self._active_unwrap_freezes:
-      if (
-        not outer_entry.live_after_current_stmt
-        and id(outer_entry) not in dying_entry_ids
-      ):
-        last_in_blk = self._find_last_use_for_names(
-          stmts, outer_entry.alias_names, 0
-        )
-        if last_in_blk > -1:
-          aliases_copy = set(outer_entry.alias_names)
-          outer_liveness.append(
-            _OuterNllLiveness(outer_entry, last_in_blk, aliases_copy)
-          )
-
-    def register_freezes(
-      freezes: list[tuple[str, FrozenLvalue]], start_idx: int
-    ) -> None:
-      nonlocal pushed_count
-      for var_name, freeze_entry in freezes:
-        last_idx = self._find_last_use_for_names(stmts, {var_name}, start_idx)
-        if last_idx == -1:
-          if freeze_entry in active_scope.frozen_lvalues:
-            active_scope.frozen_lvalues.remove(freeze_entry)
-        else:
-          if 0 <= last_idx < len(stmts):
-            freeze_entry.last_use_line = stmts[last_idx].start_line
-            freeze_entry.last_use_node = stmts[last_idx]
-          alias_names: set[str] = {var_name}
-          active_entry = _ActiveNllFreeze(
-            active_scope, alias_names, freeze_entry, self.loop_depth
-          )
-          self._active_unwrap_freezes.append(active_entry)
-          pushed_count += 1
-          tracked.append(
-            _TrackedNllFreeze(
-              var_name, freeze_entry, last_idx, alias_names, active_entry
-            )
-          )
+    outer_liveness = self._collect_nested_outer_liveness(stmts, dying_items)
 
     if initial_freezes:
-      register_freezes(initial_freezes, 0)
+      pushed_count += self._register_nll_freezes(
+        initial_freezes, 0, stmts, active_scope, tracked
+      )
 
     outer_recs = (*dying_items, *outer_liveness)
     try:
       for s_idx, stmt in enumerate(stmts):
+        # Update per-statement liveness flags before visiting nested branches,
+        # restoring outer liveness afterwards so enclosing blocks stay exact.
         for rec in tracked:
           rec.active_entry.live_after_current_stmt = rec.last_idx > s_idx
-        saved_outer_live: list[tuple[_ActiveNllFreeze, bool]] = []
+        saved_outer_live = [
+          (o_rec.active_entry, o_rec.active_entry.live_after_current_stmt)
+          for o_rec in outer_recs
+        ]
         for o_rec in outer_recs:
-          o_entry = o_rec.active_entry
-          saved_outer_live.append((o_entry, o_entry.live_after_current_stmt))
-          o_entry.live_after_current_stmt = o_rec.last_idx > s_idx
+          o_rec.active_entry.live_after_current_stmt = o_rec.last_idx > s_idx
 
         prev_pending = self._pending_guard_unwrap_freezes
         prev_nll_stmt = self._current_nll_stmt
@@ -944,27 +985,16 @@ class NllUnwrapMixin(_TypeCheckerBase):
             o_entry.live_after_current_stmt = prev_live
 
         if new_guard_freezes:
-          register_freezes(new_guard_freezes, s_idx + 1)
+          pushed_count += self._register_nll_freezes(
+            new_guard_freezes, s_idx + 1, stmts, active_scope, tracked
+          )
 
         pushed_count += self._propagate_stmt_holder_nll(
           stmt, s_idx, stmts, active_scope, tracked, outer_recs
         )
-
-        for rec in tracked:
-          fe = rec.freeze_entry
-          if rec.last_idx == s_idx and fe in active_scope.frozen_lvalues:
-            active_scope.frozen_lvalues.remove(fe)
-        for d_rec in dying_items:
-          d_entry = d_rec.active_entry
-          if (
-            d_rec.last_idx == s_idx
-            and d_entry.freeze_entry in d_entry.scope.frozen_lvalues
-          ):
-            d_entry.scope.frozen_lvalues.remove(d_entry.freeze_entry)
-            if temporarily_unfrozen_out is not None:
-              temporarily_unfrozen_out.append(
-                (d_entry.scope, d_entry.freeze_entry)
-              )
+        self._expire_stmt_nll_freezes(
+          s_idx, active_scope, tracked, dying_items, temporarily_unfrozen_out
+        )
       for s_idx, stmt in enumerate(stmts):
         if isinstance(stmt, GuardStmtNode):
           check_guard_contains_access(self, stmt, stmts[s_idx + 1 :])

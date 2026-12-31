@@ -1,4 +1,5 @@
 {
+  "module_loc": {},
   "function_loc": {
     "sapphire/cli/sapphire.py:_check_file_recursive": 120,
     "sapphire/cli/sapphire.py:_run_dev_watcher": 82,
@@ -52,7 +53,7 @@
     "sapphire/code_gen/transpiler.py:_parse_and_check": 84,
     "sapphire/code_gen/transpiler.py:transpile_file": 141,
     "sapphire/common/diagnostics.py:format_diagnostic": 89,
-    "sapphire/lsp/completion_provider.py:CompletionProvider._get_dot_completions": 233,
+    "sapphire/lsp/completion_provider.py:CompletionProvider._get_dot_completions": 116,
     "sapphire/lsp/definition_provider.py:DefinitionProvider._resolve_member_definition": 84,
     "sapphire/lsp/definition_provider.py:DefinitionProvider.provide_definition": 108,
     "sapphire/lsp/definition_provider.py:_find_decl_in_stmts": 86,
@@ -64,9 +65,7 @@
     "sapphire/parser/ast_walker.py:ScopedASTWalker.walk": 86,
     "sapphire/semantics/arena_deps.py:ArenaDepsMixin._collect_lambda_capture_dep_entries": 130,
     "sapphire/semantics/arena_deps.py:ArenaDepsMixin._collect_lambda_capture_dep_entries.walk": 98,
-    "sapphire/semantics/arena_escape.py:ArenaEscapeMixin._lambda_may_carry_param_arena_ref": 111,
-    "sapphire/semantics/arena_escape.py:ArenaEscapeMixin._lambda_may_carry_param_arena_ref.walk": 88,
-    "sapphire/semantics/arena_escape.py:ArenaEscapeMixin.validate_arena_escape": 225,
+    "sapphire/semantics/arena_escape.py:ArenaEscapeMixin.validate_arena_escape": 109,
     "sapphire/semantics/arena_escape.py:ArenaEscapeMixin.validate_return_escape": 127,
     "sapphire/semantics/arena_types.py:ArenaTypesMixin._reachable_arena_type_keys": 135,
     "sapphire/semantics/arena_types.py:ArenaTypesMixin.type_can_hold_arena_ref": 110,
@@ -79,8 +78,6 @@
     "sapphire/semantics/call_visitor.py:CallVisitorMixin._check_arguments": 127,
     "sapphire/semantics/call_visitor.py:CallVisitorMixin._collect_coroutine_call_borrows": 110,
     "sapphire/semantics/call_visitor.py:CallVisitorMixin.visit_CallNode": 127,
-    "sapphire/semantics/collection_array_checker.py:CollectionArrayMixin._check_array_mutating": 149,
-    "sapphire/semantics/collection_array_checker.py:CollectionArrayMixin.check_array_method_call": 112,
     "sapphire/semantics/collection_checker.py:CollectionChecker.check_map_method_call": 97,
     "sapphire/semantics/collection_checker.py:CollectionChecker.resolve_array_member": 179,
     "sapphire/semantics/collection_checker.py:CollectionChecker.resolve_map_member": 88,
@@ -110,8 +107,6 @@
     "sapphire/semantics/member_access_visitor.py:MemberAccessVisitorMixin._resolve_builtin_receiver_member": 167,
     "sapphire/semantics/member_access_visitor.py:MemberAccessVisitorMixin._resolve_struct_type_member_access": 109,
     "sapphire/semantics/member_access_visitor.py:MemberAccessVisitorMixin.visit_MemberAccessNode": 157,
-    "sapphire/semantics/nll_unwrap_visitor.py:NllUnwrapMixin._register_unwrap_binding_freeze": 160,
-    "sapphire/semantics/nll_unwrap_visitor.py:NllUnwrapMixin._visit_stmts_with_unwrap_nll": 119,
     "sapphire/semantics/ownership_checker.py:OwnershipCheckerMixin._merge_arena_states": 81,
     "sapphire/semantics/stmt_visitor.py:StmtVisitorMixin._update_assignment_target": 121,
     "sapphire/semantics/stmt_visitor.py:StmtVisitorMixin.visit_VarDeclNode": 219,
@@ -120,11 +115,6 @@
     "sapphire/semantics/type_resolver.py:TypeResolverMixin._instantiate_trait_type": 84,
     "tools/vscode-extension/scripts/generate_grammar.py:main": 178
   },
-  "mega_ast_walkers": {
-    "sapphire/code_gen/python_stmt_lifting.py:PythonStmtLiftingMixin._lift_match_expressions": 12,
-    "sapphire/semantics/const_eval.py:is_constant_expression": 12
-  },
-  "module_loc": {},
   "undocumented_complex": [
     "sapphire/cli/sapphire.py:_run_dev_watcher",
     "sapphire/cli/test_runner.py:_report_python_test_results",
@@ -183,8 +173,6 @@
     "sapphire/lsp/hover_provider.py:HoverProvider._classify_hover_node",
     "sapphire/lsp/hover_provider.py:HoverProvider._format_function_hover",
     "sapphire/lsp/signature_provider.py:SignatureProvider.provide_signature_help",
-    "sapphire/semantics/arena_escape.py:ArenaEscapeMixin._lambda_may_carry_param_arena_ref",
-    "sapphire/semantics/arena_escape.py:ArenaEscapeMixin._lambda_may_carry_param_arena_ref.walk",
     "sapphire/semantics/arena_types.py:ArenaTypesMixin._reachable_arena_type_keys",
     "sapphire/semantics/arena_types.py:ArenaTypesMixin.type_can_hold_arena_ref",
     "sapphire/semantics/borrow_checker.py:BorrowChecker._collect_argument_borrows",
@@ -194,7 +182,6 @@
     "sapphire/semantics/call_visitor.py:CallVisitorMixin._check_arguments",
     "sapphire/semantics/call_visitor.py:CallVisitorMixin._collect_coroutine_call_borrows",
     "sapphire/semantics/collection_array_checker.py:CollectionArrayMixin._check_mutating_receiver",
-    "sapphire/semantics/collection_array_checker.py:CollectionArrayMixin.check_array_method_call",
     "sapphire/semantics/collection_checker.py:CollectionChecker.check_map_method_call",
     "sapphire/semantics/const_eval.py:eval_const_number",
     "sapphire/semantics/const_eval.py:is_constant_expression",
@@ -218,8 +205,6 @@
     "sapphire/semantics/lints.py:_scan_subtrees_for_map_access",
     "sapphire/semantics/lints.py:_scan_subtrees_for_map_access._walk",
     "sapphire/semantics/match_visitor.py:MatchVisitorMixin._check_match_arm_body",
-    "sapphire/semantics/nll_unwrap_visitor.py:NllUnwrapMixin._collect_stmt_holder_symbols",
-    "sapphire/semantics/nll_unwrap_visitor.py:NllUnwrapMixin._register_unwrap_binding_freeze",
     "sapphire/semantics/ownership_checker.py:OwnershipCheckerMixin._check_return_ownership_transfer",
     "sapphire/semantics/ownership_checker.py:OwnershipCheckerMixin._merge_arena_states",
     "sapphire/semantics/reentrancy_checker.py:_check_receiver_reentrancy",
@@ -232,5 +217,9 @@
     "sapphire/semantics/types.py:Type.is_explicitly_copyable_type",
     "sapphire/semantics/types.py:is_invariant_compatible",
     "tools/lua_coverage.py:run_lua_coverage"
-  ]
+  ],
+  "mega_ast_walkers": {
+    "sapphire/code_gen/python_stmt_lifting.py:PythonStmtLiftingMixin._lift_match_expressions": 12,
+    "sapphire/semantics/const_eval.py:is_constant_expression": 12
+  }
 }
