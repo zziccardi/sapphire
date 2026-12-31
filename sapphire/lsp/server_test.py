@@ -1346,7 +1346,7 @@ func main() {
     )
 
     doc_uri = "file:///def_test1.sp"
-    doc_text = """func add(x: int, y: int) -> int {
+    doc_text = """func add(x: int, y: int): int {
   return x + y;
 }
 let total: int = add(10, 20);"""

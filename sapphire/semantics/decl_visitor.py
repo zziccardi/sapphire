@@ -990,8 +990,9 @@ class DeclVisitorMixin(_TypeCheckerBase):
           param_moves=param_moves,
         )
 
-        self.visit(node.body)
-        self._check_missing_return(node, self.current_function)
+        if node.body is not None:
+          self.visit(node.body)
+          self._check_missing_return(node, self.current_function)
     finally:
       self.symbol_table.exit_scope()
 
