@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import fields as dataclass_fields
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from sapphire.parser.ast import (
   ArrayLiteralNode,
@@ -37,6 +37,17 @@ from sapphire.parser.ast import (
   WhileNode,
   YieldNode,
 )
+from sapphire.semantics.arena_types import (
+  _SELF_OWNED_SENTINEL,
+  ArenaTypesMixin,
+  LocalArenaDeps,
+  LocalArenaMap,
+  _dedup_dep_entries,
+  _dedup_deps,
+)
+from sapphire.semantics.semantic_context import (
+  TypeCheckerProtocol as _Checker,
+)
 from sapphire.semantics.symbol_table import (
   ArenaDepEntry,
   ArenaDepLike,
@@ -49,18 +60,6 @@ from sapphire.semantics.symbol_table import (
   SymbolTable,
   Type,
   VariableSymbol,
-)
-
-if TYPE_CHECKING:
-  from sapphire.semantics.type_checker import TypeChecker
-
-from sapphire.semantics.arena_types import (
-  _SELF_OWNED_SENTINEL,
-  ArenaTypesMixin,
-  LocalArenaDeps,
-  LocalArenaMap,
-  _dedup_dep_entries,
-  _dedup_deps,
 )
 
 
@@ -234,7 +233,7 @@ class ArenaDepsMixin(ArenaTypesMixin):
 
   @staticmethod
   def record_match_yield_arena_deps(
-    checker: Any, yield_node: YieldNode
+    checker: _Checker, yield_node: YieldNode
   ) -> None:
     """Records arena deps for a `match` arm `YieldNode` while in its active
     scope so downstream checks retain arm-local binding dependencies (SEM-9).
@@ -256,7 +255,7 @@ class ArenaDepsMixin(ArenaTypesMixin):
   def _collect_match_arena_dep_entries(
     symbol_table: SymbolTable,
     node: MatchExprNode,
-    checker: TypeChecker | None,
+    checker: _Checker | None,
     *,
     outer_local_deps: LocalArenaDeps | None = None,
     outer_local_arenas: LocalArenaMap | None = None,
@@ -582,7 +581,9 @@ class ArenaDepsMixin(ArenaTypesMixin):
 
   @staticmethod
   def _collect_clone_init_dep_entries(
-    symbol_table: SymbolTable, stmts: Sequence[ASTNode], checker: Any
+    symbol_table: SymbolTable,
+    stmts: Sequence[ASTNode],
+    checker: _Checker | None,
   ) -> list[ArenaDepEntry]:
     """Collects arena dep entries stored into `self` inside a `clone` block."""
     deps: list[ArenaDepLike] = []
@@ -641,7 +642,7 @@ class ArenaDepsMixin(ArenaTypesMixin):
     *,
     receiver_cannot_rebind: bool,
     symbol_table: SymbolTable,
-    checker: Any,
+    checker: _Checker,
   ) -> bool:
     """Returns True if any captured variable type in a closure can transfer
     an arena ref to *dst_type*.
@@ -659,7 +660,7 @@ class ArenaDepsMixin(ArenaTypesMixin):
 
   @staticmethod
   def collect_arena_dep_entries(
-    symbol_table: SymbolTable, node: Any, checker: Any = None
+    symbol_table: SymbolTable, node: Any, checker: _Checker | None = None
   ) -> list[ArenaDepEntry]:
     """Collects `(arena_name, gen, arena_sym)` dependencies of *node*."""
     if node is None:
@@ -924,7 +925,7 @@ class ArenaDepsMixin(ArenaTypesMixin):
 
   @staticmethod
   def collect_own_arena_entries(
-    symbol_table: SymbolTable, node: Any, checker: Any = None
+    symbol_table: SymbolTable, node: Any, checker: _Checker | None = None
   ) -> list[ArenaDepEntry]:
     """Collects backing host arena entries for the object *node* itself
     (excluding element/field-only arena refs inside stack containers).
@@ -1017,7 +1018,9 @@ class ArenaDepsMixin(ArenaTypesMixin):
 
   @staticmethod
   def collect_arena_deps(
-    symbol_table: SymbolTable, node: Any, checker: Any = None
+    symbol_table: SymbolTable,
+    node: Any,
+    checker: _Checker | None = None,
   ) -> list[tuple[str, int]]:
     """Collects all `(arena_name, generation)` dependencies of *node*."""
     entries = ArenaDepsMixin.collect_arena_dep_entries(

@@ -7,6 +7,8 @@ Sapphire language.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from sapphire.common.diagnostics import (
@@ -32,13 +34,14 @@ from sapphire.semantics.declaration_pass import DeclarationPass
 from sapphire.semantics.expr_visitor import ExprVisitorMixin
 from sapphire.semantics.generics_checker import GenericsChecker
 from sapphire.semantics.ownership_checker import OwnershipCheckerMixin
-from sapphire.semantics.semantic_context import SemanticContext
+from sapphire.semantics.semantic_context import CheckerFrame, SemanticContext
 from sapphire.semantics.stmt_visitor import StmtVisitorMixin
 from sapphire.semantics.struct_layout_pass import StructLayoutPass
 from sapphire.semantics.symbol_table import (
   ArrayType,
   FrozenLvalue,
   FunctionSymbol,
+  FunctionType,
   InferredType,
   MapType,
   NoneType,
@@ -48,10 +51,13 @@ from sapphire.semantics.symbol_table import (
   SharedRefType,
   StructType,
   SymbolTable,
+  TraitType,
   Type,
   VariableSymbol,
 )
 from sapphire.semantics.type_resolver import TypeResolverMixin
+
+_UNSET_SCOPE: Any = object()
 
 
 class TypeChecker(
@@ -79,15 +85,17 @@ class TypeChecker(
     self.source_file_path: str | None = source_file_path
     self.source_content: Any | None = source_content
     self.source_overrides: dict[str, str] | None = source_overrides
-    self.current_function: Any | None = None
+    self.current_function: FunctionType | None = None
     self.current_struct: StructType | None = None
+    self._current_impl_trait: TraitType | None = None
     self.is_in_init: bool = False
     self.is_in_del: bool = False
     self.is_in_clone_init: bool = False
-    self.initialized_fields: set = set()
+    self.is_in_lambda: bool = False
+    self.initialized_fields: set[str] = set()
     self._allow_uninit_self_receiver: bool = False
     self.expected_type: Type | None = None
-    self.current_function_scope = None
+    self.current_function_scope: Any = None
     self._match_stack: list[list[Type]] = []
     self.loop_depth: int = 0
     self.moved_symbols: set[VariableSymbol] = set()
@@ -121,6 +129,10 @@ class TypeChecker(
     self._reported_lsp_import_sites: set[tuple[str, int, int]] = set()
     self._reported_recursive_struct_cycles: set[frozenset[str]] = set()
     self.program: ProgramNode | None = None
+    self.func_direct_globals: dict[str, set[str]] = {}
+    self.func_direct_global_writes: dict[str, set[str]] = {}
+    self.func_direct_calls: dict[str, set[str]] = {}
+    self.func_has_dynamic: set[str] = set()
     self.func_transitive_globals: dict[str, set[str]] = {}
     self.func_transitive_global_writes: dict[str, set[str]] = {}
     self.func_global_access_nodes: dict[tuple[str, str], ASTNode] = {}
@@ -128,13 +140,80 @@ class TypeChecker(
     self._mutating_method_names: set[str] = set()
     self.func_transitive_dynamic: set[str] = set()
     self.module_var_globals: set[str] = set()
+    self.exported_symbols: set[str] = set()
     self.exported_var_globals: set[str] = set()
+    self._module_var_struct_types: dict[str, str] = {}
+    self._trait_instantiations: dict[tuple[Any, ...], TraitType] = {}
     self._method_self_field_accesses: dict[Any, Any] = {}
     self._pending_guard_unwrap_freezes: list[Any] | None = None
     self._active_unwrap_freezes: list[Any] = []
     self._current_nll_stmt: ASTNode | None = None
     self._imported_module_sessions: dict[str, tuple[Any, str, Any]] = {}
     self.lsp_errors: list[dict[str, Any]] | None = None
+
+  @contextmanager
+  def scoped_checker_frame(
+    self,
+    *,
+    root_scope: Any = _UNSET_SCOPE,
+    preserve_struct: bool = False,
+    preserve_moved: bool = False,
+    preserve_frozen: bool = False,
+    preserve_is_in_del: bool = False,
+    is_in_lambda: bool = False,
+  ) -> Iterator[None]:
+    """Atomically isolates and restores transient function/method/lambda state.
+
+    Every transient attribute snapshotted by `CheckerFrame` is reset for the
+    duration of the nested body (unless explicitly preserved by a flag) and
+    unconditionally restored in `finally`, preventing loop stacks, NLL unwrap
+    freezes, or constructor flags from leaking across nested bodies or
+    on-demand generic monomorphization.
+    """
+    saved = CheckerFrame.capture(self)
+    restore_scope = root_scope is not _UNSET_SCOPE
+    if restore_scope:
+      self.symbol_table.current_scope = root_scope
+    self.current_function = None
+    if not preserve_struct:
+      self.current_struct = None
+    self.is_in_init = False
+    if not preserve_is_in_del:
+      self.is_in_del = False
+    self.is_in_clone_init = False
+    self.is_in_lambda = is_in_lambda
+    self.initialized_fields = set()
+    self._allow_uninit_self_receiver = False
+    self.expected_type = None
+    self.current_function_scope = (
+      None if restore_scope else self.symbol_table.current_scope
+    )
+    self._match_stack = []
+    self.loop_depth = 0
+    if not preserve_moved:
+      self._restore_moved_symbols(set())
+      self.uninitialized_symbols = set()
+    self._branch_depth = 0
+    self._init_assigned_arena_fields = set()
+    self._init_used_arena_fields = set()
+    if not preserve_frozen:
+      self._temporary_frozen_lvalues = []
+    self._rhs_last_use_assign_node = None
+    self._loop_context_stack = []
+    self._loop_break_moved_stack = []
+    self._loop_arena_context_stack = []
+    self._loop_break_arena_snaps_stack = []
+    self._pending_guard_unwrap_freezes = None
+    self._active_unwrap_freezes = []
+    self._current_nll_stmt = None
+    try:
+      yield
+    finally:
+      saved.restore(
+        self,
+        restore_scope=restore_scope,
+        restore_moved=not preserve_moved,
+      )
 
   @property
   def temporary_frozen_lvalues(self) -> list[FrozenLvalue]:

@@ -23,7 +23,6 @@ from sapphire.semantics.arena_deps import ArenaDepsMixin
 from sapphire.semantics.arena_types import (
   _SELF_OWNED_SENTINEL,
   _dedup_dep_entries,
-  _dedup_deps,
 )
 from sapphire.semantics.symbol_table import (
   ArenaDepEntry,
@@ -228,9 +227,7 @@ class ArenaHelpersMixin(ArenaDepsMixin):
     replace: bool,
     own_entries: Sequence[ArenaDepLike] | None = None,
   ) -> None:
-    """Updates `target_sym` arena dep entries, legacy records, and own
-    entries.
-    """
+    """Updates `target_sym` arena dep entries and own entries."""
     if replace:
       target_sym.arena_dep_entries = _dedup_dep_entries(list(entries))
     else:
@@ -238,14 +235,6 @@ class ArenaHelpersMixin(ArenaDepsMixin):
       target_sym.arena_dep_entries = _dedup_dep_entries(
         existing + list(entries)
       )
-    target_sym.arena_dep_records = _dedup_deps(
-      [(n, g) for n, g, _ in target_sym.arena_dep_entries]
-    )
-    target_sym.arena_dependency = (
-      target_sym.arena_dep_records[0][0]
-      if target_sym.arena_dep_records
-      else None
-    )
     if own_entries is not None:
       if replace:
         target_sym.own_arena_entries = _dedup_dep_entries(list(own_entries))

@@ -893,3 +893,83 @@ class TestCanonicalTypeKeysAndMangling(unittest.TestCase):
     err_p = str(ctx_proto.exception)
     self.assertIn("E_INVALID_PROTO", err_p)
     self.assertIn("__copy__", err_p)
+
+  def test_monomorphization_inside_loop_and_unwrap_isolates_checker_frame(
+    self,
+  ) -> None:
+    """Verifies generic instantiation inside a loop or `if let` never leaks
+    `_loop_*_stack` or `_active_unwrap_freezes` across frames.
+    """
+    from sapphire.common.errors import SemanticError
+    from sapphire.semantics.type_checker import TypeChecker
+    from testing.test_utils import parse_source
+
+    src = """
+    struct Box<T> {
+      var val: T;
+    }
+
+    func identity_with_loop<T>(x: T): T {
+      var i = 0;
+      while i < 1 {
+        i = i + 1;
+        break;
+      }
+      let opt: int? = 1;
+      if let v ?= opt {
+        let _ = v;
+      }
+      return x;
+    }
+
+    func main(): int {
+      var opt_num: int? = 10;
+      var total = 0;
+      var outer_i = 0;
+      while outer_i < 2 {
+        outer_i = outer_i + 1;
+        if let n ?= opt_num {
+          let b = Box<int> { val = identity_with_loop(n) };
+          total = total + b.val;
+          // `opt_num` must still be frozen here while `n` is still live below!
+          let _ = n;
+        }
+        // After `if let`, `opt_num` is unfrozen and mutable again.
+        opt_num = 20;
+      }
+      return total;
+    }
+    """
+    checker = TypeChecker(source_content=src)
+    checker.check(parse_source(src))
+    self.assertEqual(checker.errors, [])
+    self.assertEqual(checker._loop_context_stack, [])
+    self.assertEqual(checker._loop_break_moved_stack, [])
+    self.assertEqual(checker._active_unwrap_freezes, [])
+
+    # Also verify that monomorphization inside `if let` does NOT prematurely
+    # unfreeze an outer unwrap binding still live after the generic call.
+    src_still_frozen = """
+    struct Item { var x: int; }
+    func touch<T>(v: T): T {
+      let inner_opt: int? = 1;
+      if let k ?= inner_opt {
+        let _ = k;
+        return v;
+      }
+      return v;
+    }
+    func main() {
+      var opt_item: Item? = Item { x = 1 };
+      if let it ?= opt_item {
+        let _ = touch(it.x);
+        opt_item = none;
+        let _ = it.x;
+      }
+    }
+    """
+    with self.assertRaises(SemanticError) as ctx_frozen:
+      TypeChecker(source_content=src_still_frozen).check(
+        parse_source(src_still_frozen)
+      )
+    self.assertIn("opt_item", str(ctx_frozen.exception))

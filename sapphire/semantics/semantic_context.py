@@ -6,6 +6,7 @@ analysis passes, code generators, and LSP tooling.
 """
 
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Any, Protocol
 
 from sapphire.common.diagnostics import Diagnostic
@@ -26,7 +27,50 @@ from sapphire.parser.ast import (
   StructInitializerNode,
   VarDeclNode,
 )
-from sapphire.semantics.symbol_table import SymbolTable, Type
+from sapphire.semantics.symbol_table import (
+  FrozenLvalue,
+  FunctionType,
+  StructType,
+  SymbolTable,
+  Type,
+  VariableSymbol,
+)
+
+
+class MemberKind(StrEnum):
+  """Discriminated dispatch kind for a resolved `MemberAccessNode`."""
+
+  NONE = ""
+  INSTANCE_METHOD = "instance_method"
+  STATIC_METHOD = "static_method"
+  ARRAY_METHOD = "array_method"
+  MAP_METHOD = "map_method"
+  COROUTINE_METHOD = "coroutine_method"
+  STRING_FROM = "string_from"
+  STRING_METHOD = "string_method"
+  ENUM_FROM = "enum_from"
+  SHARED_REF_SHARE = "shared_ref_share"
+  SHARED_REF_DOWNGRADE = "shared_ref_downgrade"
+  WEAK_REF_UPGRADE = "weak_ref_upgrade"
+  OPTIONAL_EXTRACT = "optional_extract"
+  QUALIFIED_ANCESTOR_CALL = "qualified_ancestor_call"
+
+
+_INSTANCE_DISPATCH_KINDS = frozenset(
+  {
+    MemberKind.INSTANCE_METHOD,
+    MemberKind.SHARED_REF_SHARE,
+    MemberKind.SHARED_REF_DOWNGRADE,
+    MemberKind.WEAK_REF_UPGRADE,
+    MemberKind.OPTIONAL_EXTRACT,
+  }
+)
+_STATIC_DISPATCH_KINDS = frozenset(
+  {
+    MemberKind.STATIC_METHOD,
+    MemberKind.QUALIFIED_ANCESTOR_CALL,
+  }
+)
 
 
 @dataclass(slots=True)
@@ -51,35 +95,283 @@ class CallResolution:
 
 @dataclass(slots=True)
 class MemberResolution:
-  """Resolved dispatch metadata for a MemberAccessNode."""
+  """Resolved dispatch metadata for a MemberAccessNode.
 
+  Uses a single `MemberKind` discriminant instead of 13 flat mutually-exclusive
+  booleans, while preserving boolean property accessors for callers.
+  """
+
+  kind: MemberKind = MemberKind.NONE
   is_call: bool = False
-  is_instance_method: bool = False
-  is_static_method: bool = False
   is_auto_deref: bool = False
-  is_array_method: bool = False
   array_method: str | None = None
   array_receiver_type: Type | None = None
-  is_map_method: bool = False
   map_method: str | None = None
   map_receiver_type: Type | None = None
-  is_coroutine_method: bool = False
   coroutine_method: str | None = None
   coroutine_receiver_type: Type | None = None
-  is_string_from: bool = False
-  is_string_method: bool = False
-  is_enum_from: bool = False
   enum_type: Type | None = None
-  is_shared_ref_share: bool = False
-  is_shared_ref_downgrade: bool = False
-  is_weak_ref_upgrade: bool = False
-  is_optional_extract: bool = False
-  is_qualified_ancestor_call: bool = False
   qualified_ancestor_type: Type | None = None
   qualified_ancestor_method: Any | None = None
   has_diagnosed_module_import: bool = False
   diagnosed_module_type: Type | None = None
   target_name: str | None = None
+
+  @property
+  def is_instance_method(self) -> bool:
+    return self.kind in _INSTANCE_DISPATCH_KINDS
+
+  @is_instance_method.setter
+  def is_instance_method(self, value: bool) -> None:
+    if value:
+      if self.kind not in _INSTANCE_DISPATCH_KINDS:
+        self.kind = MemberKind.INSTANCE_METHOD
+    elif self.kind == MemberKind.INSTANCE_METHOD:
+      self.kind = MemberKind.NONE
+
+  @property
+  def is_static_method(self) -> bool:
+    return self.kind in _STATIC_DISPATCH_KINDS
+
+  @is_static_method.setter
+  def is_static_method(self, value: bool) -> None:
+    if value:
+      if self.kind not in _STATIC_DISPATCH_KINDS:
+        self.kind = MemberKind.STATIC_METHOD
+    elif self.kind == MemberKind.STATIC_METHOD:
+      self.kind = MemberKind.NONE
+
+  @property
+  def is_array_method(self) -> bool:
+    return self.kind == MemberKind.ARRAY_METHOD
+
+  @is_array_method.setter
+  def is_array_method(self, value: bool) -> None:
+    if value:
+      self.kind = MemberKind.ARRAY_METHOD
+    elif self.kind == MemberKind.ARRAY_METHOD:
+      self.kind = MemberKind.NONE
+
+  @property
+  def is_map_method(self) -> bool:
+    return self.kind == MemberKind.MAP_METHOD
+
+  @is_map_method.setter
+  def is_map_method(self, value: bool) -> None:
+    if value:
+      self.kind = MemberKind.MAP_METHOD
+    elif self.kind == MemberKind.MAP_METHOD:
+      self.kind = MemberKind.NONE
+
+  @property
+  def is_coroutine_method(self) -> bool:
+    return self.kind == MemberKind.COROUTINE_METHOD
+
+  @is_coroutine_method.setter
+  def is_coroutine_method(self, value: bool) -> None:
+    if value:
+      self.kind = MemberKind.COROUTINE_METHOD
+    elif self.kind == MemberKind.COROUTINE_METHOD:
+      self.kind = MemberKind.NONE
+
+  @property
+  def is_string_from(self) -> bool:
+    return self.kind == MemberKind.STRING_FROM
+
+  @is_string_from.setter
+  def is_string_from(self, value: bool) -> None:
+    if value:
+      self.kind = MemberKind.STRING_FROM
+    elif self.kind == MemberKind.STRING_FROM:
+      self.kind = MemberKind.NONE
+
+  @property
+  def is_string_method(self) -> bool:
+    return self.kind == MemberKind.STRING_METHOD
+
+  @is_string_method.setter
+  def is_string_method(self, value: bool) -> None:
+    if value:
+      self.kind = MemberKind.STRING_METHOD
+    elif self.kind == MemberKind.STRING_METHOD:
+      self.kind = MemberKind.NONE
+
+  @property
+  def is_enum_from(self) -> bool:
+    return self.kind == MemberKind.ENUM_FROM
+
+  @is_enum_from.setter
+  def is_enum_from(self, value: bool) -> None:
+    if value:
+      self.kind = MemberKind.ENUM_FROM
+    elif self.kind == MemberKind.ENUM_FROM:
+      self.kind = MemberKind.NONE
+
+  @property
+  def is_shared_ref_share(self) -> bool:
+    return self.kind == MemberKind.SHARED_REF_SHARE
+
+  @is_shared_ref_share.setter
+  def is_shared_ref_share(self, value: bool) -> None:
+    if value:
+      self.kind = MemberKind.SHARED_REF_SHARE
+    elif self.kind == MemberKind.SHARED_REF_SHARE:
+      self.kind = MemberKind.NONE
+
+  @property
+  def is_shared_ref_downgrade(self) -> bool:
+    return self.kind == MemberKind.SHARED_REF_DOWNGRADE
+
+  @is_shared_ref_downgrade.setter
+  def is_shared_ref_downgrade(self, value: bool) -> None:
+    if value:
+      self.kind = MemberKind.SHARED_REF_DOWNGRADE
+    elif self.kind == MemberKind.SHARED_REF_DOWNGRADE:
+      self.kind = MemberKind.NONE
+
+  @property
+  def is_weak_ref_upgrade(self) -> bool:
+    return self.kind == MemberKind.WEAK_REF_UPGRADE
+
+  @is_weak_ref_upgrade.setter
+  def is_weak_ref_upgrade(self, value: bool) -> None:
+    if value:
+      self.kind = MemberKind.WEAK_REF_UPGRADE
+    elif self.kind == MemberKind.WEAK_REF_UPGRADE:
+      self.kind = MemberKind.NONE
+
+  @property
+  def is_optional_extract(self) -> bool:
+    return self.kind == MemberKind.OPTIONAL_EXTRACT
+
+  @is_optional_extract.setter
+  def is_optional_extract(self, value: bool) -> None:
+    if value:
+      self.kind = MemberKind.OPTIONAL_EXTRACT
+    elif self.kind == MemberKind.OPTIONAL_EXTRACT:
+      self.kind = MemberKind.NONE
+
+  @property
+  def is_qualified_ancestor_call(self) -> bool:
+    return self.kind == MemberKind.QUALIFIED_ANCESTOR_CALL
+
+  @is_qualified_ancestor_call.setter
+  def is_qualified_ancestor_call(self, value: bool) -> None:
+    if value:
+      self.kind = MemberKind.QUALIFIED_ANCESTOR_CALL
+    elif self.kind == MemberKind.QUALIFIED_ANCESTOR_CALL:
+      self.kind = MemberKind.NONE
+
+
+@dataclass(slots=True)
+class CheckerFrame:
+  """Snapshot of transient per-function/method/lambda/monomorphization state.
+
+  Captured and restored atomically by `TypeChecker.scoped_checker_frame` so
+  nested function checking, lambda checking, and generic monomorphization can
+  never silently leak loop stacks, NLL freezes, or constructor flags.
+  """
+
+  scope: Any
+  current_function: FunctionType | None
+  current_struct: StructType | None
+  is_in_init: bool
+  is_in_del: bool
+  is_in_clone_init: bool
+  is_in_lambda: bool
+  initialized_fields: set[str]
+  allow_uninit_self_receiver: bool
+  expected_type: Type | None
+  current_function_scope: Any
+  match_stack: list[list[Type]]
+  loop_depth: int
+  moved_symbols: set[VariableSymbol]
+  uninitialized_symbols: set[VariableSymbol]
+  branch_depth: int
+  init_assigned_arena_fields: set[str]
+  init_used_arena_fields: set[str]
+  temporary_frozen_lvalues: list[FrozenLvalue]
+  rhs_last_use_assign_node: ASTNode | None
+  loop_context_stack: list[tuple[set[VariableSymbol], Any]]
+  loop_break_moved_stack: list[set[VariableSymbol]]
+  loop_arena_context_stack: list[
+    tuple[dict[VariableSymbol, Any], Any, list[ASTNode | None]]
+  ]
+  loop_break_arena_snaps_stack: list[list[dict[VariableSymbol, Any]]]
+  pending_guard_unwrap_freezes: list[Any] | None
+  active_unwrap_freezes: list[Any]
+  current_nll_stmt: ASTNode | None
+
+  @classmethod
+  def capture(cls, checker: Any) -> "CheckerFrame":
+    """Captures the current transient checker frame from *checker*."""
+    return cls(
+      scope=checker.symbol_table.current_scope,
+      current_function=checker.current_function,
+      current_struct=checker.current_struct,
+      is_in_init=checker.is_in_init,
+      is_in_del=checker.is_in_del,
+      is_in_clone_init=checker.is_in_clone_init,
+      is_in_lambda=checker.is_in_lambda,
+      initialized_fields=checker.initialized_fields,
+      allow_uninit_self_receiver=checker._allow_uninit_self_receiver,
+      expected_type=checker.expected_type,
+      current_function_scope=checker.current_function_scope,
+      match_stack=checker._match_stack,
+      loop_depth=checker.loop_depth,
+      moved_symbols=set(checker.moved_symbols),
+      uninitialized_symbols=set(checker.uninitialized_symbols),
+      branch_depth=checker._branch_depth,
+      init_assigned_arena_fields=checker._init_assigned_arena_fields,
+      init_used_arena_fields=checker._init_used_arena_fields,
+      temporary_frozen_lvalues=list(checker._temporary_frozen_lvalues),
+      rhs_last_use_assign_node=checker._rhs_last_use_assign_node,
+      loop_context_stack=checker._loop_context_stack,
+      loop_break_moved_stack=checker._loop_break_moved_stack,
+      loop_arena_context_stack=checker._loop_arena_context_stack,
+      loop_break_arena_snaps_stack=checker._loop_break_arena_snaps_stack,
+      pending_guard_unwrap_freezes=checker._pending_guard_unwrap_freezes,
+      active_unwrap_freezes=checker._active_unwrap_freezes,
+      current_nll_stmt=checker._current_nll_stmt,
+    )
+
+  def restore(
+    self,
+    checker: Any,
+    *,
+    restore_scope: bool = False,
+    restore_moved: bool = True,
+  ) -> None:
+    """Restores all captured transient frame fields onto *checker*."""
+    if restore_scope:
+      checker.symbol_table.current_scope = self.scope
+    checker.current_function = self.current_function
+    checker.current_struct = self.current_struct
+    checker.is_in_init = self.is_in_init
+    checker.is_in_del = self.is_in_del
+    checker.is_in_clone_init = self.is_in_clone_init
+    checker.is_in_lambda = self.is_in_lambda
+    checker.initialized_fields = self.initialized_fields
+    checker._allow_uninit_self_receiver = self.allow_uninit_self_receiver
+    checker.expected_type = self.expected_type
+    checker.current_function_scope = self.current_function_scope
+    checker._match_stack = self.match_stack
+    checker.loop_depth = self.loop_depth
+    if restore_moved:
+      checker._restore_moved_symbols(self.moved_symbols)
+      checker.uninitialized_symbols = self.uninitialized_symbols
+    checker._branch_depth = self.branch_depth
+    checker._init_assigned_arena_fields = self.init_assigned_arena_fields
+    checker._init_used_arena_fields = self.init_used_arena_fields
+    checker._temporary_frozen_lvalues = self.temporary_frozen_lvalues
+    checker._rhs_last_use_assign_node = self.rhs_last_use_assign_node
+    checker._loop_context_stack = self.loop_context_stack
+    checker._loop_break_moved_stack = self.loop_break_moved_stack
+    checker._loop_arena_context_stack = self.loop_arena_context_stack
+    checker._loop_break_arena_snaps_stack = self.loop_break_arena_snaps_stack
+    checker._pending_guard_unwrap_freezes = self.pending_guard_unwrap_freezes
+    checker._active_unwrap_freezes = self.active_unwrap_freezes
+    checker._current_nll_stmt = self.current_nll_stmt
 
 
 @dataclass(slots=True)
@@ -152,15 +444,25 @@ class TypeCheckerProtocol(Protocol):
   context: "SemanticContext"
   node_types: dict[ASTNode, Type]
   expected_type: Type | None
+  current_function: FunctionType | None
+  current_function_scope: Any
+  current_struct: StructType | None
   source_file_path: str | None
+  source_content: Any | None
+  source_overrides: dict[str, str] | None
   errors: list[str]
   warnings: list[str]
-  temporary_frozen_lvalues: list[Any]
+  diagnostics: list[Diagnostic]
+  lsp_errors: list[dict[str, Any]] | None
+  temporary_frozen_lvalues: list[FrozenLvalue]
 
   def error(
     self, message: str, node: ASTNode | None = None, **kwargs: Any
   ) -> None: ...
-  def visit(self, node: ASTNode) -> Any: ...
+  def warning(
+    self, message: str, node: ASTNode | None = None, **kwargs: Any
+  ) -> None: ...
+  def visit(self, node: ASTNode | None) -> Any: ...
   def has_shared_ref_base(self, node: ASTNode) -> bool: ...
   def canonicalize_lvalue_path(
     self, root: str, path: list[str]

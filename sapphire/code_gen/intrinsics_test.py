@@ -27,12 +27,15 @@ class TestIntrinsicRegistry(unittest.TestCase):
     self.assertFalse(IntrinsicRegistry.try_emit("lua", mock_transpiler, custom_call))
 
   def test_string_size_dispatch(self):
-    from sapphire.semantics.semantic_context import MemberResolution
+    from sapphire.semantics.semantic_context import (
+      MemberKind,
+      MemberResolution,
+    )
 
     mock_transpiler = MagicMock()
     member = MemberAccessNode(IdentifierNode("str_var"), "size", False)
     mock_transpiler.get_member_resolution.return_value = MemberResolution(
-        is_string_method=True
+      kind=MemberKind.STRING_METHOD
     )
     call = CallNode(callee=member, arguments=[])
 
@@ -42,7 +45,7 @@ class TestIntrinsicRegistry(unittest.TestCase):
 
     mock_transpiler.reset_mock()
     mock_transpiler.get_member_resolution.return_value = MemberResolution(
-        is_string_method=True
+      kind=MemberKind.STRING_METHOD
     )
     handled_lua = IntrinsicRegistry.try_emit("lua", mock_transpiler, call)
     self.assertTrue(handled_lua)

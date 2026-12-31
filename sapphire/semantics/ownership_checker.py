@@ -21,7 +21,6 @@ from sapphire.semantics.arena_checker import ArenaChecker
 from sapphire.semantics.symbol_table import (
   CoroutineType,
   EnumType,
-  FunctionSymbol,
   ModuleSymbol,
   StructType,
   TraitType,
@@ -414,12 +413,8 @@ class OwnershipCheckerMixin(_TypeCheckerBase):
     )
     if freeze_reason is not None:
       return f"frozen variable ({freeze_reason})"
-    if (
-      isinstance(self.current_function, FunctionSymbol)
-      and self.current_function.name == "<lambda>"
-      and not ArenaChecker.is_descendant_scope(
-        sym.scope_defined, self.current_function_scope
-      )
+    if self.is_in_lambda and not ArenaChecker.is_descendant_scope(
+      sym.scope_defined, self.current_function_scope
     ):
       return "captured outer variable"
     if sym.loop_depth != self.loop_depth:
@@ -444,12 +439,8 @@ class OwnershipCheckerMixin(_TypeCheckerBase):
       is not None
     ):
       return False
-    if (
-      isinstance(self.current_function, FunctionSymbol)
-      and self.current_function.name == "<lambda>"
-      and not ArenaChecker.is_descendant_scope(
-        sym.scope_defined, self.current_function_scope
-      )
+    if self.is_in_lambda and not ArenaChecker.is_descendant_scope(
+      sym.scope_defined, self.current_function_scope
     ):
       return False
     if sym.loop_depth != self.loop_depth:

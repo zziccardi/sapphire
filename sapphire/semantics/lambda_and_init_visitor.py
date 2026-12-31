@@ -41,7 +41,6 @@ from sapphire.semantics.symbol_table import (
   ArrayType,
   EnumType,
   ErrorType,
-  FunctionSymbol,
   FunctionType,
   InferredType,
   MapType,
@@ -426,13 +425,6 @@ class LambdaAndInitMixin(_TypeCheckerBase):
       node, expected_func, explicit_cap_types
     )
 
-    old_func = self.current_function
-    old_func_scope = self.current_function_scope
-    old_expected = self.expected_type
-    old_is_in_init = self.is_in_init
-    old_is_in_clone_init = self.is_in_clone_init
-    old_loop_depth = self.loop_depth
-    old_match_stack = self._match_stack
     declared_ret = (
       self._resolve_type_node(node.return_type) if node.return_type else None
     )
@@ -450,11 +442,16 @@ class LambdaAndInitMixin(_TypeCheckerBase):
       ):
         expected_ret = cand_ret
 
-    lambda_sym = FunctionSymbol("<lambda>", None)
-    if isinstance(expected_ret, MultiReturnType):
-      lambda_sym.return_types = list(expected_ret.types)
-    else:
-      lambda_sym.return_types = [expected_ret] if expected_ret else []
+    lambda_ret_types = (
+      list(expected_ret.types)
+      if isinstance(expected_ret, MultiReturnType)
+      else ([expected_ret] if expected_ret else [])
+    )
+    lambda_fn_type = FunctionType(
+      param_types,
+      lambda_ret_types,
+      param_names=[p.name for p in node.parameters],
+    )
     if isinstance(node.body, BlockNode) and not node.body.statements:
       ret_exp = declared_ret or expected_ret
       if isinstance(ret_exp, OptionalType):
@@ -468,17 +465,17 @@ class LambdaAndInitMixin(_TypeCheckerBase):
         empty_map.length = node.body.length
         node.body = empty_map
 
-    self.current_function = lambda_sym
-    self.current_function_scope = self.symbol_table.current_scope
-    self.expected_type = (
-      None if isinstance(node.body, BlockNode) else expected_ret
-    )
-    self.is_in_init = False
-    self.is_in_clone_init = False
-    self.loop_depth = 0
-    self._match_stack = []
-
-    try:
+    with self.scoped_checker_frame(
+      preserve_struct=True,
+      preserve_moved=True,
+      preserve_frozen=True,
+      preserve_is_in_del=True,
+      is_in_lambda=True,
+    ):
+      self.current_function = lambda_fn_type
+      self.expected_type = (
+        None if isinstance(node.body, BlockNode) else expected_ret
+      )
       body_type = self.visit(node.body)
       if isinstance(node.body, BlockNode):
         check_ret = declared_ret or expected_ret
@@ -533,14 +530,6 @@ class LambdaAndInitMixin(_TypeCheckerBase):
           lambda msg, n: self.error(msg, node=n),
           checker=self,
         )
-    finally:
-      self.expected_type = old_expected
-      self.current_function = old_func
-      self.current_function_scope = old_func_scope
-      self.is_in_init = old_is_in_init
-      self.is_in_clone_init = old_is_in_clone_init
-      self.loop_depth = old_loop_depth
-      self._match_stack = old_match_stack
 
     # Diagnose any lambda parameters that remained unconstrained.
     resolved_param_types: list[Type] = []

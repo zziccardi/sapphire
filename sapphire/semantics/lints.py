@@ -1,6 +1,7 @@
 """Semantic lint checks for Sapphire."""
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from sapphire.common.error_codes import WarningCode
@@ -29,6 +30,7 @@ from sapphire.parser.ast import (
   VarDeclNode,
 )
 from sapphire.semantics.borrow_checker import BorrowChecker
+from sapphire.semantics.semantic_context import TypeCheckerProtocol
 from sapphire.semantics.symbol_table import (
   ArrayType,
   CoroutineType,
@@ -175,20 +177,28 @@ def _is_rooted_at_matching_index(
   return False
 
 
+@dataclass(slots=True)
+class _MapAccessScanState:
+  """Mutable accumulator for `_scan_subtrees_for_map_access`."""
+
+  has_access: bool = False
+  has_in_place_mutation: bool = False
+  has_direct_overwrite: bool = False
+  has_recv_mutation: bool = False
+
+
 def _scan_subtrees_for_map_access(
-  checker: Any, roots: list[ASTNode], recv: ASTNode, key: ASTNode
+  checker: TypeCheckerProtocol,
+  roots: list[ASTNode],
+  recv: ASTNode,
+  key: ASTNode,
 ) -> tuple[bool, bool, bool, bool]:
   """Scans AST subtrees for matching map accesses and conflicting mutations.
 
   Returns `(has_access, has_in_place_mutation, has_direct_overwrite,
   has_recv_mutation)`.
   """
-  state = {
-    "has_access": False,
-    "has_in_place_mutation": False,
-    "has_direct_overwrite": False,
-    "has_recv_mutation": False,
-  }
+  state = _MapAccessScanState()
 
   def _walk(node: Any, in_assign_target: bool = False) -> None:
     if node is None:
@@ -205,19 +215,19 @@ def _scan_subtrees_for_map_access(
     if isinstance(node, AssignmentNode):
       for tgt in node.targets:
         if _exprs_equal(tgt, recv) or _exprs_equal(tgt, key):
-          state["has_recv_mutation"] = True
+          state.has_recv_mutation = True
         elif isinstance(tgt, IndexExprNode) and _exprs_equal(tgt.array, recv):
           if _exprs_equal(tgt.index, key):
             if node.op == "=":
-              state["has_direct_overwrite"] = True
+              state.has_direct_overwrite = True
             else:
-              state["has_access"] = True
-              state["has_in_place_mutation"] = True
+              state.has_access = True
+              state.has_in_place_mutation = True
           else:
-            state["has_recv_mutation"] = True
+            state.has_recv_mutation = True
         elif _is_rooted_at_matching_index(tgt, recv, key):
-          state["has_access"] = True
-          state["has_in_place_mutation"] = True
+          state.has_access = True
+          state.has_in_place_mutation = True
         _walk(tgt, in_assign_target=True)
       for expr in node.exprs:
         _walk(expr, in_assign_target=False)
@@ -226,10 +236,10 @@ def _scan_subtrees_for_map_access(
     if isinstance(node, IndexExprNode):
       if _exprs_equal(node.array, recv) and _exprs_equal(node.index, key):
         if not in_assign_target:
-          state["has_access"] = True
+          state.has_access = True
         return
     elif _is_matching_map_get(node, recv, key):
-      state["has_access"] = True
+      state.has_access = True
       return
     elif isinstance(node, CallNode):
       ctx = getattr(checker, "context", None)
@@ -238,19 +248,19 @@ def _scan_subtrees_for_map_access(
         for arg_idx, arg in enumerate(node.arguments):
           if arg_idx in call_res.var_param_slots:
             if _exprs_equal(arg.expr, recv) or _exprs_equal(arg.expr, key):
-              state["has_recv_mutation"] = True
+              state.has_recv_mutation = True
             elif _is_rooted_at_matching_index(arg.expr, recv, key):
-              state["has_access"] = True
-              state["has_in_place_mutation"] = True
+              state.has_access = True
+              state.has_in_place_mutation = True
       if isinstance(node.callee, MemberAccessNode):
         callee_recv = node.callee.receiver
         if (
           _exprs_equal(callee_recv, recv)
           and node.callee.member in _STRUCTURAL_MAP_MUTATIONS
         ):
-          state["has_recv_mutation"] = True
+          state.has_recv_mutation = True
         elif _is_rooted_at_matching_index(callee_recv, recv, key):
-          state["has_access"] = True
+          state.has_access = True
           recv_t = checker.node_types.get(callee_recv)
           if isinstance(recv_t, OptionalType):
             recv_t = recv_t.base_type
@@ -270,7 +280,7 @@ def _scan_subtrees_for_map_access(
             ):
               is_mut_method = True
           if is_mut_method:
-            state["has_in_place_mutation"] = True
+            state.has_in_place_mutation = True
 
     for attr_name, value in node.iter_fields():
       if attr_name.startswith("_"):
@@ -280,14 +290,14 @@ def _scan_subtrees_for_map_access(
 
   _walk(roots)
   return (
-    state["has_access"],
-    state["has_in_place_mutation"],
-    state["has_direct_overwrite"],
-    state["has_recv_mutation"],
+    state.has_access,
+    state.has_in_place_mutation,
+    state.has_direct_overwrite,
+    state.has_recv_mutation,
   )
 
 
-def _is_mutable_lvalue(checker: Any, recv: ASTNode) -> bool:
+def _is_mutable_lvalue(checker: TypeCheckerProtocol, recv: ASTNode) -> bool:
   res = BorrowChecker.get_lvalue_path(checker.symbol_table, recv)
   if not res:
     return False
@@ -298,7 +308,7 @@ def _is_mutable_lvalue(checker: Any, recv: ASTNode) -> bool:
 
 
 def _maybe_warn_contains_access(
-  checker: Any,
+  checker: TypeCheckerProtocol,
   call_node: CallNode,
   recv: ASTNode,
   key_expr: ASTNode,
@@ -324,7 +334,9 @@ def _maybe_warn_contains_access(
   )
 
 
-def check_if_contains_access(checker: Any, node: IfNode) -> None:
+def check_if_contains_access(
+  checker: TypeCheckerProtocol, node: IfNode
+) -> None:
   """Warns on `if map.contains(k)` followed by `map[k]` / `map.get(k)`."""
   if not node.condition or not node.then_block:
     return
@@ -339,7 +351,9 @@ def check_if_contains_access(checker: Any, node: IfNode) -> None:
 
 
 def check_guard_contains_access(
-  checker: Any, guard_node: GuardStmtNode, remaining_stmts: Sequence[ASTNode]
+  checker: TypeCheckerProtocol,
+  guard_node: GuardStmtNode,
+  remaining_stmts: Sequence[ASTNode],
 ) -> None:
   """Warns on `guard map.contains(k)` followed by `map[k]` / `map.get(k)`."""
   if not remaining_stmts:
@@ -359,7 +373,7 @@ def check_guard_contains_access(
 
 
 def check_discarded_optional(
-  checker: Any, stmt_node: ASTNode, expr_type: Any
+  checker: TypeCheckerProtocol, stmt_node: ASTNode, expr_type: Any
 ) -> None:
   """Warns when an expression statement discards an optional (`T?`) result."""
   if not isinstance(expr_type, OptionalType):
@@ -428,7 +442,7 @@ def _subtree_references_root(node: Any, root_name: str) -> bool:
 
 
 def _extract_map_get_call(
-  checker: Any, expr: ASTNode | None
+  checker: TypeCheckerProtocol, expr: ASTNode | None
 ) -> tuple[ASTNode, ASTNode] | None:
   """Returns `(map_recv, key_expr)` if *expr* is `map.get(key)` on a Map."""
   if not (
@@ -449,7 +463,7 @@ def _extract_map_get_call(
 
 
 def _warn_unaliased_copy_writeback(
-  checker: Any,
+  checker: TypeCheckerProtocol,
   stmt: VarDeclNode,
   var_name: str,
   src: ASTNode,
@@ -500,7 +514,7 @@ def _warn_unaliased_copy_writeback(
 
 
 def check_block_copy_writeback_antipatterns(
-  checker: Any, stmts: Sequence[ASTNode]
+  checker: TypeCheckerProtocol, stmts: Sequence[ASTNode]
 ) -> None:
   """Warns on coalesce-copy-and-writeback and unaliased copy-out/write-back."""
   for idx, stmt in enumerate(stmts):
@@ -599,7 +613,9 @@ def _body_may_mutate_map(node: Any, map_recv: ASTNode) -> bool:
   return False
 
 
-def check_for_keys_values_allocation(checker: Any, node: ForNode) -> None:
+def check_for_keys_values_allocation(
+  checker: TypeCheckerProtocol, node: ForNode
+) -> None:
   """Warns on `for k in map.keys()` / `map.values()` without map mutation."""
   if node.key_var is not None or node.is_mutable:
     return
@@ -638,7 +654,7 @@ def check_for_keys_values_allocation(checker: Any, node: ForNode) -> None:
 
 
 def _extract_array_method_receiver(
-  checker: Any, expr: ASTNode | None, method_name: str
+  checker: TypeCheckerProtocol, expr: ASTNode | None, method_name: str
 ) -> ASTNode | None:
   """Returns `<arr>` if *expr* is `<arr>.<method_name>()` on an Array."""
   if not (
@@ -659,7 +675,7 @@ def _extract_array_method_receiver(
 
 
 def _extract_testing_size_check(
-  checker: Any, stmt: ASTNode
+  checker: TypeCheckerProtocol, stmt: ASTNode
 ) -> tuple[CallNode, str, bool, ASTNode] | None:
   """Extracts `(call, member, is_fatal, array_expr)` for testing size checks."""
   if not isinstance(stmt, ExprStmtNode) or not isinstance(stmt.expr, CallNode):
@@ -765,7 +781,7 @@ def _stmt_indexes_array(node: Any, arr_expr: ASTNode) -> bool:
 
 
 def check_block_test_size_before_index(
-  checker: Any, stmts: Sequence[ASTNode]
+  checker: TypeCheckerProtocol, stmts: Sequence[ASTNode]
 ) -> None:
   """Warns when a non-fatal `expect_*` checks array length before indexing."""
   for idx, stmt in enumerate(stmts):

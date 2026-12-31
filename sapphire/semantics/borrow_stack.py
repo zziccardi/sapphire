@@ -43,6 +43,7 @@ from sapphire.semantics.arena_checker import (
   ArenaDepLike,
   _dedup_dep_entries,
 )
+from sapphire.semantics.semantic_context import TypeCheckerProtocol
 from sapphire.semantics.symbol_table import (
   ArenaType,
   ArrayType,
@@ -77,7 +78,7 @@ class BorrowStackMixin:
     type_obj: Type | None,
     seen: set[str] | None = None,
     symbol_table: SymbolTable | None = None,
-    checker: Any | None = None,
+    checker: TypeCheckerProtocol | None = None,
   ) -> bool:
     """Returns True if *type_obj* can directly or transitively store a
     closure or coroutine carrying a stack borrow.
@@ -152,7 +153,9 @@ class BorrowStackMixin:
     return BorrowStackMixin.type_can_hold_stack_borrow(type_obj)
 
   @staticmethod
-  def record_match_yield_borrows(checker: Any, yield_node: YieldNode) -> None:
+  def record_match_yield_borrows(
+    checker: TypeCheckerProtocol, yield_node: YieldNode
+  ) -> None:
     """Records stack-borrow symbols for a `match` arm `YieldNode` while still
     in its active scope so downstream checks retain arm-local borrows (SEM-9).
     """
@@ -170,7 +173,7 @@ class BorrowStackMixin:
   def collect_stack_borrow_symbols(
     symbol_table: SymbolTable,
     node: Any,
-    checker: Any = None,
+    checker: TypeCheckerProtocol | None = None,
     *,
     _local_borrows: dict[str, set[str]] | None = None,
   ) -> set[str]:
@@ -436,7 +439,7 @@ class BorrowStackMixin:
     target_sym: VariableSymbol,
     expr_node: ASTNode,
     error_callback: Callable[[str], None],
-    checker: Any = None,
+    checker: TypeCheckerProtocol | None = None,
   ) -> None:
     """Rejects assigning a closure/coroutine stack borrow to target."""
     if not BorrowStackMixin.type_can_hold_stack_borrow(
@@ -508,7 +511,7 @@ class BorrowStackMixin:
     func_scope: Any,
     expr_node: ASTNode,
     error_callback: Callable[[str, ASTNode], None],
-    checker: Any = None,
+    checker: TypeCheckerProtocol | None = None,
   ) -> None:
     """Rejects returning a closure/coroutine capturing local stack variables."""
     stack_borrows = BorrowStackMixin.collect_stack_borrow_symbols(
@@ -537,7 +540,7 @@ class BorrowStackMixin:
 
   @staticmethod
   def _is_stateless_function_expr(
-    symbol_table: SymbolTable, expr: ASTNode, checker: Any
+    symbol_table: SymbolTable, expr: ASTNode, checker: TypeCheckerProtocol
   ) -> bool:
     """Returns True if *expr* is a stateless top-level function reference or a
     non-capturing lambda carrying no stack-borrow/arena/parameter captures.
@@ -563,7 +566,7 @@ class BorrowStackMixin:
     box_name: str,
     arg_expr: ASTNode,
     error_callback: Callable[[str], None],
-    checker: Any = None,
+    checker: TypeCheckerProtocol | None = None,
   ) -> None:
     """Rejects boxing arena-tied values into `Ref(...)` or `SharedRef(...)`."""
     if checker is not None:
@@ -653,7 +656,7 @@ class BorrowStackMixin:
 
   @staticmethod
   def _collect_receiver_host_arenas(
-    checker: Any,
+    checker: TypeCheckerProtocol,
     receiver_expr: ASTNode,
     recv_sym: VariableSymbol,
   ) -> list[ArenaDepEntry]:
@@ -684,7 +687,7 @@ class BorrowStackMixin:
 
   @staticmethod
   def validate_container_mutation(
-    checker: Any,
+    checker: TypeCheckerProtocol,
     receiver_expr: ASTNode,
     value_exprs: list[ASTNode],
     error_node: ASTNode | None = None,
@@ -921,7 +924,7 @@ class BorrowStackMixin:
 
   @staticmethod
   def check_call_var_sink_escape(
-    checker: Any,
+    checker: TypeCheckerProtocol,
     node: CallNode,
     signature: FunctionType,
     is_constructor: bool = False,
@@ -1007,7 +1010,7 @@ class BorrowStackMixin:
 
   @staticmethod
   def _propagate_val_closure_captures(
-    checker: Any, recv_sym: VariableSymbol, val_expr: ASTNode
+    checker: TypeCheckerProtocol, recv_sym: VariableSymbol, val_expr: ASTNode
   ) -> None:
     """Propagates closure captures into *recv_sym* when it can hold closures."""
     if not BorrowStackMixin.type_can_hold_stack_borrow(

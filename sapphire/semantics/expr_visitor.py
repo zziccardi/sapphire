@@ -24,7 +24,6 @@ from sapphire.semantics.symbol_table import (
   ArenaType,
   EnumType,
   ErrorType,
-  FunctionSymbol,
   FunctionType,
   InferredType,
   NoneType,
@@ -656,8 +655,7 @@ class ExprVisitorMixin(LambdaAndInitMixin):
       )
       return sym.symbol_type
     if (
-      isinstance(self.current_function, FunctionSymbol)
-      and self.current_function.name == "<lambda>"
+      self.is_in_lambda
       and sym.scope_defined is not None
       and not ArenaChecker.is_descendant_scope(
         sym.scope_defined, self.current_function_scope

@@ -344,13 +344,7 @@ class ArenaTypesMixin:
     sym: VariableSymbol,
   ) -> list[ArenaDepEntry]:
     """Returns `(arena_name, gen, arena_sym)` entries for *sym*."""
-    if sym.arena_dep_entries:
-      return list(sym.arena_dep_entries)
-    if sym.arena_dep_records:
-      return [ArenaDepEntry(n, g, None) for n, g in sym.arena_dep_records]
-    if sym.arena_dependency:
-      return [ArenaDepEntry(sym.arena_dependency, 0, None)]
-    return []
+    return list(sym.arena_dep_entries)
 
   @staticmethod
   def _reachable_arena_type_keys(

@@ -8,9 +8,10 @@ from __future__ import annotations
 import copy
 import hashlib
 import os
+from dataclasses import dataclass
 from dataclasses import fields as dataclass_fields
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NamedTuple
 
 try:
   from pygls.uris import from_fs_path
@@ -31,6 +32,7 @@ from sapphire.parser.ast_builder import ASTBuilder
 from sapphire.parser.error_listener import CustomErrorListener
 from sapphire.parser.parse_utils import parse_source
 from sapphire.semantics.module_resolver import resolve_module_path
+from sapphire.semantics.semantic_context import TypeCheckerProtocol
 from sapphire.semantics.symbol_table import (
   EnumType,
   FunctionType,
@@ -43,31 +45,63 @@ from sapphire.semantics.symbol_table import (
 )
 
 
+class _CheckedModuleSession(NamedTuple):
+  """Checked session tuple preserving `(ast, source, sub_checker)` unpacking."""
+
+  ast: ProgramNode
+  source: str
+  checker: Any
+
+
+@dataclass(slots=True)
+class _ModuleCacheEntry:
+  """On-disk mtime/size cache entry for a clean, cycle-free checked module."""
+
+  mtime: int
+  file_size: int
+  exports: dict[str, Any]
+  dep_stats: dict[str, tuple[int, int]]
+
+
+@dataclass(slots=True)
+class _OverrideCacheEntry:
+  """Content-hashed cache entry for an open-buffer overridden module graph."""
+
+  fingerprint: tuple[Any, ...]
+  dep_fingerprints: dict[str, tuple[Any, ...]]
+  exports: dict[str, Any]
+  dep_stats: dict[str, tuple[int, int]]
+
+
+@dataclass(slots=True)
+class _ParsedAstEntry:
+  """Cached unmutated parsed AST template keyed by blake2b content digest."""
+
+  digest: bytes
+  ast: ProgramNode
+
+
 class ImportLoaderMixin:
   """Loads, caches, and validates imported Sapphire modules."""
 
   _MAX_PARSED_AST_CACHE: ClassVar[int] = 256
   _MAX_OVERRIDE_CACHE: ClassVar[int] = 128
 
-  # Cache of clean, cycle-free parsed and typechecked modules on disk:
-  # abs_file_path -> (mtime, file_size, exports_dict, dep_stats)
-  _module_cache: ClassVar[dict[str, Any]] = {}
+  # Cache of clean, cycle-free parsed and typechecked modules on disk.
+  _module_cache: ClassVar[dict[str, _ModuleCacheEntry]] = {}
   # Companion cache preserving the exact `(ast, source, sub_checker)` session
   # referenced by exported `StructType`/`TraitType` AST nodes so repeated MIR
   # lowerings never re-parse a mismatched AST copy with divergent node `id()`s.
-  _session_cache: ClassVar[dict[str, tuple[ProgramNode, str, Any]]] = {}
-  # Clean, unmutated parsed AST templates keyed by `abs_file_path ->
-  # (blake2b_digest, ProgramNode)`. Used so generic-exporting modules skip
+  _session_cache: ClassVar[dict[str, _CheckedModuleSession]] = {}
+  # Clean, unmutated parsed AST templates so generic-exporting modules skip
   # ANTLR lex/parse/ASTBuilder while still isolating per-caller monomorphization
   # via `copy.deepcopy`.
-  _parsed_ast_cache: ClassVar[dict[str, tuple[bytes, ProgramNode]]] = {}
+  _parsed_ast_cache: ClassVar[dict[str, _ParsedAstEntry]] = {}
   # Content-hash cache for imports involving open-buffer `source_overrides` so
   # unchanged open tabs in the LSP avoid full re-checks without polluting the
   # on-disk `_module_cache`.
-  _override_module_cache: ClassVar[dict[str, Any]] = {}
-  _override_session_cache: ClassVar[
-    dict[str, tuple[ProgramNode, str, Any]]
-  ] = {}
+  _override_module_cache: ClassVar[dict[str, _OverrideCacheEntry]] = {}
+  _override_session_cache: ClassVar[dict[str, _CheckedModuleSession]] = {}
 
   @classmethod
   def clear_cache(cls) -> None:
@@ -136,21 +170,21 @@ class ImportLoaderMixin:
     mod_file_path: str,
     dep_stats: dict[str, Any],
     *,
-    target_cache: dict[str, tuple[ProgramNode, str, Any]] | None = None,
+    target_cache: dict[str, _CheckedModuleSession] | None = None,
   ) -> None:
     """Records checked sessions alongside module cache entries."""
     dest = cls._session_cache if target_cache is None else target_cache
     sessions = checker._imported_module_sessions
     if mod_file_path in sessions:
-      dest[mod_file_path] = sessions[mod_file_path]
+      dest[mod_file_path] = _CheckedModuleSession(*sessions[mod_file_path])
     for dep_path in dep_stats:
       if dep_path in sessions:
-        dest[dep_path] = sessions[dep_path]
+        dest[dep_path] = _CheckedModuleSession(*sessions[dep_path])
 
   @classmethod
   def _try_disk_cache_hit(
     cls,
-    checker: Any,
+    checker: TypeCheckerProtocol,
     mod_file_path: str,
     mod_sym: ModuleSymbol,
     is_std_testing: bool,
@@ -169,12 +203,9 @@ class ImportLoaderMixin:
       and source_overrides
       and (
         cls._has_source_override(source_overrides, mod_file_path)
-        or (
-          len(cached_entry) > 3
-          and any(
-            cls._has_source_override(source_overrides, dep_path)
-            for dep_path in cached_entry[3]
-          )
+        or any(
+          cls._has_source_override(source_overrides, dep_path)
+          for dep_path in cached_entry.dep_stats
         )
       )
     )
@@ -183,13 +214,14 @@ class ImportLoaderMixin:
       and mtime is not None
       and fsize is not None
       and cls._is_cache_entry_valid(cached_entry, mtime, fsize)
-      and not cls._exports_have_generic_struct(cached_entry[2])
+      and not cls._exports_have_generic_struct(cached_entry.exports)
     ):
-      mod_sym.exports.update(cached_entry[2])
+      mod_sym.exports.update(cached_entry.exports)
       resolved_dep_stats[mod_file_path] = (mtime, fsize)
-      dep_stats = cached_entry[3] if len(cached_entry) > 3 else {}
-      resolved_dep_stats.update(dep_stats)
-      cls._restore_cached_sessions(checker, mod_file_path, dep_stats)
+      resolved_dep_stats.update(cached_entry.dep_stats)
+      cls._restore_cached_sessions(
+        checker, mod_file_path, cached_entry.dep_stats
+      )
       if is_std_testing:
         mod_sym.exports["TestCase"] = checker.symbol_table.testcase_trait
       return True
@@ -201,7 +233,7 @@ class ImportLoaderMixin:
   @classmethod
   def _try_override_cache_hit(
     cls,
-    checker: Any,
+    checker: TypeCheckerProtocol,
     mod_file_path: str,
     mod_sym: ModuleSymbol,
     is_std_testing: bool,
@@ -214,29 +246,28 @@ class ImportLoaderMixin:
     cached = cls._override_module_cache.get(mod_file_path)
     if cached is None:
       return False
-    cached_fp, dep_fps, exports, dep_stats = cached
     cur_fp = cls._effective_fingerprint(
       mod_file_path, source_overrides, mtime, fsize
     )
     if (
       cur_fp is None
-      or cur_fp != cached_fp
-      or cls._exports_have_generic_struct(exports)
+      or cur_fp != cached.fingerprint
+      or cls._exports_have_generic_struct(cached.exports)
       or any(
         cls._effective_fingerprint(dep_path, source_overrides) != exp_fp
-        for dep_path, exp_fp in dep_fps.items()
+        for dep_path, exp_fp in cached.dep_fingerprints.items()
       )
     ):
       cls._override_module_cache.pop(mod_file_path, None)
       cls._override_session_cache.pop(mod_file_path, None)
       return False
 
-    mod_sym.exports.update(exports)
+    mod_sym.exports.update(cached.exports)
     if mtime is not None and fsize is not None:
       resolved_dep_stats[mod_file_path] = (mtime, fsize)
-    resolved_dep_stats.update(dep_stats)
+    resolved_dep_stats.update(cached.dep_stats)
     cls._restore_cached_sessions(
-      checker, mod_file_path, dep_stats, prefer_override=True
+      checker, mod_file_path, cached.dep_stats, prefer_override=True
     )
     if is_std_testing:
       mod_sym.exports["TestCase"] = checker.symbol_table.testcase_trait
@@ -245,13 +276,13 @@ class ImportLoaderMixin:
   @classmethod
   def _store_override_cache(
     cls,
-    checker: Any,
+    checker: TypeCheckerProtocol,
     mod_file_path: str,
     source_overrides: dict[str, str] | None,
     mtime: int | None,
     fsize: int | None,
     computed_exports: dict[str, Any],
-    sub_deps: dict[str, Any],
+    sub_deps: dict[str, tuple[int, int]],
   ) -> None:
     """Stores a clean open-buffer module result keyed by fingerprints."""
     self_fp = cls._effective_fingerprint(
@@ -272,11 +303,11 @@ class ImportLoaderMixin:
       oldest = next(iter(cls._override_module_cache))
       cls._override_module_cache.pop(oldest, None)
       cls._override_session_cache.pop(oldest, None)
-    cls._override_module_cache[mod_file_path] = (
-      self_fp,
-      dep_fps,
-      dict(computed_exports),
-      dict(sub_deps),
+    cls._override_module_cache[mod_file_path] = _OverrideCacheEntry(
+      fingerprint=self_fp,
+      dep_fingerprints=dep_fps,
+      exports=dict(computed_exports),
+      dep_stats=dict(sub_deps),
     )
     cls._store_cached_sessions(
       checker,
@@ -288,13 +319,13 @@ class ImportLoaderMixin:
   @classmethod
   def _maybe_cache_imported_module(
     cls,
-    checker: Any,
+    checker: TypeCheckerProtocol,
     mod_file_path: str,
     mtime: int | None,
     fsize: int | None,
     computed_exports: dict[str, Any],
     mod_errors: list[str],
-    sub_deps: dict[str, Any],
+    sub_deps: dict[str, tuple[int, int]],
     sub_hit_cycle: bool,
     source_overrides: dict[str, str] | None,
   ) -> None:
@@ -327,29 +358,30 @@ class ImportLoaderMixin:
       )
       return
     if mtime is not None and fsize is not None:
-      cls._module_cache[mod_file_path] = (
-        mtime,
-        fsize,
-        dict(computed_exports),
-        dict(sub_deps),
+      cls._module_cache[mod_file_path] = _ModuleCacheEntry(
+        mtime=mtime,
+        file_size=fsize,
+        exports=dict(computed_exports),
+        dep_stats=dict(sub_deps),
       )
       cls._store_cached_sessions(checker, mod_file_path, sub_deps)
 
   @staticmethod
   def _is_cache_entry_valid(
-    cached_entry: Any, mtime: int | None, fsize: int | None
+    cached_entry: _ModuleCacheEntry | None,
+    mtime: int | None,
+    fsize: int | None,
   ) -> bool:
     """Returns True if a cached module and all transitive deps match disk."""
     if (
       cached_entry is None
       or mtime is None
       or fsize is None
-      or cached_entry[0] != mtime
-      or cached_entry[1] != fsize
+      or cached_entry.mtime != mtime
+      or cached_entry.file_size != fsize
     ):
       return False
-    dep_stats = cached_entry[3] if len(cached_entry) > 3 else {}
-    for dep_path, (dep_mtime, dep_fsize) in dep_stats.items():
+    for dep_path, (dep_mtime, dep_fsize) in cached_entry.dep_stats.items():
       try:
         dep_stat = Path(dep_path).stat()
       except OSError:
@@ -498,10 +530,10 @@ class ImportLoaderMixin:
     """Returns a fresh AST for *sub_code*, reusing cached parsed templates."""
     digest = cls._content_digest(sub_code)
     cached = cls._parsed_ast_cache.get(mod_file_path)
-    if cached is not None and cached[0] == digest:
+    if cached is not None and cached.digest == digest:
       # Deep-copy the cached template so per-caller monomorphization never
       # mutates shared AST declarations across compilations.
-      return copy.deepcopy(cached[1]), [], []
+      return copy.deepcopy(cached.ast), [], []
 
     err_listener = CustomErrorListener(
       file_path=target_file, source_content=sub_code, quiet=True
@@ -564,7 +596,9 @@ class ImportLoaderMixin:
       ):
         oldest = next(iter(cls._parsed_ast_cache))
         cls._parsed_ast_cache.pop(oldest, None)
-      cls._parsed_ast_cache[mod_file_path] = (digest, copy.deepcopy(sub_ast))
+      cls._parsed_ast_cache[mod_file_path] = _ParsedAstEntry(
+        digest=digest, ast=copy.deepcopy(sub_ast)
+      )
     return sub_ast, mod_errors, mod_diagnostics
 
   @staticmethod

@@ -47,7 +47,7 @@ from sapphire.semantics.symbol_table import (
 )
 
 if TYPE_CHECKING:
-  from sapphire.semantics.type_checker import TypeChecker
+  from sapphire.semantics.semantic_context import TypeCheckerProtocol
 
 from sapphire.semantics.arena_helpers import ArenaHelpersMixin
 from sapphire.semantics.arena_types import (
@@ -194,7 +194,7 @@ class ArenaEscapeMixin(ArenaHelpersMixin):
   def _expr_may_carry_param_arena_ref(
     symbol_table: SymbolTable,
     node: Any,
-    checker: TypeChecker | None = None,
+    checker: TypeCheckerProtocol | None = None,
     *,
     _local_tainted: set[str] | None = None,
   ) -> bool:
