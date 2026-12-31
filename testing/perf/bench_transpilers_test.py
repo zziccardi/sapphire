@@ -270,11 +270,11 @@ class TestBenchTranspilersMarkdown(unittest.TestCase):
       )
 
   def test_native_profile_forwarding_to_resolve_native_binary(self):
-    from tools import diff_compiler
+    from tools import native_runner
 
     with (
       patch.object(
-        diff_compiler, "resolve_native_binary", return_value="/fake/native"
+        native_runner, "resolve_native_binary", return_value="/fake/native"
       ) as mock_resolve,
       patch(
         "testing.perf.native_bench.run_native_bench",
@@ -297,13 +297,25 @@ class TestBenchTranspilersMarkdown(unittest.TestCase):
     import tempfile
     from pathlib import Path
 
+    from sapphire.mir import MirProgram
     from testing.perf.native_bench import (
       _append_bench_exports,
+      _resolve_bench_symbols,
       run_native_bench,
     )
 
     with self.assertRaises(RuntimeError):
-      _append_bench_exports("define internal i64 @other() { ret i64 0 }\n")
+      _resolve_bench_symbols(MirProgram())
+    with self.assertRaises(RuntimeError):
+      _append_bench_exports(
+        "define internal i64 @other() { ret i64 0 }\n", "@sp_f_0_run_bench"
+      )
+    with self.assertRaises(RuntimeError):
+      _append_bench_exports(
+        "define internal i64 @sp_f_0_run_bench() { ret i64 0 }\n",
+        "@sp_f_0_run_bench",
+        "@sp_f_1___sapphire_init_globals",
+      )
 
     from unittest.mock import patch
 

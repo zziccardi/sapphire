@@ -40,7 +40,7 @@ from sapphire.mir import (
   VoidType,
   print_mir,
 )
-from sapphire.mir.serializer_test import build_comprehensive_program
+from sapphire.mir.test_fixtures import build_comprehensive_program
 
 
 class MirPrinterTest(unittest.TestCase):

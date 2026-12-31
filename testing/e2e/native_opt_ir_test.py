@@ -19,7 +19,7 @@ import tempfile
 import unittest
 
 from sapphire.mir import dumps_mir_json, lower_source
-from tools.diff_compiler import resolve_native_binary
+from tools.native_runner import resolve_native_binary
 
 _REPO_ROOT = os.path.abspath(
   os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")

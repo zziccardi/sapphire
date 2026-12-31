@@ -10,45 +10,37 @@ from __future__ import annotations
 
 import argparse
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
 from pathlib import Path
 
+from tools.step_runner import (
+  VerificationStep,
+  build_rust_workspace_steps,
+  resolve_tool,
+)
+from tools.step_runner import (
+  run_steps as _run_verification_steps,
+)
+
 _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
-_LATEST_PHASE = 7
-_MAX_E2E_PHASE = 6
+_DEFAULT_PHASE = "7"
+_PHASE_CHOICES = ("0", "e2e", "7", "all")
 
-
-@dataclass(slots=True)
-class MirStep:
-  """Single sequential verification command executed by `check_mir`."""
-
-  name: str
-  cmd: list[str]
-  cwd: str
-
-
-def _resolve_tool(name: str) -> str:
-  """Resolves a CLI tool from PATH or alongside `sys.executable`."""
-  found = shutil.which(name)
-  if found:
-    return found
-  sibling = Path(sys.executable).parent / name
-  if sibling.is_file() and os.access(sibling, os.X_OK):
-    return str(sibling)
-  return name
+# Backwards-compatible aliases for existing tests and callers.
+MirStep = VerificationStep
+_resolve_tool = resolve_tool
+_build_rust_steps = build_rust_workspace_steps
 
 
 def discover_mir_test_modules(
   repo_root: str = _REPO_ROOT,
   *,
   include_e2e: bool = False,
-  phase: int | None = None,
+  phase: str | None = None,
 ) -> list[str]:
   """Discovers focused MIR/tooling Python unittest module or class targets."""
   root = Path(repo_root)
@@ -61,6 +53,8 @@ def discover_mir_test_modules(
   for extra in (
     "sapphire.cli.native_target_test",
     "sapphire.code_gen.transpiler_registry_test",
+    "tools.native_runner_test",
+    "tools.step_runner_test",
     "tools.diff_compiler_test",
     "tools.diff_samples_test",
     "tools.check_mir_test",
@@ -71,12 +65,7 @@ def discover_mir_test_modules(
   if include_e2e:
     native_e2e = root / "testing" / "e2e" / "native_e2e_test.py"
     if native_e2e.is_file():
-      # Scope to the requested phase's TestCase so `--coverage-diff` does not
-      # re-compile all 6 phases (~361 binaries) inside a single coverage shard.
-      if phase is not None and 1 <= phase <= _MAX_E2E_PHASE:
-        modules.append(f"testing.e2e.native_e2e_test.NativePhase{phase}E2ETest")
-        modules.append("testing.e2e.native_e2e_test.NativeRunnerHelpersTest")
-      elif phase == 7:
+      if phase == "7":
         modules.append("testing.e2e.native_e2e_test.NativeRunnerHelpersTest")
         for cli_mod in (
           "sapphire.cli.sapphire_test",
@@ -100,59 +89,10 @@ def discover_mir_test_modules(
   return modules
 
 
-def _build_rust_steps(repo_root: str) -> list[MirStep]:
-  """Returns Rust fmt, clippy, native/runtime build, and workspace tests."""
-  cargo = shutil.which("cargo")
-  manifest = Path(repo_root) / "compiler" / "Cargo.toml"
-  if not cargo or not manifest.is_file():
-    return []
-  manifest_arg = str(manifest)
-  return [
-    MirStep(
-      "Rust format check (cargo fmt)",
-      [cargo, "fmt", "--manifest-path", manifest_arg, "--check"],
-      repo_root,
-    ),
-    MirStep(
-      "Rust lint (cargo clippy)",
-      [
-        cargo,
-        "clippy",
-        "--manifest-path",
-        manifest_arg,
-        "--all-targets",
-        "--",
-        "-D",
-        "warnings",
-      ],
-      repo_root,
-    ),
-    MirStep(
-      "Rust native/runtime build (cargo build)",
-      [
-        cargo,
-        "build",
-        "--manifest-path",
-        manifest_arg,
-        "-p",
-        "sapphire-runtime",
-        "-p",
-        "sapphire-native",
-      ],
-      repo_root,
-    ),
-    MirStep(
-      "Rust workspace tests (cargo test)",
-      [cargo, "test", "--manifest-path", manifest_arg, "--workspace"],
-      repo_root,
-    ),
-  ]
-
-
 def _build_parity_step(
   repo_root: str,
   *,
-  phase: int,
+  phase: str,
   fixture: str | None,
   func: str | None,
   opt: str | None,
@@ -183,7 +123,7 @@ def _build_parity_step(
 
 def build_steps(
   *,
-  phase: int = _LATEST_PHASE,
+  phase: str = _DEFAULT_PHASE,
   fixture: str | None = None,
   func: str | None = None,
   opt: str | None = None,
@@ -239,23 +179,7 @@ def build_steps(
 
 def run_steps(steps: list[MirStep]) -> int:
   """Executes *steps* sequentially, stopping on the first non-zero exit."""
-  total_start = time.monotonic()
-  for step in steps:
-    print(f"==> {step.name}", flush=True)
-    step_start = time.monotonic()
-    proc = subprocess.run(step.cmd, cwd=step.cwd)
-    elapsed = time.monotonic() - step_start
-    if proc.returncode != 0:
-      print(
-        f"FAIL: {step.name} exited with code {proc.returncode} "
-        f"({elapsed:.1f}s)",
-        file=sys.stderr,
-      )
-      return proc.returncode
-    print(f"OK: {step.name} ({elapsed:.1f}s)", flush=True)
-  total_elapsed = time.monotonic() - total_start
-  print(f"All {len(steps)} MIR checks passed in {total_elapsed:.1f}s.")
-  return 0
+  return _run_verification_steps(steps, summary_label="MIR checks")
 
 
 def _resolve_workers(jobs: int | None, count: int) -> int:
@@ -419,10 +343,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
   )
   parser.add_argument(
     "--phase",
-    type=int,
-    default=_LATEST_PHASE,
-    choices=list(range(_LATEST_PHASE + 1)),
-    help=f"Differential parity phase to run (default: {_LATEST_PHASE}).",
+    default=_DEFAULT_PHASE,
+    choices=list(_PHASE_CHOICES),
+    help=f"Differential parity suite to run (default: {_DEFAULT_PHASE}).",
   )
   parser.add_argument(
     "--fixture",

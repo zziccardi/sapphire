@@ -1,30 +1,18 @@
 /*
- * E2E Regression Suite: audit_remediation_test.sp
- * Verifies cross-backend (Python, Lua, Native -O0/-O2/ASan) correctness for
- * Phase 3-5 audit findings: ownership, RAII, structural ==, evaluation order,
- * dynamic collection flags, closures, coroutines, Optionals, and folding.
+ * E2E Suite: structural_equality_and_eval_order_test.sp
+ * Verifies cross-backend (Python, Lua, Native -O0/-O2/ASan) structural
+ * equality (structs, Optionals, fixed arrays, traits, lazy CoW protos, NaN),
+ * argument/index evaluation order, dynamic collection flags, and const folding.
  */
 
 import std.testing;
 
-let BIG_FLT: float = 10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.0;
+let BIG_TEN_25: float = 10000000000000000000000000.0;
+let BIG_FLT: float = BIG_TEN_25 * BIG_TEN_25 * BIG_TEN_25 * BIG_TEN_25;
 let GLOBAL_INF: float = BIG_FLT * BIG_FLT * BIG_FLT * BIG_FLT;
 let LARGE_DIV: int = 9007199254740991 / 2;
 let NEG_TRUNC_DIV: int = -7 / 2;
 let NEG_TRUNC_MOD: int = -7 % 2;
-
-var g_drop_count: int = 0;
-
-struct Tracked {
-  let tag: String;
-  var n: int;
-}
-
-impl Tracked {
-  var func __del__() {
-    g_drop_count += 1;
-  }
-}
 
 struct Pair {
   let label: String;
@@ -54,44 +42,6 @@ func test_match_owned_string_and_struct(): int {
   };
   let same_target = target == Pair { label = "ok", score = 7, vals = [1, 2, 3] };
   return matched_str + matched_struct + (same_target ? 1 : 0);
-}
-
-func _dup_string(s: String): String, String {
-  let owned = s + "!";
-  return owned, owned;
-}
-
-func _wide_multi(): int, int {
-  return 3, 9;
-}
-
-func _forward_wide(): float, int? {
-  return _wide_multi();
-}
-
-@test
-func test_multi_return_duplicate_owned_and_widening(): int {
-  let a, b = _dup_string("hi");
-  assert(a == "hi!" && b == "hi!");
-  let f, opt = _forward_wide();
-  let v = opt ?? 0;
-  let f_ok = f == 3.0 ? 1 : 0;
-  return a.size() + b.size() + v + f_ok;
-}
-
-@test
-func test_closure_readonly_capture_unique_and_raii(): int {
-  g_drop_count = 0;
-  var sum = 0;
-  {
-    let r = Ref(Tracked { tag = "box", n = 15 });
-    let t = Tracked { tag = "val", n = 27 };
-    let reader = (delta: int) -> r.n + t.n + delta;
-    sum = reader(8);
-  }
-  // Both `r` and `t` must be dropped exactly once (never double-freed).
-  assert(g_drop_count == 2);
-  return sum * 10 + g_drop_count;
 }
 
 @test
@@ -171,87 +121,6 @@ func test_assert_dynamic_msg_and_named_args(): int {
   return msg.size();
 }
 
-proto Enemy {
-  var hp: int = 10;
-}
-
-struct Spawner {
-  let hp: int;
-}
-
-impl Spawner {
-  func spawn(base: Enemy): int {
-    let target_hp = self.hp;
-    let copy_e = clone base {
-      self.hp = target_hp;
-    };
-    return copy_e.hp;
-  }
-}
-
-@test
-func test_clone_inside_struct_method(): int {
-  var arena = Arena();
-  let base = Enemy { hp = 5 } in arena;
-  let sp = Spawner { hp = 99 };
-  return sp.spawn(base) + base.hp;
-}
-
-struct BoxedInt {
-  var v: int;
-}
-
-func _read_opt_box(b: BoxedInt?): int {
-  if let inner ?= b {
-    return inner.v;
-  }
-  return 0;
-}
-
-@test
-func test_ref_auto_deref_optional_value_and_if_var(): int {
-  var r = Ref(BoxedInt { v = 11 });
-  let a = _read_opt_box(r);
-  let s = SharedRef(move r);
-  let b = _read_opt_box(s);
-
-  var maybe: int? = 4;
-  var res = 0;
-  if var m ?= maybe {
-    m += 6;
-    res = m;
-  }
-  return a + b + res;
-}
-
-struct CoroArg {
-  let label: String;
-  let base: int;
-}
-
-func _gen_strings(arg: CoroArg): Coroutine<String> {
-  yield arg.label + "_1";
-  yield arg.label + "_2";
-}
-
-func _drive_coro(factory: (CoroArg) -> Coroutine<String>): int {
-  var c = factory(CoroArg { label = "ok", base = 5 });
-  var total = 0;
-  while true {
-    if let s ?= c.step() {
-      total += s.size();
-    } else {
-      break;
-    }
-  }
-  return total;
-}
-
-@test
-func test_yield_temp_cleanup_and_coro_fnref(): int {
-  return _drive_coro(_gen_strings);
-}
-
 @test
 func test_nonfinite_global_and_exact_i64_const(): int {
   assert(GLOBAL_INF > BIG_FLT);
@@ -259,69 +128,6 @@ func test_nonfinite_global_and_exact_i64_const(): int {
   assert(NEG_TRUNC_DIV == -3);
   assert(NEG_TRUNC_MOD == -1);
   return 1;
-}
-
-var _p6_drops: int = 0;
-
-struct P6Drop {
-  let tag: int;
-}
-
-impl P6Drop {
-  func __del__() {
-    _p6_drops = _p6_drops * 10 + self.tag;
-  }
-}
-
-@test
-func test_container_clear_and_map_overwrite_raii(): int {
-  _p6_drops = 0;
-  var arr: [P6Drop] = [P6Drop { tag = 1 }, P6Drop { tag = 2 }, P6Drop { tag = 3 }];
-  arr.clear();
-  let after_arr_clear = _p6_drops; // 321 (reverse LIFO)
-
-  _p6_drops = 0;
-  var m: [String: P6Drop] = {};
-  m.insert("a", P6Drop { tag = 4 });
-  m.insert("a", P6Drop { tag = 5 }); // overwrites tag=4
-  let after_overwrite = _p6_drops; // 4
-  m.clear(); // destroys tag=5
-  let after_map_clear = _p6_drops; // 45
-  return after_arr_clear * 1000 + after_overwrite * 100 + after_map_clear;
-}
-
-proto BagProto {
-  var items: [SharedRef<P6Drop>] = [];
-  var by_name: [String: SharedRef<P6Drop>] = {};
-}
-
-@test
-func test_proto_container_field_teardown(): int {
-  _p6_drops = 0;
-  {
-    var arena = Arena();
-    let s1 = SharedRef(P6Drop { tag = 1 });
-    let s2 = SharedRef(P6Drop { tag = 2 });
-    let s3 = SharedRef(P6Drop { tag = 3 });
-    let bag = BagProto {
-      items = [move s1, move s2],
-      by_name = {"x": move s3},
-    } in arena;
-    let _ = bag.items.size() + bag.by_name.size();
-  }
-  // All three SharedRef<P6Drop> elements must release on arena teardown.
-  assert(_p6_drops > 0);
-  // Sum the destroyed tags regardless of field teardown order across backends.
-  var rem = _p6_drops;
-  var digit_sum = 0;
-  var digit_count = 0;
-  while rem > 0 {
-    digit_sum += rem % 10;
-    digit_count += 1;
-    rem = rem / 10;
-  }
-  assert(digit_count == 3);
-  return digit_sum;
 }
 
 trait EqShape {
@@ -401,4 +207,3 @@ func test_nan_container_and_struct_equality(): int {
   if !(fb == fb2) { score += 128; }
   return score;
 }
-

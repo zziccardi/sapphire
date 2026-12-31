@@ -228,6 +228,43 @@ def collect_rust_compiler_hygiene_violations(
   return violations
 
 
+def collect_production_test_import_violations(
+  repo_root: Path = _REPO_ROOT,
+) -> list[str]:
+  """Flags non-test `sapphire/` or `tools/` modules importing `*_test`."""
+  violations: list[str] = []
+  for root_name in ("sapphire", "tools"):
+    base = repo_root / root_name
+    if not base.is_dir():
+      continue
+    for path in sorted(base.rglob("*.py")):
+      rel = path.relative_to(repo_root).as_posix()
+      if rel.startswith("sapphire/parser/gen/") or path.name.endswith(
+        "_test.py"
+      ):
+        continue
+      tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+      for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+          for alias in node.names:
+            if any(part.endswith("_test") for part in alias.name.split(".")):
+              violations.append(
+                f"{rel}:{node.lineno}: production module imports `{alias.name}`"
+              )
+        elif isinstance(node, ast.ImportFrom):
+          mod = node.module or ""
+          if any(part.endswith("_test") for part in mod.split(".")):
+            violations.append(
+              f"{rel}:{node.lineno}: production module imports from `{mod}`"
+            )
+          for alias in node.names:
+            if alias.name.endswith("_test"):
+              violations.append(
+                f"{rel}:{node.lineno}: production module imports `{alias.name}`"
+              )
+  return violations
+
+
 def _is_non_directive_comment(comment_text: str) -> bool:
   """Returns True when a `#` comment explains logic rather than tool flags."""
   body = comment_text.lstrip("#").strip().lower()
@@ -479,6 +516,26 @@ class CodeQualityGuardrailTest(unittest.TestCase):
       "Rust compiler hygiene guardrail violations:\n" + "\n".join(violations),
     )
 
+  def test_native_e2e_fixtures_cover_all_expectations(self) -> None:
+    from testing.e2e._expectations import EXPECTATIONS
+    from testing.e2e.native_e2e_test import NATIVE_E2E_FIXTURES
+
+    covered = {name for name, _ in NATIVE_E2E_FIXTURES}
+    self.assertEqual(
+      covered,
+      set(EXPECTATIONS.keys()),
+      "native_e2e_test must cover every fixture registered in EXPECTATIONS",
+    )
+
+  def test_production_modules_never_import_test_modules(self) -> None:
+    violations = collect_production_test_import_violations(_REPO_ROOT)
+    self.assertEqual(
+      violations,
+      [],
+      "Production modules must not import *_test modules:\n"
+      + "\n".join(violations),
+    )
+
 
 class CodeQualityHelpersTest(unittest.TestCase):
   """Unit tests for the AST/comment guardrail helpers themselves."""
@@ -611,6 +668,27 @@ class CodeQualityHelpersTest(unittest.TestCase):
       self.assertIn("bad.rs:4: unchecked `args[...]` indexing", violations)
       self.assertNotIn("bad.rs:3", violations)
       self.assertNotIn("bad_test.rs", violations)
+
+  def test_production_test_import_scanner_flags_violations(self) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      self.assertEqual(collect_production_test_import_violations(root), [])
+      tools_dir = root / "tools"
+      tools_dir.mkdir(parents=True)
+      (tools_dir / "bad.py").write_text(
+        "import sapphire.mir.serializer_test\n"
+        "from testing.e2e.native_e2e_test import helper\n"
+        "from tools import foo_test\n",
+        encoding="utf-8",
+      )
+      (tools_dir / "ok_test.py").write_text(
+        "import sapphire.mir.serializer_test\n", encoding="utf-8"
+      )
+      violations = "\n".join(collect_production_test_import_violations(root))
+      self.assertIn("bad.py:1", violations)
+      self.assertIn("bad.py:2", violations)
+      self.assertIn("bad.py:3", violations)
+      self.assertNotIn("ok_test.py", violations)
 
 
 if __name__ == "__main__":

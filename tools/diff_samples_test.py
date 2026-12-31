@@ -80,7 +80,7 @@ class DiffSamplesTest(unittest.TestCase):
     specs = (SampleParitySpec("samples/array_demo.sp"),)
     with (
       mock.patch(
-        "tools.diff_compiler.resolve_native_binary",
+        "tools.native_runner.resolve_native_binary",
         return_value="/fake/sapphire-native",
       ),
       mock.patch("tools.diff_samples._check_one_sample", return_value=[]),

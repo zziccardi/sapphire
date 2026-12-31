@@ -23,45 +23,30 @@ class DiffCompilerPhase0Test(unittest.TestCase):
     self.assertEqual(code, 0, msg=err.getvalue())
     self.assertIn("Phase 0 Python <-> Rust MIR parity passed", out.getvalue())
 
-  def test_cli_main_returns_zero_on_phase_1(self) -> None:
+  def test_cli_main_returns_zero_on_phase_e2e(self) -> None:
     out = io.StringIO()
     err = io.StringIO()
     with redirect_stdout(out), redirect_stderr(err):
-      code = diff_compiler.main(["--phase", "1"])
+      code = diff_compiler.main(["--phase", "e2e"])
     self.assertEqual(code, 0, msg=err.getvalue())
-    self.assertIn("Phase 1 Python <-> Rust MIR parity passed", out.getvalue())
+    self.assertIn("E2E Python <-> Rust MIR parity passed", out.getvalue())
 
-  def test_cli_main_returns_zero_on_phase_2(self) -> None:
-    out = io.StringIO()
-    err = io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
-      code = diff_compiler.main(["--phase", "2"])
-    self.assertEqual(code, 0, msg=err.getvalue())
-    self.assertIn("Phase 2 Python <-> Rust MIR parity passed", out.getvalue())
+  def test_cli_main_routes_phase_7_and_all(self) -> None:
+    from unittest.mock import patch
 
-  def test_cli_main_returns_zero_on_phase_3(self) -> None:
     out = io.StringIO()
-    err = io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
-      code = diff_compiler.main(["--phase", "3"])
-    self.assertEqual(code, 0, msg=err.getvalue())
-    self.assertIn("Phase 3 Python <-> Rust MIR parity passed", out.getvalue())
-
-  def test_cli_main_returns_zero_on_phase_4(self) -> None:
-    out = io.StringIO()
-    err = io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
-      code = diff_compiler.main(["--phase", "4"])
-    self.assertEqual(code, 0, msg=err.getvalue())
-    self.assertIn("Phase 4 Python <-> Rust MIR parity passed", out.getvalue())
-
-  def test_cli_main_returns_zero_on_phase_5(self) -> None:
-    out = io.StringIO()
-    err = io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
-      code = diff_compiler.main(["--phase", "5"])
-    self.assertEqual(code, 0, msg=err.getvalue())
-    self.assertIn("Phase 5 Python <-> Rust MIR parity passed", out.getvalue())
+    with (
+      patch.object(diff_compiler, "run_phase_0_parity", return_value=[]),
+      patch.object(
+        diff_compiler, "run_native_e2e_parity", return_value=([], 10)
+      ),
+      patch.object(diff_compiler, "run_phase_7_parity", return_value=([], 3)),
+      redirect_stdout(out),
+    ):
+      self.assertEqual(diff_compiler.main(["--phase", "7"]), 0)
+      self.assertEqual(diff_compiler.main(["--phase", "all"]), 0)
+    self.assertIn("Phase 7 Python <-> Rust MIR parity passed", out.getvalue())
+    self.assertIn("All Python <-> Rust MIR parity passed", out.getvalue())
 
   def test_invalid_fixture_flagged_when_expected_valid(self) -> None:
     native_bin = diff_compiler.resolve_native_binary()
@@ -133,8 +118,9 @@ class DiffCompilerPhase0Test(unittest.TestCase):
       patch.object(
         diff_compiler, "resolve_native_binary", return_value="fake-bin"
       ),
-      patch(
-        "testing.e2e.native_e2e_test.build_and_run_mir_json",
+      patch.object(
+        diff_compiler,
+        "build_and_run_mir_json",
         side_effect=fake_build,
       ),
     ):
@@ -151,32 +137,6 @@ class DiffCompilerPhase0Test(unittest.TestCase):
     self.assertIn("; ir opt=0", failures[0])
     self.assertIn("(-O2): boom at -O2", failures[1])
     self.assertIn("; ir opt=2", failures[1])
-
-  def test_resolve_native_binary_profile_and_env_override(self) -> None:
-    import os
-    import subprocess
-    from unittest.mock import patch
-
-    with patch.dict(
-      os.environ, {"SAPPHIRE_NATIVE_BIN": "/custom/sapphire-native"}
-    ):
-      self.assertEqual(
-        diff_compiler.resolve_native_binary(), "/custom/sapphire-native"
-      )
-
-    seen_cmd: list[str] = []
-
-    def fake_run(cmd, *, cwd, capture_output, text):
-      seen_cmd.extend(cmd)
-      return subprocess.CompletedProcess(cmd, 0, "", "")
-
-    with (
-      patch.dict(os.environ, {"SAPPHIRE_NATIVE_BIN": ""}, clear=False),
-      patch.object(diff_compiler.subprocess, "run", side_effect=fake_run),
-    ):
-      path = diff_compiler.resolve_native_binary(profile="release")
-    self.assertIn("--release", seen_cmd)
-    self.assertTrue(path.endswith("/compiler/target/release/sapphire-native"))
 
   def test_check_fixture_result_and_lowering_error_paths(self) -> None:
     import tempfile
