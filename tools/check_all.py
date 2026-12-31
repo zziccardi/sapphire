@@ -1,84 +1,65 @@
-"""Unified local pre-push verification across Python, Web, and VS Code."""
+"""Unified local pre-push verification across Python, Rust, Web, and VS Code."""
 
 from __future__ import annotations
 
 import argparse
-import os
 import shutil
-import subprocess
 import sys
-import time
-from dataclasses import dataclass
 from pathlib import Path
+
+from tools.step_runner import (
+  VerificationStep,
+  build_rust_workspace_steps,
+  resolve_tool,
+  run_steps,
+)
 
 _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 
-
-@dataclass(slots=True)
-class CheckStep:
-  name: str
-  cmd: list[str]
-  cwd: str
+# Backwards-compatible aliases for existing tests and scripts.
+CheckStep = VerificationStep
+_resolve_tool = resolve_tool
 
 
-def _resolve_tool(name: str) -> str:
-  """Resolves a CLI tool from PATH or alongside sys.executable."""
-  found = shutil.which(name)
-  if found:
-    return found
-  sibling = Path(sys.executable).parent / name
-  if sibling.is_file() and os.access(sibling, os.X_OK):
-    return str(sibling)
-  return name
+def _append_js_steps(
+  steps: list[VerificationStep],
+  *,
+  root_path: Path,
+  skip_web: bool,
+  skip_vscode: bool,
+) -> None:
+  """Appends Web and VS Code npm steps, printing explicit skip notices."""
+  npm = shutil.which("npm")
+  web_dir = root_path / "web"
+  if not skip_web:
+    if npm and (web_dir / "node_modules").is_dir():
+      steps.append(
+        VerificationStep("Web unit tests (vitest)", [npm, "test"], str(web_dir))
+      )
+      steps.append(
+        VerificationStep(
+          "Web check & build (astro)", [npm, "run", "build"], str(web_dir)
+        )
+      )
+    else:
+      reason = "npm not found" if not npm else "web/node_modules missing"
+      print(f"SKIP: Web checks ({reason})", file=sys.stderr)
 
-
-def _build_rust_steps(root_path: Path, repo_root: str) -> list[CheckStep]:
-  """Returns Rust format, Clippy, and workspace test steps when available."""
-  cargo = shutil.which("cargo")
-  cargo_manifest = root_path / "compiler" / "Cargo.toml"
-  if not cargo or not cargo_manifest.is_file():
-    return []
-  manifest_arg = str(cargo_manifest)
-  return [
-    CheckStep(
-      "Rust format check (cargo fmt)",
-      [cargo, "fmt", "--manifest-path", manifest_arg, "--check"],
-      repo_root,
-    ),
-    CheckStep(
-      "Rust lint (cargo clippy)",
-      [
-        cargo,
-        "clippy",
-        "--manifest-path",
-        manifest_arg,
-        "--all-targets",
-        "--",
-        "-D",
-        "warnings",
-      ],
-      repo_root,
-    ),
-    CheckStep(
-      "Rust native toolchain (sapphire-runtime + sapphire-native)",
-      [
-        cargo,
-        "build",
-        "--manifest-path",
-        manifest_arg,
-        "-p",
-        "sapphire-runtime",
-        "-p",
-        "sapphire-native",
-      ],
-      repo_root,
-    ),
-    CheckStep(
-      "Rust unit tests (cargo test)",
-      [cargo, "test", "--manifest-path", manifest_arg, "--workspace"],
-      repo_root,
-    ),
-  ]
+  vsc_dir = root_path / "tools" / "vscode-extension"
+  if not skip_vscode:
+    if npm and (vsc_dir / "node_modules").is_dir():
+      steps.append(
+        VerificationStep(
+          "VS Code extension build & tests", [npm, "test"], str(vsc_dir)
+        )
+      )
+    else:
+      reason = (
+        "npm not found"
+        if not npm
+        else "tools/vscode-extension/node_modules missing"
+      )
+      print(f"SKIP: VS Code extension checks ({reason})", file=sys.stderr)
 
 
 def build_steps(
@@ -88,19 +69,19 @@ def build_steps(
   skip_vscode: bool = False,
   skip_rust: bool = False,
   repo_root: str = _REPO_ROOT,
-) -> list[CheckStep]:
+) -> list[VerificationStep]:
   """Builds the ordered list of verification steps."""
   py = sys.executable
-  ruff_bin = _resolve_tool("ruff")
-  pyright_bin = _resolve_tool("pyright")
-  steps: list[CheckStep] = [
-    CheckStep(
+  ruff_bin = resolve_tool("ruff")
+  pyright_bin = resolve_tool("pyright")
+  steps: list[VerificationStep] = [
+    VerificationStep(
       "Python lint (ruff)",
       [ruff_bin, "check", "sapphire/", "tools/", "testing/"],
       repo_root,
     ),
-    CheckStep("Python typecheck (pyright)", [pyright_bin], repo_root),
-    CheckStep(
+    VerificationStep("Python typecheck (pyright)", [pyright_bin], repo_root),
+    VerificationStep(
       "Python unit tests (parallel)",
       [py, "tools/parallel_test.py"],
       repo_root,
@@ -110,12 +91,12 @@ def build_steps(
   if full:
     steps.extend(
       [
-        CheckStep(
+        VerificationStep(
           "Sapphire native tests (Python)",
           [py, "-m", "sapphire.cli.sapphire", "test", "-j", "0"],
           repo_root,
         ),
-        CheckStep(
+        VerificationStep(
           "Lua stdlib coverage (includes Sapphire native Lua tests)",
           [py, "tools/lua_coverage.py", "--fail-under=95"],
           repo_root,
@@ -125,48 +106,30 @@ def build_steps(
 
   root_path = Path(repo_root)
   if not skip_rust:
-    steps.extend(_build_rust_steps(root_path, repo_root))
-
-  npm = shutil.which("npm")
-  web_dir = root_path / "web"
-  if not skip_web and npm and (web_dir / "node_modules").is_dir():
-    steps.append(
-      CheckStep("Web unit tests (vitest)", [npm, "test"], str(web_dir))
-    )
-    steps.append(
-      CheckStep(
-        "Web check & build (astro)", [npm, "run", "build"], str(web_dir)
+    rust_steps = build_rust_workspace_steps(repo_root)
+    steps.extend(rust_steps)
+    if full and rust_steps:
+      steps.append(
+        VerificationStep(
+          "Sapphire native tests (Native LLVM AOT)",
+          [
+            py,
+            "-m",
+            "sapphire.cli.sapphire",
+            "test",
+            "-t",
+            "native",
+            "-j",
+            "0",
+          ],
+          repo_root,
+        )
       )
-    )
 
-  vsc_dir = root_path / "tools" / "vscode-extension"
-  if not skip_vscode and npm and (vsc_dir / "node_modules").is_dir():
-    steps.append(
-      CheckStep("VS Code extension build & tests", [npm, "test"], str(vsc_dir))
-    )
-
+  _append_js_steps(
+    steps, root_path=root_path, skip_web=skip_web, skip_vscode=skip_vscode
+  )
   return steps
-
-
-def run_steps(steps: list[CheckStep]) -> int:
-  """Executes *steps* sequentially, returning 0 iff all succeed."""
-  total_start = time.monotonic()
-  for step in steps:
-    print(f"==> {step.name}")
-    t0 = time.monotonic()
-    proc = subprocess.run(step.cmd, cwd=step.cwd)
-    elapsed = time.monotonic() - t0
-    if proc.returncode != 0:
-      print(
-        f"FAIL: {step.name} exited with code {proc.returncode} "
-        f"({elapsed:.1f}s)",
-        file=sys.stderr,
-      )
-      return proc.returncode
-    print(f"OK: {step.name} ({elapsed:.1f}s)")
-  elapsed_total = time.monotonic() - total_start
-  print(f"All {len(steps)} checks passed in {elapsed_total:.1f}s.")
-  return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -177,7 +140,8 @@ def main(argv: list[str] | None = None) -> int:
     "--full",
     action="store_true",
     help=(
-      "Also run native Sapphire test suites (Python & Lua) and Lua coverage."
+      "Also run Sapphire test suites (Python, Lua, Native AOT) and Lua "
+      "coverage."
     ),
   )
   parser.add_argument(

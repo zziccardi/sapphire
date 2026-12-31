@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tools import check_mir
+from tools import check_mir, step_runner
 
 
 class CheckMirTest(unittest.TestCase):
@@ -22,7 +22,7 @@ class CheckMirTest(unittest.TestCase):
       )
 
       with patch.object(
-        check_mir.shutil, "which", return_value="/usr/bin/cargo"
+        step_runner.shutil, "which", return_value="/usr/bin/cargo"
       ):
         steps = check_mir.build_steps(
           fixture="maps_test.sp",
@@ -37,7 +37,9 @@ class CheckMirTest(unittest.TestCase):
       names = [s.name for s in steps]
       self.assertIn("Rust format check (cargo fmt)", names)
       self.assertIn("Rust lint (cargo clippy)", names)
-      self.assertIn("Rust native/runtime build (cargo build)", names)
+      self.assertIn(
+        "Rust native toolchain (sapphire-runtime + sapphire-native)", names
+      )
       self.assertIn("Rust workspace tests (cargo test)", names)
       self.assertIn("Differential parity (--fixture maps_test.sp)", names)
       # Fail-fast order: ruff and code_quality_test must precede pyright.
@@ -73,6 +75,7 @@ class CheckMirTest(unittest.TestCase):
     core = check_mir.discover_mir_test_modules(include_e2e=False)
     self.assertIn("sapphire.mir.schema_test", core)
     self.assertIn("tools.native_runner_test", core)
+    self.assertIn("tools.step_runner_test", core)
     self.assertIn("tools.diff_compiler_test", core)
     self.assertIn("tools.check_mir_test", core)
     self.assertNotIn("testing.e2e.native_e2e_test", core)
@@ -107,7 +110,7 @@ class CheckMirTest(unittest.TestCase):
       check_mir.MirStep("s2", ["cmd2"], "."),
       check_mir.MirStep("s3", ["cmd3"], "."),
     ]
-    with patch.object(check_mir.subprocess, "run", side_effect=fake_run):
+    with patch.object(step_runner.subprocess, "run", side_effect=fake_run):
       rc = check_mir.run_steps(steps)
     self.assertEqual(rc, 3)
     self.assertEqual(len(calls), 2)
@@ -198,25 +201,12 @@ class CheckMirTest(unittest.TestCase):
     self.assertIn("--full-e2e-coverage", help_text)
 
   def test_tool_resolution_and_error_paths(self) -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-      fake_py = Path(tmp) / "python"
-      fake_ruff = Path(tmp) / "ruff"
-      fake_ruff.write_text("#!/bin/sh\n", encoding="utf-8")
-      fake_ruff.chmod(0o755)
-      with (
-        patch.object(check_mir.shutil, "which", return_value=None),
-        patch.object(check_mir.sys, "executable", str(fake_py)),
-      ):
-        self.assertEqual(check_mir._resolve_tool("ruff"), str(fake_ruff))
-        self.assertEqual(check_mir._resolve_tool("missing"), "missing")
-        self.assertEqual(check_mir._build_rust_steps(tmp), [])
-
     self.assertEqual(check_mir.run_parallel_mir_tests([]), 0)
     self.assertEqual(check_mir.run_parallel_diff_coverage([]), 0)
     self.assertGreaterEqual(check_mir._resolve_workers(None, 2), 1)
 
     with patch.object(
-      check_mir.subprocess,
+      step_runner.subprocess,
       "run",
       return_value=subprocess.CompletedProcess(["ok"], 0),
     ):
