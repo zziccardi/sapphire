@@ -394,6 +394,82 @@ def collect_trapped_future_import_violations(
   return violations
 
 
+_MAX_CLASS_TYPE_CHECKING_LOC = 40
+_STALE_PHASE_ERROR_RE = re.compile(r"\bPhase\s+[0-9]")
+
+
+def collect_mixin_type_checking_violations(
+  repo_root: Path = _REPO_ROOT,
+) -> list[str]:
+  """Flags oversized class-body `if TYPE_CHECKING:` stub blocks in `sapphire/`.
+
+  Mixins should inherit a shared host typing base (such as `_MirLowererHost` or
+  `_TypeCheckerBase`) instead of duplicating large stub blocks.
+  """
+  violations: list[str] = []
+  base = repo_root / "sapphire"
+  if not base.is_dir():
+    return violations
+  for path in sorted(base.rglob("*.py")):
+    rel = path.relative_to(repo_root).as_posix()
+    if rel.startswith("sapphire/parser/gen/") or path.name.endswith("_test.py"):
+      continue
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+    for node in ast.walk(tree):
+      if not isinstance(node, ast.ClassDef):
+        continue
+      for stmt in node.body:
+        if (
+          isinstance(stmt, ast.If)
+          and isinstance(stmt.test, ast.Name)
+          and stmt.test.id == "TYPE_CHECKING"
+        ):
+          block_loc = (stmt.end_lineno or stmt.lineno) - stmt.lineno + 1
+          if block_loc > _MAX_CLASS_TYPE_CHECKING_LOC:
+            violations.append(
+              f"{rel}:{stmt.lineno}: {node.name} `if TYPE_CHECKING:` block "
+              f"is {block_loc} LOC (> {_MAX_CLASS_TYPE_CHECKING_LOC}); use a "
+              "shared host typing base"
+            )
+  return violations
+
+
+def collect_mir_error_phase_violations(
+  repo_root: Path = _REPO_ROOT,
+) -> list[str]:
+  """Flags stale roadmap `'Phase <N>'` labels in `MirLoweringError` strings."""
+  violations: list[str] = []
+  mir_dir = repo_root / "sapphire" / "mir"
+  if not mir_dir.is_dir():
+    return violations
+  for path in sorted(mir_dir.glob("*.py")):
+    if path.name.endswith("_test.py"):
+      continue
+    rel = path.relative_to(repo_root).as_posix()
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+    for node in ast.walk(tree):
+      if not isinstance(node, ast.Call):
+        continue
+      func = node.func
+      is_mir_err = (
+        isinstance(func, ast.Name) and func.id == "MirLoweringError"
+      ) or (isinstance(func, ast.Attribute) and func.attr == "_error")
+      if not is_mir_err:
+        continue
+      for arg in node.args:
+        for sub in ast.walk(arg):
+          if (
+            isinstance(sub, ast.Constant)
+            and isinstance(sub.value, str)
+            and _STALE_PHASE_ERROR_RE.search(sub.value)
+          ):
+            violations.append(
+              f"{rel}:{sub.lineno}: stale roadmap phase label in "
+              f"MirLoweringError message: {sub.value!r}"
+            )
+  return violations
+
+
 def _is_non_directive_comment(comment_text: str) -> bool:
   """Returns True when a `#` comment explains logic rather than tool flags."""
   body = comment_text.lstrip("#").strip().lower()
@@ -690,6 +766,24 @@ class CodeQualityGuardrailTest(unittest.TestCase):
       + "\n".join(violations),
     )
 
+  def test_mixin_type_checking_blocks_stay_compact(self) -> None:
+    violations = collect_mixin_type_checking_violations(_REPO_ROOT)
+    self.assertEqual(
+      violations,
+      [],
+      "Oversized class-body `if TYPE_CHECKING:` blocks:\n"
+      + "\n".join(violations),
+    )
+
+  def test_mir_errors_have_no_roadmap_phase_labels(self) -> None:
+    violations = collect_mir_error_phase_violations(_REPO_ROOT)
+    self.assertEqual(
+      violations,
+      [],
+      "Stale roadmap phase labels in MIR lowering errors:\n"
+      + "\n".join(violations),
+    )
+
 
 class CodeQualityHelpersTest(unittest.TestCase):
   """Unit tests for the AST/comment guardrail helpers themselves."""
@@ -912,6 +1006,46 @@ class CodeQualityHelpersTest(unittest.TestCase):
       violations = "\n".join(collect_trapped_future_import_violations(root))
       self.assertIn("trapped.py:1", violations)
       self.assertNotIn("clean.py", violations)
+
+  def test_mixin_type_checking_scanner_flags_oversized_stub_block(self) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      self.assertEqual(collect_mixin_type_checking_violations(root), [])
+      mir_dir = root / "sapphire" / "mir"
+      mir_dir.mkdir(parents=True)
+      stubs = "\n".join(f"    def m{i}(self) -> None: ..." for i in range(42))
+      (mir_dir / "big.py").write_text(
+        f"class BigMixin:\n  if TYPE_CHECKING:\n{stubs}\n",
+        encoding="utf-8",
+      )
+      (mir_dir / "small.py").write_text(
+        "class SmallMixin:\n  if TYPE_CHECKING:\n    x: int\n",
+        encoding="utf-8",
+      )
+      violations = "\n".join(collect_mixin_type_checking_violations(root))
+      self.assertIn("sapphire/mir/big.py:2", violations)
+      self.assertNotIn("small.py", violations)
+
+  def test_mir_error_phase_scanner_flags_stale_phase_literals(self) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      self.assertEqual(collect_mir_error_phase_violations(root), [])
+      mir_dir = root / "sapphire" / "mir"
+      mir_dir.mkdir(parents=True)
+      (mir_dir / "bad.py").write_text(
+        "def f(self):\n"
+        '  raise self._error("Not supported in Phase 4A", None)\n'
+        '  raise MirLoweringError("Unsupported in Phase 6B")\n',
+        encoding="utf-8",
+      )
+      (mir_dir / "ok.py").write_text(
+        'def f(self):\n  raise self._error("Not supported in MIR lowering", None)\n',
+        encoding="utf-8",
+      )
+      violations = "\n".join(collect_mir_error_phase_violations(root))
+      self.assertIn("bad.py:2", violations)
+      self.assertIn("bad.py:3", violations)
+      self.assertNotIn("ok.py", violations)
 
 
 if __name__ == "__main__":

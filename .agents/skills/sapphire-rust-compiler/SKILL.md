@@ -173,6 +173,11 @@ intrinsics, or verifier rules:
 ## 4. Stage 1 Lowering & LLVM 18 Codegen Cheatsheet
 
 * **Python AST → MIR lowering (`sapphire/mir/lowerer.py`)**:
+  * All `sapphire/mir/lowerer_*.py` mixins must inherit `_MirLowererHost` from
+    `sapphire/mir/_lowerer_host.py` instead of writing class-body
+    `if TYPE_CHECKING:` method stubs (enforced at ≤ 40 LOC by
+    `tools/code_quality_test.py`). Never put internal roadmap phase labels
+    (e.g., `"Phase 4A"`) in `MirLoweringError` messages.
   * Always invoke `TypeChecker(source_file_path=..., source_content=...).check(ast)`
     — never `checker.visit(ast)`, which skips `DeclarationPass`,
     `StructLayoutPass`, and `LoweringPlanner`.
