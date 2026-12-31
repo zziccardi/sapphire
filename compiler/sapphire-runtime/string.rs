@@ -98,7 +98,9 @@ pub(crate) unsafe fn sp_string_as_str<'a>(string_ptr: *const SpStringHeader) -> 
     if byte_len == 0 {
         return "";
     }
+    // SAFETY: Trailing UTF-8 payload immediately follows `HEADER_SIZE` within the allocation.
     let data_ptr = unsafe { string_ptr.cast::<u8>().add(HEADER_SIZE) };
+    // SAFETY: `data_ptr` is readable for `byte_len` bytes as recorded in `(*string_ptr).len`.
     let slice = unsafe { std::slice::from_raw_parts(data_ptr, byte_len) };
     std::str::from_utf8(slice).unwrap_or("")
 }
@@ -137,11 +139,13 @@ pub unsafe extern "C" fn sp_string_retain(string_ptr: *mut SpStringHeader) -> *m
     }
     // SAFETY: Caller guarantees `string_ptr` points to a valid header.
     let rc_ptr = unsafe { ptr::addr_of!((*string_ptr).refcount) };
+    // SAFETY: `rc_ptr` points to `refcount` inside the live single-threaded header.
     let current = unsafe { (*rc_ptr).get() };
     if current > 0 {
         let next = current
             .checked_add(1)
             .unwrap_or_else(|| panic_with_str("String reference count overflow"));
+        // SAFETY: `rc_ptr` points to `refcount` inside the live single-threaded header.
         unsafe { (*rc_ptr).set(next) };
     }
     string_ptr
@@ -160,14 +164,17 @@ pub unsafe extern "C" fn sp_string_release(string_ptr: *mut SpStringHeader) {
     }
     // SAFETY: Caller guarantees `string_ptr` points to a valid live header.
     let rc_ptr = unsafe { ptr::addr_of!((*string_ptr).refcount) };
+    // SAFETY: `rc_ptr` points to `refcount` inside the live single-threaded header.
     let current = unsafe { (*rc_ptr).get() };
     if current == 0 {
         return;
     }
     if current > 1 {
+        // SAFETY: `rc_ptr` points to `refcount` inside the live single-threaded header.
         unsafe { (*rc_ptr).set(current - 1) };
         return;
     }
+    // SAFETY: `string_ptr` is uniquely owned (`current == 1`) and readable for `len`.
     let byte_len = unsafe {
         let len_u64 = ptr::addr_of!((*string_ptr).len).read();
         usize::try_from(len_u64).unwrap_or_else(|_| panic_with_str("String length exceeds usize"))
@@ -614,6 +621,7 @@ pub unsafe extern "C" fn sp_string_to_bool(text: *const SpStringHeader, out_ok: 
         "false" => Some(0_u8),
         _ => None,
     };
+    // SAFETY: Caller guarantees `out_ok` is null or writable for 1 byte.
     unsafe { write_optional_out(parsed, 0, out_ok) }
 }
 
@@ -697,6 +705,10 @@ pub(crate) fn json_escape_bytes(source: &str) -> Vec<u8> {
     out
 }
 
+/// Escapes a nullable C string for JSON test output.
+///
+/// # Safety
+/// If non-null, `name_cstr` must point to a valid NUL-terminated C string.
 pub(crate) unsafe fn escape_cstr_name(name_cstr: *const c_char) -> Vec<u8> {
     if name_cstr.is_null() {
         vec![0_u8]

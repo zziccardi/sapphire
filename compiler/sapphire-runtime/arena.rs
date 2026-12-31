@@ -45,6 +45,7 @@ impl ArenaChunk {
     fn try_alloc(&mut self, size: usize, align: usize) -> Option<*mut u8> {
         // Compute alignment relative to the actual pointer address so requests
         // with `align > self.layout.align()` are always properly aligned.
+        // SAFETY: `self.offset <= self.layout.size()` within the chunk allocation.
         let cur_ptr = unsafe { self.ptr.add(self.offset) };
         let padding = cur_ptr.align_offset(align);
         if padding == usize::MAX {
@@ -110,6 +111,9 @@ impl SpArena {
 
 /// Drains registered destructors in LIFO order without holding `&mut SpArena`
 /// across user `__del__` callbacks (preventing aliasing UB on re-entrancy).
+///
+/// # Safety
+/// `arena` must point to a live `SpArena` with no active `&mut SpArena` alias.
 unsafe fn drain_dtors_lifo(arena: *mut SpArena) {
     loop {
         let next = {

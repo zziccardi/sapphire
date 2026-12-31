@@ -128,6 +128,11 @@ impl AlignedStagingBuf {
     }
 
     #[must_use]
+    pub(crate) const fn as_ptr(&self) -> *const u8 {
+        self.ptr
+    }
+
+    #[must_use]
     pub(crate) const fn as_mut_ptr(&self) -> *mut u8 {
         self.ptr
     }
@@ -142,6 +147,25 @@ impl Drop for AlignedStagingBuf {
     }
 }
 
+/// Computes the combined `(Layout, payload_offset)` for a contiguous `[H | payload]` block.
+#[must_use]
+pub(crate) fn header_payload_layout<H>(
+    payload_size: u64,
+    payload_align: u64,
+    context: &str,
+) -> (std::alloc::Layout, usize) {
+    let header_layout = std::alloc::Layout::new::<H>();
+    let size = u64_to_usize(payload_size);
+    let align = u64_to_usize(payload_align).max(1);
+    let Ok(payload_layout) = std::alloc::Layout::from_size_align(size, align) else {
+        panic_with_str(&format!("invalid {context} payload layout"));
+    };
+    let Ok((combined, offset)) = header_layout.extend(payload_layout) else {
+        panic_with_str(&format!("{context} block layout overflow"));
+    };
+    (combined.pad_to_align(), offset)
+}
+
 static PROCESS_HASH_STATE: OnceLock<RandomState> = OnceLock::new();
 
 /// Computes a per-process randomly seeded 64-bit SipHash-1-3 hash over `bytes`.
@@ -149,7 +173,7 @@ static PROCESS_HASH_STATE: OnceLock<RandomState> = OnceLock::new();
 /// Uses Rust `std`'s `RandomState` to prevent algorithmic `HashDoS` collisions
 /// while preserving consistent hashes within a single process lifetime.
 #[must_use]
-pub fn fnv1a_hash(bytes: &[u8]) -> u64 {
+pub fn siphash_bytes(bytes: &[u8]) -> u64 {
     let state = PROCESS_HASH_STATE.get_or_init(RandomState::new);
     let mut hasher = state.build_hasher();
     hasher.write(bytes);
@@ -232,7 +256,7 @@ impl SpTypeDesc {
         }
         // SAFETY: `elem_ptr` is readable for `size` bytes.
         let bytes = unsafe { slice::from_raw_parts(elem_ptr, size) };
-        fnv1a_hash(bytes)
+        siphash_bytes(bytes)
     }
 
     /// Compares two elements for `Array.sort`, returning `< 0`, `0`, or `> 0`.
@@ -336,7 +360,7 @@ pub const unsafe extern "C" fn sp_td_int_eq(lhs: *const u8, rhs: *const u8) -> b
 pub unsafe extern "C" fn sp_td_int_hash(elem: *const u8) -> u64 {
     // SAFETY: pointer refers to an `i64` value.
     let val = unsafe { ptr::read_unaligned(elem.cast::<i64>()) };
-    fnv1a_hash(&val.to_ne_bytes())
+    siphash_bytes(&val.to_ne_bytes())
 }
 
 /// `SpTypeDesc` three-way compare callback for `int` (`i64`).
@@ -387,7 +411,7 @@ pub(crate) fn float_hash_or_err(val: f64) -> Result<u64, &'static str> {
     } else {
         val.to_bits()
     };
-    Ok(fnv1a_hash(&bits.to_ne_bytes()))
+    Ok(siphash_bytes(&bits.to_ne_bytes()))
 }
 
 /// `SpTypeDesc` hash callback for `float` (`f64`), normalizing `-0.0` to `+0.0`.
@@ -453,7 +477,7 @@ pub const unsafe extern "C" fn sp_td_bool_eq(lhs: *const u8, rhs: *const u8) -> 
 pub unsafe extern "C" fn sp_td_bool_hash(elem: *const u8) -> u64 {
     // SAFETY: pointer refers to a `u8` boolean slot.
     let byte = u8::from(unsafe { *elem != 0 });
-    fnv1a_hash(&[byte])
+    siphash_bytes(&[byte])
 }
 
 /// `SpTypeDesc` compare callback for `bool` (`false < true`).
@@ -522,7 +546,7 @@ pub unsafe extern "C" fn sp_td_str_hash(elem: *const u8) -> u64 {
     // SAFETY: pointer refers to a `*const SpStringHeader` slot.
     let handle = unsafe { ptr::read_unaligned(elem.cast::<*const SpStringHeader>()) };
     let text = unsafe { sp_string_as_str(handle) };
-    fnv1a_hash(text.as_bytes())
+    siphash_bytes(text.as_bytes())
 }
 
 /// `SpTypeDesc` compare callback for `String` and string-backed enums.

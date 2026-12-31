@@ -11,8 +11,9 @@
 use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
 use std::ptr;
 
+use crate::panic::{checked_inc_rc, panic_with_str, require, require_ref};
 use crate::string::{sp_string_new_from_str, SpStringHeader};
-use crate::type_desc::{u64_to_usize, SpTypeDesc};
+use crate::type_desc::{header_payload_layout, u64_to_usize, SpTypeDesc};
 
 /// C-ABI header for a unique heap-allocated `Ref<T>`.
 #[repr(C)]
@@ -29,16 +30,7 @@ pub struct SpSharedBlock {
 }
 
 fn block_layout<H>(desc: &SpTypeDesc) -> (Layout, usize) {
-    let header_layout = Layout::new::<H>();
-    let payload_size = u64_to_usize(desc.elem_size);
-    let payload_align = u64_to_usize(desc.elem_align).max(1);
-    let Ok(payload_layout) = Layout::from_size_align(payload_size, payload_align) else {
-        panic!("invalid smart-ref payload layout");
-    };
-    let Ok((combined, offset)) = header_layout.extend(payload_layout) else {
-        panic!("smart-ref block layout overflow");
-    };
-    (combined.pad_to_align(), offset)
+    header_payload_layout::<H>(desc.elem_size, desc.elem_align, "smart-ref")
 }
 
 /// Allocates a unique `Ref<T>` box by moving `init_data` into heap storage.
@@ -54,13 +46,12 @@ pub unsafe extern "C" fn sp_ref_init(
     init_data: *const u8,
 ) -> *mut SpRefHeader {
     // SAFETY: caller guarantees `desc` is either null or points to a valid static `SpTypeDesc`.
-    let Some(desc_ref) = (unsafe { desc.as_ref() }) else {
-        panic!("sp_ref_init: null desc");
-    };
+    let desc_ref = unsafe { require_ref(desc, "sp_ref_init: null desc") };
     let payload_size = u64_to_usize(desc_ref.elem_size);
-    if payload_size > 0 {
-        assert!(!init_data.is_null(), "sp_ref_init: null init_data");
-    }
+    require(
+        payload_size == 0 || !init_data.is_null(),
+        "sp_ref_init: null init_data",
+    );
     let (layout, payload_offset) = block_layout::<SpRefHeader>(desc_ref);
     // SAFETY: `layout.size() > 0` because `SpRefHeader` is non-empty.
     let raw = unsafe { alloc(layout) };
@@ -85,13 +76,9 @@ pub unsafe extern "C" fn sp_ref_init(
 #[no_mangle]
 pub unsafe extern "C" fn sp_ref_data(ptr: *mut SpRefHeader) -> *mut u8 {
     // SAFETY: caller guarantees `ptr` is either null or points to a live `SpRefHeader`.
-    let Some(hdr) = (unsafe { ptr.as_ref() }) else {
-        panic!("sp_ref_data: null ref");
-    };
+    let hdr = unsafe { require_ref(ptr, "sp_ref_data: null ref") };
     // SAFETY: `hdr.desc` points to a valid static `SpTypeDesc`.
-    let Some(desc_ref) = (unsafe { hdr.desc.as_ref() }) else {
-        panic!("sp_ref_data: null type descriptor");
-    };
+    let desc_ref = unsafe { require_ref(hdr.desc, "sp_ref_data: null type descriptor") };
     let (_, payload_offset) = block_layout::<SpRefHeader>(desc_ref);
     // SAFETY: `payload_offset` lies within the allocated `[SpRefHeader | payload]` block.
     unsafe { ptr.cast::<u8>().add(payload_offset) }
@@ -104,14 +91,10 @@ pub unsafe extern "C" fn sp_ref_data(ptr: *mut SpRefHeader) -> *mut u8 {
 #[no_mangle]
 pub unsafe extern "C" fn sp_ref_copy(ptr: *const SpRefHeader) -> *mut SpRefHeader {
     // SAFETY: caller guarantees `ptr` is either null or points to a live `SpRefHeader`.
-    let Some(hdr) = (unsafe { ptr.as_ref() }) else {
-        panic!("sp_ref_copy: null ref");
-    };
+    let hdr = unsafe { require_ref(ptr, "sp_ref_copy: null ref") };
     let desc = hdr.desc;
     // SAFETY: `desc` points to a valid static `SpTypeDesc`.
-    let Some(desc_ref) = (unsafe { desc.as_ref() }) else {
-        panic!("sp_ref_copy: null type descriptor");
-    };
+    let desc_ref = unsafe { require_ref(desc, "sp_ref_copy: null type descriptor") };
     let (_, payload_offset) = block_layout::<SpRefHeader>(desc_ref);
     // SAFETY: `src_payload` and `dst_payload` point to initialized payloads of `desc_ref`.
     unsafe {
@@ -140,14 +123,10 @@ pub unsafe extern "C" fn sp_ref_deep_copy(
         return unsafe { sp_ref_copy(ptr) };
     };
     // SAFETY: caller guarantees `ptr` points to a live `SpRefHeader`.
-    let Some(hdr) = (unsafe { ptr.as_ref() }) else {
-        panic!("sp_ref_deep_copy: null ref");
-    };
+    let hdr = unsafe { require_ref(ptr, "sp_ref_deep_copy: null ref") };
     let desc = hdr.desc;
     // SAFETY: `desc` points to a valid static `SpTypeDesc`.
-    let Some(desc_ref) = (unsafe { desc.as_ref() }) else {
-        panic!("sp_ref_deep_copy: null type descriptor");
-    };
+    let desc_ref = unsafe { require_ref(desc, "sp_ref_deep_copy: null type descriptor") };
     let (layout, payload_offset) = block_layout::<SpRefHeader>(desc_ref);
     // SAFETY: `layout` has non-zero size (`SpRefHeader` holds a pointer).
     let raw = unsafe { alloc(layout) };
@@ -178,9 +157,7 @@ pub unsafe extern "C" fn sp_ref_drop(ptr: *mut SpRefHeader) {
     let desc = hdr.desc;
     // SAFETY: `desc` points to a valid static `SpTypeDesc`.
     unsafe {
-        let Some(desc_ref) = desc.as_ref() else {
-            panic!("sp_ref_drop: null type descriptor");
-        };
+        let desc_ref = require_ref(desc, "sp_ref_drop: null type descriptor");
         let (layout, payload_offset) = block_layout::<SpRefHeader>(desc_ref);
         let payload_ptr = ptr.cast::<u8>().add(payload_offset);
         desc_ref.release_elem(payload_ptr);
@@ -188,15 +165,15 @@ pub unsafe extern "C" fn sp_ref_drop(ptr: *mut SpRefHeader) {
     }
 }
 
+/// Rust-ABI helper for [`sp_ref_format`] so unit tests can assert null checks.
+///
+/// # Safety
+/// Same preconditions as [`sp_ref_format`].
 unsafe fn ref_format_checked(ptr: *const SpRefHeader) -> *mut SpStringHeader {
     // SAFETY: caller guarantees `ptr` is either null or points to a live `SpRefHeader`.
-    let Some(hdr) = (unsafe { ptr.as_ref() }) else {
-        panic!("sp_ref_format: null ref");
-    };
+    let hdr = unsafe { require_ref(ptr, "sp_ref_format: null ref") };
     // SAFETY: `hdr.desc` points to a valid static `SpTypeDesc`.
-    let Some(desc_ref) = (unsafe { hdr.desc.as_ref() }) else {
-        panic!("sp_ref_format: null type descriptor");
-    };
+    let desc_ref = unsafe { require_ref(hdr.desc, "sp_ref_format: null type descriptor") };
     let (_, payload_offset) = block_layout::<SpRefHeader>(desc_ref);
     // SAFETY: `payload_ptr` points to the initialized payload inside `ptr`.
     unsafe {
@@ -231,13 +208,11 @@ pub unsafe extern "C" fn sp_shared_init(
     init_data: *const u8,
 ) -> *mut SpSharedBlock {
     // SAFETY: caller guarantees `desc` is either null or points to a valid static `SpTypeDesc`.
-    let Some(desc_ref) = (unsafe { desc.as_ref() }) else {
-        panic!("sp_shared_init: null desc");
-    };
+    let desc_ref = unsafe { require_ref(desc, "sp_shared_init: null desc") };
     let payload_size = u64_to_usize(desc_ref.elem_size);
-    assert!(
+    require(
         payload_size == 0 || !init_data.is_null(),
-        "sp_shared_init: null init_data"
+        "sp_shared_init: null init_data",
     );
     let (layout, payload_offset) = block_layout::<SpSharedBlock>(desc_ref);
     // SAFETY: `layout.size() > 0` because `SpSharedBlock` is non-empty.
@@ -270,15 +245,11 @@ pub unsafe extern "C" fn sp_shared_init(
 #[no_mangle]
 pub unsafe extern "C" fn sp_shared_from_ref(unique_ref: *mut SpRefHeader) -> *mut SpSharedBlock {
     // SAFETY: caller guarantees `unique_ref` is either null or uniquely owned.
-    let Some(hdr) = (unsafe { unique_ref.as_ref() }) else {
-        panic!("sp_shared_from_ref: null ref");
-    };
+    let hdr = unsafe { require_ref(unique_ref, "sp_shared_from_ref: null ref") };
     let desc = hdr.desc;
     // SAFETY: `desc` points to a valid static `SpTypeDesc`.
     unsafe {
-        let Some(desc_ref) = desc.as_ref() else {
-            panic!("sp_shared_from_ref: null type descriptor");
-        };
+        let desc_ref = require_ref(desc, "sp_shared_from_ref: null type descriptor");
         let (ref_layout, ref_offset) = block_layout::<SpRefHeader>(desc_ref);
         let src_payload = unique_ref.cast::<u8>().add(ref_offset);
         let shared = sp_shared_init(desc, src_payload);
@@ -287,16 +258,16 @@ pub unsafe extern "C" fn sp_shared_from_ref(unique_ref: *mut SpRefHeader) -> *mu
     }
 }
 
+/// Rust-ABI helper for [`sp_shared_data`] so unit tests can assert null/expiry checks.
+///
+/// # Safety
+/// Same preconditions as [`sp_shared_data`].
 unsafe fn shared_data_checked(block: *mut SpSharedBlock) -> *mut u8 {
     // SAFETY: caller guarantees `block` is either null or points to a live `SpSharedBlock`.
-    let Some(blk) = (unsafe { block.as_ref() }) else {
-        panic!("sp_shared_data: null shared ref");
-    };
-    assert!(blk.strong != 0, "sp_shared_data: expired shared ref");
+    let blk = unsafe { require_ref(block, "sp_shared_data: null shared ref") };
+    require(blk.strong > 0, "sp_shared_data: expired shared ref");
     // SAFETY: `blk.desc` points to a valid static `SpTypeDesc`.
-    let Some(desc_ref) = (unsafe { blk.desc.as_ref() }) else {
-        panic!("sp_shared_data: null type descriptor");
-    };
+    let desc_ref = unsafe { require_ref(blk.desc, "sp_shared_data: null type descriptor") };
     let (_, payload_offset) = block_layout::<SpSharedBlock>(desc_ref);
     // SAFETY: `payload_offset` lies within the allocated `[SpSharedBlock | payload]` block.
     unsafe { block.cast::<u8>().add(payload_offset) }
@@ -322,14 +293,11 @@ pub unsafe extern "C" fn sp_shared_retain(block: *mut SpSharedBlock) -> *mut SpS
     let Some(blk) = (unsafe { block.as_mut() }) else {
         return ptr::null_mut();
     };
-    assert!(
+    require(
         blk.strong > 0,
-        "sp_shared_retain: cannot retain expired SharedRef"
+        "sp_shared_retain: cannot retain expired SharedRef",
     );
-    let Some(next) = blk.strong.checked_add(1) else {
-        panic!("SharedRef strong refcount overflow");
-    };
-    blk.strong = next;
+    blk.strong = checked_inc_rc(blk.strong, "SharedRef strong refcount overflow");
     block
 }
 
@@ -343,9 +311,9 @@ pub unsafe extern "C" fn sp_shared_release(block: *mut SpSharedBlock) {
     let Some(blk) = (unsafe { block.as_mut() }) else {
         return;
     };
-    assert!(
+    require(
         blk.strong > 0,
-        "sp_shared_release: double-free on zero strong count"
+        "sp_shared_release: double-free on zero strong count",
     );
     if blk.strong > 1 {
         blk.strong -= 1;
@@ -358,9 +326,7 @@ pub unsafe extern "C" fn sp_shared_release(block: *mut SpSharedBlock) {
     let desc = blk.desc;
     // SAFETY: `desc` points to a valid static `SpTypeDesc` and `weak >= 1`.
     unsafe {
-        let Some(desc_ref) = desc.as_ref() else {
-            panic!("sp_shared_release: null type descriptor");
-        };
+        let desc_ref = require_ref(desc, "sp_shared_release: null type descriptor");
         let (_, payload_offset) = block_layout::<SpSharedBlock>(desc_ref);
         let payload_ptr = block.cast::<u8>().add(payload_offset);
         desc_ref.release_elem(payload_ptr);
@@ -388,11 +354,8 @@ pub unsafe extern "C" fn sp_weak_retain(block: *mut SpSharedBlock) -> *mut SpSha
     let Some(blk) = (unsafe { block.as_mut() }) else {
         return ptr::null_mut();
     };
-    assert!(blk.weak > 0, "sp_weak_retain: dead control block");
-    let Some(next) = blk.weak.checked_add(1) else {
-        panic!("WeakRef refcount overflow");
-    };
-    blk.weak = next;
+    require(blk.weak > 0, "sp_weak_retain: dead control block");
+    blk.weak = checked_inc_rc(blk.weak, "WeakRef refcount overflow");
     block
 }
 
@@ -406,9 +369,9 @@ pub unsafe extern "C" fn sp_weak_release(block: *mut SpSharedBlock) {
     let Some(blk) = (unsafe { block.as_mut() }) else {
         return;
     };
-    assert!(
+    require(
         blk.weak > 0,
-        "sp_weak_release: double-free on zero weak count"
+        "sp_weak_release: double-free on zero weak count",
     );
     if blk.weak > 1 {
         blk.weak -= 1;
@@ -418,9 +381,7 @@ pub unsafe extern "C" fn sp_weak_release(block: *mut SpSharedBlock) {
     let desc = blk.desc;
     // SAFETY: `desc` points to a valid static `SpTypeDesc` and `weak == 1`.
     unsafe {
-        let Some(desc_ref) = desc.as_ref() else {
-            panic!("sp_weak_release: null type descriptor");
-        };
+        let desc_ref = require_ref(desc, "sp_weak_release: null type descriptor");
         let (layout, _) = block_layout::<SpSharedBlock>(desc_ref);
         dealloc(block.cast::<u8>(), layout);
     }
@@ -439,23 +400,20 @@ pub unsafe extern "C" fn sp_weak_upgrade(block: *mut SpSharedBlock) -> *mut SpSh
     if blk.strong == 0 {
         return ptr::null_mut();
     }
-    let Some(next) = blk.strong.checked_add(1) else {
-        panic!("SharedRef strong refcount overflow");
-    };
-    blk.strong = next;
+    blk.strong = checked_inc_rc(blk.strong, "SharedRef strong refcount overflow");
     block
 }
 
+/// Rust-ABI helper for [`sp_shared_format`] so unit tests can assert null/expiry checks.
+///
+/// # Safety
+/// Same preconditions as [`sp_shared_format`].
 unsafe fn shared_format_checked(block: *const SpSharedBlock) -> *mut SpStringHeader {
     // SAFETY: caller guarantees `block` is either null or points to a live `SpSharedBlock`.
-    let Some(blk) = (unsafe { block.as_ref() }) else {
-        panic!("sp_shared_format: null shared ref");
-    };
-    assert!(blk.strong != 0, "sp_shared_format: expired shared ref");
+    let blk = unsafe { require_ref(block, "sp_shared_format: null shared ref") };
+    require(blk.strong > 0, "sp_shared_format: expired shared ref");
     // SAFETY: `blk.desc` points to a valid static `SpTypeDesc`.
-    let Some(desc_ref) = (unsafe { blk.desc.as_ref() }) else {
-        panic!("sp_shared_format: null type descriptor");
-    };
+    let desc_ref = unsafe { require_ref(blk.desc, "sp_shared_format: null type descriptor") };
     let (_, payload_offset) = block_layout::<SpSharedBlock>(desc_ref);
     // SAFETY: `payload_ptr` points to the live payload while `blk.strong > 0`.
     unsafe {
@@ -502,9 +460,13 @@ pub unsafe extern "C" fn sp_td_ref_release(slot: *mut u8) {
     }
 }
 
+/// Rust-ABI helper for [`sp_td_ref_fmt`] so unit tests can assert null checks.
+///
+/// # Safety
+/// Same preconditions as [`sp_td_ref_fmt`].
 unsafe fn td_ref_fmt_checked(slot: *const u8) -> *mut SpStringHeader {
     let Some(slot_nn) = ptr::NonNull::new(slot.cast_mut()) else {
-        panic!("sp_td_ref_fmt: null slot");
+        panic_with_str("sp_td_ref_fmt: null slot");
     };
     // SAFETY: `slot_nn` is non-null and holds a `*const SpRefHeader`.
     unsafe { sp_ref_format(slot_nn.cast::<*const SpRefHeader>().read_unaligned()) }
@@ -550,9 +512,13 @@ pub unsafe extern "C" fn sp_td_shared_release(slot: *mut u8) {
     }
 }
 
+/// Rust-ABI helper for [`sp_td_shared_fmt`] so unit tests can assert null checks.
+///
+/// # Safety
+/// Same preconditions as [`sp_td_shared_fmt`].
 unsafe fn td_shared_fmt_checked(slot: *const u8) -> *mut SpStringHeader {
     let Some(slot_nn) = ptr::NonNull::new(slot.cast_mut()) else {
-        panic!("sp_td_shared_fmt: null slot");
+        panic_with_str("sp_td_shared_fmt: null slot");
     };
     // SAFETY: `slot_nn` is non-null and holds a `*const SpSharedBlock`.
     unsafe { sp_shared_format(slot_nn.cast::<*const SpSharedBlock>().read_unaligned()) }

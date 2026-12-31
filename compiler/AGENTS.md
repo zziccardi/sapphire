@@ -25,20 +25,26 @@ load the `sapphire-red-team` skill
 * **Isolate `unsafe` to `sapphire-runtime`**: Only `sapphire-runtime` (C-ABI
   FFI, bump `SpArena`, `SpProto`, CoW buffers, smart-ref control blocks) may
   use `unsafe`. Every `unsafe` block must carry a concise `// SAFETY:` comment
-  explaining the upheld invariants, and pure-Rust runtime data structures must
-  pass `MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test -p
-  sapphire-runtime`. Guard container operations against checked-arithmetic
-  overflow, callback re-entrancy, and spurious element copies/drops on uniquely
-  owned in-place mutations (e.g., `sp_array_sort_by`). At FFI boundaries,
-  stage dynamically typed FFI elements in `AlignedStagingBuf::new(size,
-  desc.align())` (never `Vec<u8>`, whose 1-byte alignment causes Miri UB in
-  typed `copy_fn`/`retain_fn`/`release_fn` thunks), validate both incoming raw
-  pointers and struct-held descriptor pointers (`hdr.{key,val}_desc`) via
+  explaining the upheld invariants (enforced by `tools/code_quality_test.py`),
+  and pure-Rust runtime data structures must pass
+  `MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test -p
+  sapphire-runtime`. Never invoke Rust `panic!()` or `assert!()` inside
+  `sapphire-runtime` outside `panic.rs`: always route defensive failures
+  through `panic_with_str(...)` (which unwinds under `#[cfg(test)]` for
+  `#[should_panic]` unit tests and prints `"Sapphire panic: ..."` +
+  `exit(1)` in production so failures never unwind across `extern "C"`).
+  Guard container operations against checked-arithmetic overflow, callback
+  re-entrancy (including staging popped/removed elements before dropping), and
+  spurious element copies/drops on uniquely owned in-place mutations (e.g.,
+  `sp_array_sort_by`). At FFI boundaries, stage dynamically typed FFI elements
+  in `AlignedStagingBuf::new(size, desc.align())` (never `Vec<u8>`, whose
+  1-byte alignment causes Miri UB in typed `copy_fn`/`retain_fn`/`release_fn`
+  thunks), validate both incoming raw pointers and struct-held descriptor
+  pointers (`hdr.{key,val}_desc`, `hdr.desc`, `fdesc.type_desc`) via
   `ptr.as_ref()` / `ptr.as_mut()` / `require_type_desc` (never
   `assert!(!ptr.is_null())` + raw `*ptr`, which CodeQL
-  `rust/access-invalid-pointer` flags, or `if ptr.is_null() { panic! }`, which
-  `clippy::manual_assert` rejects), and unwrap nullable or element-pointer FFI
-  returns (`sp_array_get_ptr_mut`, `sp_map_{get,elem,entry_val}_ptr_mut`,
+  `rust/access-invalid-pointer` flags), and unwrap nullable or element-pointer
+  FFI returns (`sp_array_get_ptr_mut`, `sp_map_{get,elem,entry_val}_ptr_mut`,
   `sp_closure_env_data`, `sp_shared_retain`, `sp_weak_upgrade`) via
   `NonNull::new` before reading or writing in runtime code and tests.
 * **MIR contract**: Keep Rust `sapphire-mir` IR definitions, SemVer checks

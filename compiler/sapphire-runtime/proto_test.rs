@@ -252,3 +252,88 @@ fn proto_td_eq_fmt_and_user_dtor_behave_correctly() {
         assert_eq!(USER_DTOR_CALLS.load(Ordering::SeqCst), 2);
     }
 }
+
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+struct AlignedProtoField(u64, u64);
+
+#[test]
+fn sp_proto_set_field_stages_aligned_old_value() {
+    use std::cell::Cell;
+
+    thread_local! {
+        static PROTO_FIELD_DROPS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    #[allow(clippy::cast_ptr_alignment)]
+    unsafe extern "C" fn aligned_field_release(raw: *mut u8) {
+        assert_eq!(raw.align_offset(16), 0, "proto release misaligned");
+        // SAFETY: `raw` is verified 16-byte aligned `AlignedProtoField`.
+        let val = unsafe { *raw.cast::<AlignedProtoField>() };
+        PROTO_FIELD_DROPS.with(|sum| sum.set(sum.get() + val.0));
+    }
+
+    static FIELD_TD: SpTypeDesc = SpTypeDesc {
+        elem_size: std::mem::size_of::<AlignedProtoField>() as u64,
+        elem_align: std::mem::align_of::<AlignedProtoField>() as u64,
+        retain_fn: None,
+        release_fn: Some(aligned_field_release),
+        eq_fn: None,
+        hash_fn: None,
+        cmp_fn: None,
+        fmt_repr_fn: None,
+        fmt_str_fn: None,
+    };
+
+    static FIELDS: [SpProtoFieldDesc; 1] = [SpProtoFieldDesc {
+        offset: 0,
+        type_desc: &raw const FIELD_TD,
+    }];
+
+    static PROTO_DESC: SpProtoDesc = SpProtoDesc {
+        payload_size: std::mem::size_of::<AlignedProtoField>() as u64,
+        payload_align: std::mem::align_of::<AlignedProtoField>() as u64,
+        field_count: 1,
+        fields: FIELDS.as_ptr(),
+        has_any_drop: true,
+        user_dtor: None,
+    };
+
+    PROTO_FIELD_DROPS.with(|sum| sum.set(0));
+    let arena = sp_arena_init();
+    let init = AlignedProtoField(11, 0);
+    let updated = AlignedProtoField(22, 0);
+    // SAFETY: arena and static descriptors live across proto operations.
+    unsafe {
+        let root = sp_proto_alloc(arena, &raw const PROTO_DESC, (&raw const init).cast());
+        sp_proto_set_field(root, 0, (&raw const updated).cast());
+        sp_arena_drop(arena);
+    }
+    assert_eq!(PROTO_FIELD_DROPS.with(Cell::get), 11 + 22);
+}
+
+#[test]
+#[should_panic(expected = "proto field index out of bounds")]
+fn proto_field_desc_rejects_out_of_bounds_index() {
+    // SAFETY: `MONSTER_DESC` is a valid static descriptor with 2 fields.
+    unsafe {
+        let _ = proto_field_desc(&MONSTER_DESC, 2);
+    }
+}
+
+#[test]
+#[should_panic(expected = "proto field index exceeds shadow bitset")]
+fn proto_set_shadowed_rejects_index_beyond_extra_words() {
+    let mut hdr = SpProtoHeader {
+        parent: ptr::null_mut(),
+        owning_arena: ptr::null_mut(),
+        desc: &raw const MONSTER_DESC,
+        shadow_mask: 0,
+        shadow_extra: ptr::null_mut(),
+        shadow_extra_words: 0,
+    };
+    // SAFETY: verifying defensive out-of-bounds check before dereferencing `shadow_extra`.
+    unsafe {
+        proto_set_shadowed(&mut hdr, 64);
+    }
+}

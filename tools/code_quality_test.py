@@ -23,6 +23,7 @@ from __future__ import annotations
 import ast
 import io
 import json
+import re
 import sys
 import tempfile
 import tokenize
@@ -117,6 +118,66 @@ def collect_rust_loc_violations(
     loc = len(path.read_text(encoding="utf-8").splitlines())
     if loc > limit:
       violations[path.relative_to(repo_root).as_posix()] = loc
+  return violations
+
+
+_RUST_RUNTIME_PANIC_RE = re.compile(
+  r"\b(?:panic|assert|assert_eq|assert_ne)!\s*\("
+)
+_RUST_UNSAFE_BLOCK_RE = re.compile(r"\bunsafe\s*\{")
+_RUST_VEC_BIND_RE = re.compile(
+  r"\blet\s+(?:mut\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\s*(?::[^=]+)?=\s*"
+  r"(?:vec!\[0_u8|Vec::new\(\))"
+)
+
+
+def collect_rust_runtime_safety_violations(
+  repo_root: Path = _REPO_ROOT,
+) -> list[str]:
+  """Checks `compiler/sapphire-runtime/` production files for safety invariants.
+
+  Enforces:
+  1. Every `unsafe {` block is preceded within 8 lines by a `// SAFETY:` note.
+  2. Outside `panic.rs`, no `panic!`/`assert!` macros (use `panic_with_str`).
+  3. No `Vec<u8>` local is passed to `release_elem`/`retain_elem`/`eq_elem`.
+  """
+  runtime_dir = repo_root / "compiler" / "sapphire-runtime"
+  if not runtime_dir.is_dir():
+    return []
+  violations: list[str] = []
+  for path in sorted(runtime_dir.rglob("*.rs")):
+    if path.name.endswith("_test.rs"):
+      continue
+    rel = path.relative_to(repo_root).as_posix()
+    lines = path.read_text(encoding="utf-8").splitlines()
+    vec_locals: set[str] = set()
+    for idx, line in enumerate(lines):
+      stripped = line.strip()
+      if stripped.startswith("//"):
+        continue
+      if path.name != "panic.rs" and _RUST_RUNTIME_PANIC_RE.search(stripped):
+        violations.append(
+          f"{rel}:{idx + 1}: use panic_with_str instead of panic!/assert!"
+        )
+      if _RUST_UNSAFE_BLOCK_RE.search(stripped):
+        window = "\n".join(lines[max(0, idx - 8) : idx + 1])
+        if "// SAFETY:" not in window:
+          violations.append(
+            f"{rel}:{idx + 1}: unsafe block missing // SAFETY: comment"
+          )
+      if m := _RUST_VEC_BIND_RE.search(stripped):
+        vec_locals.add(m.group(1))
+      if vec_locals and (
+        ".release_elem(" in stripped
+        or ".retain_elem(" in stripped
+        or ".eq_elem(" in stripped
+      ):
+        for var_name in sorted(vec_locals):
+          if re.search(rf"\b{re.escape(var_name)}\.as_(?:mut_)?ptr\(\)", stripped):
+            violations.append(
+              f"{rel}:{idx + 1}: Vec<u8> `{var_name}` passed to typed FFI "
+              "callback (use AlignedStagingBuf)"
+            )
   return violations
 
 
@@ -354,6 +415,15 @@ class CodeQualityGuardrailTest(unittest.TestCase):
       f"{RUST_MODULE_LOC_HARD_LIMIT} LOC: {violations}",
     )
 
+  def test_rust_runtime_safety_invariants(self) -> None:
+    violations = collect_rust_runtime_safety_violations(_REPO_ROOT)
+    self.assertEqual(
+      violations,
+      [],
+      "sapphire-runtime safety guardrail violations:\n"
+      + "\n".join(violations),
+    )
+
 
 class CodeQualityHelpersTest(unittest.TestCase):
   """Unit tests for the AST/comment guardrail helpers themselves."""
@@ -433,6 +503,35 @@ class CodeQualityHelpersTest(unittest.TestCase):
       )
       violations = collect_rust_loc_violations(root, limit=5)
       self.assertEqual(violations, {"compiler/demo/big.rs": 6})
+
+  def test_rust_runtime_safety_scanner_flags_violations(self) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      self.assertEqual(collect_rust_runtime_safety_violations(root), [])
+      rt_dir = root / "compiler" / "sapphire-runtime"
+      rt_dir.mkdir(parents=True)
+      (rt_dir / "bad.rs").write_text(
+        "fn f() {\n"
+        "    let mut old_buf = vec![0_u8; 8];\n"
+        "    assert!(true);\n"
+        "    unsafe { desc.release_elem(old_buf.as_mut_ptr()); }\n"
+        "}\n",
+        encoding="utf-8",
+      )
+      (rt_dir / "panic.rs").write_text(
+        "pub fn panic_with_str(m: &str) -> ! { panic!(\"{m}\"); }\n",
+        encoding="utf-8",
+      )
+      (rt_dir / "bad_test.rs").write_text(
+        "fn t() { assert!(true); unsafe { } }\n",
+        encoding="utf-8",
+      )
+      violations = "\n".join(collect_rust_runtime_safety_violations(root))
+      self.assertIn("bad.rs:3: use panic_with_str", violations)
+      self.assertIn("bad.rs:4: unsafe block missing // SAFETY:", violations)
+      self.assertIn("bad.rs:4: Vec<u8> `old_buf`", violations)
+      self.assertNotIn("panic.rs", violations)
+      self.assertNotIn("bad_test.rs", violations)
 
 
 if __name__ == "__main__":

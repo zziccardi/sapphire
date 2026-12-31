@@ -9,9 +9,11 @@ use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
 use std::cell::Cell;
 use std::ptr;
 
-use crate::panic::panic_with_str;
+use crate::panic::{panic_with_str, require};
 use crate::string::{sp_string_as_str, sp_string_release};
-use crate::type_desc::{align_up, u64_to_usize, usize_to_i64, usize_to_u64, SpTypeDesc};
+use crate::type_desc::{
+    align_up, u64_to_usize, usize_to_i64, usize_to_u64, AlignedStagingBuf, SpTypeDesc,
+};
 
 pub use crate::map_ops::{
     sp_map_entry_key, sp_map_entry_val, sp_map_entry_val_ptr_const, sp_map_entry_val_ptr_mut,
@@ -224,9 +226,11 @@ unsafe fn rehash(hdr: &mut SpMapHeader, min_entries: usize) {
             }
         }
         let mut slot = bucket_index(hash, mask);
+        // SAFETY: `slot <= mask < new_bucket_cap` within freshly allocated `new_buckets`.
         while unsafe { *new_buckets.add(slot) } != BUCKET_EMPTY {
             slot = (slot + 1) & mask;
         }
+        // SAFETY: `slot` is an empty slot in `new_buckets` (`slot < new_bucket_cap`).
         unsafe { *new_buckets.add(slot) = usize_to_i64(next_idx) };
         next_idx += 1;
     }
@@ -250,6 +254,10 @@ unsafe fn rehash(hdr: &mut SpMapHeader, min_entries: usize) {
     hdr.entries_used = usize_to_u64(next_idx);
 }
 
+/// Ensures `hdr` has load-factor headroom for at least one new entry, rehashing if needed.
+///
+/// # Safety
+/// `hdr` must be a uniquely owned, valid `SpMapHeader`.
 unsafe fn ensure_insert_capacity(hdr: &mut SpMapHeader) {
     let lhs = hdr.entries_used.saturating_add(1).saturating_mul(3);
     let rhs = hdr.bucket_cap.saturating_mul(2);
@@ -272,6 +280,10 @@ unsafe fn ensure_insert_capacity(hdr: &mut SpMapHeader) {
     }
 }
 
+/// Copies one element from `src` to `dst` and retains any nested RC handles.
+///
+/// # Safety
+/// `src` and `dst` must be non-overlapping valid element slots matching `desc`.
 pub(crate) unsafe fn copy_and_retain(desc: &SpTypeDesc, src: *const u8, dst: *mut u8) {
     let stride = desc.stride();
     if stride > 0 {
@@ -283,15 +295,21 @@ pub(crate) unsafe fn copy_and_retain(desc: &SpTypeDesc, src: *const u8, dst: *mu
 }
 
 /// Validates a non-null `SpMapHeader` pointer at an FFI boundary.
+///
+/// # Safety
+/// If non-null, `map` must point to a live `SpMapHeader`.
 pub(crate) unsafe fn require_map_ref<'a>(
     map: *const SpMapHeader,
     context: &str,
 ) -> &'a SpMapHeader {
     // SAFETY: Caller guarantees `map` points to a live `SpMapHeader` when non-null.
-    unsafe { map.as_ref() }.unwrap_or_else(|| panic!("{context}: null map"))
+    unsafe { map.as_ref() }.unwrap_or_else(|| panic_with_str(&format!("{context}: null map")))
 }
 
 /// Formats the canonical Sapphire `KeyError` panic message for a missing map key.
+///
+/// # Safety
+/// `hdr.key_desc` must be valid and `key` must point to an initialized key matching it.
 pub(crate) unsafe fn format_key_error(hdr: &SpMapHeader, key: *const u8) -> String {
     // SAFETY: Caller guarantees `hdr.key_desc` is valid and `key` matches it.
     unsafe {
@@ -302,6 +320,10 @@ pub(crate) unsafe fn format_key_error(hdr: &SpMapHeader, key: *const u8) -> Stri
     }
 }
 
+/// Rust-ABI helper for [`sp_map_new`] so unit tests can assert null-descriptor panics.
+///
+/// # Safety
+/// Same preconditions as [`sp_map_new`].
 pub(crate) unsafe fn map_new_checked(
     key_desc: *const SpTypeDesc,
     val_desc: *const SpTypeDesc,
@@ -309,6 +331,7 @@ pub(crate) unsafe fn map_new_checked(
 ) -> *mut SpMapHeader {
     // SAFETY: Caller guarantees both descriptors are valid when non-null.
     let key_ref = unsafe { crate::array::require_type_desc(key_desc, "sp_map_new") };
+    // SAFETY: Caller guarantees both descriptors are valid when non-null.
     let val_ref = unsafe { crate::array::require_type_desc(val_desc, "sp_map_new") };
     let (k_size, k_align, v_size, v_align) = (
         key_ref.stride(),
@@ -401,7 +424,7 @@ pub unsafe extern "C" fn sp_map_release(map: *mut SpMapHeader) {
     // SAFETY: `map` is a live `SpMapHeader`.
     let rc = unsafe { &(*map).refcount };
     let current = rc.get();
-    assert!(current > 0, "sp_map_release: double-free on zero refcount");
+    require(current > 0, "sp_map_release: double-free on zero refcount");
     if current > 1 {
         rc.set(current - 1);
         return;
@@ -433,10 +456,14 @@ pub unsafe extern "C" fn sp_map_release(map: *mut SpMapHeader) {
     }
 }
 
+/// Rust-ABI helper for [`sp_map_ensure_unique`] so unit tests can assert null-slot/map panics.
+///
+/// # Safety
+/// Same preconditions as [`sp_map_ensure_unique`].
 pub(crate) unsafe fn map_ensure_unique_checked(map_slot: *mut *mut SpMapHeader) {
     // SAFETY: Caller guarantees `map_slot` points to a valid `*mut SpMapHeader` when non-null.
-    let slot =
-        unsafe { map_slot.as_mut() }.unwrap_or_else(|| panic!("sp_map_ensure_unique: null slot"));
+    let slot = unsafe { map_slot.as_mut() }
+        .unwrap_or_else(|| panic_with_str("sp_map_ensure_unique: null slot"));
     let old = *slot;
     // SAFETY: Caller guarantees `*map_slot` points to a live `SpMapHeader` when non-null.
     let old_hdr = unsafe { require_map_ref(old, "sp_map_ensure_unique") };
@@ -642,7 +669,9 @@ pub unsafe extern "C" fn sp_map_insert(
     val_in: *const u8,
     out_ret: *mut u8,
 ) {
+    // SAFETY: Caller guarantees `map_slot` points to a live map handle.
     unsafe { sp_map_ensure_unique(map_slot) };
+    // SAFETY: `*map_slot` is uniquely owned and `key_in`/`val_in` match map descriptors.
     unsafe {
         let raw_hdr = *map_slot;
         let key_desc = &*(*raw_hdr).key_desc;
@@ -653,9 +682,9 @@ pub unsafe extern "C" fn sp_map_insert(
             let dst_val = entry_val_mut(&*raw_hdr, idx);
             let val_size = val_desc.stride();
             let self_overwrite = val_size > 0 && ptr::eq(val_in, dst_val);
-            let mut old_val = Vec::new();
+            let old_val =
+                AlignedStagingBuf::new(if self_overwrite { 0 } else { val_size }, val_desc.align());
             if !self_overwrite && val_size > 0 {
-                old_val.resize(val_size, 0_u8);
                 ptr::copy_nonoverlapping(dst_val, old_val.as_mut_ptr(), val_size);
                 ptr::copy_nonoverlapping(val_in, dst_val, val_size);
             }
@@ -663,11 +692,7 @@ pub unsafe extern "C" fn sp_map_insert(
                 copy_and_retain(val_desc, dst_val, out_ret);
             }
             if !self_overwrite {
-                val_desc.release_elem(if val_size > 0 {
-                    old_val.as_mut_ptr()
-                } else {
-                    dst_val
-                });
+                val_desc.release_elem(old_val.as_mut_ptr());
             }
             if !ptr::eq(key_in, entry_key_const(&*raw_hdr, idx)) {
                 key_desc.release_elem(key_in);
@@ -677,8 +702,11 @@ pub unsafe extern "C" fn sp_map_insert(
 
         let key_size = key_desc.stride();
         let val_size = val_desc.stride();
-        let mut staged_k = vec![0_u8; key_size];
-        let mut staged_v = vec![0_u8; val_size];
+        // Stage `key_in` and `val_in` in aligned buffers so `find_slot`'s
+        // `key_desc.eq_elem` receives properly aligned storage and aliasing
+        // inputs survive `ensure_insert_capacity` rehashing.
+        let staged_k = AlignedStagingBuf::new(key_size, key_desc.align());
+        let staged_v = AlignedStagingBuf::new(val_size, val_desc.align());
         if key_size > 0 {
             ptr::copy_nonoverlapping(key_in, staged_k.as_mut_ptr(), key_size);
         }
@@ -719,7 +747,9 @@ pub unsafe extern "C" fn sp_map_get_or_insert(
     default_in: *mut u8,
     out_ret: *mut u8,
 ) {
+    // SAFETY: Caller guarantees `map_slot` points to a live map handle.
     unsafe { sp_map_ensure_unique(map_slot) };
+    // SAFETY: `*map_slot` is uniquely owned and `key_in`/`default_in` match descriptors.
     unsafe {
         let raw_hdr = *map_slot;
         let key_desc = &*(*raw_hdr).key_desc;
@@ -749,7 +779,9 @@ pub unsafe extern "C" fn sp_map_remove(
     key: *const u8,
     out_val: *mut u8,
 ) -> bool {
+    // SAFETY: Caller guarantees `map_slot` points to a live map handle.
     unsafe { sp_map_ensure_unique(map_slot) };
+    // SAFETY: `*map_slot` is uniquely owned and `key` matches `key_desc`.
     unsafe {
         let raw_hdr = *map_slot;
         let key_desc = &*(*raw_hdr).key_desc;
@@ -760,8 +792,11 @@ pub unsafe extern "C" fn sp_map_remove(
         };
         let key_size = key_desc.stride();
         let val_size = val_desc.stride();
-        let mut removed_k = vec![0_u8; key_size];
-        let mut removed_v = Vec::new();
+        let removed_k = AlignedStagingBuf::new(key_size, key_desc.align());
+        let removed_v = AlignedStagingBuf::new(
+            if out_val.is_null() { val_size } else { 0 },
+            val_desc.align(),
+        );
         if key_size > 0 {
             ptr::copy_nonoverlapping(
                 entry_key_const(&*raw_hdr, idx),
@@ -774,7 +809,6 @@ pub unsafe extern "C" fn sp_map_remove(
                 ptr::copy_nonoverlapping(entry_val_const(&*raw_hdr, idx), out_val, val_size);
             }
         } else if val_size > 0 {
-            removed_v.resize(val_size, 0_u8);
             ptr::copy_nonoverlapping(
                 entry_val_const(&*raw_hdr, idx),
                 removed_v.as_mut_ptr(),
@@ -784,17 +818,9 @@ pub unsafe extern "C" fn sp_map_remove(
         *(*raw_hdr).buckets.add(bucket_slot) = BUCKET_TOMBSTONE;
         *(*raw_hdr).entries_alive.add(idx) = 0;
         (*raw_hdr).live_len -= 1;
-        key_desc.release_elem(if key_size > 0 {
-            removed_k.as_mut_ptr()
-        } else {
-            crate::type_desc::dangling_aligned(key_desc.align())
-        });
+        key_desc.release_elem(removed_k.as_mut_ptr());
         if out_val.is_null() {
-            val_desc.release_elem(if val_size > 0 {
-                removed_v.as_mut_ptr()
-            } else {
-                crate::type_desc::dangling_aligned(val_desc.align())
-            });
+            val_desc.release_elem(removed_v.as_mut_ptr());
         }
         true
     }
@@ -806,7 +832,10 @@ pub unsafe extern "C" fn sp_map_remove(
 /// `map_slot` must point to a live map handle.
 #[no_mangle]
 pub unsafe extern "C" fn sp_map_clear(map_slot: *mut *mut SpMapHeader) {
+    // SAFETY: Caller guarantees `map_slot` points to a live map handle.
     unsafe { sp_map_ensure_unique(map_slot) };
+    // SAFETY: `*map_slot` is uniquely owned; detach buffers before releasing entries
+    // so re-entrant `__del__` hooks observe an empty map.
     unsafe {
         let raw_hdr = *map_slot;
         let used = u64_to_usize((*raw_hdr).entries_used);

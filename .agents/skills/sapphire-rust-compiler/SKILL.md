@@ -44,22 +44,24 @@ MIR specification.
     `sapphire-parser`, `sapphire-semantics`, and `sapphire-frontend-mir`.
   * Keep all `unsafe` code strictly inside `sapphire-runtime` with explicit
     `// SAFETY:` comments justifying every pointer, alignment, and aliasing
-    invariant. Stage dynamically typed FFI elements in
+    invariant (enforced by `tools/code_quality_test.py`). Route all runtime
+    failures through `panic_with_str(...)` rather than `panic!()`/`assert!()`
+    so production binaries never unwind across `extern "C"` (`panic_with_str`
+    unwinds under `#[cfg(test)]` for `#[should_panic]` unit tests on Rust-ABI
+    helpers). Stage dynamically typed FFI elements in
     `AlignedStagingBuf::new(size, desc.align())` rather than `Vec<u8>` (1-byte
-    alignment triggers Miri alignment UB in typed FFI callbacks). At FFI
-    boundaries and when reading struct-held raw descriptor pointers
-    (`hdr.key_desc`, `hdr.val_desc`), validate via `ptr.as_ref()` /
-    `ptr.as_mut()` / `require_type_desc` (avoiding `assert!(!ptr.is_null())` +
-    raw `*ptr` flagged by CodeQL `rust/access-invalid-pointer` and
-    `if ptr.is_null() { panic! }` flagged by `clippy::manual_assert`), pair
-    `SharedRef` payload reads/formatting with `assert!(blk.strong != 0, ...)`
-    expiry checks, and unwrap nullable or element-pointer FFI returns
-    (`sp_array_get_ptr_mut`, `sp_map_{get,elem,entry_val}_ptr_mut`,
-    `sp_closure_env_data`, `sp_shared_retain`, `sp_weak_upgrade`) via
-    `NonNull::new` before reading/writing in runtime code and tests. Because
-    `extern "C"` functions cannot unwind (`SIGABRT` on panic), delegate
-    defensive FFI checks to a private Rust-ABI helper when writing
-    `#[should_panic]` regression tests.
+    alignment triggers Miri alignment UB in typed FFI callbacks), including
+    when discarding popped/removed elements before invoking `release_elem`. At
+    FFI boundaries and when reading struct-held raw descriptor pointers
+    (`hdr.key_desc`, `hdr.val_desc`, `hdr.desc`, `fdesc.type_desc`), validate
+    via `ptr.as_ref()` / `ptr.as_mut()` / `require_type_desc` (avoiding
+    `assert!(!ptr.is_null())` + raw `*ptr` flagged by CodeQL
+    `rust/access-invalid-pointer`), pair `SharedRef` payload reads/formatting
+    with `blk.strong == 0` expiry checks, and unwrap nullable or
+    element-pointer FFI returns (`sp_array_get_ptr_mut`,
+    `sp_map_{get,elem,entry_val}_ptr_mut`, `sp_closure_env_data`,
+    `sp_shared_retain`, `sp_weak_upgrade`) via `NonNull::new` before
+    reading/writing in runtime code and tests.
 
 ## 2. Synchronizing Python & Rust MIR Contracts (Stage 1)
 

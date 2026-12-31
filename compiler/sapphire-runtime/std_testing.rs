@@ -10,6 +10,9 @@ use crate::string::{sp_string_as_str, SpStringHeader};
 static EXPECT_FAILURES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Normalizes a nullable `SpStringHeader` failure message, falling back to `default_msg`.
+///
+/// # Safety
+/// If non-null, `msg` must point to a valid `SpStringHeader`.
 pub(crate) unsafe fn normalize_fail_message(
     msg: *const SpStringHeader,
     default_msg: &str,
@@ -46,6 +49,9 @@ pub(crate) fn take_recorded_failures() -> Vec<String> {
 }
 
 /// Decodes a nullable NUL-terminated UTF-8 test name C string, defaulting to `"<test>"`.
+///
+/// # Safety
+/// If non-null, `test_name` must point to a valid NUL-terminated C string.
 pub(crate) unsafe fn resolve_test_name(test_name: *const c_char) -> String {
     if test_name.is_null() {
         return "<test>".to_string();
