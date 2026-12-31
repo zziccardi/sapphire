@@ -1,12 +1,42 @@
+// @ts-check
+/**
+ * Dedicated Web Worker that boots Pyodide v0.27.5 with Subresource Integrity,
+ * mounts the bundled Sapphire compiler into the virtual filesystem, and
+ * compiles + executes Sapphire playground snippets off the main thread.
+ *
+ * @typedef {{
+ *   loadPackage(name: string): Promise<void>;
+ *   pyimport(name: string): { install(pkg: string): Promise<void> };
+ *   FS: {
+ *     mkdirTree(path: string): void;
+ *     writeFile(path: string, data: string, opts: { encoding: string }): void;
+ *   };
+ *   globals: { set(name: string, value: unknown): void };
+ *   runPythonAsync(code: string): Promise<string>;
+ * }} PyodideInstance
+ *
+ * @typedef {{
+ *   type: 'init';
+ *   id?: number | string;
+ *   bundleUrl: string;
+ * } | {
+ *   type: 'run';
+ *   id?: number | string;
+ *   source: string;
+ * }} WorkerRequest
+ */
+
 /* global importScripts, loadPyodide */
+/** @type {PyodideInstance | null} */
 let pyodide = null;
+/** @type {Promise<void> | null} */
 let initPromise = null;
 
 const PYODIDE_BASE_URL = 'https://cdn.jsdelivr.net/pyodide/v0.27.5/full/';
 const PYODIDE_JS_URL = `${PYODIDE_BASE_URL}pyodide.js`;
-const PYODIDE_JS_SRI =
-  'sha384-rm4QcPMX69sqmX2kWiJa3BF02sgdJkVyATWkw5NHAxBUAvmLXhToWZYaP2wCcyEe';
+const PYODIDE_JS_SRI = 'sha384-rm4QcPMX69sqmX2kWiJa3BF02sgdJkVyATWkw5NHAxBUAvmLXhToWZYaP2wCcyEe';
 
+/** @returns {Promise<void>} */
 async function loadVerifiedPyodideScript() {
   const resp = await fetch(PYODIDE_JS_URL, {
     integrity: PYODIDE_JS_SRI,
@@ -17,9 +47,7 @@ async function loadVerifiedPyodideScript() {
     throw new Error(`Failed to fetch Pyodide script (${resp.status})`);
   }
   const source = await resp.text();
-  const blobUrl = URL.createObjectURL(
-    new Blob([source], { type: 'text/javascript' }),
-  );
+  const blobUrl = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
   try {
     importScripts(blobUrl);
   } finally {
@@ -27,19 +55,27 @@ async function loadVerifiedPyodideScript() {
   }
 }
 
+/**
+ * @param {string} bundleUrl
+ * @returns {Promise<void>}
+ */
 async function initPyodide(bundleUrl) {
   if (initPromise) return initPromise;
   initPromise = (async () => {
     try {
       self.postMessage({ type: 'status', message: 'Loading Pyodide WebAssembly runtime...' });
       await loadVerifiedPyodideScript();
-      pyodide = await loadPyodide({
+      const loadPy = /** @type {(opts: { indexURL: string }) => Promise<PyodideInstance>} */ (
+        /** @type {any} */ (globalThis).loadPyodide
+      );
+      const py = await loadPy({
         indexURL: PYODIDE_BASE_URL,
       });
+      pyodide = py;
 
       self.postMessage({ type: 'status', message: 'Installing antlr4-python3-runtime...' });
-      await pyodide.loadPackage('micropip');
-      const micropip = pyodide.pyimport('micropip');
+      await py.loadPackage('micropip');
+      const micropip = py.pyimport('micropip');
       await micropip.install('antlr4-python3-runtime>=4.13.0,<4.14.0');
 
       self.postMessage({ type: 'status', message: 'Mounting Sapphire compiler...' });
@@ -52,11 +88,11 @@ async function initPyodide(bundleUrl) {
       for (const [relPath, content] of Object.entries(bundle.files)) {
         const fullPath = `/sapphire/${relPath}`;
         const dir = fullPath.slice(0, fullPath.lastIndexOf('/'));
-        pyodide.FS.mkdirTree(dir);
-        pyodide.FS.writeFile(fullPath, content, { encoding: 'utf8' });
+        py.FS.mkdirTree(dir);
+        py.FS.writeFile(fullPath, String(content), { encoding: 'utf8' });
       }
 
-      await pyodide.runPythonAsync(`
+      await py.runPythonAsync(`
 import os, sys
 # Mirror sapphire/cli/sapphire.py:_prepare_exec_env(): expose /sapphire
 # (compiler), /sapphire/sapphire (lib.*), and /sapphire/sapphire/lib (std.*).
@@ -79,6 +115,10 @@ from sapphire.code_gen.transpiler import transpile_file
   return initPromise;
 }
 
+/**
+ * @param {string} source
+ * @returns {Promise<Record<string, unknown>>}
+ */
 async function compileAndRun(source) {
   if (!pyodide) {
     throw new Error('Pyodide is not initialized yet.');

@@ -8,9 +8,10 @@
 - Table of contents navigation is generated automatically from `##` headings by
   `web/src/pages/docs/[slug].astro` (and `web/src/pages/compare/[slug].astro`).
 - Relative links between docs (e.g. `SPEC.md`, `rust_comparison.md`) are
-  rewritten to site routes via `DOC_LINK_MAP` in `web/src/lib/markdown.ts`;
-  when adding a new doc page, update both `DOC_LINK_MAP` and `DOC_PAGES` in
-  `web/src/data/docs.ts` so routes and sidebar navigation are generated.
+  rewritten to site routes via `DOC_LINK_MAP` in `web/src/lib/markdown.ts`,
+  which is derived automatically from `DOC_PAGES` (`web/src/data/docs.ts`) and
+  `COMPARISON_PAGES` (`web/src/data/comparisons.ts`); adding a page there
+  generates routes, sidebar navigation, and link rewriting together.
 - Keep language comparisons (`*_comparison.md`) focused strictly on comparing
   the languages themselves—not host frameworks (e.g. Love2D) or third-party
   dialects.

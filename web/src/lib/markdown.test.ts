@@ -21,8 +21,12 @@ describe('markdown helpers', () => {
     expect(rewriteMarkdownHref('mir_design.md#canonical-textual-format')).toBe(
       '/docs/mir-design/#canonical-textual-format',
     );
-    expect(rewriteMarkdownHref('ai_agents.md#common-agent-pitfalls')).toBe('/docs/ai-agents/#common-agent-pitfalls');
-    expect(rewriteMarkdownHref('host_interop.md#love2d-interop')).toBe('/docs/host-interop/#love2d-interop');
+    expect(rewriteMarkdownHref('ai_agents.md#common-agent-pitfalls')).toBe(
+      '/docs/ai-agents/#common-agent-pitfalls',
+    );
+    expect(rewriteMarkdownHref('host_interop.md#love2d-interop')).toBe(
+      '/docs/host-interop/#love2d-interop',
+    );
     expect(rewriteMarkdownHref('csharp_comparison.md')).toBe('/compare/csharp/');
     expect(rewriteMarkdownHref('go_comparison.md')).toBe('/compare/go/');
     expect(rewriteMarkdownHref('lua_comparison.md')).toBe('/compare/lua/');
@@ -30,9 +34,9 @@ describe('markdown helpers', () => {
     expect(rewriteMarkdownHref('rust_comparison.md')).toBe('/compare/rust/');
     expect(rewriteMarkdownHref('typescript_comparison.md')).toBe('/compare/typescript/');
     expect(rewriteMarkdownHref('https://example.com')).toBe('https://example.com');
-    expect(
-      rewriteMarkdownHref('https://sapphire-lang.org/playground/?sample=arena_demo'),
-    ).toBe('/playground/?sample=arena_demo');
+    expect(rewriteMarkdownHref('https://sapphire-lang.org/playground/?sample=arena_demo')).toBe(
+      '/playground/?sample=arena_demo',
+    );
     expect(
       rewriteMarkdownHref('https://zziccardi.github.io/sapphire/playground/?sample=arena_demo'),
     ).toBe('/playground/?sample=arena_demo');
@@ -105,7 +109,7 @@ describe('markdown helpers', () => {
     expect(result.html).not.toContain('" onmouseover="');
   });
 
-  it('renders json, c, txt fences and preserves $&, $$, and $\' inside code blocks', async () => {
+  it("renders json, c, txt fences and preserves $&, $$, and $' inside code blocks", async () => {
     const md = [
       '```json',
       '{"pattern": "$& $$ $\' $` $1"}',
@@ -139,12 +143,7 @@ describe('markdown helpers', () => {
   });
 
   it('escapes &, <, and > inside mermaid code blocks', async () => {
-    const md = [
-      '```mermaid',
-      'flowchart LR',
-      '  A["A & B <T>"] --> C',
-      '```',
-    ].join('\n');
+    const md = ['```mermaid', 'flowchart LR', '  A["A & B <T>"] --> C', '```'].join('\n');
     const result = await renderMarkdownString(md);
     expect(result.html).toContain('<pre class="mermaid">');
     expect(result.html).toContain('A &amp; B &lt;T&gt;');
@@ -159,18 +158,9 @@ describe('markdown helpers', () => {
   });
 
   it('disambiguates duplicate heading slugs deterministically', async () => {
-    const md = [
-      '# Doc',
-      '## Overview',
-      '## Overview',
-      '### Overview',
-    ].join('\n');
+    const md = ['# Doc', '## Overview', '## Overview', '### Overview'].join('\n');
     const result = await renderMarkdownString(md);
-    expect(result.headings.map((h) => h.slug)).toEqual([
-      'overview',
-      'overview-1',
-      'overview-2',
-    ]);
+    expect(result.headings.map((h) => h.slug)).toEqual(['overview', 'overview-1', 'overview-2']);
     expect(result.html).toContain('id="overview"');
     expect(result.html).toContain('id="overview-1"');
     expect(result.html).toContain('id="overview-2"');

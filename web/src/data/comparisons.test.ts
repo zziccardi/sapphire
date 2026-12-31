@@ -15,16 +15,7 @@ describe('comparison pages registry', () => {
     const slugs = COMPARISON_PAGES.map((c) => c.slug);
     expect(new Set(slugs).size).toBe(slugs.length);
     const languages = COMPARISON_PAGES.map((c) => c.language);
-    expect(languages).toEqual([
-      'C++',
-      'C#',
-      'Go',
-      'Lua',
-      'Python',
-      'Rust',
-      'Swift',
-      'TypeScript',
-    ]);
+    expect(languages).toEqual(['C++', 'C#', 'Go', 'Lua', 'Python', 'Rust', 'Swift', 'TypeScript']);
   });
 
   it('provides concise, unique SEO titles and plain-text meta descriptions', () => {
@@ -39,9 +30,14 @@ describe('comparison pages registry', () => {
       expect(titles.has(comp.seoTitle), `duplicate seoTitle: ${comp.seoTitle}`).toBe(false);
       titles.add(comp.seoTitle);
 
-      expect(comp.description.length, `${comp.slug} description length`).toBeGreaterThanOrEqual(110);
+      expect(comp.description.length, `${comp.slug} description length`).toBeGreaterThanOrEqual(
+        110,
+      );
       expect(comp.description.length, `${comp.slug} description length`).toBeLessThanOrEqual(160);
-      expect(comp.description, `${comp.slug} description should not contain backticks`).not.toContain('`');
+      expect(
+        comp.description,
+        `${comp.slug} description should not contain backticks`,
+      ).not.toContain('`');
       expect(descriptions.has(comp.description), `duplicate description: ${comp.slug}`).toBe(false);
       descriptions.add(comp.description);
     }

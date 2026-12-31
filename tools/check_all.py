@@ -34,6 +34,9 @@ def _append_js_steps(
   if not skip_web:
     if npm and (web_dir / "node_modules").is_dir():
       steps.append(
+        VerificationStep("Web lint (biome)", [npm, "run", "lint"], str(web_dir))
+      )
+      steps.append(
         VerificationStep("Web unit tests (vitest)", [npm, "test"], str(web_dir))
       )
       steps.append(
@@ -48,6 +51,11 @@ def _append_js_steps(
   vsc_dir = root_path / "tools" / "vscode-extension"
   if not skip_vscode:
     if npm and (vsc_dir / "node_modules").is_dir():
+      steps.append(
+        VerificationStep(
+          "VS Code extension lint (biome)", [npm, "run", "lint"], str(vsc_dir)
+        )
+      )
       steps.append(
         VerificationStep(
           "VS Code extension build & tests", [npm, "test"], str(vsc_dir)

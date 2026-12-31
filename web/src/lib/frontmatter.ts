@@ -117,11 +117,7 @@ export function isValidIsoDate(value: string): boolean {
   const month = Number(match[2]);
   const day = Number(match[3]);
   const dt = new Date(Date.UTC(year, month - 1, day));
-  return (
-    dt.getUTCFullYear() === year &&
-    dt.getUTCMonth() === month - 1 &&
-    dt.getUTCDate() === day
-  );
+  return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day;
 }
 
 /**
@@ -289,9 +285,7 @@ export function parseBlogFrontmatter(
     const seen = new Set<string>();
     for (const tag of rawTags) {
       if (!ALLOWED_TAGS.has(tag)) {
-        throw new Error(
-          `${sourceLabel}: unknown tag "${tag}" (allowed: ${BLOG_TAGS.join(', ')})`,
-        );
+        throw new Error(`${sourceLabel}: unknown tag "${tag}" (allowed: ${BLOG_TAGS.join(', ')})`);
       }
       if (seen.has(tag)) {
         throw new Error(`${sourceLabel}: duplicate tag "${tag}"`);

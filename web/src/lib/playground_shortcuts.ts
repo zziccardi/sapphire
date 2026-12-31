@@ -30,9 +30,5 @@ export function getRunShortcutLabel(isApple: boolean): string {
 export function isRunShortcut(event: KeyEventLike): boolean {
   if (event.altKey || event.shiftKey) return false;
   if (!event.metaKey && !event.ctrlKey) return false;
-  return (
-    event.key === 'Enter' ||
-    event.code === 'Enter' ||
-    event.code === 'NumpadEnter'
-  );
+  return event.key === 'Enter' || event.code === 'Enter' || event.code === 'NumpadEnter';
 }

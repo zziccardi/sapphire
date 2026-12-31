@@ -38,8 +38,10 @@ class CheckAllTest(unittest.TestCase):
           ruff_step.cmd[1:], ["check", "sapphire/", "tools/", "testing/"]
         )
         self.assertIn("Python typecheck (pyright)", names)
+        self.assertIn("Web lint (biome)", names)
         self.assertIn("Web unit tests (vitest)", names)
         self.assertIn("Web check & build (astro)", names)
+        self.assertIn("VS Code extension lint (biome)", names)
         self.assertIn("VS Code extension build & tests", names)
 
         skipped = check_all.build_steps(

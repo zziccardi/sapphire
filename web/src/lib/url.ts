@@ -52,6 +52,7 @@ export function escapeHtml(value: unknown): string {
  * Returns true when a URL uses a dangerous executable scheme.
  */
 export function isUnsafeUri(href: string): boolean {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ASCII control characters before scheme check
   const normalized = href.replace(/[\u0000-\u001F\s]+/g, '').toLowerCase();
   return (
     normalized.startsWith('javascript:') ||

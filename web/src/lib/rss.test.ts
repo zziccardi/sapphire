@@ -52,9 +52,7 @@ describe('blog RSS 2.0 builder', () => {
 
     const xml = buildBlogRssXml(posts, { site: SITE });
     expect(xml).toContain('<lastBuildDate>Wed, 30 Dec 2026 00:00:00 GMT</lastBuildDate>');
-    expect(xml).toContain(
-      '<title>Sapphire 0.2.1 &amp; `Ref&lt;T&gt;` ergonomics</title>',
-    );
+    expect(xml).toContain('<title>Sapphire 0.2.1 &amp; `Ref&lt;T&gt;` ergonomics</title>');
     expect(xml).toContain('<link>https://sapphire-lang.org/blog/sapphire-0-2-1/</link>');
     expect(xml).toContain(
       '<guid isPermaLink="true">https://sapphire-lang.org/blog/sapphire-0-2-1/</guid>',

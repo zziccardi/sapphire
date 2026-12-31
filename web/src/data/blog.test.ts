@@ -283,9 +283,7 @@ describe('blog data layer', () => {
             ).toBe(true);
           }
           if (targetRoute === '/playground/' && queryIdx >= 0) {
-            const sampleSlug = new URLSearchParams(
-              routeAndQuery.slice(queryIdx + 1),
-            ).get('sample');
+            const sampleSlug = new URLSearchParams(routeAndQuery.slice(queryIdx + 1)).get('sample');
             if (sampleSlug) {
               expect(
                 validSampleSlugs.has(sampleSlug),

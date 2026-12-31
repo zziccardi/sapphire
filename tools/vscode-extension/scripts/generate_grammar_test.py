@@ -137,24 +137,41 @@ class TestGenerateGrammar(unittest.TestCase):
     assert m_rng is not None
     self.assertEqual(m_rng.group(0), "0")
 
-    # 4. Cross-surface sync: every Sapphire.g4 builtin type and key control/modifier
-    #    exists in web/src/lib/sapphire_highlight.ts
+    # 4. Cross-surface sync: exact set equality between Sapphire.g4/TextMate
+    #    categories and web/src/lib/sapphire_highlight.ts sets.
     hl_path = os.path.join(repo_root, "web", "src", "lib", "sapphire_highlight.ts")
     with open(hl_path, encoding="utf-8") as f:
       hl_src = f.read()
     grammar_data = parse_antlr_grammar()
-    for builtin_t in grammar_data["types"]:
-      self.assertIn(
-        f"'{builtin_t}'",
-        hl_src,
-        f"Builtin type {builtin_t!r} missing from web/src/lib/sapphire_highlight.ts",
+
+    def _extract_ts_set(const_name: str) -> set[str]:
+      m = re.search(
+        rf"const\s+{const_name}\s*=\s*new\s+Set\(\[([\s\S]*?)\]\)", hl_src
       )
-    for kw in ("guard", "match", "yield", "proto", "clone", "move", "copy", "export"):
-      self.assertIn(
-        f"'{kw}'",
-        hl_src,
-        f"Keyword {kw!r} missing from web/src/lib/sapphire_highlight.ts",
-      )
+      self.assertIsNotNone(m, f"Missing {const_name} in sapphire_highlight.ts")
+      assert m is not None
+      return set(re.findall(r"'([^']+)'", m.group(1)))
+
+    self.assertEqual(
+      _extract_ts_set("BUILTIN_TYPES"),
+      set(grammar_data["types"]),
+      "BUILTIN_TYPES in sapphire_highlight.ts drifted from generate_grammar.py",
+    )
+    self.assertEqual(
+      _extract_ts_set("CONTROL_KEYWORDS"),
+      set(grammar_data["control"]),
+      "CONTROL_KEYWORDS in sapphire_highlight.ts drifted from Sapphire.g4",
+    )
+    self.assertEqual(
+      _extract_ts_set("MODIFIER_KEYWORDS"),
+      set(grammar_data["modifiers"]),
+      "MODIFIER_KEYWORDS in sapphire_highlight.ts drifted from Sapphire.g4",
+    )
+    self.assertEqual(
+      _extract_ts_set("CONSTANTS"),
+      set(grammar_data["constants"]),
+      "CONSTANTS in sapphire_highlight.ts drifted from Sapphire.g4",
+    )
 
 
 if __name__ == "__main__":

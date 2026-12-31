@@ -1,28 +1,17 @@
 [run]
 branch = True
 source =
-    sapphire
-    tools
-    testing
+  sapphire
+  tools
+  testing
 omit =
-    sapphire/parser/gen/*
-    sapphire/code_gen/runtime/python_runtime_body.py
-    sapphire/run_*.py
-    *__init__.py
-    *_test.py
-    /tmp/*
-    /var/*
-    /private/var/*
+  sapphire/parser/gen/*
+  sapphire/code_gen/runtime/python_runtime_body.py
+  *__init__.py
+  *_test.py
+  /tmp/*
+  /var/*
+  /private/var/*
 
 [report]
 show_missing = True
-omit =
-    sapphire/parser/gen/*
-    sapphire/code_gen/runtime/python_runtime_body.py
-    sapphire/run_*.py
-    *__init__.py
-    *_test.py
-    /tmp/*
-    /var/*
-    /private/var/*
-

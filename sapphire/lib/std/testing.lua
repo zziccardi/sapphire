@@ -16,10 +16,14 @@ function testing.TestContext.init(name)
 end
 testing.TestContext._new = testing.TestContext.init
 
+local function _is_testing_frame(info)
+  return info.short_src:find("testing%.lua") or info.short_src:find("std[/\\]testing")
+end
+
 function testing.TestContext:record_failure(message, fatal, kind, expected, actual, user_msg)
   local level = 3
   local info = debug.getinfo(level, "Sl")
-  while info and (info.short_src:find("testing%.lua") or info.short_src:find("std[/\\]testing")) do
+  while info and _is_testing_frame(info) do
     level = level + 1
     info = debug.getinfo(level, "Sl")
   end
@@ -82,18 +86,18 @@ function testing.TestCase:tear_down() end
 
 function testing.TestCase:assert_true(cond, msg) testing.assert_true(cond, msg) end
 function testing.TestCase:assert_false(cond, msg) testing.assert_false(cond, msg) end
-function testing.TestCase:assert_eq(actual, expected, msg) testing.assert_eq(actual, expected, msg) end
-function testing.TestCase:assert_ne(actual, expected, msg) testing.assert_ne(actual, expected, msg) end
-function testing.TestCase:assert_almost_eq(actual, expected, epsilon, msg) testing.assert_almost_eq(actual, expected, epsilon, msg) end
+function testing.TestCase:assert_eq(a, b, msg) testing.assert_eq(a, b, msg) end
+function testing.TestCase:assert_ne(a, b, msg) testing.assert_ne(a, b, msg) end
+function testing.TestCase:assert_almost_eq(a, b, eps, msg) testing.assert_almost_eq(a, b, eps, msg) end
 function testing.TestCase:assert_none(opt, msg) testing.assert_none(opt, msg) end
 function testing.TestCase:assert_not_none(opt, msg) return testing.assert_not_none(opt, msg) end
 function testing.TestCase:fail(msg) testing.fail(msg) end
 
 function testing.TestCase:expect_true(cond, msg) testing.expect_true(cond, msg) end
 function testing.TestCase:expect_false(cond, msg) testing.expect_false(cond, msg) end
-function testing.TestCase:expect_eq(actual, expected, msg) testing.expect_eq(actual, expected, msg) end
-function testing.TestCase:expect_ne(actual, expected, msg) testing.expect_ne(actual, expected, msg) end
-function testing.TestCase:expect_almost_eq(actual, expected, epsilon, msg) testing.expect_almost_eq(actual, expected, epsilon, msg) end
+function testing.TestCase:expect_eq(a, b, msg) testing.expect_eq(a, b, msg) end
+function testing.TestCase:expect_ne(a, b, msg) testing.expect_ne(a, b, msg) end
+function testing.TestCase:expect_almost_eq(a, b, eps, msg) testing.expect_almost_eq(a, b, eps, msg) end
 function testing.TestCase:expect_none(opt, msg) testing.expect_none(opt, msg) end
 function testing.TestCase:expect_not_none(opt, msg) testing.expect_not_none(opt, msg) end
 
@@ -129,6 +133,13 @@ local function unwrap_active(v)
   return v
 end
 
+local _PROTO_INTERNAL_KEYS = {
+  __proto__ = true,
+  __shadow__ = true,
+  __arena__ = true,
+  _sapphire_disposed_ = true,
+}
+
 local function _collect_proto_keys(obj, keys, visited)
   if type(obj) ~= "table" or visited[obj] then
     return
@@ -139,14 +150,14 @@ local function _collect_proto_keys(obj, keys, visited)
     _collect_proto_keys(proto, keys, visited)
   end
   for k, _ in pairs(obj) do
-    if type(k) == "string" and k ~= "__proto__" and k ~= "__shadow__" and k ~= "__arena__" and k ~= "_sapphire_disposed_" then
+    if type(k) == "string" and not _PROTO_INTERNAL_KEYS[k] then
       keys[k] = true
     end
   end
   local shadow = obj.__shadow__
   if type(shadow) == "table" then
     for k, _ in pairs(shadow) do
-      if type(k) == "string" and k ~= "__proto__" and k ~= "__shadow__" and k ~= "__arena__" and k ~= "_sapphire_disposed_" then
+      if type(k) == "string" and not _PROTO_INTERNAL_KEYS[k] then
         keys[k] = true
       end
     end
@@ -177,9 +188,7 @@ local function deep_eq(a, b, seen)
     _collect_proto_keys(a, keys, {})
     _collect_proto_keys(b, keys, {})
     for k, _ in pairs(keys) do
-      local va = a[k]
-      local vb = b[k]
-      if not deep_eq(va, vb, seen) then
+      if not deep_eq(a[k], b[k], seen) then
         return false
       end
     end
@@ -200,97 +209,110 @@ local function deep_eq(a, b, seen)
   return count_a == count_b
 end
 
-local function normalize_args(a, b, c)
-  if a == testing then
-    return b, c
+-- Normalizes both `testing.assert_*(...)` and Lua colon calls
+-- `testing:assert_*(...)` by dropping a leading `testing` module receiver.
+local function strip_module_receiver(first, ...)
+  if first == testing then
+    return ...
   end
-  return a, b
+  return first, ...
 end
 
-function testing.assert_true(cond, msg, extra)
-  cond, msg = normalize_args(cond, msg, extra)
+local function _check_bool(fatal, expected, cond, msg)
   local ctx = testing.get_active_context()
   cond = unwrap(cond)
-  if not cond then
-    ctx:record_failure(format_msg("Expected condition to be true", msg), true, "bool", true, cond, msg)
+  if (expected and not cond) or (not expected and cond) then
+    local label = expected and "Expected condition to be true" or "Expected condition to be false"
+    ctx:record_failure(format_msg(label, msg), fatal, "bool", expected, cond, msg)
   else
     ctx.passed_assertions = ctx.passed_assertions + 1
   end
 end
 
-function testing.assert_false(cond, msg, extra)
-  cond, msg = normalize_args(cond, msg, extra)
-  local ctx = testing.get_active_context()
-  cond = unwrap(cond)
-  if cond then
-    ctx:record_failure(format_msg("Expected condition to be false", msg), true, "bool", false, cond, msg)
-  else
-    ctx.passed_assertions = ctx.passed_assertions + 1
-  end
-end
-
-function testing.assert_eq(actual, expected, msg, extra)
-  if actual == testing then actual = expected; expected = msg; msg = extra end
+local function _check_eq(fatal, want_eq, actual, expected, msg)
   local ctx = testing.get_active_context()
   actual = unwrap(actual)
   expected = unwrap(expected)
-  if not deep_eq(actual, expected) then
-    ctx:record_failure(format_msg("Expected " .. repr(expected) .. ", got " .. repr(actual), msg), true, "eq", expected, actual, msg)
+  local is_eq = deep_eq(actual, expected)
+  if want_eq and not is_eq then
+    local text = "Expected " .. repr(expected) .. ", got " .. repr(actual)
+    ctx:record_failure(format_msg(text, msg), fatal, "eq", expected, actual, msg)
+  elseif not want_eq and is_eq then
+    local text = "Expected value to not equal " .. repr(expected)
+    ctx:record_failure(format_msg(text, msg), fatal, "ne", "anything != " .. repr(expected), actual, msg)
   else
     ctx.passed_assertions = ctx.passed_assertions + 1
   end
 end
 
-function testing.assert_ne(actual, expected, msg, extra)
-  if actual == testing then actual = expected; expected = msg; msg = extra end
-  local ctx = testing.get_active_context()
-  actual = unwrap(actual)
-  expected = unwrap(expected)
-  if deep_eq(actual, expected) then
-    ctx:record_failure(format_msg("Expected value to not equal " .. repr(expected), msg), true, "ne", "anything != " .. repr(expected), actual, msg)
-  else
-    ctx.passed_assertions = ctx.passed_assertions + 1
-  end
-end
-
-function testing.assert_almost_eq(actual, expected, epsilon, msg, extra)
-  if actual == testing then actual = expected; expected = epsilon; epsilon = msg; msg = extra end
+local function _check_almost_eq(fatal, actual, expected, epsilon, msg)
   if epsilon == nil then epsilon = 1e-5 end
   actual = unwrap(actual)
   expected = unwrap(expected)
   local ctx = testing.get_active_context()
   if not (math.abs(actual - expected) <= epsilon) then
-    ctx:record_failure(format_msg("Expected " .. tostring(actual) .. " to almost equal " .. tostring(expected) .. " (epsilon=" .. tostring(epsilon) .. ")", msg), true, "almost_eq", expected, actual, msg)
+    local text = "Expected " .. tostring(actual) .. " to almost equal "
+      .. tostring(expected) .. " (epsilon=" .. tostring(epsilon) .. ")"
+    ctx:record_failure(format_msg(text, msg), fatal, "almost_eq", expected, actual, msg)
   else
     ctx.passed_assertions = ctx.passed_assertions + 1
   end
 end
 
-function testing.assert_none(opt, msg, extra)
-  opt, msg = normalize_args(opt, msg, extra)
+local function _check_none(fatal, want_none, opt, msg)
   local ctx = testing.get_active_context()
-  if not is_none(opt) then
-    ctx:record_failure(format_msg("Expected nil/None, got " .. tostring(unwrap(opt)), msg), true, "none", nil, unwrap(opt), msg)
+  local empty = is_none(opt)
+  if want_none and not empty then
+    local val = unwrap(opt)
+    local text = "Expected nil/None, got " .. tostring(val)
+    ctx:record_failure(format_msg(text, msg), fatal, "none", nil, val, msg)
+  elseif not want_none and empty then
+    ctx:record_failure(format_msg("Expected non-nil value, got nil", msg), fatal, "not_none", "<non-nil>", nil, msg)
   else
     ctx.passed_assertions = ctx.passed_assertions + 1
+    if not want_none and fatal then
+      return unwrap(opt)
+    end
   end
 end
 
-function testing.assert_not_none(opt, msg, extra)
-  opt, msg = normalize_args(opt, msg, extra)
-  local ctx = testing.get_active_context()
-  if is_none(opt) then
-    ctx:record_failure(format_msg("Expected non-nil value, got nil", msg), true, "not_none", "<non-nil>", nil, msg)
-  else
-    ctx.passed_assertions = ctx.passed_assertions + 1
-    return unwrap(opt)
-  end
+function testing.assert_true(...)
+  local cond, msg = strip_module_receiver(...)
+  _check_bool(true, true, cond, msg)
+end
+
+function testing.assert_false(...)
+  local cond, msg = strip_module_receiver(...)
+  _check_bool(true, false, cond, msg)
+end
+
+function testing.assert_eq(...)
+  local actual, expected, msg = strip_module_receiver(...)
+  _check_eq(true, true, actual, expected, msg)
+end
+
+function testing.assert_ne(...)
+  local actual, expected, msg = strip_module_receiver(...)
+  _check_eq(true, false, actual, expected, msg)
+end
+
+function testing.assert_almost_eq(...)
+  local actual, expected, epsilon, msg = strip_module_receiver(...)
+  _check_almost_eq(true, actual, expected, epsilon, msg)
+end
+
+function testing.assert_none(...)
+  local opt, msg = strip_module_receiver(...)
+  _check_none(true, true, opt, msg)
+end
+
+function testing.assert_not_none(...)
+  local opt, msg = strip_module_receiver(...)
+  return _check_none(true, false, opt, msg)
 end
 
 function testing.fail(msg, extra)
-  if msg == testing then
-    msg = extra
-  elseif extra ~= nil then
+  if msg == testing or extra ~= nil then
     msg = extra
   end
   local ctx = testing.get_active_context()
@@ -298,83 +320,39 @@ function testing.fail(msg, extra)
   ctx:record_failure(message, true, "fail", nil, nil, msg)
 end
 
-function testing.expect_true(cond, msg, extra)
-  cond, msg = normalize_args(cond, msg, extra)
-  local ctx = testing.get_active_context()
-  cond = unwrap(cond)
-  if not cond then
-    ctx:record_failure(format_msg("Expected condition to be true", msg), false, "bool", true, cond, msg)
-  else
-    ctx.passed_assertions = ctx.passed_assertions + 1
-  end
+function testing.expect_true(...)
+  local cond, msg = strip_module_receiver(...)
+  _check_bool(false, true, cond, msg)
 end
 
-function testing.expect_false(cond, msg, extra)
-  cond, msg = normalize_args(cond, msg, extra)
-  local ctx = testing.get_active_context()
-  cond = unwrap(cond)
-  if cond then
-    ctx:record_failure(format_msg("Expected condition to be false", msg), false, "bool", false, cond, msg)
-  else
-    ctx.passed_assertions = ctx.passed_assertions + 1
-  end
+function testing.expect_false(...)
+  local cond, msg = strip_module_receiver(...)
+  _check_bool(false, false, cond, msg)
 end
 
-function testing.expect_eq(actual, expected, msg, extra)
-  if actual == testing then actual = expected; expected = msg; msg = extra end
-  local ctx = testing.get_active_context()
-  actual = unwrap(actual)
-  expected = unwrap(expected)
-  if not deep_eq(actual, expected) then
-    ctx:record_failure(format_msg("Expected " .. repr(expected) .. ", got " .. repr(actual), msg), false, "eq", expected, actual, msg)
-  else
-    ctx.passed_assertions = ctx.passed_assertions + 1
-  end
+function testing.expect_eq(...)
+  local actual, expected, msg = strip_module_receiver(...)
+  _check_eq(false, true, actual, expected, msg)
 end
 
-function testing.expect_ne(actual, expected, msg, extra)
-  if actual == testing then actual = expected; expected = msg; msg = extra end
-  local ctx = testing.get_active_context()
-  actual = unwrap(actual)
-  expected = unwrap(expected)
-  if deep_eq(actual, expected) then
-    ctx:record_failure(format_msg("Expected value to not equal " .. repr(expected), msg), false, "ne", "anything != " .. repr(expected), actual, msg)
-  else
-    ctx.passed_assertions = ctx.passed_assertions + 1
-  end
+function testing.expect_ne(...)
+  local actual, expected, msg = strip_module_receiver(...)
+  _check_eq(false, false, actual, expected, msg)
 end
 
-function testing.expect_almost_eq(actual, expected, epsilon, msg, extra)
-  if actual == testing then actual = expected; expected = epsilon; epsilon = msg; msg = extra end
-  if epsilon == nil then epsilon = 1e-5 end
-  actual = unwrap(actual)
-  expected = unwrap(expected)
-  local ctx = testing.get_active_context()
-  if not (math.abs(actual - expected) <= epsilon) then
-    ctx:record_failure(format_msg("Expected " .. tostring(actual) .. " to almost equal " .. tostring(expected) .. " (epsilon=" .. tostring(epsilon) .. ")", msg), false, "almost_eq", expected, actual, msg)
-  else
-    ctx.passed_assertions = ctx.passed_assertions + 1
-  end
+function testing.expect_almost_eq(...)
+  local actual, expected, epsilon, msg = strip_module_receiver(...)
+  _check_almost_eq(false, actual, expected, epsilon, msg)
 end
 
-function testing.expect_none(opt, msg, extra)
-  opt, msg = normalize_args(opt, msg, extra)
-  local ctx = testing.get_active_context()
-  if not is_none(opt) then
-    ctx:record_failure(format_msg("Expected nil/None, got " .. tostring(unwrap(opt)), msg), false, "none", nil, unwrap(opt), msg)
-  else
-    ctx.passed_assertions = ctx.passed_assertions + 1
-  end
+function testing.expect_none(...)
+  local opt, msg = strip_module_receiver(...)
+  _check_none(false, true, opt, msg)
 end
 
-function testing.expect_not_none(opt, msg, extra)
-  opt, msg = normalize_args(opt, msg, extra)
-  local ctx = testing.get_active_context()
-  if is_none(opt) then
-    ctx:record_failure(format_msg("Expected non-nil value, got nil", msg), false, "not_none", "<non-nil>", nil, msg)
-  else
-    ctx.passed_assertions = ctx.passed_assertions + 1
-  end
+function testing.expect_not_none(...)
+  local opt, msg = strip_module_receiver(...)
+  _check_none(false, false, opt, msg)
 end
 
 return testing

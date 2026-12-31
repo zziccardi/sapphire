@@ -150,27 +150,33 @@ pipenv run sapphire samples/overview.sp -t lua
   * Unit tests in `sapphire/` alone are sufficient when a change is strictly
     internal to CLI/driver/filesystem behavior (e.g., temporary output paths)
     with no `.sp` runtime impact.
-* **Keep CI and release workflows in sync**: When updating verification steps,
-  test scripts, or dependency caching in `.github/workflows/ci.yml`, apply the
-  corresponding changes to `.github/workflows/release.yml` (and keep `Pipfile`
-  scripts and `docs/development.md` aligned). Keep Pipenv virtualenvs outside
-  the repository root (`~/.local/share/virtualenvs`, never `.venv`) so
+* **Keep CI and release workflows in sync**: Reuse local composite actions under
+  `.github/actions/` (`setup-python-env`, `setup-cargo-cache`, `install-antlr`,
+  `smoke-test-native-release`) instead of duplicating setup steps across
+  `.github/workflows/{ci,release,nightly-fuzz}.yml`, and keep `Pipfile` scripts
+  and `docs/development.md` aligned. Extract any workflow script longer than
+  ~15 lines into a tested module under `tools/` (e.g.,
+  `tools/verify_release_version.py`, `tools/verify_vsix.mjs`) rather than
+  inlining heredoc programs in YAML. Keep Pipenv virtualenvs outside the
+  repository root (`~/.local/share/virtualenvs`, never `.venv`) so
   `sapphire test` workspace scans do not traverse installed packages, and key
-  virtualenv caches on OS, exact Python version, and `Pipfile` + `Pipfile.lock`.
-  Keep workflow supply chains hardened: pin GitHub Actions to 40-char commit
-  SHAs, verify external download checksums (e.g., ANTLR JAR SHA-256) and pin
-  CI CLI tool versions without `--skip-lock` fallbacks, pass untrusted GitHub
-  context values (such as `github.base_ref`) via `env:` instead of inline
-  `${{ ... }}` in `run:` scripts, scope elevated permissions (`pages: write`,
-  `id-token: write`) to deploy jobs only, and keep `rust-miri` and
-  `native-sanitizers` (ASan+UBSan) blocking.
+  virtualenv caches on OS, arch, exact Python version, and `Pipfile` +
+  `Pipfile.lock`. Keep workflow supply chains hardened: pin GitHub Actions to
+  40-char commit SHAs, verify external download checksums (e.g., ANTLR JAR
+  SHA-256) and pin CI CLI tool versions without `--skip-lock` fallbacks, pass
+  untrusted GitHub context values (such as `github.base_ref`) via `env:`
+  instead of inline `${{ ... }}` in `run:` scripts, scope elevated permissions
+  (`pages: write`, `id-token: write`) to deploy jobs only, and keep `rust-miri`
+  and `native-sanitizers` (ASan+UBSan) blocking.
 * **Python/Rust coexistence**: Do not assume the Python compiler/transpiler
   pipeline will be retired; keep docs and plans neutral on long-term
   coexistence.
 * **Pre-Completion Checklist**:
   * [ ] `pipenv run lint` (`sapphire/`, `tools/`, `testing/`) and
-    `pipenv run typecheck` pass with zero errors (or run `pipenv run check-all`
-    for Python + Rust + Web + VS Code together).
+    `pipenv run typecheck` (including `sapphire/lib/`) pass with zero errors,
+    and Biome (`npm run lint`) passes for edited `web/` or
+    `tools/vscode-extension/` files (or run `pipenv run check-all` for Python +
+    Rust + Web + VS Code together).
   * [ ] `pipenv run coverage-diff-fast` passes per phase (and
     `pipenv run coverage-rust` + `pipenv run coverage-rust-diff` whenever
     `compiler/` changes), and `pipenv run coverage-ci` +

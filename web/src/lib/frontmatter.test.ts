@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  DEFAULT_BLOG_AUTHOR,
-  isValidIsoDate,
-  parseBlogFrontmatter,
-} from './frontmatter';
+import { DEFAULT_BLOG_AUTHOR, isValidIsoDate, parseBlogFrontmatter } from './frontmatter';
 
 describe('blog frontmatter parser', () => {
   it('parses minimal required frontmatter with sensible defaults', () => {
@@ -88,18 +84,16 @@ describe('blog frontmatter parser', () => {
   });
 
   it('rejects missing delimiters, required fields, unknown keys, and invalid values', () => {
-    expect(() => parseBlogFrontmatter('# No frontmatter', 'test')).toThrow(
-      /missing opening "---"/,
-    );
+    expect(() => parseBlogFrontmatter('# No frontmatter', 'test')).toThrow(/missing opening "---"/);
     expect(() => parseBlogFrontmatter('---\ntitle: Unclosed\n', 'test')).toThrow(
       /missing closing "---"/,
     );
-    expect(() =>
-      parseBlogFrontmatter('---\ndate: 2026-12-30\nsummary: Hi\n---\n', 'test'),
-    ).toThrow(/requires a non-empty "title"/);
-    expect(() =>
-      parseBlogFrontmatter('---\ntitle: Hi\ndate: 2026-12-30\n---\n', 'test'),
-    ).toThrow(/requires a non-empty "summary"/);
+    expect(() => parseBlogFrontmatter('---\ndate: 2026-12-30\nsummary: Hi\n---\n', 'test')).toThrow(
+      /requires a non-empty "title"/,
+    );
+    expect(() => parseBlogFrontmatter('---\ntitle: Hi\ndate: 2026-12-30\n---\n', 'test')).toThrow(
+      /requires a non-empty "summary"/,
+    );
     expect(() =>
       parseBlogFrontmatter('---\ntitle: Hi\ndate: 2026-02-30\nsummary: x\n---\n', 'test'),
     ).toThrow(/valid ISO "date"/);

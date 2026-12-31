@@ -8,8 +8,10 @@ export {
   sleep,
 }
 
+// Returns the current Unix timestamp in seconds as a `float`.
 func now(): float {
   return 0.0;
 }
 
+// Suspends execution for `seconds`; panics on negative or non-finite durations.
 func sleep(seconds: float) {}

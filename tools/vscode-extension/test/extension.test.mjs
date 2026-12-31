@@ -1,6 +1,6 @@
-import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import Module, { createRequire } from 'node:module';
+import { beforeEach, describe, it } from 'node:test';
 import { mockState } from './mock-state.mjs';
 import * as vscodeMock from './mocks/vscode.mjs';
 import * as lcMock from './mocks/vscode-languageclient.mjs';
@@ -41,7 +41,7 @@ describe('extension.ts', () => {
 
   it('should activate for single-file .sp without workspace folders', () => {
     mockState.activeTextEditor = {
-      document: { uri: { scheme: 'file', fsPath: '/tmp/hello.sp' } }
+      document: { uri: { scheme: 'file', fsPath: '/tmp/hello.sp' } },
     };
     activate({ subscriptions: [] });
     assert.equal(mockState.lastErrorMessage, '');
@@ -68,16 +68,11 @@ describe('extension.ts', () => {
     assert.equal(context.subscriptions.length, 3);
     assert.equal(
       context.subscriptions[0],
-      mockState.clientInstance.clientOptions.synchronize.fileEvents
+      mockState.clientInstance.clientOptions.synchronize.fileEvents,
     );
     assert.equal(context.subscriptions[1], mockState.outputChannel);
-    assert.equal(
-      mockState.clientInstance.clientOptions.outputChannel,
-      mockState.outputChannel
-    );
-    assert.deepEqual(mockState.outputLines, [
-      'Sapphire Language Support extension is now active!'
-    ]);
+    assert.equal(mockState.clientInstance.clientOptions.outputChannel, mockState.outputChannel);
+    assert.deepEqual(mockState.outputLines, ['Sapphire Language Support extension is now active!']);
   });
 
   it('should activate successfully with custom executable path', () => {
@@ -96,7 +91,7 @@ describe('extension.ts', () => {
     await new Promise((resolve) => setTimeout(resolve, 15));
     assert.equal(
       mockState.lastErrorMessage,
-      "Failed to start Sapphire Language Server ('sapphire lsp'): Start failed mock. Please ensure 'sapphire' is installed on your system PATH or configure 'sapphire.lsp.path' in VS Code settings."
+      "Failed to start Sapphire Language Server ('sapphire lsp'): Start failed mock. Please ensure 'sapphire' is installed on your system PATH or configure 'sapphire.lsp.path' in VS Code settings.",
     );
     await deactivate();
     assert.equal(mockState.stopCalled, false);
@@ -192,7 +187,7 @@ describe('extension.ts', () => {
   it('should survive stop() rejections, rapid restarts, non-file editors, and repeated activate()', async () => {
     mockState.workspaceFolders = [];
     mockState.activeTextEditor = {
-      document: { uri: { scheme: 'untitled', fsPath: '/ignored.sp' } }
+      document: { uri: { scheme: 'untitled', fsPath: '/ignored.sp' } },
     };
     activate({ subscriptions: [] });
     assert.equal(mockState.clientInstance.serverOptions.run.options, undefined);
@@ -223,14 +218,10 @@ describe('extension.ts', () => {
     mockState.config['lsp.args'] = ['run', 'sapphire', 'lsp'];
     activate({ subscriptions: [] });
     assert.equal(mockState.clientInstance.serverOptions.run.command, 'sapphire');
-    assert.deepEqual(mockState.clientInstance.serverOptions.run.args, [
-      'run',
-      'sapphire',
-      'lsp'
-    ]);
+    assert.deepEqual(mockState.clientInstance.serverOptions.run.args, ['run', 'sapphire', 'lsp']);
     assert.deepEqual(mockState.clientInstance.clientOptions.documentSelector, [
       { scheme: 'file', language: 'sapphire' },
-      { scheme: 'untitled', language: 'sapphire' }
+      { scheme: 'untitled', language: 'sapphire' },
     ]);
   });
 

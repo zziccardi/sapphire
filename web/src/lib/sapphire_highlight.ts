@@ -1,3 +1,5 @@
+import { escapeHtml } from './url';
+
 const CONTROL_KEYWORDS = new Set([
   '__init__',
   '__proto__',
@@ -51,15 +53,6 @@ const BUILTIN_TYPES = new Set([
   'void',
 ]);
 
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 function wrap(cls: string, text: string): string {
   return `<span class="hl-${cls}">${escapeHtml(text)}</span>`;
 }
@@ -104,11 +97,7 @@ function tokenizeRange(code: string, start: number, end: number): string {
     }
 
     // f-string: f"..."
-    if (
-      ch === 'f' &&
-      next === '"' &&
-      (i === start || !isIdentPart(code[i - 1]))
-    ) {
+    if (ch === 'f' && next === '"' && (i === start || !isIdentPart(code[i - 1]))) {
       out += wrap('string', 'f"');
       i += 2;
       let chunkStart = i;

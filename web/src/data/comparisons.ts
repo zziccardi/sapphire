@@ -99,10 +99,9 @@ export const COMPARISON_PAGES: ComparisonPageMeta[] = [
     seoTitle: 'Sapphire vs. Rust: memory safety without lifetime annotations',
     description:
       'Compare the Sapphire programming language with Rust: a lifetime-annotation-free borrow checker, lexical arenas, optionals, and trade-offs.',
-    tagline:
-      'Borrow checking without `\'a` lifetime annotations vs. first-class lifetimes.',
+    tagline: "Borrow checking without `'a` lifetime annotations vs. first-class lifetimes.",
     highlights: [
-      'Local borrow checking and call-site exclusivity without `\'a` lifetime parameters or first-class reference types',
+      "Local borrow checking and call-site exclusivity without `'a` lifetime parameters or first-class reference types",
       'Scoped arenas and `proto`/`clone` for cyclic or dynamic object graphs',
       'Optionals (`T?`) and `guard` clauses for concise, readable error handling',
     ],

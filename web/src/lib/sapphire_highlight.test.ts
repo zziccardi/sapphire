@@ -26,7 +26,9 @@ describe('highlightSapphireToHtml', () => {
     const html = highlightSapphireToHtml('var x: Ref<int> = "<script>alert(1)</script>";');
     expect(html).not.toContain('<script>');
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
-    expect(html).toContain('<span class="hl-type">Ref</span>&lt;<span class="hl-type">int</span>&gt;');
+    expect(html).toContain(
+      '<span class="hl-type">Ref</span>&lt;<span class="hl-type">int</span>&gt;',
+    );
   });
 
   it('appends a trailing space when code ends with a newline for textarea alignment', () => {
@@ -59,11 +61,18 @@ describe('highlightSapphireToHtml', () => {
 
     for (const kw of ['guard', 'match', 'yield', 'proto', 'clone', 'move', 'copy', 'export']) {
       expect(g4).toContain(`'${kw}'`);
-      expect(highlightSapphireToHtml(`${kw} x`)).toContain(
-        `<span class="hl-keyword">${kw}</span>`,
-      );
+      expect(highlightSapphireToHtml(`${kw} x`)).toContain(`<span class="hl-keyword">${kw}</span>`);
     }
-    for (const ty of ['String', 'Arena', 'Ref', 'SharedRef', 'WeakRef', 'Coroutine', 'Dynamic', 'Range']) {
+    for (const ty of [
+      'String',
+      'Arena',
+      'Ref',
+      'SharedRef',
+      'WeakRef',
+      'Coroutine',
+      'Dynamic',
+      'Range',
+    ]) {
       expect(highlightSapphireToHtml(`let v: ${ty};`)).toContain(
         `<span class="hl-type">${ty}</span>`,
       );

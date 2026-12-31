@@ -153,7 +153,11 @@ describe('documentation registry', () => {
     for (const [route, { html, ids, githubIds, file }] of renderedByRoute.entries()) {
       for (const hrefMatch of html.matchAll(/<a\s+[^>]*href="([^"]+)"/g)) {
         const href = hrefMatch[1];
-        if (href.startsWith('http://') || href.startsWith('https://') || href.startsWith('mailto:')) {
+        if (
+          href.startsWith('http://') ||
+          href.startsWith('https://') ||
+          href.startsWith('mailto:')
+        ) {
           continue;
         }
         if (/\.py($|#)|\.sp($|#)|\.md($|#)|^\.\.\//.test(href)) {
@@ -173,9 +177,10 @@ describe('documentation registry', () => {
         const routeAndQuery = hashIdx >= 0 ? href.slice(0, hashIdx) : href;
         const queryIdx = routeAndQuery.indexOf('?');
         const targetRoute = queryIdx >= 0 ? routeAndQuery.slice(0, queryIdx) : routeAndQuery;
-        const normalizedStatic = targetRoute.length > 1 && targetRoute.endsWith('/')
-          ? targetRoute.slice(0, -1)
-          : targetRoute;
+        const normalizedStatic =
+          targetRoute.length > 1 && targetRoute.endsWith('/')
+            ? targetRoute.slice(0, -1)
+            : targetRoute;
         const anchor = hashIdx >= 0 ? href.slice(hashIdx + 1) : '';
         const isKnownStaticRoute =
           normalizedStatic === '/' ||

@@ -1,0 +1,53 @@
+name: Set up Python and cached Pipenv virtualenv
+description: >-
+  Installs the requested Python version, caches ~/.local/share/virtualenvs
+  keyed on OS, arch, exact Python version, and Pipfile+Pipfile.lock, installs
+  pinned Pipenv, and hydrates the dev virtualenv on cache miss.
+
+inputs:
+  python-version:
+    description: Python version to install (e.g. "3.14" or "3.12")
+    required: false
+    default: "3.14"
+  extra-pip-packages:
+    description: Optional pinned extra pip packages to install alongside pipenv
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python ${{ inputs.python-version }}
+      id: setup-python
+      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      with:
+        python-version: ${{ inputs.python-version }}
+        cache: "pip"
+        cache-dependency-path: Pipfile.lock
+
+    - name: Cache Pipenv virtualenv
+      id: venv-cache
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ~/.local/share/virtualenvs
+        key: pipenv-venv-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('Pipfile', 'Pipfile.lock') }}
+
+    - name: Install pinned Pipenv
+      shell: bash
+      env:
+        EXTRA_PIP_PACKAGES: ${{ inputs.extra-pip-packages }}
+      run: |
+        if [ -n "${EXTRA_PIP_PACKAGES}" ]; then
+          # Intentional word-splitting for space-separated pinned specs.
+          # shellcheck disable=SC2086
+          pip install pipenv==2026.15.0 ${EXTRA_PIP_PACKAGES}
+        else
+          pip install pipenv==2026.15.0
+        fi
+
+    - name: Install Pipenv dependencies
+      if: steps.venv-cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        PYTHON_VERSION: ${{ inputs.python-version }}
+      run: pipenv --python "${PYTHON_VERSION}" install --dev --deploy

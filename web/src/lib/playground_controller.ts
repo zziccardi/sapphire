@@ -160,12 +160,7 @@ export function createPlaygroundController(
 
   function initFromLocation(hash: string, search: string) {
     if (!els.editor) return;
-    const initial = resolveInitialPlaygroundState(
-      presets,
-      hash,
-      search,
-      els.editor.value,
-    );
+    const initial = resolveInitialPlaygroundState(presets, hash, search, els.editor.value);
     els.editor.value = initial.source;
     if (els.presetSelect) {
       els.presetSelect.value = initial.presetSlug;

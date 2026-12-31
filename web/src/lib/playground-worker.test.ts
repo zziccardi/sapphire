@@ -3,10 +3,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
 
-const WORKER_PATH = path.resolve(
-  __dirname,
-  '../../public/playground-worker.js',
-);
+const WORKER_PATH = path.resolve(__dirname, '../../public/playground-worker.js');
 
 function createWorkerHarness(options?: {
   bundleOk?: boolean;
@@ -110,19 +107,14 @@ describe('playground-worker.js', () => {
   it('verifies Pyodide bootstrap script with Subresource Integrity', async () => {
     const harness = createWorkerHarness();
     await harness.send({ type: 'init', bundleUrl: '/bundle.json' });
-    const pyodideReq = harness.fetchedRequests.find((r) =>
-      r.url.endsWith('/pyodide.js'),
-    );
+    const pyodideReq = harness.fetchedRequests.find((r) => r.url.endsWith('/pyodide.js'));
     expect(pyodideReq).toBeDefined();
     expect(pyodideReq?.init?.integrity).toMatch(/^sha384-[A-Za-z0-9+/=]+$/);
     expect(pyodideReq?.init?.mode).toBe('cors');
   });
 
   it('pins antlr4-python3-runtime to match pyproject.toml', async () => {
-    const pyproject = fs.readFileSync(
-      path.resolve(__dirname, '../../../pyproject.toml'),
-      'utf-8',
-    );
+    const pyproject = fs.readFileSync(path.resolve(__dirname, '../../../pyproject.toml'), 'utf-8');
     const match = pyproject.match(/"(antlr4-python3-runtime[^"]+)"/);
     expect(match).not.toBeNull();
     const expectedSpec = match![1];
@@ -134,23 +126,17 @@ describe('playground-worker.js', () => {
   it('posts error when run is invoked before init', async () => {
     const harness = createWorkerHarness();
     await harness.send({ type: 'run', source: 'func main() {}' });
-    expect(harness.messages).toEqual([
-      { type: 'error', error: 'Pyodide is not initialized yet.' },
-    ]);
+    expect(harness.messages).toEqual([{ type: 'error', error: 'Pyodide is not initialized yet.' }]);
   });
 
   it('initializes Pyodide, mounts bundle files, and runs Sapphire source', async () => {
     const harness = createWorkerHarness();
     await harness.send({ type: 'init', bundleUrl: '/bundle.json' });
-    expect(harness.writtenFiles['/sapphire/sapphire/code_gen/transpiler.py']).toBe(
-      '# mock',
-    );
+    expect(harness.writtenFiles['/sapphire/sapphire/code_gen/transpiler.py']).toBe('# mock');
     expect(harness.messages.at(-1)).toEqual({ type: 'ready' });
 
     await harness.send({ type: 'run', source: 'func main() { print("hi"); }' });
-    expect(harness.globalsMap.get('_sapphire_source')).toBe(
-      'func main() { print("hi"); }',
-    );
+    expect(harness.globalsMap.get('_sapphire_source')).toBe('func main() { print("hi"); }');
     expect(harness.messages.at(-1)).toEqual({
       type: 'result',
       ok: true,
@@ -227,7 +213,9 @@ describe('playground-worker.js', () => {
     const script = fs.readFileSync(WORKER_PATH, 'utf-8');
     vm.runInNewContext(script, sandbox);
     const send = (data: Record<string, unknown>) =>
-      (sandbox.self as { onmessage: (e: { data: Record<string, unknown> }) => Promise<void> }).onmessage({ data });
+      (
+        sandbox.self as { onmessage: (e: { data: Record<string, unknown> }) => Promise<void> }
+      ).onmessage({ data });
 
     await send({ type: 'init', bundleUrl: '/bundle.json' });
     expect(messages.at(-1)).toEqual({

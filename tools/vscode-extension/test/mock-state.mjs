@@ -3,7 +3,7 @@ export const mockState = {
   activeTextEditor: undefined,
   configListeners: [],
   config: {
-    'lsp.path': 'sapphire'
+    'lsp.path': 'sapphire',
   },
   lastErrorMessage: '',
   clientInstance: null,
@@ -23,7 +23,7 @@ export const mockState = {
     this.activeTextEditor = undefined;
     this.configListeners = [];
     this.config = {
-      'lsp.path': 'sapphire'
+      'lsp.path': 'sapphire',
     };
     this.lastErrorMessage = '';
     this.clientInstance = null;
@@ -38,5 +38,5 @@ export const mockState = {
     this.stopGate = null;
     this.outputChannel = null;
     this.outputLines = [];
-  }
+  },
 };
