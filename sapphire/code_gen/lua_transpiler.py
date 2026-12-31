@@ -177,7 +177,6 @@ class LuaTranspiler(
     self._loop_stack: list[bool] = []
     self._lifted_match_arity: dict[int, int] = {}
     self._module_ns_names: set[str] = set()
-    self._lifted_short_circuits: dict[int, str] = {}
     self._multi_parent_structs: list[tuple[str, list[str]]] = []
     self._current_return_types: list[Any] = []
 
@@ -241,19 +240,8 @@ class LuaTranspiler(
     """Returns True for bare `@extern` globals (no module path argument)."""
     return any(a.name == "extern" and not a.arg for a in decl.annotations)
 
-  @override
-  def transpile(
-    self,
-    program: ProgramNode,
-    source_file: str | None = None,
-    source_map_builder: SourceMapBuilder | None = None,
-  ) -> str:
-    """Main entry point to transpile a Sapphire ProgramNode to Lua 5.1."""
-    if source_file:
-      self.source_file = source_file
-    if source_map_builder:
-      self.source_map_builder = source_map_builder
-
+  def _reset_module_state(self, program: ProgramNode) -> None:
+    """Resets per-module codegen tables and seeds top-level builtin names."""
     self._lifted_matches = {}
     self._lifted_match_arity = {}
     self._lifted_short_circuits = {}
@@ -262,6 +250,7 @@ class LuaTranspiler(
     self._pending_unconditional_null_vars = []
     self._module_ns_names = set()
     self._identifier_map = {}
+    self._multi_parent_structs = []
     self._init_lowering_state()
     self._has_export_block = program.export_block is not None
     self._exported_struct_names = (
@@ -291,40 +280,16 @@ class LuaTranspiler(
       "panic",
     }
 
-    # 1. Output runtime preamble or shared runtime module import
-    preamble = (
-      LUA_RUNTIME_MODULE_IMPORT
-      if self.use_runtime_module
-      else LUA_RUNTIME_PREAMBLE
-    )
-    self.emit(preamble)
-    self.newline()
-
-    if self.dev_mode:
-      self.emit(LUA_DEV_RELOAD_WATCHER)
-      self.newline()
-
-    # 1b. Transpile module imports
-    for imp in program.imports:
-      self.visit(imp)
-      mod_alias = imp.alias or imp.path.split(".")[-1]
-      self._module_top_level_names.add(mod_alias)
-
-    # 2. Collect known struct names and impl block methods
-    self._collect_struct_metadata(program, track_known_structs=True)
-    # 2a. Collect all acyclic composite value structs eligible for specialized
-    # field-wise `Struct._copy(v)` in Lua (avoids generic `_sapphire_copy`
-    # `seen = {}` hash-table allocation and `pairs()` traversal).
-    self._collect_copyable_structs(program)
-    # 2b. Compute non-reassigned table/struct `var` parameters eligible for
-    # unboxed pass-by-reference lowering (eliminates `{val}` heap boxes).
-    self._collect_unboxed_var_params(program)
-
-    struct_decls = []
-    func_decls = []
-    has_main = False
-
+  def _partition_top_level_decls(
+    self, program: ProgramNode
+  ) -> tuple[list[Any], list[FuncDeclNode], list[StructDeclNode], bool]:
+    """Partitions concrete module declarations into types/vars, functions,
+    generic static-field structs, and a `has_main` flag.
+    """
+    struct_decls: list[Any] = []
+    func_decls: list[FuncDeclNode] = []
     generic_static_structs: list[StructDeclNode] = []
+    has_main = False
     for decl in program.declarations:
       if isinstance(decl, StructDeclNode) and decl.type_params:
         if any(f.is_static for f in decl.fields):
@@ -337,7 +302,7 @@ class LuaTranspiler(
         continue
       if isinstance(decl, ImplBlockNode):
         continue
-      elif isinstance(decl, FuncDeclNode):
+      if isinstance(decl, FuncDeclNode):
         if decl.name == "main":
           has_main = True
         func_decls.append(decl)
@@ -345,7 +310,17 @@ class LuaTranspiler(
         decl, (StructDeclNode, EnumDeclNode, TraitDeclNode, VarDeclNode)
       ):
         struct_decls.append(decl)
+    return struct_decls, func_decls, generic_static_structs, has_main
 
+  def _emit_forward_decls_and_ns(
+    self,
+    struct_decls: list[Any],
+    func_decls: list[FuncDeclNode],
+    generic_static_structs: list[StructDeclNode],
+  ) -> None:
+    """Emits forward `local` declarations or spills into `local _MOD = {}` when
+    top-level bindings approach Lua 5.1's 200-local chunk limit.
+    """
     forward_raw_names: list[str] = []
     extra_top_raw_names: list[str] = []
     if not self.dev_mode:
@@ -381,49 +356,10 @@ class LuaTranspiler(
       self.emit(f"local {', '.join(forward_names)}")
       self.newline()
 
-    # Reserve a slot right after forward declarations for module-local `_SP_RT`
-    # helper caches (`local _sp_arr_at = _SP_RT._sapphire_array_at_val`) so hot
-    # loops use Lua upvalue loads (`UGET`) instead of repeated `_SP_RT` hash
-    # lookups (`TGETS`).
-    rt_cache_slot = len(self._buffers[0].chunks)
-    self.emit("")
-
-    # Reserve a slot to splice forward declarations for hoisted non-capturing
-    # lambdas (`local _sp_fn_1, ...`) so methods and functions can capture
-    # them as constant upvalues without per-frame FNEW allocations.
-    hoist_fwd_slot = len(self._buffers[0].chunks)
-    self.emit("")
-
-    top_level_decls = struct_decls + func_decls
-    for d in top_level_decls:
-      if hasattr(d, "name") and d.name:
-        self._module_top_level_names.add(d.name)
-      elif isinstance(d, VarDeclNode):
-        for v_name in d.names:
-          self._module_top_level_names.add(v_name)
-    for gdecl in generic_static_structs:
-      self._module_top_level_names.add(gdecl.name)
-    self._multi_parent_structs: list[tuple[str, list[str]]] = []
-
-    # Emit static-constant holder tables for generic structs declaring
-    # `static let` fields (e.g. `SpatialGrid.DEFAULT_WIDTH`).
-    for gdecl in generic_static_structs:
-      m_name = self._lua_mod_sym(gdecl.name)
-      self.emit(f"{m_name} = {{}}")
-      self.newline()
-      for f in gdecl.fields:
-        if f.is_static and f.default_expr is not None:
-          self.emit(f"{m_name}.{self._mangle_name(f.name)} = ")
-          self.visit(f.default_expr)
-          self.newline()
-
-    # 3. Transpile all top-level declarations (types, functions, global
-    # variables)
-    for decl in top_level_decls:
-      self.visit(decl)
-      self.newline()
-
-    # 3b. Bind default trait methods onto implementing structs
+  def _emit_post_decl_bindings(self, hoist_fwd_slot: int) -> None:
+    """Binds default trait methods, flattens multi-parent struct methods, and
+    splices hoisted non-capturing lambdas after all module declarations.
+    """
     for struct_name, bindings in self.struct_default_trait_methods.items():
       m_struct = self._lua_mod_sym(struct_name)
       for trait_ref, m_name, _modifier, member in bindings:
@@ -432,8 +368,7 @@ class LuaTranspiler(
         self.emit(f"{m_struct}.{m_method} = {m_trait}.{m_method}")
         self.newline()
         export_ann = next(
-          (a for a in member.annotations if a.name == "export"),
-          None,
+          (a for a in member.annotations if a.name == "export"), None
         )
         if export_ann and export_ann.arg:
           alias_name = self._mangle_name(export_ann.arg)
@@ -441,7 +376,6 @@ class LuaTranspiler(
             self.emit(f"{m_struct}.{alias_name} = {m_struct}.{m_method}")
             self.newline()
 
-    # 3c. Flatten multi-parent struct methods directly onto child struct tables
     if self._multi_parent_structs:
       pending = dict(self._multi_parent_structs)
       emitted_multi: set[str] = set()
@@ -460,9 +394,6 @@ class LuaTranspiler(
       for raw_name, _ in self._multi_parent_structs:
         _emit_multi_chain(raw_name)
 
-    # 3d. Emit hoisted non-capturing lambdas (after all enums, structs, and
-    # forward-declared functions are in scope) and splice their forward
-    # declarations at the module top.
     if self._hoisted_lambdas:
       if not self._module_ns_names:
         fwd_syms = ", ".join(sym for sym, _ in self._hoisted_lambdas)
@@ -471,8 +402,11 @@ class LuaTranspiler(
         self.emit(f"{sym} = {fn_src}")
         self.newline()
 
-    # 4. Transpile main invocation if present (guarded so imported modules do
-    # not execute main() at require time, matching Python's __main__ guard)
+  def _emit_module_footer(
+    self, program: ProgramNode, *, has_main: bool
+  ) -> None:
+    """Emits `main()` entry guard, reload hooks, sourcemaps, and module return.
+    """
     if has_main:
       self.emit(
         'if (_SP_RT._debug_getinfo and _SP_RT._debug_getinfo(3, "n") == nil) '
@@ -489,8 +423,6 @@ class LuaTranspiler(
     if self.on_reload_callbacks:
       self._emit_on_reload_hooks()
 
-    # 6. Append inline source map table and Love2D error demangler if sourcemap
-    # builder present
     if self.source_map_builder and self.source_map_builder.mappings:
       self.newline()
       self.emit(self.source_map_builder.to_lua_line_map_table())
@@ -517,10 +449,87 @@ class LuaTranspiler(
       self.newline()
       self.emit('if _SP_RT._select("#", ...) > 0 then return {} end')
 
+  @override
+  def transpile(
+    self,
+    program: ProgramNode,
+    source_file: str | None = None,
+    source_map_builder: SourceMapBuilder | None = None,
+  ) -> str:
+    """Main entry point to transpile a Sapphire ProgramNode to Lua 5.1."""
+    if source_file:
+      self.source_file = source_file
+    if source_map_builder:
+      self.source_map_builder = source_map_builder
+
+    self._reset_module_state(program)
+
+    # 1. Output runtime preamble or shared runtime module import
+    preamble = (
+      LUA_RUNTIME_MODULE_IMPORT
+      if self.use_runtime_module
+      else LUA_RUNTIME_PREAMBLE
+    )
+    self.emit(preamble)
+    self.newline()
+    if self.dev_mode:
+      self.emit(LUA_DEV_RELOAD_WATCHER)
+      self.newline()
+
+    for imp in program.imports:
+      self.visit(imp)
+      mod_alias = imp.alias or imp.path.split(".")[-1]
+      self._module_top_level_names.add(mod_alias)
+
+    # 2. Collect struct metadata, copyable structs, and unboxed `var` params
+    self._collect_struct_metadata(program, track_known_structs=True)
+    self._collect_copyable_structs(program)
+    self._collect_unboxed_var_params(program)
+
+    struct_decls, func_decls, generic_static_structs, has_main = (
+      self._partition_top_level_decls(program)
+    )
+    self._emit_forward_decls_and_ns(
+      struct_decls, func_decls, generic_static_structs
+    )
+
+    # Reserve slots right after forward declarations for module-local `_SP_RT`
+    # caches (`UGET` vs `TGETS`) and hoisted non-capturing lambda declarations.
+    rt_cache_slot = len(self._buffers[0].chunks)
+    self.emit("")
+    hoist_fwd_slot = len(self._buffers[0].chunks)
+    self.emit("")
+
+    top_level_decls = struct_decls + func_decls
+    for d in top_level_decls:
+      if hasattr(d, "name") and d.name:
+        self._module_top_level_names.add(d.name)
+      elif isinstance(d, VarDeclNode):
+        for v_name in d.names:
+          self._module_top_level_names.add(v_name)
+    for gdecl in generic_static_structs:
+      self._module_top_level_names.add(gdecl.name)
+
+    # Emit static-constant holder tables for generic structs with `static let`.
+    for gdecl in generic_static_structs:
+      m_name = self._lua_mod_sym(gdecl.name)
+      self.emit(f"{m_name} = {{}}")
+      self.newline()
+      for f in gdecl.fields:
+        if f.is_static and f.default_expr is not None:
+          self.emit(f"{m_name}.{self._mangle_name(f.name)} = ")
+          self.visit(f.default_expr)
+          self.newline()
+
+    # 3. Transpile all top-level declarations and post-declaration bindings
+    for decl in top_level_decls:
+      self.visit(decl)
+      self.newline()
+    self._emit_post_decl_bindings(hoist_fwd_slot)
+    self._emit_module_footer(program, has_main=has_main)
+
     # Cache frequently used `_SP_RT` helpers (>= 3 occurrences in user code) as
-    # module-level locals when the module has not spilled to `_MOD`. Upvalue
-    # loads (`UGET`) avoid repeated `_SP_RT` table hash lookups (`TGETS`) in
-    # hot game loops and shrink LuaJIT trace IR.
+    # module-level locals when the module has not spilled to `_MOD`.
     if not self.dev_mode and not self._module_ns_names:
       self._apply_module_local_rt_cache(rt_cache_slot)
 
@@ -1003,120 +1012,12 @@ class LuaTranspiler(
 
   def _apply_module_local_rt_cache(self, cache_slot_idx: int) -> None:
     """Caches hot `_SP_RT` helpers (>= 3 uses in user code) as module-level
-    locals so inner loops execute upvalue loads (`UGET`) instead of repeated
-    `_SP_RT` hash-table lookups (`TGETS`).
-
-    Uses a Lua-lexical scanner rather than regex replacement so occurrences
-    inside string literals (`"..."`, `'...'`, `[=[...]=]`) or comments
-    (`--...`, `--[=[...]=]`) are never counted or corrupted.
+    locals via `lua_rt_cache.apply_module_local_rt_cache`.
     """
-    chunks = self._buffers[0].chunks
-    body_text = "".join(chunks[cache_slot_idx + 1 :])
-    if "_SP_RT._" not in body_text:
-      return
-    alias_map = dict(self._HOT_RT_ALIASES)
-    occurrences, counts = _scan_lua_rt_refs(body_text, alias_map)
-    active_aliases = [
-      (full_ref, local_alias)
-      for full_ref, local_alias in self._HOT_RT_ALIASES
-      if counts.get(full_ref, 0) >= 3
-    ]
-    if not active_aliases:
-      return
-    active_map = dict(active_aliases)
-    rewritten_parts: list[str] = []
-    cursor = 0
-    for start, end, full_ref in occurrences:
-      local_alias = active_map.get(full_ref)
-      if local_alias is None:
-        continue
-      rewritten_parts.append(body_text[cursor:start])
-      rewritten_parts.append(local_alias)
-      cursor = end
-    rewritten_parts.append(body_text[cursor:])
-    chunks[cache_slot_idx + 1 :] = ["".join(rewritten_parts)]
-    decls = [
-      f"local {local_alias} = {full_ref}"
-      for full_ref, local_alias in active_aliases
-    ]
-    chunks[cache_slot_idx] = "\n".join(decls) + "\n"
+    from sapphire.code_gen.lua_rt_cache import apply_module_local_rt_cache
 
-
-def _is_lua_ident_char(ch: str) -> bool:
-  """Returns True if *ch* can appear inside a Lua identifier."""
-  return ch.isalnum() or ch == "_"
-
-
-def _skip_lua_long_bracket(text: str, pos: int) -> int | None:
-  """If `text[pos:]` starts a Lua `[=[...]=]` long bracket, returns the index
-  immediately after the closing bracket (or `len(text)` if unterminated).
-  """
-  n = len(text)
-  if pos >= n or text[pos] != "[":
-    return None
-  eq_end = pos + 1
-  while eq_end < n and text[eq_end] == "=":
-    eq_end += 1
-  if eq_end >= n or text[eq_end] != "[":
-    return None
-  closer = "]" + ("=" * (eq_end - pos - 1)) + "]"
-  close_idx = text.find(closer, eq_end + 1)
-  return n if close_idx == -1 else close_idx + len(closer)
-
-
-def _scan_lua_rt_refs(
-  text: str, alias_map: dict[str, str]
-) -> tuple[list[tuple[int, int, str]], dict[str, int]]:
-  """Scans *text* skipping Lua strings and comments, returning code-position
-  `(start, end, ref)` spans and per-helper counts for *alias_map* keys.
-  """
-  occurrences: list[tuple[int, int, str]] = []
-  counts: dict[str, int] = {}
-  n = len(text)
-  i = 0
-  while i < n:
-    ch = text[i]
-    if ch in ('"', "'"):
-      quote = ch
-      i += 1
-      while i < n:
-        c = text[i]
-        if c == "\\":
-          i += 2
-          continue
-        i += 1
-        if c == quote:
-          break
-      continue
-    if ch == "-" and i + 1 < n and text[i + 1] == "-":
-      long_end = _skip_lua_long_bracket(text, i + 2)
-      if long_end is not None:
-        i = long_end
-      else:
-        nl = text.find("\n", i + 2)
-        i = n if nl == -1 else nl + 1
-      continue
-    if ch == "[":
-      long_end = _skip_lua_long_bracket(text, i)
-      if long_end is not None:
-        i = long_end
-        continue
-    if (
-      ch == "_"
-      and text.startswith("_SP_RT._", i)
-      and (
-        i == 0
-        or (not _is_lua_ident_char(text[i - 1]) and text[i - 1] != ".")
-      )
-    ):
-      end = i + 8
-      while end < n and _is_lua_ident_char(text[end]):
-        end += 1
-      ref = text[i:end]
-      if ref in alias_map:
-        occurrences.append((i, end, ref))
-        counts[ref] = counts.get(ref, 0) + 1
-      i = end
-      continue
-    i += 1
-  return occurrences, counts
+    apply_module_local_rt_cache(
+      self._buffers[0].chunks,
+      cache_slot_idx,
+      hot_aliases=self._HOT_RT_ALIASES,
+    )

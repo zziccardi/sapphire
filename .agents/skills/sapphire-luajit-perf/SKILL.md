@@ -49,11 +49,12 @@ or runtime preambles in `sapphire/code_gen/`.
   `for k, _ in map` (instead of `.keys()` snapshot arrays or copy-out /
   write-back).
 * **Shared Lua metatables and direct Python `__dict__`**: Prototype, CoW
-  proxy, and smart-ref metatables in `lua_runtime_core.py` / `lua_runtime.py`
-  must be shared module-level constants keyed by cross-module `_G._SP_K_*`
-  tokens (never allocated per instance). In Python, `SapphireObject` stores
-  own fields directly in `__dict__` without a custom `__setattr__` hook, and
-  eligible non-proto single-inheritance structs emit `__slots__`.
+  proxy, and smart-ref metatables in `sapphire/code_gen/runtime/` (loaded by
+  `lua_runtime_core.py` / `lua_runtime.py`) must be shared module-level
+  constants keyed by cross-module `_G._SP_K_*` tokens (never allocated per
+  instance). In Python, `SapphireObject` stores own fields directly in
+  `__dict__` without a custom `__setattr__` hook, and eligible non-proto
+  single-inheritance structs emit `__slots__`.
 * **Deterministic Python RAII (`_sapphire_destroy`)**: Emit
   `def _sapphire_destroy(self):` (not `def __del__(self):`) on user structs so
   they stay off CPython's GC finalizer queue; reserve `__del__` for runtime
@@ -90,12 +91,13 @@ or runtime preambles in `sapphire/code_gen/`.
 * **Shared lowering analysis (`BaseTranspilerLoweringMixin`)**: Both
   `LuaTranspiler` and `PythonTranspiler` inherit
   `sapphire/code_gen/base_transpiler_lowering.py` for:
-  * **Zero `FNEW` in eval-order, lambda, and sort paths**: Lift
-    `requires_eval_order_temps` calls/struct literals into straight-line `local`
-    temps in `lua_stmt_lifting.py`, hoist non-capturing lambdas inside functions
-    and methods to module-scope `_sp_fn_<N>` bindings in both Lua and Python,
-    and call comparators directly via `_stable_sort_cmp` without wrapper
-    closures.
+  * **Zero `FNEW` in eval-order, intrinsic, lambda, and sort paths**: Lift
+    `requires_eval_order_temps` calls/struct literals in `lua_stmt_lifting.py`
+    and reordered named-argument intrinsic calls in `lua_match_lifting.py`
+    into straight-line `local` temps (never emit `(function(` IIFEs in
+    `intrinsics.py`), hoist non-capturing lambdas inside functions and methods
+    to module-scope `_sp_fn_<N>` bindings in both Lua and Python, and call
+    comparators directly via `_stable_sort_cmp` without wrapper closures.
   * **Unboxed container `var` parameters**: Only box `var` parameters in Lua
     and Python that are primitives/optionals/traits/protos, directly
     reassigned/moved/captured, or cross an indirect/trait ABI boundary; pass
@@ -105,8 +107,9 @@ or runtime preambles in `sapphire/code_gen/`.
     field-wise `Struct._copy(v)` (Lua) / `Struct._sp_copy(v)` (Python) for
     acyclic composite structs using `FieldCopyStrategy` (no `seen = {}` or
     reflective traversal), cache hot `_SP_RT` helpers (>= 3 uses) as
-    module-level locals in Lua, and elide vararg `Struct.init(...)` for
-    non-exported internal structs.
+    module-level locals in Lua via the lexical scanner `_scan_lua_rt_refs`
+    (never regex `.sub` over emitted buffers), and elide vararg
+    `Struct.init(...)` for non-exported internal structs.
 
 ## 3. Codegen metadata and edge-case pitfalls
 

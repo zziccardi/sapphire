@@ -196,36 +196,6 @@ class PythonTranspiler(
     self._mono_buf_lineno = 0
 
   @override
-  def scoped_function_state(self):
-    """Snapshots/restores shared emitter state plus Python per-function fields.
-    """
-    from contextlib import contextmanager
-
-    @contextmanager
-    def _ctx():
-      saved_func_globals = self._current_func_globals
-      saved_loop_vars = self._loop_vars_stack
-      saved_plain = self._plain_local_containers
-      saved_ret_types = self._current_return_types
-      saved_coro_yield = self._current_coro_yield_type
-      self._current_func_globals = set()
-      self._loop_vars_stack = []
-      self._plain_local_containers = set()
-      self._current_return_types = []
-      self._current_coro_yield_type = None
-      try:
-        with BaseTranspiler.scoped_function_state(self):
-          yield
-      finally:
-        self._current_func_globals = saved_func_globals
-        self._loop_vars_stack = saved_loop_vars
-        self._plain_local_containers = saved_plain
-        self._current_return_types = saved_ret_types
-        self._current_coro_yield_type = saved_coro_yield
-
-    return _ctx()
-
-  @override
   def _is_local_struct_type(self, st: Any) -> bool:
     """Returns True if *st* is a StructType declared in the current module."""
     from sapphire.semantics.types import StructType

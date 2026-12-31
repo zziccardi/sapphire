@@ -437,17 +437,22 @@ preserve LuaJIT 2.1 trace compilation and minimize Love2D GC pressure:
   the runtime per module would allocate duplicate closures, block cross-module
   trace sharing, and exhaust the trace limit. Metatable checks use structural
   flags rather than module-local table identity so cross-module values always
-  interoperate safely. Similarly, `python_runtime.py` caches standalone embedded
-  runtime classes and sentinels on `sys.modules["_sapphire_runtime_singleton_"]`
-  so standalone Python modules share identical type objects across `isinstance`
-  and `is` checks.
+  interoperate safely. Both Python and Lua runtime preambles live as standalone
+  `.py` and `.lua` assets under `sapphire/code_gen/runtime/` (loaded by thin
+  wrappers in `python_runtime.py` and `lua_runtime*.py`). Similarly,
+  `python_runtime.py` caches standalone embedded runtime classes and sentinels
+  on `sys.modules["_sapphire_runtime_singleton_"]` so standalone Python modules
+  share identical type objects across `isinstance` and `is` checks.
 - **Zero closure allocations in expressions and sorts**: Out-of-order
-  named-argument calls and struct initializers lift into straight-line `local`
-  temporaries instead of inline IIFE closures. Non-capturing lambdas inside
-  function or method bodies (identified via semantic closure-capture analysis
-  covering reference reads, mutations, and local value reads) hoist to
-  module-level constants in both Lua and Python, and array sorting dispatches
-  directly without allocating a per-call comparator wrapper closure.
+  named-argument calls, reordered named-argument intrinsic calls, and struct
+  initializers lift into straight-line `local` temporaries instead of inline
+  IIFE closures. Non-capturing lambdas inside function or method bodies
+  (identified via semantic closure-capture analysis covering reference reads,
+  mutations, and local value reads) hoist to module-level constants in both Lua
+  and Python, and array sorting dispatches directly without allocating a
+  per-call comparator wrapper closure. Module-level `_SP_RT` caching uses a
+  Lua-lexical scanner (`_scan_lua_rt_refs`) rather than regex substitution so
+  string literals and comments are never modified.
 - **Shared lowering analysis and lifting plans**: Both the Lua and Python
   backends inherit `BaseTranspilerLoweringMixin`
   (`base_transpiler_lowering.py`) so unboxed `var` container parameters,
@@ -457,9 +462,9 @@ preserve LuaJIT 2.1 trace compilation and minimize Love2D GC pressure:
   backends while preserving straight-line zero-`FNEW` Lua emission. In the
   Python backend, all capture-bearing lambdas (explicit `[move]`/`[copy]`,
   loop-variable snapshots, and retained `SharedRef` captures) route through
-  `_emit_lifted_lambda` rather than a duplicate inline double-IIFE path,
-  keeping inline `lambda` and module-scope hoisting strictly for capture-free
-  expression lambdas.
+  `_emit_lifted_lambda` with `scoped_function_state()` rather than a duplicate
+  inline double-IIFE path, keeping inline `lambda` and module-scope hoisting
+  strictly for capture-free expression lambdas.
 - **Unboxed container `var` parameters**: For statically resolved non-trait
   functions and methods, non-optional container `var` parameters (structs,
   arrays, maps) that are never directly reassigned, moved, or captured pass

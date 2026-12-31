@@ -92,18 +92,25 @@ For detailed task checklists, load the relevant skill on demand:
   `TraitType`, and `GenericTypeParameter`) route through `_SP_RT._sapphire_eq`
   and unwrap only `_unwrap_cow` / `_unwrap_opt_type` (never `_unwrap_read` or
   `_unwrap_ref_opt_type`).
-  Pre-evaluate non-literal returns before RAII teardown. Register inferred
-  types in `SemanticContext` for any synthetic AST nodes created during
-  lowering, resolve `var`-param lowering analyses by parameter name (not
-  positional index), isolate multi-clause `guard` bindings so outer identifiers
-  remain visible in `else` branches on both Python and Lua, retain captured
-  `SharedRef<T>` values across escaping closures and coroutines, snapshot and
-  restore emitter state across branches/lambdas, pop newly bound locals from
-  `_identifier_map`, and apply `_nested_opt_wraps` / `_SapphireSome(...)` in
-  collection literals and struct/proto field defaults as well as
-  assignments/returns. Preserve explicit `copy` lowering on optional values
-  (`T?`) when the inner type defines `__copy__`, has RAII destructors, or
-  contains `Ref`/`SharedRef` fields so custom copy logic and ref-count
+  Pre-evaluate non-literal returns before RAII teardown. Never mutate AST nodes
+  or `SemanticContext` during codegen — use `scoped_lifted_exprs(...)` /
+  `scoped_non_optional_member(...)` for temporary receiver or argument
+  bindings. Always isolate nested function/lambda emitter state through
+  `scoped_function_state()` (`FunctionFrame`) rather than ad-hoc tuple
+  snapshots, and never run regex `.sub(...)` passes over emitted target code
+  buffers (use a target-language lexical scanner such as `_scan_lua_rt_refs`).
+  Keep runtime preamble source files in `sapphire/code_gen/runtime/` as real
+  `.py`/`.lua` assets loaded via `load_runtime_asset(...)` rather than giant
+  triple-quoted strings. Resolve `var`-param lowering analyses by parameter
+  name (not positional index), isolate multi-clause `guard` bindings so outer
+  identifiers remain visible in `else` branches on both Python and Lua, retain
+  captured `SharedRef<T>` values across escaping closures and coroutines,
+  snapshot and restore emitter state across branches/lambdas, pop newly bound
+  locals from `_identifier_map`, and apply `_nested_opt_wraps` /
+  `_SapphireSome(...)` in collection literals and struct/proto field defaults
+  as well as assignments/returns. Preserve explicit `copy` lowering on optional
+  values (`T?`) when the inner type defines `__copy__`, has RAII destructors,
+  or contains `Ref`/`SharedRef` fields so custom copy logic and ref-count
   increments are never elided.
 * **Source maps & subprocess I/O**: Defer `LuaTranspiler` source-map
   registration to the first non-whitespace `emit()` (ignoring `line <= 0`).

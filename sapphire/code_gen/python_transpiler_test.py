@@ -4596,6 +4596,41 @@ func check_val(v: int??): String {
     exec(py_code, ns)
     self.assertEqual(ns["run"](1), "50,2|e,s")  # type: ignore[operator]
 
+  def test_custom_trait_with_testcase_substring_not_treated_as_test_suite(self):
+    """A trait whose name merely contains `TestCase` (e.g. `MyTestCaseHelper`)
+    must not make implementing structs inherit `testing.TestCase`.
+    """
+    code = """
+    trait MyTestCaseHelper {
+      func label(): String;
+    }
+    struct Widget {
+      var name: String;
+    }
+    impl MyTestCaseHelper for Widget {
+      func label(): String {
+        return self.name;
+      }
+    }
+    func run(): String {
+      let w = Widget { name = "ok" };
+      return w.label();
+    }
+    """
+    ast = ASTBuilder().visit(
+      SapphireParser(
+        CommonTokenStream(SapphireLexer(InputStream(code)))
+      ).program()
+    )
+    tc = TypeChecker()
+    tc.check(ast)
+    self.assertEqual(tc.errors, [])
+    py_code = PythonTranspiler(semantic_context=tc.context).transpile(ast)
+    self.assertNotIn("testing.TestCase", py_code)
+    ns: dict[str, object] = {}
+    exec(py_code, ns)
+    self.assertEqual(ns["run"](), "ok")  # type: ignore[operator]
+
 
 if __name__ == "__main__":
   unittest.main()

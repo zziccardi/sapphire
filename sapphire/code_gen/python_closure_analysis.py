@@ -34,6 +34,41 @@ else:
 class PythonClosureAnalysisMixin(_PythonTranspilerBase):
   """Analyzes Python closure captures and emits lifted lambda helpers."""
 
+  def scoped_function_state(self):
+    """Snapshots/restores shared emitter state plus Python per-function fields.
+    """
+    from contextlib import contextmanager
+
+    from sapphire.code_gen.base_transpiler import BaseTranspiler
+
+    @contextmanager
+    def _ctx():
+      saved = (
+        self._current_func_globals,
+        self._loop_vars_stack,
+        self._plain_local_containers,
+        self._current_return_types,
+        self._current_coro_yield_type,
+      )
+      self._current_func_globals = set()
+      self._loop_vars_stack = []
+      self._plain_local_containers = set()
+      self._current_return_types = []
+      self._current_coro_yield_type = None
+      try:
+        with BaseTranspiler.scoped_function_state(self):
+          yield
+      finally:
+        (
+          self._current_func_globals,
+          self._loop_vars_stack,
+          self._plain_local_containers,
+          self._current_return_types,
+          self._current_coro_yield_type,
+        ) = saved
+
+    return _ctx()
+
   def _find_assigned_nonlocals(
     self, node: Any, local_params: set[str] | None = None
   ) -> set[str]:

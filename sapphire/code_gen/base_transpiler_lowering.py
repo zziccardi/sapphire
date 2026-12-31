@@ -83,19 +83,18 @@ class MapGetOrInsertPlan:
   value_type: Any
 
 
-class BaseTranspilerLoweringMixin:
+if TYPE_CHECKING:
+  from sapphire.code_gen.base_transpiler import (
+    BaseTranspiler as _BaseTranspilerHost,
+  )
+else:
+  _BaseTranspilerHost = object
+
+
+class BaseTranspilerLoweringMixin(
+  _BaseTranspilerHost,  # pyright: ignore[reportGeneralTypeIssues]
+):
   """Backend-agnostic lowering analyses mixed into `BaseTranspiler`."""
-
-  if TYPE_CHECKING:
-    semantic_context: Any
-    dev_mode: bool
-    _flat_value_structs: set[str]
-    structs_with_custom_copy: set[str]
-
-    @property
-    def structs_with_destructor(self) -> set[str]: ...
-
-    def _mangle_name(self, name: str) -> str: ...
 
   _hoisted_lambdas: list[tuple[str, str]]
   _in_function_depth: int
@@ -320,7 +319,7 @@ class BaseTranspilerLoweringMixin:
       if found or node is None:
         return
       if isinstance(node, CallNode):
-        c_res = self.get_call_resolution(node)  # type: ignore[attr-defined]
+        c_res = self.get_call_resolution(node)
         eval_slots = c_res.eval_order_slots if c_res is not None else []
         for a_idx, arg in enumerate(node.arguments):
           if isinstance(arg.expr, IdentifierNode) and arg.expr.name == pname:
@@ -520,17 +519,17 @@ class BaseTranspilerLoweringMixin:
     from sapphire.parser.ast import MemberAccessNode
     from sapphire.semantics.types import OptionalType, StructType
 
-    call_res = self.get_call_resolution(node)  # type: ignore[attr-defined]
+    call_res = self.get_call_resolution(node)
     if not call_res or not call_res.var_param_slots:
       return set()
-    if self._is_export_callee(node):  # type: ignore[attr-defined]
+    if self._is_export_callee(node):
       return set()
 
     unboxed: set[int] = set()
     if isinstance(node.callee, IdentifierNode):
       unboxed = self._local_unboxed_func_slots.get(node.callee.name, set())
     elif isinstance(node.callee, MemberAccessNode):
-      recv_t = call_res.receiver_type or self.get_inferred_type(  # type: ignore[attr-defined]
+      recv_t = call_res.receiver_type or self.get_inferred_type(
         node.callee.receiver
       )
       if isinstance(recv_t, OptionalType):
@@ -563,7 +562,7 @@ class BaseTranspilerLoweringMixin:
         and decl.name not in self.structs_with_destructor
         and decl.name not in self.structs_with_custom_copy
       ):
-        _flat_fields, all_local = self._get_flattened_struct_fields(decl)  # type: ignore[attr-defined]
+        _flat_fields, all_local = self._get_flattened_struct_fields(decl)
         if all_local:
           self._copyable_structs.add(decl.name)
 
@@ -595,21 +594,21 @@ class BaseTranspilerLoweringMixin:
 
     if isinstance(inner, RefType):
       return (FieldCopyStrategy.DEEP_COPY, None, is_opt)
-    if self._is_immutable_value_type(field_type):  # type: ignore[attr-defined]
+    if self._is_immutable_value_type(field_type):
       return (FieldCopyStrategy.DIRECT, None, is_opt)
     if (
       isinstance(inner, StructType)
       and not inner.is_prototype
-      and not self._type_needs_destructor(inner)  # type: ignore[attr-defined]
+      and not self._type_needs_destructor(inner)
       and inner.name in self._copyable_structs
-      and self._is_local_struct_type(inner)  # type: ignore[attr-defined]
+      and self._is_local_struct_type(inner)
     ):
       return (FieldCopyStrategy.NESTED_STRUCT_COPY, inner, is_opt)
     if isinstance(inner, ArrayType):
       elem = inner.element_type
       while isinstance(elem, OptionalType):
         elem = elem.base_type
-      if not isinstance(elem, RefType) and self._is_immutable_value_type(  # type: ignore[attr-defined]
+      if not isinstance(elem, RefType) and self._is_immutable_value_type(
         inner.element_type
       ):
         return (FieldCopyStrategy.FLAT_ARRAY, None, is_opt)
@@ -618,7 +617,7 @@ class BaseTranspilerLoweringMixin:
       val_t = inner.value_type
       while isinstance(val_t, OptionalType):
         val_t = val_t.base_type
-      if not isinstance(val_t, RefType) and self._is_immutable_value_type(  # type: ignore[attr-defined]
+      if not isinstance(val_t, RefType) and self._is_immutable_value_type(
         inner.value_type
       ):
         return (FieldCopyStrategy.FLAT_MAP, None, is_opt)
@@ -690,7 +689,7 @@ class BaseTranspilerLoweringMixin:
     if isinstance(recv, IdentifierNode):
       return OptionalExtractPlan(kind=OptionalExtractKind.IDENT, receiver=recv)
     if isinstance(recv, MemberAccessNode):
-      m_res = self.get_member_resolution(recv)  # type: ignore[attr-defined]
+      m_res = self.get_member_resolution(recv)
       member_name = (
         m_res.target_name
         if m_res is not None and m_res.target_name
@@ -702,7 +701,7 @@ class BaseTranspilerLoweringMixin:
         member_name=member_name,
       )
     if isinstance(recv, IndexExprNode):
-      cont_t = self.get_inferred_type(recv.array)  # type: ignore[attr-defined]
+      cont_t = self.get_inferred_type(recv.array)
       while isinstance(cont_t, (OptionalType, RefType, SharedRefType)):
         cont_t = (
           cont_t.base_type
@@ -731,7 +730,7 @@ class BaseTranspilerLoweringMixin:
     and Lua emitters share receiver/key/default/value-type unpacking while
     keeping target-specific lazy straight-line emission (zero LuaJIT `FNEW`).
     """
-    parts = self._resolve_map_get_or_insert_parts(node)  # type: ignore[attr-defined]
+    parts = self._resolve_map_get_or_insert_parts(node)
     if parts is None:
       return None
     recv, key_expr, default_expr, val_t = parts

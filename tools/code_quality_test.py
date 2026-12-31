@@ -264,6 +264,50 @@ def collect_production_test_import_violations(
   return violations
 
 
+_EMITTED_BUFFER_RE_SUB_RE = re.compile(
+  r"\b(?:re|pat\w*)\.sub\([^)]*\b(?:chunk|chunks|body_text|output)\b"
+)
+
+
+def collect_codegen_hygiene_violations(
+  repo_root: Path = _REPO_ROOT,
+) -> list[str]:
+  """Flags regex rewrites over emitted output buffers in `sapphire/code_gen/`
+  and inline `(function(` IIFE templates in `sapphire/code_gen/intrinsics.py`.
+  """
+  violations: list[str] = []
+  cg_dir = repo_root / "sapphire" / "code_gen"
+  if not cg_dir.is_dir():
+    return violations
+  for path in sorted(cg_dir.glob("*.py")):
+    if path.name.endswith("_test.py"):
+      continue
+    rel = path.relative_to(repo_root).as_posix()
+    source = path.read_text(encoding="utf-8")
+    for idx, line in enumerate(source.splitlines(), start=1):
+      stripped = line.strip()
+      if stripped.startswith("#"):
+        continue
+      if _EMITTED_BUFFER_RE_SUB_RE.search(stripped):
+        violations.append(
+          f"{rel}:{idx}: regex `.sub(...)` over emitted buffer "
+          "(use a target-language lexical scanner instead)"
+        )
+    if path.name == "intrinsics.py":
+      tree = ast.parse(source, filename=rel)
+      for node in ast.walk(tree):
+        if (
+          isinstance(node, ast.Constant)
+          and isinstance(node.value, str)
+          and "(function(" in node.value
+        ):
+          violations.append(
+            f"{rel}:{node.lineno}: `(function(` IIFE template in intrinsics.py "
+            "(hoist straight-line Lua locals via lua_match_lifting.py instead)"
+          )
+  return violations
+
+
 def _is_non_directive_comment(comment_text: str) -> bool:
   """Returns True when a `#` comment explains logic rather than tool flags."""
   body = comment_text.lstrip("#").strip().lower()
@@ -535,6 +579,14 @@ class CodeQualityGuardrailTest(unittest.TestCase):
       + "\n".join(violations),
     )
 
+  def test_codegen_hygiene_zero_violations(self) -> None:
+    violations = collect_codegen_hygiene_violations(_REPO_ROOT)
+    self.assertEqual(
+      violations,
+      [],
+      "Codegen hygiene guardrail violations:\n" + "\n".join(violations),
+    )
+
 
 class CodeQualityHelpersTest(unittest.TestCase):
   """Unit tests for the AST/comment guardrail helpers themselves."""
@@ -688,6 +740,30 @@ class CodeQualityHelpersTest(unittest.TestCase):
       self.assertIn("bad.py:2", violations)
       self.assertIn("bad.py:3", violations)
       self.assertNotIn("ok_test.py", violations)
+
+  def test_codegen_hygiene_scanner_flags_violations(self) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      self.assertEqual(collect_codegen_hygiene_violations(root), [])
+      cg_dir = root / "sapphire" / "code_gen"
+      cg_dir.mkdir(parents=True)
+      (cg_dir / "bad.py").write_text(
+        "def f(pat, chunk):\n"
+        "  # pat.sub('x', chunk) in comment is fine\n"
+        "  return pat.sub('x', chunk)\n",
+        encoding="utf-8",
+      )
+      (cg_dir / "intrinsics.py").write_text(
+        'TPL = "(function(a) return a end)(1)"\n', encoding="utf-8"
+      )
+      (cg_dir / "bad_test.py").write_text(
+        "def t(pat, chunk): return pat.sub('x', chunk)\n", encoding="utf-8"
+      )
+      violations = "\n".join(collect_codegen_hygiene_violations(root))
+      self.assertIn("bad.py:3: regex `.sub(...)`", violations)
+      self.assertIn("intrinsics.py:1: `(function(` IIFE template", violations)
+      self.assertNotIn("bad.py:2", violations)
+      self.assertNotIn("bad_test.py", violations)
 
 
 if __name__ == "__main__":

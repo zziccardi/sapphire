@@ -5398,6 +5398,33 @@ func main() {
     ).transpile(ast2)
     self.assertNotIn("local _sp_setmt = _SP_RT._setmetatable", lua_code2)
 
+    from sapphire.code_gen.lua_rt_cache import (
+      HOT_RT_ALIASES,
+      apply_module_local_rt_cache,
+    )
+
+    chunks = [
+      "",
+      'local a = "\\"_SP_RT._setmetatable\\""\n'
+      "local b = [=[_SP_RT._setmetatable]=]\n"
+      "-- _SP_RT._setmetatable\n"
+      "--[[ _SP_RT._setmetatable ]]\n"
+      "local x = foo._SP_RT._setmetatable\n"
+      "_SP_RT._setmetatable(t1, m)\n"
+      "_SP_RT._setmetatable(t2, m)\n"
+      "_SP_RT._setmetatable(t3, m)\n"
+      "_SP_RT._unwrap_read(v)\n",
+    ]
+    apply_module_local_rt_cache(chunks, 0, hot_aliases=HOT_RT_ALIASES)
+    self.assertEqual(chunks[0], "local _sp_setmt = _SP_RT._setmetatable\n")
+    self.assertIn('local a = "\\"_SP_RT._setmetatable\\""', chunks[1])
+    self.assertIn("local b = [=[_SP_RT._setmetatable]=]", chunks[1])
+    self.assertIn("-- _SP_RT._setmetatable", chunks[1])
+    self.assertIn("--[[ _SP_RT._setmetatable ]]", chunks[1])
+    self.assertIn("foo._SP_RT._setmetatable", chunks[1])
+    self.assertIn("_sp_setmt(t1, m)", chunks[1])
+    self.assertIn("_SP_RT._unwrap_read(v)", chunks[1])
+
   def test_lua_reordered_named_intrinsic_args_emit_zero_iife_and_preserve_ast(
     self,
   ):
