@@ -1354,6 +1354,7 @@ class TestStdlibModules(unittest.TestCase):
     import lib.love2d.data;
     import lib.love2d.enums;
     import lib.love2d.filesystem;
+    import lib.love2d.font;
     import lib.love2d.graphics;
     import lib.love2d.image;
     import lib.love2d.joystick;
@@ -1364,7 +1365,9 @@ class TestStdlibModules(unittest.TestCase):
     import lib.love2d.physics;
     import lib.love2d.sound;
     import lib.love2d.system;
+    import lib.love2d.thread;
     import lib.love2d.touch;
+    import lib.love2d.video;
     import lib.love2d.window;
 
     export {
@@ -1576,8 +1579,8 @@ class TestStdlibModules(unittest.TestCase):
       ps2.update(0.016);
       love.graphics.drawParticleSystem(ps2, 0.0, 0.0);
 
-      let font = love.graphics.newFontSized(14);
-      let text = love.graphics.newText(font, "Hi");
+      let gfx_font = love.graphics.newFontSized(14);
+      let text = love.graphics.newText(gfx_font, "Hi");
       love.graphics.drawText(text, 5.0, 5.0);
       let stats = love.graphics.getStats();
       love.graphics.origin();
@@ -1613,6 +1616,47 @@ class TestStdlibModules(unittest.TestCase):
         score += 1;
       }
 
+      // 10. Font (Rasterizer & GlyphData)
+      let rast: font.Rasterizer = love.font.newTrueTypeRasterizer(
+          16, enums.HintingMode.Light);
+      let rast_font = love.graphics.newFontFromRasterizer(rast);
+      let glyph: font.GlyphData = love.font.newGlyphData(rast, "A");
+      let glyph_clone = glyph.cloneGlyphData();
+      let gw, gh = glyph_clone.getDimensions();
+      let _, _, bbw, bbh = glyph.getBoundingBox();
+      if rast.hasGlyphs("A") && rast.getHeight() == 18 &&
+         rast_font.getHeight() == 18.0 && gw == 10 && gh == 14 &&
+         bbw == 10 && bbh == 14 && glyph.getGlyphString() == "A" {
+        score += 1;
+      }
+
+      // 11. Thread & Channel
+      let worker: thread.Thread = love.thread.newThread("worker.lua");
+      worker.startWithString("jobs");
+      let ch: thread.Channel = love.thread.getChannel("jobs");
+      let msg_id = ch.push("build");
+      let _ = ch.pushInt(42);
+      let first = ch.pop() ?? "";
+      let second = ch.demandInt(1.0) ?? 0;
+      let err_msg = worker.getError();
+      worker.wait();
+      if msg_id == 1 && first == "build" && second == 42 &&
+         err_msg == none && ch.getCount() == 0 && !worker.isRunning() {
+        score += 1;
+      }
+
+      // 12. Video
+      let stream: video.VideoStream = love.video.newVideoStream("intro.ogv");
+      stream.play();
+      stream.seek(2.5);
+      let playing = stream.isPlaying();
+      let pos = stream.tell();
+      stream.pause();
+      if stream.getFilename() == "intro.ogv" && playing && pos == 2.5 &&
+         !stream.isPlaying() {
+        score += 1;
+      }
+
       return score;
     }
     """
@@ -1640,6 +1684,10 @@ class TestStdlibModules(unittest.TestCase):
       self.assertIn("love.graphics.draw(text", lua_code)
       self.assertIn("love.window.showMessageBox(", lua_code)
       self.assertIn("love.physics.newCircleShape(16.0)", lua_code)
+      self.assertIn("love.font.newTrueTypeRasterizer(", lua_code)
+      self.assertIn('worker:start("jobs")', lua_code)
+      self.assertIn("ch:push(42)", lua_code)
+      self.assertIn("love.video.newVideoStream(", lua_code)
 
       harness = f"""
       package.path = {tmpdir!r} .. "/?.lua;" .. package.path
@@ -1865,10 +1913,74 @@ class TestStdlibModules(unittest.TestCase):
             function ps:update(_) end
             return ps
           end,
-          newFont = function(_) return {{}} end,
+          newFont = function(arg)
+            local h = (type(arg) == "table" and arg.getHeight) and arg:getHeight() or 14.0
+            return {{ getHeight = function(_) return h end }}
+          end,
           newText = function(_, _) return {{}} end,
           draw = function(...) draw_calls = draw_calls + 1 end,
           getStats = function() return {{ drawcalls = draw_calls }} end,
+        }},
+        font = {{
+          newTrueTypeRasterizer = function(_, _)
+            return {{
+              hasGlyphs = function(_, g) return g == "A" end,
+              getHeight = function(_) return 18 end,
+            }}
+          end,
+          newGlyphData = function(_, glyph_str)
+            local gd = {{}}
+            function gd:clone() return gd end
+            function gd:getDimensions() return 10, 14 end
+            function gd:getBoundingBox() return 0, 0, 10, 14 end
+            function gd:getGlyphString() return glyph_str end
+            return gd
+          end,
+        }},
+        thread = {{
+          newThread = function(_)
+            local running = false
+            return {{
+              start = function(_, _) running = true end,
+              wait = function(_) running = false end,
+              isRunning = function(_) return running end,
+              getError = function(_) return nil end,
+            }}
+          end,
+          getChannel = function(_)
+            local queue = {{}}
+            local next_id = 0
+            return {{
+              push = function(_, val)
+                next_id = next_id + 1
+                queue[#queue + 1] = val
+                return next_id
+              end,
+              pop = function(_)
+                if #queue == 0 then return nil end
+                return table.remove(queue, 1)
+              end,
+              demand = function(_, _)
+                if #queue == 0 then return nil end
+                return table.remove(queue, 1)
+              end,
+              getCount = function(_) return #queue end,
+            }}
+          end,
+        }},
+        video = {{
+          newVideoStream = function(fname)
+            local playing = false
+            local pos = 0.0
+            return {{
+              getFilename = function(_) return fname end,
+              play = function(_) playing = true end,
+              pause = function(_) playing = false end,
+              isPlaying = function(_) return playing end,
+              seek = function(_, t) pos = t end,
+              tell = function(_) return pos end,
+            }}
+          end,
         }},
         joystick = {{
           getJoysticks = function()
@@ -1910,7 +2022,7 @@ class TestStdlibModules(unittest.TestCase):
       assert(cfg.window.fullscreentype == "desktop")
       assert(cfg.modules.physics == true)
       local score = m.exercise_all_subsystems()
-      assert(score == 9, "expected score 9, got " .. tostring(score))
+      assert(score == 12, "expected score 12, got " .. tostring(score))
       print("OK")
       """
       self.assertEqual(self._run_lua(harness), "OK")

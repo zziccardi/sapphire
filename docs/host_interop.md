@@ -86,6 +86,8 @@ as a first-class example of host interoperability.
 * `lib.love2d.event`: Engine lifecycle events such as `quit`.
 * `lib.love2d.filesystem`: `Filesystem`, `File`, `FileData`, and `FileInfo` for
   save-directory and asset I/O.
+* `lib.love2d.font`: `FontModule`, `Rasterizer`, and `GlyphData` for TrueType,
+  BMFont, and image font rasterization.
 * `lib.love2d.graphics`: `Graphics`, `Image`, `Canvas`, `Font`, `Quad`,
   `Shader`, `SpriteBatch`, `Mesh`, `ParticleSystem`, `Text`, `Color`, and
   `GraphicsStats`.
@@ -101,9 +103,18 @@ as a first-class example of host interoperability.
   unified `Shape`/`Joint` handles.
 * `lib.love2d.sound`: `Sound`, `SoundData`, and `Decoder` audio decoding APIs.
 * `lib.love2d.system`: OS/CPU queries, clipboard, power info, and `openURL`.
+* `lib.love2d.thread`: `ThreadModule`, `Thread`, and `Channel` for background
+  worker threads and message queues.
 * `lib.love2d.timer`: Frame delta time, FPS queries, and sleep helpers.
 * `lib.love2d.touch`: Opaque `TouchId` handles and `Touch` queries.
+* `lib.love2d.video`: `VideoModule` and `VideoStream` for Ogg Theora playback.
 * `lib.love2d.window`: `Window`, `WindowFlags`, and `DisplayMode` controls.
+
+> **Note on Love2D 11.5 vs. 12.0**: Built-in `lib.love2d.*` bindings target
+> **Love2D 11.5** by default. When Love2D 12.0 stabilizes, breaking 12.0 API
+> changes (such as updated texture/render-target APIs) will be introduced on an
+> opt-in versioned binding track so existing 11.5 projects continue compiling
+> without churn.
 
 ### Complete Love2D example
 
@@ -189,14 +200,18 @@ When iterating on interactive apps or games, launch with `--dev` to watch
 project `.sp` files and reload changes live:
 
 ```bash
-sapphire run samples/love2d_demo.sp -t love2d -o main.lua --dev
+sapphire run samples/love2d_demo.sp -t love2d --dev
 ```
 
 Unlike Python and standalone Lua runs—which compile into an ephemeral temporary
 directory when `-o` is omitted so the source directory stays clean—the `love2d`
-target intentionally emits into the project directory because Love2D launches
-the directory (`love <dir>`) and resolves `conf.lua` and relative game assets
-alongside `main.lua`.
+target emits `main.lua` into the source directory because Love2D launches the
+directory (`love <dir>`) and resolves `conf.lua` and relative game assets
+alongside `main.lua`. If a non-Sapphire `main.lua` already exists when running
+another file (such as `game.sp`), Sapphire refuses to overwrite it unless `-o`
+is passed explicitly. On Windows, macOS, and Linux, Sapphire automatically
+locates `love` / `love.exe` across `PATH` and standard install directories; set
+`LOVE_BIN` to point at a custom Love2D executable.
 
 During a Lua / Love2D hot-reload (on Python and standalone Lua targets,
 `--dev` re-transpiles and restarts the process instead of patching in place):
@@ -239,6 +254,175 @@ builds:
 
 Pass `--no-sourcemap` to strip both the `.lua.map` file and the runtime
 demangler for compact release builds.
+
+## Common Love2D callback signatures
+
+Beyond `love.load`, `love.update`, `love.draw`, and `love.conf`, Love2D invokes
+input and window lifecycle hooks as globals on `love`. Export them directly with
+`@export("love.<callback>")`:
+
+```sapphire
+import lib.love2d.enums;
+
+@export("love.keypressed")
+func keypressed(key: enums.KeyCode, scancode: enums.Scancode, isrepeat: bool) {
+  if key == enums.KeyCode.Escape {
+    // Handle pause or quit
+  }
+}
+
+@export("love.mousepressed")
+func mousepressed(x: float, y: float, button: int, istouch: bool,
+                  presses: int) {
+  let _ = x + y + (button as float) + (presses as float);
+  let _ = istouch;
+}
+
+@export("love.wheelmoved")
+func wheelmoved(x: float, y: float) {
+  let _ = x + y;
+}
+
+@export("love.resize")
+func resize(width: int, height: int) {
+  let _ = width + height;
+}
+
+@export("love.textinput")
+func textinput(text: String) {
+  let _ = text;
+}
+
+@export("love.focus")
+func focus(focused: bool) {
+  let _ = focused;
+}
+
+@export("love.quit")
+func quit(): bool {
+  return false;  // Return true to abort quitting
+}
+```
+
+## Incremental Lua adoption and third-party libraries
+
+You do not have to rewrite an existing Lua or Love2D project to adopt Sapphire.
+Sapphire modules compile to standard Lua 5.1 modules that `return _M`, so plain
+Lua code can `require()` Sapphire modules directly and Sapphire modules can
+`require()` existing Lua libraries via `@extern("...")`.
+
+### Calling Sapphire modules from existing Lua
+
+Compile a Sapphire module to Lua (`sapphire build combat.sp -t lua`):
+
+```sapphire
+export {
+  Unit,
+  calc_damage,
+  roll_hits,
+}
+
+struct Unit {
+  var hp: int = 100;
+  let name: String;
+}
+
+impl Unit {
+  var func take_damage(amount: int) {
+    self.hp = self.hp > amount ? self.hp - amount : 0;
+  }
+}
+
+func calc_damage(attacker_atk: int, target: Unit): int {
+  return target.hp > 0 ? attacker_atk : 0;
+}
+
+func roll_hits(base: int): [int] {
+  return [base, base + 2, base + 5];
+}
+```
+
+Then require and call it from your existing Love2D / Lua codebase:
+
+```lua
+local combat = require("combat")
+
+-- Construct exported structs with `.init({ ... })` (named fields or positional)
+local hero = combat.Unit.init({ name = "Aria", hp = 100 })
+local dmg = combat.calc_damage(15, hero)
+hero:take_damage(dmg)
+
+-- Sapphire `[T]` arrays are backed by standard 1-indexed Lua tables
+local hits = combat.roll_hits(10)
+assert(hits[1] == 10 and hits[3] == 15)
+```
+
+Key Lua boundary rules to keep in mind:
+
+* **Shared runtime (`_sapphire_runtime.lua`)**: Multi-module builds (or
+  `--runtime-module`) emit a single `_sapphire_runtime.lua` file alongside the
+  output and cache it in `_G._SP_RT`. Generated modules check for a colocated
+  `_sapphire_runtime.lua` first and fall back to `require("_sapphire_runtime")`,
+  which also works inside packed `.love` zip archives as long as
+  `_sapphire_runtime.lua` sits at the archive root.
+* **Mutability across the Lua boundary**: Struct methods (`hero:take_damage(15)`)
+  and const-ref / value parameters (`combat.calc_damage(15, hero)`) accept plain
+  Lua values directly. Plain exported functions with `var` parameters expect
+  Sapphire's internal `{ value }` reference box unless they are exported as host
+  callbacks (`@export("...")`, which keep concrete container `var` parameters
+  unboxed when mutated in place).
+* **0-indexed vs. 1-indexed arrays**: Sapphire `[T]` arrays are 0-indexed in
+  `.sp` code (`arr[0]`), but compile to standard contiguous 1-indexed Lua tables
+  at runtime (`arr[1]`). Dense arrays pass in both directions with zero
+  conversion overhead; avoid passing sparse Lua tables with `nil` holes as
+  Sapphire `[T]`.
+
+### Wrapping third-party Lua and Love2D libraries
+
+Bind any existing Lua library (such as `bump.lua`, `STI`, `anim8`, `flux`, or
+`json.lua`) with `@extern("module.name")` and `@extern trait` declarations—no
+Lua wrapper glue required:
+
+```sapphire
+// Typed binding for a bump.lua-style AABB collision world
+@extern
+trait BumpWorld {
+  func add(item: String, x: float, y: float, w: float, h: float);
+
+  // `move` is a Sapphire keyword, so alias it via @export("move").
+  @export("move")
+  func moveItem(item: String, goal_x: float, goal_y: float): float, float;
+}
+
+@extern
+trait BumpModule {
+  static func newWorld(cell_size: float = 64.0): BumpWorld;
+}
+
+@extern("bump")
+var bump: BumpModule;
+
+// Typed binding for a json.lua-style encoder/decoder
+@extern
+trait JsonModule {
+  @export("encode")
+  static func encodeScores(scores: [String: int]): String;
+
+  @export("decode")
+  static func decodeScores(raw: String): [String: int];
+}
+
+@extern("json")
+var json: JsonModule;
+
+func run_step(): float, float, String {
+  let world = bump.newWorld(64.0);
+  world.add("player", 0.0, 0.0, 16.0, 16.0);
+  let nx, ny = world.moveItem("player", 12.0, 4.0);
+  let payload = json.encodeScores({"score": 42});
+  return nx, ny, payload;
+}
+```
 
 ## Python host interop
 

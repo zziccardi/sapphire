@@ -531,9 +531,9 @@ def run_tests_python(
     with Path(runner_tmp).open( "w", encoding="utf-8") as f:
       f.write(harness_src)
 
-    res = subprocess.run(
-      [sys.executable, runner_tmp], capture_output=True, text=True
-    )
+    from sapphire.cli.runtime_discovery import run_python_script
+
+    res = run_python_script(runner_tmp)
     if res.stdout:
       print(res.stdout.rstrip("\n"))
     stderr_text = res.stderr.strip() if res.stderr else ""

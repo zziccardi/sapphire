@@ -8,7 +8,6 @@ import argparse
 import contextlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -27,6 +26,13 @@ from sapphire.cli.native_target import (
 from sapphire.cli.native_target import (
   dump_mir_command as dump_mir_command,
 )
+from sapphire.cli.runtime_discovery import (
+  find_love_binary as _find_love_binary,
+)
+from sapphire.cli.runtime_discovery import (
+  resolve_love2d_run_output as _resolve_love2d_run_output,
+)
+from sapphire.cli.runtime_discovery import resolve_script_exec_cmd
 from sapphire.code_gen.native_backend import is_native_target
 from sapphire.code_gen.transpiler import (
   _instantiate_transpiler,
@@ -188,26 +194,6 @@ def _run_dev_watcher(
     sys.exit(0)
 
 
-def _find_love_binary() -> str | None:
-  """Locates Love2D executable across PATH and standard OS installation paths.
-  """
-  binary = shutil.which("love") or shutil.which("love2d")
-  if binary:
-    return binary
-
-  mac_candidates = [
-    "/Applications/love.app/Contents/MacOS/love",
-    str(Path("~/Applications/love.app/Contents/MacOS/love").expanduser()),
-    "/opt/homebrew/bin/love",
-    "/usr/local/bin/love",
-  ]
-  for candidate in mac_candidates:
-    if Path(candidate).is_file() and os.access(candidate, os.X_OK):
-      return candidate
-
-  return None
-
-
 def _find_lua_binary() -> str | None:
   """Locates a Lua 5.1-compatible interpreter across PATH and standard paths."""
   from sapphire.cli.test_runner import find_lua_binary
@@ -233,12 +219,12 @@ def run_command(args):
   sourcemap = not getattr(args, "no_sourcemap", False)
 
   # Default to a temp dir for Python/Lua runs so `sapphire run` never pollutes
-  # the source tree; `love2d` emits alongside `conf.lua` and game assets.
+  # the source tree; `love2d` emits `main.lua` alongside `conf.lua` and assets.
   tmp_dir_obj: tempfile.TemporaryDirectory[str] | None = None
   if args.output:
     output_file = args.output
   elif target in ("love2d", "love"):
-    output_file = str(Path(source_file).with_suffix("")) + ext
+    output_file = _resolve_love2d_run_output(source_file)
   else:
     tmp_dir_obj = tempfile.TemporaryDirectory(prefix="sapphire_run_")
     base_stem = Path(source_file).stem
@@ -268,8 +254,10 @@ def run_command(args):
       love_bin = _find_love_binary()
       if not love_bin:
         print(
-          "Error: Love2D executable ('love') not found in PATH or standard "
-          "installation directories (/Applications/love.app).",
+          "Error: Love2D executable ('love') not found in LOVE_BIN, PATH, or "
+          "standard installation directories (/Applications/love.app on macOS, "
+          "C:\\Program Files\\LOVE\\love.exe on Windows). Set LOVE_BIN to "
+          "specify a custom path.",
           file=sys.stderr,
         )
         sys.exit(1)
@@ -293,18 +281,7 @@ def run_command(args):
 
     if verbose:
       print("\n--- Executing Sapphire Program ---")
-    if target in ("lua", "lua5.1"):
-      lua_bin = _find_lua_binary()
-      if not lua_bin:
-        print(
-          "Error: Lua interpreter ('lua', 'luajit', or 'lua5.1')"
-          " not found in PATH.",
-          file=sys.stderr,
-        )
-        sys.exit(1)
-      cmd = [lua_bin, out_path]
-    else:
-      cmd = [sys.executable, out_path]
+    cmd = resolve_script_exec_cmd(target, out_path, _find_lua_binary)
 
     if dev_mode:
       _run_dev_watcher(

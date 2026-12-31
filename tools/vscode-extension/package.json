@@ -64,6 +64,20 @@
         "editor.suggestOnTriggerCharacters": true
       }
     },
+    "commands": [
+      {
+        "command": "sapphire.runLove2D",
+        "title": "Sapphire: Run Love2D (Hot Reload)"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "sapphire.runLove2D",
+          "when": "editorLangId == sapphire"
+        }
+      ]
+    },
     "configuration": {
       "type": "object",
       "title": "Sapphire",

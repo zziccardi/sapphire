@@ -15,12 +15,36 @@ export const workspace = {
   },
 };
 
+export const commands = {
+  registerCommand: (id, callback) => {
+    mockState.registeredCommands[id] = callback;
+    return { dispose: () => {} };
+  },
+};
+
 export const window = {
   get activeTextEditor() {
     return mockState.activeTextEditor;
   },
   showErrorMessage: (msg) => {
     mockState.lastErrorMessage = msg;
+  },
+  createTerminal: (options) => {
+    const term = {
+      options,
+      shown: false,
+      sent: [],
+      show(preserveFocus) {
+        this.shown = true;
+        this.preserveFocus = preserveFocus;
+      },
+      sendText(text, addNewLine) {
+        this.sent.push({ text, addNewLine });
+      },
+      dispose: () => {},
+    };
+    mockState.createdTerminals.push(term);
+    return term;
   },
   createOutputChannel: (name) => {
     const channel = {

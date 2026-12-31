@@ -427,16 +427,19 @@ Pushing a `v*` tag triggers `.github/workflows/release.yml`, which:
 4. Builds release prebuilt native toolchain tarballs (`sapphire-native` and
    `libsapphire_runtime.a`) for Linux x86\_64 (built on `ubuntu-22.04` and
    smoke-tested with the wheel on `ubuntu-latest` / `clang` 18) and macOS ARM64
-   (built and smoke-tested on `macos-latest`).
+   (built and smoke-tested on `macos-latest`), plus standalone zero-Python CLI
+   bundles (`sapphire-cli-<tag>-<target>.{tar.gz,zip}`) via
+   `tools/build_standalone_cli.py` (PyInstaller `--onedir`) for Linux x86\_64,
+   macOS ARM64, and Windows x86\_64, smoke-tested in isolated environments.
 5. Runs VS Code extension tests (`npm test`), packages the `.vsix` archive via
    `npx --yes @vscode/vsce package`, smoke-tests that `vscode-languageclient`
    and `out/extension.js` load cleanly from the unpacked `.vsix`, and runs
    website tests and the Astro production build (`web/`).
-6. Stages `.whl`, `.tar.gz`, prebuilt native toolchain archives, and (when its
-   version matches the tag) `.vsix`, generates and verifies `SHA256SUMS.txt`,
-   and publishes a GitHub Release using curated release notes from
-   `docs/releases/<tag>.md` when present (automatically marking `v0.*` and `-`
-   pre-release tags as prereleases).
+6. Stages `.whl`, `.tar.gz`, prebuilt native toolchain archives, standalone CLI
+   archives, and (when its version matches the tag) `.vsix`, generates and
+   verifies `SHA256SUMS.txt`, and publishes a GitHub Release using curated
+   release notes from `docs/releases/<tag>.md` when present (automatically
+   marking `v0.*` and `-` pre-release tags as prereleases).
 7. In a separate `publish-pypi` job scoped to the `pypi` GitHub environment,
    downloads the built `.whl` and `.tar.gz` artifacts and publishes them to PyPI
    via Trusted Publishing (`pypa/gh-action-pypi-publish@release/v1` using OIDC

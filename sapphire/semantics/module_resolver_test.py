@@ -217,6 +217,29 @@ class ModuleResolverTest(unittest.TestCase):
     self.assertIsNotNone(mod_sym)
     self.assertIsNone(mod_sym.lookup_export("TestCase"))
 
+  def test_find_sapphire_lib_dir_frozen_meipass_and_executable(self):
+    """Verifies frozen PyInstaller bundle discovery via _MEIPASS and sys.executable."""
+    meipass_dir = os.path.join(self.base_dir, "meipass")
+    bundled_lib = os.path.join(meipass_dir, "sapphire", "lib")
+    os.makedirs(bundled_lib, exist_ok=True)
+    with (
+      patch.dict(os.environ, {}, clear=True),
+      patch.object(sys, "_MEIPASS", meipass_dir, create=True),
+    ):
+      self.assertEqual(find_sapphire_lib_dir(), os.path.realpath(bundled_lib))
+
+    exe_root = os.path.join(self.base_dir, "exe_dir")
+    exe_lib = os.path.join(exe_root, "sapphire", "lib")
+    os.makedirs(exe_lib, exist_ok=True)
+    fake_exe = os.path.join(exe_root, "sapphire")
+    with (
+      patch.dict(os.environ, {}, clear=True),
+      patch.object(sys, "_MEIPASS", os.path.join(self.base_dir, "empty_mei"), create=True),
+      patch.object(sys, "frozen", True, create=True),
+      patch.object(sys, "executable", fake_exe),
+    ):
+      self.assertEqual(find_sapphire_lib_dir(), os.path.realpath(exe_lib))
+
 
 if __name__ == "__main__":
   unittest.main()

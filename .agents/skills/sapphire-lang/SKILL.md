@@ -552,19 +552,20 @@ var elite_goblin = clone base_goblin {
   ```
 
 ### Love2D bindings (`sapphire/lib/love2d/`) and trait rules
-- **Subsystems on `Love`**: `audio`, `data`, `event`, `filesystem`,
+- **Subsystems on `Love`**: `audio`, `data`, `event`, `filesystem`, `font`,
   `graphics`, `image`, `joystick`, `keyboard`, `math`, `mouse`, `physics`,
-  `sound`, `system`, `timer`, `touch`, and `window` (plus `lib.love2d.conf`
-  exporting `LoveConfig` / `WindowConfig` / `AudioConfig` / `ModulesConfig` for
-  `@export("love.conf")`).
+  `sound`, `system`, `thread`, `timer`, `touch`, `video`, and `window` (plus
+  `lib.love2d.conf` exporting `LoveConfig` / `WindowConfig` / `AudioConfig` /
+  `ModulesConfig` for `@export("love.conf")`).
 - **Host API Traits (`@extern trait` with `static func`)**: Subsystem traits
   declare module functions with `static func` (transpiling to Lua dot syntax
   `love.graphics.rectangle(...)`).
 - **Resource Handle Traits (`@extern trait` with implicit `self`)**: Handles
-  such as `Image`, `Quad`, `Canvas`, `Font`, `Shader`, `SpriteBatch`, `Mesh`,
-  `ParticleSystem`, `Text`, `Source`, `SoundData`, `Decoder`, `ImageData`,
-  `ByteData`, `Transform`, `BezierCurve`, `RandomGenerator`, `World`, `Body`,
-  `Fixture`, `Shape`, `Joint`, `Contact`, `File`, `Cursor`, `Joystick`, and
+  such as `Image`, `Quad`, `Canvas`, `Font`, `Rasterizer`, `GlyphData`,
+  `Shader`, `SpriteBatch`, `Mesh`, `ParticleSystem`, `Text`, `Source`,
+  `SoundData`, `Decoder`, `ImageData`, `ByteData`, `Transform`, `BezierCurve`,
+  `RandomGenerator`, `World`, `Body`, `Fixture`, `Shape`, `Joint`, `Contact`,
+  `File`, `Cursor`, `Joystick`, `Thread`, `Channel`, `VideoStream`, and
   `TouchId` are opaque `O(1)` copyable handles using `func` without `self`
   (Lua colon syntax). Methods named `clone` in Love2D are aliased via
   `@export("clone")` (e.g., `cloneSource`, `cloneTransform`, `cloneByteData`).

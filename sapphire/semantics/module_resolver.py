@@ -13,7 +13,21 @@ def find_sapphire_lib_dir() -> str | None:
   if env_dir and Path(env_dir).is_dir():
     return str(Path(env_dir).resolve())
 
-  # 2. Bundled `sapphire/lib` inside the `sapphire` package
+  # 2. Frozen standalone bundle (e.g. PyInstaller --onedir via sys._MEIPASS)
+  meipass = getattr(sys, "_MEIPASS", None)
+  if meipass:
+    for frozen_candidate in (
+      Path(meipass) / "sapphire" / "lib",
+      Path(meipass) / "lib",
+    ):
+      if frozen_candidate.is_dir():
+        return str(frozen_candidate.resolve())
+  if getattr(sys, "frozen", False):
+    exe_lib = Path(sys.executable).resolve().parent / "sapphire" / "lib"
+    if exe_lib.is_dir():
+      return str(exe_lib.resolve())
+
+  # 3. Bundled `sapphire/lib` inside the `sapphire` package
   pkg_root = Path(__file__).resolve().parent.parent
   candidate = pkg_root / "lib"
   if candidate.is_dir():

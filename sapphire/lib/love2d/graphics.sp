@@ -1,6 +1,7 @@
 // Sapphire Love2D bindings -- graphics subsystem
 
 import lib.love2d.enums;
+import lib.love2d.font;
 import lib.love2d.image;
 import lib.love2d.math;
 
@@ -481,6 +482,9 @@ trait Graphics {
   static func newFontSized(
       size: int,
       hinting: enums.HintingMode = enums.HintingMode.Normal): Font;
+
+  @export("newFont")
+  static func newFontFromRasterizer(rasterizer: font.Rasterizer): Font;
 
   static func newQuad(x: float, y: float, w: float, h: float,
                       sw: float, sh: float): Quad;
