@@ -630,6 +630,20 @@ class TestErrorCodes(unittest.TestCase):
       [WarningCode.W_UNUSED_IMPORT, WarningCode.W_UNUSED_VARIABLE],
     )
 
+    move_source = (
+      "struct Box { var n: int = 0; }\n"
+      "func make(): Box {\n"
+      "  let b = Box { n = 1 };\n"
+      "  return move b;\n"
+      "}\n"
+    )
+    move_checker = TypeChecker(source_content=move_source)
+    move_checker.check(parse_source(move_source))
+    self.assertEqual(
+      [d.code for d in move_checker.diagnostics],
+      [WarningCode.W_REDUNDANT_MOVE],
+    )
+
   def test_cross_language_member_and_ident_recovery_hints(self):
     import contextlib
 

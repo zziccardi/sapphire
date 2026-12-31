@@ -682,14 +682,33 @@ WARNING_EXPLANATIONS: dict[WarningCode, ErrorExplanation] = {
   ),
   WarningCode.W_REDUNDANT_COPY: ErrorExplanation(
     code="W_REDUNDANT_COPY",
-    title="Explicit 'copy' applied to an implicitly-copyable value",
+    title="Explicit 'copy' applied to an implicitly-copyable or fresh value",
     why=(
       "Primitives ('int', 'float', 'bool', 'none'), enums, immutable "
       "'String', 'Range', 'WeakRef<T>', 'proto' handles, and fixed arrays of "
-      "copy types already copy implicitly by value."
+      "copy types already copy implicitly by value, and wrapping 'opt ?? "
+      "fallback' in 'copy (...)' unnecessarily copies a fresh fallback value "
+      "when the optional is 'none'."
     ),
-    how_to_fix="Remove the redundant 'copy' keyword.",
+    how_to_fix=(
+      "Remove the redundant 'copy' keyword, or apply 'copy' only to the left "
+      "operand: '(copy opt) ?? fallback'."
+    ),
     example="let count = other_count;  // no 'copy' needed for int",
+    doc_ref="docs/ownership.md#the-four-ownership-tiers",
+  ),
+  WarningCode.W_REDUNDANT_MOVE: ErrorExplanation(
+    code="W_REDUNDANT_MOVE",
+    title="Explicit 'move' where value already copies or moves implicitly",
+    why=(
+      "Tier 1 implicitly-copyable values always copy bitwise, and owned "
+      "Tier 2 locals move implicitly into assignments, returns, struct "
+      "fields, and collection sinks. Reserving explicit 'move' for Tier 3 "
+      "move-only resources, consuming 'move' parameters, 'SharedRef<T>', and "
+      "borrow-vs-move bindings keeps ownership transfers clear."
+    ),
+    how_to_fix="Remove the redundant 'move' keyword.",
+    example="items.push(point);  // owned Tier 2 local moves implicitly",
     doc_ref="docs/ownership.md#the-four-ownership-tiers",
   ),
   WarningCode.W_PREFER_OPTIONAL_CHAIN: ErrorExplanation(
