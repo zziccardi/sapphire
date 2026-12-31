@@ -13,6 +13,7 @@ from typing import Any
 
 from sapphire.common.diagnostics import (
   Diagnostic,
+  DiagnosticData,
   RelatedSpan,
   format_diagnostic,
 )
@@ -785,6 +786,7 @@ class TypeChecker(
     code: str | None = None,
     related: list[RelatedSpan] | None = None,
     tags: list[str] | None = None,
+    data: DiagnosticData | None = None,
   ) -> Diagnostic:
     """Constructs a structured Diagnostic for an error or warning."""
     diag_node = node if node is not None else self._current_node
@@ -801,6 +803,8 @@ class TypeChecker(
       from sapphire.common.error_codes import classify_error_code
 
       code = str(classify_error_code(message))
+    elif code is not None:
+      code = str(code)
     merged_related: list[RelatedSpan] = list(related) if related else []
     if severity == "error" and self._instantiation_stack:
       merged_related.extend(reversed(self._instantiation_stack))
@@ -815,6 +819,7 @@ class TypeChecker(
       code=code,
       related=merged_related,
       tags=list(tags) if tags else [],
+      data=data,
     )
 
   def _format_diagnostic_entry(
@@ -860,10 +865,17 @@ class TypeChecker(
     hint: str | None = None,
     code: str | None = None,
     related: list[RelatedSpan] | None = None,
+    data: DiagnosticData | None = None,
   ) -> None:
     """Logs a semantic error."""
     diag = self._make_diagnostic(
-      "error", message, node=node, hint=hint, code=code, related=related
+      "error",
+      message,
+      node=node,
+      hint=hint,
+      code=code,
+      related=related,
+      data=data,
     )
     self.diagnostics.append(diag)
     self.errors.append(

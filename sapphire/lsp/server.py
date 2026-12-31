@@ -494,6 +494,7 @@ def _to_lsp_diagnostic(
     source="sapphire-semantics",
     related_information=related_info,
     tags=lsp_tags,
+    data=entry.get("data"),
   )
 
 
