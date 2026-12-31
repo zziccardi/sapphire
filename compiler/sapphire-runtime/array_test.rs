@@ -804,8 +804,9 @@ fn aligned_staging_in_set_remove_pop_and_reentrant_pop() {
         let repl = AlignedVal(100, 100);
         sp_array_set_checked(&raw mut arr, 0, (&raw const repl).cast());
         assert!(sp_array_remove(&raw mut arr, 1, ptr::null_mut()));
-        REENTRANT_ARR.with(|cell| cell.set(&raw mut arr));
-        assert!(sp_array_pop(&raw mut arr, ptr::null_mut()));
+        let arr_slot = &raw mut arr;
+        REENTRANT_ARR.with(|cell| cell.set(arr_slot));
+        assert!(sp_array_pop(arr_slot, ptr::null_mut()));
         assert_eq!(sp_array_size(arr), 2);
         sp_array_release(arr);
     }

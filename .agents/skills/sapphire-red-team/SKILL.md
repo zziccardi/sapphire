@@ -20,14 +20,17 @@ and grepping for high-risk tokens:
 ```bash
 git diff origin/main...HEAD -- compiler/ sapphire/ testing/ tools/ | grep -E \
   "unsafe|allow\(|mem::forget|ManuallyDrop|transmute|from_raw_parts|\
-noalias|readonly|noundef|inbounds|only_functions|expect_llvm_emit"
+vec!\[0_u8|panic!\(|assert!\(|noalias|readonly|noundef|inbounds|\
+only_functions|expect_llvm_emit"
 ```
 
 Verify each hit:
 
 * `unsafe` appears **only** inside `compiler/sapphire-runtime/`, carries a
-  concrete `// SAFETY:` justification, and uses `ptr.as_ref()` / `ptr.as_mut()`
-  or `NonNull::new(...)` rather than unchecked raw derefs.
+  concrete `// SAFETY:` justification, uses `ptr.as_ref()` / `ptr.as_mut()`
+  or `NonNull::new(...)` rather than unchecked raw derefs, stages dynamically
+  typed FFI elements in `AlignedStagingBuf` (never `Vec<u8>`), and routes all
+  runtime failures through `panic_with_str` (never `panic!`/`assert!`).
 * No `#[allow(...)]` suppresses safety, unwrap, or dead-code lints without a
   documented invariant.
 * No PR silently narrowed `only_functions` in
