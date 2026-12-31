@@ -70,12 +70,16 @@ When modifying `grammar/Sapphire.g4`:
   `StructInitializerPlan`, `ClosureCaptures`, `ReturnLoweringPlan`, and
   `GuardLoweringPlan` populated by `lowering_planner.py`) rather than
   monkey-patching AST nodes.
-* Define stable `ErrorCode` constants in `sapphire/common/error_codes.py`,
-  built-in module names in `sapphire/common/builtins.py`, and core diagnostic
-  types in `sapphire/common/diagnostics.py`. Respect layer boundaries
-  (`common/` never imports upward; `semantics/` never imports `code_gen/` or
-  `cli/`). Add an end-to-end `TypeChecker` trigger test in
-  `sapphire/common/error_codes_test.py` for every new or modified `ErrorCode`.
+* Define stable `ErrorCode` constants in `sapphire/common/error_codes.py`, long
+  explanation prose in `sapphire/common/error_explanations.py`, built-in module
+  names in `sapphire/common/builtins.py`, and core diagnostic types plus typed
+  `DiagnosticData` quick-fix payloads in `sapphire/common/diagnostics.py`.
+  Respect layer boundaries (`common/` never imports upward; `semantics/` never
+  imports `code_gen/` or `cli/`). Pass explicit `code=ErrorCode.E_*` and
+  structured `data=...` directly at semantic error emission sites rather than
+  scraping diagnostic prose in LSP providers, and add an end-to-end
+  `TypeChecker` trigger test in `sapphire/common/error_codes_test.py` for every
+  new or modified `ErrorCode`.
 * In `TypeChecker._make_diagnostic()`, always run
   `_infer_diagnostic_metadata()` before falling back to
   `classify_error_code()` so fix-it hints are preserved.

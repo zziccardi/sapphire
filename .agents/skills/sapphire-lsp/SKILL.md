@@ -22,7 +22,10 @@ Use this skill when modifying `sapphire/lsp/` or `tools/vscode-extension/`.
 
 ## 2. Positions, spans, and syntax recovery
 
-* Convert UTF-16 ↔ Unicode code-point columns at all LSP boundaries.
+* Convert UTF-16 ↔ Unicode code-point columns at all LSP boundaries using the
+  canonical helpers in `sapphire/lsp/positions.py` (`codepoint_to_utf16`,
+  `utf16_to_codepoint`, `codepoint_span_to_utf16`, `to_utf16_col`, `cp_range`,
+  `get_doc_line`); never duplicate UTF-16 wrappers in individual providers.
 * Treat `end_column` as exclusive across parser spans, diagnostics, and LSP
   ranges.
 * Clamp `<EOF>` syntax error spans to length `1`.
@@ -31,6 +34,15 @@ Use this skill when modifying `sapphire/lsp/` or `tools/vscode-extension/`.
   go-to-definition providers.
 * Use horizontal whitespace `[ \t]*` (never `\s*`) in receiver/call regexes
   so incomplete expressions on prior lines never merge across newlines.
+* Route all comment, string, and nested f-string masking or cursor checks
+  through `sapphire/lsp/lexer_utils.py` (`mask_document_lines`,
+  `mask_comments_and_strings`, `is_in_comment_or_string`) rather than writing
+  provider-local string/comment scanners.
+* Drive LSP Quick Fixes in `code_action_provider.py` from `diagnostic.code` and
+  typed `Diagnostic.data` payloads (`sapphire/common/diagnostics.py`) instead of
+  scraping English diagnostic prose.
+* Use `lsprotocol.types.CompletionItemKind` enum members (never raw integers)
+  in `completion_provider.py`, and use `collections.deque` for BFS traversals.
 
 ## 3. Caching and invalidation
 
@@ -74,8 +86,11 @@ Use this skill when modifying `sapphire/lsp/` or `tools/vscode-extension/`.
 * Test non-BMP UTF-16 positions (e.g., emoji before tokens) across all LSP
   providers (Hover, Completion, Signature, Definition, CodeAction,
   SemanticTokens).
-* Keep comment and string masking in `code_action_provider.py` document-aware
-  across multi-line `/* ... */` block comments.
+* Keep comment, string, and nested f-string masking in
+  `sapphire/lsp/lexer_utils.py` document-aware across multi-line `/* ... */`
+  block comments and covered by `sapphire/lsp/lexer_utils_test.py`.
+* Verify Quick Fixes survive reworded diagnostic prose via structured
+  `Diagnostic.data` in `sapphire/lsp/code_action_provider_test.py`.
 * Register every new LSP provider or request handler in
   `sapphire/lsp/lsp_fuzz_test.py`.
 
