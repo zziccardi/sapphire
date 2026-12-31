@@ -169,13 +169,16 @@ func draw() {
 Launch it in Love2D with live hot-reloading enabled:
 
 ```bash
-sapphire run game.sp -t love2d -o main.lua --dev
+sapphire run game.sp -t love2d --dev
 ```
 
-Saving changes to `game.sp` incrementally re-transpiles `main.lua`, patches
-structs and prototypes in-place without losing live state, and invokes any
-`@on_reload` lifecycle hooks. For full details on `@extern`, `@export`, source
-maps, and Python interop, see [Host interop and Love2D](host_interop.md).
+Because Love2D always boots `main.lua`, `-t love2d` emits `main.lua` alongside
+`game.sp` by default (refusing to overwrite a hand-written `main.lua` unless
+you pass `-o`). Saving changes to `game.sp` incrementally re-transpiles
+`main.lua`, patches structs and prototypes in-place without losing live state,
+and invokes any `@on_reload` lifecycle hooks. For full details on `@extern`,
+`@export`, source maps, and Python interop, see
+[Host interop and Love2D](host_interop.md).
 
 ## Type-checking and testing
 

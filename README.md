@@ -302,8 +302,8 @@ sapphire build samples/love2d_demo.sp -t lua -o main.lua --no-sourcemap
 # Run transpiled game in Love2D (passing the directory containing `main.lua`):
 love .
 
-# Run a Love2D game directly with live hot-reloading:
-sapphire run samples/love2d_demo.sp -t love2d -o main.lua --dev
+# Run a Love2D game directly with live hot-reloading (defaults to main.lua):
+sapphire run samples/love2d_demo.sp -t love2d --dev
 
 # Run @test suites across Python, Lua, or native (or emit JSON for tooling):
 sapphire test

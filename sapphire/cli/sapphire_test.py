@@ -360,20 +360,76 @@ class SapphireCLITest(unittest.TestCase):
 
   def test_find_love_binary_lookup(self):
     from sapphire.cli.sapphire import _find_love_binary
-    # 1. When shutil.which finds love
-    with patch("shutil.which", return_value="/usr/local/bin/love"):
-      self.assertEqual(_find_love_binary(), "/usr/local/bin/love")
 
-    # 2. When shutil.which fails but macOS App bundle exists
-    with patch("shutil.which", return_value=None):
-      with patch("pathlib.Path.is_file", autospec=True, side_effect=lambda p: str(p) == "/Applications/love.app/Contents/MacOS/love"):
-        with patch("os.access", return_value=True):
-          self.assertEqual(_find_love_binary(), "/Applications/love.app/Contents/MacOS/love")
+    with patch.dict(os.environ, {}, clear=True):
+      # 1. When shutil.which finds love
+      with patch("shutil.which", return_value="/usr/local/bin/love"):
+        self.assertEqual(_find_love_binary(), "/usr/local/bin/love")
 
-    # 3. When nothing exists
-    with patch("shutil.which", return_value=None):
-      with patch("pathlib.Path.is_file", return_value=False):
-        self.assertIsNone(_find_love_binary())
+      # 2. When shutil.which fails but macOS App bundle exists
+      with patch("shutil.which", return_value=None):
+        with patch(
+          "pathlib.Path.is_file",
+          autospec=True,
+          side_effect=lambda p: (
+            str(p) == "/Applications/love.app/Contents/MacOS/love"
+          ),
+        ):
+          with patch("os.access", return_value=True):
+            self.assertEqual(
+              _find_love_binary(), "/Applications/love.app/Contents/MacOS/love"
+            )
+
+      # 3. When nothing exists
+      with patch("shutil.which", return_value=None):
+        with patch("pathlib.Path.is_file", return_value=False):
+          self.assertIsNone(_find_love_binary())
+
+    # 4. LOVE_BIN direct file path takes precedence over PATH
+    with tempfile.TemporaryDirectory() as tmp:
+      custom_love = os.path.join(tmp, "custom_love")
+      with open(custom_love, "w", encoding="utf-8") as fh:
+        fh.write("")
+      with patch.dict(os.environ, {"LOVE_BIN": custom_love}, clear=True):
+        with patch("shutil.which", return_value="/usr/local/bin/love"):
+          self.assertEqual(_find_love_binary(), custom_love)
+
+    # 5. LOVE_BIN command name resolved via shutil.which
+    with patch.dict(os.environ, {"LOVE_BIN": "my-love"}, clear=True):
+      with patch(
+        "shutil.which",
+        side_effect=lambda n: "/opt/bin/my-love" if n == "my-love" else None,
+      ):
+        self.assertEqual(_find_love_binary(), "/opt/bin/my-love")
+
+    # 6. Windows env roots (ProgramFiles / LOCALAPPDATA) and win32 fallbacks
+    with tempfile.TemporaryDirectory() as tmp:
+      win_exe = os.path.join(tmp, "Programs", "LOVE", "love.exe")
+      os.makedirs(os.path.dirname(win_exe), exist_ok=True)
+      with open(win_exe, "w", encoding="utf-8") as fh:
+        fh.write("")
+      with (
+        patch.dict(
+          os.environ,
+          {"LOCALAPPDATA": tmp, "ProgramFiles": os.path.join(tmp, "PF")},
+          clear=True,
+        ),
+        patch("shutil.which", return_value=None),
+        patch("sys.platform", "win32"),
+      ):
+        self.assertEqual(_find_love_binary(), win_exe)
+
+    with (
+      patch.dict(os.environ, {}, clear=True),
+      patch("shutil.which", return_value=None),
+      patch("sys.platform", "win32"),
+      patch(
+        "pathlib.Path.is_file",
+        autospec=True,
+        side_effect=lambda p: str(p) == r"C:\Program Files\LOVE\love.exe",
+      ),
+    ):
+      self.assertEqual(_find_love_binary(), r"C:\Program Files\LOVE\love.exe")
 
   def test_find_lua_binary_lookup(self):
     from sapphire.cli.sapphire import _find_lua_binary
@@ -1035,9 +1091,10 @@ class SapphireCLITest(unittest.TestCase):
       self.assertEqual(cm.exception.code, 0)
       self.assertTrue(os.path.exists(explicit_out))
 
-    # Love2D intentionally emits into the source directory for asset resolution.
+    # Love2D emits `main.lua` into the source directory for asset resolution.
     with tempfile.TemporaryDirectory() as tmp:
       game_sp = os.path.join(tmp, "game.sp")
+      main_lua = os.path.join(tmp, "main.lua")
       with open(game_sp, "w", encoding="utf-8") as f:
         f.write("func main() {}\n")
       with patch.object(sys, "argv", ["sapphire", "run", game_sp, "-t", "love2d"]):
@@ -1048,7 +1105,49 @@ class SapphireCLITest(unittest.TestCase):
               with self.assertRaises(SystemExit) as cm:
                 main()
       self.assertEqual(cm.exception.code, 0)
-      self.assertTrue(os.path.exists(os.path.join(tmp, "game.lua")))
+      self.assertTrue(os.path.exists(main_lua))
+      self.assertFalse(os.path.exists(os.path.join(tmp, "game.lua")))
+
+      # Re-running over a Sapphire-generated main.lua succeeds cleanly.
+      with patch.object(sys, "argv", ["sapphire", "run", game_sp, "-t", "love2d"]):
+        with patch("sapphire.cli.sapphire._find_love_binary", return_value="/usr/bin/love"):
+          with patch("subprocess.run") as mock_run:
+            mock_run.return_value.returncode = 0
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+              with self.assertRaises(SystemExit) as cm:
+                main()
+      self.assertEqual(cm.exception.code, 0)
+
+      # Hand-written non-Sapphire main.lua is protected unless -o is passed.
+      with open(main_lua, "w", encoding="utf-8") as f:
+        f.write("-- custom user main.lua\nfunction love.draw() end\n")
+      err_buf = io.StringIO()
+      with patch.object(sys, "argv", ["sapphire", "run", game_sp, "-t", "love2d"]):
+        with redirect_stdout(io.StringIO()), redirect_stderr(err_buf):
+          with self.assertRaises(SystemExit) as cm:
+            main()
+      self.assertEqual(cm.exception.code, 1)
+      self.assertIn("Refusing to overwrite existing non-Sapphire", err_buf.getvalue())
+      with open(main_lua, encoding="utf-8") as f:
+        self.assertIn("custom user main.lua", f.read())
+
+      # Explicit `-o main.lua` overrides the guard.
+      with patch.object(
+        sys, "argv", ["sapphire", "run", game_sp, "-t", "love2d", "-o", main_lua]
+      ):
+        with patch("sapphire.cli.sapphire._find_love_binary", return_value="/usr/bin/love"):
+          with patch("subprocess.run") as mock_run:
+            mock_run.return_value.returncode = 0
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+              with self.assertRaises(SystemExit) as cm:
+                main()
+      self.assertEqual(cm.exception.code, 0)
+
+      from pathlib import Path
+
+      from sapphire.cli.sapphire import _is_sapphire_generated_lua
+
+      self.assertFalse(_is_sapphire_generated_lua(Path(tmp) / "missing.lua"))
 
   def test_explain_subcommand(self):
     import io

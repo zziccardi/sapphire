@@ -189,14 +189,18 @@ When iterating on interactive apps or games, launch with `--dev` to watch
 project `.sp` files and reload changes live:
 
 ```bash
-sapphire run samples/love2d_demo.sp -t love2d -o main.lua --dev
+sapphire run samples/love2d_demo.sp -t love2d --dev
 ```
 
 Unlike Python and standalone Lua runs—which compile into an ephemeral temporary
 directory when `-o` is omitted so the source directory stays clean—the `love2d`
-target intentionally emits into the project directory because Love2D launches
-the directory (`love <dir>`) and resolves `conf.lua` and relative game assets
-alongside `main.lua`.
+target emits `main.lua` into the source directory because Love2D launches the
+directory (`love <dir>`) and resolves `conf.lua` and relative game assets
+alongside `main.lua`. If a non-Sapphire `main.lua` already exists when running
+another file (such as `game.sp`), Sapphire refuses to overwrite it unless `-o`
+is passed explicitly. On Windows, macOS, and Linux, Sapphire automatically
+locates `love` / `love.exe` across `PATH` and standard install directories; set
+`LOVE_BIN` to point at a custom Love2D executable.
 
 During a Lua / Love2D hot-reload (on Python and standalone Lua targets,
 `--dev` re-transpiles and restarts the process instead of patching in place):
