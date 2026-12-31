@@ -10,22 +10,17 @@ Provides `_MirMapsLoweringMixin` for Phase 4B map and iteration lowering:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import TYPE_CHECKING
-
 from sapphire.parser.ast import (
   ASTNode,
   CallNode,
   MapLiteralNode,
   MemberAccessNode,
 )
-from sapphire.semantics.types import Type as SemaType
 
+from ._lowerer_host import _MirLowererHost
 from .lowerer_collections import _bind_collection_args
 from .lowerer_state import (
-  MirLoweringError,
   _FunctionBuilder,
-  _TypeInterner,
   _unwrap_optional_type_id,
 )
 from .schema import (
@@ -52,89 +47,9 @@ from .schema import (
   VoidConst,
 )
 
-if TYPE_CHECKING:
-  from sapphire.semantics.semantic_context import SemanticContext
 
-
-class _MirMapsLoweringMixin:
+class _MirMapsLoweringMixin(_MirLowererHost):
   """Lowers Sapphire map literals, map methods, and `get_or_insert`."""
-
-  if TYPE_CHECKING:
-    _ctx: SemanticContext
-    _interner: _TypeInterner
-
-    def _span(self, node: ASTNode | None) -> MirSpan: ...
-    def _error(
-      self, message: str, node: ASTNode | None = None
-    ) -> MirLoweringError: ...
-    def _intern_sema_type(
-      self, sema_type: SemaType | None, node: ASTNode | None = None
-    ) -> TypeId: ...
-    def _type_needs_drop(self, tid: TypeId) -> bool: ...
-    def _type_has_unique_ownership(self, tid: TypeId) -> bool: ...
-    def _coerce_operand(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      actual_tid: TypeId,
-      expected_tid: TypeId | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_expr(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      *,
-      expected_tid: TypeId | None = None,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_block_stmts(
-      self, fb: _FunctionBuilder, statements: Sequence[ASTNode]
-    ) -> None: ...
-    def _try_resolve_lvalue(
-      self, fb: _FunctionBuilder, expr: ASTNode
-    ) -> tuple[Lvalue, TypeId] | None: ...
-    def _try_resolve_mut_lvalue(
-      self, fb: _FunctionBuilder, expr: ASTNode
-    ) -> tuple[Lvalue, TypeId] | None: ...
-    def _unwrap_smart_ref_lvalue(
-      self, lv: Lvalue, tid: TypeId
-    ) -> tuple[Lvalue, TypeId]: ...
-    def _borrow_operand(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      tid: TypeId,
-      span: MirSpan,
-    ) -> Operand: ...
-    def _emit_intrinsic_call(
-      self,
-      fb: _FunctionBuilder,
-      intrinsic_name: str,
-      args: tuple[Operand, ...],
-      ret_tid: TypeId,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _emit_tag_branch(
-      self,
-      fb: _FunctionBuilder,
-      opt_lv: Lvalue,
-      some_bb: BlockId,
-      none_bb: BlockId,
-      span: MirSpan,
-    ) -> None: ...
-    def _materialize_temp_local(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      tid: TypeId,
-      span: MirSpan,
-      *,
-      scope_owned: bool = False,
-    ) -> Lvalue: ...
-    def _lower_index_to_local(
-      self, fb: _FunctionBuilder, idx_expr: ASTNode, span: MirSpan
-    ) -> LocalId: ...
 
   # ---- Map literals -------------------------------------------------------
 

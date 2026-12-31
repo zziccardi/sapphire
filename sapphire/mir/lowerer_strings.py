@@ -14,8 +14,6 @@ Provides `_MirStringsLoweringMixin` for Phase 4A:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from sapphire.parser.ast import (
   ASTNode,
   CallNode,
@@ -27,13 +25,11 @@ from sapphire.parser.ast import (
   MemberAccessNode,
 )
 from sapphire.semantics.types import EnumType as SemaEnumType
-from sapphire.semantics.types import Type as SemaType
 
+from ._lowerer_host import _MirLowererHost
 from .lowerer_state import (
-  MirLoweringError,
   _FunctionBuilder,
   _MatchYieldTarget,
-  _TypeInterner,
 )
 from .schema import (
   AggregateRvalue,
@@ -56,7 +52,6 @@ from .schema import (
   IntType,
   Lvalue,
   MirSpan,
-  MirTypeDef,
   MoveOperand,
   NoneConst,
   Operand,
@@ -75,63 +70,9 @@ from .schema import (
   UseRvalue,
 )
 
-if TYPE_CHECKING:
-  from sapphire.semantics.semantic_context import SemanticContext
 
-
-class _MirStringsLoweringMixin:
+class _MirStringsLoweringMixin(_MirLowererHost):
   """Lowers Sapphire strings, f-strings, string methods, and `Enum.from`."""
-
-  if TYPE_CHECKING:
-    _ctx: SemanticContext
-    _interner: _TypeInterner
-    _type_defs: list[MirTypeDef]
-
-    def _span(self, node: ASTNode | None) -> MirSpan: ...
-    def _error(
-      self, message: str, node: ASTNode | None = None
-    ) -> MirLoweringError: ...
-    def _intern_sema_type(
-      self, sema_type: SemaType | None, node: ASTNode | None = None
-    ) -> TypeId: ...
-    def _type_needs_drop(self, tid: TypeId) -> bool: ...
-    def _lookup_enum_entry(
-      self, name: str, defining_module: str | None = None
-    ) -> tuple[TypeDefId, dict[str, int]] | None: ...
-    def _coerce_operand(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      actual_tid: TypeId,
-      expected_tid: TypeId | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_expr(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      *,
-      expected_tid: TypeId | None = None,
-    ) -> tuple[Operand, TypeId]: ...
-    def _borrow_expr(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      *,
-      mutable: bool,
-      span: MirSpan,
-      expected_inner_tid: TypeId | None = None,
-    ) -> Operand: ...
-    def _lower_match_arm(
-      self,
-      fb: _FunctionBuilder,
-      case: MatchCaseNode,
-      arm_bb: BlockId,
-      merge_bb: BlockId,
-      yield_target: _MatchYieldTarget | None,
-      dest_lvalues: list[Lvalue] | None,
-      dest_type_ids: list[TypeId] | None,
-    ) -> bool: ...
 
   def _is_string_backed_enum_tid(self, tid: TypeId) -> bool:
     """Returns True when *tid* is a string-backed `EnumType`."""

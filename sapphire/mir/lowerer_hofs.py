@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from sapphire.parser.ast import ASTNode, CallNode
-from sapphire.semantics.types import Type as SemaType
 
+from ._lowerer_host import _MirLowererHost
 from .lowerer_collections import _bind_collection_args
-from .lowerer_state import MirLoweringError, _FunctionBuilder, _TypeInterner
+from .lowerer_state import _FunctionBuilder
 from .schema import (
   ArrayType,
   AssignStmt,
@@ -37,71 +35,9 @@ from .schema import (
   VoidType,
 )
 
-if TYPE_CHECKING:
-  from sapphire.semantics.semantic_context import SemanticContext
 
-
-class _MirHofsLoweringMixin:
+class _MirHofsLoweringMixin(_MirLowererHost):
   """Lowers `Array.{map, filter, reduce}` loops and `Array.sort(by=...)`."""
-
-  if TYPE_CHECKING:
-    _ctx: SemanticContext
-    _interner: _TypeInterner
-
-    def _error(
-      self, message: str, node: ASTNode | None = None
-    ) -> MirLoweringError: ...
-    def _intern_sema_type(
-      self, sema_type: SemaType | None, node: ASTNode | None = None
-    ) -> TypeId: ...
-    def _type_needs_drop(self, tid: TypeId) -> bool: ...
-    def _coerce_operand(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      actual_tid: TypeId,
-      expected_tid: TypeId | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_expr(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      *,
-      expected_tid: TypeId | None = None,
-    ) -> tuple[Operand, TypeId]: ...
-    def _borrow_operand(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      tid: TypeId,
-      span: MirSpan,
-    ) -> Operand: ...
-    def _emit_intrinsic_call(
-      self,
-      fb: _FunctionBuilder,
-      intrinsic_name: str,
-      args: tuple[Operand, ...],
-      ret_tid: TypeId,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _emit_indirect_call(
-      self,
-      fb: _FunctionBuilder,
-      callee_b: Operand,
-      args: tuple[Operand, ...],
-      ret_tid: TypeId,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_optional_bool_flag(
-      self,
-      fb: _FunctionBuilder,
-      bound: dict[str, ASTNode],
-      name: str,
-      span: MirSpan,
-    ) -> tuple[Operand, bool | None]: ...
 
   def _emit_array_len(
     self,

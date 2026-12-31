@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from sapphire.common.string_escapes import decode_sapphire_string
 from sapphire.parser.ast import (
   ArrayLiteralNode,
@@ -27,11 +25,9 @@ from sapphire.parser.ast import (
   UnaryOpNode,
 )
 
+from ._lowerer_host import _MirLowererHost
 from .lowerer_state import (
-  MirLoweringError,
-  _FuncEntry,
   _FunctionBuilder,
-  _TypeInterner,
 )
 from .schema import (
   ArrayType,
@@ -75,10 +71,6 @@ from .schema import (
   VoidConst,
 )
 
-if TYPE_CHECKING:
-  from sapphire.semantics.semantic_context import SemanticContext
-  from sapphire.semantics.types import Type as SemaType
-
 _BINOP_MAP: dict[str, BinOp] = {
   "+": BinOp.ADD,
   "-": BinOp.SUB,
@@ -98,222 +90,8 @@ _CMP_BINOPS: frozenset[BinOp] = frozenset(
 )
 
 
-class _MirExprLoweringMixin:
+class _MirExprLoweringMixin(_MirLowererHost):
   """Lowers Sapphire scalar, enum, struct, optional, and call expressions."""
-
-  if TYPE_CHECKING:
-    _ctx: SemanticContext
-    _interner: _TypeInterner
-
-    def _span(self, node: ASTNode | None) -> MirSpan: ...
-    def _error(
-      self, message: str, node: ASTNode | None = None
-    ) -> MirLoweringError: ...
-    def _intern_sema_type(
-      self, sema_type: SemaType | None, node: ASTNode | None = None
-    ) -> TypeId: ...
-    def _type_needs_drop(self, tid: TypeId) -> bool: ...
-    def _is_string_like_tid(self, tid: TypeId) -> bool: ...
-    def _coerce_operand(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      actual_tid: TypeId,
-      expected_tid: TypeId | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _try_resolve_lvalue(
-      self, fb: _FunctionBuilder, expr: ASTNode
-    ) -> tuple[Lvalue, TypeId] | None: ...
-    def _lower_member_access_2a(
-      self, fb: _FunctionBuilder, expr: MemberAccessNode, span: MirSpan
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_struct_init(
-      self, fb: _FunctionBuilder, expr: StructInitializerNode, span: MirSpan
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_copy_expr(
-      self, fb: _FunctionBuilder, expr: CopyNode, span: MirSpan
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_call_2a(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      *,
-      dest_lvalue: Lvalue | None,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_fstring(
-      self, fb: _FunctionBuilder, node: InterpolatedStringNode, span: MirSpan
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_array_literal(
-      self,
-      fb: _FunctionBuilder,
-      expr: ArrayLiteralNode,
-      expected_tid: TypeId | None,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_map_literal(
-      self,
-      fb: _FunctionBuilder,
-      expr: MapLiteralNode,
-      expected_tid: TypeId | None,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_index_expr(
-      self, fb: _FunctionBuilder, expr: IndexExprNode
-    ) -> tuple[Operand, TypeId]: ...
-    def _emit_collection_eq(
-      self,
-      fb: _FunctionBuilder,
-      lhs_op: Operand,
-      lhs_tid: TypeId,
-      rhs_op: Operand,
-      rhs_tid: TypeId,
-      *,
-      want_eq: bool,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _emit_string_concat(
-      self,
-      fb: _FunctionBuilder,
-      lhs_op: Operand,
-      rhs_op: Operand,
-      span: MirSpan,
-      dest_lvalue: Lvalue | None = None,
-    ) -> tuple[Operand, TypeId]: ...
-    def _emit_string_eq(
-      self,
-      fb: _FunctionBuilder,
-      lhs_op: Operand,
-      lhs_tid: TypeId,
-      rhs_op: Operand,
-      rhs_tid: TypeId,
-      *,
-      want_eq: bool,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _emit_string_cmp(
-      self,
-      fb: _FunctionBuilder,
-      bin_op: BinOp,
-      lhs_op: Operand,
-      lhs_tid: TypeId,
-      rhs_op: Operand,
-      rhs_tid: TypeId,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_coalesce(
-      self,
-      fb: _FunctionBuilder,
-      expr: BinaryOpNode,
-      expected_tid: TypeId | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _is_optional_sema_type(self, sema_t: SemaType | None) -> bool: ...
-    def _materialize_optional_lvalue(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      span: MirSpan,
-      *,
-      scope_owned: bool = False,
-    ) -> tuple[Lvalue, TypeId, TypeId]: ...
-    def _emit_tag_branch(
-      self,
-      fb: _FunctionBuilder,
-      opt_lv: Lvalue,
-      some_bb: int,
-      none_bb: int,
-      span: MirSpan,
-    ) -> None: ...
-    def _lower_match(
-      self,
-      fb: _FunctionBuilder,
-      node: MatchExprNode,
-      *,
-      dest_lvalues: list[Lvalue] | None,
-      dest_type_ids: list[TypeId] | None,
-    ) -> None: ...
-    def _lower_lambda(
-      self,
-      fb: _FunctionBuilder,
-      node: LambdaNode,
-      expected_tid: TypeId | None = None,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_func_ref_value(
-      self,
-      fb: _FunctionBuilder,
-      entry: _FuncEntry,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_clone_expr(
-      self, fb: _FunctionBuilder, expr: CloneNode, span: MirSpan
-    ) -> tuple[Operand, TypeId]: ...
-    def _emit_struct_eq(
-      self,
-      fb: _FunctionBuilder,
-      lhs_op: Operand,
-      rhs_op: Operand,
-      struct_tid: TypeId,
-      *,
-      want_eq: bool,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _emit_trait_union_eq(
-      self,
-      fb: _FunctionBuilder,
-      lhs_op: Operand,
-      rhs_op: Operand,
-      trait_tid: TypeId,
-      *,
-      want_eq: bool,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _emit_fixed_array_eq(
-      self,
-      fb: _FunctionBuilder,
-      lhs_op: Operand,
-      rhs_op: Operand,
-      arr_tid: TypeId,
-      *,
-      want_eq: bool,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _emit_two_optional_eq(
-      self,
-      fb: _FunctionBuilder,
-      lhs_lv: Lvalue,
-      rhs_lv: Lvalue,
-      opt_tid: TypeId,
-      want_eq: bool,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _unwrap_optional_payload(
-      self, opt_lv: Lvalue, inner_tid: TypeId
-    ) -> tuple[Lvalue, TypeId]: ...
-    def _borrow_operand(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      tid: TypeId,
-      span: MirSpan,
-    ) -> Operand: ...
-    def _emit_intrinsic_call(
-      self,
-      fb: _FunctionBuilder,
-      intrinsic_name: str,
-      args: tuple[Operand, ...],
-      ret_tid: TypeId,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _eval_std_args(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      param_names: tuple[str, ...],
-      expected_tids: dict[str, TypeId | None],
-      span: MirSpan,
-    ) -> dict[str, tuple[Operand, TypeId]]: ...
-    _current_module_key: str
-    _func_by_key: dict[tuple[str, str], _FuncEntry]
 
   def _lower_literal_expr(
     self, expr: LiteralNode, *, expected_tid: TypeId | None = None

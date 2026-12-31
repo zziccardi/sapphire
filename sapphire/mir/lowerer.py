@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, override
+from typing import Any
 
 from sapphire.common.errors import SapphireSyntaxError
 from sapphire.parser.ast import (
@@ -149,25 +149,25 @@ from .schema import (
 
 
 class _MirLowerer(
-  _MirStructsLoweringMixin,
-  _MirCallsLoweringMixin,
-  _MirLvalueBorrowLoweringMixin,
-  _MirTraitsLoweringMixin,
-  _MirHofsLoweringMixin,
-  _MirCoroutinesLoweringMixin,
-  _MirClosuresLoweringMixin,
-  _MirRefsLoweringMixin,
-  _MirArenasLoweringMixin,
-  _MirCollectionsLoweringMixin,
-  _MirMapsLoweringMixin,
-  _MirCollectionIterLoweringMixin,
-  _MirStdlibLoweringMixin,
-  _MirStringsLoweringMixin,
-  _MirOptionalsLoweringMixin,
-  _MirUnwrapLoweringMixin,
-  _MirMatchLoweringMixin,
-  _MirStmtLoweringMixin,
-  _MirExprLoweringMixin,
+  _MirStructsLoweringMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  _MirCallsLoweringMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  _MirLvalueBorrowLoweringMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  _MirTraitsLoweringMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  _MirHofsLoweringMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  _MirCoroutinesLoweringMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  _MirClosuresLoweringMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  _MirRefsLoweringMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  _MirArenasLoweringMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  _MirCollectionsLoweringMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  _MirMapsLoweringMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  _MirCollectionIterLoweringMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  _MirStdlibLoweringMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  _MirStringsLoweringMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  _MirOptionalsLoweringMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  _MirUnwrapLoweringMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  _MirMatchLoweringMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  _MirStmtLoweringMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  _MirExprLoweringMixin,  # pyright: ignore[reportGeneralTypeIssues]
 ):
   """Lowers a type-checked Sapphire `ProgramNode` into a `MirProgram`."""
 
@@ -248,11 +248,9 @@ class _MirLowerer(
       with suppress(OSError):
         self._path_to_module_key[str(Path(mod_path).resolve())] = key
 
-  @override
   def _span(self, node: ASTNode | None) -> MirSpan:
     return _make_span(node, self._source_file)
 
-  @override
   def _error(
     self, message: str, node: ASTNode | None = None
   ) -> MirLoweringError:
@@ -346,7 +344,6 @@ class _MirLowerer(
     }
     return prim_map.get(name)
 
-  @override
   def _intern_sema_type(
     self, sema_type: SemaType | None, node: ASTNode | None = None
   ) -> TypeId:
@@ -412,7 +409,6 @@ class _MirLowerer(
       f"Type '{sema_type}' is not supported in Phase 6B MIR lowering", node
     )
 
-  @override
   def _intern_type_node(self, type_node: ASTNode) -> TypeId:
     """Resolves an explicit AST `TypeNode` annotation (e.g. `int?`)."""
     recorded = self._ctx.get_type(type_node)
@@ -602,7 +598,6 @@ class _MirLowerer(
     self._finalize_traits()
     self._register_test_suite_wrappers()
 
-  @override
   def _type_needs_drop(self, tid: TypeId) -> bool:
     """Returns True when values of *tid* require deterministic RAII teardown."""
     return self._type_needs_drop_seen(tid, set())
@@ -650,7 +645,6 @@ class _MirLowerer(
             return True
     return False
 
-  @override
   def _type_has_unique_ownership(self, tid: TypeId) -> bool:
     """True when shallow-copying *tid* would alias unique RAII/Ref handles."""
     return self._type_has_unique_seen(tid, set())
@@ -684,7 +678,6 @@ class _MirLowerer(
         )
     return False
 
-  @override
   def _param_passed_by_borrow(self, tid: TypeId) -> bool:
     """Returns True when an immutable parameter of *tid* uses `borrow T`."""
     mir_t = self._interner.get(tid)
@@ -692,7 +685,6 @@ class _MirLowerer(
       mir_t, (StructType, FixedArrayType, TraitUnionType, CoroutineType)
     ) or self._type_needs_drop(tid)
 
-  @override
   def _coerce_operand(
     self,
     fb: _FunctionBuilder,

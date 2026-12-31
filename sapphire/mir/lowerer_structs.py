@@ -16,7 +16,7 @@ import math
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from sapphire.parser.ast import (
   ASTNode,
@@ -39,15 +39,12 @@ from sapphire.semantics.types import CoroutineType as SemaCoroutineType
 from sapphire.semantics.types import EnumType as SemaEnumType
 from sapphire.semantics.types import StructMethod as SemaStructMethod
 from sapphire.semantics.types import StructType as SemaStructType
-from sapphire.semantics.types import Type as SemaType
 
+from ._lowerer_host import _MirLowererHost
 from .lowerer_state import (
-  MirLoweringError,
   _FuncEntry,
   _FunctionBuilder,
-  _ModuleSession,
   _StructInfo,
-  _TypeInterner,
 )
 from .schema import (
   AggregateRvalue,
@@ -92,9 +89,6 @@ from .schema import (
   WeakRefType,
 )
 
-if TYPE_CHECKING:
-  from sapphire.semantics.semantic_context import SemanticContext
-
 # Only `sapphire/lib/std/` modules lower via hardcoded native intrinsics in
 # `lowerer_stdlib.py`. Host-binding packages like `sapphire/lib/love2d/` define
 # real Sapphire structs, enums, and traits and must lower as normal modules.
@@ -117,62 +111,8 @@ def _qualify(module_key: str, name: str) -> str:
   return f"{module_key}.{name}" if module_key else name
 
 
-class _MirStructsLoweringMixin:
+class _MirStructsLoweringMixin(_MirLowererHost):
   """Lowers Sapphire structs, modules, generics, and constant expressions."""
-
-  if TYPE_CHECKING:
-    _ctx: SemanticContext
-    _source_file: str
-    _current_module_key: str
-    _sessions: dict[str, _ModuleSession]
-    _path_to_module_key: dict[str, str]
-    _interner: _TypeInterner
-    _type_defs: list[MirTypeDef]
-    _enum_defs: dict[tuple[str, str], tuple[TypeDefId, dict[str, int]]]
-    _struct_by_key: dict[tuple[str, str], _StructInfo]
-    _struct_by_def_id: dict[TypeDefId, _StructInfo]
-    _const_global_values: dict[tuple[str, str], ConstValue]
-    _func_entries: list[_FuncEntry]
-    _func_by_key: dict[tuple[str, str], _FuncEntry]
-
-    def _span(self, node: ASTNode | None) -> MirSpan: ...
-    def _error(
-      self, message: str, node: ASTNode | None = None
-    ) -> MirLoweringError: ...
-    def _intern_sema_type(
-      self, sema_type: SemaType | None, node: ASTNode | None = None
-    ) -> TypeId: ...
-    def _type_needs_drop(self, tid: TypeId) -> bool: ...
-    def _coerce_operand(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      actual_tid: TypeId,
-      expected_tid: TypeId | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_expr(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      *,
-      expected_tid: TypeId | None = None,
-    ) -> tuple[Operand, TypeId]: ...
-    def _materialize_arg(
-      self,
-      fb: _FunctionBuilder,
-      arg_expr: ASTNode,
-      param_tid: TypeId,
-      span: MirSpan,
-    ) -> Operand: ...
-    def _lower_proto_alloc(
-      self,
-      fb: _FunctionBuilder,
-      expr: StructInitializerNode,
-      info: _StructInfo,
-      ordered_ops: tuple[Operand, ...],
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
 
   @contextmanager
   def _in_module(self, module_key: str) -> Iterator[None]:

@@ -15,9 +15,6 @@ Provides `_MirClosuresLoweringMixin` for Phase 5A:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import TYPE_CHECKING
-
 from sapphire.parser.ast import (
   ASTNode,
   BlockNode,
@@ -27,13 +24,11 @@ from sapphire.parser.ast import (
 )
 from sapphire.semantics.types import CoroutineType as SemaCoroutineType
 from sapphire.semantics.types import FunctionType as SemaFunctionType
-from sapphire.semantics.types import Type as SemaType
 
+from ._lowerer_host import _MirLowererHost
 from .lowerer_state import (
-  MirLoweringError,
   _FuncEntry,
   _FunctionBuilder,
-  _TypeInterner,
 )
 from .schema import (
   AggregateRvalue,
@@ -71,96 +66,9 @@ from .schema import (
   VoidType,
 )
 
-if TYPE_CHECKING:
-  from sapphire.semantics.semantic_context import SemanticContext
 
-
-class _MirClosuresLoweringMixin:
+class _MirClosuresLoweringMixin(_MirLowererHost):
   """Lowers lambdas, closure captures, indirect calls, and array HOFs."""
-
-  if TYPE_CHECKING:
-    _ctx: SemanticContext
-    _current_module_key: str
-    _interner: _TypeInterner
-    _type_defs: list[MirTypeDef]
-    _func_entries: list[_FuncEntry]
-    _closure_counter: int
-
-    def _span(self, node: ASTNode | None) -> MirSpan: ...
-    def _error(
-      self, message: str, node: ASTNode | None = None
-    ) -> MirLoweringError: ...
-    def _intern_sema_type(
-      self, sema_type: SemaType | None, node: ASTNode | None = None
-    ) -> TypeId: ...
-    def _type_needs_drop(self, tid: TypeId) -> bool: ...
-    def _param_passed_by_borrow(self, tid: TypeId) -> bool: ...
-    def _coerce_operand(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      actual_tid: TypeId,
-      expected_tid: TypeId | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_expr(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      *,
-      expected_tid: TypeId | None = None,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_block_stmts(
-      self, fb: _FunctionBuilder, statements: Sequence[ASTNode]
-    ) -> None: ...
-    def _borrow_operand(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      tid: TypeId,
-      span: MirSpan,
-    ) -> Operand: ...
-    def _borrow_expr(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      *,
-      mutable: bool,
-      span: MirSpan,
-      expected_inner_tid: TypeId | None = None,
-    ) -> Operand: ...
-    def _materialize_arg(
-      self,
-      fb: _FunctionBuilder,
-      arg_expr: ASTNode,
-      param_tid: TypeId,
-      span: MirSpan,
-    ) -> Operand: ...
-    def _emit_intrinsic_call(
-      self,
-      fb: _FunctionBuilder,
-      intrinsic_name: str,
-      args: tuple[Operand, ...],
-      ret_tid: TypeId,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_optional_bool_flag(
-      self,
-      fb: _FunctionBuilder,
-      bound: dict[str, ASTNode],
-      name: str,
-      span: MirSpan,
-    ) -> tuple[Operand, bool | None]: ...
-    def _lower_coroutine_lambda(
-      self,
-      fb: _FunctionBuilder,
-      node: LambdaNode,
-      sema_t: SemaFunctionType,
-      fn_tid: TypeId,
-      fn_mir_t: FunctionType,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
 
   def _intern_function_type(
     self, sema_fn: SemaFunctionType, node: ASTNode | None = None

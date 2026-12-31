@@ -6,9 +6,6 @@ addressable lvalue/borrow lowering in separate, cohesive modules.
 
 from __future__ import annotations
 
-from contextlib import AbstractContextManager
-from typing import TYPE_CHECKING
-
 from sapphire.parser.ast import (
   ASTNode,
   CopyNode,
@@ -20,12 +17,9 @@ from sapphire.semantics.symbol_table import ModuleType as SemaModuleType
 from sapphire.semantics.types import EnumType as SemaEnumType
 from sapphire.semantics.types import StructType as SemaStructType
 
+from ._lowerer_host import _MirLowererHost
 from .lowerer_state import (
-  MirLoweringError,
-  _FuncEntry,
   _FunctionBuilder,
-  _StructInfo,
-  _TypeInterner,
 )
 from .schema import (
   AssignStmt,
@@ -38,113 +32,19 @@ from .schema import (
   EnumVariantConst,
   ExplicitCopyRvalue,
   FieldProj,
-  GlobalId,
   Lvalue,
   MirSpan,
   MoveOperand,
   Operand,
   ProtoType,
   StructType,
-  TypeDefId,
   TypeId,
   UseRvalue,
 )
 
-if TYPE_CHECKING:
-  from sapphire.semantics.semantic_context import SemanticContext
 
-
-class _MirLvalueBorrowLoweringMixin:
+class _MirLvalueBorrowLoweringMixin(_MirLowererHost):
   """Lowers addressable lvalues, borrows, explicit copies, and member access."""
-
-  if TYPE_CHECKING:
-    _ctx: SemanticContext
-    _current_module_key: str
-    _interner: _TypeInterner
-    _enum_defs: dict[tuple[str, str], tuple[TypeDefId, dict[str, int]]]
-    _struct_by_key: dict[tuple[str, str], _StructInfo]
-    _struct_by_def_id: dict[TypeDefId, _StructInfo]
-    _global_by_key: dict[tuple[str, str], tuple[GlobalId, TypeId, bool]]
-    _type_aliases: set[tuple[str, str]]
-    _func_by_key: dict[tuple[str, str], _FuncEntry]
-
-    def _in_module(self, module_key: str) -> AbstractContextManager[None]: ...
-    def _span(self, node: ASTNode | None) -> MirSpan: ...
-    def _error(
-      self, message: str, node: ASTNode | None = None
-    ) -> MirLoweringError: ...
-    def _type_needs_drop(self, tid: TypeId) -> bool: ...
-    def _lookup_enum_entry(
-      self, name: str, defining_module: str | None = None
-    ) -> tuple[TypeDefId, dict[str, int]] | None: ...
-    def _lookup_struct_info(
-      self, sema_struct: SemaStructType, node: ASTNode | None = None
-    ) -> _StructInfo: ...
-    def _module_key_for_module_type(
-      self, mod_type: SemaModuleType, receiver_node: ASTNode
-    ) -> str | None: ...
-    def _lookup_static_const(
-      self, sema_struct: SemaStructType, member: str, node: ASTNode
-    ) -> tuple[ASTNode, TypeId, str] | None: ...
-    def _coerce_operand(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      actual_tid: TypeId,
-      expected_tid: TypeId | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_expr(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      *,
-      expected_tid: TypeId | None = None,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_optional_member_access(
-      self, fb: _FunctionBuilder, expr: MemberAccessNode, span: MirSpan
-    ) -> tuple[Operand, TypeId]: ...
-    def _try_resolve_const_index_lvalue(
-      self, fb: _FunctionBuilder, expr: IndexExprNode
-    ) -> tuple[Lvalue, TypeId] | None: ...
-    def _resolve_index_mut_lvalue(
-      self, fb: _FunctionBuilder, expr: IndexExprNode
-    ) -> tuple[Lvalue, TypeId] | None: ...
-    def _unwrap_smart_ref_lvalue(
-      self, lv: Lvalue, tid: TypeId
-    ) -> tuple[Lvalue, TypeId]: ...
-    def _try_borrow_coerced_lvalue(
-      self,
-      fb: _FunctionBuilder,
-      lv: Lvalue,
-      actual_tid: TypeId,
-      expected_inner_tid: TypeId | None,
-      *,
-      mutable: bool,
-      span: MirSpan,
-    ) -> Operand | None: ...
-    def _borrow_rvalue(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      expected_inner_tid: TypeId | None,
-      *,
-      mutable: bool,
-      span: MirSpan,
-    ) -> Operand: ...
-    def _emit_proto_field_ptr(
-      self,
-      fb: _FunctionBuilder,
-      proto_lv: Lvalue,
-      info: _StructInfo,
-      field_idx: int,
-      *,
-      mutable: bool,
-      span: MirSpan,
-    ) -> tuple[Lvalue, TypeId]: ...
-    def _lower_proto_get_parent(
-      self, fb: _FunctionBuilder, expr: MemberAccessNode, span: MirSpan
-    ) -> tuple[Operand, TypeId]: ...
 
   def _resolve_ident_lvalue(
     self, fb: _FunctionBuilder, expr: IdentifierNode

@@ -17,8 +17,6 @@ Provides `_MirCollectionsLoweringMixin` for Phase 4B constructs:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from sapphire.parser.ast import (
   ArgumentNode,
   ArrayLiteralNode,
@@ -30,12 +28,10 @@ from sapphire.parser.ast import (
 )
 from sapphire.semantics.types import ArrayType as SemaArrayType
 from sapphire.semantics.types import MapType as SemaMapType
-from sapphire.semantics.types import Type as SemaType
 
+from ._lowerer_host import _MirLowererHost
 from .lowerer_state import (
-  MirLoweringError,
   _FunctionBuilder,
-  _TypeInterner,
   _unwrap_optional_type_id,
 )
 from .schema import (
@@ -66,9 +62,6 @@ from .schema import (
   UseRvalue,
 )
 
-if TYPE_CHECKING:
-  from sapphire.semantics.semantic_context import SemanticContext
-
 
 def _bind_collection_args(
   arguments: list[ArgumentNode], param_names: list[str]
@@ -85,98 +78,8 @@ def _bind_collection_args(
   return bound
 
 
-class _MirCollectionsLoweringMixin:
+class _MirCollectionsLoweringMixin(_MirLowererHost):
   """Lowers Sapphire arrays, fixed arrays, maps, indexing, and loops."""
-
-  if TYPE_CHECKING:
-    _ctx: SemanticContext
-    _interner: _TypeInterner
-
-    def _span(self, node: ASTNode | None) -> MirSpan: ...
-    def _error(
-      self, message: str, node: ASTNode | None = None
-    ) -> MirLoweringError: ...
-    def _intern_sema_type(
-      self, sema_type: SemaType | None, node: ASTNode | None = None
-    ) -> TypeId: ...
-    def _type_needs_drop(self, tid: TypeId) -> bool: ...
-    def _coerce_operand(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      actual_tid: TypeId,
-      expected_tid: TypeId | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_expr(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      *,
-      expected_tid: TypeId | None = None,
-    ) -> tuple[Operand, TypeId]: ...
-    def _try_resolve_lvalue(
-      self, fb: _FunctionBuilder, expr: ASTNode
-    ) -> tuple[Lvalue, TypeId] | None: ...
-    def _try_resolve_mut_lvalue(
-      self, fb: _FunctionBuilder, expr: ASTNode
-    ) -> tuple[Lvalue, TypeId] | None: ...
-    def _borrow_operand(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      tid: TypeId,
-      span: MirSpan,
-    ) -> Operand: ...
-    def _emit_intrinsic_call(
-      self,
-      fb: _FunctionBuilder,
-      intrinsic_name: str,
-      args: tuple[Operand, ...],
-      ret_tid: TypeId,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_array_hof_method(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      method: str,
-      recv_lv: Lvalue,
-      recv_tid: TypeId,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_array_sort_by(
-      self,
-      fb: _FunctionBuilder,
-      bound: dict[str, ASTNode],
-      recv_lv: Lvalue,
-      ret_tid: TypeId,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_map_method_on_lvalue(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      method: str,
-      recv_lv: Lvalue,
-      recv_tid: TypeId,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _unwrap_smart_ref_lvalue(
-      self, lv: Lvalue, tid: TypeId
-    ) -> tuple[Lvalue, TypeId]: ...
-    def _emit_string_concat(
-      self,
-      fb: _FunctionBuilder,
-      lhs_op: Operand,
-      rhs_op: Operand,
-      span: MirSpan,
-      dest_lvalue: Lvalue | None = None,
-    ) -> tuple[Operand, TypeId]: ...
 
   def _materialize_temp_local(
     self,

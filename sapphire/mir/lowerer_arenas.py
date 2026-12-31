@@ -16,9 +16,6 @@ Provides `_MirArenasLoweringMixin` for Phase 5C:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import TYPE_CHECKING
-
 from sapphire.parser.ast import (
   ASTNode,
   CloneNode,
@@ -26,14 +23,11 @@ from sapphire.parser.ast import (
   StructInitializerNode,
 )
 from sapphire.semantics.types import StructType as SemaStructType
-from sapphire.semantics.types import Type as SemaType
 
+from ._lowerer_host import _MirLowererHost
 from .lowerer_state import (
-  MirLoweringError,
   _FunctionBuilder,
   _StructInfo,
-  _TraitInfo,
-  _TypeInterner,
 )
 from .schema import (
   AssignStmt,
@@ -63,128 +57,15 @@ from .schema import (
   TagRvalue,
   TraitUnionType,
   TraitVariantProj,
-  TypeDefId,
   TypeId,
   UnaryOpRvalue,
   UnOp,
   UseRvalue,
 )
 
-if TYPE_CHECKING:
-  from sapphire.semantics.semantic_context import SemanticContext
 
-
-class _MirArenasLoweringMixin:
+class _MirArenasLoweringMixin(_MirLowererHost):
   """Lowers `Arena`, `proto`, `clone`, and structural struct equality."""
-
-  if TYPE_CHECKING:
-    _ctx: SemanticContext
-    _interner: _TypeInterner
-    _struct_by_def_id: dict[TypeDefId, _StructInfo]
-    _trait_by_def_id: dict[TypeDefId, _TraitInfo]
-
-    def _span(self, node: ASTNode | None) -> MirSpan: ...
-    def _error(
-      self, message: str, node: ASTNode | None = None
-    ) -> MirLoweringError: ...
-    def _intern_sema_type(
-      self, sema_type: SemaType | None, node: ASTNode | None = None
-    ) -> TypeId: ...
-    def _is_string_like_tid(self, tid: TypeId) -> bool: ...
-    def _emit_value_eq(
-      self,
-      fb: _FunctionBuilder,
-      lhs_op: Operand,
-      rhs_op: Operand,
-      tid: TypeId,
-      *,
-      want_eq: bool,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _emit_tag_branch(
-      self,
-      fb: _FunctionBuilder,
-      opt_lv: Lvalue,
-      some_bb: int,
-      none_bb: int,
-      span: MirSpan,
-    ) -> None: ...
-    def _unwrap_optional_payload(
-      self, opt_lv: Lvalue, inner_tid: TypeId
-    ) -> tuple[Lvalue, TypeId]: ...
-    def _coerce_operand(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      actual_tid: TypeId,
-      expected_tid: TypeId | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_expr(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      *,
-      expected_tid: TypeId | None = None,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_block_stmts(
-      self, fb: _FunctionBuilder, statements: Sequence[ASTNode]
-    ) -> None: ...
-    def _try_resolve_lvalue(
-      self, fb: _FunctionBuilder, expr: ASTNode
-    ) -> tuple[Lvalue, TypeId] | None: ...
-    def _try_resolve_mut_lvalue(
-      self, fb: _FunctionBuilder, expr: ASTNode
-    ) -> tuple[Lvalue, TypeId] | None: ...
-    def _borrow_expr(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      *,
-      mutable: bool,
-      span: MirSpan,
-      expected_inner_tid: TypeId | None = None,
-    ) -> Operand: ...
-    def _materialize_temp_local(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      tid: TypeId,
-      span: MirSpan,
-      *,
-      scope_owned: bool = False,
-    ) -> Lvalue: ...
-    def _emit_intrinsic_call(
-      self,
-      fb: _FunctionBuilder,
-      intrinsic_name: str,
-      args: tuple[Operand, ...],
-      ret_tid: TypeId,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _emit_string_eq(
-      self,
-      fb: _FunctionBuilder,
-      lhs_op: Operand,
-      lhs_tid: TypeId,
-      rhs_op: Operand,
-      rhs_tid: TypeId,
-      *,
-      want_eq: bool,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _emit_collection_eq(
-      self,
-      fb: _FunctionBuilder,
-      lhs_op: Operand,
-      lhs_tid: TypeId,
-      rhs_op: Operand,
-      rhs_tid: TypeId,
-      *,
-      want_eq: bool,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
 
   def _lower_arena_init(
     self,

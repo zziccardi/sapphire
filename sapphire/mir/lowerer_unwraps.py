@@ -6,20 +6,16 @@ flow and scope promotion from optional chaining/coalescing helpers.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from sapphire.parser.ast import (
   ASTNode,
   GuardStmtNode,
   HeaderBindingNode,
   IfNode,
 )
-from sapphire.semantics.types import Type as SemaType
 
+from ._lowerer_host import _MirLowererHost
 from .lowerer_state import (
-  MirLoweringError,
   _FunctionBuilder,
-  _TypeInterner,
 )
 from .schema import (
   AssignStmt,
@@ -43,71 +39,9 @@ from .schema import (
   UseRvalue,
 )
 
-if TYPE_CHECKING:
-  from sapphire.semantics.semantic_context import SemanticContext
 
-
-class _MirUnwrapLoweringMixin:
+class _MirUnwrapLoweringMixin(_MirLowererHost):
   """Lowers `if let`/`if var` binding headers and `guard` clauses."""
-
-  if TYPE_CHECKING:
-    _ctx: SemanticContext
-    _interner: _TypeInterner
-
-    def _span(self, node: ASTNode | None) -> MirSpan: ...
-    def _error(
-      self, message: str, node: ASTNode | None = None
-    ) -> MirLoweringError: ...
-    def _intern_sema_type(
-      self, sema_type: SemaType | None, node: ASTNode | None = None
-    ) -> TypeId: ...
-    def _type_needs_drop(self, tid: TypeId) -> bool: ...
-    def _coerce_operand(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      actual_tid: TypeId,
-      expected_tid: TypeId | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_expr(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      *,
-      expected_tid: TypeId | None = None,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_block(self, fb: _FunctionBuilder, block: ASTNode) -> None: ...
-    def _lower_if(self, fb: _FunctionBuilder, stmt: IfNode) -> None: ...
-    def _try_resolve_lvalue(
-      self, fb: _FunctionBuilder, expr: ASTNode
-    ) -> tuple[Lvalue, TypeId] | None: ...
-    def _try_resolve_mut_lvalue(
-      self, fb: _FunctionBuilder, expr: ASTNode
-    ) -> tuple[Lvalue, TypeId] | None: ...
-    def _try_lower_collection_get_mut_unwrap(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      span: MirSpan,
-    ) -> tuple[Lvalue, TypeId, TypeId] | None: ...
-    def _materialize_optional_lvalue(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      span: MirSpan,
-      *,
-      scope_owned: bool = False,
-      prefer_mut: bool = False,
-    ) -> tuple[Lvalue, TypeId, TypeId]: ...
-    def _emit_tag_branch(
-      self,
-      fb: _FunctionBuilder,
-      opt_lv: Lvalue,
-      some_bb: BlockId,
-      none_bb: BlockId,
-      span: MirSpan,
-    ) -> None: ...
 
   def _bind_borrowed_unwrap(
     self,

@@ -13,13 +13,10 @@ Provides `_MirOptionalsLoweringMixin` for Phase 2B constructs:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from sapphire.parser.ast import (
   ASTNode,
   BinaryOpNode,
   CallNode,
-  IfNode,
   MemberAccessNode,
 )
 from sapphire.semantics.types import CoroutineType as SemaCoroutineType
@@ -30,13 +27,9 @@ from sapphire.semantics.types import StructType as SemaStructType
 from sapphire.semantics.types import TraitType as SemaTraitType
 from sapphire.semantics.types import Type as SemaType
 
+from ._lowerer_host import _MirLowererHost
 from .lowerer_state import (
-  MirLoweringError,
-  _FuncEntry,
   _FunctionBuilder,
-  _StructInfo,
-  _TraitInfo,
-  _TypeInterner,
 )
 from .schema import (
   AggregateRvalue,
@@ -71,182 +64,14 @@ from .schema import (
   SwitchTerm,
   TagRvalue,
   TraitUnionType,
-  TypeDefId,
   TypeId,
   UnwrapOptionalProj,
   UseRvalue,
 )
 
-if TYPE_CHECKING:
-  from sapphire.semantics.semantic_context import SemanticContext
 
-
-class _MirOptionalsLoweringMixin:
+class _MirOptionalsLoweringMixin(_MirLowererHost):
   """Lowers Sapphire optionals, `?.`, `??`, and optional method calls."""
-
-  if TYPE_CHECKING:
-    _ctx: SemanticContext
-    _interner: _TypeInterner
-    _struct_by_def_id: dict[TypeDefId, _StructInfo]
-    _trait_by_def_id: dict[TypeDefId, _TraitInfo]
-
-    def _ensure_trait_info(
-      self, sema_trait: SemaTraitType, node: ASTNode | None = None
-    ) -> _TraitInfo: ...
-    def _populate_trait_methods(self, info: _TraitInfo) -> None: ...
-    def _lower_trait_method_on_lvalue(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      method_name: str,
-      recv_lv: Lvalue,
-      trait_def_id: TypeDefId,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_coroutine_method_on_lvalue(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      method: str,
-      recv_lv: Lvalue,
-      recv_tid: TypeId,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_string_method_on_borrow(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      method: str,
-      recv_b: Operand,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _span(self, node: ASTNode | None) -> MirSpan: ...
-    def _error(
-      self, message: str, node: ASTNode | None = None
-    ) -> MirLoweringError: ...
-    def _intern_sema_type(
-      self, sema_type: SemaType | None, node: ASTNode | None = None
-    ) -> TypeId: ...
-    def _type_needs_drop(self, tid: TypeId) -> bool: ...
-    def _is_string_like_tid(self, tid: TypeId) -> bool: ...
-    def _emit_string_eq(
-      self,
-      fb: _FunctionBuilder,
-      lhs_op: Operand,
-      lhs_tid: TypeId,
-      rhs_op: Operand,
-      rhs_tid: TypeId,
-      *,
-      want_eq: bool,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _emit_struct_eq(
-      self,
-      fb: _FunctionBuilder,
-      lhs_op: Operand,
-      rhs_op: Operand,
-      struct_tid: TypeId,
-      *,
-      want_eq: bool,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _emit_proto_field_ptr(
-      self,
-      fb: _FunctionBuilder,
-      proto_lv: Lvalue,
-      info: _StructInfo,
-      field_idx: int,
-      *,
-      mutable: bool,
-      span: MirSpan,
-    ) -> tuple[Lvalue, TypeId]: ...
-    def _emit_intrinsic_call(
-      self,
-      fb: _FunctionBuilder,
-      intrinsic_name: str,
-      args: tuple[Operand, ...],
-      ret_tid: TypeId,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _coerce_operand(
-      self,
-      fb: _FunctionBuilder,
-      op: Operand,
-      actual_tid: TypeId,
-      expected_tid: TypeId | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_expr(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      *,
-      expected_tid: TypeId | None = None,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_block(self, fb: _FunctionBuilder, block: ASTNode) -> None: ...
-    def _lower_if(self, fb: _FunctionBuilder, stmt: IfNode) -> None: ...
-    def _try_resolve_lvalue(
-      self, fb: _FunctionBuilder, expr: ASTNode
-    ) -> tuple[Lvalue, TypeId] | None: ...
-    def _try_resolve_mut_lvalue(
-      self, fb: _FunctionBuilder, expr: ASTNode
-    ) -> tuple[Lvalue, TypeId] | None: ...
-    def _lookup_struct_info(
-      self, sema_struct: SemaStructType, node: ASTNode | None = None
-    ) -> _StructInfo: ...
-    def _resolve_instance_method(
-      self, info: _StructInfo, method_name: str, node: ASTNode
-    ) -> _FuncEntry: ...
-    def _lower_ordered_call_args(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      entry: _FuncEntry,
-      span: MirSpan,
-      *,
-      arg_slot_offset: int = 0,
-    ) -> list[Operand]: ...
-    def _emit_direct_call(
-      self,
-      fb: _FunctionBuilder,
-      entry: _FuncEntry,
-      args: tuple[Operand, ...],
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_array_method_on_lvalue(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      method: str,
-      recv_lv: Lvalue,
-      recv_tid: TypeId,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _lower_map_method_on_lvalue(
-      self,
-      fb: _FunctionBuilder,
-      call: CallNode,
-      method: str,
-      recv_lv: Lvalue,
-      recv_tid: TypeId,
-      dest_lvalue: Lvalue | None,
-      span: MirSpan,
-    ) -> tuple[Operand, TypeId]: ...
-    def _try_lower_collection_get_mut_unwrap(
-      self,
-      fb: _FunctionBuilder,
-      expr: ASTNode,
-      span: MirSpan,
-    ) -> tuple[Lvalue, TypeId, TypeId] | None: ...
-    def _unwrap_smart_ref_lvalue(
-      self, lv: Lvalue, tid: TypeId
-    ) -> tuple[Lvalue, TypeId]: ...
 
   def _unwrap_optional_payload(
     self, opt_lv: Lvalue, inner_tid: TypeId
