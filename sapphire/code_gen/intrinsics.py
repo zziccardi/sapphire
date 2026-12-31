@@ -8,6 +8,12 @@ and Lua backends.
 from collections.abc import Callable
 from typing import Any, ClassVar
 
+from sapphire.common.builtins import (
+  BUILTIN_MODULES as BUILTIN_MODULES,
+)
+from sapphire.common.builtins import (
+  is_builtin_module as is_builtin_module,
+)
 from sapphire.parser.ast import (
   ASTNode,
   CallNode,
@@ -15,15 +21,6 @@ from sapphire.parser.ast import (
   LambdaNode,
   LiteralNode,
   MemberAccessNode,
-)
-
-BUILTIN_MODULES = (
-  "std.testing",
-  "std.math",
-  "std.os",
-  "std.fs",
-  "std.time",
-  "std.utf8",
 )
 
 # Canonical parameter order for multi-argument intrinsics that accept named
@@ -45,16 +42,6 @@ _INTRINSIC_PARAM_ORDER: dict[tuple[str, str], tuple[str, ...]] = {
   ("Map", "insert"): ("key", "value"),
   ("Map", "get_or_insert"): ("key", "default"),
 }
-
-
-def is_builtin_module(import_path: str) -> bool:
-  """Returns True if the given import path belongs to Sapphire's built-in
-  modules.
-  """
-  return any(
-    import_path == mod or import_path.startswith(mod + ".")
-    for mod in BUILTIN_MODULES
-  )
 
 
 def _is_trivial_expr(

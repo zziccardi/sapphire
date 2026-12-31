@@ -6,35 +6,17 @@ Extracted from `sapphire/semantics/borrow_checker.py`.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, override
 
 from sapphire.parser.ast import (
-  ArrayLiteralNode,
-  AssignmentNode,
   ASTNode,
   BinaryOpNode,
-  BlockNode,
   CallNode,
-  CastExprNode,
-  CloneNode,
-  CopyNode,
-  ExprStmtNode,
-  ForNode,
-  GuardStmtNode,
   IdentifierNode,
-  IfNode,
   IndexExprNode,
   LambdaNode,
-  MapLiteralNode,
-  MatchExprNode,
   MemberAccessNode,
-  MoveNode,
-  StructInitializerNode,
-  TernaryExprNode,
   TraitMemberNode,
-  UnaryOpNode,
-  VarDeclNode,
-  WhileNode,
   YieldNode,
 )
 from sapphire.semantics.arena_checker import (
@@ -43,6 +25,8 @@ from sapphire.semantics.arena_checker import (
   ArenaDepLike,
   _dedup_dep_entries,
 )
+from sapphire.semantics.expr_dataflow_walker import ExprDataflowWalker
+from sapphire.semantics.semantic_context import TypeCheckerProtocol
 from sapphire.semantics.symbol_table import (
   ArenaType,
   ArrayType,
@@ -69,6 +53,108 @@ from sapphire.semantics.symbol_table import (
 )
 
 
+class _StackBorrowWalker(ExprDataflowWalker[set[str]]):
+  """Dataflow walker collecting local stack-borrow variable names."""
+
+  track_container_mutations = True
+
+  def __init__(
+    self,
+    symbol_table: SymbolTable,
+    checker: TypeCheckerProtocol | None,
+  ) -> None:
+    self._symbol_table = symbol_table
+    self._checker = checker
+
+  @override
+  def empty(self) -> set[str]:
+    return set()
+
+  @override
+  def merge(self, acc: set[str], other: set[str]) -> set[str]:
+    acc.update(other)
+    return acc
+
+  @override
+  def copy_value(self, val: set[str]) -> set[str]:
+    return set(val)
+
+  @override
+  def pre_eval(
+    self, node: ASTNode, env: dict[str, set[str]], extra: Any
+  ) -> tuple[bool, set[str]] | None:
+    # Consult side-table borrows first (recorded on `yield` or coroutine calls)
+    # and transitively expand any arm-local shadow bindings.
+    if self._checker is not None:
+      borrows = self._checker.context.stack_borrow_symbols.get(node)
+      if borrows:
+        if env:
+          expanded: set[str] = set()
+          for name in borrows:
+            if name in env:
+              expanded.update(env[name])
+            else:
+              expanded.add(name)
+          return (True, expanded)
+        return (True, set(borrows))
+    return None
+
+  @override
+  def eval_ident(
+    self,
+    name: str,
+    *,
+    is_move: bool,
+    node: ASTNode,
+    env: dict[str, set[str]],
+    extra: Any,
+  ) -> set[str]:
+    sym = self._symbol_table.lookup(name)
+    if isinstance(sym, VariableSymbol) and sym.stack_borrow_symbols:
+      return set(sym.stack_borrow_symbols)
+    return set()
+
+  @override
+  def eval_binary(
+    self, node: BinaryOpNode, env: dict[str, set[str]], extra: Any
+  ) -> set[str]:
+    out = self.eval_expr(node.left, env, extra)
+    out.update(self.eval_expr(node.right, env, extra))
+    return out
+
+  @override
+  def eval_call(
+    self, node: CallNode, env: dict[str, set[str]], extra: Any
+  ) -> set[str]:
+    # Without lifetime annotations, any call returning a type capable of holding
+    # a closure/coroutine conservatively inherits borrows from all arguments.
+    ret_t = (
+      self._checker.node_types.get(node) if self._checker is not None else None
+    )
+    if not BorrowStackMixin.type_can_hold_stack_borrow(
+      ret_t, symbol_table=self._symbol_table, checker=self._checker
+    ):
+      return set()
+    out: set[str] = set()
+    for arg in node.arguments:
+      out.update(self.eval_expr(arg.expr, env, extra))
+    if isinstance(node.callee, MemberAccessNode):
+      out.update(self.eval_expr(node.callee.receiver, env, extra))
+    else:
+      out.update(self.eval_expr(node.callee, env, extra))
+    return out
+
+  @override
+  def on_yield(
+    self, stmt: YieldNode, env: dict[str, set[str]], extra: Any, acc: set[str]
+  ) -> set[str]:
+    if self._checker is not None:
+      pre = self._checker.context.stack_borrow_symbols.get(stmt)
+      if pre:
+        acc.update(pre)
+    return super().on_yield(stmt, env, extra, acc)
+
+
 class BorrowStackMixin:
   """Validates stack borrows, heap-box escapes, and container mutations."""
 
@@ -77,7 +163,7 @@ class BorrowStackMixin:
     type_obj: Type | None,
     seen: set[str] | None = None,
     symbol_table: SymbolTable | None = None,
-    checker: Any | None = None,
+    checker: TypeCheckerProtocol | None = None,
   ) -> bool:
     """Returns True if *type_obj* can directly or transitively store a
     closure or coroutine carrying a stack borrow.
@@ -152,7 +238,9 @@ class BorrowStackMixin:
     return BorrowStackMixin.type_can_hold_stack_borrow(type_obj)
 
   @staticmethod
-  def record_match_yield_borrows(checker: Any, yield_node: YieldNode) -> None:
+  def record_match_yield_borrows(
+    checker: TypeCheckerProtocol, yield_node: YieldNode
+  ) -> None:
     """Records stack-borrow symbols for a `match` arm `YieldNode` while still
     in its active scope so downstream checks retain arm-local borrows (SEM-9).
     """
@@ -170,265 +258,18 @@ class BorrowStackMixin:
   def collect_stack_borrow_symbols(
     symbol_table: SymbolTable,
     node: Any,
-    checker: Any = None,
+    checker: TypeCheckerProtocol | None = None,
     *,
     _local_borrows: dict[str, set[str]] | None = None,
   ) -> set[str]:
     """Collects variable names of local stack borrows attached to *node*."""
     if node is None:
       return set()
-    # Consult side-table borrows first (e.g. recorded on `yield` or coroutine
-    # calls) and transitively expand any arm-local shadow bindings.
-    if checker is not None and isinstance(node, ASTNode):
-      borrows = checker.context.stack_borrow_symbols.get(node)
-      if borrows:
-        if _local_borrows:
-          expanded: set[str] = set()
-          for name in borrows:
-            if name in _local_borrows:
-              expanded.update(_local_borrows[name])
-            else:
-              expanded.add(name)
-          return expanded
-        return set(borrows)
-    if isinstance(node, (IdentifierNode, MoveNode)):
-      if _local_borrows is not None and node.name in _local_borrows:
-        return set(_local_borrows[node.name])
-      sym = symbol_table.lookup(node.name)
-      if isinstance(sym, VariableSymbol) and sym.stack_borrow_symbols:
-        return set(sym.stack_borrow_symbols)
-      return set()
-    if isinstance(node, MemberAccessNode):
-      return BorrowStackMixin.collect_stack_borrow_symbols(
-        symbol_table, node.receiver, checker, _local_borrows=_local_borrows
-      )
-    if isinstance(node, IndexExprNode):
-      return BorrowStackMixin.collect_stack_borrow_symbols(
-        symbol_table, node.array, checker, _local_borrows=_local_borrows
-      )
-    if isinstance(node, (UnaryOpNode, CastExprNode, CopyNode, CloneNode)):
-      return BorrowStackMixin.collect_stack_borrow_symbols(
-        symbol_table, node.expr, checker, _local_borrows=_local_borrows
-      )
-    # Without lifetime annotations, any call returning a type capable of holding
-    # a closure/coroutine conservatively inherits borrows from all arguments.
-    if isinstance(node, CallNode):
-      ret_t = checker.node_types.get(node) if checker is not None else None
-      if BorrowStackMixin.type_can_hold_stack_borrow(
-        ret_t, symbol_table=symbol_table, checker=checker
-      ):
-        out: set[str] = set()
-        for arg in node.arguments:
-          out.update(
-            BorrowStackMixin.collect_stack_borrow_symbols(
-              symbol_table, arg.expr, checker, _local_borrows=_local_borrows
-            )
-          )
-        if isinstance(node.callee, MemberAccessNode):
-          out.update(
-            BorrowStackMixin.collect_stack_borrow_symbols(
-              symbol_table,
-              node.callee.receiver,
-              checker,
-              _local_borrows=_local_borrows,
-            )
-          )
-        else:
-          out.update(
-            BorrowStackMixin.collect_stack_borrow_symbols(
-              symbol_table, node.callee, checker, _local_borrows=_local_borrows
-            )
-          )
-        return out
-      return set()
-    if isinstance(node, BinaryOpNode):
-      out = set()
-      out.update(
-        BorrowStackMixin.collect_stack_borrow_symbols(
-          symbol_table, node.left, checker, _local_borrows=_local_borrows
-        )
-      )
-      out.update(
-        BorrowStackMixin.collect_stack_borrow_symbols(
-          symbol_table, node.right, checker, _local_borrows=_local_borrows
-        )
-      )
-      return out
-    if isinstance(node, TernaryExprNode):
-      out = set()
-      out.update(
-        BorrowStackMixin.collect_stack_borrow_symbols(
-          symbol_table, node.true_expr, checker, _local_borrows=_local_borrows
-        )
-      )
-      out.update(
-        BorrowStackMixin.collect_stack_borrow_symbols(
-          symbol_table, node.false_expr, checker, _local_borrows=_local_borrows
-        )
-      )
-      return out
-    if isinstance(node, StructInitializerNode):
-      out = set()
-      for f in node.fields:
-        out.update(
-          BorrowStackMixin.collect_stack_borrow_symbols(
-            symbol_table, f.expr, checker, _local_borrows=_local_borrows
-          )
-        )
-      return out
-    if isinstance(node, ArrayLiteralNode):
-      out = set()
-      for elem in node.elements:
-        out.update(
-          BorrowStackMixin.collect_stack_borrow_symbols(
-            symbol_table, elem, checker, _local_borrows=_local_borrows
-          )
-        )
-      return out
-    if isinstance(node, MapLiteralNode):
-      out = set()
-      for entry in node.entries:
-        out.update(
-          BorrowStackMixin.collect_stack_borrow_symbols(
-            symbol_table, entry.key, checker, _local_borrows=_local_borrows
-          )
-        )
-        out.update(
-          BorrowStackMixin.collect_stack_borrow_symbols(
-            symbol_table, entry.value, checker, _local_borrows=_local_borrows
-          )
-        )
-      return out
-    if isinstance(node, MatchExprNode):
-      out = set()
-      base_locals: dict[str, set[str]] = (
-        {k: set(v) for k, v in _local_borrows.items()} if _local_borrows else {}
-      )
-
-      def walk_match_stmt(stmt: Any, loc: dict[str, set[str]]) -> None:
-        if stmt is None:
-          return
-        if isinstance(stmt, BlockNode):
-          blk_loc = {k: set(v) for k, v in loc.items()}
-          for s in stmt.statements:
-            walk_match_stmt(s, blk_loc)
-          return
-        if isinstance(stmt, VarDeclNode):
-          for i, name in enumerate(stmt.names):
-            init_e = (
-              stmt.exprs[0]
-              if len(stmt.exprs) == 1
-              else (stmt.exprs[i] if i < len(stmt.exprs) else None)
-            )
-            loc[name] = (
-              BorrowStackMixin.collect_stack_borrow_symbols(
-                symbol_table, init_e, checker, _local_borrows=loc
-              )
-              if init_e is not None
-              else set()
-            )
-          return
-        if isinstance(stmt, AssignmentNode):
-          for i, target in enumerate(stmt.targets):
-            rhs = (
-              stmt.exprs[0]
-              if len(stmt.exprs) == 1
-              else (stmt.exprs[i] if i < len(stmt.exprs) else None)
-            )
-            if rhs is None:
-              continue
-            rhs_b = BorrowStackMixin.collect_stack_borrow_symbols(
-              symbol_table, rhs, checker, _local_borrows=loc
-            )
-            if isinstance(target, IdentifierNode):
-              if target.name in loc:
-                loc[target.name] = rhs_b
-            else:
-              t_root = ArenaChecker.get_root_identifier(target)
-              if t_root is not None and t_root.name in loc:
-                loc[t_root.name].update(rhs_b)
-          return
-        if isinstance(stmt, ExprStmtNode):
-          if isinstance(stmt.expr, CallNode) and isinstance(
-            stmt.expr.callee, MemberAccessNode
-          ):
-            r_root = ArenaChecker.get_root_identifier(stmt.expr.callee.receiver)
-            if r_root is not None and r_root.name in loc:
-              for arg in stmt.expr.arguments:
-                loc[r_root.name].update(
-                  BorrowStackMixin.collect_stack_borrow_symbols(
-                    symbol_table, arg.expr, checker, _local_borrows=loc
-                  )
-                )
-          return
-        if isinstance(stmt, IfNode):
-          then_loc = {k: set(v) for k, v in loc.items()}
-          for b in stmt.bindings:
-            b_b = BorrowStackMixin.collect_stack_borrow_symbols(
-              symbol_table, b.expr, checker, _local_borrows=then_loc
-            )
-            for n in b.let_names or [b.let_name]:
-              then_loc[n] = set(b_b)
-          walk_match_stmt(stmt.then_block, then_loc)
-          walk_match_stmt(stmt.else_block, loc)
-          return
-        if isinstance(stmt, GuardStmtNode):
-          else_loc = {k: set(v) for k, v in loc.items()}
-          for c in stmt.clauses:
-            if c.binding is not None:
-              b_b = BorrowStackMixin.collect_stack_borrow_symbols(
-                symbol_table, c.binding.expr, checker, _local_borrows=loc
-              )
-              for n in c.binding.let_names or [c.binding.let_name]:
-                loc[n] = set(b_b)
-          walk_match_stmt(stmt.else_block, else_loc)
-          return
-        if isinstance(stmt, WhileNode):
-          walk_match_stmt(stmt.block, loc)
-          return
-        if isinstance(stmt, ForNode):
-          loop_loc = {k: set(v) for k, v in loc.items()}
-          iter_b = BorrowStackMixin.collect_stack_borrow_symbols(
-            symbol_table, stmt.iterable, checker, _local_borrows=loc
-          )
-          if stmt.key_var:
-            loop_loc[stmt.key_var] = set(iter_b)
-          if stmt.val_var:
-            loop_loc[stmt.val_var] = set(iter_b)
-          walk_match_stmt(stmt.block, loop_loc)
-          return
-        if isinstance(stmt, MatchExprNode):
-          out.update(
-            BorrowStackMixin.collect_stack_borrow_symbols(
-              symbol_table, stmt, checker, _local_borrows=loc
-            )
-          )
-          return
-        if isinstance(stmt, YieldNode):
-          if checker is not None:
-            pre = checker.context.stack_borrow_symbols.get(stmt)
-            if pre:
-              out.update(pre)
-          for yexpr in stmt.expressions:
-            out.update(
-              BorrowStackMixin.collect_stack_borrow_symbols(
-                symbol_table, yexpr, checker, _local_borrows=loc
-              )
-            )
-
-      for case in node.cases:
-        if isinstance(case.body, BlockNode):
-          walk_match_stmt(
-            case.body, {k: set(v) for k, v in base_locals.items()}
-          )
-        else:
-          out.update(
-            BorrowStackMixin.collect_stack_borrow_symbols(
-              symbol_table, case.body, checker, _local_borrows=base_locals
-            )
-          )
-      return out
-    return set()
+    walker = _StackBorrowWalker(symbol_table, checker)
+    init_env = (
+      {k: set(v) for k, v in _local_borrows.items()} if _local_borrows else {}
+    )
+    return walker.eval_expr(node, init_env)
 
   @staticmethod
   def validate_stack_borrow_escape(
@@ -436,7 +277,7 @@ class BorrowStackMixin:
     target_sym: VariableSymbol,
     expr_node: ASTNode,
     error_callback: Callable[[str], None],
-    checker: Any = None,
+    checker: TypeCheckerProtocol | None = None,
   ) -> None:
     """Rejects assigning a closure/coroutine stack borrow to target."""
     if not BorrowStackMixin.type_can_hold_stack_borrow(
@@ -508,7 +349,7 @@ class BorrowStackMixin:
     func_scope: Any,
     expr_node: ASTNode,
     error_callback: Callable[[str, ASTNode], None],
-    checker: Any = None,
+    checker: TypeCheckerProtocol | None = None,
   ) -> None:
     """Rejects returning a closure/coroutine capturing local stack variables."""
     stack_borrows = BorrowStackMixin.collect_stack_borrow_symbols(
@@ -537,7 +378,7 @@ class BorrowStackMixin:
 
   @staticmethod
   def _is_stateless_function_expr(
-    symbol_table: SymbolTable, expr: ASTNode, checker: Any
+    symbol_table: SymbolTable, expr: ASTNode, checker: TypeCheckerProtocol
   ) -> bool:
     """Returns True if *expr* is a stateless top-level function reference or a
     non-capturing lambda carrying no stack-borrow/arena/parameter captures.
@@ -563,7 +404,7 @@ class BorrowStackMixin:
     box_name: str,
     arg_expr: ASTNode,
     error_callback: Callable[[str], None],
-    checker: Any = None,
+    checker: TypeCheckerProtocol | None = None,
   ) -> None:
     """Rejects boxing arena-tied values into `Ref(...)` or `SharedRef(...)`."""
     if checker is not None:
@@ -653,7 +494,7 @@ class BorrowStackMixin:
 
   @staticmethod
   def _collect_receiver_host_arenas(
-    checker: Any,
+    checker: TypeCheckerProtocol,
     receiver_expr: ASTNode,
     recv_sym: VariableSymbol,
   ) -> list[ArenaDepEntry]:
@@ -684,7 +525,7 @@ class BorrowStackMixin:
 
   @staticmethod
   def validate_container_mutation(
-    checker: Any,
+    checker: TypeCheckerProtocol,
     receiver_expr: ASTNode,
     value_exprs: list[ASTNode],
     error_node: ASTNode | None = None,
@@ -921,7 +762,7 @@ class BorrowStackMixin:
 
   @staticmethod
   def check_call_var_sink_escape(
-    checker: Any,
+    checker: TypeCheckerProtocol,
     node: CallNode,
     signature: FunctionType,
     is_constructor: bool = False,
@@ -1007,7 +848,7 @@ class BorrowStackMixin:
 
   @staticmethod
   def _propagate_val_closure_captures(
-    checker: Any, recv_sym: VariableSymbol, val_expr: ASTNode
+    checker: TypeCheckerProtocol, recv_sym: VariableSymbol, val_expr: ASTNode
   ) -> None:
     """Propagates closure captures into *recv_sym* when it can hold closures."""
     if not BorrowStackMixin.type_can_hold_stack_borrow(

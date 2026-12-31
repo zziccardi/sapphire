@@ -265,7 +265,7 @@ class StmtVisitorMixin(LvalueCheckerMixin):
         if not CollectionChecker.is_map_get_or_insert(self, expr_node) and (
           expr_type.is_move_only_type(self.symbol_table)
           or isinstance(expr_node, MoveNode)
-          or ArenaChecker.get_lvalue_path(self.symbol_table, expr_node) is None
+          or BorrowChecker.get_lvalue_path(self.symbol_table, expr_node) is None
         ):
           self._check_value_ownership_transfer(expr_node, expr_type, node=node)
         continue
@@ -277,9 +277,7 @@ class StmtVisitorMixin(LvalueCheckerMixin):
       self._propagate_binding_metadata(sym, expr_node, replace=False)
 
       is_local_borrow = False
-      borrow_res = self._resolve_local_borrow_target(
-        sym, expr_node, expr_type
-      )
+      borrow_res = self._resolve_local_borrow_target(sym, expr_node, expr_type)
       if borrow_res is not None:
         lval_path, borrow_target_node = borrow_res
         is_local_borrow = True
@@ -301,14 +299,13 @@ class StmtVisitorMixin(LvalueCheckerMixin):
             and expr_type.is_compatible(declared_val_type)
             and not is_invariant_compatible(expr_type, declared_val_type)
           ):
-            reason = describe_invariance_mismatch(
-              expr_type, declared_val_type
-            )
+            reason = describe_invariance_mismatch(expr_type, declared_val_type)
             suffix = f" ({reason})" if reason else ""
             self.error(
               f"Cannot mutably borrow expression of type '{expr_type}' as "
               f"'var {name}: {declared_val_type}'{suffix}.",
-              node=node, code="E_TYPE_MISMATCH",
+              node=node,
+              code="E_TYPE_MISMATCH",
             )
         canon_root, canon_path = self.canonicalize_lvalue_path(
           lval_path[0], lval_path[1]
@@ -347,7 +344,7 @@ class StmtVisitorMixin(LvalueCheckerMixin):
         lambda msg: self.error(msg, node=node),
         checker=self,
       )
-      ArenaChecker.validate_stack_borrow_escape(
+      BorrowChecker.validate_stack_borrow_escape(
         self.symbol_table,
         sym,
         expr_node,
@@ -378,13 +375,13 @@ class StmtVisitorMixin(LvalueCheckerMixin):
       assert isinstance(expr_node, CallNode)
       assert isinstance(expr_node.callee, MemberAccessNode)
       recv = expr_node.callee.receiver
-      recv_path = ArenaChecker.get_lvalue_path(self.symbol_table, recv)
+      recv_path = BorrowChecker.get_lvalue_path(self.symbol_table, recv)
       if recv_path is not None:
         return recv_path, recv
       return None
     if expr_type.is_move_only_type(self.symbol_table):
       return None
-    lval_path = ArenaChecker.get_lvalue_path(self.symbol_table, expr_node)
+    lval_path = BorrowChecker.get_lvalue_path(self.symbol_table, expr_node)
     if lval_path is not None:
       return lval_path, expr_node
     container_get_info = self._resolve_container_get_unwrap(expr_node)
@@ -451,7 +448,7 @@ class StmtVisitorMixin(LvalueCheckerMixin):
         node=diag_node,
       )
       return
-    lval = ArenaChecker.get_lvalue_path(self.symbol_table, expr_node)
+    lval = BorrowChecker.get_lvalue_path(self.symbol_table, expr_node)
     if lval is not None:
       root_sym = BorrowChecker.lookup_lvalue_root_symbol(
         self.symbol_table, lval[0]
@@ -564,7 +561,7 @@ class StmtVisitorMixin(LvalueCheckerMixin):
           lambda msg: self.error(msg, node=node),
           checker=self,
         )
-        ArenaChecker.validate_stack_borrow_escape(
+        BorrowChecker.validate_stack_borrow_escape(
           self.symbol_table,
           target_sym,
           expr_node,
@@ -618,7 +615,7 @@ class StmtVisitorMixin(LvalueCheckerMixin):
       if node.op == "=":
         self._rhs_last_use_assign_node = node
       try:
-        ArenaChecker.validate_container_mutation(
+        BorrowChecker.validate_container_mutation(
           self,
           target.receiver,
           [expr_node],
@@ -632,7 +629,7 @@ class StmtVisitorMixin(LvalueCheckerMixin):
       if node.op == "=":
         self._rhs_last_use_assign_node = node
       try:
-        ArenaChecker.validate_container_mutation(
+        BorrowChecker.validate_container_mutation(
           self, target.array, [expr_node], error_node=node
         )
       finally:
@@ -901,7 +898,7 @@ class StmtVisitorMixin(LvalueCheckerMixin):
         lambda msg, n: self.error(msg, node=n),
         checker=self,
       )
-      ArenaChecker.validate_stack_borrow_return_escape(
+      BorrowChecker.validate_stack_borrow_return_escape(
         self.symbol_table,
         self.current_function_scope,
         ret_expr,
@@ -976,7 +973,7 @@ class StmtVisitorMixin(LvalueCheckerMixin):
           node=e_node,
         )
       self._check_value_ownership_transfer(e_node, a_type, node=node)
-      ArenaChecker.validate_stack_borrow_return_escape(
+      BorrowChecker.validate_stack_borrow_return_escape(
         self.symbol_table,
         self.current_function_scope,
         e_node,

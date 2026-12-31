@@ -153,8 +153,6 @@ class VariableSymbol(Symbol):
 
   __slots__ = (
     "arena_dep_entries",
-    "arena_dep_records",
-    "arena_dependency",
     "arena_generation",
     "arena_owner_symbol",
     "borrow_source_path",
@@ -203,9 +201,7 @@ class VariableSymbol(Symbol):
     self.is_parameter = is_parameter
     self.is_consuming_param = is_consuming_param
     self.is_closure_capture = is_closure_capture
-    self.arena_dependency: str | None = None
     self.arena_generation: int = 0
-    self.arena_dep_records: list[tuple[str, int]] = []
     self.arena_dep_entries: list[ArenaDepEntry] = []
     self.own_arena_entries: list[ArenaDepEntry] = []
     self.arena_owner_symbol: VariableSymbol | None = None
@@ -232,6 +228,36 @@ class VariableSymbol(Symbol):
     self.loop_depth: int = 0
     self.borrow_source_symbol: VariableSymbol | None = None
     self.borrow_source_path: list[str] = []
+
+  @property
+  def arena_dep_records(self) -> list[tuple[str, int]]:
+    """Unique `(arena_name, gen)` pairs derived from `arena_dep_entries`."""
+    seen: set[tuple[str, int]] = set()
+    out: list[tuple[str, int]] = []
+    for entry in self.arena_dep_entries:
+      pair = (entry[0], entry[1])
+      if pair not in seen:
+        seen.add(pair)
+        out.append(pair)
+    return out
+
+  @arena_dep_records.setter
+  def arena_dep_records(self, records: list[tuple[str, int]]) -> None:
+    self.arena_dep_entries = [ArenaDepEntry(n, g, None) for n, g in records]
+
+  @property
+  def arena_dependency(self) -> str | None:
+    """Primary arena name derived from `arena_dep_entries`, or None."""
+    return self.arena_dep_entries[0][0] if self.arena_dep_entries else None
+
+  @arena_dependency.setter
+  def arena_dependency(self, arena_name: str | None) -> None:
+    if not arena_name:
+      self.arena_dep_entries = []
+    elif (
+      not self.arena_dep_entries or self.arena_dep_entries[0][0] != arena_name
+    ):
+      self.arena_dep_entries = [ArenaDepEntry(arena_name, 0, None)]
 
 
 class FunctionSymbol(Symbol):
@@ -320,7 +346,7 @@ class ModuleSymbol(Symbol):
     self,
     name: str,
     module_path: str,
-    exports: dict[str, Symbol] | None = None,
+    exports: dict[str, Any] | None = None,
     file_path: str | None = None,
     has_parse_error: bool = False,
     ast_decl: Any | None = None,
@@ -328,11 +354,11 @@ class ModuleSymbol(Symbol):
     super().__init__(name, ModuleType(module_path))
     self.ast_decl = ast_decl
     self.module_path = module_path
-    self.exports: dict[str, Symbol] = exports or {}
+    self.exports: dict[str, Any] = exports or {}
     self.file_path: str | None = file_path
     self.has_parse_error: bool = has_parse_error
 
-  def lookup_export(self, symbol_name: str) -> Symbol | None:
+  def lookup_export(self, symbol_name: str) -> Any | None:
     return self.exports.get(symbol_name)
 
 

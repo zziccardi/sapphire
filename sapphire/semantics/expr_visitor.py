@@ -18,12 +18,12 @@ from sapphire.parser.ast import (
   UnaryOpNode,
 )
 from sapphire.semantics.arena_checker import ArenaChecker
+from sapphire.semantics.borrow_checker import BorrowChecker
 from sapphire.semantics.symbol_table import (
   VOID_TYPE,
   ArenaType,
   EnumType,
   ErrorType,
-  FunctionSymbol,
   FunctionType,
   InferredType,
   NoneType,
@@ -170,7 +170,7 @@ class ExprVisitorMixin(LambdaAndInitMixin):
           hint=self.format_use_after_move_hint(sym),
           related=[rel_span] if rel_span is not None else None,
         )
-      ArenaChecker.check_use_validity(
+      BorrowChecker.check_use_validity(
         self.symbol_table, sym, lambda msg: self.error(msg, node=node)
       )
     return sym.symbol_type
@@ -655,8 +655,7 @@ class ExprVisitorMixin(LambdaAndInitMixin):
       )
       return sym.symbol_type
     if (
-      isinstance(self.current_function, FunctionSymbol)
-      and self.current_function.name == "<lambda>"
+      self.is_in_lambda
       and sym.scope_defined is not None
       and not ArenaChecker.is_descendant_scope(
         sym.scope_defined, self.current_function_scope

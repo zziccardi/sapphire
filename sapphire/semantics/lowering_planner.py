@@ -28,22 +28,12 @@ from sapphire.parser.ast import (
   StructInitializerNode,
   TernaryExprNode,
 )
+from sapphire.parser.ast_walker import iter_child_nodes
+from sapphire.semantics.arena_helpers import type_has_destructor
 from sapphire.semantics.semantic_context import (
   GuardLoweringPlan,
   ReturnLoweringPlan,
   SemanticContext,
-)
-from sapphire.semantics.types import (
-  ArenaType,
-  ArrayType,
-  GenericTypeParameter,
-  MapType,
-  MultiReturnType,
-  OptionalType,
-  RefType,
-  SharedRefType,
-  StructType,
-  TraitType,
 )
 
 
@@ -53,54 +43,13 @@ def _has_destructor_type(
   _visited: set[tuple[str | None, str]] | None = None,
 ) -> bool:
   """Returns True if *typ* (or any transitive element/field/parent) is RAII."""
-  if typ is None:
-    return False
-  while isinstance(typ, OptionalType):
-    typ = typ.base_type
-  if isinstance(typ, (ArenaType, RefType, SharedRefType)):
-    return True
-  if isinstance(typ, ArrayType):
-    return _has_destructor_type(typ.element_type, symbol_table, _visited)
-  if isinstance(typ, MapType):
-    return _has_destructor_type(
-      typ.key_type, symbol_table, _visited
-    ) or _has_destructor_type(typ.value_type, symbol_table, _visited)
-  if isinstance(typ, MultiReturnType):
-    return any(
-      _has_destructor_type(t, symbol_table, _visited) for t in typ.types
-    )
-  if isinstance(typ, GenericTypeParameter):
-    return True
-  if isinstance(typ, TraitType):
-    return not typ.is_extern_handle
-  if isinstance(typ, StructType):
-    if typ.is_prototype:
-      return False
-    visited = set() if _visited is None else _visited
-    key = (typ.defining_module, typ.name)
-    if key in visited:
-      return False
-    visited.add(key)
-    try:
-      if typ.has_any_destructor(symbol_table):
-        return True
-      for field in typ.fields.values():
-        if _has_destructor_type(field.field_type, symbol_table, visited):
-          return True
-      for parent in typ.parent_types:
-        if _has_destructor_type(parent, symbol_table, visited):
-          return True
-      if not typ.parent_types and typ.parent_names and symbol_table is not None:
-        for p_name in typ.parent_names:
-          p_type = symbol_table.lookup_type(p_name)
-          if p_type is not None and _has_destructor_type(
-            p_type, symbol_table, visited
-          ):
-            return True
-      return False
-    finally:
-      visited.remove(key)
-  return False
+  return type_has_destructor(
+    typ,
+    symbol_table,
+    include_smart_refs=True,
+    treat_unknown_as_true=False,
+    seen=_visited,
+  )
 
 
 def _is_owned_unwrap_expr(expr: ASTNode) -> bool:
@@ -126,17 +75,6 @@ def _is_owned_unwrap_expr(expr: ASTNode) -> bool:
       MapLiteralNode,
     ),
   )
-
-
-def _iter_child_nodes(node: ASTNode) -> list[ASTNode]:
-  """Collects direct ASTNode children via `node.iter_fields()`."""
-  children: list[ASTNode] = []
-  for _, val in node.iter_fields():
-    if isinstance(val, ASTNode):
-      children.append(val)
-    elif isinstance(val, (list, tuple)):
-      children.extend(item for item in val if isinstance(item, ASTNode))
-  return children
 
 
 def populate_lowering_plans(
@@ -186,4 +124,4 @@ def populate_lowering_plans(
         can_fold_else=(len(node.clauses) > 1 and not has_destructible_clause)
       )
 
-    stack.extend(_iter_child_nodes(node))
+    stack.extend(iter_child_nodes(node))

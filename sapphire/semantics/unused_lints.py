@@ -40,7 +40,6 @@ from sapphire.parser.ast import (
   OptionalTypeNode,
   ProgramNode,
   ReturnNode,
-  SourceSpan,
   StructDeclNode,
   StructInitializerNode,
   TernaryExprNode,
@@ -51,53 +50,27 @@ from sapphire.parser.ast import (
   WhileNode,
   YieldNode,
 )
+from sapphire.semantics.arena_helpers import type_has_destructor
+from sapphire.semantics.lints import node_for_span as _node_for_span
 from sapphire.semantics.symbol_table import (
   ModuleSymbol,
   MultiReturnType,
-  OptionalType,
-  RefType,
-  StructType,
   Type,
   VariableSymbol,
 )
 
 
-def _node_for_span(span: SourceSpan | None, fallback: ASTNode) -> ASTNode:
-  """Returns an ASTNode carrying *span* coordinates, or *fallback* if empty."""
-  if span is None or span.start_line is None:
-    return fallback
-  node = ASTNode()
-  node.start_line = span.start_line
-  node.start_column = span.start_column
-  node.end_line = span.end_line
-  node.end_column = span.end_column
-  node.length = span.length
-  node.file_uri = fallback.file_uri
-  return node
-
-
-def _type_has_destructor(
-  t: Type | None, symbol_table: Any, seen: set[str] | None = None
-) -> bool:
+def _type_has_destructor(t: Type | None, symbol_table: Any) -> bool:
   """Returns True if *t* is a struct with `__del__` (or contains one)."""
-  if t is None:
-    return False
-  if isinstance(t, OptionalType):
-    return _type_has_destructor(t.base_type, symbol_table, seen)
-  if isinstance(t, RefType):
-    return _type_has_destructor(t.inner_type, symbol_table, seen)
-  if isinstance(t, StructType):
-    visited = seen if seen is not None else set()
-    if t.name in visited:
-      return False
-    visited.add(t.name)
-    if t.get_method("__del__", symbol_table) is not None:
-      return True
-    return any(
-      _type_has_destructor(f.field_type, symbol_table, visited)
-      for f in t.fields.values()
-    )
-  return False
+  return type_has_destructor(
+    t,
+    symbol_table,
+    include_smart_refs=False,
+    include_arena=False,
+    include_containers=False,
+    include_traits_and_generics=False,
+    treat_unknown_as_true=False,
+  )
 
 
 def _resolve_var_binding_type(
@@ -171,9 +144,7 @@ class _UnusedAnalyzer:
     module_type_scope: dict[str, _VarBinding | None] = {}
     self.scopes.append(module_scope)
     self.type_scopes.append(module_type_scope)
-    self._register_module_vars(
-      module_scope, module_type_scope, exported_locals
-    )
+    self._register_module_vars(module_scope, module_type_scope, exported_locals)
 
     for decl in self.program.declarations:
       # Skip monomorphized clones appended during type checking; original
@@ -656,10 +627,7 @@ class _UnusedAnalyzer:
           self._walk_expr(entry.key)
           self._walk_expr(entry.value)
       case (
-        StructInitializerNode()
-        | CloneNode()
-        | LambdaNode()
-        | MatchExprNode()
+        StructInitializerNode() | CloneNode() | LambdaNode() | MatchExprNode()
       ):
         self._walk_scoped_expr(expr)
 

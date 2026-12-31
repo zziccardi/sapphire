@@ -32,7 +32,6 @@ from sapphire.parser.ast import (
   VarDeclNode,
   WhileNode,
 )
-from sapphire.semantics.arena_checker import ArenaChecker
 from sapphire.semantics.borrow_checker import BorrowChecker
 from sapphire.semantics.lints import (
   check_block_copy_writeback_antipatterns,
@@ -69,6 +68,26 @@ class _ActiveNllFreeze:
   freeze_entry: FrozenLvalue
   freeze_loop_depth: int
   live_after_current_stmt: bool = True
+
+
+@dataclass(slots=True)
+class _TrackedNllFreeze:
+  """Block-local NLL tracking record for a freeze active in a statement list."""
+
+  var_name: str
+  freeze_entry: FrozenLvalue
+  last_idx: int
+  alias_names: set[str]
+  active_entry: _ActiveNllFreeze
+
+
+@dataclass(slots=True)
+class _OuterNllLiveness:
+  """Tracks remaining liveness of an outer NLL freeze within a nested block."""
+
+  active_entry: _ActiveNllFreeze
+  last_idx: int
+  alias_names: set[str]
 
 
 class NllUnwrapMixin(_TypeCheckerBase):
@@ -242,7 +261,7 @@ class NllUnwrapMixin(_TypeCheckerBase):
   ) -> None:
     """Visits a `BlockNode` branch arm with branch-aware NLL unfreezing."""
     temporarily_unfrozen: list[tuple[Any, FrozenLvalue]] = []
-    branch_local: list[list[Any]] = []
+    branch_local: list[_OuterNllLiveness] = []
     for entry in dying:
       last_in_arm = self._find_last_use_for_names(
         arm.statements, entry.alias_names, 0
@@ -251,7 +270,13 @@ class NllUnwrapMixin(_TypeCheckerBase):
         entry.scope.frozen_lvalues.remove(entry.freeze_entry)
         temporarily_unfrozen.append((entry.scope, entry.freeze_entry))
       elif last_in_arm < len(arm.statements):
-        branch_local.append([entry, last_in_arm, set(entry.alias_names)])
+        branch_local.append(
+          _OuterNllLiveness(
+            active_entry=entry,
+            last_idx=last_in_arm,
+            alias_names=set(entry.alias_names),
+          )
+        )
     try:
       self.symbol_table.enter_scope()
       try:
@@ -321,10 +346,6 @@ class NllUnwrapMixin(_TypeCheckerBase):
     finally:
       self._restore_temp_unfrozen(temporarily_unfrozen)
 
-  def _visit_block_with_terminating_unfreeze(self, block: BlockNode) -> None:
-    """Backward-compatible wrapper for `_visit_branch_with_nll_unfreeze`."""
-    self._visit_branch_with_nll_unfreeze(block)
-
   def _block_terminates(self, block: BlockNode) -> bool:
     return any(self._statement_terminates(stmt) for stmt in block.statements)
 
@@ -369,7 +390,7 @@ class NllUnwrapMixin(_TypeCheckerBase):
       recv_t = recv_t.inner_type
     if not isinstance(recv_t, (MapType, ArrayType)):
       return None
-    recv_res = ArenaChecker.get_lvalue_path(self.symbol_table, recv)
+    recv_res = BorrowChecker.get_lvalue_path(self.symbol_table, recv)
     if not recv_res:
       return None
     arg = expr.arguments[0]
@@ -396,7 +417,7 @@ class NllUnwrapMixin(_TypeCheckerBase):
       recv_t = recv_t.inner_type
     if not isinstance(recv_t, ArrayType):
       return None
-    return ArenaChecker.get_lvalue_path(self.symbol_table, recv)
+    return BorrowChecker.get_lvalue_path(self.symbol_table, recv)
 
   def _error_temp_unwrap(self, node: ASTNode) -> None:
     """Reports a mutable optional unwrap targeting a temporary expression."""
@@ -456,7 +477,7 @@ class NllUnwrapMixin(_TypeCheckerBase):
       ]
       if not non_copy_names:
         return []
-      b_res = ArenaChecker.get_lvalue_path(self.symbol_table, binding.expr)
+      b_res = BorrowChecker.get_lvalue_path(self.symbol_table, binding.expr)
       if not b_res:
         c_info = self._resolve_container_get_unwrap(binding.expr)
         if c_info is not None:
@@ -488,7 +509,7 @@ class NllUnwrapMixin(_TypeCheckerBase):
       return result
     if self._is_consuming_unwrap_expr(binding.expr):
       return []
-    b_res = ArenaChecker.get_lvalue_path(self.symbol_table, binding.expr)
+    b_res = BorrowChecker.get_lvalue_path(self.symbol_table, binding.expr)
     container_info = None
     target_lvalue_node = binding.expr
     if not b_res:
@@ -637,7 +658,7 @@ class NllUnwrapMixin(_TypeCheckerBase):
     def _add_lvalue(expr: ASTNode | None) -> None:
       if expr is None:
         return
-      path = ArenaChecker.get_lvalue_path(self.symbol_table, expr)
+      path = BorrowChecker.get_lvalue_path(self.symbol_table, expr)
       if path is not None:
         _add_by_name(path[0])
 
@@ -699,7 +720,7 @@ class NllUnwrapMixin(_TypeCheckerBase):
     stmt: ASTNode,
     stmts: Sequence[ASTNode],
     active_scope: Any,
-    tracked: list[list[Any]],
+    tracked: list[_TrackedNllFreeze],
   ) -> int:
     """Registers or extends capture freezes for *holder_sym*."""
     pushed = 0
@@ -733,18 +754,18 @@ class NllUnwrapMixin(_TypeCheckerBase):
         (
           rec
           for rec in tracked
-          if rec[1].holder_symbol is holder_sym
-          and rec[1].root == canon_root
-          and rec[1].path == canon_path
-          and rec[1].kind == kind
+          if rec.freeze_entry.holder_symbol is holder_sym
+          and rec.freeze_entry.root == canon_root
+          and rec.freeze_entry.path == canon_path
+          and rec.freeze_entry.kind == kind
         ),
         None,
       )
       if existing is not None:
-        if holder_last_idx > existing[2]:
-          existing[2] = holder_last_idx
-          existing[1].last_use_line = last_line
-          existing[1].last_use_node = last_node
+        if holder_last_idx > existing.last_idx:
+          existing.last_idx = holder_last_idx
+          existing.freeze_entry.last_use_line = last_line
+          existing.freeze_entry.last_use_node = last_node
         continue
       fe = FrozenLvalue(
         root=canon_root,
@@ -764,7 +785,9 @@ class NllUnwrapMixin(_TypeCheckerBase):
       ae = _ActiveNllFreeze(active_scope, aliases, fe, self.loop_depth)
       self._active_unwrap_freezes.append(ae)
       pushed += 1
-      tracked.append([holder_sym.name, fe, holder_last_idx, aliases, ae])
+      tracked.append(
+        _TrackedNllFreeze(holder_sym.name, fe, holder_last_idx, aliases, ae)
+      )
     return pushed
 
   def _propagate_stmt_holder_nll(
@@ -773,8 +796,8 @@ class NllUnwrapMixin(_TypeCheckerBase):
     s_idx: int,
     stmts: Sequence[ASTNode],
     active_scope: Any,
-    tracked: list[list[Any]],
-    outer_recs: tuple[list[Any], ...],
+    tracked: list[_TrackedNllFreeze],
+    outer_recs: tuple[_OuterNllLiveness, ...],
   ) -> int:
     """Propagates NLL freezes from closures/coroutines created or updated by
     *stmt*. Returns the number of newly pushed active freeze entries.
@@ -807,18 +830,18 @@ class NllUnwrapMixin(_TypeCheckerBase):
       )
       last_line = last_node.start_line if last_node is not None else None
       for rec in tracked:
-        if all_caps & rec[3]:
-          rec[3].add(holder_sym.name)
-          if holder_last_idx > rec[2]:
-            rec[2] = holder_last_idx
-            rec[1].last_use_line = last_line
-            rec[1].last_use_node = last_node
+        if all_caps & rec.alias_names:
+          rec.alias_names.add(holder_sym.name)
+          if holder_last_idx > rec.last_idx:
+            rec.last_idx = holder_last_idx
+            rec.freeze_entry.last_use_line = last_line
+            rec.freeze_entry.last_use_node = last_node
 
       for o_rec in outer_recs:
-        if all_caps & o_rec[2]:
-          o_rec[2].add(holder_sym.name)
-          if holder_last_idx > o_rec[1]:
-            o_rec[1] = holder_last_idx
+        if all_caps & o_rec.alias_names:
+          o_rec.alias_names.add(holder_sym.name)
+          if holder_last_idx > o_rec.last_idx:
+            o_rec.last_idx = holder_last_idx
 
       if holder_last_idx > s_idx:
         pushed += self._register_holder_capture_freezes(
@@ -838,7 +861,7 @@ class NllUnwrapMixin(_TypeCheckerBase):
     stmts: Sequence[ASTNode],
     initial_freezes: list[tuple[str, FrozenLvalue]] | None = None,
     freeze_scope: Any = None,
-    inherited_dying: list[list[Any]] | None = None,
+    inherited_dying: list[_OuterNllLiveness] | None = None,
     temporarily_unfrozen_out: list[tuple[Any, FrozenLvalue]] | None = None,
   ) -> None:
     """Visits statements with non-lexical lifetime unfreezing for unwraps,
@@ -846,16 +869,14 @@ class NllUnwrapMixin(_TypeCheckerBase):
     """
     active_scope = freeze_scope or self.symbol_table.current_scope
     pushed_count = 0
-    # Each tracked item is [var_name, freeze_entry, last_idx, alias_names,
-    # active_entry].
-    tracked: list[list[Any]] = []
-    dying_items: list[list[Any]] = inherited_dying or []
-    dying_entry_ids = {id(d_rec[0]) for d_rec in dying_items}
+    tracked: list[_TrackedNllFreeze] = []
+    dying_items: list[_OuterNllLiveness] = inherited_dying or []
+    dying_entry_ids = {id(d_rec.active_entry) for d_rec in dying_items}
     # For any outer freeze already marked not live after the enclosing
     # statement, recompute its liveness across this nested block so an earlier
     # branch inside a plain `{ ... }` block cannot unfreeze it before a later
     # statement in the same block uses it.
-    outer_liveness: list[list[Any]] = []
+    outer_liveness: list[_OuterNllLiveness] = []
     for outer_entry in self._active_unwrap_freezes:
       if (
         not outer_entry.live_after_current_stmt
@@ -865,8 +886,9 @@ class NllUnwrapMixin(_TypeCheckerBase):
           stmts, outer_entry.alias_names, 0
         )
         if last_in_blk > -1:
+          aliases_copy = set(outer_entry.alias_names)
           outer_liveness.append(
-            [outer_entry, last_in_blk, set(outer_entry.alias_names)]
+            _OuterNllLiveness(outer_entry, last_in_blk, aliases_copy)
           )
 
     def register_freezes(
@@ -884,15 +906,14 @@ class NllUnwrapMixin(_TypeCheckerBase):
             freeze_entry.last_use_node = stmts[last_idx]
           alias_names: set[str] = {var_name}
           active_entry = _ActiveNllFreeze(
-            scope=active_scope,
-            alias_names=alias_names,
-            freeze_entry=freeze_entry,
-            freeze_loop_depth=self.loop_depth,
+            active_scope, alias_names, freeze_entry, self.loop_depth
           )
           self._active_unwrap_freezes.append(active_entry)
           pushed_count += 1
           tracked.append(
-            [var_name, freeze_entry, last_idx, alias_names, active_entry]
+            _TrackedNllFreeze(
+              var_name, freeze_entry, last_idx, alias_names, active_entry
+            )
           )
 
     if initial_freezes:
@@ -902,12 +923,12 @@ class NllUnwrapMixin(_TypeCheckerBase):
     try:
       for s_idx, stmt in enumerate(stmts):
         for rec in tracked:
-          rec[4].live_after_current_stmt = rec[2] > s_idx
+          rec.active_entry.live_after_current_stmt = rec.last_idx > s_idx
         saved_outer_live: list[tuple[_ActiveNllFreeze, bool]] = []
         for o_rec in outer_recs:
-          o_entry: _ActiveNllFreeze = o_rec[0]
+          o_entry = o_rec.active_entry
           saved_outer_live.append((o_entry, o_entry.live_after_current_stmt))
-          o_entry.live_after_current_stmt = o_rec[1] > s_idx
+          o_entry.live_after_current_stmt = o_rec.last_idx > s_idx
 
         prev_pending = self._pending_guard_unwrap_freezes
         prev_nll_stmt = self._current_nll_stmt
@@ -930,13 +951,13 @@ class NllUnwrapMixin(_TypeCheckerBase):
         )
 
         for rec in tracked:
-          freeze_entry = rec[1]
-          if rec[2] == s_idx and freeze_entry in active_scope.frozen_lvalues:
-            active_scope.frozen_lvalues.remove(freeze_entry)
+          fe = rec.freeze_entry
+          if rec.last_idx == s_idx and fe in active_scope.frozen_lvalues:
+            active_scope.frozen_lvalues.remove(fe)
         for d_rec in dying_items:
-          d_entry = d_rec[0]
+          d_entry = d_rec.active_entry
           if (
-            d_rec[1] == s_idx
+            d_rec.last_idx == s_idx
             and d_entry.freeze_entry in d_entry.scope.frozen_lvalues
           ):
             d_entry.scope.frozen_lvalues.remove(d_entry.freeze_entry)

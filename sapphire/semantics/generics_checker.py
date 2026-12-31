@@ -114,46 +114,8 @@ def _instantiation_frame(
 @contextmanager
 def _clean_root_checker_frame(checker: Any, root_scope: Any) -> Iterator[None]:
   """Temporarily isolates checker state at *root_scope* for function mono."""
-  saved_scope = checker.symbol_table.current_scope
-  saved_frozen = list(checker._temporary_frozen_lvalues)
-  saved_loop_depth = checker.loop_depth
-  saved_branch_depth = checker._branch_depth
-  saved_func = checker.current_function
-  saved_func_scope = checker.current_function_scope
-  saved_struct = checker.current_struct
-  saved_expected = checker.expected_type
-  saved_in_init = checker.is_in_init
-  saved_in_del = checker.is_in_del
-  saved_moved = set(checker.moved_symbols)
-  saved_uninit = set(checker.uninitialized_symbols)
-
-  checker.symbol_table.current_scope = root_scope
-  checker._temporary_frozen_lvalues = []
-  checker.loop_depth = 0
-  checker._branch_depth = 0
-  checker.current_function = None
-  checker.current_function_scope = None
-  checker.current_struct = None
-  checker.expected_type = None
-  checker.is_in_init = False
-  checker.is_in_del = False
-  checker._restore_moved_symbols(set())
-  checker.uninitialized_symbols = set()
-  try:
+  with checker.scoped_checker_frame(root_scope=root_scope):
     yield
-  finally:
-    checker.symbol_table.current_scope = saved_scope
-    checker._temporary_frozen_lvalues = saved_frozen
-    checker.loop_depth = saved_loop_depth
-    checker._branch_depth = saved_branch_depth
-    checker.current_function = saved_func
-    checker.current_function_scope = saved_func_scope
-    checker.current_struct = saved_struct
-    checker.expected_type = saved_expected
-    checker.is_in_init = saved_in_init
-    checker.is_in_del = saved_in_del
-    checker._restore_moved_symbols(saved_moved)
-    checker.uninitialized_symbols = saved_uninit
 
 
 class GenericsChecker:

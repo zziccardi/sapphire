@@ -15,7 +15,7 @@ from sapphire.parser.ast import (
   IdentifierNode,
   MemberAccessNode,
 )
-from sapphire.semantics.arena_checker import ArenaChecker
+from sapphire.semantics.borrow_checker import BorrowChecker
 from sapphire.semantics.symbol_table import FunctionSymbol, VariableSymbol
 from sapphire.semantics.types import (
   ArrayType,
@@ -150,7 +150,7 @@ def _check_arg_reentrancy(
   matching_keys: list[str],
   has_dynamic_callee: bool,
 ) -> None:
-  arg_path = ArenaChecker.get_lvalue_path(checker.symbol_table, arg.expr)
+  arg_path = BorrowChecker.get_lvalue_path(checker.symbol_table, arg.expr)
   if not arg_path:
     return
   root, _ = arg_path
@@ -169,7 +169,7 @@ def _check_arg_reentrancy(
     expected_mutabilities[param_idx]
   )
   # Primitives passed by value cannot alias; `var` params borrow the global.
-  if not is_mut_param and not ArenaChecker.is_reference_type(
+  if not is_mut_param and not BorrowChecker.is_reference_type(
     root_sym.symbol_type
   ):
     return
@@ -246,7 +246,7 @@ def _check_receiver_reentrancy(
   matching_keys: list[str],
   has_dynamic_callee: bool,
 ) -> None:
-  recv_path = ArenaChecker.get_lvalue_path(
+  recv_path = BorrowChecker.get_lvalue_path(
     checker.symbol_table, callee.receiver
   )
   if not recv_path:
@@ -257,7 +257,7 @@ def _check_receiver_reentrancy(
   root_sym = checker.symbol_table.lookup(root)
   if not (
     isinstance(root_sym, VariableSymbol)
-    and ArenaChecker.is_reference_type(root_sym.symbol_type)
+    and BorrowChecker.is_reference_type(root_sym.symbol_type)
   ):
     return
 

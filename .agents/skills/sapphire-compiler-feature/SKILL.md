@@ -52,22 +52,30 @@ When modifying `grammar/Sapphire.g4`:
 
 * Update `sapphire/semantics/type_checker.py`, `symbol_table.py`,
   `semantic_context.py`, and focused visitor/checker mixins.
-* **Sibling semantic-walker audit**: When adding or modifying expression or
-  type forms (`MatchExprNode`, `RefType`, `SharedRefType`, `CoroutineType`,
-  positional/named intrinsic args), audit `borrow_checker.py`,
-  `arena_checker.py`, `control_flow_visitor.py`, and `type_resolver.py`
-  together so no walker silently skips the new form.
+* **Unified semantic walkers & checker frame isolation**: Extend
+  `ExprDataflowWalker` (`sapphire/semantics/expr_dataflow_walker.py`) for
+  expression/match-arm dataflow passes and `ScopedASTWalker`
+  (`sapphire/parser/ast_walker.py`) for lexically-scoped scans. When adding or
+  modifying expression or type forms (`MatchExprNode`, `RefType`,
+  `SharedRefType`, `CoroutineType`, positional/named intrinsic args), update
+  the shared walkers and audit `borrow_checker.py`, `arena_checker.py`,
+  `control_flow_visitor.py`, and `type_resolver.py` together so no pass
+  silently skips the new form. Isolate nested `TypeChecker` state via
+  `scoped_checker_frame(...)` (`CheckerFrame`) rather than ad-hoc attribute
+  save/restore tuples.
 * Transactionally roll back both `self.errors` and `self.diagnostics` whenever
   a speculative semantic check is reverted.
 * Store all semantics-to-codegen metadata in `SemanticContext` (slotted
-  records: `CallResolution`, `MemberResolution`, `StructInitializerPlan`,
-  `ClosureCaptures`, `ReturnLoweringPlan`, and `GuardLoweringPlan` populated by
-  `lowering_planner.py`) rather than monkey-patching AST nodes.
-* Define stable `ErrorCode` constants in `sapphire/common/error_codes.py`
-  and core diagnostic types in `sapphire/common/diagnostics.py` (never
-  import `sapphire.cli.*` from parser or semantics modules). Add an end-to-end
-  `TypeChecker` trigger test in `sapphire/common/error_codes_test.py` for every
-  new or modified `ErrorCode`.
+  records: `CallResolution`, `MemberResolution` with `MemberKind`,
+  `StructInitializerPlan`, `ClosureCaptures`, `ReturnLoweringPlan`, and
+  `GuardLoweringPlan` populated by `lowering_planner.py`) rather than
+  monkey-patching AST nodes.
+* Define stable `ErrorCode` constants in `sapphire/common/error_codes.py`,
+  built-in module names in `sapphire/common/builtins.py`, and core diagnostic
+  types in `sapphire/common/diagnostics.py`. Respect layer boundaries
+  (`common/` never imports upward; `semantics/` never imports `code_gen/` or
+  `cli/`). Add an end-to-end `TypeChecker` trigger test in
+  `sapphire/common/error_codes_test.py` for every new or modified `ErrorCode`.
 * In `TypeChecker._make_diagnostic()`, always run
   `_infer_diagnostic_metadata()` before falling back to
   `classify_error_code()` so fix-it hints are preserved.

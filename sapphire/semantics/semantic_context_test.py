@@ -16,7 +16,7 @@ class TestSemanticContext(unittest.TestCase):
     self.assertIs(ctx.symbol_table, st)
     self.assertEqual(len(ctx.node_types), 0)
     self.assertEqual(len(ctx.call_resolutions), 0)
-    self.assertEqual(len(ctx.errors), 0)
+    self.assertEqual(len(ctx.diagnostics), 0)
 
   def test_record_and_get_type(self):
     ctx = SemanticContext()

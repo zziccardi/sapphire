@@ -16,7 +16,7 @@ from sapphire.parser.ast import (
   MemberAccessNode,
   TernaryExprNode,
 )
-from sapphire.semantics.arena_checker import ArenaChecker
+from sapphire.semantics.borrow_checker import BorrowChecker
 from sapphire.semantics.collection_array_checker import CollectionArrayMixin
 from sapphire.semantics.semantic_context import TypeCheckerProtocol
 from sapphire.semantics.symbol_table import (
@@ -482,11 +482,11 @@ class CollectionChecker(CollectionArrayMixin):
         f"got '{v_arg_type}'."
       )
 
-    if ArenaChecker.is_reference_type(k_type):
+    if BorrowChecker.is_reference_type(k_type):
       CollectionChecker._check_container_self_aliasing(
         checker, _call_receiver(node), key_arg.expr, "key", method_name, node
       )
-    if ArenaChecker.is_reference_type(v_type):
+    if BorrowChecker.is_reference_type(v_type):
       CollectionChecker._check_container_self_aliasing(
         checker,
         _call_receiver(node),
@@ -495,7 +495,7 @@ class CollectionChecker(CollectionArrayMixin):
         method_name,
         node,
       )
-    ArenaChecker.validate_container_mutation(
+    BorrowChecker.validate_container_mutation(
       checker,
       _call_receiver(node),
       [key_arg.expr, val_arg.expr],

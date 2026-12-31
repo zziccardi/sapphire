@@ -49,10 +49,13 @@ For detailed task checklists, load the relevant skill on demand:
   `isinstance(...)` over `getattr`/`hasattr`/`setattr` (reserve dynamic lookup
   for `visit_<Class>` dispatch, `iter_fields()`, and external boundaries). Use
   `BaseTranspiler`'s `scoped_buffer` / `capture_expr` instead of sub-transpilers.
-* **Diagnostics & error codes**: Core diagnostics and `ErrorCode` constants
-  live in `sapphire/common/` — never import `sapphire.cli.*` from parser or
-  semantics. In `TypeChecker._make_diagnostic()`, run
-  `_infer_diagnostic_metadata()` before `classify_error_code()`.
+* **Diagnostics, error codes & layer boundaries**: Core diagnostics,
+  `ErrorCode` constants, and `BUILTIN_MODULES` live in `sapphire/common/`.
+  Enforced by `tools/code_quality_test.py`: `sapphire/common/` must never import
+  from `parser`, `semantics`, `code_gen`, `mir`, `lsp`, or `cli`, and
+  `sapphire/semantics/` must never import from `code_gen` or `cli`. In
+  `TypeChecker._make_diagnostic()`, run `_infer_diagnostic_metadata()` before
+  `classify_error_code()`.
 * **Syntax conventions**: Generic trait impls use `impl Trait for Struct<T>`
   (never `impl<T>`); constructors use `__init__`/`.init` (never `new`); built-in
   string type is `String`.
@@ -64,13 +67,21 @@ For detailed task checklists, load the relevant skill on demand:
   when `b` can be `false`/`nil`, avoid Lua 5.3+ `math.type`/`//`, normalize
   `-0.0` with `+ 0` in integer helpers, and keep helpers in the shared
   `_SP_RT` singleton (`_G._SP_RT`).
-* **Exhaustive semantic-walker rule**: When adding or extending expression or
+* **Unified semantic walkers & checker frame isolation**: Extend
+  `ExprDataflowWalker` (`sapphire/semantics/expr_dataflow_walker.py`) for
+  expression/match-arm dataflow analyses and `ScopedASTWalker`
+  (`sapphire/parser/ast_walker.py`) for lexically-scoped statement scans rather
+  than copy-pasting ad-hoc AST walkers. When adding or extending expression or
   type forms (`MatchExprNode`, `RefType`, `SharedRefType`, `CoroutineType`,
-  positional/named intrinsic args), audit all sibling semantic walkers
+  positional/named intrinsic args), update `ExprDataflowWalker` /
+  `ScopedASTWalker` and audit sibling semantic walkers
   (`BorrowChecker.collect_expr_*`, `ArenaChecker._collect_*`,
   `_scan_lambda_capture_modes`, `_resolve_*_unwrap`,
-  `_resolve_generic_nominal_type`). Transactionally roll back both `self.errors`
-  and `self.diagnostics` on speculative semantic checks.
+  `_resolve_generic_nominal_type`). Isolate nested function/lambda/method/generic
+  `TypeChecker` state through `scoped_checker_frame(...)` (`CheckerFrame` in
+  `semantic_context.py`) rather than manual attribute save/restore tuples, and
+  transactionally roll back both `self.errors` and `self.diagnostics` on
+  speculative semantic checks.
 * **Single-source string escapes**: Route all regular string and f-string
   escape decoding through `sapphire/common/string_escapes.py` (never duplicate
   escape parsers in `ast_builder.py` or `borrow_checker.py` path keys).

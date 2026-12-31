@@ -20,7 +20,7 @@ from sapphire.parser.ast import (
   TraitMemberNode,
   VarDeclNode,
 )
-from sapphire.semantics.arena_checker import ArenaChecker
+from sapphire.semantics.borrow_checker import BorrowChecker
 from sapphire.semantics.declaration_pass import DeclarationPass
 from sapphire.semantics.shadowing_checker import (
   check_generic_impl_members,
@@ -607,21 +607,6 @@ class DeclVisitorMixin(_TypeCheckerBase):
     self._current_impl_trait = None
     self.current_struct = None
 
-  def _expr_references_self(self, expr: ASTNode) -> bool:
-    if not expr:
-      return False
-    if isinstance(expr, IdentifierNode) and expr.name == "self":
-      return True
-    for _, attr_val in expr.iter_fields():
-      if isinstance(attr_val, ASTNode):
-        if self._expr_references_self(attr_val):
-          return True
-      elif isinstance(attr_val, list):
-        for item in attr_val:
-          if isinstance(item, ASTNode) and self._expr_references_self(item):
-            return True
-    return False
-
   def _check_missing_return(
     self,
     func_decl: FuncDeclNode | TraitMemberNode,
@@ -672,14 +657,110 @@ class DeclVisitorMixin(_TypeCheckerBase):
 
     # Enter scope of method
     self.symbol_table.enter_scope()
-    old_moved_symbols = set(self.moved_symbols)
-    old_uninit_symbols = set(self.uninitialized_symbols)
-    self._restore_moved_symbols(set())
-    self.uninitialized_symbols = set()
-    old_function_scope = self.current_function_scope
-    self.current_function_scope = self.symbol_table.current_scope
-    old_current_function = self.current_function
+    try:
+      with self.scoped_checker_frame(preserve_struct=True):
+        self._visit_impl_member_body(node, func_decl, struct_type)
+    finally:
+      self.symbol_table.exit_scope()
 
+  def _check_single_base_initializer(
+    self,
+    base_init: Any,
+    struct_type: StructType,
+    parents_initialized: set[str],
+  ) -> None:
+    """Validates a single parent initializer entry in `__init__`."""
+    assert isinstance(base_init.callee, IdentifierNode)
+    parent_name = base_init.callee.name
+    if parent_name not in struct_type.parent_names:
+      self.error(
+        f"'{parent_name}' is not a parent of struct '{struct_type.name}'.",
+        node=base_init,
+      )
+      return
+    if parent_name in parents_initialized:
+      self.error(
+        f"Duplicate initialization of parent struct '{parent_name}'.",
+        node=base_init,
+      )
+      return
+    parents_initialized.add(parent_name)
+
+    has_self_ref = False
+    for arg in base_init.arguments:
+      if self._ast_references_self(arg.expr):
+        self.error(
+          "References to 'self' are not allowed in base initializer arguments.",
+          node=arg,
+        )
+        has_self_ref = True
+
+    parent_type = self.symbol_table.lookup_type(parent_name)
+    if not isinstance(parent_type, StructType):
+      return
+    init_method = parent_type.methods.get("__init__")
+    if init_method:
+      if not has_self_ref:
+        self._check_arguments(
+          base_init.arguments,
+          init_method.method_type,
+          is_constructor=True,
+          call_node=base_init,
+        )
+        self._check_aliasing(
+          base_init, init_method.method_type, is_constructor=True
+        )
+        BorrowChecker.check_call_var_sink_escape(
+          self, base_init, init_method.method_type, is_constructor=True
+        )
+        self._check_module_var_reentrancy(
+          base_init, signature=init_method.method_type, is_constructor=True
+        )
+      for f_name in parent_type.fields:
+        self.initialized_fields.add(f_name)
+    else:
+      self.error(
+        f"Parent struct '{parent_name}' does not define an '__init__' "
+        "constructor.",
+        node=base_init,
+      )
+
+  def _validate_init_base_initializers(
+    self, func_decl: FuncDeclNode, struct_type: StructType | None
+  ) -> None:
+    """Validates parent struct base-initializer calls on `__init__`."""
+    parents_initialized: set[str] = set()
+    if func_decl.base_initializers:
+      if not struct_type or not struct_type.parent_names:
+        self.error(
+          f"Struct '{struct_type.name if struct_type else 'unknown'}' "
+          "has no parent structs to initialize.",
+          node=func_decl,
+        )
+      else:
+        for base_init in func_decl.base_initializers:
+          self._check_single_base_initializer(
+            base_init, struct_type, parents_initialized
+          )
+
+    if struct_type and struct_type.parent_names:
+      for p_name in struct_type.parent_names:
+        p_type = self.symbol_table.lookup_type(p_name)
+        if (
+          isinstance(p_type, StructType)
+          and "__init__" in p_type.methods
+          and p_name not in parents_initialized
+        ):
+          self.error(
+            f"Constructor '__init__' of struct '{struct_type.name}' must "
+            f"initialize parent struct '{p_name}'.",
+            node=func_decl,
+          )
+
+  def _resolve_impl_member_params(
+    self, func_decl: FuncDeclNode, struct_type: StructType | None
+  ) -> list[Type]:
+    """Resolves parameter types for an `impl` method, tolerating `self`."""
     existing_method = (
       struct_type.methods.get(func_decl.name)
       if struct_type is not None
@@ -694,20 +775,30 @@ class DeclVisitorMixin(_TypeCheckerBase):
     for idx, p in enumerate(func_decl.parameters):
       if p.name == "self" and p.param_type is None and struct_type is not None:
         resolved_params.append(struct_type)
-      else:
-        ptype = self._resolve_type_node(p.param_type)
-        if is_void_type(ptype) or isinstance(ptype, NoneType):
-          already_reported = idx < len(existing_params) and isinstance(
-            existing_params[idx], ErrorType
+        continue
+      ptype = self._resolve_type_node(p.param_type)
+      if is_void_type(ptype) or isinstance(ptype, NoneType):
+        already_reported = idx < len(existing_params) and isinstance(
+          existing_params[idx], ErrorType
+        )
+        if not already_reported:
+          self.error(
+            f"Cannot use '{ptype}' as the type of parameter '{p.name}'.",
+            node=p,
           )
-          if not already_reported:
-            self.error(
-              f"Cannot use '{ptype}' as the type of parameter '{p.name}'.",
-              node=p,
-            )
-          resolved_params.append(ErrorType())
-        else:
-          resolved_params.append(ptype)
+        resolved_params.append(ErrorType())
+      else:
+        resolved_params.append(ptype)
+    return resolved_params
+
+  def _visit_impl_member_body(
+    self,
+    node: ImplMemberNode,
+    func_decl: FuncDeclNode,
+    struct_type: StructType | None,
+  ) -> None:
+    """Checks parameters, constructor/destructor rules, and body of a method."""
+    resolved_params = self._resolve_impl_member_params(func_decl, struct_type)
     self._define_method_params(func_decl, resolved_params)
 
     # Reject base initializers on non-init methods
@@ -717,109 +808,13 @@ class DeclVisitorMixin(_TypeCheckerBase):
         node=func_decl,
       )
 
-    # Setup constructor / destructor checking
-    old_in_init = self.is_in_init
-    old_in_del = self.is_in_del
-    old_fields = self.initialized_fields
-    old_init_assigned_arenas = self._init_assigned_arena_fields
-    old_init_used_arenas = self._init_used_arena_fields
-    self._init_assigned_arena_fields = set()
-    self._init_used_arena_fields = set()
-    parents_initialized = set()
-
     if func_decl.name == "__del__":
       self.is_in_del = True
 
     if func_decl.name == "__init__":
       self.is_in_init = True
       self.initialized_fields = set()
-
-      if func_decl.base_initializers:
-        if not struct_type or not struct_type.parent_names:
-          self.error(
-            f"Struct '{struct_type.name if struct_type else 'unknown'}' "
-            "has no parent structs to initialize.",
-            node=func_decl,
-          )
-        else:
-          for base_init in func_decl.base_initializers:
-            assert isinstance(base_init.callee, IdentifierNode)
-            parent_name = base_init.callee.name
-            if parent_name not in struct_type.parent_names:
-              self.error(
-                f"'{parent_name}' is not a parent of struct "
-                f"'{struct_type.name}'.",
-                node=base_init,
-              )
-              continue
-            if parent_name in parents_initialized:
-              self.error(
-                f"Duplicate initialization of parent struct '{parent_name}'.",
-                node=base_init,
-              )
-              continue
-            parents_initialized.add(parent_name)
-
-            has_self_ref = False
-            for arg in base_init.arguments:
-              if self._expr_references_self(arg.expr):
-                self.error(
-                  "References to 'self' are not allowed in base initializer "
-                  "arguments.",
-                  node=arg,
-                )
-                has_self_ref = True
-
-            parent_type = self.symbol_table.lookup_type(parent_name)
-            if isinstance(parent_type, StructType):
-              init_method = parent_type.methods.get("__init__")
-              if init_method:
-                if not has_self_ref:
-                  self._check_arguments(
-                    base_init.arguments,
-                    init_method.method_type,
-                    is_constructor=True,
-                    call_node=base_init,
-                  )
-                  self._check_aliasing(
-                    base_init, init_method.method_type, is_constructor=True
-                  )
-                  ArenaChecker.check_call_var_sink_escape(
-                    self,
-                    base_init,
-                    init_method.method_type,
-                    is_constructor=True,
-                  )
-                  self._check_module_var_reentrancy(
-                    base_init,
-                    signature=init_method.method_type,
-                    is_constructor=True,
-                  )
-
-                # Mark parent fields as initialized
-                for f_name in parent_type.fields:
-                  self.initialized_fields.add(f_name)
-              else:
-                self.error(
-                  f"Parent struct '{parent_name}' does not define an "
-                  "'__init__' constructor.",
-                  node=base_init,
-                )
-
-      # Enforce all parents with __init__ are initialized
-      if struct_type and struct_type.parent_names:
-        for p_name in struct_type.parent_names:
-          p_type = self.symbol_table.lookup_type(p_name)
-          if (
-            isinstance(p_type, StructType)
-            and "__init__" in p_type.methods
-            and p_name not in parents_initialized
-          ):
-            self.error(
-              f"Constructor '__init__' of struct '{struct_type.name}' must "
-              f"initialize parent struct '{p_name}'.",
-              node=func_decl,
-            )
+      self._validate_init_base_initializers(func_decl, struct_type)
 
     # Define 'self' unless it is a static method
     if node.modifier != "static" and struct_type is not None:
@@ -860,19 +855,6 @@ class DeclVisitorMixin(_TypeCheckerBase):
           f"'{f_name}'."
         )
 
-    # Restore constructor / destructor contexts
-    self.is_in_init = old_in_init
-    self.is_in_del = old_in_del
-    self.initialized_fields = old_fields
-    self._init_assigned_arena_fields = old_init_assigned_arenas
-    self._init_used_arena_fields = old_init_used_arenas
-    self.current_function = old_current_function
-    self.current_function_scope = old_function_scope
-    self._restore_moved_symbols(old_moved_symbols)
-    self.uninitialized_symbols = old_uninit_symbols
-
-    self.symbol_table.exit_scope()
-
   def visit_TraitDeclNode(self, node: TraitDeclNode) -> None:
     for member in node.members:
       self._check_no_explicit_self(member.parameters, member)
@@ -905,37 +887,27 @@ class DeclVisitorMixin(_TypeCheckerBase):
         # with `self` typed as the trait itself (and generic type params in
         # scope when the trait is parameterized, SEM-15).
         self.symbol_table.enter_scope()
-        old_moved_symbols = set(self.moved_symbols)
-        old_uninit_symbols = set(self.uninitialized_symbols)
-        self._restore_moved_symbols(set())
-        self.uninitialized_symbols = set()
-        old_function_scope = self.current_function_scope
-        self.current_function_scope = self.symbol_table.current_scope
-        old_current_function = self.current_function
-        old_current_struct = self.current_struct
-        self.current_struct = None
         try:
-          if member.modifier != "static":
-            is_self_mut = member.modifier == "var"
-            self.symbol_table.define(
-              "self",
-              VariableSymbol(
-                "self", trait_type, is_mutable=is_self_mut, is_parameter=True
-              ),
+          with self.scoped_checker_frame():
+            if member.modifier != "static":
+              is_self_mut = member.modifier == "var"
+              self.symbol_table.define(
+                "self",
+                VariableSymbol(
+                  "self",
+                  trait_type,
+                  is_mutable=is_self_mut,
+                  is_parameter=True,
+                ),
+              )
+            define_checked_params(
+              self, member.parameters, checked_param_types, skip_self=True
             )
-          define_checked_params(
-            self, member.parameters, checked_param_types, skip_self=True
-          )
-          self._on_parameters_defined(member.parameters, checked_param_types)
-          self.current_function = fn_type
-          self.visit(member.body)
-          self._check_missing_return(member, fn_type)
+            self._on_parameters_defined(member.parameters, checked_param_types)
+            self.current_function = fn_type
+            self.visit(member.body)
+            self._check_missing_return(member, fn_type)
         finally:
-          self.current_struct = old_current_struct
-          self.current_function = old_current_function
-          self.current_function_scope = old_function_scope
-          self._restore_moved_symbols(old_moved_symbols)
-          self.uninitialized_symbols = old_uninit_symbols
           self.symbol_table.exit_scope()
     finally:
       if node.type_params:
@@ -982,54 +954,47 @@ class DeclVisitorMixin(_TypeCheckerBase):
       return
     # Register parameters and check body
     self.symbol_table.enter_scope()
-    old_moved_symbols = set(self.moved_symbols)
-    old_uninit_symbols = set(self.uninitialized_symbols)
-    self._restore_moved_symbols(set())
-    self.uninitialized_symbols = set()
-    old_function_scope = self.current_function_scope
-    self.current_function_scope = self.symbol_table.current_scope
-    old_current_function = self.current_function
+    try:
+      with self.scoped_checker_frame():
+        resolved_params = self._check_non_void_params(
+          node.parameters,
+          [self._resolve_type_node(p.param_type) for p in node.parameters],
+        )
+        self._check_move_params(node.parameters, resolved_params)
+        self._check_parameter_defaults(node.parameters, resolved_params)
+        define_checked_params(
+          self, node.parameters, resolved_params, skip_self=False
+        )
+        self._on_parameters_defined(node.parameters, resolved_params)
 
-    resolved_params = self._check_non_void_params(
-      node.parameters,
-      [self._resolve_type_node(p.param_type) for p in node.parameters],
-    )
-    self._check_move_params(node.parameters, resolved_params)
-    self._check_parameter_defaults(node.parameters, resolved_params)
-    define_checked_params(
-      self, node.parameters, resolved_params, skip_self=False
-    )
-    self._on_parameters_defined(node.parameters, resolved_params)
+        param_mutabilities = [
+          p.is_mutable and not p.is_move for p in node.parameters
+        ]
+        param_moves = [p.is_move for p in node.parameters]
+        ret_types = self._resolve_return_types(node)
+        self._check_coroutine_var_params(
+          node.parameters, ret_types, resolved_params
+        )
+        num_defaults = sum(
+          1 for p in node.parameters if p.default_expr is not None
+        )
+        param_defaults = [p.default_expr for p in node.parameters]
+        self.current_function = FunctionType(
+          resolved_params,
+          ret_types,
+          param_mutabilities,
+          param_names=[p.name for p in node.parameters],
+          num_defaults=num_defaults,
+          param_defaults=param_defaults,
+          ast_decl=node,
+          param_moves=param_moves,
+        )
 
-    param_mutabilities = [
-      p.is_mutable and not p.is_move for p in node.parameters
-    ]
-    param_moves = [p.is_move for p in node.parameters]
-    ret_types = self._resolve_return_types(node)
-    self._check_coroutine_var_params(
-      node.parameters, ret_types, resolved_params
-    )
-    num_defaults = sum(1 for p in node.parameters if p.default_expr is not None)
-    param_defaults = [p.default_expr for p in node.parameters]
-    self.current_function = FunctionType(
-      resolved_params,
-      ret_types,
-      param_mutabilities,
-      param_names=[p.name for p in node.parameters],
-      num_defaults=num_defaults,
-      param_defaults=param_defaults,
-      ast_decl=node,
-      param_moves=param_moves,
-    )
-
-    self.visit(node.body)
-    self._check_missing_return(node, self.current_function)
-
-    self.current_function = old_current_function
-    self.current_function_scope = old_function_scope
-    self._restore_moved_symbols(old_moved_symbols)
-    self.uninitialized_symbols = old_uninit_symbols
-    self.symbol_table.exit_scope()
+        if node.body is not None:
+          self.visit(node.body)
+          self._check_missing_return(node, self.current_function)
+    finally:
+      self.symbol_table.exit_scope()
 
   def visit_BlockNode(self, node: BlockNode) -> None:
     self.symbol_table.enter_scope()

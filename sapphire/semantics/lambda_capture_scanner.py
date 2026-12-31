@@ -27,6 +27,7 @@ from sapphire.parser.ast import (
   VarDeclNode,
 )
 from sapphire.semantics.arena_checker import ArenaChecker
+from sapphire.semantics.borrow_checker import BorrowChecker
 from sapphire.semantics.symbol_table import (
   ArrayType,
   CoroutineType,
@@ -338,7 +339,7 @@ class LambdaCaptureScannerMixin(_TypeCheckerBase):
     sym = BorrowChecker.lookup_lvalue_root_symbol(self.symbol_table, root)
     if not isinstance(sym, VariableSymbol):
       return False
-    if ArenaChecker.is_reference_type(sym.symbol_type):
+    if BorrowChecker.is_reference_type(sym.symbol_type):
       state.read.add(root)
       if extra_fields:
         for field_name in extra_fields:
@@ -470,7 +471,7 @@ class LambdaCaptureScannerMixin(_TypeCheckerBase):
     sym = self.symbol_table.lookup(name)
     if not isinstance(sym, VariableSymbol):
       return
-    if ArenaChecker.is_reference_type(sym.symbol_type):
+    if BorrowChecker.is_reference_type(sym.symbol_type):
       state.read.add(sym.name)
       state.read_paths.add((sym.name, ()))
     elif state.root_scope.symbols.get(sym.name) is not sym:
