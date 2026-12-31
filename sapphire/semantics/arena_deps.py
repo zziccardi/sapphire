@@ -6,14 +6,14 @@ Extracted from `sapphire/semantics/arena_checker.py`.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from dataclasses import fields as dataclass_fields
-from typing import Any
+from typing import Any, override
 
 from sapphire.parser.ast import (
   ArrayLiteralNode,
   AssignmentNode,
   ASTNode,
-  BinaryOpNode,
   BlockNode,
   CallNode,
   CastExprNode,
@@ -31,10 +31,8 @@ from sapphire.parser.ast import (
   MemberAccessNode,
   MoveNode,
   StructInitializerNode,
-  TernaryExprNode,
   UnaryOpNode,
   VarDeclNode,
-  WhileNode,
   YieldNode,
 )
 from sapphire.semantics.arena_types import (
@@ -44,6 +42,10 @@ from sapphire.semantics.arena_types import (
   LocalArenaMap,
   _dedup_dep_entries,
   _dedup_deps,
+)
+from sapphire.semantics.expr_dataflow_walker import (
+  ExprDataflowWalker,
+  get_lvalue_root_identifier,
 )
 from sapphire.semantics.semantic_context import (
   TypeCheckerProtocol as _Checker,
@@ -61,6 +63,498 @@ from sapphire.semantics.symbol_table import (
   Type,
   VariableSymbol,
 )
+
+
+@dataclass(slots=True)
+class _ArenaWalkScope:
+  """Per-block local arena bindings and synthetic scope for match arms."""
+
+  local_arenas: dict[str, VariableSymbol]
+  arm_scope: Scope
+
+
+class _ArenaDepWalker(ExprDataflowWalker[list[ArenaDepEntry]]):
+  """Unified expression and match-arm walker for arena dependency entries."""
+
+  track_container_mutations = True
+
+  def __init__(
+    self, symbol_table: SymbolTable, checker: _Checker | None
+  ) -> None:
+    self._symbol_table = symbol_table
+    self._checker = checker
+
+  @override
+  def empty(self) -> list[ArenaDepEntry]:
+    return []
+
+  @override
+  def merge(
+    self, acc: list[ArenaDepEntry], other: list[ArenaDepEntry]
+  ) -> list[ArenaDepEntry]:
+    if not other:
+      return acc
+    return _dedup_dep_entries(acc + other)
+
+  @override
+  def copy_value(self, val: list[ArenaDepEntry]) -> list[ArenaDepEntry]:
+    return list(val)
+
+  @override
+  def snapshot_state(
+    self, env: dict[str, list[ArenaDepEntry]], extra: Any
+  ) -> tuple[dict[str, list[ArenaDepEntry]], _ArenaWalkScope]:
+    scope: _ArenaWalkScope = extra
+    return (
+      {k: list(v) for k, v in env.items()},
+      _ArenaWalkScope(dict(scope.local_arenas), Scope(parent=scope.arm_scope)),
+    )
+
+  def _is_arena_expr(self, expr: ASTNode) -> bool:
+    if (
+      isinstance(expr, CallNode)
+      and isinstance(expr.callee, IdentifierNode)
+      and expr.callee.name == "Arena"
+    ):
+      return True
+    if self._checker is not None:
+      expr_t = self._checker.node_types.get(expr)
+      if expr_t is not None and ArenaDepsMixin.type_owns_arena(
+        expr_t, self._symbol_table
+      ):
+        return True
+    return False
+
+  def _resolve_arena_expr(
+    self, arena_expr: ASTNode, scope: _ArenaWalkScope
+  ) -> ArenaDepEntry | None:
+    root = get_lvalue_root_identifier(arena_expr)
+    if root is not None and root.name in scope.local_arenas:
+      a_sym = scope.local_arenas[root.name]
+      return ArenaDepEntry(a_sym.name, a_sym.arena_generation, a_sym)
+    resolved = ArenaDepsMixin._resolve_arena_target(
+      self._symbol_table, arena_expr
+    )
+    if resolved is not None:
+      return ArenaDepEntry(resolved[0], resolved[2], resolved[1])
+    return None
+
+  @override
+  def pre_eval(
+    self, node: ASTNode, env: dict[str, list[ArenaDepEntry]], extra: Any
+  ) -> tuple[bool, list[ArenaDepEntry]] | None:
+    # Value types that cannot transitively hold arena-allocated `proto` refs
+    # can never carry an arena dependency out of scope.
+    if self._checker is not None and not isinstance(
+      node, (StructInitializerNode, CloneNode, LambdaNode)
+    ):
+      expr_type = self._checker.node_types.get(node)
+      if expr_type is not None and not ArenaDepsMixin.type_can_hold_arena_ref(
+        expr_type
+      ):
+        return (True, [])
+    return None
+
+  @override
+  def eval_local_ident(
+    self,
+    name: str,
+    *,
+    is_move: bool,
+    node: ASTNode,
+    env: dict[str, list[ArenaDepEntry]],
+    extra: Any,
+  ) -> list[ArenaDepEntry]:
+    entries = list(env[name])
+    scope: _ArenaWalkScope = extra
+    # Moving a local arena-owning struct converts dependencies on its own
+    # current-generation arena into `_SELF_OWNED_SENTINEL` because the arena
+    # moves together with the struct rather than dangling.
+    if is_move and name in scope.local_arenas:
+      a_sym = scope.local_arenas[name]
+      out: list[ArenaDepEntry] = []
+      for n, g, s in entries:
+        if s is a_sym and g == a_sym.arena_generation:
+          out.append(ArenaDepEntry(_SELF_OWNED_SENTINEL, 0, None))
+        else:
+          out.append(ArenaDepEntry(n, g, s))
+      return _dedup_dep_entries(out)
+    return entries
+
+  @override
+  def eval_ident(
+    self,
+    name: str,
+    *,
+    is_move: bool,
+    node: ASTNode,
+    env: dict[str, list[ArenaDepEntry]],
+    extra: Any,
+  ) -> list[ArenaDepEntry]:
+    scope: _ArenaWalkScope = extra
+    if name in scope.local_arenas:
+      return []
+    is_imp_move = is_move or bool(
+      self._checker is not None and node in self._checker.context.implicit_moves
+    )
+    return ArenaDepsMixin._collect_symbol_arena_dep_entries(
+      self._symbol_table, name, is_moved_self=is_imp_move
+    )
+
+  @override
+  def eval_member(
+    self,
+    node: MemberAccessNode,
+    env: dict[str, list[ArenaDepEntry]],
+    extra: Any,
+  ) -> list[ArenaDepEntry]:
+    scope: _ArenaWalkScope = extra
+    if (
+      isinstance(node.receiver, IdentifierNode)
+      and node.receiver.name not in env
+      and node.receiver.name not in scope.local_arenas
+    ):
+      recv_sym = self._symbol_table.lookup(node.receiver.name)
+      if (
+        isinstance(recv_sym, VariableSymbol)
+        and recv_sym.field_arena_deps is not None
+        and node.member in recv_sym.field_arena_deps
+      ):
+        return _dedup_dep_entries(
+          list(recv_sym.own_arena_entries)
+          + list(recv_sym.field_arena_deps[node.member])
+        )
+    return self.eval_expr(node.receiver, env, extra)
+
+  @override
+  def eval_struct_init(
+    self,
+    node: StructInitializerNode,
+    env: dict[str, list[ArenaDepEntry]],
+    extra: Any,
+  ) -> list[ArenaDepEntry]:
+    deps: list[ArenaDepEntry] = []
+    if node.arena_expr is not None:
+      entry = self._resolve_arena_expr(node.arena_expr, extra)
+      if entry is not None:
+        deps.append(entry)
+    for field_arg in node.fields:
+      deps.extend(self.eval_expr(field_arg.expr, env, extra))
+    return _dedup_dep_entries(deps)
+
+  @override
+  def eval_clone(
+    self, node: CloneNode, env: dict[str, list[ArenaDepEntry]], extra: Any
+  ) -> list[ArenaDepEntry]:
+    scope: _ArenaWalkScope = extra
+    if (
+      not env
+      and not scope.local_arenas
+      and self._checker is not None
+      and node in self._checker.context.clone_self_arena_deps
+    ):
+      return _dedup_dep_entries(
+        list(self._checker.context.clone_self_arena_deps[node])
+      )
+    deps = self.eval_expr(node.expr, env, extra)
+    if node.arena_expr is not None:
+      entry = self._resolve_arena_expr(node.arena_expr, scope)
+      if entry is not None:
+        deps.append(entry)
+    if node.initializer_block:
+      deps.extend(
+        ArenaDepsMixin._collect_clone_init_dep_entries(
+          self._symbol_table, node.initializer_block, self._checker
+        )
+      )
+    return _dedup_dep_entries(deps)
+
+  @override
+  def eval_lambda(
+    self, node: LambdaNode, env: dict[str, list[ArenaDepEntry]], extra: Any
+  ) -> list[ArenaDepEntry]:
+    scope: _ArenaWalkScope = extra
+    return ArenaDepsMixin._collect_lambda_capture_dep_entries(
+      self._symbol_table,
+      node,
+      local_deps=env or None,
+      local_arena_syms=scope.local_arenas or None,
+    )
+
+  def _can_transfer_call_arg(
+    self, src_expr: ASTNode, ret_type: Type | None, is_stack_ctor: bool
+  ) -> bool:
+    if self._checker is None or ret_type is None:
+      return True
+    if isinstance(src_expr, LambdaNode):
+      caps = self._checker.context.get_closure_captures(src_expr)
+      if caps is not None:
+        return ArenaDepsMixin._closure_can_transfer_to_type(
+          caps.captured_types,
+          ret_type,
+          receiver_cannot_rebind=is_stack_ctor,
+          symbol_table=self._symbol_table,
+          checker=self._checker,
+        )
+    src_t = self._checker.node_types.get(src_expr)
+    return ArenaDepsMixin.types_can_transfer_arena_ref(
+      src_t,
+      ret_type,
+      receiver_cannot_rebind=is_stack_ctor,
+      symbol_table=self._symbol_table,
+      checker=self._checker,
+    )
+
+  def _can_transfer_callee(
+    self, callee: ASTNode, ret_type: Type | None, is_stack_ctor: bool
+  ) -> bool:
+    if self._checker is None or ret_type is None:
+      return True
+    if isinstance(callee, LambdaNode):
+      caps = self._checker.context.get_closure_captures(callee)
+      if caps is not None:
+        return ArenaDepsMixin._closure_can_transfer_to_type(
+          caps.captured_types,
+          ret_type,
+          receiver_cannot_rebind=is_stack_ctor,
+          symbol_table=self._symbol_table,
+          checker=self._checker,
+        )
+    elif isinstance(callee, IdentifierNode):
+      c_sym = self._symbol_table.lookup(callee.name)
+      if (
+        isinstance(c_sym, VariableSymbol)
+        and c_sym.closure_captured_types is not None
+      ):
+        return ArenaDepsMixin._closure_can_transfer_to_type(
+          c_sym.closure_captured_types,
+          ret_type,
+          receiver_cannot_rebind=is_stack_ctor,
+          symbol_table=self._symbol_table,
+          checker=self._checker,
+        )
+    return True
+
+  @override
+  def eval_call(
+    self, node: CallNode, env: dict[str, list[ArenaDepEntry]], extra: Any
+  ) -> list[ArenaDepEntry]:
+    # Constructing a new Arena() does not depend on an enclosing arena.
+    if isinstance(node.callee, IdentifierNode) and node.callee.name == "Arena":
+      return []
+    scope: _ArenaWalkScope = extra
+    ret_type = (
+      self._checker.node_types.get(node) if self._checker is not None else None
+    )
+    call_res = (
+      self._checker.context.get_call(node)
+      if self._checker is not None
+      else None
+    )
+    is_stack_ctor = bool(
+      call_res is not None and call_res.is_struct_constructor
+    )
+    deps: list[ArenaDepLike] = []
+    if isinstance(node.callee, MemberAccessNode):
+      recv = node.callee.receiver
+      if self._can_transfer_call_arg(recv, ret_type, is_stack_ctor):
+        deps.extend(self.eval_expr(recv, env, extra))
+        deps.extend(
+          ArenaDepsMixin.collect_arena_arg_entries(
+            self._symbol_table, recv, self._checker
+          )
+        )
+      recv_root = get_lvalue_root_identifier(recv)
+      if recv_root is not None and recv_root.name in scope.local_arenas:
+        a_sym = scope.local_arenas[recv_root.name]
+        deps.append(ArenaDepEntry(a_sym.name, a_sym.arena_generation, a_sym))
+    elif self._can_transfer_callee(node.callee, ret_type, is_stack_ctor):
+      deps.extend(self.eval_expr(node.callee, env, extra))
+    for arg in node.arguments:
+      if self._can_transfer_call_arg(arg.expr, ret_type, is_stack_ctor):
+        deps.extend(self.eval_expr(arg.expr, env, extra))
+        deps.extend(
+          ArenaDepsMixin.collect_arena_arg_entries(
+            self._symbol_table, arg.expr, self._checker
+          )
+        )
+      arg_root = get_lvalue_root_identifier(arg.expr)
+      if (
+        arg_root is not None
+        and not isinstance(arg.expr, MoveNode)
+        and arg_root.name in scope.local_arenas
+      ):
+        a_sym = scope.local_arenas[arg_root.name]
+        deps.append(ArenaDepEntry(a_sym.name, a_sym.arena_generation, a_sym))
+    return _dedup_dep_entries(deps)
+
+  @override
+  def on_bind_local(
+    self,
+    name: str,
+    val: list[ArenaDepEntry],
+    init_expr: ASTNode | None,
+    *,
+    is_mutable: bool,
+    env: dict[str, list[ArenaDepEntry]],
+    extra: Any,
+  ) -> None:
+    env[name] = list(val)
+    if init_expr is not None and self._is_arena_expr(init_expr):
+      scope: _ArenaWalkScope = extra
+      synth = VariableSymbol(name, ArenaType(), is_mutable=is_mutable)
+      synth.scope_defined = scope.arm_scope
+      scope.local_arenas[name] = synth
+
+  @override
+  def on_yield(
+    self,
+    stmt: YieldNode,
+    env: dict[str, list[ArenaDepEntry]],
+    extra: Any,
+    acc: list[ArenaDepEntry],
+  ) -> list[ArenaDepEntry]:
+    if self._checker is not None:
+      recorded = self._checker.context.yield_arena_deps.get(stmt)
+      if recorded:
+        acc = self.merge(acc, recorded)
+    return super().on_yield(stmt, env, extra, acc)
+
+
+class _OwnArenaWalker(ExprDataflowWalker[list[ArenaDepEntry]]):
+  """Collects backing host arena entries for an object itself (not elements)."""
+
+  def __init__(
+    self, symbol_table: SymbolTable, checker: _Checker | None
+  ) -> None:
+    self._symbol_table = symbol_table
+    self._checker = checker
+
+  @override
+  def empty(self) -> list[ArenaDepEntry]:
+    return []
+
+  @override
+  def merge(
+    self, acc: list[ArenaDepEntry], other: list[ArenaDepEntry]
+  ) -> list[ArenaDepEntry]:
+    if not other:
+      return acc
+    return _dedup_dep_entries(acc + other)
+
+  @override
+  def eval_struct_init(
+    self,
+    node: StructInitializerNode,
+    env: dict[str, list[ArenaDepEntry]],
+    extra: Any,
+  ) -> list[ArenaDepEntry]:
+    if node.arena_expr:
+      resolved = ArenaDepsMixin._resolve_arena_target(
+        self._symbol_table, node.arena_expr
+      )
+      if resolved:
+        return [ArenaDepEntry(resolved[0], resolved[2], resolved[1])]
+    return []
+
+  @override
+  def eval_clone(
+    self, node: CloneNode, env: dict[str, list[ArenaDepEntry]], extra: Any
+  ) -> list[ArenaDepEntry]:
+    if node.arena_expr:
+      resolved = ArenaDepsMixin._resolve_arena_target(
+        self._symbol_table, node.arena_expr
+      )
+      if resolved:
+        return [ArenaDepEntry(resolved[0], resolved[2], resolved[1])]
+    return self.eval_expr(node.expr, env, extra)
+
+  @override
+  def eval_call(
+    self, node: CallNode, env: dict[str, list[ArenaDepEntry]], extra: Any
+  ) -> list[ArenaDepEntry]:
+    if isinstance(node.callee, IdentifierNode) and node.callee.name == "Arena":
+      return []
+    if self._checker is not None:
+      expr_type = self._checker.node_types.get(node)
+      if ArenaDepsMixin._is_proto_type(expr_type):
+        return ArenaDepsMixin.collect_arena_dep_entries(
+          self._symbol_table, node, self._checker
+        )
+    return []
+
+  @override
+  def eval_ident(
+    self,
+    name: str,
+    *,
+    is_move: bool,
+    node: ASTNode,
+    env: dict[str, list[ArenaDepEntry]],
+    extra: Any,
+  ) -> list[ArenaDepEntry]:
+    sym = self._symbol_table.lookup(name)
+    if isinstance(sym, VariableSymbol):
+      if sym.own_arena_entries:
+        return list(sym.own_arena_entries)
+      if ArenaDepsMixin._is_proto_type(sym.symbol_type):
+        return ArenaDepsMixin.get_symbol_dep_entries(sym)
+    return []
+
+  @override
+  def eval_member(
+    self,
+    node: MemberAccessNode,
+    env: dict[str, list[ArenaDepEntry]],
+    extra: Any,
+  ) -> list[ArenaDepEntry]:
+    if self._checker is not None and ArenaDepsMixin._is_proto_type(
+      self._checker.node_types.get(node)
+    ):
+      return ArenaDepsMixin.collect_arena_dep_entries(
+        self._symbol_table, node, self._checker
+      )
+    return []
+
+  @override
+  def eval_index(
+    self, node: IndexExprNode, env: dict[str, list[ArenaDepEntry]], extra: Any
+  ) -> list[ArenaDepEntry]:
+    if self._checker is not None and ArenaDepsMixin._is_proto_type(
+      self._checker.node_types.get(node)
+    ):
+      return ArenaDepsMixin.collect_arena_dep_entries(
+        self._symbol_table, node, self._checker
+      )
+    return []
+
+  @override
+  def eval_unary(
+    self,
+    node: UnaryOpNode | CastExprNode | CopyNode,
+    env: dict[str, list[ArenaDepEntry]],
+    extra: Any,
+  ) -> list[ArenaDepEntry]:
+    # Explicit `copy` allocates an independent stack value, never hosted inside
+    # the source object's arena.
+    if isinstance(node, CopyNode):
+      return []
+    return self.eval_expr(node.expr, env, extra)
+
+  @override
+  def eval_array_lit(
+    self,
+    node: ArrayLiteralNode,
+    env: dict[str, list[ArenaDepEntry]],
+    extra: Any,
+  ) -> list[ArenaDepEntry]:
+    return []
+
+  @override
+  def eval_map_lit(
+    self, node: MapLiteralNode, env: dict[str, list[ArenaDepEntry]], extra: Any
+  ) -> list[ArenaDepEntry]:
+    return []
 
 
 class ArenaDepsMixin(ArenaTypesMixin):
@@ -264,320 +758,17 @@ class ArenaDepsMixin(ArenaTypesMixin):
     preserving arm-local bindings, arm-local arenas, and `while`/`for`/`guard`
     yields.
     """
-    deps: list[ArenaDepEntry] = []
-    # Reuse yield-site arena deps recorded during Pass 4 so nested control flow
-    # inside match arms does not lose arena provenance after scope exit.
-    recorded_yields: dict[ASTNode, list[ArenaDepEntry]] = (
-      checker.context.yield_arena_deps if checker is not None else {}
-    )
-
-    def _is_arena_expr(expr: Any) -> bool:
-      if (
-        isinstance(expr, CallNode)
-        and isinstance(expr.callee, IdentifierNode)
-        and expr.callee.name == "Arena"
-      ):
-        return True
-      if checker is not None:
-        expr_t = checker.node_types.get(expr)
-        if expr_t is not None and ArenaDepsMixin.type_owns_arena(
-          expr_t, symbol_table
-        ):
-          return True
-      return False
-
-    def _resolve_expr_deps(
-      expr: Any,
-      local_deps: LocalArenaDeps,
-      local_arenas: LocalArenaMap,
-    ) -> list[ArenaDepEntry]:
-      if expr is None:
-        return []
-      if isinstance(expr, (IdentifierNode, MoveNode)):
-        if expr.name in local_deps:
-          entries = list(local_deps[expr.name])
-          # Moving a local arena-owning struct converts dependencies on its own
-          # current-generation arena into `_SELF_OWNED_SENTINEL` because the
-          # arena moves together with the struct rather than dangling.
-          if isinstance(expr, MoveNode) and expr.name in local_arenas:
-            a_sym = local_arenas[expr.name]
-            out: list[ArenaDepEntry] = []
-            for n, g, s in entries:
-              if s is a_sym and g == a_sym.arena_generation:
-                out.append(ArenaDepEntry(_SELF_OWNED_SENTINEL, 0, None))
-              else:
-                out.append(ArenaDepEntry(n, g, s))
-            return _dedup_dep_entries(out)
-          return entries
-        if expr.name in local_arenas:
-          return []
-        return ArenaDepsMixin.collect_arena_dep_entries(
-          symbol_table, expr, checker
-        )
-      if isinstance(expr, StructInitializerNode):
-        res: list[ArenaDepEntry] = []
-        if expr.arena_expr is not None:
-          root = ArenaDepsMixin.get_root_identifier(expr.arena_expr)
-          if root is not None and root.name in local_arenas:
-            a_sym = local_arenas[root.name]
-            res.append(ArenaDepEntry(a_sym.name, a_sym.arena_generation, a_sym))
-          else:
-            # `_resolve_arena_target` returns `(name, sym, gen)`; construct an
-            # `ArenaDepEntry` explicitly so field order cannot be swapped.
-            resolved = ArenaDepsMixin._resolve_arena_target(
-              symbol_table, expr.arena_expr
-            )
-            if resolved is not None:
-              res.append(ArenaDepEntry(resolved[0], resolved[2], resolved[1]))
-        for arg in expr.fields:
-          res.extend(_resolve_expr_deps(arg.expr, local_deps, local_arenas))
-        return _dedup_dep_entries(res)
-      if isinstance(expr, CloneNode):
-        res = _resolve_expr_deps(expr.expr, local_deps, local_arenas)
-        if expr.arena_expr is not None:
-          root = ArenaDepsMixin.get_root_identifier(expr.arena_expr)
-          if root is not None and root.name in local_arenas:
-            a_sym = local_arenas[root.name]
-            res.append(ArenaDepEntry(a_sym.name, a_sym.arena_generation, a_sym))
-          else:
-            resolved = ArenaDepsMixin._resolve_arena_target(
-              symbol_table, expr.arena_expr
-            )
-            if resolved is not None:
-              res.append(ArenaDepEntry(resolved[0], resolved[2], resolved[1]))
-        if expr.initializer_block:
-          res.extend(
-            ArenaDepsMixin._collect_clone_init_dep_entries(
-              symbol_table, expr.initializer_block, checker
-            )
-          )
-        return _dedup_dep_entries(res)
-      if isinstance(expr, LambdaNode):
-        return ArenaDepsMixin._collect_lambda_capture_dep_entries(
-          symbol_table,
-          expr,
-          local_deps=local_deps,
-          local_arena_syms=local_arenas,
-        )
-      if isinstance(expr, MemberAccessNode):
-        return _resolve_expr_deps(expr.receiver, local_deps, local_arenas)
-      if isinstance(expr, IndexExprNode):
-        return _resolve_expr_deps(expr.array, local_deps, local_arenas)
-      if isinstance(expr, ArrayLiteralNode):
-        res = []
-        for elem in expr.elements:
-          res.extend(_resolve_expr_deps(elem, local_deps, local_arenas))
-        return _dedup_dep_entries(res)
-      if isinstance(expr, MapLiteralNode):
-        res = []
-        for entry in expr.entries:
-          res.extend(_resolve_expr_deps(entry.key, local_deps, local_arenas))
-          res.extend(_resolve_expr_deps(entry.value, local_deps, local_arenas))
-        return _dedup_dep_entries(res)
-      if isinstance(expr, TernaryExprNode):
-        return _dedup_dep_entries(
-          _resolve_expr_deps(expr.true_expr, local_deps, local_arenas)
-          + _resolve_expr_deps(expr.false_expr, local_deps, local_arenas)
-        )
-      if isinstance(expr, BinaryOpNode):
-        if expr.op == "??":
-          return _dedup_dep_entries(
-            _resolve_expr_deps(expr.left, local_deps, local_arenas)
-            + _resolve_expr_deps(expr.right, local_deps, local_arenas)
-          )
-        return []
-      if isinstance(expr, (CopyNode, UnaryOpNode, CastExprNode)):
-        return _resolve_expr_deps(expr.expr, local_deps, local_arenas)
-      if isinstance(expr, MatchExprNode):
-        return ArenaDepsMixin._collect_match_arena_dep_entries(
-          symbol_table,
-          expr,
-          checker,
-          outer_local_deps=local_deps,
-          outer_local_arenas=local_arenas,
-        )
-      if isinstance(expr, CallNode):
-        if (
-          isinstance(expr.callee, IdentifierNode)
-          and expr.callee.name == "Arena"
-        ):
-          return []
-        res = ArenaDepsMixin.collect_arena_dep_entries(
-          symbol_table, expr, checker
-        )
-        if isinstance(expr.callee, MemberAccessNode):
-          res.extend(
-            _resolve_expr_deps(expr.callee.receiver, local_deps, local_arenas)
-          )
-          recv_root = ArenaDepsMixin.get_root_identifier(expr.callee.receiver)
-          if recv_root is not None and recv_root.name in local_arenas:
-            a_sym = local_arenas[recv_root.name]
-            res.append(ArenaDepEntry(a_sym.name, a_sym.arena_generation, a_sym))
-        else:
-          res.extend(_resolve_expr_deps(expr.callee, local_deps, local_arenas))
-        for arg in expr.arguments:
-          res.extend(_resolve_expr_deps(arg.expr, local_deps, local_arenas))
-          arg_root = ArenaDepsMixin.get_root_identifier(arg.expr)
-          if (
-            arg_root is not None
-            and not isinstance(arg.expr, MoveNode)
-            and arg_root.name in local_arenas
-          ):
-            a_sym = local_arenas[arg_root.name]
-            res.append(ArenaDepEntry(a_sym.name, a_sym.arena_generation, a_sym))
-        return _dedup_dep_entries(res)
-      return ArenaDepsMixin.collect_arena_dep_entries(
-        symbol_table, expr, checker
-      )
-
-    def walk_stmt(
-      stmt: Any,
-      local_deps: dict[str, list[ArenaDepEntry]],
-      local_arenas: dict[str, VariableSymbol],
-      arm_scope: Scope,
-    ) -> None:
-      if stmt is None:
-        return
-      if isinstance(stmt, BlockNode):
-        block_deps = {k: list(v) for k, v in local_deps.items()}
-        block_arenas = dict(local_arenas)
-        child_scope = Scope(parent=arm_scope)
-        for s in stmt.statements:
-          walk_stmt(s, block_deps, block_arenas, child_scope)
-        return
-      if isinstance(stmt, VarDeclNode):
-        for i, name in enumerate(stmt.names):
-          init_expr = (
-            stmt.exprs[0]
-            if len(stmt.exprs) == 1
-            else (stmt.exprs[i] if i < len(stmt.exprs) else None)
-          )
-          if init_expr is not None:
-            local_deps[name] = _resolve_expr_deps(
-              init_expr, local_deps, local_arenas
-            )
-            if _is_arena_expr(init_expr):
-              synth = VariableSymbol(name, ArenaType(), is_mutable=True)
-              synth.scope_defined = arm_scope
-              local_arenas[name] = synth
-          else:
-            local_deps[name] = []
-        return
-      if isinstance(stmt, AssignmentNode):
-        for i, target in enumerate(stmt.targets):
-          rhs = (
-            stmt.exprs[0]
-            if len(stmt.exprs) == 1
-            else (stmt.exprs[i] if i < len(stmt.exprs) else None)
-          )
-          if rhs is None:
-            continue
-          rhs_deps = _resolve_expr_deps(rhs, local_deps, local_arenas)
-          if isinstance(target, IdentifierNode):
-            if target.name in local_deps:
-              local_deps[target.name] = rhs_deps
-          else:
-            t_root = ArenaDepsMixin.get_root_identifier(target)
-            if t_root is not None and t_root.name in local_deps:
-              local_deps[t_root.name] = _dedup_dep_entries(
-                local_deps[t_root.name] + rhs_deps
-              )
-        return
-      if isinstance(stmt, ExprStmtNode):
-        if isinstance(stmt.expr, CallNode) and isinstance(
-          stmt.expr.callee, MemberAccessNode
-        ):
-          r_root = ArenaDepsMixin.get_root_identifier(stmt.expr.callee.receiver)
-          if r_root is not None and r_root.name in local_deps:
-            added: list[ArenaDepLike] = []
-            for arg in stmt.expr.arguments:
-              added.extend(
-                _resolve_expr_deps(arg.expr, local_deps, local_arenas)
-              )
-            if added:
-              local_deps[r_root.name] = _dedup_dep_entries(
-                local_deps[r_root.name] + added
-              )
-        return
-      if isinstance(stmt, IfNode):
-        then_deps = {k: list(v) for k, v in local_deps.items()}
-        then_arenas = dict(local_arenas)
-        then_scope = Scope(parent=arm_scope)
-        for b in stmt.bindings:
-          b_deps = _resolve_expr_deps(b.expr, then_deps, then_arenas)
-          for n in b.let_names or [b.let_name]:
-            then_deps[n] = list(b_deps)
-            if _is_arena_expr(b.expr):
-              synth = VariableSymbol(n, ArenaType(), is_mutable=b.is_mutable)
-              synth.scope_defined = then_scope
-              then_arenas[n] = synth
-        walk_stmt(stmt.then_block, then_deps, then_arenas, then_scope)
-        walk_stmt(stmt.else_block, local_deps, local_arenas, arm_scope)
-        return
-      if isinstance(stmt, GuardStmtNode):
-        else_deps = {k: list(v) for k, v in local_deps.items()}
-        else_arenas = dict(local_arenas)
-        for c in stmt.clauses:
-          if c.binding is not None:
-            b = c.binding
-            b_deps = _resolve_expr_deps(b.expr, local_deps, local_arenas)
-            for n in b.let_names or [b.let_name]:
-              local_deps[n] = list(b_deps)
-              if _is_arena_expr(b.expr):
-                synth = VariableSymbol(n, ArenaType(), is_mutable=b.is_mutable)
-                synth.scope_defined = arm_scope
-                local_arenas[n] = synth
-        walk_stmt(
-          stmt.else_block, else_deps, else_arenas, Scope(parent=arm_scope)
-        )
-        return
-      if isinstance(stmt, WhileNode):
-        walk_stmt(stmt.block, local_deps, local_arenas, Scope(parent=arm_scope))
-        return
-      if isinstance(stmt, ForNode):
-        loop_deps = {k: list(v) for k, v in local_deps.items()}
-        loop_arenas = dict(local_arenas)
-        iter_deps = _resolve_expr_deps(stmt.iterable, local_deps, local_arenas)
-        if stmt.key_var:
-          loop_deps[stmt.key_var] = list(iter_deps)
-        if stmt.val_var:
-          loop_deps[stmt.val_var] = list(iter_deps)
-        walk_stmt(stmt.block, loop_deps, loop_arenas, Scope(parent=arm_scope))
-        return
-      if isinstance(stmt, MatchExprNode):
-        deps.extend(
-          ArenaDepsMixin._collect_match_arena_dep_entries(
-            symbol_table,
-            stmt,
-            checker,
-            outer_local_deps=local_deps,
-            outer_local_arenas=local_arenas,
-          )
-        )
-        return
-      if isinstance(stmt, YieldNode):
-        if stmt in recorded_yields:
-          deps.extend(recorded_yields[stmt])
-        for yexpr in stmt.expressions:
-          deps.extend(_resolve_expr_deps(yexpr, local_deps, local_arenas))
-
-    base_deps = (
+    walker = _ArenaDepWalker(symbol_table, checker)
+    init_env = (
       {k: list(v) for k, v in outer_local_deps.items()}
       if outer_local_deps
       else {}
     )
-    base_arenas = dict(outer_local_arenas) if outer_local_arenas else {}
-    for case in node.cases:
-      if isinstance(case.body, BlockNode):
-        walk_stmt(
-          case.body,
-          {k: list(v) for k, v in base_deps.items()},
-          dict(base_arenas),
-          Scope(parent=symbol_table.current_scope),
-        )
-      else:
-        deps.extend(_resolve_expr_deps(case.body, base_deps, base_arenas))
-    return _dedup_dep_entries(deps)
+    init_scope = _ArenaWalkScope(
+      local_arenas=dict(outer_local_arenas) if outer_local_arenas else {},
+      arm_scope=Scope(parent=symbol_table.current_scope),
+    )
+    return _dedup_dep_entries(walker.eval_expr(node, init_env, init_scope))
 
   @staticmethod
   def _collect_clone_init_dep_entries(
@@ -665,255 +856,12 @@ class ArenaDepsMixin(ArenaTypesMixin):
     """Collects `(arena_name, gen, arena_sym)` dependencies of *node*."""
     if node is None:
       return []
-
-    # Value types that cannot transitively hold arena-allocated `proto` refs
-    # can never carry an arena dependency out of scope.
-    if checker is not None and not isinstance(
-      node, (StructInitializerNode, CloneNode, LambdaNode)
-    ):
-      expr_type = checker.node_types.get(node)
-      if expr_type is not None and not ArenaDepsMixin.type_can_hold_arena_ref(
-        expr_type
-      ):
-        return []
-
-    deps: list[ArenaDepLike] = []
-
-    if isinstance(node, StructInitializerNode):
-      if node.arena_expr:
-        resolved = ArenaDepsMixin._resolve_arena_target(
-          symbol_table, node.arena_expr
-        )
-        if resolved:
-          deps.append((resolved[0], resolved[2], resolved[1]))
-      for arg in node.fields:
-        deps.extend(
-          ArenaDepsMixin.collect_arena_dep_entries(
-            symbol_table, arg.expr, checker
-          )
-        )
-      return _dedup_dep_entries(deps)
-
-    if isinstance(node, CallNode):
-      # Constructing a new Arena() does not depend on an enclosing arena.
-      if (
-        isinstance(node.callee, IdentifierNode) and node.callee.name == "Arena"
-      ):
-        return []
-
-      ret_type = checker.node_types.get(node) if checker is not None else None
-      call_res = checker.context.get_call(node) if checker is not None else None
-      is_stack_ctor = bool(
-        call_res is not None and call_res.is_struct_constructor
-      )
-
-      def _can_transfer(src_expr: ASTNode) -> bool:
-        if checker is None or ret_type is None:
-          return True
-        if isinstance(src_expr, LambdaNode):
-          caps = checker.context.get_closure_captures(src_expr)
-          if caps is not None:
-            return ArenaDepsMixin._closure_can_transfer_to_type(
-              caps.captured_types,
-              ret_type,
-              receiver_cannot_rebind=is_stack_ctor,
-              symbol_table=symbol_table,
-              checker=checker,
-            )
-        src_t = checker.node_types.get(src_expr)
-        return ArenaDepsMixin.types_can_transfer_arena_ref(
-          src_t,
-          ret_type,
-          receiver_cannot_rebind=is_stack_ctor,
-          symbol_table=symbol_table,
-          checker=checker,
-        )
-
-      if isinstance(node.callee, MemberAccessNode):
-        if _can_transfer(node.callee.receiver):
-          deps.extend(
-            ArenaDepsMixin.collect_arena_dep_entries(
-              symbol_table, node.callee.receiver, checker
-            )
-          )
-          deps.extend(
-            ArenaDepsMixin.collect_arena_arg_entries(
-              symbol_table, node.callee.receiver, checker
-            )
-          )
-      else:
-        collect_callee = True
-        if checker is not None and ret_type is not None:
-          if isinstance(node.callee, LambdaNode):
-            caps = checker.context.get_closure_captures(node.callee)
-            if caps is not None:
-              collect_callee = ArenaDepsMixin._closure_can_transfer_to_type(
-                caps.captured_types,
-                ret_type,
-                receiver_cannot_rebind=is_stack_ctor,
-                symbol_table=symbol_table,
-                checker=checker,
-              )
-          elif isinstance(node.callee, IdentifierNode):
-            c_sym = symbol_table.lookup(node.callee.name)
-            if (
-              isinstance(c_sym, VariableSymbol)
-              and c_sym.closure_captured_types is not None
-            ):
-              collect_callee = ArenaDepsMixin._closure_can_transfer_to_type(
-                c_sym.closure_captured_types,
-                ret_type,
-                receiver_cannot_rebind=is_stack_ctor,
-                symbol_table=symbol_table,
-                checker=checker,
-              )
-        if collect_callee:
-          deps.extend(
-            ArenaDepsMixin.collect_arena_dep_entries(
-              symbol_table, node.callee, checker
-            )
-          )
-      for arg in node.arguments:
-        if _can_transfer(arg.expr):
-          deps.extend(
-            ArenaDepsMixin.collect_arena_dep_entries(
-              symbol_table, arg.expr, checker
-            )
-          )
-          deps.extend(
-            ArenaDepsMixin.collect_arena_arg_entries(
-              symbol_table, arg.expr, checker
-            )
-          )
-      return _dedup_dep_entries(deps)
-
-    if isinstance(node, CloneNode):
-      if checker is not None and node in checker.context.clone_self_arena_deps:
-        return _dedup_dep_entries(
-          list(checker.context.clone_self_arena_deps[node])
-        )
-      deps.extend(
-        ArenaDepsMixin.collect_arena_dep_entries(
-          symbol_table, node.expr, checker
-        )
-      )
-      if node.arena_expr:
-        resolved = ArenaDepsMixin._resolve_arena_target(
-          symbol_table, node.arena_expr
-        )
-        if resolved:
-          deps.append((resolved[0], resolved[2], resolved[1]))
-      if node.initializer_block:
-        deps.extend(
-          ArenaDepsMixin._collect_clone_init_dep_entries(
-            symbol_table, node.initializer_block, checker
-          )
-        )
-      return _dedup_dep_entries(deps)
-
-    if isinstance(node, CopyNode):
-      return ArenaDepsMixin.collect_arena_dep_entries(
-        symbol_table, node.expr, checker
-      )
-
-    if isinstance(node, MoveNode):
-      return ArenaDepsMixin._collect_symbol_arena_dep_entries(
-        symbol_table, node.name, is_moved_self=True
-      )
-
-    if isinstance(node, IdentifierNode):
-      is_imp_move = bool(
-        checker is not None and node in checker.context.implicit_moves
-      )
-      return ArenaDepsMixin._collect_symbol_arena_dep_entries(
-        symbol_table, node.name, is_moved_self=is_imp_move
-      )
-
-    if isinstance(node, MemberAccessNode):
-      if isinstance(node.receiver, IdentifierNode):
-        recv_sym = symbol_table.lookup(node.receiver.name)
-        if (
-          isinstance(recv_sym, VariableSymbol)
-          and recv_sym.field_arena_deps is not None
-          and node.member in recv_sym.field_arena_deps
-        ):
-          return _dedup_dep_entries(
-            list(recv_sym.own_arena_entries)
-            + list(recv_sym.field_arena_deps[node.member])
-          )
-      return ArenaDepsMixin.collect_arena_dep_entries(
-        symbol_table, node.receiver, checker
-      )
-
-    if isinstance(node, IndexExprNode):
-      return ArenaDepsMixin.collect_arena_dep_entries(
-        symbol_table, node.array, checker
-      )
-
-    if isinstance(node, ArrayLiteralNode):
-      for elem in node.elements:
-        deps.extend(
-          ArenaDepsMixin.collect_arena_dep_entries(symbol_table, elem, checker)
-        )
-      return _dedup_dep_entries(deps)
-
-    if isinstance(node, MapLiteralNode):
-      for entry in node.entries:
-        deps.extend(
-          ArenaDepsMixin.collect_arena_dep_entries(
-            symbol_table, entry.key, checker
-          )
-        )
-        deps.extend(
-          ArenaDepsMixin.collect_arena_dep_entries(
-            symbol_table, entry.value, checker
-          )
-        )
-      return _dedup_dep_entries(deps)
-
-    if isinstance(node, TernaryExprNode):
-      deps.extend(
-        ArenaDepsMixin.collect_arena_dep_entries(
-          symbol_table, node.true_expr, checker
-        )
-      )
-      deps.extend(
-        ArenaDepsMixin.collect_arena_dep_entries(
-          symbol_table, node.false_expr, checker
-        )
-      )
-      return _dedup_dep_entries(deps)
-
-    if isinstance(node, BinaryOpNode):
-      if node.op == "??":
-        deps.extend(
-          ArenaDepsMixin.collect_arena_dep_entries(
-            symbol_table, node.left, checker
-          )
-        )
-        deps.extend(
-          ArenaDepsMixin.collect_arena_dep_entries(
-            symbol_table, node.right, checker
-          )
-        )
-      return _dedup_dep_entries(deps)
-
-    if isinstance(node, (UnaryOpNode, CastExprNode)):
-      return ArenaDepsMixin.collect_arena_dep_entries(
-        symbol_table, node.expr, checker
-      )
-
-    if isinstance(node, MatchExprNode):
-      return ArenaDepsMixin._collect_match_arena_dep_entries(
-        symbol_table, node, checker
-      )
-
-    if isinstance(node, LambdaNode):
-      return ArenaDepsMixin._collect_lambda_capture_dep_entries(
-        symbol_table, node
-      )
-
-    return []
+    scope = _ArenaWalkScope(
+      local_arenas={}, arm_scope=Scope(parent=symbol_table.current_scope)
+    )
+    return _dedup_dep_entries(
+      _ArenaDepWalker(symbol_table, checker).eval_expr(node, {}, scope)
+    )
 
   @staticmethod
   def _is_proto_type(type_obj: Type | None) -> bool:
@@ -932,89 +880,9 @@ class ArenaDepsMixin(ArenaTypesMixin):
     """
     if node is None:
       return []
-
-    if isinstance(node, StructInitializerNode):
-      if node.arena_expr:
-        resolved = ArenaDepsMixin._resolve_arena_target(
-          symbol_table, node.arena_expr
-        )
-        if resolved:
-          return [ArenaDepEntry(resolved[0], resolved[2], resolved[1])]
-      return []
-
-    if isinstance(node, CloneNode):
-      if node.arena_expr:
-        resolved = ArenaDepsMixin._resolve_arena_target(
-          symbol_table, node.arena_expr
-        )
-        if resolved:
-          return [ArenaDepEntry(resolved[0], resolved[2], resolved[1])]
-      return ArenaDepsMixin.collect_own_arena_entries(
-        symbol_table, node.expr, checker
-      )
-
-    if isinstance(node, CallNode):
-      if (
-        isinstance(node.callee, IdentifierNode) and node.callee.name == "Arena"
-      ):
-        return []
-      if checker is not None:
-        expr_type = checker.node_types.get(node)
-        if ArenaDepsMixin._is_proto_type(expr_type):
-          return ArenaDepsMixin.collect_arena_dep_entries(
-            symbol_table, node, checker
-          )
-      return []
-
-    if isinstance(node, (IdentifierNode, MoveNode)):
-      sym = symbol_table.lookup(node.name)
-      if isinstance(sym, VariableSymbol):
-        if sym.own_arena_entries:
-          return list(sym.own_arena_entries)
-        if ArenaDepsMixin._is_proto_type(sym.symbol_type):
-          return ArenaDepsMixin.get_symbol_dep_entries(sym)
-      return []
-
-    if isinstance(node, (MemberAccessNode, IndexExprNode)):
-      if checker is not None:
-        expr_type = checker.node_types.get(node)
-        if ArenaDepsMixin._is_proto_type(expr_type):
-          return ArenaDepsMixin.collect_arena_dep_entries(
-            symbol_table, node, checker
-          )
-      return []
-
-    if isinstance(node, CopyNode):
-      # Explicit `copy` allocates an independent stack value, never hosted
-      # inside the source object's arena.
-      return []
-
-    if isinstance(node, TernaryExprNode):
-      return _dedup_dep_entries(
-        ArenaDepsMixin.collect_own_arena_entries(
-          symbol_table, node.true_expr, checker
-        )
-        + ArenaDepsMixin.collect_own_arena_entries(
-          symbol_table, node.false_expr, checker
-        )
-      )
-
-    if isinstance(node, BinaryOpNode) and node.op == "??":
-      return _dedup_dep_entries(
-        ArenaDepsMixin.collect_own_arena_entries(
-          symbol_table, node.left, checker
-        )
-        + ArenaDepsMixin.collect_own_arena_entries(
-          symbol_table, node.right, checker
-        )
-      )
-
-    if isinstance(node, (UnaryOpNode, CastExprNode)):
-      return ArenaDepsMixin.collect_own_arena_entries(
-        symbol_table, node.expr, checker
-      )
-
-    return []
+    return _dedup_dep_entries(
+      _OwnArenaWalker(symbol_table, checker).eval_expr(node)
+    )
 
   @staticmethod
   def collect_arena_deps(

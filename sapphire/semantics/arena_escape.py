@@ -7,36 +7,26 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import fields as dataclass_fields
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, override
 
 from sapphire.parser.ast import (
-  ArrayLiteralNode,
-  AssignmentNode,
   ASTNode,
   BinaryOpNode,
   BlockNode,
   CallNode,
-  CastExprNode,
   CloneNode,
-  CopyNode,
   ExprStmtNode,
   ForNode,
   GuardStmtNode,
   IdentifierNode,
   IfNode,
-  IndexExprNode,
   LambdaNode,
-  MapLiteralNode,
-  MatchExprNode,
   MemberAccessNode,
   MoveNode,
   ReturnNode,
   StructInitializerNode,
   TernaryExprNode,
-  UnaryOpNode,
   VarDeclNode,
-  WhileNode,
-  YieldNode,
 )
 from sapphire.semantics.symbol_table import (
   ArenaDepEntry,
@@ -54,6 +44,115 @@ from sapphire.semantics.arena_types import (
   _SELF_OWNED_SENTINEL,
   _dedup_dep_entries,
 )
+from sapphire.semantics.expr_dataflow_walker import (
+  ExprDataflowWalker,
+  get_lvalue_root_identifier,
+)
+
+
+class _ParamArenaRefWalker(ExprDataflowWalker[bool]):
+  """Dataflow walker determining if an expr carries a parameter arena ref."""
+
+  def __init__(
+    self,
+    symbol_table: SymbolTable,
+    checker: TypeCheckerProtocol | None,
+  ) -> None:
+    self._symbol_table = symbol_table
+    self._checker = checker
+
+  @override
+  def empty(self) -> bool:
+    return False
+
+  @override
+  def merge(self, acc: bool, other: bool) -> bool:
+    return acc or other
+
+  @override
+  def pre_eval(
+    self, node: ASTNode, env: dict[str, bool], extra: Any
+  ) -> tuple[bool, bool] | None:
+    # Short-circuit on inferred type except for struct/clone/lambda literals,
+    # whose outer type can be a plain value or closure while still embedding a
+    # parameter-tainted arena reference inside fields or captures.
+    if self._checker is not None and not isinstance(
+      node, (StructInitializerNode, CloneNode, LambdaNode)
+    ):
+      expr_type = self._checker.node_types.get(node)
+      if expr_type is not None and not ArenaEscapeMixin.type_can_hold_arena_ref(
+        expr_type
+      ):
+        return (True, False)
+    return None
+
+  @override
+  def eval_ident(
+    self,
+    name: str,
+    *,
+    is_move: bool,
+    node: ASTNode,
+    env: dict[str, bool],
+    extra: Any,
+  ) -> bool:
+    sym = self._symbol_table.lookup(name)
+    if isinstance(sym, VariableSymbol):
+      if sym.has_param_arena_ref:
+        return True
+      if sym.is_parameter and ArenaEscapeMixin.type_can_hold_arena_ref(
+        sym.symbol_type, is_box_check=True
+      ):
+        return True
+    return False
+
+  @override
+  def eval_lambda(
+    self, node: LambdaNode, env: dict[str, bool], extra: Any
+  ) -> bool:
+    tainted = {k for k, v in env.items() if v}
+    return ArenaEscapeMixin._lambda_may_carry_param_arena_ref(
+      self._symbol_table,
+      node,
+      self._checker,
+      local_tainted=tainted or None,
+    )
+
+  @override
+  def eval_call(
+    self, node: CallNode, env: dict[str, bool], extra: Any
+  ) -> bool:
+    if isinstance(node.callee, IdentifierNode) and node.callee.name == "Arena":
+      return False
+    if isinstance(node.callee, MemberAccessNode):
+      if self.eval_expr(node.callee.receiver, env, extra):
+        return True
+    elif self.eval_expr(node.callee, env, extra):
+      return True
+    return any(self.eval_expr(arg.expr, env, extra) for arg in node.arguments)
+
+  @override
+  def on_assign(
+    self, target: ASTNode, rhs_val: bool, env: dict[str, bool], extra: Any
+  ) -> None:
+    root = get_lvalue_root_identifier(target)
+    if root is not None:
+      if rhs_val:
+        env[root.name] = True
+      elif isinstance(target, IdentifierNode):
+        env[root.name] = False
+
+  @override
+  def on_return(
+    self, stmt: ReturnNode, env: dict[str, bool], extra: Any, acc: bool
+  ) -> bool:
+    return acc or any(self.eval_expr(e, env, extra) for e in stmt.expressions)
+
+  @override
+  def on_expr_stmt(
+    self, stmt: ExprStmtNode, env: dict[str, bool], extra: Any, acc: bool
+  ) -> bool:
+    return acc or self.eval_expr(stmt.expr, env, extra)
 
 
 class ArenaEscapeMixin(ArenaHelpersMixin):
@@ -202,244 +301,9 @@ class ArenaEscapeMixin(ArenaHelpersMixin):
     """
     if node is None:
       return False
-
-    # Short-circuit on inferred type except for struct/clone/lambda literals,
-    # whose outer type can be a plain value or closure while still embedding a
-    # parameter-tainted arena reference inside fields or captures.
-    if checker is not None and not isinstance(
-      node, (StructInitializerNode, CloneNode, LambdaNode)
-    ):
-      expr_type = checker.node_types.get(node)
-      if expr_type is not None and not ArenaEscapeMixin.type_can_hold_arena_ref(
-        expr_type
-      ):
-        return False
-
-    if isinstance(node, LambdaNode):
-      return ArenaEscapeMixin._lambda_may_carry_param_arena_ref(
-        symbol_table, node, checker, local_tainted=_local_tainted
-      )
-
-    if isinstance(node, (IdentifierNode, MoveNode)):
-      if _local_tainted is not None and node.name in _local_tainted:
-        return True
-      sym = symbol_table.lookup(node.name)
-      if isinstance(sym, VariableSymbol):
-        if sym.has_param_arena_ref:
-          return True
-        if sym.is_parameter and ArenaEscapeMixin.type_can_hold_arena_ref(
-          sym.symbol_type, is_box_check=True
-        ):
-          return True
-      return False
-
-    if isinstance(node, StructInitializerNode):
-      return any(
-        ArenaEscapeMixin._expr_may_carry_param_arena_ref(
-          symbol_table, arg.expr, checker, _local_tainted=_local_tainted
-        )
-        for arg in node.fields
-      )
-
-    if isinstance(node, CallNode):
-      if (
-        isinstance(node.callee, IdentifierNode) and node.callee.name == "Arena"
-      ):
-        return False
-      if isinstance(node.callee, MemberAccessNode):
-        if ArenaEscapeMixin._expr_may_carry_param_arena_ref(
-          symbol_table,
-          node.callee.receiver,
-          checker,
-          _local_tainted=_local_tainted,
-        ):
-          return True
-      elif ArenaEscapeMixin._expr_may_carry_param_arena_ref(
-        symbol_table, node.callee, checker, _local_tainted=_local_tainted
-      ):
-        return True
-      return any(
-        ArenaEscapeMixin._expr_may_carry_param_arena_ref(
-          symbol_table, arg.expr, checker, _local_tainted=_local_tainted
-        )
-        for arg in node.arguments
-      )
-
-    if isinstance(node, (CloneNode, CopyNode)):
-      return ArenaEscapeMixin._expr_may_carry_param_arena_ref(
-        symbol_table, node.expr, checker, _local_tainted=_local_tainted
-      )
-
-    if isinstance(node, MemberAccessNode):
-      return ArenaEscapeMixin._expr_may_carry_param_arena_ref(
-        symbol_table, node.receiver, checker, _local_tainted=_local_tainted
-      )
-
-    if isinstance(node, IndexExprNode):
-      return ArenaEscapeMixin._expr_may_carry_param_arena_ref(
-        symbol_table, node.array, checker, _local_tainted=_local_tainted
-      )
-
-    if isinstance(node, ArrayLiteralNode):
-      return any(
-        ArenaEscapeMixin._expr_may_carry_param_arena_ref(
-          symbol_table, elem, checker, _local_tainted=_local_tainted
-        )
-        for elem in node.elements
-      )
-
-    if isinstance(node, MapLiteralNode):
-      return any(
-        ArenaEscapeMixin._expr_may_carry_param_arena_ref(
-          symbol_table, entry.key, checker, _local_tainted=_local_tainted
-        )
-        or ArenaEscapeMixin._expr_may_carry_param_arena_ref(
-          symbol_table, entry.value, checker, _local_tainted=_local_tainted
-        )
-        for entry in node.entries
-      )
-
-    if isinstance(node, TernaryExprNode):
-      return ArenaEscapeMixin._expr_may_carry_param_arena_ref(
-        symbol_table, node.true_expr, checker, _local_tainted=_local_tainted
-      ) or ArenaEscapeMixin._expr_may_carry_param_arena_ref(
-        symbol_table, node.false_expr, checker, _local_tainted=_local_tainted
-      )
-
-    if isinstance(node, BinaryOpNode):
-      if node.op == "??":
-        return ArenaEscapeMixin._expr_may_carry_param_arena_ref(
-          symbol_table, node.left, checker, _local_tainted=_local_tainted
-        ) or ArenaEscapeMixin._expr_may_carry_param_arena_ref(
-          symbol_table, node.right, checker, _local_tainted=_local_tainted
-        )
-      return False
-
-    if isinstance(node, (UnaryOpNode, CastExprNode)):
-      return ArenaEscapeMixin._expr_may_carry_param_arena_ref(
-        symbol_table, node.expr, checker, _local_tainted=_local_tainted
-      )
-
-    if isinstance(node, MatchExprNode):
-      base_tainted = set(_local_tainted) if _local_tainted else set()
-
-      def walk_match(stmt: Any, tainted: set[str]) -> bool:
-        if stmt is None:
-          return False
-        if isinstance(stmt, BlockNode):
-          blk_tainted = set(tainted)
-          return any(walk_match(s, blk_tainted) for s in stmt.statements)
-        if isinstance(stmt, VarDeclNode):
-          for i, name in enumerate(stmt.names):
-            init_e = (
-              stmt.exprs[0]
-              if len(stmt.exprs) == 1
-              else (stmt.exprs[i] if i < len(stmt.exprs) else None)
-            )
-            if init_e is not None and (
-              ArenaEscapeMixin._expr_may_carry_param_arena_ref(
-                symbol_table, init_e, checker, _local_tainted=tainted
-              )
-            ):
-              tainted.add(name)
-            else:
-              tainted.discard(name)
-          return False
-        if isinstance(stmt, AssignmentNode):
-          for i, target in enumerate(stmt.targets):
-            rhs = (
-              stmt.exprs[0]
-              if len(stmt.exprs) == 1
-              else (stmt.exprs[i] if i < len(stmt.exprs) else None)
-            )
-            if rhs is None:
-              continue
-            rhs_t = ArenaEscapeMixin._expr_may_carry_param_arena_ref(
-              symbol_table, rhs, checker, _local_tainted=tainted
-            )
-            t_root = ArenaEscapeMixin.get_root_identifier(target)
-            if t_root is not None:
-              if rhs_t:
-                tainted.add(t_root.name)
-              elif isinstance(target, IdentifierNode):
-                tainted.discard(t_root.name)
-          return False
-        if isinstance(stmt, IfNode):
-          then_t = set(tainted)
-          for b in stmt.bindings:
-            b_t = ArenaEscapeMixin._expr_may_carry_param_arena_ref(
-              symbol_table, b.expr, checker, _local_tainted=then_t
-            )
-            for n in b.let_names or [b.let_name]:
-              if b_t:
-                then_t.add(n)
-              else:
-                then_t.discard(n)
-          return walk_match(stmt.then_block, then_t) or walk_match(
-            stmt.else_block, set(tainted)
-          )
-        if isinstance(stmt, GuardStmtNode):
-          else_t = set(tainted)
-          for c in stmt.clauses:
-            if c.binding is not None:
-              b_t = ArenaEscapeMixin._expr_may_carry_param_arena_ref(
-                symbol_table, c.binding.expr, checker, _local_tainted=tainted
-              )
-              for n in c.binding.let_names or [c.binding.let_name]:
-                if b_t:
-                  tainted.add(n)
-                else:
-                  tainted.discard(n)
-          return walk_match(stmt.else_block, else_t)
-        if isinstance(stmt, WhileNode):
-          return walk_match(stmt.block, set(tainted))
-        if isinstance(stmt, ForNode):
-          loop_t = set(tainted)
-          iter_t = ArenaEscapeMixin._expr_may_carry_param_arena_ref(
-            symbol_table, stmt.iterable, checker, _local_tainted=tainted
-          )
-          for n in (stmt.key_var, stmt.val_var):
-            if n:
-              if iter_t:
-                loop_t.add(n)
-              else:
-                loop_t.discard(n)
-          return walk_match(stmt.block, loop_t)
-        if isinstance(stmt, MatchExprNode):
-          return ArenaEscapeMixin._expr_may_carry_param_arena_ref(
-            symbol_table, stmt, checker, _local_tainted=tainted
-          )
-        if isinstance(stmt, YieldNode):
-          return any(
-            ArenaEscapeMixin._expr_may_carry_param_arena_ref(
-              symbol_table, ye, checker, _local_tainted=tainted
-            )
-            for ye in stmt.expressions
-          )
-        if isinstance(stmt, ReturnNode):
-          return any(
-            ArenaEscapeMixin._expr_may_carry_param_arena_ref(
-              symbol_table, re, checker, _local_tainted=tainted
-            )
-            for re in stmt.expressions
-          )
-        if isinstance(stmt, ExprStmtNode):
-          return ArenaEscapeMixin._expr_may_carry_param_arena_ref(
-            symbol_table, stmt.expr, checker, _local_tainted=tainted
-          )
-        return False
-
-      for case in node.cases:
-        if isinstance(case.body, BlockNode):
-          if walk_match(case.body, set(base_tainted)):
-            return True
-        elif ArenaEscapeMixin._expr_may_carry_param_arena_ref(
-          symbol_table, case.body, checker, _local_tainted=base_tainted
-        ):
-          return True
-      return False
-
-    return False
+    walker = _ParamArenaRefWalker(symbol_table, checker)
+    init_env = dict.fromkeys(_local_tainted, True) if _local_tainted else {}
+    return walker.eval_expr(node, init_env)
 
   @staticmethod
   def validate_arena_escape(

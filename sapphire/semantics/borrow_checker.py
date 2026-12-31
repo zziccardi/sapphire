@@ -6,41 +6,28 @@ Composes `BorrowStackMixin` with lvalue-path and call-site aliasing checks.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, override
 
 from sapphire.parser.ast import (
   ArrayLiteralNode,
-  AssignmentNode,
   ASTNode,
-  BinaryOpNode,
-  BlockNode,
   CallNode,
-  CastExprNode,
   CloneNode,
   CopyNode,
-  ForNode,
-  GuardStmtNode,
   IdentifierNode,
-  IfNode,
   IndexExprNode,
   LambdaNode,
   LiteralNode,
   MapLiteralNode,
-  MatchExprNode,
   MemberAccessNode,
-  MoveNode,
   StructInitializerNode,
-  TernaryExprNode,
   TraitMemberNode,
-  UnaryOpNode,
-  VarDeclNode,
-  WhileNode,
-  YieldNode,
-)
-from sapphire.semantics.arena_checker import (
-  ArenaChecker,
 )
 from sapphire.semantics.borrow_stack import BorrowStackMixin
+from sapphire.semantics.expr_dataflow_walker import (
+  ExprDataflowWalker,
+  get_lvalue_root_identifier,
+)
 from sapphire.semantics.symbol_table import (
   CoroutineType,
   FunctionType,
@@ -85,6 +72,130 @@ class ExprClosureCaptures:
     self.captured_types.update(other.captured_types)
     self.mutated_paths.update(other.mutated_paths)
     self.read_paths.update(other.read_paths)
+
+
+class _ClosureCapturesWalker(ExprDataflowWalker[ExprClosureCaptures]):
+  """Dataflow walker collecting closure capture sets carried by expressions."""
+
+  def __init__(self, checker: Any) -> None:
+    self._checker = checker
+
+  @override
+  def empty(self) -> ExprClosureCaptures:
+    return ExprClosureCaptures()
+
+  @override
+  def merge(
+    self, acc: ExprClosureCaptures, other: ExprClosureCaptures
+  ) -> ExprClosureCaptures:
+    acc.update(other)
+    return acc
+
+  @override
+  def copy_value(self, val: ExprClosureCaptures) -> ExprClosureCaptures:
+    return val.copy()
+
+  @override
+  def eval_lambda(
+    self, node: LambdaNode, env: dict[str, ExprClosureCaptures], extra: Any
+  ) -> ExprClosureCaptures:
+    out = ExprClosureCaptures()
+    caps = self._checker.context.get_closure_captures(node)
+    if caps is not None:
+      out.mutated.update(caps.mutated)
+      out.read.update(caps.read)
+      out.mutated_paths.update(caps.mutated_paths)
+      out.read_paths.update(caps.read_paths)
+      out.captured_types.update(caps.captured_types)
+    return out
+
+  @override
+  def eval_ident(
+    self,
+    name: str,
+    *,
+    is_move: bool,
+    node: ASTNode,
+    env: dict[str, ExprClosureCaptures],
+    extra: Any,
+  ) -> ExprClosureCaptures:
+    out = ExprClosureCaptures()
+    sym = self._checker.symbol_table.lookup(name)
+    if isinstance(sym, VariableSymbol):
+      out.mutated.update(sym.closure_mutated_captures)
+      out.read.update(sym.closure_read_captures)
+      out.mutated_paths.update(sym.closure_mutated_paths)
+      out.read_paths.update(sym.closure_read_paths)
+      if sym.closure_captured_types is not None:
+        out.captured_types.update(sym.closure_captured_types)
+    return out
+
+  @override
+  def eval_call(
+    self, node: CallNode, env: dict[str, ExprClosureCaptures], extra: Any
+  ) -> ExprClosureCaptures:
+    out = ExprClosureCaptures()
+    ret_t = self._checker.node_types.get(node)
+    if BorrowChecker.type_can_hold_stack_borrow(
+      ret_t, symbol_table=self._checker.symbol_table, checker=self._checker
+    ):
+      if isinstance(node.callee, MemberAccessNode):
+        out.update(self.eval_expr(node.callee.receiver, env, extra))
+      else:
+        out.update(self.eval_expr(node.callee, env, extra))
+      for arg in node.arguments:
+        out.update(self.eval_expr(arg.expr, env, extra))
+    return out
+
+
+class _ProtoAncestorsWalker(ExprDataflowWalker[set[str]]):
+  """Dataflow walker collecting prototype ancestor names carried by exprs."""
+
+  def __init__(self, symbol_table: SymbolTable) -> None:
+    self._symbol_table = symbol_table
+
+  @override
+  def empty(self) -> set[str]:
+    return set()
+
+  @override
+  def merge(self, acc: set[str], other: set[str]) -> set[str]:
+    acc.update(other)
+    return acc
+
+  @override
+  def copy_value(self, val: set[str]) -> set[str]:
+    return set(val)
+
+  @override
+  def eval_clone(
+    self, node: CloneNode, env: dict[str, set[str]], extra: Any
+  ) -> set[str]:
+    out = self.eval_expr(node.expr, env, extra)
+    src_id = get_lvalue_root_identifier(node.expr)
+    if src_id is not None:
+      if src_id.name in env:
+        out.update(env[src_id.name])
+      src_sym = self._symbol_table.lookup(src_id.name)
+      if isinstance(src_sym, VariableSymbol):
+        out.add(src_sym.name)
+        out.update(src_sym.proto_ancestors)
+    return out
+
+  @override
+  def eval_ident(
+    self,
+    name: str,
+    *,
+    is_move: bool,
+    node: ASTNode,
+    env: dict[str, set[str]],
+    extra: Any,
+  ) -> set[str]:
+    src_sym = self._symbol_table.lookup(name)
+    if isinstance(src_sym, VariableSymbol):
+      return set(src_sym.proto_ancestors)
+    return set()
 
 
 class BorrowChecker(BorrowStackMixin):
@@ -514,160 +625,9 @@ class BorrowChecker(BorrowStackMixin):
     """Recursively collects capture roots, field paths, and types for closures
     referenced directly or stored inside structs, arrays, maps, or conditionals.
     """
-    out = ExprClosureCaptures()
     if expr is None:
-      return out
-    if isinstance(expr, LambdaNode):
-      caps = checker.context.get_closure_captures(expr)
-      if caps is not None:
-        out.mutated.update(caps.mutated)
-        out.read.update(caps.read)
-        out.mutated_paths.update(caps.mutated_paths)
-        out.read_paths.update(caps.read_paths)
-        out.captured_types.update(caps.captured_types)
-      return out
-    if isinstance(expr, (IdentifierNode, MoveNode)):
-      sym = checker.symbol_table.lookup(expr.name)
-      if isinstance(sym, VariableSymbol):
-        out.mutated.update(sym.closure_mutated_captures)
-        out.read.update(sym.closure_read_captures)
-        out.mutated_paths.update(sym.closure_mutated_paths)
-        out.read_paths.update(sym.closure_read_paths)
-        if sym.closure_captured_types is not None:
-          out.captured_types.update(sym.closure_captured_types)
-      return out
-    if isinstance(expr, MemberAccessNode):
-      return BorrowChecker.collect_expr_closure_captures(checker, expr.receiver)
-    if isinstance(expr, IndexExprNode):
-      return BorrowChecker.collect_expr_closure_captures(checker, expr.array)
-    if isinstance(expr, (UnaryOpNode, CastExprNode, CopyNode, CloneNode)):
-      return BorrowChecker.collect_expr_closure_captures(checker, expr.expr)
-    if isinstance(expr, StructInitializerNode):
-      for f in expr.fields:
-        out.update(BorrowChecker.collect_expr_closure_captures(checker, f.expr))
-      return out
-    if isinstance(expr, ArrayLiteralNode):
-      for elem in expr.elements:
-        out.update(BorrowChecker.collect_expr_closure_captures(checker, elem))
-      return out
-    if isinstance(expr, MapLiteralNode):
-      for entry in expr.entries:
-        out.update(
-          BorrowChecker.collect_expr_closure_captures(checker, entry.key)
-        )
-        out.update(
-          BorrowChecker.collect_expr_closure_captures(checker, entry.value)
-        )
-      return out
-    if isinstance(expr, TernaryExprNode):
-      out.update(
-        BorrowChecker.collect_expr_closure_captures(checker, expr.true_expr)
-      )
-      out.update(
-        BorrowChecker.collect_expr_closure_captures(checker, expr.false_expr)
-      )
-      return out
-    if isinstance(expr, BinaryOpNode) and expr.op == "??":
-      out.update(
-        BorrowChecker.collect_expr_closure_captures(checker, expr.left)
-      )
-      out.update(
-        BorrowChecker.collect_expr_closure_captures(checker, expr.right)
-      )
-      return out
-    if isinstance(expr, MatchExprNode):
-
-      def _eval_with_locals(
-        sub: ASTNode | None,
-        loc_caps: dict[str, ExprClosureCaptures],
-      ) -> ExprClosureCaptures:
-        if isinstance(sub, (IdentifierNode, MoveNode)) and sub.name in loc_caps:
-          return loc_caps[sub.name].copy()
-        return BorrowChecker.collect_expr_closure_captures(checker, sub)
-
-      def _walk_match_closures(
-        stmt: Any,
-        loc_caps: dict[str, ExprClosureCaptures],
-      ) -> None:
-        if stmt is None:
-          return
-        if isinstance(stmt, BlockNode):
-          blk_loc = {k: v.copy() for k, v in loc_caps.items()}
-          for s in stmt.statements:
-            _walk_match_closures(s, blk_loc)
-          return
-        if isinstance(stmt, VarDeclNode):
-          for i, name in enumerate(stmt.names):
-            init_e = (
-              stmt.exprs[0]
-              if len(stmt.exprs) == 1
-              else (stmt.exprs[i] if i < len(stmt.exprs) else None)
-            )
-            loc_caps[name] = (
-              _eval_with_locals(init_e, loc_caps)
-              if init_e is not None
-              else ExprClosureCaptures()
-            )
-          return
-        if isinstance(stmt, AssignmentNode):
-          for i, target in enumerate(stmt.targets):
-            rhs = (
-              stmt.exprs[0]
-              if len(stmt.exprs) == 1
-              else (stmt.exprs[i] if i < len(stmt.exprs) else None)
-            )
-            if rhs is None:
-              continue
-            rcaps = _eval_with_locals(rhs, loc_caps)
-            if isinstance(target, IdentifierNode) and target.name in loc_caps:
-              loc_caps[target.name] = rcaps
-          return
-        if isinstance(stmt, IfNode):
-          _walk_match_closures(stmt.then_block, loc_caps)
-          _walk_match_closures(stmt.else_block, loc_caps)
-          return
-        if isinstance(stmt, GuardStmtNode):
-          _walk_match_closures(stmt.else_block, loc_caps)
-          return
-        if isinstance(stmt, (WhileNode, ForNode)):
-          _walk_match_closures(stmt.block, loc_caps)
-          return
-        if isinstance(stmt, MatchExprNode):
-          out.update(BorrowChecker.collect_expr_closure_captures(checker, stmt))
-          return
-        if isinstance(stmt, YieldNode):
-          for yexpr in stmt.expressions:
-            out.update(_eval_with_locals(yexpr, loc_caps))
-
-      for case in expr.cases:
-        if isinstance(case.body, BlockNode):
-          _walk_match_closures(case.body, {})
-        else:
-          out.update(
-            BorrowChecker.collect_expr_closure_captures(checker, case.body)
-          )
-      return out
-    if isinstance(expr, CallNode):
-      ret_t = checker.node_types.get(expr)
-      if BorrowChecker.type_can_hold_stack_borrow(
-        ret_t, symbol_table=checker.symbol_table, checker=checker
-      ):
-        if isinstance(expr.callee, MemberAccessNode):
-          out.update(
-            BorrowChecker.collect_expr_closure_captures(
-              checker, expr.callee.receiver
-            )
-          )
-        else:
-          out.update(
-            BorrowChecker.collect_expr_closure_captures(checker, expr.callee)
-          )
-        for arg in expr.arguments:
-          out.update(
-            BorrowChecker.collect_expr_closure_captures(checker, arg.expr)
-          )
-      return out
-    return out
+      return ExprClosureCaptures()
+    return _ClosureCapturesWalker(checker).eval_expr(expr)
 
   @staticmethod
   def collect_expr_proto_ancestors(
@@ -678,133 +638,7 @@ class BorrowChecker(BorrowStackMixin):
     """
     if expr is None:
       return set()
-    if isinstance(expr, CloneNode):
-      out = BorrowChecker.collect_expr_proto_ancestors(symbol_table, expr.expr)
-      src_id = ArenaChecker.get_root_identifier(expr.expr)
-      if src_id is not None:
-        src_sym = symbol_table.lookup(src_id.name)
-        if isinstance(src_sym, VariableSymbol):
-          out.add(src_sym.name)
-          out.update(src_sym.proto_ancestors)
-      return out
-    if isinstance(expr, (IdentifierNode, MoveNode)):
-      src_sym = symbol_table.lookup(expr.name)
-      if isinstance(src_sym, VariableSymbol):
-        return set(src_sym.proto_ancestors)
-      return set()
-    if isinstance(expr, MemberAccessNode):
-      return BorrowChecker.collect_expr_proto_ancestors(
-        symbol_table, expr.receiver
-      )
-    if isinstance(expr, IndexExprNode):
-      return BorrowChecker.collect_expr_proto_ancestors(
-        symbol_table, expr.array
-      )
-    if isinstance(expr, (UnaryOpNode, CastExprNode, CopyNode)):
-      return BorrowChecker.collect_expr_proto_ancestors(symbol_table, expr.expr)
-    if isinstance(expr, StructInitializerNode):
-      out = set()
-      for f in expr.fields:
-        out.update(
-          BorrowChecker.collect_expr_proto_ancestors(symbol_table, f.expr)
-        )
-      return out
-    if isinstance(expr, ArrayLiteralNode):
-      out = set()
-      for elem in expr.elements:
-        out.update(
-          BorrowChecker.collect_expr_proto_ancestors(symbol_table, elem)
-        )
-      return out
-    if isinstance(expr, MapLiteralNode):
-      out = set()
-      for entry in expr.entries:
-        out.update(
-          BorrowChecker.collect_expr_proto_ancestors(symbol_table, entry.key)
-        )
-        out.update(
-          BorrowChecker.collect_expr_proto_ancestors(symbol_table, entry.value)
-        )
-      return out
-    if isinstance(expr, TernaryExprNode):
-      return BorrowChecker.collect_expr_proto_ancestors(
-        symbol_table, expr.true_expr
-      ) | BorrowChecker.collect_expr_proto_ancestors(
-        symbol_table, expr.false_expr
-      )
-    if isinstance(expr, BinaryOpNode) and expr.op == "??":
-      return BorrowChecker.collect_expr_proto_ancestors(
-        symbol_table, expr.left
-      ) | BorrowChecker.collect_expr_proto_ancestors(symbol_table, expr.right)
-    if isinstance(expr, MatchExprNode):
-      out: set[str] = set()
-
-      def _eval_proto(
-        sub: ASTNode | None, loc: dict[str, set[str]]
-      ) -> set[str]:
-        if isinstance(sub, (IdentifierNode, MoveNode)) and sub.name in loc:
-          return set(loc[sub.name])
-        return BorrowChecker.collect_expr_proto_ancestors(symbol_table, sub)
-
-      def _walk_match_proto(stmt: Any, loc: dict[str, set[str]]) -> None:
-        if stmt is None:
-          return
-        if isinstance(stmt, BlockNode):
-          blk_loc = {k: set(v) for k, v in loc.items()}
-          for s in stmt.statements:
-            _walk_match_proto(s, blk_loc)
-          return
-        if isinstance(stmt, VarDeclNode):
-          for i, name in enumerate(stmt.names):
-            init_e = (
-              stmt.exprs[0]
-              if len(stmt.exprs) == 1
-              else (stmt.exprs[i] if i < len(stmt.exprs) else None)
-            )
-            loc[name] = (
-              _eval_proto(init_e, loc) if init_e is not None else set()
-            )
-          return
-        if isinstance(stmt, AssignmentNode):
-          for i, target in enumerate(stmt.targets):
-            rhs = (
-              stmt.exprs[0]
-              if len(stmt.exprs) == 1
-              else (stmt.exprs[i] if i < len(stmt.exprs) else None)
-            )
-            if rhs is None:
-              continue
-            if isinstance(target, IdentifierNode) and target.name in loc:
-              loc[target.name] = _eval_proto(rhs, loc)
-          return
-        if isinstance(stmt, IfNode):
-          _walk_match_proto(stmt.then_block, loc)
-          _walk_match_proto(stmt.else_block, loc)
-          return
-        if isinstance(stmt, GuardStmtNode):
-          _walk_match_proto(stmt.else_block, loc)
-          return
-        if isinstance(stmt, (WhileNode, ForNode)):
-          _walk_match_proto(stmt.block, loc)
-          return
-        if isinstance(stmt, MatchExprNode):
-          out.update(
-            BorrowChecker.collect_expr_proto_ancestors(symbol_table, stmt)
-          )
-          return
-        if isinstance(stmt, YieldNode):
-          for yexpr in stmt.expressions:
-            out.update(_eval_proto(yexpr, loc))
-
-      for case in expr.cases:
-        if isinstance(case.body, BlockNode):
-          _walk_match_proto(case.body, {})
-        else:
-          out.update(
-            BorrowChecker.collect_expr_proto_ancestors(symbol_table, case.body)
-          )
-      return out
-    return set()
+    return _ProtoAncestorsWalker(symbol_table).eval_expr(expr)
 
   @staticmethod
   def _collect_closure_capture_borrows(
