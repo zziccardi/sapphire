@@ -33,6 +33,7 @@ from sapphire.semantics.symbol_table import (
   GenericTypeParameter,
   InferredType,
   MapType,
+  MultiReturnType,
   OptionalType,
   RefType,
   SharedRefType,
@@ -42,6 +43,139 @@ from sapphire.semantics.symbol_table import (
   Type,
   VariableSymbol,
 )
+
+
+def _struct_has_destructor(
+  struct_type: StructType,
+  symbol_table: SymbolTable | None,
+  seen: set[tuple[str | None, str]] | None,
+  *,
+  include_smart_refs: bool,
+  include_arena: bool,
+  include_containers: bool,
+  include_traits_and_generics: bool,
+  treat_unknown_as_true: bool,
+) -> bool:
+  """Recursively checks whether *struct_type*, its fields, or parents run RAII.
+  """
+  if struct_type.is_prototype:
+    return False
+  seen_set = set() if seen is None else seen
+  key = (struct_type.defining_module, struct_type.name)
+  if key in seen_set:
+    return False
+  seen_set.add(key)
+
+  def _recurse(child_type: Type | None) -> bool:
+    return type_has_destructor(
+      child_type,
+      symbol_table,
+      include_smart_refs=include_smart_refs,
+      include_arena=include_arena,
+      include_containers=include_containers,
+      include_traits_and_generics=include_traits_and_generics,
+      treat_unknown_as_true=treat_unknown_as_true,
+      seen=seen_set,
+    )
+
+  try:
+    if struct_type.has_any_destructor(symbol_table):
+      return True
+    if any(_recurse(f.field_type) for f in struct_type.fields.values()):
+      return True
+    if any(_recurse(parent) for parent in struct_type.parent_types):
+      return True
+    if (
+      not struct_type.parent_types
+      and struct_type.parent_names
+      and symbol_table is not None
+    ):
+      for p_name in struct_type.parent_names:
+        p_type = symbol_table.lookup_type(p_name)
+        if p_type is not None and _recurse(p_type):
+          return True
+    return False
+  finally:
+    seen_set.remove(key)
+
+
+def type_has_destructor(
+  type_obj: Type | None,
+  symbol_table: SymbolTable | None = None,
+  *,
+  include_smart_refs: bool = False,
+  include_arena: bool = True,
+  include_containers: bool = True,
+  include_traits_and_generics: bool = True,
+  treat_unknown_as_true: bool = True,
+  seen: set[tuple[str | None, str]] | None = None,
+) -> bool:
+  """Returns True if dropping a binding of *type_obj* runs RAII teardown.
+
+  This is the single canonical destructor-presence check shared by arena
+  ordering (`ArenaHelpersMixin`), lowering planning (`lowering_planner`), and
+  unused-variable lints (`unused_lints`):
+
+  - ``include_smart_refs=True`` treats ``Ref<T>`` / ``SharedRef<T>`` themselves
+    as RAII (dropping frees/decrefs even when ``T`` is primitive). When False,
+    recurses into ``inner_type`` to detect whether user ``__del__`` may run.
+  - ``include_arena=True`` treats ``Arena`` as RAII.
+  - ``include_containers=True`` recurses into ``ArrayType``, ``MapType``, and
+    ``MultiReturnType``.
+  - ``include_traits_and_generics=True`` conservatively treats non-extern
+    ``TraitType`` and ``GenericTypeParameter`` as potentially destructible.
+  - ``treat_unknown_as_true=True`` treats ``None`` and ``InferredType`` as
+    conservatively destructible (used by arena safety ordering).
+  """
+  if type_obj is None or isinstance(type_obj, InferredType):
+    return treat_unknown_as_true
+  # Unwrap arbitrary Optional<T> nesting; destroying `none` is a no-op, while
+  # destroying a present payload delegates to the inner type.
+  while isinstance(type_obj, OptionalType):
+    type_obj = type_obj.base_type
+  if isinstance(type_obj, GenericTypeParameter):
+    return include_traits_and_generics
+  if isinstance(type_obj, TraitType):
+    return include_traits_and_generics and not type_obj.is_extern_handle
+  if isinstance(type_obj, ArenaType):
+    return include_arena
+
+  def _recurse(child_type: Type | None) -> bool:
+    return type_has_destructor(
+      child_type,
+      symbol_table,
+      include_smart_refs=include_smart_refs,
+      include_arena=include_arena,
+      include_containers=include_containers,
+      include_traits_and_generics=include_traits_and_generics,
+      treat_unknown_as_true=treat_unknown_as_true,
+      seen=seen,
+    )
+
+  # Smart refs always run allocator/refcount teardown when `include_smart_refs`
+  # is set; otherwise only user `__del__` on the inner type matters.
+  if isinstance(type_obj, (RefType, SharedRefType)):
+    return True if include_smart_refs else _recurse(type_obj.inner_type)
+  if isinstance(type_obj, ArrayType):
+    return include_containers and _recurse(type_obj.element_type)
+  if isinstance(type_obj, MapType):
+    return include_containers and (
+      _recurse(type_obj.key_type) or _recurse(type_obj.value_type)
+    )
+  if isinstance(type_obj, MultiReturnType):
+    return include_containers and any(_recurse(e) for e in type_obj.types)
+  if isinstance(type_obj, StructType):
+    return _struct_has_destructor(
+      type_obj,
+      symbol_table,
+      seen,
+      include_smart_refs=include_smart_refs,
+      include_arena=include_arena,
+      include_containers=include_containers,
+      include_traits_and_generics=include_traits_and_generics,
+      treat_unknown_as_true=treat_unknown_as_true,
+    )
+  return False
 
 
 class ArenaHelpersMixin(ArenaDepsMixin):
@@ -124,62 +258,15 @@ class ArenaHelpersMixin(ArenaDepsMixin):
   def type_has_destructor(
     type_obj: Type | None,
     symbol_table: SymbolTable | None = None,
-    seen: set[str] | None = None,
+    seen: set[tuple[str | None, str]] | None = None,
   ) -> bool:
     """Returns True if dropping a binding of *type_obj* can run user `__del__`.
 
-    `proto` handles themselves do not run destructors on handle drop (their
-    `Arena` owns prototype teardown), so a plain `Goblin?` or `[Goblin]`
-    declared before an `Arena` in the same scope runs zero user code after the
-    arena is freed. Non-proto structs defining `__del__()` (or traits/generic
-    types that could wrap one) return True.
+    Delegates to the canonical `type_has_destructor` helper with arena-safety
+    defaults (unknown/generic/trait types conservatively return True; `proto`
+    handles return False because their `Arena` owns teardown).
     """
-    if type_obj is None or isinstance(
-      type_obj, (InferredType, GenericTypeParameter)
-    ):
-      return True
-    if isinstance(type_obj, TraitType):
-      return not type_obj.is_extern_handle
-    if isinstance(type_obj, ArenaType):
-      return True
-    if isinstance(type_obj, OptionalType):
-      return ArenaHelpersMixin.type_has_destructor(
-        type_obj.base_type, symbol_table, seen
-      )
-    if isinstance(type_obj, ArrayType):
-      return ArenaHelpersMixin.type_has_destructor(
-        type_obj.element_type, symbol_table, seen
-      )
-    if isinstance(type_obj, MapType):
-      return ArenaHelpersMixin.type_has_destructor(
-        type_obj.key_type, symbol_table, seen
-      ) or ArenaHelpersMixin.type_has_destructor(
-        type_obj.value_type, symbol_table, seen
-      )
-    if isinstance(type_obj, (RefType, SharedRefType)):
-      return ArenaHelpersMixin.type_has_destructor(
-        type_obj.inner_type, symbol_table, seen
-      )
-    if isinstance(type_obj, StructType):
-      if type_obj.is_prototype:
-        return False
-      seen_set = set() if seen is None else seen
-      key = f"dtor:{type_obj.defining_module or ''}:{type_obj.name}"
-      if key in seen_set:
-        return False
-      seen_set.add(key)
-      try:
-        if type_obj.has_any_destructor(symbol_table):
-          return True
-        return any(
-          ArenaHelpersMixin.type_has_destructor(
-            f.field_type, symbol_table, seen_set
-          )
-          for f in type_obj.fields.values()
-        )
-      finally:
-        seen_set.remove(key)
-    return False
+    return type_has_destructor(type_obj, symbol_table, seen=seen)
 
   @staticmethod
   def _expr_may_contain_proto_value(

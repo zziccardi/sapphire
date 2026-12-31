@@ -3,12 +3,10 @@
 This module walks the Sapphire AST, constructs symbol tables, performs type
 checking and type inference, and validates all semantic constraints of the
 Sapphire language.
+"""
 
 from __future__ import annotations
 
-"""
-
-from dataclasses import fields as dataclass_fields
 from typing import Any
 
 from sapphire.common.diagnostics import (
@@ -27,6 +25,7 @@ from sapphire.parser.ast import (
   ProgramNode,
   TypeNode,
 )
+from sapphire.parser.ast_walker import iter_child_nodes
 from sapphire.semantics.call_visitor import CallVisitorMixin
 from sapphire.semantics.decl_visitor import DeclVisitorMixin
 from sapphire.semantics.declaration_pass import DeclarationPass
@@ -650,12 +649,10 @@ class TypeChecker(
     if isinstance(ast_node, list):
       return any(self._ast_references_ident(item, name) for item in ast_node)
     if isinstance(ast_node, ASTNode):
-      for f in dataclass_fields(ast_node):
-        val = getattr(ast_node, f.name)
-        if isinstance(val, (ASTNode, list)) and self._ast_references_ident(
-          val, name
-        ):
-          return True
+      return any(
+        self._ast_references_ident(child, name)
+        for child in iter_child_nodes(ast_node)
+      )
     return False
 
   def _ast_references_self(self, ast_node: Any) -> bool:
@@ -943,7 +940,3 @@ class TypeChecker(
     raise NotImplementedError(
       f"No visit_{node.__class__.__name__} method defined."
     )
-
-  # ==========================================
-  # Visitor Methods
-  # ==========================================

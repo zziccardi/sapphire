@@ -12,6 +12,7 @@ from typing import Any, override
 from antlr4.tree.Tree import TerminalNodeImpl
 
 from sapphire.common.errors import SapphireSyntaxError
+from sapphire.common.string_escapes import decode_sapphire_escape_at
 from sapphire.parser.ast import (
   ArgumentNode,
   ArrayLiteralNode,
@@ -220,9 +221,7 @@ class ASTBuilderExprsMixin(SapphireVisitor):
   def visitCallExpr(self, ctx: Any) -> CallNode:
     callee = self.visit(ctx.nonLambdaExpression())
     type_args = (
-      self.visit(ctx.typeArgumentList())
-      if ctx.typeArgumentList()
-      else []
+      self.visit(ctx.typeArgumentList()) if ctx.typeArgumentList() else []
     )
     args = self.visit(ctx.argumentList()) if ctx.argumentList() else []
     return CallNode(callee, args, type_args=type_args)
@@ -245,9 +244,7 @@ class ASTBuilderExprsMixin(SapphireVisitor):
   def visitPostfixCallExpr(self, ctx: Any) -> CallNode:
     callee = self.visit(ctx.postfixExpression())
     type_args = (
-      self.visit(ctx.typeArgumentList())
-      if ctx.typeArgumentList()
-      else []
+      self.visit(ctx.typeArgumentList()) if ctx.typeArgumentList() else []
     )
     args = self.visit(ctx.argumentList()) if ctx.argumentList() else []
     return CallNode(callee, args, type_args=type_args)
@@ -627,8 +624,6 @@ class ASTBuilderExprsMixin(SapphireVisitor):
           column=base_column + i,
         )
       elif ch == "\\":
-        from sapphire.common.string_escapes import decode_sapphire_escape_at
-
         decoded_esc, i = decode_sapphire_escape_at(
           raw_text, i, allow_braces=True
         )
@@ -664,9 +659,7 @@ class ASTBuilderExprsMixin(SapphireVisitor):
   def visitStructInitializer(self, ctx: Any) -> StructInitializerNode:
     struct_name = ctx.identifierPath().getText()
     type_args = (
-      self.visit(ctx.typeArgumentList())
-      if ctx.typeArgumentList()
-      else []
+      self.visit(ctx.typeArgumentList()) if ctx.typeArgumentList() else []
     )
     fields = []
     if ctx.structInitFieldList():

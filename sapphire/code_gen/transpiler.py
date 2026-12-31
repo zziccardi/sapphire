@@ -12,7 +12,6 @@ from typing import Any
 
 from antlr4 import FileStream
 
-from sapphire.code_gen.intrinsics import is_builtin_module
 from sapphire.code_gen.lua_transpiler import (
   LUA_RUNTIME_MODULE_EXPORTS,
   LUA_RUNTIME_PREAMBLE,
@@ -27,6 +26,7 @@ from sapphire.code_gen.python_transpiler import (
 )
 from sapphire.code_gen.source_map import SourceMapBuilder
 from sapphire.code_gen.transpiler_registry import TranspilerRegistry
+from sapphire.common.builtins import is_builtin_module
 from sapphire.common.errors import (
   SapphireError,
   SapphireSyntaxError,

@@ -13,6 +13,7 @@ from sapphire.parser.ast import (
   TypeNode,
 )
 from sapphire.semantics.arena_checker import ArenaChecker
+from sapphire.semantics.borrow_checker import BorrowChecker
 from sapphire.semantics.builtin_calls import (
   check_constructor_call,
   check_heap_box_constructor,
@@ -51,11 +52,11 @@ class CallVisitorMixin(CallArgCheckerMixin):
     """Resolves an AST node to its root variable name and field path if it is an
     lvalue.
     """
-    return ArenaChecker.get_lvalue_path(self.symbol_table, node)
+    return BorrowChecker.get_lvalue_path(self.symbol_table, node)
 
   def _is_reference_type(self, type_obj: Type) -> bool:
     """Returns True if the type is passed by reference (non-primitive)."""
-    return ArenaChecker.is_reference_type(type_obj)
+    return BorrowChecker.is_reference_type(type_obj)
 
   def _check_aliasing(
     self, node: CallNode, signature: FunctionType, is_constructor: bool
@@ -63,7 +64,7 @@ class CallVisitorMixin(CallArgCheckerMixin):
     """Verifies that non-primitive arguments do not conflict due to mutability
     aliasing.
     """
-    ArenaChecker.check_aliasing(self, node, signature, is_constructor)
+    BorrowChecker.check_aliasing(self, node, signature, is_constructor)
 
   def _unify_generic_type(
     self, param_t: Type, arg_t: Type, inferred_map: dict[str, Type]
@@ -148,7 +149,7 @@ class CallVisitorMixin(CallArgCheckerMixin):
     """Records local stack variables borrowed by a returned Coroutine<T>."""
     coro_borrows: set[str] = set()
     if isinstance(node.callee, MemberAccessNode):
-      r_path = ArenaChecker.get_lvalue_path(
+      r_path = BorrowChecker.get_lvalue_path(
         self.symbol_table, node.callee.receiver
       )
       if r_path:
@@ -162,7 +163,7 @@ class CallVisitorMixin(CallArgCheckerMixin):
           coro_borrows.add(r_sym.name)
           coro_borrows.update(r_sym.stack_borrow_symbols)
       coro_borrows.update(
-        ArenaChecker.collect_stack_borrow_symbols(
+        BorrowChecker.collect_stack_borrow_symbols(
           self.symbol_table, node.callee.receiver, self
         )
       )
@@ -218,7 +219,7 @@ class CallVisitorMixin(CallArgCheckerMixin):
         if param_idx < len(expected_param_muts)
         else False
       )
-      a_path = ArenaChecker.get_lvalue_path(self.symbol_table, arg.expr)
+      a_path = BorrowChecker.get_lvalue_path(self.symbol_table, arg.expr)
       if a_path:
         root, _ = a_path
         a_sym = self.symbol_table.lookup(root)
@@ -227,9 +228,7 @@ class CallVisitorMixin(CallArgCheckerMixin):
           and a_sym.scope_defined is not None
           and a_sym.scope_defined.parent is not None
         ):
-          eff_type = (
-            param_type if param_type is not None else a_sym.symbol_type
-          )
+          eff_type = param_type if param_type is not None else a_sym.symbol_type
           is_value_copyable = eff_type is not None and (
             (
               eff_type.is_implicitly_copyable_type(self.symbol_table)
@@ -240,7 +239,7 @@ class CallVisitorMixin(CallArgCheckerMixin):
           is_borrowed = (
             param_is_var
             or (
-              ArenaChecker.is_reference_type(eff_type)
+              BorrowChecker.is_reference_type(eff_type)
               and not is_value_copyable
             )
             or (signature is None and a_sym.is_mutable)
@@ -249,7 +248,7 @@ class CallVisitorMixin(CallArgCheckerMixin):
             coro_borrows.add(a_sym.name)
             coro_borrows.update(a_sym.stack_borrow_symbols)
       coro_borrows.update(
-        ArenaChecker.collect_stack_borrow_symbols(
+        BorrowChecker.collect_stack_borrow_symbols(
           self.symbol_table, arg.expr, self
         )
       )
@@ -380,7 +379,7 @@ class CallVisitorMixin(CallArgCheckerMixin):
 
     if signature:
       self._check_aliasing(node, signature, is_constructor)
-      ArenaChecker.check_call_var_sink_escape(
+      BorrowChecker.check_call_var_sink_escape(
         self, node, signature, is_constructor
       )
 
@@ -520,13 +519,12 @@ class CallVisitorMixin(CallArgCheckerMixin):
         else None
       )
       skip_explicit_self = (
-        (m_res is not None and m_res.is_qualified_ancestor_call)
-        or (
-          not has_implicit_self
-          and signature.has_self
-          and bool(expected_param_names)
-          and expected_param_names[0] == "self"
-        )
+        m_res is not None and m_res.is_qualified_ancestor_call
+      ) or (
+        not has_implicit_self
+        and signature.has_self
+        and bool(expected_param_names)
+        and expected_param_names[0] == "self"
       )
       self._finalize_call_eval_order(
         call_node,

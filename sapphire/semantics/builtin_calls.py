@@ -15,6 +15,7 @@ from sapphire.parser.ast import (
   MemberAccessNode,
 )
 from sapphire.semantics.arena_checker import ArenaChecker
+from sapphire.semantics.borrow_checker import BorrowChecker
 from sapphire.semantics.collection_checker import CollectionChecker
 from sapphire.semantics.symbol_table import (
   EnumType,
@@ -160,7 +161,7 @@ def _validate_extract_receiver(checker: Any, node: CallNode, recv: Any) -> None:
     return
   # `.extract()` mutates the source slot in place (writing `none` without
   # running `__del__`), so any active NLL borrow freezing the path must reject.
-  lval_path = ArenaChecker.get_lvalue_path(checker.symbol_table, recv)
+  lval_path = BorrowChecker.get_lvalue_path(checker.symbol_table, recv)
   if lval_path:
     root_name, field_path = lval_path
     frozen = checker.get_frozen_lvalue(root_name, field_path)
@@ -228,7 +229,7 @@ def _check_optional_extract_call(checker: Any, node: CallNode) -> Type:
   _validate_extract_receiver(checker, node, recv)
   # Preserve stack-borrow provenance (e.g. Coroutine<T>? inside an optional)
   # so extracting cannot launder a stack-borrowing coroutine out of scope.
-  stack_borrows = ArenaChecker.collect_stack_borrow_symbols(
+  stack_borrows = BorrowChecker.collect_stack_borrow_symbols(
     checker.symbol_table, recv, checker
   )
   if stack_borrows:
@@ -333,7 +334,7 @@ def check_heap_box_constructor(
     return box_cls(ErrorType())
 
   checker._check_value_ownership_transfer(arg_expr, arg_type, node=node)
-  ArenaChecker.validate_heap_box_escape(
+  BorrowChecker.validate_heap_box_escape(
     checker.symbol_table,
     box_name,
     arg_expr,
@@ -343,9 +344,7 @@ def check_heap_box_constructor(
   call_res = checker.context.get_or_create_call(node)
   if is_shared:
     call_res.is_shared_ref_constructor = True
-    inner_t = (
-      arg_type.inner_type if isinstance(arg_type, RefType) else arg_type
-    )
+    inner_t = arg_type.inner_type if isinstance(arg_type, RefType) else arg_type
   else:
     call_res.is_ref_constructor = True
     inner_t = arg_type

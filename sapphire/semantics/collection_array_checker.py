@@ -105,7 +105,7 @@ class CollectionArrayMixin:
         f"Cannot invoke {action_desc} '{method_label}' through deeply "
         "immutable 'SharedRef'."
       )
-    res = ArenaChecker.get_lvalue_path(checker.symbol_table, receiver)
+    res = BorrowChecker.get_lvalue_path(checker.symbol_table, receiver)
     if res:
       r, path = res
       sym = BorrowChecker.lookup_lvalue_root_symbol(checker.symbol_table, r)
@@ -170,7 +170,7 @@ class CollectionArrayMixin:
 
     old_expected = checker.expected_type
     checker.expected_type = expected_fn_type
-    recv_res = ArenaChecker.get_lvalue_path(checker.symbol_table, receiver)
+    recv_res = BorrowChecker.get_lvalue_path(checker.symbol_table, receiver)
     canon_recv_root: str | None = None
     canon_recv_path: list[str] = []
     if recv_res:
@@ -272,7 +272,7 @@ class CollectionArrayMixin:
     while holding a reference into its own storage (e.g. arr.push(arr[0]) or
     mat[0].push(mat[i][0])).
     """
-    recv_res = ArenaChecker.get_lvalue_path(checker.symbol_table, receiver)
+    recv_res = BorrowChecker.get_lvalue_path(checker.symbol_table, receiver)
     if not recv_res:
       return
     r1, p1 = checker.canonicalize_lvalue_path(recv_res[0], recv_res[1])
@@ -286,7 +286,7 @@ class CollectionArrayMixin:
         _check_expr(expr.left)
         _check_expr(expr.right)
         return
-      arg_res = ArenaChecker.get_lvalue_path(checker.symbol_table, expr)
+      arg_res = BorrowChecker.get_lvalue_path(checker.symbol_table, expr)
       if arg_res:
         r2, p2 = checker.canonicalize_lvalue_path(arg_res[0], arg_res[1])
         if r1 == r2 and BorrowChecker.paths_overlap(p1, p2):
@@ -353,7 +353,7 @@ class CollectionArrayMixin:
           "In-place mapping requires closure return type to match element "
           f"type '{elem_type}', got '{ret_elem_type}'."
         )
-      ArenaChecker.validate_container_mutation(
+      BorrowChecker.validate_container_mutation(
         checker, _call_receiver(node), [fn_arg.expr], error_node=node
       )
       CollectionArrayMixin._bump_arena_container_gen(
@@ -551,11 +551,11 @@ class CollectionArrayMixin:
           f"Argument type mismatch in .push(). Expected '{elem_type}', "
           f"got '{arg_t}'."
         )
-      if ArenaChecker.is_reference_type(elem_type):
+      if BorrowChecker.is_reference_type(elem_type):
         CollectionArrayMixin._check_container_self_aliasing(
           checker, _call_receiver(node), arg_expr, "element", "push", node
         )
-      ArenaChecker.validate_container_mutation(
+      BorrowChecker.validate_container_mutation(
         checker, _call_receiver(node), [arg_expr], error_node=node
       )
       return ret_t
@@ -601,7 +601,7 @@ class CollectionArrayMixin:
           f"Argument type mismatch in .insert(). Expected '{elem_type}', "
           f"got '{elem_t}'."
         )
-      if ArenaChecker.is_reference_type(elem_type):
+      if BorrowChecker.is_reference_type(elem_type):
         CollectionArrayMixin._check_container_self_aliasing(
           checker,
           _call_receiver(node),
@@ -610,7 +610,7 @@ class CollectionArrayMixin:
           "insert",
           node,
         )
-      ArenaChecker.validate_container_mutation(
+      BorrowChecker.validate_container_mutation(
         checker, _call_receiver(node), [element_arg.expr], error_node=node
       )
       return ret_t

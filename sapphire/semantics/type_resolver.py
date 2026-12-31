@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from sapphire.parser.ast import (
   ArrayTypeNode,
@@ -20,6 +20,7 @@ from sapphire.parser.ast import (
   TypeNode,
   VarDeclNode,
 )
+from sapphire.semantics.impl_registrar import ImplRegistrarMixin
 from sapphire.semantics.symbol_table import (
   ArrayType,
   CoroutineType,
@@ -48,16 +49,6 @@ from sapphire.semantics.symbol_table import (
   is_void_or_none_return,
   is_void_type,
 )
-
-if TYPE_CHECKING:
-  from sapphire.semantics.type_checker import TypeChecker as _TypeCheckerBase
-else:
-  _TypeCheckerBase = object
-
-
-
-
-from sapphire.semantics.impl_registrar import ImplRegistrarMixin
 
 
 class TypeResolverMixin(ImplRegistrarMixin):
@@ -353,9 +344,9 @@ class TypeResolverMixin(ImplRegistrarMixin):
         return template
       resolved_args = list(resolved_type_args)
 
-    cache: dict[tuple[int, tuple[Any, ...]], TraitType] = getattr(
-      self, "_trait_instantiations", None
-    ) or {}
+    cache: dict[tuple[int, tuple[Any, ...]], TraitType] = (
+      getattr(self, "_trait_instantiations", None) or {}
+    )
     self._trait_instantiations = cache
     cache_key = (
       id(template),

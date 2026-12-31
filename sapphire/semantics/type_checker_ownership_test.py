@@ -38,7 +38,9 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
     """
     with self.assertRaises(SemanticError) as context:
       self._check(code)
-    self.assertIn("Cannot assign to constant variable 'x'", str(context.exception))
+    self.assertIn(
+      "Cannot assign to constant variable 'x'", str(context.exception)
+    )
 
   def test_aliasing_rules(self):
     """Verifies that Scope-Bound Aliasing constraints are correctly checked."""
@@ -58,7 +60,10 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
     """
     with self.assertRaises(SemanticError) as context:
       self._check(code_mut_imm)
-    self.assertIn("Aliasing conflict: variable 'player' (or a sub-field) is mutably borrowed", str(context.exception))
+    self.assertIn(
+      "Aliasing conflict: variable 'player' (or a sub-field) is mutably borrowed",
+      str(context.exception),
+    )
 
     # 2. Reject overlapping double mutable borrows
     code_double_mut = """
@@ -76,7 +81,10 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
     """
     with self.assertRaises(SemanticError) as context:
       self._check(code_double_mut)
-    self.assertIn("Aliasing conflict: variable 'player' (or a sub-field) is mutably borrowed", str(context.exception))
+    self.assertIn(
+      "Aliasing conflict: variable 'player' (or a sub-field) is mutably borrowed",
+      str(context.exception),
+    )
 
     # 3. Reject hierarchical overlaps
     code_hierarchical = """
@@ -92,7 +100,10 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
     """
     with self.assertRaises(SemanticError) as context:
       self._check(code_hierarchical)
-    self.assertIn("Aliasing conflict: variable 'player' (or a sub-field) is mutably borrowed", str(context.exception))
+    self.assertIn(
+      "Aliasing conflict: variable 'player' (or a sub-field) is mutably borrowed",
+      str(context.exception),
+    )
 
     # 4. Allow multiple immutable borrows
     code_multi_imm = """
@@ -130,7 +141,10 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
     """
     with self.assertRaises(SemanticError) as context:
       self._check(code_recv_mut)
-    self.assertIn("Aliasing conflict: variable 'player' (or a sub-field) is mutably borrowed", str(context.exception))
+    self.assertIn(
+      "Aliasing conflict: variable 'player' (or a sub-field) is mutably borrowed",
+      str(context.exception),
+    )
 
     # 7. Allow implicit const receiver aliasing
     code_recv_const = """
@@ -175,7 +189,10 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
     """
     with self.assertRaises(SemanticError) as context:
       self._check(code_opt_ref_aliasing)
-    self.assertIn("Aliasing conflict: variable 'player' (or a sub-field) is mutably borrowed", str(context.exception))
+    self.assertIn(
+      "Aliasing conflict: variable 'player' (or a sub-field) is mutably borrowed",
+      str(context.exception),
+    )
 
     # 10. NoneType passed as argument (does not trigger aliasing conflict)
     code_none_arg = """
@@ -202,7 +219,10 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
     """
     with self.assertRaises(SemanticError) as context:
       self._check(code_opt_chained_recv)
-    self.assertIn("Aliasing conflict: variable 'player' (or a sub-field) is mutably borrowed", str(context.exception))
+    self.assertIn(
+      "Aliasing conflict: variable 'player' (or a sub-field) is mutably borrowed",
+      str(context.exception),
+    )
 
     # 12. Direct test for _is_reference_type with all types
     from sapphire.semantics.symbol_table import (
@@ -221,16 +241,22 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
     self.assertFalse(checker._is_reference_type(PrimitiveType("float")))
     self.assertFalse(checker._is_reference_type(PrimitiveType("bool")))
     self.assertFalse(checker._is_reference_type(NoneType()))
-    self.assertFalse(checker._is_reference_type(OptionalType(PrimitiveType("int"))))
+    self.assertFalse(
+      checker._is_reference_type(OptionalType(PrimitiveType("int")))
+    )
 
     # Reference types
     self.assertTrue(checker._is_reference_type(StringType()))
     self.assertTrue(checker._is_reference_type(ArrayType(PrimitiveType("int"))))
-    self.assertTrue(checker._is_reference_type(MapType(StringType(), PrimitiveType("int"))))
+    self.assertTrue(
+      checker._is_reference_type(MapType(StringType(), PrimitiveType("int")))
+    )
     self.assertTrue(checker._is_reference_type(ArenaType()))
     self.assertTrue(checker._is_reference_type(RangeType()))
     self.assertTrue(checker._is_reference_type(StructType("Point")))
-    self.assertTrue(checker._is_reference_type(StructType("Enemy", is_prototype=True)))
+    self.assertTrue(
+      checker._is_reference_type(StructType("Enemy", is_prototype=True))
+    )
     self.assertTrue(checker._is_reference_type(OptionalType(StringType())))
 
     # 13. Verify aliasing conflicts for builtin reference types (String, Array, Map, Arena, Range)
@@ -305,14 +331,21 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
 
     checker = TypeChecker(source_file_path="main.sp")
     mod_sym = ModuleSymbol("math", "lib/math.sp")
-    point_struct = StructType("Point", defining_module="lib/math.sp", is_imported=True)
-    point_struct.fields["x"] = StructField("x", PrimitiveType("float"), is_mutable=True)
+    point_struct = StructType(
+      "Point", defining_module="lib/math.sp", is_imported=True
+    )
+    point_struct.fields["x"] = StructField(
+      "x", PrimitiveType("float"), is_mutable=True
+    )
     mod_sym.exports["Point"] = point_struct
     checker.symbol_table.define("math", mod_sym)
 
     with self.assertRaises(SemanticError) as ctx:
       checker.check(ast)
-    self.assertIn("Cannot mutate field 'x' of constant struct variable 'p'.", str(ctx.exception))
+    self.assertIn(
+      "Cannot mutate field 'x' of constant struct variable 'p'.",
+      str(ctx.exception),
+    )
 
   def test_move_constant_allowed(self):
     """Verifies that moving a let constant succeeds and invalidates subsequent reads."""
@@ -358,7 +391,9 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         let b = move p;
       }
       """)
-    self.assertIn("Cannot move out of borrowed parameter 'p'.", str(ctx.exception))
+    self.assertIn(
+      "Cannot move out of borrowed parameter 'p'.", str(ctx.exception)
+    )
 
     with self.assertRaises(SemanticError) as ctx:
       self._check("""
@@ -366,7 +401,9 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         let b = move p;
       }
       """)
-    self.assertIn("Cannot move out of borrowed parameter 'p'.", str(ctx.exception))
+    self.assertIn(
+      "Cannot move out of borrowed parameter 'p'.", str(ctx.exception)
+    )
 
   def test_move_reinitialization_restores_liveness(self):
     """Verifies that assigning a new value to a moved var variable restores its liveness."""
@@ -387,7 +424,9 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         let b = move not_defined;
       }
       """)
-    self.assertIn("Cannot move undefined variable 'not_defined'.", str(ctx.exception))
+    self.assertIn(
+      "Cannot move undefined variable 'not_defined'.", str(ctx.exception)
+    )
 
   def test_move_in_branching(self):
     """Verifies that moving a variable inside an if branch invalidates it after the branch."""
@@ -414,7 +453,10 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         }
       }
       """)
-    self.assertIn("Cannot move variable 'a' inside a loop without re-assigning it before the next iteration.", str(ctx.exception))
+    self.assertIn(
+      "Cannot move variable 'a' inside a loop without re-assigning it before the next iteration.",
+      str(ctx.exception),
+    )
 
   def test_move_in_loop_with_reinitialization_allowed(self):
     """Verifies that moving and re-initializing an outer variable in a loop is permitted."""
@@ -440,7 +482,9 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         let v = move p.x;
       }
       """)
-    self.assertIn("Cannot access member 'x' on moved variable 'p'.", str(ctx.exception))
+    self.assertIn(
+      "Cannot access member 'x' on moved variable 'p'.", str(ctx.exception)
+    )
 
   def test_ref_constructor_and_auto_deref(self):
     """Verifies Ref() creates Ref<T> and auto-dereferences fields and methods."""
@@ -643,7 +687,10 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         let v = w.x; // Error: must call .upgrade()
       }
       """)
-    self.assertIn("WeakRef has no member 'x'; call '.upgrade()' to access the underlying value.", str(ctx.exception))
+    self.assertIn(
+      "WeakRef has no member 'x'; call '.upgrade()' to access the underlying value.",
+      str(ctx.exception),
+    )
 
   def test_shared_ref_as_mutable_var_param_rejected(self):
     """Verifies that passing SharedRef to a mutable 'var' parameter is rejected."""
@@ -660,7 +707,10 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         mutate(s);
       }
       """)
-    self.assertIn("Cannot pass 'SharedRef<Point>' as mutable 'var' parameter; shared references are read-only borrows.", str(ctx.exception))
+    self.assertIn(
+      "Cannot pass 'SharedRef<Point>' as mutable 'var' parameter; shared references are read-only borrows.",
+      str(ctx.exception),
+    )
 
   def test_smart_ref_constructor_errors_and_edge_cases(self):
     """Verifies compile-time validation for Ref, SharedRef, and WeakRef constructors."""
@@ -681,17 +731,24 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         let r = Ref();
       }
       """)
-    self.assertIn("Ref() constructor expects 1 argument, got 0.", str(ctx.exception))
+    self.assertIn(
+      "Ref() constructor expects 1 argument, got 0.", str(ctx.exception)
+    )
 
     # 3. Ref<T> type mismatch via explicit type_args on CallNode
     checker = TypeChecker()
     call_ref_mismatch = CallNode(
-        callee=IdentifierNode("Ref"),
-        arguments=[ArgumentNode(None, LiteralNode("hi", "string"))],
-        type_args=[BasicTypeNode("int")],
+      callee=IdentifierNode("Ref"),
+      arguments=[ArgumentNode(None, LiteralNode("hi", "string"))],
+      type_args=[BasicTypeNode("int")],
     )
     checker.visit_CallNode(call_ref_mismatch)
-    self.assertTrue(any("Ref<int> expected argument of type 'int', got 'String'." in e for e in checker.errors))
+    self.assertTrue(
+      any(
+        "Ref<int> expected argument of type 'int', got 'String'." in e
+        for e in checker.errors
+      )
+    )
 
     # 4. SharedRef() in arena rejected at parse time (calls have no 'in <arena>' clause)
     with self.assertRaises(SyntaxError):
@@ -710,7 +767,9 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         let s = SharedRef();
       }
       """)
-    self.assertIn("SharedRef() constructor expects 1 argument, got 0.", str(ctx.exception))
+    self.assertIn(
+      "SharedRef() constructor expects 1 argument, got 0.", str(ctx.exception)
+    )
 
     # 6. SharedRef(unmoved_ref) move-only copy error
     with self.assertRaises(SemanticError) as ctx:
@@ -729,12 +788,17 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
     # 7. SharedRef<T> type mismatch via explicit type_args on CallNode
     checker2 = TypeChecker()
     call_sref_mismatch = CallNode(
-        callee=IdentifierNode("SharedRef"),
-        arguments=[ArgumentNode(None, LiteralNode("hi", "string"))],
-        type_args=[BasicTypeNode("int")],
+      callee=IdentifierNode("SharedRef"),
+      arguments=[ArgumentNode(None, LiteralNode("hi", "string"))],
+      type_args=[BasicTypeNode("int")],
     )
     checker2.visit_CallNode(call_sref_mismatch)
-    self.assertTrue(any("SharedRef<int> expected argument of type 'int', got 'String'." in e for e in checker2.errors))
+    self.assertTrue(
+      any(
+        "SharedRef<int> expected argument of type 'int', got 'String'." in e
+        for e in checker2.errors
+      )
+    )
 
     # 8. WeakRef direct construction rejected
     with self.assertRaises(SemanticError) as ctx:
@@ -744,7 +808,10 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         let w = WeakRef(Box { v = 1 });
       }
       """)
-    self.assertIn("WeakRef cannot be constructed directly; use 'shared_ref.downgrade()'.", str(ctx.exception))
+    self.assertIn(
+      "WeakRef cannot be constructed directly; use 'shared_ref.downgrade()'.",
+      str(ctx.exception),
+    )
 
     # 9. Reassigning unmoved Ref variable rejected
     with self.assertRaises(SemanticError) as ctx:
@@ -780,29 +847,39 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
     t_map = {"T": PrimitiveType("int")}
 
     self.assertEqual(
-        checker._substitute_type_params(OptionalType(t_param), t_map),
-        OptionalType(PrimitiveType("int")),
+      checker._substitute_type_params(OptionalType(t_param), t_map),
+      OptionalType(PrimitiveType("int")),
     )
     self.assertEqual(
-        checker._substitute_type_params(ArrayType(t_param, size=2), t_map),
-        ArrayType(PrimitiveType("int"), size=2),
+      checker._substitute_type_params(ArrayType(t_param, size=2), t_map),
+      ArrayType(PrimitiveType("int"), size=2),
     )
     self.assertEqual(
-        checker._substitute_type_params(MapType(t_param, t_param), t_map),
-        MapType(PrimitiveType("int"), PrimitiveType("int")),
+      checker._substitute_type_params(MapType(t_param, t_param), t_map),
+      MapType(PrimitiveType("int"), PrimitiveType("int")),
     )
     self.assertEqual(
-        checker._substitute_type_params(MultiReturnType([t_param, t_param]), t_map),
-        MultiReturnType([PrimitiveType("int"), PrimitiveType("int")]),
+      checker._substitute_type_params(
+        MultiReturnType([t_param, t_param]), t_map
+      ),
+      MultiReturnType([PrimitiveType("int"), PrimitiveType("int")]),
     )
-    fn_sub = checker._substitute_type_params(FunctionType([t_param], t_param), t_map)
+    fn_sub = checker._substitute_type_params(
+      FunctionType([t_param], t_param), t_map
+    )
     self.assertEqual(fn_sub.param_types, [PrimitiveType("int")])
     self.assertEqual(fn_sub.return_type, PrimitiveType("int"))
 
-    self.assertIsInstance(checker._resolve_type_node(BasicTypeNode("Ref")), RefType)
-    self.assertIsInstance(checker._resolve_type_node(BasicTypeNode("SharedRef")), SharedRefType)
-    self.assertIsInstance(checker._resolve_type_node(BasicTypeNode("WeakRef")), WeakRefType)
-    self.assertFalse(checker._expr_references_self(None))
+    self.assertIsInstance(
+      checker._resolve_type_node(BasicTypeNode("Ref")), RefType
+    )
+    self.assertIsInstance(
+      checker._resolve_type_node(BasicTypeNode("SharedRef")), SharedRefType
+    )
+    self.assertIsInstance(
+      checker._resolve_type_node(BasicTypeNode("WeakRef")), WeakRefType
+    )
+    self.assertFalse(checker._ast_references_self(None))
 
   def test_move_only_types_require_explicit_move(self):
     """Verifies __del__ structs, wrapper structs, Arena, and Coroutine require explicit move."""
@@ -820,7 +897,10 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         let h2 = h1;
       }
       """)
-    self.assertIn("Cannot copy move-only type 'Handle'; use explicit 'move h1'", str(ctx.exception))
+    self.assertIn(
+      "Cannot copy move-only type 'Handle'; use explicit 'move h1'",
+      str(ctx.exception),
+    )
 
     # 2. Struct containing move-only field is transitively move-only
     with self.assertRaises(SemanticError) as ctx2:
@@ -839,7 +919,10 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         let e2 = e1;
       }
       """)
-    self.assertIn("Cannot copy move-only type 'Envelope'; use explicit 'move e1'", str(ctx2.exception))
+    self.assertIn(
+      "Cannot copy move-only type 'Envelope'; use explicit 'move e1'",
+      str(ctx2.exception),
+    )
 
     # 3. Arena copy rejected
     with self.assertRaises(SemanticError) as ctx3:
@@ -849,7 +932,10 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         var a2 = a1;
       }
       """)
-    self.assertIn("Cannot copy move-only type 'Arena'; use explicit 'move a1'", str(ctx3.exception))
+    self.assertIn(
+      "Cannot copy move-only type 'Arena'; use explicit 'move a1'",
+      str(ctx3.exception),
+    )
 
     # 4. Coroutine copy rejected, explicit move allowed
     with self.assertRaises(SemanticError) as ctx4:
@@ -862,7 +948,10 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         var c2 = c1;
       }
       """)
-    self.assertIn("Cannot copy move-only type 'Coroutine<int>'; use explicit 'move c1'", str(ctx4.exception))
+    self.assertIn(
+      "Cannot copy move-only type 'Coroutine<int>'; use explicit 'move c1'",
+      str(ctx4.exception),
+    )
 
     self._check("""
     func gen(): Coroutine<int> {
@@ -886,7 +975,10 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         let stolen = holder.h;
       }
       """)
-    self.assertIn("Cannot copy or partially move move-only type 'Handle' out of a field or collection index.", str(ctx.exception))
+    self.assertIn(
+      "Cannot copy or partially move move-only type 'Handle' out of a field or collection index.",
+      str(ctx.exception),
+    )
 
     with self.assertRaises(SemanticError) as ctx2:
       self._check("""
@@ -897,7 +989,9 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         let stolen = move arr[0];
       }
       """)
-    self.assertIn("Cannot index into moved variable 'arr'.", str(ctx2.exception))
+    self.assertIn(
+      "Cannot index into moved variable 'arr'.", str(ctx2.exception)
+    )
 
     with self.assertRaises(SemanticError) as ctx3:
       self._check("""
@@ -910,7 +1004,9 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         }
       }
       """)
-    self.assertIn("Cannot move out of borrowed unwrap binding 'inner'.", str(ctx3.exception))
+    self.assertIn(
+      "Cannot move out of borrowed unwrap binding 'inner'.", str(ctx3.exception)
+    )
 
   def test_shared_ref_requires_explicit_share_or_move(self):
     """Verifies SharedRef lvalues cannot be copied implicitly without .share() or move."""
@@ -922,7 +1018,10 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         let s2 = s1;
       }
       """)
-    self.assertIn("Cannot implicitly copy 'SharedRef' variable 's1'; call 's1.share()' or use 'move s1'.", str(ctx.exception))
+    self.assertIn(
+      "Cannot implicitly copy 'SharedRef' variable 's1'; call 's1.share()' or use 'move s1'.",
+      str(ctx.exception),
+    )
 
     with self.assertRaises(SemanticError) as ctx2:
       self._check("""
@@ -933,7 +1032,9 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         arr.push(s1);
       }
       """)
-    self.assertIn("Cannot implicitly copy 'SharedRef' variable 's1'", str(ctx2.exception))
+    self.assertIn(
+      "Cannot implicitly copy 'SharedRef' variable 's1'", str(ctx2.exception)
+    )
 
     self._check("""
     struct Node { var v: int; }
@@ -972,7 +1073,10 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         }
       }
       """)
-    self.assertIn("Cannot pass 'self' as an argument from destructor '__del__'", str(ctx.exception))
+    self.assertIn(
+      "Cannot pass 'self' as an argument from destructor '__del__'",
+      str(ctx.exception),
+    )
 
     with self.assertRaises(SemanticError) as ctx2:
       self._check("""
@@ -984,7 +1088,10 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         }
       }
       """)
-    self.assertIn("Cannot allow 'self' to escape from destructor '__del__'.", str(ctx2.exception))
+    self.assertIn(
+      "Cannot allow 'self' to escape from destructor '__del__'.",
+      str(ctx2.exception),
+    )
 
     with self.assertRaises(SemanticError) as ctx3:
       self._check("""
@@ -995,7 +1102,10 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         }
       }
       """)
-    self.assertIn("Cannot capture 'self' in a closure inside destructor '__del__'.", str(ctx3.exception))
+    self.assertIn(
+      "Cannot capture 'self' in a closure inside destructor '__del__'.",
+      str(ctx3.exception),
+    )
 
   def test_match_arms_move_union_tracking(self):
     """Verifies mutually exclusive match arms can move the same variable and union-invalidate it."""
@@ -1159,7 +1269,7 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
     with self.assertRaises(SemanticError) as ctx:
       self._check(for_in_push)
     self.assertIn(
-        "while it is frozen (for-in loop iteration)", str(ctx.exception)
+      "while it is frozen (for-in loop iteration)", str(ctx.exception)
     )
 
     for_in_assign = """
@@ -1173,7 +1283,7 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
     with self.assertRaises(SemanticError) as ctx:
       self._check(for_in_assign)
     self.assertIn(
-        "while it is frozen (for-in loop iteration)", str(ctx.exception)
+      "while it is frozen (for-in loop iteration)", str(ctx.exception)
     )
 
     for_in_index_assign = """
@@ -1187,7 +1297,7 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
     with self.assertRaises(SemanticError) as ctx:
       self._check(for_in_index_assign)
     self.assertIn(
-        "while it is frozen (for-in loop iteration)", str(ctx.exception)
+      "while it is frozen (for-in loop iteration)", str(ctx.exception)
     )
 
     for_in_move = """
@@ -1201,7 +1311,7 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
     with self.assertRaises(SemanticError) as ctx:
       self._check(for_in_move)
     self.assertIn(
-        "while it is frozen (for-in loop iteration)", str(ctx.exception)
+      "while it is frozen (for-in loop iteration)", str(ctx.exception)
     )
 
     map_callback_push = """
@@ -1229,7 +1339,7 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
     with self.assertRaises(SemanticError) as ctx:
       self._check(if_var_unwrap_freeze)
     self.assertIn(
-        "while it is frozen (active 'if var' unwrap)", str(ctx.exception)
+      "while it is frozen (active 'if var' unwrap)", str(ctx.exception)
     )
 
     guard_var_unwrap_freeze = """
@@ -1243,7 +1353,7 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
     with self.assertRaises(SemanticError) as ctx:
       self._check(guard_var_unwrap_freeze)
     self.assertIn(
-        "while it is frozen (active 'guard var' unwrap)", str(ctx.exception)
+      "while it is frozen (active 'guard var' unwrap)", str(ctx.exception)
     )
 
     guard_var_nll_ok = """
@@ -1397,8 +1507,8 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
     with self.assertRaises(SemanticError) as ctx3:
       self._check(outer_assign_reject)
     self.assertIn(
-        "Closure capturing local variable 'p' cannot escape",
-        str(ctx3.exception),
+      "Closure capturing local variable 'p' cannot escape",
+      str(ctx3.exception),
     )
 
     earlier_decl_reject = """
@@ -1412,8 +1522,8 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
     with self.assertRaises(SemanticError) as ctx4:
       self._check(earlier_decl_reject)
     self.assertIn(
-        "Closure capturing local variable 'p' cannot escape",
-        str(ctx4.exception),
+      "Closure capturing local variable 'p' cannot escape",
+      str(ctx4.exception),
     )
 
     box_closure_reject = """
@@ -1452,8 +1562,12 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
       }
       """)
     err = str(ctx.exception)
-    self.assertIn("Aliasing conflict: cannot mutably borrow an element of 'items'", err)
-    self.assertIn("Hint: To swap two elements in a collection, use 'items.swap(i, j)'", err)
+    self.assertIn(
+      "Aliasing conflict: cannot mutably borrow an element of 'items'", err
+    )
+    self.assertIn(
+      "Hint: To swap two elements in a collection, use 'items.swap(i, j)'", err
+    )
 
     # 2. Self-field method call aliasing hint
     with self.assertRaises(SemanticError) as ctx:
@@ -1468,8 +1582,14 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
       }
       """)
     err = str(ctx.exception)
-    self.assertIn("Aliasing conflict: variable 'self' (or a sub-field) is mutably borrowed", err)
-    self.assertIn("Hint: Invoking a mutating method on 'self' conflicts with borrowing its field 'self.target'", err)
+    self.assertIn(
+      "Aliasing conflict: variable 'self' (or a sub-field) is mutably borrowed",
+      err,
+    )
+    self.assertIn(
+      "Hint: Invoking a mutating method on 'self' conflicts with borrowing its field 'self.target'",
+      err,
+    )
 
     # 3. Frozen collection in for-in loop hint
     with self.assertRaises(SemanticError) as ctx:
@@ -1482,8 +1602,14 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
       }
       """)
     err = str(ctx.exception)
-    self.assertIn("Cannot invoke mutating method 'remove' on 'nums' while it is frozen (for-in loop iteration)", err)
-    self.assertIn("Hint: Collections are frozen during iteration to prevent iterator invalidation", err)
+    self.assertIn(
+      "Cannot invoke mutating method 'remove' on 'nums' while it is frozen (for-in loop iteration)",
+      err,
+    )
+    self.assertIn(
+      "Hint: Collections are frozen during iteration to prevent iterator invalidation",
+      err,
+    )
     self.assertIn("nums.filter(fn, in_place = true)", err)
 
   def test_reordered_named_arguments_detect_aliasing_conflict(self):
@@ -1794,6 +1920,7 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
     # 6. export { ... } manifest preserves imported struct encapsulation
     import os
     import tempfile
+
     with tempfile.TemporaryDirectory() as tmpdir:
       mod_path = os.path.join(tmpdir, "encap_mod.sp")
       main_path = os.path.join(tmpdir, "main.sp")
@@ -1848,7 +1975,10 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         return Holder { xs = a };
       }
       """)
-    self.assertIn("Cannot move borrowed parameter 'a' of non-trivial type '[int]'", str(ctx1.exception))
+    self.assertIn(
+      "Cannot move borrowed parameter 'a' of non-trivial type '[int]'",
+      str(ctx1.exception),
+    )
     self.assertNotIn("'move a'", str(ctx1.exception))
 
     # Rejected: escaping map without explicit copy (param)
@@ -1859,7 +1989,10 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         return Holder { m = m };
       }
       """)
-    self.assertIn("Cannot move borrowed parameter 'm' of non-trivial type '[String: int]'", str(ctx2.exception))
+    self.assertIn(
+      "Cannot move borrowed parameter 'm' of non-trivial type '[String: int]'",
+      str(ctx2.exception),
+    )
     self.assertNotIn("'move m'", str(ctx2.exception))
 
     # Rejected: escaping struct containing dynamic array without explicit copy (param)
@@ -1870,7 +2003,10 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         return [b1];
       }
       """)
-    self.assertIn("Cannot move borrowed parameter 'b1' of non-trivial type 'Bag'", str(ctx3.exception))
+    self.assertIn(
+      "Cannot move borrowed parameter 'b1' of non-trivial type 'Bag'",
+      str(ctx3.exception),
+    )
     self.assertNotIn("'move b1'", str(ctx3.exception))
 
     # Rejected: returning borrowed dynamic array without explicit copy
@@ -1986,7 +2122,9 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         let c2 = copy c;
       }
       """)
-    self.assertIn("parent struct defines custom '__copy__'", str(ctx_inh.exception))
+    self.assertIn(
+      "parent struct defines custom '__copy__'", str(ctx_inh.exception)
+    )
 
   def test_copy_rejected_on_uncopyable_types_and_allowed_across_yield(self):
     """Verifies copy rejection on proto/SharedRef/Arena/RAII and yield safety for [int]."""
@@ -2165,7 +2303,9 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         p2.hp = 5;
       }
       """)
-    self.assertIn("Cannot mutably borrow immutable variable", str(ctx_immut.exception))
+    self.assertIn(
+      "Cannot mutably borrow immutable variable", str(ctx_immut.exception)
+    )
 
     # Rejected: whole-variable reassignment on borrowed local
     with self.assertRaises(SemanticError) as ctx_rebind:
@@ -2177,7 +2317,9 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         p = Player { hp = 99 };
       }
       """)
-    self.assertIn("Cannot reassign borrowed local variable", str(ctx_rebind.exception))
+    self.assertIn(
+      "Cannot reassign borrowed local variable", str(ctx_rebind.exception)
+    )
 
     # Rejected: returning borrowed local without explicit copy
     with self.assertRaises(SemanticError) as ctx_ret:
@@ -2250,7 +2392,9 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         hs.push(h);
       }
       """)
-    self.assertIn("Cannot copy move-only type 'Handle'", str(ctx_raii.exception))
+    self.assertIn(
+      "Cannot copy move-only type 'Handle'", str(ctx_raii.exception)
+    )
 
   def test_escaping_closure_copyable_and_ref_soundness(self):
     """Escaping closures may capture immutable copyable values (String/enum/Range) but not unique Ref<T>."""
@@ -2282,7 +2426,10 @@ class TestTypeCheckerOwnership(TypeCheckerTestBase, unittest.TestCase):
         return () -> int { return r.n; };
       }
       """)
-    self.assertIn("Cannot return closure capturing local variable 'r'", str(ctx_ref.exception))
+    self.assertIn(
+      "Cannot return closure capturing local variable 'r'",
+      str(ctx_ref.exception),
+    )
 
   def test_constant_index_pairwise_borrows(self):
     """Distinct compile-time constant indices do not alias; duplicates and dynamic/negative indices still conflict."""
@@ -2520,7 +2667,9 @@ func main() {
     self.assertEqual(len(c3.diagnostics), 1)
     rel3 = c3.diagnostics[0].related
     self.assertTrue(
-      any("mutated here in 'mutate'" in r.message and r.line == 4 for r in rel3),
+      any(
+        "mutated here in 'mutate'" in r.message and r.line == 4 for r in rel3
+      ),
       rel3,
     )
 
@@ -2546,7 +2695,9 @@ func main() {
 """)
     self.assertEqual(len(c5.diagnostics), 1)
     rel5 = c5.diagnostics[0].related
-    self.assertTrue(any("mutable unwrap 'x' created here" in r.message for r in rel5))
+    self.assertTrue(
+      any("mutable unwrap 'x' created here" in r.message for r in rel5)
+    )
 
     # 6. Non-movable owning-sink diagnostics name exact reason without 'move' hint.
     non_movable_cases = [
@@ -2597,10 +2748,12 @@ func main() {
     for src, expected_substr in non_movable_cases:
       ck = _run_checker(src)
       self.assertTrue(
-        any(expected_substr in d.message and "'copy " in d.message for d in ck.diagnostics),
+        any(
+          expected_substr in d.message and "'copy " in d.message
+          for d in ck.diagnostics
+        ),
         f"Expected {expected_substr!r}, got {[d.message for d in ck.diagnostics]}",
       )
-
 
   def test_sem4_if_let_guard_let_read_freezes_and_container_get_borrowed(self):
     """SEM-4: if/guard let read-freezes non-copy sources and treats .get() as borrowed."""
@@ -2678,7 +2831,10 @@ func main() {
         }
       }
       """)
-    self.assertIn("Cannot move out of borrowed unwrap binding 'r'", str(ctx_move_get.exception))
+    self.assertIn(
+      "Cannot move out of borrowed unwrap binding 'r'",
+      str(ctx_move_get.exception),
+    )
 
     # 5. Simultaneous `if var b ?= m.get("a")` + `if let b2 ?= m.get("a")` -> error
     with self.assertRaises(SemanticError) as ctx_alias_get:
@@ -2857,7 +3013,9 @@ func main() {
         u = none;
       }
       """)
-    self.assertIn("Cannot reassign borrowed local variable 'u'", str(ctx_rebind.exception))
+    self.assertIn(
+      "Cannot reassign borrowed local variable 'u'", str(ctx_rebind.exception)
+    )
 
     # 3. `var x = map.get(k)` rejects immutable / SharedRef maps and blocks concurrent reads.
     with self.assertRaises(SemanticError) as ctx_let_map:
@@ -2868,7 +3026,9 @@ func main() {
         var u = m.get("a");
       }
       """)
-    self.assertIn("Cannot mutably borrow immutable variable 'm'", str(ctx_let_map.exception))
+    self.assertIn(
+      "Cannot mutably borrow immutable variable 'm'", str(ctx_let_map.exception)
+    )
 
     with self.assertRaises(SemanticError) as ctx_shared:
       self._check("""
@@ -2918,7 +3078,10 @@ func main() {
         }
       }
       """)
-    self.assertIn("Cannot reassign borrowed local variable 'v'", str(ctx_chain_rebind.exception))
+    self.assertIn(
+      "Cannot reassign borrowed local variable 'v'",
+      str(ctx_chain_rebind.exception),
+    )
 
     # 5b. Positive: chained `if var v ?= u { v.hp += 1; }` mutates in place, then `m` unfreezes.
     self._check("""
@@ -3051,4 +3214,3 @@ func main() {
 
 if __name__ == "__main__":
   unittest.main()
-

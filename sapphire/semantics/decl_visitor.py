@@ -20,7 +20,7 @@ from sapphire.parser.ast import (
   TraitMemberNode,
   VarDeclNode,
 )
-from sapphire.semantics.arena_checker import ArenaChecker
+from sapphire.semantics.borrow_checker import BorrowChecker
 from sapphire.semantics.declaration_pass import DeclarationPass
 from sapphire.semantics.shadowing_checker import (
   check_generic_impl_members,
@@ -607,21 +607,6 @@ class DeclVisitorMixin(_TypeCheckerBase):
     self._current_impl_trait = None
     self.current_struct = None
 
-  def _expr_references_self(self, expr: ASTNode) -> bool:
-    if not expr:
-      return False
-    if isinstance(expr, IdentifierNode) and expr.name == "self":
-      return True
-    for _, attr_val in expr.iter_fields():
-      if isinstance(attr_val, ASTNode):
-        if self._expr_references_self(attr_val):
-          return True
-      elif isinstance(attr_val, list):
-        for item in attr_val:
-          if isinstance(item, ASTNode) and self._expr_references_self(item):
-            return True
-    return False
-
   def _check_missing_return(
     self,
     func_decl: FuncDeclNode | TraitMemberNode,
@@ -762,7 +747,7 @@ class DeclVisitorMixin(_TypeCheckerBase):
 
             has_self_ref = False
             for arg in base_init.arguments:
-              if self._expr_references_self(arg.expr):
+              if self._ast_references_self(arg.expr):
                 self.error(
                   "References to 'self' are not allowed in base initializer "
                   "arguments.",
@@ -784,7 +769,7 @@ class DeclVisitorMixin(_TypeCheckerBase):
                   self._check_aliasing(
                     base_init, init_method.method_type, is_constructor=True
                   )
-                  ArenaChecker.check_call_var_sink_escape(
+                  BorrowChecker.check_call_var_sink_escape(
                     self,
                     base_init,
                     init_method.method_type,

@@ -30,6 +30,7 @@ from sapphire.parser.ast import (
   VarDeclNode,
 )
 from sapphire.semantics.arena_checker import ArenaChecker
+from sapphire.semantics.borrow_checker import BorrowChecker
 from sapphire.semantics.semantic_context import (
   ClosureCaptures,
   StructInitializerPlan,
@@ -525,7 +526,7 @@ class LambdaAndInitMixin(_TypeCheckerBase):
           lambda msg, n: self.error(msg, node=n),
           checker=self,
         )
-        ArenaChecker.validate_stack_borrow_return_escape(
+        BorrowChecker.validate_stack_borrow_return_escape(
           self.symbol_table,
           self.current_function_scope,
           node.body,

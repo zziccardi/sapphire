@@ -23,11 +23,12 @@ from sapphire.parser.ast import (
   MapLiteralNode,
   MemberAccessNode,
   MoveNode,
+  SourceSpan,
   TraitMemberNode,
   UnaryOpNode,
   VarDeclNode,
 )
-from sapphire.semantics.arena_checker import ArenaChecker
+from sapphire.semantics.borrow_checker import BorrowChecker
 from sapphire.semantics.symbol_table import (
   ArrayType,
   CoroutineType,
@@ -48,6 +49,20 @@ _STRUCTURAL_MAP_MUTATIONS = frozenset(
 _BUILTIN_MUTATING_METHODS = frozenset(
   {"push", "pop", "insert", "remove", "clear", "set", "sort"}
 )
+
+
+def node_for_span(span: SourceSpan | None, fallback: ASTNode) -> ASTNode:
+  """Returns an ASTNode carrying *span* coordinates, or *fallback* if empty."""
+  if span is None or span.start_line is None:
+    return fallback
+  node = ASTNode()
+  node.start_line = span.start_line
+  node.start_column = span.start_column
+  node.end_line = span.end_line
+  node.end_column = span.end_column
+  node.length = span.length
+  node.file_uri = fallback.file_uri
+  return node
 
 
 def _exprs_equal(a: ASTNode | None, b: ASTNode | None) -> bool:
@@ -273,7 +288,7 @@ def _scan_subtrees_for_map_access(
 
 
 def _is_mutable_lvalue(checker: Any, recv: ASTNode) -> bool:
-  res = ArenaChecker.get_lvalue_path(checker.symbol_table, recv)
+  res = BorrowChecker.get_lvalue_path(checker.symbol_table, recv)
   if not res:
     return False
   sym = checker.symbol_table.lookup(res[0])
@@ -446,7 +461,7 @@ def _warn_unaliased_copy_writeback(
     return
   if not _is_mutable_lvalue(checker, src):
     return
-  lval_path = ArenaChecker.get_lvalue_path(checker.symbol_table, src)
+  lval_path = BorrowChecker.get_lvalue_path(checker.symbol_table, src)
   if not lval_path:
     return
   parent_root = lval_path[0]
@@ -564,9 +579,11 @@ def _body_may_mutate_map(node: Any, map_recv: ASTNode) -> bool:
       if _exprs_equal(target, map_recv):
         return True
   if isinstance(node, CallNode):
-    if isinstance(node.callee, MemberAccessNode) and _exprs_equal(
-      node.callee.receiver, map_recv
-    ) and node.callee.member in _STRUCTURAL_MAP_MUTATIONS:
+    if (
+      isinstance(node.callee, MemberAccessNode)
+      and _exprs_equal(node.callee.receiver, map_recv)
+      and node.callee.member in _STRUCTURAL_MAP_MUTATIONS
+    ):
       return True
     for arg in node.arguments:
       if _exprs_equal(arg.expr, map_recv):

@@ -214,7 +214,7 @@ class ControlFlowVisitorMixin(MatchVisitorMixin, NllUnwrapMixin):
     src_root_sym: VariableSymbol | None = None
     src_path: tuple[str, list[str]] | None = None
     if is_borrowed_unwrap:
-      src_path = ArenaChecker.get_lvalue_path(self.symbol_table, binding.expr)
+      src_path = BorrowChecker.get_lvalue_path(self.symbol_table, binding.expr)
       if src_path is None and container_get_info is not None:
         src_path = container_get_info[0]
       if src_path is None and readonly_view_path is not None:
@@ -277,7 +277,7 @@ class ControlFlowVisitorMixin(MatchVisitorMixin, NllUnwrapMixin):
         lambda msg: self.error(msg, node=owner_node),
         checker=self,
       )
-      ArenaChecker.validate_stack_borrow_escape(
+      BorrowChecker.validate_stack_borrow_escape(
         self.symbol_table,
         sym,
         binding.expr,
@@ -727,7 +727,7 @@ class ControlFlowVisitorMixin(MatchVisitorMixin, NllUnwrapMixin):
       lambda msg: self.error(msg, node=node),
       checker=self,
     )
-    ArenaChecker.validate_stack_borrow_escape(
+    BorrowChecker.validate_stack_borrow_escape(
       self.symbol_table,
       sym,
       node.iterable,
@@ -860,7 +860,7 @@ class ControlFlowVisitorMixin(MatchVisitorMixin, NllUnwrapMixin):
       )
       self.symbol_table.enter_scope()
       for_scope = self.symbol_table.current_scope
-      iter_res = ArenaChecker.get_lvalue_path(self.symbol_table, node.iterable)
+      iter_res = BorrowChecker.get_lvalue_path(self.symbol_table, node.iterable)
       if node.is_mutable and isinstance(iter_type, (ArrayType, MapType)):
         self._validate_mutable_for_source(node, iter_res)
       iter_src_sym: VariableSymbol | None = None

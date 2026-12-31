@@ -20,7 +20,7 @@ except ImportError:
     return Path(path).resolve().as_uri()
 
 
-from sapphire.code_gen.intrinsics import is_builtin_module
+from sapphire.common.builtins import is_builtin_module
 from sapphire.common.diagnostics import Diagnostic, format_diagnostic
 from sapphire.common.errors import SapphireSyntaxError, SemanticError
 from sapphire.parser.ast import (
@@ -65,9 +65,9 @@ class ImportLoaderMixin:
   # unchanged open tabs in the LSP avoid full re-checks without polluting the
   # on-disk `_module_cache`.
   _override_module_cache: ClassVar[dict[str, Any]] = {}
-  _override_session_cache: ClassVar[dict[str, tuple[ProgramNode, str, Any]]] = (
-    {}
-  )
+  _override_session_cache: ClassVar[
+    dict[str, tuple[ProgramNode, str, Any]]
+  ] = {}
 
   @classmethod
   def clear_cache(cls) -> None:

@@ -50,7 +50,6 @@ from sapphire.parser.ast import (
   MoveNode,
   ProgramNode,
   ReturnNode,
-  SourceSpan,
   StructInitializerNode,
   TernaryExprNode,
   TraitMemberNode,
@@ -59,7 +58,12 @@ from sapphire.parser.ast import (
   WhileNode,
   YieldNode,
 )
-from sapphire.semantics.lints import _exprs_equal
+from sapphire.semantics.lints import (
+  _exprs_equal,
+)
+from sapphire.semantics.lints import (
+  node_for_span as _node_for_span,
+)
 from sapphire.semantics.recursion_lints import (
   check_duplicate_export_aliases,
   check_func_unconditional_recursion,
@@ -98,20 +102,6 @@ _BUILTIN_MUTATING_METHODS = frozenset(
   }
 )
 _CONTAINER_ELEMENT_BORROW_METHODS = frozenset({"get", "first", "last"})
-
-
-def _node_for_span(span: SourceSpan | None, fallback: ASTNode) -> ASTNode:
-  """Returns an ASTNode carrying *span* coordinates, or *fallback* if empty."""
-  if span is None or span.start_line is None:
-    return fallback
-  node = ASTNode()
-  node.start_line = span.start_line
-  node.start_column = span.start_column
-  node.end_line = span.end_line
-  node.end_column = span.end_column
-  node.length = span.length
-  node.file_uri = fallback.file_uri
-  return node
 
 
 def _root_ident_name(expr: ASTNode | None) -> str | None:
@@ -475,9 +465,8 @@ class _ProgramLintWalker:
       # the source lvalue/container to be `var`.
       if stmt.is_mutable and not isinstance(expr, CopyNode):
         expr_t = self.checker.node_types.get(expr)
-        is_copy_val = (
-          expr_t is not None
-          and expr_t.is_implicitly_copyable_type(self.checker.symbol_table)
+        is_copy_val = expr_t is not None and expr_t.is_implicitly_copyable_type(
+          self.checker.symbol_table
         )
         if not is_copy_val:
           self._mark_mutated(_borrow_source_root(expr))
@@ -598,7 +587,7 @@ class _ProgramLintWalker:
       code=str(WarningCode.W_STRING_CONCAT_IN_LOOP),
       hint=(
         "Append chunks to 'var parts: [String] = [];' inside the loop and "
-        'call \'parts.join("")\' afterward.'
+        "call 'parts.join(\"\")' afterward."
       ),
     )
 
@@ -772,10 +761,7 @@ class _ProgramLintWalker:
           self._walk_expr(entry.key)
           self._walk_expr(entry.value)
       case (
-        StructInitializerNode()
-        | CloneNode()
-        | LambdaNode()
-        | MatchExprNode()
+        StructInitializerNode() | CloneNode() | LambdaNode() | MatchExprNode()
       ):
         self._walk_scoped_expr(expr)
 
@@ -866,8 +852,7 @@ class _ProgramLintWalker:
       if not binding.is_mutable or binding.mutated:
         continue
       if (
-        binding.decl_group is not None
-        and binding.decl_group in mutated_groups
+        binding.decl_group is not None and binding.decl_group in mutated_groups
       ):
         continue
       # Skip unread locals so we do not stack on top of W_UNUSED_VARIABLE.

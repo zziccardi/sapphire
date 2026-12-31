@@ -32,7 +32,6 @@ from sapphire.parser.ast import (
   VarDeclNode,
   WhileNode,
 )
-from sapphire.semantics.arena_checker import ArenaChecker
 from sapphire.semantics.borrow_checker import BorrowChecker
 from sapphire.semantics.lints import (
   check_block_copy_writeback_antipatterns,
@@ -321,10 +320,6 @@ class NllUnwrapMixin(_TypeCheckerBase):
     finally:
       self._restore_temp_unfrozen(temporarily_unfrozen)
 
-  def _visit_block_with_terminating_unfreeze(self, block: BlockNode) -> None:
-    """Backward-compatible wrapper for `_visit_branch_with_nll_unfreeze`."""
-    self._visit_branch_with_nll_unfreeze(block)
-
   def _block_terminates(self, block: BlockNode) -> bool:
     return any(self._statement_terminates(stmt) for stmt in block.statements)
 
@@ -369,7 +364,7 @@ class NllUnwrapMixin(_TypeCheckerBase):
       recv_t = recv_t.inner_type
     if not isinstance(recv_t, (MapType, ArrayType)):
       return None
-    recv_res = ArenaChecker.get_lvalue_path(self.symbol_table, recv)
+    recv_res = BorrowChecker.get_lvalue_path(self.symbol_table, recv)
     if not recv_res:
       return None
     arg = expr.arguments[0]
@@ -396,7 +391,7 @@ class NllUnwrapMixin(_TypeCheckerBase):
       recv_t = recv_t.inner_type
     if not isinstance(recv_t, ArrayType):
       return None
-    return ArenaChecker.get_lvalue_path(self.symbol_table, recv)
+    return BorrowChecker.get_lvalue_path(self.symbol_table, recv)
 
   def _error_temp_unwrap(self, node: ASTNode) -> None:
     """Reports a mutable optional unwrap targeting a temporary expression."""
@@ -456,7 +451,7 @@ class NllUnwrapMixin(_TypeCheckerBase):
       ]
       if not non_copy_names:
         return []
-      b_res = ArenaChecker.get_lvalue_path(self.symbol_table, binding.expr)
+      b_res = BorrowChecker.get_lvalue_path(self.symbol_table, binding.expr)
       if not b_res:
         c_info = self._resolve_container_get_unwrap(binding.expr)
         if c_info is not None:
@@ -488,7 +483,7 @@ class NllUnwrapMixin(_TypeCheckerBase):
       return result
     if self._is_consuming_unwrap_expr(binding.expr):
       return []
-    b_res = ArenaChecker.get_lvalue_path(self.symbol_table, binding.expr)
+    b_res = BorrowChecker.get_lvalue_path(self.symbol_table, binding.expr)
     container_info = None
     target_lvalue_node = binding.expr
     if not b_res:
@@ -637,7 +632,7 @@ class NllUnwrapMixin(_TypeCheckerBase):
     def _add_lvalue(expr: ASTNode | None) -> None:
       if expr is None:
         return
-      path = ArenaChecker.get_lvalue_path(self.symbol_table, expr)
+      path = BorrowChecker.get_lvalue_path(self.symbol_table, expr)
       if path is not None:
         _add_by_name(path[0])
 

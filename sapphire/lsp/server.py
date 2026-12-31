@@ -3,6 +3,7 @@
 This server provides diagnostics (syntax and semantic errors) and semantic
 tokens for accurate syntax highlighting in Visual Studio Code.
 """
+
 import asyncio
 import contextlib
 import os
@@ -260,7 +261,7 @@ def _record_ast_dependencies(
   """Records resolved import URIs for *doc_uri* and returns `(path, uri)`."""
   from pygls.uris import from_fs_path
 
-  from sapphire.code_gen.intrinsics import is_builtin_module
+  from sapphire.common.builtins import is_builtin_module
 
   resolved_mods: list[tuple[str, str]] = []
   imported_uris: list[str] = []
@@ -921,9 +922,7 @@ def register_features(ls: SapphireLanguageServer) -> None:
     CodeActionOptions(code_action_kinds=[CodeActionKind.QuickFix]),
   )(code_action)
   ls.feature(TEXT_DOCUMENT_PREPARE_RENAME)(prepare_rename)
-  ls.feature(
-    TEXT_DOCUMENT_RENAME, RenameOptions(prepare_provider=True)
-  )(rename)
+  ls.feature(TEXT_DOCUMENT_RENAME, RenameOptions(prepare_provider=True))(rename)
 
 
 def _get_server_version() -> str:
@@ -941,8 +940,7 @@ def create_server(
   debounce_ms: float = DEFAULT_DEBOUNCE_MS,
   dependent_debounce_ms: float = DEFAULT_DEPENDENT_DEBOUNCE_MS,
 ) -> SapphireLanguageServer:
-  """Creates a fresh SapphireLanguageServer with all LSP features registered.
-  """
+  """Creates a fresh SapphireLanguageServer with all LSP features registered."""
   resolved_version = _get_server_version() if version is None else version
   ls = SapphireLanguageServer(
     name,

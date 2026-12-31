@@ -233,7 +233,6 @@ class SemanticContext:
     self.type_alias_bindings: set[tuple[VarDeclNode, str]] = set()
     self.original_monomorphized_names: dict[ASTNode, str] = {}
     self.diagnostics: list[Diagnostic] = []
-    self.errors: list[str] = []
 
   def record_type(self, node: ASTNode | None, typ: Type | None) -> None:
     """Associates an AST node with its resolved semantic Type."""
@@ -246,9 +245,7 @@ class SemanticContext:
       return None
     return self.node_types.get(node)
 
-  def record_call(
-    self, node: CallNode, resolution: CallResolution
-  ) -> None:
+  def record_call(self, node: CallNode, resolution: CallResolution) -> None:
     """Associates a CallNode with its resolved dispatch metadata."""
     self.call_resolutions[node] = resolution
 

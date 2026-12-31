@@ -13,7 +13,6 @@ from sapphire.parser.ast import (
   MemberAccessNode,
   MoveNode,
 )
-from sapphire.semantics.arena_checker import ArenaChecker
 from sapphire.semantics.borrow_checker import BorrowChecker
 from sapphire.semantics.control_flow_visitor import ControlFlowVisitorMixin
 from sapphire.semantics.symbol_table import (
@@ -155,7 +154,7 @@ class LvalueCheckerMixin(ControlFlowVisitorMixin):
 
   def _check_member_root_mutability(self, node: MemberAccessNode) -> None:
     """Checks that the root binding of a field assignment is mutable."""
-    lval = ArenaChecker.get_lvalue_path(self.symbol_table, node.receiver)
+    lval = BorrowChecker.get_lvalue_path(self.symbol_table, node.receiver)
     if lval is None:
       self._error_temp_mutation(f"field '{node.member}'", node)
       return
@@ -207,7 +206,7 @@ class LvalueCheckerMixin(ControlFlowVisitorMixin):
     self, node: IndexExprNode, is_array: bool
   ) -> None:
     """Checks that the container root of an index assignment is mutable."""
-    lval = ArenaChecker.get_lvalue_path(self.symbol_table, node.array)
+    lval = BorrowChecker.get_lvalue_path(self.symbol_table, node.array)
     if lval is None:
       self._error_temp_mutation(
         "index" if is_array else "key", node, noun="collection"
@@ -228,9 +227,7 @@ class LvalueCheckerMixin(ControlFlowVisitorMixin):
       return
     noun = "index" if is_array else "key"
     default_kind = "array " if is_array else "map "
-    kind = (
-      "Ref " if isinstance(root_sym.symbol_type, RefType) else default_kind
-    )
+    kind = "Ref " if isinstance(root_sym.symbol_type, RefType) else default_kind
     self.error(
       f"Cannot assign to {noun} of constant {kind}'{root_name}'.",
       node=node,
@@ -304,7 +301,7 @@ class LvalueCheckerMixin(ControlFlowVisitorMixin):
     """Checks that an AST node is a mutable lvalue and returns its resolved
     type.
     """
-    res = ArenaChecker.get_lvalue_path(self.symbol_table, node)
+    res = BorrowChecker.get_lvalue_path(self.symbol_table, node)
     if res:
       root_name, field_path = res
       prev_rhs_assign = self._rhs_last_use_assign_node
