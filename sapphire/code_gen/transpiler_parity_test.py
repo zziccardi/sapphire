@@ -2253,7 +2253,7 @@ func main() {
       let after_borrow = units["a"].hp;
 
       var grid: [int: [int: int]] = {1: {2: 30}};
-      var row = grid.get(1) ?? {};
+      var row = (copy grid.get(1)) ?? {};
       row[2] = 99;
       let orig_cell = grid.get(1)?.get(2) ?? -1;
 

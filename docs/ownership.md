@@ -248,7 +248,7 @@ several of these antipatterns):
 
 | Antipattern (copies or fails) | Idiomatic zero-copy Sapphire |
 | :--- | :--- |
-| `var row = map.get(y) ?? {}; row[x] = v; map[y] = row;` | `var row = map.get_or_insert(y, {}); row[x] = v;` (or `if var row ?= map.get(y) { ... }`) |
+| `var row = (copy map.get(y)) ?? {}; row[x] = v; map[y] = row;` | `var row = map.get_or_insert(y, {}); row[x] = v;` (or `if var row ?= map.get(y) { ... }`) |
 | `var p = copy arr[i]; p.update(dt); arr[i] = p;` | `arr[i].update(dt);` or `var p = arr[i]; p.update(dt);` |
 | `var p = copy opt_arr[i]; p?.update(dt); opt_arr[i] = p;` | `opt_arr[i]?.update(dt);` or `if var p ?= opt_arr[i] { p.update(dt); }` |
 | `for k in map.keys() { ... map[k] ... }` (read-only) | `for k, _ in map { ... }` or `for var k, v in map { v.update(dt); }` |

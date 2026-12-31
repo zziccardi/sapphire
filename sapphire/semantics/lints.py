@@ -529,13 +529,22 @@ def check_block_copy_writeback_antipatterns(
     init_expr = stmt.exprs[0]
 
     # 1. Coalesce-copy-and-writeback:
-    #    `var row = map.get(k) ?? {}; ... map[k] = row;`
+    #    `var row = (copy map.get(k)) ?? {}; ... map[k] = row;`
+    #    (or `var row = copy (map.get(k) ?? {}); ... map[k] = row;`).
+    coalesce_expr = (
+      init_expr.expr if isinstance(init_expr, CopyNode) else init_expr
+    )
     if (
-      isinstance(init_expr, BinaryOpNode)
-      and init_expr.op == "??"
-      and isinstance(init_expr.right, (MapLiteralNode, ArrayLiteralNode))
+      isinstance(coalesce_expr, BinaryOpNode)
+      and coalesce_expr.op == "??"
+      and isinstance(coalesce_expr.right, (MapLiteralNode, ArrayLiteralNode))
     ):
-      map_get = _extract_map_get_call(checker, init_expr.left)
+      lhs_expr = (
+        coalesce_expr.left.expr
+        if isinstance(coalesce_expr.left, CopyNode)
+        else coalesce_expr.left
+      )
+      map_get = _extract_map_get_call(checker, lhs_expr)
       if map_get is not None:
         map_recv, key_expr = map_get
         for later in stmts[idx + 1 :]:

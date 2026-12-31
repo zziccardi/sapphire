@@ -53,7 +53,7 @@ func test_nested_map_copy_out_write_back(): int {
   var grid: [int: [String: int]] = {
     1: {"hp": 10},
   };
-  var row = grid.get(1) ?? {};
+  var row = (copy grid.get(1)) ?? {};
   row["hp"] = 50;
   row["mp"] = 20;
   grid[1] = move row;

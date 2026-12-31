@@ -532,6 +532,14 @@ class TestErrorCodes(unittest.TestCase):
     )
     self.assertEqual(dtor_escape[0].code, ErrorCode.E_OWNERSHIP_TRANSFER)
 
+    borrowed_view_escape = _check_diags(
+      "struct Item { var v: int = 1; }\n"
+      "func leak(m: [String: Item]): Item? { return m.get(\"a\"); }"
+    )
+    self.assertEqual(
+      borrowed_view_escape[0].code, ErrorCode.E_OWNERSHIP_TRANSFER
+    )
+
     # 7. const_eval hides AST node names; clone 42 gives single E_INVALID_PROTO error.
     const_match = _check_diags(
       "let X = match 1 { 1 -> 2, ... -> 3 };\nfunc main() {}"

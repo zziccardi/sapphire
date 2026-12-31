@@ -3211,6 +3211,174 @@ func main() {
       }
       """)
 
+  def test_borrowed_collection_view_escapes_require_explicit_copy_or_share(
+    self,
+  ):
+    """Escaping `.get()`/`.first()`/`.last()` views require `copy`/`.share()`."""
+    # 1. Tier 2 return / coalesce / sink escapes require explicit `copy`.
+    tier2_rejects = [
+      (
+        "return Map.get",
+        """
+        struct Item { var x: int; }
+        func f(m: [String: Item]): Item? { return m.get("a"); }
+        """,
+      ),
+      (
+        "return chained Map.get",
+        """
+        struct Item { var x: int; }
+        func f(g: [int: [int: Item]]): Item? { return g.get(1)?.get(2); }
+        """,
+      ),
+      (
+        "return field-projected Map.get",
+        """
+        struct Item { var x: int; }
+        struct Bucket { var items: [String: Item]; }
+        func f(m: [String: Bucket]): Item? {
+          return m.get("a")?.items?.get("b");
+        }
+        """,
+      ),
+      (
+        "return indexed Map.get",
+        """
+        struct Item { var x: int; }
+        func f(buckets: [[String: Item]]): Item? {
+          return buckets[0].get("a");
+        }
+        """,
+      ),
+      (
+        "return Array.get",
+        """
+        struct Item { var x: int; }
+        func f(xs: [Item]): Item? { return xs.get(0); }
+        """,
+      ),
+      (
+        "return Array.first",
+        """
+        struct Item { var x: int; }
+        func f(xs: [Item]): Item? { return xs.first(); }
+        """,
+      ),
+      (
+        "return Array.last",
+        """
+        struct Item { var x: int; }
+        func f(xs: [Item]): Item? { return xs.last(); }
+        """,
+      ),
+      (
+        "null-coalesce Map.get",
+        """
+        func f(g: [int: [int: int]]) {
+          var row = g.get(1) ?? {};
+          row[2] = 3;
+        }
+        """,
+      ),
+      (
+        "push Map.get",
+        """
+        struct Item { var x: int; }
+        func f(m: [String: Item], var dst: [Item?]) {
+          dst.push(m.get("a"));
+        }
+        """,
+      ),
+      (
+        "struct init Map.get",
+        """
+        struct Item { var x: int; }
+        struct Holder { var item: Item?; }
+        func f(m: [String: Item]): Holder {
+          return Holder { item = m.get("a") };
+        }
+        """,
+      ),
+    ]
+    for label, code in tier2_rejects:
+      with self.subTest(label=label):
+        with self.assertRaises(SemanticError) as ctx:
+          self._check(code)
+        self.assertIn("borrowed collection view", str(ctx.exception))
+        self.assertIn("copy", str(ctx.exception))
+
+    # 2. Explicit `copy`, Tier 1 returns, and scoped borrows succeed.
+    self._check("""
+    struct Item { var x: int; }
+    struct Holder { var item: Item?; }
+    func f1(m: [String: Item]): Item? { return copy m.get("a"); }
+    func f2(g: [int: [int: Item]]): Item? { return copy g.get(1)?.get(2); }
+    func f3(xs: [Item]): Item? { return copy xs.first(); }
+    func f4(xs: [Item]): Item? { return copy xs.last(); }
+    func f5(g: [int: [int: int]]): [int: int] {
+      return (copy g.get(1)) ?? {};
+    }
+    func f6(m: [String: Item]): Holder {
+      return Holder { item = copy m.get("a") };
+    }
+    func f7(counts: [String: int]): int? { return counts.get("a"); }
+    func f8(m: [String: Item]) {
+      let borrowed = m.get("a");
+      if let item ?= borrowed {
+        let _ = item.x;
+      }
+    }
+    """)
+
+    # 3. SharedRef values from borrowed collection views require `.share()`.
+    for label, code in [
+      (
+        "return SharedRef Map.get",
+        """
+        struct Data { var v: int; }
+        func f(m: [String: SharedRef<Data>]): SharedRef<Data>? {
+          return m.get("a");
+        }
+        """,
+      ),
+      (
+        "return SharedRef Array.first",
+        """
+        struct Data { var v: int; }
+        func f(xs: [SharedRef<Data>]): SharedRef<Data>? {
+          return xs.first();
+        }
+        """,
+      ),
+    ]:
+      with self.subTest(label=label):
+        with self.assertRaises(SemanticError) as ctx:
+          self._check(code)
+        self.assertIn("call '.share()' explicitly", str(ctx.exception))
+
+    self._check("""
+    struct Data { var v: int; }
+    func f1(m: [String: SharedRef<Data>]): SharedRef<Data>? {
+      return m.get("a")?.share();
+    }
+    func f2(xs: [SharedRef<Data>]): SharedRef<Data>? {
+      return xs.first()?.share();
+    }
+    """)
+
+    # 4. Tier 3 move-only values from Array.first() / Array.last() rejected.
+    for method in ("first", "last"):
+      with self.subTest(method=method):
+        with self.assertRaises(SemanticError) as ctx:
+          self._check(f"""
+          struct Handle {{ var fd: int; }}
+          impl Handle {{ func __del__() {{}} }}
+          func f(xs: [Handle]): Handle? {{
+            return xs.{method}();
+          }}
+          """)
+        self.assertIn(f"from '.{method}()'", str(ctx.exception))
+
 
 if __name__ == "__main__":
   unittest.main()
