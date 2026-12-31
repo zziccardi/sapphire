@@ -100,3 +100,7 @@ pub(crate) fn step_projection_type(
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "util_test.rs"]
+mod tests;

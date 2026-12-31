@@ -42,3 +42,19 @@ fn mir_type_json_uses_kind_tag() {
     let restored: MirType = serde_json::from_str(&json).expect("deserialize MirType");
     assert_eq!(restored, ty);
 }
+
+#[test]
+fn lvalue_as_local_distinguishes_locals_from_globals() {
+    let bare = crate::Lvalue::local(7);
+    assert_eq!(bare.as_local(), Some(7));
+
+    let projected = crate::Lvalue {
+        local: 7,
+        global_id: None,
+        projections: vec![crate::Projection::Deref],
+    };
+    assert_eq!(projected.as_local(), Some(7));
+
+    let global = crate::Lvalue::global(1);
+    assert_eq!(global.as_local(), None);
+}

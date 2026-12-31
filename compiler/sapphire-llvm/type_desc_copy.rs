@@ -281,3 +281,7 @@ impl TypeDescPool {
         Ok(symbol)
     }
 }
+
+#[cfg(test)]
+#[path = "type_desc_copy_test.rs"]
+mod tests;
