@@ -308,6 +308,92 @@ def collect_codegen_hygiene_violations(
   return violations
 
 
+_FORBIDDEN_LAYER_IMPORTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+  (
+    "sapphire/common/",
+    (
+      "sapphire.parser",
+      "sapphire.semantics",
+      "sapphire.code_gen",
+      "sapphire.mir",
+      "sapphire.lsp",
+      "sapphire.cli",
+    ),
+  ),
+  (
+    "sapphire/semantics/",
+    (
+      "sapphire.code_gen",
+      "sapphire.cli",
+    ),
+  ),
+)
+
+
+def _matches_prefix(module_name: str, prefix: str) -> bool:
+  return module_name == prefix or module_name.startswith(prefix + ".")
+
+
+def collect_layer_import_violations(
+  repo_root: Path = _REPO_ROOT,
+) -> list[str]:
+  """Enforces compiler layer boundaries across `sapphire/common/` and
+  `sapphire/semantics/`.
+  """
+  violations: list[str] = []
+  for dir_prefix, forbidden in _FORBIDDEN_LAYER_IMPORTS:
+    base = repo_root / dir_prefix.rstrip("/")
+    if not base.is_dir():
+      continue
+    for path in sorted(base.rglob("*.py")):
+      if path.name.endswith("_test.py"):
+        continue
+      rel = path.relative_to(repo_root).as_posix()
+      tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+      for node in ast.walk(tree):
+        imported: list[str] = []
+        if isinstance(node, ast.Import):
+          imported = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module:
+          imported = [node.module]
+        for mod in imported:
+          for banned in forbidden:
+            if _matches_prefix(mod, banned):
+              violations.append(
+                f"{rel}:{node.lineno}: `{dir_prefix}` must not import `{mod}`"
+              )
+  return violations
+
+
+def collect_trapped_future_import_violations(
+  repo_root: Path = _REPO_ROOT,
+) -> list[str]:
+  """Flags `from __future__ import` accidentally trapped inside a docstring."""
+  violations: list[str] = []
+  for root_name in ("sapphire", "tools"):
+    base = repo_root / root_name
+    if not base.is_dir():
+      continue
+    for path in sorted(base.rglob("*.py")):
+      rel = path.relative_to(repo_root).as_posix()
+      if rel.startswith("sapphire/parser/gen/") or path.name.endswith(
+        "_test.py"
+      ):
+        continue
+      tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+      for node in ast.walk(tree):
+        if isinstance(
+          node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+        ):
+          doc = ast.get_docstring(node, clean=False)
+          if doc and "from __future__ import" in doc:
+            lineno = getattr(node, "lineno", 1)
+            violations.append(
+              f"{rel}:{lineno}: `from __future__ import` trapped in docstring"
+            )
+  return violations
+
+
 def _is_non_directive_comment(comment_text: str) -> bool:
   """Returns True when a `#` comment explains logic rather than tool flags."""
   body = comment_text.lstrip("#").strip().lower()
@@ -587,6 +673,23 @@ class CodeQualityGuardrailTest(unittest.TestCase):
       "Codegen hygiene guardrail violations:\n" + "\n".join(violations),
     )
 
+  def test_layer_import_boundaries(self) -> None:
+    violations = collect_layer_import_violations(_REPO_ROOT)
+    self.assertEqual(
+      violations,
+      [],
+      "Compiler layer import boundary violations:\n" + "\n".join(violations),
+    )
+
+  def test_no_trapped_future_imports(self) -> None:
+    violations = collect_trapped_future_import_violations(_REPO_ROOT)
+    self.assertEqual(
+      violations,
+      [],
+      "Trapped `from __future__ import` in docstrings:\n"
+      + "\n".join(violations),
+    )
+
 
 class CodeQualityHelpersTest(unittest.TestCase):
   """Unit tests for the AST/comment guardrail helpers themselves."""
@@ -764,6 +867,51 @@ class CodeQualityHelpersTest(unittest.TestCase):
       self.assertIn("intrinsics.py:1: `(function(` IIFE template", violations)
       self.assertNotIn("bad.py:2", violations)
       self.assertNotIn("bad_test.py", violations)
+
+  def test_layer_import_scanner_flags_upward_imports(self) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      self.assertEqual(collect_layer_import_violations(root), [])
+      common_dir = root / "sapphire" / "common"
+      sem_dir = root / "sapphire" / "semantics"
+      common_dir.mkdir(parents=True)
+      sem_dir.mkdir(parents=True)
+      (common_dir / "bad.py").write_text(
+        "from sapphire.semantics.symbol_table import Type\n", encoding="utf-8"
+      )
+      (sem_dir / "bad.py").write_text(
+        "import sapphire.code_gen.intrinsics\n", encoding="utf-8"
+      )
+      (sem_dir / "ok.py").write_text(
+        "from sapphire.common.builtins import BUILTIN_MODULES\n",
+        encoding="utf-8",
+      )
+      (sem_dir / "ok_test.py").write_text(
+        "import sapphire.code_gen.intrinsics\n", encoding="utf-8"
+      )
+      violations = "\n".join(collect_layer_import_violations(root))
+      self.assertIn("sapphire/common/bad.py:1", violations)
+      self.assertIn("sapphire/semantics/bad.py:1", violations)
+      self.assertNotIn("ok.py", violations)
+      self.assertNotIn("ok_test.py", violations)
+
+  def test_trapped_future_import_scanner_flags_docstring_import(self) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      self.assertEqual(collect_trapped_future_import_violations(root), [])
+      sem_dir = root / "sapphire" / "semantics"
+      sem_dir.mkdir(parents=True)
+      (sem_dir / "trapped.py").write_text(
+        '"""Module doc.\nfrom __future__ import annotations\n"""\n',
+        encoding="utf-8",
+      )
+      (sem_dir / "clean.py").write_text(
+        '"""Module doc."""\nfrom __future__ import annotations\n',
+        encoding="utf-8",
+      )
+      violations = "\n".join(collect_trapped_future_import_violations(root))
+      self.assertIn("trapped.py:1", violations)
+      self.assertNotIn("clean.py", violations)
 
 
 if __name__ == "__main__":
