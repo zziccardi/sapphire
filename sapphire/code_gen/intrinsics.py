@@ -12,6 +12,7 @@ from sapphire.parser.ast import (
   ASTNode,
   CallNode,
   IdentifierNode,
+  LambdaNode,
   LiteralNode,
   MemberAccessNode,
 )
@@ -25,6 +26,26 @@ BUILTIN_MODULES = (
   "std.utf8",
 )
 
+# Canonical parameter order for multi-argument intrinsics that accept named
+# arguments. Used by `IntrinsicRegistry.needs_eval_order_lift` so Lua only
+# hoists `local` temporaries when arguments are actually reordered relative to
+# emitted argument order.
+_INTRINSIC_PARAM_ORDER: dict[tuple[str, str], tuple[str, ...]] = {
+  ("global", "range"): ("start", "stop", "step"),
+  ("global", "assert"): ("cond", "msg"),
+  ("String", "slice"): ("start", "end"),
+  ("String", "find"): ("sub", "start", "reverse"),
+  ("Array", "map"): ("fn", "in_place"),
+  ("Array", "filter"): ("fn", "in_place"),
+  ("Array", "reduce"): ("initial", "fn", "reverse"),
+  ("Array", "slice"): ("start", "end"),
+  ("Array", "sort"): ("by", "reverse", "in_place"),
+  ("Array", "insert"): ("index", "element"),
+  ("Array", "swap"): ("i", "j"),
+  ("Map", "insert"): ("key", "value"),
+  ("Map", "get_or_insert"): ("key", "default"),
+}
+
 
 def is_builtin_module(import_path: str) -> bool:
   """Returns True if the given import path belongs to Sapphire's built-in
@@ -36,9 +57,13 @@ def is_builtin_module(import_path: str) -> bool:
   )
 
 
-def _is_trivial_expr(expr: Any) -> bool:
+def _is_trivial_expr(
+  expr: Any, lifted_exprs: dict[int, str] | None = None
+) -> bool:
   """Returns True if *expr* has no observable evaluation-order side effects."""
-  return isinstance(expr, (LiteralNode, IdentifierNode))
+  if isinstance(expr, (LiteralNode, IdentifierNode, LambdaNode)):
+    return True
+  return lifted_exprs is not None and id(expr) in lifted_exprs
 
 
 def _member_receiver(node: CallNode) -> ASTNode:
@@ -57,9 +82,12 @@ def emit_in_call_order(
   """Emits an intrinsic call while preserving left-to-right source evaluation
   order.
 
-  When named arguments reorder non-trivial expressions relative to canonical
-  parameter order, evaluates the receiver and arguments in source order inside
-  an immediately-invoked function and passes the bound temporaries to `emit_fn`.
+  On Lua, `LuaMatchLiftingMixin._lift_reordered_named_call_args` hoists the
+  receiver and arguments into straight-line `local` temporaries ahead of time
+  so hot loops never allocate an inline closure (`FNEW` NYI in LuaJIT 2.1).
+  On Python, when named arguments reorder non-trivial expressions relative to
+  canonical parameter order, binds the receiver and arguments in source order
+  via a lambda without mutating the AST or `SemanticContext`.
   """
   source_exprs = [arg.expr for arg in node.arguments]
   source_pos = {id(expr): idx for idx, expr in enumerate(source_exprs)}
@@ -72,79 +100,45 @@ def emit_in_call_order(
     emitted_positions[i] > emitted_positions[i + 1]
     for i in range(len(emitted_positions) - 1)
   )
-  if not is_reordered or not any(not _is_trivial_expr(e) for e in source_exprs):
+  lifted_exprs = getattr(transpiler, "_lifted_short_circuits", None)
+  if not is_reordered or not any(
+    not _is_trivial_expr(e, lifted_exprs) for e in source_exprs
+  ):
+    emit_fn(canonical_exprs)
+    return
+
+  if target != "python":
     emit_fn(canonical_exprs)
     return
 
   params: list[str] = []
   source_vals: list[Any] = []
-  temp_type_nodes: list[IdentifierNode] = []
+  overrides: dict[int, str] = {}
   callee = node.callee if isinstance(node.callee, MemberAccessNode) else None
-  orig_recv = callee.receiver if callee is not None else None
-  sem_ctx = getattr(transpiler, "semantic_context", None)
 
   if callee is not None:
     recv_tmp = transpiler._next_temp_name("_ir")
-    recv_tmp_node = IdentifierNode(recv_tmp)
-    if sem_ctx is not None:
-      recv_t = transpiler.get_inferred_type(orig_recv)
-      if recv_t is not None:
-        sem_ctx.node_types[recv_tmp_node] = recv_t
-        temp_type_nodes.append(recv_tmp_node)
+    overrides[id(callee.receiver)] = recv_tmp
     params.append(recv_tmp)
-    source_vals.append(orig_recv)
-  else:
-    recv_tmp_node = None
+    source_vals.append(callee.receiver)
 
-  expr_map: dict[int, IdentifierNode] = {}
-  for _idx, expr in enumerate(source_exprs):
+  for expr in source_exprs:
     if isinstance(expr, LiteralNode):
       continue
     arg_tmp = transpiler._next_temp_name("_ia")
-    arg_tmp_node = IdentifierNode(arg_tmp)
-    if sem_ctx is not None:
-      expr_t = transpiler.get_inferred_type(expr)
-      if expr_t is not None:
-        sem_ctx.node_types[arg_tmp_node] = expr_t
-        temp_type_nodes.append(arg_tmp_node)
+    overrides[id(expr)] = arg_tmp
     params.append(arg_tmp)
     source_vals.append(expr)
-    expr_map[id(expr)] = arg_tmp_node
 
-  rewritten = [
-    expr_map[id(e)] if (e is not None and id(e) in expr_map) else e
-    for e in canonical_exprs
-  ]
-
-  if callee is not None and recv_tmp_node is not None:
-    callee.receiver = recv_tmp_node
-  try:
-    if target == "python":
-      transpiler.emit(f"((lambda {', '.join(params)}: ")
-      emit_fn(rewritten)
-      transpiler.emit(")(")
-      for idx, val in enumerate(source_vals):
-        if idx > 0:
-          transpiler.emit(", ")
-        transpiler.visit(val)
-      transpiler.emit("))")
-    elif target == "lua":
-      transpiler.emit(f"(function({', '.join(params)}) return ")
-      emit_fn(rewritten)
-      transpiler.emit(" end)(")
-      for idx, val in enumerate(source_vals):
-        if idx > 0:
-          transpiler.emit(", ")
-        transpiler.visit(val)
-      transpiler.emit(")")
-    else:
-      emit_fn(canonical_exprs)
-  finally:
-    if callee is not None and orig_recv is not None:
-      callee.receiver = orig_recv
-    if sem_ctx is not None:
-      for tmp_node in temp_type_nodes:
-        sem_ctx.node_types.pop(tmp_node, None)
+  transpiler.emit(f"((lambda {', '.join(params)}: ")
+  with transpiler.scoped_lifted_exprs(overrides):
+    emit_fn(canonical_exprs)
+  transpiler.emit(")(")
+  for idx, val in enumerate(source_vals):
+    if idx > 0:
+      transpiler.emit(", ")
+    transpiler.visit(val)
+  transpiler.emit("))")
 
 
 class IntrinsicRegistry:
@@ -169,11 +163,10 @@ class IntrinsicRegistry:
     return decorator
 
   @classmethod
-  def try_emit(cls, target: str, transpiler: Any, node: CallNode) -> bool:  # noqa: C901
-    """Attempts to match an intrinsic call and invoke its registered emitter.
-
-    Returns True if an intrinsic was handled and emitted, False otherwise.
-    """
+  def _classify_call(
+    cls, transpiler: Any, node: CallNode
+  ) -> tuple[str, str] | None:
+    """Returns `(category, method)` for an intrinsic *node*, or None."""
     category = None
     method = None
 
@@ -203,67 +196,94 @@ class IntrinsicRegistry:
           method = m_res.map_method
 
     if category and method:
-      handler = cls._handlers.get((category, method, target))
-      if handler:
-        if (
-          isinstance(node.callee, MemberAccessNode) and node.callee.is_optional
-        ):
-          from sapphire.semantics.types import OptionalType
+      return (category, method)
+    return None
 
-          callee = node.callee
-          tmp_name = transpiler._next_temp_name("_opt")
-          orig_recv = callee.receiver
-          sem_ctx = getattr(transpiler, "semantic_context", None)
-          tmp_node: IdentifierNode | None = None
-          try:
-            if target == "python":
-              if isinstance(orig_recv, IdentifierNode):
-                recv_code = transpiler._resolve_var_name(orig_recv.name)
-                transpiler.emit("(")
-                handler(transpiler, node)
-                transpiler.emit(f" if {recv_code} is not None else None)")
-              else:
-                tmp_node = IdentifierNode(tmp_name)
-                if sem_ctx is not None:
-                  recv_t = transpiler.get_inferred_type(orig_recv)
-                  if isinstance(recv_t, OptionalType):
-                    recv_t = recv_t.base_type
-                  if recv_t is not None:
-                    sem_ctx.node_types[tmp_node] = recv_t
-                callee.receiver = tmp_node
-                transpiler.emit("(")
-                handler(transpiler, node)
-                transpiler.emit(f" if ({tmp_name} := ")
-                transpiler.visit(orig_recv)
-                transpiler.emit(") is not None else None)")
-            elif target == "lua":
-              tmp_node = IdentifierNode(tmp_name)
-              if sem_ctx is not None:
-                recv_t = transpiler.get_inferred_type(orig_recv)
-                if isinstance(recv_t, OptionalType):
-                  recv_t = recv_t.base_type
-                if recv_t is not None:
-                  sem_ctx.node_types[tmp_node] = recv_t
-              callee.receiver = tmp_node
-              transpiler.emit(
-                f"(function({tmp_name}) if {tmp_name} ~= nil then return "
-              )
-              handler(transpiler, node)
-              transpiler.emit(" end return nil end)(")
-              transpiler.visit(orig_recv)
-              transpiler.emit(")")
-            else:
-              callee.receiver = orig_recv
-              handler(transpiler, node)
-          finally:
-            callee.receiver = orig_recv
-            if tmp_node is not None and sem_ctx is not None:
-              sem_ctx.node_types.pop(tmp_node, None)
-        else:
+  @classmethod
+  def _resolve_handler(
+    cls, target: str, transpiler: Any, node: CallNode
+  ) -> Callable[[Any, CallNode], None] | None:
+    """Resolves the registered intrinsic emitter for *node*, or None."""
+    key = cls._classify_call(transpiler, node)
+    if key is None:
+      return None
+    return cls._handlers.get((key[0], key[1], target))
+
+  @classmethod
+  def has_handler(cls, target: str, transpiler: Any, node: CallNode) -> bool:
+    """Returns True if *node* has a registered intrinsic emitter for *target*.
+    """
+    return cls._resolve_handler(target, transpiler, node) is not None
+
+  @classmethod
+  def needs_eval_order_lift(
+    cls, target: str, transpiler: Any, node: CallNode
+  ) -> bool:
+    """Returns True if *node* is a registered intrinsic whose named arguments
+    reorder non-trivial expressions relative to canonical emission order.
+    """
+    if len(node.arguments) < 2 or not any(
+      arg.name is not None for arg in node.arguments
+    ):
+      return False
+    key = cls._classify_call(transpiler, node)
+    if key is None or (key[0], key[1], target) not in cls._handlers:
+      return False
+    param_names = _INTRINSIC_PARAM_ORDER.get(key)
+    if param_names is None:
+      return False
+    source_exprs = [arg.expr for arg in node.arguments]
+    if not any(not _is_trivial_expr(e) for e in source_exprs):
+      return False
+    if key == ("global", "range"):
+      canonical = _resolve_range_args(node)
+      source_pos = {id(expr): idx for idx, expr in enumerate(source_exprs)}
+      emitted = [
+        source_pos[id(e)]
+        for e in canonical
+        if e is not None and id(e) in source_pos
+      ]
+      return any(emitted[i] > emitted[i + 1] for i in range(len(emitted) - 1))
+    slots = [
+      param_names.index(arg.name)
+      if arg.name and arg.name in param_names
+      else idx
+      for idx, arg in enumerate(node.arguments)
+    ]
+    return any(slots[i] > slots[i + 1] for i in range(len(slots) - 1))
+
+  @classmethod
+  def try_emit(cls, target: str, transpiler: Any, node: CallNode) -> bool:
+    """Attempts to match an intrinsic call and invoke its registered emitter.
+
+    Returns True if an intrinsic was handled and emitted, False otherwise.
+    """
+    handler = cls._resolve_handler(target, transpiler, node)
+    if handler is None:
+      return False
+
+    if isinstance(node.callee, MemberAccessNode) and (
+      transpiler._is_optional_member(node.callee)
+    ):
+      orig_recv = node.callee.receiver
+      if target == "python":
+        if isinstance(orig_recv, IdentifierNode):
+          recv_code = transpiler._resolve_var_name(orig_recv.name)
+          transpiler.emit("(")
           handler(transpiler, node)
+          transpiler.emit(f" if {recv_code} is not None else None)")
+        else:
+          tmp_name = transpiler._next_temp_name("_opt")
+          transpiler.emit("(")
+          with transpiler.scoped_lifted_exprs({id(orig_recv): tmp_name}):
+            handler(transpiler, node)
+          transpiler.emit(f" if ({tmp_name} := ")
+          transpiler.visit(orig_recv)
+          transpiler.emit(") is not None else None)")
         return True
 
-    return False
+    handler(transpiler, node)
+    return True
 
 
 # ==============================================================================

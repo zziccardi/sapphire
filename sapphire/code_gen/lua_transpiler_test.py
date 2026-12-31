@@ -5351,6 +5351,94 @@ func main() {
     """
     self.assertEqual(self._run_sp(ns_code), "6")
 
+  def test_lua_rt_cache_preserves_string_literals_and_comments(self):
+    """Lexical `_SP_RT` caching must never corrupt string literals or count
+    mentions inside strings toward the >= 3 alias threshold.
+    """
+    code_with_real_calls = """
+    struct P1 { var v: int; }
+    struct P2 { var v: int; }
+    struct P3 { var v: int; }
+    func main() {
+      let a = P1 { v = 1 };
+      let b = P2 { v = 2 };
+      let c = P3 { v = 3 };
+      let s = "_SP_RT._setmetatable";
+      print(f"{a.v + b.v + c.v}:{s}");
+    }
+    """
+    from sapphire.parser.parse_utils import parse_source as parse_sll_ll
+
+    ast = ASTBuilder().visit(parse_sll_ll(code_with_real_calls).tree)
+    tc = TypeChecker()
+    tc.check(ast)
+    self.assertEqual(tc.errors, [])
+    lua_code = LuaTranspiler(
+      use_runtime_module=True, semantic_context=tc.context
+    ).transpile(ast)
+    self.assertIn("local _sp_setmt = _SP_RT._setmetatable", lua_code)
+    self.assertIn('"_SP_RT._setmetatable"', lua_code)
+    self.assertEqual(self._run_sp(code_with_real_calls), "6:_SP_RT._setmetatable")
+
+    code_only_strings = """
+    func main() {
+      let s1 = "_SP_RT._setmetatable";
+      let s2 = "_SP_RT._setmetatable";
+      let s3 = "_SP_RT._setmetatable";
+      let s4 = "_SP_RT._setmetatable";
+      print(f"{s1}|{s2}|{s3}|{s4}");
+    }
+    """
+    ast2 = ASTBuilder().visit(parse_sll_ll(code_only_strings).tree)
+    tc2 = TypeChecker()
+    tc2.check(ast2)
+    self.assertEqual(tc2.errors, [])
+    lua_code2 = LuaTranspiler(
+      use_runtime_module=True, semantic_context=tc2.context
+    ).transpile(ast2)
+    self.assertNotIn("local _sp_setmt = _SP_RT._setmetatable", lua_code2)
+
+  def test_lua_reordered_named_intrinsic_args_emit_zero_iife_and_preserve_ast(
+    self,
+  ):
+    """Reordered named intrinsic args hoist into straight-line locals with zero
+    `(function(` IIFEs and leave AST/SemanticContext unmutated.
+    """
+    code = """
+    var log: Array<String> = [];
+    func step(tag: String, val: int): int {
+      log.push(tag);
+      return val;
+    }
+    func main() {
+      let arr = [10, 20, 30, 40];
+      let sub = arr.slice(end = step("e1", 3), start = step("s1", 1));
+      let opt_arr: Array<int>? = [1, 2, 3, 4];
+      let sub2 = opt_arr?.slice(end = step("e2", 2), start = step("s2", 0));
+      var m: Map<int, int> = {};
+      m.insert(value = step("v", 99), key = step("k", 7));
+      let s = "abcdef".slice(end = step("se", 4), start = step("ss", 1));
+      let n2 = sub2?.size() ?? -1;
+      let joined = log.join(",");
+      print(f"{sub.size()},{n2},{m[7]},{s}|{joined}");
+    }
+    """
+    from sapphire.parser.parse_utils import parse_source as parse_sll_ll
+
+    ast = ASTBuilder().visit(parse_sll_ll(code).tree)
+    tc = TypeChecker()
+    tc.check(ast)
+    self.assertEqual(tc.errors, [])
+    node_types_before = len(tc.context.node_types)
+    lua_code = LuaTranspiler(
+      use_runtime_module=True, semantic_context=tc.context
+    ).transpile(ast)
+    self.assertEqual(len(tc.context.node_types), node_types_before)
+    self.assertNotIn("(function(", lua_code)
+    self.assertEqual(
+      self._run_sp(code), "2,2,99,bcd|e1,s1,e2,s2,v,k,se,ss"
+    )
+
 
 if __name__ == "__main__":
   unittest.main()

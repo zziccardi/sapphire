@@ -303,30 +303,25 @@ class PythonStmtLiftingMixin(PythonClosureAnalysisMixin):
     self.emit(f"if {recv_tmp} is not None:")
     self.indent()
     self._branch_depth += 1
-    orig_recv = node.callee.receiver
-    orig_opt = node.callee.is_optional
     try:
-      node.callee.receiver = IdentifierNode(recv_tmp)
-      node.callee.is_optional = False
-      if is_goi:
-        self._emit_lifted_map_get_or_insert(node)
-        goi_var = self._lifted_short_circuits.pop(id(node))
-        self.newline()
-        self.emit(f"{res_var} = {goi_var}")
-      elif has_var_slots:
-        self._emit_lifted_var_call(node)
-        vcall_var = self._lifted_short_circuits.pop(id(node))
-        self.newline()
-        self.emit(f"{res_var} = {vcall_var}")
-      else:
-        self._lift_ordered_exprs([arg.expr for arg in node.arguments])
-        self.newline()
-        self.emit(f"{res_var} = ")
-        self.visit(node)
-      self._drain_pending_null_vars("None")
+      with self.scoped_non_optional_member(node.callee, recv_tmp):
+        if is_goi:
+          self._emit_lifted_map_get_or_insert(node)
+          goi_var = self._lifted_short_circuits.pop(id(node))
+          self.newline()
+          self.emit(f"{res_var} = {goi_var}")
+        elif has_var_slots:
+          self._emit_lifted_var_call(node)
+          vcall_var = self._lifted_short_circuits.pop(id(node))
+          self.newline()
+          self.emit(f"{res_var} = {vcall_var}")
+        else:
+          self._lift_ordered_exprs([arg.expr for arg in node.arguments])
+          self.newline()
+          self.emit(f"{res_var} = ")
+          self.visit(node)
+        self._drain_pending_null_vars("None")
     finally:
-      node.callee.receiver = orig_recv
-      node.callee.is_optional = orig_opt
       self._branch_depth -= 1
     self.dedent()
     self.newline()
@@ -529,7 +524,7 @@ class PythonStmtLiftingMixin(PythonClosureAnalysisMixin):
     """Lifts MatchExprNode, block/complex LambdaNode, CloneNode init, and
     short-circuiting exprs.
     """
-    if node is None:
+    if node is None or id(node) in self._lifted_short_circuits:
       return
 
     # Lift short-circuiting ternary branches into `if`/`else` statements when
@@ -649,7 +644,7 @@ class PythonStmtLiftingMixin(PythonClosureAnalysisMixin):
     if (
       isinstance(node, CallNode)
       and isinstance(node.callee, MemberAccessNode)
-      and node.callee.is_optional
+      and self._is_optional_member(node.callee)
       and self._lift_optional_call_node(node)
     ):
       return

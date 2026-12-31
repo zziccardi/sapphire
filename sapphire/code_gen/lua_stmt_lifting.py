@@ -186,12 +186,19 @@ class LuaStmtLiftingMixin(LuaMatchLiftingMixin):
         return True
     return False
 
-  def _hoist_expr_temp(self, expr: Any) -> None:
+  def _hoist_expr_temp(
+    self, expr: Any, *, hoist_moves: bool = False
+  ) -> None:
     """Hoists *expr* into a temporary local to preserve left-to-right order."""
     from sapphire.parser.ast import LiteralNode
     from sapphire.semantics.types import MultiReturnType
 
-    if expr is None or isinstance(expr, (LiteralNode, LambdaNode, MoveNode)):
+    skip_types: tuple[type, ...] = (
+      (LiteralNode, LambdaNode)
+      if hoist_moves
+      else (LiteralNode, LambdaNode, MoveNode)
+    )
+    if expr is None or isinstance(expr, skip_types):
       return
     if (
       id(expr) in self._lifted_short_circuits

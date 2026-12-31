@@ -4548,6 +4548,54 @@ func check_val(v: int??): String {
       if prev_singleton is not None:
         sys.modules["_sapphire_runtime_singleton_"] = prev_singleton
 
+  def test_lifted_lambda_inside_match_and_optional_intrinsic_immutability(self):
+    """Verifies lifted block lambdas inside match arms isolate EmitterState via
+    `scoped_function_state()` and optional/reordered intrinsics never mutate
+    the AST or `SemanticContext`.
+    """
+    code = """
+    var log: Array<String> = [];
+    func step(tag: String, val: int): int {
+      log.push(tag);
+      return val;
+    }
+    func get_opt(): Array<int>? {
+      return [10, 20, 30, 40];
+    }
+    func run(flag: int): String {
+      let fn: (int) -> int = match flag {
+        1 -> (x: int) -> int {
+          let inner = match x {
+            5 -> 50,
+            ... -> x + 1,
+          };
+          return inner;
+        },
+        ... -> (x: int) -> int {
+          return x * 2;
+        },
+      };
+      let s1 = get_opt()?.slice(end = step("e", 3), start = step("s", 1));
+      let n1 = s1?.size() ?? -1;
+      let joined = log.join(",");
+      return f"{fn(5)},{n1}|{joined}";
+    }
+    """
+    ast = ASTBuilder().visit(
+      SapphireParser(
+        CommonTokenStream(SapphireLexer(InputStream(code)))
+      ).program()
+    )
+    tc = TypeChecker()
+    tc.check(ast)
+    self.assertEqual(tc.errors, [])
+    node_types_before = len(tc.context.node_types)
+    py_code = PythonTranspiler(semantic_context=tc.context).transpile(ast)
+    self.assertEqual(len(tc.context.node_types), node_types_before)
+    ns: dict[str, object] = {}
+    exec(py_code, ns)
+    self.assertEqual(ns["run"](1), "50,2|e,s")  # type: ignore[operator]
+
 
 if __name__ == "__main__":
   unittest.main()

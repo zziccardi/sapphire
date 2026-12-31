@@ -16,7 +16,6 @@ from sapphire.parser.ast import (
   CastExprNode,
   CloneNode,
   FuncDeclNode,
-  IdentifierNode,
   IndexExprNode,
   LambdaNode,
   MatchExprNode,
@@ -57,8 +56,34 @@ else:
 class LuaMatchLiftingMixin(_LuaTranspilerBase):
   """Lifts Sapphire match expressions into flat Lua control flow."""
 
+  def _lift_reordered_named_call_args(
+    self, node: CallNode, *, hoist_receiver: bool
+  ) -> bool:
+    """Hoists receiver and arguments of reordered named-arg intrinsic calls in
+    source order into straight-line `local` temps so `emit_in_call_order`
+    never emits a `(function(...) ... end)(...)` closure (`FNEW` NYI).
+    """
+    from sapphire.code_gen.intrinsics import IntrinsicRegistry
+
+    if not IntrinsicRegistry.needs_eval_order_lift("lua", self, node):
+      return False
+    if hoist_receiver:
+      if isinstance(node.callee, MemberAccessNode):
+        self._lift_match_expressions(node.callee.receiver)
+        if self._can_hoist_member_receiver(node.callee):
+          self._hoist_expr_temp(node.callee.receiver, hoist_moves=True)
+      else:
+        self._lift_match_expressions(node.callee)
+        if self._can_hoist_call_callee(node):
+          self._hoist_expr_temp(node.callee, hoist_moves=True)
+    for arg in node.arguments:
+      self._lift_match_expressions(arg.expr)
+      self._hoist_expr_temp(arg.expr, hoist_moves=True)
+    return True
+
   def _lift_call_node(self, node: CallNode) -> None:
     """Lifts optional-extract, var-param, and eval-order CallNodes in Lua."""
+    from sapphire.code_gen.intrinsics import IntrinsicRegistry
     from sapphire.semantics.types import MultiReturnType
 
     if self._is_optional_extract_call(node):
@@ -76,21 +101,25 @@ class LuaMatchLiftingMixin(_LuaTranspilerBase):
       ):
         self._emit_lifted_var_call(node)
       return
-    c_res = self.get_call_resolution(node)
-    ret_t = self.get_inferred_type(node)
-    # Lift out-of-order named-argument calls into straight-line `local`
-    # temps rather than emitting an inline `(function() ... end)()` IIFE
-    # in expression position (FNEW aborts LuaJIT 2.1 trace compilation).
-    if (
-      c_res is not None
-      and c_res.requires_eval_order_temps
-      and c_res.resolved_arguments is not None
-      and not isinstance(ret_t, MultiReturnType)
-      and id(node) not in self._lifted_short_circuits
-      and id(node) not in self._lifted_multi_calls
-    ):
-      self._emit_lifted_eval_order_call(node, c_res)
-      return
+    if IntrinsicRegistry.has_handler("lua", self, node):
+      if self._lift_reordered_named_call_args(node, hoist_receiver=True):
+        return
+    else:
+      c_res = self.get_call_resolution(node)
+      ret_t = self.get_inferred_type(node)
+      # Lift out-of-order named-argument calls into straight-line `local`
+      # temps rather than emitting an inline `(function() ... end)()` IIFE
+      # in expression position (FNEW aborts LuaJIT 2.1 trace compilation).
+      if (
+        c_res is not None
+        and c_res.requires_eval_order_temps
+        and c_res.resolved_arguments is not None
+        and not isinstance(ret_t, MultiReturnType)
+        and id(node) not in self._lifted_short_circuits
+        and id(node) not in self._lifted_multi_calls
+      ):
+        self._emit_lifted_eval_order_call(node, c_res)
+        return
     any_arg_liftable = any(
       self._contains_liftable_expr(arg.expr, include_moves=False)
       for arg in node.arguments
@@ -113,7 +142,7 @@ class LuaMatchLiftingMixin(_LuaTranspilerBase):
       MapLiteralNode,
     )
 
-    if node is None:
+    if node is None or id(node) in self._lifted_short_circuits:
       return
 
     if isinstance(node, TernaryExprNode):
@@ -226,7 +255,7 @@ class LuaMatchLiftingMixin(_LuaTranspilerBase):
     if (
       isinstance(node, CallNode)
       and isinstance(node.callee, MemberAccessNode)
-      and node.callee.is_optional
+      and self._is_optional_member(node.callee)
     ):
       if id(node) not in self._lifted_short_circuits:
         self._lift_match_expressions(node.callee.receiver)
@@ -241,36 +270,35 @@ class LuaMatchLiftingMixin(_LuaTranspilerBase):
         self.emit(f"if {recv_tmp} ~= nil then")
         self.indent()
         self._branch_depth += 1
-        orig_recv = node.callee.receiver
-        orig_opt = node.callee.is_optional
         try:
-          recv_id = IdentifierNode(recv_tmp)
-          orig_t = self.get_inferred_type(orig_recv)
-          if orig_t is not None and self.semantic_context is not None:
-            self.semantic_context.record_type(recv_id, orig_t)
-          node.callee.receiver = recv_id
-          node.callee.is_optional = False
-          if self._is_map_get_or_insert_call(node):
-            self._emit_lifted_map_get_or_insert(node)
-            goi_res = self._lifted_short_circuits.pop(id(node), None)
-            if goi_res is not None:
+          with self.scoped_non_optional_member(node.callee, recv_tmp):
+            if self._is_map_get_or_insert_call(node):
+              self._emit_lifted_map_get_or_insert(node)
+              goi_res = self._lifted_short_circuits.pop(id(node), None)
+              if goi_res is not None:
+                self.newline()
+                self.emit(f"{res_var} = {goi_res}")
+            elif self._call_has_var_param_slots(node):
+              self._emit_lifted_var_call(node)
+              var_res = self._lifted_short_circuits.pop(id(node), None)
+              if var_res is not None:
+                self.newline()
+                self.emit(f"{res_var} = {var_res}")
+            else:
+              from sapphire.code_gen.intrinsics import IntrinsicRegistry
+
+              if not (
+                IntrinsicRegistry.has_handler("lua", self, node)
+                and self._lift_reordered_named_call_args(
+                  node, hoist_receiver=False
+                )
+              ):
+                self._lift_sequence_ltr([arg.expr for arg in node.arguments])
               self.newline()
-              self.emit(f"{res_var} = {goi_res}")
-          elif self._call_has_var_param_slots(node):
-            self._emit_lifted_var_call(node)
-            var_res = self._lifted_short_circuits.pop(id(node), None)
-            if var_res is not None:
-              self.newline()
-              self.emit(f"{res_var} = {var_res}")
-          else:
-            self._lift_sequence_ltr([arg.expr for arg in node.arguments])
-            self.newline()
-            self.emit(f"{res_var} = ")
-            self.visit(node)
-          self._drain_pending_null_vars("nil")
+              self.emit(f"{res_var} = ")
+              self.visit(node)
+            self._drain_pending_null_vars("nil")
         finally:
-          node.callee.receiver = orig_recv
-          node.callee.is_optional = orig_opt
           self._branch_depth -= 1
         self.dedent()
         self.newline()

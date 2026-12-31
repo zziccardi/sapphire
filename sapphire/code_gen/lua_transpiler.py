@@ -1005,31 +1005,118 @@ class LuaTranspiler(
     """Caches hot `_SP_RT` helpers (>= 3 uses in user code) as module-level
     locals so inner loops execute upvalue loads (`UGET`) instead of repeated
     `_SP_RT` hash-table lookups (`TGETS`).
-    """
-    import re
 
+    Uses a Lua-lexical scanner rather than regex replacement so occurrences
+    inside string literals (`"..."`, `'...'`, `[=[...]=]`) or comments
+    (`--...`, `--[=[...]=]`) are never counted or corrupted.
+    """
     chunks = self._buffers[0].chunks
     body_text = "".join(chunks[cache_slot_idx + 1 :])
-    aliases_to_emit: list[tuple[str, str, re.Pattern[str]]] = []
-    for full_ref, local_alias in self._HOT_RT_ALIASES:
-      pat = re.compile(re.escape(full_ref) + r"\b")
-      if len(pat.findall(body_text)) >= 3:
-        aliases_to_emit.append((full_ref, local_alias, pat))
-    if not aliases_to_emit:
+    if "_SP_RT._" not in body_text:
       return
-    for idx in range(cache_slot_idx + 1, len(chunks)):
-      chunk = chunks[idx]
-      if "_SP_RT._" not in chunk:
+    alias_map = dict(self._HOT_RT_ALIASES)
+    occurrences, counts = _scan_lua_rt_refs(body_text, alias_map)
+    active_aliases = [
+      (full_ref, local_alias)
+      for full_ref, local_alias in self._HOT_RT_ALIASES
+      if counts.get(full_ref, 0) >= 3
+    ]
+    if not active_aliases:
+      return
+    active_map = dict(active_aliases)
+    rewritten_parts: list[str] = []
+    cursor = 0
+    for start, end, full_ref in occurrences:
+      local_alias = active_map.get(full_ref)
+      if local_alias is None:
         continue
-      for _full_ref, local_alias, pat in aliases_to_emit:
-        chunk = pat.sub(local_alias, chunk)
-      chunks[idx] = chunk
+      rewritten_parts.append(body_text[cursor:start])
+      rewritten_parts.append(local_alias)
+      cursor = end
+    rewritten_parts.append(body_text[cursor:])
+    chunks[cache_slot_idx + 1 :] = ["".join(rewritten_parts)]
     decls = [
       f"local {local_alias} = {full_ref}"
-      for full_ref, local_alias, _ in aliases_to_emit
+      for full_ref, local_alias in active_aliases
     ]
     chunks[cache_slot_idx] = "\n".join(decls) + "\n"
 
-  # ==========================================
-  # Statements Visitor
-  # ==========================================
+
+def _is_lua_ident_char(ch: str) -> bool:
+  """Returns True if *ch* can appear inside a Lua identifier."""
+  return ch.isalnum() or ch == "_"
+
+
+def _skip_lua_long_bracket(text: str, pos: int) -> int | None:
+  """If `text[pos:]` starts a Lua `[=[...]=]` long bracket, returns the index
+  immediately after the closing bracket (or `len(text)` if unterminated).
+  """
+  n = len(text)
+  if pos >= n or text[pos] != "[":
+    return None
+  eq_end = pos + 1
+  while eq_end < n and text[eq_end] == "=":
+    eq_end += 1
+  if eq_end >= n or text[eq_end] != "[":
+    return None
+  closer = "]" + ("=" * (eq_end - pos - 1)) + "]"
+  close_idx = text.find(closer, eq_end + 1)
+  return n if close_idx == -1 else close_idx + len(closer)
+
+
+def _scan_lua_rt_refs(
+  text: str, alias_map: dict[str, str]
+) -> tuple[list[tuple[int, int, str]], dict[str, int]]:
+  """Scans *text* skipping Lua strings and comments, returning code-position
+  `(start, end, ref)` spans and per-helper counts for *alias_map* keys.
+  """
+  occurrences: list[tuple[int, int, str]] = []
+  counts: dict[str, int] = {}
+  n = len(text)
+  i = 0
+  while i < n:
+    ch = text[i]
+    if ch in ('"', "'"):
+      quote = ch
+      i += 1
+      while i < n:
+        c = text[i]
+        if c == "\\":
+          i += 2
+          continue
+        i += 1
+        if c == quote:
+          break
+      continue
+    if ch == "-" and i + 1 < n and text[i + 1] == "-":
+      long_end = _skip_lua_long_bracket(text, i + 2)
+      if long_end is not None:
+        i = long_end
+      else:
+        nl = text.find("\n", i + 2)
+        i = n if nl == -1 else nl + 1
+      continue
+    if ch == "[":
+      long_end = _skip_lua_long_bracket(text, i)
+      if long_end is not None:
+        i = long_end
+        continue
+    if (
+      ch == "_"
+      and text.startswith("_SP_RT._", i)
+      and (
+        i == 0
+        or (not _is_lua_ident_char(text[i - 1]) and text[i - 1] != ".")
+      )
+    ):
+      end = i + 8
+      while end < n and _is_lua_ident_char(text[end]):
+        end += 1
+      ref = text[i:end]
+      if ref in alias_map:
+        occurrences.append((i, end, ref))
+        counts[ref] = counts.get(ref, 0) + 1
+      i = end
+      continue
+    i += 1
+  return occurrences, counts
