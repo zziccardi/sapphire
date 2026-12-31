@@ -98,9 +98,6 @@ When modifying `grammar/Sapphire.g4`:
   * Lua 5.1: `lua_transpiler.py`, `lua_expr_emitter.py`,
     `lua_stmt_emitter.py`, `lua_stmt_lifting.py`,
     `lua_control_flow_emitter.py`.
-* `llvm_transpiler.py` is a frozen experimental placeholder; only update it
-  if explicitly requested or if an abstract `BaseTranspiler` method signature
-  changes (unimplemented constructs must raise `NotImplementedError`).
 * Adding a new backend: decorate with
   `@TranspilerRegistry.register(aliases=[...], display_name=..., default_extension=...)`.
   `BaseTranspiler.__init_subclass__` enforces `@abstractmethod` completeness.

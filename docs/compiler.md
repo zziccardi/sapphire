@@ -298,9 +298,7 @@ flowchart TD
 
 ### Native AOT (`native`) and LLVM 18 IR (`llvm`) targets
 
-Instead of expanding the legacy opt-in `llvmlite` proof-of-concept in Python
-(`llvm_transpiler.py`, intentionally frozen at scalars and basic structs),
-production native compilation lowers the checked AST and `SemanticContext` into
+Production native compilation lowers the checked AST and `SemanticContext` into
 SemVer-versioned MIR (`.smir.json`) via `sapphire/mir/`. The Rust workspace
 under [compiler/](../compiler/README.md) (`sapphire-mir`,
 `sapphire-mir-passes`, `sapphire-llvm`, `sapphire-runtime`, and

@@ -26,8 +26,7 @@ Pyodide playground in `web/`. See also `web/AGENTS.md` and `docs/AGENTS.md`.
 * **Pyodide compiler bundle**: `predev` and `prebuild` run
   `web/scripts/bundle-compiler.mjs` to generate gitignored
   `web/public/sapphire-compiler.json` from all non-test `.py`, `.sp`, and
-  `.lua` files under `sapphire/` (excluding `lsp/`, `mir/`, `__pycache__/`,
-  and `llvm_transpiler.py`).
+  `.lua` files under `sapphire/` (excluding `lsp/`, `mir/`, and `__pycache__/`).
 
 ## 2. Astro, scripts, and security hygiene
 

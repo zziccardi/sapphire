@@ -2,9 +2,9 @@
 
 import unittest
 
-from sapphire.code_gen.llvm_transpiler import LLVMTranspiler
 from sapphire.code_gen.lua_transpiler import LuaTranspiler
 from sapphire.code_gen.native_backend import (
+  LlvmIrBackend,
   NativeBackend,
   is_llvm_ir_target,
   is_native_target,
@@ -33,7 +33,7 @@ class TestTranspilerRegistry(unittest.TestCase):
     llvm_target = TranspilerRegistry.get("llvmir")
     self.assertEqual(llvm_target.display_name, "LLVM IR")
     self.assertEqual(llvm_target.default_extension, ".ll")
-    self.assertEqual(llvm_target.transpiler_cls, LLVMTranspiler)
+    self.assertEqual(llvm_target.transpiler_cls, LlvmIrBackend)
 
   def test_unsupported_target_raises_error(self):
     with self.assertRaises(SapphireTranspileError) as ctx:

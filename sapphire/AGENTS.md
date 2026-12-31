@@ -27,8 +27,7 @@ For detailed task checklists, load the relevant skill on demand:
      ▼ (sapphire/code_gen/transpiler_registry.py)
      ├──> Python Transpiler (python_transpiler.py) ──> [.py file]
      ├──> Lua Transpiler (lua_transpiler.py)       ──> [.lua file + .lua.map]
-     ├──> Native AOT / LLVM IR (sapphire/mir/ → compiler/) ──> [native bin / .ll]
-     └──> Legacy llvmlite Transpiler (llvm_transpiler.py)  ──> [opt-in internal only]
+     └──> Native AOT / LLVM IR (sapphire/mir/ → compiler/) ──> [native bin / .ll]
 ```
 
 * **Adding a target backend**: Decorate with
