@@ -12,7 +12,7 @@ use std::cell::Cell;
 use std::ptr;
 
 use crate::panic::panic_with_str;
-use crate::type_desc::{u64_to_usize, usize_to_i64, usize_to_u64, SpTypeDesc};
+use crate::type_desc::{u64_to_usize, usize_to_i64, usize_to_u64, AlignedStagingBuf, SpTypeDesc};
 
 pub use crate::array_ops::{
     sp_array_eq, sp_array_format, sp_array_join, sp_array_reverse, sp_array_sort,
@@ -418,8 +418,14 @@ pub unsafe extern "C" fn sp_array_pop(
         let last_ptr = elem_ptr_mut(&*raw_hdr, last_idx);
         (*raw_hdr).len -= 1;
         if out_elem.is_null() {
-            // Release popped element when caller discards the return value.
-            desc.release_elem(last_ptr);
+            // Stage popped element into an aligned buffer BEFORE running
+            // `release_elem` so re-entrant `__del__` mutations cannot
+            // overwrite or reallocate the backing slot mid-destructor.
+            let old_buf = AlignedStagingBuf::new(stride, desc.align());
+            if stride > 0 {
+                ptr::copy_nonoverlapping(last_ptr, old_buf.as_mut_ptr(), stride);
+            }
+            desc.release_elem(old_buf.as_mut_ptr());
         } else if stride > 0 {
             ptr::copy_nonoverlapping(last_ptr, out_elem, stride);
         }
@@ -521,16 +527,15 @@ pub unsafe extern "C" fn sp_array_set_checked(
         if stride > 0 && ptr::eq(elem_in, slot) {
             return;
         }
-        // Stage old element out and install `elem_in` BEFORE releasing the old
-        // element so self-overwrite and re-entrant `__del__` never observe freed slots.
-        let mut old_buf = vec![0_u8; stride];
+        // Stage old element out into an aligned buffer and install `elem_in`
+        // BEFORE releasing the old element so self-overwrite, re-entrant
+        // `__del__`, and aligned callback loads are all sound.
+        let old_buf = AlignedStagingBuf::new(stride, desc.align());
         if stride > 0 {
             ptr::copy_nonoverlapping(slot, old_buf.as_mut_ptr(), stride);
             ptr::copy_nonoverlapping(elem_in, slot, stride);
-            desc.release_elem(old_buf.as_mut_ptr());
-        } else {
-            desc.release_elem(slot);
         }
+        desc.release_elem(old_buf.as_mut_ptr());
     }
 }
 
@@ -666,10 +671,10 @@ pub unsafe extern "C" fn sp_array_remove(
         let desc = &*(*raw_hdr).desc;
         let stride = desc.stride();
         let slot = elem_ptr_mut(&*raw_hdr, pos);
-        let mut removed_buf = Vec::new();
+        let removed_buf =
+            AlignedStagingBuf::new(if out_elem.is_null() { stride } else { 0 }, desc.align());
         if stride > 0 {
             if out_elem.is_null() {
-                removed_buf.resize(stride, 0_u8);
                 ptr::copy_nonoverlapping(slot, removed_buf.as_mut_ptr(), stride);
             } else {
                 ptr::copy_nonoverlapping(slot, out_elem, stride);
@@ -684,12 +689,7 @@ pub unsafe extern "C" fn sp_array_remove(
         }
         (*raw_hdr).len = usize_to_u64(len - 1);
         if out_elem.is_null() {
-            let drop_ptr = if stride > 0 {
-                removed_buf.as_mut_ptr()
-            } else {
-                crate::type_desc::dangling_aligned(desc.align())
-            };
-            desc.release_elem(drop_ptr);
+            desc.release_elem(removed_buf.as_mut_ptr());
         }
         true
     }

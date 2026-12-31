@@ -752,3 +752,62 @@ fn require_type_desc_rejects_null_pointer() {
         let _ = require_type_desc(ptr::null(), "sp_raw_array_format");
     }
 }
+
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+struct AlignedVal(u64, u64);
+
+#[test]
+fn aligned_staging_in_set_remove_pop_and_reentrant_pop() {
+    use std::cell::Cell;
+
+    thread_local! {
+        static RELEASED_SUM: Cell<u64> = const { Cell::new(0) };
+        static REENTRANT_ARR: Cell<*mut *mut SpArrayHeader> = const { Cell::new(ptr::null_mut()) };
+    }
+
+    #[allow(clippy::cast_ptr_alignment)]
+    unsafe extern "C" fn aligned_release(raw: *mut u8) {
+        assert_eq!(raw.align_offset(16), 0, "callback received misaligned ptr");
+        // SAFETY: `raw` is verified 16-byte aligned and holds an `AlignedVal`.
+        let val = unsafe { *raw.cast::<AlignedVal>() };
+        RELEASED_SUM.with(|sum| sum.set(sum.get() + val.0));
+        let slot = REENTRANT_ARR.with(Cell::get);
+        if !slot.is_null() {
+            REENTRANT_ARR.with(|cell| cell.set(ptr::null_mut()));
+            let extra = AlignedVal(999, 0);
+            // SAFETY: re-entrant push forces buffer growth while popped element drops.
+            unsafe { sp_array_push(slot, (&raw const extra).cast(), ptr::null_mut()) };
+        }
+    }
+
+    static ALIGNED_DESC: SpTypeDesc = SpTypeDesc {
+        elem_size: std::mem::size_of::<AlignedVal>() as u64,
+        elem_align: std::mem::align_of::<AlignedVal>() as u64,
+        retain_fn: None,
+        release_fn: Some(aligned_release),
+        eq_fn: None,
+        hash_fn: None,
+        cmp_fn: None,
+        fmt_repr_fn: None,
+        fmt_str_fn: None,
+    };
+
+    RELEASED_SUM.with(|sum| sum.set(0));
+    // SAFETY: `arr` is owned locally and released before returning.
+    unsafe {
+        let mut arr = sp_array_new(&raw const ALIGNED_DESC, 1);
+        for id in [10_u64, 20, 30] {
+            let item = AlignedVal(id, id);
+            sp_array_push(&raw mut arr, (&raw const item).cast(), ptr::null_mut());
+        }
+        let repl = AlignedVal(100, 100);
+        sp_array_set_checked(&raw mut arr, 0, (&raw const repl).cast());
+        assert!(sp_array_remove(&raw mut arr, 1, ptr::null_mut()));
+        REENTRANT_ARR.with(|cell| cell.set(&raw mut arr));
+        assert!(sp_array_pop(&raw mut arr, ptr::null_mut()));
+        assert_eq!(sp_array_size(arr), 2);
+        sp_array_release(arr);
+    }
+    assert_eq!(RELEASED_SUM.with(Cell::get), 10 + 20 + 30 + 100 + 999);
+}

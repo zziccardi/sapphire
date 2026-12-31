@@ -515,3 +515,86 @@ fn require_map_ref_rejects_null_pointer() {
         let _ = require_map_ref(ptr::null(), "sp_map_get_checked");
     }
 }
+
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+struct AlignedKeyVal(u64, u64);
+
+#[test]
+fn aligned_staging_in_map_insert_overwrite_and_remove() {
+    use std::cell::Cell;
+
+    thread_local! {
+        static MAP_DROPS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    #[allow(clippy::cast_ptr_alignment)]
+    unsafe extern "C" fn aligned_eq(lhs: *const u8, rhs: *const u8) -> bool {
+        assert_eq!(lhs.align_offset(16), 0, "eq lhs misaligned");
+        assert_eq!(rhs.align_offset(16), 0, "eq rhs misaligned");
+        // SAFETY: both pointers are verified 16-byte aligned `AlignedKeyVal`s.
+        unsafe { (*lhs.cast::<AlignedKeyVal>()).0 == (*rhs.cast::<AlignedKeyVal>()).0 }
+    }
+
+    #[allow(clippy::cast_ptr_alignment)]
+    unsafe extern "C" fn aligned_hash(elem: *const u8) -> u64 {
+        assert_eq!(elem.align_offset(16), 0, "hash elem misaligned");
+        // SAFETY: `elem` is verified 16-byte aligned `AlignedKeyVal`.
+        unsafe { (*elem.cast::<AlignedKeyVal>()).0 }
+    }
+
+    #[allow(clippy::cast_ptr_alignment)]
+    unsafe extern "C" fn aligned_release(elem: *mut u8) {
+        assert_eq!(elem.align_offset(16), 0, "release elem misaligned");
+        // SAFETY: `elem` is verified 16-byte aligned `AlignedKeyVal`.
+        let val = unsafe { *elem.cast::<AlignedKeyVal>() };
+        MAP_DROPS.with(|sum| sum.set(sum.get() + val.0));
+    }
+
+    static ALIGNED_DESC: SpTypeDesc = SpTypeDesc {
+        elem_size: std::mem::size_of::<AlignedKeyVal>() as u64,
+        elem_align: std::mem::align_of::<AlignedKeyVal>() as u64,
+        retain_fn: None,
+        release_fn: Some(aligned_release),
+        eq_fn: Some(aligned_eq),
+        hash_fn: Some(aligned_hash),
+        cmp_fn: None,
+        fmt_repr_fn: None,
+        fmt_str_fn: None,
+    };
+
+    MAP_DROPS.with(|sum| sum.set(0));
+    // SAFETY: map handle and stack key/value buffers are valid across all calls.
+    unsafe {
+        let mut map = sp_map_new(&raw const ALIGNED_DESC, &raw const ALIGNED_DESC, 0);
+        for key_id in [1_u64, 2, 3, 4, 5] {
+            let mut key = AlignedKeyVal(key_id, 0);
+            let val = AlignedKeyVal(key_id * 10, 0);
+            sp_map_insert(
+                &raw mut map,
+                (&raw mut key).cast(),
+                (&raw const val).cast(),
+                ptr::null_mut(),
+            );
+        }
+        let mut k1 = AlignedKeyVal(1, 0);
+        let v1_new = AlignedKeyVal(100, 0);
+        sp_map_insert(
+            &raw mut map,
+            (&raw mut k1).cast(),
+            (&raw const v1_new).cast(),
+            ptr::null_mut(),
+        );
+        let k2 = AlignedKeyVal(2, 0);
+        assert!(sp_map_remove(
+            &raw mut map,
+            (&raw const k2).cast(),
+            ptr::null_mut()
+        ));
+        sp_map_release(map);
+    }
+    assert_eq!(
+        MAP_DROPS.with(Cell::get),
+        1 + 10 + 2 + 20 + 1 + 100 + 3 + 30 + 4 + 40 + 5 + 50
+    );
+}

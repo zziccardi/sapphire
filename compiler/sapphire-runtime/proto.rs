@@ -22,8 +22,11 @@ use std::alloc::Layout;
 use std::ptr;
 
 use crate::arena::{sp_arena_alloc, sp_arena_register_dtor, SpArena};
+use crate::panic::panic_with_str;
 use crate::string::{sp_string_new_from_str, SpStringHeader};
-use crate::type_desc::{u64_to_usize, usize_to_u64, SpTypeDesc};
+use crate::type_desc::{
+    header_payload_layout, u64_to_usize, usize_to_u64, AlignedStagingBuf, SpTypeDesc,
+};
 
 /// Per-field metadata entry inside an `SpProtoDesc`.
 #[repr(C)]
@@ -104,7 +107,7 @@ unsafe fn alloc_shadow_extra(
     let words = extra_bits.div_ceil(64);
     let bytes = words
         .checked_mul(std::mem::size_of::<u64>())
-        .unwrap_or_else(|| crate::panic::panic_with_str("proto shadow bitset overflow"));
+        .unwrap_or_else(|| panic_with_str("proto shadow bitset overflow"));
     // SAFETY: `arena` is live and `bytes > 0`.
     let raw = unsafe {
         sp_arena_alloc(
@@ -119,22 +122,13 @@ unsafe fn alloc_shadow_extra(
         // SAFETY: `idx < words` within allocated bitset.
         unsafe { *words_ptr.add(idx) = fill_word };
     }
-    let word_count = u32::try_from(words)
-        .unwrap_or_else(|_| crate::panic::panic_with_str("proto field count exceeds u32"));
+    let word_count =
+        u32::try_from(words).unwrap_or_else(|_| panic_with_str("proto field count exceeds u32"));
     (words_ptr, word_count)
 }
 
 fn proto_block_layout(desc: &SpProtoDesc) -> (Layout, usize) {
-    let header_layout = Layout::new::<SpProtoHeader>();
-    let payload_size = u64_to_usize(desc.payload_size);
-    let payload_align = u64_to_usize(desc.payload_align).max(1);
-    let Ok(payload_layout) = Layout::from_size_align(payload_size, payload_align) else {
-        panic!("invalid proto payload layout");
-    };
-    let Ok((combined, offset)) = header_layout.extend(payload_layout) else {
-        panic!("proto block layout overflow");
-    };
-    (combined.pad_to_align(), offset)
+    header_payload_layout::<SpProtoHeader>(desc.payload_size, desc.payload_align, "proto")
 }
 
 unsafe fn proto_field_desc(desc: &SpProtoDesc, field_idx: u32) -> &SpProtoFieldDesc {
@@ -408,11 +402,11 @@ pub unsafe extern "C" fn sp_proto_set_field(
                 return;
             }
         }
-        // Stage old shadowed value out and install `new_val` BEFORE invoking
-        // `release_elem` so self-overwrite and re-entrant `__del__` are sound.
-        let mut old_buf = Vec::new();
+        // Stage old shadowed value out in an aligned buffer and install `new_val`
+        // BEFORE invoking `release_elem` so self-overwrite and re-entrant `__del__`
+        // are sound and callback loads observe proper alignment.
+        let old_buf = AlignedStagingBuf::new(if is_shadowed { size } else { 0 }, td.align());
         if is_shadowed && size > 0 {
-            old_buf.resize(size, 0_u8);
             ptr::copy_nonoverlapping(dst, old_buf.as_mut_ptr(), size);
         }
         if size > 0 {
@@ -420,8 +414,7 @@ pub unsafe extern "C" fn sp_proto_set_field(
         }
         proto_set_shadowed(&mut *proto, field_idx as usize);
         if is_shadowed {
-            let drop_ptr = if size > 0 { old_buf.as_mut_ptr() } else { dst };
-            td.release_elem(drop_ptr);
+            td.release_elem(old_buf.as_mut_ptr());
         }
     }
 }
