@@ -226,23 +226,23 @@ for full benchmark tables.
 
 ### Compiler and runtime CLI
 
-Install the Sapphire CLI package using `pip` (Python 3.12+):
+**No Python required (Love2D / Lua / `check` / LSP):** Download the prebuilt
+standalone CLI archive for your platform (`windows-x86_64.zip`,
+`macos-arm64.tar.gz`, or `linux-x86_64.tar.gz`) from
+[GitHub releases](https://github.com/zziccardi/sapphire/releases), extract it,
+and add the `sapphire/` directory to your `PATH`.
+
+Or install via Python 3.12+ (`uvx`, `pipx`, or `pip`):
 
 ```bash
-pip install sapphire-lang
-```
+# Try without installing (requires uv):
+uvx --from sapphire-lang sapphire --help
 
-Or install the wheel from a local build or
-[GitHub releases](https://github.com/zziccardi/sapphire/releases):
-
-```bash
-pip install sapphire_lang-<version>-py3-none-any.whl
-```
-
-For an isolated system-wide command without managing environments, use `pipx`:
-
-```bash
+# Install globally in an isolated environment:
 pipx install sapphire-lang
+
+# Or install with pip:
+pip install sapphire-lang
 ```
 
 ### Prebuilt native LLVM toolchain (`-t native` / `-t llvm`)

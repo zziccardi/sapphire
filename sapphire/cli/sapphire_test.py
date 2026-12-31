@@ -1145,9 +1145,9 @@ class SapphireCLITest(unittest.TestCase):
 
       from pathlib import Path
 
-      from sapphire.cli.sapphire import _is_sapphire_generated_lua
+      from sapphire.cli.runtime_discovery import is_sapphire_generated_lua
 
-      self.assertFalse(_is_sapphire_generated_lua(Path(tmp) / "missing.lua"))
+      self.assertFalse(is_sapphire_generated_lua(Path(tmp) / "missing.lua"))
 
   def test_explain_subcommand(self):
     import io
@@ -1659,6 +1659,72 @@ class SapphireCLITest(unittest.TestCase):
       main()
     self.assertEqual(cm_list.exception.code, 0)
     self.assertIn("W_UNCONDITIONAL_RECURSION", list_out.getvalue())
+
+  def test_frozen_standalone_python_discovery_and_runtime_asset_fallback(self):
+    """Verifies frozen CLI discovers system Python and _MEIPASS runtime assets."""
+    import io
+    from contextlib import redirect_stderr, redirect_stdout
+    from pathlib import Path
+
+    from sapphire.cli.runtime_discovery import find_python_binary
+    from sapphire.cli.test_runner import run_tests_python
+    from sapphire.code_gen.runtime import _resolve_runtime_asset_path
+
+    # 1. Non-frozen returns sys.executable; frozen uses PATH python3/python.
+    self.assertEqual(find_python_binary(), sys.executable)
+    with (
+      patch.object(sys, "frozen", True, create=True),
+      patch("shutil.which", side_effect=lambda n: "/usr/bin/python3" if n == "python3" else None),
+    ):
+      self.assertEqual(find_python_binary(), "/usr/bin/python3")
+
+    # 2. Frozen `run` without system Python exits 1 with clear guidance.
+    err_buf = io.StringIO()
+    with (
+      patch.object(sys, "argv", ["sapphire", "run", self.sp_file]),
+      patch.object(sys, "frozen", True, create=True),
+      patch("shutil.which", return_value=None),
+      redirect_stdout(io.StringIO()),
+      redirect_stderr(err_buf),
+      self.assertRaises(SystemExit) as cm_py,
+    ):
+      main()
+    self.assertEqual(cm_py.exception.code, 1)
+    self.assertIn("Python interpreter", err_buf.getvalue())
+
+    # 3. Frozen `test_runner` without system Python fails gracefully.
+    with tempfile.TemporaryDirectory() as tmp:
+      t_sp = os.path.join(tmp, "sample_test.sp")
+      with open(t_sp, "w", encoding="utf-8") as fh:
+        fh.write("@test\nfunc test_ok() {}\n")
+      err_t = io.StringIO()
+      with (
+        patch.object(sys, "frozen", True, create=True),
+        patch("shutil.which", return_value=None),
+        redirect_stdout(io.StringIO()),
+        redirect_stderr(err_t),
+      ):
+        passed, failed, logs = run_tests_python(t_sp, ["test_ok"], {})
+      self.assertEqual((passed, failed), (0, 1))
+      self.assertTrue(any("Python interpreter" in m for m in logs))
+      self.assertIn("Python interpreter", err_t.getvalue())
+
+    # 4. Frozen runtime asset path falls back to sys._MEIPASS when needed.
+    with tempfile.TemporaryDirectory() as tmp:
+      rt_dir = Path(tmp) / "sapphire" / "code_gen" / "runtime"
+      rt_dir.mkdir(parents=True)
+      custom_asset = rt_dir / "custom_frozen_asset.lua"
+      custom_asset.write_text("-- frozen", encoding="utf-8")
+      with patch.object(sys, "_MEIPASS", tmp, create=True):
+        self.assertEqual(
+          _resolve_runtime_asset_path("custom_frozen_asset.lua"), custom_asset
+        )
+        # Missing asset returns direct path so caller raises FileNotFoundError.
+        self.assertTrue(
+          str(_resolve_runtime_asset_path("definitely_missing.lua")).endswith(
+            "definitely_missing.lua"
+          )
+        )
 
 
 if __name__ == "__main__":

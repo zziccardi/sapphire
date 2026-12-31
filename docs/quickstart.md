@@ -8,10 +8,27 @@ grammar, see the [contributor setup guide](development.md) instead.
 
 ## Installing the CLI
 
-Sapphire requires Python 3.12 or newer. Install the CLI globally with `pipx`
-(recommended for an isolated command) or `pip`:
+### Standalone prebuilt CLI (no Python required)
+
+If you use Sapphire primarily for **Love2D / Lua**, static checking, or the
+LSP server—and do not want to install Python 3.12+—download the prebuilt
+standalone CLI archive for your platform (`windows-x86_64.zip`,
+`macos-arm64.tar.gz`, or `linux-x86_64.tar.gz`) from
+[GitHub releases](https://github.com/zziccardi/sapphire/releases), extract it,
+and add the `sapphire/` directory to your `PATH` (or point the VS Code
+extension's `sapphire.lsp.path` setting directly at `sapphire` /
+`sapphire.exe`).
+
+### Via Python (`uvx`, `pipx`, or `pip`)
+
+If you already have Python 3.12 or newer (or `uv`), you can install or run the
+CLI directly from PyPI:
 
 ```bash
+# Run without a permanent install (requires uv)
+uvx --from sapphire-lang sapphire --help
+
+# Or install globally in an isolated environment
 pipx install sapphire-lang
 ```
 
