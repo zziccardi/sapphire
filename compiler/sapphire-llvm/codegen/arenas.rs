@@ -44,7 +44,8 @@ impl FunctionCodegen<'_> {
     }
 
     fn emit_arena_reset(&mut self, args: &[Operand]) -> Result<(), LlvmCodegenError> {
-        let (slot_ptr, _) = self.emit_borrowed_collection_ptr(&args[0])?;
+        let (slot_ptr, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "ArenaReset")?)?;
         let handle = self.next_temp("arena_h");
         self.emit_line(format_args!("  {handle} = load ptr, ptr {slot_ptr}"));
         self.emit_line(format_args!("  call void @sp_arena_reset(ptr {handle})"));
@@ -62,7 +63,8 @@ impl FunctionCodegen<'_> {
                 "ProtoAlloc destination must have ProtoType".to_string(),
             ));
         };
-        let (arena_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
+        let (arena_slot, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "ProtoAlloc")?)?;
         let arena_handle = self.next_temp("proto_arena");
         self.emit_line(format_args!(
             "  {arena_handle} = load ptr, ptr {arena_slot}"
@@ -80,7 +82,8 @@ impl FunctionCodegen<'_> {
             let buf_ty = format!("[{} x i8]", payload_layout.size);
             let buf_ptr =
                 self.emit_entry_alloca("proto_init", &buf_ty, Some(payload_layout.align.max(1)));
-            for (field_op, (offset, field_tid)) in args[1..].iter().zip(field_offsets.iter()) {
+            let field_args = args.get(1..).unwrap_or(&[]);
+            for (field_op, (offset, field_tid)) in field_args.iter().zip(field_offsets.iter()) {
                 let val = self.emit_operand(field_op)?;
                 let field_ptr = self.next_temp("pf_init");
                 self.emit_line(format_args!(
@@ -104,8 +107,9 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (slot_ptr, _) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let field_idx = extract_const_field_index(&args[1])?;
+        let (slot_ptr, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, symbol)?)?;
+        let field_idx = extract_const_field_index(Self::require_arg(args, 1, symbol)?)?;
         let proto_handle = self.next_temp("proto_h");
         let field_ptr = self.next_temp("proto_fp");
         self.emit_line(format_args!("  {proto_handle} = load ptr, ptr {slot_ptr}"));
@@ -117,11 +121,12 @@ impl FunctionCodegen<'_> {
     }
 
     fn emit_proto_set_field(&mut self, args: &[Operand]) -> Result<(), LlvmCodegenError> {
-        let (slot_ptr, _) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let field_idx = extract_const_field_index(&args[1])?;
+        let (slot_ptr, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "ProtoSetField")?)?;
+        let field_idx = extract_const_field_index(Self::require_arg(args, 1, "ProtoSetField")?)?;
         let proto_handle = self.next_temp("proto_sh");
         self.emit_line(format_args!("  {proto_handle} = load ptr, ptr {slot_ptr}"));
-        let val = self.emit_operand(&args[2])?;
+        let val = self.emit_operand(Self::require_arg(args, 2, "ProtoSetField")?)?;
         let val_ptr = if self.is_void(val.type_id) {
             "null".to_string()
         } else {
@@ -141,7 +146,8 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (slot_ptr, _) = self.emit_borrowed_collection_ptr(&args[0])?;
+        let (slot_ptr, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "ProtoGetParent")?)?;
         let proto_handle = self.next_temp("proto_ph");
         let parent_ptr = self.next_temp("proto_par");
         self.emit_line(format_args!("  {proto_handle} = load ptr, ptr {slot_ptr}"));

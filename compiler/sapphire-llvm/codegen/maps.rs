@@ -21,15 +21,21 @@ impl FunctionCodegen<'_> {
         };
         let key_desc = self.type_descs.intern(self.program, key, self.pool)?;
         let val_desc = self.type_descs.intern(self.program, value, self.pool)?;
+        if !args.len().is_multiple_of(2) {
+            return Err(LlvmCodegenError::InvalidMirRef(format!(
+                "Map.init expects an even number of key/value args, got {}",
+                args.len()
+            )));
+        }
         let pair_count = args.len() / 2;
         let handle = self.next_temp("map_init");
         self.emit_line(format_args!(
             "  {handle} = call ptr @sp_map_new(ptr {key_desc}, ptr {val_desc}, i64 {pair_count})"
         ));
         self.store_ssa_to_ptr(&handle, &dest_ptr, dest_type_id)?;
-        for pair in args.as_chunks::<2>().0 {
-            let (k_ptr, _) = self.spill_operand_to_stack(&pair[0])?;
-            let (v_ptr, _) = self.spill_operand_to_stack(&pair[1])?;
+        for [key_op, val_op] in args.as_chunks::<2>().0 {
+            let (k_ptr, _) = self.spill_operand_to_stack(key_op)?;
+            let (v_ptr, _) = self.spill_operand_to_stack(val_op)?;
             self.emit_line(format_args!(
                 "  call void @sp_map_insert(ptr {dest_ptr}, ptr {k_ptr}, ptr {v_ptr}, ptr null)"
             ));
@@ -44,7 +50,7 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (handle, _) = self.load_collection_handle(&args[0])?;
+        let (handle, _) = self.load_collection_handle(Self::require_arg(args, 0, symbol)?)?;
         let res = self.next_temp("mq");
         self.emit_line(format_args!(
             "  {res} = call {ret_ty} {symbol}(ptr {handle})"
@@ -58,8 +64,10 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (handle, _) = self.load_collection_handle(&args[0])?;
-        let (key_ptr, _) = self.emit_borrowed_collection_ptr(&args[1])?;
+        let (handle, _) =
+            self.load_collection_handle(Self::require_arg(args, 0, "Map.contains")?)?;
+        let (key_ptr, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 1, "Map.contains")?)?;
         let res = self.next_temp("mcont");
         self.emit_line(format_args!(
             "  {res} = call i1 @sp_map_contains(ptr {handle}, ptr {key_ptr})"
@@ -73,8 +81,9 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (handle, _) = self.load_collection_handle(&args[0])?;
-        let (key_ptr, _) = self.emit_borrowed_collection_ptr(&args[1])?;
+        let (handle, _) = self.load_collection_handle(Self::require_arg(args, 0, "Map.get")?)?;
+        let (key_ptr, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 1, "Map.get")?)?;
         let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
         let opt_ty = llvm_mem_type(self.program, dest_type_id)?;
         let payload_ptr = self.next_temp("mget_vp");
@@ -103,8 +112,10 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (handle, _) = self.load_collection_handle(&args[0])?;
-        let (key_ptr, _) = self.emit_borrowed_collection_ptr(&args[1])?;
+        let (handle, _) =
+            self.load_collection_handle(Self::require_arg(args, 0, "Map.get_checked")?)?;
+        let (key_ptr, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 1, "Map.get_checked")?)?;
         let (dest_ptr, _) = self.emit_lvalue_ptr(dest)?;
         self.emit_line(format_args!(
             "  call void @sp_map_get_checked(ptr {handle}, ptr {key_ptr}, ptr {dest_ptr})"
@@ -117,8 +128,10 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (map_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let (key_ptr, _) = self.emit_borrowed_collection_ptr(&args[1])?;
+        let (map_slot, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "Map.elem_ptr_mut")?)?;
+        let (key_ptr, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 1, "Map.elem_ptr_mut")?)?;
         let res = self.next_temp("mep");
         self.emit_line(format_args!(
             "  {res} = call ptr @sp_map_elem_ptr_mut(ptr {map_slot}, ptr {key_ptr})"
@@ -132,8 +145,10 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (map_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let (key_ptr, _) = self.emit_borrowed_collection_ptr(&args[1])?;
+        let (map_slot, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "Map.get_ptr_mut")?)?;
+        let (key_ptr, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 1, "Map.get_ptr_mut")?)?;
         let raw_ptr = self.next_temp("mgpm");
         self.emit_line(format_args!(
             "  {raw_ptr} = call ptr @sp_map_get_ptr_mut(ptr {map_slot}, ptr {key_ptr})"
@@ -147,9 +162,10 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (map_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let (key_ptr, _) = self.spill_operand_to_stack(&args[1])?;
-        let (val_ptr, _) = self.spill_operand_to_stack(&args[2])?;
+        let (map_slot, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, symbol)?)?;
+        let (key_ptr, _) = self.spill_operand_to_stack(Self::require_arg(args, 1, symbol)?)?;
+        let (val_ptr, _) = self.spill_operand_to_stack(Self::require_arg(args, 2, symbol)?)?;
         let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
         let out_arg = if self.is_void(dest_type_id) {
             "null"
@@ -167,8 +183,10 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (map_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let (key_ptr, _) = self.emit_borrowed_collection_ptr(&args[1])?;
+        let (map_slot, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "Map.remove")?)?;
+        let (key_ptr, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 1, "Map.remove")?)?;
         let (dest_ptr, dest_type_id) = self.emit_lvalue_ptr(dest)?;
         let opt_ty = llvm_mem_type(self.program, dest_type_id)?;
         let payload_ptr = self.next_temp("mrem_vp");
@@ -193,7 +211,8 @@ impl FunctionCodegen<'_> {
     }
 
     pub(super) fn emit_map_clear(&mut self, args: &[Operand]) -> Result<(), LlvmCodegenError> {
-        let (map_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
+        let (map_slot, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "Map.clear")?)?;
         self.emit_line(format_args!("  call void @sp_map_clear(ptr {map_slot})"));
         Ok(())
     }
@@ -202,7 +221,8 @@ impl FunctionCodegen<'_> {
         &mut self,
         args: &[Operand],
     ) -> Result<(), LlvmCodegenError> {
-        let (map_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
+        let (map_slot, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "Map.ensure_unique")?)?;
         self.emit_line(format_args!(
             "  call void @sp_map_ensure_unique(ptr {map_slot})"
         ));
@@ -214,8 +234,9 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (handle, _) = self.load_collection_handle(&args[0])?;
-        let start = self.emit_operand(&args[1])?;
+        let (handle, _) =
+            self.load_collection_handle(Self::require_arg(args, 0, "Map.iter_next_index")?)?;
+        let start = self.emit_operand(Self::require_arg(args, 1, "Map.iter_next_index")?)?;
         let res = self.next_temp("midx");
         self.emit_line(format_args!(
             "  {res} = call i64 @sp_map_iter_next_index(ptr {handle}, i64 {})",
@@ -231,8 +252,8 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (handle, _) = self.load_collection_handle(&args[0])?;
-        let idx = self.emit_operand(&args[1])?;
+        let (handle, _) = self.load_collection_handle(Self::require_arg(args, 0, symbol)?)?;
+        let idx = self.emit_operand(Self::require_arg(args, 1, symbol)?)?;
         let (dest_ptr, _) = self.emit_lvalue_ptr(dest)?;
         self.emit_line(format_args!(
             "  call void {symbol}(ptr {handle}, i64 {}, ptr {dest_ptr})",
@@ -246,8 +267,9 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (map_hdr, _) = self.load_collection_handle(&args[0])?;
-        let idx = self.emit_operand(&args[1])?;
+        let (map_hdr, _) =
+            self.load_collection_handle(Self::require_arg(args, 0, "Map.entry_val_ptr")?)?;
+        let idx = self.emit_operand(Self::require_arg(args, 1, "Map.entry_val_ptr")?)?;
         let res = self.next_temp("mevpc");
         self.emit_line(format_args!(
             "  {res} = call ptr @sp_map_entry_val_ptr_const(ptr {map_hdr}, i64 {})",
@@ -262,8 +284,12 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (map_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let idx = self.emit_operand(&args[1])?;
+        let (map_slot, _) = self.emit_borrowed_collection_ptr(Self::require_arg(
+            args,
+            0,
+            "Map.entry_val_ptr_mut",
+        )?)?;
+        let idx = self.emit_operand(Self::require_arg(args, 1, "Map.entry_val_ptr_mut")?)?;
         let res = self.next_temp("mevp");
         self.emit_line(format_args!(
             "  {res} = call ptr @sp_map_entry_val_ptr_mut(ptr {map_slot}, i64 {})",
@@ -278,8 +304,8 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (lhs, _) = self.load_collection_handle(&args[0])?;
-        let (rhs, _) = self.load_collection_handle(&args[1])?;
+        let (lhs, _) = self.load_collection_handle(Self::require_arg(args, 0, "Map.eq")?)?;
+        let (rhs, _) = self.load_collection_handle(Self::require_arg(args, 1, "Map.eq")?)?;
         let res = self.next_temp("meq");
         self.emit_line(format_args!(
             "  {res} = call i1 @sp_map_eq(ptr {lhs}, ptr {rhs})"

@@ -173,13 +173,15 @@ impl FunctionCodegen<'_> {
         args: &[Operand],
         dest: &Lvalue,
     ) -> Result<(), LlvmCodegenError> {
-        let (arr_slot, _) = self.emit_borrowed_collection_ptr(&args[0])?;
-        let (fn_ptr, env_data, fn_type_id, owned_env_hdr) = self.load_closure_parts(&args[1])?;
+        let (arr_slot, _) =
+            self.emit_borrowed_collection_ptr(Self::require_arg(args, 0, "Array.sort_by")?)?;
+        let (fn_ptr, env_data, fn_type_id, owned_env_hdr) =
+            self.load_closure_parts(Self::require_arg(args, 1, "Array.sort_by")?)?;
         let trampoline = self
             .type_descs
             .intern_sort_cmp_trampoline(self.program, fn_type_id)?;
-        let reverse = self.emit_operand(&args[2])?;
-        let in_place = self.emit_operand(&args[3])?;
+        let reverse = self.emit_operand(Self::require_arg(args, 2, "Array.sort_by")?)?;
+        let in_place = self.emit_operand(Self::require_arg(args, 3, "Array.sort_by")?)?;
         let res = self.next_temp("asort_by");
         self.emit_line(format_args!(
             "  {res} = call ptr @sp_array_sort_by(ptr {arr_slot}, ptr {trampoline}, ptr {fn_ptr}, ptr {env_data}, i1 {}, i1 {})",
