@@ -1,0 +1,30 @@
+name: Install and verify ANTLR 4.13.2
+description: >-
+  Caches, downloads (on miss), SHA-256 verifies, and installs the pinned
+  ANTLR 4.13.2 complete JAR wrapper at /usr/local/bin/antlr.
+
+runs:
+  using: composite
+  steps:
+    - name: Cache ANTLR 4.13.2
+      id: antlr-cache
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ~/.cache/antlr
+        key: antlr-4.13.2
+
+    - name: Install ANTLR 4.13.2
+      shell: bash
+      run: |
+        ANTLR_JAR="$HOME/.cache/antlr/antlr-4.13.2-complete.jar"
+        ANTLR_SHA256="eae2dfa119a64327444672aff63e9ec35a20180dc5b8090b7a6ab85125df4d76"
+        mkdir -p "$HOME/.cache/antlr"
+        if [ ! -f "$ANTLR_JAR" ]; then
+          curl -fsSL \
+            https://www.antlr.org/download/antlr-4.13.2-complete.jar \
+            -o "$ANTLR_JAR"
+        fi
+        echo "${ANTLR_SHA256}  ${ANTLR_JAR}" | sha256sum -c -
+        printf '#!/bin/sh\nexec java -jar "%s" "$@"\n' "$ANTLR_JAR" \
+          | sudo tee /usr/local/bin/antlr > /dev/null
+        sudo chmod +x /usr/local/bin/antlr

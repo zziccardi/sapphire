@@ -1,0 +1,33 @@
+name: Smoke-test Python wheel with unpacked native toolchain tarball
+description: >-
+  Installs the built Python wheel into an isolated venv, unpacks the native
+  toolchain tarball into an isolated XDG_DATA_HOME, and verifies native debug,
+  release, and LLVM IR builds.
+
+inputs:
+  tarball:
+    description: Path to the native toolchain tarball (.tar.gz)
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Run isolated wheel + native tarball smoke test
+      shell: bash
+      env:
+        TARBALL_PATH: ${{ inputs.tarball }}
+      run: |
+        rm -rf /tmp/wheel-native-smoke /tmp/sapphire-xdg-smoke
+        python -m venv /tmp/wheel-native-smoke
+        /tmp/wheel-native-smoke/bin/pip install dist/*.whl
+        XDG_DIR="/tmp/sapphire-xdg-smoke"
+        mkdir -p "${XDG_DIR}/sapphire/native"
+        tar -xzf "${TARBALL_PATH}" -C "${XDG_DIR}/sapphire/native"
+        cd /tmp
+        printf 'import std.math;\nstruct Box { let v: int; }\nfunc main() { let b = Box { v = math.abs(-42) }; print(f"{b.v}"); }\n' > /tmp/native_smoke.sp
+        out_dbg="$(XDG_DATA_HOME="$XDG_DIR" /tmp/wheel-native-smoke/bin/sapphire /tmp/native_smoke.sp -t native)"
+        printf '%s\n' "$out_dbg" | grep -qx "42"
+        out_rel="$(XDG_DATA_HOME="$XDG_DIR" /tmp/wheel-native-smoke/bin/sapphire /tmp/native_smoke.sp -t native --release)"
+        printf '%s\n' "$out_rel" | grep -qx "42"
+        XDG_DATA_HOME="$XDG_DIR" /tmp/wheel-native-smoke/bin/sapphire build /tmp/native_smoke.sp -t llvm -o /tmp/native_smoke.ll
+        grep -q "define i32 @main(" /tmp/native_smoke.ll

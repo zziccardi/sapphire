@@ -1,0 +1,46 @@
+name: Cache Cargo registry and build artifacts
+description: >-
+  Caches Cargo registry, git DB, and optionally compiler/target using a
+  consistent OS + arch + Cargo.lock key across CI, release, and nightly jobs.
+
+inputs:
+  prefix:
+    description: Cache key prefix (e.g. "cargo", "cargo-cov", "cargo-miri", "cargo-release")
+    required: false
+    default: "cargo"
+  include-target:
+    description: Whether to include compiler/target in the cached paths
+    required: false
+    default: "true"
+  os-label:
+    description: Optional OS label override (defaults to runner.os)
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Cache Cargo registry and compiler/target
+      if: inputs.include-target == 'true'
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          compiler/target
+        key: ${{ inputs.prefix }}-${{ inputs.os-label || runner.os }}-${{ runner.arch }}-${{ hashFiles('compiler/Cargo.lock') }}
+        restore-keys: |
+          ${{ inputs.prefix }}-${{ inputs.os-label || runner.os }}-${{ runner.arch }}-
+
+    - name: Cache Cargo registry only
+      if: inputs.include-target != 'true'
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+        key: ${{ inputs.prefix }}-${{ inputs.os-label || runner.os }}-${{ runner.arch }}-${{ hashFiles('compiler/Cargo.lock') }}
+        restore-keys: |
+          ${{ inputs.prefix }}-${{ inputs.os-label || runner.os }}-${{ runner.arch }}-
