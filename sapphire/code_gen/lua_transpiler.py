@@ -106,7 +106,7 @@ LUA_RESERVED_WORDS = {
 
 
 @TranspilerRegistry.register(
-  aliases=["lua", "lua5.1", "love2d", "love"],
+  aliases=["lua", "lua5.1", "love2d", "love", "lovr"],
   display_name="Lua 5.1",
   default_extension=".lua",
 )

@@ -47,7 +47,7 @@ from sapphire.semantics.type_checker import SemanticError, TypeChecker
 src_dir = str(Path(__file__).resolve().parent.parent)
 root_dir = str(Path(src_dir).parent)
 
-TARGET_CHOICES = ["python", "lua", "lua5.1", "love2d", "love", "native", "llvm"]
+TARGET_CHOICES = ["python", "lua", "lua5.1", "love2d", "love", "native", "llvm", "lovr"]
 
 
 def _collect_sp_watch_files(root_path: str) -> dict[str, float]:
@@ -94,6 +94,7 @@ def _prepare_exec_env() -> dict[str, str]:
     f"{lib_dir}/?.lua",
     f"{lib_dir}/?/init.lua",
     f"{lib_dir}/love2d/?.lua",
+    f"{lib_dir}/lovr/?.lua",
     f"{lib_parent}/?.lua",
   ]
   if env.get("LUA_PATH"):
@@ -124,7 +125,7 @@ def _run_dev_watcher(
 
   if exec_env is None:
     exec_env = _prepare_exec_env()
-    if target in ("lua", "lua5.1", "love2d", "love"):
+    if target in ("lua", "lua5.1", "love2d", "love", "lovr"):
       out_dir = str(Path(output_file).resolve().parent) or "."
       out_lua = f"{out_dir}/?.lua;{out_dir}/?/init.lua"
       exec_env["LUA_PATH"] = f"{out_lua};{exec_env.get('LUA_PATH', ';;')}"
@@ -134,7 +135,7 @@ def _run_dev_watcher(
   try:
     while True:
       time.sleep(0.3)
-      if proc.poll() is not None and target in ("love2d", "love"):
+      if proc.poll() is not None and target in ("love2d", "love", "lovr"):
         sys.exit(proc.returncode)
 
       current_watch_files = _collect_sp_watch_files(source_file)
@@ -157,12 +158,12 @@ def _run_dev_watcher(
             quiet=False,
             verbose=verbose,
           )
-          if target in ("love2d", "love"):
+          if target in ("love2d", "love", "lovr"):
             resolved_out = Path(output_file).resolve()
             marker_path = resolved_out.parent / ".sapphire_reload"
             marker_path.write_text(f"{resolved_out.name}\n", encoding="utf-8")
           print("[Sapphire Dev Mode] Re-compilation complete.")
-          if target not in ("love2d", "love"):
+          if target not in ("love2d", "love", "lovr"):
             if proc.poll() is None:
               proc.terminate()
               try:
@@ -187,6 +188,25 @@ def _run_dev_watcher(
         proc.kill()
     sys.exit(0)
 
+
+def _find_lovr_binary() -> str | None:
+  """Locates LOVR executable across PATH and standard OS installation paths.
+  """
+  binary = shutil.which("lovr")
+  if binary:
+    return binary
+
+  mac_candidates = [
+    "/Applications/love.app/Contents/MacOS/lovr",
+    str(Path("~/Applications/love.app/Contents/MacOS/lovr").expanduser()),
+    "/opt/homebrew/bin/lovr",
+    "/usr/local/bin/lovr",
+  ]
+  for candidate in mac_candidates:
+    if Path(candidate).is_file() and os.access(candidate, os.X_OK):
+      return candidate
+
+  return None
 
 def _find_love_binary() -> str | None:
   """Locates Love2D executable across PATH and standard OS installation paths.
@@ -229,7 +249,7 @@ def run_command(args):
 
   dev_mode = getattr(args, "dev", False)
   verbose = getattr(args, "verbose", False)
-  ext = ".lua" if target in ("lua", "lua5.1", "love2d", "love") else ".py"
+  ext = ".lua" if target in ("lua", "lua5.1", "love2d", "love", "lovr") else ".py"
   sourcemap = not getattr(args, "no_sourcemap", False)
 
   # Default to a temp dir for Python/Lua runs so `sapphire run` never pollutes
@@ -259,10 +279,37 @@ def run_command(args):
       sys.exit(1)
 
     exec_env = _prepare_exec_env()
-    if target in ("lua", "lua5.1", "love2d", "love"):
+    if target in ("lua", "lua5.1", "love2d", "love", "lovr"):
       out_dir = str(Path(out_path).resolve().parent) or "."
       out_lua = f"{out_dir}/?.lua;{out_dir}/?/init.lua"
       exec_env["LUA_PATH"] = f"{out_lua};{exec_env.get('LUA_PATH', ';;')}"
+
+    if target in ("lovr"):
+      lovr_bin = _find_lovr_binary()
+      if not lovr_bin:
+        print(
+          "Error: LÖVR executable ('lovr') not found in PATH or standard "
+          "installation directories (/Applications/lovr.app).",
+          file=sys.stderr,
+        )
+        sys.exit(1)
+      run_dir = str(Path(output_file).resolve().parent) or "."
+      cmd = [lovr_bin, run_dir]
+      if dev_mode:
+        _run_dev_watcher(
+          source_file,
+          output_file,
+          target,
+          sourcemap,
+          cmd,
+          verbose=verbose,
+          exec_env=exec_env,
+        )
+        return
+      if verbose:
+        print("\n--- Executing LÖVR Engine ---")
+      result = subprocess.run(cmd, env=exec_env)
+      sys.exit(result.returncode)
 
     if target in ("love2d", "love"):
       love_bin = _find_love_binary()
@@ -355,7 +402,7 @@ def build_command(args):
 
   dev_mode = getattr(args, "dev", False)
   verbose = getattr(args, "verbose", False)
-  ext = ".lua" if target in ("lua", "lua5.1", "love2d", "love") else ".py"
+  ext = ".lua" if target in ("lua", "lua5.1", "love2d", "love", "lovr") else ".py"
   output_file = args.output or (str(Path(source_file).with_suffix("")) + ext)
   sourcemap = not getattr(args, "no_sourcemap", False)
   use_runtime_module = True if getattr(args, "runtime_module", False) else None

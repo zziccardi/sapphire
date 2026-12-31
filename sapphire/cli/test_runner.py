@@ -745,7 +745,7 @@ def _run_file_tests_for_target(
       sp_file, standalone_tests, suite_tests, filter_pattern,
       release=release, records_out=records_out,
     )
-  if lowered in ("lua", "lua5.1", "love2d", "love"):
+  if lowered in ("lua", "lua5.1", "love2d", "love", "lovr"):
     return run_tests_lua(
       sp_file, standalone_tests, suite_tests, filter_pattern,
       sourcemap, records_out=records_out,
