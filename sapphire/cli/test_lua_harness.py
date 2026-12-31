@@ -8,6 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from sapphire.cli.test_discovery import _mangle_lua_name
+from sapphire.code_gen.lua_runtime_core import LUA_RELATIVE_LOADER
 
 
 def _escape_lua_string(s: str) -> str:
@@ -21,95 +22,7 @@ def _escape_lua_string(s: str) -> str:
   )
 
 
-_LUA_RELATIVE_LOADER = """
-local function _sp_install_loader()
-  if _G._SP_RELATIVE_LOADER_INSTALLED then return end
-  _G._SP_RELATIVE_LOADER_INSTALLED = true
-  local loaders = package.searchers or package.loaders
-  if not loaders then return end
-
-  local function relative_loader(modname)
-    local rel_path = modname:gsub("%.", "/")
-    for level = 2, 20 do
-      local info = debug.getinfo(level, "S")
-      if info and info.source and info.source:sub(1, 1) == "@" then
-        local caller_file = info.source:sub(2)
-        local curr_dir = caller_file:match("^(.*[/\\\\])") or "./"
-        while curr_dir and curr_dir ~= "" do
-          local cand1 = curr_dir .. rel_path .. ".lua"
-          local cand2 = curr_dir .. rel_path .. "/init.lua"
-          local f = io.open(cand1, "r")
-          if f then
-            f:close()
-            local chunk, err = loadfile(cand1)
-            if chunk then
-              return chunk, cand1
-            else
-              error(
-                "error loading module '" .. modname .. "' from file '"
-                .. cand1 .. "':\\n\\t" .. tostring(err), 3
-              )
-            end
-          end
-          f = io.open(cand2, "r")
-          if f then
-            f:close()
-            local chunk, err = loadfile(cand2)
-            if chunk then
-              return chunk, cand2
-            else
-              error(
-                "error loading module '" .. modname .. "' from file '"
-                .. cand2 .. "':\\n\\t" .. tostring(err), 3
-              )
-            end
-          end
-          local parent = curr_dir:match("^(.*[/\\\\])[^/\\\\]+[/\\\\]$")
-          if not parent or parent == curr_dir then
-            if curr_dir ~= "./" and curr_dir ~= "/"
-                and not curr_dir:match("^[A-Za-z]:[\\\\/]$") then
-              local dot1 = "./" .. rel_path .. ".lua"
-              local f_dot1 = io.open(dot1, "r")
-              if f_dot1 then
-                f_dot1:close()
-                local chunk, err = loadfile(dot1)
-                if chunk then
-                  return chunk, dot1
-                else
-                  error(
-                    "error loading module '" .. modname .. "' from file '"
-                    .. dot1 .. "':\\n\\t" .. tostring(err), 3
-                  )
-                end
-              end
-              local dot2 = "./" .. rel_path .. "/init.lua"
-              local f_dot2 = io.open(dot2, "r")
-              if f_dot2 then
-                f_dot2:close()
-                local chunk, err = loadfile(dot2)
-                if chunk then
-                  return chunk, dot2
-                else
-                  error(
-                    "error loading module '" .. modname .. "' from file '"
-                    .. dot2 .. "':\\n\\t" .. tostring(err), 3
-                  )
-                end
-              end
-            end
-            break
-          end
-          curr_dir = parent
-        end
-      end
-    end
-    return "\\n\\tno relative sapphire module found for '" .. modname .. "'"
-  end
-
-  table.insert(loaders, 2, relative_loader)
-end
-_sp_install_loader()
-"""
+_LUA_RELATIVE_LOADER = "\n" + LUA_RELATIVE_LOADER
 
 _LUA_HARNESS_HELPERS = """
 local function get_sp_info(line_num)

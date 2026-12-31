@@ -406,13 +406,243 @@ class PythonDeclMixin(_PythonTranspilerBase):
       self._plain_local_containers = prev_plain
       self._current_return_types = prev_ret_types
 
-  @override
-  def visit_StructDeclNode(self, node: StructDeclNode) -> None:
+  def _emit_struct_slots(
+    self,
+    node: StructDeclNode,
+    raw_parents: list[str],
+    instance_fields: list[Any],
+  ) -> None:
+    """Emits `__slots__` for eligible Python value structs."""
+    if node.name not in self._slotted_structs:
+      return
+    # Omit slots already declared by a single local parent to avoid redundant
+    # descriptors and keep Python's fixed-slot memory layout compact.
+    ancestor_slots = (
+      self._struct_slot_names.get(raw_parents[0], set())
+      if len(raw_parents) == 1
+      else set()
+    )
+    slot_list = [
+      self._mangle_name(f.name)
+      for f in instance_fields
+      if self._mangle_name(f.name) not in ancestor_slots
+    ]
+    if node.name in self.structs_with_destructor:
+      # Diamond destructible hierarchies track visited base classes per
+      # instance so shared ancestors are torn down exactly once.
+      ra_slots = (
+        ("_sapphire_disposed_", "_sapphire_destroyed_classes_")
+        if node.name in self._diamond_destructible_structs
+        else ("_sapphire_disposed_",)
+      )
+      for ra_slot in ra_slots:
+        if ra_slot not in ancestor_slots and ra_slot not in slot_list:
+          slot_list.append(ra_slot)
+    self.newline()
+    if len(slot_list) == 1:
+      self.emit(f"__slots__ = ('{slot_list[0]}',)")
+    else:
+      slots_str = ", ".join(f"'{s}'" for s in slot_list)
+      self.emit(f"__slots__ = ({slots_str})")
+
+  def _emit_struct_custom_init_wrapper(
+    self,
+    node: StructDeclNode,
+    func: Any,
+    raw_parents: list[str],
+    flat_fields: list[Any],
+    all_parents_local: bool,
+    instance_fields: list[Any],
+  ) -> None:
+    """Emits `__init__` + `_init_fields` wrapper calling `_init_sapphire`."""
+    init_params = [p for p in func.parameters if p.name != "self"]
+    sig_params = ["self"] + [self._format_param(p) for p in init_params]
+    raw_arg_names = [self._mangle_name(p.name) for p in init_params]
+    self.emit(f"def __init__({', '.join(sig_params)}):")
+    self.indent()
+    if node.is_prototype:
+      self.newline()
+      self.emit("self.__dict__['__proto__'] = None")
+    if node.name in self.structs_with_destructor:
+      self.newline()
+      self.emit("self._sapphire_disposed_ = False")
+    if all_parents_local:
+      for f in flat_fields:
+        d_expr = f.default_expr or get_default_value_for_type_node(f.field_type)
+        if d_expr:
+          self._emit_struct_field_default_assign(
+            self._mangle_name(f.name), d_expr
+          )
+    else:
+      for p in raw_parents:
+        p_m = self._mangle_dotted(p)
+        self.newline()
+        self.emit(
+          f"{p_m}._init_fields(self) if "
+          f"_sp_builtins.hasattr({p_m}, '_init_fields') "
+          f"else {p_m}.__init__(self)"
+        )
+      for f in instance_fields:
+        d_expr = f.default_expr or get_default_value_for_type_node(f.field_type)
+        if d_expr:
+          self._emit_struct_field_default_assign(
+            self._mangle_name(f.name), d_expr
+          )
+    self.newline()
+    self.emit(f"self._init_sapphire({', '.join(raw_arg_names)})")
+    self.dedent()
+
+    self.newline()
+    self.emit("def _init_fields(self):")
+    self.indent()
+    emitted_if = False
+    for p in raw_parents:
+      p_m = self._mangle_dotted(p)
+      self.newline()
+      self.emit(
+        f"{p_m}._init_fields(self) if "
+        f"_sp_builtins.hasattr({p_m}, '_init_fields') "
+        f"else {p_m}.__init__(self)"
+      )
+      emitted_if = True
+    for f in instance_fields:
+      d_expr = f.default_expr or get_default_value_for_type_node(f.field_type)
+      if d_expr:
+        self._emit_struct_field_default_assign(
+          self._mangle_name(f.name), d_expr
+        )
+        emitted_if = True
+    if not emitted_if:
+      self.newline()
+      self.emit("pass")
+    self.dedent()
+
+  def _emit_struct_default_init_local(
+    self, node: StructDeclNode, flat_fields: list[Any]
+  ) -> None:
+    """Emits synthesized `__init__` when all parent fields are known locally."""
+    sig_parts = ["self"]
+    deferred_defaults: dict[str, Any] = {}
+    for f in flat_fields:
+      m_f = self._mangle_name(f.name)
+      part, deferred = self._field_sig_default(m_f, f)
+      sig_parts.append(part)
+      if deferred is not None:
+        deferred_defaults[m_f] = deferred
+    self.emit(f"def __init__({', '.join(sig_parts)}):")
+    self.indent()
+    emitted_body = False
+    if node.is_prototype:
+      self.newline()
+      self.emit("self.__dict__['__proto__'] = None")
+      emitted_body = True
+    if node.name in self.structs_with_destructor:
+      self.newline()
+      self.emit("self._sapphire_disposed_ = False")
+      emitted_body = True
+    for f in flat_fields:
+      m_f = self._mangle_name(f.name)
+      if m_f in deferred_defaults:
+        d_e, d_ft = deferred_defaults[m_f]
+        self._emit_struct_field_default_assign(
+          m_f, d_e, guard_unset=True, f_type=d_ft
+        )
+      else:
+        self.newline()
+        self.emit(f"self.{m_f} = {m_f}")
+      emitted_body = True
+    if not emitted_body:
+      self.newline()
+      self.emit("pass")
+    self.dedent()
+
+  def _emit_struct_default_init_external(
+    self,
+    node: StructDeclNode,
+    raw_parents: list[str],
+    instance_fields: list[Any],
+  ) -> None:
+    """Emits synthesized `__init__` when one or more parents are imported."""
     from sapphire.semantics.types import StructType
 
+    canonical_fields = self.get_canonical_fields(node)
+    all_names: list[str] | None = None
+    if canonical_fields is not None:
+      all_names = [fn for fn, _ in canonical_fields]
+    elif self.semantic_context is not None:
+      struct_type = self.semantic_context.symbol_table.lookup_type(node.name)
+      if isinstance(struct_type, StructType):
+        all_names = list(struct_type.fields.keys())
+    if all_names is None:
+      self.emit("def __init__(self, *args, **kwargs):")
+      self.indent()
+      if node.is_prototype:
+        self.newline()
+        self.emit("self.__dict__['__proto__'] = None")
+      for p in raw_parents:
+        self.newline()
+        self.emit(f"{self._mangle_dotted(p)}.__init__(self)")
+      for f in instance_fields:
+        d_expr = f.default_expr or get_default_value_for_type_node(f.field_type)
+        if d_expr:
+          self._emit_struct_field_default_assign(
+            self._mangle_name(f.name), d_expr
+          )
+      self.newline()
+      self.emit("for k, v in kwargs.items():")
+      self.indent()
+      self.newline()
+      self.emit("_sp_builtins.setattr(self, k, v)")
+      self.dedent()
+      self.dedent()
+      return
+
+    own_map = {f.name: f for f in instance_fields}
+    sig_parts = ["self"]
+    for fn in all_names:
+      m_f = self._mangle_name(fn)
+      if fn in own_map:
+        part, _ = self._field_sig_default(m_f, own_map[fn])
+        sig_parts.append(part)
+      else:
+        sig_parts.append(f"{m_f}=_SP_UNSET")
+    self.emit(f"def __init__({', '.join(sig_parts)}):")
+    self.indent()
+    if node.is_prototype:
+      self.newline()
+      self.emit("self.__dict__['__proto__'] = None")
+    if node.name in self.structs_with_destructor:
+      self.newline()
+      self.emit("self._sapphire_disposed_ = False")
+    for p in raw_parents:
+      self.newline()
+      self.emit(f"{self._mangle_dotted(p)}.__init__(self)")
+    for fn in all_names:
+      m_f = self._mangle_name(fn)
+      if fn in own_map:
+        f = own_map[fn]
+        d_expr = f.default_expr or get_default_value_for_type_node(f.field_type)
+        if d_expr is not None and not self._is_const_default_expr(d_expr):
+          self._emit_struct_field_default_assign(m_f, d_expr, guard_unset=True)
+        else:
+          self.newline()
+          self.emit(f"self.{m_f} = {m_f}")
+      else:
+        self.newline()
+        self.emit(f"if {m_f} is not _SP_UNSET:")
+        self.indent()
+        self.newline()
+        self.emit(f"self.{m_f} = {m_f}")
+        self.dedent()
+    self.dedent()
+
+  @override
+  def visit_StructDeclNode(self, node: StructDeclNode) -> None:
     is_proto = node.is_prototype
     traits = self.struct_traits.get(node.name, set())
-    is_test_case = any("TestCase" in t for t in traits)
+    is_test_case = any(
+      t == "TestCase" or t.endswith(".TestCase") for t in traits
+    )
     test_base = f"{self.testing_alias}.TestCase"
     cls_name = self._mangle_name(node.name)
 
@@ -451,36 +681,7 @@ class PythonDeclMixin(_PythonTranspilerBase):
     static_fields = [f for f in node.fields if f.is_static]
     instance_fields = [f for f in node.fields if not f.is_static]
 
-    if node.name in self._slotted_structs:
-      # Omit slots already declared by a single local parent to avoid redundant
-      # descriptors and keep Python's fixed-slot memory layout compact.
-      ancestor_slots = (
-        self._struct_slot_names.get(raw_parents[0], set())
-        if len(raw_parents) == 1
-        else set()
-      )
-      slot_list = [
-        self._mangle_name(f.name)
-        for f in instance_fields
-        if self._mangle_name(f.name) not in ancestor_slots
-      ]
-      if node.name in self.structs_with_destructor:
-        # Diamond destructible hierarchies track visited base classes per
-        # instance so shared ancestors are torn down exactly once.
-        ra_slots = (
-          ("_sapphire_disposed_", "_sapphire_destroyed_classes_")
-          if node.name in self._diamond_destructible_structs
-          else ("_sapphire_disposed_",)
-        )
-        for ra_slot in ra_slots:
-          if ra_slot not in ancestor_slots and ra_slot not in slot_list:
-            slot_list.append(ra_slot)
-      self.newline()
-      if len(slot_list) == 1:
-        self.emit(f"__slots__ = ('{slot_list[0]}',)")
-      else:
-        slots_str = ", ".join(f"'{s}'" for s in slot_list)
-        self.emit(f"__slots__ = ({slots_str})")
+    self._emit_struct_slots(node, raw_parents, instance_fields)
 
     for f in static_fields:
       if f.default_expr is not None:
@@ -505,192 +706,29 @@ class PythonDeclMixin(_PythonTranspilerBase):
 
     self.newline()
     if init_member is not None:
-      func = init_member.func_decl
       if inlined_init:
         self._emit_struct_init_body(
-          node, func, flat_fields, all_parents_local, instance_fields
+          node,
+          init_member.func_decl,
+          flat_fields,
+          all_parents_local,
+          instance_fields,
         )
       else:
-        init_params = [p for p in func.parameters if p.name != "self"]
-        sig_params = ["self"] + [self._format_param(p) for p in init_params]
-        raw_arg_names = [self._mangle_name(p.name) for p in init_params]
-        self.emit(f"def __init__({', '.join(sig_params)}):")
-        self.indent()
-        if is_proto:
-          self.newline()
-          self.emit("self.__dict__['__proto__'] = None")
-        if node.name in self.structs_with_destructor:
-          self.newline()
-          self.emit("self._sapphire_disposed_ = False")
-        if all_parents_local:
-          for f in flat_fields:
-            d_expr = f.default_expr or get_default_value_for_type_node(
-              f.field_type
-            )
-            if d_expr:
-              self._emit_struct_field_default_assign(
-                self._mangle_name(f.name), d_expr
-              )
-        else:
-          for p in raw_parents:
-            p_m = self._mangle_dotted(p)
-            self.newline()
-            self.emit(
-              f"{p_m}._init_fields(self) if "
-              f"_sp_builtins.hasattr({p_m}, '_init_fields') "
-              f"else {p_m}.__init__(self)"
-            )
-          for f in instance_fields:
-            d_expr = f.default_expr or get_default_value_for_type_node(
-              f.field_type
-            )
-            if d_expr:
-              self._emit_struct_field_default_assign(
-                self._mangle_name(f.name), d_expr
-              )
-        self.newline()
-        self.emit(f"self._init_sapphire({', '.join(raw_arg_names)})")
-        self.dedent()
-
-        self.newline()
-        self.emit("def _init_fields(self):")
-        self.indent()
-        emitted_if = False
-        for p in raw_parents:
-          p_m = self._mangle_dotted(p)
-          self.newline()
-          self.emit(
-            f"{p_m}._init_fields(self) if "
-            f"_sp_builtins.hasattr({p_m}, '_init_fields') "
-            f"else {p_m}.__init__(self)"
-          )
-          emitted_if = True
-        for f in instance_fields:
-          d_expr = f.default_expr or get_default_value_for_type_node(
-            f.field_type
-          )
-          if d_expr:
-            self._emit_struct_field_default_assign(
-              self._mangle_name(f.name), d_expr
-            )
-            emitted_if = True
-        if not emitted_if:
-          self.newline()
-          self.emit("pass")
-        self.dedent()
+        self._emit_struct_custom_init_wrapper(
+          node,
+          init_member.func_decl,
+          raw_parents,
+          flat_fields,
+          all_parents_local,
+          instance_fields,
+        )
     elif all_parents_local:
-      sig_parts = ["self"]
-      deferred_defaults: dict[str, Any] = {}
-      for f in flat_fields:
-        m_f = self._mangle_name(f.name)
-        part, deferred = self._field_sig_default(m_f, f)
-        sig_parts.append(part)
-        if deferred is not None:
-          deferred_defaults[m_f] = deferred
-      self.emit(f"def __init__({', '.join(sig_parts)}):")
-      self.indent()
-      emitted_body = False
-      if is_proto:
-        self.newline()
-        self.emit("self.__dict__['__proto__'] = None")
-        emitted_body = True
-      if node.name in self.structs_with_destructor:
-        self.newline()
-        self.emit("self._sapphire_disposed_ = False")
-        emitted_body = True
-      for f in flat_fields:
-        m_f = self._mangle_name(f.name)
-        if m_f in deferred_defaults:
-          d_e, d_ft = deferred_defaults[m_f]
-          self._emit_struct_field_default_assign(
-            m_f, d_e, guard_unset=True, f_type=d_ft
-          )
-        else:
-          self.newline()
-          self.emit(f"self.{m_f} = {m_f}")
-        emitted_body = True
-      if not emitted_body:
-        self.newline()
-        self.emit("pass")
-      self.dedent()
+      self._emit_struct_default_init_local(node, flat_fields)
     else:
-      canonical_fields = self.get_canonical_fields(node)
-      all_names: list[str] | None = None
-      if canonical_fields is not None:
-        all_names = [fn for fn, _ in canonical_fields]
-      elif self.semantic_context is not None:
-        struct_type = self.semantic_context.symbol_table.lookup_type(node.name)
-        if isinstance(struct_type, StructType):
-          all_names = list(struct_type.fields.keys())
-      if all_names is not None:
-        own_map = {f.name: f for f in instance_fields}
-        sig_parts = ["self"]
-        for fn in all_names:
-          m_f = self._mangle_name(fn)
-          if fn in own_map:
-            part, _ = self._field_sig_default(m_f, own_map[fn])
-            sig_parts.append(part)
-          else:
-            sig_parts.append(f"{m_f}=_SP_UNSET")
-        self.emit(f"def __init__({', '.join(sig_parts)}):")
-        self.indent()
-        if is_proto:
-          self.newline()
-          self.emit("self.__dict__['__proto__'] = None")
-        if node.name in self.structs_with_destructor:
-          self.newline()
-          self.emit("self._sapphire_disposed_ = False")
-        for p in raw_parents:
-          p_m = self._mangle_dotted(p)
-          self.newline()
-          self.emit(f"{p_m}.__init__(self)")
-        for fn in all_names:
-          m_f = self._mangle_name(fn)
-          if fn in own_map:
-            f = own_map[fn]
-            d_expr = f.default_expr or get_default_value_for_type_node(
-              f.field_type
-            )
-            if d_expr is not None and not self._is_const_default_expr(d_expr):
-              self._emit_struct_field_default_assign(
-                m_f, d_expr, guard_unset=True
-              )
-            else:
-              self.newline()
-              self.emit(f"self.{m_f} = {m_f}")
-          else:
-            self.newline()
-            self.emit(f"if {m_f} is not _SP_UNSET:")
-            self.indent()
-            self.newline()
-            self.emit(f"self.{m_f} = {m_f}")
-            self.dedent()
-        self.dedent()
-      else:
-        self.emit("def __init__(self, *args, **kwargs):")
-        self.indent()
-        if is_proto:
-          self.newline()
-          self.emit("self.__dict__['__proto__'] = None")
-        for p in raw_parents:
-          p_m = self._mangle_dotted(p)
-          self.newline()
-          self.emit(f"{p_m}.__init__(self)")
-        for f in instance_fields:
-          d_expr = f.default_expr or get_default_value_for_type_node(
-            f.field_type
-          )
-          if d_expr:
-            self._emit_struct_field_default_assign(
-              self._mangle_name(f.name), d_expr
-            )
-        self.newline()
-        self.emit("for k, v in kwargs.items():")
-        self.indent()
-        self.newline()
-        self.emit("_sp_builtins.setattr(self, k, v)")
-        self.dedent()
-        self.dedent()
+      self._emit_struct_default_init_external(
+        node, raw_parents, instance_fields
+      )
 
     self._emit_struct_helpers(node, cls_name, flat_fields, all_parents_local)
 
@@ -716,20 +754,17 @@ class PythonDeclMixin(_PythonTranspilerBase):
         for m in methods
         if not (inlined_init and m.func_decl.name == "__init__")
       ]
-      if not emit_methods and not needs_synth_del:
-        pass
-      else:
-        for m in emit_methods:
-          self.visit(m)
-        if needs_synth_del:
-          self.newline()
-          self.emit("def _sapphire_destroy(self):")
-          self.indent()
-          if node.name in self._diamond_destructible_structs:
-            self._emit_py_diamond_del_guard(cls_name)
-          self._emit_struct_auto_teardown(node.name, call_parents=True)
-          self._emit_py_mark_disposed(node.name, cls_name)
-          self.dedent()
+      for m in emit_methods:
+        self.visit(m)
+      if needs_synth_del:
+        self.newline()
+        self.emit("def _sapphire_destroy(self):")
+        self.indent()
+        if node.name in self._diamond_destructible_structs:
+          self._emit_py_diamond_del_guard(cls_name)
+        self._emit_struct_auto_teardown(node.name, call_parents=True)
+        self._emit_py_mark_disposed(node.name, cls_name)
+        self.dedent()
     finally:
       self._current_struct_name = old_struct_name
 

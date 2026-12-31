@@ -25,7 +25,6 @@ from sapphire.parser.ast import (
   StructInitializerNode,
   TernaryExprNode,
   UnaryOpNode,
-  YieldNode,
 )
 
 if TYPE_CHECKING:
@@ -80,43 +79,6 @@ class PythonStmtLiftingMixin(PythonClosureAnalysisMixin):
           v, include_moves=include_moves
         ):
           return True
-    return False
-
-  def _stmt_contains_match_yield(self, node: Any) -> bool:
-    """Returns True if *node* contains a YieldNode targeting the current match
-    arm.
-    """
-    if node is None:
-      return False
-    if isinstance(node, YieldNode):
-      return True
-    if isinstance(node, (MatchExprNode, LambdaNode, FuncDeclNode)):
-      return False
-    if isinstance(node, list):
-      return any(self._stmt_contains_match_yield(item) for item in node)
-    if isinstance(node, ASTNode):
-      for k, v in node.iter_fields():
-        if k.startswith("_"):
-          continue
-        if isinstance(v, (ASTNode, list)) and self._stmt_contains_match_yield(
-          v
-        ):
-          return True
-    return False
-
-  def _arm_needs_done_flag(self, body: Any) -> bool:
-    """Returns True if a block arm can yield before the end of the block."""
-    if not isinstance(body, BlockNode) or not body.statements:
-      return False
-    for idx, stmt in enumerate(body.statements):
-      if idx < len(body.statements) - 1 and self._stmt_contains_match_yield(
-        stmt
-      ):
-        return True
-      if not isinstance(stmt, YieldNode) and self._stmt_contains_match_yield(
-        stmt
-      ):
-        return True
     return False
 
   def _is_eval_order_trivial(self, node: Any) -> bool:
@@ -303,30 +265,25 @@ class PythonStmtLiftingMixin(PythonClosureAnalysisMixin):
     self.emit(f"if {recv_tmp} is not None:")
     self.indent()
     self._branch_depth += 1
-    orig_recv = node.callee.receiver
-    orig_opt = node.callee.is_optional
     try:
-      node.callee.receiver = IdentifierNode(recv_tmp)
-      node.callee.is_optional = False
-      if is_goi:
-        self._emit_lifted_map_get_or_insert(node)
-        goi_var = self._lifted_short_circuits.pop(id(node))
-        self.newline()
-        self.emit(f"{res_var} = {goi_var}")
-      elif has_var_slots:
-        self._emit_lifted_var_call(node)
-        vcall_var = self._lifted_short_circuits.pop(id(node))
-        self.newline()
-        self.emit(f"{res_var} = {vcall_var}")
-      else:
-        self._lift_ordered_exprs([arg.expr for arg in node.arguments])
-        self.newline()
-        self.emit(f"{res_var} = ")
-        self.visit(node)
-      self._drain_pending_null_vars("None")
+      with self.scoped_non_optional_member(node.callee, recv_tmp):
+        if is_goi:
+          self._emit_lifted_map_get_or_insert(node)
+          goi_var = self._lifted_short_circuits.pop(id(node))
+          self.newline()
+          self.emit(f"{res_var} = {goi_var}")
+        elif has_var_slots:
+          self._emit_lifted_var_call(node)
+          vcall_var = self._lifted_short_circuits.pop(id(node))
+          self.newline()
+          self.emit(f"{res_var} = {vcall_var}")
+        else:
+          self._lift_ordered_exprs([arg.expr for arg in node.arguments])
+          self.newline()
+          self.emit(f"{res_var} = ")
+          self.visit(node)
+        self._drain_pending_null_vars("None")
     finally:
-      node.callee.receiver = orig_recv
-      node.callee.is_optional = orig_opt
       self._branch_depth -= 1
     self.dedent()
     self.newline()
@@ -525,110 +482,136 @@ class PythonStmtLiftingMixin(PythonClosureAnalysisMixin):
 
     self._lifted_short_circuits[id(node)] = res_var
 
-  def _lift_match_expressions(self, node: Any) -> None:
-    """Lifts MatchExprNode, block/complex LambdaNode, CloneNode init, and
-    short-circuiting exprs.
+  def _lift_ternary_expr(self, node: TernaryExprNode) -> None:
+    """Lifts short-circuiting ternary branches into Python `if`/`else`
+    statements when either branch contains a liftable construct or `move`.
     """
-    if node is None:
-      return
-
-    # Lift short-circuiting ternary branches into `if`/`else` statements when
-    # either branch contains a liftable construct or `move`, preserving lazy
-    # evaluation and branch-scoped move-nulling without emitting Python IIFEs.
-    if isinstance(node, TernaryExprNode):
-      if self._contains_liftable_expr(
-        node.true_expr, include_moves=True
-      ) or self._contains_liftable_expr(node.false_expr, include_moves=True):
-        if id(node) not in self._lifted_short_circuits:
-          self._lift_match_expressions(node.condition)
-          res_var = self._next_temp_name("_cond_res")
-          res_t = self.get_inferred_type(node)
-          self.newline()
-          self.emit("if ")
-          self.visit(node.condition)
-          self.emit(":")
-          self.indent()
-          self._branch_depth += 1
-          try:
-            self._lift_match_expressions(node.true_expr)
-            self.newline()
-            self.emit(f"{res_var} = ")
-            self._emit_nested_opt_wrapped_py(node.true_expr, res_t)
-            self._drain_pending_null_vars("None")
-          finally:
-            self._branch_depth -= 1
-          self.dedent()
-          self.newline()
-          self.emit("else:")
-          self.indent()
-          self._branch_depth += 1
-          try:
-            self._lift_match_expressions(node.false_expr)
-            self.newline()
-            self.emit(f"{res_var} = ")
-            self._emit_nested_opt_wrapped_py(node.false_expr, res_t)
-            self._drain_pending_null_vars("None")
-          finally:
-            self._branch_depth -= 1
-          self.dedent()
-          self._lifted_short_circuits[id(node)] = res_var
-        return
+    if not (
+      self._contains_liftable_expr(node.true_expr, include_moves=True)
+      or self._contains_liftable_expr(node.false_expr, include_moves=True)
+    ):
       self._lift_match_expressions(node.condition)
       self._lift_match_expressions(node.true_expr)
       self._lift_match_expressions(node.false_expr)
       return
+    self._lift_match_expressions(node.condition)
+    res_var = self._next_temp_name("_cond_res")
+    res_t = self.get_inferred_type(node)
+    self.newline()
+    self.emit("if ")
+    self.visit(node.condition)
+    self.emit(":")
+    self.indent()
+    self._branch_depth += 1
+    try:
+      self._lift_match_expressions(node.true_expr)
+      self.newline()
+      self.emit(f"{res_var} = ")
+      self._emit_nested_opt_wrapped_py(node.true_expr, res_t)
+      self._drain_pending_null_vars("None")
+    finally:
+      self._branch_depth -= 1
+    self.dedent()
+    self.newline()
+    self.emit("else:")
+    self.indent()
+    self._branch_depth += 1
+    try:
+      self._lift_match_expressions(node.false_expr)
+      self.newline()
+      self.emit(f"{res_var} = ")
+      self._emit_nested_opt_wrapped_py(node.false_expr, res_t)
+      self._drain_pending_null_vars("None")
+    finally:
+      self._branch_depth -= 1
+    self.dedent()
+    self._lifted_short_circuits[id(node)] = res_var
 
-    if isinstance(node, BinaryOpNode) and node.op in ("??", "&&", "||"):
-      if self._contains_liftable_expr(node.right, include_moves=True):
-        if id(node) not in self._lifted_short_circuits:
-          self._lift_match_expressions(node.left)
-          res_var = self._next_temp_name("_sc_res")
-          res_t = self.get_inferred_type(node)
-          self.newline()
-          self.emit(f"{res_var} = ")
-          self.visit(node.left)
-          self.newline()
-          if node.op == "??":
-            from sapphire.code_gen.base_transpiler import optional_depth
-
-            is_nested_opt = (
-              optional_depth(self.get_inferred_type(node.left)) >= 2
-            )
-            self.emit(f"if {res_var} is None:")
-          elif node.op == "&&":
-            is_nested_opt = False
-            self.emit(f"if {res_var}:")
-          else:
-            is_nested_opt = False
-            self.emit(f"if not {res_var}:")
-          self.indent()
-          self._branch_depth += 1
-          try:
-            self._lift_match_expressions(node.right)
-            self.newline()
-            self.emit(f"{res_var} = ")
-            if node.op == "??":
-              self._emit_nested_opt_wrapped_py(node.right, res_t)
-            else:
-              self.visit(node.right)
-            self._drain_pending_null_vars("None")
-          finally:
-            self._branch_depth -= 1
-          self.dedent()
-          if is_nested_opt:
-            self.newline()
-            self.emit("else:")
-            self.indent()
-            self.newline()
-            self.emit(f"{res_var} = {res_var}.v")
-            self.dedent()
-          self._lifted_short_circuits[id(node)] = res_var
-        return
+  def _lift_short_circuit_binop(self, node: BinaryOpNode) -> None:
+    """Lifts `??`, `&&`, and `||` when the RHS contains liftable expressions."""
+    if not self._contains_liftable_expr(node.right, include_moves=True):
       self._lift_match_expressions(node.left)
       self._lift_match_expressions(node.right)
       return
+    self._lift_match_expressions(node.left)
+    res_var = self._next_temp_name("_sc_res")
+    res_t = self.get_inferred_type(node)
+    self.newline()
+    self.emit(f"{res_var} = ")
+    self.visit(node.left)
+    self.newline()
+    if node.op == "??":
+      from sapphire.code_gen.base_transpiler import optional_depth
 
+      is_nested_opt = optional_depth(self.get_inferred_type(node.left)) >= 2
+      self.emit(f"if {res_var} is None:")
+    elif node.op == "&&":
+      is_nested_opt = False
+      self.emit(f"if {res_var}:")
+    else:
+      is_nested_opt = False
+      self.emit(f"if not {res_var}:")
+    self.indent()
+    self._branch_depth += 1
+    try:
+      self._lift_match_expressions(node.right)
+      self.newline()
+      self.emit(f"{res_var} = ")
+      if node.op == "??":
+        self._emit_nested_opt_wrapped_py(node.right, res_t)
+      else:
+        self.visit(node.right)
+      self._drain_pending_null_vars("None")
+    finally:
+      self._branch_depth -= 1
+    self.dedent()
+    if is_nested_opt:
+      self.newline()
+      self.emit("else:")
+      self.indent()
+      self.newline()
+      self.emit(f"{res_var} = {res_var}.v")
+      self.dedent()
+    self._lifted_short_circuits[id(node)] = res_var
+
+  def _lift_clone_expr(self, node: CloneNode) -> None:
+    """Lifts `clone x { ... }` initializer blocks into straight-line Python."""
+    self._lift_match_expressions(node.expr)
+    if node.arena_expr:
+      self._lift_match_expressions(node.arena_expr)
+    if not node.initializer_block:
+      return
+    clone_var = self._next_temp_name("_clone")
+    self.newline()
+    self.emit(f"{clone_var} = _clone_helper(")
+    self.visit(node.expr)
+    if node.arena_expr:
+      self.emit(", None, arena=")
+      self.visit(node.arena_expr)
+    self.emit(")")
+    prev_id_map = self._identifier_map.copy()
+    self._lexical_scopes.append({"self"})
+    self._identifier_map["self"] = clone_var
+    try:
+      self._visit_block(BlockNode(node.initializer_block))
+    finally:
+      self._lexical_scopes.pop()
+      self._identifier_map = prev_id_map
+    self._lifted_short_circuits[id(node)] = clone_var
+
+  def _lift_match_expressions(self, node: Any) -> None:
+    """Lifts MatchExprNode, block/complex LambdaNode, CloneNode init, and
+    short-circuiting exprs.
+    """
+    if node is None or id(node) in self._lifted_short_circuits:
+      return
+    if isinstance(node, TernaryExprNode):
+      self._lift_ternary_expr(node)
+      return
     if isinstance(node, BinaryOpNode):
+      if node.op in ("??", "&&", "||"):
+        self._lift_short_circuit_binop(node)
+        return
       self._lift_match_expressions(node.left)
       if self._contains_liftable_expr(
         node.right
@@ -636,7 +619,6 @@ class PythonStmtLiftingMixin(PythonClosureAnalysisMixin):
         self._hoist_expr_to_temp(node.left)
       self._lift_match_expressions(node.right)
       return
-
     if isinstance(node, IndexExprNode):
       self._lift_match_expressions(node.array)
       if self._contains_liftable_expr(
@@ -645,43 +627,34 @@ class PythonStmtLiftingMixin(PythonClosureAnalysisMixin):
         self._hoist_expr_to_temp(node.array)
       self._lift_match_expressions(node.index)
       return
-
-    if (
-      isinstance(node, CallNode)
-      and isinstance(node.callee, MemberAccessNode)
-      and node.callee.is_optional
-      and self._lift_optional_call_node(node)
-    ):
-      return
-
     if isinstance(node, CallNode):
+      if (
+        isinstance(node.callee, MemberAccessNode)
+        and self._is_optional_member(node.callee)
+        and self._lift_optional_call_node(node)
+      ):
+        return
       self._lift_call_node(node)
       return
-
     if isinstance(node, ArrayLiteralNode):
       self._lift_ordered_exprs(list(node.elements))
       return
-
     if isinstance(node, StructInitializerNode):
       self._lift_ordered_exprs([f.expr for f in node.fields])
       if node.arena_expr:
         self._lift_match_expressions(node.arena_expr)
       return
-
     if isinstance(node, InterpolatedStringNode):
       self._lift_ordered_exprs(
         [p for p in node.parts if isinstance(p, ASTNode)]
       )
       return
-
     if isinstance(node, MapLiteralNode):
-      ordered_map_exprs: list[ASTNode] = []
-      for entry in node.entries:
-        ordered_map_exprs.append(entry.key)
-        ordered_map_exprs.append(entry.value)
-      self._lift_ordered_exprs(ordered_map_exprs)
+      ordered = [
+        item for entry in node.entries for item in (entry.key, entry.value)
+      ]
+      self._lift_ordered_exprs(ordered)
       return
-
     if isinstance(node, LambdaNode):
       if (
         self._lambda_needs_py_lifting(node)
@@ -689,46 +662,20 @@ class PythonStmtLiftingMixin(PythonClosureAnalysisMixin):
       ):
         self._lifted_lambdas[id(node)] = self._emit_lifted_lambda(node)
       return
-
     if isinstance(node, CloneNode):
-      self._lift_match_expressions(node.expr)
-      if node.arena_expr:
-        self._lift_match_expressions(node.arena_expr)
-      if node.initializer_block and id(node) not in self._lifted_short_circuits:
-        clone_var = self._next_temp_name("_clone")
-        self.newline()
-        self.emit(f"{clone_var} = _clone_helper(")
-        self.visit(node.expr)
-        if node.arena_expr:
-          self.emit(", None, arena=")
-          self.visit(node.arena_expr)
-        self.emit(")")
-        prev_id_map = self._identifier_map.copy()
-        self._lexical_scopes.append({"self"})
-        self._identifier_map["self"] = clone_var
-        try:
-          self._visit_block(BlockNode(node.initializer_block))
-        finally:
-          self._lexical_scopes.pop()
-          self._identifier_map = prev_id_map
-        self._lifted_short_circuits[id(node)] = clone_var
+      self._lift_clone_expr(node)
       return
-
     if isinstance(node, MatchExprNode):
       if id(node) not in self._lifted_matches:
         self._lifted_matches[id(node)] = self._emit_match_statement(node)
       return
-
     if isinstance(node, list):
       for item in node:
         self._lift_match_expressions(item)
       return
-
     if isinstance(node, ASTNode):
       for k, v in node.iter_fields():
-        if k.startswith("_"):
-          continue
-        if isinstance(v, (ASTNode, list)):
+        if not k.startswith("_") and isinstance(v, (ASTNode, list)):
           self._lift_match_expressions(v)
 
   def _emit_writebacks(self, targets: list[Any]) -> None:

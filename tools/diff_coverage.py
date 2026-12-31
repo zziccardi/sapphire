@@ -47,6 +47,8 @@ def is_tracked_python_file(rel_path: str) -> bool:
     return False
   if norm.startswith("sapphire/parser/gen/"):
     return False
+  if norm == "sapphire/code_gen/runtime/python_runtime_body.py":
+    return False
   name = Path(norm).name
   if name == "__init__.py" or name.endswith("_test.py"):
     return False

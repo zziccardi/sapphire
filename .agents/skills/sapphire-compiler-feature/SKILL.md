@@ -98,22 +98,24 @@ When modifying `grammar/Sapphire.g4`:
   * Lua 5.1: `lua_transpiler.py`, `lua_expr_emitter.py`,
     `lua_stmt_emitter.py`, `lua_stmt_lifting.py`,
     `lua_control_flow_emitter.py`.
-* `llvm_transpiler.py` is a frozen experimental placeholder; only update it
-  if explicitly requested or if an abstract `BaseTranspiler` method signature
-  changes (unimplemented constructs must raise `NotImplementedError`).
 * Adding a new backend: decorate with
   `@TranspilerRegistry.register(aliases=[...], display_name=..., default_extension=...)`.
   `BaseTranspiler.__init_subclass__` enforces `@abstractmethod` completeness.
 * Keep both backends strictly in parity:
-  * Never mutate AST nodes in place during transpilation.
+  * Never mutate AST nodes or `SemanticContext` in place during transpilation
+    (use `scoped_lifted_exprs(...)` and `scoped_non_optional_member(...)`).
+  * Isolate nested lambda/function state via `scoped_function_state()`
+    (`FunctionFrame`) rather than manual attribute tuples, and keep runtime
+    preambles in `sapphire/code_gen/runtime/` as real `.py`/`.lua` assets.
+  * Never rewrite emitted code buffers with regex `.sub(...)`; use a
+    target-language lexical scanner so strings and comments stay untouched.
   * Evaluate non-trivial receivers/indices once into temporaries, and invoke
     `_record_consumed_call_moves` in lifted call emitters as well as normal
     call emitters.
-  * Register inferred types in `SemanticContext` for synthetic AST nodes
-    created during lowering, resolve `var`-param analyses by parameter name,
-    isolate multi-clause `guard` bindings so outer identifiers stay visible in
-    `else` branches on both backends, and retain captured `SharedRef<T>` values
-    across escaping closures and coroutines.
+  * Resolve `var`-param analyses by parameter name, isolate multi-clause
+    `guard` bindings so outer identifiers stay visible in `else` branches on
+    both backends, and retain captured `SharedRef<T>` values across escaping
+    closures and coroutines.
   * Apply `_nested_opt_wraps` inside array/map literals as well as
     assignments and returns, and unwrap in `_sapphire_del` / `_sapphire_copy`.
   * In Lua 5.1, use `_SP_NONE` (`_SP_RT._SP_NONE`) instead of raw `nil` for

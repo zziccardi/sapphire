@@ -229,7 +229,9 @@ class LuaCallMixin(_LuaTranspilerBase):
       resolved_exprs = [arg.expr for arg in node.arguments]
     needs_temps = bool(c_res is not None and c_res.requires_eval_order_temps)
 
-    if isinstance(node.callee, MemberAccessNode) and node.callee.is_optional:
+    if isinstance(node.callee, MemberAccessNode) and self._is_optional_member(
+      node.callee
+    ):
       m_res = self.get_member_resolution(node.callee)
       member_name = (
         m_res.target_name
@@ -290,7 +292,10 @@ class LuaCallMixin(_LuaTranspilerBase):
               or mangled_recv in self.imported_modules
             )
           )
-          or isinstance(node.callee.receiver, MemberAccessNode)
+          or (
+            isinstance(node.callee.receiver, MemberAccessNode)
+            and id(node.callee.receiver) not in self._lifted_short_circuits
+          )
         )
       recv_t = self.get_inferred_type(node.callee.receiver)
       if isinstance(recv_t, OptionalType):

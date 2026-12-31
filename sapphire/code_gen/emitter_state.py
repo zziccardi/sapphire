@@ -71,6 +71,7 @@ class EmitterState:
   lifted_matches: dict[int, str] = field(default_factory=dict)
   lifted_short_circuits: dict[int, str] = field(default_factory=dict)
   lifted_multi_calls: dict[int, tuple[str, int]] = field(default_factory=dict)
+  forced_non_optional_members: set[int] = field(default_factory=set)
   temp_name_counters: dict[str, int] = field(default_factory=dict)
 
   # Boxed `var` parameters (`param_name -> mangled_box_var`).

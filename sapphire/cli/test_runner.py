@@ -842,6 +842,57 @@ def _run_single_sp_file(
   )
 
 
+def _emit_json_test_result(
+  *,
+  ok: bool,
+  target: str,
+  passed: int,
+  failed: int,
+  duration_sec: float,
+  tests: list[dict[str, Any]],
+  errors: list[dict[str, Any]],
+) -> None:
+  """Prints the canonical JSON test-runner envelope to stdout."""
+  payload = {
+    "ok": ok, "target": target, "passed": passed, "failed": failed,
+    "duration_sec": duration_sec, "tests": tests, "errors": errors,
+  }
+  print(json.dumps(payload, indent=2))
+
+
+def _discover_sp_files(
+  paths: list[str], *, target: str, json_output: bool
+) -> list[str] | None:
+  """Expands *paths* into deduplicated `.sp` files, reporting errors if empty.
+  """
+  sp_files: list[str] = []
+  seen_files: set[str] = set()
+  for p in paths:
+    if json_output and not Path(p).exists():
+      _emit_json_test_result(
+        ok=False, target=target, passed=0, failed=1, duration_sec=0.0,
+        tests=[], errors=[{"file": p, "message": f"Path '{p}' not found."}],
+      )
+      return None
+    for f in find_sp_files(p):
+      norm = str(Path(f).resolve())
+      if norm not in seen_files:
+        seen_files.add(norm)
+        sp_files.append(f)
+  if not sp_files:  # pragma: no cover
+    joined = ", ".join(paths)
+    msg = f"No Sapphire (.sp) source files found in '{joined}'."
+    if json_output:
+      _emit_json_test_result(
+        ok=False, target=target, passed=0, failed=1, duration_sec=0.0,
+        tests=[], errors=[{"file": joined, "message": msg}],
+      )
+    else:
+      print(msg, file=sys.stderr)
+    return None
+  return sp_files
+
+
 def run_tests(
   path: Any,
   target: str = "python",
@@ -867,58 +918,8 @@ def run_tests(
     Exit code (0 for success, 1 for failure).
   """
   paths = [path] if isinstance(path, str) else list(path or ["."])
-  sp_files: list[str] = []
-  seen_files = set()
-  for p in paths:
-    if json_output and not Path(p).exists():
-      print(
-        json.dumps(
-          {
-            "ok": False,
-            "target": target,
-            "passed": 0,
-            "failed": 1,
-            "duration_sec": 0.0,
-            "tests": [],
-            "errors": [{"file": p, "message": f"Path '{p}' not found."}],
-          },
-          indent=2,
-        )
-      )
-      return 1
-    for f in find_sp_files(p):
-      norm = str(Path(f).resolve())
-      if norm not in seen_files:
-        seen_files.add(norm)
-        sp_files.append(f)
-  if not sp_files:  # pragma: no cover
-    joined = ", ".join(paths)
-    if json_output:
-      print(
-        json.dumps(
-          {
-            "ok": False,
-            "target": target,
-            "passed": 0,
-            "failed": 1,
-            "duration_sec": 0.0,
-            "tests": [],
-            "errors": [
-              {
-                "file": joined,
-                "message": (
-                  f"No Sapphire (.sp) source files found in '{joined}'."
-                ),
-              }
-            ],
-          },
-          indent=2,
-        )
-      )
-    else:
-      print(
-        f"No Sapphire (.sp) source files found in '{joined}'.", file=sys.stderr
-      )
+  sp_files = _discover_sp_files(paths, target=target, json_output=json_output)
+  if sp_files is None:
     return 1
 
   total_passed = 0
@@ -1059,19 +1060,14 @@ def run_tests(
 
   duration = time.time() - start_time
   if json_output:
-    print(
-      json.dumps(
-        {
-          "ok": total_failed == 0,
-          "target": target,
-          "passed": total_passed,
-          "failed": total_failed,
-          "duration_sec": round(duration, 3),
-          "tests": test_records,
-          "errors": file_errors,
-        },
-        indent=2,
-      )
+    _emit_json_test_result(
+      ok=total_failed == 0,
+      target=target,
+      passed=total_passed,
+      failed=total_failed,
+      duration_sec=round(duration, 3),
+      tests=test_records,
+      errors=file_errors,
     )
   else:
     print(

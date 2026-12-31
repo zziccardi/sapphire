@@ -138,7 +138,11 @@ def is_coroutine_func(node: ASTNode | None) -> bool:
   return False
 
 
-class BaseTranspiler(BaseTranspilerLoweringMixin, BaseTranspilerRaiiMixin, ABC):
+class BaseTranspiler(
+  BaseTranspilerLoweringMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  BaseTranspilerRaiiMixin,  # pyright: ignore[reportGeneralTypeIssues]
+  ABC,
+):
   """Abstract base for all Sapphire code-generation backends.
 
   Every concrete backend (e.g. `PythonTranspiler`, `LuaTranspiler`) must
@@ -671,6 +675,100 @@ class BaseTranspiler(BaseTranspilerLoweringMixin, BaseTranspilerRaiiMixin, ABC):
   def _lifted_multi_calls(self, value: dict[int, tuple[str, int]]) -> None:
     self.state.lifted_multi_calls = value
 
+  @property
+  def _forced_non_optional_members(self) -> set[int]:
+    return self.state.forced_non_optional_members
+
+  def _is_optional_member(self, member: MemberAccessNode) -> bool:
+    """Returns True if *member* should emit an optional nil/None guard."""
+    return bool(
+      member.is_optional and id(member) not in self._forced_non_optional_members
+    )
+
+  @contextmanager
+  def scoped_lifted_exprs(self, overrides: dict[int, str]) -> Iterator[None]:
+    """Temporarily binds AST node IDs to pre-evaluated temp names without
+    mutating the AST or `SemanticContext`.
+    """
+    sentinel = object()
+    saved: dict[int, Any] = {}
+    for node_id, tmp_name in overrides.items():
+      saved[node_id] = self._lifted_short_circuits.get(node_id, sentinel)
+      self._lifted_short_circuits[node_id] = tmp_name
+    try:
+      yield
+    finally:
+      for node_id, prev in saved.items():
+        if prev is sentinel:
+          self._lifted_short_circuits.pop(node_id, None)
+        else:
+          self._lifted_short_circuits[node_id] = prev
+
+  @contextmanager
+  def scoped_non_optional_member(
+    self, member: MemberAccessNode, recv_tmp: str
+  ) -> Iterator[None]:
+    """Temporarily treats an already-nil-checked optional `MemberAccessNode` as
+    non-optional with *recv_tmp* as its receiver without mutating the AST.
+    """
+    member_id = id(member)
+    added = member_id not in self._forced_non_optional_members
+    if added:
+      self._forced_non_optional_members.add(member_id)
+    try:
+      with self.scoped_lifted_exprs({id(member.receiver): recv_tmp}):
+        yield
+    finally:
+      if added:
+        self._forced_non_optional_members.discard(member_id)
+
+  def _stmt_contains_match_yield(self, node: Any) -> bool:
+    """Returns True if *node* contains a `YieldNode` targeting the current
+    match arm (stopping at nested match, lambda, or function boundaries).
+    """
+    from sapphire.parser.ast import (
+      FuncDeclNode,
+      LambdaNode,
+      MatchExprNode,
+      YieldNode,
+    )
+
+    if node is None:
+      return False
+    if isinstance(node, YieldNode):
+      return True
+    if isinstance(node, (MatchExprNode, LambdaNode, FuncDeclNode)):
+      return False
+    if isinstance(node, list):
+      return any(self._stmt_contains_match_yield(item) for item in node)
+    if isinstance(node, ASTNode):
+      for k, v in node.iter_fields():
+        if k.startswith("_"):
+          continue
+        if isinstance(v, (ASTNode, list)) and self._stmt_contains_match_yield(
+          v
+        ):
+          return True
+    return False
+
+  def _arm_needs_done_flag(self, body: Any) -> bool:
+    """Returns True if a match block arm can yield before the end of the block.
+    """
+    from sapphire.parser.ast import BlockNode, YieldNode
+
+    if not isinstance(body, BlockNode) or not body.statements:
+      return False
+    for idx, stmt in enumerate(body.statements):
+      if idx < len(body.statements) - 1 and self._stmt_contains_match_yield(
+        stmt
+      ):
+        return True
+      if not isinstance(stmt, YieldNode) and self._stmt_contains_match_yield(
+        stmt
+      ):
+        return True
+    return False
+
   def _is_export_callee(self, node: CallNode) -> bool:
     """Returns True if *node* calls an `@export` function or method.
 
@@ -709,7 +807,7 @@ class BaseTranspiler(BaseTranspilerLoweringMixin, BaseTranspilerRaiiMixin, ABC):
     if not (
       isinstance(node, CallNode)
       and isinstance(node.callee, MemberAccessNode)
-      and (allow_optional or not node.callee.is_optional)
+      and (allow_optional or not self._is_optional_member(node.callee))
     ):
       return False
     m_res = self.get_member_resolution(node.callee)

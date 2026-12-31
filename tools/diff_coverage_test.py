@@ -24,6 +24,11 @@ class DiffCoverageTest(unittest.TestCase):
       diff_coverage.is_tracked_python_file("sapphire/parser/gen/Lexer.py")
     )
     self.assertFalse(
+      diff_coverage.is_tracked_python_file(
+        "sapphire/code_gen/runtime/python_runtime_body.py"
+      )
+    )
+    self.assertFalse(
       diff_coverage.is_tracked_python_file("sapphire/__init__.py")
     )
     self.assertFalse(

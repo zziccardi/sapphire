@@ -9,7 +9,6 @@ from sapphire.parser.ast import (
   ASTNode,
   BasicTypeNode,
   BinaryOpNode,
-  BlockNode,
   CallNode,
   CastExprNode,
   CloneNode,
@@ -23,7 +22,6 @@ from sapphire.parser.ast import (
   OptionalTypeNode,
   StructInitializerNode,
   TernaryExprNode,
-  YieldNode,
 )
 
 _OPTIONAL_CAST_FN_MAP = {
@@ -148,50 +146,19 @@ class LuaStmtLiftingMixin(LuaMatchLiftingMixin):
           return True
     return False
 
-  def _stmt_contains_match_yield(self, node: Any) -> bool:
-    """Returns True if *node* contains a YieldNode targeting the current match
-    arm.
-    """
-    if node is None:
-      return False
-    if isinstance(node, YieldNode):
-      return True
-    if isinstance(node, (MatchExprNode, LambdaNode, FuncDeclNode)):
-      return False
-    if isinstance(node, list):
-      return any(self._stmt_contains_match_yield(item) for item in node)
-    if isinstance(node, ASTNode):
-      for k, v in node.iter_fields():
-        if k.startswith("_"):
-          continue
-        if isinstance(v, (ASTNode, list)) and self._stmt_contains_match_yield(
-          v
-        ):
-          return True
-    return False
-
-  def _arm_needs_done_flag(self, body: Any) -> bool:
-    """Returns True if a match block arm can yield before the end of the block.
-    """
-    if not isinstance(body, BlockNode) or not body.statements:
-      return False
-    for idx, stmt in enumerate(body.statements):
-      if idx < len(body.statements) - 1 and self._stmt_contains_match_yield(
-        stmt
-      ):
-        return True
-      if not isinstance(stmt, YieldNode) and self._stmt_contains_match_yield(
-        stmt
-      ):
-        return True
-    return False
-
-  def _hoist_expr_temp(self, expr: Any) -> None:
+  def _hoist_expr_temp(
+    self, expr: Any, *, hoist_moves: bool = False
+  ) -> None:
     """Hoists *expr* into a temporary local to preserve left-to-right order."""
     from sapphire.parser.ast import LiteralNode
     from sapphire.semantics.types import MultiReturnType
 
-    if expr is None or isinstance(expr, (LiteralNode, LambdaNode, MoveNode)):
+    skip_types: tuple[type, ...] = (
+      (LiteralNode, LambdaNode)
+      if hoist_moves
+      else (LiteralNode, LambdaNode, MoveNode)
+    )
+    if expr is None or isinstance(expr, skip_types):
       return
     if (
       id(expr) in self._lifted_short_circuits

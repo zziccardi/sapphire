@@ -350,11 +350,227 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
       return "_sapphire_fmod"
     return None
 
-  def visit_AssignmentNode(self, node: AssignmentNode) -> None:
-    self._lift_match_expressions(node.targets)
-    self._lift_match_expressions(node.exprs)
+  def _collect_destructible_assign_targets(
+    self, node: AssignmentNode
+  ) -> tuple[list[tuple[Any, ...]], dict[int, tuple[Any, ...]]]:
+    """Captures receivers/indices of destructible LHS targets before RHS eval.
 
-    if node.op == "=":
+    Rationale: LHS sub-expressions must evaluate once before RHS expressions so
+    reassignment tears down the exact overwritten slot without re-evaluating
+    side-effecting receivers or indices.
+    """
+    from sapphire.semantics.types import (
+      ArrayType,
+      OptionalType,
+      RefType,
+      SharedRefType,
+    )
+
+    live_targets: list[tuple[Any, ...]] = []
+    slot_overrides: dict[int, tuple[Any, ...]] = {}
+    for idx, t in enumerate(node.targets):
+      if isinstance(t, IdentifierNode):
+        py_t = self._resolve_var_name(t.name)
+        if (
+          self._is_active_destructible_var(py_t)
+          or self._is_destructible_var_param(t)
+        ) and py_t not in self.moved_vars:
+          live_targets.append(("ident", py_t))
+      elif isinstance(t, MemberAccessNode):
+        t_type = self.get_inferred_type(t)
+        if t_type is not None and self._type_needs_destructor(t_type):
+          obj_tmp = self._next_temp_name("_raii_obj")
+          m_res = self.get_member_resolution(t)
+          member_name = (
+            m_res.target_name
+            if m_res is not None and m_res.target_name
+            else self._mangle_name(t.member)
+          )
+          self.newline()
+          self.emit(f"{obj_tmp} = ")
+          self.visit(t.receiver)
+          live_targets.append(("attr", obj_tmp, member_name))
+          slot_overrides[idx] = ("attr", obj_tmp, member_name)
+      elif isinstance(t, IndexExprNode):
+        t_type = self.get_inferred_type(t)
+        if t_type is not None and self._type_needs_destructor(t_type):
+          c_tmp = self._next_temp_name("_raii_c")
+          i_tmp = self._next_temp_name("_raii_i")
+          self.newline()
+          self.emit(f"{c_tmp} = ")
+          self.visit(t.array)
+          arr_t = self.get_inferred_type(t.array)
+          while isinstance(arr_t, (OptionalType, RefType, SharedRefType)):
+            arr_t = (
+              arr_t.base_type
+              if isinstance(arr_t, OptionalType)
+              else arr_t.inner_type
+            )
+          self.newline()
+          self.emit(f"{i_tmp} = ")
+          if isinstance(arr_t, ArrayType):
+            self.emit("_sapphire_array_idx(")
+            self.visit(t.index)
+            self.emit(")")
+          else:
+            self.visit(t.index)
+          live_targets.append(("index", c_tmp, i_tmp))
+          slot_overrides[idx] = ("index", c_tmp, i_tmp)
+    return live_targets, slot_overrides
+
+  def _emit_raii_assignment(
+    self,
+    node: AssignmentNode,
+    live_targets: list[tuple[Any, ...]],
+    slot_overrides: dict[int, tuple[Any, ...]],
+  ) -> None:
+    """Emits `=` overwriting live destructible bindings or slots.
+
+    Rationale: Evaluate RHS into temporaries BEFORE destroying old LHS values so
+    self-referential assignments (`x = transform(x)`) read live state; then
+    destroy overwritten slots, drain moved-out sources (excluding reassigned
+    targets), and finally commit temporaries to LHS targets.
+    """
+    tmp_base = self._next_temp_name("_reassign")
+    tmp_names = [f"{tmp_base}_{i + 1}" for i in range(len(node.targets))]
+    self.newline()
+    self.record_line(node.start_line)
+    self.emit(", ".join(tmp_names) + " = ")
+    for idx, expr in enumerate(node.exprs):
+      if idx > 0:
+        self.emit(", ")
+      t_type = (
+        self.get_inferred_type(node.targets[idx])
+        if idx < len(node.targets)
+        else None
+      )
+      wraps = (
+        self._nested_opt_wraps(expr, t_type) if isinstance(expr, ASTNode) else 0
+      )
+      if wraps > 0:
+        self.emit("_SapphireSome(" * wraps)
+        self._emit_value_expr(expr)
+        self.emit(")" * wraps)
+      else:
+        self._emit_value_expr(expr)
+    for entry in live_targets:
+      kind = entry[0]
+      if kind == "ident":
+        py_t = entry[1]
+        if (
+          py_t not in self.moved_vars
+          and py_t not in self._pending_null_vars
+          and py_t not in self._pending_unconditional_null_vars
+        ):
+          self.newline()
+          self.emit(f"_sapphire_del({py_t})")
+      elif kind == "attr":
+        _, obj_tmp, member_name = entry
+        self.newline()
+        self.emit(f"_sapphire_del_attr({obj_tmp}, {member_name!r})")
+      elif kind == "index":
+        _, c_tmp, i_tmp = entry
+        self.newline()
+        self.emit(f"_sapphire_del_item({c_tmp}, {i_tmp})")
+    assigned_id_names = {
+      self._resolve_var_name(t.name)
+      for t in node.targets
+      if isinstance(t, IdentifierNode)
+    }
+    self._drain_pending_null_vars("None", exclude=assigned_id_names)
+    self.newline()
+    for idx, target in enumerate(node.targets):
+      if isinstance(target, IdentifierNode):
+        self.moved_vars.discard(self._resolve_var_name(target.name))
+        self._plain_local_containers.discard(target.name)
+      if idx > 0:
+        self.emit(", ")
+      if idx in slot_overrides:
+        ov = slot_overrides[idx]
+        target_code = (
+          f"{ov[1]}.{ov[2]}" if ov[0] == "attr" else f"{ov[1]}[{ov[2]}]"
+        )
+        self.emit(target_code)
+      elif (
+        isinstance(target, IdentifierNode) and target.name in self.extern_vars
+      ):
+        self.emit(f"_sp_builtins.{self.extern_vars[target.name]}")
+      else:
+        self.visit(target)
+    self.emit(" = " + ", ".join(tmp_names))
+    self._emit_writebacks(node.targets)
+
+  def _emit_plain_assignment(self, node: AssignmentNode) -> None:
+    """Emits `=` when no overwritten target requires RAII teardown."""
+    self.newline()
+    self.record_line(node.start_line)
+    for idx, target in enumerate(node.targets):
+      if isinstance(target, IdentifierNode):
+        self.moved_vars.discard(self._resolve_var_name(target.name))
+        if not (
+          len(node.exprs) == len(node.targets)
+          and self._is_fresh_plain_container_expr(node.exprs[idx])
+        ):
+          self._plain_local_containers.discard(target.name)
+      if idx > 0:
+        self.emit(", ")
+      if (
+        isinstance(target, IdentifierNode) and target.name in self.extern_vars
+      ):
+        self.emit(f"_sp_builtins.{self.extern_vars[target.name]}")
+      else:
+        self.visit(target)
+    self.emit(" = ")
+    for idx, expr in enumerate(node.exprs):
+      if idx > 0:
+        self.emit(", ")
+      dst_t = (
+        self.get_inferred_type(node.targets[idx])
+        if idx < len(node.targets)
+        else None
+      )
+      wraps = self._nested_opt_wraps(expr, dst_t)
+      if wraps > 0:
+        self.emit("_SapphireSome(" * wraps)
+      self._emit_value_expr(expr)
+      if wraps > 0:
+        self.emit(")" * wraps)
+    self._emit_writebacks(node.targets)
+
+  def _emit_compound_op_assignment(
+    self, node: AssignmentNode, op_helper: str
+  ) -> None:
+    """Emits `/=` or `%=` using runtime truncating div/mod helpers."""
+    self.newline()
+    self.record_line(node.start_line)
+    if isinstance(node.target, IdentifierNode):
+      py_t = self._resolve_var_name(node.target.name)
+      self.moved_vars.discard(py_t)
+      lhs = (
+        f"_sp_builtins.{self.extern_vars[node.target.name]}"
+        if node.target.name in self.extern_vars
+        else py_t
+      )
+      self.emit(f"{lhs} = {op_helper}({lhs}, ")
+      self.visit(node.expr)
+      self.emit(")")
+    elif isinstance(node.target, MemberAccessNode):
+      obj_tmp = self._next_temp_name("_div_obj")
+      m_res = self.get_member_resolution(node.target)
+      member_name = (
+        m_res.target_name
+        if m_res is not None and m_res.target_name
+        else self._mangle_name(node.target.member)
+      )
+      self.emit(f"{obj_tmp} = ")
+      self.visit(node.target.receiver)
+      self.newline()
+      self.emit(
+        f"{obj_tmp}.{member_name} = {op_helper}({obj_tmp}.{member_name}, "
+      )
+      self.visit(node.expr)
+      self.emit(")")
+    elif isinstance(node.target, IndexExprNode):
       from sapphire.semantics.types import (
         ArrayType,
         OptionalType,
@@ -362,250 +578,61 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
         SharedRefType,
       )
 
-      live_destructible_targets: list[tuple[Any, ...]] = []
-      slot_target_overrides: dict[int, tuple[Any, ...]] = {}
-      for idx, t in enumerate(node.targets):
-        if isinstance(t, IdentifierNode):
-          py_t = self._resolve_var_name(t.name)
-          if (
-            self._is_active_destructible_var(py_t)
-            or self._is_destructible_var_param(t)
-          ) and py_t not in self.moved_vars:
-            live_destructible_targets.append(("ident", py_t))
-        elif isinstance(t, MemberAccessNode):
-          t_type = self.get_inferred_type(t)
-          if t_type is not None and self._type_needs_destructor(t_type):
-            obj_tmp = self._next_temp_name("_raii_obj")
-            m_res = self.get_member_resolution(t)
-            member_name = (
-              m_res.target_name
-              if m_res is not None and m_res.target_name
-              else self._mangle_name(t.member)
-            )
-            self.newline()
-            self.emit(f"{obj_tmp} = ")
-            self.visit(t.receiver)
-            live_destructible_targets.append(("attr", obj_tmp, member_name))
-            slot_target_overrides[idx] = ("attr", obj_tmp, member_name)
-        elif isinstance(t, IndexExprNode):
-          t_type = self.get_inferred_type(t)
-          if t_type is not None and self._type_needs_destructor(t_type):
-            c_tmp = self._next_temp_name("_raii_c")
-            i_tmp = self._next_temp_name("_raii_i")
-            self.newline()
-            self.emit(f"{c_tmp} = ")
-            self.visit(t.array)
-            arr_t = self.get_inferred_type(t.array)
-            while isinstance(arr_t, (OptionalType, RefType, SharedRefType)):
-              arr_t = (
-                arr_t.base_type
-                if isinstance(arr_t, OptionalType)
-                else arr_t.inner_type
-              )
-            self.newline()
-            self.emit(f"{i_tmp} = ")
-            if isinstance(arr_t, ArrayType):
-              self.emit("_sapphire_array_idx(")
-              self.visit(t.index)
-              self.emit(")")
-            else:
-              self.visit(t.index)
-            live_destructible_targets.append(("index", c_tmp, i_tmp))
-            slot_target_overrides[idx] = ("index", c_tmp, i_tmp)
-
-      if live_destructible_targets:
-        tmp_base = self._next_temp_name("_reassign")
-        tmp_names = [f"{tmp_base}_{i + 1}" for i in range(len(node.targets))]
-        self.newline()
-        self.record_line(node.start_line)
-        self.emit(", ".join(tmp_names) + " = ")
-        for idx, expr in enumerate(node.exprs):
-          if idx > 0:
-            self.emit(", ")
-          t_type = (
-            self.get_inferred_type(node.targets[idx])
-            if idx < len(node.targets)
-            else None
-          )
-          wraps = (
-            self._nested_opt_wraps(expr, t_type)
-            if isinstance(expr, ASTNode)
-            else 0
-          )
-          if wraps > 0:
-            self.emit("_SapphireSome(" * wraps)
-            self._emit_value_expr(expr)
-            self.emit(")" * wraps)
-          else:
-            self._emit_value_expr(expr)
-        for entry in live_destructible_targets:
-          kind = entry[0]
-          if kind == "ident":
-            py_t = entry[1]
-            if (
-              py_t not in self.moved_vars
-              and py_t not in self._pending_null_vars
-              and py_t not in self._pending_unconditional_null_vars
-            ):
-              self.newline()
-              self.emit(f"_sapphire_del({py_t})")
-          elif kind == "attr":
-            _, obj_tmp, member_name = entry
-            self.newline()
-            self.emit(f"_sapphire_del_attr({obj_tmp}, {member_name!r})")
-          elif kind == "index":
-            _, c_tmp, i_tmp = entry
-            self.newline()
-            self.emit(f"_sapphire_del_item({c_tmp}, {i_tmp})")
-        assigned_id_names = {
-          self._resolve_var_name(t.name)
-          for t in node.targets
-          if isinstance(t, IdentifierNode)
-        }
-        self._drain_pending_null_vars("None", exclude=assigned_id_names)
-        self.newline()
-        for idx, target in enumerate(node.targets):
-          if isinstance(target, IdentifierNode):
-            self.moved_vars.discard(self._resolve_var_name(target.name))
-            self._plain_local_containers.discard(target.name)
-          if idx > 0:
-            self.emit(", ")
-          if idx in slot_target_overrides:
-            ov = slot_target_overrides[idx]
-            if ov[0] == "attr":
-              self.emit(f"{ov[1]}.{ov[2]}")
-            else:
-              self.emit(f"{ov[1]}[{ov[2]}]")
-          elif (
-            isinstance(target, IdentifierNode)
-            and target.name in self.extern_vars
-          ):
-            ext_name = self.extern_vars[target.name]
-            self.emit(f"_sp_builtins.{ext_name}")
-          else:
-            self.visit(target)
-        self.emit(" = " + ", ".join(tmp_names))
-        self._emit_writebacks(node.targets)
-        return
-
+      arr_tmp = self._next_temp_name("_div_arr")
+      idx_tmp = self._next_temp_name("_div_idx")
+      self.emit(f"{arr_tmp} = ")
+      self.visit(node.target.array)
       self.newline()
-      self.record_line(node.start_line)
-      for idx, target in enumerate(node.targets):
-        if isinstance(target, IdentifierNode):
-          self.moved_vars.discard(self._resolve_var_name(target.name))
-          if not (
-            len(node.exprs) == len(node.targets)
-            and self._is_fresh_plain_container_expr(node.exprs[idx])
-          ):
-            self._plain_local_containers.discard(target.name)
-        if idx > 0:
-          self.emit(", ")
-        if (
-          isinstance(target, IdentifierNode) and target.name in self.extern_vars
-        ):
-          ext_name = self.extern_vars[target.name]
-          self.emit(f"_sp_builtins.{ext_name}")
-        else:
-          self.visit(target)
-      self.emit(" = ")
-      for idx, expr in enumerate(node.exprs):
-        if idx > 0:
-          self.emit(", ")
-        dst_t = (
-          self.get_inferred_type(node.targets[idx])
-          if idx < len(node.targets)
-          else None
+      arr_t = self.get_inferred_type(node.target.array)
+      while isinstance(arr_t, (OptionalType, RefType, SharedRefType)):
+        arr_t = (
+          arr_t.base_type
+          if isinstance(arr_t, OptionalType)
+          else arr_t.inner_type
         )
-        wraps = self._nested_opt_wraps(expr, dst_t)
-        if wraps > 0:
-          self.emit("_SapphireSome(" * wraps)
-        self._emit_value_expr(expr)
-        if wraps > 0:
-          self.emit(")" * wraps)
-      self._emit_writebacks(node.targets)
+      is_non_neg_lit = (
+        isinstance(node.target.index, LiteralNode)
+        and node.target.index.lit_type == "int"
+        and int(node.target.index.value) >= 0
+      )
+      if isinstance(arr_t, ArrayType) and not is_non_neg_lit:
+        self.emit(f"{idx_tmp} = _sapphire_array_idx(")
+        self.visit(node.target.index)
+        self.emit(")")
+      else:
+        self.emit(f"{idx_tmp} = ")
+        self.visit(node.target.index)
+      self.newline()
+      self.emit(f"{arr_tmp}[{idx_tmp}] = {op_helper}({arr_tmp}[{idx_tmp}], ")
+      self.visit(node.expr)
+      self.emit(")")
+    else:
+      self.visit(node.target)
+      self.emit(f" = {op_helper}(")
+      self.visit(node.target)
+      self.emit(", ")
+      self.visit(node.expr)
+      self.emit(")")
+    self._emit_writebacks([node.target])
+
+  def visit_AssignmentNode(self, node: AssignmentNode) -> None:
+    self._lift_match_expressions(node.targets)
+    self._lift_match_expressions(node.exprs)
+
+    if node.op == "=":
+      live_targets, slot_overrides = self._collect_destructible_assign_targets(
+        node
+      )
+      if live_targets:
+        self._emit_raii_assignment(node, live_targets, slot_overrides)
+      else:
+        self._emit_plain_assignment(node)
       return
 
     # Compound assignment (+=, -=, *=, /=, %=)
     op_helper = self._compound_op_helper(node)
     if op_helper is not None:
-      self.newline()
-      self.record_line(node.start_line)
-      if isinstance(node.target, IdentifierNode):
-        py_t = self._resolve_var_name(node.target.name)
-        self.moved_vars.discard(py_t)
-        if node.target.name in self.extern_vars:
-          ext_lhs = (
-            f"_sp_builtins.{self.extern_vars[node.target.name]}"
-          )
-          self.emit(f"{ext_lhs} = {op_helper}({ext_lhs}, ")
-          self.visit(node.expr)
-          self.emit(")")
-        else:
-          self.emit(f"{py_t} = {op_helper}({py_t}, ")
-          self.visit(node.expr)
-          self.emit(")")
-      elif isinstance(node.target, MemberAccessNode):
-        obj_tmp = self._next_temp_name("_div_obj")
-        m_res = self.get_member_resolution(node.target)
-        member_name = (
-          m_res.target_name
-          if m_res is not None and m_res.target_name
-          else self._mangle_name(node.target.member)
-        )
-        self.emit(f"{obj_tmp} = ")
-        self.visit(node.target.receiver)
-        self.newline()
-        self.emit(
-          f"{obj_tmp}.{member_name} = {op_helper}({obj_tmp}.{member_name}, "
-        )
-        self.visit(node.expr)
-        self.emit(")")
-      elif isinstance(node.target, IndexExprNode):
-        from sapphire.semantics.types import (
-          ArrayType,
-          OptionalType,
-          RefType,
-          SharedRefType,
-        )
-
-        arr_tmp = self._next_temp_name("_div_arr")
-        idx_tmp = self._next_temp_name("_div_idx")
-        self.emit(f"{arr_tmp} = ")
-        self.visit(node.target.array)
-        self.newline()
-        arr_t = self.get_inferred_type(node.target.array)
-        while isinstance(arr_t, (OptionalType, RefType, SharedRefType)):
-          arr_t = (
-            arr_t.base_type
-            if isinstance(arr_t, OptionalType)
-            else arr_t.inner_type
-          )
-        is_non_neg_lit = (
-          isinstance(node.target.index, LiteralNode)
-          and node.target.index.lit_type == "int"
-          and int(node.target.index.value) >= 0
-        )
-        if isinstance(arr_t, ArrayType) and not is_non_neg_lit:
-          self.emit(f"{idx_tmp} = _sapphire_array_idx(")
-          self.visit(node.target.index)
-          self.emit(")")
-        else:
-          self.emit(f"{idx_tmp} = ")
-          self.visit(node.target.index)
-        self.newline()
-        self.emit(
-          f"{arr_tmp}[{idx_tmp}] = {op_helper}({arr_tmp}[{idx_tmp}], "
-        )
-        self.visit(node.expr)
-        self.emit(")")
-      else:
-        self.visit(node.target)
-        self.emit(f" = {op_helper}(")
-        self.visit(node.target)
-        self.emit(", ")
-        self.visit(node.expr)
-        self.emit(")")
-      self._emit_writebacks([node.target])
+      self._emit_compound_op_assignment(node, op_helper)
       return
 
     self.newline()
@@ -613,8 +640,7 @@ class PythonStmtMixin(PythonStmtLiftingMixin, PythonControlFlowMixin):
     if isinstance(node.target, IdentifierNode):
       self.moved_vars.discard(self._resolve_var_name(node.target.name))
       if node.target.name in self.extern_vars:
-        ext_name = self.extern_vars[node.target.name]
-        self.emit(f"_sp_builtins.{ext_name}")
+        self.emit(f"_sp_builtins.{self.extern_vars[node.target.name]}")
       else:
         self.visit(node.target)
     else:

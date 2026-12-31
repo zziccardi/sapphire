@@ -580,7 +580,7 @@ class LuaExprMixin(LuaCallMixin):
       if m_res is not None and m_res.target_name
       else self._mangle_name(node.member)
     )
-    if node.is_optional:
+    if self._is_optional_member(node):
       self.emit("((function(_r) if _r ~= nil then return _r.")
       self.emit(member_name)
       self.emit(" else return nil end end)(")

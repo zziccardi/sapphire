@@ -3,7 +3,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const EXCLUDED_DIRS = new Set(['__pycache__', 'lsp', 'mir', '.pytest_cache']);
-const EXCLUDED_FILES = new Set(['llvm_transpiler.py', 'llvm_transpiler_test.py']);
 
 function walkFiles(dir, repoRoot, out) {
   if (!fs.existsSync(dir)) return;
@@ -13,7 +12,6 @@ function walkFiles(dir, repoRoot, out) {
     if (entry.isDirectory()) {
       walkFiles(fullPath, repoRoot, out);
     } else if (entry.isFile()) {
-      if (EXCLUDED_FILES.has(entry.name)) continue;
       if (entry.name.endsWith('_test.py')) continue;
       if (
         entry.name.endsWith('.py') ||

@@ -34,6 +34,41 @@ else:
 class PythonClosureAnalysisMixin(_PythonTranspilerBase):
   """Analyzes Python closure captures and emits lifted lambda helpers."""
 
+  def scoped_function_state(self):
+    """Snapshots/restores shared emitter state plus Python per-function fields.
+    """
+    from contextlib import contextmanager
+
+    from sapphire.code_gen.base_transpiler import BaseTranspiler
+
+    @contextmanager
+    def _ctx():
+      saved = (
+        self._current_func_globals,
+        self._loop_vars_stack,
+        self._plain_local_containers,
+        self._current_return_types,
+        self._current_coro_yield_type,
+      )
+      self._current_func_globals = set()
+      self._loop_vars_stack = []
+      self._plain_local_containers = set()
+      self._current_return_types = []
+      self._current_coro_yield_type = None
+      try:
+        with BaseTranspiler.scoped_function_state(self):
+          yield
+      finally:
+        (
+          self._current_func_globals,
+          self._loop_vars_stack,
+          self._plain_local_containers,
+          self._current_return_types,
+          self._current_coro_yield_type,
+        ) = saved
+
+    return _ctx()
+
   def _find_assigned_nonlocals(
     self, node: Any, local_params: set[str] | None = None
   ) -> set[str]:
@@ -522,145 +557,36 @@ class PythonClosureAnalysisMixin(_PythonTranspilerBase):
     else:
       fn_name = self._next_temp_name("_lambda")
 
-    # Save and isolate outer RAII / control-flow / match state.
-    saved_state = (
-      self.destructor_stack,
-      self.loop_destructor_depth,
-      self.moved_vars,
-      self._var_branch_depth,
-      self._pending_null_vars,
-      self._pending_unconditional_null_vars,
-      self._pending_destroy_moved_vars,
-      self._branch_depth,
-      self._current_match_target,
-      self._current_match_done_flag,
-      self._match_loop_depth,
-      self._unwrap_writebacks,
-      self._current_func_globals,
-      self._loop_vars_stack,
-      self._plain_local_containers,
-      self._current_return_types,
-      self._current_coro_yield_type,
-    )
-    prev_id_map = self._identifier_map.copy()
-    prev_var_boxes = self._var_param_boxes.copy()
-    for cap_name in explicit_cap_raws:
-      self._var_param_boxes.pop(cap_name, None)
-      self._identifier_map.pop(cap_name, None)
-    for p in node.parameters:
-      if self._is_var_param(p):
-        mangled_p = self._mangle_name(p.name)
-        self._var_param_boxes[p.name] = mangled_p
-        self._identifier_map[p.name] = f"{mangled_p}[0]"
-      else:
-        self._var_param_boxes.pop(p.name, None)
-        self._identifier_map.pop(p.name, None)
-    self._lexical_scopes.append(set(param_raw_names))
-
-    self.destructor_stack = []
-    self.loop_destructor_depth = []
-    self.moved_vars = set()
-    self._var_branch_depth = {}
-    self._pending_null_vars = []
-    self._pending_unconditional_null_vars = []
-    self._pending_destroy_moved_vars = []
-    self._branch_depth = 0
-    self._current_match_target = None
-    self._current_match_done_flag = None
-    self._match_loop_depth = 0
-    self._unwrap_writebacks = {}
-    self._current_func_globals = set(assigned_globals)
-    self._loop_vars_stack = []
-    self._plain_local_containers = set()
-    self._current_return_types = self._resolve_func_return_types(node)
-    self._current_coro_yield_type = self._resolve_coro_yield_type(node)
-
-    try:
-      if bound_caps:
-        make_fn = f"_make_{fn_name}"
-        self.newline()
-        self.emit(f"def {make_fn}({', '.join(bound_caps)}):")
-        self.indent()
-
-      if is_coro:
-        gen_name = f"_gen_{fn_name}"
-        self.newline()
-        self.emit(f"def {gen_name}({', '.join(params)}):")
-        self.indent()
-        if assigned_nonlocals:
-          self.newline()
-          self.emit(f"nonlocal {', '.join(sorted(assigned_nonlocals))}")
-        if assigned_globals:
-          self.newline()
-          self.emit(f"global {', '.join(sorted(assigned_globals))}")
-        if isinstance(node.body, BlockNode):
-          self.visit(node.body)
-          if not self._body_has_coroutine_yield(node.body):
-            self.newline()
-            self.emit("if False: yield")
+    # Isolate outer RAII / control-flow / match / lift state via FunctionFrame
+    # so newly added EmitterState fields cannot leak across lifted lambdas.
+    with self.scoped_function_state():
+      for cap_name in explicit_cap_raws:
+        self._var_param_boxes.pop(cap_name, None)
+        self._identifier_map.pop(cap_name, None)
+      for p in node.parameters:
+        if self._is_var_param(p):
+          mangled_p = self._mangle_name(p.name)
+          self._var_param_boxes[p.name] = mangled_p
+          self._identifier_map[p.name] = f"{mangled_p}[0]"
         else:
-          self._lift_match_expressions(node.body)
+          self._var_param_boxes.pop(p.name, None)
+          self._identifier_map.pop(p.name, None)
+      self._lexical_scopes.append(set(param_raw_names))
+      self._current_func_globals = set(assigned_globals)
+      self._current_return_types = self._resolve_func_return_types(node)
+      self._current_coro_yield_type = self._resolve_coro_yield_type(node)
+
+      try:
+        if bound_caps:
+          make_fn = f"_make_{fn_name}"
           self.newline()
-          self.emit("yield ")
-          self._emit_nested_opt_wrapped_py(
-            node.body, self._current_coro_yield_type, copy_fixed_array=True
-          )
-          self._drain_pending_null_vars("None")
-        self.dedent()
-        self.newline()
-        self.emit(f"def {fn_name}({', '.join(params)}):")
-        self.indent()
-        self.newline()
-        if params:
-          self.emit(
-            f"return _SapphireCoroutine({gen_name}, {', '.join(params)})"
-          )
-        else:
-          self.emit(f"return _SapphireCoroutine({gen_name})")
-        self.dedent()
-      else:
-        if hoist_to_module:
-          prev_indent = self.indent_level
-          self.indent_level = 0
-          self._identifier_map = {
-            p.name: f"{self._mangle_name(p.name)}[0]"
-            for p in node.parameters
-            if self._is_var_param(p)
-          }
-          self._var_param_boxes = {
-            p.name: self._mangle_name(p.name)
-            for p in node.parameters
-            if self._is_var_param(p)
-          }
-          try:
-            with self.scoped_buffer() as buf:
-              self.emit(f"def {fn_name}({', '.join(params)}):")
-              self.indent()
-              if assigned_globals:
-                self.newline()
-                self.emit(f"global {', '.join(sorted(assigned_globals))}")
-              if isinstance(node.body, BlockNode):
-                self.visit(node.body)
-              else:
-                self._lift_match_expressions(node.body)
-                self.newline()
-                self.emit("return ")
-                ret_t = (
-                  self._current_return_types[0]
-                  if self._current_return_types
-                  else None
-                )
-                self._emit_nested_opt_wrapped_py(
-                  node.body, ret_t, copy_fixed_array=True
-                )
-                self._drain_pending_null_vars("None")
-              self.dedent()
-          finally:
-            self.indent_level = prev_indent
-          self._hoisted_lambdas.append((fn_name, buf.get_output()))
-        else:
+          self.emit(f"def {make_fn}({', '.join(bound_caps)}):")
+          self.indent()
+
+        if is_coro:
+          gen_name = f"_gen_{fn_name}"
           self.newline()
-          self.emit(f"def {fn_name}({', '.join(params)}):")
+          self.emit(f"def {gen_name}({', '.join(params)}):")
           self.indent()
           if assigned_nonlocals:
             self.newline()
@@ -668,53 +594,107 @@ class PythonClosureAnalysisMixin(_PythonTranspilerBase):
           if assigned_globals:
             self.newline()
             self.emit(f"global {', '.join(sorted(assigned_globals))}")
-
           if isinstance(node.body, BlockNode):
             self.visit(node.body)
+            if not self._body_has_coroutine_yield(node.body):
+              self.newline()
+              self.emit("if False: yield")
           else:
             self._lift_match_expressions(node.body)
             self.newline()
-            self.emit("return ")
-            ret_t = (
-              self._current_return_types[0]
-              if self._current_return_types
-              else None
-            )
+            self.emit("yield ")
             self._emit_nested_opt_wrapped_py(
-              node.body, ret_t, copy_fixed_array=True
+              node.body, self._current_coro_yield_type, copy_fixed_array=True
             )
             self._drain_pending_null_vars("None")
-
           self.dedent()
+          self.newline()
+          self.emit(f"def {fn_name}({', '.join(params)}):")
+          self.indent()
+          self.newline()
+          if params:
+            self.emit(
+              f"return _SapphireCoroutine({gen_name}, {', '.join(params)})"
+            )
+          else:
+            self.emit(f"return _SapphireCoroutine({gen_name})")
+          self.dedent()
+        else:
+          if hoist_to_module:
+            prev_indent = self.indent_level
+            self.indent_level = 0
+            self._identifier_map = {
+              p.name: f"{self._mangle_name(p.name)}[0]"
+              for p in node.parameters
+              if self._is_var_param(p)
+            }
+            self._var_param_boxes = {
+              p.name: self._mangle_name(p.name)
+              for p in node.parameters
+              if self._is_var_param(p)
+            }
+            try:
+              with self.scoped_buffer() as buf:
+                self.emit(f"def {fn_name}({', '.join(params)}):")
+                self.indent()
+                if assigned_globals:
+                  self.newline()
+                  self.emit(f"global {', '.join(sorted(assigned_globals))}")
+                if isinstance(node.body, BlockNode):
+                  self.visit(node.body)
+                else:
+                  self._lift_match_expressions(node.body)
+                  self.newline()
+                  self.emit("return ")
+                  ret_t = (
+                    self._current_return_types[0]
+                    if self._current_return_types
+                    else None
+                  )
+                  self._emit_nested_opt_wrapped_py(
+                    node.body, ret_t, copy_fixed_array=True
+                  )
+                  self._drain_pending_null_vars("None")
+                self.dedent()
+            finally:
+              self.indent_level = prev_indent
+            self._hoisted_lambdas.append((fn_name, buf.get_output()))
+          else:
+            self.newline()
+            self.emit(f"def {fn_name}({', '.join(params)}):")
+            self.indent()
+            if assigned_nonlocals:
+              self.newline()
+              self.emit(f"nonlocal {', '.join(sorted(assigned_nonlocals))}")
+            if assigned_globals:
+              self.newline()
+              self.emit(f"global {', '.join(sorted(assigned_globals))}")
 
-      if bound_caps:
-        self.newline()
-        self.emit(f"return {fn_name}")
-        self.dedent()
-        self.newline()
-        self.emit(f"{fn_name} = {make_fn}({cap_arg_str})")
-    finally:
-      self._lexical_scopes.pop()
-      self._identifier_map = prev_id_map
-      self._var_param_boxes = prev_var_boxes
-      (
-        self.destructor_stack,
-        self.loop_destructor_depth,
-        self.moved_vars,
-        self._var_branch_depth,
-        self._pending_null_vars,
-        self._pending_unconditional_null_vars,
-        self._pending_destroy_moved_vars,
-        self._branch_depth,
-        self._current_match_target,
-        self._current_match_done_flag,
-        self._match_loop_depth,
-        self._unwrap_writebacks,
-        self._current_func_globals,
-        self._loop_vars_stack,
-        self._plain_local_containers,
-        self._current_return_types,
-        self._current_coro_yield_type,
-      ) = saved_state
+            if isinstance(node.body, BlockNode):
+              self.visit(node.body)
+            else:
+              self._lift_match_expressions(node.body)
+              self.newline()
+              self.emit("return ")
+              ret_t = (
+                self._current_return_types[0]
+                if self._current_return_types
+                else None
+              )
+              self._emit_nested_opt_wrapped_py(
+                node.body, ret_t, copy_fixed_array=True
+              )
+              self._drain_pending_null_vars("None")
+
+            self.dedent()
+
+        if bound_caps:
+          self.newline()
+          self.emit(f"return {fn_name}")
+          self.dedent()
+          self.newline()
+          self.emit(f"{fn_name} = {make_fn}({cap_arg_str})")
+      finally:
+        self._lexical_scopes.pop()
 
     return fn_name

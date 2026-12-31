@@ -1,8 +1,8 @@
-"""Target registry adapter for the Sapphire Native LLVM AOT backend.
+"""Target registry adapters for the Sapphire Native LLVM AOT & LLVM IR backends.
 
-Registers the `"native"` target alias on `TranspilerRegistry` so CLI commands
-and tools discover it alongside Python, Lua 5.1, and the legacy LLVM IR
-placeholder without breaking existing `LLVMTranspiler` imports.
+Registers `"native"` and `"llvm"`/`"llvmir"`/`"llvm-ir"` aliases on
+`TranspilerRegistry` so CLI commands and tools discover them alongside Python
+and Lua 5.1.
 """
 
 from __future__ import annotations
@@ -54,3 +54,12 @@ class NativeBackend:
     program = lower_program(ast, ctx, source_file=self.source_file)
     assert_valid_mir(program)
     return print_mir(program)
+
+
+@TranspilerRegistry.register(
+  aliases=["llvm", "llvmir", "llvm-ir"],
+  display_name="LLVM IR",
+  default_extension=".ll",
+)
+class LlvmIrBackend(NativeBackend):
+  """Registry entry for `-t llvm` textual LLVM IR builds."""

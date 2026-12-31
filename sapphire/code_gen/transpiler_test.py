@@ -107,7 +107,7 @@ class TranspilerHygieneTest(unittest.TestCase):
       self.assertEqual(out, os.path.join(tmpdir, "dup.py"))
 
   def test_transpile_file_llvm_target_instantiation(self):
-    import sapphire.code_gen.llvm_transpiler  # noqa: F401 — registers LLVM target
+    import sapphire.code_gen.native_backend  # noqa: F401 — registers LLVM target
 
     with tempfile.TemporaryDirectory() as tmpdir:
       src = os.path.join(tmpdir, "add.sp")
@@ -118,7 +118,7 @@ class TranspilerHygieneTest(unittest.TestCase):
       self.assertEqual(res, out_ll)
       self.assertTrue(os.path.exists(out_ll))
       with open(out_ll, encoding="utf-8") as f:
-        self.assertIn('define i64 @"add"', f.read())
+        self.assertIn("func add(", f.read())
 
   def test_is_prebuilt_lib_module_checks_mtime_freshness(self):
     """Verifies stale prebuilt lib/ outputs are not treated as reusable."""

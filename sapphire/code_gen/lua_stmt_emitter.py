@@ -578,203 +578,166 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
         self.newline()
         self.emit("end")
 
-  def _emit_assignment_body(self, node: AssignmentNode) -> None:
-    self._lift_target_subexprs(node.targets)
-    self._lift_match_expressions(node.exprs)
+  def _lua_index_setter_for(self, array_expr: ASTNode) -> str:
+    """Returns the Lua runtime setter helper for an `IndexExprNode` target."""
+    if self._is_map_expr(array_expr):
+      return "_SP_RT._sapphire_map_set"
+    if self._is_non_opt_array_expr(array_expr):
+      return "_SP_RT._sapphire_array_set_val"
+    return "_SP_RT._sapphire_array_set"
 
-    if node.op == "=":
-      has_index_target = any(isinstance(t, IndexExprNode) for t in node.targets)
-
-      live_destructible_ids: list[str] = [
-        self._resolve_var_name(t.name)
-        for t in node.targets
-        if isinstance(t, IdentifierNode)
-        and (
-          self._is_active_destructible_var(self._resolve_var_name(t.name))
-          or self._is_destructible_var_param(t)
+  def _capture_destructible_slot_temps(
+    self, node: AssignmentNode, slot_indices: set[int]
+  ) -> dict[int, tuple[Any, ...]]:
+    """Captures receivers and indices of destructible LHS slots once."""
+    slot_temps: dict[int, tuple[Any, ...]] = {}
+    for idx in sorted(slot_indices):
+      t = node.targets[idx]
+      if isinstance(t, MemberAccessNode):
+        obj_tmp = self._next_temp_name("_dt_obj")
+        m_res = self.get_member_resolution(t)
+        member_name = (
+          m_res.target_name
+          if m_res is not None and m_res.target_name
+          else self._mangle_name(t.member)
         )
-        and self._resolve_var_name(t.name) not in self.moved_vars
-      ]
-      destructible_slot_indices = {
-        idx
-        for idx, t in enumerate(node.targets)
-        if self._is_destructible_slot_target(t)
-      }
+        self.newline()
+        self.emit(f"local {obj_tmp} = ")
+        self.visit(t.receiver)
+        slot_temps[idx] = ("member", obj_tmp, member_name)
+      elif isinstance(t, IndexExprNode):
+        c_tmp = self._next_temp_name("_dt_c")
+        i_tmp = self._next_temp_name("_dt_i")
+        is_map = self._is_map_expr(t.array)
+        self.newline()
+        self.emit(f"local {c_tmp} = ")
+        self.visit(t.array)
+        self.newline()
+        self.emit(f"local {i_tmp} = ")
+        self.visit(t.index)
+        slot_temps[idx] = ("index", c_tmp, i_tmp, is_map)
+    return slot_temps
+
+  def _emit_raii_or_multi_index_assignment(
+    self,
+    node: AssignmentNode,
+    live_destructible_ids: list[str],
+    destructible_slot_indices: set[int],
+  ) -> None:
+    """Emits `=` via RHS temps when overwriting live RAII values or multi-index
+    targets.
+
+    Rationale: Evaluate RHS into locals BEFORE destroying old LHS values so
+    self-referential assignments (`x = f(x)`) observe live state; guard slot
+    teardown with `old ~= new` to avoid destroying self-assigned objects; then
+    drain moved-out sources and commit temps to targets.
+    """
+    slot_temps = self._capture_destructible_slot_temps(
+      node, destructible_slot_indices
+    )
+    tmp_base = self._next_temp_name("_reassign")
+    tmp_names = [f"{tmp_base}_{i + 1}" for i in range(len(node.targets))]
+    self.newline()
+    self.emit("local " + ", ".join(tmp_names) + " = ")
+    for idx, expr in enumerate(node.exprs):
+      if idx > 0:
+        self.emit(", ")
+      dst_t = (
+        self.get_inferred_type(node.targets[idx])
+        if idx < len(node.targets)
+        else None
+      )
+      self._emit_nested_opt_wrapped_lua(expr, dst_t, value_copy=True)
+
+    for m_t in live_destructible_ids:
       if (
-        live_destructible_ids
-        or destructible_slot_indices
-        or (has_index_target and len(node.targets) > 1)
+        m_t not in self.moved_vars
+        and m_t not in self._pending_null_vars
+        and m_t not in self._pending_unconditional_null_vars
       ):
-        slot_temps: dict[int, tuple[Any, ...]] = {}
-        for idx in sorted(destructible_slot_indices):
-          t = node.targets[idx]
-          if isinstance(t, MemberAccessNode):
-            obj_tmp = self._next_temp_name("_dt_obj")
-            m_res = self.get_member_resolution(t)
-            member_name = (
-              m_res.target_name
-              if m_res is not None and m_res.target_name
-              else self._mangle_name(t.member)
-            )
-            self.newline()
-            self.emit(f"local {obj_tmp} = ")
-            self.visit(t.receiver)
-            slot_temps[idx] = ("member", obj_tmp, member_name)
-          elif isinstance(t, IndexExprNode):
-            c_tmp = self._next_temp_name("_dt_c")
-            i_tmp = self._next_temp_name("_dt_i")
-            is_map = self._is_map_expr(t.array)
-            self.newline()
-            self.emit(f"local {c_tmp} = ")
-            self.visit(t.array)
-            self.newline()
-            self.emit(f"local {i_tmp} = ")
-            self.visit(t.index)
-            slot_temps[idx] = ("index", c_tmp, i_tmp, is_map)
-
-        tmp_base = self._next_temp_name("_reassign")
-        tmp_names = [f"{tmp_base}_{i + 1}" for i in range(len(node.targets))]
         self.newline()
-        self.emit("local " + ", ".join(tmp_names) + " = ")
-        for idx, expr in enumerate(node.exprs):
-          if idx > 0:
-            self.emit(", ")
-          dst_t = (
-            self.get_inferred_type(node.targets[idx])
-            if idx < len(node.targets)
-            else None
-          )
-          self._emit_nested_opt_wrapped_lua(expr, dst_t, value_copy=True)
+        self._emit_destructor_call(m_t)
 
-        for m_t in live_destructible_ids:
-          if (
-            m_t not in self.moved_vars
-            and m_t not in self._pending_null_vars
-            and m_t not in self._pending_unconditional_null_vars
-          ):
-            self.newline()
-            self._emit_destructor_call(m_t)
+    for idx in sorted(destructible_slot_indices):
+      info = slot_temps[idx]
+      old_tmp = self._next_temp_name("_dt_old")
+      if info[0] == "member":
+        _, obj_tmp, member_name = info
+        self.newline()
+        self.emit(f"local {old_tmp} = {obj_tmp}.{member_name}")
+      else:
+        _, c_tmp, i_tmp, is_map = info
+        getter = (
+          "_SP_RT._sapphire_map_get" if is_map else "_SP_RT._sapphire_array_at"
+        )
+        self.newline()
+        self.emit(f"local {old_tmp} = {getter}({c_tmp}, {i_tmp})")
+      self.newline()
+      self.emit(
+        f"if {old_tmp} ~= {tmp_names[idx]} then "
+        f"_SP_RT._sapphire_del({old_tmp}) end"
+      )
 
-        for idx in sorted(destructible_slot_indices):
-          info = slot_temps[idx]
-          old_tmp = self._next_temp_name("_dt_old")
-          if info[0] == "member":
-            _, obj_tmp, member_name = info
-            self.newline()
-            self.emit(f"local {old_tmp} = {obj_tmp}.{member_name}")
-          else:
-            _, c_tmp, i_tmp, is_map = info
-            getter = (
-              "_SP_RT._sapphire_map_get"
-              if is_map
-              else "_SP_RT._sapphire_array_at"
-            )
-            self.newline()
-            self.emit(f"local {old_tmp} = {getter}({c_tmp}, {i_tmp})")
-          self.newline()
-          self.emit(
-            f"if {old_tmp} ~= {tmp_names[idx]} then "
-            f"_SP_RT._sapphire_del({old_tmp}) end"
-          )
-
-        assigned_id_names = {
-          self._resolve_var_name(t.name)
-          for t in node.targets
-          if isinstance(t, IdentifierNode)
-        }
-        self._drain_pending_null_vars("nil", exclude=assigned_id_names)
-        for idx, target in enumerate(node.targets):
-          if isinstance(target, IdentifierNode):
-            self.moved_vars.discard(self._resolve_var_name(target.name))
-          self.newline()
-          if idx in slot_temps:
-            info = slot_temps[idx]
-            if info[0] == "member":
-              _, obj_tmp, member_name = info
-              self.emit(f"{obj_tmp}.{member_name} = {tmp_names[idx]}")
-            else:
-              _, c_tmp, i_tmp, is_map = info
-              assert isinstance(target, IndexExprNode)
-              setter = (
-                "_SP_RT._sapphire_map_set"
-                if is_map
-                else (
-                  "_SP_RT._sapphire_array_set_val"
-                  if self._is_non_opt_array_expr(target.array)
-                  else "_SP_RT._sapphire_array_set"
-                )
-              )
-              self.emit(f"{setter}({c_tmp}, {i_tmp}, {tmp_names[idx]})")
-          elif isinstance(target, IndexExprNode):
-            setter = (
-              "_SP_RT._sapphire_map_set"
-              if self._is_map_expr(target.array)
-              else (
-                "_SP_RT._sapphire_array_set_val"
-                if self._is_non_opt_array_expr(target.array)
-                else "_SP_RT._sapphire_array_set"
-              )
-            )
-            self.emit(f"{setter}(")
-            self.visit(target.array)
-            self.emit(", ")
-            self.visit(target.index)
-            self.emit(f", {tmp_names[idx]})")
-          else:
-            self.visit(target)
-            self.emit(f" = {tmp_names[idx]}")
-        self._emit_writebacks(node.targets)
-        return
-
-      if has_index_target and len(node.targets) == 1:
-        target = node.targets[0]
-        assert isinstance(target, IndexExprNode)
-        if self._is_map_expr(target.array):
-          setter = "_SP_RT._sapphire_map_set"
-        elif self._is_non_opt_array_expr(target.array):
-          setter = "_SP_RT._sapphire_array_set_val"
+    assigned_id_names = {
+      self._resolve_var_name(t.name)
+      for t in node.targets
+      if isinstance(t, IdentifierNode)
+    }
+    self._drain_pending_null_vars("nil", exclude=assigned_id_names)
+    for idx, target in enumerate(node.targets):
+      if isinstance(target, IdentifierNode):
+        self.moved_vars.discard(self._resolve_var_name(target.name))
+      self.newline()
+      if idx in slot_temps:
+        info = slot_temps[idx]
+        if info[0] == "member":
+          _, obj_tmp, member_name = info
+          self.emit(f"{obj_tmp}.{member_name} = {tmp_names[idx]}")
         else:
-          setter = "_SP_RT._sapphire_array_set"
-        self.newline()
+          _, c_tmp, i_tmp, _is_map = info
+          assert isinstance(target, IndexExprNode)
+          setter = self._lua_index_setter_for(target.array)
+          self.emit(f"{setter}({c_tmp}, {i_tmp}, {tmp_names[idx]})")
+      elif isinstance(target, IndexExprNode):
+        setter = self._lua_index_setter_for(target.array)
         self.emit(f"{setter}(")
         self.visit(target.array)
         self.emit(", ")
         self.visit(target.index)
-        self.emit(", ")
-        dst_t = self.get_inferred_type(target)
-        self._emit_nested_opt_wrapped_lua(
-          node.exprs[0], dst_t, value_copy=True
-        )
-        self.emit(")")
-        return
-
-      self.newline()
-      for idx, target in enumerate(node.targets):
-        if isinstance(target, IdentifierNode):
-          self.moved_vars.discard(self._resolve_var_name(target.name))
-          if len(node.exprs) == len(node.targets) and (
-            self._is_fresh_plain_container_expr(node.exprs[idx])
-          ):
-            pass
-          else:
-            self._plain_local_containers.discard(target.name)
-        if idx > 0:
-          self.emit(", ")
+        self.emit(f", {tmp_names[idx]})")
+      else:
         self.visit(target)
-      self.emit(" = ")
-      for idx, expr in enumerate(node.exprs):
-        if idx > 0:
-          self.emit(", ")
-        dst_t = (
-          self.get_inferred_type(node.targets[idx])
-          if idx < len(node.targets)
-          else None
-        )
-        self._emit_nested_opt_wrapped_lua(expr, dst_t, value_copy=True)
-      self._emit_writebacks(node.targets)
-      return
+        self.emit(f" = {tmp_names[idx]}")
+    self._emit_writebacks(node.targets)
 
-    # Compound assignment (+=, -=, *=, /=, %=)
+  def _emit_plain_assignment(self, node: AssignmentNode) -> None:
+    """Emits plain `=` when no overwritten target needs RAII teardown."""
+    self.newline()
+    for idx, target in enumerate(node.targets):
+      if isinstance(target, IdentifierNode):
+        self.moved_vars.discard(self._resolve_var_name(target.name))
+        if not (
+          len(node.exprs) == len(node.targets)
+          and self._is_fresh_plain_container_expr(node.exprs[idx])
+        ):
+          self._plain_local_containers.discard(target.name)
+      if idx > 0:
+        self.emit(", ")
+      self.visit(target)
+    self.emit(" = ")
+    for idx, expr in enumerate(node.exprs):
+      if idx > 0:
+        self.emit(", ")
+      dst_t = (
+        self.get_inferred_type(node.targets[idx])
+        if idx < len(node.targets)
+        else None
+      )
+      self._emit_nested_opt_wrapped_lua(expr, dst_t, value_copy=True)
+    self._emit_writebacks(node.targets)
+
+  def _emit_compound_assignment(self, node: AssignmentNode) -> None:
+    """Emits compound assignment (`+=`, `-=`, `*=`, `/=`, `%=`) in Lua."""
     op_helper = self._compound_op_helper(node)
     is_str_concat = self._is_string_concat_assign(node)
     self.newline()
@@ -833,6 +796,57 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
       self.emit(f"{lhs_code} = ")
       self._emit_compound_rhs(lhs_code, node, op_helper, is_str_concat)
     self._emit_writebacks([node.target])
+
+  def _emit_assignment_body(self, node: AssignmentNode) -> None:
+    self._lift_target_subexprs(node.targets)
+    self._lift_match_expressions(node.exprs)
+
+    if node.op != "=":
+      self._emit_compound_assignment(node)
+      return
+
+    has_index_target = any(isinstance(t, IndexExprNode) for t in node.targets)
+    live_destructible_ids = [
+      self._resolve_var_name(t.name)
+      for t in node.targets
+      if isinstance(t, IdentifierNode)
+      and (
+        self._is_active_destructible_var(self._resolve_var_name(t.name))
+        or self._is_destructible_var_param(t)
+      )
+      and self._resolve_var_name(t.name) not in self.moved_vars
+    ]
+    destructible_slot_indices = {
+      idx
+      for idx, t in enumerate(node.targets)
+      if self._is_destructible_slot_target(t)
+    }
+    if (
+      live_destructible_ids
+      or destructible_slot_indices
+      or (has_index_target and len(node.targets) > 1)
+    ):
+      self._emit_raii_or_multi_index_assignment(
+        node, live_destructible_ids, destructible_slot_indices
+      )
+      return
+
+    if has_index_target and len(node.targets) == 1:
+      target = node.targets[0]
+      assert isinstance(target, IndexExprNode)
+      setter = self._lua_index_setter_for(target.array)
+      self.newline()
+      self.emit(f"{setter}(")
+      self.visit(target.array)
+      self.emit(", ")
+      self.visit(target.index)
+      self.emit(", ")
+      dst_t = self.get_inferred_type(target)
+      self._emit_nested_opt_wrapped_lua(node.exprs[0], dst_t, value_copy=True)
+      self.emit(")")
+      return
+
+    self._emit_plain_assignment(node)
 
   def _try_emit_lazy_assert_stmt(self, expr: Any) -> bool:
     """Emits statement-position `assert(cond, msg)` with lazy `msg` eval."""

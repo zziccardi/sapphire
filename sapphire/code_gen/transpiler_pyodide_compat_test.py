@@ -1,8 +1,8 @@
 """Regression tests ensuring the transpiler works in the Pyodide playground.
 
 The browser playground runs the Sapphire compiler in Pyodide WebAssembly where
-`pygls` and `llvmlite` are not installed and all compiler/stdlib files are
-mounted under `/sapphire` by `web/public/playground-worker.js`.
+`pygls` is not installed and all compiler/stdlib files are mounted under
+`/sapphire` by `web/public/playground-worker.js`.
 """
 
 import json
@@ -15,9 +15,6 @@ import tempfile
 import unittest
 
 _BUNDLE_EXCLUDED_DIRS = frozenset({"__pycache__", "lsp", "mir", ".pytest_cache"})
-_BUNDLE_EXCLUDED_FILES = frozenset(
-    {"llvm_transpiler.py", "llvm_transpiler_test.py"}
-)
 _BUNDLE_EXTENSIONS = (".py", ".sp", ".lua")
 
 
@@ -28,7 +25,7 @@ def _mount_compiler_bundle(repo_root: str, mount_dir: str) -> set[str]:
   for dirpath, dirnames, filenames in os.walk(sapphire_root):
     dirnames[:] = [d for d in dirnames if d not in _BUNDLE_EXCLUDED_DIRS]
     for filename in filenames:
-      if filename in _BUNDLE_EXCLUDED_FILES or filename.endswith("_test.py"):
+      if filename.endswith("_test.py"):
         continue
       if not filename.endswith(_BUNDLE_EXTENSIONS):
         continue

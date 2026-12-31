@@ -127,9 +127,12 @@ class TestIntrinsicRegistry(unittest.TestCase):
     self.assertEqual(member.receiver.name, "opt_s")
 
     lua_t = LuaTranspiler(semantic_context=ctx)
-    self.assertTrue(IntrinsicRegistry.try_emit("lua", lua_t, call))
+    lua_t._lift_match_expressions(call)
+    lua_t.visit(call)
     lua_out = lua_t.get_output()
-    self.assertIn("~= nil then return _SP_RT._str_upper(", lua_out)
+    self.assertIn("~= nil then", lua_out)
+    self.assertIn("_SP_RT._str_upper(", lua_out)
+    self.assertNotIn("(function(", lua_out)
     self.assertEqual(member.receiver.name, "opt_s")
 
   def test_reordered_named_intrinsic_preserves_call_order(self):
@@ -157,9 +160,11 @@ class TestIntrinsicRegistry(unittest.TestCase):
     self.assertLess(py_out.index("first()"), py_out.index("second()"))
 
     lua_t = LuaTranspiler(semantic_context=ctx)
-    self.assertTrue(IntrinsicRegistry.try_emit("lua", lua_t, call))
+    lua_t._lift_match_expressions(call)
+    lua_t.visit(call)
     lua_out = lua_t.get_output()
     self.assertLess(lua_out.index("first()"), lua_out.index("second()"))
+    self.assertNotIn("(function(", lua_out)
 
   def test_python_assert_and_string_contains_helpers(self):
     from sapphire.code_gen.python_transpiler import PythonTranspiler
