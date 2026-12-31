@@ -86,6 +86,8 @@ as a first-class example of host interoperability.
 * `lib.love2d.event`: Engine lifecycle events such as `quit`.
 * `lib.love2d.filesystem`: `Filesystem`, `File`, `FileData`, and `FileInfo` for
   save-directory and asset I/O.
+* `lib.love2d.font`: `FontModule`, `Rasterizer`, and `GlyphData` for TrueType,
+  BMFont, and image font rasterization.
 * `lib.love2d.graphics`: `Graphics`, `Image`, `Canvas`, `Font`, `Quad`,
   `Shader`, `SpriteBatch`, `Mesh`, `ParticleSystem`, `Text`, `Color`, and
   `GraphicsStats`.
@@ -101,8 +103,11 @@ as a first-class example of host interoperability.
   unified `Shape`/`Joint` handles.
 * `lib.love2d.sound`: `Sound`, `SoundData`, and `Decoder` audio decoding APIs.
 * `lib.love2d.system`: OS/CPU queries, clipboard, power info, and `openURL`.
+* `lib.love2d.thread`: `ThreadModule`, `Thread`, and `Channel` for background
+  worker threads and message queues.
 * `lib.love2d.timer`: Frame delta time, FPS queries, and sleep helpers.
 * `lib.love2d.touch`: Opaque `TouchId` handles and `Touch` queries.
+* `lib.love2d.video`: `VideoModule` and `VideoStream` for Ogg Theora playback.
 * `lib.love2d.window`: `Window`, `WindowFlags`, and `DisplayMode` controls.
 
 ### Complete Love2D example

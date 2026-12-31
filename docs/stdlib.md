@@ -292,6 +292,8 @@ Lua 5.1 / Love2D game packages.
 * `lib.love2d.event`: Engine event triggers such as `quit`.
 * `lib.love2d.filesystem`: `FileInfo`, `File`, `FileData`, and `Filesystem` for
   save-directory identity, file I/O, directory listings, and archive mounting.
+* `lib.love2d.font`: `FontModule`, `Rasterizer`, and `GlyphData` for TrueType,
+  BMFont, and image font rasterization.
 * `lib.love2d.graphics`: `Canvas`, `Color`, `Font`, `Graphics`,
   `GraphicsStats`, `Image`, `Mesh`, `ParticleSystem`, `Quad`, `Shader`,
   `SpriteBatch`, and `Text` (including transform stack, scissor/stencil/blend
@@ -314,9 +316,13 @@ Lua 5.1 / Love2D game packages.
   decoding and PCM sample access.
 * `lib.love2d.system`: OS/CPU queries, clipboard access, power info, and URL
   opening.
+* `lib.love2d.thread`: `ThreadModule`, `Thread`, and `Channel` traits for OS
+  worker threads and thread-safe message queues.
 * `lib.love2d.timer`: Frame delta time, FPS reporting, and timer sleeping.
 * `lib.love2d.touch`: Opaque `TouchId` handles and `Touch` position/pressure
   queries.
+* `lib.love2d.video`: `VideoModule` and `VideoStream` traits for Ogg Theora
+  video playback.
 * `lib.love2d.window`: `DisplayMode`, `WindowFlags`, and `Window` traits for
   display mode configuration, fullscreen, VSync, DPI scale, and message boxes.
 
