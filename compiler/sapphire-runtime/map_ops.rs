@@ -88,18 +88,28 @@ pub unsafe extern "C" fn sp_map_iter_next_index(map: *const SpMapHeader, start_i
 }
 
 /// Validates that `idx` refers to a currently live entry in `hdr`, returning an error string if not.
+///
+/// # Safety
+/// `hdr` must be a live `SpMapHeader` with `hdr.entries_alive` valid for `hdr.entries_used` bytes.
 pub(crate) unsafe fn validate_live_entry_or_err(
     hdr: &SpMapHeader,
     idx: i64,
 ) -> Result<usize, &'static str> {
     let pos = usize::try_from(idx).map_err(|_| "invalid map entry index")?;
-    if pos >= u64_to_usize(hdr.entries_used) || unsafe { *hdr.entries_alive.add(pos) } == 0 {
+    if pos >= u64_to_usize(hdr.entries_used) {
+        return Err("stale or out-of-bounds map iterator index");
+    }
+    // SAFETY: `pos < hdr.entries_used <= hdr.entries_cap` within `hdr.entries_alive`.
+    if unsafe { *hdr.entries_alive.add(pos) } == 0 {
         return Err("stale or out-of-bounds map iterator index");
     }
     Ok(pos)
 }
 
 /// Validates that `idx` refers to a currently live entry in `hdr`.
+///
+/// # Safety
+/// Same preconditions as [`validate_live_entry_or_err`].
 unsafe fn validate_live_entry(hdr: &SpMapHeader, idx: i64) -> usize {
     // SAFETY: Caller guarantees `hdr` is live.
     unsafe { validate_live_entry_or_err(hdr, idx) }.unwrap_or_else(|msg| panic_with_str(msg))
@@ -146,7 +156,7 @@ pub unsafe extern "C" fn sp_map_entry_val_ptr_mut(
 ) -> *mut u8 {
     // SAFETY: Caller guarantees `map_slot` points to a valid handle when non-null.
     let slot = unsafe { map_slot.as_mut() }
-        .unwrap_or_else(|| panic!("sp_map_entry_val_ptr_mut: null slot"));
+        .unwrap_or_else(|| panic_with_str("sp_map_entry_val_ptr_mut: null slot"));
     // SAFETY: Caller guarantees `*map_slot` is a live handle when non-null.
     let hdr = unsafe { require_map_ref(*slot, "sp_map_entry_val_ptr_mut") };
     // SAFETY: `validate_live_entry` checks `idx`.

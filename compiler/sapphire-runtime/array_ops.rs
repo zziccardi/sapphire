@@ -9,6 +9,7 @@ use crate::array::{
     normalize_negative_index, require_array_ref, require_type_desc, sp_array_ensure_unique,
     sp_array_from_raw, sp_array_new, sp_array_retain, SpArrayHeader,
 };
+use crate::panic::panic_with_str;
 use crate::string::{sp_string_as_str, sp_string_new_from_str, sp_string_release, SpStringHeader};
 use crate::type_desc::{u64_to_usize, usize_to_i64, usize_to_u64, SpTypeDesc, SP_STRING_TYPE_DESC};
 
@@ -22,7 +23,9 @@ pub unsafe extern "C" fn sp_array_reverse(
     arr_slot: *mut *mut SpArrayHeader,
     in_place: bool,
 ) -> *mut SpArrayHeader {
-    assert!(!arr_slot.is_null(), "sp_array_reverse: null slot");
+    // SAFETY: caller guarantees `arr_slot` points to a valid handle when non-null.
+    let slot = unsafe { arr_slot.as_ref() }
+        .unwrap_or_else(|| panic_with_str("sp_array_reverse: null slot"));
     if in_place {
         // SAFETY: caller guarantees writable `arr_slot`.
         unsafe { sp_array_ensure_unique(arr_slot) };
@@ -30,7 +33,8 @@ pub unsafe extern "C" fn sp_array_reverse(
         unsafe {
             let hdr = &mut **arr_slot;
             let len = u64_to_usize(hdr.len);
-            let stride = (*hdr.desc).stride();
+            let desc = require_type_desc(hdr.desc, "sp_array_reverse");
+            let stride = desc.stride();
             if stride > 0 {
                 for idx in 0..(len / 2) {
                     ptr::swap_nonoverlapping(
@@ -43,16 +47,15 @@ pub unsafe extern "C" fn sp_array_reverse(
             return sp_array_retain(*arr_slot);
         }
     }
-    // SAFETY: `arr_slot` is non-null; validate `*arr_slot` before dereferencing.
-    let raw = unsafe { *arr_slot };
-    assert!(!raw.is_null(), "sp_array_reverse: null array");
-    // SAFETY: `raw` is a live `SpArrayHeader`.
+    // SAFETY: caller guarantees `*arr_slot` is a live `SpArrayHeader` when non-null.
+    let hdr = unsafe { require_array_ref(*slot, "sp_array_reverse") };
+    // SAFETY: `hdr.desc` is a valid static descriptor when non-null.
+    let desc = unsafe { require_type_desc(hdr.desc, "sp_array_reverse") };
+    let len = u64_to_usize(hdr.len);
+    // SAFETY: `hdr` and `desc` are live and valid across the copy loop.
     unsafe {
-        let hdr = &*raw;
-        let len = u64_to_usize(hdr.len);
         let out = sp_array_new(hdr.desc, hdr.len);
         let out_hdr = &mut *out;
-        let desc = &*hdr.desc;
         for idx in 0..len {
             copy_and_retain(
                 desc,
@@ -65,6 +68,11 @@ pub unsafe extern "C" fn sp_array_reverse(
     }
 }
 
+/// Builds a new `SpArray` by copying retained elements from `snapshot` in `order`.
+///
+/// # Safety
+/// `snapshot` must point to a live `SpArrayHeader` with `order` containing valid
+/// indices `< (*snapshot).len`.
 unsafe fn build_sorted_from_snapshot(
     snapshot: *const SpArrayHeader,
     order: &[usize],
@@ -72,7 +80,7 @@ unsafe fn build_sorted_from_snapshot(
     // SAFETY: `snapshot` is a retained immutable `SpArrayHeader` with `len == order.len()`.
     unsafe {
         let src_hdr = &*snapshot;
-        let desc = &*src_hdr.desc;
+        let desc = require_type_desc(src_hdr.desc, "build_sorted_from_snapshot");
         let out = sp_array_new(src_hdr.desc, src_hdr.len);
         let out_hdr = &mut *out;
         for (dst_idx, &src_idx) in order.iter().enumerate() {
@@ -87,6 +95,11 @@ unsafe fn build_sorted_from_snapshot(
     }
 }
 
+/// Permutes `*arr_slot` into `order` (in-place without retain/drop, or into a fresh copy).
+///
+/// # Safety
+/// `*arr_slot` must point to a live `SpArrayHeader` (uniquely owned when `in_place` is `true`),
+/// and `order` must be a valid permutation of `0..(*(*arr_slot)).len`.
 unsafe fn apply_sort_order(
     arr_slot: *mut *mut SpArrayHeader,
     order: &[usize],
@@ -96,7 +109,8 @@ unsafe fn apply_sort_order(
     // uniquely owned when `in_place` is `true`.
     let src_hdr = unsafe { &**arr_slot };
     let len = u64_to_usize(src_hdr.len);
-    let desc = unsafe { &*src_hdr.desc };
+    // SAFETY: `src_hdr.desc` is validated to be non-null before use.
+    let desc = unsafe { require_type_desc(src_hdr.desc, "apply_sort_order") };
     let stride = desc.stride();
     if in_place {
         if stride > 0 && len > 1 {
@@ -133,17 +147,19 @@ pub unsafe extern "C" fn sp_array_sort(
     reverse: bool,
     in_place: bool,
 ) -> *mut SpArrayHeader {
-    assert!(!arr_slot.is_null(), "sp_array_sort: null slot");
+    // SAFETY: caller guarantees `arr_slot` points to a valid handle when non-null.
+    let slot =
+        unsafe { arr_slot.as_ref() }.unwrap_or_else(|| panic_with_str("sp_array_sort: null slot"));
     if in_place {
         // SAFETY: caller guarantees writable `arr_slot`.
         unsafe { sp_array_ensure_unique(arr_slot) };
-    } else {
-        assert!(!unsafe { *arr_slot }.is_null(), "sp_array_sort: null array");
     }
-    // SAFETY: `*arr_slot` is a live `SpArrayHeader`.
-    let src_hdr = unsafe { &**arr_slot };
+    // SAFETY: `*arr_slot` is a live `SpArrayHeader` when non-null.
+    let src_hdr =
+        unsafe { require_array_ref(if in_place { *arr_slot } else { *slot }, "sp_array_sort") };
     let len = u64_to_usize(src_hdr.len);
-    let desc = unsafe { &*src_hdr.desc };
+    // SAFETY: `src_hdr.desc` points to a valid static descriptor when non-null.
+    let desc = unsafe { require_type_desc(src_hdr.desc, "sp_array_sort") };
     let mut order: Vec<usize> = (0..len).collect();
     order.sort_by(|&a, &b| {
         // SAFETY: `a` and `b` are valid indices into `src_hdr`.
@@ -177,13 +193,18 @@ pub unsafe extern "C" fn sp_array_sort_by(
     reverse: bool,
     in_place: bool,
 ) -> *mut SpArrayHeader {
-    assert!(!arr_slot.is_null(), "sp_array_sort_by: null slot");
-    let raw = unsafe { *arr_slot };
-    assert!(!raw.is_null(), "sp_array_sort_by: null array");
+    // SAFETY: caller guarantees `arr_slot` points to a valid handle when non-null.
+    let slot = unsafe { arr_slot.as_ref() }
+        .unwrap_or_else(|| panic_with_str("sp_array_sort_by: null slot"));
+    let raw = *slot;
+    // SAFETY: validates `*arr_slot` is non-null before retaining.
+    let _ = unsafe { require_array_ref(raw, "sp_array_sort_by") };
     // Retain an immutable CoW snapshot before invoking the arbitrary user
     // comparator so any re-entrant mutation clones away from `snapshot` and
     // can never invalidate element pointers or cause `order.len() != len` OOB.
+    // SAFETY: `raw` was verified non-null above and points to a live `SpArrayHeader`.
     let snapshot = unsafe { sp_array_retain(raw) };
+    // SAFETY: `snapshot` is a retained live `SpArrayHeader`.
     let len = u64_to_usize(unsafe { (*snapshot).len });
     let mut order: Vec<usize> = (0..len).collect();
     order.sort_by(|&a, &b| {
@@ -388,9 +409,12 @@ pub unsafe extern "C" fn sp_raw_array_join(
         } else {
             unsafe { elems.add(idx * stride) }
         };
+        // SAFETY: `elem` points to an initialized element matching `desc_ref`.
         let piece = unsafe { desc_ref.fmt_str_elem(elem) };
+        // SAFETY: `piece` is a newly allocated owned `SpStringHeader`.
         let piece_str = unsafe { sp_string_as_str(piece) };
         out.push_str(piece_str);
+        // SAFETY: `piece` is owned locally and no longer borrowed via `piece_str`.
         unsafe { sp_string_release(piece) };
     }
     sp_string_new_from_str(&out)

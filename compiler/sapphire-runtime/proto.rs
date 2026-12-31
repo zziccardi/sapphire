@@ -64,6 +64,11 @@ pub struct SpProtoHeader {
     pub shadow_extra_words: u32,
 }
 
+/// Returns whether `field_idx` is shadowed locally on `hdr`.
+///
+/// # Safety
+/// When `field_idx >= 64` and `hdr.shadow_extra` is non-null, `hdr.shadow_extra`
+/// must point to at least `hdr.shadow_extra_words` readable `u64` words.
 unsafe fn proto_is_shadowed(hdr: &SpProtoHeader, field_idx: usize) -> bool {
     if field_idx < 64 {
         (hdr.shadow_mask & (1_u64 << field_idx)) != 0
@@ -78,16 +83,20 @@ unsafe fn proto_is_shadowed(hdr: &SpProtoHeader, field_idx: usize) -> bool {
     }
 }
 
+/// Marks `field_idx` as shadowed locally on `hdr`.
+///
+/// # Safety
+/// When `field_idx >= 64`, `hdr.shadow_extra` must point to at least
+/// `hdr.shadow_extra_words` writable `u64` words.
 unsafe fn proto_set_shadowed(hdr: &mut SpProtoHeader, field_idx: usize) {
     if field_idx < 64 {
         hdr.shadow_mask |= 1_u64 << field_idx;
     } else {
         let word = (field_idx - 64) / 64;
         let bit = (field_idx - 64) % 64;
-        assert!(
-            word < hdr.shadow_extra_words as usize && !hdr.shadow_extra.is_null(),
-            "proto field index exceeds shadow bitset"
-        );
+        if word >= hdr.shadow_extra_words as usize || hdr.shadow_extra.is_null() {
+            panic_with_str("proto field index exceeds shadow bitset");
+        }
         // SAFETY: `word < hdr.shadow_extra_words` within arena-allocated bitset.
         unsafe {
             *hdr.shadow_extra.add(word) |= 1_u64 << bit;
@@ -95,6 +104,10 @@ unsafe fn proto_set_shadowed(hdr: &mut SpProtoHeader, field_idx: usize) {
     }
 }
 
+/// Allocates overflow shadow-bitset words in `arena` when a prototype has > 64 fields.
+///
+/// # Safety
+/// `arena` must point to a live `SpArena`.
 unsafe fn alloc_shadow_extra(
     arena: *mut SpArena,
     field_count: usize,
@@ -131,12 +144,15 @@ fn proto_block_layout(desc: &SpProtoDesc) -> (Layout, usize) {
     header_payload_layout::<SpProtoHeader>(desc.payload_size, desc.payload_align, "proto")
 }
 
+/// Bounds-checks `field_idx` and returns the corresponding static `SpProtoFieldDesc`.
+///
+/// # Safety
+/// `desc.fields` must point to at least `desc.field_count` valid static entries.
 unsafe fn proto_field_desc(desc: &SpProtoDesc, field_idx: u32) -> &SpProtoFieldDesc {
     let idx = field_idx as usize;
-    assert!(
-        idx < u64_to_usize(desc.field_count),
-        "proto field index out of bounds"
-    );
+    if idx >= u64_to_usize(desc.field_count) {
+        panic_with_str("proto field index out of bounds");
+    }
     // SAFETY: `desc.fields` holds `desc.field_count` valid static entries.
     unsafe { &*desc.fields.add(idx) }
 }
@@ -146,7 +162,12 @@ unsafe extern "C" fn sp_proto_drop_thunk(raw: *mut u8) {
     let proto = raw.cast::<SpProtoHeader>();
     // SAFETY: `proto` was allocated by `sp_proto_alloc` or `sp_proto_clone`.
     unsafe {
-        let desc = &*(*proto).desc;
+        let Some(proto_ref) = proto.as_ref() else {
+            panic_with_str("sp_proto_drop_thunk: null proto");
+        };
+        let Some(desc) = proto_ref.desc.as_ref() else {
+            panic_with_str("sp_proto_drop_thunk: null desc");
+        };
         if let Some(dtor) = desc.user_dtor {
             // Compiled `proto.__del__(self: borrow var Proto)` expects a
             // pointer to a slot holding `*mut SpProtoHeader`, not `raw` directly.
@@ -159,7 +180,9 @@ unsafe extern "C" fn sp_proto_drop_thunk(raw: *mut u8) {
         for idx in (0..count).rev() {
             if proto_is_shadowed(&*proto, idx) {
                 let fdesc = &*desc.fields.add(idx);
-                let td = &*fdesc.type_desc;
+                let Some(td) = fdesc.type_desc.as_ref() else {
+                    panic_with_str("sp_proto_drop_thunk: null field type descriptor");
+                };
                 td.release_elem(payload.add(u64_to_usize(fdesc.offset)));
             }
         }
@@ -178,19 +201,22 @@ pub unsafe extern "C" fn sp_proto_alloc(
     desc: *const SpProtoDesc,
     init_payload: *const u8,
 ) -> *mut SpProtoHeader {
-    assert!(!arena.is_null(), "sp_proto_alloc: null arena");
+    if arena.is_null() {
+        panic_with_str("sp_proto_alloc: null arena");
+    }
     // SAFETY: caller guarantees `desc` is either null or points to a valid static `SpProtoDesc`.
     let Some(desc_ref) = (unsafe { desc.as_ref() }) else {
-        panic!("sp_proto_alloc: null desc");
+        panic_with_str("sp_proto_alloc: null desc");
     };
     let payload_size = u64_to_usize(desc_ref.payload_size);
-    if payload_size > 0 {
-        assert!(!init_payload.is_null(), "sp_proto_alloc: null init_payload");
+    if payload_size > 0 && init_payload.is_null() {
+        panic_with_str("sp_proto_alloc: null init_payload");
     }
     let (layout, payload_offset) = proto_block_layout(desc_ref);
     // SAFETY: `arena` is live; `layout` is valid.
     let (shadow_extra, shadow_extra_words) =
         unsafe { alloc_shadow_extra(arena, u64_to_usize(desc_ref.field_count), u64::MAX) };
+    // SAFETY: `arena` is live and `layout` has non-zero size/alignment.
     let raw = unsafe {
         sp_arena_alloc(
             arena,
@@ -231,7 +257,7 @@ pub unsafe extern "C" fn sp_proto_clone(
 ) -> *mut SpProtoHeader {
     // SAFETY: caller guarantees `parent` is either null or a live `SpProtoHeader`.
     let Some(parent_ref) = (unsafe { parent.as_ref() }) else {
-        panic!("sp_proto_clone: null parent");
+        panic_with_str("sp_proto_clone: null parent");
     };
     let arena = if target_arena.is_null() {
         parent_ref.owning_arena
@@ -242,7 +268,7 @@ pub unsafe extern "C" fn sp_proto_clone(
     // SAFETY: `desc` points to a valid static `SpProtoDesc` and `arena` is live.
     unsafe {
         let Some(desc_ref) = desc.as_ref() else {
-            panic!("sp_proto_clone: null desc");
+            panic_with_str("sp_proto_clone: null desc");
         };
         let (shadow_extra, shadow_extra_words) =
             alloc_shadow_extra(arena, u64_to_usize(desc_ref.field_count), 0);
@@ -276,7 +302,7 @@ pub unsafe extern "C" fn sp_proto_clone(
 pub unsafe extern "C" fn sp_proto_get_parent(proto: *const SpProtoHeader) -> *mut SpProtoHeader {
     // SAFETY: caller guarantees `proto` is either null or a live `SpProtoHeader`.
     let Some(hdr) = (unsafe { proto.as_ref() }) else {
-        panic!("sp_proto_get_parent: null proto");
+        panic_with_str("sp_proto_get_parent: null proto");
     };
     hdr.parent
 }
@@ -296,7 +322,7 @@ pub unsafe extern "C" fn sp_proto_field_ptr_const(
         while let Some(hdr) = cur.as_ref() {
             if proto_is_shadowed(hdr, field_idx as usize) || hdr.parent.is_null() {
                 let Some(desc) = hdr.desc.as_ref() else {
-                    panic!("sp_proto_field_ptr_const: null desc");
+                    panic_with_str("sp_proto_field_ptr_const: null desc");
                 };
                 let (_, payload_offset) = proto_block_layout(desc);
                 let fdesc = proto_field_desc(desc, field_idx);
@@ -306,7 +332,7 @@ pub unsafe extern "C" fn sp_proto_field_ptr_const(
             }
             cur = hdr.parent;
         }
-        panic!("sp_proto_field_ptr_const: null proto");
+        panic_with_str("sp_proto_field_ptr_const: null proto");
     }
 }
 
@@ -327,7 +353,7 @@ pub unsafe extern "C" fn sp_proto_field_ptr_mut(
     // SAFETY: caller guarantees `proto` is either null or a live `SpProtoHeader`.
     let (desc_ptr, parent_ptr, is_shadowed) = unsafe {
         let Some(hdr) = proto.as_ref() else {
-            panic!("sp_proto_field_ptr_mut: null proto");
+            panic_with_str("sp_proto_field_ptr_mut: null proto");
         };
         (
             hdr.desc,
@@ -338,7 +364,7 @@ pub unsafe extern "C" fn sp_proto_field_ptr_mut(
     // SAFETY: `proto` and its parent chain are live in their arenas.
     unsafe {
         let Some(desc) = desc_ptr.as_ref() else {
-            panic!("sp_proto_field_ptr_mut: null desc");
+            panic_with_str("sp_proto_field_ptr_mut: null desc");
         };
         let (_, payload_offset) = proto_block_layout(desc);
         let fdesc = proto_field_desc(desc, field_idx);
@@ -348,7 +374,7 @@ pub unsafe extern "C" fn sp_proto_field_ptr_mut(
         if !is_shadowed {
             let src = sp_proto_field_ptr_const(parent_ptr, field_idx);
             let Some(td) = fdesc.type_desc.as_ref() else {
-                panic!("sp_proto_field_ptr_mut: null field type descriptor");
+                panic_with_str("sp_proto_field_ptr_mut: null field type descriptor");
             };
             let size = u64_to_usize(td.elem_size);
             if size > 0 {
@@ -378,26 +404,28 @@ pub unsafe extern "C" fn sp_proto_set_field(
     // SAFETY: caller guarantees `proto` is either null or a live `SpProtoHeader`.
     let (desc_ptr, is_shadowed) = unsafe {
         let Some(hdr) = proto.as_ref() else {
-            panic!("sp_proto_set_field: null proto");
+            panic_with_str("sp_proto_set_field: null proto");
         };
         (hdr.desc, proto_is_shadowed(hdr, field_idx as usize))
     };
     // SAFETY: `proto` is live and `new_val` matches `fdesc.type_desc`.
     unsafe {
         let Some(desc) = desc_ptr.as_ref() else {
-            panic!("sp_proto_set_field: null desc");
+            panic_with_str("sp_proto_set_field: null desc");
         };
         let (_, payload_offset) = proto_block_layout(desc);
         let fdesc = proto_field_desc(desc, field_idx);
         let Some(td) = fdesc.type_desc.as_ref() else {
-            panic!("sp_proto_set_field: null field type descriptor");
+            panic_with_str("sp_proto_set_field: null field type descriptor");
         };
         let dst = proto
             .cast::<u8>()
             .add(payload_offset + u64_to_usize(fdesc.offset));
         let size = u64_to_usize(td.elem_size);
         if size > 0 {
-            assert!(!new_val.is_null(), "sp_proto_set_field: null new_val");
+            if new_val.is_null() {
+                panic_with_str("sp_proto_set_field: null new_val");
+            }
             if is_shadowed && ptr::eq(new_val, dst) {
                 return;
             }

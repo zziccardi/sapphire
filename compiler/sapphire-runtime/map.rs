@@ -280,6 +280,10 @@ unsafe fn ensure_insert_capacity(hdr: &mut SpMapHeader) {
     }
 }
 
+/// Copies one element from `src` to `dst` and retains any nested RC handles.
+///
+/// # Safety
+/// `src` and `dst` must be non-overlapping valid element slots matching `desc`.
 pub(crate) unsafe fn copy_and_retain(desc: &SpTypeDesc, src: *const u8, dst: *mut u8) {
     let stride = desc.stride();
     if stride > 0 {
@@ -291,15 +295,21 @@ pub(crate) unsafe fn copy_and_retain(desc: &SpTypeDesc, src: *const u8, dst: *mu
 }
 
 /// Validates a non-null `SpMapHeader` pointer at an FFI boundary.
+///
+/// # Safety
+/// If non-null, `map` must point to a live `SpMapHeader`.
 pub(crate) unsafe fn require_map_ref<'a>(
     map: *const SpMapHeader,
     context: &str,
 ) -> &'a SpMapHeader {
     // SAFETY: Caller guarantees `map` points to a live `SpMapHeader` when non-null.
-    unsafe { map.as_ref() }.unwrap_or_else(|| panic!("{context}: null map"))
+    unsafe { map.as_ref() }.unwrap_or_else(|| panic_with_str(&format!("{context}: null map")))
 }
 
 /// Formats the canonical Sapphire `KeyError` panic message for a missing map key.
+///
+/// # Safety
+/// `hdr.key_desc` must be valid and `key` must point to an initialized key matching it.
 pub(crate) unsafe fn format_key_error(hdr: &SpMapHeader, key: *const u8) -> String {
     // SAFETY: Caller guarantees `hdr.key_desc` is valid and `key` matches it.
     unsafe {
@@ -310,6 +320,10 @@ pub(crate) unsafe fn format_key_error(hdr: &SpMapHeader, key: *const u8) -> Stri
     }
 }
 
+/// Rust-ABI helper for [`sp_map_new`] so unit tests can assert null-descriptor panics.
+///
+/// # Safety
+/// Same preconditions as [`sp_map_new`].
 pub(crate) unsafe fn map_new_checked(
     key_desc: *const SpTypeDesc,
     val_desc: *const SpTypeDesc,
@@ -317,6 +331,7 @@ pub(crate) unsafe fn map_new_checked(
 ) -> *mut SpMapHeader {
     // SAFETY: Caller guarantees both descriptors are valid when non-null.
     let key_ref = unsafe { crate::array::require_type_desc(key_desc, "sp_map_new") };
+    // SAFETY: Caller guarantees both descriptors are valid when non-null.
     let val_ref = unsafe { crate::array::require_type_desc(val_desc, "sp_map_new") };
     let (k_size, k_align, v_size, v_align) = (
         key_ref.stride(),
@@ -409,7 +424,9 @@ pub unsafe extern "C" fn sp_map_release(map: *mut SpMapHeader) {
     // SAFETY: `map` is a live `SpMapHeader`.
     let rc = unsafe { &(*map).refcount };
     let current = rc.get();
-    assert!(current > 0, "sp_map_release: double-free on zero refcount");
+    if current == 0 {
+        panic_with_str("sp_map_release: double-free on zero refcount");
+    }
     if current > 1 {
         rc.set(current - 1);
         return;
@@ -441,10 +458,14 @@ pub unsafe extern "C" fn sp_map_release(map: *mut SpMapHeader) {
     }
 }
 
+/// Rust-ABI helper for [`sp_map_ensure_unique`] so unit tests can assert null-slot/map panics.
+///
+/// # Safety
+/// Same preconditions as [`sp_map_ensure_unique`].
 pub(crate) unsafe fn map_ensure_unique_checked(map_slot: *mut *mut SpMapHeader) {
     // SAFETY: Caller guarantees `map_slot` points to a valid `*mut SpMapHeader` when non-null.
-    let slot =
-        unsafe { map_slot.as_mut() }.unwrap_or_else(|| panic!("sp_map_ensure_unique: null slot"));
+    let slot = unsafe { map_slot.as_mut() }
+        .unwrap_or_else(|| panic_with_str("sp_map_ensure_unique: null slot"));
     let old = *slot;
     // SAFETY: Caller guarantees `*map_slot` points to a live `SpMapHeader` when non-null.
     let old_hdr = unsafe { require_map_ref(old, "sp_map_ensure_unique") };

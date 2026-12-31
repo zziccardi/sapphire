@@ -21,6 +21,9 @@ pub(crate) fn write_panic_message(writer: &mut impl Write, message: &str) {
 }
 
 /// Decodes a `(data, len)` UTF-8 byte slice into a panic message, defaulting to `"runtime error"`.
+///
+/// # Safety
+/// When `len > 0` and `data` is non-null, `data` must point to at least `len` readable bytes.
 pub(crate) unsafe fn decode_panic_bytes(data: *const u8, len: u64) -> String {
     if data.is_null() || len == 0 {
         return "runtime error".to_string();
@@ -34,6 +37,9 @@ pub(crate) unsafe fn decode_panic_bytes(data: *const u8, len: u64) -> String {
 }
 
 /// Decodes a nullable NUL-terminated C string into a panic message, defaulting to `"runtime error"`.
+///
+/// # Safety
+/// When non-null, `message` must point to a valid NUL-terminated C string.
 pub(crate) unsafe fn decode_panic_cstr(message: *const c_char) -> String {
     if message.is_null() {
         return "runtime error".to_string();
@@ -43,11 +49,23 @@ pub(crate) unsafe fn decode_panic_cstr(message: *const c_char) -> String {
     cstr.to_string_lossy().into_owned()
 }
 
-/// Prints a formatted panic message to stderr and aborts with exit code 1.
+/// Prints a formatted panic message to stderr and terminates with exit code 1.
+///
+/// Under `#[cfg(test)]`, unwinds with `panic!("{message}")` so `#[should_panic]`
+/// unit tests on Rust-ABI helpers can verify defensive checks without exiting
+/// the test process. In production builds, prints the canonical Sapphire panic
+/// line and exits with status 1 so failures never unwind across `extern "C"`.
 pub fn panic_with_str(message: &str) -> ! {
-    let mut stderr = std::io::stderr();
-    write_panic_message(&mut stderr, message);
-    std::process::exit(1)
+    #[cfg(test)]
+    {
+        panic!("{message}");
+    }
+    #[cfg(not(test))]
+    {
+        let mut stderr = std::io::stderr();
+        write_panic_message(&mut stderr, message);
+        std::process::exit(1)
+    }
 }
 
 /// C-ABI panic entry point taking a UTF-8 byte slice `(data, len)`.
