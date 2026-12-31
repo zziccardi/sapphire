@@ -68,7 +68,8 @@ impl FunctionCodegen<'_> {
             "  {arena_handle} = load ptr, ptr {arena_slot}"
         ));
 
-        let (payload_layout, field_offsets) = compute_proto_payload_layout(self.program, def_id)?;
+        let (payload_layout, field_offsets) =
+            compute_proto_payload_layout(self.program, def_id, self.type_descs.target())?;
         let pdesc_sym = self
             .type_descs
             .intern_proto_desc(self.program, def_id, self.pool)?;

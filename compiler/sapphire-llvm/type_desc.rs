@@ -15,7 +15,8 @@ use crate::codegen::drops::{type_needs_drop, type_needs_rc_retain};
 use crate::emitter::{func_symbol, is_string_backed_enum, llvm_mem_type, StringPool};
 use crate::error::LlvmCodegenError;
 use crate::layout::{
-    compute_proto_payload_layout, compute_type_layout, lookup_proto_def, lookup_struct_def,
+    compute_proto_payload_layout, compute_type_layout_with_target, lookup_proto_def,
+    lookup_struct_def, TargetDataLayout,
 };
 
 pub(crate) const TYPE_DESC_LLVM_TYPE: &str = "{ i64, i64, ptr, ptr, ptr, ptr, ptr, ptr, ptr }";
@@ -30,9 +31,30 @@ pub(crate) const TYPE_DESC_FIELD_EQ: u32 = 4;
 pub(crate) const TYPE_DESC_FIELD_FMT_REPR: u32 = 7;
 pub(crate) const TYPE_DESC_FIELD_FMT_STR: u32 = 8;
 
+/// Resolved LLVM function symbols for all 7 `SpTypeDesc` callback slots.
+struct TypeDescCallbacks {
+    retain: String,
+    release: String,
+    eq: String,
+    hash: String,
+    cmp: String,
+    fmt_repr: String,
+    fmt_str: String,
+}
+
+/// Struct layout and destructor metadata for emitting a release thunk.
+struct StructReleaseSpec<'a> {
+    struct_ty: &'a str,
+    fields: &'a [sapphire_mir::FieldDef],
+    field_descs: &'a [String],
+    destructor: Option<u32>,
+    parent_destructors: &'a [u32],
+}
+
 /// Deduplicated pool of `@sp.td.<type_id>` descriptors and synthesized thunks.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct TypeDescPool {
+    target: TargetDataLayout,
     interned: HashMap<TypeId, String>,
     sort_cmps: HashMap<TypeId, String>,
     proto_descs: HashMap<TypeDefId, String>,
@@ -41,9 +63,32 @@ pub(crate) struct TypeDescPool {
     globals: String,
 }
 
+impl Default for TypeDescPool {
+    fn default() -> Self {
+        Self::with_target(TargetDataLayout::lp64())
+    }
+}
+
 impl TypeDescPool {
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn with_target(target: TargetDataLayout) -> Self {
+        Self {
+            target,
+            interned: HashMap::new(),
+            sort_cmps: HashMap::new(),
+            proto_descs: HashMap::new(),
+            copy_thunks: HashMap::new(),
+            thunks: String::new(),
+            globals: String::new(),
+        }
+    }
+
+    pub(crate) const fn target(&self) -> TargetDataLayout {
+        self.target
     }
 
     pub(crate) const fn is_empty(&self) -> bool {
@@ -136,35 +181,40 @@ impl TypeDescPool {
         let symbol = format!("@sp.td.{type_id}");
         self.interned.insert(type_id, symbol.clone());
 
-        let layout = compute_type_layout(program, type_id)?;
+        let layout = compute_type_layout_with_target(program, type_id, self.target)?;
         let mir_type = program
             .types
             .get(type_id as usize)
             .ok_or_else(|| LlvmCodegenError::InvalidMirRef(format!("invalid TypeId {type_id}")))?
             .clone();
 
-        let (retain, release, eq, hash, cmp, fmt_repr, fmt_str) =
-            self.resolve_callbacks(program, type_id, &mir_type, strings)?;
+        let cb = self.resolve_callbacks(program, type_id, &mir_type, strings)?;
 
         let _ = writeln!(
             self.globals,
             "{symbol} = private unnamed_addr constant {TYPE_DESC_LLVM_TYPE} {{ \
-             i64 {}, i64 {}, ptr {retain}, ptr {release}, ptr {eq}, ptr {hash}, \
-             ptr {cmp}, ptr {fmt_repr}, ptr {fmt_str} }}",
+             i64 {}, i64 {}, ptr {}, ptr {}, ptr {}, ptr {}, \
+             ptr {}, ptr {}, ptr {} }}",
             layout.size,
-            layout.align.max(1)
+            layout.align.max(1),
+            cb.retain,
+            cb.release,
+            cb.eq,
+            cb.hash,
+            cb.cmp,
+            cb.fmt_repr,
+            cb.fmt_str,
         );
         Ok(symbol)
     }
 
-    #[allow(clippy::type_complexity)]
     fn resolve_callbacks(
         &mut self,
         program: &MirProgram,
         type_id: TypeId,
         mir_type: &MirType,
         strings: &mut StringPool,
-    ) -> Result<(String, String, String, String, String, String, String), LlvmCodegenError> {
+    ) -> Result<TypeDescCallbacks, LlvmCodegenError> {
         match mir_type {
             MirType::Optional { inner } => {
                 self.emit_optional_callbacks(program, type_id, *inner, strings)
@@ -177,22 +227,28 @@ impl TypeDescPool {
             }
             MirType::Ref { inner } => self.emit_ref_callbacks(program, type_id, *inner, strings),
             _ => {
-                let static_tuple = static_type_callbacks(program, mir_type)?;
                 let [retain, release, eq, hash, cmp, fmt_repr, fmt_str] =
-                    static_tuple.map(str::to_string);
-                Ok((retain, release, eq, hash, cmp, fmt_repr, fmt_str))
+                    static_type_callbacks(program, mir_type)?.map(str::to_string);
+                Ok(TypeDescCallbacks {
+                    retain,
+                    release,
+                    eq,
+                    hash,
+                    cmp,
+                    fmt_repr,
+                    fmt_str,
+                })
             }
         }
     }
 
-    #[allow(clippy::type_complexity)]
     fn emit_ref_callbacks(
         &mut self,
         program: &MirProgram,
         ref_type_id: TypeId,
         inner_id: TypeId,
         strings: &mut StringPool,
-    ) -> Result<(String, String, String, String, String, String, String), LlvmCodegenError> {
+    ) -> Result<TypeDescCallbacks, LlvmCodegenError> {
         let retain = format!("@sp.td_retain_{ref_type_id}");
         if type_needs_deep_explicit_copy(program, inner_id) {
             let inner_thunk = self.intern_deep_copy_elem_thunk(program, inner_id, strings)?;
@@ -213,25 +269,24 @@ impl TypeDescPool {
             );
         }
         let null = "null".to_string();
-        Ok((
+        Ok(TypeDescCallbacks {
             retain,
-            "@sp_td_ref_release".to_string(),
-            null.clone(),
-            null.clone(),
-            null,
-            "@sp_td_ref_fmt".to_string(),
-            "@sp_td_ref_fmt".to_string(),
-        ))
+            release: "@sp_td_ref_release".to_string(),
+            eq: null.clone(),
+            hash: null.clone(),
+            cmp: null,
+            fmt_repr: "@sp_td_ref_fmt".to_string(),
+            fmt_str: "@sp_td_ref_fmt".to_string(),
+        })
     }
 
-    #[allow(clippy::type_complexity)]
     fn emit_optional_callbacks(
         &mut self,
         program: &MirProgram,
         opt_type_id: TypeId,
         inner_id: TypeId,
         strings: &mut StringPool,
-    ) -> Result<(String, String, String, String, String, String, String), LlvmCodegenError> {
+    ) -> Result<TypeDescCallbacks, LlvmCodegenError> {
         let inner_desc = self.intern(program, inner_id, strings)?;
         let opt_ty = llvm_mem_type(program, opt_type_id)?;
         let null = "null".to_string();
@@ -260,7 +315,15 @@ impl TypeDescPool {
         let fmt_str = format!("@sp.td_fmt_str_{opt_type_id}");
         self.emit_opt_fmt_thunk(&fmt_str, &opt_ty, &inner_desc, TYPE_DESC_FIELD_FMT_STR);
 
-        Ok((retain, release, eq, null.clone(), null, fmt_repr, fmt_str))
+        Ok(TypeDescCallbacks {
+            retain,
+            release,
+            eq,
+            hash: null.clone(),
+            cmp: null,
+            fmt_repr,
+            fmt_str,
+        })
     }
 
     fn emit_opt_lifecycle_thunk(
@@ -347,14 +410,13 @@ impl TypeDescPool {
         );
     }
 
-    #[allow(clippy::type_complexity)]
     fn emit_struct_callbacks(
         &mut self,
         program: &MirProgram,
         struct_type_id: TypeId,
         def_id: u32,
         strings: &mut StringPool,
-    ) -> Result<(String, String, String, String, String, String, String), LlvmCodegenError> {
+    ) -> Result<TypeDescCallbacks, LlvmCodegenError> {
         let struct_def = lookup_struct_def(program, def_id)?;
         let TypeDefKind::Struct {
             fields,
@@ -402,15 +464,14 @@ impl TypeDescPool {
         };
         let release = if type_needs_drop(program, struct_type_id) {
             let name = format!("@sp.td_release_{struct_type_id}");
-            self.emit_struct_release_thunk(
-                &name,
-                &struct_ty,
-                &fields_cloned,
-                &field_descs,
-                dtor,
-                &parent_dtors,
-                program,
-            )?;
+            let spec = StructReleaseSpec {
+                struct_ty: &struct_ty,
+                fields: &fields_cloned,
+                field_descs: &field_descs,
+                destructor: dtor,
+                parent_destructors: &parent_dtors,
+            };
+            self.emit_struct_release_thunk(&name, &spec, program)?;
             name
         } else {
             null.clone()
@@ -418,15 +479,15 @@ impl TypeDescPool {
         let eq = format!("@sp.td_eq_{struct_type_id}");
         self.emit_struct_eq_thunk(&eq, &struct_ty, &field_descs);
 
-        Ok((
+        Ok(TypeDescCallbacks {
             retain,
             release,
             eq,
-            null.clone(),
-            null.clone(),
-            null.clone(),
-            null,
-        ))
+            hash: null.clone(),
+            cmp: null.clone(),
+            fmt_repr: null.clone(),
+            fmt_str: null,
+        })
     }
 
     fn emit_struct_retain_thunk(
@@ -461,22 +522,18 @@ impl TypeDescPool {
         self.thunks.push_str("  ret void\n}\n");
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn emit_struct_release_thunk(
         &mut self,
         name: &str,
-        struct_ty: &str,
-        fields: &[sapphire_mir::FieldDef],
-        field_descs: &[String],
-        destructor: Option<u32>,
-        parent_destructors: &[u32],
+        spec: &StructReleaseSpec<'_>,
         program: &MirProgram,
     ) -> Result<(), LlvmCodegenError> {
         let _ = writeln!(self.thunks, "define internal void {name}(ptr %p) {{");
         self.thunks.push_str("entry:\n");
-        for dtor_fid in destructor
+        for dtor_fid in spec
+            .destructor
             .into_iter()
-            .chain(parent_destructors.iter().copied())
+            .chain(spec.parent_destructors.iter().copied())
         {
             let func = program.functions.get(dtor_fid as usize).ok_or_else(|| {
                 LlvmCodegenError::InvalidMirRef(format!("invalid destructor FuncId {dtor_fid}"))
@@ -484,7 +541,13 @@ impl TypeDescPool {
             let sym = func_symbol(func);
             let _ = writeln!(self.thunks, "  call void {sym}(ptr %p)");
         }
-        for (idx, (field, desc)) in fields.iter().zip(field_descs.iter()).enumerate().rev() {
+        for (idx, (field, desc)) in spec
+            .fields
+            .iter()
+            .zip(spec.field_descs.iter())
+            .enumerate()
+            .rev()
+        {
             if !type_needs_drop(program, field.type_id) {
                 continue;
             }
@@ -498,7 +561,8 @@ impl TypeDescPool {
                  %fld_{idx} = getelementptr inbounds {struct_ty}, ptr %p, i32 0, i32 {idx}\n  \
                  call void %fp_{idx}(ptr %fld_{idx})\n  \
                  br label %next_{idx}\n\
-                 next_{idx}:"
+                 next_{idx}:",
+                struct_ty = spec.struct_ty,
             );
         }
         self.thunks.push_str("  ret void\n}\n");
@@ -530,7 +594,6 @@ impl TypeDescPool {
             .push_str("  ret i1 true\nret_false:\n  ret i1 false\n}\n");
     }
 
-    #[allow(clippy::type_complexity)]
     fn emit_fixed_array_callbacks(
         &mut self,
         program: &MirProgram,
@@ -538,7 +601,7 @@ impl TypeDescPool {
         elem_id: TypeId,
         length: i64,
         strings: &mut StringPool,
-    ) -> Result<(String, String, String, String, String, String, String), LlvmCodegenError> {
+    ) -> Result<TypeDescCallbacks, LlvmCodegenError> {
         let elem_desc = self.intern(program, elem_id, strings)?;
         let arr_ty = llvm_mem_type(program, arr_type_id)?;
         let null = "null".to_string();
@@ -582,7 +645,15 @@ impl TypeDescPool {
              %s = call ptr @sp_raw_array_format(ptr {elem_desc}, ptr %p, i64 {length})\n  \
              ret ptr %s\n}}\n"
         );
-        Ok((retain, release, eq, null.clone(), null, fmt.clone(), fmt))
+        Ok(TypeDescCallbacks {
+            retain,
+            release,
+            eq,
+            hash: null.clone(),
+            cmp: null,
+            fmt_repr: fmt.clone(),
+            fmt_str: fmt,
+        })
     }
 
     fn emit_fixed_eq_thunk(&mut self, name: &str, arr_ty: &str, elem_desc: &str, length: i64) {
@@ -834,7 +905,8 @@ impl TypeDescPool {
         else {
             unreachable!();
         };
-        let (payload_layout, field_offsets) = compute_proto_payload_layout(program, def_id)?;
+        let (payload_layout, field_offsets) =
+            compute_proto_payload_layout(program, def_id, self.target)?;
         let has_any_drop = fields.iter().any(|f| type_needs_drop(program, f.type_id));
         let user_dtor_sym = if let Some(dtor_id) = destructor {
             let dtor_func = program

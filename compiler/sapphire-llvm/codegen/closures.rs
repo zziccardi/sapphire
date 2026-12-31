@@ -9,7 +9,7 @@ use sapphire_mir::{BlockId, FuncId, Lvalue, MirType, Operand, TypeId};
 use super::FunctionCodegen;
 use crate::emitter::{func_symbol, llvm_ssa_type};
 use crate::error::LlvmCodegenError;
-use crate::layout::compute_type_layout;
+use crate::layout::compute_type_layout_with_target;
 
 // LLVM layout constants for fat closure values `{ fn_ptr, env_ptr }`, pinned
 // against `sapphire_runtime::closure::SpClosureValue` in `abi_layout_test.rs`.
@@ -47,7 +47,8 @@ impl FunctionCodegen<'_> {
             other => self.spill_operand_to_stack(other)?,
         };
 
-        let env_layout = compute_type_layout(self.program, env_type_id)?;
+        let env_layout =
+            compute_type_layout_with_target(self.program, env_type_id, self.type_descs.target())?;
         let env_hdr = if env_layout.size == 0 {
             "null".to_string()
         } else {

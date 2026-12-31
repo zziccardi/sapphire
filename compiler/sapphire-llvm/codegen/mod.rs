@@ -149,6 +149,7 @@ impl<'a> FunctionCodegen<'a> {
                 local.type_id,
                 i,
                 is_closure_env,
+                self.type_descs.target(),
             )?);
         }
 
