@@ -39,10 +39,14 @@ def _mount_compiler_bundle(repo_root: str, mount_dir: str) -> set[str]:
 
 
 def _extract_worker_python_blocks(worker_path: str) -> list[str]:
-  """Extracts pyodide.runPythonAsync(`...`) blocks from playground-worker.js."""
+  """Extracts *.runPythonAsync(`...`) blocks from playground-worker.js."""
   with open(worker_path, encoding="utf-8") as f:
     js_src = f.read()
-  raw_blocks = re.findall(r"pyodide\.runPythonAsync\(`([\s\S]*?)`\)", js_src)
+  # Match any receiver identifier (e.g. `py` in initPyodide or `pyodide` in
+  # compileAndRun) so local variable narrowing does not break extraction.
+  raw_blocks = re.findall(
+      r"\b[A-Za-z_$][\w$]*\.runPythonAsync\(`([\s\S]*?)`\)", js_src
+  )
   blocks: list[str] = []
   for raw in raw_blocks:
     unescaped = (
