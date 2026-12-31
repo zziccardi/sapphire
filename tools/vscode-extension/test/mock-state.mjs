@@ -18,6 +18,8 @@ export const mockState = {
   stopGate: null,
   outputChannel: null,
   outputLines: [],
+  registeredCommands: {},
+  createdTerminals: [],
   reset() {
     this.workspaceFolders = undefined;
     this.activeTextEditor = undefined;
@@ -38,5 +40,7 @@ export const mockState = {
     this.stopGate = null;
     this.outputChannel = null;
     this.outputLines = [];
+    this.registeredCommands = {};
+    this.createdTerminals = [];
   },
 };

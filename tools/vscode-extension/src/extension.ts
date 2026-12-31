@@ -105,6 +105,50 @@ function startClient(
   outputChannel.appendLine('Sapphire Language Support extension is now active!');
 }
 
+/** Quotes a shell argument when it contains whitespace or shell metacharacters. */
+export function quoteShellArg(arg: string): string {
+  if (/^[A-Za-z0-9_./:\\-]+$/.test(arg)) {
+    return arg;
+  }
+  return `"${arg.replace(/(["\\])/g, '\\$1')}"`;
+}
+
+/**
+ * Builds the `sapphire run <file> -t love2d --dev` terminal command.
+ *
+ * Preserves any wrapper prefix configured in `sapphire.lsp.args` before `'lsp'`
+ * (e.g. `pipenv` + `['run', 'sapphire', 'lsp']` -> `pipenv run sapphire run ...`).
+ */
+export function buildLove2DCommand(cliPath: string, lspArgs: string[], filePath: string): string {
+  const lspIdx = lspArgs.indexOf('lsp');
+  const prefixArgs = lspIdx > 0 ? lspArgs.slice(0, lspIdx) : [];
+  const parts = [cliPath, ...prefixArgs, 'run', filePath, '-t', 'love2d', '--dev'];
+  return parts.map(quoteShellArg).join(' ');
+}
+
+/** Launches the active Sapphire file in Love2D with live hot-reloading. */
+async function runLove2DCommand(): Promise<void> {
+  const doc = vscode.window.activeTextEditor?.document;
+  if (doc?.uri.scheme !== 'file' || !doc.uri.fsPath.endsWith('.sp')) {
+    vscode.window.showErrorMessage('Open a saved Sapphire (.sp) file to run with Love2D.');
+    return;
+  }
+  if (doc.isDirty) {
+    await doc.save();
+  }
+  const config = vscode.workspace.getConfiguration('sapphire');
+  const rawLspPath = config.get<string>('lsp.path', 'sapphire');
+  const cliPath = rawLspPath.trim() || 'sapphire';
+  const rawLspArgs = config.get<string[]>('lsp.args', ['lsp']);
+  const lspArgs = Array.isArray(rawLspArgs) && rawLspArgs.length > 0 ? rawLspArgs : ['lsp'];
+
+  const cmd = buildLove2DCommand(cliPath, lspArgs, doc.uri.fsPath);
+  const cwd = path.dirname(doc.uri.fsPath);
+  const terminal = vscode.window.createTerminal({ name: 'Sapphire Love2D', cwd });
+  terminal.show(true);
+  terminal.sendText(cmd, true);
+}
+
 /** Activates the Sapphire extension and wires configuration-change restarts. */
 export function activate(context: vscode.ExtensionContext): void {
   disposed = false;
@@ -113,6 +157,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const outputChannel = vscode.window.createOutputChannel('Sapphire Language Server', {
     log: true,
   });
+  const runLoveDisposable = vscode.commands.registerCommand('sapphire.runLove2D', runLove2DCommand);
   const configDisposable = vscode.workspace.onDidChangeConfiguration((e) => {
     if (
       e.affectsConfiguration('sapphire.lsp.path') ||
@@ -131,7 +176,7 @@ export function activate(context: vscode.ExtensionContext): void {
   });
 
   if (context && Array.isArray(context.subscriptions)) {
-    context.subscriptions.push(watcher, outputChannel, configDisposable);
+    context.subscriptions.push(watcher, outputChannel, runLoveDisposable, configDisposable);
   }
 
   startClient(watcher, outputChannel);

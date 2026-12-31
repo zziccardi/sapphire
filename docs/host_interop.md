@@ -110,6 +110,12 @@ as a first-class example of host interoperability.
 * `lib.love2d.video`: `VideoModule` and `VideoStream` for Ogg Theora playback.
 * `lib.love2d.window`: `Window`, `WindowFlags`, and `DisplayMode` controls.
 
+> **Note on Love2D 11.5 vs. 12.0**: Built-in `lib.love2d.*` bindings target
+> **Love2D 11.5** by default. When Love2D 12.0 stabilizes, breaking 12.0 API
+> changes (such as updated texture/render-target APIs) will be introduced on an
+> opt-in versioned binding track so existing 11.5 projects continue compiling
+> without churn.
+
 ### Complete Love2D example
 
 Because `lib.love2d` uses typed enums, named arguments, and compile-time checks,

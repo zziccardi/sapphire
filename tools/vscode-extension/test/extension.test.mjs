@@ -23,7 +23,7 @@ Module._load = function (request, parent, isMain) {
   return origLoad.call(this, request, parent, isMain);
 };
 
-const { activate, deactivate } = require('../out/extension.js');
+const { activate, buildLove2DCommand, deactivate, quoteShellArg } = require('../out/extension.js');
 
 describe('extension.ts', () => {
   beforeEach(() => {
@@ -65,7 +65,7 @@ describe('extension.ts', () => {
     assert.equal(mockState.clientInstance.serverOptions.run.command, 'sapphire');
     assert.deepEqual(mockState.clientInstance.serverOptions.run.args, ['lsp']);
     assert.equal(mockState.startCalled, true);
-    assert.equal(context.subscriptions.length, 3);
+    assert.equal(context.subscriptions.length, 4);
     assert.equal(
       context.subscriptions[0],
       mockState.clientInstance.clientOptions.synchronize.fileEvents,
@@ -233,5 +233,58 @@ describe('extension.ts', () => {
     assert.deepEqual(quotePair.notIn, ['string', 'comment']);
     const surroundOpens = langCfg.surroundingPairs.map((p) => p[0]);
     assert.ok(!surroundOpens.includes("'"));
+  });
+
+  it('buildLove2DCommand preserves wrapper prefix args and quotes paths with spaces', () => {
+    assert.equal(quoteShellArg('/simple/path.sp'), '/simple/path.sp');
+    assert.equal(quoteShellArg('/my game/main.sp'), '"/my game/main.sp"');
+    assert.equal(
+      buildLove2DCommand('sapphire', ['lsp'], '/work/game.sp'),
+      'sapphire run /work/game.sp -t love2d --dev',
+    );
+    assert.equal(
+      buildLove2DCommand('pipenv', ['run', 'sapphire', 'lsp'], '/my games/hero.sp'),
+      'pipenv run sapphire run "/my games/hero.sp" -t love2d --dev',
+    );
+  });
+
+  it('sapphire.runLove2D saves dirty .sp files and launches hot-reload terminal', async () => {
+    let saved = false;
+    mockState.activeTextEditor = {
+      document: {
+        uri: { scheme: 'file', fsPath: '/games/dungeon/main.sp' },
+        isDirty: true,
+        async save() {
+          saved = true;
+          return true;
+        },
+      },
+    };
+    activate({ subscriptions: [] });
+    const handler = mockState.registeredCommands['sapphire.runLove2D'];
+    assert.equal(typeof handler, 'function');
+    await handler();
+    assert.equal(saved, true);
+    assert.equal(mockState.createdTerminals.length, 1);
+    const term = mockState.createdTerminals[0];
+    assert.equal(term.options.name, 'Sapphire Love2D');
+    assert.equal(term.options.cwd, '/games/dungeon');
+    assert.equal(term.shown, true);
+    assert.deepEqual(term.sent, [
+      { text: 'sapphire run /games/dungeon/main.sp -t love2d --dev', addNewLine: true },
+    ]);
+  });
+
+  it('sapphire.runLove2D shows error when no saved .sp editor is active', async () => {
+    mockState.activeTextEditor = {
+      document: { uri: { scheme: 'file', fsPath: '/games/notes.md' }, isDirty: false },
+    };
+    activate({ subscriptions: [] });
+    await mockState.registeredCommands['sapphire.runLove2D']();
+    assert.equal(mockState.createdTerminals.length, 0);
+    assert.equal(
+      mockState.lastErrorMessage,
+      'Open a saved Sapphire (.sp) file to run with Love2D.',
+    );
   });
 });

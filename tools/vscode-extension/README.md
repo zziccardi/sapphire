@@ -29,13 +29,18 @@ Visual Studio Code, powered by the Sapphire Language Server (`sapphire lsp`).
   Symbol (`Cmd+Shift+O`).
 * **Syntax highlighting & editing**: Fast TextMate fallback highlighting,
   bracket matching, and auto-closing pairs.
+* **Love2D hot-reload launcher**: Run **Sapphire: Run Love2D (Hot Reload)** from
+  the Command Palette on any `.sp` file to launch `sapphire run <file> -t love2d
+  --dev` directly in an integrated terminal.
 
 ## Requirements
 
 Static TextMate syntax highlighting works out of the box. For full IDE features
 (diagnostics, semantic tokens, completion, hover, go-to-definition, rename
-symbol, signature help, Quick Fixes), install the `sapphire-lang` CLI
-(Python 3.12+):
+symbol, signature help, Quick Fixes), either download a prebuilt zero-Python
+standalone CLI archive from
+[GitHub releases](https://github.com/zziccardi/sapphire/releases), or install
+the `sapphire-lang` CLI via Python 3.12+:
 
 ```bash
 pipx install sapphire-lang
