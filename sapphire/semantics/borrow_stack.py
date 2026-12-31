@@ -242,7 +242,7 @@ class BorrowStackMixin:
     checker: TypeCheckerProtocol, yield_node: YieldNode
   ) -> None:
     """Records stack-borrow symbols for a `match` arm `YieldNode` while still
-    in its active scope so downstream checks retain arm-local borrows (SEM-9).
+    in its active scope so downstream checks retain arm-local borrows.
     """
     borrows: set[str] = set()
     for yexpr in yield_node.expressions or []:

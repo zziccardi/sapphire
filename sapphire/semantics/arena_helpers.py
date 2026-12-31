@@ -265,7 +265,7 @@ class ArenaHelpersMixin(ArenaDepsMixin):
 
     Allows empty literals (`[]`, `{}`), `none`, and stack struct initializers
     whose proto-typed fields are all `none` (e.g. `Slot { g = none }`) to be
-    assigned to module-level globals (FP-18).
+    assigned to module-level globals.
     """
     if node is None or isinstance(node, LiteralNode):
       return False

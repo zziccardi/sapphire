@@ -492,7 +492,7 @@ class DeclarationPass(ImportLoaderMixin):
 
     # Pass 1a.5: Pre-register module-level type aliases (`let Alias = Type;`)
     # in a fixed-point loop so traits, forward functions, and chained aliases
-    # (`let B = A; let A = Foo;`) all resolve cleanly (PG-20).
+    # (`let B = A; let A = Foo;`) all resolve cleanly.
     registered_var_slots: set[tuple[int, int]] = set()
     alias_progress = True
     while alias_progress:

@@ -569,7 +569,7 @@ class StmtVisitorMixin(LvalueCheckerMixin):
           checker=self,
         )
         # Reassigning an Arena or Arena-owning container/optional bumps its
-        # generation, invalidating prior local deps (FP-10, FP-17).
+        # generation, invalidating prior local deps.
         if ArenaChecker.type_owns_arena(
           target_sym.symbol_type, self.symbol_table
         ):

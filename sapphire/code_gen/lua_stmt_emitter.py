@@ -400,7 +400,7 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
           self.emit(", ".join(defaults))
     elif has_lifts:
       # Declare locals in outer scope, then run lifted temps inside `do ... end`
-      # so statement-lifting temps release their Lua 5.1 local slots (LUA-13).
+      # so statement-lifting temps release their Lua 5.1 local slots.
       self.newline()
       self.emit(f"local {names_str}")
       self.newline()
@@ -539,7 +539,7 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
 
   def _is_destructible_slot_target(self, target: Any) -> bool:
     """Returns True if a MemberAccessNode/IndexExprNode target holds an RAII
-    value that must be destroyed on reassignment (PYG-6).
+    value that must be destroyed on reassignment.
     """
     if not isinstance(target, (MemberAccessNode, IndexExprNode)):
       return False

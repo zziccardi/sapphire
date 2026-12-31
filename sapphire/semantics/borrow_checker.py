@@ -838,7 +838,7 @@ class BorrowChecker(BorrowStackMixin):
     borrows: list[tuple[str, list[str], bool]],
   ) -> None:
     """Rejects passing an inline container/struct/clone carrying a cloned
-    prototype alongside a mutable borrow of its prototype ancestor (SEM-13).
+    prototype alongside a mutable borrow of its prototype ancestor.
     """
     mut_roots = {r for r, _p, is_mut in borrows if is_mut}
     if not mut_roots:

@@ -452,7 +452,7 @@ class NllUnwrapMixin(_TypeCheckerBase):
       `SharedRef`, constant-field/`__proto__`, and aliasing checks, then
       registers a mutable freeze (`is_mutable=True`).
     - For immutable unwraps (`if let` / `guard let`) of non-copyable types
-      borrowing an lvalue or container view (SEM-4), registers a read freeze
+      borrowing an lvalue or container view, registers a read freeze
       (`is_mutable=False`) so mutating/dropping the source while the unwrapped
       reference is live is rejected.
     """

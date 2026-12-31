@@ -110,7 +110,7 @@ class CollectionChecker(CollectionArrayMixin):
     checker: Any, expr: ASTNode | None
   ) -> Type | None:
     """Returns the move-only element/value Type if *expr* evaluates to a
-    borrowed `Array.get()`, `Map.get()`, or `Map.get_or_insert()` view (SEM-5).
+    borrowed `Array.get()`, `Map.get()`, or `Map.get_or_insert()` view.
     """
     if checker is None or expr is None:
       return None

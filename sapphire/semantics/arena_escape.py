@@ -457,7 +457,7 @@ class ArenaEscapeMixin(ArenaHelpersMixin):
 
       # Populate per-field arena deps for stack struct initializers/copies so
       # accessing a stack field (e.g. `e.pos`) does not inherit sibling proto
-      # field dependencies (FP-13).
+      # field dependencies.
       target_t = target_sym.symbol_type
       if (
         isinstance(expr_node, StructInitializerNode)
@@ -563,7 +563,7 @@ class ArenaEscapeMixin(ArenaHelpersMixin):
 
     # Validate ternary and nil-coalescing branches independently so an RVO
     # move of `h1` on one branch does not mask `h2` depending on `h1`'s arena
-    # on the other branch (SEM-11).
+    # on the other branch.
     if isinstance(expr_node, TernaryExprNode):
       ArenaEscapeMixin.validate_return_escape(
         symbol_table,

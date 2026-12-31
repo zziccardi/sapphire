@@ -75,7 +75,6 @@ max-complexity = 20
 "sapphire/cli/test_runner.py" = ["C901"]
 "sapphire/code_gen/base_transpiler_lowering.py" = ["C901"]
 "sapphire/code_gen/base_transpiler_raii.py" = ["C901"]
-"sapphire/code_gen/lua_decl_emitter.py" = ["C901"]
 "sapphire/code_gen/lua_stmt_emitter.py" = ["C901"]
 "sapphire/code_gen/lua_stmt_lifting.py" = ["C901"]
 "sapphire/code_gen/python_closure_analysis.py" = ["C901"]

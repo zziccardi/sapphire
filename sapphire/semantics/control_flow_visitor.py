@@ -105,7 +105,7 @@ class ControlFlowVisitorMixin(MatchVisitorMixin, NllUnwrapMixin):
           binding.expr
         )
       # Borrowing an lvalue or container view via `if let`/`if var` avoids
-      # moving the source and prevents stealing move-only elements (SEM-4).
+      # moving the source and prevents stealing move-only elements.
       if (
         (
           isinstance(
@@ -604,8 +604,7 @@ class ControlFlowVisitorMixin(MatchVisitorMixin, NllUnwrapMixin):
       popped_break_moved = self._loop_break_moved_stack.pop()
       popped_break_arena_snaps = self._loop_break_arena_snaps_stack.pop()
       # If `while` condition moves a variable and evaluates to false, the body
-      # never runs to reassign it; union `post_cond_moved` into loop exit state
-      # (SEM-12).
+      # never runs to reassign it; union `post_cond_moved` into loop exit state.
       exit_moved = set(self.moved_symbols)
       for extra_set in (post_cond_moved, popped_break_moved):
         if extra_set:
@@ -637,7 +636,7 @@ class ControlFlowVisitorMixin(MatchVisitorMixin, NllUnwrapMixin):
     iter_res: tuple[str, list[str]] | None,
   ) -> None:
     """Enforces lvalue/mutability/SharedRef/immutable-chain rules on
-    `for var ... in src` over arrays and maps (SEM-6).
+    `for var ... in src` over arrays and maps.
     """
     if self.has_shared_ref_base(node.iterable):
       self.error(
@@ -757,7 +756,7 @@ class ControlFlowVisitorMixin(MatchVisitorMixin, NllUnwrapMixin):
         "val in map'."
       )
     else:
-      # Map keys are always immutable during iteration (SEM-6).
+      # Map keys are always immutable during iteration.
       self._bind_borrowed_for_sym(
         node, node.key_var, iter_type.key_type, False, iter_src_sym, iter_res,
         iter_owner_sym, can_define=key_ok,
