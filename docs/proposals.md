@@ -66,7 +66,7 @@ evaluation`** (still weighing whether the change is worth adding), and
 | P2 | [Concrete `impl` specialization (`impl Box<int>`)](#concrete-impl-specialization-impl-boxint) | Needs design |
 | P2 | [Sub-second `std.time.now()` on Lua 5.1](#sub-second-stdtimenow-on-lua-51) | Needs design |
 | P2 | [Flat hash-table `SpMap` and opt-in ordered maps](#flat-hash-table-spmap-and-opt-in-ordered-maps) | Needs design |
-| P2 | [Explicit `copy` on null-coalescing borrows](#explicit-copy-on-null-coalescing-borrows) | Under evaluation |
+| P2 | [Explicit `copy` on null-coalescing borrows](#explicit-copy-on-null-coalescing-borrows) | Implemented |
 | P2 | [In-place mutating filter (`filter` with `var` callback; `retain_mut` rejected)](#in-place-mutating-filter) | Under evaluation |
 | P3 | [Fixed-width numeric types (`f32`, `i32`, `u8`, etc.)](#fixed-width-numeric-types) | Needs design |
 | P3 | [Native C ABI interoperability](#native-c-abi-interoperability) | Needs design |
@@ -526,19 +526,24 @@ evaluation`** (still weighing whether the change is worth adding), and
 
 ### Explicit `copy` on null-coalescing borrows
 
-* **Status**: Under evaluation.
+* **Status**: Implemented.
 * **Priority**: `P2` — Dependent follow-up to lazy/in-place
-  `map.get_or_insert` (`P0`): once the zero-copy alternative exists, tightening
-  `??` over borrowed views prevents silent copy-and-writeback bugs with pure
-  frontend enforcement.
-* **Context**: Expressions like `var row = map.get(y) ?? {};` cannot bind a
-  scoped borrow (the RHS is a fresh owned temporary) and therefore emit a value
-  copy on hits across both Lua and Python. In `0.1`, a semantic lint warns on
-  coalesce-copy-and-writeback patterns without breaking existing code.
-* **Decision**: Revisit whether `??` over borrowed Tier 2 views should require
-  explicit `copy` once
-  [Lazy and in-place `map.get_or_insert`](#lazy-and-in-place-mapget_or_insert)
-  provides a concise zero-copy alternative.
+  `map.get_or_insert` (`P0`): now that the zero-copy alternative exists,
+  tightening borrowed collection views (`Map.get`, `Array.get`, `Array.first`,
+  `Array.last`) across owning sinks, returns, and `??` eliminates silent
+  copy-and-writeback and cross-backend aliasing bugs with pure frontend
+  enforcement.
+* **Shipped behavior**:
+  * Escaping a borrowed collection view of a Tier 2 non-trivial value (including
+    via `return`, struct/collection sinks, or `??`) requires explicit `copy`
+    (for example, `return copy map.get(k);` or
+    `var row = (copy map.get(y)) ?? {};`), while `SharedRef<T>` views require
+    `.share()` and move-only Tier 3 views (`Array.first()` / `Array.last()` /
+    `.get()`) fail with `E_OWNERSHIP_TRANSFER`.
+  * Zero-copy scoped local borrows (`let x = map.get(k);`,
+    `if let x ?= map.get(k)`, `if var x ?= map.get(k)`, and
+    `map.get_or_insert(k, default)`) continue to work without copying, as do
+    views over temporary owned receivers (`make_map().get(k)`).
 
 ### AOT UTF-8 string scanning (`chars()` and byte cursors)
 

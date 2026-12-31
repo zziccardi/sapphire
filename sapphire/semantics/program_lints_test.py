@@ -240,11 +240,19 @@ class PerformanceAndIdiomLintsTest(unittest.TestCase):
   def test_redundant_copy_warns_on_copy_types_only(self) -> None:
     src = """
     struct Box { var n: int; }
-    func f(b: Box): int {
+    func make_box(): Box { return Box { n = 1 }; }
+    func f(b: Box, opt: Box?, opt2: Box?, m: [String: Box]): int {
       let x = copy 42;
       let s = copy "hi";
       let b2 = copy b;
-      return x + s.size() + b2.n;
+      let c1 = copy (opt ?? Box { n = 0 });
+      let c2 = copy (opt ?? make_box());
+      let c3 = copy (opt ?? opt2);
+      let c4 = copy (opt ?? m.get("a"));
+      let c5 = (copy opt) ?? Box { n = 0 };
+      let _ = c3?.n ?? 0;
+      let _ = c4?.n ?? 0;
+      return x + s.size() + b2.n + c1.n + c2.n + c5.n;
     }
     func generic_id<T>(v: T): T {
       return copy v;
@@ -252,7 +260,107 @@ class PerformanceAndIdiomLintsTest(unittest.TestCase):
     """
     warns = _check_warnings(src)
     red = [w for w in warns if w[0] == WarningCode.W_REDUNDANT_COPY]
-    self.assertEqual(len(red), 2)
+    # `copy 42`, `copy "hi"`, `copy (opt ?? Box { ... })`, `copy (opt ?? make_box())`.
+    self.assertEqual(len(red), 4, red)
+    self.assertIn("(copy <lhs>) ?? <rhs>", red[2][2] or "")
+
+  def test_redundant_move_positive_and_negative_cases(self) -> None:
+    src = """
+    struct Box { var n: int = 0; }
+    struct Holder { var item: Box; }
+    struct Res { var id: int = 0; }
+    impl Res { func __del__() {} }
+
+    func consume_box(move b: Box): int {
+      return b.n;
+    }
+
+    func positive_cases(move p: Box): Box {
+      let num = 5;
+      let num_copy = move num;
+
+      var slot = Box { n = 1 };
+      let replacement = Box { n = 2 };
+      slot = move replacement;
+
+      var arr: [Box] = [];
+      let elem = Box { n = 3 };
+      arr.push(move elem);
+      let elem2 = Box { n = 4 };
+      arr.insert(0, move elem2);
+
+      var m: [String: Box] = {};
+      let mv = Box { n = 5 };
+      m.insert("k", move mv);
+
+      let f_box = Box { n = 6 };
+      let h = Holder { item = move f_box };
+
+      let lit_elem = Box { n = 7 };
+      let arr_lit = [move lit_elem];
+
+      let mv_param = move p;
+      let _ = num_copy + slot.n + h.item.n + arr.size() + m.size()
+              + arr_lit.size();
+      return move mv_param;
+    }
+
+    func negative_cases(cond: bool): Res {
+      // 1. Local borrow-vs-move declaration (`let b = move a`) must NOT warn.
+      let a = Box { n = 1 };
+      let b = move a;
+
+      // 2. Consuming `move` parameter call site must NOT warn.
+      let c = Box { n = 2 };
+      let _ = consume_box(move c);
+
+      // 3. Consuming optional unwrap (`if let v ?= move opt`) must NOT warn.
+      let opt: Box? = Box { n = 3 };
+      if let v ?= move opt {
+        let _ = v.n;
+      }
+
+      // 4. Explicit closure capture (`[move cap]`) must NOT warn.
+      let cap = Box { n = 4 };
+      let fn = [move cap] () -> cap.n;
+      let _ = fn();
+
+      // 5. Outer-loop local moved inside loop must NOT warn.
+      var outer = Box { n = 5 };
+      var sink: [Box] = [];
+      var i = 0;
+      while i < 1 {
+        sink.push(move outer);
+        outer = Box { n = 6 };
+        i += 1;
+      }
+
+      // 6. SharedRef explicit move must NOT warn.
+      let sr = SharedRef(Box { n = 7 });
+      var refs: [SharedRef<Box>] = [];
+      refs.push(move sr);
+
+      // 7. Tier 3 move-only resources (including `return move res`) must NOT warn.
+      let r1 = Res { id = 1 };
+      var r_arr: [Res] = [];
+      r_arr.push(move r1);
+      let r2 = Res { id = 2 };
+      let _ = b.n + sink.size() + refs.size() + r_arr.size()
+              + (cond ? 1 : 0);
+      return move r2;
+    }
+
+    func generic_move<T>(move v: T): T {
+      return move v;
+    }
+    """
+    warns = _check_warnings(src)
+    red_moves = [w for w in warns if w[0] == WarningCode.W_REDUNDANT_MOVE]
+    # Positive cases: num, replacement, elem, elem2, mv, f_box, lit_elem, mv_param.
+    self.assertEqual(len(red_moves), 8, red_moves)
+    self.assertIn("implicitly-copyable type 'int'", red_moves[0][1])
+    self.assertIn("owned local 'replacement'", red_moves[1][1])
+    self.assertIn("owned local 'mv_param'", red_moves[-1][1])
 
   def test_prefer_optional_chain_positive_and_negative_cases(self) -> None:
     src = """

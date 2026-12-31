@@ -345,6 +345,7 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
   "ownership_get_borrow_test.sp": {
     "test_get_scoped_borrow_mutates_in_place": 32,
     "test_coalesce_map_get_preserves_value_isolation": 4099,
+    "test_return_copied_map_get_preserves_isolation_and_custom_copy": 251471,
     "test_if_let_read_before_remove_and_optional_array_mut": 1535,
   },
   "collections_hof_and_methods_test.sp": {

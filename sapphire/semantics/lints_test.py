@@ -387,7 +387,7 @@ class TestLintsIntegration(unittest.TestCase):
   def test_coalesce_copy_and_writeback_warns(self):
     code = """
     func set_cell(y: int, x: int, v: int, var coords: [int: [int: int]]) {
-      var row = coords.get(y) ?? {};
+      var row = (copy coords.get(y)) ?? {};
       row[x] = v;
       coords[y] = row;
     }

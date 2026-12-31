@@ -366,7 +366,7 @@ impl NarrativeRunner {
         kind = EventKind.ChoicePrompt,
         scene_id = scene_id,
         mood = scene_layer.mood,
-        choices = move visible_choices,
+        choices = visible_choices,
       });
     } else {
       self.finished = true;

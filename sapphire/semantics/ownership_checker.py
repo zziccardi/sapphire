@@ -12,6 +12,7 @@ from sapphire.common.error_codes import ErrorCode
 from sapphire.parser.ast import (
   ASTNode,
   BinaryOpNode,
+  CallNode,
   IdentifierNode,
   IndexExprNode,
   MemberAccessNode,
@@ -361,10 +362,15 @@ class OwnershipCheckerMixin(_TypeCheckerBase):
           code=ErrorCode.E_OWNERSHIP_TRANSFER,
           data=MoveCopyFix(expr_node.name, allow_move=True, allow_copy=True),
         )
-    elif self._is_borrowed_slot_or_get_or_insert(expr_node):
+    elif self._is_borrowed_slot_or_view(expr_node, require_lvalue_root=True):
+      origin = (
+        "field or collection index"
+        if isinstance(expr_node, (MemberAccessNode, IndexExprNode))
+        else "borrowed collection view"
+      )
       self.error(
         f"Cannot implicitly copy non-trivial type '{expr_type}' from a "
-        "field or collection index; use 'copy <expr>' explicitly.",
+        f"{origin}; use 'copy <expr>' explicitly.",
         node=diag_node,
         code=ErrorCode.E_OWNERSHIP_TRANSFER,
       )
@@ -385,28 +391,55 @@ class OwnershipCheckerMixin(_TypeCheckerBase):
           code=ErrorCode.E_OWNERSHIP_TRANSFER,
           data=MoveCopyFix(expr_node.name, allow_move=True, allow_share=True),
         )
-      elif self._is_borrowed_slot_or_get_or_insert(expr_node):
+      elif self._is_borrowed_slot_or_view(expr_node):
+        origin = (
+          "field or collection index"
+          if isinstance(expr_node, (MemberAccessNode, IndexExprNode))
+          else "borrowed collection view"
+        )
         self.error(
-          "Cannot implicitly copy 'SharedRef' from a field or collection "
-          "index; call '.share()' explicitly.",
+          f"Cannot implicitly copy 'SharedRef' from a {origin}; "
+          "call '.share()' explicitly.",
           node=diag_node,
           code=ErrorCode.E_OWNERSHIP_TRANSFER,
         )
     elif not expr_type.is_implicitly_copyable_type(self.symbol_table):
       self._check_non_trivial_transfer(expr_node, expr_type, diag_node)
 
-  def _is_borrowed_slot_or_get_or_insert(self, expr_node: ASTNode) -> bool:
-    """Returns True for field/index lvalues or borrowed `Map.get_or_insert`."""
+  def _is_borrowed_slot_or_view(
+    self, expr_node: ASTNode, *, require_lvalue_root: bool = False
+  ) -> bool:
+    """Returns True for field/index lvalues or borrowed collection views."""
     if isinstance(expr_node, (MemberAccessNode, IndexExprNode)):
       return True
     from sapphire.semantics.collection_checker import CollectionChecker
 
-    return CollectionChecker.is_map_get_or_insert(self, expr_node)
+    if not CollectionChecker.is_borrowed_collection_view(self, expr_node):
+      return False
+    if not require_lvalue_root:
+      return True
+    # Peel chained views and field/index projections so `m.get(a)?.get(b)`
+    # is rejected while temporary receivers like `make_map().get(k)` stay
+    # uniquely owned once the temporary container drops.
+    cur: ASTNode = expr_node
+    while True:
+      if CollectionChecker.is_borrowed_collection_view(self, cur):
+        assert isinstance(cur, CallNode) and isinstance(
+          cur.callee, MemberAccessNode
+        )
+        cur = cur.callee.receiver
+      elif isinstance(cur, MemberAccessNode):
+        cur = cur.receiver
+      elif isinstance(cur, IndexExprNode):
+        cur = cur.array
+      else:
+        break
+    return self.get_lvalue_path(cur) is not None
 
   def _report_move_only_borrowed_get(
     self, mo_get_type: Type, expr_node: ASTNode, diag_node: ASTNode
   ) -> None:
-    """Reports invalid ownership transfer out of `.get()`/`.get_or_insert()`."""
+    """Reports invalid ownership transfer out of borrowed collection views."""
     from sapphire.semantics.collection_checker import CollectionChecker
 
     if CollectionChecker.is_map_get_or_insert(self, expr_node):
@@ -415,13 +448,22 @@ class OwnershipCheckerMixin(_TypeCheckerBase):
         f"'{mo_get_type}' from '.get_or_insert()'; bind to a local "
         "'let'/'var' borrow or use '.remove()' to transfer ownership.",
         node=diag_node,
+        code=ErrorCode.E_OWNERSHIP_TRANSFER,
       )
     else:
+      method_label = ".get()"
+      if (
+        isinstance(expr_node, CallNode)
+        and isinstance(expr_node.callee, MemberAccessNode)
+        and expr_node.callee.member in ("first", "last")
+      ):
+        method_label = f".{expr_node.callee.member}()"
       self.error(
         f"Cannot copy or take ownership of move-only element of type "
-        f"'{mo_get_type}' from '.get()'; use 'if let' / 'if var' to "
+        f"'{mo_get_type}' from '{method_label}'; use 'if let' / 'if var' to "
         "borrow or '.pop()' / '.remove()' to transfer ownership.",
         node=diag_node,
+        code=ErrorCode.E_OWNERSHIP_TRANSFER,
       )
 
   def _why_cannot_move_local(self, expr_node: IdentifierNode) -> str | None:

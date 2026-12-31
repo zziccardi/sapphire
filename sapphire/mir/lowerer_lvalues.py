@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from sapphire.parser.ast import (
   ASTNode,
+  CallNode,
   CopyNode,
   IdentifierNode,
   IndexExprNode,
@@ -22,6 +23,7 @@ from .lowerer_state import (
   _FunctionBuilder,
 )
 from .schema import (
+  ArrayType,
   AssignStmt,
   BorrowOperand,
   BorrowType,
@@ -32,11 +34,16 @@ from .schema import (
   EnumVariantConst,
   ExplicitCopyRvalue,
   FieldProj,
+  FixedArrayType,
   Lvalue,
+  MapType,
   MirSpan,
   MoveOperand,
   Operand,
+  OptionalType,
   ProtoType,
+  RefType,
+  StructDef,
   StructType,
   TypeId,
   UseRvalue,
@@ -200,6 +207,57 @@ class _MirLvalueBorrowLoweringMixin(_MirLowererHost):
       fb, expr, expected_inner_tid, mutable=mutable, span=span
     )
 
+  def _type_already_deep_copied_by_retain(
+    self, tid: TypeId, seen: set[TypeId] | None = None
+  ) -> bool:
+    """Returns True when `SpTypeDesc.retain_fn` already deep-copies *tid*.
+
+    `Map.get` and `Array.{get,first,last}` copy elements via `copy_and_retain`,
+    which invokes custom `__copy__()` hooks via `td_retain` but only shallow-
+    retains dynamic `Array`/`Map` handles and `Ref<T>`. Eliding the outer
+    `ExplicitCopyRvalue` when `retain_fn` already performs a complete deep copy
+    prevents invoking custom `__copy__()` twice on Native LLVM.
+    """
+    mir_t = self._interner.get(tid)
+    if isinstance(mir_t, (ArrayType, MapType, RefType)):
+      return False
+    if isinstance(mir_t, OptionalType):
+      return self._type_already_deep_copied_by_retain(mir_t.inner, seen)
+    if isinstance(mir_t, FixedArrayType):
+      return self._type_already_deep_copied_by_retain(mir_t.elem, seen)
+    if isinstance(mir_t, StructType):
+      td = self._type_defs[mir_t.def_id]
+      if isinstance(td.kind, StructDef):
+        if td.kind.copy_hook is not None:
+          return True
+        visited = set() if seen is None else set(seen)
+        if tid in visited:
+          return True
+        visited.add(tid)
+        return all(
+          self._type_already_deep_copied_by_retain(f.type_id, visited)
+          for f in td.kind.fields
+        )
+    return True
+
+  def _is_collection_get_already_copied(
+    self, expr: ASTNode, tid: TypeId
+  ) -> bool:
+    """Returns True when a `.get`/`.first`/`.last` view is already copied."""
+    if not (
+      isinstance(expr, CallNode) and isinstance(expr.callee, MemberAccessNode)
+    ):
+      return False
+    m_res = self._ctx.get_member(expr.callee)
+    if m_res is None:
+      return False
+    is_get_view = (m_res.is_map_method and m_res.map_method == "get") or (
+      m_res.is_array_method and m_res.array_method in ("get", "first", "last")
+    )
+    if not is_get_view:
+      return False
+    return self._type_already_deep_copied_by_retain(tid)
+
   def _lower_copy_expr(
     self, fb: _FunctionBuilder, expr: CopyNode, span: MirSpan
   ) -> tuple[Operand, TypeId]:
@@ -208,6 +266,8 @@ class _MirLvalueBorrowLoweringMixin(_MirLowererHost):
       lv, tid = resolved
     else:
       op, tid = self._lower_expr(fb, expr.expr)
+      if self._is_collection_get_already_copied(expr.expr, tid):
+        return op, tid
       src_needs_drop = self._type_needs_drop(tid)
       src_loc = fb.alloc_local(
         tid, mutable=False, needs_drop=src_needs_drop, span=span

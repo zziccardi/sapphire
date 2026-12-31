@@ -291,6 +291,48 @@ class LowererRefsTest(unittest.TestCase):
     program = lower_source(src)
     assert_valid_mir(program)
 
+  def test_copy_collection_get_elides_duplicate_copy_hook_only(self) -> None:
+    """Elides duplicate ExplicitCopy on custom-copy structs but keeps it on maps."""
+    from sapphire.mir.schema import AssignStmt, ExplicitCopyRvalue
+
+    src = """
+    struct Tracked { var val: int; }
+    impl Tracked {
+      func __copy__(): Tracked { return Tracked { val = self.val }; }
+    }
+    struct FlatPair { var nums: [int; 2]; }
+    struct WithArray { var items: [int]; }
+
+    func get_tracked(m: [String: Tracked]): Tracked? {
+      return copy m.get("a");
+    }
+    func get_flat_pair(xs: [FlatPair]): FlatPair? {
+      return copy xs.first();
+    }
+    func get_nested_map(g: [int: [int: int]]): [int: int]? {
+      return copy g.get(1);
+    }
+    func get_with_array(m: [String: WithArray]): WithArray? {
+      return copy m.get("a");
+    }
+    """
+    program = lower_source(src)
+    assert_valid_mir(program)
+
+    def _has_explicit_copy(fn_name: str) -> bool:
+      fn = next(f for f in program.functions if f.name == fn_name)
+      return any(
+        isinstance(stmt, AssignStmt)
+        and isinstance(stmt.rvalue, ExplicitCopyRvalue)
+        for bb in fn.blocks
+        for stmt in bb.statements
+      )
+
+    self.assertFalse(_has_explicit_copy("get_tracked"))
+    self.assertFalse(_has_explicit_copy("get_flat_pair"))
+    self.assertTrue(_has_explicit_copy("get_nested_map"))
+    self.assertTrue(_has_explicit_copy("get_with_array"))
+
 
 if __name__ == "__main__":
   unittest.main()

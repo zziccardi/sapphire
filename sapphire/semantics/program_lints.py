@@ -9,7 +9,10 @@ and walks declarations to detect:
   dynamic array where ``in_place = true`` avoids an allocation.
 - ``W_STRING_CONCAT_IN_LOOP``: ``s += ...`` or ``s = s + ...`` on an outer
   ``String`` inside a loop.
-- ``W_REDUNDANT_COPY``: ``copy <expr>`` on an already implicitly-copyable type.
+- ``W_REDUNDANT_COPY``: ``copy <expr>`` on an already implicitly-copyable type,
+  or ``copy (opt ?? fresh_rvalue)`` copying a freshly constructed fallback.
+- ``W_REDUNDANT_MOVE``: ``move <expr>`` on an implicitly-copyable type or on an
+  owned Tier 2 local at an implicit-move sink.
 - ``W_PREFER_OPTIONAL_CHAIN``: single-statement ``if let x ?= opt { x.m(); }``
   expressible with ``?.``.
 - ``W_UNNECESSARY_VAR``: ``var`` locals, parameters, or unwrap/loop bindings
@@ -102,6 +105,51 @@ _BUILTIN_MUTATING_METHODS = frozenset(
   }
 )
 _CONTAINER_ELEMENT_BORROW_METHODS = frozenset({"get", "first", "last"})
+
+
+def _is_fresh_owned_rvalue(checker: Any, expr: ASTNode) -> bool:
+  """Returns True when *expr* constructs a fresh owned value (not a borrow)."""
+  if isinstance(
+    expr, (StructInitializerNode, ArrayLiteralNode, MapLiteralNode)
+  ):
+    return True
+  if isinstance(expr, CallNode):
+    from sapphire.semantics.collection_checker import CollectionChecker
+
+    return not CollectionChecker.is_borrowed_collection_view(checker, expr)
+  return False
+
+
+def _collection_sink_arg_slots(checker: Any, call: CallNode) -> set[int]:
+  """Returns parameter slot indices that implicitly move owned Tier 2 locals."""
+  if not isinstance(call.callee, MemberAccessNode):
+    return set()
+  m_res = checker.context.get_member(call.callee)
+  if m_res is None:
+    return set()
+  if m_res.is_array_method:
+    if m_res.array_method == "push":
+      return {0}
+    if m_res.array_method in ("insert", "set"):
+      return {1}
+  if m_res.is_map_method and m_res.map_method in (
+    "insert",
+    "set",
+    "get_or_insert",
+  ):
+    return {0, 1}
+  return set()
+
+
+def _is_extract_call(expr: ASTNode) -> bool:
+  """Returns True for `opt.extract()` consuming optional extraction calls."""
+  return (
+    isinstance(expr, CallNode)
+    and isinstance(expr.callee, MemberAccessNode)
+    and expr.callee.member == "extract"
+    and not expr.callee.is_optional
+    and not expr.arguments
+  )
 
 
 def _root_ident_name(expr: ASTNode | None) -> str | None:
@@ -198,13 +246,15 @@ def _is_mutating_method_call(checker: Any, call: CallNode) -> bool:
 
 @dataclass(slots=True)
 class _TrackedVar:
-  """Tracks usage, mutation, and loop nesting depth of a lexical binding."""
+  """Tracks usage, mutation, and ownership metadata of a lexical binding."""
 
   name: str
   node: ASTNode
   kind: str  # "local" | "param" | "for" | "unwrap" | "module"
   is_mutable: bool
   loop_depth: int
+  fn_depth: int = 0
+  is_owned_local: bool = False
   used: bool = False
   mutated: bool = False
   # Shared group id for multi-binding `var a, b = ...;` so we only warn if
@@ -221,6 +271,7 @@ class _ProgramLintWalker:
     self.scopes: list[dict[str, _TrackedVar | None]] = []
     self.tracked: list[_TrackedVar] = []
     self._group_counter = 0
+    self._fn_depth = 0
     self._loop_depth = 0
     self._loop_id = 0
     self._in_guard_else = False
@@ -352,6 +403,7 @@ class _ProgramLintWalker:
     prev_loop = self._loop_depth
     if func_decl.type_params:
       self._in_generic = True
+    self._fn_depth += 1
     self._loop_depth = 0
     scope: dict[str, _TrackedVar | None] = {"self": None}
     for param in func_decl.parameters:
@@ -367,6 +419,8 @@ class _ProgramLintWalker:
         kind="param",
         is_mutable=track_mut,
         loop_depth=0,
+        fn_depth=self._fn_depth,
+        is_owned_local=param.is_move,
         used=True,
       )
       scope[param.name] = binding
@@ -380,6 +434,7 @@ class _ProgramLintWalker:
       self._walk_block(func_decl.body, push_scope=False)
     finally:
       self.scopes.pop()
+      self._fn_depth -= 1
       self._loop_depth = prev_loop
       self._in_generic = prev_generic
 
@@ -401,6 +456,9 @@ class _ProgramLintWalker:
       self._mark_mutated(_borrow_source_root(binding.expr))
     names = binding.let_names or [binding.let_name]
     group_id = self._next_group() if len(names) > 1 else None
+    is_owned_unwrap = isinstance(binding.expr, MoveNode) or _is_extract_call(
+      binding.expr
+    )
     for idx, name in enumerate(names):
       if name.startswith("_"):
         scope[name] = None
@@ -416,6 +474,8 @@ class _ProgramLintWalker:
         kind="unwrap",
         is_mutable=binding.is_mutable and not self._in_generic,
         loop_depth=self._loop_depth,
+        fn_depth=self._fn_depth,
+        is_owned_local=is_owned_unwrap,
         decl_group=group_id,
       )
       scope[name] = tracked
@@ -432,10 +492,10 @@ class _ProgramLintWalker:
         self._walk_expr(stmt.expr)
       case ReturnNode():
         for expr in stmt.expressions:
-          self._walk_expr(expr)
+          self._walk_expr(expr, implicit_move_sink=True)
       case YieldNode():
         for expr in stmt.expressions:
-          self._walk_expr(expr)
+          self._walk_expr(expr, implicit_move_sink=True)
       case BlockNode():
         self._walk_block(stmt)
       case IfNode():
@@ -474,6 +534,7 @@ class _ProgramLintWalker:
     scope = self.scopes[-1]
     group_id = self._next_group() if len(stmt.names) > 1 else None
     has_init = bool(stmt.exprs)
+    is_borrowed_decl = stmt in self.checker.context.borrowed_decls
     for idx, name in enumerate(stmt.names):
       if name.startswith("_"):
         scope[name] = None
@@ -489,6 +550,8 @@ class _ProgramLintWalker:
         kind="local",
         is_mutable=track_mut,
         loop_depth=self._loop_depth,
+        fn_depth=self._fn_depth,
+        is_owned_local=not is_borrowed_decl,
         decl_group=group_id,
       )
       scope[name] = tracked
@@ -502,7 +565,7 @@ class _ProgramLintWalker:
       if node.op != "=":
         self._mark_used(_root_ident_name(tgt))
     for expr in node.exprs:
-      self._walk_expr(expr)
+      self._walk_expr(expr, implicit_move_sink=True)
 
     if len(node.targets) == 1 and len(node.exprs) == 1:
       target = node.targets[0]
@@ -725,12 +788,17 @@ class _ProgramLintWalker:
 
     self._enter_loop(_run_body)
 
-  def _walk_expr(self, expr: ASTNode | None) -> None:
+  def _walk_expr(
+    self, expr: ASTNode | None, *, implicit_move_sink: bool = False
+  ) -> None:
     if expr is None:
       return
     match expr:
-      case IdentifierNode() | MoveNode():
+      case IdentifierNode():
         self._mark_used(expr.name)
+      case MoveNode():
+        self._mark_used(expr.name)
+        self._check_redundant_move(expr, implicit_move_sink=implicit_move_sink)
       case CopyNode():
         self._check_redundant_copy(expr)
         self._walk_expr(expr.expr)
@@ -744,32 +812,35 @@ class _ProgramLintWalker:
         self._walk_expr(expr.array)
         self._walk_expr(expr.index)
       case BinaryOpNode():
-        self._walk_expr(expr.left)
-        self._walk_expr(expr.right)
+        propagate = implicit_move_sink and expr.op == "??"
+        self._walk_expr(expr.left, implicit_move_sink=propagate)
+        self._walk_expr(expr.right, implicit_move_sink=propagate)
       case TernaryExprNode():
         self._walk_expr(expr.condition)
-        self._walk_expr(expr.true_expr)
-        self._walk_expr(expr.false_expr)
+        self._walk_expr(expr.true_expr, implicit_move_sink=implicit_move_sink)
+        self._walk_expr(expr.false_expr, implicit_move_sink=implicit_move_sink)
       case InterpolatedStringNode():
         for part in expr.parts:
           self._walk_expr(part)
       case ArrayLiteralNode():
         for elem in expr.elements:
-          self._walk_expr(elem)
+          self._walk_expr(elem, implicit_move_sink=True)
       case MapLiteralNode():
         for entry in expr.entries:
-          self._walk_expr(entry.key)
-          self._walk_expr(entry.value)
+          self._walk_expr(entry.key, implicit_move_sink=True)
+          self._walk_expr(entry.value, implicit_move_sink=True)
       case (
         StructInitializerNode() | CloneNode() | LambdaNode() | MatchExprNode()
       ):
-        self._walk_scoped_expr(expr)
+        self._walk_scoped_expr(expr, implicit_move_sink=implicit_move_sink)
 
-  def _walk_scoped_expr(self, expr: ASTNode) -> None:
+  def _walk_scoped_expr(
+    self, expr: ASTNode, *, implicit_move_sink: bool = False
+  ) -> None:
     match expr:
       case StructInitializerNode():
         for field_arg in expr.fields:
-          self._walk_expr(field_arg.expr)
+          self._walk_expr(field_arg.expr, implicit_move_sink=True)
         if expr.arena_expr is not None:
           self._mark_mutated(_root_ident_name(expr.arena_expr))
           self._walk_expr(expr.arena_expr)
@@ -787,15 +858,17 @@ class _ProgramLintWalker:
             self.scopes.pop()
       case LambdaNode():
         prev_loop = self._loop_depth
+        self._fn_depth += 1
         self._loop_depth = 0
         self.scopes.append({p.name: None for p in expr.parameters})
         try:
           if isinstance(expr.body, BlockNode):
             self._walk_block(expr.body, push_scope=False)
           else:
-            self._walk_expr(expr.body)
+            self._walk_expr(expr.body, implicit_move_sink=True)
         finally:
           self.scopes.pop()
+          self._fn_depth -= 1
           self._loop_depth = prev_loop
       case MatchExprNode():
         self._walk_expr(expr.subject)
@@ -805,7 +878,7 @@ class _ProgramLintWalker:
           if isinstance(case.body, BlockNode):
             self._walk_block(case.body)
           else:
-            self._walk_expr(case.body)
+            self._walk_expr(case.body, implicit_move_sink=implicit_move_sink)
 
   def _walk_call(self, call: CallNode) -> None:
     self._walk_expr(call.callee)
@@ -823,8 +896,22 @@ class _ProgramLintWalker:
         if 0 <= slot < len(resolved):
           self._mark_mutated(_root_ident_name(resolved[slot]))
 
+    sink_slots = _collection_sink_arg_slots(self.checker, call)
+    sink_arg_ids: set[int] = set()
+    if sink_slots:
+      resolved_args = (
+        call_res.resolved_arguments
+        if call_res is not None and call_res.resolved_arguments is not None
+        else [a.expr for a in call.arguments]
+      )
+      for slot in sink_slots:
+        if 0 <= slot < len(resolved_args):
+          sink_arg_ids.add(id(resolved_args[slot]))
+
     for arg in call.arguments:
-      self._walk_expr(arg.expr)
+      self._walk_expr(
+        arg.expr, implicit_move_sink=id(arg.expr) in sink_arg_ids
+      )
 
   def _check_redundant_copy(self, node: CopyNode) -> None:
     if self._in_generic:
@@ -841,6 +928,62 @@ class _ProgramLintWalker:
         code=str(WarningCode.W_REDUNDANT_COPY),
         hint="Remove 'copy'; this value already copies implicitly by value.",
       )
+      return
+    if (
+      isinstance(node.expr, BinaryOpNode)
+      and node.expr.op == "??"
+      and _is_fresh_owned_rvalue(self.checker, node.expr.right)
+    ):
+      self.checker.warning(
+        "Wrapping '??' in 'copy (...)' unnecessarily copies the fallback "
+        "value when the optional is 'none'.",
+        node=node,
+        code=str(WarningCode.W_REDUNDANT_COPY),
+        hint=(
+          "Apply 'copy' only to the left operand: '(copy <lhs>) ?? <rhs>'."
+        ),
+      )
+
+  def _check_redundant_move(
+    self, node: MoveNode, *, implicit_move_sink: bool
+  ) -> None:
+    if self._in_generic:
+      return
+    move_t = self.checker.node_types.get(node)
+    if move_t is None or isinstance(
+      move_t, (ErrorType, GenericTypeParameter, InferredType)
+    ):
+      return
+    if move_t.is_implicitly_copyable_type(self.checker.symbol_table):
+      self.checker.warning(
+        f"Redundant 'move' on implicitly-copyable type '{move_t}'.",
+        node=node,
+        code=str(WarningCode.W_REDUNDANT_MOVE),
+        hint=(
+          f"Remove 'move'; '{node.name}' already copies implicitly by value."
+        ),
+      )
+      return
+    if not implicit_move_sink:
+      return
+    if move_t.is_move_only_type(
+      self.checker.symbol_table
+    ) or move_t.is_shared_ref_lvalue_type():
+      return
+    binding = self._lookup(node.name)
+    if (
+      binding is None
+      or not binding.is_owned_local
+      or binding.fn_depth != self._fn_depth
+      or binding.loop_depth != self._loop_depth
+    ):
+      return
+    self.checker.warning(
+      f"Redundant 'move' on owned local '{node.name}' of type '{move_t}'.",
+      node=node,
+      code=str(WarningCode.W_REDUNDANT_MOVE),
+      hint=f"Remove 'move'; owned local '{node.name}' moves implicitly here.",
+    )
 
   def _emit_unnecessary_var_warnings(self) -> None:
     mutated_groups: set[int] = {
