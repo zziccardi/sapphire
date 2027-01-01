@@ -52,6 +52,8 @@ rendered docs and try code in the browser at
 
 * [compiler.md](compiler.md) — Compiler pipeline architecture (ANTLR4, AST,
   semantic passes, transpilers, and LSP).
+* [luajit.md](luajit.md) — LuaJIT 2.1 primer, Sapphire Lua lowering and
+  optimization strategies, worked IR examples, and profiling workflow.
 * [native_compiler.md](native_compiler.md) — Staged Python-to-Rust native
   compiler strategy, five-layer LLVM verification pyramid, and trade-offs.
 * [mir_design.md](mir_design.md) — Sapphire Mid-level Intermediate

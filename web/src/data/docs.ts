@@ -97,6 +97,14 @@ export const DOC_PAGES: DocPageMeta[] = [
       'ANTLR4 parser, AST, semantic passes, Python and Lua transpilers, MIR lowering, and LSP.',
   },
   {
+    slug: 'luajit',
+    file: 'luajit.md',
+    title: 'LuaJIT internals and lowering',
+    group: 'Compiler & contributing',
+    summary:
+      'How LuaJIT 2.1 executes and compiles traces, Sapphire Lua lowering strategies, worked IR examples, and profiling commands.',
+  },
+  {
     slug: 'native-compiler',
     file: 'native_compiler.md',
     title: 'Native compiler and verification',
