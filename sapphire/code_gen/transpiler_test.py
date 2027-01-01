@@ -647,6 +647,119 @@ class TranspilerHygieneTest(unittest.TestCase):
       self.assertIsInstance(inst2, _TestModeTarget)
       self.assertTrue(inst2.test_mode)
 
+  def test_sequential_multifile_cross_module_generics_python_and_lua(
+    self,
+  ) -> None:
+    """Verifies sequential transpile_file runs keep cross-module generics intact.
+
+    Reproduces a multi-file test runner executing consecutive entrypoints in
+    one process without clearing `ImportLoaderMixin` caches, across both Python
+    and Lua targets.
+    """
+    import shutil
+    import subprocess
+    import sys
+
+    from sapphire.semantics.import_loader import ImportLoaderMixin
+
+    ImportLoaderMixin.clear_cache()
+    with tempfile.TemporaryDirectory() as tmp:
+      with open(os.path.join(tmp, "gen_lib.sp"), "w", encoding="utf-8") as fh:
+        fh.write(
+          "export { put }\n"
+          "func put<T>(k: int, v: T, var m: [int: T]) {\n"
+          "  m[k] = copy v;\n"
+          "}\n"
+        )
+      with open(os.path.join(tmp, "wrap_int.sp"), "w", encoding="utf-8") as fh:
+        fh.write(
+          "import gen_lib;\n"
+          "export { put_int }\n"
+          "func put_int(var m: [int: int]): int {\n"
+          "  gen_lib.put(1, 42, m);\n"
+          "  return m.get(1) ?? 0;\n"
+          "}\n"
+        )
+      with open(os.path.join(tmp, "wrap_str.sp"), "w", encoding="utf-8") as fh:
+        fh.write(
+          "import gen_lib;\n"
+          "export { put_str }\n"
+          "func put_str(var m: [int: String]): String {\n"
+          '  gen_lib.put(1, "ok", m);\n'
+          '  return m.get(1) ?? "";\n'
+          "}\n"
+        )
+
+      t1_sp = os.path.join(tmp, "entry1.sp")
+      with open(t1_sp, "w", encoding="utf-8") as fh:
+        fh.write(
+          "import wrap_int;\n"
+          "func main() {\n"
+          "  var m: [int: int] = {};\n"
+          '  print(f"{wrap_int.put_int(m)}");\n'
+          "}\n"
+        )
+      t2_sp = os.path.join(tmp, "entry2.sp")
+      with open(t2_sp, "w", encoding="utf-8") as fh:
+        fh.write(
+          "import gen_lib;\n"
+          "import wrap_int;\n"
+          "import wrap_str;\n"
+          "func main() {\n"
+          "  var mi: [int: int] = {};\n"
+          "  var ms: [int: String] = {};\n"
+          '  print(f"{wrap_int.put_int(mi)}:{wrap_str.put_str(ms)}");\n'
+          "}\n"
+        )
+
+      # Run entry1 -> entry2 consecutively on Python without clearing caches.
+      py_out1 = os.path.join(tmp, "py_out1", "entry1.py")
+      py_out2 = os.path.join(tmp, "py_out2", "entry2.py")
+      os.makedirs(os.path.dirname(py_out1), exist_ok=True)
+      os.makedirs(os.path.dirname(py_out2), exist_ok=True)
+      transpile_file(
+        t1_sp, output_file=py_out1, target="python", quiet=True,
+        raise_on_error=True,
+      )
+      transpile_file(
+        t2_sp, output_file=py_out2, target="python", quiet=True,
+        raise_on_error=True,
+      )
+      res_py = subprocess.run(
+        [sys.executable, py_out2], capture_output=True, text=True, check=False
+      )
+      self.assertEqual(res_py.returncode, 0, res_py.stderr)
+      self.assertEqual(res_py.stdout.strip(), "42:ok")
+
+      # Run entry1 -> entry2 consecutively on Lua without clearing caches.
+      lua_bin = shutil.which("luajit") or shutil.which("lua5.1") or shutil.which("lua")
+      if lua_bin is not None:
+        lua_out1 = os.path.join(tmp, "lua_out1", "entry1.lua")
+        lua_out2 = os.path.join(tmp, "lua_out2", "entry2.lua")
+        os.makedirs(os.path.dirname(lua_out1), exist_ok=True)
+        os.makedirs(os.path.dirname(lua_out2), exist_ok=True)
+        transpile_file(
+          t1_sp, output_file=lua_out1, target="lua", quiet=True,
+          raise_on_error=True,
+        )
+        transpile_file(
+          t2_sp, output_file=lua_out2, target="lua", quiet=True,
+          raise_on_error=True,
+        )
+        env = dict(os.environ)
+        env["LUA_PATH"] = f"{os.path.dirname(lua_out2)}/?.lua;;"
+        res_lua = subprocess.run(
+          [lua_bin, lua_out2],
+          capture_output=True,
+          text=True,
+          env=env,
+          check=False,
+        )
+        self.assertEqual(res_lua.returncode, 0, res_lua.stderr)
+        self.assertEqual(res_lua.stdout.strip(), "42:ok")
+
+    ImportLoaderMixin.clear_cache()
+
 
 if __name__ == "__main__":
   unittest.main()

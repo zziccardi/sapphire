@@ -1700,6 +1700,177 @@ class TestTypeCheckerModules(TypeCheckerTestBase, unittest.TestCase):
       )
       ImportLoaderMixin.clear_cache()
 
+  def test_transitive_generic_deps_bypass_session_cache_across_runs(
+    self,
+  ) -> None:
+    """Verifies callers of generic modules never leak or drop monomorphizations.
+
+    Covers:
+    1. Importing generic leaf `a` before intermediate caller `b` on a second
+       run still monomorphizes `b`'s call onto `a`'s live session.
+    2. Sibling callers `b` (`int`) and `c` (`String`) do not overwrite each
+       other's monomorphizations in `_session_cache`.
+    3. Diamond imports hitting per-compilation `checked_results` still
+       propagate `has_generic_dep` so `b2` cannot pollute `_module_cache`.
+    4. Open-buffer `source_overrides` uphold the same invariant.
+    5. Non-generic sibling `d` remains cached in `_module_cache`/`_session_cache`
+       and `_parsed_ast_cache` avoids re-parsing `a`/`b`.
+    """
+    import os
+    import tempfile
+    from pathlib import Path
+    from unittest.mock import patch
+
+    from sapphire.parser.ast_builder import ASTBuilder
+    from sapphire.parser.parse_utils import parse_source
+    from sapphire.semantics.import_loader import ImportLoaderMixin
+    from sapphire.semantics.type_checker import TypeChecker
+
+    ImportLoaderMixin.clear_cache()
+    with tempfile.TemporaryDirectory() as tmp:
+      a_path = str(Path(os.path.join(tmp, "gen_a.sp")).resolve())
+      d_path = str(Path(os.path.join(tmp, "plain_d.sp")).resolve())
+      b_path = str(Path(os.path.join(tmp, "caller_b.sp")).resolve())
+      c_path = str(Path(os.path.join(tmp, "caller_c.sp")).resolve())
+      b2_path = str(Path(os.path.join(tmp, "caller_b2.sp")).resolve())
+
+      with open(a_path, "w", encoding="utf-8") as fh:
+        fh.write(
+          "export { put }\n"
+          "func put<T>(k: int, v: T, var m: [int: T]) {\n"
+          "  m[k] = copy v;\n"
+          "}\n"
+        )
+      with open(d_path, "w", encoding="utf-8") as fh:
+        fh.write("export { BASE }\nlet BASE: int = 10;\n")
+      b_src = (
+        "import gen_a;\n"
+        "import plain_d;\n"
+        "export { store_int }\n"
+        "func store_int(var m: [int: int]): int {\n"
+        "  gen_a.put(1, plain_d.BASE, m);\n"
+        "  return m.get(1) ?? 0;\n"
+        "}\n"
+      )
+      with open(b_path, "w", encoding="utf-8") as fh:
+        fh.write(b_src)
+      with open(c_path, "w", encoding="utf-8") as fh:
+        fh.write(
+          "import gen_a;\n"
+          "export { store_str }\n"
+          "func store_str(var m: [int: String]): String {\n"
+          '  gen_a.put(1, "ok", m);\n'
+          '  return m.get(1) ?? "";\n'
+          "}\n"
+        )
+      with open(b2_path, "w", encoding="utf-8") as fh:
+        fh.write(
+          "import gen_a;\n"
+          "export { store_bool }\n"
+          "func store_bool(var m: [int: bool]): bool {\n"
+          "  gen_a.put(1, true, m);\n"
+          "  return m.get(1) ?? false;\n"
+          "}\n"
+        )
+
+      def _mono_names(checker: TypeChecker) -> set[str]:
+        a_ast = checker._imported_module_sessions[a_path][0]
+        return {
+          getattr(decl, "name", "")
+          for decl in a_ast.declarations
+          if getattr(decl, "is_monomorphized", False)
+        }
+
+      t1_path = os.path.join(tmp, "t1.sp")
+      t1_src = (
+        "import caller_b;\n"
+        "func main(): int {\n"
+        "  var m: [int: int] = {};\n"
+        "  return caller_b.store_int(m);\n"
+        "}\n"
+      )
+      t2_path = os.path.join(tmp, "t2.sp")
+      t2_src = (
+        "import gen_a;\n"
+        "import caller_b;\n"
+        "func main(): int {\n"
+        "  var m: [int: int] = {};\n"
+        "  gen_a.put(2, 99, m);\n"
+        "  return caller_b.store_int(m);\n"
+        "}\n"
+      )
+      t3_path = os.path.join(tmp, "t3.sp")
+      t3_src = (
+        "import caller_c;\n"
+        "func main(): String {\n"
+        "  var m: [int: String] = {};\n"
+        "  return caller_c.store_str(m);\n"
+        "}\n"
+      )
+      t4_path = os.path.join(tmp, "t4.sp")
+      t4_src = (
+        "import caller_b;\n"
+        "import caller_c;\n"
+        "import caller_b2;\n"
+        "func main(): int {\n"
+        "  var mi: [int: int] = {};\n"
+        "  var ms: [int: String] = {};\n"
+        "  var mb: [int: bool] = {};\n"
+        "  let _ = caller_c.store_str(ms);\n"
+        "  let _ = caller_b2.store_bool(mb);\n"
+        "  return caller_b.store_int(mi);\n"
+        "}\n"
+      )
+
+      with patch(
+        "sapphire.semantics.import_loader.parse_source",
+        side_effect=parse_source,
+      ) as mock_parse:
+        # Run 1: check `caller_b`; `plain_d` is cached, `gen_a`/`caller_b` are not.
+        c1 = self._check(t1_src, source_file_path=t1_path)
+        self.assertIn("put__int", _mono_names(c1))
+        self.assertNotIn(a_path, ImportLoaderMixin._module_cache)
+        self.assertNotIn(a_path, ImportLoaderMixin._session_cache)
+        self.assertNotIn(b_path, ImportLoaderMixin._module_cache)
+        self.assertNotIn(b_path, ImportLoaderMixin._session_cache)
+        self.assertIn(d_path, ImportLoaderMixin._module_cache)
+        self.assertIn(d_path, ImportLoaderMixin._session_cache)
+        parse_count_after_t1 = mock_parse.call_count
+
+        # Run 2: import `gen_a` before `caller_b`; `put__int` must still be
+        # monomorphized onto `c2`'s fresh `gen_a` session without re-parsing.
+        c2 = self._check(t2_src, source_file_path=t2_path)
+        self.assertIn("put__int", _mono_names(c2))
+        self.assertEqual(mock_parse.call_count, parse_count_after_t1)
+
+        # Run 3 & 4: sibling `caller_c` and diamond `caller_b` + `caller_c` +
+        # `caller_b2` must preserve all monomorphizations without cache leaks.
+        c3 = self._check(t3_src, source_file_path=t3_path)
+        self.assertIn("put__String", _mono_names(c3))
+        self.assertNotIn(c_path, ImportLoaderMixin._module_cache)
+        self.assertNotIn(a_path, ImportLoaderMixin._session_cache)
+
+        c4 = self._check(t4_src, source_file_path=t4_path)
+        self.assertTrue(
+          {"put__int", "put__String", "put__bool"}.issubset(_mono_names(c4))
+        )
+        self.assertNotIn(b2_path, ImportLoaderMixin._module_cache)
+        self.assertNotIn(b2_path, ImportLoaderMixin._session_cache)
+
+      # Open-buffer overrides must also avoid caching generic dependents.
+      override_ast = ASTBuilder().visit(parse_source(t1_src).tree)
+      override_tc = TypeChecker(
+        source_file_path=t1_path,
+        source_content=t1_src,
+        source_overrides={b_path: b_src},
+      )
+      override_tc.check(override_ast)
+      self.assertNotIn(b_path, ImportLoaderMixin._override_module_cache)
+      self.assertNotIn(a_path, ImportLoaderMixin._override_session_cache)
+      self.assertNotIn(b_path, ImportLoaderMixin._override_session_cache)
+
+      ImportLoaderMixin.clear_cache()
+
 
 if __name__ == "__main__":
   unittest.main()

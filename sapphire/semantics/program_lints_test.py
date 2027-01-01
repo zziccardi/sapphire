@@ -608,6 +608,69 @@ class PerformanceAndIdiomLintsTest(unittest.TestCase):
     self.assertNotIn(WarningCode.W_STRING_CONCAT_IN_LOOP, [w[0] for w in warns])
     self.assertNotIn(WarningCode.W_PREFER_OPTIONAL_CHAIN, [w[0] for w in warns])
 
+  def test_extract_and_in_place_mutations_do_not_warn_unnecessary_var(
+    self,
+  ) -> None:
+    src = """
+    struct Holder { var item: int?; }
+
+    func take_field(var holder: Holder): int? {
+      return holder.item.extract();
+    }
+
+    func gen(): Coroutine<int> {
+      yield 1;
+    }
+
+    func check_extract_and_collection_in_place(
+      flag: bool,
+      var opt_param: int?,
+      var read_only_opt: int?
+    ): int {
+      var local_opt: int? = 10;
+      let a = local_opt.extract() ?? 0;
+
+      var slots: [int?] = [1, 2];
+      let b = slots[0].extract() ?? 0;
+
+      let c = opt_param.extract() ?? 0;
+
+      var pos_rev = [3, 1, 2];
+      let _ = pos_rev.reverse(true);
+
+      var dyn_sort = [3, 1, 2];
+      let _ = dyn_sort.sort(in_place = flag);
+
+      var co = gen();
+      let e = co.step() ?? 0;
+
+      var holder = Holder { item = 7 };
+      let d = take_field(holder) ?? 0;
+
+      return a + b + c + d + e + (read_only_opt ?? 0) + pos_rev[0] + dyn_sort[0];
+    }
+    """
+    warns = _check_warnings(src)
+    unnec_msgs = [
+      w[1] for w in warns if w[0] == WarningCode.W_UNNECESSARY_VAR
+    ]
+    self.assertTrue(
+      any("read_only_opt" in m for m in unnec_msgs), unnec_msgs
+    )
+    for mutated_binding in (
+      "'var holder'",
+      "'var opt_param'",
+      "'var local_opt'",
+      "'var slots'",
+      "'var pos_rev'",
+      "'var dyn_sort'",
+      "'var co'",
+    ):
+      self.assertFalse(
+        any(mutated_binding in m for m in unnec_msgs),
+        f"Unexpected W_UNNECESSARY_VAR for {mutated_binding}: {unnec_msgs}",
+      )
+
 
 if __name__ == "__main__":
   unittest.main()
