@@ -97,7 +97,9 @@ class BaseTranspilerLoweringMixin(
   """Backend-agnostic lowering analyses mixed into `BaseTranspiler`."""
 
   _hoisted_lambdas: list[tuple[str, str]]
+  _hoistable_const_literals: set[int]
   _in_function_depth: int
+  _emitting_assign_lhs: bool
   _unboxed_var_params_by_decl: dict[int, set[str]]
   _local_unboxed_func_slots: dict[str, set[int]]
   _method_unboxed_slots_cache: dict[int, set[int]]
@@ -115,7 +117,9 @@ class BaseTranspilerLoweringMixin(
   def _init_lowering_state(self) -> None:
     """Initializes or resets per-module lowering analysis caches."""
     self._hoisted_lambdas = []
+    self._hoistable_const_literals = set()
     self._in_function_depth = 0
+    self._emitting_assign_lhs = False
     self._unboxed_var_params_by_decl = {}
     self._local_unboxed_func_slots = {}
     self._method_unboxed_slots_cache = {}
@@ -740,3 +744,140 @@ class BaseTranspilerLoweringMixin(
       default_expr=default_expr,
       value_type=val_t,
     )
+
+  # ==========================================
+  # Definite-Assignment Analysis for `__init__`
+  # ==========================================
+
+  @staticmethod
+  def _scan_self_reads(node: Any) -> tuple[bool, set[str]]:
+    """Scans *node* for reads of `self.<field>` or bare `self`."""
+    reads_whole_self = False
+    read_fields: set[str] = set()
+
+    def _walk(cur: Any) -> None:
+      nonlocal reads_whole_self
+      if cur is None or reads_whole_self:
+        return
+      if isinstance(cur, MemberAccessNode):
+        if isinstance(cur.receiver, IdentifierNode) and (
+          cur.receiver.name == "self"
+        ):
+          read_fields.add(cur.member)
+          return
+        _walk(cur.receiver)
+        return
+      if isinstance(cur, IdentifierNode):
+        if cur.name == "self":
+          reads_whole_self = True
+        return
+      if isinstance(cur, list):
+        for item in cur:
+          _walk(item)
+        return
+      if isinstance(cur, ASTNode):
+        for k, v in cur.iter_fields():
+          if k.startswith("_"):
+            continue
+          if isinstance(v, (ASTNode, list)):
+            _walk(v)
+
+    _walk(node)
+    return reads_whole_self, read_fields
+
+  @staticmethod
+  def _is_pure_field_default(expr: Any) -> bool:
+    """Returns True if a struct field default expression has no side effects."""
+    from sapphire.parser.ast import (
+      ArrayLiteralNode,
+      LiteralNode,
+      MapLiteralNode,
+      StructInitializerNode,
+      UnaryOpNode,
+    )
+
+    if expr is None:
+      return True
+    if isinstance(expr, LiteralNode):
+      return True
+    if isinstance(expr, UnaryOpNode):
+      return BaseTranspilerLoweringMixin._is_pure_field_default(expr.expr)
+    if isinstance(expr, ArrayLiteralNode):
+      return all(
+        BaseTranspilerLoweringMixin._is_pure_field_default(e)
+        for e in expr.elements
+      )
+    if isinstance(expr, MapLiteralNode):
+      return all(
+        BaseTranspilerLoweringMixin._is_pure_field_default(entry.key)
+        and BaseTranspilerLoweringMixin._is_pure_field_default(entry.value)
+        for entry in expr.entries
+      )
+    if isinstance(expr, StructInitializerNode) and not expr.arena_expr:
+      return all(
+        BaseTranspilerLoweringMixin._is_pure_field_default(f.expr)
+        for f in expr.fields
+      )
+    return False
+
+  @classmethod
+  def collect_definitely_assigned_init_fields(
+    cls, init_func: FuncDeclNode, own_field_names: set[str]
+  ) -> set[str]:
+    """Returns own field names unconditionally overwritten in `__init__`
+    before any read of that field or method call on `self`.
+
+    Used by `Struct._new` to skip allocating throwaway default values (such as
+    `{}`/`[]` collection tables) that `__init__` immediately replaces.
+    """
+    from sapphire.parser.ast import (
+      AssignmentNode,
+      BlockNode,
+      ExprStmtNode,
+      VarDeclNode,
+    )
+
+    if not own_field_names or not isinstance(init_func.body, BlockNode):
+      return set()
+    assigned: set[str] = set()
+    blocked: set[str] = set()
+    for stmt in init_func.body.statements:
+      if isinstance(stmt, AssignmentNode) and stmt.op == "=":
+        whole, rfields = cls._scan_self_reads(stmt.exprs)
+        if whole:
+          break
+        blocked.update(rfields)
+        saw_whole_in_target = False
+        for target in stmt.targets:
+          if (
+            isinstance(target, MemberAccessNode)
+            and isinstance(target.receiver, IdentifierNode)
+            and target.receiver.name == "self"
+          ):
+            if (
+              target.member in own_field_names
+              and target.member not in blocked
+            ):
+              assigned.add(target.member)
+          else:
+            t_whole, t_fields = cls._scan_self_reads(target)
+            if t_whole:
+              saw_whole_in_target = True
+              break
+            blocked.update(t_fields)
+        if saw_whole_in_target:
+          break
+      elif isinstance(stmt, VarDeclNode):
+        whole, rfields = cls._scan_self_reads(stmt.exprs)
+        if whole:
+          break
+        blocked.update(rfields)
+      elif isinstance(stmt, ExprStmtNode):
+        # Allow pure precondition statements (e.g., `assert(n > 0)`) that do
+        # not touch `self`; stop on any method call or read through `self`.
+        whole, rfields = cls._scan_self_reads(stmt.expr)
+        if whole or rfields:
+          break
+      else:
+        break
+    return assigned

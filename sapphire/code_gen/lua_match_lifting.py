@@ -267,14 +267,31 @@ class LuaMatchLiftingMixin(_LuaTranspilerBase):
         else:
           from sapphire.code_gen.intrinsics import IntrinsicRegistry
 
-          if not (
-            IntrinsicRegistry.has_handler("lua", self, node)
-            and self._lift_reordered_named_call_args(node, hoist_receiver=False)
+          # Lift reordered named-argument optional calls into straight-line
+          # temporaries so `visit_CallNode` never emits a LuaJIT-hostile IIFE.
+          c_res = self.get_call_resolution(node)
+          if (
+            not IntrinsicRegistry.has_handler("lua", self, node)
+            and c_res is not None
+            and c_res.requires_eval_order_temps
+            and c_res.resolved_arguments is not None
           ):
-            self._lift_sequence_ltr([arg.expr for arg in node.arguments])
-          self.newline()
-          self.emit(f"{res_var} = ")
-          self.visit(node)
+            self._emit_lifted_eval_order_call(node, c_res)
+            eo_res = self._lifted_short_circuits.pop(id(node), None)
+            if eo_res is not None:
+              self.newline()
+              self.emit(f"{res_var} = {eo_res}")
+          else:
+            if not (
+              IntrinsicRegistry.has_handler("lua", self, node)
+              and self._lift_reordered_named_call_args(
+                node, hoist_receiver=False
+              )
+            ):
+              self._lift_sequence_ltr([arg.expr for arg in node.arguments])
+            self.newline()
+            self.emit(f"{res_var} = ")
+            self.visit(node)
         self._drain_pending_null_vars("nil")
     finally:
       self._branch_depth -= 1
@@ -285,6 +302,11 @@ class LuaMatchLiftingMixin(_LuaTranspilerBase):
 
   def _lift_optional_member_expr(self, node: MemberAccessNode) -> None:
     """Lifts optional-chained `recv?.field` into a nil-guarded Lua local."""
+    from sapphire.code_gen.lua_lowering_helpers import (
+      classify_smart_ref_unwrap,
+      smart_ref_unwrap_prefix,
+    )
+
     self._lift_match_expressions(node.receiver)
     recv_tmp = self._next_temp_name("_opt_r")
     res_var = self._next_temp_name("_opt_res")
@@ -293,6 +315,16 @@ class LuaMatchLiftingMixin(_LuaTranspilerBase):
       m_res.target_name
       if m_res is not None and m_res.target_name
       else self._mangle_name(node.member)
+    )
+    smart_ref_kind = (
+      None
+      if self._is_runtime_method_call(node)
+      else classify_smart_ref_unwrap(self.get_inferred_type(node.receiver))
+    )
+    recv_expr = (
+      f"{smart_ref_unwrap_prefix(smart_ref_kind)}{recv_tmp})"
+      if smart_ref_kind is not None
+      else recv_tmp
     )
     self.newline()
     self.emit(f"local {recv_tmp} = ")
@@ -303,7 +335,7 @@ class LuaMatchLiftingMixin(_LuaTranspilerBase):
     self.emit(f"if {recv_tmp} ~= nil then")
     self.indent()
     self.newline()
-    self.emit(f"{res_var} = {recv_tmp}.{member_name}")
+    self.emit(f"{res_var} = {recv_expr}.{member_name}")
     self.dedent()
     self.newline()
     self.emit("end")

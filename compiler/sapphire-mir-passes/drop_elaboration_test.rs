@@ -530,3 +530,120 @@ fn init_globals_skips_first_write_drop_and_defers_self_copy_drop() {
         "self-copy must evaluate before dropping dest"
     );
 }
+
+fn push_plain_struct(program: &mut MirProgram, name: &str, fields: Vec<FieldDef>) -> u32 {
+    let def_id = u32::try_from(program.type_defs.len()).unwrap();
+    program.type_defs.push(MirTypeDef {
+        id: def_id,
+        name: name.to_string(),
+        kind: TypeDefKind::Struct {
+            fields,
+            destructor: None,
+            copy_hook: None,
+            has_diamond_destructor: false,
+            parent_destructors: Vec::new(),
+            traits: Vec::new(),
+        },
+    });
+    let tid = u32::try_from(program.types.len()).unwrap();
+    program.types.push(MirType::Struct { def_id });
+    tid
+}
+
+fn make_bucket_init_program() -> MirProgram {
+    let (mut program, res_tid, _bool_tid, int_tid, _bv) = base_res_program();
+    let arr_tid = u32::try_from(program.types.len()).unwrap();
+    program.types.push(MirType::Array { elem: int_tid });
+    let fixed_res_tid = u32::try_from(program.types.len()).unwrap();
+    program.types.push(MirType::FixedArray {
+        elem: res_tid,
+        length: 1,
+    });
+    let wrap_tid = push_plain_struct(
+        &mut program,
+        "Wrap",
+        vec![FieldDef {
+            name: "inner".to_string(),
+            type_id: fixed_res_tid,
+            mutable: true,
+        }],
+    );
+    let bucket_tid = push_plain_struct(
+        &mut program,
+        "Bucket",
+        vec![
+            FieldDef {
+                name: "items".to_string(),
+                type_id: arr_tid,
+                mutable: true,
+            },
+            FieldDef {
+                name: "wrap".to_string(),
+                type_id: wrap_tid,
+                mutable: true,
+            },
+        ],
+    );
+    let borrow_bucket_tid = u32::try_from(program.types.len()).unwrap();
+    program.types.push(MirType::Borrow {
+        inner: bucket_tid,
+        mutable: true,
+    });
+    let assign_self_field = |field_idx: u32, src_local: u32| Statement::Assign {
+        lvalue: Lvalue {
+            local: 1,
+            projections: vec![Projection::Deref, Projection::Field { index: field_idx }],
+            global_id: None,
+        },
+        rvalue: Rvalue::Use {
+            operand: Operand::Move {
+                lvalue: Lvalue::local(src_local),
+            },
+        },
+        span: MirSpan::empty(),
+    };
+    program.functions.push(MirFunction {
+        id: 1,
+        name: "Bucket.__init__".to_string(),
+        kind: FuncKind::Normal,
+        params: vec![1, 2, 3],
+        return_type: 2,
+        locals: vec![
+            LocalDecl::temp(0, 2),
+            LocalDecl::named(1, "self", borrow_bucket_tid, false),
+            LocalDecl {
+                needs_drop: true,
+                ..LocalDecl::named(2, "new_items", arr_tid, false)
+            },
+            LocalDecl {
+                needs_drop: true,
+                ..LocalDecl::named(3, "new_wrap", wrap_tid, false)
+            },
+        ],
+        blocks: vec![BasicBlock {
+            id: 0,
+            statements: vec![assign_self_field(0, 2), assign_self_field(1, 3)],
+            terminator: Terminator::Return,
+        }],
+        span: MirSpan::empty(),
+    });
+    program
+}
+
+#[test]
+fn init_drops_runtime_handle_fields_before_overwrite_but_skips_nested_dtor_fields() {
+    let mut program = make_bucket_init_program();
+
+    DropElaborationPass.run(&mut program).unwrap();
+    assert_valid_mir(&program, VerifyOptions::default()).unwrap();
+
+    let text = print_mir(&program);
+    assert!(
+        text.contains("drop *_1.items;"),
+        "runtime handle field must drop eager default before __init__ overwrite"
+    );
+    assert!(
+        !text.contains("drop *_1.wrap;"),
+        "field with transitive custom __del__ must not drop uninitialized storage"
+    );
+}

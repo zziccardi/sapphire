@@ -150,6 +150,39 @@ impl TypeLookup<'_> {
             _ => false,
         }
     }
+
+    /// Returns `true` when `type_id` runs a user-defined `__del__` hook (on
+    /// itself or transitively inside an inline struct or fixed-array field).
+    pub(super) fn type_has_custom_destructor(&self, type_id: TypeId) -> bool {
+        let mut visiting = HashSet::new();
+        self.has_custom_dtor_inner(type_id, &mut visiting)
+    }
+
+    fn has_custom_dtor_inner(&self, type_id: TypeId, visiting: &mut HashSet<TypeId>) -> bool {
+        visiting.insert(type_id)
+            && match self.types.get(type_id as usize) {
+                Some(MirType::FixedArray { elem, .. }) => {
+                    self.has_custom_dtor_inner(*elem, visiting)
+                }
+                Some(MirType::Struct { def_id }) => {
+                    let Some(TypeDefKind::Struct {
+                        fields,
+                        destructor,
+                        parent_destructors,
+                        ..
+                    }) = self.type_defs.get(*def_id as usize).map(|def| &def.kind)
+                    else {
+                        return false;
+                    };
+                    destructor.is_some()
+                        || !parent_destructors.is_empty()
+                        || fields
+                            .iter()
+                            .any(|f| self.has_custom_dtor_inner(f.type_id, visiting))
+                }
+                _ => false,
+            }
+    }
 }
 
 /// Maps tracked locals plus virtual slots (`__init__` fields and `init_globals`
@@ -161,8 +194,8 @@ pub(super) struct SlotLayout {
     pub(super) init_global_slots: HashMap<GlobalId, usize>,
 }
 
-/// Registers virtual dataflow slots for drop-bearing fields initialized inside
-/// a struct `__init__` constructor (where `_1` is `borrow var Self`).
+/// Registers virtual dataflow slots for custom-destructor fields initialized
+/// inside a struct `__init__` constructor (where `_1` is `borrow var Self`).
 fn collect_init_field_slots(
     func: &MirFunction,
     ctx: &TypeLookup<'_>,
@@ -188,7 +221,13 @@ fn collect_init_field_slots(
         return;
     };
     for (idx, field) in fields.iter().enumerate() {
-        if ctx.type_needs_drop(field.type_id) {
+        // Only defer first-write drops for fields with user-defined `__del__`
+        // hooks, which must not execute on zeroed uninitialized storage.
+        // Runtime-managed handles (`Array`, `Map`, `String`, `Optional`, smart
+        // refs, `Arena`, closures, and plain structs without `__del__`) are
+        // null/tag-safe to drop when zeroed and must be dropped when `__init__`
+        // overwrites an eager field default allocated before `__init__` runs.
+        if ctx.type_has_custom_destructor(field.type_id) {
             if let Ok(field_idx) = u32::try_from(idx) {
                 init_field_slots.insert(field_idx, *next_slot);
                 *next_slot += 1;

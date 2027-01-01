@@ -8,6 +8,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from sapphire.code_gen.intrinsics import IntrinsicRegistry
+from sapphire.code_gen.lua_lowering_helpers import (
+  classify_smart_ref_unwrap,
+  get_local_proto_static_class,
+  smart_ref_unwrap_prefix,
+)
 from sapphire.parser.ast import (
   ASTNode,
   CallNode,
@@ -163,7 +168,90 @@ class LuaCallMixin(_LuaTranspilerBase):
         res.append("nil")
     return res
 
-  def visit_CallNode(self, node: CallNode) -> None:  # noqa: C901
+  def _emit_smart_ref_receiver(
+    self, receiver: ASTNode, smart_ref_kind: Any
+  ) -> None:
+    """Emits *receiver*, wrapped in a loop-free smart-ref unwrapper if any."""
+    if smart_ref_kind is not None:
+      self.emit(smart_ref_unwrap_prefix(smart_ref_kind))
+      self.visit(receiver)
+      self.emit(")")
+    else:
+      self.visit(receiver)
+
+  def _emit_member_call_with_temps(
+    self,
+    node: CallNode,
+    member_name: str,
+    resolved_exprs: list[ASTNode],
+    *,
+    use_colon: bool,
+    smart_ref_kind: Any,
+    proto_cls: str | None,
+  ) -> None:
+    """Emits an inline temp-evaluated member call (unlifted fallback path)."""
+    assert isinstance(node.callee, MemberAccessNode)
+    self.emit("(function() ")
+    if use_colon:
+      self.emit("local _r = ")
+      self._emit_smart_ref_receiver(node.callee.receiver, smart_ref_kind)
+      self.emit("; ")
+      temp_args = self._format_reordered_slot_temps(node, len(resolved_exprs))
+      if proto_cls is not None:
+        call_args = ", ".join(["_r", *temp_args])
+        self.emit(f"return {proto_cls}.{member_name}({call_args}) end)()")
+      else:
+        self.emit(f"return _r:{member_name}({', '.join(temp_args)}) end)()")
+    else:
+      self.emit("local _f = ")
+      self._emit_smart_ref_receiver(node.callee.receiver, smart_ref_kind)
+      self.emit(f".{member_name}; ")
+      temp_args = self._format_reordered_slot_temps(node, len(resolved_exprs))
+      self.emit(f"return _f({', '.join(temp_args)}) end)()")
+
+  def _emit_optional_member_call_fallback(
+    self,
+    node: CallNode,
+    resolved_exprs: list[ASTNode],
+    *,
+    needs_temps: bool,
+  ) -> None:
+    """Emits unlifted optional-chain call fallback (`recv?.method(...)`)."""
+    assert isinstance(node.callee, MemberAccessNode)
+    m_res = self.get_member_resolution(node.callee)
+    member_name = (
+      m_res.target_name
+      if m_res is not None and m_res.target_name
+      else self._mangle_name(node.callee.member)
+    )
+    is_rt_method = self._is_runtime_method_call(node.callee)
+    use_colon = (m_res is not None and m_res.is_instance_method) or is_rt_method
+    sep = ":" if use_colon else "."
+    opt_unwrap_kind = (
+      None
+      if is_rt_method
+      else classify_smart_ref_unwrap(
+        self.get_inferred_type(node.callee.receiver)
+      )
+    )
+    recv_expr = (
+      f"{smart_ref_unwrap_prefix(opt_unwrap_kind)}_r)"
+      if opt_unwrap_kind is not None
+      else "_r"
+    )
+    self.emit("((function(_r) if _r ~= nil then ")
+    if needs_temps:
+      temp_args = self._format_reordered_slot_temps(node, len(resolved_exprs))
+      self.emit(f"return {recv_expr}{sep}{member_name}({', '.join(temp_args)})")
+    else:
+      self.emit(f"return {recv_expr}{sep}{member_name}(")
+      self._emit_lua_call_args_list(resolved_exprs, node)
+      self.emit(")")
+    self.emit(" else return nil end end)(")
+    self.visit(node.callee.receiver)
+    self.emit("))")
+
+  def visit_CallNode(self, node: CallNode) -> None:
     if id(node) in self._lifted_multi_calls:
       tbl_var, count = self._lifted_multi_calls[id(node)]
       self.emit(f"_SP_RT._unpack({tbl_var}, 1, {count})")
@@ -232,36 +320,13 @@ class LuaCallMixin(_LuaTranspilerBase):
     if isinstance(node.callee, MemberAccessNode) and self._is_optional_member(
       node.callee
     ):
-      m_res = self.get_member_resolution(node.callee)
-      member_name = (
-        m_res.target_name
-        if m_res is not None and m_res.target_name
-        else self._mangle_name(node.callee.member)
+      self._emit_optional_member_call_fallback(
+        node, resolved_exprs, needs_temps=needs_temps
       )
-      use_colon = (
-        m_res is not None and m_res.is_instance_method
-      ) or self._is_runtime_method_call(node.callee)
-      sep = ":" if use_colon else "."
-      self.emit("((function(_r) if _r ~= nil then ")
-      if needs_temps:
-        temp_args = self._format_reordered_slot_temps(node, len(resolved_exprs))
-        self.emit(f"return _r{sep}{member_name}({', '.join(temp_args)})")
-      else:
-        self.emit(f"return _r{sep}{member_name}(")
-        self._emit_lua_call_args_list(resolved_exprs, node)
-        self.emit(")")
-      self.emit(" else return nil end end)(")
-      self.visit(node.callee.receiver)
-      self.emit("))")
       return
 
     if isinstance(node.callee, MemberAccessNode):
-      from sapphire.semantics.types import (
-        FunctionType,
-        OptionalType,
-        RefType,
-        SharedRefType,
-      )
+      from sapphire.semantics.types import FunctionType
 
       m_res = self.get_member_resolution(node.callee)
       member_name = (
@@ -298,44 +363,36 @@ class LuaCallMixin(_LuaTranspilerBase):
           )
         )
       recv_t = self.get_inferred_type(node.callee.receiver)
-      if isinstance(recv_t, OptionalType):
-        recv_t = recv_t.base_type
-      unwrap_smart_ref = (
-        use_colon
-        and not is_rt_method
-        and isinstance(recv_t, (RefType, SharedRefType))
+      smart_ref_kind = (
+        None
+        if is_rt_method or (m_res is not None and m_res.is_static_method)
+        else classify_smart_ref_unwrap(recv_t)
+      )
+      proto_cls = (
+        get_local_proto_static_class(self, node.callee.receiver)
+        if use_colon and not is_rt_method and smart_ref_kind is None
+        else None
       )
       if needs_temps:
-        self.emit("(function() ")
-        if use_colon:
-          self.emit("local _r = ")
-          if unwrap_smart_ref:
-            self.emit("_SP_RT._unwrap_read(")
-            self.visit(node.callee.receiver)
-            self.emit(")")
-          else:
-            self.visit(node.callee.receiver)
-          self.emit("; ")
-          temp_args = self._format_reordered_slot_temps(
-            node, len(resolved_exprs)
-          )
-          self.emit(f"return _r:{member_name}({', '.join(temp_args)}) end)()")
-        else:
-          self.emit("local _f = ")
-          self.visit(node.callee.receiver)
-          self.emit(f".{member_name}; ")
-          temp_args = self._format_reordered_slot_temps(
-            node, len(resolved_exprs)
-          )
-          self.emit(f"return _f({', '.join(temp_args)}) end)()")
+        self._emit_member_call_with_temps(
+          node,
+          member_name,
+          resolved_exprs,
+          use_colon=use_colon,
+          smart_ref_kind=smart_ref_kind,
+          proto_cls=proto_cls,
+        )
+        return
+      if proto_cls is not None:
+        self.emit(f"{proto_cls}.{member_name}(")
+        self.visit(node.callee.receiver)
+        if resolved_exprs or self._get_callee_opt_default_slots(node):
+          self.emit(", ")
+          self._emit_lua_call_args_list(resolved_exprs, node)
+        self.emit(")")
         return
       sep = ":" if use_colon else "."
-      if unwrap_smart_ref:
-        self.emit("_SP_RT._unwrap_read(")
-        self.visit(node.callee.receiver)
-        self.emit(")")
-      else:
-        self.visit(node.callee.receiver)
+      self._emit_smart_ref_receiver(node.callee.receiver, smart_ref_kind)
       self.emit(f"{sep}{member_name}(")
     elif needs_temps:
       self.emit("(function() local _f = ")

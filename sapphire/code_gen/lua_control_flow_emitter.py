@@ -432,6 +432,31 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
       self.loop_destructor_depth.pop()
       self._loop_stack.pop()
 
+  def _emit_for_container_local(
+    self, tmp_var: str, iterable: Any, *, is_mut: bool, skip_unwrap: bool
+  ) -> bool:
+    """Emits the pre-loop container local and optional table guard.
+
+    Returns True if an outer `if _SP_RT._type(tmp) == "table" then` block was
+    opened and must be closed after the loop.
+    """
+    self.newline()
+    if skip_unwrap:
+      self.emit(f"local {tmp_var} = ")
+      self.visit(iterable)
+    else:
+      unwrap_fn = "_SP_RT._unwrap_write" if is_mut else "_SP_RT._unwrap_read"
+      self.emit(f"local {tmp_var} = {unwrap_fn}(")
+      self.visit(iterable)
+      self.emit(")")
+    self._drain_pending_null_vars("nil")
+    if skip_unwrap:
+      return False
+    self.newline()
+    self.emit(f'if _SP_RT._type({tmp_var}) == "table" then')
+    self.indent()
+    return True
+
   def visit_ForNode(self, node: ForNode) -> None:
     has_continue = _has_continue_node(node.block)
     self._loop_stack.append(has_continue)
@@ -467,9 +492,11 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
       )
 
       if node.key_var is not None:
+        from sapphire.code_gen.lua_lowering_helpers import expr_may_be_proxied
         from sapphire.semantics.types import RefType, SharedRefType, WeakRefType
 
-        iter_t = self.get_inferred_type(node.iterable)
+        raw_iter_t = self.get_inferred_type(node.iterable)
+        iter_t = raw_iter_t
         while isinstance(
           iter_t, (OptionalType, RefType, SharedRefType, WeakRefType)
         ):
@@ -483,17 +510,12 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
         )
         if is_non_opt_map:
           map_tmp = self._next_temp_name("_for_map")
-          unwrap_fn = (
-            "_SP_RT._unwrap_write" if is_mut else "_SP_RT._unwrap_read"
+          skip_unwrap = isinstance(
+            raw_iter_t, MapType
+          ) and not expr_may_be_proxied(self, node.iterable)
+          close_guard_if = self._emit_for_container_local(
+            map_tmp, node.iterable, is_mut=is_mut, skip_unwrap=skip_unwrap
           )
-          self.newline()
-          self.emit(f"local {map_tmp} = {unwrap_fn}(")
-          self.visit(node.iterable)
-          self.emit(")")
-          self._drain_pending_null_vars("nil")
-          self.newline()
-          self.emit(f'if _SP_RT._type({map_tmp}) == "table" then')
-          self.indent()
           self.newline()
           self.emit(f"for {key_var}, {val_var} in _SP_RT._pairs({map_tmp}) do")
           if is_mut:
@@ -503,7 +525,6 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
               key_var,
               False,
             )
-          close_guard_if = True
         elif is_mut:
           iter_tmp = self._next_temp_name("_for_iter")
           self.newline()
@@ -587,46 +608,27 @@ class LuaControlFlowMixin(_LuaTranspilerBase):
         self.emit(f"for {val_var} in ")
         self.visit(node.iterable)
         self.emit(" do")
-      elif is_mut:
-        arr_tmp = self._next_temp_name("_for_arr")
-        idx_tmp = self._next_temp_name("_for_idx")
-        self.newline()
-        self.emit(f"local {arr_tmp} = _SP_RT._unwrap_write(")
-        self.visit(node.iterable)
-        self.emit(")")
-        self._drain_pending_null_vars("nil")
-        self.newline()
-        self.emit(f'if _SP_RT._type({arr_tmp}) == "table" then')
-        self.indent()
-        self.newline()
-        self.emit(f"for {idx_tmp} = 1, #{arr_tmp} do")
-        self._unwrap_writebacks[val_var] = (
-          "direct_arr_index",
-          arr_tmp,
-          idx_tmp,
-          not is_non_opt_arr,
-        )
-        close_guard_if = True
-        if is_non_opt_arr:
-          array_elem_binding = f"local {val_var} = {arr_tmp}[{idx_tmp}]"
-        else:
-          array_elem_binding = (
-            f"local {val_var} = _SP_RT._unwrap_opt({arr_tmp}[{idx_tmp}])"
-          )
       else:
+        from sapphire.code_gen.lua_lowering_helpers import expr_may_be_proxied
+
         arr_tmp = self._next_temp_name("_for_arr")
         idx_tmp = self._next_temp_name("_for_idx")
-        self.newline()
-        self.emit(f"local {arr_tmp} = _SP_RT._unwrap_read(")
-        self.visit(node.iterable)
-        self.emit(")")
-        self._drain_pending_null_vars("nil")
-        self.newline()
-        self.emit(f'if _SP_RT._type({arr_tmp}) == "table" then')
-        self.indent()
+        raw_arr_t = self.get_inferred_type(node.iterable)
+        skip_unwrap = isinstance(
+          raw_arr_t, ArrayType
+        ) and not expr_may_be_proxied(self, node.iterable)
+        close_guard_if = self._emit_for_container_local(
+          arr_tmp, node.iterable, is_mut=is_mut, skip_unwrap=skip_unwrap
+        )
         self.newline()
         self.emit(f"for {idx_tmp} = 1, #{arr_tmp} do")
-        close_guard_if = True
+        if is_mut:
+          self._unwrap_writebacks[val_var] = (
+            "direct_arr_index",
+            arr_tmp,
+            idx_tmp,
+            not is_non_opt_arr,
+          )
         if is_non_opt_arr:
           array_elem_binding = f"local {val_var} = {arr_tmp}[{idx_tmp}]"
         else:

@@ -138,6 +138,22 @@
     return _unwrap_read_slow(obj)
   end
 
+  -- Loop-free 1-step unwrappers for statically typed single-layer
+  -- SharedRef<T> and Ref<T> accesses so LuaJIT 2.1 never hits
+  -- `_unwrap_read_slow`'s `while` loop (`inner loop in root trace`) or
+  -- `_SHARED_REF_MT.__index`'s closure wrapper (`FNEW`).
+  local function _unwrap_shared_ref(obj)
+    if obj == nil then return nil end
+    local cb = _rawget(obj, "_cb")
+    if cb then return cb.val end
+    return nil
+  end
+
+  local function _unwrap_ref(obj)
+    if obj == nil then return nil end
+    return _rawget(obj, "_val")
+  end
+
   local function _unwrap_write_slow(obj)
     while _type(obj) == "table" do
       local mt = _getmetatable(obj)
@@ -163,6 +179,8 @@
   end
   _SP_RT._unwrap_read = _unwrap_read
   _SP_RT._unwrap_write = _unwrap_write
+  _SP_RT._unwrap_shared_ref = _unwrap_shared_ref
+  _SP_RT._unwrap_ref = _unwrap_ref
 
   _G._SP_SOME_MT = _G._SP_SOME_MT or { __is_some = true }
   local _SOME_MT = _G._SP_SOME_MT
@@ -217,7 +235,18 @@
       self._done = true
       return nil
     end
-    local ok, val = _co_resume(co, ...)
+    local ok, val
+    if not self._started then
+      self._started = true
+      local n = self._n or 0
+      if n > 0 then
+        ok, val = _co_resume(co, _unpack(self._args, 1, n))
+      else
+        ok, val = _co_resume(co)
+      end
+    else
+      ok, val = _co_resume(co, ...)
+    end
     if not ok then
       _error(val)
     end
@@ -236,7 +265,18 @@
       self._done = true
       return nil
     end
-    local ok, val = _co_resume(co, ...)
+    local ok, val
+    if not self._started then
+      self._started = true
+      local n = self._n or 0
+      if n > 0 then
+        ok, val = _co_resume(co, _unpack(self._args, 1, n))
+      else
+        ok, val = _co_resume(co)
+      end
+    else
+      ok, val = _co_resume(co, ...)
+    end
     if not ok then
       _error(val)
     end
@@ -260,13 +300,11 @@
   end
 
   function _Coroutine:reset()
-    local fn = self._fn
-    local args = self._args
-    local n = self._n or #args
-    self._co = _co_create(function()
-      return fn(_unpack(args, 1, n))
-    end)
+    -- Create coroutine directly from `self._fn` and forward `self._args` on
+    -- the first resume so `reset()` allocates zero wrapper closures (`FNEW`).
+    self._co = _co_create(self._fn)
     self._done = false
+    self._started = false
   end
   _SP_RT._Coroutine = _Coroutine
 
@@ -422,6 +460,63 @@
     }, _COW_MT)
   end
   _SP_RT._create_cow_proxy = _create_cow_proxy
+
+  local function _proto_get_ro_slow(tbl, key)
+    while tbl ~= nil do
+      local shadow = _rawget(tbl, _K_SHADOW)
+      if shadow ~= nil then
+        local sv = shadow[key]
+        if sv ~= nil then
+          if sv == _SP_NONE then return nil end
+          return sv
+        end
+      end
+      local raw = _rawget(tbl, key)
+      if raw ~= nil then
+        if raw == _SP_NONE then return nil end
+        return raw
+      end
+      tbl = _rawget(tbl, _K_PROTO)
+    end
+    return nil
+  end
+
+  -- Loop-free 2-hop fast path (root proto + 1-hop clone) so hot LuaJIT 2.1
+  -- traces never abort with `inner loop in root trace`; deeper chains fall
+  -- back to `_proto_get_ro_slow`.
+  local function _proto_get_ro(tbl, key)
+    if tbl == nil then return nil end
+    local shadow = _rawget(tbl, _K_SHADOW)
+    if shadow ~= nil then
+      local sv = shadow[key]
+      if sv ~= nil then
+        if sv == _SP_NONE then return nil end
+        return sv
+      end
+    end
+    local raw = _rawget(tbl, key)
+    if raw ~= nil then
+      if raw == _SP_NONE then return nil end
+      return raw
+    end
+    local p = _rawget(tbl, _K_PROTO)
+    if p == nil then return nil end
+    local p_shadow = _rawget(p, _K_SHADOW)
+    if p_shadow ~= nil then
+      local psv = p_shadow[key]
+      if psv ~= nil then
+        if psv == _SP_NONE then return nil end
+        return psv
+      end
+    end
+    local praw = _rawget(p, key)
+    if praw ~= nil then
+      if praw == _SP_NONE then return nil end
+      return praw
+    end
+    return _proto_get_ro_slow(_rawget(p, _K_PROTO), key)
+  end
+  _SP_RT._proto_get_ro = _proto_get_ro
 
   local _PROTO_MT = {
     __is_proto = true,

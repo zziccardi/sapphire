@@ -171,9 +171,13 @@ class LuaImplMixin(_LuaTranspilerBase):
     self.indent()
     prev_plain = self._plain_local_containers
     prev_ret_types = self._current_return_types
+    prev_hoistable = self._hoistable_const_literals
     self._plain_local_containers = set()
     self._current_return_types = list(func.return_types or [])
     self._in_function_depth += 1
+    self._hoistable_const_literals = self._compute_hoistable_const_literals(
+      func.body
+    )
     try:
       self._emit_default_params(
         non_self_params, has_opt_default, use_varargs=use_varargs
@@ -199,6 +203,7 @@ class LuaImplMixin(_LuaTranspilerBase):
       self._in_function_depth -= 1
       self._plain_local_containers = prev_plain
       self._current_return_types = prev_ret_types
+      self._hoistable_const_literals = prev_hoistable
     self.dedent()
     self.newline()
     self.emit("end")

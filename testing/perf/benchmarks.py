@@ -521,5 +521,198 @@ func run_bench(): int {
 export { run_bench }
 """,
   ),
+  BenchmarkSpec(
+    name="shared_ref_dispatch",
+    description=(
+      "Repeated field reads and method calls on SharedRef<T> and Ref<T>"
+    ),
+    source="""struct Config {
+  var base: int;
+  var scale: int;
+}
+
+impl Config {
+  func eval(x: int): int {
+    return x * self.scale + self.base;
+  }
+}
+
+func run_bench(): int {
+  let cfg = SharedRef(Config { base = 3, scale = 5 });
+  var total = 0;
+  for i in range(60000) {
+    total = (total + cfg.eval(i % 97) + cfg.base) % 1000000007;
+  }
+  return total;
+}
+
+export { run_bench }
+""",
+  ),
+  BenchmarkSpec(
+    name="sparse_grid_get_or_insert",
+    description=(
+      "2D sparse map population via get_or_insert and in-place for-var updates"
+    ),
+    source="""func run_bench(): int {
+  var grid: [int: [int: int]] = {};
+  for r in range(40) {
+    var row = grid.get_or_insert(r, {});
+    for c in range(40) {
+      row[c] = r * 40 + c;
+    }
+  }
+  var total = 0;
+  for round in range(150) {
+    for r in range(40) {
+      var row = grid.get_or_insert(r, {});
+      for c in range(40) {
+        total = (total + row[c] + round) % 1000000007;
+      }
+    }
+  }
+  return total;
+}
+
+export { run_bench }
+""",
+  ),
+  BenchmarkSpec(
+    name="proto_clone_read_dispatch",
+    description=(
+      "Cloned proto static method dispatch and chained read-only nested fields"
+    ),
+    source="""struct Stats {
+  var hp: int;
+  var atk: int;
+}
+
+proto UnitProto {
+  var stats: Stats;
+  var weight: int;
+}
+
+impl UnitProto {
+  func score(mult: int): int {
+    return self.stats.hp * mult + self.stats.atk + self.weight;
+  }
+}
+
+func run_bench(): int {
+  var arena = Arena();
+  let base = UnitProto {
+    stats = Stats { hp = 30, atk = 8 },
+    weight = 2,
+  } in arena;
+  let clone_a = clone base {
+    self.weight = 4;
+  };
+  var total = 0;
+  for i in range(40000) {
+    total = (
+      total + clone_a.stats.hp + clone_a.score((i % 3) + 1)
+    ) % 1000000007;
+  }
+  return total;
+}
+
+export { run_bench }
+""",
+  ),
+  BenchmarkSpec(
+    name="coroutine_create_reset",
+    description=(
+      "Repeated coroutine creation, stepping, and zero-wrapper reset()"
+    ),
+    source="""func step_pair(a: int, b: int): Coroutine<int> {
+  yield a + b;
+  yield a * 2 + b;
+}
+
+func run_bench(): int {
+  var total = 0;
+  var co = step_pair(3, 7);
+  for i in range(4000) {
+    co.reset();
+    let x = co.step() ?? 0;
+    let y = co.step() ?? 0;
+    total = (total + x + y + (i % 5)) % 1000000007;
+  }
+  return total;
+}
+
+export { run_bench }
+""",
+  ),
+  BenchmarkSpec(
+    name="constructed_struct_init",
+    description=(
+      "Repeated __init__ struct construction with collection fields overwritten"
+    ),
+    source="""struct Record {
+  var id: int = 0;
+  var values: [int] = [];
+  var meta: [String: int] = {};
+  var tag: String = "default";
+}
+
+impl Record {
+  func __init__(id: int, a: int, b: int) {
+    self.id = id;
+    self.values = [a, b];
+    self.meta = {"sum": a + b};
+  }
+}
+
+func run_bench(): int {
+  var total = 0;
+  for i in range(15000) {
+    let rec = Record(i, i % 17, (i + 3) % 19);
+    total = (total + rec.id + rec.values[0] + rec.meta["sum"]) % 1000000007;
+  }
+  return total;
+}
+
+export { run_bench }
+""",
+  ),
+  BenchmarkSpec(
+    name="const_literal_loop",
+    description=(
+      "Function-local immutable constant array/struct literals in a hot loop"
+    ),
+    source="""struct Delta {
+  var dx: int;
+  var dy: int;
+}
+
+func step_deltas(x: int, y: int): int {
+  let dirs = [
+    Delta { dx = 0, dy = -1 },
+    Delta { dx = 0, dy = 1 },
+    Delta { dx = -1, dy = 0 },
+    Delta { dx = 1, dy = 0 },
+  ];
+  var acc = 0;
+  for d in dirs {
+    acc += (x + d.dx) * 3 + (y + d.dy);
+  }
+  for sign in [1, -1] {
+    acc += sign;
+  }
+  return acc;
+}
+
+func run_bench(): int {
+  var total = 0;
+  for i in range(40000) {
+    total = (total + step_deltas(i % 17, (i + 5) % 19)) % 1000000007;
+  }
+  return total;
+}
+
+export { run_bench }
+""",
+  ),
 )
 

@@ -618,6 +618,15 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
         slot_temps[idx] = ("index", c_tmp, i_tmp, is_map)
     return slot_temps
 
+  def _visit_assign_target(self, target: ASTNode) -> None:
+    """Visits an assignment LHS while suppressing read-only proto shortcuts."""
+    prev_lhs = self._emitting_assign_lhs
+    self._emitting_assign_lhs = True
+    try:
+      self.visit(target)
+    finally:
+      self._emitting_assign_lhs = prev_lhs
+
   def _emit_raii_or_multi_index_assignment(
     self,
     node: AssignmentNode,
@@ -706,7 +715,7 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
         self.visit(target.index)
         self.emit(f", {tmp_names[idx]})")
       else:
-        self.visit(target)
+        self._visit_assign_target(target)
         self.emit(f" = {tmp_names[idx]}")
     self._emit_writebacks(node.targets)
 
@@ -723,7 +732,7 @@ class LuaStmtMixin(LuaStmtLiftingMixin, LuaControlFlowMixin):
           self._plain_local_containers.discard(target.name)
       if idx > 0:
         self.emit(", ")
-      self.visit(target)
+      self._visit_assign_target(target)
     self.emit(" = ")
     for idx, expr in enumerate(node.exprs):
       if idx > 0:

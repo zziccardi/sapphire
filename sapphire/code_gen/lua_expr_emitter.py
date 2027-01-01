@@ -6,6 +6,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from sapphire.code_gen.lua_call_emitter import LuaCallMixin
+from sapphire.code_gen.lua_lowering_helpers import (
+  classify_smart_ref_unwrap,
+  find_ro_proto_leaf_chain,
+  smart_ref_unwrap_prefix,
+)
 from sapphire.parser.ast import (
   ArrayLiteralNode,
   ASTNode,
@@ -587,8 +592,27 @@ class LuaExprMixin(LuaCallMixin):
       self.visit(node.receiver)
       self.emit("))")
     else:
-      self.visit(node.receiver)
-      self.emit(f".{member_name}")
+      proto_ro = find_ro_proto_leaf_chain(self, node)
+      if proto_ro is not None:
+        proto_recv, proto_field, trailing = proto_ro
+        self.emit("_SP_RT._proto_get_ro(")
+        self.visit(proto_recv)
+        self.emit(f', "{proto_field}")')
+        for hop in trailing:
+          self.emit(f".{hop}")
+        return
+      smart_ref_kind = (
+        None
+        if self._is_runtime_method_call(node)
+        else classify_smart_ref_unwrap(self.get_inferred_type(node.receiver))
+      )
+      if smart_ref_kind is not None:
+        self.emit(smart_ref_unwrap_prefix(smart_ref_kind))
+        self.visit(node.receiver)
+        self.emit(f").{member_name}")
+      else:
+        self.visit(node.receiver)
+        self.emit(f".{member_name}")
 
   def visit_CloneNode(self, node: CloneNode) -> None:
     if id(node) in self._lifted_short_circuits:
@@ -860,7 +884,29 @@ class LuaExprMixin(LuaCallMixin):
     else:
       self.emit("end)")
 
+  def _try_emit_hoisted_const_literal(self, node: ASTNode) -> bool:
+    """Hoists an eligible immutable constant literal to `_sp_const_<N>`."""
+    node_id = id(node)
+    if self._in_function_depth <= 0 or (
+      node_id not in self._hoistable_const_literals
+    ):
+      return False
+    self._hoistable_const_literals.discard(node_id)
+    hoist_idx = len(self._hoisted_lambdas) + 1
+    hoist_sym = (
+      f"_MOD._sp_const_{hoist_idx}"
+      if self._module_ns_names
+      else f"_sp_const_{hoist_idx}"
+    )
+    with self.scoped_buffer() as buf:
+      self.visit(node)
+    self._hoisted_lambdas.append((hoist_sym, buf.get_output()))
+    self.emit(hoist_sym)
+    return True
+
   def visit_ArrayLiteralNode(self, node: ArrayLiteralNode) -> None:
+    if self._try_emit_hoisted_const_literal(node):
+      return
     from sapphire.semantics.types import OptionalType
 
     arr_t = self.get_inferred_type(node)
@@ -882,6 +928,8 @@ class LuaExprMixin(LuaCallMixin):
     self.emit("}")
 
   def visit_MapLiteralNode(self, node: MapLiteralNode) -> None:
+    if self._try_emit_hoisted_const_literal(node):
+      return
     from sapphire.semantics.types import OptionalType
 
     map_t = self.get_inferred_type(node)
@@ -929,9 +977,48 @@ class LuaExprMixin(LuaCallMixin):
     self.visit(node.index)
     self.emit(")")
 
+  def _emit_struct_init_eval_order_fallback(
+    self,
+    node: StructInitializerNode,
+    plan: Any,
+    st_fields: dict[str, Any],
+    field_names_by_idx: list[str],
+    mangled_struct: str,
+    last_needed: int,
+  ) -> None:
+    """Emits unlifted out-of-order struct initializer fallback."""
+    opt_explicit_defaults = plan.optional_explicit_default_slots
+    self.emit("(function() ")
+    for f_idx, f_arg in enumerate(node.fields):
+      slot = (
+        plan.eval_order_slots[f_idx]
+        if f_idx < len(plan.eval_order_slots)
+        else f_idx
+      )
+      f_t = (
+        st_fields[field_names_by_idx[slot]].field_type
+        if slot < len(field_names_by_idx)
+        else None
+      )
+      self.emit(f"local _a{f_idx} = ")
+      self._emit_nested_opt_wrapped_lua(f_arg.expr, f_t, copy_fixed_array=True)
+      self.emit("; ")
+    slot_to_temp = {
+      slot: f"_a{f_idx}" for f_idx, slot in enumerate(plan.eval_order_slots)
+    }
+    args_out = [
+      slot_to_temp[idx]
+      if idx in slot_to_temp
+      else ("_SP_RT._SP_UNSET" if idx in opt_explicit_defaults else "nil")
+      for idx in range(last_needed + 1)
+    ]
+    self.emit(f"return {mangled_struct}._new({', '.join(args_out)}) end)()")
+
   def visit_StructInitializerNode(self, node: StructInitializerNode) -> None:
     if id(node) in self._lifted_short_circuits:
       self.emit(self._lifted_short_circuits[id(node)])
+      return
+    if self._try_emit_hoisted_const_literal(node):
       return
 
     from sapphire.semantics.types import StructType
@@ -954,35 +1041,9 @@ class LuaExprMixin(LuaCallMixin):
           last_needed = idx
 
       if plan.requires_eval_order_temps:
-        self.emit("(function() ")
-        for f_idx, f_arg in enumerate(node.fields):
-          slot = (
-            plan.eval_order_slots[f_idx]
-            if f_idx < len(plan.eval_order_slots)
-            else f_idx
-          )
-          f_t = (
-            st_fields[field_names_by_idx[slot]].field_type
-            if slot < len(field_names_by_idx)
-            else None
-          )
-          self.emit(f"local _a{f_idx} = ")
-          self._emit_nested_opt_wrapped_lua(
-            f_arg.expr, f_t, copy_fixed_array=True
-          )
-          self.emit("; ")
-        slot_to_temp = {
-          slot: f"_a{f_idx}" for f_idx, slot in enumerate(plan.eval_order_slots)
-        }
-        args_out: list[str] = []
-        for idx in range(last_needed + 1):
-          if idx in slot_to_temp:
-            args_out.append(slot_to_temp[idx])
-          elif idx in opt_explicit_defaults:
-            args_out.append("_SP_RT._SP_UNSET")
-          else:
-            args_out.append("nil")
-        self.emit(f"return {mangled_struct}._new({', '.join(args_out)}) end)()")
+        self._emit_struct_init_eval_order_fallback(
+          node, plan, st_fields, field_names_by_idx, mangled_struct, last_needed
+        )
       else:
         self.emit(f"{mangled_struct}._new(")
         for idx in range(last_needed + 1):
