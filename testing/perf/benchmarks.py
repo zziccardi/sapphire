@@ -549,5 +549,33 @@ func run_bench(): int {
 export { run_bench }
 """,
   ),
+  BenchmarkSpec(
+    name="sparse_grid_get_or_insert",
+    description=(
+      "2D sparse map population via get_or_insert and in-place for-var updates"
+    ),
+    source="""func run_bench(): int {
+  var grid: [int: [int: int]] = {};
+  for r in range(40) {
+    var row = grid.get_or_insert(r, {});
+    for c in range(40) {
+      row[c] = r * 40 + c;
+    }
+  }
+  var total = 0;
+  for round in range(150) {
+    for r in range(40) {
+      var row = grid.get_or_insert(r, {});
+      for c in range(40) {
+        total = (total + row[c] + round) % 1000000007;
+      }
+    }
+  }
+  return total;
+}
+
+export { run_bench }
+""",
+  ),
 )
 

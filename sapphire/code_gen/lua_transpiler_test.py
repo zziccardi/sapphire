@@ -273,7 +273,7 @@ class TestLuaTranspiler(unittest.TestCase):
     self.assertIn("local numbers = {10, 20, 30}", lua_code)
     self.assertIn("local first = _SP_RT._sapphire_array_at_val(numbers, 0)", lua_code)
     self.assertIn("_SP_RT._sapphire_array_at_val(numbers, idx)", lua_code)
-    self.assertIn("local _for_arr_1 = _SP_RT._unwrap_read(numbers)", lua_code)
+    self.assertIn("local _for_arr_1 = numbers", lua_code)
     self.assertIn("for _for_idx_1 = 1, #_for_arr_1 do", lua_code)
     self.assertIn("local n = _for_arr_1[_for_idx_1]", lua_code)
 
@@ -1331,7 +1331,7 @@ class TestLuaTranspiler(unittest.TestCase):
     }
     """
     lua_out = self._transpile(code)
-    self.assertIn("local _for_map_1 = _SP_RT._unwrap_read(m)", lua_out)
+    self.assertIn("local _for_map_1 = m", lua_out)
     self.assertIn("for k, v in _SP_RT._pairs(_for_map_1) do", lua_out)
 
 
@@ -1632,7 +1632,7 @@ class TestLuaTranspiler(unittest.TestCase):
     }
     """
     lua = self._transpile(code)
-    self.assertIn("local _for_arr_1 = _SP_RT._unwrap_read(tags)", lua)
+    self.assertIn("local _for_arr_1 = tags", lua)
     self.assertIn("for _for_idx_1 = 1, #_for_arr_1 do", lua)
     self.assertIn("local t = _for_arr_1[_for_idx_1]", lua)
 

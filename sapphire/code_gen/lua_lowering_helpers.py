@@ -59,3 +59,61 @@ def smart_ref_unwrap_prefix(kind: SmartRefUnwrapKind) -> str:
   if kind == "ref":
     return "_SP_RT._unwrap_ref("
   return "_SP_RT._unwrap_read("
+
+
+def expr_may_be_proxied(transpiler: Any, expr: Any) -> bool:
+  """Returns False when *expr* is statically guaranteed not to be a CoW proxy
+  or smart-ref wrapper at runtime.
+
+  Soundness rationale:
+  Function parameters (even typed as `[T]` or `[K: V]`) may receive a nested
+  CoW proxy projected from a cloned `proto` instance (e.g., `f(cloned.items)`),
+  so parameters conservatively return True. Local containers tracked in
+  `_plain_local_containers`, fresh literals / non-proto struct initializers,
+  primitives, and non-optional non-proto fields chained off guaranteed
+  non-proxied plain structs can never be CoW proxies or smart-ref wrappers.
+  """
+  from sapphire.parser.ast import (
+    ArrayLiteralNode,
+    LiteralNode,
+    MapLiteralNode,
+    MemberAccessNode,
+    StructInitializerNode,
+  )
+  from sapphire.semantics.types import (
+    OptionalType,
+    PrimitiveType,
+    RefType,
+    SharedRefType,
+    StringType,
+    StructType,
+    TraitType,
+    WeakRefType,
+  )
+
+  if expr is None:
+    return True
+  if isinstance(expr, (LiteralNode, ArrayLiteralNode, MapLiteralNode)):
+    return False
+  # Only locals proven to hold a fresh local container (not parameters, proto
+  # clones, or borrowed projections) are guaranteed unproxied.
+  if transpiler._is_plain_local_var(expr):
+    return False
+  expr_t = transpiler.get_inferred_type(expr)
+  if isinstance(expr_t, (PrimitiveType, StringType)):
+    return False
+  if isinstance(expr, StructInitializerNode) and not expr.arena_expr:
+    return not (isinstance(expr_t, StructType) and not expr_t.is_prototype)
+  if isinstance(expr, MemberAccessNode) and not expr.is_optional:
+    if expr_t is None or isinstance(
+      expr_t, (OptionalType, RefType, SharedRefType, WeakRefType)
+    ):
+      return True
+    if isinstance(expr_t, StructType) and expr_t.is_prototype:
+      return True
+    if isinstance(expr_t, TraitType) and expr_t.is_arena_safe:
+      return True
+    recv_t = transpiler.get_inferred_type(expr.receiver)
+    if isinstance(recv_t, StructType) and not recv_t.is_prototype:
+      return expr_may_be_proxied(transpiler, expr.receiver)
+  return True

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from sapphire.code_gen.lua_lowering_helpers import classify_smart_ref_unwrap
+from sapphire.code_gen.lua_lowering_helpers import (
+  classify_smart_ref_unwrap,
+  expr_may_be_proxied,
+)
 from sapphire.code_gen.lua_match_lifting import LuaMatchLiftingMixin
 from sapphire.parser.ast import (
   ASTNode,
@@ -314,15 +317,26 @@ class LuaStmtLiftingMixin(LuaMatchLiftingMixin):
     plan = self._plan_map_get_or_insert(node)
     if plan is None:
       return
+    from sapphire.semantics.types import OptionalType
+
+    is_opt_val = plan.value_type is None or isinstance(
+      plan.value_type, OptionalType
+    )
+    recv_proxied = expr_may_be_proxied(self, plan.receiver)
+    def_proxied = expr_may_be_proxied(self, plan.default_expr)
     self._lift_sequence_ltr([plan.receiver, plan.key_expr])
     m_tmp = self._next_temp_name("_goi_m")
     k_tmp = self._next_temp_name("_goi_k")
     raw_tmp = self._next_temp_name("_goi_raw")
     v_tmp = self._next_temp_name("_goi_v")
     self.newline()
-    self.emit(f"local {m_tmp} = _SP_RT._unwrap_write(")
-    self.visit(plan.receiver)
-    self.emit(")")
+    if recv_proxied:
+      self.emit(f"local {m_tmp} = _SP_RT._unwrap_write(")
+      self.visit(plan.receiver)
+      self.emit(")")
+    else:
+      self.emit(f"local {m_tmp} = ")
+      self.visit(plan.receiver)
     self.newline()
     self.emit(f"local {k_tmp} = ")
     self.visit(plan.key_expr)
@@ -334,7 +348,10 @@ class LuaStmtLiftingMixin(LuaMatchLiftingMixin):
     self.emit(f"if {raw_tmp} ~= nil then")
     self.indent()
     self.newline()
-    self.emit(f"{v_tmp} = _SP_RT._unwrap_opt({raw_tmp})")
+    if is_opt_val:
+      self.emit(f"{v_tmp} = _SP_RT._unwrap_opt({raw_tmp})")
+    else:
+      self.emit(f"{v_tmp} = {raw_tmp}")
     self.dedent()
     self.newline()
     self.emit("else")
@@ -343,13 +360,22 @@ class LuaStmtLiftingMixin(LuaMatchLiftingMixin):
     try:
       self._lift_match_expressions(plan.default_expr)
       self.newline()
-      self.emit(f"{v_tmp} = _SP_RT._unwrap_cow(")
-      self._emit_nested_opt_wrapped_lua(
-        plan.default_expr, plan.value_type, copy_fixed_array=True
-      )
-      self.emit(")")
+      if def_proxied:
+        self.emit(f"{v_tmp} = _SP_RT._unwrap_cow(")
+        self._emit_nested_opt_wrapped_lua(
+          plan.default_expr, plan.value_type, copy_fixed_array=True
+        )
+        self.emit(")")
+      else:
+        self.emit(f"{v_tmp} = ")
+        self._emit_nested_opt_wrapped_lua(
+          plan.default_expr, plan.value_type, copy_fixed_array=True
+        )
       self.newline()
-      self.emit(f"{m_tmp}[{k_tmp}] = _SP_RT._wrap_opt({v_tmp})")
+      if is_opt_val:
+        self.emit(f"{m_tmp}[{k_tmp}] = _SP_RT._wrap_opt({v_tmp})")
+      else:
+        self.emit(f"{m_tmp}[{k_tmp}] = {v_tmp}")
       self._drain_pending_null_vars("nil")
     finally:
       self._branch_depth -= 1

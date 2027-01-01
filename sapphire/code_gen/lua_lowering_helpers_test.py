@@ -158,6 +158,74 @@ func main() {
       "_unwrap_read" in user_body or "_sp_unw_r" in user_body, user_body
     )
 
+  def test_plain_local_for_var_and_get_or_insert_elide_proxies(self) -> None:
+    source = """
+func main() {
+  var nums = [1, 2, 3, 4];
+  for var n in nums {
+    n += 10;
+  }
+  var grid: [int: [int: int]] = {};
+  for y in range(3) {
+    var row = grid.get_or_insert(y, {});
+    row[y] = nums[y];
+  }
+  var total = 0;
+  for _, row in grid {
+    for _, v in row {
+      total += v;
+    }
+  }
+  print(f"{total}");
+}
+"""
+    out, _, lua_code = self._run_both(source)
+    self.assertEqual(out.strip(), "36")
+    user_body = lua_code.split("function main()", 1)[1]
+    self.assertIn("local _for_arr_1 = nums", user_body)
+    self.assertIn("local _goi_m_1 = grid", user_body)
+    self.assertNotIn("_wrap_opt", user_body)
+    self.assertNotIn("_unwrap_opt", user_body)
+    self.assertNotIn("_unwrap_cow", user_body)
+
+  def test_proto_cow_and_optional_map_preserve_runtime_wrappers(self) -> None:
+    source = """
+proto Bag {
+  var items: [int];
+  var counts: [String: int];
+}
+
+func sum_param(xs: [int]): int {
+  var acc = 0;
+  for x in xs {
+    acc += x;
+  }
+  return acc;
+}
+
+func main() {
+  var arena = Arena();
+  let base = Bag { items = [1, 2, 3], counts = {"a": 1} } in arena;
+  var cloned = clone base {};
+  for var x in cloned.items {
+    x += 10;
+  }
+  let _ = cloned.counts.get_or_insert("b", 5);
+  var opt_map: [String: int?] = {};
+  let first = opt_map.get_or_insert("k", none);
+  let second = opt_map.get_or_insert("k", 99);
+  print(
+    f"{sum_param(base.items)},{sum_param(cloned.items)},"
+    + f"{base.counts.contains("b")},{cloned.counts["b"]},"
+    + f"{first == none},{second == none}"
+  );
+}
+"""
+    out, _, lua_code = self._run_both(source)
+    self.assertEqual(out.strip(), "6,36,false,5,true,true")
+    self.assertIn("_unwrap_write", lua_code.split("function main()", 1)[1])
+    self.assertIn("_wrap_opt", lua_code.split("function main()", 1)[1])
+
 
 if __name__ == "__main__":
   unittest.main()
