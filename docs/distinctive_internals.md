@@ -1,9 +1,9 @@
 # Distinctive language and compiler internals
 
 Most of Sapphire's day-to-day ergonomics deliberately build on proven
-programming-language mechanisms: second-class borrows in the lineage of Swift
-and Hylo, deterministic RAII from C++ and Rust, structural composition from Go,
-and readable scripting syntax from Python and Lua.
+programming-language mechanisms: exclusivity-based mutation rules in the
+lineage of Swift, deterministic RAII from C++ and Rust, structural composition
+from Go, and readable scripting syntax from Python and Lua.
 
 What makes Sapphire technically unusual lies at the **intersections** of those
 mechanisms—where live prototypal delegation meets zero-GC static memory safety,
@@ -173,9 +173,8 @@ Five runtime operations keep allocation, reads, writes, and teardown minimal:
 
 Because Sapphire omits first-class reference types (`&'a T` / `T&`), borrows
 are **second-class** (local bindings, parameters, optional unwraps, and
-non-escaping closures) and never require `'a` lifetime syntax. That design sits
-in the same family as Swift's Law of Exclusivity and Hylo's mutable value
-semantics.
+non-escaping closures) and never require `'a` lifetime syntax—a model closely
+aligned with Swift's Law of Exclusivity.
 
 Where Sapphire pushes further than a minimal whole-variable exclusivity check
 is in three static analyses that recover fine-grained borrowing ergonomics
@@ -264,10 +263,10 @@ module globals:
   literals and constant integer arithmetic over immutable `let` bindings
   (`[#int:N]`), string literals (`[#str:...]`), and enum variants
   (`[#enum:...]`). Distinct tokens (such as `arr[0]` and `arr[1]`, or
-  `let j = i + 1;`) are proven non-overlapping. Crucially, negative integer
-  indices deliberately degrade to the dynamic wildcard `"[]"` because negative
-  indexing wraps from the end and can alias non-negative indices (for example,
-  `arr[-1]` aliases `arr[0]` when `arr.size() == 1`).
+  `let j = i + 1;`) are proven non-overlapping, while dynamic or mutable
+  indices degrade conservatively to the wildcard `"[]"` (standard array
+  indexing `arr[i]` rejects negative indices outright at compile time or
+  runtime).
 * **Interprocedural module-global reentrancy:**
   `_propagate_transitive_global_accesses` in
   [`effect_scanner.py`](../sapphire/semantics/effect_scanner.py) computes a
