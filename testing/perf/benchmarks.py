@@ -676,5 +676,43 @@ func run_bench(): int {
 export { run_bench }
 """,
   ),
+  BenchmarkSpec(
+    name="const_literal_loop",
+    description=(
+      "Function-local immutable constant array/struct literals in a hot loop"
+    ),
+    source="""struct Delta {
+  var dx: int;
+  var dy: int;
+}
+
+func step_deltas(x: int, y: int): int {
+  let dirs = [
+    Delta { dx = 0, dy = -1 },
+    Delta { dx = 0, dy = 1 },
+    Delta { dx = -1, dy = 0 },
+    Delta { dx = 1, dy = 0 },
+  ];
+  var acc = 0;
+  for d in dirs {
+    acc += (x + d.dx) * 3 + (y + d.dy);
+  }
+  for sign in [1, -1] {
+    acc += sign;
+  }
+  return acc;
+}
+
+func run_bench(): int {
+  var total = 0;
+  for i in range(40000) {
+    total = (total + step_deltas(i % 17, (i + 5) % 19)) % 1000000007;
+  }
+  return total;
+}
+
+export { run_bench }
+""",
+  ),
 )
 

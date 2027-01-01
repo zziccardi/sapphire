@@ -370,6 +370,51 @@ func main() {
     self.assertIn("read_before_write = 10", new_fn)
     self.assertIn("bonus = 0", new_fn)
 
+  def test_hoist_immutable_const_literals_and_block_escaping_ones(self) -> None:
+    source = """
+struct Offset {
+  var dx: int;
+  var dy: int;
+}
+
+func make_returned(): [int] {
+  let fresh = [1, 2, 3];
+  return fresh;
+}
+
+func sum_neighbors(cx: int, cy: int): int {
+  let dirs = [
+    Offset { dx = 0, dy = -1 },
+    Offset { dx = 0, dy = 1 },
+    Offset { dx = -1, dy = 0 },
+    Offset { dx = 1, dy = 0 },
+  ];
+  var acc = 0;
+  for d in dirs {
+    acc += (cx + d.dx) + (cy + d.dy);
+  }
+  for sign in [1, -1] {
+    acc += sign;
+  }
+  return acc;
+}
+
+func main() {
+  var first = make_returned();
+  first.push(99);
+  let second = make_returned();
+  let total = sum_neighbors(5, 7);
+  print(f"{first.size()},{second.size()},{total}");
+}
+"""
+    out, _, lua_code = self._run_both(source)
+    self.assertEqual(out.strip(), "4,3,48")
+    self.assertIn("_sp_const_1 =", lua_code)
+    self.assertIn("_sp_const_2 =", lua_code)
+    # `make_returned` returns `fresh` so it must stay allocated per call.
+    ret_fn = lua_code.split("function make_returned()", 1)[1].split("end\n", 1)[0]
+    self.assertIn("local fresh = {1, 2, 3}", ret_fn)
+
 
 if __name__ == "__main__":
   unittest.main()

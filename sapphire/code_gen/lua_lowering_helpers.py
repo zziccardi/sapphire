@@ -194,3 +194,286 @@ def find_ro_proto_leaf_chain(
     hops.append((curr, m_name))
     curr = curr.receiver
   return None
+
+
+_READONLY_COLLECTION_METHODS = frozenset({
+  "size",
+  "empty",
+  "contains",
+  "get",
+  "first",
+  "last",
+  "join",
+  "slice",
+})
+
+
+def is_compile_time_const_expr(node: Any, transpiler: Any) -> bool:
+  """Returns True if *node* evaluates purely from compile-time constants."""
+  from sapphire.parser.ast import (
+    ArrayLiteralNode,
+    LiteralNode,
+    MapLiteralNode,
+    MemberAccessNode,
+    StructInitializerNode,
+    UnaryOpNode,
+  )
+  from sapphire.semantics.types import EnumType, StructType
+
+  if node is None:
+    return False
+  if isinstance(node, LiteralNode):
+    return True
+  if isinstance(node, UnaryOpNode):
+    return node.op in ("-", "+", "!") and is_compile_time_const_expr(
+      node.expr, transpiler
+    )
+  if isinstance(node, MemberAccessNode) and not node.is_optional:
+    return isinstance(transpiler.get_inferred_type(node), EnumType)
+  if isinstance(node, ArrayLiteralNode):
+    return all(
+      is_compile_time_const_expr(e, transpiler) for e in node.elements
+    )
+  if isinstance(node, MapLiteralNode):
+    return all(
+      is_compile_time_const_expr(entry.key, transpiler)
+      and is_compile_time_const_expr(entry.value, transpiler)
+      for entry in node.entries
+    )
+  if isinstance(node, StructInitializerNode) and not node.arena_expr:
+    st_t = transpiler.get_inferred_type(node)
+    if not isinstance(st_t, StructType) or st_t.is_prototype:
+      return False
+    if transpiler._type_needs_destructor(st_t) or st_t.has_custom_copy:
+      return False
+    if "__init__" in st_t.methods:
+      return False
+    plan = transpiler.get_struct_init_plan(node)
+    if plan is not None and plan.requires_eval_order_temps:
+      return False
+    return all(
+      is_compile_time_const_expr(f.expr, transpiler) for f in node.fields
+    )
+  return False
+
+
+def is_compile_time_const_container_literal(
+  node: Any, transpiler: Any
+) -> bool:
+  """Returns True if *node* is a non-empty constant array/map/struct literal."""
+  from sapphire.parser.ast import (
+    ArrayLiteralNode,
+    MapLiteralNode,
+    StructInitializerNode,
+  )
+
+  if isinstance(node, ArrayLiteralNode):
+    return bool(node.elements) and is_compile_time_const_expr(node, transpiler)
+  if isinstance(node, MapLiteralNode):
+    return bool(node.entries) and is_compile_time_const_expr(node, transpiler)
+  if isinstance(node, StructInitializerNode):
+    return is_compile_time_const_expr(node, transpiler)
+  return False
+
+
+def _find_const_literal_candidates(
+  body: Any, transpiler: Any
+) -> tuple[set[int], dict[str, int], set[str]]:
+  """Collects read-only `for` literal IDs and candidate local `let` bindings."""
+  from sapphire.parser.ast import (
+    ASTNode,
+    ForNode,
+    FuncDeclNode,
+    LambdaNode,
+    VarDeclNode,
+  )
+
+  hoistable: set[int] = set()
+  candidates: dict[str, int] = {}
+  disqualified: set[str] = set()
+
+  def _walk(node: Any, in_nested_fn: bool = False) -> None:
+    if node is None:
+      return
+    if isinstance(node, (LambdaNode, FuncDeclNode)):
+      _walk(node.body, in_nested_fn=True)
+      return
+    if (
+      isinstance(node, ForNode)
+      and not node.is_mutable
+      and is_compile_time_const_container_literal(node.iterable, transpiler)
+    ):
+      hoistable.add(id(node.iterable))
+    if (
+      not in_nested_fn
+      and isinstance(node, VarDeclNode)
+      and not node.is_mutable
+      and len(node.names) == 1
+      and len(node.exprs) == 1
+    ):
+      name = node.names[0]
+      if name in candidates:
+        disqualified.add(name)
+      elif is_compile_time_const_container_literal(node.exprs[0], transpiler):
+        candidates[name] = id(node.exprs[0])
+    if isinstance(node, list):
+      for item in node:
+        _walk(item, in_nested_fn)
+      return
+    if isinstance(node, ASTNode):
+      for k, v in node.iter_fields():
+        if k.startswith("_"):
+          continue
+        if isinstance(v, (ASTNode, list)):
+          _walk(v, in_nested_fn)
+
+  _walk(body)
+  return hoistable, candidates, disqualified
+
+
+def _check_const_call_uses(
+  node: Any,
+  transpiler: Any,
+  check_fn: Any,
+) -> None:
+  """Validates receiver and argument uses of candidate constants in a call."""
+  from sapphire.parser.ast import MemberAccessNode
+  from sapphire.semantics.types import FunctionType
+
+  callee = node.callee
+  if isinstance(callee, MemberAccessNode):
+    m_res = transpiler.get_member_resolution(callee)
+    callee_t = transpiler.get_inferred_type(callee)
+    is_self_mut = bool(
+      isinstance(callee_t, FunctionType)
+      and callee_t.param_mutabilities
+      and callee_t.param_mutabilities[0]
+    )
+    is_ro_method = callee.member in _READONLY_COLLECTION_METHODS or (
+      isinstance(callee_t, FunctionType)
+      and callee_t.has_self
+      and not is_self_mut
+      and not callee_t.extern_name
+    )
+    if m_res is not None and m_res.is_static_method:
+      is_ro_method = False
+    check_fn(callee.receiver, safe_ident=is_ro_method)
+  else:
+    check_fn(callee, safe_ident=False)
+
+  callee_t = transpiler.get_inferred_type(callee)
+  c_res = transpiler.get_call_resolution(node)
+  can_borrow_args = isinstance(callee_t, FunctionType) and not (
+    callee_t.extern_name
+  )
+  offset = (
+    1
+    if (
+      can_borrow_args
+      and isinstance(callee_t, FunctionType)
+      and callee_t.has_self
+      and isinstance(callee, MemberAccessNode)
+    )
+    else 0
+  )
+  eval_slots = c_res.eval_order_slots if c_res is not None else []
+  for idx, arg in enumerate(node.arguments):
+    slot = eval_slots[idx] if idx < len(eval_slots) else idx
+    p_idx = slot + offset
+    is_ro_param = False
+    if can_borrow_args and isinstance(callee_t, FunctionType):
+      mut_list = callee_t.param_mutabilities or []
+      move_list = callee_t.param_moves or []
+      is_mut = mut_list[p_idx] if p_idx < len(mut_list) else True
+      is_mv = move_list[p_idx] if p_idx < len(move_list) else True
+      is_ro_param = not is_mut and not is_mv
+    check_fn(arg.expr, safe_ident=is_ro_param)
+
+
+def _scan_const_candidate_uses(
+  body: Any,
+  transpiler: Any,
+  candidates: dict[str, int],
+  disqualified: set[str],
+) -> None:
+  """Disqualifies any candidate `let` constant used in a mutating or escaping
+  context.
+  """
+  from sapphire.parser.ast import (
+    AssignmentNode,
+    ASTNode,
+    CallNode,
+    CopyNode,
+    ForNode,
+    FuncDeclNode,
+    IdentifierNode,
+    IndexExprNode,
+    LambdaNode,
+    MemberAccessNode,
+  )
+  from sapphire.semantics.types import EnumType, PrimitiveType, StringType
+
+  def _walk(node: Any, *, safe_ident: bool = False) -> None:
+    if node is None:
+      return
+    if isinstance(node, IdentifierNode):
+      if node.name in candidates and not safe_ident:
+        disqualified.add(node.name)
+      return
+    if isinstance(node, CopyNode):
+      # Explicit `copy x` duplicates the constant before any mutation.
+      _walk(node.expr, safe_ident=True)
+      return
+    if isinstance(node, AssignmentNode):
+      _walk(node.targets, safe_ident=False)
+      _walk(node.exprs, safe_ident=False)
+      return
+    if isinstance(node, (LambdaNode, FuncDeclNode)):
+      _walk(node.body, safe_ident=False)
+      return
+    if isinstance(node, ForNode):
+      _walk(node.iterable, safe_ident=not node.is_mutable)
+      _walk(node.block, safe_ident=False)
+      return
+    if isinstance(node, IndexExprNode):
+      _walk(node.array, safe_ident=True)
+      _walk(node.index, safe_ident=False)
+      return
+    if isinstance(node, MemberAccessNode):
+      mem_t = transpiler.get_inferred_type(node)
+      is_ro_leaf = isinstance(mem_t, (PrimitiveType, StringType, EnumType))
+      _walk(node.receiver, safe_ident=safe_ident or is_ro_leaf)
+      return
+    if isinstance(node, CallNode):
+      _check_const_call_uses(node, transpiler, _walk)
+      return
+    if isinstance(node, list):
+      for item in node:
+        _walk(item, safe_ident=False)
+      return
+    if isinstance(node, ASTNode):
+      for k, v in node.iter_fields():
+        if k.startswith("_"):
+          continue
+        if isinstance(v, (ASTNode, list)):
+          _walk(v, safe_ident=False)
+
+  _walk(body)
+
+
+def collect_hoistable_const_literals(body: Any, transpiler: Any) -> set[int]:
+  """Collects AST node IDs of constant container literals inside *body* that
+  can be safely hoisted to module-level constants `_sp_const_<N>`.
+  """
+  if body is None:
+    return set()
+  hoistable, candidates, disqualified = _find_const_literal_candidates(
+    body, transpiler
+  )
+  if not candidates:
+    return hoistable
+  _scan_const_candidate_uses(body, transpiler, candidates, disqualified)
+  for name, init_id in candidates.items():
+    if name not in disqualified:
+      hoistable.add(init_id)
+  return hoistable

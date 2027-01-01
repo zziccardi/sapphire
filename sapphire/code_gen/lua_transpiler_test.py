@@ -270,7 +270,8 @@ class TestLuaTranspiler(unittest.TestCase):
     }
     """
     lua_code = self._transpile(code)
-    self.assertIn("local numbers = {10, 20, 30}", lua_code)
+    self.assertIn("local numbers = _sp_const_1", lua_code)
+    self.assertIn("_sp_const_1 = {10, 20, 30}", lua_code)
     self.assertIn("local first = _SP_RT._sapphire_array_at_val(numbers, 0)", lua_code)
     self.assertIn("_SP_RT._sapphire_array_at_val(numbers, idx)", lua_code)
     self.assertIn("local _for_arr_1 = numbers", lua_code)
@@ -289,7 +290,8 @@ class TestLuaTranspiler(unittest.TestCase):
     }
     """
     lua_code = self._transpile(code)
-    self.assertIn("local scores = {10, 20, 30}", lua_code)
+    self.assertIn("local scores = _sp_const_1", lua_code)
+    self.assertIn("_sp_const_1 = {10, 20, 30}", lua_code)
     self.assertIn("_SP_RT._sapphire_array_last_val(scores)", lua_code)
     self.assertIn("_SP_RT._sapphire_array_first_val(scores)", lua_code)
     self.assertIn("_SP_RT._sapphire_array_at_val(scores, idx)", lua_code)
@@ -1850,13 +1852,13 @@ class TestLuaTranspiler(unittest.TestCase):
     """
     output = self._transpile(code)
     self.assertIn("function zero_param_coro()", output)
-    self.assertIn("return _SP_RT._Coroutine.create(_sp_coro_1)", output)
+    self.assertIn("return _SP_RT._Coroutine.create(_sp_coro_3)", output)
     self.assertIn("_SP_RT._co_yield()", output)
     self.assertIn("function GenHolder:inst_gen()", output)
-    self.assertIn("return _SP_RT._Coroutine.create(_sp_coro_2, self)", output)
-    self.assertIn("_sp_coro_2 = function(self)", output)
+    self.assertIn("return _SP_RT._Coroutine.create(_sp_coro_1, self)", output)
+    self.assertIn("_sp_coro_1 = function(self)", output)
     self.assertIn("function GenHolder.stat_gen()", output)
-    self.assertIn("return _SP_RT._Coroutine.create(_sp_coro_3)", output)
+    self.assertIn("return _SP_RT._Coroutine.create(_sp_coro_2)", output)
 
     # Directly verify YieldNode with multiple expressions
     transpiler = LuaTranspiler()

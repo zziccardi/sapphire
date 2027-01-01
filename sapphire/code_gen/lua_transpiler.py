@@ -714,6 +714,16 @@ class LuaTranspiler(
       self.emit("return _M")
       self.newline()
 
+  def _compute_hoistable_const_literals(self, body: Any) -> set[int]:
+    """Computes hoistable constant literals for a top-level function/method."""
+    if self._in_function_depth != 1:
+      return set()
+    from sapphire.code_gen.lua_lowering_helpers import (
+      collect_hoistable_const_literals,
+    )
+
+    return collect_hoistable_const_literals(body, self)
+
   def _emit_coroutine_return(
     self, body: Any, all_params: list[str]
   ) -> None:
@@ -903,9 +913,13 @@ class LuaTranspiler(
     self.indent()
     prev_plain = self._plain_local_containers
     prev_ret_types = self._current_return_types
+    prev_hoistable = self._hoistable_const_literals
     self._plain_local_containers = set()
     self._current_return_types = list(node.return_types or [])
     self._in_function_depth += 1
+    self._hoistable_const_literals = self._compute_hoistable_const_literals(
+      node.body
+    )
     try:
       if self.dev_mode and export_ann and export_ann.arg == "love.update":
         dt_param = params[0] if params else "dt"
@@ -938,6 +952,7 @@ class LuaTranspiler(
       self._in_function_depth -= 1
       self._plain_local_containers = prev_plain
       self._current_return_types = prev_ret_types
+      self._hoistable_const_literals = prev_hoistable
     self.dedent()
     self.newline()
     self.emit("end")

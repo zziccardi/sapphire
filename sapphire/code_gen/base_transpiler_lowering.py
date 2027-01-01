@@ -97,6 +97,7 @@ class BaseTranspilerLoweringMixin(
   """Backend-agnostic lowering analyses mixed into `BaseTranspiler`."""
 
   _hoisted_lambdas: list[tuple[str, str]]
+  _hoistable_const_literals: set[int]
   _in_function_depth: int
   _emitting_assign_lhs: bool
   _unboxed_var_params_by_decl: dict[int, set[str]]
@@ -116,6 +117,7 @@ class BaseTranspilerLoweringMixin(
   def _init_lowering_state(self) -> None:
     """Initializes or resets per-module lowering analysis caches."""
     self._hoisted_lambdas = []
+    self._hoistable_const_literals = set()
     self._in_function_depth = 0
     self._emitting_assign_lhs = False
     self._unboxed_var_params_by_decl = {}
