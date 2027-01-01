@@ -53,6 +53,16 @@ class _CheckedModuleSession(NamedTuple):
   checker: Any
 
 
+class _CheckedImportResult(NamedTuple):
+  """Per-compilation checked import result shared across diamond imports."""
+
+  exports: dict[str, Any]
+  errors: list[str]
+  dep_stats: dict[str, tuple[int, int]]
+  hit_cycle: bool
+  has_generic_dep: bool
+
+
 @dataclass(slots=True)
 class _ModuleCacheEntry:
   """On-disk mtime/size cache entry for a clean, cycle-free checked module."""
@@ -327,12 +337,20 @@ class ImportLoaderMixin:
     mod_errors: list[str],
     sub_deps: dict[str, tuple[int, int]],
     sub_hit_cycle: bool,
+    sub_has_generic_dep: bool,
     source_overrides: dict[str, str] | None,
   ) -> None:
     """Caches clean, cycle-free non-generic modules (on-disk or open-buffer)."""
+    # Modules exporting generics—or transitively depending on one—must bypass
+    # `_module_cache` and `_session_cache` because cross-module
+    # monomorphization mutates the defining module's live AST/context. Caching
+    # a dependent module would leak the mutated dependency into `_session_cache`
+    # and skip replaying its monomorphizations onto fresh sessions in later
+    # compilations. `_parsed_ast_cache` still skips ANTLR parsing for them.
     if (
       mod_errors
       or sub_hit_cycle
+      or sub_has_generic_dep
       or cls._exports_have_generic_struct(computed_exports)
     ):
       return
@@ -612,10 +630,9 @@ class ImportLoaderMixin:
     module_sessions: dict[str, tuple[Any, str, Any]] | None = None,
     checked_diagnostics: dict[str, list[Diagnostic]] | None = None,
     source_overrides: dict[str, str] | None = None,
-  ) -> tuple[dict[str, Any], list[str], dict[str, tuple[int, int]], bool]:
+  ) -> _CheckedImportResult:
     """Parses and type-checks *target_file*, returning exports, errors, deps,
-    and
-    cycle flag.
+    cycle flag, and whether the module exports or depends on generics.
     """
     sub_ast, mod_errors, mod_diagnostics = ImportLoaderMixin._get_or_parse_ast(
       target_file, mod_file_path, sub_code
@@ -623,6 +640,7 @@ class ImportLoaderMixin:
     computed_exports: dict[str, Any] = {}
     sub_deps: dict[str, tuple[int, int]] = {}
     sub_hit_cycle = False
+    sub_has_generic_dep = False
 
     if sub_ast is not None:
       from sapphire.semantics.type_checker import TypeChecker
@@ -659,13 +677,23 @@ class ImportLoaderMixin:
       computed_exports = ImportLoaderMixin._extract_module_exports(
         sub_checker, sub_ast, mod_sym
       )
+      sub_has_generic_dep = bool(
+        sub_checker._depends_on_generic_module
+        or ImportLoaderMixin._exports_have_generic_struct(computed_exports)
+      )
       if module_sessions is not None and not mod_errors:
         module_sessions[mod_file_path] = (sub_ast, sub_code, sub_checker)
 
     if checked_diagnostics is not None:
       checked_diagnostics[mod_file_path] = mod_diagnostics
 
-    return computed_exports, mod_errors, sub_deps, sub_hit_cycle
+    return _CheckedImportResult(
+      exports=computed_exports,
+      errors=mod_errors,
+      dep_stats=sub_deps,
+      hit_cycle=sub_hit_cycle,
+      has_generic_dep=sub_has_generic_dep,
+    )
 
   @staticmethod
   def _exports_have_generic_struct(exports: dict[str, Any]) -> bool:
@@ -707,6 +735,47 @@ class ImportLoaderMixin:
     return (
       ImportLoaderMixin._lookup_source_override(source_overrides, path)
       is not None
+    )
+
+  @staticmethod
+  def _apply_checked_import_result(
+    checker: Any,
+    imp: Any,
+    mod_file_path: str,
+    mod_sym: ModuleSymbol,
+    is_std_testing: bool,
+    mtime: int | None,
+    fsize: int | None,
+    result: _CheckedImportResult,
+    resolved_dep_stats: dict[str, tuple[int, int]],
+    reported_errors: set[str],
+    checked_diagnostics: dict[str, list[Diagnostic]] | None,
+  ) -> None:
+    """Applies a checked import result to *mod_sym* and *checker*."""
+    mod_sym.exports.update(result.exports)
+    if not result.exports and any(
+      "Syntax Error" in e or "[E_SYNTAX]" in e for e in result.errors
+    ):
+      mod_sym.has_parse_error = True
+    if is_std_testing:
+      mod_sym.exports["TestCase"] = checker.symbol_table.testcase_trait
+    if mtime is not None and fsize is not None:
+      resolved_dep_stats[mod_file_path] = (mtime, fsize)
+      resolved_dep_stats.update(result.dep_stats)
+    if result.hit_cycle:
+      checker._hit_import_cycle = True
+    if result.has_generic_dep:
+      checker._depends_on_generic_module = True
+    ImportLoaderMixin._propagate_import_errors(
+      checker,
+      imp,
+      result.errors,
+      reported_errors,
+      mod_diagnostics=(
+        checked_diagnostics.get(mod_file_path)
+        if checked_diagnostics is not None
+        else None
+      ),
     )
 
   @staticmethod
@@ -796,31 +865,18 @@ class ImportLoaderMixin:
 
     # 3. Reuse per-compilation result if already checked in this session.
     if mod_file_path in checked_results:
-      cached_exports, mod_errors, sub_deps, sub_cycle = checked_results[
-        mod_file_path
-      ]
-      mod_sym.exports.update(cached_exports)
-      if not cached_exports and any(
-        "Syntax Error" in e or "[E_SYNTAX]" in e for e in mod_errors
-      ):
-        mod_sym.has_parse_error = True
-      if is_std_testing:
-        mod_sym.exports["TestCase"] = checker.symbol_table.testcase_trait
-      if mtime is not None and fsize is not None:
-        resolved_dep_stats[mod_file_path] = (mtime, fsize)
-        resolved_dep_stats.update(sub_deps)
-      if sub_cycle:
-        checker._hit_import_cycle = True
-      ImportLoaderMixin._propagate_import_errors(
+      ImportLoaderMixin._apply_checked_import_result(
         checker,
         imp,
-        mod_errors,
+        mod_file_path,
+        mod_sym,
+        is_std_testing,
+        mtime,
+        fsize,
+        checked_results[mod_file_path],
+        resolved_dep_stats,
         reported_errors,
-        mod_diagnostics=(
-          checked_diagnostics.get(mod_file_path)
-          if checked_diagnostics is not None
-          else None
-        ),
+        checked_diagnostics,
       )
       return
 
@@ -837,61 +893,51 @@ class ImportLoaderMixin:
         )
         return
 
-    computed_exports, mod_errors, sub_deps, sub_hit_cycle = (
-      ImportLoaderMixin._parse_and_check_imported_module(
-        target_file,
-        mod_file_path,
-        sub_code,
-        mod_sym,
-        checked_results,
-        active_stack,
-        module_sessions=checker._imported_module_sessions,
-        checked_diagnostics=checked_diagnostics,
-        source_overrides=source_overrides,
-      )
+    result = ImportLoaderMixin._parse_and_check_imported_module(
+      target_file,
+      mod_file_path,
+      sub_code,
+      mod_sym,
+      checked_results,
+      active_stack,
+      module_sessions=checker._imported_module_sessions,
+      checked_diagnostics=checked_diagnostics,
+      source_overrides=source_overrides,
     )
 
-    checked_results[mod_file_path] = (
-      dict(computed_exports),
-      list(mod_errors),
-      dict(sub_deps),
-      sub_hit_cycle,
+    checked_results[mod_file_path] = _CheckedImportResult(
+      exports=dict(result.exports),
+      errors=list(result.errors),
+      dep_stats=dict(result.dep_stats),
+      hit_cycle=result.hit_cycle,
+      has_generic_dep=result.has_generic_dep,
     )
-    if sub_hit_cycle:
-      checker._hit_import_cycle = True
-    if mtime is not None and fsize is not None:
-      resolved_dep_stats[mod_file_path] = (mtime, fsize)
-      resolved_dep_stats.update(sub_deps)
     if (mtime is not None and fsize is not None) or has_overrides:
       ImportLoaderMixin._maybe_cache_imported_module(
         checker,
         mod_file_path,
         mtime,
         fsize,
-        computed_exports,
-        mod_errors,
-        sub_deps,
-        sub_hit_cycle,
+        result.exports,
+        result.errors,
+        result.dep_stats,
+        result.hit_cycle,
+        result.has_generic_dep,
         source_overrides,
       )
 
-    mod_sym.exports.update(computed_exports)
-    if not computed_exports and any(
-      "Syntax Error" in e or "[E_SYNTAX]" in e for e in mod_errors
-    ):
-      mod_sym.has_parse_error = True
-    if is_std_testing:
-      mod_sym.exports["TestCase"] = checker.symbol_table.testcase_trait
-    ImportLoaderMixin._propagate_import_errors(
+    ImportLoaderMixin._apply_checked_import_result(
       checker,
       imp,
-      mod_errors,
+      mod_file_path,
+      mod_sym,
+      is_std_testing,
+      mtime,
+      fsize,
+      result,
+      resolved_dep_stats,
       reported_errors,
-      mod_diagnostics=(
-        checked_diagnostics.get(mod_file_path)
-        if checked_diagnostics is not None
-        else None
-      ),
+      checked_diagnostics,
     )
 
   @staticmethod

@@ -34,6 +34,7 @@ from sapphire.semantics.decl_visitor import DeclVisitorMixin
 from sapphire.semantics.declaration_pass import DeclarationPass
 from sapphire.semantics.expr_visitor import ExprVisitorMixin
 from sapphire.semantics.generics_checker import GenericsChecker
+from sapphire.semantics.import_loader import _CheckedImportResult
 from sapphire.semantics.ownership_checker import OwnershipCheckerMixin
 from sapphire.semantics.semantic_context import CheckerFrame, SemanticContext
 from sapphire.semantics.stmt_visitor import StmtVisitorMixin
@@ -117,14 +118,13 @@ class TypeChecker(
     self._loop_break_arena_snaps_stack: list[
       list[dict[VariableSymbol, Any]]
     ] = []
-    self._checked_import_results: dict[
-      str, tuple[dict[str, Any], list[str], dict[str, tuple[int, int]], bool]
-    ] = {}
+    self._checked_import_results: dict[str, _CheckedImportResult] = {}
     self._active_import_stack: set[str] = set()
     self._reported_import_errors: set[str] = set()
     self._resolved_dep_stats: dict[str, tuple[int, int]] = {}
     self._current_node: ASTNode | None = None
     self._hit_import_cycle: bool = False
+    self._depends_on_generic_module: bool = False
     self._in_monomorphization: bool = False
     self._layouts_resolved: bool = False
     self._reported_lsp_import_sites: set[tuple[str, int, int]] = set()
