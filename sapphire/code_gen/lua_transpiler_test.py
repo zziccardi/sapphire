@@ -1850,13 +1850,13 @@ class TestLuaTranspiler(unittest.TestCase):
     """
     output = self._transpile(code)
     self.assertIn("function zero_param_coro()", output)
-    self.assertIn("return _SP_RT._Coroutine.create(function()", output)
+    self.assertIn("return _SP_RT._Coroutine.create(_sp_coro_1)", output)
     self.assertIn("_SP_RT._co_yield()", output)
     self.assertIn("function GenHolder:inst_gen()", output)
-    self.assertIn("return _SP_RT._Coroutine.create(function(self)", output)
-    self.assertIn("end, self)", output)
+    self.assertIn("return _SP_RT._Coroutine.create(_sp_coro_2, self)", output)
+    self.assertIn("_sp_coro_2 = function(self)", output)
     self.assertIn("function GenHolder.stat_gen()", output)
-    self.assertIn("return _SP_RT._Coroutine.create(function()", output)
+    self.assertIn("return _SP_RT._Coroutine.create(_sp_coro_3)", output)
 
     # Directly verify YieldNode with multiple expressions
     transpiler = LuaTranspiler()

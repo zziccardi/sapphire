@@ -235,7 +235,18 @@
       self._done = true
       return nil
     end
-    local ok, val = _co_resume(co, ...)
+    local ok, val
+    if not self._started then
+      self._started = true
+      local n = self._n or 0
+      if n > 0 then
+        ok, val = _co_resume(co, _unpack(self._args, 1, n))
+      else
+        ok, val = _co_resume(co)
+      end
+    else
+      ok, val = _co_resume(co, ...)
+    end
     if not ok then
       _error(val)
     end
@@ -254,7 +265,18 @@
       self._done = true
       return nil
     end
-    local ok, val = _co_resume(co, ...)
+    local ok, val
+    if not self._started then
+      self._started = true
+      local n = self._n or 0
+      if n > 0 then
+        ok, val = _co_resume(co, _unpack(self._args, 1, n))
+      else
+        ok, val = _co_resume(co)
+      end
+    else
+      ok, val = _co_resume(co, ...)
+    end
     if not ok then
       _error(val)
     end
@@ -278,13 +300,11 @@
   end
 
   function _Coroutine:reset()
-    local fn = self._fn
-    local args = self._args
-    local n = self._n or #args
-    self._co = _co_create(function()
-      return fn(_unpack(args, 1, n))
-    end)
+    -- Create coroutine directly from `self._fn` and forward `self._args` on
+    -- the first resume so `reset()` allocates zero wrapper closures (`FNEW`).
+    self._co = _co_create(self._fn)
     self._done = false
+    self._started = false
   end
   _SP_RT._Coroutine = _Coroutine
 

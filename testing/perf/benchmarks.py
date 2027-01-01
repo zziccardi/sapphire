@@ -619,5 +619,30 @@ func run_bench(): int {
 export { run_bench }
 """,
   ),
+  BenchmarkSpec(
+    name="coroutine_create_reset",
+    description=(
+      "Repeated coroutine creation, stepping, and zero-wrapper reset()"
+    ),
+    source="""func step_pair(a: int, b: int): Coroutine<int> {
+  yield a + b;
+  yield a * 2 + b;
+}
+
+func run_bench(): int {
+  var total = 0;
+  var co = step_pair(3, 7);
+  for i in range(4000) {
+    co.reset();
+    let x = co.step() ?? 0;
+    let y = co.step() ?? 0;
+    total = (total + x + y + (i % 5)) % 1000000007;
+  }
+  return total;
+}
+
+export { run_bench }
+""",
+  ),
 )
 

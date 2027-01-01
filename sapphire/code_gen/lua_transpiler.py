@@ -714,6 +714,49 @@ class LuaTranspiler(
       self.emit("return _M")
       self.newline()
 
+  def _emit_coroutine_return(
+    self, body: Any, all_params: list[str]
+  ) -> None:
+    """Emits `_Coroutine.create(...)`, hoisting module-scope coroutine bodies.
+
+    Top-level functions and struct methods (`_in_function_depth == 1`) cannot
+    capture enclosing stack locals, so hoisting their body to `_sp_coro_<N>`
+    eliminates the per-call `FNEW` closure allocation.
+    """
+    param_sig = ", ".join(all_params)
+    if self._in_function_depth == 1:
+      hoist_idx = len(self._hoisted_lambdas) + 1
+      hoist_sym = (
+        f"_MOD._sp_coro_{hoist_idx}"
+        if self._module_ns_names
+        else f"_sp_coro_{hoist_idx}"
+      )
+      with self.scoped_buffer() as buf:
+        self.emit(f"function({param_sig})")
+        self.indent()
+        self.visit(body)
+        self.dedent()
+        self.newline()
+        self.emit("end")
+      self._hoisted_lambdas.append((hoist_sym, buf.get_output()))
+      self.newline()
+      if all_params:
+        self.emit(f"return _SP_RT._Coroutine.create({hoist_sym}, {param_sig})")
+      else:
+        self.emit(f"return _SP_RT._Coroutine.create({hoist_sym})")
+      return
+
+    self.newline()
+    self.emit(f"return _SP_RT._Coroutine.create(function({param_sig})")
+    self.indent()
+    self.visit(body)
+    self.dedent()
+    self.newline()
+    if all_params:
+      self.emit(f"end, {param_sig})")
+    else:
+      self.emit("end)")
+
   def _emit_impl_member_body(
     self,
     node: ImplMemberNode,
@@ -725,22 +768,8 @@ class LuaTranspiler(
     regular method).
     """
     if is_coroutine_func(func):
-      self.newline()
       all_params = (["self"] if node.modifier != "static" else []) + params
-      if all_params:
-        self.emit(
-          f"return _SP_RT._Coroutine.create(function({', '.join(all_params)})"
-        )
-      else:
-        self.emit("return _SP_RT._Coroutine.create(function()")
-      self.indent()
-      self.visit(func.body)
-      self.dedent()
-      self.newline()
-      if all_params:
-        self.emit(f"end, {', '.join(all_params)})")
-      else:
-        self.emit("end)")
+      self._emit_coroutine_return(func.body, all_params)
     else:
       if func.name == "__init__" and func.base_initializers:
         self._emit_base_initializers(func)
@@ -902,21 +931,7 @@ class LuaTranspiler(
       )
       with self.bind_var_param_boxes(var_params_to_box, "[1]"):
         if is_coroutine_func(node):
-          self.newline()
-          if params:
-            self.emit(
-              f"return _SP_RT._Coroutine.create(function({', '.join(params)})"
-            )
-          else:
-            self.emit("return _SP_RT._Coroutine.create(function()")
-          self.indent()
-          self.visit(node.body)
-          self.dedent()
-          self.newline()
-          if params:
-            self.emit(f"end, {', '.join(params)})")
-          else:
-            self.emit("end)")
+          self._emit_coroutine_return(node.body, params)
         else:
           self.visit(node.body)
     finally:

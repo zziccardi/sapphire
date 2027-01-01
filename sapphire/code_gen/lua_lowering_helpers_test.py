@@ -286,6 +286,52 @@ func main() {
       "_proto_get_ro" in user_body or "_sp_pget_ro" in user_body, user_body
     )
 
+  def test_coroutine_hoisting_and_multi_reset_with_optional_args(self) -> None:
+    source = """
+struct Seed {
+  var base: int;
+}
+
+func emit_seq(a: int, mid: int?, b: int): Coroutine<int?> {
+  yield a;
+  yield mid;
+  yield b;
+}
+
+func emit_shared(s: SharedRef<Seed>): Coroutine<int> {
+  yield s.base;
+  yield s.base + 1;
+}
+
+func main() {
+  var seq = emit_seq(10, none, 30);
+  let r1 = seq.step() ?? -1;
+  let r2 = seq.step();
+  let r3 = seq.step() ?? -1;
+  let r4 = seq.step();
+  seq.reset();
+  let r5 = seq.step() ?? -1;
+  let r6 = seq.step();
+  let r7 = seq.step() ?? -1;
+
+  let seed = SharedRef(Seed { base = 5 });
+  var co = emit_shared(seed.share());
+  let s1 = co.step() ?? 0;
+  co.reset();
+  let s2 = co.step() ?? 0;
+  let s3 = co.step() ?? 0;
+  print(
+    f"{r1},{r2 == none},{r3},{r4 == none},"
+    + f"{r5},{r6 == none},{r7},{s1},{s2},{s3}"
+  );
+}
+"""
+    out, _, lua_code = self._run_both(source)
+    self.assertEqual(out.strip(), "10,false,30,true,10,false,30,5,5,6")
+    self.assertIn("_sp_coro_1 = function(a, mid, b)", lua_code)
+    self.assertIn("return _SP_RT._Coroutine.create(_sp_coro_1, a, mid, b)", lua_code)
+    self.assertIn("_sp_coro_2 = function(s)", lua_code)
+
 
 if __name__ == "__main__":
   unittest.main()
