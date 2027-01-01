@@ -429,7 +429,9 @@ CPython, LuaJIT, and ahead-of-time native machine code.
 ### Lua 5.1 and LuaJIT lowering rationale
 
 Several targeted lowering decisions in the Lua backend exist specifically to
-preserve LuaJIT 2.1 trace compilation and minimize Love2D GC pressure:
+preserve LuaJIT 2.1 trace compilation and minimize Love2D GC pressure (for a
+full LuaJIT primer, worked IR walkthroughs, and profiling commands, see
+[luajit.md](luajit.md)):
 
 - **VM-wide runtime singleton and structural metatable flags**: Both inline and
   shared-module runtime loaders cache the runtime table in a single VM-wide

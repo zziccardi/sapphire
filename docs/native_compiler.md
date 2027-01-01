@@ -195,6 +195,8 @@ and spot-check equivalence with Alive2 (`alive-tv`) where applicable:
 
 * [Compiler architecture](compiler.md) — Python frontend, semantic passes,
   Python/Lua transpilers, source maps, and LSP.
+* [LuaJIT internals and lowering](luajit.md) — LuaJIT 2.1 primer, Sapphire Lua
+  lowering and optimization strategies, and worked IR walkthroughs.
 * [MIR design specification](mir_design.md) — Normative MIR data model, pass
   pipeline, native runtime ABI, and ADRs 1–5.
 * [Rust frontend and emitter design](rust_frontend_design.md) — Stage 2 Rust
