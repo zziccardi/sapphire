@@ -6,6 +6,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from sapphire.code_gen.lua_call_emitter import LuaCallMixin
+from sapphire.code_gen.lua_lowering_helpers import (
+  classify_smart_ref_unwrap,
+  smart_ref_unwrap_prefix,
+)
 from sapphire.parser.ast import (
   ArrayLiteralNode,
   ASTNode,
@@ -587,8 +591,18 @@ class LuaExprMixin(LuaCallMixin):
       self.visit(node.receiver)
       self.emit("))")
     else:
-      self.visit(node.receiver)
-      self.emit(f".{member_name}")
+      smart_ref_kind = (
+        None
+        if self._is_runtime_method_call(node)
+        else classify_smart_ref_unwrap(self.get_inferred_type(node.receiver))
+      )
+      if smart_ref_kind is not None:
+        self.emit(smart_ref_unwrap_prefix(smart_ref_kind))
+        self.visit(node.receiver)
+        self.emit(f").{member_name}")
+      else:
+        self.visit(node.receiver)
+        self.emit(f".{member_name}")
 
   def visit_CloneNode(self, node: CloneNode) -> None:
     if id(node) in self._lifted_short_circuits:

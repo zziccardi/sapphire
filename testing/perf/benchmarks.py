@@ -521,5 +521,33 @@ func run_bench(): int {
 export { run_bench }
 """,
   ),
+  BenchmarkSpec(
+    name="shared_ref_dispatch",
+    description=(
+      "Repeated field reads and method calls on SharedRef<T> and Ref<T>"
+    ),
+    source="""struct Config {
+  var base: int;
+  var scale: int;
+}
+
+impl Config {
+  func eval(x: int): int {
+    return x * self.scale + self.base;
+  }
+}
+
+func run_bench(): int {
+  let cfg = SharedRef(Config { base = 3, scale = 5 });
+  var total = 0;
+  for i in range(60000) {
+    total = (total + cfg.eval(i % 97) + cfg.base) % 1000000007;
+  }
+  return total;
+}
+
+export { run_bench }
+""",
+  ),
 )
 

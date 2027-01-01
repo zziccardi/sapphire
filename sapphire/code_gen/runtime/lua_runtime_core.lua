@@ -138,6 +138,22 @@
     return _unwrap_read_slow(obj)
   end
 
+  -- Loop-free 1-step unwrappers for statically typed single-layer
+  -- SharedRef<T> and Ref<T> accesses so LuaJIT 2.1 never hits
+  -- `_unwrap_read_slow`'s `while` loop (`inner loop in root trace`) or
+  -- `_SHARED_REF_MT.__index`'s closure wrapper (`FNEW`).
+  local function _unwrap_shared_ref(obj)
+    if obj == nil then return nil end
+    local cb = _rawget(obj, "_cb")
+    if cb then return cb.val end
+    return nil
+  end
+
+  local function _unwrap_ref(obj)
+    if obj == nil then return nil end
+    return _rawget(obj, "_val")
+  end
+
   local function _unwrap_write_slow(obj)
     while _type(obj) == "table" do
       local mt = _getmetatable(obj)
@@ -163,6 +179,8 @@
   end
   _SP_RT._unwrap_read = _unwrap_read
   _SP_RT._unwrap_write = _unwrap_write
+  _SP_RT._unwrap_shared_ref = _unwrap_shared_ref
+  _SP_RT._unwrap_ref = _unwrap_ref
 
   _G._SP_SOME_MT = _G._SP_SOME_MT or { __is_some = true }
   local _SOME_MT = _G._SP_SOME_MT

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from sapphire.code_gen.lua_lowering_helpers import classify_smart_ref_unwrap
 from sapphire.code_gen.lua_match_lifting import LuaMatchLiftingMixin
 from sapphire.parser.ast import (
   ASTNode,
@@ -747,12 +748,7 @@ class LuaStmtLiftingMixin(LuaMatchLiftingMixin):
     temporaries to preserve left-to-right source evaluation order without
     emitting an inline `(function() ... end)()` closure (`NYI: bytecode FNEW`).
     """
-    from sapphire.semantics.types import (
-      FunctionType,
-      OptionalType,
-      RefType,
-      SharedRefType,
-    )
+    from sapphire.semantics.types import FunctionType
 
     resolved_exprs = c_res.resolved_arguments
     is_local_struct = (
@@ -807,28 +803,21 @@ class LuaStmtLiftingMixin(LuaMatchLiftingMixin):
           or isinstance(node.callee.receiver, MemberAccessNode)
         )
       recv_t = self.get_inferred_type(node.callee.receiver)
-      if isinstance(recv_t, OptionalType):
-        recv_t = recv_t.base_type
-      unwrap_smart_ref = (
-        use_colon
-        and not is_rt_method
-        and isinstance(recv_t, (RefType, SharedRefType))
+      smart_ref_kind = (
+        None
+        if is_rt_method or (m_res is not None and m_res.is_static_method)
+        else classify_smart_ref_unwrap(recv_t)
       )
       if use_colon:
         recv_tmp = self._next_temp_name("_eo_r")
         self.newline()
         self.emit(f"local {recv_tmp} = ")
-        if unwrap_smart_ref:
-          self.emit("_SP_RT._unwrap_read(")
-          self.visit(node.callee.receiver)
-          self.emit(")")
-        else:
-          self.visit(node.callee.receiver)
+        self._emit_smart_ref_receiver(node.callee.receiver, smart_ref_kind)
       else:
         fn_tmp = self._next_temp_name("_eo_f")
         self.newline()
         self.emit(f"local {fn_tmp} = ")
-        self.visit(node.callee.receiver)
+        self._emit_smart_ref_receiver(node.callee.receiver, smart_ref_kind)
         self.emit(f".{member_name}")
     else:
       self._lift_match_expressions(node.callee)
