@@ -97,6 +97,14 @@ export const DOC_PAGES: DocPageMeta[] = [
       'ANTLR4 parser, AST, semantic passes, Python and Lua transpilers, MIR lowering, and LSP.',
   },
   {
+    slug: 'distinctive-internals',
+    file: 'distinctive_internals.md',
+    title: 'Distinctive language and compiler internals',
+    group: 'Compiler & contributing',
+    summary:
+      'Deep dives into prototype lineage exclusivity, native `SpProto` bitmasks, `self`-field projection, `Coroutine` unions, and LuaJIT lowering.',
+  },
+  {
     slug: 'luajit',
     file: 'luajit.md',
     title: 'LuaJIT internals and lowering',

@@ -419,7 +419,8 @@ design choices:
   trace-friendly LuaJIT (with live `--dev` hot-reloading), Python, and zero-GC
   native LLVM 18 binaries—validated for semantic and panic parity across all
   three—gives developers one language across rapid host prototyping and
-  standalone native builds (see [native_compiler.md](native_compiler.md)).
+  standalone native builds (see [native_compiler.md](native_compiler.md) and
+  [distinctive_internals.md](distinctive_internals.md)).
 
 ## Deliberate omissions and trade-offs
 
@@ -460,6 +461,9 @@ includes. Sapphire makes several explicit trade-offs:
 ## Further reading
 
 * [Quickstart](quickstart.md) — Install Sapphire and run your first program.
+* [Distinctive language and compiler internals](distinctive_internals.md) —
+  Concrete static analyses, native `SpProto` and `Coroutine` lowering, and
+  trace-preserving LuaJIT codegen behind Sapphire's distinctive ideas.
 * [Native compiler and verification](native_compiler.md) — Why Sapphire started
   with a full Python/Lua compiler, its five-layer LLVM verification stack, and
   honest trade-offs.
