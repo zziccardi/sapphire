@@ -415,6 +415,249 @@ func main() {
     ret_fn = lua_code.split("function make_returned()", 1)[1].split("end\n", 1)[0]
     self.assertIn("local fresh = {1, 2, 3}", ret_fn)
 
+  def test_unlifted_fallback_paths_for_proto_opt_call_and_struct_init(
+    self,
+  ) -> None:
+    from sapphire.code_gen.lua_transpiler import LuaTranspiler
+    from sapphire.parser.ast import (
+      CallNode,
+      FuncDeclNode,
+      StructInitializerNode,
+      VarDeclNode,
+    )
+    from testing.test_utils import parse_and_check
+
+    source = """
+struct Pair {
+  var a: int;
+  var b: int;
+  var opt: int? = 9;
+}
+
+impl Pair {
+  func calc(x: int, y: int): int {
+    return self.a * x + self.b * y;
+  }
+}
+
+proto PBox {
+  var base: int;
+}
+
+impl PBox {
+  func split(x: int, y: int): int, int {
+    return self.base + x, self.base + y;
+  }
+}
+
+func tick(val: int): int {
+  return val;
+}
+
+func make_opt_sr(): SharedRef<Pair>? {
+  return SharedRef(Pair { a = 2, b = 3 });
+}
+
+func main() {
+  var arena = Arena();
+  let p = PBox { base = 100 } in arena;
+  let x1, y1 = p.split(y = tick(2), x = tick(1));
+  let opt_reordered = make_opt_sr()?.calc(y = tick(4), x = tick(3));
+  let opt_direct = make_opt_sr()?.calc(1, 2);
+  let pair = Pair { b = tick(6), a = tick(5) };
+  let r2 = opt_reordered ?? 0;
+  let r3 = opt_direct ?? 0;
+  let opt_v = pair.opt ?? 0;
+  print(f"{x1},{y1},{r2},{r3},{pair.a},{pair.b},{opt_v}");
+}
+"""
+    out, _, _ = self._run_both(source)
+    self.assertEqual(out.strip(), "101,102,18,8,5,6,9")
+
+    # Exercise the unlifted expression fallback helpers directly.
+    ast, checker = parse_and_check(source)
+    transpiler = LuaTranspiler(semantic_context=checker.context)
+    transpiler.transpile(ast)
+    main_fn = next(
+      d
+      for d in ast.declarations
+      if isinstance(d, FuncDeclNode) and d.name == "main"
+    )
+    var_exprs = {
+      s.names[0]: s.exprs[0]
+      for s in main_fn.body.statements
+      if isinstance(s, VarDeclNode) and len(s.names) == 1
+    }
+    reordered_call = var_exprs["opt_reordered"]
+    direct_call = var_exprs["opt_direct"]
+    pair_init = var_exprs["pair"]
+    self.assertIsInstance(reordered_call, CallNode)
+    self.assertIsInstance(direct_call, CallNode)
+    self.assertIsInstance(pair_init, StructInitializerNode)
+
+    transpiler._lifted_short_circuits.clear()
+    reordered_lua = transpiler.capture_expr(reordered_call)
+    direct_lua = transpiler.capture_expr(direct_call)
+    pair_lua = transpiler.capture_expr(pair_init)
+    self.assertIn("_SP_RT._unwrap_shared_ref(_r):calc(", reordered_lua)
+    self.assertIn("_SP_RT._unwrap_shared_ref(_r):calc(1, 2)", direct_lua)
+    self.assertIn("Pair._new(_a1, _a0, _SP_RT._SP_UNSET)", pair_lua)
+
+  def test_init_def_assign_edge_cases(self) -> None:
+    source = """
+struct Inner {
+  var v: int;
+}
+
+func make_seed(): int {
+  return 7;
+}
+
+func inspect_whole(box: BoxA): int {
+  return box.neg + box.inner.v;
+}
+
+struct BoxA {
+  var neg: int = -1;
+  var inner: Inner = Inner { v = 3 };
+  var dyn: int = make_seed();
+  var keep: int = 5;
+}
+
+impl BoxA {
+  func __init__(other: Inner) {
+    var local_arr = [0, 0];
+    local_arr[0] = other.v;
+    self.neg = -2;
+    let snap = inspect_whole(self);
+    self.keep = snap + local_arr[0];
+  }
+}
+
+func inspect_b(box: BoxB): int {
+  return box.x;
+}
+
+struct BoxB {
+  var x: int = 4;
+  var y: int = 9;
+}
+
+impl BoxB {
+  func __init__() {
+    self.x = inspect_b(self) + 1;
+    self.y = 2;
+  }
+}
+
+func idx_for_c(box: BoxC): int {
+  return box.idx;
+}
+
+struct BoxC {
+  var idx: int = 0;
+  var tail: int = 8;
+}
+
+impl BoxC {
+  func __init__() {
+    var slots = [0, 0];
+    slots[idx_for_c(self)] = 1;
+    self.tail = 3;
+  }
+}
+
+func main() {
+  let a = BoxA(Inner { v = 10 });
+  let b = BoxB();
+  let c = BoxC();
+  print(f"{a.neg},{a.dyn},{a.keep},{b.x},{b.y},{c.tail}");
+}
+"""
+    out, _, lua_code = self._run_both(source)
+    self.assertEqual(out.strip(), "-2,7,11,5,2,3")
+    # Impure default `make_seed()` must still run even if `dyn` were overwritten;
+    # `neg = -1` is pure and overwritten before `inspect_whole(self)`.
+    box_a_new = lua_code.split("function BoxA._new(", 1)[1].split("end\n", 1)[0]
+    self.assertNotIn("neg = (-1)", box_a_new)
+    self.assertIn("dyn = make_seed()", box_a_new)
+    self.assertIn("keep = 5", box_a_new)
+
+  def test_const_literal_hoist_edge_cases_and_helpers(self) -> None:
+    from sapphire.code_gen.lua_lowering_helpers import expr_may_be_proxied
+
+    self.assertTrue(expr_may_be_proxied(None, None))
+
+    source = """
+enum Dir {
+  UP,
+  DOWN,
+}
+
+struct WithInit {
+  var n: int;
+}
+
+impl WithInit {
+  func __init__(n: int) {
+    self.n = n;
+  }
+}
+
+struct WithDel {
+  var n: int;
+}
+
+impl WithDel {
+  func __del__() {}
+}
+
+struct Holder {
+  var opt_arr: [int]?;
+  var tags: [String: int];
+}
+
+func main() {
+  let dir_map = {"up": Dir.UP, "down": Dir.DOWN};
+  let nums = [1, 2, 3];
+  var cloned = copy nums;
+  cloned.push(4);
+  let make_num: () -> int = () -> {
+    let inner = [5, 6];
+    return inner[0];
+  };
+  var total = 0;
+  for x in nums {
+    total += x;
+  }
+  if true {
+    let shadow = [1, 2];
+    total += shadow[0];
+  }
+  if true {
+    let shadow = [3, 4];
+    total += shadow[1];
+  }
+  let wi = WithInit(2);
+  let wd = WithDel { n = 3 };
+  var h = Holder { opt_arr = [7, 8], tags = {"a": 1} };
+  var opt_sum = 0;
+  if let oa ?= h.opt_arr {
+    for v in oa {
+      opt_sum += v;
+    }
+  }
+  let tag_v = h.tags.get_or_insert("a", 9);
+  print(
+    f"{dir_map.size()},{cloned.size()},{make_num()},{total},"
+    + f"{wi.n},{wd.n},{opt_sum},{tag_v}"
+  );
+}
+"""
+    out, _, lua_code = self._run_both(source)
+    self.assertEqual(out.strip(), "2,4,5,11,2,3,15,1")
+    self.assertIn("_sp_const_", lua_code)
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -715,9 +715,7 @@ class LuaTranspiler(
       self.newline()
 
   def _compute_hoistable_const_literals(self, body: Any) -> set[int]:
-    """Computes hoistable constant literals for a top-level function/method."""
-    if self._in_function_depth != 1:
-      return set()
+    """Computes hoistable constant literals for a function or method body."""
     from sapphire.code_gen.lua_lowering_helpers import (
       collect_hoistable_const_literals,
     )
@@ -727,45 +725,32 @@ class LuaTranspiler(
   def _emit_coroutine_return(
     self, body: Any, all_params: list[str]
   ) -> None:
-    """Emits `_Coroutine.create(...)`, hoisting module-scope coroutine bodies.
+    """Emits `_Coroutine.create(...)` with a module-hoisted body function.
 
-    Top-level functions and struct methods (`_in_function_depth == 1`) cannot
-    capture enclosing stack locals, so hoisting their body to `_sp_coro_<N>`
-    eliminates the per-call `FNEW` closure allocation.
+    Sapphire functions and methods are always top-level or `impl`-scoped and
+    cannot capture enclosing stack locals, so hoisting coroutine bodies to
+    `_sp_coro_<N>` eliminates per-call `FNEW` closure allocations.
     """
     param_sig = ", ".join(all_params)
-    if self._in_function_depth == 1:
-      hoist_idx = len(self._hoisted_lambdas) + 1
-      hoist_sym = (
-        f"_MOD._sp_coro_{hoist_idx}"
-        if self._module_ns_names
-        else f"_sp_coro_{hoist_idx}"
-      )
-      with self.scoped_buffer() as buf:
-        self.emit(f"function({param_sig})")
-        self.indent()
-        self.visit(body)
-        self.dedent()
-        self.newline()
-        self.emit("end")
-      self._hoisted_lambdas.append((hoist_sym, buf.get_output()))
+    hoist_idx = len(self._hoisted_lambdas) + 1
+    hoist_sym = (
+      f"_MOD._sp_coro_{hoist_idx}"
+      if self._module_ns_names
+      else f"_sp_coro_{hoist_idx}"
+    )
+    with self.scoped_buffer() as buf:
+      self.emit(f"function({param_sig})")
+      self.indent()
+      self.visit(body)
+      self.dedent()
       self.newline()
-      if all_params:
-        self.emit(f"return _SP_RT._Coroutine.create({hoist_sym}, {param_sig})")
-      else:
-        self.emit(f"return _SP_RT._Coroutine.create({hoist_sym})")
-      return
-
-    self.newline()
-    self.emit(f"return _SP_RT._Coroutine.create(function({param_sig})")
-    self.indent()
-    self.visit(body)
-    self.dedent()
+      self.emit("end")
+    self._hoisted_lambdas.append((hoist_sym, buf.get_output()))
     self.newline()
     if all_params:
-      self.emit(f"end, {param_sig})")
+      self.emit(f"return _SP_RT._Coroutine.create({hoist_sym}, {param_sig})")
     else:
-      self.emit("end)")
+      self.emit(f"return _SP_RT._Coroutine.create({hoist_sym})")
 
   def _emit_impl_member_body(
     self,

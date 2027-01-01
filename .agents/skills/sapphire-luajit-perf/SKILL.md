@@ -103,13 +103,18 @@ or runtime preambles in `sapphire/code_gen/`.
     reassigned/moved/captured, or cross an indirect/trait ABI boundary; pass
     non-reassigned container `var` parameters (structs, arrays, maps) directly
     by reference.
-  * **Specialized composite struct copy & local `_SP_RT` caching**: Emit
-    field-wise `Struct._copy(v)` (Lua) / `Struct._sp_copy(v)` (Python) for
+  * **Specialized composite struct copy, smart-ref/proto fast paths & hoisting**:
+    Emit field-wise `Struct._copy(v)` (Lua) / `Struct._sp_copy(v)` (Python) for
     acyclic composite structs using `FieldCopyStrategy` (no `seen = {}` or
-    reflective traversal), cache hot `_SP_RT` helpers (>= 3 uses) as
-    module-level locals in Lua via the lexical scanner `_scan_lua_rt_refs`
-    (never regex `.sub` over emitted buffers), and elide vararg
-    `Struct.init(...)` for non-exported internal structs.
+    reflective traversal), cache hot `_SP_RT` helpers (>= 3 uses, including
+    loop-free `_unwrap_shared_ref`, `_unwrap_ref`, and 2-hop `_proto_get_ro`)
+    as module-level locals in Lua via the lexical scanner `_scan_lua_rt_refs`
+    (never regex `.sub` over emitted buffers), elide vararg `Struct.init(...)`
+    for non-exported internal structs and overwritten pure defaults in
+    `__init__` `Struct._new`, dispatch local `proto` methods statically via
+    `ProtoType.method(recv, ...)`, hoist top-level/method coroutine bodies
+    (`_sp_coro_<N>`) and non-escaping immutable constant container literals
+    (`_sp_const_<N>`), and keep `_Coroutine:reset()` free of wrapper closures.
 
 ## 3. Codegen metadata and edge-case pitfalls
 

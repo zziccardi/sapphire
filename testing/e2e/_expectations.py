@@ -485,4 +485,10 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
     "test_quad_multi_return_reassign_and_partial_discard": 104,
     "test_bool_grid_member_map_iter_fstring_sort_and_switch_method": 15132,
   },
+  "lua_lowering_optimizations_test.sp": {
+    "test_smart_ref_direct_and_optional_reordered_calls": 102,
+    "test_proto_static_dispatch_ro_chain_and_cow_isolation": 11650,
+    "test_coroutine_hoisted_reset_and_init_default_elision": 4991,
+    "test_hoisted_const_literals_and_returned_isolation": 13743,
+  },
 }

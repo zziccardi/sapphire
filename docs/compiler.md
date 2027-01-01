@@ -483,6 +483,32 @@ full LuaJIT primer, worked IR walkthroughs, and profiling commands, see
   Non-exported internal structs in modules with an `export` manifest elide
   vararg `init` wrappers since compiled Sapphire code calls fixed-arity
   constructors directly.
+- **Loop-free `SharedRef<T>` / `Ref<T>` fast paths and optional eval-order
+  lifting**: Single-layer `SharedRef<T>` and `Ref<T>` field reads, method calls,
+  and lifted `?.` accesses emit loop-free 1-step unwrappers
+  (`_SP_RT._unwrap_shared_ref` / `_SP_RT._unwrap_ref`, cached via
+  `HOT_RT_ALIASES`) rather than entering `_unwrap_read_slow`'s `while` loop or
+  `_SHARED_REF_MT.__index`'s per-call closure wrapper (`FNEW`). Reordered
+  named-argument optional calls (`opt?.method(b = 1, a = 2)`) lift into
+  straight-line locals inside `_lift_optional_call_expr`.
+- **Static proxy/optional elision and `proto` fast paths**: Local non-proxied
+  containers in `for`/`for var` loops and `map.get_or_insert` skip redundant
+  `_unwrap_read`/`_unwrap_write`/`_unwrap_cow` and `type(...) == "table"`
+  checks, and non-optional `[K: V]` `get_or_insert` skips `_wrap_opt` /
+  `_unwrap_opt`. Concrete local `proto` method calls dispatch statically via
+  `ProtoType.method(recv, ...)` (bypassing `_PROTO_MT.__index`), and immediate
+  read-only scalar/enum field chains rooted at a `proto` use a loop-free 2-hop
+  `_SP_RT._proto_get_ro` helper (with `_proto_get_ro_slow` fallback) instead of
+  allocating CoW proxy tables.
+- **Coroutine hoisting, `__init__` default elision, and constant literal
+  hoisting**: Top-level and struct-method coroutine bodies hoist to
+  `_sp_coro_<N>` and `_Coroutine:reset()` creates the coroutine directly from
+  `self._fn` (forwarding `self._args` on the first resume), eliminating both
+  per-creation and per-reset `FNEW` closures. `Struct._new` omits pure default
+  initializers (such as `{}`/`[]`) for own fields unconditionally overwritten in
+  `func __init__` before any read of `self`, and non-escaping immutable
+  compile-time constant container literals inside functions hoist to module-level
+  `_sp_const_<N>` bindings.
 
 ### Where CPython matches or beats LuaJIT
 
