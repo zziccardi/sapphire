@@ -195,6 +195,9 @@ and spot-check equivalence with Alive2 (`alive-tv`) where applicable:
 
 * [Compiler architecture](compiler.md) — Python frontend, semantic passes,
   Python/Lua transpilers, source maps, and LSP.
+* [Distinctive language and compiler internals](distinctive_internals.md) —
+  Deep dives into prototype lineage exclusivity, native `SpProto` bitmasks,
+  `self`-field projection, and `Coroutine` union lowering.
 * [LuaJIT internals and lowering](luajit.md) — LuaJIT 2.1 primer, Sapphire Lua
   lowering and optimization strategies, and worked IR walkthroughs.
 * [MIR design specification](mir_design.md) — Normative MIR data model, pass

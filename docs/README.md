@@ -52,6 +52,9 @@ rendered docs and try code in the browser at
 
 * [compiler.md](compiler.md) — Compiler pipeline architecture (ANTLR4, AST,
   semantic passes, transpilers, and LSP).
+* [distinctive_internals.md](distinctive_internals.md) — Technical deep dives
+  into Sapphire's distinctive static analyses, native `SpProto` and `Coroutine`
+  lowering, and trace-preserving LuaJIT codegen.
 * [luajit.md](luajit.md) — LuaJIT 2.1 primer, Sapphire Lua lowering and
   optimization strategies, worked IR examples, and profiling workflow.
 * [native_compiler.md](native_compiler.md) — Staged Python-to-Rust native
