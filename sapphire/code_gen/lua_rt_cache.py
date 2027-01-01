@@ -16,6 +16,7 @@ HOT_RT_ALIASES: tuple[tuple[str, str], ...] = (
   ("_SP_RT._unwrap_read", "_sp_unw_r"),
   ("_SP_RT._unwrap_shared_ref", "_sp_unw_sr"),
   ("_SP_RT._unwrap_ref", "_sp_unw_ref"),
+  ("_SP_RT._proto_get_ro", "_sp_pget_ro"),
   ("_SP_RT._unwrap_opt", "_sp_unw_o"),
   ("_SP_RT._sapphire_array_at_val", "_sp_arr_at"),
   ("_SP_RT._sapphire_array_size", "_sp_arr_sz"),

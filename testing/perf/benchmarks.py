@@ -577,5 +577,47 @@ export { run_bench }
 export { run_bench }
 """,
   ),
+  BenchmarkSpec(
+    name="proto_clone_read_dispatch",
+    description=(
+      "Cloned proto static method dispatch and chained read-only nested fields"
+    ),
+    source="""struct Stats {
+  var hp: int;
+  var atk: int;
+}
+
+proto UnitProto {
+  var stats: Stats;
+  var weight: int;
+}
+
+impl UnitProto {
+  func score(mult: int): int {
+    return self.stats.hp * mult + self.stats.atk + self.weight;
+  }
+}
+
+func run_bench(): int {
+  var arena = Arena();
+  let base = UnitProto {
+    stats = Stats { hp = 30, atk = 8 },
+    weight = 2,
+  } in arena;
+  let clone_a = clone base {
+    self.weight = 4;
+  };
+  var total = 0;
+  for i in range(40000) {
+    total = (
+      total + clone_a.stats.hp + clone_a.score((i % 3) + 1)
+    ) % 1000000007;
+  }
+  return total;
+}
+
+export { run_bench }
+""",
+  ),
 )
 

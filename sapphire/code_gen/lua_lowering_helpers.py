@@ -117,3 +117,80 @@ def expr_may_be_proxied(transpiler: Any, expr: Any) -> bool:
     if isinstance(recv_t, StructType) and not recv_t.is_prototype:
       return expr_may_be_proxied(transpiler, expr.receiver)
   return True
+
+
+def get_local_proto_static_class(
+  transpiler: Any, receiver: Any
+) -> str | None:
+  """Returns the Lua class symbol for static method dispatch on a local `proto`.
+
+  Because `proto` delegation in Sapphire is strictly data-only, concrete
+  `proto` method calls can dispatch directly to `ProtoType.method(recv, ...)`
+  without traversing `_PROTO_MT.__index` (`__shadow__` -> `__proto__` ->
+  `_K_CLASS`).
+  """
+  from sapphire.semantics.types import StructType
+
+  recv_t = transpiler.get_inferred_type(receiver)
+  if (
+    isinstance(recv_t, StructType)
+    and recv_t.is_prototype
+    and transpiler._is_local_struct_type(recv_t)
+    and recv_t.name in transpiler.known_structs
+  ):
+    return str(transpiler._lua_mod_sym(recv_t.name))
+  return None
+
+
+def find_ro_proto_leaf_chain(
+  transpiler: Any, node: Any
+) -> tuple[Any, str, list[str]] | None:
+  """Detects an immediate read-only scalar/enum field chain rooted at a `proto`.
+
+  Returns `(proto_receiver, proto_field_name, trailing_field_names)` when:
+  - *node* evaluates to an immutable scalar (`int`/`float`/`bool`/`String`/
+    `enum`), so no intermediate nested table can escape or be mutated through
+    the result (preserving soundness even under `proto` handle aliasing).
+  - The member chain traverses a concrete `proto` `StructType` receiver
+    followed by zero or more non-optional plain `struct` field hops.
+  """
+  from sapphire.parser.ast import MemberAccessNode
+  from sapphire.semantics.types import (
+    EnumType,
+    PrimitiveType,
+    StringType,
+    StructType,
+  )
+
+  if transpiler._emitting_assign_lhs:
+    return None
+  leaf_t = transpiler.get_inferred_type(node)
+  if not isinstance(leaf_t, (PrimitiveType, StringType, EnumType)):
+    return None
+
+  # Walk non-optional MemberAccessNode hops back to the first `proto` receiver.
+  hops: list[tuple[Any, str]] = []
+  curr: Any = node
+  while isinstance(curr, MemberAccessNode):
+    if transpiler._is_optional_member(curr):
+      return None
+    if curr.member in ("__proto__", "__shadow__"):
+      return None
+    m_res = transpiler.get_member_resolution(curr)
+    m_name = (
+      m_res.target_name
+      if m_res is not None and m_res.target_name
+      else transpiler._mangle_name(curr.member)
+    )
+    recv_t = transpiler.get_inferred_type(curr.receiver)
+    if isinstance(recv_t, StructType) and recv_t.is_prototype:
+      # Require a nested struct hop (len(hops) > 0) so we specifically avoid
+      # `_create_cow_proxy` table allocation, OR direct proto scalar field read
+      # to bypass `_PROTO_MT.__index` overhead.
+      trailing = [name for _, name in reversed(hops)]
+      return curr.receiver, m_name, trailing
+    if not (isinstance(recv_t, StructType) and not recv_t.is_prototype):
+      return None
+    hops.append((curr, m_name))
+    curr = curr.receiver
+  return None

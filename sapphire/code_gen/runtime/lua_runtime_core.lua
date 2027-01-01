@@ -441,6 +441,63 @@
   end
   _SP_RT._create_cow_proxy = _create_cow_proxy
 
+  local function _proto_get_ro_slow(tbl, key)
+    while tbl ~= nil do
+      local shadow = _rawget(tbl, _K_SHADOW)
+      if shadow ~= nil then
+        local sv = shadow[key]
+        if sv ~= nil then
+          if sv == _SP_NONE then return nil end
+          return sv
+        end
+      end
+      local raw = _rawget(tbl, key)
+      if raw ~= nil then
+        if raw == _SP_NONE then return nil end
+        return raw
+      end
+      tbl = _rawget(tbl, _K_PROTO)
+    end
+    return nil
+  end
+
+  -- Loop-free 2-hop fast path (root proto + 1-hop clone) so hot LuaJIT 2.1
+  -- traces never abort with `inner loop in root trace`; deeper chains fall
+  -- back to `_proto_get_ro_slow`.
+  local function _proto_get_ro(tbl, key)
+    if tbl == nil then return nil end
+    local shadow = _rawget(tbl, _K_SHADOW)
+    if shadow ~= nil then
+      local sv = shadow[key]
+      if sv ~= nil then
+        if sv == _SP_NONE then return nil end
+        return sv
+      end
+    end
+    local raw = _rawget(tbl, key)
+    if raw ~= nil then
+      if raw == _SP_NONE then return nil end
+      return raw
+    end
+    local p = _rawget(tbl, _K_PROTO)
+    if p == nil then return nil end
+    local p_shadow = _rawget(p, _K_SHADOW)
+    if p_shadow ~= nil then
+      local psv = p_shadow[key]
+      if psv ~= nil then
+        if psv == _SP_NONE then return nil end
+        return psv
+      end
+    end
+    local praw = _rawget(p, key)
+    if praw ~= nil then
+      if praw == _SP_NONE then return nil end
+      return praw
+    end
+    return _proto_get_ro_slow(_rawget(p, _K_PROTO), key)
+  end
+  _SP_RT._proto_get_ro = _proto_get_ro
+
   local _PROTO_MT = {
     __is_proto = true,
     __index = function(tbl, key)

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from sapphire.code_gen.lua_call_emitter import LuaCallMixin
 from sapphire.code_gen.lua_lowering_helpers import (
   classify_smart_ref_unwrap,
+  find_ro_proto_leaf_chain,
   smart_ref_unwrap_prefix,
 )
 from sapphire.parser.ast import (
@@ -591,6 +592,15 @@ class LuaExprMixin(LuaCallMixin):
       self.visit(node.receiver)
       self.emit("))")
     else:
+      proto_ro = find_ro_proto_leaf_chain(self, node)
+      if proto_ro is not None:
+        proto_recv, proto_field, trailing = proto_ro
+        self.emit("_SP_RT._proto_get_ro(")
+        self.visit(proto_recv)
+        self.emit(f', "{proto_field}")')
+        for hop in trailing:
+          self.emit(f".{hop}")
+        return
       smart_ref_kind = (
         None
         if self._is_runtime_method_call(node)

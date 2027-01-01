@@ -226,6 +226,66 @@ func main() {
     self.assertIn("_unwrap_write", lua_code.split("function main()", 1)[1])
     self.assertIn("_wrap_opt", lua_code.split("function main()", 1)[1])
 
+  def test_proto_static_dispatch_and_ro_chained_reads(self) -> None:
+    source = """
+struct Stats {
+  var hp: int;
+  var atk: int;
+}
+
+proto BaseUnit {
+  var name: String;
+  var stats: Stats;
+}
+
+impl BaseUnit {
+  func power(bonus: int = 0): int {
+    return self.stats.atk + bonus;
+  }
+
+  var func damage(amount: int) {
+    self.stats.hp -= amount;
+  }
+}
+
+proto EliteUnit: BaseUnit {
+  var tier: int;
+}
+
+func main() {
+  var arena = Arena();
+  var base = BaseUnit {
+    name = "Goblin",
+    stats = Stats { hp = 20, atk = 5 },
+  } in arena;
+  var cloned = clone base {};
+  var elite = EliteUnit {
+    name = "Boss",
+    stats = Stats { hp = 50, atk = 12 },
+    tier = 2,
+  } in arena;
+
+  // Read-only chained reads should use `_proto_get_ro` without CoW proxies.
+  let before = cloned.stats.hp + cloned.power(3) + elite.power();
+  // Mutating through method and direct assignment must still trigger CoW.
+  cloned.damage(7);
+  cloned.stats.atk = 9;
+  let after = base.stats.hp + cloned.stats.hp + base.stats.atk + cloned.stats.atk;
+  // Bound `let` nested struct still observes CoW semantics safely.
+  let base_stats = base.stats;
+  print(f"{before},{after},{base_stats.hp}");
+}
+"""
+    out, _, lua_code = self._run_both(source)
+    self.assertEqual(out.strip(), "40,47,20")
+    user_body = lua_code.split("function main()", 1)[1]
+    self.assertIn("BaseUnit.power(cloned, 3)", user_body)
+    self.assertIn("BaseUnit.damage(cloned, 7)", user_body)
+    self.assertIn("EliteUnit.power(elite)", user_body)
+    self.assertTrue(
+      "_proto_get_ro" in user_body or "_sp_pget_ro" in user_body, user_body
+    )
+
 
 if __name__ == "__main__":
   unittest.main()

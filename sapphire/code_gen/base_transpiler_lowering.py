@@ -98,6 +98,7 @@ class BaseTranspilerLoweringMixin(
 
   _hoisted_lambdas: list[tuple[str, str]]
   _in_function_depth: int
+  _emitting_assign_lhs: bool
   _unboxed_var_params_by_decl: dict[int, set[str]]
   _local_unboxed_func_slots: dict[str, set[int]]
   _method_unboxed_slots_cache: dict[int, set[int]]
@@ -116,6 +117,7 @@ class BaseTranspilerLoweringMixin(
     """Initializes or resets per-module lowering analysis caches."""
     self._hoisted_lambdas = []
     self._in_function_depth = 0
+    self._emitting_assign_lhs = False
     self._unboxed_var_params_by_decl = {}
     self._local_unboxed_func_slots = {}
     self._method_unboxed_slots_cache = {}
