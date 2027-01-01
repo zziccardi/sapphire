@@ -1199,7 +1199,7 @@ class TestBorrowCheckerSoundness(TypeCheckerTestBase, unittest.TestCase):
         swap_boxes(arr[i], arr[j]);
       }
       """,
-      # Negative constant index wraps from end and can alias index 0
+      # Negative constant array index is invalid and treated as dynamic
       """
       struct Box { var v: int; }
       func swap_boxes(var a: Box, var b: Box) {}

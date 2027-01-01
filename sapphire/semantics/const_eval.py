@@ -167,8 +167,8 @@ def const_index_segment(
   """Returns a constant index token for provably constant indices, or '[]'."""
   int_val = eval_const_index_int(symbol_table, index_node, _seen)
   if int_val is not None:
-    # Negative array indices wrap from the end and may alias non-negative
-    # indices (e.g., `arr[-1]` == `arr[0]` when `len == 1`).
+    # Negative indices are invalid on arrays (rejected by bounds checking) and
+    # conservatively treated as dynamic wildcards here.
     return f"[#int:{int_val}]" if int_val >= 0 else "[]"
 
   if (
