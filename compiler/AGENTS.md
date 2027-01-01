@@ -9,7 +9,9 @@ For detailed phase checklists and parity workflows, load the
 [`docs/mir_design.md`](../docs/mir_design.md). For pre-merge adversarial
 auditing (UB, soundness holes, ABI drift, and Stage 2 frontend parity probes),
 load the `sapphire-red-team` skill
-(`.agents/skills/sapphire-red-team/SKILL.md`) in a fresh session or subagent.
+(`.agents/skills/sapphire-red-team/SKILL.md`) in a fresh session or subagent;
+for multi-pass Rule-of-Five design/PR convergence loops, load
+`sapphire-review-loop` (`.agents/skills/sapphire-review-loop/SKILL.md`).
 
 ## 1. Crate Boundaries & Safety Rules
 
