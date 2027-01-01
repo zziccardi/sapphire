@@ -294,6 +294,8 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
   "cross_module_test.sp": {
     "test_cross_module_inheritance_trait_and_ancestor_dispatch": 127,
     "test_cross_module_extern_global_and_static_trait_dispatch": 36,
+    "test_cross_module_three_level_flat_init_and_var_ancestor_dispatch": 28,
+    "test_cross_module_proto_alias_trait_unit_factory_and_coro": 503038,
   },
   "cross_module_generics_test.sp": {
     "test_cross_module_generic_impl_and_static_let": 39,
@@ -464,5 +466,23 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
     "test_move_only_raii_borrow_and_conditional_move_drop": 7676,
     "test_optional_and_nested_optional_hit_vs_miss": 1425,
     "test_fixed_array_value_isolation_and_optional_chaining": 200037,
+  },
+  "traits_and_delegation_patterns_test.sp": {
+    "test_trait_var_default_method_and_multilevel_override": 1039,
+    "test_trait_multi_return_optional_array_default_and_self_return": 105,
+    "test_delegated_self_as_optional_trait_and_opt_var_trait_call": 8978,
+  },
+  "ownership_and_borrow_patterns_test.sp": {
+    "test_mutable_defaults_and_nonliteral_field_defaults": 6748,
+    "test_if_var_else_and_loop_trait_map_dispatch": 3706,
+    "test_nll_if_var_self_field_split_borrows_and_opt_var_forward": 33356,
+    "test_shared_ref_maps_custom_copy_opt_share_and_field_copy": 5221,
+    "test_copy_in_literals_coalesce_and_coroutine_yield": 3334,
+  },
+  "control_flow_and_ergonomics_patterns_test.sp": {
+    "test_else_if_let_dependent_if_let_guard_opt_chain_and_opt_eq": 126,
+    "test_match_mixed_arms_coalesce_subject_and_stateful_yield": 1433,
+    "test_quad_multi_return_reassign_and_partial_discard": 104,
+    "test_bool_grid_member_map_iter_fstring_sort_and_switch_method": 15132,
   },
 }

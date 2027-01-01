@@ -4631,6 +4631,72 @@ func check_val(v: int??): String {
     exec(py_code, ns)
     self.assertEqual(ns["run"](), "ok")  # type: ignore[operator]
 
+  def test_extern_trait_adapter_and_dotted_export_var_struct_python(self):
+    """Covers @extern trait adapter struct, @extern static defaults, and dotted @export var struct."""
+    from types import SimpleNamespace
+
+    code = """
+    struct HostCfg {
+      var width: int = 0;
+      var enabled: bool = false;
+    }
+
+    @extern
+    trait ExternBridge {
+      static func compute(base: int, scale: int = 3): int;
+    }
+
+    trait BridgePort {
+      func run_query(base: int): int;
+    }
+
+    struct BridgeAdapter {
+      let host: ExternBridge;
+    }
+
+    impl BridgePort for BridgeAdapter {
+      func run_query(base: int): int {
+        return self.host.compute(base) + self.host.compute(base, 5);
+      }
+    }
+
+    struct Runner {
+      var port: BridgePort;
+    }
+
+    @extern
+    var bridge_mod: ExternBridge;
+
+    @export("app.configure")
+    func configure(var cfg: HostCfg) {
+      cfg.width = 640;
+      cfg.enabled = true;
+    }
+
+    func run_adapter(): int {
+      let adapter = BridgeAdapter { host = bridge_mod };
+      let runner = Runner { port = move adapter };
+      return runner.port.run_query(4);
+    }
+    """
+    ast = ASTBuilder().visit(
+      SapphireParser(
+        CommonTokenStream(SapphireLexer(InputStream(code)))
+      ).program()
+    )
+    tc = TypeChecker()
+    tc.check(ast)
+    self.assertEqual(tc.errors, [])
+    py_code = PythonTranspiler(semantic_context=tc.context).transpile(ast)
+    app = SimpleNamespace()
+    bridge = SimpleNamespace(compute=lambda base, scale=3: base * scale)
+    ns: dict[str, object] = {"app": app, "bridge_mod": bridge}
+    exec(py_code, ns)
+    cfg = SimpleNamespace(width=0, enabled=False)
+    app.configure(cfg)
+    self.assertEqual(ns["run_adapter"](), 32)  # type: ignore[operator]
+    self.assertEqual((cfg.width, cfg.enabled), (640, True))
+
 
 if __name__ == "__main__":
   unittest.main()

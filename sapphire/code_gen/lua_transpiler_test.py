@@ -5623,6 +5623,91 @@ func main() {
         self.fail(f"Lua execution failed: {proc.stderr.strip()}")
       self.assertEqual(proc.stdout.strip(), 'OK:85:{"score":42}')
 
+  def test_extern_trait_adapter_and_dotted_export_var_struct_lua(self):
+    """Covers @extern trait adapter struct, @extern('mod') static defaults, and dotted @export var struct."""
+    lua_bin = (
+      shutil.which("lua5.1") or shutil.which("luajit") or shutil.which("lua")
+    )
+    if not lua_bin:
+      self.skipTest("No Lua 5.1 / LuaJIT binary installed")
+
+    code = """
+    struct HostCfg {
+      var width: int = 0;
+      var enabled: bool = false;
+    }
+
+    @extern
+    trait ExternBridge {
+      static func compute(base: int, scale: int = 3): int;
+    }
+
+    trait BridgePort {
+      func run_query(base: int): int;
+    }
+
+    struct BridgeAdapter {
+      let host: ExternBridge;
+    }
+
+    impl BridgePort for BridgeAdapter {
+      func run_query(base: int): int {
+        return self.host.compute(base) + self.host.compute(base, 5);
+      }
+    }
+
+    struct Runner {
+      var port: BridgePort;
+    }
+
+    @extern("host_bridge_mod")
+    var bridge_mod: ExternBridge;
+
+    @export("app.configure")
+    func configure(var cfg: HostCfg) {
+      cfg.width = 640;
+      cfg.enabled = true;
+    }
+
+    func run_adapter(): int {
+      let adapter = BridgeAdapter { host = bridge_mod };
+      let runner = Runner { port = move adapter };
+      return runner.port.run_query(4);
+    }
+    """
+    lua_code = self._transpile_checked(code)
+    with tempfile.TemporaryDirectory() as tmpdir:
+      pathlib.Path(tmpdir, "host_bridge_mod.lua").write_text(
+        "return {\n"
+        "  compute = function(base, scale)\n"
+        "    return base * (scale or 3)\n"
+        "  end\n"
+        "}\n",
+        encoding="utf-8",
+      )
+      mod_path = pathlib.Path(tmpdir, "entry.lua")
+      mod_path.write_text(
+        lua_code
+        + "\nlocal cfg = { width = 0, enabled = false }\n"
+        + "app.configure(cfg)\n"
+        + "print(tostring(run_adapter()) .. ':' .. tostring(cfg.width)"
+        + " .. ':' .. tostring(cfg.enabled))\n",
+        encoding="utf-8",
+      )
+      harness = (
+        f"package.path = {tmpdir!r} .. '/?.lua;' .. package.path\n"
+        "app = {}\n"
+        f"dofile({str(mod_path)!r})\n"
+      )
+      proc = subprocess.run(
+        [lua_bin, "-e", harness],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=True,
+      )
+      self.assertEqual(proc.stdout.strip(), "32:640:true")
+
 
 if __name__ == "__main__":
   unittest.main()

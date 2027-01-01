@@ -26,6 +26,7 @@ from sapphire.semantics.types import SharedRefType as SemaSharedRefType
 from sapphire.semantics.types import StructType as SemaStructType
 from sapphire.semantics.types import TraitType as SemaTraitType
 from sapphire.semantics.types import Type as SemaType
+from sapphire.semantics.types import WeakRefType as SemaWeakRefType
 
 from ._lowerer_host import _MirLowererHost
 from .lowerer_state import (
@@ -67,6 +68,7 @@ from .schema import (
   TypeId,
   UnwrapOptionalProj,
   UseRvalue,
+  WeakRefType,
 )
 
 
@@ -347,6 +349,14 @@ class _MirOptionalsLoweringMixin(_MirLowererHost):
     inner_sema = (
       recv_sema.base_type if isinstance(recv_sema, SemaOptionalType) else None
     )
+    # Check smart-ref inherent methods before auto-dereferencing the pointee.
+    if isinstance(inner_sema, SemaSharedRefType) and callee.member in (
+      "share",
+      "downgrade",
+    ):
+      return False
+    if isinstance(inner_sema, SemaWeakRefType) and callee.member == "upgrade":
+      return False
     while isinstance(inner_sema, (SemaRefType, SemaSharedRefType)):
       inner_sema = inner_sema.inner_type
     if isinstance(inner_sema, SemaStructType):
@@ -377,6 +387,51 @@ class _MirOptionalsLoweringMixin(_MirLowererHost):
       return any(arg.name == "in_place" for arg in call.arguments)
     return False
 
+  def _try_dispatch_optional_smart_ref_method(
+    self,
+    fb: _FunctionBuilder,
+    method: str,
+    unwrapped_lv: Lvalue,
+    inner_tid: TypeId,
+    span: MirSpan,
+  ) -> tuple[Operand, TypeId] | None:
+    """Dispatches `?.share()`, `?.downgrade()`, and `?.upgrade()`."""
+    inner_mir_t = self._interner.get(inner_tid)
+    if isinstance(inner_mir_t, SharedRefType) and method == "share":
+      return self._emit_intrinsic_call(
+        fb,
+        "SharedRefShare",
+        (BorrowOperand(unwrapped_lv),),
+        inner_tid,
+        None,
+        span,
+      )
+    if isinstance(inner_mir_t, SharedRefType) and method == "downgrade":
+      weak_tid = self._interner.intern(WeakRefType(inner=inner_mir_t.inner))
+      return self._emit_intrinsic_call(
+        fb,
+        "SharedRefDowngrade",
+        (BorrowOperand(unwrapped_lv),),
+        weak_tid,
+        None,
+        span,
+      )
+    if isinstance(inner_mir_t, WeakRefType) and method == "upgrade":
+      opt_shared = self._interner.intern(
+        OptionalType(
+          inner=self._interner.intern(SharedRefType(inner=inner_mir_t.inner))
+        )
+      )
+      return self._emit_intrinsic_call(
+        fb,
+        "WeakRefUpgrade",
+        (BorrowOperand(unwrapped_lv),),
+        opt_shared,
+        None,
+        span,
+      )
+    return None
+
   def _dispatch_optional_receiver_method(
     self,
     fb: _FunctionBuilder,
@@ -387,6 +442,11 @@ class _MirOptionalsLoweringMixin(_MirLowererHost):
     span: MirSpan,
   ) -> tuple[Operand, TypeId]:
     """Dispatches the inner method call inside the `some` branch of `?.`."""
+    smart_res = self._try_dispatch_optional_smart_ref_method(
+      fb, callee.member, unwrapped_lv, inner_tid, span
+    )
+    if smart_res is not None:
+      return smart_res
     inner_mir_t = self._interner.get(inner_tid)
     if isinstance(inner_mir_t, (RefType, SharedRefType)):
       unwrapped_lv, inner_tid = self._unwrap_smart_ref_lvalue(
