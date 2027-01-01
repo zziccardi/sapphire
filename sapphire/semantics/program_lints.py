@@ -46,7 +46,6 @@ from sapphire.parser.ast import (
   IndexExprNode,
   InterpolatedStringNode,
   LambdaNode,
-  LiteralNode,
   MapLiteralNode,
   MatchExprNode,
   MemberAccessNode,
@@ -74,11 +73,9 @@ from sapphire.semantics.recursion_lints import (
 )
 from sapphire.semantics.symbol_table import (
   ArrayType,
-  CoroutineType,
   ErrorType,
   GenericTypeParameter,
   InferredType,
-  MapType,
   NoneType,
   OptionalType,
   PrimitiveType,
@@ -91,19 +88,7 @@ from sapphire.semantics.symbol_table import (
 )
 
 _IN_PLACE_ARRAY_METHODS = frozenset({"sort", "reverse", "filter", "map"})
-_BUILTIN_MUTATING_METHODS = frozenset(
-  {
-    "push",
-    "pop",
-    "insert",
-    "remove",
-    "clear",
-    "swap",
-    "get_or_insert",
-    "step",
-    "reset",
-  }
-)
+_COROUTINE_MUTATING_METHODS = frozenset({"step", "reset"})
 _CONTAINER_ELEMENT_BORROW_METHODS = frozenset({"get", "first", "last"})
 
 
@@ -208,6 +193,18 @@ def _is_mutating_method_call(checker: Any, call: CallNode) -> bool:
   """Returns True if *call* invokes a mutating method on its receiver."""
   if not isinstance(call.callee, MemberAccessNode):
     return False
+  m_res = checker.context.get_member(call.callee)
+  if m_res is not None:
+    # `.extract()` overwrites the optional receiver slot with `none` in place.
+    if m_res.is_optional_extract:
+      return True
+    # Delegate array/map mutability to the type checker so positional and
+    # dynamic `in_place` arguments stay in sync with mutability enforcement.
+    if m_res.is_array_method or m_res.is_map_method:
+      return bool(checker._is_mutating_collection_call(call, m_res))
+    if m_res.is_coroutine_method:
+      return m_res.coroutine_method in _COROUTINE_MUTATING_METHODS
+
   member = call.callee.member
   recv_t = checker.node_types.get(call.callee.receiver)
   while isinstance(recv_t, (OptionalType, RefType, SharedRefType)):
@@ -220,17 +217,6 @@ def _is_mutating_method_call(checker: Any, call: CallNode) -> bool:
     recv_t, (ErrorType, GenericTypeParameter, InferredType)
   ):
     return True
-  if isinstance(recv_t, (ArrayType, MapType, CoroutineType)):
-    if member in _BUILTIN_MUTATING_METHODS:
-      return True
-    if member in _IN_PLACE_ARRAY_METHODS:
-      return any(
-        arg.name == "in_place"
-        and isinstance(arg.expr, LiteralNode)
-        and arg.expr.value is True
-        for arg in call.arguments
-      )
-    return False
   if isinstance(recv_t, StructType):
     method = recv_t.get_method(member, checker.symbol_table)
     return method is not None and method.modifier == "var"
