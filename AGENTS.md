@@ -36,7 +36,7 @@ For full syntax, types, and Love2D bindings, consult the `sapphire-lang` skill (
 * `samples/` & `testing/` — Sample programs (see [`samples/AGENTS.md`](samples/AGENTS.md)) and cross-backend E2E tests.
 * `docs/` — Language docs (see [`docs/README.md`](docs/README.md), [`SPEC.md`](docs/SPEC.md), [`design.md`](docs/design.md), [`ownership.md`](docs/ownership.md), [`quickstart.md`](docs/quickstart.md), [`style_guide.md`](docs/style_guide.md), [`development.md`](docs/development.md), [`builtins.md`](docs/builtins.md), [`stdlib.md`](docs/stdlib.md), [`host_interop.md`](docs/host_interop.md), [`testing.md`](docs/testing.md), [`compiler.md`](docs/compiler.md), [`luajit.md`](docs/luajit.md), [`mir_design.md`](docs/mir_design.md), [`roadmap.md`](docs/roadmap.md), [`proposals.md`](docs/proposals.md), [`ai_agents.md`](docs/ai_agents.md), `*_comparison.md`, and [`docs/AGENTS.md`](docs/AGENTS.md)).
 * `web/` — Astro documentation & playground site ([`web/AGENTS.md`](web/AGENTS.md)).
-* `.agents/skills/` — On-demand agent skills: `sapphire-lang` (writing `.sp` code), `sapphire-compiler-feature` (end-to-end compiler/grammar/stdlib checklist), `sapphire-rust-compiler` (Rust MIR/LLVM/runtime workspace conventions and parity workflow), `sapphire-red-team` (adversarial compiler PR auditing across runtime, LLVM IR, MIR passes, and Stage 2 Rust frontend parity), `sapphire-luajit-perf` (LuaJIT profiling and hot-path codegen invariants), `sapphire-lsp` (LSP and VS Code extension), and `sapphire-web` (Astro site and Pyodide playground).
+* `.agents/skills/` — On-demand agent skills: `sapphire-lang` (writing `.sp` code), `sapphire-compiler-feature` (end-to-end compiler/grammar/stdlib checklist), `sapphire-rust-compiler` (Rust MIR/LLVM/runtime workspace conventions and parity workflow), `sapphire-red-team` (adversarial compiler PR auditing across runtime, LLVM IR, MIR passes, and Stage 2 Rust frontend parity), `sapphire-review-loop` (tiered Rule-of-Five convergence review workflow for designs, PRs, and code-health audits), `sapphire-luajit-perf` (LuaJIT profiling and hot-path codegen invariants), `sapphire-lsp` (LSP and VS Code extension), and `sapphire-web` (Astro site and Pyodide playground).
 
 ## 4. Essential Commands
 
@@ -111,6 +111,16 @@ pipenv run sapphire samples/overview.sp -t lua
   sequential single-agent execution (1 branch/PR per phase, 1 commit per fix)
   for coupled compiler, semantics, and codegen phases; only parallelize truly
   disjoint surfaces (e.g., `web/` vs. `sapphire/lsp/`).
+* **Rule-of-Five convergence reviews**: When asked to "run Rule-of-Five" or
+  "run the convergence loop" (and by default on high-risk compiler, language,
+  MIR/LLVM, or Stage 2 PRs), load the `sapphire-review-loop` skill
+  (`.agents/skills/sapphire-review-loop/SKILL.md`). Use tiered pass budgets
+  (2 passes for small fixes, 3 for medium changes, up to 5 for major designs
+  and high-risk PRs), shift review lenses on every pass, isolate adversarial
+  red-team and architecture/code-health passes in fresh subagents, stop early
+  when two consecutive distinct-lens passes find zero substantive issues, and
+  record a compact convergence log table. Periodically run its standalone
+  code-health pass to keep agent-driven bloat in check.
 * **When to update `testing/`**:
   * Add or extend native `testing/e2e/*_test.sp` fixtures (registered in
     `testing/e2e/_expectations.py`) whenever adding or modifying any Sapphire
@@ -224,3 +234,6 @@ pipenv run sapphire samples/overview.sp -t lua
 * For transpiler/lowering changes, plan to document the runtime rationale in
   both inline code comments and the relevant `docs/` guide (e.g.,
   `docs/compiler.md`).
+* For major compiler subsystem plans and design docs, run the
+  `sapphire-review-loop` design convergence ladder and include its compact
+  convergence log table before requesting user sign-off.

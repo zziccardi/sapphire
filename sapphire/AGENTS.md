@@ -9,6 +9,8 @@ For detailed task checklists, load the relevant skill on demand:
 * `sapphire-luajit-perf` — LuaJIT profiling (`jit.p`/`jit.v`/`jit.dump`),
   trace-abort avoidance, runtime fast-paths, and benchmarking.
 * `sapphire-lsp` — LSP (`sapphire/lsp/`) and VS Code extension invariants.
+* `sapphire-review-loop` — Tiered Rule-of-Five multi-pass convergence reviews
+  for major designs, compiler PRs, and periodic code-health audits.
 
 ## 1. Compiler Pipeline
 
