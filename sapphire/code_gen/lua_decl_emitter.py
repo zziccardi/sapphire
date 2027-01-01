@@ -322,6 +322,34 @@ class LuaDeclMixin(_LuaTranspilerBase):
     self.emit("end")
     self.newline()
 
+  def _build_init_default_entries(
+    self, node: StructDeclNode, init_func: Any, flat_fields: list[Any]
+  ) -> list[str]:
+    """Builds Lua table-literal default entries for `__init__` `Struct._new`,
+    omitting pure defaults unconditionally overwritten in `__init__`.
+    """
+    own_field_names = {f.name for f in node.fields if not f.is_static}
+    elided_fields = self.collect_definitely_assigned_init_fields(
+      init_func, own_field_names
+    )
+    entries: list[str] = []
+    for f in flat_fields:
+      if f.name in elided_fields and self._is_pure_field_default(
+        f.default_expr
+      ):
+        continue
+      d_expr = f.default_expr or get_default_value_for_type_node(f.field_type)
+      if d_expr is not None and not (
+        isinstance(d_expr, LiteralNode) and d_expr.lit_type == "none"
+      ):
+        with self.scoped_buffer() as buf:
+          self._emit_nested_opt_wrapped_lua(
+            d_expr, f.field_type, copy_fixed_array=True
+          )
+          d_code = buf.get_output()
+        entries.append(f"{self._mangle_name(f.name)} = {d_code}")
+    return entries
+
   def _emit_struct_new_constructor(
     self, node: StructDeclNode, methods: list[Any]
   ) -> None:
@@ -349,20 +377,9 @@ class LuaDeclMixin(_LuaTranspilerBase):
       self.indent()
       self.newline()
       if can_inline_defaults:
-        entries: list[str] = []
-        for f in flat_fields:
-          d_expr = f.default_expr or get_default_value_for_type_node(
-            f.field_type
-          )
-          if d_expr is not None and not (
-            isinstance(d_expr, LiteralNode) and d_expr.lit_type == "none"
-          ):
-            with self.scoped_buffer() as buf:
-              self._emit_nested_opt_wrapped_lua(
-                d_expr, f.field_type, copy_fixed_array=True
-              )
-              d_code = buf.get_output()
-            entries.append(f"{self._mangle_name(f.name)} = {d_code}")
+        entries = self._build_init_default_entries(
+          node, init_member.func_decl, flat_fields
+        )
         tbl_lit = "{ " + ", ".join(entries) + " }" if entries else "{}"
         if is_proto:
           self.emit(

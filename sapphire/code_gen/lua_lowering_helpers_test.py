@@ -332,6 +332,44 @@ func main() {
     self.assertIn("return _SP_RT._Coroutine.create(_sp_coro_1, a, mid, b)", lua_code)
     self.assertIn("_sp_coro_2 = function(s)", lua_code)
 
+  def test_init_elides_overwritten_default_table_allocations(self) -> None:
+    source = """
+struct Bucket {
+  var items: [int] = [];
+  var counts: [String: int] = {};
+  var keep_default: [int] = [7];
+  var read_before_write: int = 10;
+  var bonus: int = 0;
+}
+
+impl Bucket {
+  func __init__(seed: int) {
+    assert(seed >= 0);
+    let base = self.read_before_write;
+    self.items = [seed, base];
+    self.counts = {"seed": seed};
+    self.read_before_write = base + seed;
+    self.bonus += 5;
+  }
+}
+
+func main() {
+  let b = Bucket(3);
+  print(
+    f"{b.items[0]},{b.items[1]},{b.counts["seed"]},"
+    + f"{b.keep_default[0]},{b.read_before_write},{b.bonus}"
+  );
+}
+"""
+    out, _, lua_code = self._run_both(source)
+    self.assertEqual(out.strip(), "3,10,3,7,13,5")
+    new_fn = lua_code.split("function Bucket._new(", 1)[1].split("end\n", 1)[0]
+    self.assertNotIn("items = {}", new_fn)
+    self.assertNotIn("counts = {}", new_fn)
+    self.assertIn("keep_default = {7}", new_fn)
+    self.assertIn("read_before_write = 10", new_fn)
+    self.assertIn("bonus = 0", new_fn)
+
 
 if __name__ == "__main__":
   unittest.main()

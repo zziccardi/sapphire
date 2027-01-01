@@ -644,5 +644,37 @@ func run_bench(): int {
 export { run_bench }
 """,
   ),
+  BenchmarkSpec(
+    name="constructed_struct_init",
+    description=(
+      "Repeated __init__ struct construction with collection fields overwritten"
+    ),
+    source="""struct Record {
+  var id: int = 0;
+  var values: [int] = [];
+  var meta: [String: int] = {};
+  var tag: String = "default";
+}
+
+impl Record {
+  func __init__(id: int, a: int, b: int) {
+    self.id = id;
+    self.values = [a, b];
+    self.meta = {"sum": a + b};
+  }
+}
+
+func run_bench(): int {
+  var total = 0;
+  for i in range(15000) {
+    let rec = Record(i, i % 17, (i + 3) % 19);
+    total = (total + rec.id + rec.values[0] + rec.meta["sum"]) % 1000000007;
+  }
+  return total;
+}
+
+export { run_bench }
+""",
+  ),
 )
 
