@@ -291,6 +291,38 @@ class LowererRefsTest(unittest.TestCase):
     program = lower_source(src)
     assert_valid_mir(program)
 
+  def test_optional_chaining_smart_ref_inherent_methods(self) -> None:
+    """Covers `?.share()`, `?.downgrade()`, and `?.upgrade()` in MIR."""
+    src = """
+    struct Item {
+      var weight: int;
+    }
+    func exercise(): int {
+      var cache: [String: SharedRef<Item>] = {};
+      cache["a"] = SharedRef(Item { weight = 7 });
+      let shared_opt = cache.get("a")?.share();
+      let weak_opt = cache.get("a")?.downgrade();
+      let upgraded = weak_opt?.upgrade();
+      return (shared_opt?.weight ?? 0) + (upgraded?.weight ?? 0);
+    }
+    """
+    program = lower_source(src)
+    assert_valid_mir(program)
+    fn = next(f for f in program.functions if f.name == "exercise")
+    intrinsics = {
+      bb.terminator.callee.name
+      for bb in fn.blocks
+      if isinstance(bb.terminator, CallTerm)
+      and isinstance(bb.terminator.callee, IntrinsicCallee)
+    }
+    self.assertTrue(
+      {
+        "SharedRefShare",
+        "SharedRefDowngrade",
+        "WeakRefUpgrade",
+      }.issubset(intrinsics)
+    )
+
   def test_copy_collection_get_elides_duplicate_copy_hook_only(self) -> None:
     """Elides duplicate ExplicitCopy on custom-copy structs but keeps it on maps."""
     from sapphire.mir.schema import AssignStmt, ExplicitCopyRvalue
